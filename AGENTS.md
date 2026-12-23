@@ -5,10 +5,15 @@ it does and docs/usage.md how to use it; this file is about how changes get in.
 
 ## Layout
 
-The workspace has 52 crates (see `Cargo.toml` and the generated 4-tier matrix in
-`docs/architecture-map.md`; scoped subsystem guides live in `core/AGENTS.md`,
-`hook/AGENTS.md`, `hook_video/AGENTS.md`, `host/AGENTS.md`, `shell_ui/AGENTS.md`, and
-`vk_layer/AGENTS.md`):
+The workspace has 52 crates grouped under `crates/{core,app,hooks}/` (see `Cargo.toml` and
+the generated 4-tier matrix in `docs/architecture-map.md`). Scoped subsystem guides live in:
+`crates/core/core/AGENTS.md`, `crates/core/protocol/AGENTS.md`,
+`crates/core/vk_layer/AGENTS.md`, `crates/hooks/hook/AGENTS.md`,
+`crates/hooks/hook_rt/AGENTS.md`, `crates/hooks/hook_video/AGENTS.md`,
+`crates/hooks/hook_steam/AGENTS.md`, `crates/hooks/hook_eos/AGENTS.md`,
+`crates/hooks/hook_photon/AGENTS.md`, `crates/app/app/AGENTS.md`,
+`crates/app/gfx/AGENTS.md`, `crates/app/host/AGENTS.md`, and
+`crates/app/shell_ui/AGENTS.md`:
 
 - `base`: low-level primitives shared across hooks, app, and LAN core (`sync` including
   non-poisoning locks and `traced::Mutex`, `seqlock`, `com` RAII `ComPtr<T>`/`ComRef<'a, T>`,
@@ -88,11 +93,11 @@ The workspace has 52 crates (see `Cargo.toml` and the generated 4-tier matrix in
 - `tools`: workspace dependency graph and CI planner (`workspace_graph.py`, tested by
   `test_workspace_graph.py`), generators for the vtable and EOS tables (`*_vtables.py`,
   `eos_table.py`), the Vulkan shader compiler (`tools/vk_shaders.py`: GLSL in
-  `hook_video/src/video/glsl` and `gfx/src/glsl` to SPIR-V in
-  `hook_video/src/video/vkshaders.rs` and `gfx/src/vkblit_shaders.rs`, with `naga`;
+  `crates/hooks/hook_video/src/video/glsl` and `crates/app/gfx/src/glsl` to SPIR-V in
+  `crates/hooks/hook_video/src/video/vkshaders.rs` and `crates/app/gfx/src/vkblit_shaders.rs`, with `naga`;
   run it after changing a shader), and `dll-search-check.ps1`. The table generators read an
   SDK's headers from a folder you point them at; never commit those.
-- `docs`: how it works (`design.md`), how to use it (`usage.md`), internet play
+- `docs`: how it works (`design.md`), architecture matrix (`architecture-map.md`), how to use it (`usage.md`), internet play
   (`internet-dht.md`, `public-sessions.md`), testing (`testing.md`).
 
 ## Build and check
@@ -106,7 +111,7 @@ The workspace has 52 crates (see `Cargo.toml` and the generated 4-tier matrix in
   results.
 - Windows with the MSVC Rust toolchain and `rustup target add i686-pc-windows-msvc`.
   `tests\unit.ps1` (or `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`) must
-  pass with no new compiler warnings. Setting `PEERPARTY_HOOKS=none` avoids `app/build.rs`
+  pass with no new compiler warnings. Setting `PEERPARTY_HOOKS=none` avoids `crates/app/app/build.rs`
   rebuilding the x64 and x86 hook DLLs during unit tests (app tests never inject).
   `tests\run_all.ps1` also runs the two-copy SDK tests; those need SDK DLLs copied from
   games you have installed, named by `PPTEST_*` variables (docs/testing.md), and skip themselves
@@ -125,17 +130,17 @@ The workspace has 52 crates (see `Cargo.toml` and the generated 4-tier matrix in
 - **Detours & Win32 error preservation.** Arm all detours through `DetourSlot`
   (`hook_rt::sys::detour`) so patching serializes under `hook_lock` and calling the
   original never panics; raw `OnceLock<GenericDetour>`, `RawDetour`, and `static_detour`
-  outside `hook_rt/src/` fail CI. Preserve the game thread's `GetLastError()` across
+  outside `crates/hooks/hook_rt/src/` fail CI. Preserve the game thread's `GetLastError()` across
   internal hook work (logging, probes, COM/registry helpers) with `LastErrorGuard`
   (`hook_rt::sys::win`).
 - **FFI panic boundaries & no brittle `.unwrap()`.** Wrap every production `extern` FFI
-  entry point in `hook*/src/` and `vk_layer/src/` with `ffi_fn!` (`hook_rt::sys::ffi` /
+  entry point in `crates/hooks/hook*/src/` and `crates/core/vk_layer/src/` with `ffi_fn!` (`hook_rt::sys::ffi` /
   `vk_layer::ffi`)—Rust 2024's `nounwind` extern ABI aborts the game on an uncaught panic.
   Avoid `.unwrap()` on fallible map/option/collection lookups (`.get(...)`, `.get_mut()`,
   `.remove()`, `.take()`, `.pop()`, `.as_ref()`, `.as_mut()`, `.first()`, `.last()`, etc.)
   in production code; CI rejects them.
 - **Lock ordering & traced mutexes.** Use `traced::Mutex` (`base::sync::traced`) in
-  production `hook*/src/` outside `hook_rt/src/`; raw `std::sync::Mutex` and untraced
+  production `crates/hooks/hook*/src/` outside `crates/hooks/hook_rt/src/`; raw `std::sync::Mutex` and untraced
   `peerparty_{core,base}::sync::Mutex` are rejected by CI. Acquire hook locks in strictly
   ascending `LockLevel` order (`hook_rt::sys::lock_order::LockLevel`: `DetourRegistry = 1`,
   `HookArena = 2`, `SwappedTable = 3`, `Video = 4`, `Input = 5`, `Window = 6`,
@@ -145,7 +150,7 @@ The workspace has 52 crates (see `Cargo.toml` and the generated 4-tier matrix in
 - **COM RAII.** Manage COM interfaces with `ComPtr<T>` and borrowed `ComRef<'a, T>`
   (`base::com`) instead of manual `AddRef`/`Release` calls.
 - **Centralized env constants.** Reference `peerparty_protocol::env::*` constants instead
-  of raw `"PEERPARTY_..."` string literals in production code outside `protocol/src/env.rs`
+  of raw `"PEERPARTY_..."` string literals in production code outside `crates/core/protocol/src/env.rs`
   (enforced in CI).
 - **Test isolation.** Keep unit tests safe under parallel `cargo nextest` / `cargo test`.
   Use thread-local scoped host overrides (`hook_rt::host::with_test_host` /
@@ -153,7 +158,7 @@ The workspace has 52 crates (see `Cargo.toml` and the generated 4-tier matrix in
   guards instead of mutating shared global static state or counters across tests.
 - **Workspace & build wiring.** Adding or moving workspace crates, shaders, or
   build-support files requires keeping `tools/workspace_graph.py` (tested by
-  `tools/test_workspace_graph.py` and mirrored by `app/build.rs`),
+  `tools/test_workspace_graph.py` and mirrored by `crates/app/app/build.rs`),
   `tools/vk_shaders.py`, `.github/workflows/ci.yml`, and `.github/workflows/release.yml`
   in sync.
 
@@ -185,18 +190,18 @@ The workspace has 52 crates (see `Cargo.toml` and the generated 4-tier matrix in
   them running through PeerParty; the text and alt text around them still don't name
   the game, and players' names are made up.
 - **Addresses stay hidden.** Internet peers' addresses never reach the game, the overlay,
-  names or logs (`base/src/redact.rs`; short tags unless `PEERPARTY_INET_DEBUG=1`).
+  names or logs (`crates/core/base/src/redact.rs`; short tags unless `PEERPARTY_INET_DEBUG=1`).
   New code that logs or shows an address goes through `redact`.
 - **Strangers are hostile.** Anything from a public-session player is untrusted until
   checked: bound its size, rate and count, and add it to the fuzz tests
-  (`core/src/fuzz_tests.rs`, `core/tests/integration/public.rs`). A parser that calls itself needs a
+  (`crates/core/core/src/fuzz_tests.rs`, `crates/core/core/tests/integration/public.rs`). A parser that calls itself needs a
   depth limit (a stack overflow ends the game), and a test on a small stack. What isn't
   open to everyone (a lobby that isn't public, a voice room) asks `Lan::knows` first.
-- **PeerParty's own sockets register with `base/src/own.rs`.** The typed-IP forwarder
+- **PeerParty's own sockets register with `crates/core/base/src/own.rs`.** The typed-IP forwarder
   delivers to ports the game process has open, and ours are open in it too: a new
   listener or UDP socket of ours holds an `own::tcp` / `own::udp` for as long as it lives.
 - **peerparty.exe takes no DLL from its own folder** (`only_system_dlls` in
-  app/src/main.rs, the delay-load list in app/build.rs). After adding a
+  `crates/app/app/src/main.rs`, the delay-load list in `crates/app/app/build.rs`). After adding a
   dependency, `tools\dll-search-check.ps1` says whether that still holds.
 - **Game files are never changed.** Hooks live in memory; PeerParty's settings and data
   go under `%LOCALAPPDATA%\peerparty`. Anything written elsewhere (save copies, firewall
@@ -208,7 +213,7 @@ The workspace has 52 crates (see `Cargo.toml` and the generated 4-tier matrix in
 
 ## Sources
 
-Keep third-party licences next to ported code (`hook_photon/src/photon/LICENSE-Luxon`). Never
+Keep third-party licences next to ported code (`crates/hooks/hook_photon/src/photon/LICENSE-Luxon`). Never
 contribute:
 
 - code copied from closed-source SDKs or games, or from projects whose licence doesn't
@@ -222,10 +227,11 @@ and LEGAL.md are part of what a release must carry.
 
 | Task | Touchpoints |
 | --- | --- |
-| Add/update an SDK mode or layer | `protocol/src/catalog.rs`, `protocol/src/env.rs`, `hook/src/watch/`, `hook/src/hub/`, `scan/src/compat.rs`, `docs/design.md` |
-| Add a user preference | `rt/src/store/` (`options.rs` / `mod.rs`, including `take_resettable`), `shell_ui/src/desktop/settings.rs`, `host/src/session_overlay/mod.rs` (hot-reload / `apply_sync`), `rt/locales/*.txt` (all 15 locales) |
-| Add an IPC message | `protocol/src/ipc.rs`, `hook/src/ipc.rs`, `host/src/session_ipc.rs` |
-| Edit a Vulkan GLSL shader | `hook_video/src/video/glsl/` or `gfx/src/glsl/`, then run `python tools/vk_shaders.py` |
+| Add/update an SDK mode or layer | `crates/core/protocol/src/catalog.rs`, `crates/core/protocol/src/env.rs`, `crates/core/protocol/src/detect.rs`, `crates/hooks/hook/src/watch/`, `crates/hooks/hook/src/hub/`, `crates/app/scan/src/compat.rs`, `docs/design.md` |
+| Static SDK filename detection | `crates/core/protocol/src/detect.rs`, `docs/architecture-map.md` |
+| Add a user preference | `crates/app/rt/src/store/` (`options.rs` / `mod.rs`, including `take_resettable`), `crates/app/shell_ui/src/desktop/settings.rs`, `crates/app/host/src/session_overlay/mod.rs` (hot-reload / `apply_sync`), `crates/app/rt/locales/*.txt` (all 15 locales) |
+| Add an IPC message | `crates/core/protocol/src/ipc.rs`, `crates/hooks/hook/src/ipc.rs`, `crates/app/host/src/session_ipc.rs` |
+| Edit a Vulkan GLSL shader | `crates/hooks/hook_video/src/video/glsl/` or `crates/app/gfx/src/glsl/`, then run `python tools/vk_shaders.py` |
 | Add a Win32/SDK detour | Wrap FFI entry in `ffi_fn!`, arm via `DetourSlot`, preserve `LastErrorGuard`, use `traced::Mutex` in ascending `LockLevel` order |
 
 ## Pull requests

@@ -12,7 +12,7 @@ Zero-layer wire types, primitives, and shared constants.
 | Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
 | --- | --- | --- | --- | ---: | --- |
 | `crates/core/base` | `peerparty_base` | `documented` | `crates/core/protocol` | 11 | — |
-| `crates/core/protocol` | `peerparty_protocol` | `documented` | — | 38 | — |
+| `crates/core/protocol` | `peerparty_protocol` | `documented` | — | 38 | `crates/core/protocol/AGENTS.md` |
 | `crates/core/vk_proto` | `peerparty_vk_proto` | `documented` | `crates/core/protocol` | 3 | — |
 
 ## Tier 1 — Shared Core & Runtime
@@ -23,7 +23,7 @@ Engine, app runtime, hook runtime, and Linux capture layer.
 | --- | --- | --- | --- | ---: | --- |
 | `crates/core/core` | `peerparty_core` | `documented` | `crates/core/base`, `crates/core/protocol` | 33 | `crates/core/core/AGENTS.md` |
 | `crates/app/rt` | `peerparty_rt` | `documented` | `crates/core/base`, `crates/core/protocol` | 13 | — |
-| `crates/hooks/hook_rt` | `peerparty_hook_rt` | `documented` | `crates/core/core`, `crates/core/protocol` | 32 | — |
+| `crates/hooks/hook_rt` | `peerparty_hook_rt` | `documented` | `crates/core/core`, `crates/core/protocol` | 32 | `crates/hooks/hook_rt/AGENTS.md` |
 | `crates/core/vk_layer` | `peerparty_vk_layer` | `documented` | `crates/core/protocol`, `crates/core/vk_proto` | 0 | `crates/core/vk_layer/AGENTS.md` |
 
 ## Tier 2a — App Subsystems
@@ -33,7 +33,7 @@ Modularized desktop, compositor, scan, input, layout, and UI crates.
 | Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
 | --- | --- | --- | --- | ---: | --- |
 | `crates/app/input` | `peerparty_input` | `documented` | `crates/app/rt`, `crates/core/base`, `crates/core/protocol` | 8 | — |
-| `crates/app/gfx` | `peerparty_gfx` | `documented` | `crates/app/input`, `crates/app/rt`, `crates/core/base`, `crates/core/protocol`, `crates/core/vk_proto` | 7 | — |
+| `crates/app/gfx` | `peerparty_gfx` | `documented` | `crates/app/input`, `crates/app/rt`, `crates/core/base`, `crates/core/protocol`, `crates/core/vk_proto` | 7 | `crates/app/gfx/AGENTS.md` |
 | `crates/app/sys` | `peerparty_sys` | `documented` | `crates/app/rt`, `crates/core/base`, `crates/core/protocol` | 7 | — |
 | `crates/app/ui_kit` | `peerparty_ui_kit` | `forbid` | `crates/app/input`, `crates/app/rt`, `crates/app/sys`, `crates/core/base` | 7 | — |
 | `crates/app/display` | `peerparty_display` | `documented` | `crates/app/gfx`, `crates/app/input`, `crates/app/rt`, `crates/core/base`, `crates/core/protocol` | 5 | — |
@@ -57,7 +57,7 @@ SDK, service, video, input, voice, window, and save hook crates.
 | `crates/hooks/hook_colyseus` | `peerparty_hook_colyseus` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_demonware` | `peerparty_hook_demonware` | `documented` | `crates/core/base`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_discord` | `peerparty_hook_discord` | `documented` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | — |
-| `crates/hooks/hook_eos` | `peerparty_hook_eos` | `documented` | `crates/core/core`, `crates/hooks/hook_rt`, `crates/hooks/hook_voice` | 1 | — |
+| `crates/hooks/hook_eos` | `peerparty_hook_eos` | `documented` | `crates/core/core`, `crates/hooks/hook_rt`, `crates/hooks/hook_voice` | 1 | `crates/hooks/hook_eos/AGENTS.md` |
 | `crates/hooks/hook_galaxy` | `peerparty_hook_galaxy` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_gamespy` | `peerparty_hook_gamespy` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_gfwl` | `peerparty_hook_gfwl` | `documented` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | — |
@@ -66,14 +66,14 @@ SDK, service, video, input, voice, window, and save hook crates.
 | `crates/hooks/hook_lootlocker` | `peerparty_hook_lootlocker` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_nakama` | `peerparty_hook_nakama` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_normcore` | `peerparty_hook_normcore` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
-| `crates/hooks/hook_photon` | `peerparty_hook_photon` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | — |
+| `crates/hooks/hook_photon` | `peerparty_hook_photon` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_photon/AGENTS.md` |
 | `crates/hooks/hook_playfab` | `peerparty_hook_playfab` | `documented` | `crates/core/core`, `crates/hooks/hook_rt`, `crates/hooks/hook_voice` | 2 | — |
 | `crates/hooks/hook_pragma` | `peerparty_hook_pragma` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_pros` | `peerparty_hook_pros` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_rallyhere` | `peerparty_hook_rallyhere` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_saves` | `peerparty_hook_saves` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_window` | 1 | — |
 | `crates/hooks/hook_shift` | `peerparty_hook_shift` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | — |
-| `crates/hooks/hook_steam` | `peerparty_hook_steam` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_playfab`, `crates/hooks/hook_rt`, `crates/hooks/hook_window` | 1 | — |
+| `crates/hooks/hook_steam` | `peerparty_hook_steam` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_playfab`, `crates/hooks/hook_rt`, `crates/hooks/hook_window` | 1 | `crates/hooks/hook_steam/AGENTS.md` |
 | `crates/hooks/hook_ubisoft` | `peerparty_hook_ubisoft` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_ugs` | `peerparty_hook_ugs` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_video` | `peerparty_hook_video` | `documented` | `crates/core/base`, `crates/core/protocol`, `crates/core/vk_proto`, `crates/hooks/hook_rt` | 2 | `crates/hooks/hook_video/AGENTS.md` |
@@ -90,4 +90,4 @@ Top-level session host, unified shell, injected DLL, and binary.
 | `crates/app/host` | `peerparty_host` | `documented` | `crates/app/display`, `crates/app/gfx`, `crates/app/input`, `crates/app/layout`, `crates/app/overlay`, `crates/app/perf`, `crates/app/rt`, `crates/app/shell_ui`, `crates/app/steamos`, `crates/app/sys`, `crates/app/ui_kit`, `crates/core/core`, `crates/core/protocol` | 1 | `crates/app/host/AGENTS.md` |
 | `crates/app/shell_ui` | `peerparty_shell_ui` | `forbid (prod)` | `crates/app/display`, `crates/app/gfx`, `crates/app/input`, `crates/app/layout`, `crates/app/perf`, `crates/app/rt`, `crates/app/sys`, `crates/app/ui_kit`, `crates/core/protocol` | 2 | `crates/app/shell_ui/AGENTS.md` |
 | `crates/hooks/hook` | `peerparty_hook` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_accelbyte`, `crates/hooks/hook_beamable`, `crates/hooks/hook_blaze`, `crates/hooks/hook_braincloud`, `crates/hooks/hook_coherence`, `crates/hooks/hook_colyseus`, `crates/hooks/hook_demonware`, `crates/hooks/hook_discord`, `crates/hooks/hook_eos`, `crates/hooks/hook_galaxy`, `crates/hooks/hook_gamespy`, `crates/hooks/hook_gfwl`, `crates/hooks/hook_hydra`, `crates/hooks/hook_input`, `crates/hooks/hook_lootlocker`, `crates/hooks/hook_nakama`, `crates/hooks/hook_normcore`, `crates/hooks/hook_photon`, `crates/hooks/hook_playfab`, `crates/hooks/hook_pragma`, `crates/hooks/hook_pros`, `crates/hooks/hook_rallyhere`, `crates/hooks/hook_rt`, `crates/hooks/hook_saves`, `crates/hooks/hook_shift`, `crates/hooks/hook_steam`, `crates/hooks/hook_ubisoft`, `crates/hooks/hook_ugs`, `crates/hooks/hook_video`, `crates/hooks/hook_voice`, `crates/hooks/hook_window`, `crates/hooks/hook_xboxlive` | 0 | `crates/hooks/hook/AGENTS.md` |
-| `crates/app/app` | `peerparty` | `documented` | `crates/app/display`, `crates/app/gfx`, `crates/app/host`, `crates/app/input`, `crates/app/layout`, `crates/app/perf`, `crates/app/rt`, `crates/app/scan`, `crates/app/shell_ui`, `crates/app/steamos`, `crates/app/sys`, `crates/app/ui_kit`, `crates/core/core`, `crates/core/protocol` | 0 | — |
+| `crates/app/app` | `peerparty` | `documented` | `crates/app/display`, `crates/app/gfx`, `crates/app/host`, `crates/app/input`, `crates/app/layout`, `crates/app/perf`, `crates/app/rt`, `crates/app/scan`, `crates/app/shell_ui`, `crates/app/steamos`, `crates/app/sys`, `crates/app/ui_kit`, `crates/core/core`, `crates/core/protocol` | 0 | `crates/app/app/AGENTS.md` |

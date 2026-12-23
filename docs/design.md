@@ -46,7 +46,7 @@ game.exe
  │
  └─ peerparty_hook.dll  (loaded first by peerparty.exe)
       ├─ front ends:  Steam · EOS · PlayFab · Galaxy · Photon · UGS · Xbox Live · Discord ·
-      │               and 20+ additional SDK/BaaS layers (`hook_*/`)
+      │               and 31 extracted hook crates (`crates/hooks/hook_*/`)
       └─ LAN core:    identity · discovery · mesh · lobbies · presence · invites · channels · voice
                          │
                          └── TCP + UDP on the LAN, or an encrypted tunnel over the internet
@@ -67,10 +67,10 @@ game.exe
   package debugging for one launch (`IPackageDebugSettings::EnableDebugging` with
   `peerparty.exe --attach`), activates the app, and turns it off again; Windows hands
   PeerParty the suspended process, which it injects and resumes. Children a packaged game
-  starts from its own package are followed the same way (`hook/src/child/mod.rs`), never
+  starts from its own package are followed the same way (`crates/hooks/hook/src/child/mod.rs`), never
   crash reporters.
-- **Programs a game starts** (`hook/src/child/mod.rs`, `sys/src/gameroot.rs`,
-  `app/src/backend/windows/tree.rs`): PeerParty works out the game's install folder (Steam
+- **Programs a game starts** (`crates/hooks/hook/src/child/mod.rs`, `crates/app/sys/src/gameroot.rs`,
+  `crates/app/app/src/backend/windows/tree.rs`): PeerParty works out the game's install folder (Steam
   library, Epic's manifests, the window's game folders, Unreal's layout, or the
   program's folder climbing out of build-named folders; never a drive's root, Windows,
   Program Files, the user's folder or a library's root) and passes it as
@@ -87,7 +87,7 @@ game.exe
   this PC's first player (its name, its saves). PeerParty puts the game in a job object (breakaway
   allowed, nothing killed on close) and waits for the last of its programs inside the
   folder, reporting that one's exit code.
-- **.bat / .cmd wrappers** (`app/src/backend/windows/wrapper.rs`): read, not run; the one program
+- **.bat / .cmd wrappers** (`crates/app/app/src/backend/windows/wrapper.rs`): read, not run; the one program
   line they start is the game, with the script's folder, variables and arguments.
 - **Epic's restart check**: `EOS_Platform_CheckForLauncherAndRestart` answers
   `EOS_NoChange` in a game PeerParty started, in every mode, so the game doesn't quit
@@ -95,18 +95,18 @@ game.exe
 - peerparty.exe stays running beside the game: it hands back the game's exit code and
   hosts the overlay.
 - A game whose program is an anti-cheat starter, or has an anti-cheat module beside
-  it, isn't started (PeerParty looks first: sys/src/anticheat.rs). A game in
+  it, isn't started (PeerParty looks first: `crates/app/sys/src/anticheat.rs`). A game in
   which EasyAntiCheat or BattlEye loads anyway is stopped as soon as that module
   loads, and, with the EOS layer on, one that starts an EOS Anti-Cheat session is stopped
   then.
 
 ## Hooking
 
-- **Module watch** (`hook/src/watch/mod.rs`): modules already mapped are walked from the
+- **Module watch** (`crates/hooks/hook/src/watch/mod.rs`): modules already mapped are walked from the
   PEB; later loads arrive through `LdrRegisterDllNotification`, before `LoadLibrary`
   returns to the game. A module is identified by its export names, not its file name
-  (`hook/src/watch/sdk.rs`).
-- **Swapping by name** (`hook/src/sys/swap.rs`): for each SDK, `GetProcAddress` on its
+  (`crates/hooks/hook/src/watch/sdk.rs`).
+- **Swapping by name** (`crates/hooks/hook/src/sys/swap.rs`): for each SDK, `GetProcAddress` on its
   module returns PeerParty's function (this covers .NET and IL2CPP P/Invoke, Mono and
   manual lookups), and the game modules' static imports of it are rewritten. By default
   the `GetProcAddress` slots of the game's own modules' import tables are pointed at
@@ -131,14 +131,14 @@ game.exe
   interface headers (`tools/steam_vtables.py`, `tools/galaxy_vtables.py`) and carry
   method names and slot order only, no header text; a version without a known layout is
   handed out unwrapped.
-- **Host lookups** (`hook/src/net/dns.rs`): `getaddrinfo`, `GetAddrInfoW/ExA/ExW`,
+- **Host lookups** (`crates/hooks/hook/src/net/dns.rs`): `getaddrinfo`, `GetAddrInfoW/ExA/ExW`,
   `gethostbyname`, `DnsQuery_A/W` and `DnsQueryEx` are hooked in the game. Hosts
   PeerParty stands in for resolve to a loopback address of the game's own process
   (127.80.x.y, the next free one if another process has it) or to the LAN copy that
   hosts a service; a DnsQuery gets an A record dnsapi itself made (no AAAA). Everything
   else resolves normally.
 
-## The LAN core (`core/`)
+## The LAN core (`crates/core/core/`)
 
 Every front end maps onto the same primitives, so the networking is written once and
 has no game or SDK code in it.
@@ -155,15 +155,15 @@ has no game or SDK code in it.
   so two copies of one game on one PC are two players (slots are held per game: the
   player is the same player in two different games at once, and the overlay tells a
   copy on a later slot that it is another player). A slot is an Ed25519 key, and the player's id
-  is 128 bits of its hash (`core/src/id.rs`): every way of connecting (the mesh's hello
+  is 128 bits of its hash (`crates/core/core/src/id.rs`): every way of connecting (the mesh's hello
   on the LAN and inside a tunnel, a room's and a public session's handshake) has the key
   sign for the connection, so an id can't be used by anyone but its player. The first copy of a Steam game is shown a
   SteamID of its own for this PC unless Valve's Steam client runs it (saves keyed by
   SteamID start, when the new id has none, from a copy of the save of an earlier
   PeerParty id kept in `slot-N.previous`, else the newest neighbouring PeerParty save,
-  else steam_api's; `hook_saves/src/saves/mod.rs`); a later copy gets a LAN one. Its saves are
+  else steam_api's; `crates/hooks/hook_saves/src/saves/mod.rs`); a later copy gets a LAN one. Its saves are
   its own (**Players' saves**, below).
-- **Players' saves** (`protocol/src/saves.rs`, `hook_saves/src/saves/`, `scan/src/saves/`).
+- **Players' saves** (`crates/core/protocol/src/saves.rs`, `crates/hooks/hook_saves/src/saves/`, `crates/app/scan/src/saves/`).
   Player 1 keeps the real folders, registry and Steam Cloud. Players 2–16 each have a
   folder of their own, `%LOCALAPPDATA%\peerparty\saves\<game>-<hash>\player-N`, and the
   hook sends their game there from its first file call (PeerParty says which player a
@@ -182,20 +182,20 @@ has no game or SDK code in it.
   `HKCU\Software\<vendor>` keys (Unity's PlayerPrefs) are under
   `HKCU\Software\PeerParty\Saves\<game>\pN`, except a key only read that player 1's game
   never writes (an installer's), which reads through. `ISteamRemoteStorage` is answered
-  from the player's `steam-remote` folder (`hook_steam/src/steam/remote.rs`). Player 1's copy
+  from the player's `steam-remote` folder (`crates/hooks/hook_steam/src/steam/remote.rs`). Player 1's copy
   notes where its game writes (`discovered.txt`); PeerParty's save manager uses that
   to copy, swap, reset and restore any player's saves (ids in names renamed to the other
   player's, the replaced saves backed up first, five backups kept), and copies player
   1's to a new player before the game starts when asked ("Start new players from Player
   1's saves", `--copy-saves`); a game folder it doesn't know yet the hook copies the
   first time the game uses it. `PEERPARTY_SEPARATE_SAVES=0` shares player 1's.
-- **Discovery** (`core/src/mesh/mod.rs`): UDP broadcast beacons carrying the game key (the
+- **Discovery** (`crates/core/core/src/mesh/mod.rs`): UDP broadcast beacons carrying the game key (the
   exe's name, or `PEERPARTY_GAME`), plus a peer board under `%LOCALAPPDATA%\peerparty\
   peers` so copies on one PC find each other with no network at all. Extra beacon
   targets (`PEERPARTY_PEERS`) cover VPNs and networks broadcast doesn't cross.
 - **Mesh.** One TCP connection per peer for reliable data, with keepalive and a capped
   send queue, plus a UDP socket for unreliable data once the peer answers a UDP probe.
-- **Dropped connections** (`core/src/link.rs`): a peer whose connection drops keeps its
+- **Dropped connections** (`crates/core/core/src/link.rs`): a peer whose connection drops keeps its
   place for 10 s: it stays in its lobbies and channels, and what is sent to it is kept.
   Each reliable message of a peer's session carries its number, and each side keeps
   what the other hasn't acknowledged (up to 4 MiB). The receiver goes by the numbers: a
@@ -211,7 +211,7 @@ has no game or SDK code in it.
   blocks a player says goodbye and leaves at once. Before this, a break between a lobby
   member and the owner split the lobby: the member promoted a new owner, the owner
   dropped the member.
-- **Connections through another player** (`core/src/lan/relay.rs`): when only the link
+- **Connections through another player** (`crates/core/core/src/lan/relay.rs`): when only the link
   between two players breaks (a member and its lobby's owner) while both still reach a
   third in a lobby with them, their meshes connect again through that player. The two
   ends trade X25519 halves, each signed with its player's key, and seal every chunk with
@@ -226,7 +226,7 @@ has no game or SDK code in it.
   question on to the owner; if the owner answers, only that member's link broke and it
   is out of the lobby (the owner has dropped it), else the election goes ahead 3 s later
   than it used to.
-- **Lobbies** (`core/src/lobby.rs`, `core/src/lan/mod.rs`): owned by their creator's copy,
+- **Lobbies** (`crates/core/core/src/lobby.rs`, `crates/core/core/src/lan/mod.rs`): owned by their creator's copy,
   changes sent as snapshots, the owner handed over when it leaves. A join can carry a
   secret (a lobby's password) that the owner's front end checks, so what only the owner
   may decide isn't left to the joiner's copy. Searches run on every
@@ -247,12 +247,12 @@ has no game or SDK code in it.
   auto-accept is on, or the overlay is off (nothing could answer it there; a public
   player's still waits), and is then delivered through whichever SDK event the game
   listens for.
-- **Wire protocol** (`core/src/wire.rs`): versioned messages; anything from an untrusted
+- **Wire protocol** (`crates/core/core/src/wire.rs`): versioned messages; anything from an untrusted
   peer is size-, rate- and count-bounded before use.
 
 ## Front ends
 
-### Steamworks (`hook/src/steam*.rs`)
+### Steamworks (`crates/hooks/hook_steam/src/steam/`)
 
 - In a game started through PeerParty, `SteamInternal_CreateInterface`, `SteamInternal_FindOrCreateUserInterface`,
   `SteamInternal_FindOrCreateGameServerInterface` and the old `SteamFriends()`-style
@@ -285,8 +285,8 @@ has no game or SDK code in it.
   them from ISteamUtils's stand-in.
 - Not carried: anything that needs Valve's relay network (Valve-hosted dedicated
   servers, FakeIP).
-- **A SteamID of its own for each PC** (`steamlan.rs` `my_steam_id`, `steamown.rs`,
-  `saves.rs`). A steam_api that gives every player the same SteamID (one account set up
+- **A SteamID of its own for each PC** (`crates/hooks/hook_steam/src/steam/lan/mod.rs` `my_steam_id`, `crates/hooks/hook_steam/src/steam/own.rs`,
+  `crates/hooks/hook_saves/src/saves/mod.rs`). A steam_api that gives every player the same SteamID (one account set up
   the same way on every PC) would have each game take the other player for itself (no
   lobby owner to join, packets looped back), and games also use their own SteamID or
   account id in ways PeerParty can't see (seating players by it). So the first copy's
@@ -297,7 +297,7 @@ has no game or SDK code in it.
   account id. `PEERPARTY_MODE_STEAMID` (PeerParty's "Steam player ID", global or per
   game): `auto` (default) does this unless Valve's steamclient (one with a steam.exe
   beside it) is in the game, `lan` always, `official` never.
-  - **One SteamID for the game** (`steamown.rs`). steam_api still knows the player by
+  - **One SteamID for the game** (`crates/hooks/hook_steam/src/steam/own.rs`). steam_api still knows the player by
     its own SteamID, so what crosses between them is mapped: SteamIDs PeerParty passes
     on (the friends functions) and the flat functions that take one (`ISteamUserStats`'
     per-user stats, achievements and leaderboard entries for users, `ISteamUGC`'s
@@ -312,7 +312,7 @@ has no game or SDK code in it.
     methods map the id and call the real object's (GetUserStat's two overloads, one slot
     each, are told apart as `GetUserStat~3@0` and `@1`). `PEERPARTY_SKIP=steamown` turns
     the mapping off.
-  - **Saves** (`saves.rs`). Saves a game keys by SteamID are new ones under the new id.
+  - **Saves** (`crates/hooks/hook_saves/src/saves/mod.rs`). Saves a game keys by SteamID are new ones under the new id.
     The first time the game touches a path holding the new SteamID, account id or hex
     SteamID as a path component or delimited file name token, the same path under
     steam_api's id is copied to it, once ever (only while nothing exists under the new
@@ -327,7 +327,7 @@ has no game or SDK code in it.
     in the registry isn't matched: that game starts afresh. Device paths (`\\.\...`, a
     named pipe), the temp folder and Steam's own folder for an account are never copied;
     under `userdata\<account>` only the game's own `<app id>` folder is.
-- **Clashing SteamIDs** (`hook_steam/src/steam/ids.rs`).
+- **Clashing SteamIDs** (`crates/hooks/hook_steam/src/steam/ids.rs`).
   With the game's SteamID kept (`official`, a game Steam runs, or a player on an older
   PeerParty), players who share one are told apart by how they see *each other*:
   - Each copy publishes the SteamID its game uses (`peerparty:steamid_game`) and the one
@@ -365,11 +365,11 @@ has no game or SDK code in it.
     lobby chat and lobby data in hex with every SteamID or account id found in them and
     its encoding, and what `GetLobbyMemberByIndex`/`GetLobbyOwner` answered (on change),
     to see how a game that still mixes players up names or orders them.
-  - Steam's Web API (`steam/web.rs`): `api.steampowered.com` resolves to the local
+  - Steam's Web API (`crates/hooks/hook_steam/src/steam/web.rs`): `api.steampowered.com` resolves to the local
     HTTPS service in Unity games whose Steam is PeerParty's. `ISteamWebAPIUtil/GetServerInfo`,
     which some games poll every few seconds to see Steam is up (and leave the match on
     the first miss), is answered there with the server time as Steam writes it; any
-    other request is passed on unchanged to the real host (`https/client.rs`
+    other request is passed on unchanged to the real host (`crates/hooks/hook/src/https/client.rs`
     `pass_on`), a 503 when it can't be reached. Not Unity: left alone, since a game
     with its own TLS roots wouldn't trust the certificate (`PEERPARTY_STEAM_WEB=1`
     overrides).
@@ -379,7 +379,7 @@ has no game or SDK code in it.
     when they publish ours or one another LAN player also publishes (two copies on one
     Xbox account), and logs an `XUID clash` line.
 
-### Epic Online Services (`hook_eos/src/eos/`)
+### Epic Online Services (`crates/hooks/hook_eos/src/eos/`)
 
 - EOS is a flat C API with versioned option structs. Option structs are read field by
   field behind `ApiVersion` cutoffs, so any SDK version works; output structs are written
@@ -394,10 +394,10 @@ has no game or SDK code in it.
 - Every other function that could see a PeerParty id fails fast by its shape (async:
   `EOS_NoConnection` on the next tick; notify: an id that never fires; copy:
   `EOS_NotFound`; counts: 0). `tools/eos_table.py` classifies every export from the SDK
-  headers into `hook_eos/src/eos/table.rs`. Ecom (ownership), Achievements, Stats and
+  headers into `crates/hooks/hook_eos/src/eos/table.rs`. Ecom (ownership), Achievements, Stats and
   Leaderboards are deliberately left that way.
 
-### PlayFab (`hook_playfab/src/playfab/party/mod.rs`, `party/`, `pfmp.rs`, `playfab/`)
+### PlayFab (`crates/hooks/hook_playfab/src/playfab/`)
 
 - **Party:** every `Party*` export of the game's Party DLL is PeerParty's; the real
   library never starts. A network is a LAN lobby, endpoints are its members, messages
@@ -433,7 +433,7 @@ has no game or SDK code in it.
   over a missing list can crash. PlayFab's C SDK (PlayFabCore) uses the same service
   through its own HTTP stack.
 
-### Discord Game SDK & Social SDK (`hook/src/discord.rs`, `hook_discord/`)
+### Discord Game SDK & Social SDK (`crates/hooks/hook/src/discord.rs`, `crates/hooks/hook_discord/`)
 
 - **Discord Game SDK** (`discord_game_sdk.dll`): `DiscordCreate` (SDK v2 and v3) hands
   out a stand-in `IDiscordCore` whose managers back the current user, relationships, rich
@@ -448,7 +448,7 @@ has no game or SDK code in it.
   friends/relationships, rich presence and activity invites, secret-based lobbies with
   metadata, lobby and direct messaging over LAN channels, and local voice call state.
 
-### GOG Galaxy (`hook/src/galaxy.rs`, `galaxy/`)
+### GOG Galaxy (`crates/hooks/hook/src/galaxy.rs`, `crates/hooks/hook_galaxy/`)
 
 - `galaxy::api::User()`, `Friends()`, `Matchmaking()`, `Networking()` and the listener
   registrar hand out stand-ins; `ProcessData()` runs PeerParty's listener calls after
@@ -461,7 +461,7 @@ has no game or SDK code in it.
   P2P, chat, stats and achievements on disk, storage and cloud saves on disk, tokens.
   IApps (DLC) stays with Galaxy. Game servers aren't carried.
 
-### Photon (`hook_photon/src/photon/`)
+### Photon (`crates/hooks/hook_photon/src/photon/`)
 
 - Photon Cloud's hosts resolve to one copy on the LAN, which runs Photon's name, master
   and game servers inside its game process (UDP, TCP and WebSocket). The first copy to
@@ -472,20 +472,20 @@ has no game or SDK code in it.
   is connected to the forwarder's local socket for that peer and port.
 - The protocol layer (ENet, GpBinary 1.6 and 1.8, the key exchange and payload
   encryption, the server handlers) is ported from Luxon and Luxon Server (BSD-3-Clause,
-  `hook_photon/src/photon/LICENSE-Luxon`). On top: Photon Chat, SQL lobby filters, inactive
+  `crates/hooks/hook_photon/src/photon/LICENSE-Luxon`). On top: Photon Chat, SQL lobby filters, inactive
   players and rejoin, Bolt's relay events, and stand-ins for Fusion's room plugin in
   Host, Server, Client and Shared modes.
 - Secure WebSockets (Realtime v5's default sign-in, `wss://ns.photonengine.io:443`, and
   the older 19093/19090/19091): a connection to the address a Photon lookup was given,
   on those ports, is sent to the local HTTPS server, whose certificate also names
   Photon's domains; the upgrade and the frames after it go on unchanged to the plain
-  WebSocket server (`wss.rs`). AuthOnce's expected protocol then picks the master
+  WebSocket server (`crates/hooks/hook_photon/src/photon/wss.rs`). AuthOnce's expected protocol then picks the master
   server address's protocol (UDP for Realtime v5's default settings).
 - Not carried: datagram encryption, server plugins and webhooks.
   The local server issues its own session tokens; a title's custom-authentication
   webhook isn't called, and every client is accepted.
 
-### Unity Gaming Services (`hook_ugs/src/ugs/`)
+### Unity Gaming Services (`crates/hooks/hook_ugs/src/ugs/`)
 
 - For games that ship Unity's Lobby, Relay or Multiplayer SDK: Authentication, Lobby
   (with Wire events over a WebSocket), Relay, Cloud Save and Remote Config are answered by
@@ -500,25 +500,25 @@ has no game or SDK code in it.
   A Bind must carry Unity Transport's HMAC with the key, and a copied Bind moves
   nothing. DTLS asks for a cookie before keeping anything for an address, and drops
   replayed records.
-- Vivox (`hook_voice/src/voice/vivox/mod.rs`): a game whose Unity sign-in is PeerParty's hands Vivox a
+- Vivox (`crates/hooks/hook_voice/src/voice/vivox/mod.rs`): a game whose Unity sign-in is PeerParty's hands Vivox a
   token its servers refuse, so the Vivox core SDK's C API (vivoxsdk.dll, under Unity's
   VivoxNative.dll) is answered instead, on the LAN voice rooms EOS and PlayFab Party use.
   The real SDK is never initialized. Players appear with the account URIs Unity's
   package builds, so the game's participant lists match its players; in positional
   channels each speaker is turned down by distance with the channel's fade model and
-  placed left or right of where the listener faces (voice.rs mixes in stereo; the far
+  placed left or right of where the listener faces (`crates/hooks/hook_voice/src/voice/mod.rs` mixes in stereo; the far
   side goes down to a quarter, never silent). Device lists and choices are Windows'
-  own endpoints (voice/endpoints.rs), shared with EOS and PlayFab Party: one choice
+  own endpoints (`crates/hooks/hook_voice/src/voice/endpoints.rs`), shared with EOS and PlayFab Party: one choice
   each way per process, as the SDKs have, and a device that goes away falls back to
   the communications default until it's back.
 - QoS and Matchmaker are left alone.
 
-### RallyHere (`hook_rallyhere/src/rallyhere/`)
+### RallyHere (`crates/hooks/hook_rallyhere/src/rallyhere/`)
 
 - For games whose sign-in, sessions and notifications use RallyHere's web API over HTTPS.
   Each title's API host comes from its configuration (`PEERPARTY_RALLYHERE_HOSTS` or the
   game's config.json), never from code, and lookups of those hosts resolve to the local HTTPS
-  service. The game's libcurl pins PeerParty's key for them (curl/tls.rs), so the certificate
+  service. The game's libcurl pins PeerParty's key for them (`crates/hooks/hook/src/curl/tls.rs`), so the certificate
   needs no names. The layer is on only when hosts are known.
 - Identity: sign-in always succeeds, whatever grant the game asks for, as this copy's player.
   The player's uuid derives from the LAN PeerId, so every copy computes the same one. Tokens
@@ -564,7 +564,7 @@ has no game or SDK code in it.
   the caller's ProductUserId, served by the EOS layer's LAN voice rooms). Matchmaking tickets
   and other voice are not carried.
 
-### Xbox Live (`hook_xboxlive/`, `hook/src/xboxlive.rs`)
+### Xbox Live (`crates/hooks/hook_xboxlive/`, `crates/hooks/hook/src/xboxlive.rs`)
 
 - For Microsoft Store (GDK) games: social, profile, presence, privacy, Multiplayer Session
   Directory (`sessiondirectory.xboxlive.com`, MPSD Contract 107 sessions, handles and
@@ -580,7 +580,7 @@ has no game or SDK code in it.
   chat through `PartyXboxLive.dll`. Offline or signed out, the LAN's answers stand
   alone. `PEERPARTY_XBL_REAL=0` turns it off.
 
-### Demonware (`hook_demonware/src/demonware/`)
+### Demonware (`crates/hooks/hook_demonware/src/demonware/`)
 
 - Activision's online service, statically linked into the game. Lookups of
   `*.demonware.net` resolve to PeerParty's own address in a game started through it.
@@ -600,7 +600,7 @@ has no game or SDK code in it.
   wire format only: an open-source community client was read for protocol facts, and
   none of its code is used.
 
-### EA Blaze / DirtySDK (`hook_blaze/src/blaze/`)
+### EA Blaze / DirtySDK (`crates/hooks/hook_blaze/src/blaze/`)
 
 - EA's multiplayer backend and DirtySDK networking stack. Lookups of Blaze Redirector,
   GOS/Blaze game server, DirtySDK QoS, and Demangler hosts (`gosredirector.ea.com`,
@@ -618,7 +618,7 @@ has no game or SDK code in it.
 - `PEERPARTY_BLAZE=0`, `PEERPARTY_MODE_BLAZE=official`, or `PEERPARTY_SKIP=blaze` turns it
   off; `PEERPARTY_BLAZE_TRACE=1` logs RPC traffic.
 
-### Ubisoft Connect / Quazal / Storm (`hook_ubisoft/src/ubisoft/`)
+### Ubisoft Connect / Quazal / Storm (`crates/hooks/hook_ubisoft/src/ubisoft/`)
 
 - Ubisoft multiplayer services, Quazal / Rendez-Vous (PRUDP V0/V1 + RMC + DDL), and Storm
   NAT/P2P helpers. Lookups of Ubisoft multiplayer, OnlineConfigService, Quazal, and Storm
@@ -644,7 +644,7 @@ has no game or SDK code in it.
   no relation to the Agora RTC voice SDK): a sign-in on TCP 3081 and the lobby on TCP 3105, both
   on this copy's loopback address. Matches are shared through LAN presence, private ones never,
   without the host's addresses. The game checks that Ubisoft signed the sign-in's certificate;
-  `hook/src/ubisoft/agora_trust.rs` has that check, in memory, take PeerParty's certificate and
+  `crates/hooks/hook/src/ubisoft/agora_trust.rs` has that check, in memory, take PeerParty's certificate and
   no other. Leaderboards are empty.
 - Store, purchase, checkout, wallet, and subscription routes strictly return `403 Forbidden`,
   and entitlement, inventory, ownership, reward, and unlock routes return empty lists
@@ -652,7 +652,7 @@ has no game or SDK code in it.
 - `PEERPARTY_UBISOFT=0`, `PEERPARTY_MODE_UBISOFT=official`, or `PEERPARTY_SKIP=ubisoft`
   turns it off; `PEERPARTY_UBISOFT_TRACE=1` logs HTTP and RMC traffic.
 
-### GameSpy (`hook_gamespy/src/gamespy/`)
+### GameSpy (`crates/hooks/hook_gamespy/src/gamespy/`)
 
 - Classic GameSpy multiplayer services (QR2/QR1, Master Server Browser V2 `enctypex` and
   V1, GPCM presence & buddies, GPSP search, GameStats, NAT Negotiation, and MOTD/Sake
@@ -673,7 +673,7 @@ has no game or SDK code in it.
 - `PEERPARTY_GAMESPY=0`, `PEERPARTY_MODE_GAMESPY=official`, or `PEERPARTY_SKIP=gamespy`
   turns it off; `PEERPARTY_GAMESPY_TRACE=1` enables verbose protocol tracing.
 
-### Gearbox SHiFT (`hook_shift/src/shift/`)
+### Gearbox SHiFT (`crates/hooks/hook_shift/src/shift/`)
 
 - Local stand-in for Gearbox Software's SHiFT / Spark online services
   (`*.services.gearboxsoftware.com`, `*.services.gearbox.com`). Lookups resolve to the
@@ -690,7 +690,7 @@ has no game or SDK code in it.
 - `PEERPARTY_SHIFT=0`, `PEERPARTY_SKIP=shift`, or `PEERPARTY_MODE_SHIFT=official` leaves
   the game on official servers; `PEERPARTY_SHIFT_TRACE=1` logs redacted payloads.
 
-### Nakama (`hook_nakama/src/nakama/`)
+### Nakama (`crates/hooks/hook_nakama/src/nakama/`)
 
 - Local stand-in for Nakama (Heroic Labs) REST API (`/v2/...`, `/healthcheck`) and
   Realtime WebSocket (`/ws`) across `*.heroiclabs.com`, `*.nakamacloud.io`, and custom
@@ -702,7 +702,7 @@ has no game or SDK code in it.
   endpoints are strictly refused (`LEGAL.md`).
 - `PEERPARTY_SKIP=nakama` or `PEERPARTY_MODE_NAKAMA=official` turns it off.
 
-### AccelByte Gaming Services (`hook_accelbyte/src/accelbyte/`)
+### AccelByte Gaming Services (`crates/hooks/hook_accelbyte/src/accelbyte/`)
 
 - Local stand-in for AccelByte Gaming Services (AGS) REST APIs and Lobby WebSocket
   (`/lobby/`) across `*.accelbyte.io` (including prod/dev/stage `gamingservices`
@@ -716,7 +716,7 @@ has no game or SDK code in it.
   are strictly refused (`LEGAL.md`).
 - `PEERPARTY_SKIP=accelbyte` or `PEERPARTY_MODE_ACCELBYTE=official` turns it off.
 
-### Prism Ray Online Services / PROS (`hook_pros/src/pros/`)
+### Prism Ray Online Services / PROS (`crates/hooks/hook_pros/src/pros/`)
 
 - Local stand-in for PROS / Hydra 5 gRPC-over-HTTP/TLS services across `*.prismray.io`,
   `*.hydrapi.net`, and custom configured hosts on the local HTTPS/WSS server plus the
@@ -729,7 +729,7 @@ has no game or SDK code in it.
 - Entitlement and economy endpoints are strictly refused (`LEGAL.md`).
 - `PEERPARTY_SKIP=pros` or `PEERPARTY_MODE_PROS=official` turns it off.
 
-### coherence (`hook_coherence/src/coherence/`)
+### coherence (`crates/hooks/hook_coherence/src/coherence/`)
 
 - Local stand-in for coherence 2.x Cloud REST + WebSocket (`/.well-known/coherence`,
   `/v1/play/...`, `wss://.../v1/play/ws`) across `coherence.io`, `*.coherence.io`, and
@@ -742,7 +742,7 @@ has no game or SDK code in it.
 - Billing, store, and entitlement endpoints are refused (`LEGAL.md`).
 - `PEERPARTY_SKIP=coherence` or `PEERPARTY_MODE_COHERENCE=official` turns it off.
 
-### LootLocker (`hook_lootlocker/src/lootlocker/`)
+### LootLocker (`crates/hooks/hook_lootlocker/src/lootlocker/`)
 
 - Local stand-in for the LootLocker Game API across `lootlocker.io`, `*.lootlocker.io`,
   `lootlocker.com`, `*.lootlocker.com`, and custom configured hosts on the local HTTPS
@@ -754,7 +754,7 @@ has no game or SDK code in it.
   server/admin endpoints are strictly refused with `403` (`LEGAL.md`).
 - `PEERPARTY_SKIP=lootlocker` or `PEERPARTY_MODE_LOOTLOCKER=official` turns it off.
 
-### Beamable (`hook_beamable/src/beamable/`)
+### Beamable (`crates/hooks/hook_beamable/src/beamable/`)
 
 - Local stand-in for Beamable Cloud REST + Notifications WebSocket (`wss://<host>/connect`)
   across `beamable.com`, `*.beamable.com`, and custom configured hosts on the local
@@ -766,7 +766,7 @@ has no game or SDK code in it.
 - Commerce, payment, store, purchase, and entitlement endpoints are refused (`LEGAL.md`).
 - `PEERPARTY_SKIP=beamable` or `PEERPARTY_MODE_BEAMABLE=official` turns it off.
 
-### Normcore (`hook_normcore/src/normcore/`)
+### Normcore (`crates/hooks/hook_normcore/src/normcore/`)
 
 - Local stand-in for Normcore Matcher traffic across `normcore.io`, `*.normcore.io`,
   and custom configured hosts on the local HTTPS/WSS server and Normcore's default
@@ -780,7 +780,7 @@ has no game or SDK code in it.
   (`LEGAL.md`).
 - `PEERPARTY_SKIP=normcore` or `PEERPARTY_MODE_NORMCORE=official` turns it off.
 
-### Colyseus (`hook_colyseus/src/colyseus/`)
+### Colyseus (`crates/hooks/hook_colyseus/src/colyseus/`)
 
 - Local stand-in for Colyseus Cloud/Tunnel HTTP matchmaking (`/matchmake/*`) and
   upgraded TLS WebSocket room connections
@@ -793,7 +793,7 @@ has no game or SDK code in it.
   `403` (`LEGAL.md`).
 - `PEERPARTY_SKIP=colyseus` or `PEERPARTY_MODE_COLYSEUS=official` turns it off.
 
-### Pragma Engine (`hook_pragma/src/pragma/`)
+### Pragma Engine (`crates/hooks/hook_pragma/src/pragma/`)
 
 - Local stand-in for Pragma Engine HTTP JSON-RPC (`POST /v1/rpc`), WebSocket JSON-RPC
   (`GET /v1/ws`, `GET /v1/rpc`), backend bootstrap (`GET /v1/info`), login queue
@@ -808,7 +808,7 @@ has no game or SDK code in it.
   (`LEGAL.md`).
 - `PEERPARTY_SKIP=pragma` or `PEERPARTY_MODE_PRAGMA=official` turns it off.
 
-### brainCloud (`hook_braincloud/src/braincloud/`)
+### brainCloud (`crates/hooks/hook_braincloud/src/braincloud/`)
 
 - Local stand-in for brainCloud batched JSON dispatch (`/dispatcherv2`) and RTT WebSocket
   connections across `braincloudservers.com`, `*.braincloudservers.com`, and custom
@@ -821,7 +821,7 @@ has no game or SDK code in it.
   entitlement-grant services and paths are refused (`LEGAL.md`).
 - `PEERPARTY_SKIP=braincloud` or `PEERPARTY_MODE_BRAINCLOUD=official` turns it off.
 
-### WB Games Hydra (`hook_hydra/src/hydra/`)
+### WB Games Hydra (`crates/hooks/hook_hydra/src/hydra/`)
 
 - Local stand-in for WB Games Hydra HTTPS/HTTP REST endpoints (`POST /access`,
   `/sessions/auth/*`, `/accounts/*`, `/profiles/*`, `/objects/*`, `/friends/*`,
@@ -835,7 +835,7 @@ has no game or SDK code in it.
 - Commerce and store endpoints return `503` (`LEGAL.md`).
 - `PEERPARTY_SKIP=hydra` or `PEERPARTY_MODE_HYDRA=official` turns it off.
 
-### Bethesda.net (`hook/src/bethesda/`)
+### Bethesda.net (`crates/hooks/hook/src/bethesda/`)
 
 - Local stand-in for Bethesda.net HTTPS/HTTP REST endpoints and notification WebSocket
   upgrades across `bethesda.net` and `*.bethesda.net` (`api.bethesda.net`,
@@ -850,7 +850,7 @@ has no game or SDK code in it.
 
 ## Trust for the local HTTPS service
 
-The local service (`hook_playfab/src/playfab/api.rs`, `tls.rs`) uses a self-signed certificate
+The local service (`crates/hooks/hook_playfab/src/playfab/api.rs`, `tls.rs`) uses a self-signed certificate
 made with Windows' own crypto. It is trusted **inside the game process only**:
 
 - crypt32's `CertGetCertificateChain` is hooked in the game, and only for that
@@ -858,10 +858,10 @@ made with Windows' own crypto. It is trusted **inside the game process only**:
 - for clients that read the ROOT store and verify themselves (UnityTls on MbedTLS), the
   ROOT store the game opens comes back as a collection with PeerParty's certificate
   added in memory;
-- GDK games' own pin check (`XNetworkingVerifyServerCertificate`, `hook_xboxlive/src/xboxlive/ui.rs`)
+- GDK games' own pin check (`XNetworkingVerifyServerCertificate`, `crates/hooks/hook_xboxlive/src/xboxlive/ui.rs`)
   passes for that certificate only;
 - a libcurl with its own TLS (a libcurl DLL, or one linked into the game and found by
-  the patterns in the player's per-module hooks files, `hook/src/curl/`) is told, for a request to a host whose
+  the patterns in the player's per-module hooks files, `crates/hooks/hook/src/curl/`) is told, for a request to a host whose
   lookup comes to the local server only, to pin that certificate's public key
   (`CURLOPT_PINNEDPUBLICKEY`) with its chain and name checks off: curl aborts before
   sending anything when the key differs. Its other requests keep the game's settings,
@@ -871,32 +871,32 @@ Every other certificate chain, and every other server's pin check, goes to Windo
 the runtime unchanged. Nothing is written to any Windows certificate store, and no other
 process is affected.
 
-## Official servers per service (`hook/src/config/modes.rs`)
+## Official servers per service (`crates/hooks/hook/src/config/modes.rs`)
 
 `PEERPARTY_MODE_<SDK>` = `lan`, `official` or `auto` for Photon, UGS, EOS, PlayFab, RallyHere,
 Steam and Galaxy. Official leaves that layer out entirely, so the game reaches the real service.
 Auto checks once per run whether the service answers (or, for Steam and Galaxy, whether
 the client runs) and picks official if so, else LAN. Every service is LAN until the player
-changes it (PeerParty's defaults, `rt/src/store/options.rs` `sdk_modes`): with auto,
+changes it (PeerParty's defaults, `crates/app/rt/src/store/options.rs` `sdk_modes`): with auto,
 the same game could end up on either side from one run to the next, and its rooms on
 official servers are out of the overlay's invites. RallyHere's `auto` is LAN (it doesn't
 probe the service, which has a host per title).
 
-## Internet play (`core/src/inet/`)
+## Internet play (`crates/core/core/src/inet/`)
 
 Room codes and public sessions carry the same mesh over the internet: discovery on the
 public BitTorrent DHT, UDP hole punching, router port mapping, and an encrypted tunnel.
 An internet peer is one more peer in the mesh, so every front end works unchanged.
 Internet peers' addresses never reach the game, the overlay, names or logs; games see
 stand-in addresses in 198.18.0.0/15, and typed-IP traffic to those is forwarded through
-the tunnel (`core/src/fwd/mod.rs`, `hook/src/net/ipfwd/mod.rs`). docs/internet-dht.md and
+the tunnel (`crates/core/core/src/fwd/mod.rs`, `crates/hooks/hook/src/net/ipfwd/mod.rs`). docs/internet-dht.md and
 docs/public-sessions.md have the details.
 
 When a peer is reachable more than one way, the best path wins (LAN, then room, then
 public). A peer that appears on the LAN mid-game moves to it without leaving: the old
 connection is drained before the new one delivers, so nothing is lost or reordered.
 
-## The overlay (`host/src/`, `hook_video/src/video/`, `hook_input/src/input/`)
+## The overlay (`crates/app/host/src/`, `crates/hooks/hook_video/src/video/`, `crates/hooks/hook_input/src/input/`)
 
 - peerparty.exe draws the overlay: egui rendered by a small software rasterizer into a
   canvas, shown in a layered topmost window that never takes focus, or handed to the
@@ -913,25 +913,26 @@ connection is drained before the new one delivers, so nothing is lost or reorder
 - The game's own overlay calls (Steam's `ActivateGameOverlay*`, `EOS_UI_*`, Galaxy's
   invite dialog, the Xbox invite screens) open the matching overlay page, and games hear
   it open and close as their store's overlay.
-- Its pages (`overlay/src/lib.rs`) are for what can be done in the game now: Players (each
+- Its pages (`crates/app/overlay/src/lib.rs`) are for what can be done in the game now: Players (each
   player once, invites on the sender's row, the same A / X / Y buttons on every row),
   Network, and in a split-screen session Split screen first. How it looks and what
   opens it are PeerParty's settings: the session host looks at ui.json about once a
   second and takes the overlay's settings and auto-accept that changed there
   (`reload_prefs`), so a `--set` for the run stays until that setting is changed.
 
-## Split screen (`host/src/`, `hook_video/src/video/`, `hook_input/src/input/`, `hook_saves/src/saves/`)
+## Split screen (`crates/app/host/src/`, `crates/hooks/hook_video/src/video/`, `crates/hooks/hook_input/src/input/`, `crates/hooks/hook_saves/src/saves/`)
 
-A split-screen session is one peerparty.exe (the session host, `host/src/lib.rs`) running two
+A split-screen session is one peerparty.exe (the session host, `crates/app/host/src/lib.rs`) running two
 to sixteen copies of the game, each a normal PeerParty copy with its own identity, that
 meet over the LAN core as copies on separate PCs would. The host owns the session's
 output windows (one per active monitor), the controllers, the keyboard and mouse, and the
 layout. Both Windows (Direct3D 11 GPU compositor) and Linux / SteamOS (X11 + Vulkan
 compositor with automatic Proton/SLR launch) share the same session host and protocol.
 
-- **Unified GPU shell & per-monitor compositor** (`ui/shell_win.rs`, `shell_ui/src/lib.rs`,
-  `perf/src/lib.rs`, `compositor.rs`, `gpu.rs`, `gpu_egui.rs`, `x11.rs`, `vkblit.rs`). On
-  Windows, PeerParty's own window runs natively on Win32 + Direct3D 11 (`gpu_egui.rs`)
+- **Unified GPU shell & per-monitor compositor** (`crates/app/app/src/ui/shell_win/`, `crates/app/shell_ui/src/lib.rs`,
+  `crates/app/perf/src/lib.rs`, `crates/app/gfx/src/gpu/mod.rs`, `crates/app/gfx/src/gpu_egui.rs`,
+  `crates/app/display/src/x11/mod.rs`, `crates/app/gfx/src/vkblit/mod.rs`). On
+  Windows, PeerParty's own window runs natively on Win32 + Direct3D 11 (`crates/app/gfx/src/gpu_egui.rs`)
   with a single top-tab shell out-of-game and in-game; launching split screen evicts
   decoded library cover art (`forget_all_images`) and runs `SessionHost` in-process. Each
   active monitor gets its own borderless output window and independent GPU thread so
@@ -948,12 +949,12 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   graphics adapter, handle duplication, or device failure) or when the user explicitly
   picks `PEERPARTY_COMPOSITOR=dwm`; panes waiting for their first GPU frame stay in the
   starting state instead of registering temporary thumbnails. On Linux / SteamOS, each output
-  opens a Wayland or X11 borderless window placed via `libXrandr` (`backend/linux/display.rs`)
+  opens a Wayland or X11 borderless window placed via `libXrandr` (`crates/app/display/src/x11/mod.rs`)
   and presents zero-copy DMA-BUF frames (or shared CPU pixel frames as fallback) through
-  Vulkan (`vkblit.rs`) with UV cropping, rotation, stage zoom, Z-order sorting, and
+  Vulkan (`crates/app/gfx/src/vkblit/mod.rs`) with UV cropping, rotation, stage zoom, Z-order sorting, and
   alpha-composited Unified Shell overlays.
-- **Frames** (`protocol/src/frame_ring.rs`, `vk_proto/src/dmabuf.rs`, `hook_video/src/video/capture/mod.rs`,
-  `vk_layer/`, `gfx/src/dmabuf.rs`, `sys/src/linux_vk_layer.rs`). At each
+- **Frames** (`crates/core/protocol/src/frame_ring.rs`, `crates/core/vk_proto/src/dmabuf.rs`, `crates/hooks/hook_video/src/video/capture/mod.rs`,
+  `crates/core/vk_layer/`, `crates/app/gfx/src/dmabuf.rs`, `crates/app/sys/src/linux_vk_layer.rs`). At each
   present, after the overlay is drawn, the hook copies the back buffer on the GPU into
   one of three shared textures and publishes the slot in a small shared-memory ring.
   Two shared fences do the waiting, both on the GPU: the window waits on the hook's
@@ -966,8 +967,8 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   a Vulkan game does).
   - **Linux / SteamOS zero-copy DMA-BUF sharing**: For Vulkan and DXVK/VKD3D-Proton games
     on Linux / SteamOS, PeerParty bundles a native Vulkan implicit capture layer
-    (`libpeerparty_vk_layer.so`, built from `vk_layer/` into `PeerParty.AppDir/usr/lib/`).
-    Before launching split-screen slots, `backend/linux/vk_layer.rs` atomically stages the
+    (`libpeerparty_vk_layer.so`, built from `crates/core/vk_layer/` into `PeerParty.AppDir/usr/lib/`).
+    Before launching split-screen slots, `crates/app/sys/src/linux_vk_layer.rs` atomically stages the
     `.so` (`0o755`) and a generated `VkLayer_peerparty_capture.json` manifest into
     `<data_dir>/vk_layer/` (`~/.local/share/peerparty/vk_layer/`), outside the AppImage
     `/tmp/.mount_*` FUSE mount that SteamOS's `pressure-vessel` container hides, and also
@@ -988,7 +989,7 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
     If the layer `.so` is absent, staging fails, the game does not use Vulkan, or DMA-BUF
     import fails, every stage fails open to the CPU SHM `PixelFrames` path; setting
     `PEERPARTY_COMPOSITOR=pixels` forces the CPU SHM path explicitly on either OS.
-- **Frame pacing** (`protocol/src/frame_ring.rs`, `gfx/src/gpu/mod.rs`, `hook_video/src/video/capture/mod.rs`).
+- **Frame pacing** (`crates/core/protocol/src/frame_ring.rs`, `crates/app/gfx/src/gpu/mod.rs`, `crates/hooks/hook_video/src/video/capture/mod.rs`).
   With **Sync games to screen** on (the default; `--no-sync` or Layout Studio turns it off),
   each copy's ring header carries `FLAG_SYNC_WANTED` and `FLAG_COMPOSITOR_LIVE` alongside a
   per-copy auto-reset pace event. On DXGI, the hook passes sync interval 0 to the hidden
@@ -1004,8 +1005,8 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   is zoomed (`FLAG_HIDDEN`) throttle to 20 FPS so LAN simulation stays alive while freeing
   the GPU for the zoomed player. The compositor clears `FLAG_COMPOSITOR_LIVE` and wakes
   waiting copies whenever a pane is hidden, minimized, occluded or stopping, so a copy never stalls.
-- **Performance & resource sharing** (`hook_video/src/video/vram.rs`, `hook/src/cpu.rs`,
-  `sys/src/win_cpu.rs`, `gfx/src/gpu/mod.rs`).
+- **Performance & resource sharing** (`crates/hooks/hook_video/src/video/vram.rs`, `crates/hooks/hook/src/cpu.rs`,
+  `crates/app/sys/src/win_cpu.rs`, `crates/app/gfx/src/gpu/mod.rs`).
   - **VRAM budget fair-share** (`PEERPARTY_VRAM_SHARE`, on by default; `--no-vram-budget`
     turns it off): clamps `IDXGIAdapter3::QueryVideoMemoryInfo` (D3D11/12) and Vulkan's
     `VK_EXT_memory_budget` device-local heaps to `min(real_budget, 85% * physical / N)`
@@ -1021,22 +1022,22 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
     CPUs) or Linux `sched_setaffinity` masks and scales reported logical core counts
     (`GetSystemInfo`, `GetNativeSystemInfo`, `GetActiveProcessorCount`) so N copies don't
     oversubscribe worker threads.
-- **The pane is the game's screen** (`hook/src/window.rs`). Each copy is told its pane:
+- **The pane is the game's screen** (`crates/hooks/hook/src/window.rs`). Each copy is told its pane:
   its window, display modes and screen size read as the pane's (or the aspect Layout
   Studio set), so the game renders at the pane's own size. A zoomed pane is told the
   whole window. DXGI's display mode list holds only the pane's size (at each refresh
   rate), and its closest mode to any asked for is the pane's, so a game in exclusive
   fullscreen whose saved resolution is another layout's, or a low one it fell back to,
-  still takes the pane's (`hook_video/src/video/fullscreen/mod.rs`). Such a game sizes its frames
+  still takes the pane's (`crates/hooks/hook_video/src/video/fullscreen/mod.rs`). Such a game sizes its frames
   from the mode it set, not its window: when its pane is resized it's sent
   `WM_DISPLAYCHANGE` at the new size, as a real mode change would. A game's saved resolution reads as the pane's too: Unity's registry
-  values (`hook/src/screen_prefs.rs`), and Unreal's `GameUserSettings.ini`, read as a
+  values (`crates/hooks/hook/src/screen_prefs.rs`), and Unreal's `GameUserSettings.ini`, read as a
   fullscreen window at the pane's size, since in exclusive fullscreen Unreal doesn't
-  follow its window when the pane is resized (`hook_saves/src/saves/screen_ini.rs`; what the
+  follow its window when the pane is resized (`crates/hooks/hook_saves/src/saves/screen_ini.rs`; what the
   game saves goes back to its file with the single-window values kept), and an
   engine's `Settings\options.txt`, whose `resolution` reads as
   the pane's with the window mode left as the player set it. Any other game is learned
-  from (`hook_saves/src/saves/screen_learn.rs`): in a pane, each time its frames come out at a
+  from (`crates/hooks/hook_saves/src/saves/screen_learn.rs`): in a pane, each time its frames come out at a
   new size (640x480 or more), the text settings files it read in its first 3 minutes and the
   size-named DWORDs it read from the registry are searched for exactly that width and
   height, as a width/height pair of keys or a resolution-like key holding the two
@@ -1061,10 +1062,10 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   at a size of its own (neither its window's nor the pane's), and for a borderless or
   fullscreen window drawn at another resolution than its window (any graphics API) once
   that has lasted 2.5 s, so a game that follows its window's size isn't held to its old
-  one (`hook_video/src/video/fullscreen/mod.rs`). The size a game asks for is never changed under
+  one (`crates/hooks/hook_video/src/video/fullscreen/mod.rs`). The size a game asks for is never changed under
   it (its depth buffers, viewports and interface are made at that size); it's scaled
   into the pane. Each of these ways can be turned off on its own to find which a game
-  needs: `PEERPARTY_SCREEN_OFF` (protocol/src/catalog.rs `SCREEN_METHODS`). A graphics
+  needs: `PEERPARTY_SCREEN_OFF` (`crates/core/protocol/src/catalog.rs` `SCREEN_METHODS`). A graphics
   driver in the game (a module from Windows' driver store) is told the real screen: told
   the pane's, an OpenGL driver finds the borderless window covering "the monitor" and
   takes the display for it as fullscreen. Minimizing the session's window leaves every
@@ -1072,7 +1073,7 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   changes the display mode, pane or not. The copy keeps
   reading as the window in front (`GetForegroundWindow`,
   `GetFocus` and focus-loss messages) while another pane has the keyboard and mouse.
-- **Input** (`protocol/src/input_shm/mod.rs`, `input/src/input_hub/mod.rs`, `hook_input/src/input/`). The
+- **Input** (`crates/core/protocol/src/input_shm/mod.rs`, `crates/app/input/src/input_hub/mod.rs`, `crates/hooks/hook_input/src/input/`). The
   host reads every controller, the keyboard and the mouse, and writes each copy's share
   into that copy's 256-byte shared-memory block. The hook answers XInput, DirectInput,
   HID, Raw Input, Windows.Gaming.Input and GameInput from it, so a pane sees its own
@@ -1091,8 +1092,8 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   A game that reads the keyboard and mouse in hooks of its own (`WH_KEYBOARD`,
   `WH_MOUSE`), which Windows runs only for the devices' own input and never for the
   messages the session posts, has them called with each key and mouse message its pane is
-  forwarded (`hook_window/src/msghook.rs`).
-- **Players' saves** (`hook_saves/src/saves/`, `scan/src/saves/`). Player 1's copy uses
+  forwarded (`crates/hooks/hook_window/src/msghook.rs`).
+- **Players' saves** (`crates/hooks/hook_saves/src/saves/`, `crates/app/scan/src/saves/`). Player 1's copy uses
   the game's own saves, untouched and the same ones it has when played alone. In players
   2–16's copies, the file calls for a save folder (Windows' data folders, Documents,
   Saved Games, Steam's userdata, or Proton/Wine `drive_c/users/` folders on Linux) go to
@@ -1101,11 +1102,11 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   so the game's files are never written. Keys under `HKCU\Software\<vendor>` go to
   `HKCU\Software\PeerParty\Saves\<game>\p<N>`, and Steam Cloud files to the player's
   folder.
-- **Sound** (`sys/src/audio.rs`). Muting a pane mutes every WASAPI audio session of that
+- **Sound** (`crates/app/sys/src/audio.rs`). Muting a pane mutes every WASAPI audio session of that
   copy's process (`IAudioSessionManager2`) on Windows, or every PipeWire/PulseAudio sink
   input belonging to that copy's process tree via `pactl` on Linux, again when a game
   opens its audio late, and everything muted is unmuted when the host exits.
-- **Per-copy virtual LAN** (`hook/src/net/vlan/mod.rs`, `core/src/fwd/mod.rs`). When several
+- **Per-copy virtual LAN** (`crates/hooks/hook/src/net/vlan/mod.rs`, `crates/core/core/src/fwd/mod.rs`). When several
   copies run on one PC (`PEERPARTY_MULTI_INSTANCE`, including in Official Servers mode;
   `PEERPARTY_SKIP=vlan` turns it off), each copy gets its own synthetic RFC1918 address in
   `10.240.0.0/12` (mask `255.240.0.0`, derived from its `PeerId`) and unique synthetic MAC
@@ -1118,33 +1119,34 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   virtual LAN backing). Unbound external sockets and deferred TCP `bind(0.0.0.0:0)`
   (`ConnectEx`) reach external servers natively; bound UDP sockets reaching external hosts
   use a lazy companion socket. With PeerParty networking on, remote LAN, room and public
-  peers appear on the same `10.240.0.0/12` subnet through `core/src/fwd/mod.rs` (with genuine
+  peers appear on the same `10.240.0.0/12` subnet through `crates/core/core/src/fwd/mod.rs` (with genuine
   loopback binds staying private to this PC and unsolicited public UDP rate-limited).
-- **Starting** (`host/src/lib.rs`). Copy 1 starts first; with the smart stagger (the
+- **Starting** (`crates/app/host/src/lib.rs`). Copy 1 starts first; with the smart stagger (the
   default) each next copy starts once the one before has a window or a viewport (plus
   half a second) or its first frame, 8 s at most, so copies don't compile shaders and
   load from disk at the same moment. `--stagger N` waits N seconds instead.
-- **Layout Studio** (`layout/src/lib.rs`) edits the panes as slots in ten-thousandths
-  of the window (`protocol/src/session.rs` `PaneSlot`: rectangle, fit, aspect, Z), drawn
+- **Layout Studio** (`crates/app/layout/src/lib.rs`) edits the panes as slots in ten-thousandths
+  of the window (`crates/core/protocol/src/session.rs` `PaneSlot`: rectangle, fit, aspect, Z), drawn
   in egui over the live frames. A drag previews without telling the copies; letting go
   commits, and each copy is told its new pane. **Done** keeps the slots in ui.json as the
   game's layout (`slots:...`, the same text `--layout` takes).
 
-## The app UI (`app/src/ui/`)
+## The app UI (`crates/app/shell_ui/src/desktop/`, `crates/app/app/src/ui/`)
 
 An egui window shown when peerparty.exe starts with no arguments. It lists Steam, Epic,
 GOG and Xbox app installs and the player's own game folders, and starts games through
 peerparty.exe with per-game options. Settings live in `%LOCALAPPDATA%\peerparty\ui.json`
 and apply however a game is started.
 
-- Three places: the library (`library.rs`, a game's panel in `game.rs`), Play together
-  (`together.rs`: player names and who can join, for every game) and Settings
-  (`settings.rs`, the overlay's look and keys, its controller chord recorded with the
-  window's own controller reader); a first-run setup over the library (`welcome.rs`:
+- Three places: the library (`crates/app/shell_ui/src/desktop/library/`, a game's panel in
+  `crates/app/shell_ui/src/desktop/game/`), Play together (`crates/app/shell_ui/src/desktop/together.rs`:
+  player names and who can join, for every game) and Settings (`crates/app/shell_ui/src/desktop/settings.rs`,
+  the overlay's look and keys, its controller chord recorded with the window's own controller
+  reader); a first-run setup over the library (`crates/app/shell_ui/src/desktop/welcome.rs`:
   split screen, home, friends online, anyone online) writes its answers only at the end.
 - The README's screenshots are made by two ignored tests (`readme_app_screenshot`,
   `readme_overlay_screenshot`) from made-up players and games with covers drawn in code.
-- The look (`theme.rs`, `widgets.rs`, `fx.rs`, `icons.rs`) is shared with the overlay.
+- The look (`crates/app/ui_kit/src/theme.rs`, `widgets.rs`, `fx.rs`, `icons.rs`) is shared with the overlay.
   Light is plain coloured meshes, so it costs the same on the GPU window and in the
   overlay's software canvas: a two-Gaussian bloom round shapes, radial lights, a
   spotlight that follows the pointer inside a card (a fan from the pointer to the card's
@@ -1160,21 +1162,20 @@ and apply however a game is started.
   and Tab and presses with Enter, and the controller is turned into those keys
   (`raw_input_hook`), except on the game grid, which moves its selection itself.
 - Cost while a game runs: no frame unless something changed (the controller thread in
-  `pads.rs` wakes the window only on a change, a thread per game waits for it to end),
+  `crates/app/ui_kit/src/pads.rs` wakes the window only on a change, a thread per game waits for it to end),
   the window minimizes when a game starts, and with a game running and the window
   behind it the process is in background mode (`PROCESS_MODE_BACKGROUND_BEGIN`; games
   start at normal priority regardless).
-- Words come from `app/locales/*.txt` (`i18n.rs`, the `t!` macro): the system's
+- Words come from `crates/app/rt/locales/*.txt` (`i18n.rs`, the `t!` macro): the system's
   display language unless one is chosen, English for any missing line, CLDR plural
   forms. A test checks every key the code uses is in English and every translation's
   `{values}` match.
 - What the window asks of the operating system (the registry, icons, Explorer, the
   foreground window, languages, fonts, the animation setting, process priority) goes
-  through `app/src/platform/`: `windows.rs`, and `other.rs`, a stand-in that
-  compiles anywhere, as the place a port starts. The game side (injection, the hook,
-  the firewall, the overlay's windows) is Windows-only.
+  through `crates/app/app/src/platform/`: `windows.rs` and `linux.rs`. The game side
+  (injection, the hook, the firewall, the overlay's windows) is Windows-only.
 
-## Updates (`app/src/update.rs`, `sys/src/release.rs`)
+## Updates (`crates/app/app/src/update.rs`, `crates/app/sys/src/release.rs`)
 
 Needs no signing key and never opens a web browser (essential on SteamOS Game Mode and
 cleaner on Windows). On startup (and once a day while open) the window asks GitHub's API
@@ -1185,7 +1186,7 @@ in ui.json. What a download must be comes from that HTTPS answer: the `digest`
 `PeerParty-Linux-SteamOS.AppImage` on Linux). A release without a digest falls back to a plain
 checksum file among its assets (`peerparty.exe.sha256`, `PeerParty-Linux-SteamOS.AppImage.sha256`,
 `peerparty-release.txt` or `SHA256SUMS`; sha256sum's form or `sha256 <hex>` lines, read by
-`sys/src/release.rs`), fetched from github.com over HTTPS. With neither, the new version
+`crates/app/sys/src/release.rs`), fetched from github.com over HTTPS. With neither, the new version
 is announced, the window says it can't check a download, and only the release page is
 offered. Asset addresses must be on github.com. Nothing is signed: the check is that the
 file is the one published in the project's GitHub release, as GitHub reports it.
@@ -1214,7 +1215,7 @@ building: a copy updates when the tag is higher than the version built into it. 
 adds its own SHA-256 to each asset; the `.sha256` file is the fallback. Published by
 hand, attaching `peerparty.exe` (that exact name) is enough.
 
-## Windows Firewall (`sys/src/firewall.rs`)
+## Windows Firewall (`crates/app/sys/src/firewall.rs`)
 
 - The check reads the rules from the registry (the firewall service's store, then Group
   Policy's) and the network profile in use from `INetFwPolicy2`; it takes about 10 ms.
@@ -1232,7 +1233,7 @@ hand, attaching `peerparty.exe` (that exact name) is enough.
   turned off, not deleted. Declined or failed (an administrator account can't see a
   mapped drive peerparty.exe runs from): the "Allowed apps" control panel opens, or
   `wf.msc`. The overlay rechecks every 20 s and right after a fix.
-- LAN dial timeouts (`mesh.rs`): three timed-out connects to a peer within a minute,
+- LAN dial timeouts (`crates/core/core/src/mesh/`): three timed-out connects to a peer within a minute,
   with none succeeding, mark it unreachable; the state's `lan_unreachable` counts them.
   Since we hear that peer's beacons, the block is on their side.
 
@@ -1254,7 +1255,7 @@ hand, attaching `peerparty.exe` (that exact name) is enough.
   back empty or offline; sign-in is answered locally (LEGAL.md).
 - Game files are never changed; PeerParty's own files live under
   `%LOCALAPPDATA%\peerparty`, or a `peerparty-data` folder beside peerparty.exe when it is
-  portable (rt/src/portable.rs; logs under `%TEMP%\peerparty\logs`). Players 2–16's
+  portable (`crates/app/rt/src/portable.rs`; logs under `%TEMP%\peerparty\logs`). Players 2–16's
   saves are in its `saves` folder and their registry under `HKCU\Software\PeerParty\Saves`.
   Elsewhere it writes only save copies under a PeerParty identity (originals only read),
   player 1's saves when the player copies, swaps, resets or restores them (backed up

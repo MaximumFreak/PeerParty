@@ -64,6 +64,6 @@ See [AGENTS.md](AGENTS.md#rules) and [LEGAL.md](LEGAL.md) for the full list. In 
   copy code without a compatible license or commit game/SDK files, headers, or DLLs.
 - **No unapproved links or private references.** Keep third-party licenses beside
   ported code and never commit local or private configuration/notes.
-- **Keep addresses hidden** by routing peer addresses through `base/src/redact.rs`.
+- **Keep addresses hidden** by routing peer addresses through `crates/core/base/src/redact.rs`.
 - **Treat public-session input as untrusted**: bound sizes, rates, and counts, and
-  keep PeerParty's own sockets registered with `base/src/own.rs`.
+  keep PeerParty's own sockets registered with `crates/core/base/src/own.rs`.

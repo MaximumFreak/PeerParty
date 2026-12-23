@@ -435,8 +435,8 @@ guidelines, and `python tools/verify.py` for local CI-parity checks.
 ## License
 
 MIT, see [LICENSE](LICENSE). retour in `vendor\retour` is BSD-2-Clause (the published
-crate, with local fixes). The Photon servers in `hook_photon\src\photon` are ported from Luxon and
-Luxon Server, BSD-3-Clause (`hook_photon\src\photon\LICENSE-Luxon`).
+crate, with local fixes). The Photon servers in `crates/hooks/hook_photon/src/photon` are ported from Luxon and
+Luxon Server, BSD-3-Clause (`crates/hooks/hook_photon/src/photon/LICENSE-Luxon`).
 
 PeerParty is an independent project. It is not affiliated with, endorsed by or sponsored
 by Valve, Epic Games, Microsoft, GOG, Exit Games, Unity Technologies or any game
