@@ -168,7 +168,7 @@ fn official_servers_keep_only_the_local_layers() {
 #[test]
 fn layers_match_the_lists_they_replace() {
     let page: Vec<&str> = game_page_layers().map(|l| l.id).collect();
-    // launcher/src/ui/settings.rs layers()
+    // crates/app/shell_ui/src/settings.rs layers()
     assert_eq!(
         page,
         [

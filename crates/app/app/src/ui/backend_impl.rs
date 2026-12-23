@@ -620,15 +620,17 @@ impl AppBackend for AppBackendImpl {
     }
 
     fn steamos_install_self(&self) -> Result<SteamosInstallReport, String> {
-        peerparty_steamos::install_self().map(|r| SteamosInstallReport {
-            registered: true,
-            profiles_updated: r.profiles_updated,
-            summary: r.install_dir.display().to_string(),
-        })
+        peerparty_steamos::install_self()
+            .map(|r| SteamosInstallReport {
+                registered: true,
+                profiles_updated: r.profiles_updated,
+                summary: r.install_dir.display().to_string(),
+            })
+            .map_err(|e| e.to_string())
     }
 
     fn steamos_sync_if_needed(&self) -> Option<Result<String, String>> {
-        peerparty_steamos::sync_installed_self_if_needed()
+        peerparty_steamos::sync_installed_self_if_needed().map(|r| r.map_err(|e| e.to_string()))
     }
 
     fn steamos_should_open_osk(&self, typing: bool, pad_mode: bool) -> bool {
@@ -772,7 +774,8 @@ impl AppBackend for AppBackendImpl {
                 game_name,
                 args.to_vec(),
                 requires_steam,
-            )?;
+            )
+            .map_err(|e| e.to_string())?;
             Ok(true)
         }
         #[cfg(not(unix))]

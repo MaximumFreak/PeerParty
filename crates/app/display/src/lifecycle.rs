@@ -1,5 +1,5 @@
 //! Pure, cross-platform window/shell/overlay lifecycle state machine shared by
-//! the Win32 unified launcher shell (`launcher/src/ui/shell_win`) and the Win32
+//! the Win32 unified launcher shell (`crates/app/app/src/ui/shell_win`) and the Win32
 //! split-screen compositor (`host/src/compositor/win`).
 //!
 //! Models Desktop / Morphing / Session / Overlay / Minimized phases, focus

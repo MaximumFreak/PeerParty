@@ -143,7 +143,7 @@ fn runs(dir: &Path) -> Vec<PathBuf> {
 
 /// `peerparty --invite`, the window's Invite: whether a game took it. (`last`, the game
 /// last in front, is Windows' distinction: here every running game is asked.)
-pub fn signal_invite(_last: bool) -> Result<bool, String> {
+pub fn signal_invite(_last: bool) -> Result<bool, std::convert::Infallible> {
     Ok(invite_in(&runtime_dir()))
 }
 

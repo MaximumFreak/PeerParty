@@ -250,3 +250,30 @@ fn parses_utility_commands() {
         Ok(Command::FixFirewall { public: true, report: Some(ref r), .. }) if r == "pipe1"
     ));
 }
+
+#[test]
+fn every_documented_flag_appears_in_usage() {
+    for &(flag, documented) in KNOWN_FLAGS {
+        if documented {
+            assert!(USAGE.contains(flag), "flag {flag} is missing from USAGE");
+        }
+    }
+}
+
+#[test]
+fn layout_error_lists_all_supported_layouts() {
+    let err = match parse(args(&["--layout", "spiral", "game.exe"])) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("expected invalid layout error"),
+    };
+    for layout in SUPPORTED_LAYOUTS {
+        assert!(
+            err.contains(layout),
+            "layout {layout:?} missing from --layout error: {err}"
+        );
+        assert!(
+            USAGE.contains(layout),
+            "layout {layout:?} missing from USAGE"
+        );
+    }
+}

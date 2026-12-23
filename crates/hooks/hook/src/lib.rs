@@ -1,6 +1,6 @@
 //! Injected into the game before its entry point: watches SDK modules load and gives
-//! each one's multiplayer calls PeerParty's backend (watch.rs). A loaded EasyAntiCheat or
-//! BattlEye module stops the process, as does an EOS Anti-Cheat session (eos/mod.rs).
+//! each one's multiplayer calls PeerParty's backend (watch/mod.rs). A loaded EasyAntiCheat or
+//! BattlEye module stops the process, as does an EOS Anti-Cheat session (eos.rs).
 
 #![deny(
     missing_docs,

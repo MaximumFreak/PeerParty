@@ -488,6 +488,17 @@ pub enum Outcome {
     Failed(String),
 }
 
+/// Error returned when modifying Windows Firewall rules fails or is unsupported.
+#[derive(Debug, thiserror::Error)]
+pub enum FirewallError {
+    #[error("Windows Firewall is Windows' own: there's nothing to change on this system")]
+    UnsupportedPlatform,
+    #[error("PowerShell: {0}")]
+    Spawn(#[source] std::io::Error),
+    #[error("{0}")]
+    CommandFailed(String),
+}
+
 /// Off Windows: no rules, and a firewall that is off for every network.
 #[cfg(not(windows))]
 pub fn rules() -> Vec<Rule> {
@@ -508,13 +519,13 @@ pub fn profiles() -> Profiles {
 const NOT_HERE: &str = "Windows Firewall is Windows' own: there's nothing to change on this system";
 
 #[cfg(not(windows))]
-pub fn fix(_exe: &Path, _public: bool) -> Result<String, String> {
-    Err(NOT_HERE.into())
+pub fn fix(_exe: &Path, _public: bool) -> Result<String, FirewallError> {
+    Err(FirewallError::UnsupportedPlatform)
 }
 
 #[cfg(not(windows))]
-pub fn remove_all() -> Result<String, String> {
-    Err(NOT_HERE.into())
+pub fn remove_all() -> Result<String, FirewallError> {
+    Err(FirewallError::UnsupportedPlatform)
 }
 
 #[cfg(not(windows))]
