@@ -1,11 +1,14 @@
 //! OS triggers for LAN invites (`--invite` event, launcher button, foreground PID slot, and chime).
 
+use std::sync::Once;
 use std::time::Duration;
 
 use crate::log;
 use crate::net;
 
-use super::{EVENT_ACK, EVENT_LAST, EVENT_NAME, FRONT_MAP, STATE, everyone};
+use super::{EVENT_ACK, EVENT_LAST, EVENT_NAME, FRONT_MAP, everyone};
+
+static START: Once = Once::new();
 
 /// Where the last game in front writes its process id (null if it couldn't be shared).
 fn front_slot() -> *mut u32 {
@@ -65,7 +68,7 @@ pub fn start() {
     if !net::enabled() {
         return;
     }
-    STATE.start.call_once(|| {
+    START.call_once(|| {
         let _ = std::thread::Builder::new()
             .name("peerparty-invite".into())
             .spawn(run);

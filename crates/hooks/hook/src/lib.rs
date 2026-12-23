@@ -2,7 +2,11 @@
 //! each one's multiplayer calls PeerParty's backend (watch.rs). A loaded EasyAntiCheat or
 //! BattlEye module stops the process, as does an EOS Anti-Cheat session (eos/mod.rs).
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    missing_docs,
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc
+)]
 
 // Shared infrastructure (re-exported from `peerparty_hook_rt` where extracted).
 pub use peerparty_hook_rt::{log, log_gap, log_throttled, util};
@@ -104,6 +108,7 @@ fn pin_self() {
     }
 }
 
+/// DLL entry point invoked by the Windows loader on process attach.
 #[unsafe(no_mangle)]
 pub extern "system" fn DllMain(
     module: *mut core::ffi::c_void,
