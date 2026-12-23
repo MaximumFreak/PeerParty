@@ -38,6 +38,7 @@ pub(super) fn preset_list(
     list
 }
 
+/// Returns `slot`'s monitor index clamped to `0..mon_count.max(1)`.
 pub fn slot_monitor(slot: &PaneSlot, mon_count: usize) -> usize {
     usize::from(slot.monitor).min(mon_count.max(1) - 1)
 }

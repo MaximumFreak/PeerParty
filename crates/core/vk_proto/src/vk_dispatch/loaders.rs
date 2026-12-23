@@ -24,8 +24,9 @@ pub unsafe fn load_raw_proc_ptr<T: Copy>(pfn: raw::Pfn) -> Option<T> {
     if pfn == 0 {
         None
     } else {
-        // SAFETY: Caller guarantees non-zero `pfn` has exact ABI type `T`.
-        Some(unsafe { std::mem::transmute_copy(&pfn) })
+        let ptr: *const () = std::ptr::with_exposed_provenance(pfn);
+        // SAFETY: Caller guarantees non-zero `pfn` is an exposed function pointer with exact ABI type `T`.
+        Some(unsafe { std::mem::transmute_copy(&ptr) })
     }
 }
 
