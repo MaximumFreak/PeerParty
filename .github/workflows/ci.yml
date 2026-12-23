@@ -118,7 +118,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Run cargo-deny
-        uses: EmbarkStudios/cargo-deny-action@2739ab21c6af9681b483ae4fe5f3d56604407b2b # v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check licenses bans sources advisories
           arguments: --locked
@@ -146,13 +146,13 @@ jobs:
         uses: ./.github/actions/setup-rust-win
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-win-dev-core
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@a32e24eb93144056ae425be6a475a88517a381d4 # nextest
@@ -203,13 +203,13 @@ jobs:
         uses: ./.github/actions/setup-rust-win
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-win-dev-hook-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@a32e24eb93144056ae425be6a475a88517a381d4 # nextest
@@ -252,13 +252,13 @@ jobs:
           component: clippy
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-win-clippy
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
 
       - name: Run Clippy (core & hook x64/x86)
         shell: pwsh
@@ -324,13 +324,13 @@ jobs:
           component: clippy
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-win-dev-app
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
 
       - name: Install cargo-nextest
         uses: taiki-e/install-action@a32e24eb93144056ae425be6a475a88517a381d4 # nextest
@@ -385,13 +385,13 @@ jobs:
         uses: ./.github/actions/setup-rust-win
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-win-testexe-hook-x64-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
 
       - name: Build and verify x64 hook DLL
         uses: ./.github/actions/build-win-hook
@@ -430,13 +430,13 @@ jobs:
           target: i686-pc-windows-msvc
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-win-testexe-hook-x86-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
 
       - name: Build and verify x86 hook DLL
         uses: ./.github/actions/build-win-hook
@@ -527,13 +527,13 @@ jobs:
           target: ${{ steps.hooks_check.outputs.need_i686 }}
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-win-testexe-app-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
 
       - name: Build app (with non-test warning check)
         shell: pwsh
@@ -606,13 +606,13 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-linux-dev-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
 
       - name: Install headless Vulkan ICD (Lavapipe)
         if: >-
@@ -720,13 +720,13 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-linux-testexe-app-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Setup sccache
-        uses: mozilla-actions/sccache-action@d651010b8da762cde178750d8eda7b5febfe147a # v0.0.9
+        uses: mozilla-actions/sccache-action@7d986dd989559c6ecdb630a3fd2557667be217ad # v0.0.9
 
       - name: Build Linux / SteamOS app and Vulkan capture layer (with non-test warning check)
         shell: bash
