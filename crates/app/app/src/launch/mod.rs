@@ -79,6 +79,26 @@ pub(crate) fn format_version_label(
     format!("{pkg_ver} ({detail})")
 }
 
+/// Populates `SteamAppId` and `SteamGameId` on `env` for non-packaged runs.
+/// When `SteamAppId` is already set without `SteamGameId`, mirrors it so older
+/// 32-bit `steam_api.dll` builds that require both variables can initialize.
+fn apply_steam_env(env: &mut ChildEnv, packaged: bool, resolved: Option<&str>) {
+    if let Some(id) = env.get("SteamAppId") {
+        if !packaged {
+            env.set_default("SteamGameId", id);
+        }
+        return;
+    }
+    if packaged {
+        return;
+    }
+    if let Some(id) = resolved {
+        eprintln!("peerparty: Steam app id {id}");
+        env.set("SteamAppId", id);
+        env.set("SteamGameId", id);
+    }
+}
+
 /// Starts the game `l` names with PeerParty, hosts it, and returns how it ended.
 pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     let mut env = ChildEnv::default();
@@ -146,11 +166,8 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         steamid::Game::look(&exe, root.as_deref())
     };
     let appid = if id_known { None } else { steam.app_id(&exe) };
-    if let Some(id) = &appid {
-        eprintln!("peerparty: Steam app id {id}");
-        env.set("SteamAppId", id);
-        env.set("SteamGameId", id);
-    } else if !id_known && steam.uses_steam {
+    apply_steam_env(&mut env, packaged, appid.as_deref());
+    if appid.is_none() && !id_known && steam.uses_steam {
         eprintln!(
             "peerparty: this game uses Steam, but its Steam app id wasn't found (it isn't in a Steam library, and no steam_appid.txt is in its folder): Steam may refuse to start it, or it plays without Steam multiplayer. Put a steam_appid.txt holding the id (the number in the address of its Steam store page) next to {}",
             exe.display()
