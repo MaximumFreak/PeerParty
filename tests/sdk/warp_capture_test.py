@@ -34,6 +34,7 @@ D3D_DRIVER_TYPE_WARP = 5
 D3D11_CREATE_DEVICE_BGRA_SUPPORT = 0x20
 D3D11_SDK_VERSION = 7
 DXGI_FORMAT_B8G8R8A8_UNORM = 87
+DXGI_FORMAT_B8G8R8A8_TYPELESS = 90
 DXGI_USAGE_RENDER_TARGET_OUTPUT = 0x20
 DXGI_SWAP_EFFECT_DISCARD = 0
 
@@ -601,6 +602,13 @@ def run_capture_phase(label, virtual_swapchain):
             except (OSError, ValueError) as exc:
                 reports[s] = {"error": repr(exc)}
 
+    # D3D11 virtual swapchains allocate 8-bit UNORM backbuffers as _TYPELESS when
+    # d3d11_views hooks are armed (matching real DXGI sRGB-view semantics).
+    expected_formats = (
+        (DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8A8_UNORM)
+        if virtual_swapchain
+        else (DXGI_FORMAT_B8G8R8A8_UNORM,)
+    )
     for s in (0, 1):
         r = reports.get(s, {})
         check(f"{label}: player {s + 1} hooks armed before swapchain", r.get("hooks_ready") is True, r)
@@ -611,14 +619,14 @@ def run_capture_phase(label, virtual_swapchain):
         )
         check(
             f"{label}: player {s + 1} presented {FRAMES_PER_PHASE} frames at {INIT_W}x{INIT_H}",
-            r.get("init_tex") == [INIT_W, INIT_H, DXGI_FORMAT_B8G8R8A8_UNORM]
+            r.get("init_tex") in ([INIT_W, INIT_H, f] for f in expected_formats)
             and r.get("init_presents_ok") == FRAMES_PER_PHASE,
             r,
         )
         check(
             f"{label}: player {s + 1} ResizeBuffers to {RESIZE_W}x{RESIZE_H} succeeded",
             r.get("resize_hr", -1) >= 0
-            and r.get("resized_tex") == [RESIZE_W, RESIZE_H, DXGI_FORMAT_B8G8R8A8_UNORM],
+            and r.get("resized_tex") in ([RESIZE_W, RESIZE_H, f] for f in expected_formats),
             r,
         )
         check(
