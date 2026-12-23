@@ -28,20 +28,25 @@ pub fn is_script(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("bat") || e.eq_ignore_ascii_case("cmd"))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct WrapperError(pub String);
+
 /// Reads the script at `script` (a full path) and finds what it runs.
-pub fn read(script: &Path, args: &[OsString]) -> Result<Wrapped, String> {
-    let bytes = std::fs::read(script).map_err(|e| format!("{}: {e}", script.display()))?;
+pub fn read(script: &Path, args: &[OsString]) -> Result<Wrapped, WrapperError> {
+    let bytes =
+        std::fs::read(script).map_err(|e| WrapperError(format!("{}: {e}", script.display())))?;
     let text = String::from_utf8(bytes.clone())
         .unwrap_or_else(|_| bytes.iter().map(|&b| b as char).collect());
     parse(script, &text, args, |p| p.is_file())
 }
 
-fn unsupported(script: &Path, n: usize, line: &str) -> String {
-    format!(
+fn unsupported(script: &Path, n: usize, line: &str) -> WrapperError {
+    WrapperError(format!(
         "{} line {n}: `{}` is more than PeerParty reads in a .bat or .cmd (only cd, set, comments and one program line); start the game's .exe instead",
         script.display(),
         line.trim()
-    )
+    ))
 }
 
 /// Whether the token immediately following `start` (or `"start"`) begins with `"`.
@@ -119,7 +124,7 @@ pub fn parse(
     text: &str,
     args: &[OsString],
     exists: impl Fn(&Path) -> bool,
-) -> Result<Wrapped, String> {
+) -> Result<Wrapped, WrapperError> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let dir = script.parent().map(Path::to_path_buf).unwrap_or_default();
     let mut cwd: Option<PathBuf> = None;
@@ -259,10 +264,10 @@ pub fn parse(
         }
     }
     let mut w = found.ok_or_else(|| {
-        format!(
+        WrapperError(format!(
             "{}: no program to start in it; start the game's .exe instead",
             script.display()
-        )
+        ))
     })?;
     w.vars = vars;
     Ok(w)
@@ -390,7 +395,7 @@ fn expand(
 mod tests {
     use super::*;
 
-    fn run(text: &str, args: &[&str]) -> Result<Wrapped, String> {
+    fn run(text: &str, args: &[&str]) -> Result<Wrapped, WrapperError> {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
         parse(
             Path::new(r"D:\Games\Some Game\play.bat"),
@@ -489,7 +494,7 @@ mod tests {
             "start \"unclosed",
         ] {
             let e = run(text, &[]).unwrap_err();
-            assert!(e.contains(".exe instead"), "{text}: {e}");
+            assert!(e.0.contains(".exe instead"), "{text}: {e}");
         }
         let w = run("\"start\" \"\" Game.exe -lan", &[]).unwrap();
         assert_eq!(w.exe, Path::new(r"D:\Games\Some Game\Game.exe"));

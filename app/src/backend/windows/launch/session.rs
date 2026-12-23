@@ -134,8 +134,8 @@ pub(super) fn run_packaged(
         .iter()
         .map(|a| quote(a).to_string_lossy().into_owned())
         .collect();
-    let helper =
-        packaged::start(pkg, &peerparty, &args.join(" "), &vars).map_err(LaunchError::Other)?;
+    let helper = packaged::start(pkg, &peerparty, &args.join(" "), &vars)
+        .map_err(|e| LaunchError::Other(e.to_string()))?;
     launch::remember(exe);
     eprintln!(
         "peerparty: started {} (package {}, helper pid {helper}), logs in {}",

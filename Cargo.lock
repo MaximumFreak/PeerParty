@@ -1925,6 +1925,7 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "thiserror 2.0.21",
  "windows-sys 0.61.2",
  "winresource",
 ]
@@ -2026,6 +2027,7 @@ dependencies = [
  "peerparty_hook_xboxlive",
  "peerparty_protocol",
  "retour",
+ "thiserror 2.0.21",
  "windows-sys 0.61.2",
  "winresource",
 ]
@@ -2204,6 +2206,7 @@ dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
  "peerparty_hook_voice",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2241,6 +2244,7 @@ dependencies = [
  "peerparty_protocol",
  "retour",
  "sha2",
+ "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
 
@@ -2276,6 +2280,7 @@ dependencies = [
  "peerparty_hook_window",
  "peerparty_protocol",
  "retour",
+ "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
 
@@ -2297,6 +2302,7 @@ version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -2366,6 +2372,7 @@ dependencies = [
  "peerparty_sys",
  "peerparty_ui_kit",
  "serde_json",
+ "thiserror 2.0.21",
  "windows-sys 0.61.2",
 ]
 

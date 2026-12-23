@@ -21,6 +21,11 @@ use super::should_hide_xlive;
 use crate::backend::windows::{cpu, invite, os_error, tree, wide, wide_bytes, wow64};
 use crate::launch::{self, ChildEnv, LaunchError};
 
+/// Error returned by remote process memory writes or DLL injection.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct InjectError(pub String);
+
 /// Starts `exe` suspended, injects `dll`, optionally attaches it to `tree` and applies
 /// CPU sets / background-throttling opt-out, then resumes its main thread.
 ///
@@ -84,9 +89,9 @@ pub(super) unsafe fn start_injected(
         };
 
         let injected = if x86 {
-            wow64::inject(&pi, dll, should_hide_xlive(exe, cwd, env))
+            wow64::inject(&pi, dll, should_hide_xlive(exe, cwd, env)).map_err(|e| e.to_string())
         } else {
-            inject_x64(&pi, dll)
+            inject_x64(&pi, dll).map_err(|e| e.to_string())
         };
         if let Err(what) = injected {
             return Err(fail(LaunchError::Inject(what)));
@@ -304,7 +309,7 @@ unsafe fn watch_hook_load(pi: &PROCESS_INFORMATION) -> Option<HANDLE> {
 /// # Safety
 /// - `process` must be a valid open process handle with `PROCESS_VM_OPERATION` and
 ///   `PROCESS_VM_WRITE` access.
-unsafe fn write_remote_process(process: HANDLE, bytes: &[u8]) -> Result<usize, String> {
+unsafe fn write_remote_process(process: HANDLE, bytes: &[u8]) -> Result<usize, InjectError> {
     // SAFETY: Caller guarantees `process` grants VM allocation and write access; `bytes`
     // is a valid slice for `bytes.len()` bytes and `remote` is freed on write failure.
     unsafe {
@@ -316,7 +321,7 @@ unsafe fn write_remote_process(process: HANDLE, bytes: &[u8]) -> Result<usize, S
             PAGE_READWRITE,
         );
         if remote.is_null() {
-            return Err(os_error("VirtualAllocEx"));
+            return Err(InjectError(os_error("VirtualAllocEx")));
         }
         if WriteProcessMemory(
             process,
@@ -326,7 +331,7 @@ unsafe fn write_remote_process(process: HANDLE, bytes: &[u8]) -> Result<usize, S
             ptr::null_mut(),
         ) == 0
         {
-            let err = os_error("WriteProcessMemory");
+            let err = InjectError(os_error("WriteProcessMemory"));
             VirtualFreeEx(process, remote, 0, MEM_RELEASE);
             return Err(err);
         }
@@ -339,7 +344,7 @@ unsafe fn write_remote_process(process: HANDLE, bytes: &[u8]) -> Result<usize, S
 /// # Safety
 /// - `pi.hProcess` must be a valid open process handle with `PROCESS_VM_OPERATION` and
 ///   `PROCESS_VM_WRITE` access.
-pub unsafe fn write_remote(pi: &PROCESS_INFORMATION, bytes: &[u8]) -> Result<usize, String> {
+pub unsafe fn write_remote(pi: &PROCESS_INFORMATION, bytes: &[u8]) -> Result<usize, InjectError> {
     // SAFETY: Caller guarantees `pi.hProcess` satisfies `write_remote_process`.
     unsafe { write_remote_process(pi.hProcess, bytes) }
 }
@@ -352,18 +357,18 @@ pub unsafe fn write_remote(pi: &PROCESS_INFORMATION, bytes: &[u8]) -> Result<usi
 /// - `pi.hProcess` and `pi.hThread` must be valid handles to a suspended x64 process
 ///   and its main thread with VM write and APC-queueing access.
 /// - `dll` must be a path to a valid x64 DLL loadable by `LoadLibraryW`.
-pub unsafe fn inject_x64(pi: &PROCESS_INFORMATION, dll: &Path) -> Result<(), String> {
+pub unsafe fn inject_x64(pi: &PROCESS_INFORMATION, dll: &Path) -> Result<(), InjectError> {
     // SAFETY: `kernel32.dll` is mapped at the same address in every x64 process for this
     // boot, so `LoadLibraryW` has the matching `extern "system" fn(usize)` ABI for
     // `QueueUserAPC` with the remote UTF-16 DLL path as argument.
     unsafe {
         let k32 = GetModuleHandleW(wide("kernel32.dll").as_ptr());
         let load_library = GetProcAddress(k32, c"LoadLibraryW".as_ptr() as *const u8)
-            .ok_or_else(|| os_error("GetProcAddress(LoadLibraryW)"))?;
+            .ok_or_else(|| InjectError(os_error("GetProcAddress(LoadLibraryW)")))?;
         let remote = write_remote(pi, &wide_bytes(dll.as_os_str()))?;
         let apc: unsafe extern "system" fn(usize) = mem::transmute(load_library);
         if QueueUserAPC(Some(apc), pi.hThread, remote) == 0 {
-            let err = os_error("QueueUserAPC");
+            let err = InjectError(os_error("QueueUserAPC"));
             VirtualFreeEx(pi.hProcess, remote as *mut c_void, 0, MEM_RELEASE);
             return Err(err);
         }
@@ -379,7 +384,7 @@ pub unsafe fn inject_x64(pi: &PROCESS_INFORMATION, dll: &Path) -> Result<(), Str
 /// # Safety
 /// - `pid` must refer to a target process that is safe to inject into.
 /// - `dll` must be a path to a valid x64 DLL loadable by `LoadLibraryW`.
-pub unsafe fn inject_running_x64(pid: u32, dll: &Path) -> Result<bool, String> {
+pub unsafe fn inject_running_x64(pid: u32, dll: &Path) -> Result<bool, InjectError> {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::{
         CreateRemoteThread, IsWow64Process2, OpenEventW, OpenProcess, PROCESS_CREATE_THREAD,
@@ -408,19 +413,21 @@ pub unsafe fn inject_running_x64(pid: u32, dll: &Path) -> Result<bool, String> {
             pid,
         );
         if h.is_null() {
-            return Err(os_error("OpenProcess"));
+            return Err(InjectError(os_error("OpenProcess")));
         }
-        let res = (|| -> Result<bool, String> {
+        let res = (|| -> Result<bool, InjectError> {
             let (mut machine, mut native) = (0u16, 0u16);
             if IsWow64Process2(h, &mut machine, &mut native) == 0 {
-                return Err(os_error("IsWow64Process2"));
+                return Err(InjectError(os_error("IsWow64Process2")));
             }
             if machine != 0 {
-                return Err(format!("child process is 32-bit (machine {machine:#x})"));
+                return Err(InjectError(format!(
+                    "child process is 32-bit (machine {machine:#x})"
+                )));
             }
             let k32 = GetModuleHandleW(wide("kernel32.dll").as_ptr());
             let load_library = GetProcAddress(k32, c"LoadLibraryW".as_ptr() as *const u8)
-                .ok_or_else(|| os_error("GetProcAddress(LoadLibraryW)"))?;
+                .ok_or_else(|| InjectError(os_error("GetProcAddress(LoadLibraryW)")))?;
             let remote = write_remote_process(h, &wide_bytes(dll.as_os_str()))?;
             let start: unsafe extern "system" fn(*mut c_void) -> u32 = mem::transmute(load_library);
             let thread = CreateRemoteThread(
@@ -433,7 +440,7 @@ pub unsafe fn inject_running_x64(pid: u32, dll: &Path) -> Result<bool, String> {
                 ptr::null_mut(),
             );
             if thread.is_null() {
-                let err = os_error("CreateRemoteThread");
+                let err = InjectError(os_error("CreateRemoteThread"));
                 VirtualFreeEx(h, remote as *mut c_void, 0, MEM_RELEASE);
                 return Err(err);
             }

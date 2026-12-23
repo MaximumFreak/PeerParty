@@ -14,6 +14,11 @@ use peerparty_host as host;
 use peerparty_protocol::session::LayoutPreset;
 use peerparty_sys::firewall;
 
+/// Error returned by CLI argument parsing or utility commands.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct CliError(pub String);
+
 pub const USAGE: &str = "usage: peerparty [--room CODE] [--public] [--relay HOST:PORT] [--set key=value] [--log-dir DIR] [--multi-instance] [--copy-saves] [--player N] [--split-screen [--instances N] [--layout horizontal|vertical|top2|bottom2|grid|monitors|slots:...] [--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|1/2|1/3|15..240] [--render-scale auto|33..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--names A,B,...] [--monitor N]] <game.exe> [args...]\n         plays the game through peerparty: the local network, plus the internet with --room or --public\n         a simple .bat or .cmd that starts the game works too: peerparty starts the program it runs\n         --set changes one setting for this run: name=Alex, voice=off, internet=off, overlay=off, auto_accept=on, ... (docs/usage.md)\n         --player N plays alone as player N (1-16): that player's saves, name and identity\n       peerparty --saves <game.exe>   (each player's saves for the game, and their backups)\n       peerparty --copy-save FROM TO <game.exe> | --swap-saves A B <game.exe> | --reset-save N <game.exe> | --restore-save N BACKUP <game.exe>   (players 1-16; the one replaced is backed up first)\n       peerparty --invite   (invites every other player to the game in front)\n       peerparty --new-room   (makes a room code for internet play)\n       peerparty --net-test   (checks this PC's internet path: STUN, NAT type, the DHT)\n       peerparty --relay-server [BIND_ADDR]   (runs a zero-knowledge UDP relay for symmetric NAT / CGNAT peers, default 0.0.0.0:3479)\n       peerparty --upload-logs   (uploads recent redacted logs as a secret GitHub Gist via Device Flow)\n       peerparty --pads   (lists the controllers the overlay reads, and their buttons)\n       peerparty --firewall <game.exe>   (whether Windows Firewall lets other players connect to it)\n       peerparty --fix-firewall <game.exe> [--public]   (as administrator: lets them, on private and domain networks, and public ones with --public)\n       peerparty --remove-firewall   (as administrator: removes every firewall rule peerparty added)\n       peerparty --blocked | --block FINGERPRINT | --unblock FINGERPRINT|all   (public players you blocked)\n       peerparty --friends | --friend FINGERPRINT | --unfriend FINGERPRINT|all   (friends for PEERPARTY_PUBLIC_FRIENDS_ONLY=1)";
 
 /// A parsed command-line invocation.
@@ -63,18 +68,21 @@ pub enum SaveOp {
 }
 
 /// A player number on the command line (1 to 4), from 0.
-fn player_arg(a: Option<OsString>) -> Result<u32, String> {
-    let raw = a.ok_or(USAGE)?.to_string_lossy().into_owned();
+fn player_arg(a: Option<OsString>) -> Result<u32, CliError> {
+    let raw = a
+        .ok_or_else(|| CliError(USAGE.into()))?
+        .to_string_lossy()
+        .into_owned();
     raw.trim()
         .parse::<u32>()
         .ok()
         .filter(|n| (1..=peerparty_protocol::saves::MAX_PLAYERS).contains(n))
         .map(|n| n - 1)
         .ok_or_else(|| {
-            format!(
+            CliError(format!(
                 "invalid player {raw:?} (expected 1 to {})",
                 peerparty_protocol::saves::MAX_PLAYERS
-            )
+            ))
         })
 }
 
@@ -85,7 +93,8 @@ fn parse_split_flag(
     args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
     launch: &mut Launch,
     layout_given: &mut bool,
-) -> Result<bool, String> {
+) -> Result<bool, CliError> {
+    let usage = || CliError(USAGE.into());
     match flag {
         "--hosted" => {
             args.next();
@@ -97,18 +106,22 @@ fn parse_split_flag(
         }
         "--instances" => {
             args.next();
-            let raw_n = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+            let raw_n = args
+                .next()
+                .ok_or_else(usage)?
+                .to_string_lossy()
+                .into_owned();
             let n: u32 = raw_n.parse().map_err(|_| {
-                format!(
+                CliError(format!(
                     "invalid --instances count {raw_n:?} (expected 1..={})",
                     SplitScreen::MAX_INSTANCES
-                )
+                ))
             })?;
             if n == 0 || n > SplitScreen::MAX_INSTANCES {
-                return Err(format!(
+                return Err(CliError(format!(
                     "--instances must be between 1 and {}",
                     SplitScreen::MAX_INSTANCES
-                ));
+                )));
             }
             launch
                 .split
@@ -117,15 +130,35 @@ fn parse_split_flag(
         }
         "--layout" => {
             args.next();
-            let name = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-            let layout = SplitScreen::layout_named(&name).ok_or_else(|| format!("unknown layout {name:?} (expected horizontal, vertical, top2, bottom2, or grid)"))?;
+            let name = args
+                .next()
+                .ok_or_else(usage)?
+                .to_string_lossy()
+                .into_owned();
+            let layout = SplitScreen::layout_named(&name).ok_or_else(|| {
+                CliError(format!(
+                    "unknown layout {name:?} (expected horizontal, vertical, top2, bottom2, or grid)"
+                ))
+            })?;
             launch.split.get_or_insert_with(SplitScreen::default).layout = layout;
             *layout_given = true;
         }
         "--monitor" => {
             args.next();
-            let raw_n = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-            let n: u32 = raw_n.parse().ok().filter(|n| (1..=16).contains(n)).ok_or_else(|| format!("invalid --monitor {raw_n:?} (expected 1 for the main monitor, or 2.. for the others, left to right)"))?;
+            let raw_n = args
+                .next()
+                .ok_or_else(usage)?
+                .to_string_lossy()
+                .into_owned();
+            let n: u32 = raw_n
+                .parse()
+                .ok()
+                .filter(|n| (1..=16).contains(n))
+                .ok_or_else(|| {
+                    CliError(format!(
+                        "invalid --monitor {raw_n:?} (expected 1 for the main monitor, or 2.. for the others, left to right)"
+                    ))
+                })?;
             launch
                 .split
                 .get_or_insert_with(SplitScreen::default)
@@ -133,8 +166,17 @@ fn parse_split_flag(
         }
         "--inputs" => {
             args.next();
-            let list = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-            let inputs = SplitScreen::inputs_named(&list).ok_or_else(|| format!("bad --inputs {list:?} (expected up to {} of auto, kbm, pad, or device pin like xinput:0, comma-separated)", SplitScreen::MAX_INSTANCES))?;
+            let list = args
+                .next()
+                .ok_or_else(usage)?
+                .to_string_lossy()
+                .into_owned();
+            let inputs = SplitScreen::inputs_named(&list).ok_or_else(|| {
+                CliError(format!(
+                    "bad --inputs {list:?} (expected up to {} of auto, kbm, pad, or device pin like xinput:0, comma-separated)",
+                    SplitScreen::MAX_INSTANCES
+                ))
+            })?;
             launch.split.get_or_insert_with(SplitScreen::default).inputs = inputs;
         }
         "--no-kbm" => {
@@ -143,9 +185,15 @@ fn parse_split_flag(
         }
         "--stagger" => {
             args.next();
-            let raw = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+            let raw = args
+                .next()
+                .ok_or_else(usage)?
+                .to_string_lossy()
+                .into_owned();
             let mode = launch::StaggerMode::parse(&raw).ok_or_else(|| {
-                format!("bad --stagger {raw:?} (expected smart, or 0..=60 seconds)")
+                CliError(format!(
+                    "bad --stagger {raw:?} (expected smart, or 0..=60 seconds)"
+                ))
             })?;
             launch
                 .split
@@ -161,7 +209,11 @@ fn parse_split_flag(
         }
         "--render-scale" => {
             args.next();
-            let raw = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+            let raw = args
+                .next()
+                .ok_or_else(usage)?
+                .to_string_lossy()
+                .into_owned();
             let trimmed = raw.trim();
             let pct: u8 = if trimmed.eq_ignore_ascii_case("auto") {
                 peerparty_protocol::session::RENDER_SCALE_AUTO
@@ -172,7 +224,9 @@ fn parse_split_flag(
                     .ok()
                     .filter(|n| (peerparty_protocol::session::MIN_RENDER_SCALE..=100).contains(n))
                     .ok_or_else(|| {
-                        format!("bad --render-scale {raw:?} (expected auto or 33..=100)")
+                        CliError(format!(
+                            "bad --render-scale {raw:?} (expected auto or 33..=100)"
+                        ))
                     })?
             };
             launch
@@ -189,9 +243,16 @@ fn parse_split_flag(
         }
         "--fps" => {
             args.next();
-            let raw = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-            let fps = launch::FpsCap::parse(&raw)
-                .ok_or_else(|| format!("bad --fps {raw:?} (expected 0, 1/2, 1/3, or 15..=240)"))?;
+            let raw = args
+                .next()
+                .ok_or_else(usage)?
+                .to_string_lossy()
+                .into_owned();
+            let fps = launch::FpsCap::parse(&raw).ok_or_else(|| {
+                CliError(format!(
+                    "bad --fps {raw:?} (expected 0, 1/2, 1/3, or 15..=240)"
+                ))
+            })?;
             launch.split.get_or_insert_with(SplitScreen::default).fps = fps;
         }
         "--no-vram-budget" => {
@@ -217,7 +278,11 @@ fn parse_split_flag(
         }
         "--audio-outputs" => {
             args.next();
-            let list = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+            let list = args
+                .next()
+                .ok_or_else(usage)?
+                .to_string_lossy()
+                .into_owned();
             let outputs: Vec<String> = list
                 .split(',')
                 .take(SplitScreen::MAX_INSTANCES as usize)
@@ -230,12 +295,16 @@ fn parse_split_flag(
         }
         "--names" => {
             args.next();
-            let list = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+            let list = args
+                .next()
+                .ok_or_else(usage)?
+                .to_string_lossy()
+                .into_owned();
             let names = SplitScreen::names_listed(&list).ok_or_else(|| {
-                format!(
+                CliError(format!(
                     "bad --names {list:?} (expected up to {} names, comma-separated)",
                     SplitScreen::MAX_INSTANCES
-                )
+                ))
             })?;
             launch.split.get_or_insert_with(SplitScreen::default).names = names;
         }
@@ -245,7 +314,8 @@ fn parse_split_flag(
 }
 
 /// Parses command-line arguments (without `argv[0]`).
-pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String> {
+pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliError> {
+    let usage = || CliError(USAGE.into());
     let mut args = raw.into_iter().peekable();
     let mut launch = Launch::default();
     let mut why_lines = false;
@@ -260,15 +330,19 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
         match flag.as_deref() {
             Some("--set") => {
                 args.next();
-                let kv = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
-                let (k, v) = kv.split_once('=').ok_or(USAGE)?;
+                let kv = args
+                    .next()
+                    .ok_or_else(usage)?
+                    .to_string_lossy()
+                    .into_owned();
+                let (k, v) = kv.split_once('=').ok_or_else(usage)?;
                 launch
                     .sets
                     .push((k.trim().to_string(), v.trim().to_string()));
             }
             Some("--log-dir") => {
                 args.next();
-                launch.log_dir = Some(PathBuf::from(args.next().ok_or(USAGE)?));
+                launch.log_dir = Some(PathBuf::from(args.next().ok_or_else(usage)?));
             }
             Some("--multi-instance") => {
                 args.next();
@@ -299,10 +373,13 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
                     "--reset-save" => SaveOp::Reset(player_arg(args.next())?),
                     _ => SaveOp::Restore(
                         player_arg(args.next())?,
-                        args.next().ok_or(USAGE)?.to_string_lossy().into_owned(),
+                        args.next()
+                            .ok_or_else(usage)?
+                            .to_string_lossy()
+                            .into_owned(),
                     ),
                 };
-                let game = PathBuf::from(args.next().ok_or(USAGE)?);
+                let game = PathBuf::from(args.next().ok_or_else(usage)?);
                 return Ok(Command::Saves { op, game });
             }
             Some("--why") => {
@@ -311,12 +388,20 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
             }
             Some("--room") => {
                 args.next();
-                let code = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+                let code = args
+                    .next()
+                    .ok_or_else(usage)?
+                    .to_string_lossy()
+                    .into_owned();
                 launch.sets.push(("room".into(), code));
             }
             Some("--relay") => {
                 args.next();
-                let addr = args.next().ok_or(USAGE)?.to_string_lossy().into_owned();
+                let addr = args
+                    .next()
+                    .ok_or_else(usage)?
+                    .to_string_lossy()
+                    .into_owned();
                 launch.sets.push(("relay".into(), addr));
             }
             Some("--new-room") => return Ok(Command::NewRoom),
@@ -344,19 +429,24 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
                 let arg = if what == "--blocked" || what == "--friends" {
                     None
                 } else {
-                    Some(args.next().ok_or(USAGE)?.to_string_lossy().into_owned())
+                    Some(
+                        args.next()
+                            .ok_or_else(usage)?
+                            .to_string_lossy()
+                            .into_owned(),
+                    )
                 };
                 return Ok(Command::BlockList { what, arg });
             }
             Some("--invite") => return Ok(Command::Invite),
             Some("--firewall") => {
                 args.next();
-                let exe = PathBuf::from(args.next().ok_or(USAGE)?);
+                let exe = PathBuf::from(args.next().ok_or_else(usage)?);
                 return Ok(Command::Firewall(exe));
             }
             Some("--fix-firewall") => {
                 args.next();
-                let exe = PathBuf::from(args.next().ok_or(USAGE)?);
+                let exe = PathBuf::from(args.next().ok_or_else(usage)?);
                 let rest: Vec<String> = args.map(|a| a.to_string_lossy().into_owned()).collect();
                 let public = rest.iter().any(|a| a == "--public");
                 let report = rest
@@ -399,11 +489,11 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, String>
         };
     }
     if launch.player.is_some() && launch.split.is_some() {
-        return Err(
+        return Err(CliError(
             "--player is for one copy; a split-screen session gives each copy its player".into(),
-        );
+        ));
     }
-    launch.first = PathBuf::from(args.next().ok_or(USAGE)?);
+    launch.first = PathBuf::from(args.next().ok_or_else(usage)?);
     launch.args = args.collect();
     Ok(Command::Launch { launch, why_lines })
 }
@@ -460,14 +550,14 @@ pub fn execute(args: Vec<OsString>) -> ExitCode {
     not(windows),
     expect(dead_code, reason = "used only on Windows targets")
 )]
-pub fn run_launch_in_process(args: &[String]) -> Result<u32, String> {
+pub fn run_launch_in_process(args: &[String]) -> Result<u32, CliError> {
     let os: Vec<OsString> = args.iter().map(OsString::from).collect();
     match parse(os)? {
         Command::Launch { launch, .. } => match launch::start(launch) {
             Ok(exited) => Ok(exited.code()),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(CliError(e.to_string())),
         },
-        _ => Err("expected a game launch command".into()),
+        _ => Err(CliError("expected a game launch command".into())),
     }
 }
 
@@ -485,10 +575,12 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
             );
             Ok(0)
         }
-        Command::NetTest => net_test().map_err(LaunchError::Other),
-        Command::RelayServer(bind) => relay_server(&bind).map_err(LaunchError::Other),
-        Command::UploadLogs => crate::log_upload::run_cli().map_err(LaunchError::Other),
-        Command::BlockList { what, arg } => block_list(&what, arg).map_err(LaunchError::Other),
+        Command::NetTest => net_test().map_err(|e| LaunchError::Other(e.0)),
+        Command::RelayServer(bind) => relay_server(&bind).map_err(|e| LaunchError::Other(e.0)),
+        Command::UploadLogs => crate::log_upload::run_cli().map_err(|e| LaunchError::Other(e.0)),
+        Command::BlockList { what, arg } => {
+            block_list(&what, arg).map_err(|e| LaunchError::Other(e.0))
+        }
         Command::Invite => {
             if backend::signal_invite(false).map_err(LaunchError::Other)? {
                 eprintln!("peerparty: the game in front is inviting every player on your network");
@@ -548,14 +640,14 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
             Ok(0)
         }
         Command::Attach(rest) => backend::attach(&rest),
-        Command::Saves { op, game } => save_command(op, &game).map_err(LaunchError::Other),
+        Command::Saves { op, game } => save_command(op, &game).map_err(|e| LaunchError::Other(e.0)),
         Command::Launch { .. } | Command::ResumeHandoff => unreachable!(),
     }
 }
 
 /// `--saves` and the save manager's commands, for the game `game` names as the launcher
 /// knows it (its folder found as a start would).
-fn save_command(op: SaveOp, game: &std::path::Path) -> Result<u32, String> {
+fn save_command(op: SaveOp, game: &std::path::Path) -> Result<u32, CliError> {
     let exe = std::path::absolute(game).unwrap_or_else(|_| game.to_path_buf());
     let settings = crate::ui::store::Settings::load();
     let root = peerparty_sys::gameroot::find(&exe, &settings.folders).map(|(r, _)| r);
@@ -611,19 +703,19 @@ fn save_command(op: SaveOp, game: &std::path::Path) -> Result<u32, String> {
         }
         SaveOp::Copy(from, to) => say(
             &format!("player {}'s saves copied to player {}", from + 1, to + 1),
-            saves.copy(from, to).map_err(|e| e.to_string())?,
+            saves.copy(from, to).map_err(|e| CliError(e.to_string()))?,
         ),
         SaveOp::Swap(a, b) => say(
             &format!("players {} and {} swapped saves", a + 1, b + 1),
-            saves.swap(a, b).map_err(|e| e.to_string())?,
+            saves.swap(a, b).map_err(|e| CliError(e.to_string()))?,
         ),
         SaveOp::Reset(n) => say(
             &format!("player {} starts fresh", n + 1),
-            saves.reset(n).map_err(|e| e.to_string())?,
+            saves.reset(n).map_err(|e| CliError(e.to_string()))?,
         ),
         SaveOp::Restore(n, id) => say(
             &format!("player {}'s saves are backup {id} again", n + 1),
-            saves.restore(n, &id).map_err(|e| e.to_string())?,
+            saves.restore(n, &id).map_err(|e| CliError(e.to_string()))?,
         ),
     }
     Ok(0)
@@ -631,7 +723,7 @@ fn save_command(op: SaveOp, game: &std::path::Path) -> Result<u32, String> {
 
 /// `--blocked`, `--block FP`, `--unblock FP|all`: the public-sessions block list.
 /// `--friends`, `--friend FP`, `--unfriend FP|all`: the same for the friends list.
-fn block_list(what: &str, arg: Option<String>) -> Result<u32, String> {
+fn block_list(what: &str, arg: Option<String>) -> Result<u32, CliError> {
     use peerparty_core::inet::public::{Blocklist, normalize_fingerprint};
     let friends = what.contains("friend");
     let list = if friends {
@@ -651,9 +743,9 @@ fn block_list(what: &str, arg: Option<String>) -> Result<u32, String> {
         ("blocked public player(s)", "blocked")
     };
     let fp = |a: &Option<String>| {
-        a.as_deref()
-            .and_then(normalize_fingerprint)
-            .ok_or_else(|| "that isn't a key fingerprint (like abcd-ef01-2345-6789)".to_string())
+        a.as_deref().and_then(normalize_fingerprint).ok_or_else(|| {
+            CliError("that isn't a key fingerprint (like abcd-ef01-2345-6789)".into())
+        })
     };
     match what {
         "--blocked" => {
@@ -665,7 +757,7 @@ fn block_list(what: &str, arg: Option<String>) -> Result<u32, String> {
         "--block" => {
             let f = fp(&arg)?;
             list.add(&f, "from the command line")
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| CliError(e.to_string()))?;
             if friends {
                 eprintln!("peerparty: {did} {f} to your friends");
             } else {
@@ -678,7 +770,7 @@ fn block_list(what: &str, arg: Option<String>) -> Result<u32, String> {
                 .is_some_and(|a| a.eq_ignore_ascii_case("all"))
             {
                 for (f, _) in list.list() {
-                    list.remove(&f).map_err(|e| e.to_string())?;
+                    list.remove(&f).map_err(|e| CliError(e.to_string()))?;
                 }
                 eprintln!(
                     "peerparty: {} cleared",
@@ -690,7 +782,7 @@ fn block_list(what: &str, arg: Option<String>) -> Result<u32, String> {
                 );
             } else {
                 let f = fp(&arg)?;
-                let was = list.remove(&f).map_err(|e| e.to_string())?;
+                let was = list.remove(&f).map_err(|e| CliError(e.to_string()))?;
                 let (yes, no) = if friends {
                     ("removed", "wasn't a friend")
                 } else {
@@ -704,12 +796,12 @@ fn block_list(what: &str, arg: Option<String>) -> Result<u32, String> {
 }
 
 /// `--net-test`: what internet play would see from this PC.
-fn net_test() -> Result<u32, String> {
+fn net_test() -> Result<u32, CliError> {
     use peerparty_core::inet::{self, Nat};
     eprintln!("peerparty: checking this PC's internet path (about 30 seconds)...");
     let stun: Vec<String> = inet::stun::SERVERS.iter().map(|s| s.to_string()).collect();
     let boot: Vec<String> = inet::dht::BOOTSTRAP.iter().map(|s| s.to_string()).collect();
-    let p = inet::probe(&stun, &boot).map_err(|e| format!("net test: {e}"))?;
+    let p = inet::probe(&stun, &boot).map_err(|e| CliError(format!("net test: {e}")))?;
     for l in &p.lines {
         println!("{l}");
     }
@@ -736,15 +828,17 @@ fn net_test() -> Result<u32, String> {
 }
 
 /// `--relay-server [BIND_ADDR]`: runs a zero-knowledge UDP relay for symmetric NAT / CGNAT peers.
-fn relay_server(bind: &str) -> Result<u32, String> {
+fn relay_server(bind: &str) -> Result<u32, CliError> {
     let addr: std::net::SocketAddr = bind.parse().map_err(|_| {
-        format!("invalid bind address {bind:?} (expected host:port, e.g. 0.0.0.0:3479)")
+        CliError(format!(
+            "invalid bind address {bind:?} (expected host:port, e.g. 0.0.0.0:3479)"
+        ))
     })?;
     let mut srv = peerparty_core::inet::RelayServer::bind(addr)
-        .map_err(|e| format!("relay bind {addr}: {e}"))?;
+        .map_err(|e| CliError(format!("relay bind {addr}: {e}")))?;
     let bound = srv
         .local_addr()
-        .map_err(|e| format!("relay local_addr: {e}"))?;
+        .map_err(|e| CliError(format!("relay local_addr: {e}")))?;
     eprintln!("peerparty: zero-knowledge UDP relay listening on {bound} (Ctrl+C to stop)");
     let stop = std::sync::atomic::AtomicBool::new(false);
     srv.run(&stop);

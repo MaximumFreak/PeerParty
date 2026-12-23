@@ -21,6 +21,7 @@ peerparty_sys = { path = "../sys" }
 peerparty_ui_kit = { path = "../ui_kit" }
 peerparty_protocol = { path = "../protocol" }
 serde_json = { workspace = true }
+thiserror = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true }

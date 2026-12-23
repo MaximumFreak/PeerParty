@@ -68,11 +68,21 @@ fn path_of(uri: &str) -> Option<PathBuf> {
     Some(PathBuf::from(rest))
 }
 
+#[derive(Debug, thiserror::Error)]
+enum DecodeError {
+    #[error("not a file")]
+    NotAFile,
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Image(#[from] image::ImageError),
+}
+
 /// The picture at `uri`, decoded and no larger than `MAX_SIDE`.
-fn decode(uri: &str) -> Result<ColorImage, String> {
-    let path = path_of(uri).ok_or("not a file")?;
-    let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-    let mut img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+fn decode(uri: &str) -> Result<ColorImage, DecodeError> {
+    let path = path_of(uri).ok_or(DecodeError::NotAFile)?;
+    let bytes = std::fs::read(&path)?;
+    let mut img = image::load_from_memory(&bytes)?;
     if img.width().max(img.height()) > MAX_SIDE {
         img = img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle);
     }
@@ -104,7 +114,7 @@ impl FileImages {
                         };
                         let entry = match decode(&uri) {
                             Ok(img) => Entry::Ready(Arc::new(img)),
-                            Err(e) => Entry::Failed(e),
+                            Err(e) => Entry::Failed(e.to_string()),
                         };
                         let mut cache = shared.cache.lock();
                         // Forgotten while it loaded: not put back.

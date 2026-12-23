@@ -231,7 +231,21 @@ fn read_existing_ca_bundle_env() -> Option<String> {
     None
 }
 
-pub(super) fn export_ca_bundle(ca: &RootCa) -> Result<(std::path::PathBuf, usize), String> {
+#[derive(Debug, thiserror::Error)]
+pub(super) enum CaBundleError {
+    #[error("create_dir_all {path}: {err}")]
+    CreateDir { path: String, err: std::io::Error },
+    #[error("write {path}: {err}")]
+    Write { path: String, err: std::io::Error },
+    #[error("rename {from} -> {to}: {err}")]
+    Rename {
+        from: String,
+        to: String,
+        err: std::io::Error,
+    },
+}
+
+pub(super) fn export_ca_bundle(ca: &RootCa) -> Result<(std::path::PathBuf, usize), CaBundleError> {
     let existing = read_existing_ca_bundle_env();
     let root_ders = if existing.is_none() {
         read_windows_root_store_ders()
@@ -241,20 +255,25 @@ pub(super) fn export_ca_bundle(ca: &RootCa) -> Result<(std::path::PathBuf, usize
     let (pem, count) = build_ca_bundle_pem(&root_ders, &ca.encoded, existing.as_deref());
 
     let dir = std::env::temp_dir().join("peerparty");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("create_dir_all {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(&dir).map_err(|err| CaBundleError::CreateDir {
+        path: dir.display().to_string(),
+        err,
+    })?;
     let pid = std::process::id();
     let final_path = dir.join(format!("ca-bundle-{pid}.pem"));
     let tmp_path = dir.join(format!("ca-bundle-{pid}.pem.tmp"));
 
-    std::fs::write(&tmp_path, pem.as_bytes())
-        .map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
-    if let Err(e) = std::fs::rename(&tmp_path, &final_path) {
+    std::fs::write(&tmp_path, pem.as_bytes()).map_err(|err| CaBundleError::Write {
+        path: tmp_path.display().to_string(),
+        err,
+    })?;
+    if let Err(err) = std::fs::rename(&tmp_path, &final_path) {
         let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!(
-            "rename {} -> {}: {e}",
-            tmp_path.display(),
-            final_path.display()
-        ));
+        return Err(CaBundleError::Rename {
+            from: tmp_path.display().to_string(),
+            to: final_path.display().to_string(),
+            err,
+        });
     }
 
     let path_str = final_path.to_string_lossy();

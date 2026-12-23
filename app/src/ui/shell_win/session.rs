@@ -169,7 +169,7 @@ fn spawn_session_thread(
             let mut res;
             let mut pending_non_split_switch = None;
             loop {
-                res = crate::cli::run_launch_in_process(&cur_args);
+                res = crate::cli::run_launch_in_process(&cur_args).map_err(|e| e.to_string());
                 if let Some(req) = handoff.take_pending_switch() {
                     if state.close_requested.load(Ordering::Acquire) {
                         break;

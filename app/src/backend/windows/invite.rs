@@ -9,12 +9,16 @@ use super::{os_error, wide};
 
 pub use peerparty_protocol::ipc::{INVITE_ACK_EVENT, INVITE_EVENT, INVITE_LAST_EVENT};
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct InviteError(pub String);
+
 /// Asks a running game to invite every player on the network: the game in front, or
 /// with `last` the one that was last in front (for the launcher's own button, pressed
 /// while the launcher is). Whether a game took it up: a game not in front, or none
 /// running, doesn't, and saying "sent" then sent the player looking for an invite that
 /// never went.
-pub fn signal_invite(last: bool) -> Result<bool, String> {
+pub fn signal_invite(last: bool) -> Result<bool, InviteError> {
     signal_named(
         if last {
             INVITE_LAST_EVENT
@@ -28,7 +32,7 @@ pub fn signal_invite(last: bool) -> Result<bool, String> {
 
 /// Sets `event` until a game answers on `ack` or `wait_ms` is up, then clears both. An
 /// answer left from before doesn't count: `ack` is cleared first.
-fn signal_named(event: &str, ack: &str, wait_ms: u32) -> Result<bool, String> {
+fn signal_named(event: &str, ack: &str, wait_ms: u32) -> Result<bool, InviteError> {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::{
         CreateEventW, ResetEvent, SetEvent, WaitForSingleObject,
@@ -40,7 +44,7 @@ fn signal_named(event: &str, ack: &str, wait_ms: u32) -> Result<bool, String> {
     unsafe {
         let (event, ack) = (open(event), open(ack));
         if event.is_null() || ack.is_null() {
-            let e = os_error("CreateEvent");
+            let e = InviteError(os_error("CreateEvent"));
             for h in [event, ack] {
                 if !h.is_null() {
                     CloseHandle(h);

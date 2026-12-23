@@ -34,7 +34,7 @@ use store::Settings;
 /// `after_update`: started by an update (`--updated`), or after PeerParty's files moved
 /// (`moved`, `--moved`), while the window before closes.
 #[cfg(windows)]
-pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
+pub fn run(after_update: bool, moved: bool) -> Result<(), shell_win::ShellError> {
     shell_win::run(after_update, moved)
 }
 

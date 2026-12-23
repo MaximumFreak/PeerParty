@@ -85,7 +85,7 @@ pub fn resolve(
     let listed = exe.clone();
     // A .bat or .cmd: the program it runs is the game (wrapper.rs).
     let (exe, args, cwd) = if wrapper::is_script(&exe) {
-        let w = wrapper::read(&exe, &args).map_err(LaunchError::Other)?;
+        let w = wrapper::read(&exe, &args).map_err(|e| LaunchError::Other(e.to_string()))?;
         let real = fs::canonicalize(&w.exe).map_err(|e| LaunchError::missing(&w.exe, &e))?;
         eprintln!(
             "peerparty: {} runs {}: starting that",
@@ -180,7 +180,7 @@ fn resolve_player_name(env: &ChildEnv, split: Option<&SplitScreen>, slot: u32) -
 
 /// `--attach`: run by Windows for a packaged (Microsoft Store) game (packaged.rs).
 pub fn attach(rest: &[String]) -> Result<u32, LaunchError> {
-    packaged::attach(rest).map_err(LaunchError::Other)
+    packaged::attach(rest).map_err(|e| LaunchError::Other(e.to_string()))
 }
 
 /// Starts the game with the hook (`env` is its full environment), hosts the overlay on
@@ -209,7 +209,7 @@ pub fn start(
         0x014c => true,
         m => return Err(LaunchError::Machine(m)),
     };
-    let dll = crate::hooks::extract(x86).map_err(LaunchError::Other)?;
+    let dll = crate::hooks::extract(x86).map_err(|e| LaunchError::Other(e.to_string()))?;
 
     let mut cmdline = quote(exe.as_os_str());
     for a in &expanded_args {
@@ -369,7 +369,7 @@ pub fn start_session(
         0x014c => true,
         m => return Err(LaunchError::Machine(m)),
     };
-    let dll = crate::hooks::extract(x86).map_err(LaunchError::Other)?;
+    let dll = crate::hooks::extract(x86).map_err(|e| LaunchError::Other(e.to_string()))?;
     let inherited = env::current_dir().ok().map(|p| strip_verbatim(&p));
     let (cwd, cwd_why) = working_dir(&exe, t.cwd.as_deref(), root, inherited.as_deref());
     if let Some(why) = cwd_why
@@ -512,7 +512,7 @@ pub fn start_session(
         Box::new(move |slot, pane, virt, initial_snap| {
             let (launch, copy) = ctx
                 .spawn_slot(slot, pane, virt, initial_snap)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| host::SessionSpawnError(e.to_string()))?;
             copies.borrow_mut().push(copy);
             Ok(launch)
         }) as host::PendingSpawner

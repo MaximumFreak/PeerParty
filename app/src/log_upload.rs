@@ -39,6 +39,10 @@ const MAX_RESPONSE_BYTES: usize = 128 * 1024;
 // GitHub's POST /gists response echoes every uploaded file's JSON-escaped content.
 const MAX_GIST_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct LogUploadError(pub String);
+
 #[derive(Clone, Debug)]
 pub enum Status {
     RequestingCode,
@@ -335,7 +339,7 @@ pub fn start_in_background(wake: impl Fn() + Send + Sync + 'static) {
         .name("peerparty-log-upload".into())
         .spawn(move || {
             if let Err(e) = run_flow(generation, &crate::platform::logs_dir(), &*wake_thread) {
-                set_status(generation, Status::Failed(e), &*wake_thread);
+                set_status(generation, Status::Failed(e.0), &*wake_thread);
             }
         })
     {
@@ -348,7 +352,7 @@ pub fn start_in_background(wake: impl Fn() + Send + Sync + 'static) {
 }
 
 /// Synchronous CLI flow (`peerparty --upload-logs`), rendering QR codes in the terminal.
-pub fn run_cli() -> Result<u32, String> {
+pub fn run_cli() -> Result<u32, LogUploadError> {
     let log_dir = crate::platform::logs_dir();
     let bundle = build_bundle(&log_dir)?;
     let file_count = bundle.log_count;
@@ -361,7 +365,7 @@ pub fn run_cli() -> Result<u32, String> {
         eprintln!("Uploading secret Gist using saved GitHub sign-in...");
         match upload_gist(&saved, &bundle) {
             Ok(url) => Some(url),
-            Err(e) if is_auth_error(&e) => {
+            Err(e) if is_auth_error(&e.0) => {
                 crate::launch::shell_note(&format!(
                     "log-upload: saved GitHub token rejected ({e}); clearing saved token"
                 ));
@@ -371,11 +375,11 @@ pub fn run_cli() -> Result<u32, String> {
                 );
                 None
             }
-            Err(e) if is_forbidden_error(&e) => {
+            Err(e) if is_forbidden_error(&e.0) => {
                 crate::launch::shell_note(&format!(
                     "log-upload: GitHub returned 403 ({e}); keeping saved token"
                 ));
-                return Err("GitHub returned HTTP 403 (rate limit or permission error). Your sign-in was kept — wait a moment and try again, or sign out and reconnect if it persists.".into());
+                return Err(LogUploadError("GitHub returned HTTP 403 (rate limit or permission error). Your sign-in was kept — wait a moment and try again, or sign out and reconnect if it persists.".into()));
             }
             Err(e) => return Err(e),
         }
@@ -419,7 +423,7 @@ fn run_flow(
     generation: u64,
     log_dir: &Path,
     wake: &(dyn Fn() + Send + Sync),
-) -> Result<(), String> {
+) -> Result<(), LogUploadError> {
     let bundle = build_bundle(log_dir)?;
     let file_count = bundle.log_count;
     let cid = client_id();
@@ -442,7 +446,7 @@ fn run_flow(
                 );
                 return Ok(());
             }
-            Err(e) if is_auth_error(&e) => {
+            Err(e) if is_auth_error(&e.0) => {
                 crate::launch::shell_note(&format!(
                     "log-upload: saved GitHub token rejected ({e}); clearing saved token"
                 ));
@@ -451,11 +455,11 @@ fn run_flow(
                     return Ok(());
                 }
             }
-            Err(e) if is_forbidden_error(&e) => {
+            Err(e) if is_forbidden_error(&e.0) => {
                 crate::launch::shell_note(&format!(
                     "log-upload: GitHub returned 403 ({e}); keeping saved token"
                 ));
-                return Err("GitHub returned HTTP 403 (rate limit or permission error). Your sign-in was kept — wait a moment and try again, or sign out and reconnect if it persists.".into());
+                return Err(LogUploadError("GitHub returned HTTP 403 (rate limit or permission error). Your sign-in was kept — wait a moment and try again, or sign out and reconnect if it persists.".into()));
             }
             Err(e) => return Err(e),
         }
@@ -526,12 +530,12 @@ fn collect_log_paths(log_dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
     found
 }
 
-fn build_bundle(log_dir: &Path) -> Result<LogBundle, String> {
+fn build_bundle(log_dir: &Path) -> Result<LogBundle, LogUploadError> {
     let paths = collect_log_paths(log_dir);
     if paths.is_empty() {
-        return Err(
+        return Err(LogUploadError(
             "No PeerParty log files found yet. Launch a game through PeerParty first.".into(),
-        );
+        ));
     }
 
     let mut files = BTreeMap::new();
@@ -578,7 +582,9 @@ fn build_bundle(log_dir: &Path) -> Result<LogBundle, String> {
 
     let log_count = files.len();
     if log_count == 0 {
-        return Err("Could not read any non-empty PeerParty log files.".into());
+        return Err(LogUploadError(
+            "Could not read any non-empty PeerParty log files.".into(),
+        ));
     }
 
     files.insert("00-system-info.txt".into(), system_info_text(&manifest));
@@ -723,7 +729,7 @@ struct GistResponse {
     html_url: String,
 }
 
-fn request_device_code(cid: &str) -> Result<DeviceCodeResponse, String> {
+fn request_device_code(cid: &str) -> Result<DeviceCodeResponse, LogUploadError> {
     let body = serde_json::json!({
         "client_id": cid,
         "scope": "gist",
@@ -738,15 +744,20 @@ fn request_device_code(cid: &str) -> Result<DeviceCodeResponse, String> {
         ],
         body.as_bytes(),
         MAX_RESPONSE_BYTES,
-    )?;
-    let parsed: DeviceCodeResponse =
-        serde_json::from_slice(&resp).map_err(|e| format!("GitHub device code response: {e}"))?;
+    )
+    .map_err(LogUploadError)?;
+    let parsed: DeviceCodeResponse = serde_json::from_slice(&resp)
+        .map_err(|e| LogUploadError(format!("GitHub device code response: {e}")))?;
     let gh_prefix = format!("{GITHUB}/");
     if !parsed.verification_uri.starts_with(&gh_prefix) {
-        return Err("unexpected verification URL from GitHub".into());
+        return Err(LogUploadError(
+            "unexpected verification URL from GitHub".into(),
+        ));
     }
     if parsed.device_code.is_empty() || parsed.user_code.is_empty() {
-        return Err("GitHub returned an empty device code".into());
+        return Err(LogUploadError(
+            "GitHub returned an empty device code".into(),
+        ));
     }
     Ok(parsed)
 }
@@ -755,7 +766,7 @@ fn poll_for_token(
     cid: &str,
     device: &DeviceCodeResponse,
     cancelled: impl Fn() -> bool,
-) -> Result<String, String> {
+) -> Result<String, LogUploadError> {
     let mut interval = Duration::from_secs(device.interval.max(5));
     let deadline = Instant::now() + Duration::from_secs(device.expires_in.clamp(60, 1800));
     let body = serde_json::json!({
@@ -770,10 +781,12 @@ fn poll_for_token(
         let step_end = Instant::now() + interval;
         while Instant::now() < step_end {
             if cancelled() {
-                return Err("cancelled".into());
+                return Err(LogUploadError("cancelled".into()));
             }
             if Instant::now() >= deadline {
-                return Err("GitHub sign-in code expired. Try again.".into());
+                return Err(LogUploadError(
+                    "GitHub sign-in code expired. Try again.".into(),
+                ));
             }
             std::thread::sleep(Duration::from_millis(200));
         }
@@ -787,9 +800,10 @@ fn poll_for_token(
             ],
             body.as_bytes(),
             MAX_RESPONSE_BYTES,
-        )?;
-        let parsed: AccessTokenResponse =
-            serde_json::from_slice(&resp).map_err(|e| format!("GitHub token response: {e}"))?;
+        )
+        .map_err(LogUploadError)?;
+        let parsed: AccessTokenResponse = serde_json::from_slice(&resp)
+            .map_err(|e| LogUploadError(format!("GitHub token response: {e}")))?;
         if let Some(tok) = parsed.access_token.filter(|t| !t.is_empty()) {
             return Ok(tok);
         }
@@ -800,20 +814,30 @@ fn poll_for_token(
                     Duration::from_secs(parsed.interval.unwrap_or(interval.as_secs() + 5).max(5));
                 continue;
             }
-            Some("expired_token") => return Err("GitHub sign-in code expired. Try again.".into()),
-            Some("access_denied") => return Err("GitHub authorization was cancelled.".into()),
+            Some("expired_token") => {
+                return Err(LogUploadError(
+                    "GitHub sign-in code expired. Try again.".into(),
+                ));
+            }
+            Some("access_denied") => {
+                return Err(LogUploadError("GitHub authorization was cancelled.".into()));
+            }
             Some(other) => {
                 let desc = parsed
                     .error_description
                     .unwrap_or_else(|| other.to_string());
-                return Err(format!("GitHub sign-in failed: {desc}"));
+                return Err(LogUploadError(format!("GitHub sign-in failed: {desc}")));
             }
-            None => return Err("GitHub returned neither a token nor an error.".into()),
+            None => {
+                return Err(LogUploadError(
+                    "GitHub returned neither a token nor an error.".into(),
+                ));
+            }
         }
     }
 }
 
-fn upload_gist(token: &str, bundle: &LogBundle) -> Result<String, String> {
+fn upload_gist(token: &str, bundle: &LogBundle) -> Result<String, LogUploadError> {
     let mut files_json = serde_json::Map::new();
     for (name, content) in &bundle.files {
         files_json.insert(name.clone(), serde_json::json!({ "content": content }));
@@ -837,12 +861,13 @@ fn upload_gist(token: &str, bundle: &LogBundle) -> Result<String, String> {
         ],
         body.as_bytes(),
         MAX_GIST_RESPONSE_BYTES,
-    )?;
-    let parsed: GistResponse =
-        serde_json::from_slice(&resp).map_err(|e| format!("GitHub Gist response: {e}"))?;
+    )
+    .map_err(LogUploadError)?;
+    let parsed: GistResponse = serde_json::from_slice(&resp)
+        .map_err(|e| LogUploadError(format!("GitHub Gist response: {e}")))?;
     let gist_prefix = format!("{GIST_HOST}/");
     if !parsed.html_url.starts_with(&gist_prefix) {
-        return Err("unexpected Gist URL from GitHub".into());
+        return Err(LogUploadError("unexpected Gist URL from GitHub".into()));
     }
     Ok(parsed.html_url)
 }
