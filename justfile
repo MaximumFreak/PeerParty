@@ -27,3 +27,12 @@ new-sdk name display:
 # Recompile Vulkan GLSL shaders to SPIR-V Rust modules
 shaders:
     python tools/vk_shaders.py
+
+# Fast workspace unit and loopback tests without building/embedding hook DLLs
+[unix]
+unit *args:
+    PEERPARTY_HOOKS=none PEERPARTY_LOOPBACK=1 sh -c 'if command -v cargo-nextest >/dev/null 2>&1; then exec cargo nextest run --workspace --locked "$@"; else exec cargo test --workspace --locked "$@"; fi' -- {{args}}
+
+[windows]
+unit *args:
+    @pwsh -NoProfile -Command "$env:PEERPARTY_HOOKS='none'; $env:PEERPARTY_LOOPBACK='1'; if (Get-Command cargo-nextest -ErrorAction SilentlyContinue) { cargo nextest run --workspace --locked {{args}} } else { cargo test --workspace --locked {{args}} }; exit $LASTEXITCODE"

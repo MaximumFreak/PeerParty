@@ -1,0 +1,488 @@
+"""Shared constants, Rust literal/comment scanners, and violation helpers."""
+
+from __future__ import annotations
+
+import pathlib
+import re
+from typing import Iterator
+
+ROOT_DEFAULT = pathlib.Path(__file__).resolve().parent.parent.parent
+FILE_SIZE_BASELINE_REL = "tools/file_size_baseline.json"
+UNSAFE_SAFETY_BASELINE_REL = "tools/unsafe_safety_baseline.json"
+FN_SIZE_BASELINE_REL = "tools/fn_size_baseline.json"
+DEFAULT_MAX_FILE_LINES = 1000
+DEFAULT_MAX_FN_LINES = 250
+HEADROOM_SLACK = 25
+ROOT_DOC_FILES = ("AGENTS.md", "README.md", "LEGAL.md", "SECURITY.md", "CONTRIBUTING.md")
+DOC_PATH_EXT_RE = r"\.(?:rs|py|ps1|json|txt|glsl|vert|frag)"
+UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
+FN_START_RE = re.compile(
+    r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]+"\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b'
+)
+
+REQUIRED_FILES = (
+    "LICENSE",
+    "LEGAL.md",
+    "README.md",
+    "SECURITY.md",
+    "AGENTS.md",
+    "THIRD-PARTY-NOTICES.md",
+    "crates/hooks/hook_photon/src/photon/LICENSE-Luxon",
+    "vendor/retour/LICENSE",
+)
+
+BANNED_EXTENSIONS = frozenset({
+    ".exe", ".dll", ".pdb", ".lib", ".exp", ".sys", ".bin", ".dat", ".pak",
+    ".zip", ".7z", ".rar", ".tar", ".gz", ".cab", ".msi", ".so", ".dylib",
+    ".obj", ".o", ".a",
+})
+
+FFI_ALLOWLIST = frozenset({
+    ("crates/hooks/hook/src/lib.rs", "DllMain"),
+    ("crates/hooks/hook/src/curl/mod.rs", "setopt"),
+    ("crates/hooks/hook/src/curl/mod.rs", "read_wrap"),
+    ("crates/hooks/hook/src/curl/mod.rs", "write_wrap"),
+    ("crates/hooks/hook/src/curl/mod.rs", "reset"),
+    ("crates/hooks/hook/src/curl/mod.rs", "cleanup"),
+    ("crates/hooks/hook/src/sys/swap.rs", "chained_get_proc"),
+    ("crates/hooks/hook_rt/src/sys/hook/mod.rs", "on_enter"),
+})
+
+ENV_ALLOWLIST = frozenset({"crates/core/protocol/src/env.rs"})
+
+RAW_COM_REFCOUNT_ALLOWLIST = frozenset({"crates/core/base/src/com.rs"})
+
+OWN_SOCKET_ALLOWLIST = frozenset({
+    # Photon's game-facing server sockets intentionally accept peer traffic via the forwarder.
+    ("crates/hooks/hook_photon/src/photon/host.rs", "tcp"),
+    ("crates/hooks/hook_photon/src/photon/host.rs", "udp"),
+    # Ephemeral port-free check and route/source-IP probe (sockets dropped immediately).
+    ("crates/hooks/hook_photon/src/photon/mod.rs", "udp"),
+    # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
+    ("crates/hooks/hook_demonware/src/demonware/mod.rs", "udp"),
+    # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
+    ("crates/hooks/hook_steam/src/steam/gs/mod.rs", "udp"),
+    # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
+    ("crates/hooks/hook_ubisoft/src/ubisoft/mod.rs", "udp"),
+    # UGS relay UDP socket explicitly omits own::udp so remote peers can reach it via forwarder.
+    ("crates/hooks/hook_ugs/src/ugs/relay.rs", "udp"),
+})
+
+REDACT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
+
+RAW_BIND_RE = re.compile(r"\b(TcpListener|UdpSocket)::bind\s*\(")
+OWN_REG_TCP_RE = re.compile(r"\bown::tcp\s*\(")
+OWN_REG_UDP_RE = re.compile(r"\bown::udp\s*\(")
+LOG_OR_NOTE_RE = re.compile(r"(?:\blog!\s*[\(\[\{]|\bnote\s*\()")
+SENSITIVE_ADDR_VAR_NAMES = (
+    r"(?:peer_addr|remote_addr|src_addr|dst_addr|from_addr|client_addr|socket_addr|"
+    r"peer_ip|remote_ip|src_ip|dst_ip|from_ip|client_ip|public_ip|public_addr|"
+    r"external_addr|external_ip|wan_ip|wan_addr)"
+)
+INLINE_RAW_ADDR_FMT_RE = re.compile(rf"\{{\s*({SENSITIVE_ADDR_VAR_NAMES})(?::[^}}]*)?\}}")
+ARG_RAW_ADDR_RE = re.compile(rf"(?<![A-Za-z0-9_.:])({SENSITIVE_ADDR_VAR_NAMES})(?![A-Za-z0-9_])")
+
+TEST_MOD_RE = re.compile(r"(?m)^\s*#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*mod\s+\w+")
+FFI_FN_PREFIX_RE = re.compile(
+    r"ffi_fn!\s*\{\s*(?:on_panic\s*=\s*[^;]+;\s*)?(?://[^\n]*\n\s*|#\[[^\]]*\]\s*)*\Z"
+)
+CFG_TEST_RE = re.compile(r"^\s*#\[cfg\((?:test|all\(test\b[^)]*\))\)\]")
+BLOCK_KW_RE = re.compile(r"\b(?:mod|fn|struct|enum|trait|impl|if|match|for|while|loop)\b")
+BRITTLE_UNWRAP_RE = re.compile(
+    r"\.(?:get\s*\([^)\s][^)]*\)|(?:get_mut|remove|take|pop|as_mut|as_ref|min|max|first|last|get_key_value)\s*\([^)]*\))\s*\.unwrap\s*\("
+)
+RAW_DETOUR_RE = re.compile(r"OnceLock\s*<\s*GenericDetour|\b(?:RawDetour|static_detour)\b")
+TRACED_GROUP_RE = re.compile(r"\btraced::\{[^{}]*\}")
+UNTRACED_MUTEX_RE = re.compile(
+    r"(?:\bstd::sync|peerparty_(?:core|base)::sync|\bsync)::(?:Mutex\b|\{[^{}]*(?<!traced::)\bMutex\b)"
+)
+ENV_LIT_RE = re.compile(r'(?<!\benv!\()(?<!\boption_env!\()"PEERPARTY_[A-Z0-9_]+"')
+RAW_COM_REFCOUNT_RE = re.compile(r"\.(?:AddRef|Release)\s*\(")
+STALE_SCRIPT_PATH_RE = re.compile(r"(?<![A-Za-z0-9_./\\-])launcher[\\/][A-Za-z0-9_.]")
+CI_IMAGE_TAG_RE = re.compile(r'ghcr\.io/maximumfreak/peerparty-ci-linux:([^\s"\']+)')
+CROSS_CRATE_REACH_RE = re.compile(
+    r'(?:#\[path\s*=\s*"([^"]+)"\]|\binclude_(?:str|bytes)!\s*\(\s*"([^"]+)"\s*\))'
+)
+OR_ELSE_FALLBACK_RE = re.compile(r"\.or_else\s*\(\s*\|[^|]*\|\s*\Z")
+_VIOLATION_LOC_RE = re.compile(r"^([A-Za-z0-9_./\\-]+):(\d+)(?::|\s)\s*(.*)$")
+
+
+def _scan_code_line(line: str) -> tuple[str, int, int]:
+    """Strip line comments outside literals and count `{`/`}` outside string/char literals."""
+    n = len(line)
+    i = 0
+    opens = 0
+    closes = 0
+    code_end = n
+    while i < n:
+        ch = line[i]
+        # Line comment outside literals.
+        if ch == "/" and i + 1 < n and line[i + 1] == "/":
+            code_end = i
+            break
+        # Raw string literal: r"..." or r#"..."# (single-line handling).
+        if ch == "r" and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")):
+            j = i + 1
+            while j < n and line[j] == "#":
+                j += 1
+            if j < n and line[j] == '"':
+                hashes = j - (i + 1)
+                end_tok = '"' + ("#" * hashes)
+                k = line.find(end_tok, j + 1)
+                if k != -1:
+                    i = k + len(end_tok)
+                    continue
+                # Unclosed raw string runs to end of line.
+                break
+        # Byte/normal string literal.
+        if ch == '"':
+            i += 1
+            while i < n:
+                if line[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if line[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        # Char literal (avoid swallowing Rust lifetimes like `'a` or `'static`).
+        if ch == "'":
+            if i + 2 < n and line[i + 1] == "\\":
+                end_q = line.find("'", i + 3)
+                if end_q != -1 and end_q - i <= 10:
+                    i = end_q + 1
+                    continue
+            elif i + 2 < n and line[i + 2] == "'":
+                i += 3
+                continue
+        if ch == "{":
+            opens += 1
+        elif ch == "}":
+            closes += 1
+        i += 1
+    return line[:code_end], opens, closes
+
+
+def _scan_fn_delims(line: str) -> str:
+    """Return `()[]{};` tokens outside line comments and string/char/raw-string literals."""
+    n = len(line)
+    i = 0
+    out: list[str] = []
+    while i < n:
+        ch = line[i]
+        if ch == "/" and i + 1 < n and line[i + 1] == "/":
+            break
+        if ch == "r" and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")):
+            j = i + 1
+            while j < n and line[j] == "#":
+                j += 1
+            if j < n and line[j] == '"':
+                hashes = j - (i + 1)
+                end_tok = '"' + ("#" * hashes)
+                k = line.find(end_tok, j + 1)
+                if k != -1:
+                    i = k + len(end_tok)
+                    continue
+                break
+        if ch == '"':
+            i += 1
+            while i < n:
+                if line[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if line[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'":
+            if i + 2 < n and line[i + 1] == "\\":
+                end_q = line.find("'", i + 3)
+                if end_q != -1 and end_q - i <= 10:
+                    i = end_q + 1
+                    continue
+            elif i + 2 < n and line[i + 2] == "'":
+                i += 3
+                continue
+        if ch in "()[]{};":
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
+    """Yield (line_no, raw_line, code_without_line_comment) outside #[cfg(test)] items."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if any(l.strip().startswith("#![cfg(test)]") for l in lines[:20]):
+        return
+    in_test_item = False
+    test_brace_depth = 0
+    test_paren_depth = 0
+    seen_test_brace = False
+    has_block_kw = False
+    for i, line in enumerate(lines, 1):
+        code, line_opens, line_closes = _scan_code_line(line)
+        delims = _scan_fn_delims(line)
+        if not in_test_item:
+            m = CFG_TEST_RE.match(code)
+            if m:
+                in_test_item = True
+                test_brace_depth = 0
+                test_paren_depth = 0
+                seen_test_brace = False
+                has_block_kw = False
+                after = code[m.end():]
+                after_delims = _scan_fn_delims(after)
+                if BLOCK_KW_RE.search(after):
+                    has_block_kw = True
+                for ch in after_delims:
+                    if ch in "([":
+                        test_paren_depth += 1
+                    elif ch in ")]":
+                        test_paren_depth = max(0, test_paren_depth - 1)
+                _, opens, closes = _scan_code_line(after)
+                if opens > 0:
+                    seen_test_brace = True
+                    test_brace_depth += opens - closes
+                    if test_brace_depth <= 0:
+                        in_test_item = False
+                elif ";" in after_delims and test_paren_depth == 0:
+                    in_test_item = False
+                elif (
+                    not has_block_kw
+                    and test_paren_depth == 0
+                    and after.rstrip().endswith(",")
+                ):
+                    in_test_item = False
+                continue
+        else:
+            if not seen_test_brace and BLOCK_KW_RE.search(code):
+                has_block_kw = True
+            for ch in delims:
+                if ch in "([":
+                    test_paren_depth += 1
+                elif ch in ")]":
+                    test_paren_depth = max(0, test_paren_depth - 1)
+            if line_opens > 0:
+                seen_test_brace = True
+            test_brace_depth += line_opens - line_closes
+            if seen_test_brace and test_brace_depth <= 0:
+                in_test_item = False
+            elif not seen_test_brace and test_paren_depth == 0 and ";" in delims:
+                in_test_item = False
+            elif (
+                not seen_test_brace
+                and not has_block_kw
+                and test_paren_depth == 0
+                and code.rstrip().endswith(",")
+            ):
+                in_test_item = False
+            continue
+        yield i, line, code
+
+
+def _skip_rust_literal(text: str, i: int) -> int | None:
+    """If a Rust raw/normal string or char literal starts at `i`, return index right after it."""
+    n = len(text)
+    ch = text[i]
+    # Raw string literal: r"...", r#"..."#, br"...", br#"..."#.
+    if ch == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
+        j = i + 1
+        while j < n and text[j] == "#":
+            j += 1
+        if j < n and text[j] == '"':
+            hashes = j - (i + 1)
+            end_tok = '"' + ("#" * hashes)
+            k = text.find(end_tok, j + 1)
+            return n if k == -1 else k + len(end_tok)
+    if (
+        ch == "b"
+        and i + 1 < n
+        and text[i + 1] == "r"
+        and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))
+    ):
+        j = i + 2
+        while j < n and text[j] == "#":
+            j += 1
+        if j < n and text[j] == '"':
+            hashes = j - (i + 2)
+            end_tok = '"' + ("#" * hashes)
+            k = text.find(end_tok, j + 1)
+            return n if k == -1 else k + len(end_tok)
+    # Normal/byte string literal.
+    if ch == '"':
+        j = i + 1
+        while j < n:
+            if text[j] == "\\" and j + 1 < n:
+                j += 2
+                continue
+            if text[j] == '"':
+                return j + 1
+            j += 1
+        return n
+    # Char literal (avoid swallowing Rust lifetimes like `'a` or `'static`).
+    if ch == "'":
+        if i + 2 < n and text[i + 1] == "\\":
+            end_q = text.find("'", i + 3)
+            if end_q != -1 and end_q - i <= 10:
+                return end_q + 1
+        elif i + 2 < n and text[i + 2] == "'":
+            return i + 3
+    return None
+
+
+def _mask_rust_literals(text: str) -> str:
+    """Replace Rust string/raw-string/char literals with spaces, preserving newlines and length."""
+    n = len(text)
+    out: list[str] = []
+    i = 0
+    while i < n:
+        end = _skip_rust_literal(text, i)
+        if end is not None:
+            seg = text[i:end]
+            out.append("".join("\n" if c == "\n" else " " for c in seg))
+            i = end
+            continue
+        out.append(text[i])
+        i += 1
+    return "".join(out)
+
+
+def _strip_rust_line_comments(text: str) -> str:
+    """Strip `//` line comments outside Rust string/raw-string/char literals."""
+    n = len(text)
+    out: list[str] = []
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            if nl == -1:
+                break
+            out.append("\n")
+            i = nl + 1
+            continue
+        end = _skip_rust_literal(text, i)
+        if end is not None:
+            out.append(text[i:end])
+            i = end
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _split_top_level_args(args_str: str) -> list[str]:
+    """Split call arguments on top-level commas (outside nested `()`, `[]`, `{}`, and literals)."""
+    args: list[str] = []
+    start = 0
+    depth = 0
+    i = 0
+    n = len(args_str)
+    while i < n:
+        end = _skip_rust_literal(args_str, i)
+        if end is not None:
+            i = end
+            continue
+        ch = args_str[i]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            args.append(args_str[start:i])
+            start = i + 1
+        i += 1
+    tail = args_str[start:]
+    if tail.strip() or args:
+        args.append(tail)
+    return args
+
+
+def _is_bare_string_literal(expr: str) -> bool:
+    """Return True if `expr` (stripped) is a single Rust string/raw-string literal."""
+    s = expr.strip()
+    if not s:
+        return False
+    end = _skip_rust_literal(s, 0)
+    return end == len(s) and s[0] in ('"', "r", "b")
+
+
+def _extract_balanced_call(text: str, open_idx: int) -> tuple[str, int]:
+    """Extract call arguments from `(`, `[`, or `{` at `open_idx` to matching close delimiter."""
+    open_ch = text[open_idx]
+    close_ch = {"(": ")", "[": "]", "{": "}"}[open_ch]
+    depth = 0
+    i = open_idx
+    n = len(text)
+    while i < n:
+        end = _skip_rust_literal(text, i)
+        if end is not None:
+            i = end
+            continue
+        ch = text[i]
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[open_idx + 1:i], i + 1
+        i += 1
+    return text[open_idx + 1:], n
+
+
+def _extract_rust_block(text: str, marker: str) -> str | None:
+    """Return contents inside the first `[...]` or `{...}` block after `marker`."""
+    idx = text.find(marker)
+    if idx == -1:
+        return None
+    open_ch = "[" if marker.rstrip().endswith("[") else "{"
+    close_ch = "]" if open_ch == "[" else "}"
+    start = text.find(open_ch, idx + len(marker) - 1)
+    if start == -1:
+        return None
+    depth = 0
+    i = start
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i + 2)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            end_c = text.find("*/", i + 2)
+            i = n if end_c == -1 else end_c + 2
+            continue
+        end = _skip_rust_literal(text, i)
+        if end is not None:
+            i = end
+            continue
+        if ch == open_ch:
+            depth += 1
+        elif ch == close_ch:
+            depth -= 1
+            if depth == 0:
+                return text[start + 1:i]
+        i += 1
+    return None
+
+
+def _make_violation(rule: str, raw: str, fix_cmd: str = "") -> dict[str, object]:
+    m = _VIOLATION_LOC_RE.match(raw)
+    if m:
+        return {
+            "rule": rule,
+            "file": m.group(1).replace("\\", "/"),
+            "line": int(m.group(2)),
+            "message": m.group(3) or raw,
+            "fix_cmd": fix_cmd,
+        }
+    return {
+        "rule": rule,
+        "file": "",
+        "line": None,
+        "message": raw,
+        "fix_cmd": fix_cmd,
+    }
