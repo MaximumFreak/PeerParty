@@ -170,16 +170,11 @@ pub fn is_anticheat(path: &str) -> bool {
     peerparty_protocol::catalog::is_anticheat_name(path)
 }
 
-/// Whether a named Win32 kernel sync object identifies an active EasyAntiCheat EOS
-/// bootstrapper/runtime (case-insensitive after stripping an optional `Global\` or
-/// `Local\` namespace prefix).
+/// Whether a named Win32 kernel sync object identifies an active anti-cheat runtime
+/// (`protocol::catalog::ANTICHEAT_SYNC_PATTERNS`, case-insensitive after stripping an
+/// optional `Global\` or `Local\` namespace prefix).
 pub(crate) fn is_anticheat_sync(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    let bare = lower
-        .strip_prefix("global\\")
-        .or_else(|| lower.strip_prefix("local\\"))
-        .unwrap_or(&lower);
-    bare == "easyanticheatlaunchersemaphore" || bare.starts_with("easyanticheat_eos")
+    peerparty_protocol::catalog::is_anticheat_sync_name(name)
 }
 
 #[cfg(test)]

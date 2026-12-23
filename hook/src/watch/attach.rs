@@ -281,9 +281,11 @@ fn attach_kernelbase(m: &Mod, exports: &[pe::Export]) {
         let n = crate::screen_prefs::attach_kernelbase(exports);
         log!("screen {} hooked {n}", m.full);
     }
+    let n = crate::instance::attach_kernelbase(exports);
     if crate::instance::enabled() {
-        let n = crate::instance::attach_kernelbase(exports);
         log!("instance {} hooked {n}", m.full);
+    } else if n > 0 {
+        log!("anticheat sync watch {} hooked {n}", m.full);
     }
     let saves = crate::saves::enabled() || crate::saves::own_saves() || crate::saves::watching();
     // A copy in a pane opens an Unreal game's settings file as saves/screen_ini.rs
