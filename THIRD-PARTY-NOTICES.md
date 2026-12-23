@@ -1,3 +1,5 @@
+temp-third-party-notices-transfer
+
 # Third-party notices
 
 PeerParty is MIT-licensed (see [LICENSE](LICENSE)). `peerparty.exe` and the Linux
