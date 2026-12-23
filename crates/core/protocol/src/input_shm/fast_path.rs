@@ -335,8 +335,11 @@ pub struct MultiPadsBlock {
     pub _hdr_pad: AtomicU32,
     /// Per-port controller state slots.
     pub pads: [MultiPadWords; MAX_PADS_PER_INSTANCE],
+    /// Per-port `non_xinput_slot + 1` (0 for none), stored in former tail padding to
+    /// preserve `MultiPadWords` and `MultiPadsBlock` sizes and offsets.
+    pub non_xinput_slots: [AtomicU32; MAX_PADS_PER_INSTANCE],
     /// Tail padding to 512 bytes.
-    pub _tail_pad: [AtomicU32; 12],
+    pub _tail_pad: [AtomicU32; 4],
 }
 
 const _: () = assert!(std::mem::size_of::<MultiPadsBlock>() == MULTI_PADS_SIZE);
@@ -363,6 +366,10 @@ impl MultiPadsBlock {
                 dst.base.write(&p);
                 put(&dst.wgi_id_lo, p.wgi_id as u32);
                 put(&dst.wgi_id_hi, (p.wgi_id >> 32) as u32);
+                put(
+                    &self.non_xinput_slots[i],
+                    p.non_xinput_slot.map_or(0, |k| u32::from(k) + 1),
+                );
             }
         });
     }
@@ -374,10 +381,20 @@ impl MultiPadsBlock {
             let count = (get(&self.pad_count) as usize).min(MAX_PADS_PER_INSTANCE) as u8;
             let claim_mask = get(&self.claim_mask);
             let mut out = [VirtualPad::default(); MAX_PADS_PER_INSTANCE];
-            for (dst, src) in out.iter_mut().take(usize::from(count)).zip(&self.pads) {
+            for (i, (dst, src)) in out
+                .iter_mut()
+                .take(usize::from(count))
+                .zip(&self.pads)
+                .enumerate()
+            {
                 let wgi_id =
                     u64::from(get(&src.wgi_id_lo)) | (u64::from(get(&src.wgi_id_hi)) << 32);
-                *dst = src.base.read(wgi_id);
+                let non_xinput_slot = get(&self.non_xinput_slots[i])
+                    .checked_sub(1)
+                    .and_then(|k| u8::try_from(k).ok());
+                let mut pad = src.base.read(wgi_id);
+                pad.non_xinput_slot = non_xinput_slot;
+                *dst = pad;
             }
             (seq, count, out, claim_mask)
         })

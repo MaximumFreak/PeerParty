@@ -27,6 +27,7 @@ fn snapshot(i: u32) -> InputSnapshot {
             thumb_ry: i16::MAX,
             packet_number: i,
             xinput_slot: Some((i % 4) as u8),
+            non_xinput_slot: Some((i % 8) as u8),
             hid_key: u64::from(i) << 32 | 0x1234,
             wgi_id: 0,
         },
@@ -128,7 +129,14 @@ fn the_layout_is_the_one_both_sides_use() {
         [144, 148, 152, 156, 160, 164]
     );
     assert_eq!([at(&h.pane.dest_x), at(&h.pane.flags)], [176, 216]);
-    assert_eq!([at(&h.reserved[0]), at(&h.reserved[8])], [220, 252]);
+    assert_eq!(
+        [
+            at(&h.reserved[0]),
+            at(&h.reserved[7]),
+            at(&h.pad_non_xinput_slot)
+        ],
+        [220, 248, 252]
+    );
     assert_eq!(INPUT_MAGIC.to_le_bytes(), *b"PPIN");
     for m in [
         InputMode::PassThrough,
@@ -717,6 +725,7 @@ fn fast_mouse_keyboard_and_multi_pads_round_trip() {
         connected: true,
         buttons: 0x2000,
         xinput_slot: None,
+        non_xinput_slot: Some(0),
         hid_key: 0,
         wgi_id: 0x5555,
         ..Default::default()
