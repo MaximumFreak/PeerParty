@@ -20,6 +20,7 @@ fn altgr_is_not_ctrl_alt() {
 use super::*;
 use peerparty_protocol::Json;
 use peerparty_sys::firewall::{Rule, Verdict};
+use peerparty_ui_kit::shared::{EdgeLatch, KeyEdges};
 
 /// The Start or B that closed the overlay holds the game's controllers back until
 /// it's up; a stick or d-pad push doesn't, and nothing holds them for long.

@@ -250,6 +250,7 @@ atexit.register(clean)
 # wherever Python is installed, the session keeps the game after the starter ends.
 env["PEERPARTY_GAME_ROOT"] = os.path.dirname(interpreter())
 logs = os.path.join(DIR, "logs")
+env["PEERPARTY_LOG_DIR"] = logs
 # The games run a copy of this script in the work folder: this one may be in Documents,
 # which is a save folder, player 2's own (its copy wouldn't find the script there).
 import shutil
@@ -350,10 +351,10 @@ check("within the close wait and a little", took < 20, f"{took:.1f} s")
 check("both games are ended", not any(alive(p) for p in games.values()), {s: alive(p) for s, p in games.items()})
 err.close()
 out = open(os.path.join(DIR, "peerparty.err"), encoding="utf-8", errors="replace").read()
-check("peerparty started both players", "started player 1" in out and "started player 2" in out)
+notes = "".join(open(f, encoding="utf-8", errors="replace").read() for f in glob.glob(os.path.join(logs, "*.log")))
+check("peerparty started both players", "started player 1" in (out + notes) and "started player 2" in (out + notes))
 check("and says it hid the session's window", "its window is hidden" in out)
 check("and ended each game it had asked to close", "player 1's game is ended" in out and "player 2's game is ended" in out)
-notes = "".join(open(f, encoding="utf-8", errors="replace").read() for f in glob.glob(os.path.join(logs, "*.log")))
 check("each copy's log says the session closed it", notes.count("session: closing") >= 2)
 check("player 2's log says its saves are its own", "saves: player 2's saves are its own" in notes)
 for s, pid in games.items():

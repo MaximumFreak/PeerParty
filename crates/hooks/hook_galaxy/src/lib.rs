@@ -7,12 +7,7 @@ pub(crate) use peerparty_hook_rt::{config, log, log_gap, log_throttled, sys, uti
 pub(crate) use peerparty_hook_rt::host::{invite, ipc, net, overlay, saves};
 
 #[cfg(test)]
-pub(crate) fn skip(why: &str) {
-    if std::env::var("PPTEST_REQUIRE").is_ok_and(|v| v == "1") {
-        panic!("required but skipped: {why}");
-    }
-    eprintln!("skipped: {why}");
-}
+pub(crate) use peerparty_hook_rt::skip_test as skip;
 
 mod galaxy;
 
