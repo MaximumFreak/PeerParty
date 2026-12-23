@@ -23,6 +23,7 @@ use std::time::Instant;
 
 use peerparty_protocol::env as penv;
 use peerparty_protocol::session::{InstanceId, InstanceSpec};
+use peerparty_rt::launch_types::{InstanceInputMode, InstanceInputs, PadPortBinding};
 use windows_sys::Win32::Foundation::{CloseHandle, WAIT_FAILED};
 use windows_sys::Win32::System::Threading::{GetExitCodeProcess, INFINITE, WaitForSingleObject};
 
@@ -332,7 +333,12 @@ fn unity_log_for(
     log_dir: &Path,
     stamp: &str,
     player: u32,
+    copies: u32,
 ) -> Option<PathBuf> {
+    // A copy alone keeps the log the game is known to write.
+    if copies < 2 {
+        return None;
+    }
     let stem = exe.file_stem()?.to_string_lossy().into_owned();
     if !exe.parent()?.join(format!("{stem}_Data")).is_dir() {
         return None;
@@ -345,6 +351,73 @@ fn unity_log_for(
         return None;
     }
     Some(log_dir.join(format!("{stem}-{stamp}-player{player}.unity.log")))
+}
+
+/// The controller ports of a copy alone: every XInput seat.
+const SOLO_PAD_PORTS: usize = 4;
+
+/// A copy alone needs no device assignment: unless `--inputs` says otherwise it gets the
+/// keyboard and mouse and every controller, as a game started without a session does.
+fn solo_inputs(split: &SplitScreen, count: u32) -> SplitScreen {
+    let mut split = split.clone();
+    if count == 1 && split.inputs.is_empty() {
+        let mut profile = InstanceInputs::auto();
+        profile.mode = InstanceInputMode::Custom;
+        profile.pads = vec![PadPortBinding::Auto; SOLO_PAD_PORTS];
+        split.inputs = vec![profile.into_slot_input()];
+    }
+    split
+}
+
+/// The spec of the copy in pane `slot`, before its pane is placed: which player it is (its
+/// saves, name and identity) and what that pane's controls are. A copy alone may be
+/// another player than the first (`--player`, "play as"): the launch then said so in
+/// `PEERPARTY_PLAYER_SLOT`, with the name in `PEERPARTY_INSTANCE`.
+pub(crate) fn copy_spec(
+    env: &ChildEnv,
+    split: &SplitScreen,
+    slot: u32,
+    count: u32,
+    dwm: bool,
+) -> InstanceSpec {
+    let chosen = env
+        .get(penv::PLAYER_SLOT)
+        .filter(|_| count == 1)
+        .and_then(|v| v.to_string_lossy().trim().parse::<u32>().ok());
+    let mut spec = InstanceSpec::solo(InstanceId(slot), chosen.unwrap_or(slot));
+    // The session's window draws the copy's frames itself (host/gpu.rs), unless told
+    // to show the copies' windows.
+    spec.compositor_capture = !dwm;
+    // Compositor capture puts the session window in front of the game's real HWND,
+    // so engines checking GetForegroundWindow() need focus_spoof even for 1 player.
+    spec.focus_spoof = count > 1 || spec.compositor_capture;
+    spec.input_assignment = split.input(slot).assignment(slot);
+    spec.identity_override = split.name(slot).or_else(|| {
+        instance_spec_from_env(env)
+            .filter(|s| Some(s.slot) == chosen)
+            .and_then(|s| s.identity_override)
+    });
+    spec
+}
+
+/// Environment defaults for a copy shown in the session's window, one of `count`.
+fn pane_env_defaults(env: &mut ChildEnv, count: u32, no_vram_budget: bool) {
+    if !no_vram_budget && count >= 2 {
+        env.set_default(penv::VRAM_SHARE, count.to_string());
+    }
+    // Its window never holds the OS focus, even alone: keep SDL2/SDL3 games polling
+    // gamepads, staying unminimized, accepting focus clicks without swallowing them,
+    // routing controllers through DirectInput/XInput instead of RawInput, and avoiding
+    // OS activation steals when windows are shown.
+    env.set_default("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+    env.set_default("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0");
+    env.set_default("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
+    env.set_default("SDL_JOYSTICK_RAWINPUT", "0");
+    env.set_default("SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN", "1");
+    // Keep FNA games using window-local mouse coordinates instead of global desktop
+    // polling and suppress synchronous WM_PAINT redraws during pane moves.
+    env.set_default("FNA_MOUSE_DISABLE_GLOBAL_ACCESS", "1");
+    env.set_default("FNA_WIN32_IGNORE_WM_PAINT", "1");
 }
 
 pub fn start_session(
@@ -362,6 +435,7 @@ pub fn start_session(
         ));
     }
     let count = split.instances.clamp(1, SplitScreen::MAX_INSTANCES);
+    let split = &solo_inputs(split, count);
     let exe = t.exe;
     let (machine, console) = pe_machine(&exe)?;
     let x86 = match machine {
@@ -453,7 +527,7 @@ pub fn start_session(
     // Run the initial controller scan synchronously before launching copy 0 so every
     // pre-created InputBlock carries its real pre-seated pad (with correlated `&IG_`
     // hid_key) or cloaked standby anchor before instruction 0.
-    let mut prewarmed_input = (count > 1).then(|| host::PrewarmedInput::prepare(&all_inputs));
+    let mut prewarmed_input = Some(host::PrewarmedInput::prepare(&all_inputs));
 
     let simultaneous = count <= 1 || split.stagger == launch::StaggerMode::Fixed(0);
     let initial_count = if simultaneous { count } else { 1 };
@@ -645,42 +719,18 @@ impl SpawnCtx {
         initial_snap: Option<peerparty_protocol::input_shm::InputSnapshot>,
     ) -> Result<(SessionLaunch, SessionCopy), LaunchError> {
         let mut env = self.base_env.clone();
-        if slot == 0 {
+        let mut spec = copy_spec(&env, &self.split, slot, self.count, self.dwm);
+        let player = spec.slot;
+        if player == 0 {
             env.remove(penv::COPY_SAVES);
         }
         let pipe = host::pipe::Pipe::for_game(env.get(penv::IPC).as_deref()).ok_or_else(|| {
             LaunchError::Other(format!("couldn't create IPC pipe for player {}", slot + 1))
         })?;
         launch::connect(&mut env, &pipe);
-        let mut spec = InstanceSpec::solo(InstanceId(slot), slot);
-        // The session's window draws the copy's frames itself (host/gpu.rs), unless told
-        // to show the copies' windows.
-        spec.compositor_capture = !self.dwm;
-        // Compositor capture puts the session window in front of the game's real HWND,
-        // so engines checking GetForegroundWindow() need focus_spoof even for 1 player.
-        spec.focus_spoof = self.count > 1 || spec.compositor_capture;
-        spec.input_assignment = self.split.input(slot).assignment(slot);
-        spec.identity_override = self.split.name(slot);
         // Its saves are that player's from the hook's start (hook saves/mod.rs).
-        env.set(penv::PLAYER_SLOT, slot.to_string());
-        if !self.split.no_vram_budget && self.count >= 2 {
-            env.set_default(penv::VRAM_SHARE, self.count.to_string());
-        }
-        if self.count >= 2 {
-            // Keep SDL2/SDL3 split-screen instances polling gamepads, staying unminimized
-            // when another pane holds OS focus, accepting focus clicks without swallowing
-            // them, routing controllers through DirectInput/XInput instead of RawInput,
-            // and avoiding OS activation steals when windows are shown.
-            env.set_default("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
-            env.set_default("SDL_VIDEO_MINIMIZE_ON_FOCUS_LOSS", "0");
-            env.set_default("SDL_MOUSE_FOCUS_CLICKTHROUGH", "1");
-            env.set_default("SDL_JOYSTICK_RAWINPUT", "0");
-            env.set_default("SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN", "1");
-            // Keep FNA instances using window-local mouse coordinates instead of global
-            // desktop polling and suppress synchronous WM_PAINT redraws during pane moves.
-            env.set_default("FNA_MOUSE_DISABLE_GLOBAL_ACCESS", "1");
-            env.set_default("FNA_WIN32_IGNORE_WM_PAINT", "1");
-        }
+        env.set(penv::PLAYER_SLOT, player.to_string());
+        pane_env_defaults(&mut env, self.count, self.split.no_vram_budget);
         if let Some(cores) = self.cpu_cores {
             env.set_default(penv::CPU_CORES, cores.to_string());
         }
@@ -706,9 +756,7 @@ impl SpawnCtx {
         // Create the virtual input block before launch so the hook attaches to it at
         // process start (`PEERPARTY_INPUT_SHM`), closing the startup window before IPC
         // connects and before starter processes hand off.
-        let mut input_block = (self.count > 1)
-            .then(|| host::create_input_block_for_slot(slot, &pipe))
-            .flatten();
+        let mut input_block = host::create_input_block_for_slot(slot, &pipe);
         if let Some(b) = &mut input_block {
             if let Some(mut snap) = initial_snap {
                 seed_compositor_hwnd(&mut snap, peerparty_host::persistent_shell_hwnd());
@@ -717,8 +765,8 @@ impl SpawnCtx {
             env.set(penv::INPUT_SHM, b.name.clone());
         }
 
-        let player_name = resolve_player_name(&env, Some(&self.split), slot);
-        let expanded_args = wrapper::expand_player_args(&self.args, &player_name, slot);
+        let player_name = resolve_player_name(&env, Some(&self.split), player);
+        let expanded_args = wrapper::expand_player_args(&self.args, &player_name, player);
         let mut line = quote(self.exe.as_os_str());
         for a in &expanded_args {
             line.push(" ");
@@ -730,6 +778,7 @@ impl SpawnCtx {
             &self.log_dir,
             &self.stamp,
             slot + 1,
+            self.count,
         ) {
             eprintln!(
                 "peerparty: player {}'s Unity log is {}",
@@ -771,7 +820,7 @@ impl SpawnCtx {
         };
         eprintln!(
             "peerparty: started player {} ({}, pid {}, {})",
-            slot + 1,
+            player + 1,
             self.exe.display(),
             pi.dwProcessId,
             if self.x86 { "x86" } else { "x64" }
@@ -781,7 +830,7 @@ impl SpawnCtx {
         if self.console {
             eprintln!(
                 "peerparty: player {}'s game is a console program: its console has no window",
-                slot + 1
+                player + 1
             );
         }
         let closer = tree.as_ref().map_or_else(

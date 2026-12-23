@@ -78,6 +78,15 @@ impl ShellTab {
         ShellTab::Performance,
     ];
 
+    /// [`Self::ALL`] without `Layout`: a session of one copy has no panes to lay out.
+    pub const SINGLE_COPY: [ShellTab; 5] = [
+        ShellTab::Library,
+        ShellTab::Players,
+        ShellTab::Settings,
+        ShellTab::Inputs,
+        ShellTab::Performance,
+    ];
+
     pub fn label(self) -> &'static str {
         match self {
             ShellTab::Layout => t!("shell.tab_layout"),

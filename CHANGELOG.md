@@ -15,6 +15,8 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - `vendor/retour/PATCHES.md` documenting local patches carried on top of upstream
   `retour` 0.3.1.
 - Linux / SteamOS build commands in `README.md` alongside Windows build instructions.
+- Per-game option (Windows, off by default) that shows a game played alone in
+  PeerParty's own borderless window, for games that insist on exclusive fullscreen.
 
 ### Changed
 

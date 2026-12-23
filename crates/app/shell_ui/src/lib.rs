@@ -330,10 +330,15 @@ struct RenderCache {
 /// platform-specific preview window handles on Windows).
 pub type IdleShellUi = ShellUi<()>;
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent shell state flags"
+)]
 pub struct ShellUi<S = LayoutStudio> {
     pub active: bool,
     pub tab: ShellTab,
     pub(crate) mode: ShellMode,
+    single_copy: bool,
     phase: ShellPhase,
     pub stage_t: f32,
     /// Smoothed logical stage rect so switching between tabs glides the live game panes
@@ -395,6 +400,7 @@ impl<S> ShellUi<S> {
             active: false,
             tab: ShellTab::Players,
             mode: ShellMode::Session,
+            single_copy: false,
             phase: ShellPhase::Closed,
             stage_t: 0.0,
             visual_stage: None,
@@ -532,16 +538,31 @@ impl<S> ShellUi<S> {
         self.perf_tab.notices = None;
     }
 
+    /// Says the session shows a single copy (before the shell first opens).
+    pub fn set_single_copy(&mut self, single: bool) {
+        self.single_copy = single;
+    }
+
+    pub fn single_copy(&self) -> bool {
+        self.single_copy
+    }
+
+    /// The tabs on offer: those of the mode, less `Layout` in a session of one copy.
+    pub fn tabs(&self) -> &'static [ShellTab] {
+        if self.single_copy && self.mode == ShellMode::Session {
+            &ShellTab::SINGLE_COPY
+        } else {
+            ShellTab::tabs_for(self.mode)
+        }
+    }
+
     /// Switches the active top-level tab with directional cross-fade/slide choreography and
     /// optional panel-first focus (used for gamepad navigation).
     pub fn switch_tab(&mut self, next: ShellTab, focus_panel: bool) {
-        if self.mode == ShellMode::Idle && next.is_session_only() {
+        let tabs = self.tabs();
+        if self.tab == next || !tabs.contains(&next) {
             return;
         }
-        if self.tab == next {
-            return;
-        }
-        let tabs = ShellTab::tabs_for(self.mode);
         let old_idx = tabs.iter().position(|&t| t == self.tab).unwrap_or(0);
         let new_idx = tabs.iter().position(|&t| t == next).unwrap_or(0);
         self.tab_slide_dir = if new_idx >= old_idx { 1.0 } else { -1.0 };

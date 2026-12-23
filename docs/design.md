@@ -1121,6 +1121,18 @@ compositor with automatic Proton/SLR launch) share the same session host and pro
   use a lazy companion socket. With PeerParty networking on, remote LAN, room and public
   peers appear on the same `10.240.0.0/12` subnet through `crates/core/core/src/fwd/mod.rs` (with genuine
   loopback binds staying private to this PC and unsolicited public UDP rate-limited).
+- **A game played alone** (`GameOptions::solo_compositor`, `crates/app/app/src/launch/mod.rs`).
+  A game that insists on exclusive fullscreen can run as a session of one copy, so it gets
+  the borderless window, scaling and mouse mapping split screen already has, with no
+  second path in the hook. The launcher alone decides, from the saved options, so it holds
+  however the game is started. `PEERPARTY_MULTI_INSTANCE` is not set for it: the copy is the
+  player's normal one (saves, ports, identity, play with other PCs), not one of several
+  needing a virtual LAN, renamed single-instance objects or its own Steam storage. Nobody
+  assigns devices to a lone copy, so unless `--inputs` says otherwise it holds four
+  controller ports open with the shared keyboard and mouse, and the controllers are
+  scanned and seated before the game starts. One more copy (`--multi-instance`, which sets
+  the variable as ever) has a session and a window of its own. As every copy is told it has
+  the focus, a session of one rests its controllers while its window isn't in front.
 - **Starting** (`crates/app/host/src/lib.rs`). Copy 1 starts first; with the smart stagger (the
   default) each next copy starts once the one before has a window or a viewport (plus
   half a second) or its first frame, 8 s at most, so copies don't compile shaders and

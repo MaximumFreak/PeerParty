@@ -801,3 +801,23 @@ fn losing_accept_input_releases_primary_and_secondary_without_clicking() {
         "focus-loss release must clear pointer hover via PointerGone"
     );
 }
+
+#[test]
+fn one_copy_session_has_no_layout_tab() {
+    let mut shell = ShellUi::new(false);
+    assert!(shell.tabs().contains(&ShellTab::Layout));
+    shell.set_single_copy(true);
+    assert_eq!(shell.tabs(), &ShellTab::SINGLE_COPY);
+    assert!(!shell.tabs().contains(&ShellTab::Layout));
+
+    shell.tab = ShellTab::Settings;
+    shell.switch_tab(ShellTab::Layout, false);
+    assert_eq!(shell.tab, ShellTab::Settings);
+    assert!(shell.cycle_tab(1, false));
+    assert_eq!(shell.tab, ShellTab::Inputs);
+
+    // A shell with no session keeps its tabs.
+    let mut idle = ShellUi::new_idle();
+    idle.set_single_copy(true);
+    assert_eq!(idle.tabs(), &ShellTab::IDLE);
+}

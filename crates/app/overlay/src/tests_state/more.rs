@@ -471,6 +471,22 @@ fn hybrid_lobby_hides_paste_and_code_keeps_sender_listed() {
     );
 }
 
+#[test]
+fn one_copy_full_menu_does_not_offer_layout() {
+    peerparty_rt::i18n::set("en");
+    let mut o = Overlay::new("Game".into());
+    o.state = sample_state();
+    o.can_open_full_menu = true;
+    o.single_copy = true;
+    o.open(Page::Players, false);
+    let rows = o.rows();
+    let full = rows
+        .iter()
+        .find(|r| r.main == Action::OpenFullMenu)
+        .expect("Full Menu row");
+    assert_eq!(full.detail, "Perf · Library · Settings");
+}
+
 /// Game Audio mute toggle and Full Menu escalation rows appear in SplitScreen (and at the
 /// top of Players when solo on a secondary/composited monitor) and emit the right commands.
 #[test]

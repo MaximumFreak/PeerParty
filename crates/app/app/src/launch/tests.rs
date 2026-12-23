@@ -687,3 +687,68 @@ fn steam_env_untouched_for_packaged_runs() {
     assert_eq!(e.get("SteamAppId"), Some("12345".into()));
     assert_eq!(e.get("SteamGameId"), None);
 }
+
+#[test]
+fn solo_compositor_set_takes_on_and_off_and_refuses_the_rest() {
+    let mut g = store::GameOptions::default();
+    for (v, on) in [("on", true), ("maybe", true), ("0", false), ("", false)] {
+        set_solo_compositor(&mut g, v);
+        assert_eq!(g.solo_compositor, on, "{v:?}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn solo_compositor_makes_a_lone_start_a_session_of_one() {
+    let on: store::GameOptions = serde_json::from_str(
+        r#"{"solo_compositor": true, "split_no_sync": true, "split_fps": 60,
+        "split_render_scale": 75, "split_no_upscale": true, "split_layout": "vertical",
+        "split_inputs": ["kbm"], "split_no_kbm": true, "split_monitor": 2}"#,
+    )
+    .unwrap();
+    let want = SplitScreen {
+        instances: 1,
+        stagger: StaggerMode::Fixed(0),
+        no_sync: true,
+        fps: FpsCap::Fixed(60),
+        render_scale: 75,
+        no_upscale: true,
+        ..SplitScreen::default()
+    };
+    assert_eq!(solo_session(&on, true, false, Some(2)), Some(want));
+
+    let off = store::GameOptions::default();
+    assert_eq!(solo_session(&off, true, false, Some(0)), None, "off");
+    assert_eq!(
+        solo_session(&on, false, false, Some(0)),
+        None,
+        "split screen"
+    );
+    assert_eq!(solo_session(&on, true, true, Some(0)), None, "packaged");
+    assert_eq!(solo_session(&on, true, false, None), None, "in use");
+}
+
+/// The copy is the player the launch chose, in the first pane.
+#[cfg(windows)]
+#[test]
+fn solo_compositor_copy_keeps_its_player_and_name() {
+    use peerparty_protocol::session::{InstanceId, InstanceSpec};
+    let split = SplitScreen {
+        instances: 1,
+        ..SplitScreen::default()
+    };
+    for (slot, name) in [(0, None), (2, Some("Sam"))] {
+        let mut env = ChildEnv::default();
+        env.set(penv::PLAYER_SLOT, slot.to_string());
+        env.remove(penv::INSTANCE);
+        if let Some(name) = name {
+            let mut chosen = InstanceSpec::solo(InstanceId(slot), slot);
+            chosen.identity_override = Some(name.into());
+            env.set(penv::INSTANCE, chosen.to_json().to_string());
+        }
+        let spec = crate::backend::windows::launch::copy_spec(&env, &split, 0, 1, false);
+        assert_eq!((spec.id.0, spec.slot), (0, slot));
+        assert_eq!(spec.identity_override.as_deref(), name);
+        assert_eq!(spec.input_assignment, split.input(0).assignment(0));
+    }
+}

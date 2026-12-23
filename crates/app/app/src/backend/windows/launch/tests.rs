@@ -38,21 +38,61 @@ fn a_unity_copy_gets_its_own_log() {
     fs::create_dir_all(dir.join("Game_Data")).unwrap();
     let exe = dir.join("Game.exe");
     let logs = Path::new(r"C:\logs");
-    let got = unity_log_for(&exe, &[], logs, "20261123-204051", 2);
+    let got = unity_log_for(&exe, &[], logs, "20261123-204051", 2, 2);
     assert_eq!(
         got,
         Some(logs.join("Game-20261123-204051-player2.unity.log"))
     );
     // The game's own arguments win; a game that isn't Unity gets none.
     assert_eq!(
-        unity_log_for(&exe, &["-logFile".into(), "x.log".into()], logs, "s", 1),
+        unity_log_for(&exe, &["-logFile".into(), "x.log".into()], logs, "s", 1, 2),
         None
     );
     assert_eq!(
-        unity_log_for(&dir.join("Other.exe"), &[], logs, "s", 1),
+        unity_log_for(&dir.join("Other.exe"), &[], logs, "s", 1, 2),
         None
     );
+    // A copy alone keeps its usual log (one_copy).
+    assert_eq!(unity_log_for(&exe, &[], logs, "s", 1, 1), None);
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn one_copy_gets_the_keyboard_mouse_and_every_controller() {
+    let split = SplitScreen {
+        instances: 1,
+        ..SplitScreen::default()
+    };
+    let got = solo_inputs(&split, 1).input(0).to_profile();
+    assert_eq!(got.to_token(), "kbm+auto+auto+auto+auto");
+    // Explicit inputs are kept, and two copies keep the usual default.
+    let explicit = SplitScreen {
+        inputs: vec![launch::SlotInput::Auto],
+        ..split.clone()
+    };
+    assert_eq!(solo_inputs(&explicit, 1).inputs, explicit.inputs);
+    assert!(solo_inputs(&split, 2).inputs.is_empty());
+}
+
+#[test]
+fn one_copy_gets_the_pane_defaults_but_no_shared_budget() {
+    let mut env = ChildEnv::default();
+    let sdl = [
+        "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS",
+        "FNA_WIN32_IGNORE_WM_PAINT",
+    ];
+    // Whatever this process was started with stays out of the test.
+    for key in sdl.into_iter().chain([penv::VRAM_SHARE]) {
+        env.remove(key);
+    }
+    pane_env_defaults(&mut env, 1, false);
+    for key in sdl {
+        assert_eq!(env.get(key).as_deref(), Some("1".as_ref()), "{key}");
+    }
+    assert!(env.get(penv::VRAM_SHARE).is_none());
+    assert_eq!(compute_cpu_balance(false, 1), (Vec::new(), None));
+    pane_env_defaults(&mut env, 2, false);
+    assert_eq!(env.get(penv::VRAM_SHARE).as_deref(), Some("2".as_ref()));
 }
 
 #[test]
