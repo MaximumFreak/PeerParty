@@ -26,10 +26,10 @@
   (`steam_legacy`): `SteamMatchmaking()`'s object wrapped whatever the DLL names (its
   class's RTTI says the version), a lobby created through it, and LobbyCreated_t and
   LobbyEnter_t reaching the game through classic `SteamAPI_RunCallbacks` dispatch.
-- RallyHere (`hook_rallyhere/src/rallyhere/`, no DLL, no game): its unit tests
+- RallyHere (`crates/hooks/hook_rallyhere/src/rallyhere/`, no DLL, no game): its unit tests
   (`cargo test -p peerparty_hook_rallyhere rallyhere`), the hostile-answer test of its harvest in
-  `hook/src/untrusted_tests.rs`, and `two_copies_sign_in_create_join_and_notify` in
-  `hook_rallyhere/src/rallyhere/session/mod.rs`: two `Lan`s on loopback in one process, each signing in,
+  `crates/hooks/hook/src/untrusted_tests.rs`, and `two_copies_sign_in_create_join_and_notify` in
+  `crates/hooks/hook_rallyhere/src/rallyhere/session/mod.rs`: two `Lan`s on loopback in one process, each signing in,
   creating a session from a test template, posting an instance, joining, and each copy's
   long-poll answering the other's changes. `tests\run_all.ps1` runs these with the rest of
   the workspace.
@@ -48,7 +48,7 @@
   routine, `GetQueuedCompletionStatus(Ex)`, `WSAGetOverlappedResult`,
   `GetOverlappedResult`, a thread-pool IO object, `BindIoCompletionCallback`) and must
   come from the other's stand-in.
-- Internet play (`core/tests/integration/internet.rs`, `core/tests/integration/public.rs`, no internet needed):
+- Internet play (`crates/core/core/tests/integration/internet.rs`, `crates/core/core/tests/integration/public.rs`, no internet needed):
   room-code peers through a tunnel; three public-session players finding each other and
   each other's lobbies through a local test DHT, with no address in names, lobbies,
   status or logs; a blocked player dropped and kept out; forged, altered and replayed
@@ -58,9 +58,9 @@
 
 ### Faster builds and test runs (optional)
 
-- **Skip embedded hook builds during unit tests**: `app/build.rs` spawns a nested
-  build of both x64 and x86 `peerparty_hook` DLLs whenever `core/`, `protocol/`, or
-  `hook/` changes. App unit tests never inject, so run `tests\unit.ps1` (which sets
+- **Skip embedded hook builds during unit tests**: `crates/app/app/build.rs` spawns a nested
+  build of both x64 and x86 `peerparty_hook` DLLs whenever `crates/core/core/`, `crates/core/protocol/`, or
+  `crates/hooks/hook/` changes. App unit tests never inject, so run `tests\unit.ps1` (which sets
   `PEERPARTY_HOOKS=none` and uses `cargo-nextest` if installed, forwarding any extra
   arguments like `tests\unit.ps1 -p peerparty_hook log::`) or set `PEERPARTY_HOOKS=none`
   before `cargo test --workspace --locked`. `tests\run_all.ps1 -Only cargo` also sets
@@ -68,8 +68,10 @@
 - **cargo-nextest** (`cargo install cargo-nextest`, or the binary from
   https://get.nexte.st): `cargo nextest run --workspace` runs every test in a process of
   its own, as many at once as there are cores, and stops one that hangs after two
-  minutes (`.config/nextest.toml`). `run_all.ps1` uses it when it's installed. There
-  are no doctests, which nextest doesn't run.
+  minutes (`.config/nextest.toml`). `run_all.ps1` uses it when it's installed. Because
+  `nextest` does not run doctests, CI (`.github/workflows/ci.yml`) runs Tier 0 doctests
+  separately with `cargo test --doc --locked -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto`
+  whenever any of those crates is affected (`win-core` and `linux-ci`).
 - **sccache** (`winget install Mozilla.sccache`, then `RUSTC_WRAPPER=sccache`): compiled
   dependencies are kept across `cargo clean` and between target folders. A cold
   `cargo test --workspace --no-run` took 51 s without it and 32 s with its cache filled.
@@ -80,7 +82,7 @@
   `link.exe` and 8.1 s with `rust-lld`, and a relink 1.6 s and 1.5 s. To try it:
   `$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = 'rust-lld'` (and the `I686` one;
   the environment reaches the hook's nested build, a `--config` flag doesn't).
-- core's integration tests are one binary (`core/tests/integration`), so they run side
+- core's integration tests are one binary (`crates/core/core/tests/integration`), so they run side
   by side: `cargo test -p peerparty_core --test integration public::` runs one file's.
 
 ### SDK DLLs for the tests
