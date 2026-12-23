@@ -7,8 +7,8 @@ use peerparty_protocol::frame_ring::SLOTS;
 
 use super::{
     D3D11_MAX_MULTISAMPLE_SAMPLE_COUNT, DXGI_SWAP_EFFECT_DISCARD, DXGI_SWAP_EFFECT_FLIP_DISCARD,
-    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_SWAP_EFFECT_SEQUENTIAL, MAX_DIMENSION, SwapChainDesc1,
-    capture,
+    DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_SWAP_EFFECT_SEQUENTIAL, MAX_DIMENSION, MIN_DIMENSION,
+    SwapChainDesc1, capture,
 };
 use crate::log;
 
@@ -116,7 +116,9 @@ pub(crate) fn is_eligible_desc_for(
     if hwnd == 0 || desc.stereo != 0 || desc.sample_count == 0 {
         return false;
     }
-    if !(1..=MAX_DIMENSION).contains(&resolved_w) || !(1..=MAX_DIMENSION).contains(&resolved_h) {
+    if !(MIN_DIMENSION..=MAX_DIMENSION).contains(&resolved_w)
+        || !(MIN_DIMENSION..=MAX_DIMENSION).contains(&resolved_h)
+    {
         return false;
     }
     if is_d3d12 {
