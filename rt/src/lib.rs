@@ -3,7 +3,11 @@
 //! `gfx`, `backend`) can compile as separate workspace crates without circular
 //! dependencies.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    missing_docs,
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc
+)]
 
 pub mod crash_report;
 pub mod display;

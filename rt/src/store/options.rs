@@ -9,9 +9,12 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UpdateChannel {
+    /// Stable tagged releases.
     #[default]
     Stable,
+    /// Pre-release beta builds.
     Beta,
+    /// Rolling nightly builds.
     Nightly,
 }
 
@@ -19,12 +22,16 @@ pub enum UpdateChannel {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct LastGoodRun {
+    /// Number of players in the clean run.
     pub players: u8,
+    /// SDK identifiers active during the clean run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sdks: Vec<String>,
+    /// Unix timestamp in seconds when the run succeeded.
     pub when: u64,
 }
 
+/// Persisted per-game launch and compatibility options stored inside `ui.json`.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 #[expect(
@@ -80,13 +87,17 @@ pub struct GameOptions {
     // "Copy Player 1's saves to Player N" isn't kept here: it is for one start (the window's
     // `App::copy_saves`). A `copy_saves` an older ui.json has is ignored on reading and
     // gone at the next save.
+    /// Extra command-line arguments passed when launching this game.
     pub args: String,
     /// A different program than the one found, chosen by the player.
     pub exe: Option<PathBuf>,
-    /// This game's own answers to the global settings (`Prefs`); `None` follows them.
+    /// This game's own answer for auto-accepting invites (`None` follows `Prefs`).
     pub auto_accept: Option<bool>,
+    /// This game's own answer for enabling the in-game overlay (`None` follows `Prefs`).
     pub overlay: Option<bool>,
+    /// This game's own answer for enabling voice chat (`None` follows `Prefs`).
     pub voice: Option<bool>,
+    /// This game's own answer for copying saves for SteamID mode (`None` follows `Prefs`).
     pub steam_saves: Option<bool>,
     /// Per SDK ("photon", "eos", ...): "lan", "official" or "auto". Missing ones follow
     /// the global setting.
@@ -109,8 +120,9 @@ pub struct GameOptions {
     pub save_mode: String,
     /// A later player with no saves yet starts from a copy of player 1's.
     pub seed_saves: bool,
-    /// More folders of the game's saves, and folders every player shares.
+    /// Additional per-player save folders configured for this game.
     pub save_paths: Vec<String>,
+    /// Folders shared across all local players instead of isolated per player.
     pub shared_save_paths: Vec<String>,
     /// The player a lone copy plays as (1–16; 0 is player 1).
     pub play_as: u8,
@@ -257,6 +269,7 @@ impl GameOptions {
         self.set_split_input(k, &profile.to_token());
     }
 
+    /// Records a human-friendly display name for a pinned device `token`.
     pub fn remember_input_name(&mut self, token: &str, friendly_name: &str) {
         let name = friendly_name.trim();
         if !token.is_empty() && !name.is_empty() {
@@ -265,6 +278,7 @@ impl GameOptions {
         }
     }
 
+    /// Sets player `k`'s raw split-screen input token, padding earlier slots with `"auto"`.
     pub fn set_split_input(&mut self, k: usize, v: &str) {
         if self.split_inputs.len() <= k {
             self.split_inputs.resize(k + 1, "auto".into());
@@ -293,6 +307,7 @@ impl GameOptions {
         v.iter().any(|i| i != "auto").then(|| v.join(","))
     }
 
+    /// Comma-separated `--audio-outputs` value for active players, or `None` if all are blank.
     pub fn split_audio_outputs_arg(&self) -> Option<String> {
         let n = usize::from(
             self.players
@@ -388,9 +403,13 @@ impl Default for GameOptions {
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Hotkeys {
+    /// Open overlay with Shift+Tab (Steam/GOG).
     pub shift_tab: bool,
+    /// Open overlay with Shift+F3 (Epic).
     pub shift_f3: bool,
+    /// Open overlay with Shift+F1 (EA).
     pub shift_f1: bool,
+    /// Open overlay with Shift+F2 (Ubisoft).
     pub shift_f2: bool,
     /// The Home / Xbox Guide / PS button.
     pub guide: bool,
@@ -429,16 +448,18 @@ pub struct Prefs {
     /// third onwards numbered). Empty: `name` with "(2)". Shown only on a game page set
     /// to two players, or with a copy running.
     pub other_name: String,
-    /// The names split screen's players 3 and 4 go by (`--names` over them). Empty:
-    /// `name` with "(3)", "(4)". Kept as top-level fields for `ui.json` compatibility.
+    /// Name for split-screen player 3 (`--names` overrides it). Empty: `name (3)`.
     pub third_name: String,
+    /// Name for split-screen player 4 (`--names` overrides it). Empty: `name (4)`.
     pub fourth_name: String,
     /// Names for players 5..16 (index 0 is player 5). Empty entries fall back to `name (N)`.
     #[serde(default)]
     pub extra_names: Vec<String>,
     /// Invites from other players are accepted without asking. Off: the overlay asks.
     pub auto_accept: bool,
+    /// Whether the in-game overlay is enabled by default.
     pub overlay: bool,
+    /// Hotkey bindings that open the in-game overlay.
     pub hotkeys: Hotkeys,
     /// Overlay size, 0.75 to 1.5.
     pub overlay_scale: f32,
@@ -451,6 +472,7 @@ pub struct Prefs {
     pub draw: String,
     /// Per SDK: "lan", "official" or "auto" (see the per-game `modes`).
     pub modes: HashMap<String, String>,
+    /// Whether voice chat is enabled by default.
     pub voice: bool,
     /// A game given a SteamID of its own for this PC (the "Steam player ID" mode) starts
     /// its saves keyed by SteamID from a copy of the ones it had (`PEERPARTY_STEAM_SAVES=0`

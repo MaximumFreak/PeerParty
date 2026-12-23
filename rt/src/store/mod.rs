@@ -32,6 +32,7 @@ pub fn key_of(exe: &Path) -> String {
     exe.to_string_lossy().to_lowercase()
 }
 
+/// Persisted launcher settings stored in `ui.json`.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -40,10 +41,13 @@ pub struct Settings {
     pub folders: Vec<PathBuf>,
     /// Programs added with "Add a game…".
     pub added: Vec<PathBuf>,
+    /// Game keys hidden from the library view.
     pub hidden: Vec<String>,
+    /// Per-game options keyed by case-folded executable path.
     pub games: HashMap<String, GameOptions>,
     /// Seconds between starting player 1 and player 2.
     pub second_delay: u32,
+    /// Whether the library uses list view instead of grid view.
     pub list_view: bool,
     /// What the window does once it has started a game: "minimize" (out of the game's
     /// way) or "keep".
@@ -66,6 +70,7 @@ pub struct Settings {
     /// build while unregistered shows the prompt again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steamos_prompt_dismissed_version: Option<String>,
+    /// Global preferences applied across games unless overridden.
     pub prefs: Prefs,
     /// Where the window was and its size, the last time it settled (moved, resized,
     /// maximized). None: starts maximized on first run (centred at default size on restore).
@@ -83,10 +88,15 @@ pub struct Settings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WindowPlace {
+    /// Outer top-left X coordinate in logical points.
     pub x: f32,
+    /// Outer top-left Y coordinate in logical points.
     pub y: f32,
+    /// Inner width in logical points.
     pub w: f32,
+    /// Inner height in logical points.
     pub h: f32,
+    /// Whether the window was maximized.
     pub maximized: bool,
     /// Monitor DPI recorded when `x/y/w/h` were saved (used on mixed-DPI Windows setups
     /// so logical coordinates restore unambiguously onto the exact monitor they came from).
@@ -130,6 +140,7 @@ impl Settings {
         data_dir().join("ui.json")
     }
 
+    /// Loads persisted settings from `ui.json`, falling back to defaults if missing or unreadable.
     pub fn load() -> Settings {
         Self::load_from(&Self::path())
     }
@@ -378,8 +389,11 @@ fn merge3(base: &Value, ours: &Value, theirs: &Value) -> Value {
     Value::Object(out)
 }
 
+/// A launch entry recorded in `recent.tsv`.
 pub struct Recent {
+    /// Unix timestamp in seconds when the game was launched.
     pub when: u64,
+    /// Path to the launched executable.
     pub exe: PathBuf,
 }
 

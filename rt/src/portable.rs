@@ -99,10 +99,12 @@ pub fn init() {
     let _ = MODE.set(mode);
 }
 
+/// Returns the active data directory mode (defaults to [`Mode::Usual`] before [`init`]).
 pub fn mode() -> Mode {
     MODE.get().copied().unwrap_or(Mode::Usual)
 }
 
+/// Returns the destination folder if this process migrated PeerParty's files via [`switch`].
 pub fn moved_to() -> Option<PathBuf> {
     MOVED_TO.get().cloned()
 }

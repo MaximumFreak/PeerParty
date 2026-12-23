@@ -82,14 +82,21 @@ pub fn parse_edid_ids(edid: &[u8]) -> Option<(u16, u16)> {
 /// and friendly EDID monitor names).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DrmDisplayInfo {
+    /// Cleaned DRM connector name (e.g. `"HDMI-A-1"`, `"eDP-1"`).
     pub connector: String,
+    /// Friendly EDID product name, `"Internal Display"`, or connector fallback.
     pub friendly_name: String,
     /// Optional raw EDID `(manufacture_id, product_id)` for ALSA ELD disambiguation.
     pub edid_ids: Option<(u16, u16)>,
+    /// Preferred mode width in pixels.
     pub width: u32,
+    /// Preferred mode height in pixels.
     pub height: u32,
+    /// Preferred mode refresh rate in hertz.
     pub refresh_hz: u32,
+    /// Whether the DRM connector is currently enabled.
     pub enabled: bool,
+    /// Whether the connector is an internal panel (`eDP`, `DSI`, or `LVDS`).
     pub is_internal: bool,
 }
 

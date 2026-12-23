@@ -14,7 +14,12 @@ use crate::store::Prefs;
 #[derive(Debug)]
 pub enum LaunchError {
     /// The game's program (or the one a .bat runs) isn't there.
-    Missing { path: PathBuf, error: String },
+    Missing {
+        /// Path that could not be found.
+        path: PathBuf,
+        /// OS error message.
+        error: String,
+    },
     /// It isn't a Windows program.
     NotProgram(PathBuf),
     /// A Windows program for a machine other than x64 or x86.
@@ -23,13 +28,23 @@ pub enum LaunchError {
     Elevation(String),
     /// The system refused to start it: the English line, and its own message (already
     /// in the system's language).
-    Os { english: String, error: String },
+    Os {
+        /// English diagnostic message.
+        english: String,
+        /// Localized OS error message.
+        error: String,
+    },
     /// The room code in the settings isn't one.
     Room(String),
     /// The hook couldn't be put in the game.
     Inject(String),
     /// The game uses anti-cheat (anticheat.rs): its file that says so.
-    AntiCheat { exe: PathBuf, found: String },
+    AntiCheat {
+        /// Executable path that was refused.
+        exe: PathBuf,
+        /// Anti-cheat file or marker that was detected.
+        found: String,
+    },
     /// Anything else: its English line, with no reason of its own.
     Other(String),
 }
@@ -164,10 +179,12 @@ impl ChildEnv {
         }
     }
 
+    /// Returns `true` if `k` will be present in the child environment.
     pub fn is_set(&self, k: &str) -> bool {
         self.get(k).is_some()
     }
 
+    /// Sets environment variable `k` to `v` in the child environment.
     pub fn set(&mut self, k: &str, v: impl AsRef<OsStr>) {
         self.changes.insert(
             Self::fold(k),
@@ -201,6 +218,7 @@ impl ChildEnv {
         }
     }
 
+    /// Marks environment variable `k` as removed from the child environment.
     pub fn remove(&mut self, k: &str) {
         self.changes.insert(Self::fold(k), (k.to_string(), None));
     }
@@ -282,6 +300,7 @@ pub enum StaggerMode {
 }
 
 impl StaggerMode {
+    /// Parses a `--stagger` value (`""`/`"smart"`/`"auto"`, or seconds `0..=60`).
     pub fn parse(s: &str) -> Option<StaggerMode> {
         let s = s.trim();
         if s.is_empty() || s.eq_ignore_ascii_case("smart") || s.eq_ignore_ascii_case("auto") {
@@ -295,7 +314,9 @@ impl StaggerMode {
 /// Several copies of the game sharing the screen, each in a pane (`--split-screen`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SplitScreen {
+    /// Number of game instances to launch in the split-screen session.
     pub instances: u32,
+    /// Pane layout preset used to arrange the instances.
     pub layout: LayoutPreset,
     /// What each player plays with (`--inputs`), by player; missing ones are `Auto`.
     pub inputs: Vec<SlotInput>,
@@ -469,9 +490,13 @@ pub enum InstanceInputMode {
 /// binding, independent mouse binding, and `0..=8` ordered controller ports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstanceInputs {
+    /// Top-level input mode for the instance.
     pub mode: InstanceInputMode,
+    /// Keyboard routing policy for the instance.
     pub keyboard: KbmDeviceBinding,
+    /// Mouse routing policy for the instance.
     pub mouse: KbmDeviceBinding,
+    /// Ordered controller port bindings (`port 0` = P1 in-game).
     pub pads: Vec<PadPortBinding>,
 }
 
@@ -482,6 +507,7 @@ impl Default for InstanceInputs {
 }
 
 impl InstanceInputs {
+    /// Returns the default auto profile (1 dynamic pad seat + shared KB/M while focused).
     pub fn auto() -> Self {
         InstanceInputs {
             mode: InstanceInputMode::Auto,
@@ -491,6 +517,7 @@ impl InstanceInputs {
         }
     }
 
+    /// Returns `true` if this profile equals the default [`Self::auto`] profile.
     pub fn is_auto(&self) -> bool {
         self.mode == InstanceInputMode::Auto
             && self.keyboard == KbmDeviceBinding::Shared
@@ -498,6 +525,7 @@ impl InstanceInputs {
             && self.pads.as_slice() == [PadPortBinding::Auto]
     }
 
+    /// Returns a custom profile using shared keyboard and mouse with no controller ports.
     pub fn kbm() -> Self {
         InstanceInputs {
             mode: InstanceInputMode::Custom,
@@ -507,6 +535,7 @@ impl InstanceInputs {
         }
     }
 
+    /// Returns a custom profile with one explicit controller port and shared KB/M fallback.
     pub fn controller() -> Self {
         InstanceInputs {
             mode: InstanceInputMode::Custom,
@@ -516,6 +545,7 @@ impl InstanceInputs {
         }
     }
 
+    /// Returns a custom profile pinned to a single physical controller `pin`.
     pub fn device(pin: crate::DevicePin) -> Self {
         InstanceInputs {
             mode: InstanceInputMode::Custom,
@@ -525,6 +555,7 @@ impl InstanceInputs {
         }
     }
 
+    /// Returns a watch-only profile that blocks all keyboard, mouse, and controller input.
     pub fn watch_only() -> Self {
         InstanceInputs {
             mode: InstanceInputMode::WatchOnly,
@@ -794,10 +825,12 @@ pub enum SlotInput {
 }
 
 impl SlotInput {
+    /// Parses a `--inputs` token into a [`SlotInput`].
     pub fn named(name: &str) -> Option<SlotInput> {
         InstanceInputs::parse(name).map(InstanceInputs::into_slot_input)
     }
 
+    /// Formats this input binding as a canonical `--inputs` CLI token.
     pub fn to_arg(&self) -> String {
         match self {
             SlotInput::Auto => "auto".into(),
@@ -951,10 +984,15 @@ impl Default for SplitScreen {
 /// A game to start, as the command line asked.
 #[derive(Default)]
 pub struct Launch {
+    /// Path to the game executable or batch script to launch.
     pub first: PathBuf,
+    /// Extra arguments forwarded to the game process.
     pub args: Vec<OsString>,
+    /// Optional override directory for hook and session logs.
     pub log_dir: Option<PathBuf>,
+    /// Whether this launch runs as an additional isolated instance on this PC.
     pub multi_instance: bool,
+    /// Whether to seed player 2+ saves from player 1's saves for this launch.
     pub copy_saves: bool,
     /// Started by peerparty on Linux, inside Proton (backend/linux/launch.rs): that
     /// process hosts the overlay, and the hook's connection to it is already in the
@@ -962,6 +1000,7 @@ pub struct Launch {
     pub hosted: bool,
     /// `--set key=value`, `--room`, `--public`: settings for this run.
     pub sets: Vec<(String, String)>,
+    /// Split-screen session configuration, if launching multiple panes in one window.
     pub split: Option<SplitScreen>,
     /// `--player N`: one copy, as player N (0 is player 1): that player's saves, name and
     /// identity.

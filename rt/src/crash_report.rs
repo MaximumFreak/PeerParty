@@ -13,13 +13,21 @@ use std::path::Path;
 /// Parsed fields from a Windows `Application Error` (Event ID 1000) XML event.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApplicationErrorEvent {
+    /// Faulting application executable file name.
     pub app_name: String,
+    /// Faulting module file name.
     pub module_name: String,
+    /// Version string reported for the faulting module.
     pub module_version: String,
+    /// NTSTATUS or unhandled runtime exception code, if parsed.
     pub exception_code: Option<u32>,
+    /// Offset of the fault within the faulting module, if parsed.
     pub fault_offset: Option<u64>,
+    /// Process ID recorded for the faulting process, if parsed.
     pub process_id: Option<u32>,
+    /// Full path to the faulting application executable.
     pub app_path: String,
+    /// Full path to the faulting module.
     pub module_path: String,
 }
 
