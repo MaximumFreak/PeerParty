@@ -471,6 +471,7 @@ crate::sys::ffi::ffi_fn! {
                 Backend::D3d11 {
                     ring,
                     last_returned_slot,
+                    has_returned_buffer,
                     get_buffer_called_since_present,
                     cached_rtv,
                     ..
@@ -489,6 +490,7 @@ crate::sys::ffi::ffi_fn! {
                     });
                     if tex.is_some() {
                         *last_returned_slot = target_slot;
+                        *has_returned_buffer = true;
                         *get_buffer_called_since_present = true;
                     }
                     tex.map(ComPtrExt::as_unknown)

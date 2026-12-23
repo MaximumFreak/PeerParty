@@ -296,6 +296,7 @@ enum Backend {
         ring: Option<SharedD3d11Ring>,
         overlay: Option<Option<d3d11::Renderer>>,
         last_returned_slot: usize,
+        has_returned_buffer: bool,
         get_buffer_called_since_present: bool,
         /// Latched once a non-MSAA D3D11 swapchain presents without re-querying `GetBuffer(0)`,
         /// proving the game holds a cached RTV on `textures[last_returned_slot]`.
@@ -428,6 +429,7 @@ impl VirtualSwapChainInner {
                 ring,
                 overlay,
                 last_returned_slot,
+                has_returned_buffer,
                 get_buffer_called_since_present,
                 cached_rtv,
                 copy_slot,
@@ -435,6 +437,7 @@ impl VirtualSwapChainInner {
                 *overlay = None;
                 *ring = None;
                 *last_returned_slot = 0;
+                *has_returned_buffer = false;
                 *get_buffer_called_since_present = false;
                 *cached_rtv = false;
                 *copy_slot = 1 % SLOTS;
@@ -643,6 +646,7 @@ pub(super) unsafe fn try_create_for_hwnd(
                     ring: Some(ring),
                     overlay: None,
                     last_returned_slot: 0,
+                    has_returned_buffer: false,
                     get_buffer_called_since_present: false,
                     cached_rtv: false,
                     copy_slot: 1 % SLOTS,

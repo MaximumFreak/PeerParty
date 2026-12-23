@@ -730,25 +730,32 @@ fn d3d11_cached_rtv_secondary_get_buffer_preserves_rendered_slot() {
         "cached-RTV cyan pixel preserved after secondary GetBuffer(0)"
     );
 
-    // ResizeBuffers resets cached_rtv so per-frame GetBuffer(0) callers can rotate zero-copy again.
+    // ResizeBuffers resets cached_rtv and has_returned_buffer: an initial Present() before
+    // the first GetBuffer(0) must NOT latch cached_rtv, so per-frame GetBuffer(0) callers
+    // still rotate zero-copy across distinct ring textures.
     drop(rtv0);
     drop(buf0);
     assert_eq!(swap.resize_buffers(2, 64, 32, 87, 0), S_OK);
+    assert_eq!(swap.present(0, 0), S_OK);
     let r_buf0 = swap
         .get_buffer::<ID3D11Texture2D>(0, &IID_ID3D11TEXTURE2D)
         .unwrap();
     assert_eq!(swap.present(0, 0), S_OK);
-    assert_eq!(capture::published().unwrap().slot, 0);
+    let r_slot0 = capture::published().unwrap().slot;
     let r_buf1 = swap
         .get_buffer::<ID3D11Texture2D>(0, &IID_ID3D11TEXTURE2D)
         .unwrap();
     assert_ne!(
         r_buf1.as_raw(),
         r_buf0.as_raw(),
-        "ResizeBuffers resets cached_rtv and restores zero-copy rotation"
+        "Present() before first GetBuffer(0) must not latch cached_rtv"
     );
     assert_eq!(swap.present(0, 0), S_OK);
-    assert_eq!(capture::published().unwrap().slot, 1);
+    assert_ne!(
+        capture::published().unwrap().slot,
+        r_slot0,
+        "per-frame GetBuffer(0) rotates zero-copy after early Present()"
+    );
 
     capture::configure(false, None, None);
 }
