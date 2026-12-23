@@ -647,3 +647,43 @@ fn version_label_falls_back_to_build_sha_for_nightly_and_shallow_builds() {
         "2.0.0-beta.1 (no git)"
     );
 }
+
+#[test]
+fn steam_game_id_mirrors_steam_app_id_when_unset() {
+    let mut e = ChildEnv::default();
+    e.remove("SteamGameId");
+    e.set("SteamAppId", "12345");
+    apply_steam_env(&mut e, false, None);
+    assert_eq!(e.get("SteamAppId"), Some("12345".into()));
+    assert_eq!(e.get("SteamGameId"), Some("12345".into()));
+}
+
+#[test]
+fn steam_game_id_preserved_when_already_set() {
+    let mut e = ChildEnv::default();
+    e.set("SteamAppId", "12345");
+    e.set("SteamGameId", "67890");
+    apply_steam_env(&mut e, false, None);
+    assert_eq!(e.get("SteamAppId"), Some("12345".into()));
+    assert_eq!(e.get("SteamGameId"), Some("67890".into()));
+}
+
+#[test]
+fn steam_app_and_game_id_set_when_resolved() {
+    let mut e = ChildEnv::default();
+    e.remove("SteamAppId");
+    e.remove("SteamGameId");
+    apply_steam_env(&mut e, false, Some("54321"));
+    assert_eq!(e.get("SteamAppId"), Some("54321".into()));
+    assert_eq!(e.get("SteamGameId"), Some("54321".into()));
+}
+
+#[test]
+fn steam_env_untouched_for_packaged_runs() {
+    let mut e = ChildEnv::default();
+    e.remove("SteamGameId");
+    e.set("SteamAppId", "12345");
+    apply_steam_env(&mut e, true, None);
+    assert_eq!(e.get("SteamAppId"), Some("12345".into()));
+    assert_eq!(e.get("SteamGameId"), None);
+}
