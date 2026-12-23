@@ -1,13 +1,14 @@
 //! Tracks D3D11 virtual swapchain backbuffers allocated as `_TYPELESS` and supplies
-//! default typed view descriptors when callers pass `pDesc == NULL` to
+//! the swapchain's typed format when callers pass `pDesc == NULL`,
+//! `pDesc->Format == DXGI_FORMAT_UNKNOWN (0)`, or the matching `_TYPELESS` format to
 //! `ID3D11Device::CreateShaderResourceView` (slot 7), `CreateUnorderedAccessView`
 //! (slot 8), or `CreateRenderTargetView` (slot 9).
 //!
-//! Real DXGI swapchains allocate 8-bit UNORM/SRGB backbuffers as `_TYPELESS` so games
-//! can create `_UNORM_SRGB` views on an `_UNORM` swapchain, while still allowing
-//! `pDesc == NULL` (defaulting to the swapchain's typed format). Raw `_TYPELESS`
-//! `ID3D11Texture2D` resources reject `pDesc == NULL` with `E_INVALIDARG`; these hooks
-//! preserve exact DXGI backbuffer semantics.
+//! Real DXGI swapchains allow games to create `_UNORM_SRGB` views on an `_UNORM`
+//! swapchain while still allowing `pDesc == NULL` or `pDesc->Format == DXGI_FORMAT_UNKNOWN`
+//! (defaulting to the swapchain's typed format). Raw `_TYPELESS` `ID3D11Texture2D`
+//! resources reject those calls with `E_INVALIDARG`; these hooks preserve exact DXGI
+//! backbuffer view-creation semantics.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -19,6 +20,7 @@ use crate::sys::detour::DetourSlot;
 use crate::video::com::{self, RtvDesc};
 
 const E_FAIL: i32 = 0x8000_4005u32 as i32;
+const DXGI_FORMAT_UNKNOWN: u32 = 0;
 const D3D11_DIMENSION_TEXTURE2D: u32 = 4;
 const D3D11_DIMENSION_TEXTURE2DMS: u32 = 6;
 
@@ -164,6 +166,11 @@ pub(super) fn install(device: &ComPtr<ID3D11Device>) -> bool {
     ok
 }
 
+#[inline]
+fn needs_typed_format(format: u32, typed_format: u32) -> bool {
+    format == DXGI_FORMAT_UNKNOWN || format == typeless_backbuffer_format(typed_format)
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_create_srv(
         this: usize,
@@ -173,22 +180,31 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         let mut effective = desc;
         let storage;
-        if desc.is_null()
-            && resource != 0
+        if resource != 0
             && let Some(meta) = lookup(resource)
         {
-            storage = SrvDesc {
-                format: meta.typed_format,
-                dimension: if meta.is_msaa {
-                    D3D11_DIMENSION_TEXTURE2DMS
-                } else {
-                    D3D11_DIMENSION_TEXTURE2D
-                },
-                most_detailed_mip: 0,
-                mip_levels: if meta.is_msaa { 0 } else { 1 },
-                pad: [0; 2],
-            };
-            effective = &storage;
+            if desc.is_null() {
+                storage = SrvDesc {
+                    format: meta.typed_format,
+                    dimension: if meta.is_msaa {
+                        D3D11_DIMENSION_TEXTURE2DMS
+                    } else {
+                        D3D11_DIMENSION_TEXTURE2D
+                    },
+                    most_detailed_mip: 0,
+                    mip_levels: if meta.is_msaa { 0 } else { 1 },
+                    pad: [0; 2],
+                };
+                effective = &storage;
+            } else {
+                // SAFETY: `desc` is checked non-null and points to a caller-provided `SrvDesc`.
+                let mut copy = unsafe { *desc };
+                if needs_typed_format(copy.format, meta.typed_format) {
+                    copy.format = meta.typed_format;
+                    storage = copy;
+                    effective = &storage;
+                }
+            }
         }
         SRV_HOOK.call_or(E_FAIL, |hook| {
             // SAFETY: Forwarding to the original `CreateShaderResourceView` with either the
@@ -207,18 +223,27 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         let mut effective = desc;
         let storage;
-        if desc.is_null()
-            && resource != 0
+        if resource != 0
             && let Some(meta) = lookup(resource)
             && !meta.is_msaa
         {
-            storage = UavDesc {
-                format: meta.typed_format,
-                dimension: D3D11_DIMENSION_TEXTURE2D,
-                mip_slice: 0,
-                pad: [0; 2],
-            };
-            effective = &storage;
+            if desc.is_null() {
+                storage = UavDesc {
+                    format: meta.typed_format,
+                    dimension: D3D11_DIMENSION_TEXTURE2D,
+                    mip_slice: 0,
+                    pad: [0; 2],
+                };
+                effective = &storage;
+            } else {
+                // SAFETY: `desc` is checked non-null and points to a caller-provided `UavDesc`.
+                let mut copy = unsafe { *desc };
+                if needs_typed_format(copy.format, meta.typed_format) {
+                    copy.format = meta.typed_format;
+                    storage = copy;
+                    effective = &storage;
+                }
+            }
         }
         UAV_HOOK.call_or(E_FAIL, |hook| {
             // SAFETY: Forwarding to the original `CreateUnorderedAccessView` with either the
@@ -237,21 +262,30 @@ crate::sys::ffi::ffi_fn! {
     ) -> i32 {
         let mut effective = desc;
         let storage;
-        if desc.is_null()
-            && resource != 0
+        if resource != 0
             && let Some(meta) = lookup(resource)
         {
-            storage = RtvDesc {
-                format: meta.typed_format,
-                dimension: if meta.is_msaa {
-                    D3D11_DIMENSION_TEXTURE2DMS
-                } else {
-                    D3D11_DIMENSION_TEXTURE2D
-                },
-                mip_slice: 0,
-                pad: [0; 2],
-            };
-            effective = &storage;
+            if desc.is_null() {
+                storage = RtvDesc {
+                    format: meta.typed_format,
+                    dimension: if meta.is_msaa {
+                        D3D11_DIMENSION_TEXTURE2DMS
+                    } else {
+                        D3D11_DIMENSION_TEXTURE2D
+                    },
+                    mip_slice: 0,
+                    pad: [0; 2],
+                };
+                effective = &storage;
+            } else {
+                // SAFETY: `desc` is checked non-null and points to a caller-provided `RtvDesc`.
+                let mut copy = unsafe { *desc };
+                if needs_typed_format(copy.format, meta.typed_format) {
+                    copy.format = meta.typed_format;
+                    storage = copy;
+                    effective = &storage;
+                }
+            }
         }
         RTV_HOOK.call_or(E_FAIL, |hook| {
             // SAFETY: Forwarding to the original `CreateRenderTargetView` with either the
