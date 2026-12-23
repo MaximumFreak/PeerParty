@@ -1,4 +1,60 @@
-//! The little of COM the layers need: GUIDs and calls through an object's vtable.
+//! The little of COM the layers need: GUIDs, typed non-owning COM object handles,
+//! and calls through an object's vtable.
+
+use std::num::NonZeroUsize;
+
+/// Non-owning, non-null typed wrapper around a raw COM object pointer.
+///
+/// Prevents accidentally transposing a COM object pointer and a vtable slot index in
+/// vtable helpers without imposing owning `AddRef`/`Release` semantics (for owning
+/// RAII smart pointers, use `peerparty_base::com::ComPtr<T>`).
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ComObject(NonZeroUsize);
+
+impl ComObject {
+    /// Wraps a raw COM object address, returning `None` if `addr == 0`.
+    #[inline]
+    pub const fn new(addr: usize) -> Option<Self> {
+        match NonZeroUsize::new(addr) {
+            Some(nz) => Some(Self(nz)),
+            None => None,
+        }
+    }
+
+    /// Returns the raw non-zero COM object address.
+    #[inline]
+    pub const fn get(self) -> usize {
+        self.0.get()
+    }
+
+    /// Calls `IUnknown::Release` (vtable slot 2) on this COM object.
+    ///
+    /// # Safety
+    /// `self` must refer to a live `IUnknown`-derived COM object valid to release.
+    #[inline]
+    pub unsafe fn release(self) {
+        vcall!(self.get(), 2, fn() -> u32);
+    }
+
+    /// Resolves the `(effective_obj, target_fn)` pair to **hook** at `slot_idx` of this
+    /// COM object's vtable, unwrapping thin slot-forwarding thunks (up to 8 layers) on
+    /// Windows. Returns `None` if the vtable slot cannot be read.
+    #[inline]
+    pub fn resolve_hook_target(self, slot_idx: usize) -> Option<(Self, usize)> {
+        let (eff, target) = resolve_hook_target_raw(self.get(), slot_idx);
+        let eff_obj = Self::new(eff)?;
+        (target != 0).then_some((eff_obj, target))
+    }
+
+    /// Resolves the target function address to **hook** at `slot_idx` of this COM
+    /// object's vtable, unwrapping thin slot-forwarding thunks on Windows.
+    #[inline]
+    pub fn resolve_hook_slot(self, slot_idx: usize) -> usize {
+        self.resolve_hook_target(slot_idx)
+            .map_or(0, |(_, target)| target)
+    }
+}
 
 /// A GUID, laid out as Windows' (Data1, Data2, Data3, Data4).
 #[repr(C)]
@@ -41,8 +97,9 @@ pub use crate::vcall;
 
 /// IUnknown::Release, for a pointer that may be null.
 pub fn release(obj: usize) {
-    if obj != 0 {
-        vcall!(obj, 2, fn() -> u32);
+    if let Some(com) = ComObject::new(obj) {
+        // SAFETY: Existing callers guarantee non-zero `obj` is a live COM object valid to release.
+        unsafe { com.release() };
     }
 }
 
@@ -165,7 +222,7 @@ pub fn parse_com_forwarding_thunk(code: &[u8]) -> Option<ForwardingThunk> {
 /// Use this strictly for hook installation / trampoline calls; keep direct vtable slot
 /// reads for `com_call!` invocations so calls still traverse the live object's vtable.
 #[cfg(windows)]
-pub fn resolve_hook_target(obj: usize, slot_idx: usize) -> (usize, usize) {
+fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
     const MAX_DEPTH: usize = 8;
     const MAX_THUNK_LEN: usize = 24;
 
@@ -228,9 +285,8 @@ pub fn resolve_hook_target(obj: usize, slot_idx: usize) -> (usize, usize) {
     (cur_obj, cur_fn)
 }
 
-/// Resolves the `(effective_obj, target_fn)` pair to hook at `slot_idx` of `obj`'s COM vtable.
 #[cfg(not(windows))]
-pub fn resolve_hook_target(obj: usize, slot_idx: usize) -> (usize, usize) {
+fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
     if obj == 0 {
         return (0, 0);
     }
@@ -240,14 +296,24 @@ pub fn resolve_hook_target(obj: usize, slot_idx: usize) -> (usize, usize) {
     })
 }
 
+/// Resolves the `(effective_obj, target_fn)` pair to **hook** at `slot_idx` of `obj`'s
+/// COM vtable, unwrapping thin generic slot-forwarding thunks (up to 8 layers) on Windows.
+/// Prefer [`ComObject::resolve_hook_target`] in new code to avoid transposing arguments.
+pub fn resolve_hook_target(obj: usize, slot_idx: usize) -> (usize, usize) {
+    ComObject::new(obj)
+        .and_then(|c| c.resolve_hook_target(slot_idx))
+        .map_or((0, 0), |(eff, target)| (eff.get(), target))
+}
+
 /// Resolves the target function address to **hook** at `slot_idx` of `obj`'s COM vtable,
 /// unwrapping thin generic slot-forwarding thunks (up to 8 layers) emitted by overlay
 /// wrappers so detours land on the underlying implementation instead of a shared thunk.
 ///
 /// Use this strictly for hook installation; keep direct vtable slot reads for `com_call!`
 /// invocations so calls still traverse the live object's vtable.
+/// Prefer [`ComObject::resolve_hook_slot`] in new code to avoid transposing arguments.
 pub fn resolve_hook_slot(obj: usize, slot_idx: usize) -> usize {
-    resolve_hook_target(obj, slot_idx).1
+    ComObject::new(obj).map_or(0, |c| c.resolve_hook_slot(slot_idx))
 }
 
 #[cfg(test)]
@@ -421,6 +487,23 @@ mod tests {
             ]),
             None
         );
+    }
+
+    #[test]
+    fn com_object_layout_and_null_handling() {
+        assert_eq!(
+            std::mem::size_of::<ComObject>(),
+            std::mem::size_of::<usize>()
+        );
+        assert_eq!(
+            std::mem::size_of::<Option<ComObject>>(),
+            std::mem::size_of::<usize>()
+        );
+        assert_eq!(ComObject::new(0), None);
+        let obj = ComObject::new(0x1000).expect("non-zero address");
+        assert_eq!(obj.get(), 0x1000);
+        assert_eq!(resolve_hook_target(0, 2), (0, 0));
+        assert_eq!(resolve_hook_slot(0, 2), 0);
     }
 
     #[cfg(all(windows, target_arch = "x86_64"))]
