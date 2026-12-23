@@ -1,0 +1,21 @@
+# `base` Subsystem Guide
+
+Low-level primitives shared across hooks, app crates, and the LAN engine (`peerparty_base`).
+
+## Key Modules
+- `crates/core/base/src/sync.rs` & `crates/core/base/src/sync/traced/`: non-poisoning `Mutex`, `RwLock`, `Condvar`, and lock-order-checked `traced::Mutex`.
+- `crates/core/base/src/seqlock.rs`: lock-free-reader `SeqLock` over `AtomicU32` / `AtomicU64`.
+- `crates/core/base/src/com.rs` & `crates/core/base/src/com/`: RAII `ComPtr<T>` / `ComRef<'a, T>` wrappers and D3D11/DXGI/DirectComposition helpers (`d3d11`, `dxgi.rs`, `dcomp.rs`).
+- `crates/core/base/src/redact.rs` & `crates/core/base/src/redact/`: peer IP and personal path/PII redaction (`log_pii.rs`, `patterns.rs`).
+- `crates/core/base/src/own.rs`: registry of PeerParty's own listening TCP/UDP ports so the typed-IP forwarder skips them.
+- `crates/core/base/src/hash.rs`, `crates/core/base/src/hex.rs`, `crates/core/base/src/lib.rs`: FNV-1a hashing, hex codecs, OS CSPRNG (`random`/`random_array`), HMAC-SHA256 (`mac16`/`mac16_ok`), `loopback_only`, `wide_str`.
+
+## Invariants
+- **Strict docs & unsafe policy:** `#![deny(missing_docs, clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]` applies to the whole crate.
+- **Address & PII redaction:** Route all peer addresses and user paths destined for logs or game-visible output through `redact`.
+- **Own-port tracking:** Every PeerParty-owned TCP listener or UDP socket must hold an `own` guard for its lifetime.
+- **Test isolation:** Use feature `test-util` (`force_loopback_for_test`) instead of mutating process-wide env vars in parallel tests.
+
+## Verification
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_base -- -D warnings`
+- `cargo nextest run --locked -p peerparty_base`
