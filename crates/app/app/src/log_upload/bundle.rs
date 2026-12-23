@@ -1,0 +1,208 @@
+//! Redacted log-bundle collection, tail truncation, and system-info manifest generation.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use super::LogUploadError;
+
+const BUILD_SHA: &str = env!("PEERPARTY_BUILD_SHA");
+const MAX_FILES: usize = 12;
+const MAX_FILE_BYTES: usize = 384 * 1024;
+const MAX_TOTAL_BYTES: usize = 1536 * 1024;
+
+pub(super) struct LogBundle {
+    pub(super) files: BTreeMap<String, String>,
+    pub(super) log_count: usize,
+}
+
+pub(super) fn collect_log_paths(log_dir: &Path) -> Vec<(PathBuf, SystemTime, u64)> {
+    let Ok(entries) = fs::read_dir(log_dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("log") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() || meta.len() == 0 {
+            continue;
+        }
+        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        found.push((path, mtime, meta.len()));
+    }
+    found.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+    found.truncate(MAX_FILES);
+    found
+}
+
+pub(super) fn build_bundle(log_dir: &Path) -> Result<LogBundle, LogUploadError> {
+    let paths = collect_log_paths(log_dir);
+    if paths.is_empty() {
+        return Err(LogUploadError(
+            "No PeerParty log files found yet. Launch a game through PeerParty first.".into(),
+        ));
+    }
+
+    let mut files = BTreeMap::new();
+    let mut total = 0usize;
+    let mut manifest = Vec::new();
+
+    for (path, _, orig_len) in &paths {
+        if total >= MAX_TOTAL_BYTES {
+            break;
+        }
+        let remaining = (MAX_TOTAL_BYTES - total).min(MAX_FILE_BYTES);
+        let Ok((bytes, truncated)) = read_tail(path, remaining) else {
+            continue;
+        };
+        let slice = if truncated {
+            // Advance to the next newline so we don't split a UTF-8 sequence or line mid-way.
+            let nl = bytes.iter().position(|&b| b == b'\n').map_or(0, |i| i + 1);
+            &bytes[nl.min(bytes.len())..]
+        } else {
+            bytes.as_slice()
+        };
+
+        let raw_text = String::from_utf8_lossy(slice);
+        if raw_text.trim().is_empty() {
+            continue;
+        }
+        let mut redacted = String::with_capacity(raw_text.len() + 64);
+        if truncated {
+            redacted.push_str("[... earlier lines truncated to fit upload limit ...]\n");
+        }
+        for line in raw_text.lines() {
+            redacted.push_str(&peerparty_core::redact::log_line(line));
+            redacted.push('\n');
+        }
+
+        let name = safe_gist_filename(path, &files);
+        total += redacted.len();
+        manifest.push(format!(
+            "- {name} ({orig_len} bytes{})",
+            if truncated { ", tail" } else { "" }
+        ));
+        files.insert(name, redacted);
+    }
+
+    let log_count = files.len();
+    if log_count == 0 {
+        return Err(LogUploadError(
+            "Could not read any non-empty PeerParty log files.".into(),
+        ));
+    }
+
+    files.insert("00-system-info.txt".into(), system_info_text(&manifest));
+    Ok(LogBundle { files, log_count })
+}
+
+fn read_tail(path: &Path, max_bytes: usize) -> std::io::Result<(Vec<u8>, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut f = fs::File::open(path)?;
+    let len = f.metadata()?.len();
+    let cap = max_bytes as u64;
+    if len > cap {
+        f.seek(SeekFrom::End(-(cap as i64)))?;
+        let mut buf = Vec::with_capacity(max_bytes);
+        f.take(cap).read_to_end(&mut buf)?;
+        Ok((buf, true))
+    } else {
+        let mut buf = Vec::with_capacity(len as usize);
+        f.take(cap).read_to_end(&mut buf)?;
+        Ok((buf, false))
+    }
+}
+
+fn safe_gist_filename(path: &Path, existing: &BTreeMap<String, String>) -> String {
+    let raw = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("peerparty.log");
+    let redacted = peerparty_core::redact::log_line(raw);
+    let base: String = redacted
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let base = if base.is_empty() {
+        "peerparty.log".to_string()
+    } else {
+        base
+    };
+    if !existing.contains_key(&base) {
+        return base;
+    }
+    for i in 2..=99 {
+        let candidate = format!("{i}-{base}");
+        if !existing.contains_key(&candidate) {
+            return candidate;
+        }
+    }
+    format!("extra-{base}")
+}
+
+fn system_info_text(manifest: &[String]) -> String {
+    let mut out = String::new();
+    let sha = if BUILD_SHA.is_empty() {
+        "dev"
+    } else {
+        &BUILD_SHA[..BUILD_SHA.len().min(7)]
+    };
+    if crate::update::is_nightly_build() {
+        out.push_str(&format!(
+            "PeerParty: {} (base v{})\n",
+            crate::update::current_version_tag(),
+            env!("CARGO_PKG_VERSION")
+        ));
+    } else {
+        out.push_str(&format!(
+            "PeerParty: {} ({sha})\n",
+            crate::update::current_version_tag()
+        ));
+    }
+    out.push_str(&format!(
+        "OS: {}/{}\n",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(os_release) = fs::read_to_string("/etc/os-release") {
+            for key in ["PRETTY_NAME=", "VERSION_ID="] {
+                if let Some(line) = os_release.lines().find(|l| l.starts_with(key)) {
+                    let val = line[key.len()..].trim().trim_matches('"');
+                    let label = if key.starts_with("PRETTY") {
+                        "Distro"
+                    } else {
+                        "Distro Version"
+                    };
+                    out.push_str(&format!(
+                        "{label}: {}\n",
+                        peerparty_core::redact::log_line(val)
+                    ));
+                }
+            }
+        }
+        let gaming = crate::backend::linux::display::in_gamescope();
+        out.push_str(&format!(
+            "SteamOS Gaming Mode: {}\n",
+            if gaming { "yes" } else { "no" }
+        ));
+    }
+    out.push_str("\nAttached logs:\n");
+    for item in manifest {
+        out.push_str(item);
+        out.push('\n');
+    }
+    out
+}

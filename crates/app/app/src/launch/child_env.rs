@@ -86,13 +86,13 @@ pub(super) fn settings_env(
         let code = peerparty_core::inet::RoomCode::parse(room)
             .ok_or_else(|| LaunchError::Room(room.to_string()))?;
         env.set(penv::ROOM, code.to_string());
-        eprintln!("peerparty: internet play on, room {}", code.fingerprint());
+        shell_note(&format!("internet play on, room {}", code.fingerprint()));
     }
     // Public sessions: anyone online with PeerParty and this game.
     if prefs.public && !env.is_set(penv::PUBLIC) {
         env.set(penv::PUBLIC, "1");
-        eprintln!(
-            "peerparty: public sessions on (anyone online playing this game through peerparty can see and join your games; IP addresses are never shown)"
+        shell_note(
+            "public sessions on (anyone online playing this game through peerparty can see and join your games; IP addresses are never shown)",
         );
     }
     let public_name = prefs.public_name.trim();
@@ -106,8 +106,8 @@ pub(super) fn settings_env(
         && (env.is_set(penv::ROOM) || env.is_set(penv::PUBLIC))
     {
         env.set(penv::INTERNET, "0");
-        eprintln!(
-            "peerparty: internet play switched off: local network only (switch it on in the overlay's Internet page, or Settings)"
+        shell_note(
+            "internet play switched off: local network only (switch it on in the overlay's Internet page, or Settings)",
         );
     }
     // Voice with public players: off unless turned on (an environment value wins).
@@ -152,10 +152,10 @@ pub fn set_screen_method(game: &mut store::GameOptions, id: &str, v: &str) {
     };
     for id in ids {
         if !peerparty_protocol::catalog::SCREEN_METHODS.contains(&id) {
-            eprintln!(
-                "peerparty: unknown setting screen.{id} (one of: all, {})",
+            shell_note(&format!(
+                "unknown setting screen.{id} (one of: all, {})",
                 peerparty_protocol::catalog::SCREEN_METHODS.join(", ")
-            );
+            ));
             continue;
         }
         game.screen_off.retain(|s| !s.eq_ignore_ascii_case(id));
@@ -170,7 +170,7 @@ pub(super) fn set_solo_compositor(game: &mut store::GameOptions, v: &str) {
     match v.trim().to_ascii_lowercase().as_str() {
         "1" | "on" | "true" | "yes" => game.solo_compositor = true,
         "0" | "off" | "false" | "no" => game.solo_compositor = false,
-        _ => eprintln!("peerparty: --set solo_compositor={v} refused: use on or off"),
+        _ => shell_note(&format!("--set solo_compositor={v} refused: use on or off")),
     }
 }
 
@@ -193,10 +193,10 @@ pub(super) fn screen_env(env: &mut ChildEnv, game: &store::GameOptions) {
             off.push(id.clone());
         }
     }
-    eprintln!(
-        "peerparty: split screen's ways of fitting the game to its pane turned off: {}",
+    shell_note(&format!(
+        "split screen's ways of fitting the game to its pane turned off: {}",
         off.join(", ")
-    );
+    ));
     env.set(penv::SCREEN_OFF, off.join(","));
 }
 
@@ -212,8 +212,8 @@ pub(super) fn official_env(
     game: &store::GameOptions,
 ) -> Result<(), LaunchError> {
     env.set(penv::NETWORK, "official");
-    eprintln!(
-        "peerparty: Official Servers: peerparty's networking is off for this game, which uses its own online servers (split screen, controllers, saves and the overlay still work)"
+    shell_note(
+        "Official Servers: peerparty's networking is off for this game, which uses its own online servers (split screen, controllers, saves and the overlay still work)",
     );
     if let Some(name) =
         resolved_default_name(&prefs.name, &crate::platform::user_name(), cfg!(unix))
@@ -286,7 +286,7 @@ pub fn apply_set(p: &mut Prefs, k: &str, v: &str) {
             {
                 p.set_local_name(n - 1, v.to_string());
             } else {
-                eprintln!("peerparty: unknown setting {k}");
+                shell_note(&format!("unknown setting {k}"));
             }
         }
         "auto_accept" | "invites" => p.auto_accept = on,
@@ -307,7 +307,7 @@ pub fn apply_set(p: &mut Prefs, k: &str, v: &str) {
             p.modes
                 .insert(k["mode.".len()..].to_string(), v.to_string());
         }
-        _ => eprintln!("peerparty: unknown setting {k}"),
+        _ => shell_note(&format!("unknown setting {k}")),
     }
 }
 

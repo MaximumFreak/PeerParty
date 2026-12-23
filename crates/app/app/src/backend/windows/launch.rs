@@ -88,11 +88,11 @@ pub fn resolve(
     let (exe, args, cwd) = if wrapper::is_script(&exe) {
         let w = wrapper::read(&exe, &args).map_err(|e| LaunchError::Other(e.to_string()))?;
         let real = fs::canonicalize(&w.exe).map_err(|e| LaunchError::missing(&w.exe, &e))?;
-        eprintln!(
-            "peerparty: {} runs {}: starting that",
+        launch::shell_note(&format!(
+            "{} runs {}: starting that",
             exe.display(),
             w.exe.display()
-        );
+        ));
         for (k, v) in &w.vars {
             env.set(k, v);
         }
@@ -222,7 +222,7 @@ pub fn start(
     if let Some(why) = cwd_why
         && !same_path(&cwd, exe.parent().unwrap_or(Path::new(".")))
     {
-        eprintln!("peerparty: working folder is {} ({why})", cwd.display());
+        launch::shell_note(&format!("working folder is {} ({why})", cwd.display()));
     }
 
     let tree = tree::Tree::new(root, follow_all_env(&env));
@@ -245,13 +245,13 @@ pub fn start(
         )?
     };
     launch::remember(&t.listed);
-    eprintln!(
-        "peerparty: started {} (pid {}, {}), logs in {}",
+    launch::shell_note(&format!(
+        "started {} (pid {}, {}), logs in {}",
         exe.display(),
         pi.dwProcessId,
         if x86 { "x86" } else { "x64" },
         log_dir.display()
-    );
+    ));
 
     let closer = tree.as_ref().map_or_else(
         || tree::Closer::process(pi.hProcess),
@@ -449,7 +449,7 @@ pub fn start_session(
     if let Some(why) = cwd_why
         && !same_path(&cwd, exe.parent().unwrap_or(Path::new(".")))
     {
-        eprintln!("peerparty: working folder is {} ({why})", cwd.display());
+        launch::shell_note(&format!("working folder is {} ({why})", cwd.display()));
     }
     let stamp = {
         let [y, mo, d, h, mi, s] = crate::platform::local_time();
@@ -469,8 +469,8 @@ pub fn start_session(
         .as_deref()
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("dwm"));
     let pixels = host::pixel_frames(compositor.as_deref());
-    eprintln!(
-        "peerparty: the session's window shows {}",
+    launch::shell_note(&format!(
+        "the session's window shows {}",
         if dwm {
             "the copies' windows (PEERPARTY_COMPOSITOR=dwm)"
         } else if pixels {
@@ -478,7 +478,7 @@ pub fn start_session(
         } else {
             "the copies' frames, drawn on the GPU"
         }
-    );
+    ));
     let slots = split.layout.to_slots_for(count as usize, monitors.len());
     let slot_bounds = |s: usize| -> host::MonitorBounds {
         let m = slots
@@ -636,13 +636,13 @@ pub fn start_session(
         // `wait_until` consumes and closes them exactly once.
         let exited = unsafe { c.wait_until(log_dir, &exe, deadline) };
         if exited.0 != Some(0) {
-            eprintln!(
-                "peerparty: player {}'s game ended with {}",
+            launch::shell_note(&format!(
+                "player {}'s game ended with {}",
                 player + 1,
                 exited
                     .0
                     .map_or("no exit code".into(), |c| format!("exit code {c:#X}"))
-            );
+            ));
         }
         exits.push(exited);
     }
@@ -656,10 +656,10 @@ fn compute_cpu_balance(no_cpu_balance: bool, count: u32) -> (Vec<Vec<u32>>, Opti
     let all = cpu::query_cpu_sets();
     let parts = cpu::partition_cpu_sets(&all, count as usize);
     if !parts.is_empty() {
-        eprintln!(
-            "peerparty: split screen: balancing CPU cores across {count} copies ({} logical processors partitioned)",
+        launch::shell_note(&format!(
+            "split screen: balancing CPU cores across {count} copies ({} logical processors partitioned)",
             all.len()
-        );
+        ));
     }
     let total = std::thread::available_parallelism()
         .map(|n| n.get() as u32)
@@ -783,11 +783,11 @@ impl SpawnCtx {
             slot + 1,
             self.count,
         ) {
-            eprintln!(
-                "peerparty: player {}'s Unity log is {}",
+            launch::shell_note(&format!(
+                "player {}'s Unity log is {}",
                 slot + 1,
                 unity_log.display()
-            );
+            ));
             line.push(" -logFile ");
             line.push(quote(unity_log.as_os_str()));
         }
@@ -821,20 +821,20 @@ impl SpawnCtx {
                 true,
             )?
         };
-        eprintln!(
-            "peerparty: started player {} ({}, pid {}, {})",
+        launch::shell_note(&format!(
+            "started player {} ({}, pid {}, {})",
             player + 1,
             self.exe.display(),
             pi.dwProcessId,
             if self.x86 { "x86" } else { "x64" }
-        );
+        ));
         // The copy's own log says so too (hook child.rs `note_own_console`): it isn't
         // there yet for a `launch::note`.
         if self.console {
-            eprintln!(
-                "peerparty: player {}'s game is a console program: its console has no window",
+            launch::shell_note(&format!(
+                "player {}'s game is a console program: its console has no window",
                 player + 1
-            );
+            ));
         }
         let closer = tree.as_ref().map_or_else(
             || tree::Closer::process(pi.hProcess),

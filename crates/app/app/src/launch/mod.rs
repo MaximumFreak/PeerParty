@@ -103,7 +103,7 @@ fn apply_steam_env(env: &mut ChildEnv, packaged: bool, resolved: Option<&str>) {
         return;
     }
     if let Some(id) = resolved {
-        eprintln!("peerparty: Steam app id {id}");
+        shell_note(&format!("Steam app id {id}"));
         env.set("SteamAppId", id);
         env.set("SteamGameId", id);
     }
@@ -133,15 +133,15 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     if !custom_log_dir {
         let removed = prune_logs(&log_dir, MAX_KEPT_LOGS);
         if removed > 0 {
-            eprintln!(
-                "peerparty: pruned {removed} old log file(s) in {}",
+            shell_note(&format!(
+                "pruned {removed} old log file(s) in {}",
                 log_dir.display()
-            );
+            ));
         }
     }
     // Where the game's saves with PeerParty's stand-ins go, when not the usual place.
     if let Some(line) = peerparty_rt::portable::describe(&platform::data_dir()) {
-        eprintln!("{line}");
+        shell_note(&line);
     }
 
     // The player's settings for this game (the launcher window's, ui.json), with
@@ -165,7 +165,10 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         _ if packaged => None,
         Some(r) => Some(PathBuf::from(r)),
         None => gameroot::find(&exe, &settings.folders).map(|(r, how)| {
-            eprintln!("peerparty: the game's folder is {} (from {how}); programs started from it get peerparty too", r.display());
+            shell_note(&format!(
+                "the game's folder is {} (from {how}); programs started from it get peerparty too",
+                r.display()
+            ));
             env.set(penv::GAME_ROOT, &r);
             r
         }),
@@ -180,10 +183,10 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     let appid = if id_known { None } else { steam.app_id(&exe) };
     apply_steam_env(&mut env, packaged, appid.as_deref());
     if appid.is_none() && !id_known && steam.uses_steam {
-        eprintln!(
-            "peerparty: this game uses Steam, but its Steam app id wasn't found (it isn't in a Steam library, and no steam_appid.txt is in its folder): Steam may refuse to start it, or it plays without Steam multiplayer. Put a steam_appid.txt holding the id (the number in the address of its Steam store page) next to {}",
+        shell_note(&format!(
+            "this game uses Steam, but its Steam app id wasn't found (it isn't in a Steam library, and no steam_appid.txt is in its folder): Steam may refuse to start it, or it plays without Steam multiplayer. Put a steam_appid.txt holding the id (the number in the address of its Steam store page) next to {}",
             exe.display()
-        );
+        ));
     }
     let mut prefs = settings.prefs.effective_for(&game);
     for (k, v) in l.sets.iter().filter(|(k, _)| {
@@ -301,7 +304,7 @@ fn solo_session(
         None
     };
     if let Some(why) = left_out {
-        eprintln!("peerparty: the borderless window is left out: {why}");
+        shell_note(&format!("the borderless window is left out: {why}"));
         return None;
     }
     Some(SplitScreen {
@@ -373,7 +376,7 @@ fn log_failure(log_dir: &Path, exe: &Path, e: LaunchError) -> LaunchError {
     use std::io::Write;
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
         let _ = f.write_all(text.as_bytes());
-        eprintln!("peerparty: why it didn't start is in {}", path.display());
+        shell_note(&format!("why it didn't start is in {}", path.display()));
     }
     e
 }
@@ -469,22 +472,22 @@ fn players_saves(
         );
         spec.identity_override = (!name.is_empty()).then(|| name.to_string());
         env.set(penv::INSTANCE, spec.to_json().to_string());
-        eprintln!(
-            "peerparty: playing as player {} ({}): that player's saves, registry and Steam Cloud files",
+        shell_note(&format!(
+            "playing as player {} ({}): that player's saves, registry and Steam Cloud files",
             p + 1,
             if name.is_empty() {
                 "its usual name"
             } else {
                 name
             }
-        );
+        ));
         return Ok((vec![lock], Some(p)));
     }
     if l.multi {
         let Some((p, lock)) = saves.lock_first_free(0) else {
-            eprintln!(
-                "peerparty: every player ({MAX_PLAYERS}) is playing this game already; this copy's saves are the ones its LAN slot gives"
-            );
+            shell_note(&format!(
+                "every player ({MAX_PLAYERS}) is playing this game already; this copy's saves are the ones its LAN slot gives"
+            ));
             return Ok((Vec::new(), None));
         };
         if p > 0 && !shared && (l.copy_saves || seed) {
@@ -492,15 +495,15 @@ fn players_saves(
             // running player (including player 1 when `p > 0`), so dropping `lock` here
             // only opens a TOCTOU race where another instance can acquire slot `p` or
             // race with an unlocked copy. The hook seeds saves when the game opens them.
-            eprintln!(
-                "peerparty: player {} will seed saves from player 1 as the game opens them (another player is already running)",
+            shell_note(&format!(
+                "player {} will seed saves from player 1 as the game opens them (another player is already running)",
                 p + 1
-            );
+            ));
         }
-        eprintln!(
-            "peerparty: this copy is player {} (the first no other copy of the game is)",
+        shell_note(&format!(
+            "this copy is player {} (the first no other copy of the game is)",
             p + 1
-        );
+        ));
         return Ok((vec![lock], Some(p)));
     }
     // Alone: player 1, when no other run is.
@@ -523,22 +526,22 @@ fn copy_from_first(saves: &peerparty_scan::saves::GameSaves, slot: u32, replace:
         .get(slot as usize)
         .is_some_and(|p| p.has_saves());
     if !replace && has {
-        eprintln!(
-            "peerparty: player {} has saves of its own; player 1's aren't copied over them",
+        shell_note(&format!(
+            "player {} has saves of its own; player 1's aren't copied over them",
             slot + 1
-        );
+        ));
         return;
     }
     if saves.discovered().is_empty() {
-        eprintln!(
-            "peerparty: where player 1's saves are isn't known yet: player {}'s start as a copy of player 1's as the game opens them",
+        shell_note(&format!(
+            "where player 1's saves are isn't known yet: player {}'s start as a copy of player 1's as the game opens them",
             slot + 1
-        );
+        ));
         return;
     }
     match saves.copy(0, slot) {
-        Ok(r) => eprintln!(
-            "peerparty: player 1's saves copied to player {} ({} files, {} registry keys{}){}",
+        Ok(r) => shell_note(&format!(
+            "player 1's saves copied to player {} ({} files, {} registry keys{}){}",
             slot + 1,
             r.files,
             r.keys,
@@ -550,10 +553,10 @@ fn copy_from_first(saves: &peerparty_scan::saves::GameSaves, slot: u32, replace:
             } else {
                 format!(": {}", r.notes.join("; "))
             }
-        ),
-        Err(e) => eprintln!(
-            "peerparty: player 1's saves weren't copied to player {} ({e}); the game copies them as it opens them",
+        )),
+        Err(e) => shell_note(&format!(
+            "player 1's saves weren't copied to player {} ({e}); the game copies them as it opens them",
             slot + 1
-        ),
+        )),
     }
 }

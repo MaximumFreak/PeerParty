@@ -207,29 +207,29 @@ impl Tree {
             }
             if !first_done {
                 first_done = true;
-                eprintln!(
-                    "peerparty: {} ended; the game goes on in {}",
+                crate::launch::shell_note(&format!(
+                    "{} ended; the game goes on in {}",
                     ended.exe.display(),
                     left.iter()
                         .map(|(p, e, _)| format!("{} (pid {p})", e.display()))
                         .collect::<Vec<_>>()
                         .join(", ")
-                );
+                ));
                 if let Some(dll) = &fallback_dll {
                     for (child_pid, child_exe, _) in &left {
                         // SAFETY: `child_pid` is a live process in the job and `dll` is a valid path.
                         match unsafe { super::launch::inject_running_x64(*child_pid, dll) } {
-                            Ok(true) => eprintln!(
-                                "peerparty: {} ended before peerparty loaded; attached to {} (pid {child_pid})",
+                            Ok(true) => crate::launch::shell_note(&format!(
+                                "{} ended before peerparty loaded; attached to {} (pid {child_pid})",
                                 ended.exe.display(),
                                 child_exe.display()
-                            ),
+                            )),
                             Ok(false) => {}
-                            Err(why) => eprintln!(
-                                "peerparty: {} ended before peerparty loaded; couldn't attach to {} (pid {child_pid}): {why}",
+                            Err(why) => crate::launch::shell_note(&format!(
+                                "{} ended before peerparty loaded; couldn't attach to {} (pid {child_pid}): {why}",
                                 ended.exe.display(),
                                 child_exe.display()
-                            ),
+                            )),
                         }
                     }
                 }
@@ -301,9 +301,9 @@ impl Closer {
 
     pub fn close(&self) {
         let asked = self.ask(0);
-        eprintln!(
-            "peerparty: closing the game (Close all in PeerParty's window): {asked} window(s) asked to close"
-        );
+        crate::launch::shell_note(&format!(
+            "closing the game (Close all in PeerParty's window): {asked} window(s) asked to close"
+        ));
         let until = std::time::Instant::now() + CLOSE_WAIT;
         while std::time::Instant::now() < until {
             if !self.runs() {
@@ -311,10 +311,10 @@ impl Closer {
             }
             std::thread::sleep(Duration::from_millis(200));
         }
-        eprintln!(
-            "peerparty: the game still ran {}s after being asked to close: ended",
+        crate::launch::shell_note(&format!(
+            "the game still ran {}s after being asked to close: ended",
             CLOSE_WAIT.as_secs()
-        );
+        ));
         self.force();
     }
 
