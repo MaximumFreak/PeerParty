@@ -211,12 +211,42 @@ pub fn on_lan_peer_presence(social_id: String, online: bool) {
 
     let notif = Json::obj(vec![
         ("socialId", Json::str(&social_id)),
+        ("playerId", Json::str(&social_id)),
         ("presence", pres.to_json(&social_id)),
     ]);
-    ws::broadcast_notification("FriendRpc.PresenceUpdateV1Notification", notif);
+    ws::broadcast_notification("FriendRpc.PresenceUpdateV1Notification", notif.clone());
+    ws::broadcast_notification("PresenceRpc.PresenceUpdateV1Notification", notif);
 }
 
-/// Dispatches `FriendRpc.*`.
+fn build_presences_list(st: &SocialState, local_social_id: &str) -> Vec<Json> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+
+    seen.insert(local_social_id.to_string());
+    out.push(st.local_presence.to_json(local_social_id));
+
+    if let Some(lan) = crate::net::lan_if_started() {
+        for (peer_id, _) in lan.peers() {
+            let sid = social_id_of(peer_id);
+            if st.blocked.contains(&sid) || !seen.insert(sid.clone()) {
+                continue;
+            }
+            let pres = st.peer_presence.get(&sid).cloned().unwrap_or_default();
+            out.push(pres.to_json(&sid));
+        }
+    }
+
+    for (sid, pres) in &st.peer_presence {
+        if st.blocked.contains(sid) || !seen.insert(sid.clone()) {
+            continue;
+        }
+        out.push(pres.to_json(sid));
+    }
+
+    out
+}
+
+/// Dispatches `FriendRpc.*` and `PresenceRpc.*`.
 pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, String) {
     let (_, local_social_id, _, _) = local_identity();
     let resp_type = response_type_for(rpc_type);
@@ -343,7 +373,11 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
                 accept;
             (200, rpc_response(request_id, &resp_type, Json::obj(vec![])))
         }
-        "FriendRpc.SetPresenceV1Request" | "FriendRpc.SetRichPresenceV1Request" => {
+        "FriendRpc.SetPresenceV1Request"
+        | "FriendRpc.SetRichPresenceV1Request"
+        | "PresenceRpc.SetPresenceV1Request"
+        | "PresenceRpc.SetRichPresenceV1Request"
+        | "PresenceRpc.SetPresenceForPlayerV1Request" => {
             let basic = payload
                 .get_str("basicPresence")
                 .or_else(|| payload.get("presence").get_str("basicPresence"));
@@ -380,14 +414,18 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
 
             let notif = Json::obj(vec![
                 ("socialId", Json::str(&local_social_id)),
+                ("playerId", Json::str(&local_social_id)),
                 ("presence", updated.to_json(&local_social_id)),
             ]);
-            ws::broadcast_notification("FriendRpc.PresenceUpdateV1Notification", notif);
+            ws::broadcast_notification("FriendRpc.PresenceUpdateV1Notification", notif.clone());
+            ws::broadcast_notification("PresenceRpc.PresenceUpdateV1Notification", notif);
 
             let body = Json::obj(vec![("presence", updated.to_json(&local_social_id))]);
             (200, rpc_response(request_id, &resp_type, body))
         }
-        "FriendRpc.GetPresenceForPlayerV1Request" => {
+        "FriendRpc.GetPresenceForPlayerV1Request"
+        | "PresenceRpc.GetPresenceV1Request"
+        | "PresenceRpc.GetPresenceForPlayerV1Request" => {
             let target = payload
                 .get_str("playerId")
                 .or_else(|| payload.get_str("socialId"))
@@ -409,6 +447,36 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
             };
             let body = Json::obj(vec![("presence", pres.to_json(target))]);
             (200, rpc_response(request_id, &resp_type, body))
+        }
+        "PresenceRpc.GetPresencesV1Request"
+        | "PresenceRpc.SyncPresenceV1Request"
+        | "PresenceRpc.GetPresenceCacheV1Request" => {
+            let st = lock_ordered(state(), LockLevel::SdkState, "pragma.social");
+            let presences = build_presences_list(&st, &local_social_id);
+            let body = Json::obj(vec![("presences", Json::Arr(presences))]);
+            (200, rpc_response(request_id, &resp_type, body))
+        }
+        "PresenceRpc.RemovePresenceV1Request" | "PresenceRpc.SetPresenceOfflineV1Request" => {
+            let updated = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.social");
+                st.local_presence.basic_presence = "OFFLINE".to_string();
+                st.local_presence.clone()
+            };
+            crate::net::set_presence(
+                "pragma",
+                vec![
+                    ("pragma.status".to_string(), updated.basic_presence.clone()),
+                    ("pragma.rich".to_string(), updated.rich_presence.clone()),
+                ],
+            );
+            let notif = Json::obj(vec![
+                ("socialId", Json::str(&local_social_id)),
+                ("playerId", Json::str(&local_social_id)),
+                ("presence", updated.to_json(&local_social_id)),
+            ]);
+            ws::broadcast_notification("FriendRpc.PresenceUpdateV1Notification", notif.clone());
+            ws::broadcast_notification("PresenceRpc.PresenceRemovedV1Notification", notif);
+            (200, rpc_response(request_id, &resp_type, Json::obj(vec![])))
         }
         _ => (200, rpc_response(request_id, &resp_type, Json::obj(vec![]))),
     }
@@ -473,6 +541,45 @@ mod tests {
                 .get("presence")
                 .get_str("basicPresence"),
             Some("AWAY")
+        );
+
+        let (c6, b6) = handle_rpc(
+            6,
+            "PresenceRpc.SetPresenceV1Request",
+            &Json::obj(vec![("basicPresence", Json::str("ONLINE"))]),
+        );
+        assert_eq!(c6, 200);
+        let j6 = Json::parse(&b6).expect("json");
+        assert_eq!(
+            j6.get("response")
+                .get("payload")
+                .get("presence")
+                .get_str("basicPresence"),
+            Some("ONLINE")
+        );
+
+        let (c7, b7) = handle_rpc(7, "PresenceRpc.GetPresencesV1Request", &Json::obj(vec![]));
+        assert_eq!(c7, 200);
+        let j7 = Json::parse(&b7).expect("json");
+        assert!(
+            !j7.get("response")
+                .get("payload")
+                .get("presences")
+                .as_arr()
+                .is_empty()
+        );
+
+        let (c8, _) = handle_rpc(8, "PresenceRpc.RemovePresenceV1Request", &Json::obj(vec![]));
+        assert_eq!(c8, 200);
+        let (c9, b9) = handle_rpc(9, "PresenceRpc.GetPresenceV1Request", &Json::obj(vec![]));
+        assert_eq!(c9, 200);
+        let j9 = Json::parse(&b9).expect("json");
+        assert_eq!(
+            j9.get("response")
+                .get("payload")
+                .get("presence")
+                .get_str("basicPresence"),
+            Some("OFFLINE")
         );
     }
 }

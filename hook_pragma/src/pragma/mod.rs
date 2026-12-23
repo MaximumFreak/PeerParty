@@ -42,14 +42,17 @@ pub fn active() -> bool {
 }
 
 /// Wildcard SANs covering Pragma Engine cloud (`pragma.gg`, `*.pragma.gg`,
-/// `pragmaplatform.com`, `*.pragmaplatform.com`) plus any custom hosts configured via
-/// `PEERPARTY_PRAGMA_HOSTS` or `config.json`.
+/// `pragmaplatform.com`, `*.pragmaplatform.com`, `pragmaengine.com`,
+/// `*.pragmaengine.com`) plus any custom hosts configured via `PEERPARTY_PRAGMA_HOSTS`
+/// or `config.json`.
 pub fn cert_names() -> Vec<&'static str> {
     let mut names = vec![
         "pragma.gg",
         "*.pragma.gg",
         "pragmaplatform.com",
         "*.pragmaplatform.com",
+        "pragmaengine.com",
+        "*.pragmaengine.com",
     ];
     for host in config::custom_hosts() {
         if !names.contains(&host.as_str()) {
@@ -150,7 +153,7 @@ pub fn dispatch_rpc(request_id: u64, rpc_type: &str, payload: &Json, _host: &str
     {
         return multiplayer::handle_rpc(request_id, rpc_type, payload);
     }
-    if rpc_type.starts_with("FriendRpc.") {
+    if rpc_type.starts_with("FriendRpc.") || rpc_type.starts_with("PresenceRpc.") {
         return social::handle_rpc(request_id, rpc_type, payload);
     }
     if rpc_type.starts_with("PlayerDataRpc.") || rpc_type.starts_with("TelemetryRpc.") {
@@ -206,6 +209,7 @@ pub fn dispatch_http(method: &str, path: &str, body: &str, host: &str) -> (u16, 
             "POST",
             "/v1/account/authenticateorcreatev2"
             | "/v1/account/authenticateorcreatev1"
+            | "/v1/account/authenticatev1"
             | "/v1/account/refreshv1",
         ) => auth::handle_authenticate_http(body),
         ("POST", "/v1/rpc") => {
@@ -301,6 +305,30 @@ mod tests {
         assert_eq!(
             j_rpc.get("response").get_str("type"),
             Some("AccountRpc.GetAccountV1Response")
+        );
+
+        let (c_auth, b_auth) = dispatch_http(
+            "POST",
+            "/v1/account/authenticatev1",
+            r#"{"displayName":"Tester"}"#,
+            "game.sample.studio.cloud.pragmaengine.com",
+        );
+        assert_eq!(c_auth, 200);
+        let j_auth = Json::parse(&b_auth).expect("json");
+        assert!(j_auth.get_str("pragmaSocialToken").is_some());
+        assert!(j_auth.get_str("pragmaGameToken").is_some());
+
+        let (c_pres, b_pres) = dispatch_http(
+            "POST",
+            "/v1/rpc",
+            r#"{"requestId":13,"type":"PresenceRpc.GetPresencesV1Request","payload":{}}"#,
+            "game.sample.studio.cloud.pragmaengine.com",
+        );
+        assert_eq!(c_pres, 200);
+        let j_pres = Json::parse(&b_pres).expect("json");
+        assert_eq!(
+            j_pres.get("response").get_str("type"),
+            Some("PresenceRpc.GetPresencesV1Response")
         );
     }
 }

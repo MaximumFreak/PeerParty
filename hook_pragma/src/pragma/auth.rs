@@ -491,12 +491,12 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
     let resp_type = response_type_for(rpc_type);
 
     match rpc_type {
-        "AccountRpc.AuthenticateOrCreateV2Request" | "AccountRpc.AuthenticateOrCreateV1Request" => {
-            (
-                200,
-                rpc_response(request_id, &resp_type, issue_auth_payload(Some(payload))),
-            )
-        }
+        "AccountRpc.AuthenticateOrCreateV2Request"
+        | "AccountRpc.AuthenticateOrCreateV1Request"
+        | "AccountRpc.AuthenticateV1Request" => (
+            200,
+            rpc_response(request_id, &resp_type, issue_auth_payload(Some(payload))),
+        ),
         "AccountRpc.GetAccountV1Request" | "AccountRpc.ViewAccountV1Request" => {
             let acct = account_payload_json(&social_id, &player_id, &name, &disc);
             let body = Json::obj(vec![("pragmaAccount", acct.clone()), ("account", acct)]);

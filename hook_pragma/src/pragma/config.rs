@@ -1,8 +1,9 @@
 //! Host configuration and SDK detection for the Pragma Engine local LAN stand-in.
 //!
 //! Pragma Engine cloud traffic targets `pragma.gg`, `*.pragma.gg`,
-//! `pragmaplatform.com`, and `*.pragmaplatform.com`. Custom self-hosted or studio
-//! deployments can be added via `PEERPARTY_PRAGMA_HOSTS` or
+//! `pragmaplatform.com`, `*.pragmaplatform.com`, `pragmaengine.com`, and
+//! `*.pragmaengine.com` (including `*.cloud.pragmaengine.com`). Custom self-hosted or
+//! studio deployments can be added via `PEERPARTY_PRAGMA_HOSTS` or
 //! `%LOCALAPPDATA%\peerparty\pragma\<game>\config.json` (`{"hosts": [...]}`).
 
 use std::path::PathBuf;
@@ -21,8 +22,8 @@ pub use crate::util::baas::{
 
 /// Built-in cloud apexes and suffixes covering Pragma Engine endpoints.
 const HOST_RULES: HostRules<'static> = HostRules {
-    apexes: &["pragma.gg", "pragmaplatform.com"],
-    suffixes: &[".pragma.gg", ".pragmaplatform.com"],
+    apexes: &["pragma.gg", "pragmaplatform.com", "pragmaengine.com"],
+    suffixes: &[".pragma.gg", ".pragmaplatform.com", ".pragmaengine.com"],
     excluded: &[],
 };
 
@@ -70,8 +71,12 @@ mod tests {
         assert!(is_host("SOCIAL.PRAGMA.GG:10000"));
         assert!(is_host("pragmaplatform.com."));
         assert!(is_host("game.pragmaplatform.com:10100"));
+        assert!(is_host("pragmaengine.com"));
+        assert!(is_host("game.sample.studio.cloud.pragmaengine.com"));
+        assert!(is_host("SOCIAL.SAMPLE.STUDIO.CLOUD.PRAGMAENGINE.COM:443"));
         assert!(!is_host("notpragma.gg"));
         assert!(!is_host("notpragmaplatform.com"));
+        assert!(!is_host("notpragmaengine.com"));
         assert!(!is_host("example.org"));
     }
 
