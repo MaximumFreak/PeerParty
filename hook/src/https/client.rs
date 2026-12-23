@@ -370,7 +370,7 @@ pub fn pass_on(
         })
         .map_err(HttpClientError::Spawn)?;
     rx.recv_timeout(waits.answer)
-        .unwrap_or_else(|_| Err(HttpClientError::Timeout(waits.answer.as_secs())))
+        .unwrap_or(Err(HttpClientError::Timeout(waits.answer.as_secs())))
 }
 
 /// The game's request as it goes to `host`.
@@ -420,7 +420,7 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), H
     let rem = deadline
         .checked_duration_since(Instant::now())
         .filter(|d| !d.is_zero())
-        .ok_or_else(|| HttpClientError::Timeout(waits.answer.as_secs()))?;
+        .ok_or(HttpClientError::Timeout(waits.answer.as_secs()))?;
     let _ = sock.set_read_timeout(Some(rem));
     let _ = sock.set_write_timeout(Some(rem));
     let mut tls =
