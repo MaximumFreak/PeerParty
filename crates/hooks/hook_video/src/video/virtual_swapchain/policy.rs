@@ -172,14 +172,33 @@ pub(crate) fn is_eligible_d3d11_desc(
 
 /// Returns `true` when D3D11 `Present` must copy out of `last_returned_slot` into an
 /// alternate ring slot instead of publishing `current_slot` directly: either the game
-/// cached its RTV without calling `GetBuffer(0)` since the previous `Present`, or the
-/// swapchain uses `DXGI_SWAP_EFFECT_SEQUENTIAL` (whose buffer 0 contents must stay
+/// cached its RTV without calling `GetBuffer(0)` since the previous `Present` (including
+/// later frames after `cached_rtv` has latched, even if an overlay calls `GetBuffer(0)`),
+/// or the swapchain uses `DXGI_SWAP_EFFECT_SEQUENTIAL` (whose buffer 0 contents must stay
 /// intact for the game across `Present`).
 pub(crate) fn d3d11_needs_copy_out(
     swap_effect: u32,
     get_buffer_called_since_present: bool,
+    cached_rtv: bool,
 ) -> bool {
-    !get_buffer_called_since_present || swap_effect == DXGI_SWAP_EFFECT_SEQUENTIAL
+    cached_rtv || !get_buffer_called_since_present || swap_effect == DXGI_SWAP_EFFECT_SEQUENTIAL
+}
+
+/// Resolves which D3D11 ring slot `GetBuffer(0)` should return.
+/// Once a swapchain has entered cached-RTV mode (presented at least once without
+/// re-querying `GetBuffer(0)`), `GetBuffer(0)` stays pinned to `last_returned_slot` so
+/// secondary callers (such as late-loading overlays) receive the game's actual rendered
+/// backbuffer instead of an unrendered rotating slot.
+pub(crate) fn d3d11_get_buffer_slot(
+    cur_slot: usize,
+    last_returned_slot: usize,
+    cached_rtv: bool,
+) -> usize {
+    if cached_rtv {
+        last_returned_slot
+    } else {
+        cur_slot
+    }
 }
 
 /// Number of ring slots available for zero-copy rotation on a D3D11 swapchain.

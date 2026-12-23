@@ -86,6 +86,7 @@ fn present_d3d11(
     overlay: &mut Option<Option<d3d11::Renderer>>,
     last_returned_slot: &mut usize,
     get_buffer_called_since_present: &mut bool,
+    cached_rtv: &mut bool,
     copy_slot: &mut usize,
     cur: usize,
     swap_effect: u32,
@@ -96,8 +97,11 @@ fn present_d3d11(
     hdr10: bool,
 ) -> Result<D3d11PresentResult, i32> {
     let is_msaa = ring.as_ref().is_some_and(|r| r.msaa_backbuffer.is_some());
-    let use_copy_out =
-        !is_msaa && d3d11_needs_copy_out(swap_effect, *get_buffer_called_since_present);
+    if !is_msaa && !*get_buffer_called_since_present && ring.is_some() {
+        *cached_rtv = true;
+    }
+    let use_copy_out = !is_msaa
+        && d3d11_needs_copy_out(swap_effect, *get_buffer_called_since_present, *cached_rtv);
     let mut exclude_slot = None;
     let mut update_copy_slot = false;
     let (slot_pool, pub_slot) = if is_msaa {
@@ -274,12 +278,14 @@ pub(super) fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
                 overlay,
                 last_returned_slot,
                 get_buffer_called_since_present,
+                cached_rtv,
                 copy_slot,
             } => match present_d3d11(
                 ring,
                 overlay,
                 last_returned_slot,
                 get_buffer_called_since_present,
+                cached_rtv,
                 copy_slot,
                 cur,
                 swap_effect,
@@ -491,6 +497,7 @@ pub(super) fn resize_impl(
                 ring,
                 last_returned_slot,
                 get_buffer_called_since_present,
+                cached_rtv,
                 copy_slot,
                 ..
             } => {
@@ -514,6 +521,7 @@ pub(super) fn resize_impl(
                 *ring = Some(new_ring);
                 *last_returned_slot = 0;
                 *get_buffer_called_since_present = false;
+                *cached_rtv = false;
                 *copy_slot = 1 % SLOTS;
             }
         }

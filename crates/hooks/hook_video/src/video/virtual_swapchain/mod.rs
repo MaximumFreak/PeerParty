@@ -18,9 +18,9 @@ mod tests;
 
 pub(super) use policy::should_try;
 pub(crate) use policy::{
-    d3d11_needs_copy_out, d3d11_zero_copy_pool, is_bitblt_swap_effect, is_eligible_d3d11_desc,
-    is_eligible_desc, is_flip_swap_effect, is_supported_d3d11_format, is_supported_format,
-    pick_cached_copy_slot, pick_next_slot_excluding,
+    d3d11_get_buffer_slot, d3d11_needs_copy_out, d3d11_zero_copy_pool, is_bitblt_swap_effect,
+    is_eligible_d3d11_desc, is_eligible_desc, is_flip_swap_effect, is_supported_d3d11_format,
+    is_supported_format, pick_cached_copy_slot, pick_next_slot_excluding,
 };
 #[cfg(test)]
 pub(crate) use policy::{is_virtual_swapchain_enabled_val, pick_next_slot};
@@ -297,6 +297,9 @@ enum Backend {
         overlay: Option<Option<d3d11::Renderer>>,
         last_returned_slot: usize,
         get_buffer_called_since_present: bool,
+        /// Latched once a non-MSAA D3D11 swapchain presents without re-querying `GetBuffer(0)`,
+        /// proving the game holds a cached RTV on `textures[last_returned_slot]`.
+        cached_rtv: bool,
         /// Ping-pong copy target in `0..SLOTS` (excluding `last_returned_slot`) for cached-RTV frames.
         copy_slot: usize,
     },
@@ -426,12 +429,14 @@ impl VirtualSwapChainInner {
                 overlay,
                 last_returned_slot,
                 get_buffer_called_since_present,
+                cached_rtv,
                 copy_slot,
             } => {
                 *overlay = None;
                 *ring = None;
                 *last_returned_slot = 0;
                 *get_buffer_called_since_present = false;
+                *cached_rtv = false;
                 *copy_slot = 1 % SLOTS;
             }
         }
@@ -639,6 +644,7 @@ pub(super) unsafe fn try_create_for_hwnd(
                     overlay: None,
                     last_returned_slot: 0,
                     get_buffer_called_since_present: false,
+                    cached_rtv: false,
                     copy_slot: 1 % SLOTS,
                 },
             )
