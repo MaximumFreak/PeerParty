@@ -688,12 +688,14 @@ fn perf_monitor_system_only_skips_per_process_stats_and_preserves_fps() {
         ..Default::default()
     };
 
-    let s1 = mon.sample_unthrottled(
+    let t0 = Instant::now();
+    let s1 = mon.sample_now(
         &[inst.clone()],
         60,
         &[60],
         DiagContext::default(),
         SampleMode::SystemOnly,
+        t0,
     );
     assert_eq!(s1.copies.len(), 1);
     assert_eq!(s1.copies[0].ram_mib, 0);
@@ -702,14 +704,15 @@ fn perf_monitor_system_only_skips_per_process_stats_and_preserves_fps() {
     assert_eq!(s1.copies[0].vram_mib, None);
     assert!(s1.issues.is_empty());
 
-    std::thread::sleep(Duration::from_millis(60));
+    let t1 = t0 + Duration::from_millis(60);
     inst.seq = 104;
-    let s2 = mon.sample_unthrottled(
+    let s2 = mon.sample_now(
         &[inst.clone()],
         60,
         &[60],
         DiagContext::default(),
         SampleMode::SystemOnly,
+        t1,
     );
     assert!(
         s2.copies[0].fps > 1.0,
@@ -721,7 +724,15 @@ fn perf_monitor_system_only_skips_per_process_stats_and_preserves_fps() {
 
     // Upgrading from SystemOnly to Full within SAMPLE_INTERVAL is not throttled
     // and preserves the prior FPS reading instead of dipping to 0.0 on short dt.
-    let s3 = mon.sample_with_mode(&[inst], 60, &[60], DiagContext::default(), SampleMode::Full);
+    let t2 = t1 + Duration::from_millis(10);
+    let s3 = mon.sample_with_mode_at(
+        &[inst],
+        60,
+        &[60],
+        DiagContext::default(),
+        SampleMode::Full,
+        t2,
+    );
     assert_eq!(s3.copies.len(), 1);
     assert!(
         s3.copies[0].fps > 1.0,

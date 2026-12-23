@@ -21,12 +21,17 @@ struct FrameCtx<'a> {
 
 impl Overlay {
     /// One frame of the full overlay. `screen` is the game's client area in points.
-    pub fn frame(
+    pub fn frame(&mut self, ui: &mut egui::Ui, nav: Nav, prefs: &mut Prefs, out: &mut Vec<Cmd>) {
+        self.frame_at(ui, nav, prefs, out, Instant::now());
+    }
+
+    pub(crate) fn frame_at(
         &mut self,
         ui: &mut egui::Ui,
         mut nav: Nav,
         prefs: &mut Prefs,
         out: &mut Vec<Cmd>,
+        now: Instant,
     ) {
         let screen = ui.max_rect();
         // A pass egui runs again (`request_discard` below) is the same frame: its `nav`
@@ -37,7 +42,7 @@ impl Overlay {
         if replay {
             nav = Nav::default();
         }
-        let (rows, tabs, tab_i) = self.process_frame_nav(nav, prefs, out);
+        let (rows, tabs, tab_i) = self.process_frame_nav_at(nav, prefs, out, now);
         let sel_before = self.sel;
         let page_before = self.page.clone();
 
@@ -93,11 +98,12 @@ impl Overlay {
         }
     }
 
-    fn process_frame_nav(
+    fn process_frame_nav_at(
         &mut self,
         mut nav: Nav,
         prefs: &mut Prefs,
         out: &mut Vec<Cmd>,
+        now: Instant,
     ) -> (Vec<Row>, Vec<Page>, usize) {
         // Split screen's tab goes with the session's second player.
         if self.page == Page::SplitScreen && !self.split() {
@@ -106,8 +112,11 @@ impl Overlay {
         // The rows are built once a frame, and again only when something this frame
         // changed them (another page opened, a row's action done).
         let mut rows = self.rows();
-        self.follow(&rows);
-        if self.sel_moved.is_some_and(|t| t.elapsed() < MOVED_HOLD) {
+        self.follow_at(&rows, now);
+        if self
+            .sel_moved
+            .is_some_and(|t| now.saturating_duration_since(t) < MOVED_HOLD)
+        {
             nav.select = false;
             nav.second = false;
             nav.third = false;

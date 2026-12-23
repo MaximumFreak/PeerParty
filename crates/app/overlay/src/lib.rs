@@ -537,7 +537,7 @@ impl Overlay {
     /// Puts the selection back on its row after the rows changed under it (the hook's
     /// state adds and removes invites and problem rows above it). A row that is gone
     /// leaves the selection on the nearest one, for which Select waits a moment.
-    fn follow(&mut self, rows: &[Row]) {
+    pub(crate) fn follow_at(&mut self, rows: &[Row], now: Instant) {
         let Some(key) = self.sel_key.as_deref() else {
             return;
         };
@@ -557,7 +557,7 @@ impl Overlay {
             {
                 self.sel = i;
             }
-            self.sel_moved = Some(Instant::now());
+            self.sel_moved = Some(now);
         }
         self.sel_key = rows.get(self.sel).filter(|r| r.selectable).map(Row::key);
         self.scroll_to_sel = true;
