@@ -177,6 +177,10 @@ impl Front {
 
     fn entry(self) -> &'static catalog::FrontEntry {
         // Every front end is in the catalog (verified by unit tests).
+        #[expect(
+            clippy::expect_used,
+            reason = "every Front variant is registered in catalog::FRONTS"
+        )]
         catalog::front(self.name()).expect("a front end the catalog knows")
     }
 

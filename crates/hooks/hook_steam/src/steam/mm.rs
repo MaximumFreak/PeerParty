@@ -3,7 +3,7 @@
 //! follow it and in what order.
 //!
 //! A Steam lobby's SteamID (chat account, lobby instance flags) is part of its core id
-//! ("steam:<SteamID>"), so every copy names a lobby the same way and a SteamID from an
+//! (`"steam:<SteamID>"`), so every copy names a lobby the same way and a SteamID from an
 //! invite or rich presence is enough to join it. Lobby data is all public, as on
 //! Steam; member data only travels inside the lobby. PeerParty's own keys
 //! ("PeerParty:...", the game server and lobby type) never show up in the game's

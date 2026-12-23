@@ -78,6 +78,7 @@ pub fn temp_dir(tag: &str) -> PathBuf {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let dir = std::env::temp_dir().join(format!("peerparty-rh-{tag}-{}-{n}", std::process::id()));
+    #[expect(clippy::expect_used, reason = "test support helper")]
     std::fs::create_dir_all(&dir).expect("create temp test dir");
     dir
 }

@@ -37,7 +37,7 @@ pub fn cancel() {
 }
 
 /// Puts the downloaded `file` in place of the running binary and starts it. On success the
-/// window closes; on failure everything is as it was and [`status`] says why.
+/// window closes; on failure everything is as it was and [`Status`] says why.
 pub fn install(r: Release, file: PathBuf) -> bool {
     if other_copies().is_some() {
         set(Status::Failed(t!(

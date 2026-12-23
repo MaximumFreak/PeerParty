@@ -4,8 +4,8 @@
 //! relay / ping parts of ISteamNetworkingUtils, following Valve's Steamworks
 //! documentation and headers for what each call returns and which callbacks follow.
 //!
-//! A connection is one LAN channel: socket "steam:gns:p2p:<virtual port>:<nonce>" or
-//! "steam:gns:ip:<port>:<nonce>", data on channels 0..=254 by GNS lane (reliable or not,
+//! A connection is one LAN channel: socket `"steam:gns:p2p:<virtual port>:<nonce>"` or
+//! `"steam:gns:ip:<port>:<nonce>"`, data on channels 0..=254 by GNS lane (reliable or not,
 //! as sent) and a close reason on channel 255. Connecting asks for the channel; the other side sees a
 //! Connecting connection on its listen socket until the game accepts it. IP listen
 //! sockets are announced in our LAN presence, so `ConnectByIPAddress` finds the LAN

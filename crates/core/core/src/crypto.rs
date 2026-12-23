@@ -98,6 +98,10 @@ impl Keys {
 
     /// Seals `plain` with associated data `ad` using the sending key and `counter`.
     pub fn seal(&self, counter: u64, ad: &[u8], plain: &[u8]) -> Vec<u8> {
+        #[expect(
+            clippy::expect_used,
+            reason = "ChaCha20-Poly1305 sealing cannot fail for valid slice lengths"
+        )]
         self.send
             .encrypt(
                 &nonce(counter),
@@ -114,6 +118,10 @@ impl Keys {
     /// as `seal`'s after the associated data.
     pub fn seal_in_place(&self, counter: u64, out: &mut Vec<u8>, ad_len: usize) {
         let (ad, msg) = out.split_at_mut(ad_len);
+        #[expect(
+            clippy::expect_used,
+            reason = "ChaCha20-Poly1305 sealing cannot fail for valid slice lengths"
+        )]
         let tag = self
             .send
             .encrypt_in_place_detached(&nonce(counter), ad, msg)
@@ -134,6 +142,10 @@ impl Keys {
         let end = ad_len + plain_len;
         let (head_and_plain, tag_out) = buf.split_at_mut(end);
         let (ad, msg) = head_and_plain.split_at_mut(ad_len);
+        #[expect(
+            clippy::expect_used,
+            reason = "ChaCha20-Poly1305 sealing cannot fail for valid slice lengths"
+        )]
         let tag = self
             .send
             .encrypt_in_place_detached(&nonce(counter), ad, msg)

@@ -25,41 +25,26 @@ import workspace_graph as wg  # noqa: E402
 
 ROOT_DEFAULT = wg.ROOT_DEFAULT
 
-DOC_CRATES_WIN = frozenset({
-    "peerparty_base",
-    "peerparty_protocol",
-    "peerparty_vk_proto",
-    "peerparty_core",
-    "peerparty_hook_rt",
-    "peerparty_rt",
-    "peerparty_scan",
-    "peerparty_sys",
-    "peerparty_ui_kit",
-    "peerparty_display",
-    "peerparty_layout",
-    "peerparty_overlay",
-    "peerparty_steamos",
-    "peerparty_perf",
-    "peerparty_input",
-    "peerparty_gfx",
-})
 DOC_CRATES_LINUX = frozenset({
     "peerparty_base",
+    "peerparty_core",
     "peerparty_protocol",
     "peerparty_vk_proto",
-    "peerparty_core",
-    "peerparty_hook_rt",
+    "peerparty_vk_layer",
     "peerparty_rt",
-    "peerparty_scan",
+    "peerparty_input",
+    "peerparty_gfx",
     "peerparty_sys",
     "peerparty_ui_kit",
     "peerparty_display",
     "peerparty_layout",
+    "peerparty_scan",
+    "peerparty_perf",
     "peerparty_overlay",
     "peerparty_steamos",
-    "peerparty_perf",
-    "peerparty_input",
-    "peerparty_gfx",
+    "peerparty_shell_ui",
+    "peerparty_host",
+    "peerparty_hook_rt",
 })
 DOCTEST_CRATES = frozenset({
     "peerparty_base",
@@ -233,7 +218,7 @@ def build_plan(
 
     if is_windows:
         core_hook = [*core_pkgs, *hook_pkgs]
-        doc_pkgs = [p for p in [*core_pkgs, *hook_pkgs, *app_pkgs] if p in DOC_CRATES_WIN]
+        doc_pkgs = [*core_pkgs, *hook_pkgs, *app_pkgs]
         if core_hook:
             steps.append(
                 Step(

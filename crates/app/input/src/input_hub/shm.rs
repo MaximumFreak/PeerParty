@@ -28,6 +28,10 @@ unsafe impl Sync for InputMapping {}
 
 impl InputMapping {
     pub fn header(&self) -> &InputHeader {
+        #[expect(
+            clippy::expect_used,
+            reason = "mapped view is page-aligned and sized to MAPPED"
+        )]
         // SAFETY: the view is mapped (read and write) for as long as self, and holds
         // MAPPED bytes; the hook touches it only through its words.
         unsafe { InputHeader::from_raw(self.view, MAPPED) }

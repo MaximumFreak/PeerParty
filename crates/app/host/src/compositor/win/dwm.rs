@@ -369,14 +369,12 @@ impl HostWindow {
         if self.shown.len() <= i {
             self.shown.resize_with(i + 1, || None);
         }
-        if self.shown[i].as_ref().is_some_and(|s| s.source != source) {
-            let old = self.shown[i].take().expect("checked");
-            if old.thumbnail != 0
-                && let Some(dwm) = dwm()
-            {
-                // SAFETY: `old.thumbnail` is a registered non-zero DWM thumbnail handle owned by `self.shown[i]`.
-                unsafe { (dwm.unregister)(old.thumbnail) };
-            }
+        if let Some(old) = self.shown[i].take_if(|s| s.source != source)
+            && old.thumbnail != 0
+            && let Some(dwm) = dwm()
+        {
+            // SAFETY: `old.thumbnail` is a registered non-zero DWM thumbnail handle owned by `self.shown[i]`.
+            unsafe { (dwm.unregister)(old.thumbnail) };
         }
         if source == 0 {
             return;
@@ -498,14 +496,12 @@ impl HostWindow {
         }
         self.display[i] = (display_pane, fit, z, rotation, aspect);
         self.panes_dirty = true;
-        if self.shown[i].as_ref().is_some_and(|s| s.source != source) {
-            let old = self.shown[i].take().expect("checked");
-            if old.thumbnail != 0
-                && let Some(dwm) = dwm()
-            {
-                // SAFETY: `old.thumbnail` is a registered non-zero DWM thumbnail handle owned by `self.shown[i]`.
-                unsafe { (dwm.unregister)(old.thumbnail) };
-            }
+        if let Some(old) = self.shown[i].take_if(|s| s.source != source)
+            && old.thumbnail != 0
+            && let Some(dwm) = dwm()
+        {
+            // SAFETY: `old.thumbnail` is a registered non-zero DWM thumbnail handle owned by `self.shown[i]`.
+            unsafe { (dwm.unregister)(old.thumbnail) };
         }
         if source == 0 {
             return;

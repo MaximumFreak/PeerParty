@@ -20,6 +20,10 @@ pub(in crate::video::virtual_swapchain) trait ComPtrExt<T: ComInterface> {
 impl<T: ComInterface> ComPtrExt<T> for ComPtr<T> {
     #[inline]
     fn into_unknown(self) -> ComPtr<IUnknown> {
+        #[expect(
+            clippy::expect_used,
+            reason = "ComPtr invariant guarantees non-null raw pointer"
+        )]
         // SAFETY: `self.into_raw()` transfers ownership of a valid COM interface pointer (every
         // COM interface inherits `IUnknown`), so adopting it as `ComPtr<IUnknown>` preserves
         // the reference count and vtable prefix.
@@ -28,6 +32,10 @@ impl<T: ComInterface> ComPtrExt<T> for ComPtr<T> {
 
     #[inline]
     fn as_unknown(&self) -> ComPtr<IUnknown> {
+        #[expect(
+            clippy::expect_used,
+            reason = "ComPtr invariant guarantees non-null raw pointer"
+        )]
         // SAFETY: `self.as_raw()` is a live COM interface pointer (inheriting `IUnknown`);
         // `from_borrowed` calls `AddRef` so the returned `ComPtr` holds an independent ref.
         unsafe { ComPtr::from_borrowed(self.as_raw()) }.expect("ComPtr is non-null")
@@ -94,6 +102,10 @@ impl<T: FenceInterface> FenceExt for ComPtr<T> {
 
     #[inline]
     fn to_shared_fence(&self) -> ComPtr<SharedFence> {
+        #[expect(
+            clippy::expect_used,
+            reason = "ComPtr invariant guarantees non-null raw pointer"
+        )]
         // SAFETY: `T: FenceInterface` restricts this to `ID3D11Fence`/`ID3D12Fence`/
         // `SharedFence`, which share vtable slots 8/9; `from_borrowed` adds an owning ref.
         unsafe { ComPtr::from_borrowed(self.as_raw()) }.expect("ComPtr is non-null")

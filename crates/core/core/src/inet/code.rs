@@ -146,6 +146,10 @@ impl RoomCode {
     fn key(&self, label: &[u8]) -> [u8; 32] {
         let hk = Hkdf::<Sha256>::new(Some(b"peerparty/inet/v1"), &self.secret);
         let mut out = [0u8; 32];
+        #[expect(
+            clippy::expect_used,
+            reason = "32 bytes is always a valid HKDF-SHA256 output length"
+        )]
         hk.expand(label, &mut out)
             .expect("32 bytes is a valid HKDF length");
         out

@@ -196,6 +196,10 @@ impl RingBlock {
     }
 
     pub fn header(&self) -> &RingHeader {
+        #[expect(
+            clippy::expect_used,
+            reason = "mapped view is page-aligned and sized to BLOCK_SIZE"
+        )]
         // SAFETY: `self.view` is a live page-aligned read/write mapping of at least `BLOCK_SIZE` bytes.
         unsafe { RingHeader::from_raw(self.view, BLOCK_SIZE) }.expect("a page-aligned view")
     }

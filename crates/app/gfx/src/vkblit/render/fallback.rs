@@ -34,8 +34,8 @@ impl Blitter {
             && size.0 > 0
             && size.1 > 0
             && self.ensure_overlay_stage(slot, size)
+            && let Some(stage) = self.overlay_stage[slot].as_ref()
         {
-            let stage = self.overlay_stage[slot].as_ref().expect("ensured");
             let stage_ptr = stage.mapped;
             let stage_buf = stage.buffer;
             let out_len = size.0 as usize * size.1 as usize * 4;

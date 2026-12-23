@@ -494,7 +494,7 @@ pub(super) fn pe_machine(exe: &Path) -> Result<(u16, bool), LaunchError> {
     Ok((machine, rd16(24 + 68) == Some(3)))
 }
 
-/// `fs::canonicalize` returns `\\?\C:\…`; games don't expect that in argv[0].
+/// `fs::canonicalize` returns `\\?\C:\…`; games don't expect that in `argv[0]`.
 pub(super) fn strip_verbatim(p: &Path) -> PathBuf {
     let s = p.as_os_str().to_string_lossy();
     match s.strip_prefix(r"\\?\") {

@@ -174,6 +174,10 @@ impl Shared {
 
     /// The block's header. A view starts on a page, so it's aligned.
     fn header(&self) -> &FrameHeader {
+        #[expect(
+            clippy::expect_used,
+            reason = "mapped view is page-aligned and sized to HEADER_SIZE"
+        )]
         // SAFETY: the view is mapped (read and write) for as long as self, and holds
         // HEADER_SIZE bytes and more; the hook touches the header only through its words.
         unsafe { FrameHeader::from_raw(self.view, HEADER_SIZE) }

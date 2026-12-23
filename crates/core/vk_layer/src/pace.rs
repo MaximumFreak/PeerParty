@@ -106,6 +106,10 @@ impl PaceRing {
     }
 
     #[inline]
+    #[expect(
+        clippy::expect_used,
+        reason = "PaceRing pointer and length were validated in from_fd"
+    )]
     pub(crate) fn header(&self) -> &RingHeader {
         // SAFETY: `self.ptr` stays mapped for `self.len` bytes until `Drop` and was validated in `from_fd`.
         unsafe { RingHeader::from_raw(self.ptr, self.len) }.expect("validated PaceRing header")
