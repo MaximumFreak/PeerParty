@@ -170,6 +170,18 @@ pub fn is_anticheat(path: &str) -> bool {
     peerparty_protocol::catalog::is_anticheat_name(path)
 }
 
+/// Whether a named Win32 kernel sync object identifies an active EasyAntiCheat EOS
+/// bootstrapper/runtime (case-insensitive after stripping an optional `Global\` or
+/// `Local\` namespace prefix).
+pub(crate) fn is_anticheat_sync(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let bare = lower
+        .strip_prefix("global\\")
+        .or_else(|| lower.strip_prefix("local\\"))
+        .unwrap_or(&lower);
+    bare == "easyanticheatlaunchersemaphore" || bare.starts_with("easyanticheat_eos")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +276,32 @@ mod tests {
         assert!(is_anticheat(r"C:\Games\Foo\EAC_Launcher.exe"));
         assert!(!is_anticheat(r"C:\Games\Foo\EOSSDK-Win64-Shipping.dll"));
         assert!(!is_anticheat(r"C:\Games\Foo\steam_api64.dll"));
+    }
+
+    #[test]
+    fn anticheat_sync_object_matches_eac_eos_runtime() {
+        assert!(is_anticheat_sync("EasyAntiCheatLauncherSemaphore"));
+        assert!(is_anticheat_sync("Global\\EasyAntiCheatLauncherSemaphore"));
+        assert!(is_anticheat_sync("Local\\EasyAntiCheatLauncherSemaphore"));
+        assert!(is_anticheat_sync("easyanticheatlaunchersemaphore"));
+        assert!(is_anticheat_sync("GLOBAL\\EASYANTICHEATLAUNCHERSemaphore"));
+        assert!(is_anticheat_sync("Global\\EasyAntiCheat_EOSEventModule"));
+        assert!(is_anticheat_sync("Global\\EasyAntiCheat_EOSEventDriver"));
+        assert!(is_anticheat_sync("Global\\EasyAntiCheat_EOSEventGame"));
+        assert!(is_anticheat_sync("Global\\EasyAntiCheat_EOSBin"));
+        assert!(is_anticheat_sync("Local\\EasyAntiCheat_EOSEventModule"));
+        assert!(is_anticheat_sync("EasyAntiCheat_EOSEventModule"));
+        assert!(is_anticheat_sync("local\\easyanticheat_eos_custom"));
+
+        assert!(!is_anticheat_sync("Local\\EOSOverlayInstance"));
+        assert!(!is_anticheat_sync("Global\\SingleInstanceMutex"));
+        assert!(!is_anticheat_sync("EasyAntiCheatLauncher"));
+        assert!(!is_anticheat_sync("EasyAntiCheatLauncherSemaphore2"));
+        assert!(!is_anticheat_sync("Global\\SomeGame_EasyAntiCheat_EOS"));
+        assert!(!is_anticheat_sync(
+            "Session\\1\\EasyAntiCheat_EOSEventModule"
+        ));
+        assert!(!is_anticheat_sync("Local\\RenderLock"));
+        assert!(!is_anticheat_sync(""));
     }
 }

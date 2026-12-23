@@ -23,6 +23,17 @@ fn renames_only_single_instance_mutexes_once() {
         "a store's own"
     );
     assert!(!single_instance("Global\\EOSOverlayInstance", "spacegame"));
+    assert!(!single_instance(
+        "EasyAntiCheatLauncherSemaphore",
+        "easyanticheat"
+    ));
+    assert!(!single_instance(
+        "Global\\EasyAntiCheat_EOSEventModule",
+        "spacegame"
+    ));
+    assert!(shared_on_purpose("EasyAntiCheatLauncherSemaphore"));
+    assert!(shared_on_purpose("Global\\EasyAntiCheat_EOSEventModule"));
+    assert!(shared_on_purpose("Local\\easyanticheat_eosbin"));
     assert!(!single_instance("DBWinMutex", "spacegame"));
     assert!(!single_instance("Local\\RenderLock", "spacegame"));
     assert!(rename(std::ptr::null(), "test", true).is_none());
