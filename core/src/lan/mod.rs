@@ -511,7 +511,9 @@ impl Lan {
         let Some(p) = self.net.public() else {
             return Err(BlockError::PublicOff);
         };
-        let removed = p.unblock(fp).map_err(|e| BlockError::Store(e.to_string()))?;
+        let removed = p
+            .unblock(fp)
+            .map_err(|e| BlockError::Store(e.to_string()))?;
         (self.inner.log)(&format!("lan unblocked public player {fp}"));
         Ok(removed)
     }

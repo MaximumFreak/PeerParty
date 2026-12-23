@@ -169,9 +169,9 @@ mod tests {
         }
         assert!(
             HelloRewriter::default()
-                .edit(&stream(), &mut |_, _, _| Err(HelloError::Rejected(
-                    "refused".into()
-                )))
+                .edit(&stream(), &mut |_, _, _| {
+                    Err(HelloError::Rejected("refused".into()))
+                })
                 .is_err()
         );
     }

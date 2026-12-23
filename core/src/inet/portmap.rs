@@ -212,7 +212,11 @@ pub fn default_gateway() -> Option<Ipv4Addr> {
 
 /// Asks the router to forward UDP `port` to `client` (this PC's LAN address): PCP, then
 /// NAT-PMP at `gateway`, then UPnP. Takes a few seconds when nothing answers.
-pub fn map(client: Ipv4Addr, gateway: Option<Ipv4Addr>, port: u16) -> Result<Mapping, PortMapError> {
+pub fn map(
+    client: Ipv4Addr,
+    gateway: Option<Ipv4Addr>,
+    port: u16,
+) -> Result<Mapping, PortMapError> {
     let mut why = Vec::new();
     if let Some(gw) = gateway {
         match map_pmp(SocketAddr::new(gw.into(), PMP_PORT), client, port) {
@@ -774,10 +778,20 @@ fn describe(location: &str) -> Result<Vec<Control>, PortMapError> {
 
 #[derive(Debug, thiserror::Error)]
 enum SoapErr {
-    #[error("{}", if *.0 == 718 { "the port is mapped to another PC".to_string() } else { format!("the router refused (error {})", .0) })]
+    #[error("{}", Self::format_code(*.0))]
     Code(u32),
     #[error("{0}")]
     Other(String),
+}
+
+impl SoapErr {
+    fn format_code(code: u32) -> String {
+        if code == 718 {
+            "the port is mapped to another PC".to_string()
+        } else {
+            format!("the router refused (error {code})")
+        }
+    }
 }
 
 fn soap(
