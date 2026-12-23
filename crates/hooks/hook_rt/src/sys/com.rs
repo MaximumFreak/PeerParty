@@ -70,9 +70,10 @@ pub fn parse_com_forwarding_thunk_x64(code: &[u8]) -> Option<ForwardingThunk> {
     let (inner_offset, mut i) = match code {
         [0x48, 0x8b, 0x09, ..] => (0usize, 3usize),
         [0x48, 0x8b, 0x49, disp, ..] => (usize::try_from(*disp as i8).ok()?, 4usize),
-        [0x48, 0x8b, 0x89, b0, b1, b2, b3, ..] => {
-            (usize::try_from(i32::from_le_bytes([*b0, *b1, *b2, *b3])).ok()?, 7usize)
-        }
+        [0x48, 0x8b, 0x89, b0, b1, b2, b3, ..] => (
+            usize::try_from(i32::from_le_bytes([*b0, *b1, *b2, *b3])).ok()?,
+            7usize,
+        ),
         _ => return None,
     };
     if code.get(i..i + 3) != Some(&[0x48, 0x8b, 0x01]) {
@@ -117,9 +118,10 @@ pub fn parse_com_forwarding_thunk_x86(code: &[u8]) -> Option<ForwardingThunk> {
     let (inner_offset, mut i) = match code.get(4..)? {
         [0x8b, 0x00, ..] => (0usize, 6usize),
         [0x8b, 0x40, disp, ..] => (usize::try_from(*disp as i8).ok()?, 7usize),
-        [0x8b, 0x80, b0, b1, b2, b3, ..] => {
-            (usize::try_from(i32::from_le_bytes([*b0, *b1, *b2, *b3])).ok()?, 10usize)
-        }
+        [0x8b, 0x80, b0, b1, b2, b3, ..] => (
+            usize::try_from(i32::from_le_bytes([*b0, *b1, *b2, *b3])).ok()?,
+            10usize,
+        ),
         _ => return None,
     };
     if code.get(i..i + 6) != Some(&[0x89, 0x44, 0x24, 0x04, 0x8b, 0x00]) {
@@ -309,7 +311,9 @@ mod tests {
             None
         );
         assert_eq!(
-            parse_com_forwarding_thunk_x64(&[0x48, 0x8b, 0x49, 0x08, 0x48, 0x8b, 0x01, 0xff, 0x50, 0x20]),
+            parse_com_forwarding_thunk_x64(&[
+                0x48, 0x8b, 0x49, 0x08, 0x48, 0x8b, 0x01, 0xff, 0x50, 0x20
+            ]),
             None
         );
         assert_eq!(
