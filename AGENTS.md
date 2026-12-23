@@ -99,7 +99,7 @@ the generated 4-tier matrix in `docs/architecture-map.md`). Scoped subsystem gui
   `crates/hooks/hook_video/src/video/vkshaders.rs` and `crates/app/gfx/src/vkblit_shaders.rs`, with `naga`;
   run it after changing a shader), and `dll-search-check.ps1`. The table generators read an
   SDK's headers from a folder you point them at; never commit those.
-- `docs`: how it works (`design.md`), architecture matrix (`architecture-map.md`), how to use it (`usage.md`), internet play
+- `docs`: how it works (`design.md`), architecture matrix (`architecture-map.md`), IPC and logging reference (`ipc-and-logging.md`), how to use it (`usage.md`), internet play
   (`internet-dht.md`, `public-sessions.md`), testing (`testing.md`).
 
 ## Build and check
