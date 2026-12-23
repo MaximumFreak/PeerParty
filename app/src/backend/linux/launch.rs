@@ -137,7 +137,7 @@ pub fn wine_path_lists(
 /// Parses the parent PID (`ppid`, field 4) from a Linux `/proc/<pid>/stat` line, handling
 /// process names that contain spaces or nested parentheses.
 #[cfg_attr(
-    not(target_os = "linux"),
+    all(not(target_os = "linux"), not(test)),
     expect(dead_code, reason = "used only on Linux targets")
 )]
 fn parse_proc_ppid(stat: &str) -> Option<u32> {
@@ -153,7 +153,7 @@ fn parse_proc_ppid(stat: &str) -> Option<u32> {
 /// Collects all descendant PIDs of `root_pid` from a `ppid -> children` map, skipping
 /// PIDs `<= 1`, `self_pid`, and cycles.
 #[cfg_attr(
-    not(target_os = "linux"),
+    all(not(target_os = "linux"), not(test)),
     expect(dead_code, reason = "used only on Linux targets")
 )]
 fn collect_descendants(
@@ -181,7 +181,10 @@ fn collect_descendants(
 /// Proton/Wine don't spawn `instances * total_logical` worker threads. Matches the
 /// Windows launcher: keeps at least 4 logical cores per copy up to 4 copies (2 for 5+
 /// copies), returning `None` when the machine is already at or below that floor.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn recommended_worker_cores(total_logical: u32, instances: u32) -> Option<u32> {
     let floor = if instances > 4 { 2 } else { 4 };
     if instances < 2 || total_logical <= floor {
@@ -195,7 +198,10 @@ fn recommended_worker_cores(total_logical: u32, instances: u32) -> Option<u32> {
 /// Proton's fullscreen hack rescales and centers windows against the native monitor
 /// resolution, which fights PeerParty's compositor capture whenever the pane's virtual
 /// size differs from the native monitor size.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn should_disable_wine_fullscreen_hack(
     compositor_capture: bool,
     virtual_size: Option<(u32, u32)>,
@@ -212,7 +218,10 @@ fn should_disable_wine_fullscreen_hack(
 /// `"GrabFullscreen"="N"` and `"GrabPointer"="N"` so Wine's `clip_fullscreen_window()`
 /// inside `set_active_window` cannot bypass `user32!ClipCursor` and grab the host
 /// X11/Wayland pointer across split-screen panes.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn patch_wine_user_reg_x11_grab(contents: &str) -> String {
     const SECTION: &str = r"Software\\Wine\\X11 Driver";
     const GRAB_FS: &str = r#""GrabFullscreen"="N""#;
@@ -296,7 +305,10 @@ fn patch_wine_user_reg_x11_grab(contents: &str) -> String {
 /// Returns `Some(runtime_dir)` when `PEERPARTY_RUNTIME_DIR` / `shared_frame_dir()` sits
 /// outside `/tmp` so it can be bind-mounted into `pressure-vessel` via `STEAM_COMPAT_MOUNTS`
 /// (which filters `$HOME` and reserved container prefixes like `/run/user/`).
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn container_runtime_mount(runtime_dir: &Path) -> Option<&Path> {
     let s = runtime_dir.to_string_lossy();
     if s == "/tmp" || s.starts_with("/tmp/") {
@@ -309,7 +321,10 @@ fn container_runtime_mount(runtime_dir: &Path) -> Option<&Path> {
 /// When `VK_IMPLICIT_LAYER_PATH` is already set and non-empty (overriding the Vulkan
 /// loader's default implicit layer search paths), appends `layer_dir` to it so PeerParty's
 /// implicit layer remains discoverable alongside `VK_ADD_IMPLICIT_LAYER_PATH`.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn merge_vk_implicit_layer_path(existing: Option<&str>, layer_dir: &Path) -> Option<String> {
     let prev = existing.map(str::trim).filter(|s| !s.is_empty())?;
     Some(peerparty_sys::linux_vk_layer::append_vk_layer_path(
@@ -321,7 +336,10 @@ fn merge_vk_implicit_layer_path(existing: Option<&str>, layer_dir: &Path) -> Opt
 /// Resolves a slot's initial PipeWire sink from `routes` by matching the slot's display
 /// connector name (`monitor_names[mon_idx]`), avoiding swapped sinks when `split.monitor`
 /// rotates the session monitor order relative to DRM connector order.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn resolve_initial_display_sink(
     routes: &[peerparty_sys::linux_audio_map::DisplayAudioRoute],
     monitor_names: &[Option<String>],
@@ -342,7 +360,10 @@ fn resolve_initial_display_sink(
 
 /// Whether `command` launches through `umu-run` (by basename of the executable or any
 /// wrapper argument before the Windows `.exe`).
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn is_umu_command(command: &[OsString]) -> bool {
     for arg in command {
         if is_exe_name(arg) {
@@ -359,7 +380,10 @@ fn is_umu_command(command: &[OsString]) -> bool {
 }
 
 /// Whether `command` invokes a Proton launcher (`proton`) before the Windows `.exe`.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn is_proton_command(command: &[OsString]) -> bool {
     for arg in command {
         if is_exe_name(arg) {
@@ -381,7 +405,10 @@ fn is_proton_command(command: &[OsString]) -> bool {
 /// without `.get()` whenever `SteamGameId` is non-empty, raising `KeyError` if unset.
 /// Because `sync_appcache()` checks `os.path.exists()` before copying, any non-empty
 /// fallback path safely no-ops when `appcache/librarycache/<id>` does not exist.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn ensure_proton_client_install_path(
     env: &mut crate::launch::ChildEnv,
     command: &[OsString],
@@ -427,7 +454,10 @@ fn ensure_proton_client_install_path(
 
 /// Appends `:`-separated mount paths from `extra` to an optional `existing`
 /// `PRESSURE_VESSEL_FILESYSTEMS_RW` value, preserving order and deduplicating entries.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn merge_pressure_vessel_rw(existing: Option<&str>, extra: &str) -> String {
     let mut out: Vec<&str> = Vec::new();
     for raw in existing.into_iter().chain(std::iter::once(extra)) {
@@ -443,7 +473,10 @@ fn merge_pressure_vessel_rw(existing: Option<&str>, extra: &str) -> String {
 
 /// Whether the current desktop/session environment is Gamescope (`XDG_CURRENT_DESKTOP` or
 /// `XDG_SESSION_DESKTOP` contains `"gamescope"`, case-insensitive).
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn is_gamescope_desktop(current_desktop: Option<&str>, session_desktop: Option<&str>) -> bool {
     [current_desktop, session_desktop]
         .into_iter()
@@ -456,7 +489,10 @@ fn is_gamescope_desktop(current_desktop: Option<&str>, session_desktop: Option<&
 
 /// Appends `;`-separated Wine DLL override entries to an optional existing
 /// `WINEDLLOVERRIDES` value without clobbering existing overrides or duplicating entries.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn append_wine_dll_overrides(existing: Option<&str>, extra: &[&str]) -> String {
     let mut entries: Vec<String> = existing
         .unwrap_or("")
@@ -481,7 +517,10 @@ fn append_wine_dll_overrides(existing: Option<&str>, extra: &[&str]) -> String {
 ///   concurrent `umu.lock` contention and network checks across slots.
 /// - Preserves `STEAM_COMPAT_INSTALL_PATH` pointing to the game's directory so `umu-run`
 ///   does not infer it from `peerparty.exe`'s parent directory.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn apply_umu_env(
     env: &mut crate::launch::ChildEnv,
     game_exe: &Path,
@@ -507,7 +546,10 @@ fn apply_umu_env(
 /// Returns the `WINEPREFIX` path for an isolated split-screen slot: `<slot_compat>` under
 /// `umu-run` (preventing `umu_run.py` from creating a nested `<slot_compat>/pfx/pfx -> .`),
 /// and `<slot_compat>/pfx` under direct Proton.
-#[cfg_attr(not(unix), expect(dead_code, reason = "used only on Unix targets"))]
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
 fn slot_wineprefix_path<'a>(slot_compat: &'a Path, slot_pfx: &'a Path, is_umu: bool) -> &'a Path {
     if is_umu { slot_compat } else { slot_pfx }
 }

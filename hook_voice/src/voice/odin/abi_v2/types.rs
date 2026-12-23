@@ -57,7 +57,6 @@ impl crate::sys::ffi::FfiDefault for OdinError {
 
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[expect(dead_code, reason = "mirrors vendor C ABI declarations")]
 pub enum OdinAudioEvents {
     IsSilentChanged = 1,
     PositionsChanged = 2,

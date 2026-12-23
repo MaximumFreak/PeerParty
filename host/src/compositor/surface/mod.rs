@@ -24,6 +24,10 @@ pub(super) struct OutputOpenConfig<'a> {
     pub(super) refresh_hz: u32,
 }
 
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "shared config fields used per platform backend")
+)]
 pub(super) struct MonitorSyncContext<'a> {
     pub(super) instances: &'a [InstanceConn],
     pub(super) target_mons: &'a [usize],
@@ -33,6 +37,10 @@ pub(super) struct MonitorSyncContext<'a> {
     pub(super) cached_panes: &'a [CachedPane],
 }
 
+#[cfg_attr(
+    not(windows),
+    expect(dead_code, reason = "shared config fields used per platform backend")
+)]
 pub(super) struct FocusedPointerUpdate<'a> {
     pub(super) focus: usize,
     pub(super) confine: Option<usize>,
