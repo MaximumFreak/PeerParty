@@ -157,14 +157,15 @@ pub fn parse_com_forwarding_thunk(code: &[u8]) -> Option<ForwardingThunk> {
     }
 }
 
-/// Resolves the target function address to **hook** at `slot_idx` of `obj`'s COM vtable,
-/// unwrapping thin generic slot-forwarding thunks (up to 8 layers) emitted by overlay
-/// wrappers so detours land on the underlying implementation instead of a shared thunk.
+/// Resolves the `(effective_obj, target_fn)` pair to **hook** at `slot_idx` of `obj`'s
+/// COM vtable, unwrapping thin generic slot-forwarding thunks (up to 8 layers) emitted by
+/// overlay wrappers so detours land on the underlying implementation and callers that invoke
+/// the trampoline directly pass the matching `this` pointer.
 ///
-/// Use this strictly for hook installation; keep direct vtable slot reads for `com_call!`
-/// invocations so calls still traverse the live object's vtable.
+/// Use this strictly for hook installation / trampoline calls; keep direct vtable slot
+/// reads for `com_call!` invocations so calls still traverse the live object's vtable.
 #[cfg(windows)]
-pub fn resolve_hook_slot(obj: usize, slot_idx: usize) -> usize {
+pub fn resolve_hook_target(obj: usize, slot_idx: usize) -> (usize, usize) {
     const MAX_DEPTH: usize = 8;
     const MAX_THUNK_LEN: usize = 24;
 
@@ -184,10 +185,10 @@ pub fn resolve_hook_slot(obj: usize, slot_idx: usize) -> usize {
     }
 
     if obj == 0 {
-        return 0;
+        return (0, 0);
     }
     let Some(mut cur_fn) = read_vtable_slot(obj, slot_idx) else {
-        return 0;
+        return (0, 0);
     };
     let mut cur_obj = obj;
     for _ in 0..MAX_DEPTH {
@@ -224,17 +225,29 @@ pub fn resolve_hook_slot(obj: usize, slot_idx: usize) -> usize {
         cur_obj = inner;
         cur_fn = next_fn;
     }
-    cur_fn
+    (cur_obj, cur_fn)
 }
 
-/// Resolves the target function address to hook at `slot_idx` of `obj`'s COM vtable.
+/// Resolves the `(effective_obj, target_fn)` pair to hook at `slot_idx` of `obj`'s COM vtable.
 #[cfg(not(windows))]
-pub fn resolve_hook_slot(obj: usize, slot_idx: usize) -> usize {
+pub fn resolve_hook_target(obj: usize, slot_idx: usize) -> (usize, usize) {
     if obj == 0 {
-        return 0;
+        return (0, 0);
     }
     // SAFETY: Caller supplies a valid COM object pointer `obj` with a vtable of length > `slot_idx`.
-    unsafe { *(*(obj as *const *const usize)).add(slot_idx) }
+    (obj, unsafe {
+        *(*(obj as *const *const usize)).add(slot_idx)
+    })
+}
+
+/// Resolves the target function address to **hook** at `slot_idx` of `obj`'s COM vtable,
+/// unwrapping thin generic slot-forwarding thunks (up to 8 layers) emitted by overlay
+/// wrappers so detours land on the underlying implementation instead of a shared thunk.
+///
+/// Use this strictly for hook installation; keep direct vtable slot reads for `com_call!`
+/// invocations so calls still traverse the live object's vtable.
+pub fn resolve_hook_slot(obj: usize, slot_idx: usize) -> usize {
+    resolve_hook_target(obj, slot_idx).1
 }
 
 #[cfg(test)]
@@ -463,8 +476,19 @@ mod tests {
             inner: (&raw const middle) as usize,
         };
 
+        let inner_addr = (&raw const inner) as usize;
         let expected = real_target as *const () as usize;
-        assert_eq!(resolve_hook_slot((&raw const inner) as usize, 5), expected);
+        assert_eq!(resolve_hook_target(inner_addr, 5), (inner_addr, expected));
+        assert_eq!(
+            resolve_hook_target((&raw const middle) as usize, 5),
+            (inner_addr, expected)
+        );
+        assert_eq!(
+            resolve_hook_target((&raw const outer) as usize, 5),
+            (inner_addr, expected)
+        );
+        assert_eq!(resolve_hook_target(0, 5), (0, 0));
+        assert_eq!(resolve_hook_slot(inner_addr, 5), expected);
         assert_eq!(resolve_hook_slot((&raw const middle) as usize, 5), expected);
         assert_eq!(resolve_hook_slot((&raw const outer) as usize, 5), expected);
         assert_eq!(resolve_hook_slot(0, 5), 0);

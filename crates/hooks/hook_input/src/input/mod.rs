@@ -963,6 +963,12 @@ pub(super) fn hook_slot(obj: usize, i: usize) -> usize {
     crate::sys::com::resolve_hook_slot(obj, i)
 }
 
+/// The `(effective_this, target_fn)` pair to hook at `i` of `obj`'s COM vtable,
+/// unwrapping thin COM slot-forwarding thunks emitted by overlay wrappers.
+pub(super) fn hook_target(obj: usize, i: usize) -> (usize, usize) {
+    crate::sys::com::resolve_hook_target(obj, i)
+}
+
 pub(super) use crate::sys::com::release;
 
 /// Port `port`'s controller as a gamepad reads it now: a real XInput pad read in this
