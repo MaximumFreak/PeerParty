@@ -529,6 +529,110 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertEqual(data["platform"], "win32")
         self.assertIn("--platform win32", data["error"])
 
+    def test_nextest_uses_ci_profile(self) -> None:
+        _, steps, _ = verify.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=None,
+            run_all=True,
+            include_x86=False,
+            skip_tests=False,
+            has_nextest=True,
+            has_i686_target=False,
+            skip_deny=True,
+            skip_machete=True,
+            python_exe="python3",
+        )
+        by_name = {s.name: s for s in steps}
+        self.assertEqual(
+            by_name["tests"].cmd[:6],
+            ("cargo", "nextest", "run", "--profile", "ci", "--locked"),
+        )
+
+    def test_build_plan_json_passes_json_to_hygiene(self) -> None:
+        _, steps_json, _ = verify.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["README.md"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            no_cargo=True,
+            as_json=True,
+            python_exe="python3",
+        )
+        self.assertEqual(steps_json[0].cmd, ("python3", "tools/hygiene_check.py", "--json"))
+
+    def test_run_steps_keep_going_and_hygiene_violations(self) -> None:
+        payload = json.dumps(
+            {
+                "ok": False,
+                "violations": [
+                    {
+                        "rule": "doc-paths",
+                        "file": "README.md",
+                        "line": 1,
+                        "message": "broken path",
+                        "fix_cmd": "",
+                    }
+                ],
+            }
+        )
+        steps = [
+            verify.Step(
+                "hygiene",
+                (
+                    sys.executable,
+                    "-c",
+                    f"import sys; print({payload!r}); sys.exit(2)",
+                ),
+            ),
+            verify.Step(
+                "after-fail",
+                (sys.executable, "-c", "print('still ran')"),
+            ),
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = verify.run_steps(
+                steps,
+                root=pathlib.Path(__file__).resolve().parent.parent,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+                keep_going=True,
+            )
+        self.assertEqual(rc, 2)
+        data = json.loads(buf.getvalue())
+        self.assertFalse(data["ok"])
+        self.assertEqual([s["name"] for s in data["steps"]], ["hygiene", "after-fail"])
+        self.assertEqual(data["steps"][0]["tail"], "")
+        self.assertEqual(len(data["steps"][0]["violations"]), 1)
+        self.assertEqual(data["steps"][0]["violations"][0]["rule"], "doc-paths")
+        self.assertTrue(data["steps"][1]["ok"])
+
+    def test_build_wsl_command_forwards_keep_going(self) -> None:
+        import argparse
+
+        args = argparse.Namespace(
+            all=False,
+            changed=True,
+            base="origin/main",
+            no_x86=False,
+            no_cargo=False,
+            skip_deny=False,
+            skip_machete=False,
+            skip_tests=False,
+            fix=False,
+            keep_going=True,
+            as_json=True,
+        )
+        cmd = verify.build_wsl_command(args, wsl_exe="wsl.exe", wsl_root="/mnt/c/repo")
+        self.assertIn("--keep-going", cmd)
+        self.assertIn("--json", cmd)
+
 
 if __name__ == "__main__":
     unittest.main()

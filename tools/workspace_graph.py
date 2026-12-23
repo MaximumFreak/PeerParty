@@ -67,6 +67,7 @@ NON_CODE_FILES = (
     ".github/workflows/auto-merge.yml",
     ".github/workflows/ci-image.yml",
     ".github/workflows/miri.yml",
+    ".github/workflows/fuzz.yml",
     "LICENSE",
     ".gitignore",
     ".git-blame-ignore-revs",
@@ -75,11 +76,13 @@ NON_CODE_DIRS = (
     "docs",
     ".github/ISSUE_TEMPLATE",
     ".github/ci",
+    "fuzz",
 )
 FULL_TRIGGER_FILES = (
     "Cargo.toml",
     "Cargo.lock",
     "rust-toolchain.toml",
+    "deny.toml",
     "crates/app/app/build.rs",
     "crates/hooks/hook/build.rs",
     ".github/workflows/ci.yml",
@@ -99,12 +102,12 @@ CROSS_CRATE_WATCH_DIRS = (
 
 # PR path filters matching `.github/workflows/ci.yml` behavior.
 NON_CODE_RE = re.compile(
-    r"^(docs/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|ci/|"
-    r"workflows/(nightly|release|auto-merge|ci-image|miri)\.yml$)|"
+    r"^(docs/|fuzz/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|ci/|"
+    r"workflows/(nightly|release|auto-merge|ci-image|miri|fuzz)\.yml$)|"
     r"[^/]+\.md$|(?:crates/[^/]+/)?[^/]+/AGENTS\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$)"
 )
 FULL_TRIGGER_RE = re.compile(
-    r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/|"
+    r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|deny\.toml$|\.cargo/|"
     r"crates/(?:app/app|hooks/hook)/build\.rs$|crates/app/app/build_support/|"
     r"\.github/(actions/|workflows/ci\.yml$)|tools/|vendor/)"
 )

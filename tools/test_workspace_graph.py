@@ -620,6 +620,28 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             self.assertFalse(p_nightly["test_hook"])
             self.assertFalse(p_nightly["linux_ci"])
 
+            # fuzz.yml and fuzz/ are standalone off-workspace files (do not trigger run_all).
+            for rel in (".github/workflows/fuzz.yml", "fuzz/fuzz_targets/core_wire.rs"):
+                p_fuzz = wg.compute_ci_plan(
+                    g_std,
+                    event_name="pull_request",
+                    changed_files=[rel],
+                    pr_labels=set(),
+                )
+                self.assertFalse(p_fuzz["run_all"], rel)
+                self.assertFalse(p_fuzz["test_core"], rel)
+                self.assertFalse(p_fuzz["test_hook"], rel)
+                self.assertFalse(p_fuzz["linux_ci"], rel)
+
+            # deny.toml is supply-chain config and must trigger full CI (not skip).
+            p_deny = wg.compute_ci_plan(
+                g_std,
+                event_name="pull_request",
+                changed_files=["deny.toml"],
+                pr_labels=set(),
+            )
+            self.assertTrue(p_deny["run_all"])
+
 
 if __name__ == "__main__":
     unittest.main()

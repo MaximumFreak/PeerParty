@@ -159,6 +159,7 @@ Addresses aren't logged or shown: the status says e.g. "UPnP: external port 4929
 | `PEERPARTY_INET_PORTMAP=0` | Don't ask the router to forward the port (PCP / NAT-PMP / UPnP) |
 | `PEERPARTY_IPV6=0` | Tunnel over IPv4 only (no direct IPv6 path) |
 | `PEERPARTY_INET_BOOTSTRAP`, `PEERPARTY_INET_STUN` | Other DHT routers / STUN servers (`0`: none) |
+| `PEERPARTY_INET_RELAY` | Optional zero-knowledge UDP relay (`host:port`) used when strict symmetric NAT or CGNAT blocks direct hole punching (self-host via `peerparty --relay-server [BIND_ADDR]`) |
 | `PEERPARTY_LAN_DISCOVERY=0` | No LAN beacons (internet peers only; for testing) |
 
 **Security limits.**
@@ -177,9 +178,11 @@ Addresses aren't logged or shown: the status says e.g. "UPnP: external port 4929
   trusted. Public sessions (docs/public-sessions.md) added signed keys, a block list,
   handshake rate limits per address, caps and half-open timeouts for strangers; those
   limits apply to public sessions only.
-- A symmetric NAT on both sides (CGNAT, some mobile networks) can't connect. There is no
-  relay, so let the router map the port (UPnP / NAT-PMP / PCP, on by default), forward a
-  UDP port (`PEERPARTY_INET_PORT`) or use a VPN address in `PEERPARTY_INET_PEERS`.
+- A symmetric NAT on both sides (CGNAT, some mobile networks) may fail direct hole
+  punching and port prediction. Let the router map the port (UPnP / NAT-PMP / PCP, on by
+  default), forward a UDP port (`PEERPARTY_INET_PORT`), use a VPN address in
+  `PEERPARTY_INET_PEERS`, or opt into a zero-knowledge UDP relay (`--relay HOST:PORT` /
+  `PEERPARTY_INET_RELAY`, implemented in `crates/core/core/src/inet/relay.rs`).
 - Games that connect by IP address use the peer's stand-in (198.18.0.0/15, shown on the
   overlay's Network > Connection details); the hook redirects those socket calls through the tunnel
   (docs/public-sessions.md). `ConnectEx` and overlapped receives are covered too, however
