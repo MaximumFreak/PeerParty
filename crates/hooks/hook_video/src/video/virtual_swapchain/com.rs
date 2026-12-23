@@ -4,9 +4,7 @@ use std::sync::atomic::Ordering;
 use peerparty_base::com::{ComPtr, IUnknown};
 use peerparty_protocol::frame_ring::SLOTS;
 use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
-use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, ReleaseSemaphore, WaitForSingleObject,
-};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, ReleaseSemaphore};
 
 use super::{
     Backend, DXGI_ERROR_INVALID_CALL, DXGI_ERROR_MORE_DATA, DXGI_ERROR_NOT_FOUND,
@@ -692,15 +690,17 @@ crate::sys::ffi::ffi_fn! {
         let mut inner = crate::sys::lock(&com.inner);
         let prev = inner.max_frame_latency;
         inner.max_frame_latency = max_latency;
-        if !inner.waitable_sem.is_null() {
-            if max_latency > prev {
-                // SAFETY: `inner.waitable_sem` is a valid Win32 semaphore handle owned by `inner`.
-                unsafe { ReleaseSemaphore(inner.waitable_sem, (max_latency - prev) as i32, std::ptr::null_mut()) };
-            } else if max_latency < prev {
-                for _ in 0..(prev - max_latency) {
-                    // SAFETY: `inner.waitable_sem` is a valid Win32 semaphore handle owned by `inner`.
-                    unsafe { WaitForSingleObject(inner.waitable_sem, 0) };
-                }
+        if !inner.waitable_sem.is_null() && max_latency > prev {
+            // Match Windows DXGI: raising max latency immediately releases the delta, while
+            // lowering it never drains the waitable semaphore (draining steals credits already
+            // accounted for by callers that waited before lowering latency, deadlocking them).
+            // SAFETY: `inner.waitable_sem` is a valid Win32 semaphore handle owned by `inner`.
+            unsafe {
+                ReleaseSemaphore(
+                    inner.waitable_sem,
+                    (max_latency - prev) as i32,
+                    std::ptr::null_mut(),
+                );
             }
         }
         S_OK

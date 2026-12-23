@@ -690,7 +690,7 @@ pub(super) unsafe fn try_create_for_hwnd(
                 CreateSemaphoreW(
                     std::ptr::null(),
                     max_frame_latency as i32,
-                    16,
+                    i32::MAX,
                     std::ptr::null(),
                 )
             }
