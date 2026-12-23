@@ -403,14 +403,26 @@ fn d3d12_virtual_swapchain_zero_copy_present_resize_and_waitable() {
     // Waitable object is immediately signaled for frame 0 and is a duplicated handle.
     let wait_h = swap.get_frame_latency_waitable_object();
     assert!(!wait_h.is_null());
-    // Increasing then decreasing max frame latency drains extra semaphore tokens.
-    assert_eq!(swap.set_maximum_frame_latency(3), S_OK);
-    assert_eq!(swap.set_maximum_frame_latency(1), S_OK);
+    // Raising max frame latency releases the delta; lowering it must not drain existing
+    // semaphore tokens (matches Windows DXGI and prevents deadlocking callers that waited
+    // before lowering latency).
+    assert_eq!(swap.set_maximum_frame_latency(2), S_OK);
     // SAFETY: `wait_h` is a valid duplicated semaphore handle returned by the swapchain.
     assert_eq!(unsafe { WaitForSingleObject(wait_h, 100) }, 0);
-    // Only 1 token should have been available after draining back to latency 1.
+    assert_eq!(swap.set_maximum_frame_latency(1), S_OK);
+    // The remaining credit must still be signaled after lowering max latency from 2 to 1.
+    // SAFETY: `wait_h` is a valid semaphore handle.
+    assert_eq!(unsafe { WaitForSingleObject(wait_h, 0) }, 0);
+    // Both credits (initial 1 + delta 1) are now consumed.
     // SAFETY: `wait_h` is a valid semaphore handle.
     assert_ne!(unsafe { WaitForSingleObject(wait_h, 0) }, 0);
+    // Raising latency again from 1 -> 2 releases 1 fresh credit.
+    assert_eq!(swap.set_maximum_frame_latency(2), S_OK);
+    // SAFETY: `wait_h` is a valid semaphore handle.
+    assert_eq!(unsafe { WaitForSingleObject(wait_h, 0) }, 0);
+    // SAFETY: `wait_h` is a valid semaphore handle.
+    assert_ne!(unsafe { WaitForSingleObject(wait_h, 0) }, 0);
+    assert_eq!(swap.set_maximum_frame_latency(1), S_OK);
     // SAFETY: Closing our duplicated semaphore handle.
     unsafe { CloseHandle(wait_h) };
 
