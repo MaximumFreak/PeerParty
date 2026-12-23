@@ -1,5 +1,6 @@
 use super::xinput::reset_xinput_shm_fallback;
 use super::*;
+use peerparty_protocol::session::InstanceSpec;
 
 /// How long a split-screen copy waits for its input block before seeing the real
 /// controllers.
@@ -62,8 +63,8 @@ pub(super) struct SeatState {
     pub(super) opening_first_ms: AtomicU64,
     /// How many times the game has read the opening press.
     pub(super) opening_reads: AtomicU32,
-    /// Cached `PEERPARTY_PLAYER_SLOT` index (0 if unset).
-    player_slot: OnceLock<usize>,
+    /// Cached `own_session_index()`.
+    session_index: OnceLock<usize>,
     /// Recently logged `(steam_input_handle, is_own)` pairs for change-only logging.
     steam_handles_seen: Mutex<Vec<(u64, bool)>>,
     /// Monotonic origin for `since_start_ms()`.
@@ -86,7 +87,7 @@ impl SeatState {
             opening: AtomicU32::new(0),
             opening_first_ms: AtomicU64::new(0),
             opening_reads: AtomicU32::new(0),
-            player_slot: OnceLock::new(),
+            session_index: OnceLock::new(),
             steam_handles_seen: Mutex::new("input.seat.steam_handles_seen", Vec::new()),
             start: OnceLock::new(),
         }
@@ -193,8 +194,10 @@ pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
     for i in 0..count {
         if let Some(p) = snap.pad_at(i) {
             let slot_bits = p.xinput_slot.map_or(0xffu64, u64::from);
+            let non_xi_bits = p.non_xinput_slot.map_or(0xffu64, u64::from);
             let mix = p.hid_key
                 ^ p.wgi_id.rotate_left(13)
+                ^ (non_xi_bits << 48)
                 ^ (slot_bits << 56)
                 ^ (u64::from(p.connected) << 63);
             hash = hash.rotate_left(7) ^ mix.wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -211,6 +214,7 @@ pub(super) fn note_seat_snap(snap: &InputSnapshot, flags: u32) {
                     *slot = VirtualPad {
                         connected: p.connected,
                         xinput_slot: p.xinput_slot,
+                        non_xinput_slot: p.non_xinput_slot,
                         hid_key: p.hid_key,
                         wgi_id: p.wgi_id,
                         ..Default::default()
@@ -422,14 +426,24 @@ pub(super) fn seat_stamp() -> u64 {
         ^ SEAT.multi_hash.load(Ordering::Relaxed)
 }
 
-/// This split-screen copy's player slot (`PEERPARTY_PLAYER_SLOT`, 0 if unset).
-pub(super) fn player_slot_index() -> usize {
-    *SEAT.player_slot.get_or_init(|| {
-        std::env::var(peerparty_protocol::env::PLAYER_SLOT)
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(0)
+/// This copy's index in its session, where its controllers start in Steam Input's list.
+fn own_session_index() -> usize {
+    *SEAT.session_index.get_or_init(|| {
+        session_index_from(
+            InstanceSpec::from_env().as_ref(),
+            std::env::var(peerparty_protocol::env::PLAYER_SLOT)
+                .ok()
+                .as_deref(),
+        )
     })
+}
+
+/// The index in `PEERPARTY_INSTANCE`, else `PEERPARTY_PLAYER_SLOT` (0 if unset). They
+/// differ for a copy alone that plays as a later player: its controllers are the first.
+fn session_index_from(spec: Option<&InstanceSpec>, player_slot: Option<&str>) -> usize {
+    spec.map(|s| s.id.0 as usize)
+        .or_else(|| player_slot.and_then(|s| s.trim().parse().ok()))
+        .unwrap_or(0)
 }
 
 fn steam_input_owns_handle<'a>(
@@ -437,6 +451,7 @@ fn steam_input_owns_handle<'a>(
     handle: u64,
     idx: Option<i32>,
     base: usize,
+    xinput_index: impl Fn(u64) -> Option<i32>,
     all_handles: impl FnOnce() -> std::borrow::Cow<'a, [u64]>,
 ) -> bool {
     if !snap.any_pad_connected() {
@@ -444,27 +459,38 @@ fn steam_input_owns_handle<'a>(
     }
     match idx {
         Some(gi @ 0..=3) if snap.port_for_xinput(gi as u8).is_some() => true,
-        Some(0..)
-            if (0..snap.effective_pad_count()).all(|i| {
-                snap.pad_at(i)
-                    .is_none_or(|p| !p.connected || p.xinput_slot.is_some())
-            }) =>
-        {
-            false
-        }
+        // Steam Input explicitly reported an XInput slot that does not match any
+        // `xinput_slot` in `snap`: never fall back to list position against a
+        // non-XInput pad or another player's XInput pad.
+        Some(0..) => false,
         _ => {
-            let known_xinput = idx.is_some_and(|gi| gi >= 0);
             let list = all_handles();
+            let mut non_xinput: Option<Vec<u64>> = None;
             (0..snap.effective_pad_count()).any(|i| {
                 snap.pad_at(i).filter(|p| p.connected).is_some_and(|p| {
-                    // When Steam Input reported an XInput slot that did not match any
-                    // `xinput_slot` in `snap`, never re-match it by list position against
-                    // a pad that already has a known `xinput_slot`.
-                    if known_xinput && p.xinput_slot.is_some() {
-                        return false;
+                    if let Some(slot) = p.xinput_slot {
+                        // Native action mode where Steam Input returned `-1`/`None` for
+                        // an XInput pad: match its slot index in the full handle list.
+                        list.get(usize::from(slot)) == Some(&handle)
+                    } else {
+                        // Non-XInput pad: filter out XInput handles so an idle or other
+                        // player's XInput pad never shifts the index, and prefer the
+                        // session-wide `non_xinput_slot` ordinal when populated.
+                        let filtered = non_xinput.get_or_insert_with(|| {
+                            list.iter()
+                                .copied()
+                                .filter(|&h| {
+                                    if h == handle {
+                                        idx.is_none_or(|gi| gi < 0)
+                                    } else {
+                                        xinput_index(h).is_none_or(|gi| gi < 0)
+                                    }
+                                })
+                                .collect()
+                        });
+                        let target = p.non_xinput_slot.map(usize::from).unwrap_or(base + i);
+                        filtered.get(target) == Some(&handle)
                     }
-                    let target = p.xinput_slot.map(usize::from).unwrap_or(base + i);
-                    list.get(target) == Some(&handle)
                 })
             })
         }
@@ -477,10 +503,11 @@ fn steam_input_owns_handle<'a>(
 /// asks it which XInput slot one is (`GetGamepadIndexForController`), which places the
 /// copy's XInput controller. When Steam Input is in native action mode (`-1`), `all_handles`
 /// maps the copy to its slot's handle in the connected list so controllers aren't all
-/// deadlocked.
+/// deadlocked; non-XInput pads index the XInput-filtered handle list using
+/// `non_xinput_slot` (falling back to `base + port`).
 pub fn steam_input_held(
     handle: u64,
-    xinput_index: impl FnOnce(u64) -> Option<i32>,
+    xinput_index: impl Fn(u64) -> Option<i32>,
     all_handles: impl FnOnce() -> Vec<u64>,
 ) -> bool {
     match policy() {
@@ -496,7 +523,8 @@ pub fn steam_input_held(
                     &snap,
                     handle,
                     xinput_index(handle),
-                    player_slot_index(),
+                    own_session_index(),
+                    &xinput_index,
                     || std::borrow::Cow::Owned(all_handles()),
                 )
             } else {
@@ -513,7 +541,7 @@ pub fn steam_input_held(
 /// doesn't make the controller look unplugged).
 pub fn steam_input_visible(
     handle: u64,
-    xinput_index: impl FnOnce(u64) -> Option<i32>,
+    xinput_index: impl Fn(u64) -> Option<i32>,
     all_handles: &[u64],
 ) -> bool {
     match topology() {
@@ -526,7 +554,8 @@ pub fn steam_input_visible(
                 &snap,
                 handle,
                 xinput_index(handle),
-                player_slot_index(),
+                own_session_index(),
+                &xinput_index,
                 || std::borrow::Cow::Borrowed(all_handles),
             )
         }
@@ -697,16 +726,178 @@ mod tests {
         // `GetConnectedControllers`. Even though `snap` also owns a non-XInput pad (port 1),
         // `0x2222` must not falsely match port 0's `xinput_slot == Some(0)` via `list[0]`.
         let list = [0x2222u64, 0x3333u64];
-        assert!(!steam_input_owns_handle(&snap, 0x2222, Some(1), 0, || {
-            std::borrow::Cow::Borrowed(&list)
-        },));
+        assert!(!steam_input_owns_handle(
+            &snap,
+            0x2222,
+            Some(1),
+            0,
+            |_| None,
+            || std::borrow::Cow::Borrowed(&list),
+        ));
         // Own XInput slot 0 matches directly via `port_for_xinput`.
-        assert!(steam_input_owns_handle(&snap, 0x1111, Some(0), 0, || {
-            std::borrow::Cow::Borrowed(&list)
-        },));
-        // Own non-XInput pad at port 1 still matches `list[base + 1]`.
-        assert!(steam_input_owns_handle(&snap, 0x3333, None, 0, || {
-            std::borrow::Cow::Borrowed(&list)
-        },));
+        assert!(steam_input_owns_handle(
+            &snap,
+            0x1111,
+            Some(0),
+            0,
+            |_| None,
+            || std::borrow::Cow::Borrowed(&list),
+        ));
+        // Own non-XInput pad at port 1 still matches `list[base + 1]` when `non_xinput_slot` is absent.
+        assert!(steam_input_owns_handle(
+            &snap,
+            0x3333,
+            None,
+            0,
+            |_| None,
+            || std::borrow::Cow::Borrowed(&list),
+        ));
+    }
+
+    #[test]
+    fn steam_input_copy_alone_as_a_later_player_keeps_its_hid_pad() {
+        use peerparty_protocol::session::InstanceId;
+
+        let pad = VirtualPad {
+            connected: true,
+            xinput_slot: None,
+            hid_key: 0xABCD,
+            ..Default::default()
+        };
+        let snap = InputSnapshot {
+            mode: InputMode::Virtual,
+            pad,
+            ..Default::default()
+        };
+        let list = [0x1111u64];
+        let spec = InstanceSpec::solo(InstanceId(0), 2);
+        let base = session_index_from(Some(&spec), Some("2"));
+        // What both `steam_input_held` and `steam_input_visible` decide on.
+        assert!(steam_input_owns_handle(
+            &snap,
+            0x1111,
+            Some(-1),
+            base,
+            |_| Some(-1),
+            || std::borrow::Cow::Borrowed(&list),
+        ));
+
+        // A copy of several has the same index either way; without a spec it's the slot.
+        let spec = InstanceSpec::solo(InstanceId(1), 1);
+        assert_eq!(session_index_from(Some(&spec), Some("1")), 1);
+        assert_eq!(session_index_from(None, Some("1")), 1);
+        assert_eq!(session_index_from(None, None), 0);
+    }
+
+    #[test]
+    fn steam_input_solo_idle_xbox_plus_non_xinput_owns_only_non_xinput() {
+        let (xbox, ds) = (0xAA00u64, 0xBB00u64);
+        let list = [xbox, ds];
+        let gi = |h: u64| match h {
+            h if h == xbox => Some(0),
+            h if h == ds => Some(-1),
+            _ => None,
+        };
+        let ds_pad = VirtualPad {
+            connected: true,
+            non_xinput_slot: Some(0),
+            hid_key: 0x054c_0ce6,
+            ..Default::default()
+        };
+        let snap = InputSnapshot {
+            mode: InputMode::Virtual,
+            ..Default::default()
+        }
+        .with_pads(&[ds_pad]);
+        let owns =
+            |h: u64| steam_input_owns_handle(&snap, h, gi(h), 0, gi, || list.as_slice().into());
+        assert!(owns(ds));
+        assert!(!owns(xbox));
+    }
+
+    #[test]
+    fn steam_input_solo_non_xinput_port0_plus_xbox_port1_owns_both() {
+        let (xbox, ds) = (0xAA00u64, 0xBB00u64);
+        let list = [xbox, ds];
+        let gi = |h: u64| match h {
+            h if h == xbox => Some(0),
+            h if h == ds => Some(-1),
+            _ => None,
+        };
+        let ds_pad = VirtualPad {
+            connected: true,
+            non_xinput_slot: Some(0),
+            hid_key: 0x054c_0ce6,
+            ..Default::default()
+        };
+        let xb_pad = VirtualPad {
+            connected: true,
+            xinput_slot: Some(0),
+            ..Default::default()
+        };
+        let snap = InputSnapshot {
+            mode: InputMode::Virtual,
+            ..Default::default()
+        }
+        .with_pads(&[ds_pad, xb_pad]);
+        let owns =
+            |h: u64| steam_input_owns_handle(&snap, h, gi(h), 0, gi, || list.as_slice().into());
+        assert!(owns(ds));
+        assert!(owns(xbox));
+    }
+
+    #[test]
+    fn steam_input_split_screen_mixed_and_dual_non_xinput_isolation() {
+        let (xbox, ds0, ds1) = (0xAA00u64, 0xBB00u64, 0xBB01u64);
+        let ds_pad = |ord: u8, key: u64| VirtualPad {
+            connected: true,
+            non_xinput_slot: Some(ord),
+            hid_key: key,
+            ..Default::default()
+        };
+        let xb_pad = VirtualPad {
+            connected: true,
+            xinput_slot: Some(0),
+            ..Default::default()
+        };
+        let snap_of = |p: VirtualPad| {
+            InputSnapshot {
+                mode: InputMode::Virtual,
+                ..Default::default()
+            }
+            .with_pads(&[p])
+        };
+
+        // P1 DualSense (base = 0) + P2 Xbox (base = 1), Xbox listed first.
+        let mixed = [xbox, ds0];
+        let mixed_gi = |h: u64| if h == xbox { Some(0) } else { Some(-1) };
+        let (p1_ds, p2_xb) = (snap_of(ds_pad(0, 0x1111)), snap_of(xb_pad));
+        let owns = |s: &InputSnapshot,
+                    h: u64,
+                    base: usize,
+                    list: &[u64],
+                    gi: &dyn Fn(u64) -> Option<i32>| {
+            steam_input_owns_handle(s, h, gi(h), base, gi, || std::borrow::Cow::Borrowed(list))
+        };
+        assert!(owns(&p1_ds, ds0, 0, &mixed, &mixed_gi));
+        assert!(!owns(&p1_ds, xbox, 0, &mixed, &mixed_gi));
+        assert!(!owns(&p2_xb, ds0, 1, &mixed, &mixed_gi));
+        assert!(owns(&p2_xb, xbox, 1, &mixed, &mixed_gi));
+
+        // P1 Xbox (base = 0) + P2 DualSense (base = 1): ordinal 0, not index 1.
+        let (p1_xb, p2_ds) = (snap_of(xb_pad), snap_of(ds_pad(0, 0x2222)));
+        assert!(owns(&p1_xb, xbox, 0, &mixed, &mixed_gi));
+        assert!(!owns(&p1_xb, ds0, 0, &mixed, &mixed_gi));
+        assert!(!owns(&p2_ds, xbox, 1, &mixed, &mixed_gi));
+        assert!(owns(&p2_ds, ds0, 1, &mixed, &mixed_gi));
+
+        // P1 DualSense #0 (base = 0) + P2 DualSense #1 (base = 1).
+        let dual = [ds0, ds1];
+        let dual_gi = |_: u64| Some(-1);
+        let (p1_ds0, p2_ds1) = (snap_of(ds_pad(0, 0x1111)), snap_of(ds_pad(1, 0x2222)));
+        assert!(owns(&p1_ds0, ds0, 0, &dual, &dual_gi));
+        assert!(!owns(&p1_ds0, ds1, 0, &dual, &dual_gi));
+        assert!(!owns(&p2_ds1, ds0, 1, &dual, &dual_gi));
+        assert!(owns(&p2_ds1, ds1, 1, &dual, &dual_gi));
     }
 }

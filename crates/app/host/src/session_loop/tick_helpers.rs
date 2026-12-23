@@ -215,18 +215,26 @@ impl SessionHost {
         }
     }
 
-    pub(super) fn publish_tick_input(&mut self, front: bool) {
-        self.scratch.open.clear();
-        for i in 0..self.overlay.panes.len() {
-            self.scratch.open.push(self.pane_blocked_by_ui(i));
-        }
+    /// Which copies' controllers are held at rest (`scratch.pads_held`). A copy alone in its
+    /// session is told it keeps the focus, so it would go on reading them behind another
+    /// window, another copy's session included; split screen's players do play on.
+    pub(super) fn fill_pads_held(&mut self) {
+        let away = self.shell.ui.single_copy() && !self.in_front();
         self.scratch.pads_held.clear();
         self.scratch.pads_held.extend(
             self.overlay
                 .panes
                 .iter()
-                .map(|p| !p.visible && p.nav.pads_held.is_some()),
+                .map(|p| away || (!p.visible && p.nav.pads_held.is_some())),
         );
+    }
+
+    pub(super) fn publish_tick_input(&mut self, front: bool) {
+        self.scratch.open.clear();
+        for i in 0..self.overlay.panes.len() {
+            self.scratch.open.push(self.pane_blocked_by_ui(i));
+        }
+        self.fill_pads_held();
         let focus = self.compositor.as_ref().map(|_| *self.focus).filter(|_| {
             front && !*self.input.routing.kbm_off && !self.pane_blocked_by_ui(*self.focus)
         });

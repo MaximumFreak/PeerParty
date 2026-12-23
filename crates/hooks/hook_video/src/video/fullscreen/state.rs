@@ -33,6 +33,8 @@ pub(super) struct FullscreenAtomics {
     pub(super) told_alt: AtomicBool,
     /// Logged once that a composition swap chain was rejected in a pane.
     pub(super) told_composition: AtomicBool,
+    /// A composition swap chain was refused, and the game has made no other kind since.
+    pub(super) composition_refused: AtomicBool,
 }
 
 impl FullscreenAtomics {
@@ -46,6 +48,7 @@ impl FullscreenAtomics {
             told: AtomicBool::new(false),
             told_alt: AtomicBool::new(false),
             told_composition: AtomicBool::new(false),
+            composition_refused: AtomicBool::new(false),
         }
     }
 }
@@ -111,6 +114,9 @@ impl FullscreenState {
         self.atomics.told_alt.store(false, Ordering::Relaxed);
         self.atomics
             .told_composition
+            .store(false, Ordering::Relaxed);
+        self.atomics
+            .composition_refused
             .store(false, Ordering::Relaxed);
     }
 }

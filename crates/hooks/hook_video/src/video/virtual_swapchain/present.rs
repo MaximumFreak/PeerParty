@@ -148,7 +148,7 @@ fn present_d3d11(
             let renderer = overlay.get_or_insert_with(|| d3d11::Renderer::new(device_raw));
             if let Some(r) = renderer.as_mut() {
                 if ring.overlay_rtvs[pub_slot].is_none() {
-                    ring.overlay_rtvs[pub_slot] = r.rtv_for_tex(tex);
+                    ring.overlay_rtvs[pub_slot] = r.rtv_for_tex_format(tex, ring.format);
                 }
                 if let Some(rtv) = ring.overlay_rtvs[pub_slot].as_ref() {
                     r.hdr10 = hdr10;

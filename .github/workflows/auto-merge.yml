@@ -13,6 +13,7 @@ jobs:
   auto-merge:
     name: Enable Auto-Merge
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.user.login == 'MaximumFreak' &&
@@ -38,6 +39,7 @@ jobs:
   close-linked-issues:
     name: Close Linked Issues for Merged PRs
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     permissions:
       issues: write

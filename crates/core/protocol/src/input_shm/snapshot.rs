@@ -56,6 +56,10 @@ pub struct VirtualPad {
     pub packet_number: u32,
     /// The real XInput slot this controller is (system-wide), when it is one.
     pub xinput_slot: Option<u8>,
+    /// Session-wide 0-based ordinal among connected non-XInput pads (`xinput_slot.is_none()`),
+    /// used by Steam Input handle matching so XInput pads or split-screen seat numbers never
+    /// shift the filtered non-XInput handle list index.
+    pub non_xinput_slot: Option<u8>,
     /// Its HID device's key (`hid_key`), 0 when it isn't one or can't be told apart.
     pub hid_key: u64,
     /// Stable `Windows.Gaming.Input` device identifier (`wgi_stable_id`, 0 when none).

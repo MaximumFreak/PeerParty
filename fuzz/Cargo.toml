@@ -16,6 +16,9 @@ retour = { path = "../vendor/retour" }
 [dependencies]
 libfuzzer-sys = "0.4"
 peerparty_core = { path = "../crates/core/core", features = ["test-util"] }
+peerparty_protocol = { path = "../crates/core/protocol" }
+peerparty_vk_proto = { path = "../crates/core/vk_proto" }
+peerparty_hook_rt = { path = "../crates/hooks/hook_rt" }
 peerparty_hook_blaze = { path = "../crates/hooks/hook_blaze" }
 peerparty_hook_photon = { path = "../crates/hooks/hook_photon", features = ["test-util"] }
 
@@ -36,6 +39,27 @@ bench = false
 [[bin]]
 name = "blaze_tdf"
 path = "fuzz_targets/blaze_tdf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vk_dmabuf"
+path = "fuzz_targets/vk_dmabuf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "protocol_wire"
+path = "fuzz_targets/protocol_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hook_rt_ws"
+path = "fuzz_targets/hook_rt_ws.rs"
 test = false
 doc = false
 bench = false

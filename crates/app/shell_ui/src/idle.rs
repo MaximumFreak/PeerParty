@@ -203,7 +203,7 @@ impl<S> ShellUi<S> {
     /// mode's tab set (`IDLE` in Idle mode, `ALL` in Session mode). Returns `true` if the
     /// tab changed.
     pub fn cycle_tab(&mut self, delta: i32, focus_panel: bool) -> bool {
-        let tabs = ShellTab::tabs_for(self.mode);
+        let tabs = self.tabs();
         if let Some(&next) = nav::cycle_slice(tabs, &self.tab, delta)
             && next != self.tab
         {

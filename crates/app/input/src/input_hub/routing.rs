@@ -480,8 +480,24 @@ pub fn reading_pad(r: &pad::Reading, packet: u32) -> VirtualPad {
         thumb_ry: i16_at(10),
         packet_number: packet,
         xinput_slot: u8::try_from(slot).ok(),
+        non_xinput_slot: None,
         hid_key: r.hid_key,
         wgi_id: r.wgi_id,
+    }
+}
+
+/// Assigns session-wide 0-based ordinals (`non_xinput_slot`) to connected pads without an
+/// `xinput_slot`, so Steam Input can index its filtered non-XInput handle list reliably
+/// across solo and split-screen modes even when XInput pads are also plugged in.
+pub fn assign_non_xinput_slots(pads: &mut [VirtualPad]) {
+    let mut next = 0u8;
+    for p in pads {
+        if p.connected && p.xinput_slot.is_none() {
+            p.non_xinput_slot = Some(next);
+            next = next.saturating_add(1);
+        } else {
+            p.non_xinput_slot = None;
+        }
     }
 }
 
@@ -499,6 +515,7 @@ pub fn virtual_pad(state: &pad::State, packet: u32) -> VirtualPad {
         thumb_ry: thumb(state.ry),
         packet_number: packet,
         xinput_slot: None,
+        non_xinput_slot: None,
         hid_key: 0,
         wgi_id: 0,
     }

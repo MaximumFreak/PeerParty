@@ -150,6 +150,15 @@ impl SessionHost {
         );
     }
 
+    /// One copy on screen: the shell, its keys and the overlay drop what only makes
+    /// sense with several panes.
+    pub(crate) fn set_single_copy(&mut self, single: bool) {
+        self.shell.ui.set_single_copy(single);
+        for pane in &mut self.overlay.panes {
+            pane.overlay.single_copy = single;
+        }
+    }
+
     pub(crate) fn open_layout_studio(&mut self) {
         session_shell::open_layout_studio(self);
     }

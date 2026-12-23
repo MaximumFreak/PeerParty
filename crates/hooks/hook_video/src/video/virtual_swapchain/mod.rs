@@ -11,6 +11,7 @@
 
 mod com;
 mod d3d11_ring;
+mod d3d11_views;
 mod d3d12_ring;
 mod policy;
 #[cfg(test)]
@@ -636,6 +637,8 @@ pub(super) unsafe fn try_create_for_hwnd(
             )
         } else {
             let d11_dev = query_d3d11_device(&input_ref)?;
+            // Install view-creation hooks outside all locks before allocating `_TYPELESS` backbuffers.
+            d3d11_views::install(&d11_dev);
             let ring = SharedD3d11Ring::new(
                 &d11_dev,
                 w,

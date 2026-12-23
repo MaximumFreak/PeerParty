@@ -21,6 +21,12 @@ pub type PendingSpawner = Box<
     ) -> Result<SessionLaunch, SessionSpawnError>,
 >;
 
+/// Whether controller seats are opened ahead of a first press: always with several
+/// players, and for one alone only when it has several ports to seat them in.
+pub(super) fn seats_held_open(players: usize, profiles: &[InstanceInputs]) -> bool {
+    players > 1 || profiles.iter().any(|p| p.pads.len() > 1)
+}
+
 /// Pre-launch scanned controller hub and seat layout built before starting copy 0,
 /// so every pre-created `InputBlock` carries its real pre-seated pad (including its
 /// correlated `&IG_` `hid_key`) or cloaked standby anchor before instruction 0.
@@ -130,7 +136,7 @@ impl PrewarmedInput {
             let pads = input.pads();
             pads.set_pins(pins);
             pads.set_explicit_pads(explicit);
-            if profiles.len() > 1 {
+            if seats_held_open(profiles.len(), &profiles) {
                 pads.set_open(open);
             }
             pads.scan_initial(Duration::from_millis(300));
@@ -341,6 +347,8 @@ pub fn run_session(
         host.input.hub = pre.input;
     }
     host.lifecycle.stagger.total_count.set(total);
+    // Linux keeps its panes' controls as they are.
+    host.set_single_copy(cfg!(windows) && total == 1);
     host.input.routing.kbm_player.resize(total, false);
     host.lifecycle.pixels = look.pixels;
     host.perf.sync_frames.set(look.sync);
@@ -392,7 +400,8 @@ pub fn run_session(
     // boot-pre-seated controllers before the game finishes its startup enumeration.
     host.poll_pads();
     let open = vec![false; host.instances.len()];
-    let pads_held = vec![false; host.instances.len()];
+    let initial_held = host.shell.ui.single_copy() && !host.in_front();
+    let pads_held = vec![initial_held; host.instances.len()];
     let virtual_cursors = host.multi_mouse_active();
     let focus_pane = host.focus_pane_projection(None, false);
     let pane_hwnds = host.pane_compositor_hwnds();

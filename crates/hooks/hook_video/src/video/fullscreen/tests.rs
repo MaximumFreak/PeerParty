@@ -1,4 +1,5 @@
 use std::sync::Mutex;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::video::com;
@@ -6,7 +7,7 @@ use crate::video::com;
 use super::fit::{RESIZE_SETTLE, STRETCH_SETTLE};
 use super::output::{OUTPUT_HOOKS, OutputDesc, closest_in_pane, install_dxgi_output};
 use super::state::STATE;
-use super::swapchain::{ALLOW_MODE_SWITCH, finish_create};
+use super::swapchain::{ALLOW_MODE_SWITCH, finish_create, made_swap};
 use super::*;
 
 /// Serializes unit tests that mutate process-global `STATE`.
@@ -865,9 +866,36 @@ fn dxgi_output_hooks_install_on_real_adapter() {
 #[test]
 fn composition_swapchain_rejected_only_in_pane() {
     assert_eq!(
-        swapchain::reject_composition_swapchain(true),
+        swapchain::reject_composition_swapchain(true, false),
         Some(swapchain::DXGI_ERROR_UNSUPPORTED)
     );
     assert_eq!(swapchain::DXGI_ERROR_UNSUPPORTED, 0x887A_0004_u32 as i32);
-    assert_eq!(swapchain::reject_composition_swapchain(false), None);
+    assert_eq!(swapchain::reject_composition_swapchain(false, false), None);
+    // Asked for again with no other swap chain made: the game has no fallback.
+    assert_eq!(swapchain::reject_composition_swapchain(true, true), None);
+}
+
+#[test]
+fn finish_create_resets_composition_refused_but_made_swap_does_not() {
+    let _guard = FullscreenTestGuard::new();
+    let swap = 0x5555_7890usize;
+    STATE
+        .atomics
+        .composition_refused
+        .store(true, Ordering::Release);
+
+    made_swap(swap, 0);
+    assert!(
+        STATE.atomics.composition_refused.load(Ordering::Acquire),
+        "made_swap must not clear composition_refused"
+    );
+
+    finish_create(swap, 0, false, None);
+    assert!(
+        !STATE.atomics.composition_refused.load(Ordering::Acquire),
+        "finish_create must clear composition_refused"
+    );
+
+    STATE.reset();
+    assert!(!STATE.atomics.composition_refused.load(Ordering::Acquire));
 }

@@ -432,6 +432,8 @@ pub struct Overlay {
     /// True in composited sessions so players on non-main or shared monitors have a
     /// 1-press escape hatch to the full Unified Shell (`ShellUi`).
     pub can_open_full_menu: bool,
+    /// The session shows one copy, so the full menu has no Layout tab.
+    pub single_copy: bool,
     /// Optional monitor badge (e.g. `"M2"`) when running across multiple monitors.
     pub monitor_label: Option<String>,
 }
@@ -497,6 +499,7 @@ impl Overlay {
             fps: None,
             frame_ms: None,
             can_open_full_menu: false,
+            single_copy: false,
             monitor_label: None,
         }
     }
