@@ -544,7 +544,7 @@ fn read(dir: &Path, r: Resource) -> Result<Option<Json>, HarvestError> {
     };
     Json::parse(text.trim_start_matches('\u{feff}'))
         .map(Some)
-        .ok_or_else(|| HarvestError::Config(config::ConfigError::InvalidJson))
+        .ok_or(HarvestError::Config(config::ConfigError::InvalidJson))
 }
 
 /// The title data the stand-in serves.
