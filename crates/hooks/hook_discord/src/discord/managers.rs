@@ -35,7 +35,7 @@ pub(super) use super::state::{
     LobbyManagerObj, LobbyMemberTransactionObj, LobbySearchQueryObj, LobbyTransactionObj,
     LocalLobby, MetaOp, NS, NetworkManagerObj, OVERLAY_VISIBLE, OverlayManagerObj, PendingJoin,
     PendingSearch, RelationshipManagerObj, SOCK_LOBBY_CHAT, SOCK_LOBBY_NET, SOCK_NET, SearchFilter,
-    SearchSort, StorageManagerObj, StoreManagerObj, UserManagerObj, VoiceManagerObj,
+    SearchSort, State, StorageManagerObj, StoreManagerObj, UserManagerObj, VoiceManagerObj,
     clear_active_state_if, copy_cstr_out, discord_lobby_id, generate_lobby_id,
     generate_lobby_secret, lan, lobby_matches_filters, lock_sdk, make_user, my_network_peer_id,
     my_user_id, my_username, parse_activity_secret, peer_from_route, peer_of_user, read_cstr,

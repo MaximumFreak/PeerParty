@@ -10,10 +10,11 @@ use super::cstr;
 use crate::discord::abi::{
     DISCORD_LOBBY_TYPE_PUBLIC, DISCORD_RESULT_INVALID_PAYLOAD, DISCORD_RESULT_NOT_FOUND,
     DISCORD_RESULT_OK, DISCORD_VERSION_3, DiscordCreateParams, DiscordFileStat, DiscordLobby,
-    DiscordLobbyId, DiscordUser, IDiscordCore, IDiscordLobbyEvents, IDiscordUserEvents,
+    DiscordLobbyId, DiscordUser, IDiscordCore, IDiscordLobbyEvents, IDiscordOverlayEvents,
+    IDiscordUserEvents,
 };
 use crate::discord::state::{CoreObject, State, lock_sdk};
-use crate::discord::{create_core, handle_lan_event};
+use crate::discord::{create_core, handle_lan_event, overlay_changed};
 
 #[test]
 fn event_tables_are_read_live_after_create() {
@@ -86,6 +87,49 @@ fn event_table_clear_after_create_is_observed_live() {
     unsafe {
         assert_eq!(((*core).run_callbacks)(core), DISCORD_RESULT_OK);
         assert!(!USER_FIRED.load(Ordering::SeqCst));
+        ((*core).destroy)(core);
+    }
+}
+
+#[test]
+fn overlay_toggle_reads_event_table_on_run_callbacks() {
+    let _g = crate::test_guard();
+    static TOGGLE_FIRED: AtomicBool = AtomicBool::new(false);
+    unsafe extern "C" fn on_toggle(_: *mut c_void, _locked: bool) {
+        TOGGLE_FIRED.store(true, Ordering::SeqCst);
+    }
+    TOGGLE_FIRED.store(false, Ordering::SeqCst);
+
+    let mut ov_ev = IDiscordOverlayEvents { on_toggle: None };
+    let mut params = DiscordCreateParams {
+        client_id: 779,
+        overlay_events: &mut ov_ev,
+        ..Default::default()
+    };
+    let mut core: *mut IDiscordCore = std::ptr::null_mut();
+    assert_eq!(
+        // SAFETY: `params` and `core` are valid stack locals.
+        unsafe { create_core(DISCORD_VERSION_3, &mut params, &mut core) },
+        DISCORD_RESULT_OK
+    );
+
+    // Queue toggle before the callback slot is populated; run_callbacks must observe it.
+    overlay_changed(true);
+    // SAFETY: `ov_ev.on_toggle` is a valid mutable stack field.
+    unsafe { std::ptr::write_volatile(&mut ov_ev.on_toggle, Some(on_toggle)) };
+
+    // SAFETY: `core` was initialized by `create_core` and is destroyed at the end of this block.
+    unsafe {
+        assert_eq!(((*core).run_callbacks)(core), DISCORD_RESULT_OK);
+        assert!(TOGGLE_FIRED.load(Ordering::SeqCst));
+
+        // Clearing the slot after overlay_changed must prevent invoking the stale pointer.
+        TOGGLE_FIRED.store(false, Ordering::SeqCst);
+        overlay_changed(false);
+        std::ptr::write_volatile(&mut ov_ev.on_toggle, None);
+        assert_eq!(((*core).run_callbacks)(core), DISCORD_RESULT_OK);
+        assert!(!TOGGLE_FIRED.load(Ordering::SeqCst));
+
         ((*core).destroy)(core);
     }
 }

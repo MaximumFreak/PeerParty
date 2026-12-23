@@ -659,7 +659,7 @@ impl State {
         self.queue.push_back(Box::new(f));
     }
 
-    fn read_events<T: Copy>(ptr: usize) -> Option<T> {
+    pub(crate) fn read_events<T: Copy>(ptr: usize) -> Option<T> {
         if ptr == 0 || !crate::sys::read::readable(ptr, std::mem::size_of::<T>()) {
             return None;
         }
@@ -668,34 +668,28 @@ impl State {
         Some(unsafe { std::ptr::read_unaligned(ptr as *const T) })
     }
 
+    pub(crate) fn resolve_events<T: Copy>(cached: Option<T>, ptr: usize) -> Option<T> {
+        cached.or_else(|| Self::read_events(ptr))
+    }
+
     pub fn user_events(&self) -> Option<IDiscordUserEvents> {
-        self.user_events
-            .or_else(|| Self::read_events(self.user_events_ptr))
+        Self::resolve_events(self.user_events, self.user_events_ptr)
     }
 
     pub fn activity_events(&self) -> Option<IDiscordActivityEvents> {
-        self.activity_events
-            .or_else(|| Self::read_events(self.activity_events_ptr))
+        Self::resolve_events(self.activity_events, self.activity_events_ptr)
     }
 
     pub fn relationship_events(&self) -> Option<IDiscordRelationshipEvents> {
-        self.relationship_events
-            .or_else(|| Self::read_events(self.relationship_events_ptr))
+        Self::resolve_events(self.relationship_events, self.relationship_events_ptr)
     }
 
     pub fn lobby_events(&self) -> Option<IDiscordLobbyEvents> {
-        self.lobby_events
-            .or_else(|| Self::read_events(self.lobby_events_ptr))
+        Self::resolve_events(self.lobby_events, self.lobby_events_ptr)
     }
 
     pub fn network_events(&self) -> Option<IDiscordNetworkEvents> {
-        self.network_events
-            .or_else(|| Self::read_events(self.network_events_ptr))
-    }
-
-    pub fn overlay_events(&self) -> Option<IDiscordOverlayEvents> {
-        self.overlay_events
-            .or_else(|| Self::read_events(self.overlay_events_ptr))
+        Self::resolve_events(self.network_events, self.network_events_ptr)
     }
 
     pub fn publish_presence(&self) {

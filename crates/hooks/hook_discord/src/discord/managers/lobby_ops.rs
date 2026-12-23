@@ -240,7 +240,8 @@ ffi_fn! {
             return;
         };
         let members = local.members.clone();
-        let events = st.lobby_events();
+        let events_cached = st.lobby_events;
+        let events_ptr = st.lobby_events_ptr;
         let event_data = st.event_data;
         let me = my_user_id();
 
@@ -260,7 +261,9 @@ ffi_fn! {
         // Echo to self as Discord Game SDK does for lobby messages.
         st.push_cb(move || {
             invoke_result(callback, cb_data, DISCORD_RESULT_OK);
-            if let Some(on_msg) = events.and_then(|e| e.on_lobby_message) {
+            if let Some(on_msg) =
+                State::resolve_events(events_cached, events_ptr).and_then(|e| e.on_lobby_message)
+            {
                 let mut buf = payload;
                 // SAFETY: `buf` lives for the duration of the callback call.
                 unsafe {

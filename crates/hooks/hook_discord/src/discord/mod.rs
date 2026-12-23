@@ -99,9 +99,10 @@ ffi_fn! {
 ///
 /// # Safety
 ///
-/// When non-null, `params` must point to a valid `DiscordCreateParams` (and any non-null
-/// event-table pointers inside it must be readable for their respective `IDiscord*Events`
-/// structs), and `result` must be writable and properly aligned for `*mut IDiscordCore`.
+/// When non-null, `params` must point to a valid `DiscordCreateParams`, any non-null
+/// event-table pointers inside it are stored and read lazily until the returned
+/// `IDiscordCore` is destroyed (so they must remain valid for that lifetime), and `result`
+/// must be writable and properly aligned for `*mut IDiscordCore`.
 pub(crate) unsafe fn create_core(
     version: DiscordVersion,
     params: *mut DiscordCreateParams,
@@ -730,13 +731,18 @@ pub fn overlay_changed(visible: bool) {
         return;
     };
     let mut st = lock_sdk(&state, "discord.overlay");
-    let Some(events) = st.overlay_events() else {
+    let ov_cached = st.overlay_events;
+    let ov_ptr = st.overlay_events_ptr;
+    if ov_cached.is_none() && ov_ptr == 0 {
         return;
-    };
+    }
     let event_data = st.event_data;
     let locked = !visible;
     st.push_cb(move || {
-        if let Some(on_toggle) = events.on_toggle {
+        // Resolve on the game thread in `run_callbacks` rather than on the overlay thread
+        // to avoid racing with post-`DiscordCreate` writes or clears to the caller's table.
+        if let Some(on_toggle) = State::resolve_events(ov_cached, ov_ptr).and_then(|e| e.on_toggle)
+        {
             // SAFETY: Callback pointer and `event_data` come from the game's create params.
             unsafe { on_toggle(event_data as *mut c_void, locked) };
         }
