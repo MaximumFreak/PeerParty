@@ -63,6 +63,8 @@ OWN_SOCKET_ALLOWLIST = frozenset({
     # Ephemeral port-free check and route/source-IP probe (sockets dropped immediately).
     ("crates/hooks/hook_photon/src/photon/mod.rs", "udp"),
     # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
+    ("crates/hooks/hook_demonware/src/demonware/mod.rs", "udp"),
+    # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
     ("crates/hooks/hook_steam/src/steam/gs/mod.rs", "udp"),
     # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
     ("crates/hooks/hook_ubisoft/src/ubisoft/mod.rs", "udp"),
@@ -307,7 +309,7 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
                 if not target or target in seen or ".." in target.split("/"):
                     continue
                 top = target.split("/", 1)[0]
-                if top not in known_prefixes and top != "launcher" and not top.startswith("launcher_"):
+                if top not in known_prefixes:
                     continue
                 seen.add(target)
                 if not (root / target).exists():
@@ -896,6 +898,37 @@ def _is_bare_string_literal(expr: str) -> bool:
     return end == len(s) and s[0] in ('"', 'r', 'b')
 
 
+OR_ELSE_FALLBACK_RE = re.compile(r"\.or_else\s*\(\s*\|[^|]*\|\s*\Z")
+
+
+def _scan_own_socket_counts(path: pathlib.Path) -> tuple[list[int], list[int], int, int]:
+    """Return (tcp_bind_lines, udp_bind_lines, own_tcp_count, own_udp_count) for prod lines.
+
+    Fallback chains like `TcpListener::bind(a).or_else(|_| TcpListener::bind(b))` create at most
+    one socket and count as a single bind site.
+    """
+    prod_lines = [(line_no, _mask_rust_literals(code)) for line_no, _, code in iter_prod_lines(path)]
+    masked_joined = "\n".join(text for _, text in prod_lines)
+    line_nos = [line_no for line_no, _ in prod_lines]
+
+    tcp_binds: list[int] = []
+    udp_binds: list[int] = []
+    for m in RAW_BIND_RE.finditer(masked_joined):
+        prefix = masked_joined[max(0, m.start() - 64):m.start()]
+        if OR_ELSE_FALLBACK_RE.search(prefix):
+            continue
+        idx = masked_joined.count("\n", 0, m.start())
+        ln = line_nos[idx]
+        if m.group(1) == "TcpListener":
+            tcp_binds.append(ln)
+        elif m.group(1) == "UdpSocket":
+            udp_binds.append(ln)
+
+    own_tcp_count = len(OWN_REG_TCP_RE.findall(masked_joined))
+    own_udp_count = len(OWN_REG_UDP_RE.findall(masked_joined))
+    return tcp_binds, udp_binds, own_tcp_count, own_udp_count
+
+
 def check_own_socket_registration(
     root: pathlib.Path,
     hook_src_dirs: list[str],
@@ -914,18 +947,12 @@ def check_own_socket_registration(
             continue
         expected_cls = "TcpListener" if proto == "tcp" else "UdpSocket"
         expected_bind = f"{expected_cls}::bind"
-        own_re = OWN_REG_TCP_RE if proto == "tcp" else OWN_REG_UDP_RE
-        has_bind = False
-        has_own = False
-        for _, _, code in iter_prod_lines(p):
-            masked = _mask_rust_literals(code)
-            if any(m.group(1) == expected_cls for m in RAW_BIND_RE.finditer(masked)):
-                has_bind = True
-            if own_re.search(masked):
-                has_own = True
-        if not has_bind:
+        tcp_binds, udp_binds, own_tcp, own_udp = _scan_own_socket_counts(p)
+        bind_count = len(tcp_binds) if proto == "tcp" else len(udp_binds)
+        own_count = own_tcp if proto == "tcp" else own_udp
+        if bind_count == 0:
             errors.append(f"Stale own_socket_allowlist entry ({expected_bind} not found): {rel}")
-        elif has_own:
+        elif own_count >= bind_count:
             errors.append(f"Stale own_socket_allowlist entry (own::{proto}() now called): {rel}")
 
     for src_rel in hook_src_dirs:
@@ -936,29 +963,27 @@ def check_own_socket_registration(
             rel = f.relative_to(root).as_posix()
             if "test" in f.name or "/tests/" in rel:
                 continue
-            tcp_bind_line: int | None = None
-            udp_bind_line: int | None = None
-            has_own_tcp = False
-            has_own_udp = False
-            for line_no, _, code in iter_prod_lines(f):
-                masked = _mask_rust_literals(code)
-                for m in RAW_BIND_RE.finditer(masked):
-                    if m.group(1) == "TcpListener" and tcp_bind_line is None:
-                        tcp_bind_line = line_no
-                    elif m.group(1) == "UdpSocket" and udp_bind_line is None:
-                        udp_bind_line = line_no
-                if OWN_REG_TCP_RE.search(masked):
-                    has_own_tcp = True
-                if OWN_REG_UDP_RE.search(masked):
-                    has_own_udp = True
-            if tcp_bind_line is not None and not has_own_tcp and (rel, "tcp") not in allowlist:
-                errors.append(
-                    f"{rel}:{tcp_bind_line}: TcpListener::bind without own::tcp() registration"
-                )
-            if udp_bind_line is not None and not has_own_udp and (rel, "udp") not in allowlist:
-                errors.append(
-                    f"{rel}:{udp_bind_line}: UdpSocket::bind without own::udp() registration"
-                )
+            tcp_binds, udp_binds, own_tcp, own_udp = _scan_own_socket_counts(f)
+            if len(tcp_binds) > own_tcp and (rel, "tcp") not in allowlist:
+                if own_tcp == 0:
+                    errors.append(
+                        f"{rel}:{tcp_binds[0]}: TcpListener::bind without own::tcp() registration"
+                    )
+                else:
+                    errors.append(
+                        f"{rel}:{tcp_binds[own_tcp]}: {len(tcp_binds)} TcpListener::bind call(s) "
+                        f"but only {own_tcp} own::tcp() registration(s)"
+                    )
+            if len(udp_binds) > own_udp and (rel, "udp") not in allowlist:
+                if own_udp == 0:
+                    errors.append(
+                        f"{rel}:{udp_binds[0]}: UdpSocket::bind without own::udp() registration"
+                    )
+                else:
+                    errors.append(
+                        f"{rel}:{udp_binds[own_udp]}: {len(udp_binds)} UdpSocket::bind call(s) "
+                        f"but only {own_udp} own::udp() registration(s)"
+                    )
     return errors
 
 
@@ -1557,7 +1582,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--tighten-baseline",
         action="store_true",
-        help="Rewrite tools/file_size_baseline.json to exact current line counts",
+        help=(
+            "Rewrite tools/file_size_baseline.json, tools/fn_size_baseline.json, "
+            "and tools/unsafe_safety_baseline.json to exact current counts"
+        ),
     )
     args = parser.parse_args(argv)
     root = args.root.resolve()

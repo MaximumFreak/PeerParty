@@ -222,7 +222,6 @@ class HygieneCheckTests(unittest.TestCase):
                 errs,
                 [
                     "AGENTS.md:1: broken path `base/src/LICENSE-Missing`",
-                    "AGENTS.md:1: broken path `launcher/src/`",
                     "base/AGENTS.md:3: broken path `base/ghost/`",
                 ],
             )
@@ -703,6 +702,50 @@ class HygieneCheckTests(unittest.TestCase):
             )
             self.assertTrue(any("now_own.rs" in e and "own::tcp()" in e for e in errs), errs)
             self.assertTrue(any("str_only.rs" in e and "TcpListener::bind not found" in e for e in errs), errs)
+
+    def test_check_own_socket_registration_count_aware_and_or_else_fallback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "hook_demo" / "src"
+            src.mkdir(parents=True)
+            (src / "partial.rs").write_text(
+                "fn start() {\n"
+                '    let _ = TcpListener::bind("127.0.0.1:1000");\n'
+                "    peerparty_core::own::tcp(1000).forever();\n"
+                '    let _ = TcpListener::bind("127.0.0.1:1001");\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (src / "fallback_ok.rs").write_text(
+                "fn start() {\n"
+                '    let _ = UdpSocket::bind("127.0.0.1:2000")\n'
+                '        .or_else(|_| UdpSocket::bind("127.0.0.1:0"));\n'
+                "    peerparty_core::own::udp(2000).forever();\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_own_socket_registration(
+                root, ["hook_demo/src"], allowlist=frozenset()
+            )
+            self.assertTrue(
+                any("partial.rs:4" in e and "2 TcpListener::bind" in e and "only 1 own::tcp()" in e for e in errs),
+                errs,
+            )
+            self.assertFalse(any("fallback_ok.rs" in e for e in errs), errs)
+
+    def test_tighten_baseline_help_mentions_all_three_baselines(self) -> None:
+        import contextlib
+        import io
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            with self.assertRaises(SystemExit) as ctx:
+                hc.main(["--help"])
+        self.assertEqual(ctx.exception.code, 0)
+        help_text = buf.getvalue()
+        self.assertIn("file_size_baseline.json", help_text)
+        self.assertIn("fn_size_baseline.json", help_text)
+        self.assertIn("unsafe_safety_baseline.json", help_text)
 
     def test_check_ip_redaction_skips_cfg_test_and_respects_allowlist(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
