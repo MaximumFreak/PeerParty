@@ -147,6 +147,7 @@ def build_plan(
     has_cargo_machete: bool = False,
     skip_deny: bool = False,
     skip_machete: bool = False,
+    as_json: bool = False,
     python_exe: str = sys.executable,
 ) -> tuple[dict[str, object], list[Step], list[str]]:
     """Build the ordered CI-parity verification step list without executing anything."""
@@ -164,8 +165,13 @@ def build_plan(
     linux_pkgs: list[str] = list(plan["linux_pkgs"])  # type: ignore[arg-type]
 
     cargo_env = _cargo_env()
+    hygiene_cmd = (
+        (python_exe, "tools/hygiene_check.py", "--json")
+        if as_json
+        else (python_exe, "tools/hygiene_check.py")
+    )
     steps: list[Step] = [
-        Step("hygiene", (python_exe, "tools/hygiene_check.py")),
+        Step("hygiene", hygiene_cmd),
         Step(
             "tools-tests",
             (python_exe, "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py", "-v"),
@@ -211,7 +217,7 @@ def build_plan(
     is_windows = platform_name.startswith("win")
     is_linux = platform_name.startswith("linux")
     test_runner = (
-        ("cargo", "nextest", "run", "--locked")
+        ("cargo", "nextest", "run", "--profile", "ci", "--locked")
         if has_nextest
         else ("cargo", "test", "--locked")
     )
@@ -466,6 +472,20 @@ def _format_cmd(cmd: tuple[str, ...]) -> str:
     return " ".join(parts)
 
 
+def _extract_hygiene_violations(stdout: str) -> list[dict[str, object]] | None:
+    """Parse structured `{ok, violations}` JSON emitted by `hygiene_check.py --json`."""
+    raw = (stdout or "").strip()
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(data, dict) and isinstance(data.get("violations"), list):
+        return data["violations"]
+    return None
+
+
 def run_steps(
     steps: list[Step],
     *,
@@ -473,6 +493,7 @@ def run_steps(
     warnings: list[str],
     platform_name: str,
     as_json: bool,
+    keep_going: bool = False,
 ) -> int:
     """Execute verification steps, emitting structured JSON when `as_json` is True."""
     if not as_json:
@@ -498,27 +519,35 @@ def run_steps(
                 text=True,
                 errors="replace",
             )
-            tail = "" if res.returncode == 0 else "\n".join((res.stdout or "").splitlines()[-40:])
+            violations = _extract_hygiene_violations(res.stdout or "") if s.name == "hygiene" else None
+            if res.returncode == 0 or violations is not None:
+                tail = ""
+            else:
+                tail = "\n".join((res.stdout or "").splitlines()[-40:])
         else:
             res = subprocess.run(s.cmd, cwd=root, env=env)
             tail = ""
+            violations = None
         dt = time.monotonic() - t0
         ok = res.returncode == 0
-        step_results.append(
-            {
-                "name": s.name,
-                "ok": ok,
-                "rc": res.returncode,
-                "duration_s": round(dt, 2),
-                "tail": tail,
-            }
-        )
+        entry: dict[str, object] = {
+            "name": s.name,
+            "ok": ok,
+            "rc": res.returncode,
+            "duration_s": round(dt, 2),
+            "tail": tail,
+        }
+        if violations is not None:
+            entry["violations"] = violations
+        step_results.append(entry)
         if not as_json:
             status = "PASS" if ok else f"FAIL (rc={res.returncode})"
             print(f"<== [{s.name}] {status} in {dt:.1f}s", flush=True)
         if not ok:
-            exit_code = res.returncode or 1
-            break
+            if exit_code == 0:
+                exit_code = res.returncode or 1
+            if not keep_going:
+                break
 
     total = time.monotonic() - t_all
     if as_json:
@@ -537,8 +566,14 @@ def run_steps(
         return exit_code
 
     if exit_code != 0:
-        failed_name = step_results[-1]["name"]
-        print(f"\nverify FAILED at `{failed_name}` after {total:.1f}s")
+        failed_names = [str(r["name"]) for r in step_results if not r["ok"]]
+        if len(failed_names) == 1:
+            print(f"\nverify FAILED at `{failed_names[0]}` after {total:.1f}s")
+        else:
+            print(
+                f"\nverify FAILED ({len(failed_names)} step(s): {', '.join(failed_names)}) "
+                f"after {total:.1f}s"
+            )
         return exit_code
 
     summary = ", ".join(f"{r['name']}={r['duration_s']:.1f}s" for r in step_results)
@@ -608,6 +643,8 @@ def build_wsl_command(
         cmd.append("--skip-tests")
     if args.fix:
         cmd.append("--fix")
+    if args.keep_going:
+        cmd.append("--keep-going")
     if args.as_json:
         cmd.append("--json")
     return cmd
@@ -693,6 +730,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-machete", action="store_true", help="Skip optional cargo-machete check")
     parser.add_argument("--skip-tests", action="store_true", help="Skip Rust test execution")
     parser.add_argument("--fix", action="store_true", help="Auto-format, regenerate architecture map, and tighten baselines before checks")
+    parser.add_argument("--keep-going", action="store_true", help="Run all remaining verification steps even after a failure")
     parser.add_argument("--dry-run", action="store_true", help="Print planned steps without running them")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output (for both --dry-run and real runs)")
     args = parser.parse_args(argv)
@@ -746,6 +784,7 @@ def main(argv: list[str] | None = None) -> int:
         has_cargo_machete=has_cargo_machete,
         skip_deny=args.skip_deny,
         skip_machete=args.skip_machete,
+        as_json=args.as_json,
     )
     if args.fix:
         steps = [*build_fix_steps(no_cargo=args.no_cargo), *steps]
@@ -780,6 +819,7 @@ def main(argv: list[str] | None = None) -> int:
         warnings=warnings,
         platform_name=target_platform,
         as_json=args.as_json,
+        keep_going=args.keep_going,
     )
 
 

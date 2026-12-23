@@ -916,6 +916,99 @@ class HygieneCheckTests(unittest.TestCase):
             )
             self.assertEqual(hc.check_catalog_sync(root), [])
 
+    def test_check_doc_paths_contributing_and_shorthand(self) -> None:
+        self.assertIn("CONTRIBUTING.md", hc.ROOT_DOC_FILES)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "crates" / "hooks" / "hook_steam" / "src").mkdir(parents=True)
+            (root / "crates" / "hooks" / "hook_steam" / "src" / "ok.rs").write_text(
+                "// ok\n", encoding="utf-8"
+            )
+            (root / "crates" / "app" / "rt" / "locales").mkdir(parents=True)
+            (root / "crates" / "app" / "rt" / "locales" / "en.json").write_text(
+                "{}\n", encoding="utf-8"
+            )
+            (root / "CONTRIBUTING.md").write_text(
+                "Valid `hook_steam/`, `hook_steam/src/ok.rs`, and `rt/locales/en.json`.\n"
+                "Broken `hook_steam/src/nope.rs` and `rt/locales/missing.json`.\n",
+                encoding="utf-8",
+            )
+            members = ["crates/hooks/hook_steam", "crates/app/rt"]
+            errs = hc.check_doc_paths(root, members)
+            self.assertEqual(
+                errs,
+                [
+                    "CONTRIBUTING.md:2: broken path `hook_steam/src/nope.rs`",
+                    "CONTRIBUTING.md:2: broken path `rt/locales/missing.json`",
+                ],
+            )
+
+    def test_check_workspace_parity(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            ws_rs = root / "crates" / "app" / "app" / "build_support" / "workspace.rs"
+            ws_rs.parent.mkdir(parents=True)
+            ws_rs.write_text(
+                'const ROOT_WATCH_FILES: &[&str] = &["Cargo.toml", "vendor"];\n',
+                encoding="utf-8",
+            )
+            members = ["crates/app/app", "crates/core/base"]
+            with (
+                mock.patch("workspace_graph.APP_MEMBERS", frozenset({"app"})),
+                mock.patch("workspace_graph.LINUX_ONLY_MEMBERS", frozenset()),
+                mock.patch("workspace_graph.HOOK_ROOT_FILES", ("Cargo.toml",)),
+            ):
+                self.assertEqual(hc.check_workspace_parity(root, members), [])
+
+            with (
+                mock.patch("workspace_graph.APP_MEMBERS", frozenset({"app", "ghost_app"})),
+                mock.patch("workspace_graph.LINUX_ONLY_MEMBERS", frozenset({"app", "ghost_linux"})),
+                mock.patch("workspace_graph.HOOK_ROOT_FILES", ("Cargo.toml", "Cargo.lock")),
+            ):
+                errs = hc.check_workspace_parity(root, members)
+                self.assertTrue(any("stale APP_MEMBERS" in e and "ghost_app" in e for e in errs), errs)
+                self.assertTrue(any("stale LINUX_ONLY_MEMBERS" in e and "ghost_linux" in e for e in errs), errs)
+                self.assertTrue(any("overlap" in e and "app" in e for e in errs), errs)
+                self.assertTrue(any("ROOT_WATCH_FILES" in e and "Cargo.lock" in e for e in errs), errs)
+
+    def test_check_repo_collect_all_and_json_mode(self) -> None:
+        import contextlib
+        import io
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/core/demo"]\n', encoding="utf-8"
+            )
+            (root / "crates" / "core" / "demo" / "src").mkdir(parents=True)
+            (root / "crates" / "core" / "demo" / "Cargo.toml").write_text(
+                '[package]\nname = "demo"\nlicense = "MIT"\n', encoding="utf-8"
+            )
+            (root / "crates" / "core" / "demo" / "src" / "lib.rs").write_text(
+                "#![forbid(unsafe_code)]\npub fn f() {}\n", encoding="utf-8"
+            )
+            (root / "CONTRIBUTING.md").write_text(
+                "Bad `crates/core/demo/src/missing.rs`.\n", encoding="utf-8"
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                violations = hc.check_repo(root, check_git_tracked=False, as_json=True)
+            payload = json.loads(buf.getvalue())
+            self.assertFalse(payload["ok"])
+            self.assertEqual(payload["violations"], violations)
+            rules = {v["rule"] for v in payload["violations"]}
+            # Collect-all mode reports multiple categories in a single pass.
+            self.assertIn("required-files", rules)
+            self.assertIn("doc-paths", rules)
+            for v in payload["violations"]:
+                self.assertEqual(set(v.keys()), {"rule", "file", "line", "message", "fix_cmd"})
+            doc_v = next(v for v in payload["violations"] if v["rule"] == "doc-paths")
+            self.assertEqual(doc_v["file"], "CONTRIBUTING.md")
+            self.assertEqual(doc_v["line"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

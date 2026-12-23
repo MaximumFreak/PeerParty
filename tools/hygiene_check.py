@@ -19,7 +19,7 @@ FN_SIZE_BASELINE_REL = "tools/fn_size_baseline.json"
 DEFAULT_MAX_FILE_LINES = 1000
 DEFAULT_MAX_FN_LINES = 250
 HEADROOM_SLACK = 25
-ROOT_DOC_FILES = ("AGENTS.md", "README.md", "LEGAL.md", "SECURITY.md")
+ROOT_DOC_FILES = ("AGENTS.md", "README.md", "LEGAL.md", "SECURITY.md", "CONTRIBUTING.md")
 DOC_PATH_EXT_RE = r"\.(?:rs|py|ps1|json|txt|glsl|vert|frag)"
 UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
 FN_START_RE = re.compile(
@@ -269,12 +269,29 @@ def check_bare_ffi(
 
 
 def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
-    """Verify repo-relative file, directory, and extensionless paths in Markdown docs exist."""
-    known_prefixes = set(members) | {"crates", "tools", "tests", "vendor"}
+    """Verify repo-relative and shorthand crate paths in Markdown docs exist."""
+    leaf_to_member: dict[str, str] = {}
+    for m in members:
+        leaf = m.rsplit("/", 1)[-1]
+        if leaf != m:
+            leaf_to_member[leaf] = m
+    known_prefixes = set(members) | set(leaf_to_member.keys()) | {"crates", "tools", "tests", "vendor"}
     prefixes = sorted(known_prefixes, key=len, reverse=True)
     alt = "|".join(re.escape(p) for p in prefixes)
     path_re = re.compile(rf"(?<![A-Za-z0-9_./\\-])(?:{alt})[\\/][A-Za-z0-9_./\\-]+{DOC_PATH_EXT_RE}")
     backtick_re = re.compile(r"`([A-Za-z0-9_./\\-]+/[A-Za-z0-9_./\\-]*)`")
+
+    def _path_exists(target: str) -> bool:
+        if (root / target).exists():
+            return True
+        if target in leaf_to_member and (root / leaf_to_member[target]).exists():
+            return True
+        if "/" in target:
+            top, rest = target.split("/", 1)
+            mapped = leaf_to_member.get(top)
+            if mapped and (root / mapped / rest).exists():
+                return True
+        return False
 
     doc_files: list[pathlib.Path] = []
     for name in ROOT_DOC_FILES:
@@ -299,7 +316,7 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
                 if target in seen:
                     continue
                 seen.add(target)
-                if not (root / target).exists():
+                if not _path_exists(target):
                     errors.append(f"{rel_doc}:{ln}: broken path `{target}`")
             for m in backtick_re.finditer(line):
                 raw = m.group(1).replace("\\", "/")
@@ -312,7 +329,7 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
                 if top not in known_prefixes:
                     continue
                 seen.add(target)
-                if not (root / target).exists():
+                if not _path_exists(target):
                     errors.append(f"{rel_doc}:{ln}: broken path `{raw}`")
     return errors
 
@@ -1334,252 +1351,401 @@ def check_architecture_map(root: pathlib.Path) -> list[str]:
     return []
 
 
-def check_repo(root: pathlib.Path = ROOT_DEFAULT, *, check_git_tracked: bool = True) -> None:
+def check_workspace_parity(root: pathlib.Path, members: list[str]) -> list[str]:
+    """Verify workspace_graph classification sets and build_support/workspace.rs stay in sync."""
+    tools_dir = str(pathlib.Path(__file__).resolve().parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import workspace_graph as wg
+
+    errors: list[str] = []
+    member_names = {m.rsplit("/", 1)[-1] for m in members}
+    stale_app = sorted(wg.APP_MEMBERS - member_names)
+    if stale_app:
+        errors.append(
+            f"tools/workspace_graph.py: stale APP_MEMBERS entries not in Cargo.toml: {', '.join(stale_app)}"
+        )
+    stale_linux = sorted(wg.LINUX_ONLY_MEMBERS - member_names)
+    if stale_linux:
+        errors.append(
+            f"tools/workspace_graph.py: stale LINUX_ONLY_MEMBERS entries not in Cargo.toml: {', '.join(stale_linux)}"
+        )
+    overlap = sorted(wg.APP_MEMBERS & wg.LINUX_ONLY_MEMBERS)
+    if overlap:
+        errors.append(
+            f"tools/workspace_graph.py: overlap between APP_MEMBERS and LINUX_ONLY_MEMBERS: {', '.join(overlap)}"
+        )
+
+    ws_rs_path = root / "crates" / "app" / "app" / "build_support" / "workspace.rs"
+    if ws_rs_path.is_file():
+        ws_rs = ws_rs_path.read_text(encoding="utf-8")
+        m = re.search(r"const ROOT_WATCH_FILES: &\[&str\] = &\[(.*?)\];", ws_rs, re.S)
+        if not m:
+            errors.append(
+                "crates/app/app/build_support/workspace.rs: missing ROOT_WATCH_FILES constant"
+            )
+        else:
+            rs_watch = set(re.findall(r'"([^"]+)"', m.group(1)))
+            expected_watch = set(wg.HOOK_ROOT_FILES) | {"vendor"}
+            if rs_watch != expected_watch:
+                missing = sorted(expected_watch - rs_watch)
+                extra = sorted(rs_watch - expected_watch)
+                parts = []
+                if missing:
+                    parts.append(f"missing {missing}")
+                if extra:
+                    parts.append(f"extra {extra}")
+                errors.append(
+                    "crates/app/app/build_support/workspace.rs: ROOT_WATCH_FILES out of sync with "
+                    f"tools/workspace_graph.py HOOK_ROOT_FILES ({'; '.join(parts)})"
+                )
+    return errors
+
+
+_VIOLATION_LOC_RE = re.compile(r"^([A-Za-z0-9_./\\-]+):(\d+)(?::|\s)\s*(.*)$")
+
+
+def _make_violation(rule: str, raw: str, fix_cmd: str = "") -> dict[str, object]:
+    m = _VIOLATION_LOC_RE.match(raw)
+    if m:
+        return {
+            "rule": rule,
+            "file": m.group(1).replace("\\", "/"),
+            "line": int(m.group(2)),
+            "message": m.group(3) or raw,
+            "fix_cmd": fix_cmd,
+        }
+    return {
+        "rule": rule,
+        "file": "",
+        "line": None,
+        "message": raw,
+        "fix_cmd": fix_cmd,
+    }
+
+
+def check_repo(
+    root: pathlib.Path = ROOT_DEFAULT,
+    *,
+    check_git_tracked: bool = True,
+    as_json: bool = False,
+) -> list[dict[str, object]]:
+    violations: list[dict[str, object]] = []
+    messages: list[tuple[str, list[str]]] = []
+
+    def record(rule: str, header: str, items: list[str], fix_cmd: str = "") -> None:
+        if not items:
+            return
+        messages.append((header, items))
+        for item in items:
+            violations.append(_make_violation(rule, item, fix_cmd))
+
     missing = [f for f in REQUIRED_FILES if not (root / f).is_file()]
     if missing:
-        raise SystemExit(f"Missing required files: {', '.join(missing)}")
+        record("required-files", "Missing required files", missing)
 
     if check_git_tracked:
         tracked = subprocess.check_output(["git", "-C", str(root), "ls-files"], text=True).splitlines()
         bad = [p for p in tracked if pathlib.Path(p).suffix.lower() in BANNED_EXTENSIONS]
         if bad:
-            raise SystemExit("Banned binary or archive files tracked in git:\n" + "\n".join(bad))
+            record("banned-extensions", "Banned binary or archive files tracked in git", bad)
 
-    ws = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
-    members = ws.get("workspace", {}).get("members", [])
-    if not members:
-        raise SystemExit("Cargo.toml: empty [workspace].members")
-    if len(members) != len(set(members)):
-        dups = sorted({m for m in members if members.count(m) > 1})
-        raise SystemExit(f"Cargo.toml: duplicate workspace members: {', '.join(dups)}")
+    cargo_toml = root / "Cargo.toml"
+    members: list[str] = []
+    ws: dict[str, object] = {}
+    if not cargo_toml.is_file():
+        record("workspace-members", "Cargo.toml missing", ["Cargo.toml"])
+    else:
+        ws = tomllib.loads(cargo_toml.read_text(encoding="utf-8"))
+        ws_tbl = ws.get("workspace", {})
+        if isinstance(ws_tbl, dict):
+            raw_members = ws_tbl.get("members", [])
+            if isinstance(raw_members, list):
+                members = [str(m) for m in raw_members]
+        if not members:
+            record("workspace-members", "Cargo.toml: empty [workspace].members", ["Cargo.toml: empty [workspace].members"])
 
-    for member in members:
-        member_dir = root / member
-        if not member_dir.is_dir():
-            raise SystemExit(f"Cargo.toml: workspace member directory missing on disk: {member}")
-        manifest = member_dir / "Cargo.toml"
-        if not manifest.is_file():
-            raise SystemExit(f"Cargo.toml: workspace member manifest missing on disk: {member}/Cargo.toml")
-        if not (member_dir / "src").is_dir():
-            raise SystemExit(f"Cargo.toml: workspace member src/ directory missing on disk: {member}/src")
-        text = manifest.read_text(encoding="utf-8")
-        if not re.search(r"(?m)^license(\.workspace)?\s*=", text):
-            raise SystemExit(f"{member}/Cargo.toml: missing license field")
+    if members:
+        if len(members) != len(set(members)):
+            dups = sorted({m for m in members if members.count(m) > 1})
+            record(
+                "workspace-members",
+                "Cargo.toml: duplicate workspace members",
+                [f"Cargo.toml: duplicate member `{m}`" for m in dups],
+            )
 
-    disk_crates = sorted(
-        {
-            *(p.parent.relative_to(root).as_posix() for p in root.glob("*/Cargo.toml")),
-            *(p.parent.relative_to(root).as_posix() for p in root.glob("crates/*/*/Cargo.toml")),
+        member_errors: list[str] = []
+        for member in members:
+            member_dir = root / member
+            if not member_dir.is_dir():
+                member_errors.append(f"{member}: workspace member directory missing on disk")
+                continue
+            manifest = member_dir / "Cargo.toml"
+            if not manifest.is_file():
+                member_errors.append(f"{member}/Cargo.toml: missing manifest on disk")
+                continue
+            if not (member_dir / "src").is_dir():
+                member_errors.append(f"{member}/src: missing src/ directory on disk")
+            text = manifest.read_text(encoding="utf-8")
+            if not re.search(r"(?m)^license(\.workspace)?\s*=", text):
+                member_errors.append(f"{member}/Cargo.toml: missing license field")
+        record("workspace-members", "Workspace member errors", member_errors)
+
+        disk_crates = sorted(
+            {
+                *(p.parent.relative_to(root).as_posix() for p in root.glob("*/Cargo.toml")),
+                *(p.parent.relative_to(root).as_posix() for p in root.glob("crates/*/*/Cargo.toml")),
+            }
+        )
+        ws_tbl = ws.get("workspace", {})
+        excludes = set(ws_tbl.get("exclude", [])) if isinstance(ws_tbl, dict) else set()
+        orphan_crates = sorted(set(disk_crates) - set(members) - excludes)
+        record(
+            "orphan-crates",
+            "Workspace crate directories missing from Cargo.toml [workspace].members",
+            orphan_crates,
+        )
+
+        def _mname(m: str) -> str:
+            return m.rsplit("/", 1)[-1]
+
+        hook_members = sorted(m for m in members if _mname(m) == "hook" or _mname(m).startswith("hook_"))
+        hook_src_dirs = [f"{m}/src" for m in hook_members]
+        vk_members = [m for m in members if _mname(m) == "vk_layer"]
+        vk_src_dirs = [f"{m}/src" for m in vk_members]
+        all_src_dirs = sorted(f"{m}/src" for m in members)
+
+        core_member = next((m for m in members if _mname(m) == "core"), "crates/core/core")
+        hook_rt_src = next((f"{m}/src" for m in hook_members if _mname(m) == "hook_rt"), None)
+
+        expected_scan_names = {"base", "core", "protocol", "vk_proto"}
+        expected_scan_crates = {
+            *(m for m in members if _mname(m) in expected_scan_names),
+            *hook_members,
         }
-    )
-    excludes = set(ws.get("workspace", {}).get("exclude", []))
-    orphan_crates = sorted(set(disk_crates) - set(members) - excludes)
-    if orphan_crates:
-        raise SystemExit(
-            "Workspace crate directories missing from Cargo.toml [workspace].members:\n"
-            + "\n".join(orphan_crates)
+        missing_unwrap_coverage = sorted(
+            m for m in expected_scan_crates if f"{m}/src" not in all_src_dirs
+        )
+        record(
+            "unwrap-coverage",
+            "Workspace crates missing from brittle .unwrap() hygiene scan",
+            missing_unwrap_coverage,
+        )
+        if hook_rt_src is None or hook_rt_src not in hook_src_dirs:
+            record(
+                "unwrap-coverage",
+                "hook_rt/src missing from hook_src_dirs hygiene scan list",
+                ["hook_rt/src missing from hook_src_dirs hygiene scan list"],
+            )
+
+        stale_ffi: list[str] = []
+        for rel, fn_name in sorted(FFI_ALLOWLIST):
+            p = root / rel
+            if not p.is_file():
+                stale_ffi.append(f"{rel}: stale ffi_allowlist path (file missing)")
+            elif not re.search(rf"\bfn\s+{re.escape(fn_name)}\b", p.read_text(encoding="utf-8")):
+                stale_ffi.append(f"{rel}: stale ffi_allowlist symbol `{fn_name}` not found")
+        record("ffi-allowlist", "Stale FFI allowlist entries", stale_ffi)
+
+        record(
+            "bare-ffi",
+            "Bare extern FFI entry points in hook/src or vk_layer/src (wrap in ffi_fn!)",
+            check_bare_ffi(root, hook_src_dirs, vk_src_dirs),
         )
 
-    def _mname(m: str) -> str:
-        return m.rsplit("/", 1)[-1]
-
-    hook_members = sorted(m for m in members if _mname(m) == "hook" or _mname(m).startswith("hook_"))
-    hook_src_dirs = [f"{m}/src" for m in hook_members]
-    vk_members = [m for m in members if _mname(m) == "vk_layer"]
-    vk_src_dirs = [f"{m}/src" for m in vk_members]
-    all_src_dirs = sorted(f"{m}/src" for m in members)
-
-    core_member = next((m for m in members if _mname(m) == "core"), "crates/core/core")
-    hook_rt_src = next((f"{m}/src" for m in hook_members if _mname(m) == "hook_rt"), None)
-
-    expected_scan_names = {"base", "core", "protocol", "vk_proto"}
-    expected_scan_crates = {
-        *(m for m in members if _mname(m) in expected_scan_names),
-        *hook_members,
-    }
-    missing_unwrap_coverage = sorted(
-        m for m in expected_scan_crates if f"{m}/src" not in all_src_dirs
-    )
-    if missing_unwrap_coverage:
-        raise SystemExit(
-            "Workspace crates missing from brittle .unwrap() hygiene scan: "
-            + ", ".join(missing_unwrap_coverage)
-        )
-    if hook_rt_src is None or hook_rt_src not in hook_src_dirs:
-        raise SystemExit("hook_rt/src missing from hook_src_dirs hygiene scan list")
-
-    # Every production extern FFI entry point in hook*/src/ and vk_layer/src/ must be
-    # wrapped in ffi_fn! (or explicitly allowlisted below with direct catch_unwind/catch_ffi)
-    # so Rust 2024's nounwind extern ABI never aborts the game process on a panic.
-    for rel, fn_name in sorted(FFI_ALLOWLIST):
-        p = root / rel
-        if not p.is_file():
-            raise SystemExit(f"Stale ffi_allowlist path (file missing): {rel}")
-        if not re.search(rf"\bfn\s+{re.escape(fn_name)}\b", p.read_text(encoding="utf-8")):
-            raise SystemExit(f"Stale ffi_allowlist symbol `{fn_name}` not found in {rel}")
-
-    bare_ffi = check_bare_ffi(root, hook_src_dirs, vk_src_dirs)
-    if bare_ffi:
-        raise SystemExit(
-            "Bare extern FFI entry points in hook/src or vk_layer/src (wrap in ffi_fn!):\n"
-            + "\n".join(bare_ffi)
-        )
-
-    # Reject brittle map/option/collection `.unwrap()` calls in production code.
-    brittle_unwraps = []
-    for src_rel in all_src_dirs:
-        for f in sorted((root / src_rel).rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            if "test" in f.name or "/tests/" in rel:
+        # Reject brittle map/option/collection `.unwrap()` calls in production code.
+        brittle_unwraps = []
+        for src_rel in all_src_dirs:
+            src_dir = root / src_rel
+            if not src_dir.is_dir():
                 continue
-            for i, line, code in iter_prod_lines(f):
-                if BRITTLE_UNWRAP_RE.search(code):
-                    brittle_unwraps.append(f"{rel}:{i} {line.strip()}")
-    if brittle_unwraps:
-        raise SystemExit(
-            "Brittle map/option .unwrap() in workspace production code:\n"
-            + "\n".join(brittle_unwraps)
-        )
-
-    # Ban raw detour types in production hook*/src/ outside hook_rt/src/.
-    raw_detours = []
-    for src_rel in hook_src_dirs:
-        if src_rel == hook_rt_src:
-            continue
-        for f in sorted((root / src_rel).rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            if "test" in f.name or "/tests/" in rel:
-                continue
-            for i, line, code in iter_prod_lines(f):
-                if RAW_DETOUR_RE.search(code):
-                    raw_detours.append(f"{rel}:{i} {line.strip()}")
-    if raw_detours:
-        raise SystemExit(
-            "Raw detour types outside hook_rt/src (use DetourSlot):\n"
-            + "\n".join(raw_detours)
-        )
-
-    # Ban raw std::sync::Mutex and untraced peerparty_{core,base}::sync::Mutex outside hook_rt/src/.
-    untraced_mutexes = []
-    for src_rel in hook_src_dirs:
-        if src_rel == hook_rt_src:
-            continue
-        for f in sorted((root / src_rel).rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            if "test" in f.name or "/tests/" in rel:
-                continue
-            buf_start = None
-            buf_parts: list[str] = []
-            for i, line, code in iter_prod_lines(f):
-                if buf_start is not None:
-                    buf_parts.append(code.strip())
-                    if ";" in code:
-                        joined = " ".join(buf_parts)
-                        if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", joined)):
-                            untraced_mutexes.append(f"{rel}:{buf_start} {joined}")
-                        buf_start = None
-                        buf_parts = []
+            for f in sorted(src_dir.rglob("*.rs")):
+                rel = f.relative_to(root).as_posix()
+                if "test" in f.name or "/tests/" in rel:
                     continue
-                stripped = code.lstrip()
-                if (
-                    stripped.startswith(("use ", "pub use ", "pub(crate) use ", "pub(super) use "))
-                    and ";" not in code
-                ):
-                    buf_start = i
-                    buf_parts = [code.strip()]
-                    continue
-                if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", code)):
-                    untraced_mutexes.append(f"{rel}:{i} {line.strip()}")
-    if untraced_mutexes:
-        raise SystemExit(
-            "Untraced Mutex in hook*/src/ outside hook_rt/src (use traced::Mutex):\n"
-            + "\n".join(untraced_mutexes)
+                for i, line, code in iter_prod_lines(f):
+                    if BRITTLE_UNWRAP_RE.search(code):
+                        brittle_unwraps.append(f"{rel}:{i} {line.strip()}")
+        record(
+            "brittle-unwrap",
+            "Brittle map/option .unwrap() in workspace production code",
+            brittle_unwraps,
         )
 
-    # Enforce centralized PEERPARTY_* environment variable constants.
-    missing_env_allowlist = [rel for rel in sorted(ENV_ALLOWLIST) if not (root / rel).is_file()]
-    if missing_env_allowlist:
-        raise SystemExit(
-            "Stale env_allowlist paths (missing on disk): " + ", ".join(missing_env_allowlist)
-        )
-    raw_env_lits = []
-    for member in members:
-        src_dir = root / member / "src"
-        if not src_dir.is_dir():
-            continue
-        for f in sorted(src_dir.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            if rel in ENV_ALLOWLIST or "test" in f.name or "/tests/" in rel:
+        # Ban raw detour types in production hook*/src/ outside hook_rt/src/.
+        raw_detours = []
+        for src_rel in hook_src_dirs:
+            if src_rel == hook_rt_src:
                 continue
-            for i, line, code in iter_prod_lines(f):
-                if ENV_LIT_RE.search(code):
-                    raw_env_lits.append(f"{rel}:{i} {line.strip()}")
-    if raw_env_lits:
-        raise SystemExit(
-            "Raw PEERPARTY_* string literals outside protocol/src/env.rs (use peerparty_protocol::env::*):\n"
-            + "\n".join(raw_env_lits)
+            src_dir = root / src_rel
+            if not src_dir.is_dir():
+                continue
+            for f in sorted(src_dir.rglob("*.rs")):
+                rel = f.relative_to(root).as_posix()
+                if "test" in f.name or "/tests/" in rel:
+                    continue
+                for i, line, code in iter_prod_lines(f):
+                    if RAW_DETOUR_RE.search(code):
+                        raw_detours.append(f"{rel}:{i} {line.strip()}")
+        record(
+            "raw-detour",
+            "Raw detour types outside hook_rt/src (use DetourSlot)",
+            raw_detours,
         )
 
-    image_errors = check_ci_image_tags(root)
-    if image_errors:
-        raise SystemExit("CI Linux image tag drift:\n" + "\n".join(image_errors))
-
-    doc_errors = check_doc_paths(root, members)
-    if doc_errors:
-        raise SystemExit("Broken file paths in Markdown docs:\n" + "\n".join(doc_errors))
-
-    empty_dirs = check_empty_src_dirs(root, members)
-    if empty_dirs:
-        raise SystemExit("Empty directories under workspace src/ trees:\n" + "\n".join(empty_dirs))
-
-    reach_errors = check_cross_crate_reaches(root, members)
-    if reach_errors:
-        raise SystemExit("Cross-crate filesystem reaches detected:\n" + "\n".join(reach_errors))
-
-    size_errors = check_file_sizes(root, members, require_empty_baseline=True)
-    if size_errors:
-        raise SystemExit("File size ratchet violations:\n" + "\n".join(size_errors))
-
-    safety_errors = check_unsafe_safety(root, members, require_empty_baseline=True)
-    if safety_errors:
-        raise SystemExit("Undocumented unsafe block ratchet violations:\n" + "\n".join(safety_errors))
-
-    policy_errors = check_unsafe_policy(root, members)
-    if policy_errors:
-        raise SystemExit("Unsafe-code policy violations:\n" + "\n".join(policy_errors))
-
-    fn_errors = check_fn_sizes(root, members, require_empty_baseline=True)
-    if fn_errors:
-        raise SystemExit("Function size ratchet violations:\n" + "\n".join(fn_errors))
-
-    own_errors = check_own_socket_registration(root, hook_src_dirs)
-    if own_errors:
-        raise SystemExit(
-            "Unregistered sockets in hook*/src/ (register with own::tcp/udp):\n"
-            + "\n".join(own_errors)
+        # Ban raw std::sync::Mutex and untraced peerparty_{core,base}::sync::Mutex outside hook_rt/src/.
+        untraced_mutexes = []
+        for src_rel in hook_src_dirs:
+            if src_rel == hook_rt_src:
+                continue
+            src_dir = root / src_rel
+            if not src_dir.is_dir():
+                continue
+            for f in sorted(src_dir.rglob("*.rs")):
+                rel = f.relative_to(root).as_posix()
+                if "test" in f.name or "/tests/" in rel:
+                    continue
+                buf_start = None
+                buf_parts: list[str] = []
+                for i, line, code in iter_prod_lines(f):
+                    if buf_start is not None:
+                        buf_parts.append(code.strip())
+                        if ";" in code:
+                            joined = " ".join(buf_parts)
+                            if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", joined)):
+                                untraced_mutexes.append(f"{rel}:{buf_start} {joined}")
+                            buf_start = None
+                            buf_parts = []
+                        continue
+                    stripped = code.lstrip()
+                    if (
+                        stripped.startswith(("use ", "pub use ", "pub(crate) use ", "pub(super) use "))
+                        and ";" not in code
+                    ):
+                        buf_start = i
+                        buf_parts = [code.strip()]
+                        continue
+                    if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", code)):
+                        untraced_mutexes.append(f"{rel}:{i} {line.strip()}")
+        record(
+            "untraced-mutex",
+            "Untraced Mutex in hook*/src/ outside hook_rt/src (use traced::Mutex)",
+            untraced_mutexes,
         )
 
-    redact_errors = check_ip_redaction(root, [f"{core_member}/src", *hook_src_dirs])
-    if redact_errors:
-        raise SystemExit(
-            "Unredacted peer address/IP in log!/note() (use redact::*):\n"
-            + "\n".join(redact_errors)
+        # Enforce centralized PEERPARTY_* environment variable constants.
+        missing_env_allowlist = [rel for rel in sorted(ENV_ALLOWLIST) if not (root / rel).is_file()]
+        record(
+            "env-allowlist",
+            "Stale env_allowlist paths (missing on disk)",
+            missing_env_allowlist,
+        )
+        raw_env_lits = []
+        for member in members:
+            src_dir = root / member / "src"
+            if not src_dir.is_dir():
+                continue
+            for f in sorted(src_dir.rglob("*.rs")):
+                rel = f.relative_to(root).as_posix()
+                if rel in ENV_ALLOWLIST or "test" in f.name or "/tests/" in rel:
+                    continue
+                for i, line, code in iter_prod_lines(f):
+                    if ENV_LIT_RE.search(code):
+                        raw_env_lits.append(f"{rel}:{i} {line.strip()}")
+        record(
+            "raw-env-literal",
+            "Raw PEERPARTY_* string literals outside protocol/src/env.rs (use peerparty_protocol::env::*)",
+            raw_env_lits,
         )
 
-    catalog_errors = check_catalog_sync(root)
-    if catalog_errors:
-        raise SystemExit("Catalog sync violations:\n" + "\n".join(catalog_errors))
+        record("ci-image-tag", "CI Linux image tag drift", check_ci_image_tags(root))
+        record("doc-paths", "Broken file paths in Markdown docs", check_doc_paths(root, members))
+        record(
+            "empty-src-dirs",
+            "Empty directories under workspace src/ trees",
+            check_empty_src_dirs(root, members),
+        )
+        record(
+            "cross-crate-reach",
+            "Cross-crate filesystem reaches detected",
+            check_cross_crate_reaches(root, members),
+        )
+        record(
+            "file-size",
+            "File size ratchet violations",
+            check_file_sizes(root, members, require_empty_baseline=True),
+            "python tools/hygiene_check.py --tighten-baseline",
+        )
+        record(
+            "unsafe-safety",
+            "Undocumented unsafe block ratchet violations",
+            check_unsafe_safety(root, members, require_empty_baseline=True),
+            "python tools/hygiene_check.py --tighten-baseline",
+        )
+        record(
+            "unsafe-policy",
+            "Unsafe-code policy violations",
+            check_unsafe_policy(root, members),
+        )
+        record(
+            "fn-size",
+            "Function size ratchet violations",
+            check_fn_sizes(root, members, require_empty_baseline=True),
+            "python tools/hygiene_check.py --tighten-baseline",
+        )
+        record(
+            "own-socket",
+            "Unregistered sockets in hook*/src/ (register with own::tcp/udp)",
+            check_own_socket_registration(root, hook_src_dirs),
+        )
+        record(
+            "ip-redaction",
+            "Unredacted peer address/IP in log!/note() (use redact::*)",
+            check_ip_redaction(root, [f"{core_member}/src", *hook_src_dirs]),
+        )
+        record("catalog-sync", "Catalog sync violations", check_catalog_sync(root))
+        record(
+            "workspace-parity",
+            "Workspace membership / watch-list parity violations",
+            check_workspace_parity(root, members),
+        )
+        record(
+            "architecture-map",
+            "Architecture map drift",
+            check_architecture_map(root),
+            "python tools/workspace_graph.py map --write",
+        )
 
-    map_errors = check_architecture_map(root)
-    if map_errors:
-        raise SystemExit("Architecture map drift:\n" + "\n".join(map_errors))
+    if as_json:
+        print(
+            json.dumps(
+                {
+                    "ok": not violations,
+                    "violations": violations,
+                },
+                indent=2,
+            )
+        )
+        return violations
+
+    if violations:
+        for header, items in messages:
+            print(f"{header}:\n" + "\n".join(items), file=sys.stderr)
+        return violations
 
     print("Hygiene checks passed.")
+    return []
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Repository hygiene checks for PeerParty")
     parser.add_argument("root", nargs="?", type=pathlib.Path, default=ROOT_DEFAULT)
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit structured JSON {ok, violations} and collect all violations",
+    )
     parser.add_argument(
         "--tighten-baseline",
         action="store_true",
@@ -1602,8 +1768,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Tightened {UNSAFE_SAFETY_BASELINE_REL} ({safety_count} entries).")
         print(f"Tightened {FN_SIZE_BASELINE_REL} ({fn_count} entries).")
         return 0
-    check_repo(root)
-    return 0
+    violations = check_repo(root, as_json=args.as_json)
+    return 1 if violations else 0
 
 
 if __name__ == "__main__":

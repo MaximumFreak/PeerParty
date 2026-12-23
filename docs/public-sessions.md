@@ -168,8 +168,10 @@ limiter, names), `base/src/redact.rs` (address hiding), the public paths in
 level, because packets come from it. So do DHT nodes that store the topic, and, since the
 public topic is worked out from the game's name alone, anyone who looks it up. A public player
 could log it with their own tools. This is true of every peer-to-peer game. Hiding it
-needs a relay, which PeerParty doesn't have. Don't turn public sessions on if that matters
-to you. Use a VPN, or room codes with people you know.
+requires a relay: by default no relay is used, though an opt-in zero-knowledge UDP relay
+(`--relay`, `PEERPARTY_INET_RELAY`, `crates/core/core/src/inet/relay.rs`) is available.
+Don't turn public sessions on if that matters to you. Use a VPN, a relay, or room codes
+with people you know.
 
 ## Limits and untested parts
 
@@ -188,7 +190,9 @@ to you. Use a VPN, or room codes with people you know.
 - One topic per game name: everybody playing that game publicly ends up in one pool,
   capped at 16 sessions per player. There is no matchmaking, region choice or skill
   ranking beyond what the game's own browser does.
-- Symmetric NAT on both sides still can't connect (no relay). Port mapping (UPnP,
+- Symmetric NAT on both sides may not connect directly; no relay is used by default,
+  though an opt-in zero-knowledge UDP relay (`--relay HOST:PORT` / `PEERPARTY_INET_RELAY`,
+  implemented in `crates/core/core/src/inet/relay.rs`) is supported. Port mapping (UPnP,
   NAT-PMP, PCP) is used when the router offers it. IPv6 is used directly when both sides
   have a global address (see docs/internet-dht.md).
 - A public player who is also on your LAN or in your room moves to that path without
