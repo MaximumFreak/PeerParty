@@ -38,7 +38,7 @@ Modularized desktop, compositor, scan, input, layout, and UI crates.
 | `ui_kit` | `peerparty_ui_kit` | `forbid` | `base`, `input`, `rt`, `sys` | 7 | — |
 | `display` | `peerparty_display` | `documented` | `base`, `gfx`, `input`, `protocol`, `rt` | 5 | — |
 | `layout` | `peerparty_layout` | `forbid` | `display`, `gfx`, `input`, `protocol`, `rt`, `ui_kit` | 5 | — |
-| `scan` | `peerparty_scan` | `documented` | `core`, `protocol`, `rt`, `sys`, `ui_kit` | 1 | — |
+| `scan` | `peerparty_scan` | `forbid` | `core`, `protocol`, `rt`, `sys`, `ui_kit` | 1 | — |
 | `perf` | `peerparty_perf` | `documented` | `gfx`, `layout`, `protocol`, `rt`, `sys`, `ui_kit` | 3 | — |
 | `overlay` | `peerparty_overlay` | `forbid` | `input`, `layout`, `protocol`, `rt`, `ui_kit` | 1 | — |
 | `steamos` | `peerparty_steamos` | `deny` | `base`, `display`, `protocol`, `rt`, `sys` | 2 | — |

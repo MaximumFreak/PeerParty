@@ -3,7 +3,7 @@
 use super::*;
 
 #[cfg(windows)]
-use windows_sys::Win32::System::Registry::*;
+use peerparty_sys::win_reg::{Hive, RegKey, delete_hkcu_tree, reg_string};
 
 /// How deep a key's subkeys are followed, and how many keys at most.
 #[cfg(windows)]
@@ -11,45 +11,10 @@ const MAX_DEPTH: usize = 16;
 #[cfg(windows)]
 const MAX_KEYS: usize = 20_000;
 
-#[cfg(windows)]
-fn w(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
-
-#[cfg(windows)]
-fn open(path: &str, write: bool) -> Option<HKEY> {
-    let mut h: HKEY = std::ptr::null_mut();
-    let rc = if write {
-        // SAFETY: `path` is converted to NUL-terminated UTF-16 and `h` is a valid out-parameter.
-        unsafe {
-            RegCreateKeyExW(
-                HKEY_CURRENT_USER,
-                w(path).as_ptr(),
-                0,
-                std::ptr::null(),
-                REG_OPTION_NON_VOLATILE,
-                KEY_ALL_ACCESS,
-                std::ptr::null(),
-                &mut h,
-                std::ptr::null_mut(),
-            )
-        }
-    } else {
-        // SAFETY: `path` is converted to NUL-terminated UTF-16 and `h` is a valid out-parameter.
-        unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, w(path).as_ptr(), 0, KEY_READ, &mut h) }
-    };
-    (rc == 0).then_some(h)
-}
-
 pub fn exists(path: &str) -> bool {
     #[cfg(windows)]
     {
-        open(path, false)
-            .map(|h| {
-                // SAFETY: `h` is a live handle returned by `open` above.
-                unsafe { RegCloseKey(h) }
-            })
-            .is_some()
+        RegKey::open_hkcu_read(path).is_some()
     }
     #[cfg(not(windows))]
     {
@@ -60,95 +25,28 @@ pub fn exists(path: &str) -> bool {
 
 pub fn delete(path: &str) {
     #[cfg(windows)]
-    // SAFETY: `path` is converted to NUL-terminated UTF-16 under `HKEY_CURRENT_USER`.
-    unsafe {
-        RegDeleteTreeW(HKEY_CURRENT_USER, w(path).as_ptr());
-        RegDeleteKeyW(HKEY_CURRENT_USER, w(path).as_ptr());
-    }
+    delete_hkcu_tree(path);
     #[cfg(not(windows))]
     let _ = path;
 }
 
 #[cfg(windows)]
-fn dump(h: HKEY, depth: usize, count: &mut usize) -> serde_json::Value {
+fn dump(key: &RegKey, depth: usize, count: &mut usize) -> serde_json::Value {
     let mut values = Vec::new();
     let mut keys = serde_json::Map::new();
     *count += 1;
-    let mut i = 0;
-    loop {
-        let mut name = vec![0u16; 16384];
-        let mut name_len = name.len() as u32;
-        let mut kind = 0u32;
-        let mut len = 0u32;
-        // SAFETY: `h` is an open registry key and `name` holds `name_len` UTF-16 units.
-        let rc = unsafe {
-            RegEnumValueW(
-                h,
-                i,
-                name.as_mut_ptr(),
-                &mut name_len,
-                std::ptr::null(),
-                &mut kind,
-                std::ptr::null_mut(),
-                &mut len,
-            )
-        };
-        if rc != 0 {
-            break;
-        }
-        let mut data = vec![0u8; len as usize];
-        name_len = name.len() as u32;
-        // SAFETY: `h` is an open registry key, `name` holds `name_len` UTF-16 units, and `data` holds `len` bytes.
-        let rc = unsafe {
-            RegEnumValueW(
-                h,
-                i,
-                name.as_mut_ptr(),
-                &mut name_len,
-                std::ptr::null(),
-                &mut kind,
-                data.as_mut_ptr(),
-                &mut len,
-            )
-        };
-        if rc == 0 {
-            data.truncate(len as usize);
-            let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
-            values.push(serde_json::json!({"name": String::from_utf16_lossy(&name[..name_len as usize]), "type": kind, "data": hex}));
-        }
-        i += 1;
+    for (name, kind, data) in key.enum_values() {
+        let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
+        values.push(serde_json::json!({"name": name, "type": kind, "data": hex}));
     }
     if depth < MAX_DEPTH {
-        let mut j = 0;
-        loop {
-            let mut name = vec![0u16; 256];
-            let mut name_len = name.len() as u32;
-            // SAFETY: `h` is an open registry key and `name` holds `name_len` UTF-16 units.
-            let rc = unsafe {
-                RegEnumKeyExW(
-                    h,
-                    j,
-                    name.as_mut_ptr(),
-                    &mut name_len,
-                    std::ptr::null(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            };
-            if rc != 0 || *count >= MAX_KEYS {
+        for sub in key.enum_subkeys() {
+            if *count >= MAX_KEYS {
                 break;
             }
-            let sub = String::from_utf16_lossy(&name[..name_len as usize]);
-            let mut sh: HKEY = std::ptr::null_mut();
-            // SAFETY: `h` is open, `w(&sub)` is NUL-terminated UTF-16, and `sh` is a valid out-parameter.
-            let open_rc = unsafe { RegOpenKeyExW(h, w(&sub).as_ptr(), 0, KEY_READ, &mut sh) };
-            if open_rc == 0 {
-                keys.insert(sub, dump(sh, depth + 1, count));
-                // SAFETY: `sh` is a live handle opened by `RegOpenKeyExW` above.
-                unsafe { RegCloseKey(sh) };
+            if let Some(sh) = key.open_subkey_read(&sub) {
+                keys.insert(sub, dump(&sh, depth + 1, count));
             }
-            j += 1;
         }
     }
     serde_json::json!({"values": values, "keys": keys})
@@ -169,10 +67,10 @@ pub fn export(paths: &[String], strip: &str, file: &Path) -> Result<usize, SaveE
     let mut count = 0;
     #[cfg(windows)]
     for p in paths {
-        let Some(h) = open(p, false) else { continue };
-        let tree = dump(h, 0, &mut count);
-        // SAFETY: `h` is a live handle opened by `open` above.
-        unsafe { RegCloseKey(h) };
+        let Some(key) = RegKey::open_hkcu_read(p) else {
+            continue;
+        };
+        let tree = dump(&key, 0, &mut count);
         let rel = p
             .get(strip.len()..)
             .filter(|_| {
@@ -195,7 +93,7 @@ pub fn export(paths: &[String], strip: &str, file: &Path) -> Result<usize, SaveE
 }
 
 #[cfg(windows)]
-fn load(h: HKEY, tree: &serde_json::Value, depth: usize) -> usize {
+fn load(key: &RegKey, tree: &serde_json::Value, depth: usize) -> usize {
     let mut n = 1;
     for v in tree["values"].as_array().into_iter().flatten() {
         let (Some(name), Some(kind), Some(hex)) =
@@ -206,39 +104,12 @@ fn load(h: HKEY, tree: &serde_json::Value, depth: usize) -> usize {
         let data: Vec<u8> = (0..hex.len() / 2)
             .filter_map(|i| u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok())
             .collect();
-        // SAFETY: `h` is open, `w(name)` is NUL-terminated UTF-16, and `data` spans `data.len()` bytes.
-        unsafe {
-            RegSetValueExW(
-                h,
-                w(name).as_ptr(),
-                0,
-                kind as u32,
-                data.as_ptr(),
-                data.len() as u32,
-            )
-        };
+        key.set_value(name, kind as u32, &data);
     }
     if depth < MAX_DEPTH {
         for (name, sub) in tree["keys"].as_object().into_iter().flatten() {
-            let mut sh: HKEY = std::ptr::null_mut();
-            // SAFETY: `h` is open, `w(name)` is NUL-terminated UTF-16, and `sh` is a valid out-parameter.
-            let create_rc = unsafe {
-                RegCreateKeyExW(
-                    h,
-                    w(name).as_ptr(),
-                    0,
-                    std::ptr::null(),
-                    REG_OPTION_NON_VOLATILE,
-                    KEY_ALL_ACCESS,
-                    std::ptr::null(),
-                    &mut sh,
-                    std::ptr::null_mut(),
-                )
-            };
-            if create_rc == 0 {
-                n += load(sh, sub, depth + 1);
-                // SAFETY: `sh` is a live handle created by `RegCreateKeyExW` above.
-                unsafe { RegCloseKey(sh) };
+            if let Some(sh) = key.create_subkey(name) {
+                n += load(&sh, sub, depth + 1);
             }
         }
     }
@@ -324,10 +195,8 @@ pub fn import(file: &Path, under: &str, replace: bool) -> Result<usize, SaveErro
         if replace {
             delete(&path);
         }
-        if let Some(h) = open(&path, true) {
-            n += load(h, tree, 0);
-            // SAFETY: `h` is a live handle opened by `open` above.
-            unsafe { RegCloseKey(h) };
+        if let Some(key) = RegKey::create_hkcu(&path) {
+            n += load(&key, tree, 0);
         }
     }
     #[cfg(not(windows))]
@@ -353,26 +222,8 @@ pub fn imported_keys(file: &Path, under: &str) -> Vec<String> {
 pub fn steam_path() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        let mut buf = vec![0u16; 1024];
-        let mut len = (buf.len() * 2) as u32;
-        // SAFETY: Key/value names are NUL-terminated UTF-16 and `buf` holds `len` bytes.
-        let rc = unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                w(r"Software\Valve\Steam").as_ptr(),
-                w("SteamPath").as_ptr(),
-                RRF_RT_REG_SZ,
-                std::ptr::null_mut(),
-                buf.as_mut_ptr().cast(),
-                &mut len,
-            )
-        };
-        (rc == 0).then(|| {
-            PathBuf::from(
-                String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)])
-                    .replace('/', "\\"),
-            )
-        })
+        reg_string(Hive::User, r"Software\Valve\Steam", "SteamPath")
+            .map(|s| PathBuf::from(s.replace('/', "\\")))
     }
     #[cfg(not(windows))]
     None

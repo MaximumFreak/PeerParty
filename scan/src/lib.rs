@@ -2,7 +2,7 @@
 //! Steam AppID lookup, compatibility inspection, and per-slot save isolation
 //! modularized from `app`.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![forbid(unsafe_code)]
 
 pub mod compat;
 pub mod heroic;

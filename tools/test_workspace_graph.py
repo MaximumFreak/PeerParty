@@ -221,10 +221,11 @@ class LiveWorkspaceTests(unittest.TestCase):
         rendered = wg.render_architecture_map(g)
         for m in g.members:
             self.assertIn(f"| `{m}` |", rendered)
-        self.assertEqual(wg.detect_unsafe_policy(g.root, "ui_kit"), "forbid")
+        for m in ("ui_kit", "scan"):
+            self.assertEqual(wg.detect_unsafe_policy(g.root, m), "forbid")
         self.assertEqual(wg.detect_unsafe_policy(g.root, "shell_ui"), "forbid (prod)")
         self.assertEqual(wg.detect_unsafe_policy(g.root, "steamos"), "deny")
-        for m in ("base", "protocol", "vk_proto", "core", "rt", "hook_rt", "scan", "hook"):
+        for m in ("base", "protocol", "vk_proto", "core", "rt", "hook_rt", "hook"):
             self.assertEqual(wg.detect_unsafe_policy(g.root, m), "documented")
         confined = [m for m in g.members if wg.detect_unsafe_policy(g.root, m) == "confined"]
         self.assertEqual(confined, [], f"Workspace crates with `confined` unsafe policy: {confined}")

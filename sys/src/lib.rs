@@ -16,6 +16,8 @@ pub mod linux_console;
 #[cfg(unix)]
 pub mod linux_control;
 #[cfg(unix)]
+pub mod linux_fs;
+#[cfg(unix)]
 pub mod linux_http;
 pub mod linux_proton;
 pub mod linux_vk_layer;
@@ -29,6 +31,10 @@ pub mod win_console;
 pub mod win_cpu;
 #[cfg(windows)]
 pub mod win_http;
+#[cfg(windows)]
+pub mod win_reg;
+#[cfg(windows)]
+pub mod win_shell;
 
 /// An image's pixels, RGBA, row by row.
 pub struct Rgba {
