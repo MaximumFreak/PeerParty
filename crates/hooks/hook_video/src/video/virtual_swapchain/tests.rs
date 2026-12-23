@@ -615,23 +615,52 @@ fn eligibility_checks_d3d11_formats_bitblt_and_cached_slot_rotation() {
     assert!(!is_eligible_d3d11_desc(&unknown_effect, 0x1234, 1280, 720));
 
     // Copy-out and zero-copy rotation pool rules for D3D11 swap effects.
-    assert!(!d3d11_needs_copy_out(DXGI_SWAP_EFFECT_DISCARD, true));
-    assert!(d3d11_needs_copy_out(DXGI_SWAP_EFFECT_DISCARD, false));
+    assert!(!d3d11_needs_copy_out(DXGI_SWAP_EFFECT_DISCARD, true, false));
+    assert!(d3d11_needs_copy_out(DXGI_SWAP_EFFECT_DISCARD, false, false));
+    assert!(d3d11_needs_copy_out(DXGI_SWAP_EFFECT_DISCARD, true, true));
     assert!(
-        d3d11_needs_copy_out(DXGI_SWAP_EFFECT_SEQUENTIAL, true),
+        d3d11_needs_copy_out(DXGI_SWAP_EFFECT_SEQUENTIAL, true, false),
         "SEQUENTIAL always copies out to preserve buffer 0"
     );
-    assert!(d3d11_needs_copy_out(DXGI_SWAP_EFFECT_SEQUENTIAL, false));
-    assert!(!d3d11_needs_copy_out(DXGI_SWAP_EFFECT_FLIP_DISCARD, true));
-    assert!(d3d11_needs_copy_out(DXGI_SWAP_EFFECT_FLIP_DISCARD, false));
+    assert!(d3d11_needs_copy_out(
+        DXGI_SWAP_EFFECT_SEQUENTIAL,
+        false,
+        false
+    ));
+    assert!(!d3d11_needs_copy_out(
+        DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        true,
+        false
+    ));
+    assert!(d3d11_needs_copy_out(
+        DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        false,
+        false
+    ));
+    assert!(d3d11_needs_copy_out(
+        DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        true,
+        true
+    ));
     assert!(!d3d11_needs_copy_out(
         DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
-        true
+        true,
+        false
     ));
     assert!(d3d11_needs_copy_out(
         DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+        false,
         false
     ));
+    assert!(d3d11_needs_copy_out(
+        DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+        true,
+        true
+    ));
+    // Once cached-RTV mode latches, GetBuffer(0) stays pinned to last_returned_slot.
+    assert_eq!(d3d11_get_buffer_slot(1, 0, false), 1);
+    assert_eq!(d3d11_get_buffer_slot(1, 0, true), 0);
+    assert_eq!(d3d11_get_buffer_slot(0, 2, true), 2);
     assert_eq!(d3d11_zero_copy_pool(DXGI_SWAP_EFFECT_DISCARD, 1), SLOTS);
     assert_eq!(d3d11_zero_copy_pool(DXGI_SWAP_EFFECT_DISCARD, 2), SLOTS);
     assert_eq!(d3d11_zero_copy_pool(DXGI_SWAP_EFFECT_FLIP_DISCARD, 2), 2);

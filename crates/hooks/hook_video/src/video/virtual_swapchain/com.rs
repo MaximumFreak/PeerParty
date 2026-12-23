@@ -13,8 +13,8 @@ use super::{
     DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT, E_INVALIDARG, E_NOINTERFACE,
     IID_IDXGIDEVICESUBOBJECT, IID_IDXGIOBJECT, IID_IDXGISWAPCHAIN, IID_IDXGISWAPCHAIN1,
     IID_IDXGISWAPCHAIN2, IID_IDXGISWAPCHAIN4, IID_IUNKNOWN, PrivateData, S_OK, SwapChainDesc1,
-    VirtualSwapChainCom, find_containing_output, is_bitblt_swap_effect, supports_color_space,
-    unregister_active,
+    VirtualSwapChainCom, d3d11_get_buffer_slot, find_containing_output, is_bitblt_swap_effect,
+    supports_color_space, unregister_active,
 };
 use crate::log;
 use crate::video::com::{Guid, IID_IDXGISWAPCHAIN3};
@@ -468,19 +468,27 @@ crate::sys::ffi::ffi_fn! {
                         .and_then(|r| r.textures[buffer as usize].as_ref())
                         .map(ComPtrExt::as_unknown)
                 }
-                Backend::D3d11 { ring, last_returned_slot, get_buffer_called_since_present, .. } => {
+                Backend::D3d11 {
+                    ring,
+                    last_returned_slot,
+                    get_buffer_called_since_present,
+                    cached_rtv,
+                    ..
+                } => {
                     // In D3D11, only buffer 0 is accessible and it always refers to
                     // the current back buffer (or the internal MSAA backbuffer when sample_count > 1).
-                    if buffer != 0 || cur_slot >= SLOTS {
+                    let target_slot =
+                        d3d11_get_buffer_slot(cur_slot, *last_returned_slot, *cached_rtv);
+                    if buffer != 0 || target_slot >= SLOTS {
                         return DXGI_ERROR_INVALID_CALL;
                     }
                     let tex = ring.as_ref().and_then(|r| {
                         r.msaa_backbuffer
                             .as_ref()
-                            .or_else(|| r.textures[cur_slot].as_ref())
+                            .or_else(|| r.textures[target_slot].as_ref())
                     });
                     if tex.is_some() {
-                        *last_returned_slot = cur_slot;
+                        *last_returned_slot = target_slot;
                         *get_buffer_called_since_present = true;
                     }
                     tex.map(ComPtrExt::as_unknown)

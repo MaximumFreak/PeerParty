@@ -556,3 +556,199 @@ fn d3d11_bitblt_discard_single_buffer_and_srgb_virtual_swapchain() {
 
     capture::configure(false, None, None);
 }
+
+#[test]
+fn d3d11_cached_rtv_secondary_get_buffer_preserves_rendered_slot() {
+    let _turn = capture::tests::scoped_capture_test();
+    let (_map, name) = capture::tests::session_ring();
+    capture::configure(true, Some(&name), None);
+
+    let dxgi = com::load("dxgi.dll");
+    type CreateFactory = unsafe extern "system" fn(*const Guid, *mut usize) -> i32;
+    // SAFETY: `CreateDXGIFactory1` exported by `dxgi.dll` matches `CreateFactory`.
+    let cf: CreateFactory =
+        unsafe { std::mem::transmute(com::proc(dxgi, c"CreateDXGIFactory1").unwrap()) };
+    let mut factory_raw = 0usize;
+    // SAFETY: `factory_raw` is a valid out-pointer for `CreateDXGIFactory1`.
+    assert!(unsafe { cf(&IID_IDXGIFACTORY1, &mut factory_raw) } >= 0);
+    // SAFETY: `CreateDXGIFactory1` returned an owned `IDXGIFactory1` pointer.
+    let factory = unsafe { ComPtr::<IDXGIFactory1>::from_raw(factory_raw) }.unwrap();
+
+    let d3d11_mod = com::load("d3d11.dll");
+    type Create11 = unsafe extern "system" fn(
+        usize,
+        u32,
+        usize,
+        u32,
+        *const u32,
+        u32,
+        u32,
+        *mut usize,
+        *mut u32,
+        *mut usize,
+    ) -> i32;
+    // SAFETY: `D3D11CreateDevice` exported by `d3d11.dll` matches `Create11`.
+    let c11: Create11 =
+        unsafe { std::mem::transmute(com::proc(d3d11_mod, c"D3D11CreateDevice").unwrap()) };
+    let (mut dev_raw, mut ctx_raw, mut fl) = (0usize, 0usize, 0u32);
+    assert!(
+        // SAFETY: All out-pointers are valid stack locals; WARP driver type 5 requires no adapter.
+        unsafe {
+            c11(
+                0,
+                5,
+                0,
+                0x20,
+                std::ptr::null(),
+                0,
+                7,
+                &mut dev_raw,
+                &mut fl,
+                &mut ctx_raw,
+            )
+        } >= 0
+    );
+    // SAFETY: `D3D11CreateDevice` returned owned device and context pointers.
+    let dev = unsafe { ComPtr::<ID3D11Device>::from_raw(dev_raw) }.unwrap();
+    // SAFETY: `D3D11CreateDevice` returned an owned `ID3D11DeviceContext` pointer.
+    let ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(ctx_raw) }.unwrap();
+    let win = com::HiddenWindow::new().unwrap();
+    let hwnd = win.0 as usize;
+
+    let (w, h) = (32u32, 16u32);
+    let desc1 = SwapChainDesc1 {
+        width: w,
+        height: h,
+        format: 87, // DXGI_FORMAT_B8G8R8A8_UNORM
+        stereo: 0,
+        sample_count: 1,
+        sample_quality: 0,
+        buffer_usage: 0x20,
+        buffer_count: 2,
+        scaling: 0,
+        swap_effect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+        alpha_mode: 0,
+        flags: 0,
+    };
+    // SAFETY: `factory`, `dev`, `hwnd`, and `desc1` are valid live test objects.
+    let (swap_raw, _, _) =
+        unsafe { try_create_for_hwnd(factory.as_raw(), dev.as_raw(), hwnd, &desc1, None, true) }
+            .expect("D3D11 2-buffer FLIP_SEQUENTIAL virtual swapchain created on WARP");
+    // SAFETY: `try_create_for_hwnd` returned an owned `IDXGISwapChain4` pointer.
+    let swap = unsafe { ComPtr::<IDXGISwapChain4>::from_raw(swap_raw) }.unwrap();
+
+    // App queries GetBuffer(0) once and caches its RTV across frames.
+    let buf0 = swap
+        .get_buffer::<ID3D11Texture2D>(0, &IID_ID3D11TEXTURE2D)
+        .unwrap();
+    let rtv0 = dev.create_render_target_view(&buf0).unwrap();
+
+    // Present 0 (zero-copy slot 0 -> index 1), Present 1 (cached -> index 0), Present 2 (cached -> index 1).
+    ctx.clear_render_target_view(&rtv0, &[1.0f32, 0.0, 0.0, 1.0]);
+    assert_eq!(swap.present(0, 0), S_OK);
+    assert_eq!(swap.present(0, 0), S_OK);
+    assert_eq!(swap.present(0, 0), S_OK);
+    assert_eq!(
+        swap.get_current_back_buffer_index(),
+        1,
+        "current_slot is 1 before secondary GetBuffer(0)"
+    );
+
+    // Late secondary caller (e.g. overlay hook) calls GetBuffer(0) while current_slot == 1.
+    // Must return the pinned cached-RTV texture rather than rotating to slot 1.
+    let overlay_buf = swap
+        .get_buffer::<ID3D11Texture2D>(0, &IID_ID3D11TEXTURE2D)
+        .unwrap();
+    assert_eq!(
+        overlay_buf.as_raw(),
+        buf0.as_raw(),
+        "secondary GetBuffer(0) must return the pinned cached-RTV backbuffer"
+    );
+    drop(overlay_buf);
+
+    // Next two presents render cyan into the cached RTV and must publish cyan (never blank slot 1).
+    ctx.clear_render_target_view(&rtv0, &[0.0f32, 1.0, 1.0, 1.0]);
+    assert_eq!(swap.present(0, 0), S_OK);
+    let pub_overlay = capture::published().expect("overlay frame published");
+    assert_ne!(
+        pub_overlay.slot, 0,
+        "must still copy out from cached slot 0"
+    );
+    assert_eq!(swap.present(0, 0), S_OK);
+    let pub_next = capture::published().expect("post-overlay frame published");
+    assert_ne!(pub_next.slot, 0, "must keep copying out from cached slot 0");
+
+    let (h_tex, h_fence) = {
+        // SAFETY: `swap` is a live `VirtualSwapChainCom` owned by this test.
+        let com_ref = unsafe { &*(swap.as_raw() as *const VirtualSwapChainCom) };
+        let inner = crate::sys::lock(&com_ref.inner);
+        let Backend::D3d11 {
+            ring: Some(ring), ..
+        } = &inner.backend
+        else {
+            panic!("expected D3D11 backend");
+        };
+        (ring.handles[pub_next.slot], ring.handles[SLOTS])
+    };
+    let (mut d2_raw, mut d2_ctx_raw, mut fl2) = (0usize, 0usize, 0u32);
+    assert!(
+        // SAFETY: All out-pointers are valid stack locals; WARP driver type 5 requires no adapter.
+        unsafe {
+            c11(
+                0,
+                5,
+                0,
+                0x20,
+                std::ptr::null(),
+                0,
+                7,
+                &mut d2_raw,
+                &mut fl2,
+                &mut d2_ctx_raw,
+            )
+        } >= 0
+    );
+    // SAFETY: `D3D11CreateDevice` returned owned device and context pointers.
+    let d2 = unsafe { ComPtr::<ID3D11Device>::from_raw(d2_raw) }.unwrap();
+    // SAFETY: `D3D11CreateDevice` returned an owned `ID3D11DeviceContext` pointer.
+    let d2_ctx = unsafe { ComPtr::<ID3D11DeviceContext>::from_raw(d2_ctx_raw) }.unwrap();
+    let dev1 = d2.query::<ID3D11Device1>().unwrap();
+    let dev5 = d2.query::<ID3D11Device5>().unwrap();
+    let opened_tex = dev1
+        .open_shared_resource1::<ID3D11Texture2D>(h_tex, &IID_ID3D11TEXTURE2D)
+        .unwrap();
+    let opened_fence = dev5.open_shared_fence(h_fence).unwrap();
+    let start = Instant::now();
+    while opened_fence.completed_value() < pub_next.ready && start.elapsed().as_secs() < 5 {
+        std::thread::yield_now();
+    }
+    assert!(opened_fence.completed_value() >= pub_next.ready);
+    let px = d3d11::read_pixels(d2.as_raw(), d2_ctx.as_raw(), opened_tex.as_raw(), w, h);
+    assert_eq!(
+        px[(h / 2 * w + w / 2) as usize] & 0x00ff_ffff,
+        0x00ffff,
+        "cached-RTV cyan pixel preserved after secondary GetBuffer(0)"
+    );
+
+    // ResizeBuffers resets cached_rtv so per-frame GetBuffer(0) callers can rotate zero-copy again.
+    drop(rtv0);
+    drop(buf0);
+    assert_eq!(swap.resize_buffers(2, 64, 32, 87, 0), S_OK);
+    let r_buf0 = swap
+        .get_buffer::<ID3D11Texture2D>(0, &IID_ID3D11TEXTURE2D)
+        .unwrap();
+    assert_eq!(swap.present(0, 0), S_OK);
+    assert_eq!(capture::published().unwrap().slot, 0);
+    let r_buf1 = swap
+        .get_buffer::<ID3D11Texture2D>(0, &IID_ID3D11TEXTURE2D)
+        .unwrap();
+    assert_ne!(
+        r_buf1.as_raw(),
+        r_buf0.as_raw(),
+        "ResizeBuffers resets cached_rtv and restores zero-copy rotation"
+    );
+    assert_eq!(swap.present(0, 0), S_OK);
+    assert_eq!(capture::published().unwrap().slot, 1);
+
+    capture::configure(false, None, None);
+}
