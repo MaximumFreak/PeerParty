@@ -137,12 +137,12 @@ pub(super) fn run_packaged(
     let helper = packaged::start(pkg, &peerparty, &args.join(" "), &vars)
         .map_err(|e| LaunchError::Other(e.to_string()))?;
     launch::remember(exe);
-    eprintln!(
-        "peerparty: started {} (package {}, helper pid {helper}), logs in {}",
+    launch::shell_note(&format!(
+        "started {} (package {}, helper pid {helper}), logs in {}",
         pkg.aumid,
         pkg.full_name,
         log_dir.display()
-    );
+    ));
     let (process, pid) = packaged::wait_for_game(pkg, helper)
         .ok_or_else(|| LaunchError::Other("the game's process never appeared".into()))?;
     let close_listener = listen_for_close(tree::Closer::process(process));

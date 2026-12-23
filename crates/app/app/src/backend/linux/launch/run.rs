@@ -156,7 +156,7 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                     &data_dir,
                     &steam_roots,
                 ) {
-                    eprintln!("peerparty: auto-resolved runner: {}", runner.label);
+                    launch::shell_note(&format!("auto-resolved runner: {}", runner.label));
                     for (k, v) in runner.env {
                         if k == "STEAM_COMPAT_MOUNTS" {
                             let existing = env
@@ -230,8 +230,8 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
                     current_desktop.as_deref(),
                     session_desktop.as_deref(),
                 ) {
-                    eprintln!(
-                        "peerparty: umu-run clears LD_PRELOAD under Gamescope (OpenGL DMA-BUF capture falls back to SHM; launching directly from PeerParty avoids this)"
+                    launch::shell_note(
+                        "umu-run clears LD_PRELOAD under Gamescope (OpenGL DMA-BUF capture falls back to SHM; launching directly from PeerParty avoids this)",
                     );
                 }
             }
@@ -263,7 +263,7 @@ pub(super) fn prepare_command(t: &Target, env: &mut ChildEnv) -> Vec<OsString> {
             } else {
                 "no Windows program in the command"
             };
-            eprintln!("peerparty: {what}: the game runs without PeerParty's hook");
+            launch::shell_note(&format!("{what}: the game runs without PeerParty's hook"));
             t.command.clone()
         }
     }
@@ -291,11 +291,11 @@ pub fn start(
     let pid = child.id();
     let started = Instant::now();
     launch::remember(&t.listed);
-    eprintln!(
-        "peerparty: started {} (pid {pid}), logs in {}",
+    launch::shell_note(&format!(
+        "started {} (pid {pid}), logs in {}",
         t.exe.display(),
         log_dir.display()
-    );
+    ));
 
     let ended = Arc::new(AtomicBool::new(false));
     let commands = pipe.as_ref().map(|p| p.commands());

@@ -163,9 +163,9 @@ impl SlotSpawnContext {
         ) else {
             env.remove(penv::VK_LAYER);
             env.remove(penv::DMABUF_SOCK);
-            eprintln!(
-                "peerparty: dmabuf: couldn't create socket for slot {slot}; using CPU SHM frame path"
-            );
+            launch::shell_note(&format!(
+                "dmabuf: couldn't create socket for slot {slot}; using CPU SHM frame path"
+            ));
             return None;
         };
         if let Some(caps) = &self.host_dmabuf_caps {
@@ -263,8 +263,8 @@ impl SlotSpawnContext {
             // positioning and capture continue to work.
             env.set("PROTON_ENABLE_WAYLAND", "0");
             if slot == 0 && env.get("DISPLAY").is_none_or(|v| v.is_empty()) {
-                eprintln!(
-                    "peerparty: DISPLAY is empty while forcing PROTON_ENABLE_WAYLAND=0 for split-screen; XWayland/X11 is required for split-screen positioning and capture"
+                launch::shell_note(
+                    "DISPLAY is empty while forcing PROTON_ENABLE_WAYLAND=0 for split-screen; XWayland/X11 is required for split-screen positioning and capture",
                 );
             }
 
@@ -317,8 +317,8 @@ impl SlotSpawnContext {
                 if has_gamemode_cmd
                     || crate::backend::linux::vk_layer::has_gamemode_preload(preload_str.as_deref())
                 {
-                    eprintln!(
-                        "peerparty: GameMode detected with split-screen CPU balancing; set pin_cores=no in gamemode.ini if gamemoded overrides per-slot core pinning"
+                    launch::shell_note(
+                        "GameMode detected with split-screen CPU balancing; set pin_cores=no in gamemode.ini if gamemoded overrides per-slot core pinning",
                     );
                 }
             }
@@ -523,8 +523,8 @@ impl SlotSpawnContext {
                 audio_env.pw_props
             ));
         }
-        eprintln!(
-            "peerparty: session: started player {}/{} (pid {pid}, bin={}{})",
+        launch::shell_note(&format!(
+            "session: started player {}/{} (pid {pid}, bin={}{})",
             slot + 1,
             self.count,
             Path::new(&slot_cmd[0])
@@ -536,7 +536,7 @@ impl SlotSpawnContext {
             } else {
                 ""
             },
-        );
+        ));
         if !self.split.no_cpu_balance && self.count >= 2 {
             apply_cpu_affinity(pid, slot, self.count);
         }
@@ -645,11 +645,11 @@ fn collect_session_exits(
             .map(|c| c as u32)
             .or_else(|| status.signal().map(|s| 128 + s as u32));
         if code != Some(0) {
-            eprintln!(
-                "peerparty: player {}'s game ended with {}",
+            launch::shell_note(&format!(
+                "player {}'s game ended with {}",
                 i + 1,
                 code.map_or("no exit code".into(), |c| format!("exit code {c}"))
-            );
+            ));
         }
         exits.push(launch::report_exit(log_dir, exe, pid, code, Some(ran)));
     }

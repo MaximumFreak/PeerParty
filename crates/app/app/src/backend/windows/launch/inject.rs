@@ -98,10 +98,10 @@ pub(super) unsafe fn start_injected(
         }
         // Before it runs, so every program it starts is in the job too.
         if tree.is_some_and(|t| !t.add(pi.hProcess)) {
-            eprintln!(
-                "peerparty: can't watch the programs the game starts ({}); waiting for this one only",
+            launch::shell_note(&format!(
+                "can't watch the programs the game starts ({}); waiting for this one only",
                 std::io::Error::last_os_error()
-            );
+            ));
         }
         if let Some(ids) = cpu_sets {
             let _ = cpu::apply_cpu_sets(pi.hProcess, ids);
@@ -292,10 +292,10 @@ unsafe fn watch_hook_load(pi: &PROCESS_INFORMATION) -> Option<HANDLE> {
             let r = WaitForMultipleObjects(2, handles.as_ptr(), 0, LOAD_WAIT);
             // Loaded (WAIT_OBJECT_0), or the game ended first: nothing to say.
             if r == WAIT_TIMEOUT {
-                eprintln!(
-                    "peerparty: the game (pid {pid}) runs without peerparty: its hook hasn't loaded after {} s (security software may have stopped it)",
+                launch::shell_note(&format!(
+                    "the game (pid {pid}) runs without peerparty: its hook hasn't loaded after {} s (security software may have stopped it)",
                     LOAD_WAIT / 1000
-                );
+                ));
             }
             CloseHandle(event as _);
             CloseHandle(process as _);

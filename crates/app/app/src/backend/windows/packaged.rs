@@ -143,11 +143,11 @@ fn pick(exe: &Path, content: &Path, config: &str, manifest: &str) -> Option<(Pat
         } else {
             "the package's main one, as the one picked isn't listed"
         };
-        eprintln!(
-            "peerparty: package lists {} programs; starting {} through app {app} ({how})",
+        crate::launch::shell_note(&format!(
+            "package lists {} programs; starting {} through app {app} ({how})",
             programs.len(),
             game.display()
-        );
+        ));
     }
     Some((game, app))
 }

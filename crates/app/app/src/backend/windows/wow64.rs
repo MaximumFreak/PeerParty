@@ -142,17 +142,17 @@ pub unsafe fn inject(
         };
 
         let parked = if managed {
-            eprintln!(
-                "peerparty: the game is a 32-bit .NET program: PeerParty attaches before its runtime starts"
+            crate::launch::shell_note(
+                "the game is a 32-bit .NET program: PeerParty attaches before its runtime starts",
             );
             park_on_stub(pi, &mut ctx, Start::Eip)
         } else if ctx.Eax == entry {
             park_on_stub(pi, &mut ctx, Start::Eax)
         } else {
-            eprintln!(
-                "peerparty: the game's start address ({:#x}) isn't its entry point ({entry:#x}): attaching at the entry point",
+            crate::launch::shell_note(&format!(
+                "the game's start address ({:#x}) isn't its entry point ({entry:#x}): attaching at the entry point",
                 ctx.Eax
-            );
+            ));
             park_on_entry(pi, entry)
         };
         if let Some(h_imp) = hidden {
@@ -356,10 +356,10 @@ unsafe fn park(pi: &PROCESS_INFORMATION, at: u32, flag: Option<u32>) -> Result<(
                 if ctx.Eip == at
                     && flag.is_none_or(|f| read_bytes::<1>(pi.hProcess, f).is_ok_and(|b| b[0] == 1))
                 {
-                    eprintln!(
-                        "peerparty: the game's main thread stopped for the hook after {:.2} s",
+                    crate::launch::shell_note(&format!(
+                        "the game's main thread stopped for the hook after {:.2} s",
                         started.elapsed().as_secs_f64()
-                    );
+                    ));
                     return Ok(());
                 }
                 last = ctx.Eip;
