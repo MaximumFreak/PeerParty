@@ -3,14 +3,119 @@
 
 #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
 
+pub(crate) use peerparty_hook_rt::host::{net, saves};
 pub(crate) use peerparty_hook_rt::{log, log_gap, log_throttled, sys};
 
-mod host;
-pub(crate) use host::{ipc, net, overlapped, overlay, saves, watch, window};
+/// Cross-crate bridge wired by `peerparty_hook` for input callbacks not covered by
+/// the shared `peerparty_hook_rt::host` traits.
+#[derive(Clone, Copy)]
+pub struct InputBridge {
+    pub ipc_send: fn(peerparty_protocol::ipc::HookMsg),
+    pub overlapped_install: fn() -> usize,
+    pub overlay_hid_reports_fresh: fn() -> bool,
+    pub overlay_pads_held_back: fn() -> bool,
+    pub watch_in_loader: fn() -> bool,
+    pub window_focus_spoofed: fn() -> bool,
+    pub window_game_window: fn() -> usize,
+    pub window_in_pane: fn() -> bool,
+    pub window_virtual_size: fn() -> Option<(u32, u32)>,
+}
+
+pub(crate) mod ipc {
+    pub(crate) use peerparty_hook_rt::host::ipc::enabled;
+    use peerparty_protocol::ipc::HookMsg;
+
+    pub(crate) fn send(msg: HookMsg) {
+        if let Some(b) = peerparty_hook_rt::host::bridge::<super::InputBridge>() {
+            (b.ipc_send)(msg);
+        }
+    }
+}
+
+pub(crate) mod overlapped {
+    pub(crate) use peerparty_hook_rt::sys::win::Overlapped;
+
+    pub(crate) fn install() -> usize {
+        peerparty_hook_rt::host::bridge::<super::InputBridge>()
+            .map_or(0, |b| (b.overlapped_install)())
+    }
+}
+
+pub(crate) mod overlay {
+    #[cfg(test)]
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[cfg(test)]
+    static TEST_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+    pub(crate) fn hid_reports_fresh() -> bool {
+        peerparty_hook_rt::host::bridge::<super::InputBridge>()
+            .is_some_and(|b| (b.overlay_hid_reports_fresh)())
+    }
+
+    pub(crate) fn pads_held_back() -> bool {
+        if let Some(b) = peerparty_hook_rt::host::bridge::<super::InputBridge>() {
+            (b.overlay_pads_held_back)()
+        } else {
+            #[cfg(test)]
+            {
+                TEST_VISIBLE.load(Ordering::Relaxed)
+            }
+            #[cfg(not(test))]
+            {
+                false
+            }
+        }
+    }
+
+    pub(crate) fn visible() -> bool {
+        #[cfg(test)]
+        if peerparty_hook_rt::host::bridge::<super::InputBridge>().is_none() {
+            return TEST_VISIBLE.load(Ordering::Relaxed);
+        }
+        peerparty_hook_rt::host::overlay::visible()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_turn() -> std::sync::MutexGuard<'static, ()> {
+        static TURN: peerparty_base::sync::Mutex<()> = peerparty_base::sync::Mutex::new(());
+        crate::sys::lock(&TURN)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_visible_for_test(on: bool) {
+        TEST_VISIBLE.store(on, Ordering::Relaxed);
+    }
+}
+
+pub(crate) mod watch {
+    pub(crate) fn in_loader() -> bool {
+        peerparty_hook_rt::host::bridge::<super::InputBridge>()
+            .is_some_and(|b| (b.watch_in_loader)())
+    }
+}
+
+pub(crate) mod window {
+    pub(crate) fn focus_spoofed() -> bool {
+        peerparty_hook_rt::host::bridge::<super::InputBridge>()
+            .is_some_and(|b| (b.window_focus_spoofed)())
+    }
+    pub(crate) fn game_window() -> usize {
+        peerparty_hook_rt::host::bridge::<super::InputBridge>()
+            .map_or(0, |b| (b.window_game_window)())
+    }
+    pub(crate) fn in_pane() -> bool {
+        peerparty_hook_rt::host::bridge::<super::InputBridge>()
+            .is_some_and(|b| (b.window_in_pane)())
+    }
+    pub(crate) fn virtual_size() -> Option<(u32, u32)> {
+        peerparty_hook_rt::host::bridge::<super::InputBridge>()
+            .and_then(|b| (b.window_virtual_size)())
+    }
+}
 
 mod input;
 
-pub use host::{InputHost, set_host};
 pub use input::{
     DeviceChange, FocusGainGuard, attach_shm, audio_loaded, audio_unfiltered,
     begin_synth_setcursor, compositor_hwnd, cursor_suppressed, devices_changed,
@@ -19,6 +124,7 @@ pub use input::{
     refuse_open_w, reset_transient_state, set_overlay_hotkeys, should_suppress_key_msg,
     steam_input_held, steam_input_visible, suppress_focus_click_buttons,
 };
+pub use peerparty_hook_rt::host::{HostServices as InputHost, set_host};
 
 pub mod hid {
     /// # Safety

@@ -70,7 +70,10 @@ pub fn is_host(host: &str) -> bool {
 /// Some(false) off, Some(true) on once PeerParty's Steam is, None for not a Unity game
 /// (no default).
 pub fn decided_early() -> Option<bool> {
-    if !net::enabled() || net::skip("steam") || crate::host::modes::official_now("steam") {
+    if !net::enabled()
+        || net::skip("steam")
+        || peerparty_hook_rt::host::modes::official_now("steam")
+    {
         return Some(false);
     }
     match crate::config::HookConfig::global().sdk.steam_web {
