@@ -20,6 +20,7 @@ from .common import (
     _is_bare_string_literal,
     _mask_rust_literals,
     _split_top_level_args,
+    is_test_file,
     iter_prod_lines,
 )
 
@@ -84,7 +85,7 @@ def check_own_socket_registration(
             continue
         for f in sorted(src_dir.rglob("*.rs")):
             rel = f.relative_to(root).as_posix()
-            if "test" in f.name or "/tests/" in rel:
+            if is_test_file(f, rel):
                 continue
             tcp_binds, udp_binds, own_tcp, own_udp = _scan_own_socket_counts(f)
             if len(tcp_binds) > own_tcp and (rel, "tcp") not in allowlist:
@@ -153,7 +154,7 @@ def check_ip_redaction(
             continue
         for f in sorted(src_dir.rglob("*.rs")):
             rel = f.relative_to(root).as_posix()
-            if "test" in f.name or "/tests/" in rel:
+            if is_test_file(f, rel):
                 continue
             raw_lines = f.read_text(encoding="utf-8").splitlines()
             prod_lines = [""] * len(raw_lines)

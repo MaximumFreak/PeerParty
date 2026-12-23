@@ -67,11 +67,11 @@
   `PEERPARTY_HOOKS=none` and includes the 32-bit `core`/`hook` test pass.
 - **cargo-nextest** (`cargo install cargo-nextest`, or the binary from
   https://get.nexte.st): `cargo nextest run --workspace` runs every test in a process of
-  its own, as many at once as there are cores, and stops one that hangs after two
-  minutes (`.config/nextest.toml`). `run_all.ps1` uses it when it's installed. Because
-  `nextest` does not run doctests, CI (`.github/workflows/ci.yml`) runs Tier 0 doctests
-  separately with `cargo test --doc --locked -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto`
-  whenever any of those crates is affected (`win-core` and `linux-ci`).
+  its own, as many at once as there are cores, and stops one that hangs after five
+  minutes in the default profile (60 s x 5) or two minutes in the CI profile (30 s x 4)
+  (`.config/nextest.toml`). `run_all.ps1` uses it when it's installed. Because
+  `nextest` does not run doctests, CI (`.github/workflows/ci.yml`) and `tests/run_all.ps1`
+  run `cargo test --doc --locked` separately for library crates.
 - **sccache** (`winget install Mozilla.sccache`, then `RUSTC_WRAPPER=sccache`): compiled
   dependencies are kept across `cargo clean` and between target folders. A cold
   `cargo test --workspace --no-run` took 51 s without it and 32 s with its cache filled.
@@ -115,7 +115,8 @@ photon,ugs` runs some; `-SkipBuild` reuses the last testexe build. The two-copy 
 run half as many at a time as the PC has logical processors (4 to 8; `-Jobs <n>` sets
 it), each with its own game key so they don't meet on the peer board.
 The Steam licence test runs by itself afterwards, because it uses the real Steam client.
-Photon shares that pool, one Photon build at a time (its ports are fixed).
+Photon shares that pool: each run gets a dynamic `127.81.x.y` loopback IP via
+`PEERPARTY_PHOTON_IP`, so parallel runs do not collide on fixed ports.
 
 `-AllBuilds` runs each test once per SDK build you have: `sources.ps1` can also set
 `$Matrix = @{ <PPTEST_* variable> = [ordered]@{ <label> = @(<the DLL>, <files kept beside

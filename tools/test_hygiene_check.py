@@ -1043,6 +1043,56 @@ class HygieneCheckTests(unittest.TestCase):
                 ],
             )
 
+    def test_is_test_file_does_not_skip_substring_matches(self) -> None:
+        self.assertTrue(hc.is_test_file(pathlib.Path("tests.rs"), "crates/core/base/src/tests.rs"))
+        self.assertTrue(
+            hc.is_test_file(pathlib.Path("foo_tests.rs"), "crates/core/base/src/foo_tests.rs")
+        )
+        self.assertTrue(
+            hc.is_test_file(pathlib.Path("tests_helper.rs"), "crates/core/base/src/tests_helper.rs")
+        )
+        self.assertTrue(
+            hc.is_test_file(
+                pathlib.Path("foo_tests_extra.rs"), "crates/core/base/src/foo_tests_extra.rs"
+            )
+        )
+        self.assertTrue(
+            hc.is_test_file(pathlib.Path("helper.rs"), "crates/core/base/src/tests/helper.rs")
+        )
+        self.assertFalse(
+            hc.is_test_file(pathlib.Path("attest.rs"), "crates/core/base/src/attest.rs")
+        )
+        self.assertFalse(
+            hc.is_test_file(pathlib.Path("latest.rs"), "crates/core/base/src/latest.rs")
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates" / "hooks" / "hook_demo" / "src"
+            src.mkdir(parents=True)
+            attest = src / "attest.rs"
+            attest.write_text("fn a() { unsafe {} }\n", encoding="utf-8")
+            latest = src / "latest.rs"
+            latest.write_text(
+                'fn f(peer_addr: SocketAddr) { log!("got {peer_addr}"); }\n'
+                'fn g() { let _ = TcpListener::bind("127.0.0.1:0"); }\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                hc.count_undocumented_unsafe(attest, rel="crates/hooks/hook_demo/src/attest.rs"),
+                1,
+            )
+            self.assertEqual(
+                hc.check_ip_redaction(root, ["crates/hooks/hook_demo/src"], allowlist=frozenset()),
+                ["crates/hooks/hook_demo/src/latest.rs:1: unredacted `peer_addr` in log!/note() (use redact::*)"],
+            )
+            self.assertEqual(
+                hc.check_own_socket_registration(
+                    root, ["crates/hooks/hook_demo/src"], allowlist=frozenset()
+                ),
+                ["crates/hooks/hook_demo/src/latest.rs:2: TcpListener::bind without own::tcp() registration"],
+            )
+
     def test_check_script_paths(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

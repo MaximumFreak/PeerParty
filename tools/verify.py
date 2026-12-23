@@ -46,10 +46,8 @@ DOC_CRATES_LINUX = frozenset({
     "peerparty_host",
     "peerparty_hook_rt",
 })
-DOCTEST_CRATES = frozenset({
-    "peerparty_base",
-    "peerparty_protocol",
-    "peerparty_vk_proto",
+DOCTEST_EXCLUDE = frozenset({
+    "peerparty",
 })
 
 
@@ -358,7 +356,7 @@ def build_plan(
                         cargo_env,
                     )
                 )
-            doctest_pkgs = [p for p in core_pkgs if p in DOCTEST_CRATES]
+            doctest_pkgs = [p for p in test_pkgs if p not in DOCTEST_EXCLUDE]
             if doctest_pkgs:
                 steps.append(
                     Step(
@@ -429,7 +427,7 @@ def build_plan(
                     cargo_env,
                 )
             )
-            doctest_pkgs = [p for p in pkgs if p in DOCTEST_CRATES]
+            doctest_pkgs = [p for p in pkgs if p in DOC_CRATES_LINUX]
             if doctest_pkgs:
                 steps.append(
                     Step(

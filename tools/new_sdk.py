@@ -51,6 +51,7 @@ name = "peerparty_hook_{slug}"
 description = "{display} local LAN stand-in extracted from peerparty_hook"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish = false
 

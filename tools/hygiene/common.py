@@ -211,6 +211,19 @@ def _scan_fn_delims(line: str) -> str:
     return "".join(out)
 
 
+def is_test_file(path: pathlib.Path, rel: str | None = None) -> bool:
+    """Return True for dedicated Rust test files or files inside a `tests/` directory."""
+    name = path.name
+    rel_posix = (rel if rel is not None else path.as_posix()).replace("\\", "/")
+    return (
+        name == "tests.rs"
+        or name.endswith("_tests.rs")
+        or name.startswith("tests_")
+        or "_tests_" in name
+        or "/tests/" in rel_posix
+    )
+
+
 def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
     """Yield (line_no, raw_line, code_without_line_comment) outside #[cfg(test)] items."""
     lines = path.read_text(encoding="utf-8").splitlines()

@@ -50,6 +50,7 @@ from .common import (
     _skip_rust_literal,
     _split_top_level_args,
     _strip_rust_line_comments,
+    is_test_file,
     iter_prod_lines,
 )
 from .rust_checks import (
@@ -140,6 +141,7 @@ __all__ = [
     "check_unsafe_safety",
     "check_workspace_parity",
     "count_undocumented_unsafe",
+    "is_test_file",
     "iter_prod_lines",
     "scan_long_fns",
     "tighten_file_size_baseline",
