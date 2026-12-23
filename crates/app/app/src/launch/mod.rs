@@ -209,6 +209,7 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     // Tells the hook it is in a game started by peerparty (the hook's own tests run without it).
     env.set(penv::ACTIVE, "1");
     let mut solo = None;
+    let mut lone_slot = None;
     // Hosted runs (`peerparty.exe --hosted` invoked inside Proton by Linux `peerparty`)
     // inherit the outer host's save slot, seed, copy-saves, instance, and input-shm
     // variables intact — never clobber them from the Wine prefix's missing settings.
@@ -244,6 +245,7 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         } else {
             env.remove(penv::PLAYER_SLOT);
         }
+        lone_slot = lone;
         solo = solo_session(&game, l.split.is_none(), packaged, lone);
         Some(held)
     };
@@ -258,8 +260,10 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         return backend::start_session(target, env, &split, prefs, &log_dir, root.as_deref())
             .map_err(|e| log_failure(&log_dir, &exe, e));
     }
-    if let Some(mut solo) = solo {
-        solo.fill_names(&prefs);
+    if let Some(solo) = solo {
+        if let Some(slot) = lone_slot {
+            apply_solo_name(&mut env, &prefs, slot);
+        }
         return backend::start_session(target, env, &solo, prefs, &log_dir, root.as_deref())
             .map_err(|e| log_failure(&log_dir, &exe, e));
     }
@@ -309,6 +313,38 @@ fn solo_session(
         no_upscale: game.split_no_upscale,
         ..SplitScreen::default()
     })
+}
+
+/// Gives a solo compositor session for player 3+ (`--multi-instance`, where `players_saves`
+/// sets only `PEERPARTY_PLAYER_SLOT`) its saved name from Settings via `PEERPARTY_INSTANCE`,
+/// leaving players 1–2 and any existing name for `slot` untouched.
+fn apply_solo_name(env: &mut ChildEnv, prefs: &Prefs, slot: u32) {
+    if slot < 2 {
+        return;
+    }
+    let has_name_for_slot = env
+        .get(penv::INSTANCE)
+        .and_then(|raw| peerparty_protocol::json::Json::parse(&raw.to_string_lossy()))
+        .and_then(|json| peerparty_protocol::session::InstanceSpec::from_json(&json))
+        .is_some_and(|s| {
+            s.slot == slot
+                && s.identity_override
+                    .as_deref()
+                    .is_some_and(|n| !n.trim().is_empty())
+        });
+    if has_name_for_slot {
+        return;
+    }
+    let saved = prefs.local_name(slot).trim();
+    if saved.is_empty() {
+        return;
+    }
+    let mut spec = peerparty_protocol::session::InstanceSpec::solo(
+        peerparty_protocol::session::InstanceId(0),
+        slot,
+    );
+    spec.identity_override = Some(saved.chars().take(32).collect());
+    env.set(penv::INSTANCE, spec.to_json().to_string());
 }
 
 /// Writes why the game didn't start to a log of its own in the log folder
