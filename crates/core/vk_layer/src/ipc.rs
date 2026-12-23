@@ -87,7 +87,7 @@ fn send_raw_nonblocking(fd: RawFd, buf: &[u8], fds: &[RawFd]) -> io::Result<usiz
 }
 
 /// Sends a 4-byte LE length-prefixed `payload` along with `fds` via `SCM_RIGHTS` over Unix
-/// socket `fd`, matching `launcher/src/host/dmabuf.rs`.
+/// socket `fd`, matching `crates/app/host/src/compositor/surface/` DMA-BUF framing.
 ///
 /// Uses `MSG_NOSIGNAL` so a closed host socket never delivers `SIGPIPE` to the game.
 #[cfg(test)]

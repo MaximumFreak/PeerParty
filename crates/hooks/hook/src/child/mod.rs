@@ -1,6 +1,6 @@
 //! Following a launcher into the game it starts. Microsoft Store (GDK) games start
 //! `GameLaunchHelper.exe`, which starts the real game; PeerParty is injected into the
-//! helper (launcher/src/packaged.rs) and, from there, into each process the helper
+//! helper (`crates/app/app/src/backend/windows/packaged.rs`) and, from there, into each process the helper
 //! creates: `CreateProcessInternalW` (what CreateProcessW, -A and -AsUser all reach) gets
 //! CREATE_SUSPENDED added, the hook DLL is queued to load on the child's main thread (an
 //! early-bird APC, as the launcher does), and the child resumes unless the caller asked
@@ -9,7 +9,7 @@
 //! On in packaged processes (the helper and what it starts), following only programs
 //! inside the game's own package: the helper also starts Microsoft's GamingServicesUI
 //! for sign-in, which is left alone. In a game started from a folder, the launcher names
-//! the game's install folder (`PEERPARTY_GAME_ROOT`, launcher/src/gameroot.rs), and a
+//! the game's install folder (`PEERPARTY_GAME_ROOT`, `crates/app/sys/src/gameroot.rs`), and a
 //! program started from inside it is followed, as long as the process starting it hasn't
 //! become the game itself (loaded a game SDK): a starter (Unreal's `<Game>.exe`
 //! bootstrap, a Unity or .NET launcher, any `Launcher.exe` beside the game) passes the

@@ -1,6 +1,6 @@
 //! The `PEERPARTY_*` environment variables, and one way of reading each kind of value.
 //!
-//! The launcher sets most of these for the game it starts (launcher/src/main.rs); the
+//! The launcher sets most of these for the game it starts (`crates/app/app/src/launch/child_env.rs`); the
 //! hook and the LAN core read them in the game's process. A player can set any of them
 //! by hand too (docs/usage.md), so values are read forgivingly: case and surrounding
 //! space don't matter.
@@ -402,7 +402,7 @@ pub const LIBRARY: &str = "PEERPARTY_LIBRARY";
 /// split-screen smoke test, tests/sdk/split_screen_test.py, which mustn't cover the screen).
 pub const SESSION_HIDDEN: &str = "PEERPARTY_SESSION_HIDDEN";
 
-// --- Build time (launcher/build.rs, tools/) ----------------------------------------------
+// --- Build time (crates/app/app/build.rs, tools/) ----------------------------------------
 
 /// `x64`: only the 64-bit hook is built; `none`: no hook is built (empty stand-ins).
 pub const HOOKS: &str = "PEERPARTY_HOOKS";
@@ -411,7 +411,7 @@ pub const HOOK64: &str = "PEERPARTY_HOOK64";
 /// The embedded 32-bit hook's path, for `include_bytes!`.
 pub const HOOK32: &str = "PEERPARTY_HOOK32";
 
-// --- Not read by anything yet: the transports and instance layouts to come ---------------
+// --- Transports and instance layouts (read by hook_rt/src/config/mod.rs and host) --------
 
 /// The control connection, as an `IpcEndpoint` string (transport.rs), where a named pipe
 /// can't be used (a Linux launcher and a game under Wine).

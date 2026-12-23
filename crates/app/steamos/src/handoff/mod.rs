@@ -117,15 +117,6 @@ pub fn initiate_handoff(
     game_name: &str,
     args: Vec<String>,
     requires_steam_client: bool,
-) -> Result<(), String> {
-    initiate_handoff_typed(game_name, args, requires_steam_client).map_err(|e| e.to_string())
-}
-
-#[cfg(unix)]
-fn initiate_handoff_typed(
-    game_name: &str,
-    args: Vec<String>,
-    requires_steam_client: bool,
 ) -> Result<(), HandoffError> {
     if !can_handoff_to_plasma() {
         return Err(HandoffError::NoSessionSwitcher);

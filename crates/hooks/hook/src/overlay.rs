@@ -1,5 +1,5 @@
 //! The game's side of PeerParty's overlay. The overlay itself (pages, controllers,
-//! drawing) lives in the peerparty.exe that started the game (launcher/src/host); this
+//! drawing) lives in the peerparty.exe that started the game (`crates/app/host/src/`); this
 //! is what the game process does for it:
 //!
 //! - SDK calls that would open Steam's, Epic's or GOG's overlay (an invite dialog, the

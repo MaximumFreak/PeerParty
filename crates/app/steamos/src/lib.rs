@@ -603,11 +603,9 @@ pub fn install_to(paths: &InstallPaths) -> Result<InstallReport, SteamosError> {
 
 /// Resolves default user-local paths on Linux/SteamOS and runs `install_to`.
 #[cfg(unix)]
-pub fn install_self() -> Result<InstallReport, String> {
-    let home =
-        peerparty_rt::os::linux::home().ok_or_else(|| SteamosError::HomeNotSet.to_string())?;
-    let current_exe =
-        std::env::current_exe().map_err(|e| SteamosError::CurrentExe(e).to_string())?;
+pub fn install_self() -> Result<InstallReport, SteamosError> {
+    let home = peerparty_rt::os::linux::home().ok_or(SteamosError::HomeNotSet)?;
+    let current_exe = std::env::current_exe().map_err(SteamosError::CurrentExe)?;
     let appimage_env = std::env::var_os("APPIMAGE")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
@@ -622,12 +620,12 @@ pub fn install_self() -> Result<InstallReport, String> {
         icon_dir: local_share.join("icons/hicolor/256x256/apps"),
         steam_root: find_steam_root(),
     };
-    install_to(&paths).map_err(|e| e.to_string())
+    install_to(&paths)
 }
 
 #[cfg(not(unix))]
-pub fn install_self() -> Result<InstallReport, String> {
-    Err(SteamosError::UnsupportedPlatform.to_string())
+pub fn install_self() -> Result<InstallReport, SteamosError> {
+    Err(SteamosError::UnsupportedPlatform)
 }
 
 /// If PeerParty is already installed under `~/.local/share/peerparty` and the user launches
@@ -636,7 +634,7 @@ pub fn install_self() -> Result<InstallReport, String> {
 /// Also refreshes `.version` when running directly from `~/.local/share/peerparty` (e.g.
 /// after an in-app update inside Gaming Mode).
 #[cfg(unix)]
-pub fn sync_installed_self_if_needed() -> Option<Result<String, String>> {
+pub fn sync_installed_self_if_needed() -> Option<Result<String, SteamosError>> {
     let home = peerparty_rt::os::linux::home()?;
     let current_exe = std::env::current_exe().ok()?;
     let appimage_env = std::env::var_os("APPIMAGE")
@@ -665,14 +663,10 @@ pub fn sync_installed_self_if_needed() -> Option<Result<String, String>> {
     }
 
     let source_exe = source_exe_for_install(&current_exe, appimage_env.as_deref());
-    Some(
-        sync_installed_binaries(&source_exe, &install_dir, &build_id)
-            .map(|_| build_id)
-            .map_err(|e| e.to_string()),
-    )
+    Some(sync_installed_binaries(&source_exe, &install_dir, &build_id).map(|_| build_id))
 }
 
 #[cfg(not(unix))]
-pub fn sync_installed_self_if_needed() -> Option<Result<String, String>> {
+pub fn sync_installed_self_if_needed() -> Option<Result<String, SteamosError>> {
     None
 }

@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use peerparty_rt::os::windows::{Guid, owner_and, wide};
 
 use super::{
-    ALL, DOMAIN, IMPORT, Outcome, PRIVATE, PUBLIC, Profiles, Rule, assess, expand_env, fix_script,
-    on_public_network, parse, plan,
+    ALL, DOMAIN, FirewallError, IMPORT, Outcome, PRIVATE, PUBLIC, Profiles, Rule, assess,
+    expand_env, fix_script, on_public_network, parse, plan,
 };
 
 macro_rules! vcall {
@@ -73,7 +73,7 @@ pub fn profiles() -> Profiles {
 /// `peerparty --remove-firewall`, run elevated: every rule PeerParty added (its group),
 /// for every game. Block rules it turned off stay off (they were the game's own prompt
 /// answers, and turning them back on would lock the players out again). How many went.
-pub fn remove_all() -> Result<String, String> {
+pub fn remove_all() -> Result<String, FirewallError> {
     let script = format!(
         "{IMPORT}$r = @(Get-NetFirewallRule -Group 'peerparty' -ErrorAction SilentlyContinue); if ($r.Count) {{ $r | Remove-NetFirewallRule }}; $r.Count"
     );
@@ -88,22 +88,23 @@ pub fn remove_all() -> Result<String, String> {
         ])
         .creation_flags_no_window()
         .output()
-        .map_err(|e| format!("PowerShell: {e}"))?;
+        .map_err(FirewallError::Spawn)?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(err
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("PowerShell")
-            .trim()
-            .to_string());
+        return Err(FirewallError::CommandFailed(
+            err.lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("PowerShell")
+                .trim()
+                .to_string(),
+        ));
     }
     let n = String::from_utf8_lossy(&out.stdout).trim().to_string();
     Ok(format!("removed {n} firewall rule(s) peerparty had added"))
 }
 
 /// `peerparty --fix-firewall <exe> [--public]`, run elevated.
-pub fn fix(exe: &Path, public: bool) -> Result<String, String> {
+pub fn fix(exe: &Path, public: bool) -> Result<String, FirewallError> {
     let profiles = PRIVATE | DOMAIN | if public { PUBLIC } else { 0 };
     let all = rules();
     let (disable, remove, policy) = plan(&all, exe, profiles);
@@ -119,7 +120,7 @@ pub fn fix(exe: &Path, public: bool) -> Result<String, String> {
         ])
         .creation_flags_no_window()
         .output()
-        .map_err(|e| format!("PowerShell: {e}"))?;
+        .map_err(FirewallError::Spawn)?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let line = err
@@ -128,7 +129,7 @@ pub fn fix(exe: &Path, public: bool) -> Result<String, String> {
             .unwrap_or("PowerShell")
             .trim()
             .to_string();
-        return Err(line);
+        return Err(FirewallError::CommandFailed(line));
     }
     let mut msg = format!(
         "turned off {} block rule(s) and allowed {} in",

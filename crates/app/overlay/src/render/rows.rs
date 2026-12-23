@@ -286,7 +286,7 @@ impl Overlay {
                 text_col,
             );
         } else if row.is_on() || row.value == t!("common.off") {
-            // A switch, drawn as one (shared with launcher/src/ui/widgets.rs).
+            // A switch, drawn as one (shared with `crates/app/ui_kit/src/shared.rs`).
             let on = row.is_on();
             let sw = Rect::from_min_size(
                 Pos2::new(rx - 40.0, rect.center().y - 11.0),

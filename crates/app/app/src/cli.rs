@@ -22,7 +22,75 @@ use commands::{block_list, net_test, relay_server, save_command};
 #[error("{0}")]
 pub struct CliError(pub String);
 
-pub const USAGE: &str = "usage: peerparty [--room CODE] [--public] [--relay HOST:PORT] [--set key=value] [--log-dir DIR] [--multi-instance] [--copy-saves] [--player N] [--split-screen [--instances N] [--layout horizontal|vertical|top2|bottom2|grid|monitors|slots:...] [--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|1/2|1/3|15..240] [--render-scale auto|33..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--names A,B,...] [--monitor N]] <game.exe> [args...]\n         plays the game through peerparty: the local network, plus the internet with --room or --public\n         a simple .bat or .cmd that starts the game works too: peerparty starts the program it runs\n         --set changes one setting for this run: name=Alex, voice=off, internet=off, overlay=off, auto_accept=on, ... (docs/usage.md)\n         --player N plays alone as player N (1-16): that player's saves, name and identity\n       peerparty --saves <game.exe>   (each player's saves for the game, and their backups)\n       peerparty --copy-save FROM TO <game.exe> | --swap-saves A B <game.exe> | --reset-save N <game.exe> | --restore-save N BACKUP <game.exe>   (players 1-16; the one replaced is backed up first)\n       peerparty --invite   (invites every other player to the game in front)\n       peerparty --new-room   (makes a room code for internet play)\n       peerparty --net-test   (checks this PC's internet path: STUN, NAT type, the DHT)\n       peerparty --relay-server [BIND_ADDR]   (runs a zero-knowledge UDP relay for symmetric NAT / CGNAT peers, default 0.0.0.0:3479)\n       peerparty --upload-logs   (uploads recent redacted logs as a secret GitHub Gist via Device Flow)\n       peerparty --pads   (lists the controllers the overlay reads, and their buttons)\n       peerparty --firewall <game.exe>   (whether Windows Firewall lets other players connect to it)\n       peerparty --fix-firewall <game.exe> [--public]   (as administrator: lets them, on private and domain networks, and public ones with --public)\n       peerparty --remove-firewall   (as administrator: removes every firewall rule peerparty added)\n       peerparty --blocked | --block FINGERPRINT | --unblock FINGERPRINT|all   (public players you blocked)\n       peerparty --friends | --friend FINGERPRINT | --unfriend FINGERPRINT|all   (friends for PEERPARTY_PUBLIC_FRIENDS_ONLY=1)";
+pub const USAGE: &str = "usage: peerparty [--room CODE] [--public] [--relay HOST:PORT] [--set key=value] [--log-dir DIR] [--multi-instance] [--copy-saves] [--player N] [--why] [--hosted] [--split-screen [--instances N] [--layout horizontal|vertical|top2|bottom2|grid|monitors|slots:...] [--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|1/2|1/3|15..240] [--render-scale auto|33..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--audio-per-display] [--audio-outputs AUTO|SINK,...] [--names A,B,...] [--monitor N]] <game.exe> [args...]\n         plays the game through peerparty: the local network, plus the internet with --room or --public\n         a simple .bat or .cmd that starts the game works too: peerparty starts the program it runs\n         --set changes one setting for this run: name=Alex, voice=off, internet=off, overlay=off, auto_accept=on, ... (docs/usage.md)\n         --player N plays alone as player N (1-16): that player's saves, name and identity\n         --why prints structured exit reason lines to stderr\n         --hosted marks the split-screen launch as hosted inside the unified shell\n       peerparty --saves <game.exe>   (each player's saves for the game, and their backups)\n       peerparty --copy-save FROM TO <game.exe> | --swap-saves A B <game.exe> | --reset-save N <game.exe> | --restore-save N BACKUP <game.exe>   (players 1-16; the one replaced is backed up first)\n       peerparty --invite   (invites every other player to the game in front)\n       peerparty --new-room   (makes a room code for internet play)\n       peerparty --net-test   (checks this PC's internet path: STUN, NAT type, the DHT)\n       peerparty --relay-server [BIND_ADDR]   (runs a zero-knowledge UDP relay for symmetric NAT / CGNAT peers, default 0.0.0.0:3479)\n       peerparty --upload-logs   (uploads recent redacted logs as a secret GitHub Gist via Device Flow)\n       peerparty --pads   (lists the controllers the overlay reads, and their buttons)\n       peerparty --firewall <game.exe>   (whether Windows Firewall lets other players connect to it)\n       peerparty --fix-firewall <game.exe> [--public]   (as administrator: lets them, on private and domain networks, and public ones with --public)\n       peerparty --remove-firewall   (as administrator: removes every firewall rule peerparty added)\n       peerparty --blocked | --block FINGERPRINT | --unblock FINGERPRINT|all   (public players you blocked)\n       peerparty --friends | --friend FINGERPRINT | --unfriend FINGERPRINT|all   (friends for PEERPARTY_PUBLIC_FRIENDS_ONLY=1)";
+
+/// Layout names accepted by `--layout` (single source of truth for errors and tests).
+pub(crate) const SUPPORTED_LAYOUTS: &[&str] = &[
+    "horizontal",
+    "vertical",
+    "top2",
+    "bottom2",
+    "grid",
+    "monitors",
+    "slots:...",
+];
+
+/// Declarative metadata for every long flag handled by `parse` / `parse_split_flag`.
+/// Each entry is `(flag, documented_in_usage)`.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "verified against USAGE in unit tests")
+)]
+pub(crate) const KNOWN_FLAGS: &[(&str, bool)] = &[
+    ("--hosted", true),
+    ("--split-screen", true),
+    ("--instances", true),
+    ("--layout", true),
+    ("--monitor", true),
+    ("--inputs", true),
+    ("--no-kbm", true),
+    ("--stagger", true),
+    ("--no-sync", true),
+    ("--render-scale", true),
+    ("--no-upscale", true),
+    ("--fps", true),
+    ("--no-vram-budget", true),
+    ("--no-cpu-balance", true),
+    ("--audio-per-display", true),
+    ("--audio-outputs", true),
+    ("--names", true),
+    ("--set", true),
+    ("--log-dir", true),
+    ("--multi-instance", true),
+    ("--copy-saves", true),
+    ("--player", true),
+    ("--saves", true),
+    ("--copy-save", true),
+    ("--swap-saves", true),
+    ("--reset-save", true),
+    ("--restore-save", true),
+    ("--why", true),
+    ("--room", true),
+    ("--relay", true),
+    ("--new-room", true),
+    ("--net-test", true),
+    ("--relay-server", true),
+    ("--public", true),
+    ("--blocked", true),
+    ("--block", true),
+    ("--unblock", true),
+    ("--friends", true),
+    ("--friend", true),
+    ("--unfriend", true),
+    ("--invite", true),
+    ("--firewall", true),
+    ("--fix-firewall", true),
+    ("--remove-firewall", true),
+    ("--upload-logs", true),
+    ("--pads", true),
+    ("--attach", false),
+    ("--resume-handoff", false),
+];
 
 /// A parsed command-line invocation.
 #[cfg_attr(
@@ -70,7 +138,7 @@ pub enum SaveOp {
     Restore(u32, String),
 }
 
-/// A player number on the command line (1 to 4), from 0.
+/// A player number on the command line (1 to 16), from 0.
 fn player_arg(a: Option<OsString>) -> Result<u32, CliError> {
     let raw = a
         .ok_or_else(|| CliError(USAGE.into()))?
@@ -140,7 +208,8 @@ fn parse_split_flag(
                 .into_owned();
             let layout = SplitScreen::layout_named(&name).ok_or_else(|| {
                 CliError(format!(
-                    "unknown layout {name:?} (expected horizontal, vertical, top2, bottom2, or grid)"
+                    "unknown layout {name:?} (expected {})",
+                    SUPPORTED_LAYOUTS.join(", ")
                 ))
             })?;
             launch.split.get_or_insert_with(SplitScreen::default).layout = layout;
@@ -585,7 +654,12 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
             block_list(&what, arg).map_err(|e| LaunchError::Other(e.0))
         }
         Command::Invite => {
-            if backend::signal_invite(false).map_err(|e| LaunchError::Other(e.to_string()))? {
+            #[cfg(unix)]
+            let Ok(taken) = backend::signal_invite(false);
+            #[cfg(windows)]
+            let taken =
+                backend::signal_invite(false).map_err(|e| LaunchError::Other(e.to_string()))?;
+            if taken {
                 eprintln!("peerparty: the game in front is inviting every player on your network");
                 Ok(0)
             } else {
@@ -621,7 +695,7 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
                 }
                 Err(e) => {
                     if let Some(pipe) = report {
-                        firewall::report(&pipe, &e);
+                        firewall::report(&pipe, &e.to_string());
                     }
                     Err(LaunchError::Other(format!(
                         "the firewall change failed: {e}"
