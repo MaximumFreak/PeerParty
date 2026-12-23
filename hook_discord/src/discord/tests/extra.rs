@@ -16,7 +16,7 @@ use crate::discord::state::{CoreObject, State, lock_sdk};
 use crate::discord::{create_core, handle_lan_event};
 
 #[test]
-fn event_tables_are_copied_by_value_during_create() {
+fn event_tables_are_read_live_after_create() {
     let _g = crate::test_guard();
     static USER_FIRED: AtomicBool = AtomicBool::new(false);
     unsafe extern "C" fn on_user(_: *mut c_void) {
@@ -24,8 +24,10 @@ fn event_tables_are_copied_by_value_during_create() {
     }
     USER_FIRED.store(false, Ordering::SeqCst);
 
+    // Managed SDK wrappers allocate event tables with uninitialized heap memory
+    // and populate the function pointers only after DiscordCreate returns.
     let mut user_ev = IDiscordUserEvents {
-        on_current_user_update: Some(on_user),
+        on_current_user_update: None,
     };
     let mut params = DiscordCreateParams {
         client_id: 777,
@@ -39,7 +41,43 @@ fn event_tables_are_copied_by_value_during_create() {
         DISCORD_RESULT_OK
     );
 
-    // Mutating or dropping the caller's event table after create_core must not affect callbacks.
+    // Populate the callback after create_core returns; run_callbacks must see it.
+    // SAFETY: `user_ev.on_current_user_update` is a valid mutable stack field.
+    unsafe { std::ptr::write_volatile(&mut user_ev.on_current_user_update, Some(on_user)) };
+
+    // SAFETY: `core` was initialized by `create_core` and is destroyed at the end of this block.
+    unsafe {
+        assert_eq!(((*core).run_callbacks)(core), DISCORD_RESULT_OK);
+        assert!(USER_FIRED.load(Ordering::SeqCst));
+        ((*core).destroy)(core);
+    }
+}
+
+#[test]
+fn event_table_clear_after_create_is_observed_live() {
+    let _g = crate::test_guard();
+    static USER_FIRED: AtomicBool = AtomicBool::new(false);
+    unsafe extern "C" fn on_user(_: *mut c_void) {
+        USER_FIRED.store(true, Ordering::SeqCst);
+    }
+    USER_FIRED.store(false, Ordering::SeqCst);
+
+    let mut user_ev = IDiscordUserEvents {
+        on_current_user_update: Some(on_user),
+    };
+    let mut params = DiscordCreateParams {
+        client_id: 778,
+        user_events: &mut user_ev,
+        ..Default::default()
+    };
+    let mut core: *mut IDiscordCore = std::ptr::null_mut();
+    assert_eq!(
+        // SAFETY: `params` and `core` are valid stack locals.
+        unsafe { create_core(DISCORD_VERSION_3, &mut params, &mut core) },
+        DISCORD_RESULT_OK
+    );
+
+    // Clearing the slot before run_callbacks must prevent invoking a stale pointer.
     // SAFETY: `user_ev.on_current_user_update` is a valid mutable stack field.
     unsafe { std::ptr::write_volatile(&mut user_ev.on_current_user_update, None) };
     assert!(user_ev.on_current_user_update.is_none());
@@ -47,7 +85,7 @@ fn event_tables_are_copied_by_value_during_create() {
     // SAFETY: `core` was initialized by `create_core` and is destroyed at the end of this block.
     unsafe {
         assert_eq!(((*core).run_callbacks)(core), DISCORD_RESULT_OK);
-        assert!(USER_FIRED.load(Ordering::SeqCst));
+        assert!(!USER_FIRED.load(Ordering::SeqCst));
         ((*core).destroy)(core);
     }
 }

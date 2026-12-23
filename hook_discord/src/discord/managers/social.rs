@@ -167,7 +167,7 @@ ffi_fn! {
         let data = callback_data as usize;
         let mut st = lock_sdk(&core.state, "discord.activity");
         let secret = st.pending_invites.remove(&user_id);
-        let events = st.activity_events;
+        let events = st.activity_events();
         let event_data = st.event_data;
         let res = if secret.is_some() {
             DISCORD_RESULT_OK

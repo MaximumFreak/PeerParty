@@ -17,13 +17,12 @@ use super::abi::{
     DiscordActivitySecrets, DiscordActivityTimestamps, DiscordActivityV2, DiscordActivityV3,
     DiscordClientId, DiscordInputMode, DiscordLobbyId, DiscordNetworkPeerId, DiscordPartySize,
     DiscordPresenceV2, DiscordPresenceV3, DiscordRelationshipV2, DiscordRelationshipV3,
-    DiscordUser, DiscordUserId, IDiscordAchievementEvents, IDiscordAchievementManager,
-    IDiscordActivityEvents, IDiscordActivityManager, IDiscordApplicationManager, IDiscordCore,
-    IDiscordImageManager, IDiscordLobbyEvents, IDiscordLobbyManager, IDiscordNetworkEvents,
-    IDiscordNetworkManager, IDiscordOverlayEvents, IDiscordOverlayManager,
-    IDiscordRelationshipEvents, IDiscordRelationshipManager, IDiscordStorageManager,
-    IDiscordStoreManager, IDiscordUserEvents, IDiscordUserManager, IDiscordVoiceEvents,
-    IDiscordVoiceManager,
+    DiscordUser, DiscordUserId, IDiscordAchievementManager, IDiscordActivityEvents,
+    IDiscordActivityManager, IDiscordApplicationManager, IDiscordCore, IDiscordImageManager,
+    IDiscordLobbyEvents, IDiscordLobbyManager, IDiscordNetworkEvents, IDiscordNetworkManager,
+    IDiscordOverlayEvents, IDiscordOverlayManager, IDiscordRelationshipEvents,
+    IDiscordRelationshipManager, IDiscordStorageManager, IDiscordStoreManager, IDiscordUserEvents,
+    IDiscordUserManager, IDiscordVoiceManager,
 };
 use crate::net;
 
@@ -574,13 +573,17 @@ pub struct State {
     pub client_id: DiscordClientId,
     pub event_data: usize,
     pub user_events: Option<IDiscordUserEvents>,
+    pub user_events_ptr: usize,
     pub activity_events: Option<IDiscordActivityEvents>,
+    pub activity_events_ptr: usize,
     pub relationship_events: Option<IDiscordRelationshipEvents>,
+    pub relationship_events_ptr: usize,
     pub lobby_events: Option<IDiscordLobbyEvents>,
+    pub lobby_events_ptr: usize,
     pub network_events: Option<IDiscordNetworkEvents>,
+    pub network_events_ptr: usize,
     pub overlay_events: Option<IDiscordOverlayEvents>,
-    pub voice_events: Option<IDiscordVoiceEvents>,
-    pub achievement_events: Option<IDiscordAchievementEvents>,
+    pub overlay_events_ptr: usize,
     pub bootstrapped: bool,
     pub queue: VecDeque<Box<dyn FnOnce() + Send>>,
     pub activity: Option<ActivityData>,
@@ -614,13 +617,17 @@ impl State {
             client_id,
             event_data: 0,
             user_events: None,
+            user_events_ptr: 0,
             activity_events: None,
+            activity_events_ptr: 0,
             relationship_events: None,
+            relationship_events_ptr: 0,
             lobby_events: None,
+            lobby_events_ptr: 0,
             network_events: None,
+            network_events_ptr: 0,
             overlay_events: None,
-            voice_events: None,
-            achievement_events: None,
+            overlay_events_ptr: 0,
             bootstrapped: false,
             queue: VecDeque::new(),
             activity: None,
@@ -650,6 +657,45 @@ impl State {
 
     pub fn push_cb(&mut self, f: impl FnOnce() + Send + 'static) {
         self.queue.push_back(Box::new(f));
+    }
+
+    fn read_events<T: Copy>(ptr: usize) -> Option<T> {
+        if ptr == 0 || !crate::sys::read::readable(ptr, std::mem::size_of::<T>()) {
+            return None;
+        }
+        // SAFETY: `ptr` is non-null and verified readable for `size_of::<T>()` bytes;
+        // `read_unaligned` handles any caller alignment safely.
+        Some(unsafe { std::ptr::read_unaligned(ptr as *const T) })
+    }
+
+    pub fn user_events(&self) -> Option<IDiscordUserEvents> {
+        self.user_events
+            .or_else(|| Self::read_events(self.user_events_ptr))
+    }
+
+    pub fn activity_events(&self) -> Option<IDiscordActivityEvents> {
+        self.activity_events
+            .or_else(|| Self::read_events(self.activity_events_ptr))
+    }
+
+    pub fn relationship_events(&self) -> Option<IDiscordRelationshipEvents> {
+        self.relationship_events
+            .or_else(|| Self::read_events(self.relationship_events_ptr))
+    }
+
+    pub fn lobby_events(&self) -> Option<IDiscordLobbyEvents> {
+        self.lobby_events
+            .or_else(|| Self::read_events(self.lobby_events_ptr))
+    }
+
+    pub fn network_events(&self) -> Option<IDiscordNetworkEvents> {
+        self.network_events
+            .or_else(|| Self::read_events(self.network_events_ptr))
+    }
+
+    pub fn overlay_events(&self) -> Option<IDiscordOverlayEvents> {
+        self.overlay_events
+            .or_else(|| Self::read_events(self.overlay_events_ptr))
     }
 
     pub fn publish_presence(&self) {
