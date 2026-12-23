@@ -107,6 +107,7 @@ impl BitReader<'_> {
         self.align();
         self.bytes(n)
     }
+    #[cfg_attr(not(test), expect(dead_code, reason = "test helper"))]
     pub fn f64(&mut self) -> Option<f64> {
         self.u64().map(f64::from_bits)
     }

@@ -37,6 +37,7 @@ impl Proto {
         }
     }
 
+    #[cfg_attr(not(test), expect(dead_code, reason = "test helper"))]
     pub fn write_value(self, w: &mut Vec<u8>, v: &Value) -> R<()> {
         match self {
             Proto::V16 => gp16::write_value(w, v),
