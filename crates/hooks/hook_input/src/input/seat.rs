@@ -1,5 +1,6 @@
 use super::xinput::reset_xinput_shm_fallback;
 use super::*;
+use peerparty_protocol::session::InstanceSpec;
 
 /// How long a split-screen copy waits for its input block before seeing the real
 /// controllers.
@@ -62,8 +63,8 @@ pub(super) struct SeatState {
     pub(super) opening_first_ms: AtomicU64,
     /// How many times the game has read the opening press.
     pub(super) opening_reads: AtomicU32,
-    /// Cached `PEERPARTY_PLAYER_SLOT` index (0 if unset).
-    player_slot: OnceLock<usize>,
+    /// Cached `own_session_index()`.
+    session_index: OnceLock<usize>,
     /// Recently logged `(steam_input_handle, is_own)` pairs for change-only logging.
     steam_handles_seen: Mutex<Vec<(u64, bool)>>,
     /// Monotonic origin for `since_start_ms()`.
@@ -86,7 +87,7 @@ impl SeatState {
             opening: AtomicU32::new(0),
             opening_first_ms: AtomicU64::new(0),
             opening_reads: AtomicU32::new(0),
-            player_slot: OnceLock::new(),
+            session_index: OnceLock::new(),
             steam_handles_seen: Mutex::new("input.seat.steam_handles_seen", Vec::new()),
             start: OnceLock::new(),
         }
@@ -422,14 +423,24 @@ pub(super) fn seat_stamp() -> u64 {
         ^ SEAT.multi_hash.load(Ordering::Relaxed)
 }
 
-/// This split-screen copy's player slot (`PEERPARTY_PLAYER_SLOT`, 0 if unset).
-pub(super) fn player_slot_index() -> usize {
-    *SEAT.player_slot.get_or_init(|| {
-        std::env::var(peerparty_protocol::env::PLAYER_SLOT)
-            .ok()
-            .and_then(|s| s.trim().parse::<usize>().ok())
-            .unwrap_or(0)
+/// This copy's index in its session, where its controllers start in Steam Input's list.
+fn own_session_index() -> usize {
+    *SEAT.session_index.get_or_init(|| {
+        session_index_from(
+            InstanceSpec::from_env().as_ref(),
+            std::env::var(peerparty_protocol::env::PLAYER_SLOT)
+                .ok()
+                .as_deref(),
+        )
     })
+}
+
+/// The index in `PEERPARTY_INSTANCE`, else `PEERPARTY_PLAYER_SLOT` (0 if unset). They
+/// differ for a copy alone that plays as a later player: its controllers are the first.
+fn session_index_from(spec: Option<&InstanceSpec>, player_slot: Option<&str>) -> usize {
+    spec.map(|s| s.id.0 as usize)
+        .or_else(|| player_slot.and_then(|s| s.trim().parse().ok()))
+        .unwrap_or(0)
 }
 
 fn steam_input_owns_handle<'a>(
@@ -496,7 +507,7 @@ pub fn steam_input_held(
                     &snap,
                     handle,
                     xinput_index(handle),
-                    player_slot_index(),
+                    own_session_index(),
                     || std::borrow::Cow::Owned(all_handles()),
                 )
             } else {
@@ -526,7 +537,7 @@ pub fn steam_input_visible(
                 &snap,
                 handle,
                 xinput_index(handle),
-                player_slot_index(),
+                own_session_index(),
                 || std::borrow::Cow::Borrowed(all_handles),
             )
         }
@@ -708,5 +719,39 @@ mod tests {
         assert!(steam_input_owns_handle(&snap, 0x3333, None, 0, || {
             std::borrow::Cow::Borrowed(&list)
         },));
+    }
+
+    #[test]
+    fn steam_input_copy_alone_as_a_later_player_keeps_its_hid_pad() {
+        use peerparty_protocol::session::InstanceId;
+
+        let pad = VirtualPad {
+            connected: true,
+            xinput_slot: None,
+            hid_key: 0xABCD,
+            ..Default::default()
+        };
+        let snap = InputSnapshot {
+            mode: InputMode::Virtual,
+            pad,
+            ..Default::default()
+        };
+        let list = [0x1111u64];
+        let spec = InstanceSpec::solo(InstanceId(0), 2);
+        let base = session_index_from(Some(&spec), Some("2"));
+        // What both `steam_input_held` and `steam_input_visible` decide on.
+        assert!(steam_input_owns_handle(
+            &snap,
+            0x1111,
+            Some(-1),
+            base,
+            || std::borrow::Cow::Borrowed(&list)
+        ));
+
+        // A copy of several has the same index either way; without a spec it's the slot.
+        let spec = InstanceSpec::solo(InstanceId(1), 1);
+        assert_eq!(session_index_from(Some(&spec), Some("1")), 1);
+        assert_eq!(session_index_from(None, Some("1")), 1);
+        assert_eq!(session_index_from(None, None), 0);
     }
 }

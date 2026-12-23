@@ -175,7 +175,8 @@ each game's own) apply however the game is started: from the window, a shortcut 
 Steam. `--set` changes one for a single run: `name=Alex`, `other_name=Sam`, `auto_accept=on`, `overlay=off`,
 `toasts=off`, `voice=off`, `draw=window|ingame`,
 `mode.<service>=lan|official|auto`, `room=CODE` (empty: off), `public=on`, `internet=off`,
-`language=de` (empty: the system's), `effects=off`. A variable already set in the environment wins over
+`language=de` (empty: the system's), `effects=off`, `solo_compositor=on|off` (the game's
+[borderless window](#borderless-window-for-a-game-played-alone)). A variable already set in the environment wins over
 both.
 
 - Every game started through PeerParty plays on PeerParty's own multiplayer layers
@@ -804,6 +805,28 @@ When a player drops out of a match, the game's logs say whose side gave up:
 - `steam-web ...`: what PeerParty answered on Steam's Web API host, what it passed on to
   Steam and how long Steam took, and `steam-web: the game looks up api.steampowered.com,
   which goes to Steam as it is` when it isn't answered here.
+
+### Borderless window for a game played alone
+
+For a game that insists on exclusive fullscreen: on its page, under Advanced, "Window",
+turn on **Show in a borderless window** (shown when the game is set to one player), or use
+`--set solo_compositor=on|off` for one run. It is off by default, Windows only, and works
+however the game is started (the window, a shortcut, a `.bat`, Steam). The game is drawn
+in PeerParty's own window on the main monitor, so Alt+Tab and the overlay work and a
+lower resolution is scaled to the screen. The keyboard, the mouse and up to four
+controllers reach it with nothing to assign. When controllers of different kinds are
+connected together (one read through XInput and one that isn't, such as a PlayStation
+one), each takes its place at its first press. Saves, name and online play are those of a
+normal start, "play as" included. It takes the sync, FPS cap, render scale and upscaling
+saved for the game's split screen (the in-game Performance tab saves there too).
+
+- Only Direct3D 9 to 12, OpenGL and Vulkan games can be shown. A DirectDraw or Direct3D 8
+  game stays black: turn the switch off.
+- The game is told it keeps the focus, so it goes on running after Alt+Tab, and an XInput
+  controller may still act on it.
+- It adds up to a frame of latency.
+- `--split-screen` and `--multi-instance` ignore it. So do packaged Microsoft Store games,
+  and a start while the same player is already playing the game.
 
 ### Split screen
 

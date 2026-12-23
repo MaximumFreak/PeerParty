@@ -431,3 +431,19 @@ fn split_audio_outputs_arg_ignores_stale_trailing_players() {
         Some(",alsa_output.usb,alsa_output.hdmi")
     );
 }
+
+#[test]
+fn solo_compositor_saves_reads_back_and_is_absent_when_off() {
+    let off = serde_json::to_string(&GameOptions::default()).unwrap();
+    assert!(!off.contains("solo_compositor"), "{off}");
+    let on = GameOptions {
+        solo_compositor: true,
+        ..GameOptions::default()
+    };
+    let text = serde_json::to_string(&on).unwrap();
+    assert!(text.contains(r#""solo_compositor":true"#), "{text}");
+    let back: GameOptions = serde_json::from_str(&text).unwrap();
+    assert!(back == on);
+    let older: GameOptions = serde_json::from_str(r#"{"players": 1}"#).unwrap();
+    assert!(!older.solo_compositor);
+}

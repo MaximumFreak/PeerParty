@@ -30,6 +30,9 @@ impl App {
         if o.uses_split_screen() && g.source != Source::Xbox {
             advanced_split(ui, o);
         }
+        if cfg!(windows) && g.source != Source::Xbox && o.players == 1 {
+            advanced_window(ui, o);
+        }
         self.advanced_program(ui, g, key, o, actions);
         self.advanced_command(ui, g, key, o, actions);
     }
@@ -237,6 +240,19 @@ fn advanced_layers(ui: &mut egui::Ui, net: bool, o: &mut GameOptions) {
                 o.skip.push(layer.to_string());
             }
         }
+    }
+}
+
+/// How a game played alone is shown (`GameOptions::solo_compositor`).
+fn advanced_window(ui: &mut egui::Ui, o: &mut GameOptions) {
+    widgets::section(ui, t!("game.window_title"));
+    if split_toggle_row(
+        ui,
+        o.solo_compositor,
+        t!("game.solo_compositor"),
+        t!("game.solo_compositor_sub"),
+    ) {
+        o.solo_compositor = !o.solo_compositor;
     }
 }
 
@@ -558,4 +574,64 @@ pub(super) fn advanced_changed(o: &GameOptions) -> bool {
         || o.split_fps != peerparty_rt::launch_types::FpsCap::Display
         || o.split_no_vram_budget
         || o.split_no_cpu_balance
+        || o.solo_compositor
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+        o: &mut GameOptions,
+    ) -> Vec<egui::Rect> {
+        fn switches(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+            match shape {
+                egui::Shape::Rect(r) if r.rect.size() == egui::vec2(42.0, 24.0) => out.push(r.rect),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| switches(s, out)),
+                _ => {}
+            }
+        }
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600.0, 600.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| advanced_window(ui, o));
+        out.textures_delta.clear();
+        let mut found = Vec::new();
+        out.shapes
+            .iter()
+            .for_each(|s| switches(&s.shape, &mut found));
+        found
+    }
+
+    #[test]
+    fn solo_compositor_switch_toggles_and_counts_as_a_change() {
+        let ctx = egui::Context::default();
+        let mut o = GameOptions::default();
+        assert!(!advanced_changed(&o));
+        frame(&ctx, vec![], &mut o);
+        let at = frame(&ctx, vec![], &mut o)[0].center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        for on in [true, false] {
+            frame(
+                &ctx,
+                vec![egui::Event::PointerMoved(at), button(true)],
+                &mut o,
+            );
+            frame(&ctx, vec![button(false)], &mut o);
+            assert_eq!(o.solo_compositor, on);
+            assert_eq!(advanced_changed(&o), on);
+        }
+    }
 }

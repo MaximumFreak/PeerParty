@@ -882,3 +882,49 @@ fn launching_focuses_stage_pane_and_enters_on_confirm() {
         "Shell should begin closing when entering from focused stage pane"
     );
 }
+
+#[test]
+fn one_copy_hides_the_sharing_switches() {
+    use eframe::egui;
+    fn texts(shape: &egui::Shape, out: &mut String) {
+        match shape {
+            egui::Shape::Text(t) => out.push_str(t.galley.text()),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            _ => {}
+        }
+    }
+    peerparty_rt::i18n::set("en");
+    for sharing in [false, true] {
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(800.0, 800.0),
+            )),
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let mut shown = String::new();
+        // A first frame lets the card size itself.
+        for _ in 0..2 {
+            let mut out = ctx.run_ui(input.clone(), |ui| {
+                crate::perf_cards::draw_perf_hardware_card(
+                    ui,
+                    &ShellSessionView::default(),
+                    sharing,
+                    &mut actions,
+                );
+            });
+            shown.clear();
+            out.shapes.iter().for_each(|s| texts(&s.shape, &mut shown));
+            out.textures_delta.clear();
+        }
+        for label in [
+            peerparty_rt::t!("game.adv_vram_budget"),
+            peerparty_rt::t!("game.adv_cpu_balance"),
+        ] {
+            assert_eq!(shown.contains(label), sharing, "{label}: {shown}");
+        }
+        assert!(shown.contains(peerparty_rt::t!("perf.priority_boost")));
+    }
+}

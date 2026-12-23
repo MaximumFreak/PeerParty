@@ -144,6 +144,8 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
             game.official_servers = penv::official_network(v);
         } else if let Some(id) = k.to_ascii_lowercase().strip_prefix("screen.") {
             set_screen_method(&mut game, id, v);
+        } else if k.eq_ignore_ascii_case("solo_compositor") {
+            set_solo_compositor(&mut game, v);
         }
     }
     // The game's folder: programs started from it get PeerParty too (the hook's
@@ -175,7 +177,9 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     }
     let mut prefs = settings.prefs.effective_for(&game);
     for (k, v) in l.sets.iter().filter(|(k, _)| {
-        !k.eq_ignore_ascii_case("network") && !k.to_ascii_lowercase().starts_with("screen.")
+        !k.eq_ignore_ascii_case("network")
+            && !k.to_ascii_lowercase().starts_with("screen.")
+            && !k.eq_ignore_ascii_case("solo_compositor")
     }) {
         apply_set(&mut prefs, k, v);
     }
@@ -194,6 +198,7 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     }
     // Tells the hook it is in a game started by peerparty (the hook's own tests run without it).
     env.set(penv::ACTIVE, "1");
+    let mut solo = None;
     // Hosted runs (`peerparty.exe --hosted` invoked inside Proton by Linux `peerparty`)
     // inherit the outer host's save slot, seed, copy-saves, instance, and input-shm
     // variables intact — never clobber them from the Wine prefix's missing settings.
@@ -229,6 +234,8 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         } else {
             env.remove(penv::PLAYER_SLOT);
         }
+        let alone = l.split.is_none() && !l.multi_instance;
+        solo = solo_session(&game, alone, packaged, lone);
         Some(held)
     };
 
@@ -242,6 +249,10 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
         return backend::start_session(target, env, &split, prefs, &log_dir, root.as_deref())
             .map_err(|e| log_failure(&log_dir, &exe, e));
     }
+    if let Some(solo) = &solo {
+        return backend::start_session(target, env, solo, prefs, &log_dir, root.as_deref())
+            .map_err(|e| log_failure(&log_dir, &exe, e));
+    }
     // The overlay's connection to the hook. On Linux it is also how `--invite` reaches
     // the game (backend/linux/control.rs), so it is made whether the overlay is on or not.
     let pipe = (!l.hosted && (prefs.overlay || cfg!(unix)))
@@ -252,6 +263,42 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     }
     backend::start(target, env, pipe, prefs, &log_dir, root.as_deref())
         .map_err(|e| log_failure(&log_dir, &exe, e))
+}
+
+/// The one-copy session `GameOptions::solo_compositor` asks of a start that would
+/// otherwise be a normal one (`alone`): the game in a borderless window on the main
+/// monitor, with its own picture settings. `lone` is the player whose saves the run
+/// holds. Decided here alone, so it holds however the game is started.
+fn solo_session(
+    game: &store::GameOptions,
+    alone: bool,
+    packaged: bool,
+    lone: Option<u32>,
+) -> Option<SplitScreen> {
+    // Under Linux, Gamescope and Proton handle exclusive fullscreen.
+    if !cfg!(windows) || !game.solo_compositor || !alone {
+        return None;
+    }
+    let left_out = if packaged {
+        Some("it isn't supported for packaged Microsoft Store games")
+    } else if lone.is_none() {
+        Some("this player is already playing this game")
+    } else {
+        None
+    };
+    if let Some(why) = left_out {
+        eprintln!("peerparty: the borderless window is left out: {why}");
+        return None;
+    }
+    Some(SplitScreen {
+        instances: 1,
+        stagger: StaggerMode::Fixed(0),
+        no_sync: game.split_no_sync,
+        fps: game.split_fps,
+        render_scale: game.effective_split_render_scale(),
+        no_upscale: game.split_no_upscale,
+        ..SplitScreen::default()
+    })
 }
 
 /// Writes why the game didn't start to a log of its own in the log folder

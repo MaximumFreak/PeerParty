@@ -94,6 +94,12 @@ impl ClosePhase {
     }
 }
 
+/// Whether session key `k` (`SESSION_KEYS`) does anything: with one copy on screen only
+/// the HUD's `P` does, as the layout and pane keys have nothing to act on.
+pub(super) fn session_key_acts(k: usize, single_copy: bool) -> bool {
+    !single_copy || SESSION_KEYS[k] == 0x50
+}
+
 /// Consumes compositor pane clicks and polls `Ctrl+Alt+<key>` split-screen session
 /// hotkeys (layout cycle, zoom toggle, Layout Studio, player focus, and HUD cycle).
 pub(super) fn poll_session_focus_and_hotkeys(
@@ -126,7 +132,9 @@ pub(super) fn poll_session_focus_and_hotkeys(
     let held = ours || instances.iter().any(|i| i.in_front());
     let chord = held && ctrl_alt(down);
     for (k, vk) in SESSION_KEYS.iter().enumerate() {
-        if overlay.nav.session_keys.update(k, chord && down(*vk)) {
+        if overlay.nav.session_keys.update(k, chord && down(*vk))
+            && session_key_acts(k, shell.ui.single_copy())
+        {
             match k {
                 0 => {
                     compositor.cycle_layout();
