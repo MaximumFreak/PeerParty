@@ -11,7 +11,9 @@ pub(crate) use peerparty_hook_window as window;
 /// Cross-SDK bridge wired by `peerparty_hook` for Demonware auth ticket calls.
 #[derive(Clone, Copy)]
 pub struct DemonwareBridge {
+    /// Returns whether the Demonware stand-in is currently active.
     pub active: fn() -> bool,
+    /// Generates or retrieves a Demonware auth app ticket for the given Steam ID and payload.
     pub app_ticket: fn(u64, &[u8]) -> Vec<u8>,
 }
 

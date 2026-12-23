@@ -2,29 +2,9 @@
 
 #![forbid(unsafe_code)]
 
-pub(crate) use peerparty_hook_rt::host::net;
-pub(crate) use peerparty_hook_rt::{sys, util};
-
-pub(crate) mod config {
-    pub use peerparty_hook_rt::config::*;
-    pub use peerparty_hook_rt::host::modes;
-}
-
-pub(crate) mod https {
-    pub use peerparty_hook_rt::host::https::server::Request;
-    pub use peerparty_hook_rt::host::https::*;
-}
+peerparty_hook_rt::baas_hook_prelude!(sys, util);
 
 mod lootlocker;
 pub use lootlocker::{auth, cert_names, config as sdk_config, handle, redirect, wanted};
 
-#[cfg(test)]
-mod conformance_tests {
-    #[test]
-    fn baas_http_conformance() {
-        peerparty_hook_rt::conformance::assert_baas_http_conformance(
-            "conformance.example.test",
-            crate::handle,
-        );
-    }
-}
+peerparty_hook_rt::baas_conformance_test!(crate::handle);

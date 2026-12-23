@@ -11,20 +11,35 @@ pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 /// the shared `peerparty_hook_rt::host` traits.
 #[derive(Clone, Copy)]
 pub struct VideoBridge {
+    /// Returns whether compositor capture mode is enabled for the game window.
     pub compositor_capture: fn() -> bool,
+    /// Returns the current game window handle (`HWND`), or `0` if none is tracked.
     pub game_window: fn() -> usize,
+    /// Returns whether the game is currently running inside a split-screen pane.
     pub in_pane: fn() -> bool,
+    /// Logs the current mouse and cursor state for diagnostics.
     pub log_mouse: fn(),
+    /// Returns the spoofed display mode `(width, height)` for the calling thread, if active.
     pub modes_for_caller: fn() -> Option<(u32, u32)>,
+    /// Returns the Win32 device name buffer for the given monitor handle (`HMONITOR`).
     pub monitor_device_name: fn(isize) -> Option<[u8; 32]>,
+    /// Records a newly observed game window handle (`HWND`).
     pub note_game_window: fn(usize),
+    /// Returns the monitor handle (`HMONITOR`) assigned to this split-screen pane, if any.
     pub pane_monitor: fn() -> Option<isize>,
+    /// Returns the spoofed screen resolution `(width, height)` for the calling thread, if active.
     pub screen_for_caller: fn() -> Option<(u32, u32)>,
+    /// Re-synchronizes the game window size with its assigned pane bounds.
     pub sync_window_size: fn(),
+    /// Returns the virtualized viewport size `(width, height)` for split-screen mode, if set.
     pub virtual_size: fn() -> Option<(u32, u32)>,
+    /// Returns whether window-related graphics hooks should be installed.
     pub wants_hooks: fn() -> bool,
+    /// Sends an IPC message from the hook to the PeerParty host process.
     pub ipc_send: fn(peerparty_protocol::ipc::HookMsg),
+    /// Logs a summary of the current input-hook state.
     pub input_log_summary: fn(),
+    /// Records observed frame dimensions `(width, height)` for screen-layout learning.
     pub saves_note_frames: fn(u32, u32),
 }
 

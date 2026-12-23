@@ -32,19 +32,31 @@ unwrap_used = "deny"
 expect_used = "deny"
 
 [workspace.dependencies]
+chacha20poly1305 = "0.10"
+des = "0.8"
+ed25519-dalek = { version = "2", default-features = false, features = ["std", "zeroize"] }
 eframe = { version = "0.37", default-features = false, features = ["x11", "wayland"] }
+getrandom = "0.2"
+hkdf = "0.12"
+hmac = "0.12"
 image = { version = "0.25", default-features = false }
 libc = "0.2"
+miniz_oxide = "0.9"
+png = "0.18"
 regex = "1"
 retour = "0.3.1"
+rfd = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 thiserror = "2"
+tiger = "0.2"
 wayland-client = { version = "0.31", features = ["system", "dlopen"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 windows-sys = "0.61"
 winresource = "0.1"
+x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
+zeroize = "1"
 
 # retour 0.3.1 writes a relocated RIP displacement over the last four bytes of the
 # instruction, which corrupts `cmp dword [rip+d], imm8` and crashed a game.

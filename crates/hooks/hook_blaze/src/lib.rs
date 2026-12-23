@@ -2,29 +2,9 @@
 
 #![forbid(unsafe_code)]
 
-pub(crate) use peerparty_hook_rt::host::net;
-pub(crate) use peerparty_hook_rt::{log, log_throttled};
-
-pub(crate) mod config {
-    pub use peerparty_hook_rt::config::*;
-    pub use peerparty_hook_rt::host::modes;
-}
-
-pub(crate) mod https {
-    pub use peerparty_hook_rt::host::https::server::{HttpResponse, Request};
-    pub use peerparty_hook_rt::host::https::*;
-}
+peerparty_hook_rt::baas_hook_prelude!(log, log_throttled);
 
 mod blaze;
 pub use blaze::{MSG_SOCK, NS, cert_names, frame, handle, is_host, qos, redirect, tdf, wanted};
 
-#[cfg(test)]
-mod conformance_tests {
-    #[test]
-    fn baas_http_conformance() {
-        peerparty_hook_rt::conformance::assert_baas_http_conformance(
-            "conformance.example.test",
-            crate::handle,
-        );
-    }
-}
+peerparty_hook_rt::baas_conformance_test!(crate::handle);
