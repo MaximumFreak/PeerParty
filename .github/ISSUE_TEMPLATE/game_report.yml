@@ -13,7 +13,7 @@ body:
     attributes:
       label: PeerParty version
       description: Shown in PeerParty's Settings.
-      placeholder: "0.5.2"
+      placeholder: "2.0.0-beta.1"
     validations:
       required: true
   - type: input
