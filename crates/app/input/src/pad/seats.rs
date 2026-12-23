@@ -563,14 +563,11 @@ impl Pads {
                 k.active_at = polls;
             }
         }
-        let known = |me: &Pads, id: &Seat| {
-            me.known
-                .iter()
-                .position(|k| k.id.same(id))
-                .expect("every live controller is known")
-        };
+        let known = |me: &Pads, id: &Seat| me.known.iter().position(|k| k.id.same(id));
         for l in live {
-            let i = known(self, &l.id);
+            let Some(i) = known(self, &l.id) else {
+                continue;
+            };
             let fresh_button = l.state.buttons & !self.known[i].buttons != 0;
             if let Some(of) = self.known[i].twin_of.clone() {
                 self.twin(i, l, &of, live);

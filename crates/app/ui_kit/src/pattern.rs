@@ -68,6 +68,10 @@ impl Pattern {
     /// `src` parsed; a leading `(?i)` is allowed (case is always ignored). Panics on
     /// syntax outside the subset above: the patterns are constants in this program.
     pub fn new(src: &str) -> Pattern {
+        #[expect(
+            clippy::expect_used,
+            reason = "Pattern::new is for compile-time constant patterns"
+        )]
         Self::try_new(src).expect("invalid static pattern")
     }
 

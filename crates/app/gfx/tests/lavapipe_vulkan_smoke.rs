@@ -1,4 +1,8 @@
 #![cfg(target_os = "linux")]
+#![allow(
+    clippy::expect_used,
+    reason = "integration test panics on setup failure"
+)]
 
 //! Headless software-Vulkan (Mesa Lavapipe) runtime smoke tests for
 //! `peerparty_gfx::vkblit`.

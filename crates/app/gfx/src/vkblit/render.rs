@@ -452,7 +452,7 @@ impl Blitter {
                 final_layout,
                 passes,
             };
-            let ov_draw = ov_staged.map(|(ov_set, _)| (ov_set, valid_ov.expect("valid_ov")));
+            let ov_draw = ov_staged.and_then(|(ov_set, _)| valid_ov.map(|ov| (ov_set, ov)));
             self.record_gpu_render_pass(&pass_target, panes, partial_plan, ov_draw, egui_ready);
         }
         let hist = self.target_history.entry(target_key).or_default();
@@ -764,7 +764,9 @@ impl Blitter {
             );
             (self.fx.barrier)(cmd, 0x400 | 0x1, 0x400, 0, 0, 0, 0, 0, 1, &to_att);
 
-            let g = self.gfx.as_ref().expect("gfx checked");
+            let Some(g) = self.gfx.as_ref() else {
+                return;
+            };
             let clear = [0.0f32, 0.0, 0.0, 1.0];
             let pb = PassBegin {
                 s_type: 43,
@@ -796,7 +798,9 @@ impl Blitter {
         }
         // SAFETY: Matches the active render pass begun above on `cmd` and transitions `pass_target.target` to `final_layout`.
         unsafe {
-            let g = self.gfx.as_ref().expect("gfx checked");
+            let Some(g) = self.gfx.as_ref() else {
+                return;
+            };
             (g.f.end_pass)(cmd);
 
             // 4. Transition target out to `final_layout` (PRESENT_SRC or TRANSFER_SRC).

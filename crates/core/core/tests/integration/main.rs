@@ -8,7 +8,11 @@
 //! (`take_turn`, core/src/test_ports.rs), so two runs side by side, or cargo test beside
 //! nextest, don't crowd each other into missed deadlines.
 
-#![expect(clippy::unwrap_used, reason = "integration test harness")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "integration test harness"
+)]
 
 use std::time::{Duration, Instant};
 

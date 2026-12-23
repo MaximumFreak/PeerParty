@@ -357,8 +357,12 @@ mod imp {
                 self.pending_outputs.push((global_name, output));
                 return;
             }
-            let compositor = self.compositor.as_ref().expect("checked");
-            let wm_base = self.wm_base.as_ref().expect("checked");
+            let (Some(compositor), Some(wm_base)) =
+                (self.compositor.as_ref(), self.wm_base.as_ref())
+            else {
+                self.pending_outputs.push((global_name, output));
+                return;
+            };
             let surface = compositor.create_surface(qh, ());
             // Empty input region guarantees the curtain never intercepts pointer/touch events.
             let empty_region = compositor.create_region(qh, ());

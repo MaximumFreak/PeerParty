@@ -1,6 +1,14 @@
 //! Embeds Windows VERSIONINFO metadata into `peerparty_hook.dll` (both x64 and x86) so
 //! extracted hook DLLs carry PeerParty's product name, version, and licence metadata.
 
+#![cfg_attr(
+    windows,
+    expect(
+        clippy::expect_used,
+        reason = "build script aborts compilation on missing Cargo env vars or resource failures"
+    )
+)]
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     #[cfg(windows)]

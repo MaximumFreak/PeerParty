@@ -7,7 +7,7 @@
 //! see and be seen in is:
 //!
 //! - Each invitation is a members-only attribute of the member whose user made it,
-//!   `inv:<identifier>` = "<revocability>;<entity ids>" (PARTY_INVITATION_REVOCABILITY,
+//!   `inv:<identifier>` = `"<revocability>;<entity ids>"` (PARTY_INVITATION_REVOCABILITY,
 //!   0 creator or 1 anyone; the PlayFab entity ids it is for, comma-separated, empty:
 //!   anyone). It goes when that member leaves, as Party revokes an invitation whose
 //!   creator leaves, or when its creator revokes it.
@@ -15,11 +15,11 @@
 //!   `rev:<identifier>`, the invitation stops counting at once, and the creator's copy
 //!   drops it. Every copy tells its game when an invitation it shows is gone
 //!   (`invitations_tick`).
-//! - A joiner's copy publishes `auth` = "<entity>\n<invitation>" and waits.
+//! - A joiner's copy publishes `auth` = `"<entity>\n<invitation>"` and waits.
 //! - The owner's copy judges each attempt once (`judge`): the invitation must be one a
 //!   member that is in made, for anyone or for that entity (with PeerParty's PlayFab,
 //!   the entity a player's id gives, whatever it claims). Its verdict is a members-only
-//!   lobby attribute, `v:<peer id>` = "ok\n<invitation>" or "no\n<invitation>". A member
+//!   lobby attribute, `v:<peer id>` = `"ok\n<invitation>"` or `"no\n<invitation>"`. A member
 //!   let in stays in; one refused may try again with another invitation.
 //! - Every copy shows a remote member's devices, endpoints and chat controls only once
 //!   it is in (`admitted`): the owner, or a member with an "ok" verdict. A modified copy
@@ -38,7 +38,7 @@ use super::*;
 pub(super) const INVITATION_PREFIX: &str = "inv:";
 /// Member attribute prefix of another member's invitation a member's user revoked.
 const REVOKED_PREFIX: &str = "rev:";
-/// Member attribute: what a member authenticates with, "<entity>\n<invitation>".
+/// Member attribute: what a member authenticates with, `"<entity>\n<invitation>"`.
 pub(super) const AUTH_KEY: &str = "auth";
 /// Lobby attribute prefix of the owner's verdicts, by member.
 const VERDICT_PREFIX: &str = "v:";

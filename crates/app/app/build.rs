@@ -11,6 +11,11 @@
 //! changes not committed yet), so the version strings also carry the commit and say
 //! when the working tree had changes (`v0.1.0-5-gabc1234-dirty`).
 
+#![expect(
+    clippy::expect_used,
+    reason = "build script aborts compilation on missing Cargo env vars or I/O failures"
+)]
+
 use std::env;
 use std::path::PathBuf;
 

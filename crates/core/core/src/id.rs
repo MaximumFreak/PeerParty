@@ -61,7 +61,7 @@ impl PeerId {
             .chain_update(b"peerparty peer id")
             .chain_update(key)
             .finalize();
-        PeerId(h[..16].try_into().expect("16 of 32 bytes"))
+        PeerId(std::array::from_fn(|i| h[i]))
     }
 
     /// Random bytes in an id's shape (lobby ids and the like; a player's id is `of_key`),
@@ -147,7 +147,7 @@ impl Identity {
             .chain_update(slot.to_le_bytes())
             .chain_update(host.as_bytes())
             .finalize();
-        PeerId(h[..16].try_into().expect("16 of 32 bytes"))
+        PeerId(std::array::from_fn(|i| h[i]))
     }
 
     /// Reads (or creates) server slot `slot`'s stable `PeerId` without claiming its lock
@@ -164,7 +164,7 @@ impl Identity {
             .chain_update(slot.to_le_bytes())
             .chain_update(host.as_bytes())
             .finalize();
-        PeerId(h[..16].try_into().expect("16 of 32 bytes"))
+        PeerId(std::array::from_fn(|i| h[i]))
     }
 
     /// As `claim_server`, held per game.

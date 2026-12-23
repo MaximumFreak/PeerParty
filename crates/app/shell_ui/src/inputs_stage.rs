@@ -235,7 +235,9 @@ impl ShellUi {
             }
         }
         if pointer.released_now || !pointer.pointer_down {
-            let finished = self.inputs_tab.input_drag.take().expect("drag present");
+            let Some(finished) = self.inputs_tab.input_drag.take() else {
+                return;
+            };
             if finished.is_active() {
                 let hit = self
                     .inputs_tab

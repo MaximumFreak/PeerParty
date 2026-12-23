@@ -110,7 +110,10 @@ impl StaggerState {
         {
             initial_snap.pane.compositor_hwnd = c.hwnd_for_pane(slot as usize);
         }
-        let result = self.spawner.as_mut().expect("checked")(slot, pane, virt, Some(initial_snap));
+        let Some(spawner) = self.spawner.as_mut() else {
+            return false;
+        };
+        let result = spawner(slot, pane, virt, Some(initial_snap));
         self.last_spawned_at = now;
         self.ready_at = None;
         match result {

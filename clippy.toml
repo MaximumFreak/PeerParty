@@ -3,5 +3,6 @@
 # runaway bool bags unless explicitly justified with `#[expect(..., reason = ...)]`.
 max-struct-bools = 7
 
-# Allow `.unwrap()` in `#[cfg(test)]` code while denying it in all production code.
+# Allow `.unwrap()` and `.expect()` in `#[cfg(test)]` code while denying them in all production code.
 allow-unwrap-in-tests = true
+allow-expect-in-tests = true

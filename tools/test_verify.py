@@ -58,7 +58,16 @@ class VerifyPlanTests(unittest.TestCase):
         names = [s.name for s in steps]
         self.assertEqual(
             names,
-            ["hygiene", "tools-tests", "rustfmt", "clippy-x64", "clippy-lib", "clippy-x86", "tests"],
+            [
+                "hygiene",
+                "tools-tests",
+                "rustfmt",
+                "clippy-x64",
+                "clippy-lib",
+                "doc-check",
+                "clippy-x86",
+                "tests",
+            ],
         )
         self.assertEqual(warnings, [])
         by_name = {s.name: s for s in steps}

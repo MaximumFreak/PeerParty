@@ -25,7 +25,7 @@ impl CompositorWindow {
         self.tick_with_poll(true)
     }
 
-    /// Like [`tick`], but allows callers (e.g. session shutdown) to skip periodic OS
+    /// Like [`Self::tick`], but allows callers (e.g. session shutdown) to skip periodic OS
     /// display enumeration probes (`poll_monitors = false`).
     pub fn tick_with_poll(&mut self, poll_monitors: bool) -> bool {
         let mut changed = false;

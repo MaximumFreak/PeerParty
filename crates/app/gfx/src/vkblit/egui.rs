@@ -646,11 +646,9 @@ impl Blitter {
                 total_bytes,
                 VK_BUFFER_USAGE_TRANSFER_SRC,
             )
+            && let Some(stage) = egui.upload_stage[slot].as_ref()
         {
-            let dst_base = egui.upload_stage[slot]
-                .as_ref()
-                .expect("upload_stage")
-                .mapped;
+            let dst_base = stage.mapped;
             let mut off: usize = 0;
             for (id, w, h, bytes) in dirty_ids {
                 if let (Some(c), Some(t)) = (cache.get(&id), egui.textures.get_mut(&(cache_id, id)))
@@ -709,16 +707,21 @@ impl Blitter {
                 egui.slot_key[slot] = (0, 0, 0, 0);
                 return false;
             }
+            let (Some(vb), Some(ib)) = (egui.vb[slot].as_ref(), egui.ib[slot].as_ref()) else {
+                egui.slot_batches[slot].clear();
+                egui.slot_key[slot] = (0, 0, 0, 0);
+                return false;
+            };
             // SAFETY: `vb[slot]` and `ib[slot]` are persistently mapped buffers allocated for at least `vb_bytes` and `ib_bytes`.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     egui.verts_scratch.as_ptr() as *const u8,
-                    egui.vb[slot].as_ref().expect("vb").mapped,
+                    vb.mapped,
                     vb_bytes,
                 );
                 std::ptr::copy_nonoverlapping(
                     egui.idxs_scratch.as_ptr() as *const u8,
-                    egui.ib[slot].as_ref().expect("ib").mapped,
+                    ib.mapped,
                     ib_bytes,
                 );
             }

@@ -30,6 +30,7 @@ pub use hex::{hex, unhex};
 
 /// Fills `buf` from the OS's secure random source.
 pub fn random(buf: &mut [u8]) {
+    #[expect(clippy::expect_used, reason = "OS CSPRNG failure is unrecoverable")]
     getrandom::getrandom(buf).expect("the OS random source failed");
 }
 
@@ -42,6 +43,7 @@ pub fn random_array<const N: usize>() -> [u8; N] {
 
 /// HMAC-SHA256 over `parts`, cut to 16 bytes.
 pub fn mac16(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 16] {
+    #[expect(clippy::expect_used, reason = "HMAC-SHA256 accepts any key length")]
     let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("any key length works");
     for p in parts {
         m.update(p);
@@ -52,6 +54,7 @@ pub fn mac16(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 16] {
 
 /// Checks a `mac16` in constant time.
 pub fn mac16_ok(key: &[u8; 32], parts: &[&[u8]], tag: &[u8]) -> bool {
+    #[expect(clippy::expect_used, reason = "HMAC-SHA256 accepts any key length")]
     let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("any key length works");
     for p in parts {
         m.update(p);

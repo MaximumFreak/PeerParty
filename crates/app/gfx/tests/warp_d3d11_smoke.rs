@@ -1,4 +1,5 @@
 #![cfg(windows)]
+#![expect(clippy::expect_used, reason = "integration test harness")]
 
 //! Headless D3D11 WARP (`D3D_DRIVER_TYPE_WARP`) runtime smoke tests for
 //! `peerparty_gfx`.

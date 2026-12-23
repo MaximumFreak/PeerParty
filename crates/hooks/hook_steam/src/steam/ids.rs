@@ -380,7 +380,7 @@ pub fn rewrite(data: &mut [u8], swaps: &[(u64, u64)], accounts: bool) -> Swapped
 }
 
 /// Where any of `ids` turns up in `data`, in every encoding we know of, for the
-/// `PEERPARTY_STEAM_DUMP` diagnostic: "<id> <encoding>@<offset>".
+/// `PEERPARTY_STEAM_DUMP` diagnostic: `"<id> <encoding>@<offset>"`.
 pub fn find_ids(data: &[u8], ids: &[u64]) -> Vec<String> {
     let mut out = Vec::new();
     let mut look = |what: String, pat: Vec<u8>| {
