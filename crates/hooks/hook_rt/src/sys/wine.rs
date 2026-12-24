@@ -16,6 +16,7 @@
 //!   turned into ones Wine opens (`windows_path`).
 
 use std::borrow::Cow;
+#[cfg(windows)]
 use std::ffi::c_char;
 use std::sync::OnceLock;
 
@@ -93,40 +94,47 @@ pub fn version() -> Option<&'static str> {
 }
 
 fn probe_version() -> Option<String> {
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-    // SAFETY: `c"ntdll.dll"` is a NUL-terminated ASCII module name.
-    let ntdll = unsafe { GetModuleHandleA(c"ntdll.dll".as_ptr().cast()) };
-    if ntdll.is_null() {
-        return None;
-    }
-    // SAFETY: `ntdll` is a live loaded module and `c"wine_get_version"` is NUL-terminated.
-    let f = unsafe { GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()) }?;
-    // SAFETY: Wine's `wine_get_version` export takes no args and returns `*const c_char`.
-    let get: unsafe extern "C" fn() -> *const c_char = unsafe { std::mem::transmute(f) };
-    // SAFETY: Calls Wine's `wine_get_version`, which returns a static C string or null.
-    let p = unsafe { get() };
-    // A short ASCII string Wine keeps for the process's life; anything else reads as
-    // "unknown" (still Wine: only Wine exports the function).
-    let mut text = String::new();
-    if !p.is_null() {
-        for i in 0..64 {
-            // SAFETY: Non-null `wine_get_version` returns a static NUL-terminated version string.
-            let b = unsafe { *p.add(i) } as u8;
-            if b == 0 {
-                break;
-            }
-            text.push(if b.is_ascii_graphic() || b == b' ' {
-                b as char
-            } else {
-                '?'
-            });
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+        // SAFETY: `c"ntdll.dll"` is a NUL-terminated ASCII module name.
+        let ntdll = unsafe { GetModuleHandleA(c"ntdll.dll".as_ptr().cast()) };
+        if ntdll.is_null() {
+            return None;
         }
+        // SAFETY: `ntdll` is a live loaded module and `c"wine_get_version"` is NUL-terminated.
+        let f = unsafe { GetProcAddress(ntdll, c"wine_get_version".as_ptr().cast()) }?;
+        // SAFETY: Wine's `wine_get_version` export takes no args and returns `*const c_char`.
+        let get: unsafe extern "C" fn() -> *const c_char = unsafe { std::mem::transmute(f) };
+        // SAFETY: Calls Wine's `wine_get_version`, which returns a static C string or null.
+        let p = unsafe { get() };
+        // A short ASCII string Wine keeps for the process's life; anything else reads as
+        // "unknown" (still Wine: only Wine exports the function).
+        let mut text = String::new();
+        if !p.is_null() {
+            for i in 0..64 {
+                // SAFETY: Non-null `wine_get_version` returns a static NUL-terminated version string.
+                let b = unsafe { *p.add(i) } as u8;
+                if b == 0 {
+                    break;
+                }
+                text.push(if b.is_ascii_graphic() || b == b' ' {
+                    b as char
+                } else {
+                    '?'
+                });
+            }
+        }
+        Some(if text.trim().is_empty() {
+            "unknown".to_string()
+        } else {
+            text
+        })
     }
-    Some(if text.trim().is_empty() {
-        "unknown".to_string()
-    } else {
-        text
-    })
+    #[cfg(not(windows))]
+    {
+        None
+    }
 }
 
 /// What the game is running under (looked up once).
@@ -226,41 +234,50 @@ pub fn unix_to_dos(path: &str) -> Option<String> {
 
 /// Wine's kernel32 `wine_get_dos_file_name(unix path) -> WCHAR*` (from the process heap).
 fn dos_file_name(path: &str) -> Option<String> {
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
-    use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapFree};
-    if path.contains('\0') {
-        return None;
-    }
-    // SAFETY: `c"kernel32.dll"` is a NUL-terminated ASCII module name.
-    let k32 = unsafe { GetModuleHandleA(c"kernel32.dll".as_ptr().cast()) };
-    if k32.is_null() {
-        return None;
-    }
-    // SAFETY: `k32` is a live loaded module and `c"wine_get_dos_file_name"` is NUL-terminated.
-    let f = unsafe { GetProcAddress(k32, c"wine_get_dos_file_name".as_ptr().cast()) }?;
-    // SAFETY: Wine's `wine_get_dos_file_name` takes a NUL-terminated path and returns a heap UTF-16 string.
-    let get: unsafe extern "C" fn(*const c_char) -> *mut u16 = unsafe { std::mem::transmute(f) };
-    let unix: Vec<u8> = path.bytes().chain(Some(0)).collect();
-    // SAFETY: `unix` is NUL-terminated and lives for the duration of the call.
-    let p = unsafe { get(unix.as_ptr().cast()) };
-    if p.is_null() {
-        return None;
-    }
-    let mut n = 0;
-    while n < 32768 {
-        // SAFETY: Non-null `p` is a NUL-terminated UTF-16 buffer returned by Wine's `wine_get_dos_file_name`.
-        let unit = unsafe { *p.add(n) };
-        if unit == 0 {
-            break;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+        use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapFree};
+        if path.contains('\0') {
+            return None;
         }
-        n += 1;
+        // SAFETY: `c"kernel32.dll"` is a NUL-terminated ASCII module name.
+        let k32 = unsafe { GetModuleHandleA(c"kernel32.dll".as_ptr().cast()) };
+        if k32.is_null() {
+            return None;
+        }
+        // SAFETY: `k32` is a live loaded module and `c"wine_get_dos_file_name"` is NUL-terminated.
+        let f = unsafe { GetProcAddress(k32, c"wine_get_dos_file_name".as_ptr().cast()) }?;
+        // SAFETY: Wine's `wine_get_dos_file_name` takes a NUL-terminated path and returns a heap UTF-16 string.
+        let get: unsafe extern "C" fn(*const c_char) -> *mut u16 =
+            unsafe { std::mem::transmute(f) };
+        let unix: Vec<u8> = path.bytes().chain(Some(0)).collect();
+        // SAFETY: `unix` is NUL-terminated and lives for the duration of the call.
+        let p = unsafe { get(unix.as_ptr().cast()) };
+        if p.is_null() {
+            return None;
+        }
+        let mut n = 0;
+        while n < 32768 {
+            // SAFETY: Non-null `p` is a NUL-terminated UTF-16 buffer returned by Wine's `wine_get_dos_file_name`.
+            let unit = unsafe { *p.add(n) };
+            if unit == 0 {
+                break;
+            }
+            n += 1;
+        }
+        // SAFETY: Units `0..n` were read before the NUL terminator inside the returned heap buffer.
+        let units = unsafe { std::slice::from_raw_parts(p, n) };
+        let dos = String::from_utf16_lossy(units);
+        // SAFETY: Wine allocates `wine_get_dos_file_name`'s return buffer from the process heap.
+        unsafe { HeapFree(GetProcessHeap(), 0, p.cast()) };
+        (!dos.is_empty()).then_some(dos)
     }
-    // SAFETY: Units `0..n` were read before the NUL terminator inside the returned heap buffer.
-    let units = unsafe { std::slice::from_raw_parts(p, n) };
-    let dos = String::from_utf16_lossy(units);
-    // SAFETY: Wine allocates `wine_get_dos_file_name`'s return buffer from the process heap.
-    unsafe { HeapFree(GetProcessHeap(), 0, p.cast()) };
-    (!dos.is_empty()).then_some(dos)
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 #[cfg(test)]

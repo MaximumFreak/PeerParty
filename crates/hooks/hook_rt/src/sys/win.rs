@@ -1,10 +1,13 @@
 //! Small Win32 helpers the layers share: wide strings, which module an address is in, an
 //! export by name, and what memory may be read or written.
 
+#[cfg(windows)]
 use std::ffi::CStr;
 use std::marker::PhantomData;
 
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::HMODULE;
+#[cfg(windows)]
 use windows_sys::Win32::System::Memory::{
     MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE, PAGE_EXECUTE_READ, PAGE_EXECUTE_READWRITE,
     PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_READONLY, PAGE_READWRITE, PAGE_WRITECOPY,
@@ -19,22 +22,31 @@ pub fn wide(s: &str) -> Vec<u16> {
 /// The base of the module that holds `addr` (0 when none does). The module's reference
 /// count is left alone.
 pub fn module_of(addr: usize) -> usize {
-    use windows_sys::Win32::System::LibraryLoader::{
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        GetModuleHandleExW,
-    };
-    let mut m = std::ptr::null_mut();
-    let flags =
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
-    // SAFETY: `GetModuleHandleExW` with `FROM_ADDRESS | UNCHANGED_REFCOUNT` writes `m` without altering refcounts.
-    let ok = unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) };
-    if ok == 0 {
-        return 0;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::LibraryLoader::{
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            GetModuleHandleExW,
+        };
+        let mut m = std::ptr::null_mut();
+        let flags =
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
+        // SAFETY: `GetModuleHandleExW` with `FROM_ADDRESS | UNCHANGED_REFCOUNT` writes `m` without altering refcounts.
+        let ok = unsafe { GetModuleHandleExW(flags, addr as *const u16, &mut m) };
+        if ok == 0 {
+            return 0;
+        }
+        m as usize
     }
-    m as usize
+    #[cfg(not(windows))]
+    {
+        let _ = addr;
+        0
+    }
 }
 
 /// An export of a loaded module, by name.
+#[cfg(windows)]
 #[expect(
     clippy::not_unsafe_ptr_arg_deref,
     reason = "HMODULE is an opaque Win32 handle, not a dereferenced pointer"
@@ -50,6 +62,7 @@ pub fn proc_addr(m: HMODULE, name: &CStr) -> Option<usize> {
 
 /// The committed, unguarded region `p` is in (None below the first 64 KiB, which is
 /// never mapped, or for memory that isn't there).
+#[cfg(windows)]
 pub fn query(p: usize) -> Option<MEMORY_BASIC_INFORMATION> {
     if p < 0x1_0000 {
         return None;
@@ -67,6 +80,7 @@ pub fn query(p: usize) -> Option<MEMORY_BASIC_INFORMATION> {
     (n != 0 && info.State == MEM_COMMIT && info.Protect & PAGE_GUARD == 0).then_some(info)
 }
 
+#[cfg(windows)]
 fn can_read(protect: u32) -> bool {
     matches!(
         protect & 0xff,
@@ -79,6 +93,7 @@ fn can_read(protect: u32) -> bool {
     )
 }
 
+#[cfg(windows)]
 fn can_write(protect: u32) -> bool {
     matches!(
         protect & 0xff,
@@ -86,6 +101,7 @@ fn can_write(protect: u32) -> bool {
     )
 }
 
+#[cfg(windows)]
 fn can_exec(protect: u32) -> bool {
     matches!(
         protect & 0xff,
@@ -95,17 +111,34 @@ fn can_exec(protect: u32) -> bool {
 
 /// Whether `p` points into executable memory.
 pub fn executable(p: usize) -> bool {
-    query(p).is_some_and(|i| can_exec(i.Protect))
+    #[cfg(windows)]
+    {
+        query(p).is_some_and(|i| can_exec(i.Protect))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = p;
+        false
+    }
 }
 
 /// Where the readable region `p` is in ends.
 pub fn readable_end(p: usize) -> Option<usize> {
-    let info = query(p).filter(|i| can_read(i.Protect))?;
-    Some((info.BaseAddress as usize).saturating_add(info.RegionSize))
+    #[cfg(windows)]
+    {
+        let info = query(p).filter(|i| can_read(i.Protect))?;
+        Some((info.BaseAddress as usize).saturating_add(info.RegionSize))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = p;
+        None
+    }
 }
 
 /// Core region-stepping check for `[p, p + len)`, separated from `VirtualQuery` so edge
 /// cases (address-space top overflow, zero-size regions) can be tested directly.
+#[cfg(any(windows, test))]
 fn span_allows_with(
     p: usize,
     len: usize,
@@ -136,6 +169,7 @@ fn span_allows_with(
 }
 
 /// Whether every region of `[p, p + len)` allows `ok`.
+#[cfg(windows)]
 fn span_allows(p: usize, len: usize, ok: fn(u32) -> bool) -> bool {
     span_allows_with(p, len, |addr| {
         query(addr)
@@ -146,12 +180,28 @@ fn span_allows(p: usize, len: usize, ok: fn(u32) -> bool) -> bool {
 
 /// Whether `len` bytes from `p` can be read (across regions).
 pub fn readable(p: usize, len: usize) -> bool {
-    span_allows(p, len, can_read)
+    #[cfg(windows)]
+    {
+        span_allows(p, len, can_read)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (p, len);
+        false
+    }
 }
 
 /// Whether `len` bytes from `p` can be written (across regions).
 pub fn writable(p: usize, len: usize) -> bool {
-    span_allows(p, len, can_write)
+    #[cfg(windows)]
+    {
+        span_allows(p, len, can_write)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (p, len);
+        false
+    }
 }
 
 /// Win32 `OVERLAPPED` layout shared between `hook::overlapped` and `hook_input::hid`.

@@ -104,8 +104,10 @@ impl Pattern {
 
 /// Keeps a loaded module pinned for the duration of a background scan so FreeLibrary
 /// on another thread cannot unmap it mid-read.
+#[cfg(windows)]
 struct Pinned(windows_sys::Win32::Foundation::HMODULE);
 
+#[cfg(windows)]
 impl Drop for Pinned {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -115,6 +117,7 @@ impl Drop for Pinned {
     }
 }
 
+#[cfg(windows)]
 fn pin_module(base: usize) -> Option<Pinned> {
     use windows_sys::Win32::System::LibraryLoader::{
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW,
@@ -143,6 +146,7 @@ pub fn find(base: usize, pattern: &Pattern) -> Found {
     }
     // Outside the loader lock (retry scans), pin the module so an unload can't unmap it
     // under us; under the loader lock the module can't unload, and FreeLibrary mustn't run.
+    #[cfg(windows)]
     let _pinned = if crate::sys::watch_in_loader() {
         if !crate::sys::read::readable(base, 64) {
             return Found::Nowhere;
@@ -154,6 +158,10 @@ pub fn find(base: usize, pattern: &Pattern) -> Found {
         };
         Some(p)
     };
+    #[cfg(not(windows))]
+    if !crate::sys::read::readable(base, 64) {
+        return Found::Nowhere;
+    }
     // SAFETY: `base` is either pinned by `_pinned` or protected by the OS loader lock.
     let Ok(ranges) = (unsafe { pe::code_ranges(base as *const u8) }) else {
         return Found::Nowhere;

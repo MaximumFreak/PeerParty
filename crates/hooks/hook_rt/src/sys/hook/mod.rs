@@ -76,8 +76,14 @@ pub fn frozen<R>(at: usize, f: impl FnOnce() -> R) -> R {
 }
 
 /// The process's other threads, paused until this is dropped (`freeze`).
+#[cfg(windows)]
 pub struct Paused(Vec<(windows_sys::Win32::Foundation::HANDLE, bool)>);
 
+/// The process's other threads, paused until this is dropped (`freeze`).
+#[cfg(not(windows))]
+pub struct Paused(());
+
+#[cfg(windows)]
 impl Paused {
     fn suspend_all(&mut self) {
         for (h, paused) in &mut self.0 {
@@ -101,6 +107,7 @@ impl Paused {
     }
 }
 
+#[cfg(windows)]
 impl Drop for Paused {
     fn drop(&mut self) {
         // Resume every thread before closing handles or freeing the Vec.
@@ -121,6 +128,7 @@ impl Drop for Paused {
 ///   target thread to leave any active Unix call and enter `wait_suspend()`. Suspending
 ///   threads sequentially AB-BA deadlocks whenever a later thread is inside a Unix call
 ///   waiting on a futex or lock held by an already-suspended thread.
+#[cfg(any(windows, test))]
 fn should_freeze(watch_starting: bool, is_wine: bool) -> bool {
     !watch_starting && !is_wine
 }
@@ -132,69 +140,78 @@ fn should_freeze(watch_starting: bool, is_wine: bool) -> bool {
 /// goes through it.
 #[inline(never)]
 pub fn freeze(at: &[usize]) -> Option<Paused> {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    if !should_freeze(crate::sys::watch_starting(), crate::sys::wine::is_wine()) {
-        return None;
-    }
-    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
-    use windows_sys::Win32::System::Threading::*;
-    // SAFETY: `GetCurrentThreadId` has no preconditions.
-    let me = unsafe { GetCurrentThreadId() };
-    // SAFETY: `GetCurrentProcessId` has no preconditions.
-    let pid = unsafe { GetCurrentProcessId() };
-    // Collected and freed before pausing anything (this allocates, and so does the free): a
-    // paused thread may hold the process heap lock, and with every other thread paused
-    // nothing would ever release it.
-    let mut ids: Vec<u32> = Vec::with_capacity(256);
-    // SAFETY: `CreateToolhelp32Snapshot` takes scalar flags and returns a handle or `INVALID_HANDLE_VALUE`.
-    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
-    if snap as isize != -1 {
-        // SAFETY: `THREADENTRY32` is plain-old-data with `dwSize` initialized below.
-        let mut e: THREADENTRY32 = unsafe { std::mem::zeroed() };
-        e.dwSize = size_of::<THREADENTRY32>() as u32;
-        // SAFETY: `snap` is a valid snapshot handle and `e.dwSize` is set.
-        let mut ok = unsafe { Thread32First(snap, &mut e) } != 0;
-        while ok {
-            if e.th32OwnerProcessID == pid && e.th32ThreadID != me {
-                ids.push(e.th32ThreadID);
-            }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        if !should_freeze(crate::sys::watch_starting(), crate::sys::wine::is_wine()) {
+            return None;
+        }
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+        use windows_sys::Win32::System::Threading::*;
+        // SAFETY: `GetCurrentThreadId` has no preconditions.
+        let me = unsafe { GetCurrentThreadId() };
+        // SAFETY: `GetCurrentProcessId` has no preconditions.
+        let pid = unsafe { GetCurrentProcessId() };
+        // Collected and freed before pausing anything (this allocates, and so does the free): a
+        // paused thread may hold the process heap lock, and with every other thread paused
+        // nothing would ever release it.
+        let mut ids: Vec<u32> = Vec::with_capacity(256);
+        // SAFETY: `CreateToolhelp32Snapshot` takes scalar flags and returns a handle or `INVALID_HANDLE_VALUE`.
+        let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if snap as isize != -1 {
+            // SAFETY: `THREADENTRY32` is plain-old-data with `dwSize` initialized below.
+            let mut e: THREADENTRY32 = unsafe { std::mem::zeroed() };
+            e.dwSize = size_of::<THREADENTRY32>() as u32;
             // SAFETY: `snap` is a valid snapshot handle and `e.dwSize` is set.
-            ok = unsafe { Thread32Next(snap, &mut e) } != 0;
+            let mut ok = unsafe { Thread32First(snap, &mut e) } != 0;
+            while ok {
+                if e.th32OwnerProcessID == pid && e.th32ThreadID != me {
+                    ids.push(e.th32ThreadID);
+                }
+                // SAFETY: `snap` is a valid snapshot handle and `e.dwSize` is set.
+                ok = unsafe { Thread32Next(snap, &mut e) } != 0;
+            }
+            // SAFETY: `snap` is a valid owned snapshot handle.
+            unsafe { CloseHandle(snap) };
         }
-        // SAFETY: `snap` is a valid owned snapshot handle.
-        unsafe { CloseHandle(snap) };
+        let mut threads = Paused(Vec::with_capacity(ids.len()));
+        for id in &ids {
+            // SAFETY: `OpenThread` takes scalar flags/id and returns a handle or null.
+            let h = unsafe { OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, 0, *id) };
+            if !h.is_null() {
+                threads.0.push((h, false));
+            }
+        }
+        drop(ids);
+        #[cfg(test)]
+        tests::before_pause(me);
+        // A thread caught in those bytes runs on for a moment, then all are paused again.
+        for attempt in 0..100 {
+            threads.suspend_all();
+            if !threads
+                .0
+                .iter()
+                .any(|(h, paused)| *paused && at.iter().any(|&a| inside(*h, a)))
+            {
+                break;
+            }
+            if attempt + 1 < 100 {
+                threads.resume_all();
+                // SAFETY: `Sleep(1)` has no preconditions.
+                unsafe { Sleep(1) };
+            }
+        }
+        Some(threads)
     }
-    let mut threads = Paused(Vec::with_capacity(ids.len()));
-    for id in &ids {
-        // SAFETY: `OpenThread` takes scalar flags/id and returns a handle or null.
-        let h = unsafe { OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT, 0, *id) };
-        if !h.is_null() {
-            threads.0.push((h, false));
-        }
+    #[cfg(not(windows))]
+    {
+        let _ = at;
+        None
     }
-    drop(ids);
-    #[cfg(test)]
-    tests::before_pause(me);
-    // A thread caught in those bytes runs on for a moment, then all are paused again.
-    for attempt in 0..100 {
-        threads.suspend_all();
-        if !threads
-            .0
-            .iter()
-            .any(|(h, paused)| *paused && at.iter().any(|&a| inside(*h, a)))
-        {
-            break;
-        }
-        if attempt + 1 < 100 {
-            threads.resume_all();
-            // SAFETY: `Sleep(1)` has no preconditions.
-            unsafe { Sleep(1) };
-        }
-    }
-    Some(threads)
 }
 
 /// Whether a paused thread's next instruction is in the 32 bytes from `at`.
+#[cfg(windows)]
 fn inside(thread: windows_sys::Win32::Foundation::HANDLE, at: usize) -> bool {
     use windows_sys::Win32::System::Diagnostics::Debug::{CONTEXT, GetThreadContext};
     if at == 0 {
@@ -241,42 +258,50 @@ struct Arena {
 /// executable at once. (write, run) addresses; the code must not depend on where it
 /// is, which every stub and thunk here doesn't (absolute targets, `[rip+0]`).
 pub fn wx_block(size: usize) -> Option<(usize, usize)> {
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::System::Memory::{
-        CreateFileMappingW, FILE_MAP_EXECUTE, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile,
-        PAGE_EXECUTE_READWRITE, UnmapViewOfFile,
-    };
-    if size == 0 {
-        return None;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_EXECUTE, FILE_MAP_READ, FILE_MAP_WRITE, MapViewOfFile,
+            PAGE_EXECUTE_READWRITE, UnmapViewOfFile,
+        };
+        if size == 0 {
+            return None;
+        }
+        // SAFETY: Creates an anonymous pagefile-backed mapping of `size > 0` bytes and maps separate
+        // RW and RX views; `section` is closed immediately and failed views are unmapped before return.
+        unsafe {
+            let section = CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                std::ptr::null(),
+                PAGE_EXECUTE_READWRITE,
+                (size as u64 >> 32) as u32,
+                size as u32,
+                std::ptr::null(),
+            );
+            if section.is_null() {
+                return None;
+            }
+            let write = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, size);
+            let run = MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, 0, size);
+            // The views keep the section.
+            CloseHandle(section);
+            if write.Value.is_null() || run.Value.is_null() {
+                if !write.Value.is_null() {
+                    UnmapViewOfFile(write);
+                }
+                if !run.Value.is_null() {
+                    UnmapViewOfFile(run);
+                }
+                return None;
+            }
+            Some((write.Value as usize, run.Value as usize))
+        }
     }
-    // SAFETY: Creates an anonymous pagefile-backed mapping of `size > 0` bytes and maps separate
-    // RW and RX views; `section` is closed immediately and failed views are unmapped before return.
-    unsafe {
-        let section = CreateFileMappingW(
-            INVALID_HANDLE_VALUE,
-            std::ptr::null(),
-            PAGE_EXECUTE_READWRITE,
-            (size as u64 >> 32) as u32,
-            size as u32,
-            std::ptr::null(),
-        );
-        if section.is_null() {
-            return None;
-        }
-        let write = MapViewOfFile(section, FILE_MAP_WRITE, 0, 0, size);
-        let run = MapViewOfFile(section, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, 0, size);
-        // The views keep the section.
-        CloseHandle(section);
-        if write.Value.is_null() || run.Value.is_null() {
-            if !write.Value.is_null() {
-                UnmapViewOfFile(write);
-            }
-            if !run.Value.is_null() {
-                UnmapViewOfFile(run);
-            }
-            return None;
-        }
-        Some((write.Value as usize, run.Value as usize))
+    #[cfg(not(windows))]
+    {
+        let _ = size;
+        None
     }
 }
 

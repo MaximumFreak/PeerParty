@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
 use peerparty_protocol::ipc::Notice;
+#[cfg(windows)]
 use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use super::types::{Front, InviteDecision, Request, Waits};
@@ -59,6 +60,7 @@ pub trait HttpsHost: Send + Sync {
         waits: Waits,
     ) -> Result<(u16, String), String>;
     /// Returns whether `context` is PeerParty's own local TLS certificate.
+    #[cfg(windows)]
     fn tls_is_peerparty(&self, context: *const CERT_CONTEXT) -> bool;
     /// Performs a server-side TLS handshake on `stream`.
     fn tls_accept(&self, stream: TcpStream) -> io::Result<Box<dyn TlsConn>>;

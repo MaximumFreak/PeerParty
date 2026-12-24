@@ -191,11 +191,14 @@ fn mark_own_udp_socket(sender: &UdpSocket) {
     // mark it as PeerParty's own socket; otherwise split-screen vlan::plan_udp_send
     // would rewrite replies to a peer's 10.240/12 address to its local backing IP
     // instead of letting ipfwd route them back through the forwarder.
+    #[cfg(windows)]
     if crate::net::vlan::active() {
         crate::net::vlan::note_own_socket(
             std::os::windows::io::AsRawSocket::as_raw_socket(sender) as usize
         );
     }
+    #[cfg(not(windows))]
+    let _ = sender;
 }
 
 fn spawn_udp_readers(

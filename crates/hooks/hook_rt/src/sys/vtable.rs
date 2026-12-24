@@ -145,47 +145,55 @@ const STUB: usize = 16;
 /// # Safety
 /// Each `code(i)` is no longer than `each`, and is code that's safe to run.
 pub unsafe fn exec_block(n: usize, each: usize, code: impl Fn(usize) -> Vec<u8>) -> usize {
-    use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc,
-        VirtualFree, VirtualProtect,
-    };
-    let Some(size) = n.checked_mul(each).filter(|&s| s > 0) else {
-        return 0;
-    };
-    // SAFETY: Allocates `size` bytes of RW pages; checked non-null below and freed on failure.
-    let p = unsafe {
-        VirtualAlloc(
-            std::ptr::null(),
-            size,
-            MEM_COMMIT | MEM_RESERVE,
-            PAGE_READWRITE,
-        )
-    } as *mut u8;
-    if p.is_null() {
-        return 0;
-    }
-    for i in 0..n {
-        let c = code(i);
-        if c.len() > each {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc,
+            VirtualFree, VirtualProtect,
+        };
+        let Some(size) = n.checked_mul(each).filter(|&s| s > 0) else {
+            return 0;
+        };
+        // SAFETY: Allocates `size` bytes of RW pages; checked non-null below and freed on failure.
+        let p = unsafe {
+            VirtualAlloc(
+                std::ptr::null(),
+                size,
+                MEM_COMMIT | MEM_RESERVE,
+                PAGE_READWRITE,
+            )
+        } as *mut u8;
+        if p.is_null() {
+            return 0;
+        }
+        for i in 0..n {
+            let c = code(i);
+            if c.len() > each {
+                // SAFETY: `p` is a live allocation returned by `VirtualAlloc` above.
+                unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
+                return 0;
+            }
+            // SAFETY: `i * each + each <= size` and `c.len() <= each` (checked above).
+            unsafe {
+                std::ptr::write_bytes(p.add(i * each), 0xCC, each);
+                std::ptr::copy_nonoverlapping(c.as_ptr(), p.add(i * each), c.len());
+            }
+        }
+        let mut old = 0;
+        // SAFETY: `p` covers `size` committed bytes allocated above.
+        let protected = unsafe { VirtualProtect(p.cast(), size, PAGE_EXECUTE_READ, &mut old) };
+        if protected == 0 {
             // SAFETY: `p` is a live allocation returned by `VirtualAlloc` above.
             unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
             return 0;
         }
-        // SAFETY: `i * each + each <= size` and `c.len() <= each` (checked above).
-        unsafe {
-            std::ptr::write_bytes(p.add(i * each), 0xCC, each);
-            std::ptr::copy_nonoverlapping(c.as_ptr(), p.add(i * each), c.len());
-        }
+        p as usize
     }
-    let mut old = 0;
-    // SAFETY: `p` covers `size` committed bytes allocated above.
-    let protected = unsafe { VirtualProtect(p.cast(), size, PAGE_EXECUTE_READ, &mut old) };
-    if protected == 0 {
-        // SAFETY: `p` is a live allocation returned by `VirtualAlloc` above.
-        unsafe { VirtualFree(p.cast(), 0, MEM_RELEASE) };
-        return 0;
+    #[cfg(not(windows))]
+    {
+        let _ = (n, each, code);
+        0
     }
-    p as usize
 }
 
 /// Consolidated executable stub allocations for vtable forwarding and noting stubs.
