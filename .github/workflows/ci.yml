@@ -534,7 +534,7 @@ jobs:
       - name: Save hook DLLs to content-addressed cache
         if: needs.changes.outputs.hooks_cached != 'true'
         continue-on-error: true
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls
           key: hooks-testexe-v4-${{ needs.changes.outputs.hook_hash }}
