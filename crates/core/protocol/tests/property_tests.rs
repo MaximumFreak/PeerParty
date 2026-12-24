@@ -575,11 +575,10 @@ fn frame_ring_math_and_state_invariants() {
     }
 
     // Ring header publish/take/pick/release safety invariants.
-    let raw = [0u64; peerparty_protocol::frame_ring::BLOCK_SIZE / 8];
-    // SAFETY: `raw` is 8-byte aligned, zero-initialized, and `BLOCK_SIZE` bytes long.
-    let hdr = unsafe {
-        RingHeader::from_raw(raw.as_ptr().cast::<u8>(), std::mem::size_of_val(&raw)).unwrap()
-    };
+    let mut raw = [0u64; peerparty_protocol::frame_ring::BLOCK_SIZE / 8];
+    let len = peerparty_protocol::frame_ring::BLOCK_SIZE;
+    // SAFETY: `raw` is 8-byte aligned, zero-initialized, mutable, and `BLOCK_SIZE` bytes long.
+    let hdr = unsafe { RingHeader::from_raw(raw.as_mut_ptr().cast::<u8>(), len).unwrap() };
     hdr.init();
     assert!(hdr.valid());
     let mut fence = 1u64;
