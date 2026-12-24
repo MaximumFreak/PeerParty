@@ -46,47 +46,14 @@ fn main() -> ExitCode {
     // Before any thread: a `peerparty-data` folder beside the exe is PeerParty's folder.
     peerparty_rt::portable::init();
     peerparty_steamos::set_current_build_id(update::current_version_tag());
-    #[cfg(unix)]
-    {
-        backend::linux::display::init_x11_threads();
-        peerparty_rt::shell_state::register_gamescope_steam_overlay_hook(
-            peerparty_host::x11::gamescope_steam_overlay_active,
-        );
-    }
+    backend::init_platform();
     launch::install_crash_handlers();
     // No arguments: the window. `--updated`: the window, started by the update that
     // put this exe in place (update.rs); `--moved`: by the window that moved
     // PeerParty's files (portable.rs).
     let args: Vec<OsString> = env::args_os().skip(1).collect();
-    #[cfg(unix)]
-    if args.is_empty() {
-        if let Some(exec) = backend::linux::handoff::consume_pending_handoff_exec() {
-            if let Some(pid_file) = &exec.pid_file {
-                let _ = std::fs::write(pid_file, format!("{}\n", std::process::id()));
-            }
-            // Single-threaded at process entry: mark couch mode for the Steam-launched session
-            // and keep Steam's implicit Vulkan overlay layer out of PeerParty's own
-            // multi-monitor Wayland compositor instances.
-            // SAFETY: Called early in `main` before spawning any background threads or
-            // running child processes, so mutating the process environment has no data race.
-            unsafe {
-                env::set_var(peerparty_protocol::env::COUCH, "1");
-                env::set_var("DISABLE_VK_LAYER_VALVE_steam_overlay_1", "1");
-            }
-            launch::shell_note(&format!(
-                "handoff: Steam rungameid launched PeerParty (pid={}, args={})",
-                std::process::id(),
-                exec.args.len()
-            ));
-            backend::attach_console();
-            return cli::execute(exec.args.into_iter().map(OsString::from).collect());
-        }
-        if backend::linux::handoff::appliance_handoff_active() {
-            launch::shell_note(
-                "handoff: ignoring late no-arg launch while appliance handoff is active",
-            );
-            return ExitCode::SUCCESS;
-        }
+    if let Some(code) = backend::handle_startup_handoff(&args) {
+        return code;
     }
     let restarted = |flag: &str| args.len() == 1 && args[0] == flag;
     if args.is_empty() || restarted("--updated") || restarted("--moved") {

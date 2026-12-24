@@ -81,7 +81,7 @@ fn run_ws_loop<S: Read + Write>(
     mut stream: S,
     req: &Request,
     mut buf: Vec<u8>,
-    set_timeout: impl Fn(&mut S, Duration),
+    set_timeout: impl Fn(&S, Option<Duration>),
 ) {
     ensure_pump_started();
     if super::auth::is_refused_path(&req.path) {
@@ -107,7 +107,7 @@ fn run_ws_loop<S: Read + Write>(
     if stream.write_all(&resp).is_err() {
         return;
     }
-    set_timeout(&mut stream, POLL);
+    set_timeout(&stream, Some(POLL));
 
     let mut last_ping = Instant::now();
     let mut tmp = [0u8; 4096];
@@ -166,7 +166,7 @@ pub fn serve_stream<S: Read + Write>(
     stream: S,
     req: &Request,
     pending: Vec<u8>,
-    set_timeout: impl Fn(&mut S, Duration),
+    set_timeout: impl Fn(&S, Option<Duration>),
 ) {
     run_ws_loop(stream, req, pending, set_timeout);
 }
@@ -174,6 +174,6 @@ pub fn serve_stream<S: Read + Write>(
 /// Upgrades a cleartext stream to a Bethesda.net notification WebSocket connection.
 pub fn serve_plain(conn: TcpStream, req: &Request, pending: Vec<u8>) {
     run_ws_loop(conn, req, pending, |s, d| {
-        let _ = s.set_read_timeout(Some(d));
+        let _ = s.set_read_timeout(d);
     });
 }

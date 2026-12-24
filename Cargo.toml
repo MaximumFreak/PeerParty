@@ -18,7 +18,7 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 # FFI hook detours and egui rendering helpers routinely exceed 7 parameters.
 too_many_arguments = "allow"
-# Extensive FFI vtable, GetProcAddress, and dlsym function-pointer casts.
+# Extensive FFI vtable, GetProcAddress, and dlsym function-pointer casts (500+ call sites).
 missing_transmute_annotations = "allow"
 # FFI function-pointer tables, COM/Win32 callbacks, and UI/layout tuples.
 type_complexity = "allow"

@@ -9,7 +9,7 @@ crate::sdk_shim::https_dns_service! {
     handle: |req| handle(req).into(),
     reads_root_early: wanted,
     redirect: redirect,
-    upgrade: crate::sdk_shim::tls_ws_poll!(
+    upgrade: crate::sdk_shim::tls_ws!(
         peerparty_hook_nakama::rt::POLL,
         peerparty_hook_nakama::rt::serve_stream
     ),

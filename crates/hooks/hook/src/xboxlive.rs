@@ -14,7 +14,7 @@ crate::sdk_shim::https_dns_service! {
     handle: peerparty_hook_xboxlive::handle,
     reads_root_early: || false,
     redirect: peerparty_hook_xboxlive::redirect,
-    upgrade: crate::sdk_shim::tls_ws_poll!(
+    upgrade: crate::sdk_shim::tls_ws!(
         peerparty_hook_xboxlive::rta::POLL,
         peerparty_hook_xboxlive::rta::serve
     ),

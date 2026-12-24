@@ -34,3 +34,59 @@ pub use windows::{
     invite::signal_invite,
     launch::{attach, resolve, start, start_session},
 };
+
+/// Performs early platform-specific initialization before spawning background threads.
+pub fn init_platform() {
+    #[cfg(unix)]
+    {
+        linux::display::init_x11_threads();
+        peerparty_rt::shell_state::register_gamescope_steam_overlay_hook(
+            peerparty_host::x11::gamescope_steam_overlay_active,
+        );
+    }
+}
+
+/// Consumes any pending platform startup handoff for a no-arg launch.
+///
+/// Returns `Some(exit_code)` when the handoff handled the process invocation and
+/// `main()` should exit immediately; returns `None` to continue normal startup.
+pub fn handle_startup_handoff(args: &[std::ffi::OsString]) -> Option<std::process::ExitCode> {
+    #[cfg(unix)]
+    if args.is_empty() {
+        if let Some(exec) = linux::handoff::consume_pending_handoff_exec() {
+            if let Some(pid_file) = &exec.pid_file {
+                let _ = std::fs::write(pid_file, format!("{}\n", std::process::id()));
+            }
+            // Single-threaded at process entry: mark couch mode for the Steam-launched session
+            // and keep Steam's implicit Vulkan overlay layer out of PeerParty's own
+            // multi-monitor Wayland compositor instances.
+            // SAFETY: Called early in `main` before spawning any background threads or
+            // running child processes, so mutating the process environment has no data race.
+            unsafe {
+                std::env::set_var(peerparty_protocol::env::COUCH, "1");
+                std::env::set_var("DISABLE_VK_LAYER_VALVE_steam_overlay_1", "1");
+            }
+            crate::launch::shell_note(&format!(
+                "handoff: Steam rungameid launched PeerParty (pid={}, args={})",
+                std::process::id(),
+                exec.args.len()
+            ));
+            attach_console();
+            return Some(crate::cli::execute(
+                exec.args
+                    .into_iter()
+                    .map(std::ffi::OsString::from)
+                    .collect(),
+            ));
+        }
+        if linux::handoff::appliance_handoff_active() {
+            crate::launch::shell_note(
+                "handoff: ignoring late no-arg launch while appliance handoff is active",
+            );
+            return Some(std::process::ExitCode::SUCCESS);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = args;
+    None
+}

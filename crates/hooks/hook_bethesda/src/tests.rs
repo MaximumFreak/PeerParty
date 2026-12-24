@@ -243,7 +243,12 @@ fn refuses_commerce_paths_on_ws_upgrade_and_oversized_ping() {
         input: Cursor::new(Vec::new()),
         output: Vec::new(),
     };
-    ws::serve_stream(&mut io, &refused_ws, Vec::new(), |_, _: Duration| {});
+    ws::serve_stream(
+        &mut io,
+        &refused_ws,
+        Vec::new(),
+        |_, _: Option<Duration>| {},
+    );
     let out = String::from_utf8_lossy(&io.output);
     assert!(
         out.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
@@ -267,7 +272,7 @@ fn refuses_commerce_paths_on_ws_upgrade_and_oversized_ping() {
         output: Vec::new(),
     };
     let big_ping = frame(OP_PING, &[b'x'; 126]);
-    ws::serve_stream(&mut io2, &ok_ws, big_ping, |_, _: Duration| {});
+    ws::serve_stream(&mut io2, &ok_ws, big_ping, |_, _: Option<Duration>| {});
     let hs_end = io2
         .output
         .windows(4)
@@ -322,7 +327,7 @@ fn detects_ws_upgrade_and_responds_with_rfc6455_pong_and_close() {
         input: Cursor::new(Vec::new()),
         output: Vec::new(),
     };
-    ws::serve_stream(&mut io, &ws_req, inbound, |_, _: Duration| {});
+    ws::serve_stream(&mut io, &ws_req, inbound, |_, _: Option<Duration>| {});
     let hs_end = io
         .output
         .windows(4)

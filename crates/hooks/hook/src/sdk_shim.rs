@@ -49,21 +49,13 @@ macro_rules! https_dns_service {
 }
 pub(crate) use https_dns_service;
 
-/// Builds a TLS WebSocket upgrade adapter that sets the stream read timeout to
-/// `$poll` before delegating to `$serve`.
-macro_rules! tls_ws_poll {
-    ($poll:expr, $serve:path) => {
-        |tls: $crate::https::tls::TlsStream, req: &$crate::https::Request, pending: Vec<u8>| {
-            let _ = tls.set_read_timeout(Some($poll));
-            $serve(tls, req, pending);
-        }
-    };
-}
-pub(crate) use tls_ws_poll;
-
-/// Builds a TLS WebSocket upgrade adapter for stand-ins whose `serve_stream` accepts
-/// a `Fn(&mut S, Option<Duration>)` read-timeout setter.
-macro_rules! tls_ws_opt_timeout {
+/// Builds a TLS WebSocket upgrade adapter.
+///
+/// - `tls_ws!($serve)` adapts stand-ins whose `serve_stream` accepts a
+///   `Fn(&S, Option<Duration>)` read-timeout setter.
+/// - `tls_ws!($poll, $serve)` sets the stream read timeout to `Some($poll)` before
+///   delegating to a 3-argument `$serve(tls, req, pending)` handler.
+macro_rules! tls_ws {
     ($serve:path) => {
         |tls: $crate::https::tls::TlsStream, req: &$crate::https::Request, pending: Vec<u8>| {
             $serve(tls, req, pending, |s, d| {
@@ -71,18 +63,11 @@ macro_rules! tls_ws_opt_timeout {
             });
         }
     };
-}
-pub(crate) use tls_ws_opt_timeout;
-
-/// Builds a TLS WebSocket upgrade adapter for stand-ins whose `serve_stream` accepts
-/// a `Fn(&mut S, Duration)` read-timeout setter.
-macro_rules! tls_ws_timeout {
-    ($serve:path) => {
+    ($poll:expr, $serve:path) => {
         |tls: $crate::https::tls::TlsStream, req: &$crate::https::Request, pending: Vec<u8>| {
-            $serve(tls, req, pending, |s, d| {
-                let _ = s.set_read_timeout(Some(d));
-            });
+            let _ = tls.set_read_timeout(Some($poll));
+            $serve(tls, req, pending);
         }
     };
 }
-pub(crate) use tls_ws_timeout;
+pub(crate) use tls_ws;

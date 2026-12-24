@@ -10,7 +10,7 @@ crate::sdk_shim::https_dns_service! {
     handle: handle,
     reads_root_early: wanted,
     redirect: redirect,
-    upgrade: crate::sdk_shim::tls_ws_poll!(
+    upgrade: crate::sdk_shim::tls_ws!(
         peerparty_hook_colyseus::ws::POLL,
         peerparty_hook_colyseus::ws::serve_stream
     ),

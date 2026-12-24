@@ -12,7 +12,7 @@ crate::sdk_shim::https_dns_service! {
     handle: |req| handle(req).into(),
     reads_root_early: wanted,
     redirect: redirect,
-    upgrade: crate::sdk_shim::tls_ws_opt_timeout!(peerparty_hook_ubisoft::storm::serve_ws),
+    upgrade: crate::sdk_shim::tls_ws!(peerparty_hook_ubisoft::storm::serve_ws),
     schannel: {
         active_or_wanted: wanted,
         is_active_host: |h| wanted() && is_host(h),
