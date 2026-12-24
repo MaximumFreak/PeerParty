@@ -3,7 +3,7 @@
   "$id": "https://peerparty.local/schemas/rallyhere-config.schema.json",
   "title": "PeerParty RallyHere Configuration",
   "description": "Schemas for RallyHere config.json and optional title-data files under config/ (matching docs/examples/rallyhere/). Keys starting with '_' are notes.",
-  "oneOf": [
+  "anyOf": [
     { "$ref": "#/$defs/RootConfig" },
     { "$ref": "#/$defs/KvConfig" },
     { "$ref": "#/$defs/InstanceDefaults" },
