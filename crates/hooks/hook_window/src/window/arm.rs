@@ -129,6 +129,30 @@ fn arm_display_and_metrics(src: &crate::sys::detour::Source) -> usize {
     arm_one!(
         src,
         n,
+        QUERY_DISPLAY_CONFIG,
+        c"QueryDisplayConfig",
+        QueryDisplayConfigFn,
+        detour_query_display_config
+    );
+    arm_one!(
+        src,
+        n,
+        GET_WINDOW_RECT,
+        c"GetWindowRect",
+        GetRectFn,
+        detour_get_window_rect
+    );
+    arm_one!(
+        src,
+        n,
+        GET_CLIENT_RECT,
+        c"GetClientRect",
+        GetRectFn,
+        detour_get_client_rect
+    );
+    arm_one!(
+        src,
+        n,
         CHANGE_DISPLAY_EX_W,
         c"ChangeDisplaySettingsExW",
         ChangeDisplayExFn,
