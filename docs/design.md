@@ -835,7 +835,7 @@ has no game or SDK code in it.
 - Commerce and store endpoints return `503` (`LEGAL.md`).
 - `PEERPARTY_SKIP=hydra` or `PEERPARTY_MODE_HYDRA=official` turns it off.
 
-### Bethesda.net (`crates/hooks/hook/src/bethesda/`)
+### Bethesda.net (`crates/hooks/hook_bethesda/`)
 
 - Local stand-in for Bethesda.net HTTPS/HTTP REST endpoints and notification WebSocket
   upgrades across `bethesda.net` and `*.bethesda.net` (`api.bethesda.net`,

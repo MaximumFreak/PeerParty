@@ -3,30 +3,18 @@ pub use peerparty_hook_demonware::{active, auth, is_host, mm, schannel, storage}
 #[cfg(test)]
 pub use peerparty_hook_demonware::{crypto, lobby, set_active, stun};
 
-/// Demonware's sign-in hosts on the local HTTPS server.
-pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
+crate::sdk_shim::https_dns_service! {
     name: "demonware",
     cert_names: || vec!["*.prod.demonware.net", "*.demonware.net"],
     is_host: peerparty_hook_demonware::is_host,
     handle: |req| handle(req).into(),
-    upgrade: None,
-    plain_upgrade: None,
     reads_root_early: || false,
-};
-
-/// Demonware uses Windows SChannel (via `sspicli`) for TLS.
-pub static SCHANNEL: crate::https::SchannelService = crate::https::SchannelService {
-    name: "demonware",
-    active_or_wanted: || active() || peerparty_hook_demonware::wanted(),
-    is_active_host: |h| active() && is_host(h),
-};
-
-/// Lookups of Demonware's hosts.
-pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
-    layer: "demonware",
-    is_host: peerparty_hook_demonware::is_host,
     redirect: peerparty_hook_demonware::redirect,
-};
+    schannel: {
+        active_or_wanted: || active() || peerparty_hook_demonware::wanted(),
+        is_active_host: |h| active() && is_host(h),
+    },
+}
 
 pub(crate) fn handle(req: &crate::https::Request) -> (u16, String) {
     peerparty_hook_demonware::auth::handle(req)

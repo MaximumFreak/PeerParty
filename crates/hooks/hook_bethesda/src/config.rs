@@ -40,7 +40,7 @@ pub fn is_host(host: &str) -> bool {
 /// Whether `host` is a Bethesda.net notification WebSocket host.
 #[cfg(test)]
 pub fn is_notification_ws_host(host: &str) -> bool {
-    let h = crate::util::baas::normalize_host(host);
+    let h = peerparty_hook_rt::util::baas::normalize_host(host);
     h.ends_with("-notification-websocket.bethesda.net")
         || h == "notification-websocket.bethesda.net"
 }
@@ -61,12 +61,12 @@ pub(crate) fn read_client_api_key(req: &Request) -> Option<&str> {
 
 /// Derives a deterministic 32-character hex account ID from a PeerParty [`PeerId`].
 pub fn account_id_of(peer: PeerId) -> String {
-    crate::util::encoding::hex(&peer.0)
+    peerparty_hook_rt::util::encoding::hex(&peer.0)
 }
 
 /// Derives a deterministic GUID-shaped user/buid ID from a PeerParty [`PeerId`].
 pub fn user_guid_of(peer: PeerId) -> String {
-    crate::util::encoding::guid(&peer.0)
+    peerparty_hook_rt::util::encoding::guid(&peer.0)
 }
 
 /// Derives a deterministic short numeric-ish account handle from a PeerParty [`PeerId`].

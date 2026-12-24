@@ -3,7 +3,7 @@
 
 use std::sync::OnceLock;
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 
 use crate::https::Request;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
@@ -11,7 +11,9 @@ use crate::util::encoding::random_text;
 use crate::util::json::Json;
 use crate::util::time::{now_iso, unix_now};
 
-use super::config::{display_handle_of, local_identity, read_access_token, read_client_api_key};
+use super::sdk_config::{
+    display_handle_of, local_identity, read_access_token, read_client_api_key,
+};
 
 const TOKEN_TTL_SECS: u64 = 86_400;
 
