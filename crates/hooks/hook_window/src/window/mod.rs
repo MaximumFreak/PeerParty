@@ -32,6 +32,7 @@ use crate::sys::win::{LastErrorGuard, proc_addr, wide};
 mod arm;
 mod device;
 mod display;
+mod display_config;
 mod focus;
 mod messages;
 mod placement;
@@ -65,6 +66,7 @@ pub use zorder::{dialog_pane_place, pane_place, show_leaves_front};
 
 use device::*;
 use display::*;
+use display_config::*;
 use focus::*;
 use messages::*;
 use placement::*;
@@ -140,8 +142,14 @@ type RedrawWindowFn = unsafe extern "system" fn(isize, *const RECT, isize, u32) 
 type DestroyWindowFn = unsafe extern "system" fn(isize) -> i32;
 type EnumDisplaySettingsExWFn = unsafe extern "system" fn(*const u16, u32, *mut u8, u32) -> i32;
 type EnumDisplaySettingsExAFn = unsafe extern "system" fn(*const u8, u32, *mut u8, u32) -> i32;
-type QueryDisplayConfigFn =
-    unsafe extern "system" fn(u32, *mut u32, *mut u8, *mut u32, *mut DisplayConfigModeInfo, *mut u32) -> i32;
+type QueryDisplayConfigFn = unsafe extern "system" fn(
+    u32,
+    *mut u32,
+    *mut u8,
+    *mut u32,
+    *mut DisplayConfigModeInfo,
+    *mut u32,
+) -> i32;
 type GetRectFn = unsafe extern "system" fn(isize, *mut RECT) -> i32;
 type GetSystemMetricsForDpiFn = unsafe extern "system" fn(i32, u32) -> i32;
 type EnumDisplayMonitorsFn = unsafe extern "system" fn(
