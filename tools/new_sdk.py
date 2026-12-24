@@ -331,7 +331,29 @@ fn state_tracks_inserted_sessions() {{
 }}
 """
 
+    agents_md = f"""# `hook_{slug}` Subsystem Guide
+
+Local LAN stand-in for {display} HTTPS/HTTP endpoints, extracted from `peerparty_hook`.
+
+## Key Modules
+- `crates/hooks/hook_{slug}/src/lib.rs`: crate root enforcing `#![forbid(unsafe_code)]`, prelude wiring, and conformance test macro.
+- `crates/hooks/hook_{slug}/src/{slug}/mod.rs`: `SESSION_NS`, `cert_names()`, `wanted()`, and `redirect()`.
+- `crates/hooks/hook_{slug}/src/{slug}/config.rs`: `HOST_RULES`, custom host loading, and SDK detection stub.
+- `crates/hooks/hook_{slug}/src/{slug}/state.rs`: traced in-memory session state (`LockLevel::SdkState`).
+- `crates/hooks/hook_{slug}/src/{slug}/http.rs`: HTTP request router with strict `403` commerce/admin refusal.
+
+## Invariants
+- `#![forbid(unsafe_code)]` — pure safe Rust.
+- Store, billing, purchase, entitlement, license, and admin endpoints must strictly return `403` (`LEGAL.md`).
+- Use `peerparty_base::sync::traced::Mutex` with `LockLevel::SdkState`.
+
+## Verification
+- `cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings`
+- `cargo nextest run --locked -p peerparty_hook_{slug}`
+"""
+
     return {
+        f"{crate_dir}/AGENTS.md": agents_md,
         f"{crate_dir}/Cargo.toml": cargo_toml,
         f"{crate_dir}/src/lib.rs": lib_rs,
         f"{crate_dir}/src/{slug}/mod.rs": mod_rs,

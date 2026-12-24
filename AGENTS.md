@@ -26,10 +26,15 @@ edge:
   hygiene checks (`hygiene_check.py`), SDK scaffolder (`new_sdk.py`), vtable/EOS table
   generators (`*_vtables.py`, `eos_table.py`), Vulkan shader compiler (`vk_shaders.py`),
   and `dll-search-check.ps1`.
-- `docs`: `design.md`, `architecture-map.md`, `ipc-and-logging.md`, `usage.md`,
-  `internet-dht.md`, `public-sessions.md`, `testing.md`.
+- `docs`: `design.md`, `architecture-map.md`, `ipc-and-logging.md`, `env-vars.md`,
+  `glossary.md`, `examples/`, `adr/`, `schemas/`, `usage.md`, `internet-dht.md`,
+  `public-sessions.md`, `testing.md`.
+- `CLAUDE.md`: concise root pointer to `AGENTS.md` and `docs/architecture-map.md`.
+- `justfile`: task runner wrapping `tools/verify.py` (`verify`, `verify-all`, `fix`,
+  `verify-linux`, `verify-json`, `hygiene`, `map`, `new-sdk`, `shaders`,
+  `install-hooks`, `unit`).
 
-Scoped subsystem guides (31 crates; enforced by `agents-sync` in `tools/hygiene_check.py`):
+Scoped subsystem guides (37 crates; enforced by `agents-sync` in `tools/hygiene_check.py`):
 
 - Tier 0: `crates/core/base/AGENTS.md`, `crates/core/protocol/AGENTS.md`,
   `crates/core/vk_proto/AGENTS.md`
@@ -41,11 +46,14 @@ Scoped subsystem guides (31 crates; enforced by `agents-sync` in `tools/hygiene_
   `crates/app/scan/AGENTS.md`, `crates/app/perf/AGENTS.md`,
   `crates/app/overlay/AGENTS.md`, `crates/app/steamos/AGENTS.md`,
   `crates/app/shell_ui/AGENTS.md`
-- Tier 2b: `crates/hooks/hook_bethesda/AGENTS.md`, `crates/hooks/hook_eos/AGENTS.md`, `crates/hooks/hook_input/AGENTS.md`,
+- Tier 2b: `crates/hooks/hook_bethesda/AGENTS.md`, `crates/hooks/hook_demonware/AGENTS.md`,
+  `crates/hooks/hook_discord/AGENTS.md`, `crates/hooks/hook_eos/AGENTS.md`,
+  `crates/hooks/hook_galaxy/AGENTS.md`, `crates/hooks/hook_gfwl/AGENTS.md`,
+  `crates/hooks/hook_input/AGENTS.md`, `crates/hooks/hook_normcore/AGENTS.md`,
   `crates/hooks/hook_photon/AGENTS.md`, `crates/hooks/hook_playfab/AGENTS.md`,
   `crates/hooks/hook_saves/AGENTS.md`, `crates/hooks/hook_steam/AGENTS.md`,
   `crates/hooks/hook_video/AGENTS.md`, `crates/hooks/hook_voice/AGENTS.md`,
-  `crates/hooks/hook_window/AGENTS.md`
+  `crates/hooks/hook_window/AGENTS.md`, `crates/hooks/hook_xboxlive/AGENTS.md`
 - Tier 3: `crates/app/host/AGENTS.md`, `crates/hooks/hook/AGENTS.md`,
   `crates/app/app/AGENTS.md`
 

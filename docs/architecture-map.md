@@ -57,17 +57,17 @@ SDK, service, video, input, voice, window, and save hook crates.
 | `crates/hooks/hook_braincloud` | `peerparty_hook_braincloud` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_coherence` | `peerparty_hook_coherence` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_colyseus` | `peerparty_hook_colyseus` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
-| `crates/hooks/hook_demonware` | `peerparty_hook_demonware` | `documented` | `crates/core/base`, `crates/hooks/hook_rt` | 1 | — |
-| `crates/hooks/hook_discord` | `peerparty_hook_discord` | `documented` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | — |
+| `crates/hooks/hook_demonware` | `peerparty_hook_demonware` | `documented` | `crates/core/base`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_demonware/AGENTS.md` |
+| `crates/hooks/hook_discord` | `peerparty_hook_discord` | `documented` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_discord/AGENTS.md` |
 | `crates/hooks/hook_eos` | `peerparty_hook_eos` | `documented` | `crates/core/core`, `crates/hooks/hook_rt`, `crates/hooks/hook_voice` | 1 | `crates/hooks/hook_eos/AGENTS.md` |
-| `crates/hooks/hook_galaxy` | `peerparty_hook_galaxy` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
+| `crates/hooks/hook_galaxy` | `peerparty_hook_galaxy` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_galaxy/AGENTS.md` |
 | `crates/hooks/hook_gamespy` | `peerparty_hook_gamespy` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | — |
-| `crates/hooks/hook_gfwl` | `peerparty_hook_gfwl` | `documented` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | — |
+| `crates/hooks/hook_gfwl` | `peerparty_hook_gfwl` | `documented` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_gfwl/AGENTS.md` |
 | `crates/hooks/hook_hydra` | `peerparty_hook_hydra` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_input` | `peerparty_hook_input` | `documented` | `crates/core/base`, `crates/core/protocol`, `crates/hooks/hook_rt` | 5 | `crates/hooks/hook_input/AGENTS.md` |
 | `crates/hooks/hook_lootlocker` | `peerparty_hook_lootlocker` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
 | `crates/hooks/hook_nakama` | `peerparty_hook_nakama` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
-| `crates/hooks/hook_normcore` | `peerparty_hook_normcore` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
+| `crates/hooks/hook_normcore` | `peerparty_hook_normcore` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_normcore/AGENTS.md` |
 | `crates/hooks/hook_photon` | `peerparty_hook_photon` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_photon/AGENTS.md` |
 | `crates/hooks/hook_playfab` | `peerparty_hook_playfab` | `documented` | `crates/core/core`, `crates/hooks/hook_rt`, `crates/hooks/hook_voice` | 2 | `crates/hooks/hook_playfab/AGENTS.md` |
 | `crates/hooks/hook_pragma` | `peerparty_hook_pragma` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | — |
@@ -81,7 +81,7 @@ SDK, service, video, input, voice, window, and save hook crates.
 | `crates/hooks/hook_video` | `peerparty_hook_video` | `documented` | `crates/core/base`, `crates/core/protocol`, `crates/core/vk_proto`, `crates/hooks/hook_rt` | 2 | `crates/hooks/hook_video/AGENTS.md` |
 | `crates/hooks/hook_voice` | `peerparty_hook_voice` | `documented` | `crates/core/core`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_window` | 3 | `crates/hooks/hook_voice/AGENTS.md` |
 | `crates/hooks/hook_window` | `peerparty_hook_window` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_video` | 4 | `crates/hooks/hook_window/AGENTS.md` |
-| `crates/hooks/hook_xboxlive` | `peerparty_hook_xboxlive` | `documented` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | — |
+| `crates/hooks/hook_xboxlive` | `peerparty_hook_xboxlive` | `documented` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_xboxlive/AGENTS.md` |
 
 ## Tier 3 — Composition Roots
 

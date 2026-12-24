@@ -5,9 +5,9 @@
 # (`cargo install cargo-nextest`, or the binary from https://get.nexte.st); `cargo test`
 # runs the same tests, threads in one process per binary.
 #
-# nextest doesn't run doctests, so tests/run_all.ps1 and .github/workflows/ci.yml run
-# `cargo test --doc --locked` separately for peerparty_base, peerparty_protocol, and
-# peerparty_vk_proto.
+# nextest doesn't run doctests, so tests/run_all.ps1, tools/verify.py, and
+# .github/workflows/ci.yml run `cargo test --doc --locked` separately for workspace
+# library crates (excluding the `peerparty` binary crate).
 
 [test-groups.heavy-io]
 max-threads = 1

@@ -19,8 +19,8 @@ verify-linux:
     {{python}} tools/verify.py --linux
 
 # Emit structured JSON step results
-verify-json:
-    {{python}} tools/verify.py --json
+verify-json *args:
+    {{python}} tools/verify.py --json {{args}}
 
 # Scaffold a new BaaS hook crate (usage: just new-sdk my_sdk "My SDK")
 new-sdk name display:

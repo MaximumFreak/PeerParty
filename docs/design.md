@@ -4,6 +4,25 @@ How PeerParty works: one LAN layer under the multiplayer SDKs a game already shi
 docs/usage.md covers using it; this file covers the architecture, each SDK layer, and
 what is and isn't carried.
 
+## Contents
+
+- [The idea](#the-idea)
+- [Starting a game](#starting-a-game)
+- [Hooking](#hooking)
+- [The LAN core](#the-lan-core-cratescorecore)
+- [Front ends](#front-ends)
+- [Trust for the local HTTPS service](#trust-for-the-local-https-service)
+- [Official servers per service](#official-servers-per-service-crateshookshooksrcmodesrs)
+- [Internet play](#internet-play-cratescorecoresrcinet)
+- [The overlay](#the-overlay-cratesapphostsrc-crateshookshook_videosrcvideo-crateshookshook_inputsrcinput)
+- [Split screen](#split-screen-cratesapphostsrc-crateshookshook_videosrcvideo-crateshookshook_inputsrcinput-crateshookshook_savessrcsaves)
+- [The app UI](#the-app-ui-cratesappshell_uisrcdesktop-cratesappappsrcui)
+- [Updates](#updates-cratesappappsrcupdaters-cratesappsyssrcreleasers)
+- [Windows Firewall](#windows-firewall-cratesappsyssrcfirewallrs)
+- [What isn't carried](#what-isnt-carried)
+- [Safety rails](#safety-rails)
+- [Sources](#sources)
+
 ## The idea
 
 A game is built against the API of a middleware SDK: `steam_api64.dll`,

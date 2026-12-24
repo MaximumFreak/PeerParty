@@ -220,7 +220,7 @@ friends with a room code, anyone in public sessions); **Play together** changes 
 overlay speak your Windows language, and work with a mouse, a keyboard or a controller
 alone. Games started through PeerParty find each other: copies on other PCs on your
 network, and in your room or public sessions if you use them. A game's panel can start
-up to four players on one PC in a split-screen window (or two in separate windows), copy
+2–16 players on one PC in a split-screen window (or two in separate windows), copy
 the first player's saves for the others, and turn single layers off.
 
 Updates: once a day the window asks GitHub whether a newer PeerParty is out (Settings >
