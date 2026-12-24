@@ -557,3 +557,107 @@ fn a_kept_window_is_told_its_place_without_going_round() {
     assert_eq!(move_lparam((1720, 0)), 1720);
     assert_eq!(move_lparam((-8, 30)), ((0xfff8u32) | (30 << 16)) as isize);
 }
+
+#[test]
+fn spoof_desktop_rect_only_patches_desktop_hwnd_when_screen_active() {
+    const DESKTOP: isize = 0x10010;
+    const GAME: isize = 0x20020;
+
+    let r = spoof_desktop_rect(DESKTOP, DESKTOP, Some((1720, 1440))).expect("desktop rect");
+    assert_eq!((r.left, r.top, r.right, r.bottom), (0, 0, 1720, 1440));
+
+    assert!(spoof_desktop_rect(GAME, DESKTOP, Some((1720, 1440))).is_none());
+    assert!(spoof_desktop_rect(0, DESKTOP, Some((1720, 1440))).is_none());
+    assert!(spoof_desktop_rect(DESKTOP, 0, Some((1720, 1440))).is_none());
+    assert!(spoof_desktop_rect(DESKTOP, DESKTOP, None).is_none());
+}
+
+#[test]
+fn patch_display_config_modes_updates_source_and_desktop_image_only() {
+    let mut source = DisplayConfigModeInfo {
+        info_type: DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE,
+        id: 0,
+        adapter_id_low: 1,
+        adapter_id_high: 0,
+        payload: [0u8; 48],
+    };
+    source.payload[0..4].copy_from_slice(&3440u32.to_ne_bytes());
+    source.payload[4..8].copy_from_slice(&1440u32.to_ne_bytes());
+    source.payload[8..12].copy_from_slice(&4u32.to_ne_bytes()); // pixelFormat = 32BPP
+    source.payload[12..16].copy_from_slice(&1920i32.to_ne_bytes());
+    source.payload[16..20].copy_from_slice(&1080i32.to_ne_bytes());
+
+    let target = DisplayConfigModeInfo {
+        info_type: 2, // DISPLAYCONFIG_MODE_INFO_TYPE_TARGET
+        id: 4353,
+        adapter_id_low: 1,
+        adapter_id_high: 0,
+        payload: [0xABu8; 48],
+    };
+
+    let mut desktop_img = DisplayConfigModeInfo {
+        info_type: DISPLAYCONFIG_MODE_INFO_TYPE_DESKTOP_IMAGE,
+        id: 2,
+        adapter_id_low: 1,
+        adapter_id_high: 0,
+        payload: [0u8; 48],
+    };
+    desktop_img.payload[0..4].copy_from_slice(&3440i32.to_ne_bytes());
+    desktop_img.payload[4..8].copy_from_slice(&1440i32.to_ne_bytes());
+
+    let mut modes = [source, target, desktop_img];
+    patch_display_config_modes(&mut modes, 1720, 1440);
+
+    // Source mode width/height updated, pixelFormat preserved, position zeroed.
+    assert_eq!(
+        u32::from_ne_bytes(modes[0].payload[0..4].try_into().unwrap()),
+        1720
+    );
+    assert_eq!(
+        u32::from_ne_bytes(modes[0].payload[4..8].try_into().unwrap()),
+        1440
+    );
+    assert_eq!(
+        u32::from_ne_bytes(modes[0].payload[8..12].try_into().unwrap()),
+        4
+    );
+    assert_eq!(
+        i32::from_ne_bytes(modes[0].payload[12..16].try_into().unwrap()),
+        0
+    );
+    assert_eq!(
+        i32::from_ne_bytes(modes[0].payload[16..20].try_into().unwrap()),
+        0
+    );
+
+    // Target mode untouched.
+    assert_eq!(modes[1].payload, target.payload);
+
+    // Desktop image source size + region + clip updated to (0, 0, 1720, 1440).
+    assert_eq!(
+        i32::from_ne_bytes(modes[2].payload[0..4].try_into().unwrap()),
+        1720
+    );
+    assert_eq!(
+        i32::from_ne_bytes(modes[2].payload[4..8].try_into().unwrap()),
+        1440
+    );
+    for base in [8usize, 24usize] {
+        assert_eq!(
+            i32::from_ne_bytes(modes[2].payload[base..base + 4].try_into().unwrap()),
+            0
+        );
+        assert_eq!(
+            i32::from_ne_bytes(modes[2].payload[base + 4..base + 8].try_into().unwrap()),
+            0
+        );
+        assert_eq!(
+            i32::from_ne_bytes(modes[2].payload[base + 8..base + 12].try_into().unwrap()),
+            1720
+        );
+        assert_eq!(
+            i32::from_ne_bytes(modes[2].payload[base + 12..base + 16].try_into().unwrap()),
+            1440
+        );
+    }
+}

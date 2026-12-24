@@ -140,6 +140,9 @@ type RedrawWindowFn = unsafe extern "system" fn(isize, *const RECT, isize, u32) 
 type DestroyWindowFn = unsafe extern "system" fn(isize) -> i32;
 type EnumDisplaySettingsExWFn = unsafe extern "system" fn(*const u16, u32, *mut u8, u32) -> i32;
 type EnumDisplaySettingsExAFn = unsafe extern "system" fn(*const u8, u32, *mut u8, u32) -> i32;
+type QueryDisplayConfigFn =
+    unsafe extern "system" fn(u32, *mut u32, *mut u8, *mut u32, *mut DisplayConfigModeInfo, *mut u32) -> i32;
+type GetRectFn = unsafe extern "system" fn(isize, *mut RECT) -> i32;
 type GetSystemMetricsForDpiFn = unsafe extern "system" fn(i32, u32) -> i32;
 type EnumDisplayMonitorsFn = unsafe extern "system" fn(
     isize,
@@ -248,6 +251,9 @@ detours! {
     ENUM_DISP_EX_A: EnumDisplaySettingsExAFn;
     GET_METRICS_DPI: GetSystemMetricsForDpiFn;
     ENUM_MONITORS: EnumDisplayMonitorsFn;
+    QUERY_DISPLAY_CONFIG: QueryDisplayConfigFn;
+    GET_WINDOW_RECT: GetRectFn;
+    GET_CLIENT_RECT: GetRectFn;
 }
 thread_local! {
     static VIRTUAL_CAPTURE: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
