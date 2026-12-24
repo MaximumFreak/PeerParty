@@ -311,7 +311,7 @@ pub const STEAM_ACCOUNTS: &str = "PEERPARTY_STEAM_ACCOUNTS";
 /// Enables dumping Steam API state/traffic for diagnostics.
 pub const STEAM_DUMP: &str = "PEERPARTY_STEAM_DUMP";
 /// `0`: Steam's Web API host goes to Steam as it is; `1`: PeerParty answers it in any
-/// game (by default, in Unity games; hook/src/steam/web.rs).
+/// game (by default, in Unity games; crates/hooks/hook_steam/src/steam/web.rs).
 pub const STEAM_WEB: &str = "PEERPARTY_STEAM_WEB";
 /// Split screen's ways of fitting a game to its pane turned off, by id
 /// (`catalog::SCREEN_METHODS`; `all` for every one), to try one on its own. Unset: all on.

@@ -7,8 +7,8 @@ an encrypted tunnel. Public sessions (docs/public-sessions.md) use the same path
 
 ## Room codes
 
-Code: `core/src/inet/` (`code.rs`, `crypto.rs`, `stun.rs`, `dht.rs`, `stream.rs`,
-`mod.rs`), wired into `core/src/lan/mod.rs`; CLI flags and a Settings section. Off
+Code: `crates/core/core/src/inet/` (`code.rs`, `crypto.rs`, `stun.rs`, `dht.rs`, `stream.rs`,
+`mod.rs`), wired into `crates/core/core/src/lan/mod.rs`; CLI flags and a Settings section. Off
 unless a room code is set.
 
 **How players use it.** One player makes a code (PeerParty's Play together > Friends
@@ -98,7 +98,7 @@ up to 8 predicted ports using the STUN-observed port-allocation stride (`Nat::st
 predicted port. When both sides sit behind strict symmetric NATs or CGNATs that defeat
 port prediction, setting `--relay HOST:PORT` (`PEERPARTY_INET_RELAY`, or `relay=...`
 via `--set`) registers the client with a stateless challenge-cookie (`RelayServer` in
-`core/src/inet/relay.rs`). After a 4-second grace period for direct hole punching to win
+`crates/core/core/src/inet/relay.rs`). After a 4-second grace period for direct hole punching to win
 first, PeerParty opens a ChaCha20-Poly1305 encrypted tunnel over the relay: the relay
 only sees an opaque `room_tag` and 16-byte peer tokens derived from `init_key`, never
 room codes, identity keys, or plaintext. Anyone can host a relay on a VPS with

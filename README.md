@@ -432,6 +432,13 @@ guidelines, and `python3 tools/verify.py` for local CI-parity checks.
 - [docs/testing.md](docs/testing.md): the automated tests, and how to report a game.
 - [LEGAL.md](LEGAL.md): what PeerParty doesn't do, what it changes on your PC,
   trademarks.
+- Contributor & reference docs:
+  - [docs/architecture-map.md](docs/architecture-map.md): workspace crate dependency map.
+  - [docs/env-vars.md](docs/env-vars.md): environment variable reference.
+  - [docs/glossary.md](docs/glossary.md): terminology and project glossary.
+  - [docs/ipc-and-logging.md](docs/ipc-and-logging.md): IPC transport and logging layout.
+  - [docs/adr/](docs/adr/): architecture decision records.
+  - [docs/schemas/](docs/schemas/): JSON and protocol schemas.
 
 ## License
 

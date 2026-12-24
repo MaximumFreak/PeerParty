@@ -42,7 +42,7 @@ body:
       description: Pick every one that applies (for example split screen on one PC with a friend joining over LAN).
       multiple: true
       options:
-        - Split screen on one PC (one window, 2–4 players)
+        - Split screen on one PC (one window, 2–16 players)
         - Two copies on one PC (separate windows)
         - LAN (PCs on the same network)
         - Internet with a room code

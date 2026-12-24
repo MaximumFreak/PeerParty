@@ -33,9 +33,9 @@ how many are blocked and has Unblock all.
 
 ## How it works
 
-Code: `core/src/inet/public.rs` (keys, signed adverts, block list, key pins, rate
-limiter, names), `base/src/redact.rs` (address hiding), the public paths in
-`core/src/inet/mod.rs` and `core/src/lan/mod.rs`.
+Code: `crates/core/core/src/inet/public.rs` (keys, signed adverts, block list, key pins, rate
+limiter, names), `crates/core/base/src/redact.rs` (address hiding), the public paths in
+`crates/core/core/src/inet/mod.rs` and `crates/core/core/src/lan/mod.rs`.
 
 1. **Topic.** Public sessions are a "room" whose code everyone knows
    (`RoomCode::public()`), so the same topic rule gives one DHT topic per game name per
@@ -133,11 +133,11 @@ limiter, names), `base/src/redact.rs` (address hiding), the public paths in
   is one, else an internet host at its stand-in.
 - **Typed IPs:** the stand-in isn't a dead end. The hook redirects
   the game's `connect` / `WSAConnect` / `sendto` / `WSASendTo` / `recvfrom` /
-  `WSARecvFrom` calls to a stand-in through the forwarder (core/src/fwd/mod.rs,
-  hook/src/net/ipfwd/mod.rs), which carries the UDP and TCP traffic over the encrypted tunnel. The
+  `WSARecvFrom` calls to a stand-in through the forwarder (crates/core/core/src/fwd/mod.rs,
+  crates/hooks/hook/src/net/ipfwd/mod.rs), which carries the UDP and TCP traffic over the encrypted tunnel. The
   overlay's Network > Connection details shows the stand-in to type. A peer only delivers to ports its own
   game process has open, and never to PeerParty's own (its mesh, its tunnels, its stand-in
-  web service: `base/src/own.rs`), which are open in that process too. A public player is
+  web service: `crates/core/base/src/own.rs`), which are open in that process too. A public player is
   also never delivered to a port the game keeps to the PC (a socket bound to 127.0.0.1,
   `::1`, or a per-slot namespaced loopback bridge, such as a debug console); LAN and room
   players still are. In multi-instance / split-screen virtual LAN mode (`vlan`),
