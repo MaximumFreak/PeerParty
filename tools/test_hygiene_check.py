@@ -1305,6 +1305,68 @@ class HygieneCheckTests(unittest.TestCase):
             long_fns = hc.scan_long_fns(p, rel="demo/src/lib.rs", max_lines=3)
             self.assertEqual(long_fns, {"demo/src/lib.rs::prod": 4})
 
+    def test_root_doc_files_includes_claude_changelog_and_notices(self) -> None:
+        self.assertIn("CLAUDE.md", hc.ROOT_DOC_FILES)
+        self.assertIn("CHANGELOG.md", hc.ROOT_DOC_FILES)
+        self.assertIn("THIRD-PARTY-NOTICES.md", hc.ROOT_DOC_FILES)
+
+    def test_check_locale_sync_detects_missing_extra_and_duplicates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            loc = root / "crates" / "app" / "rt" / "locales"
+            loc.mkdir(parents=True)
+            (loc / "en.txt").write_text(
+                "# Comment\n"
+                "common.ok = OK\n"
+                "common.cancel = Cancel\n"
+                "nav.games.one = {n} game\n"
+                "nav.games.other = {n} games\n",
+                encoding="utf-8",
+            )
+            (loc / "de.txt").write_text(
+                "# Comment\n"
+                "common.ok = OK\n"
+                "common.cancel = Abbrechen\n"
+                "nav.games.one = {n} Spiel\n"
+                "nav.games.other = {n} Spiele\n",
+                encoding="utf-8",
+            )
+            (loc / "ja.txt").write_text(
+                "common.ok = OK\n"
+                "common.cancel = キャンセル\n"
+                "nav.games.other = {n} 本\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_locale_sync(root), [])
+
+            (loc / "fr.txt").write_text(
+                "common.ok = OK\n"
+                "common.ok = OK\n"
+                "nav.games.other = {n} jeux\n"
+                "common.extra = Extra\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_locale_sync(root)
+            self.assertTrue(any("fr.txt" in e and "duplicate keys: common.ok" in e for e in errs), errs)
+            self.assertTrue(any("fr.txt" in e and "missing keys vs en.txt: common.cancel" in e for e in errs), errs)
+            self.assertTrue(any("fr.txt" in e and "extra keys vs en.txt: common.extra" in e for e in errs), errs)
+
+    def test_check_stale_doc_comments_flags_inner_doc_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates" / "app" / "host" / "src"
+            src.mkdir(parents=True)
+            (src / "mod.rs").write_text(
+                "//! Backend for `launcher/src/host`.\n"
+                "//! Unified launcher/session shell.\n"
+                "// Regular comment mentioning launcher/src/host\n"
+                "pub fn ok() {}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_stale_doc_comments(root)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("crates/app/host/src/mod.rs:1", errs[0])
+
 
 if __name__ == "__main__":
     unittest.main()

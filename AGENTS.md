@@ -34,7 +34,7 @@ edge:
   `verify-linux`, `verify-json`, `hygiene`, `map`, `new-sdk`, `shaders`,
   `install-hooks`, `unit`).
 
-Scoped subsystem guides (37 crates; enforced by `agents-sync` in `tools/hygiene_check.py`):
+Scoped subsystem guides (53 crates; enforced by `agents-sync` in `tools/hygiene_check.py`):
 
 - Tier 0: `crates/core/base/AGENTS.md`, `crates/core/protocol/AGENTS.md`,
   `crates/core/vk_proto/AGENTS.md`
@@ -46,12 +46,20 @@ Scoped subsystem guides (37 crates; enforced by `agents-sync` in `tools/hygiene_
   `crates/app/scan/AGENTS.md`, `crates/app/perf/AGENTS.md`,
   `crates/app/overlay/AGENTS.md`, `crates/app/steamos/AGENTS.md`,
   `crates/app/shell_ui/AGENTS.md`
-- Tier 2b: `crates/hooks/hook_bethesda/AGENTS.md`, `crates/hooks/hook_demonware/AGENTS.md`,
+- Tier 2b: `crates/hooks/hook_accelbyte/AGENTS.md`, `crates/hooks/hook_beamable/AGENTS.md`,
+  `crates/hooks/hook_bethesda/AGENTS.md`, `crates/hooks/hook_blaze/AGENTS.md`,
+  `crates/hooks/hook_braincloud/AGENTS.md`, `crates/hooks/hook_coherence/AGENTS.md`,
+  `crates/hooks/hook_colyseus/AGENTS.md`, `crates/hooks/hook_demonware/AGENTS.md`,
   `crates/hooks/hook_discord/AGENTS.md`, `crates/hooks/hook_eos/AGENTS.md`,
-  `crates/hooks/hook_galaxy/AGENTS.md`, `crates/hooks/hook_gfwl/AGENTS.md`,
-  `crates/hooks/hook_input/AGENTS.md`, `crates/hooks/hook_normcore/AGENTS.md`,
+  `crates/hooks/hook_galaxy/AGENTS.md`, `crates/hooks/hook_gamespy/AGENTS.md`,
+  `crates/hooks/hook_gfwl/AGENTS.md`, `crates/hooks/hook_hydra/AGENTS.md`,
+  `crates/hooks/hook_input/AGENTS.md`, `crates/hooks/hook_lootlocker/AGENTS.md`,
+  `crates/hooks/hook_nakama/AGENTS.md`, `crates/hooks/hook_normcore/AGENTS.md`,
   `crates/hooks/hook_photon/AGENTS.md`, `crates/hooks/hook_playfab/AGENTS.md`,
-  `crates/hooks/hook_saves/AGENTS.md`, `crates/hooks/hook_steam/AGENTS.md`,
+  `crates/hooks/hook_pragma/AGENTS.md`, `crates/hooks/hook_pros/AGENTS.md`,
+  `crates/hooks/hook_rallyhere/AGENTS.md`, `crates/hooks/hook_saves/AGENTS.md`,
+  `crates/hooks/hook_shift/AGENTS.md`, `crates/hooks/hook_steam/AGENTS.md`,
+  `crates/hooks/hook_ubisoft/AGENTS.md`, `crates/hooks/hook_ugs/AGENTS.md`,
   `crates/hooks/hook_video/AGENTS.md`, `crates/hooks/hook_voice/AGENTS.md`,
   `crates/hooks/hook_window/AGENTS.md`, `crates/hooks/hook_xboxlive/AGENTS.md`
 - Tier 3: `crates/app/host/AGENTS.md`, `crates/hooks/hook/AGENTS.md`,
@@ -115,7 +123,7 @@ Scoped subsystem guides (37 crates; enforced by `agents-sync` in `tools/hygiene_
   guards instead of mutating shared global static state or counters across tests.
 - **Workspace & build wiring.** Adding or moving workspace crates, shaders, or
   build-support files requires keeping `tools/workspace_graph.py` (tested by
-  `tools/test_workspace_graph.py` and mirrored by `crates/app/app/build.rs`),
+  `tools/test_workspace_graph.py` and mirrored by `crates/app/app/build_support/workspace.rs`),
   `tools/vk_shaders.py`, `.github/workflows/ci.yml`, and `.github/workflows/release.yml`
   in sync.
 

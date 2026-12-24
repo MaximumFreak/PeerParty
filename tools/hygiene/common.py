@@ -13,7 +13,16 @@ FN_SIZE_BASELINE_REL = "tools/fn_size_baseline.json"
 DEFAULT_MAX_FILE_LINES = 1000
 DEFAULT_MAX_FN_LINES = 250
 HEADROOM_SLACK = 25
-ROOT_DOC_FILES = ("AGENTS.md", "README.md", "LEGAL.md", "SECURITY.md", "CONTRIBUTING.md")
+ROOT_DOC_FILES = (
+    "AGENTS.md",
+    "README.md",
+    "LEGAL.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "CLAUDE.md",
+    "CHANGELOG.md",
+    "THIRD-PARTY-NOTICES.md",
+)
 DOC_PATH_EXT_RE = r"\.(?:rs|py|ps1|json|txt|glsl|vert|frag|toml|yml|md)"
 UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
 FN_START_RE = re.compile(

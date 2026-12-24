@@ -81,7 +81,9 @@ from .workspace_checks import (
     check_ci_image_tags,
     check_doc_paths,
     check_empty_src_dirs,
+    check_locale_sync,
     check_script_paths,
+    check_stale_doc_comments,
     check_workspace_parity,
 )
 
@@ -136,9 +138,11 @@ __all__ = [
     "check_file_sizes",
     "check_fn_sizes",
     "check_ip_redaction",
+    "check_locale_sync",
     "check_own_socket_registration",
     "check_raw_com_refcount",
     "check_script_paths",
+    "check_stale_doc_comments",
     "check_unsafe_policy",
     "check_unsafe_safety",
     "check_workspace_parity",
