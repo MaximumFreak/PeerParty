@@ -91,7 +91,7 @@ impl ShellUi {
             gliding: false,
             launch_started: None,
         };
-        self.animations = animations;
+        self.feedback.animations = animations;
         self.visual_stage = None;
         self.anim_at = Instant::now();
         if !animations {
@@ -180,18 +180,19 @@ impl ShellUi {
     /// held on another monitor never leak into the shell).
     pub fn sync_modifiers(&mut self) {
         if input::allow_global_key_poll() {
-            self.input.shift_down = peerparty_display::desktop::key_down(0x10);
-            self.input.ctrl_down = peerparty_display::desktop::key_down(0x11);
-            self.input.shift_from_os = self.input.shift_down;
-            self.input.ctrl_from_os = self.input.ctrl_down;
-            self.input.alt_down = input::alt_down() || peerparty_display::desktop::key_down(0x12);
+            self.input.mods.shift_down = peerparty_display::desktop::key_down(0x10);
+            self.input.mods.ctrl_down = peerparty_display::desktop::key_down(0x11);
+            self.input.mods.shift_from_os = self.input.mods.shift_down;
+            self.input.mods.ctrl_from_os = self.input.mods.ctrl_down;
+            self.input.mods.alt_down =
+                input::alt_down() || peerparty_display::desktop::key_down(0x12);
             self.input.tab_armed = !peerparty_display::desktop::key_down(0x09);
         } else {
-            self.input.shift_down = false;
-            self.input.ctrl_down = false;
-            self.input.shift_from_os = false;
-            self.input.ctrl_from_os = false;
-            self.input.alt_down = false;
+            self.input.mods.shift_down = false;
+            self.input.mods.ctrl_down = false;
+            self.input.mods.shift_from_os = false;
+            self.input.mods.ctrl_from_os = false;
+            self.input.mods.alt_down = false;
             self.input.tab_armed = true;
         }
     }
@@ -250,7 +251,7 @@ impl ShellUi {
             d.set_embedded_pad_scroll(0.0);
         });
         self.anim_at = Instant::now();
-        if !self.animations {
+        if !self.feedback.animations {
             self.stage_t = 0.0;
             self.visual_stage = None;
             self.phase = ShellPhase::Closed;
@@ -281,8 +282,8 @@ impl ShellUi {
         let last_pad_mode = self.input.last_nav_was_pad;
         self.input.last_nav_was_pad = false;
         self.pointer.pad_pointer_anchor = None;
-        self.input.shift_from_os = false;
-        self.input.ctrl_from_os = false;
+        self.input.mods.shift_from_os = false;
+        self.input.mods.ctrl_from_os = false;
         self.cache.egui_fast_anim = false;
         self.cache.has_rendered_frame = false;
         self.cache.last_stage_px = None;
@@ -330,13 +331,13 @@ impl ShellUi {
         let dt_ms = dt_s * 1000.0;
         self.anim_at = now;
         if self.phase.is_opening() {
-            if self.animations {
+            if self.feedback.animations {
                 self.stage_t = (self.stage_t + dt_ms / ZOOM_OUT_MS).min(1.0);
             } else {
                 self.stage_t = 1.0;
             }
         } else {
-            if self.animations {
+            if self.feedback.animations {
                 self.stage_t = (self.stage_t - dt_ms / ZOOM_IN_MS).max(0.0);
             } else {
                 self.stage_t = 0.0;
@@ -380,7 +381,7 @@ impl ShellUi {
         } else {
             let target =
                 compute_stage_rect_for_aspect(screen_pt, stage_aspect, self.tab, self.stage_t);
-            if self.animations && self.stage_t >= 0.999 && self.tab != ShellTab::Library {
+            if self.feedback.animations && self.stage_t >= 0.999 && self.tab != ShellTab::Library {
                 if let Some(cur) = self.visual_stage {
                     let alpha = 1.0 - (-dt_s * 18.0).exp();
                     let lerp = |a: f32, b: f32| a + (b - a) * alpha;
@@ -467,9 +468,11 @@ impl ShellUi {
 
     pub(super) fn current_modifiers(&self) -> Modifiers {
         let global = input::allow_global_key_poll();
-        let ctrl = self.input.ctrl_down || (global && peerparty_display::desktop::key_down(0x11));
-        let shift = self.input.shift_down || (global && peerparty_display::desktop::key_down(0x10));
-        let alt = self.input.alt_down
+        let ctrl =
+            self.input.mods.ctrl_down || (global && peerparty_display::desktop::key_down(0x11));
+        let shift =
+            self.input.mods.shift_down || (global && peerparty_display::desktop::key_down(0x10));
+        let alt = self.input.mods.alt_down
             || (global && (input::alt_down() || peerparty_display::desktop::key_down(0x12)));
         Modifiers {
             alt,

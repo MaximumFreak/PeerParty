@@ -151,7 +151,7 @@ impl ShellUi {
         } else if global_poll {
             input::alt_down() || desktop::key_down(0x12)
         } else {
-            self.input.alt_down
+            self.input.mods.alt_down
         };
         let esc_now = if accept_input {
             input::global_esc_down()
@@ -183,7 +183,7 @@ impl ShellUi {
                     || self.inputs_tab.input_drag.is_some()
                     || self.ctx.input(|i| i.pointer.any_down())))
             || !raw_inputs.is_empty()
-            || alt_now != self.input.alt_down
+            || alt_now != self.input.mods.alt_down
             || self.input.esc_prev.would_rise(esc_now)
             || (accept_input && pad != self.cache.last_pad)
             || stick_active
@@ -401,7 +401,7 @@ impl ShellUi {
         let cursor = self.pointer.cursor;
         let show_cursor = accept_input && self.pointer.visible && self.is_opening();
         let pointer_down = accept_input && self.pointer.down;
-        let alt_down = accept_input && self.input.alt_down;
+        let alt_down = accept_input && self.input.mods.alt_down;
         let mut studio_actions = Vec::new();
         let prev_tab = self.tab;
         let mut ask_close_shell = false;
@@ -525,10 +525,10 @@ impl ShellUi {
                 egui::PointerButton::Extra1,
                 egui::PointerButton::Extra2,
             ];
-            self.input.shift_down = false;
-            self.input.ctrl_down = false;
-            self.input.shift_from_os = false;
-            self.input.ctrl_from_os = false;
+            self.input.mods.shift_down = false;
+            self.input.mods.ctrl_down = false;
+            self.input.mods.shift_from_os = false;
+            self.input.mods.ctrl_from_os = false;
             self.input.tab_armed = true;
             if self.inputs_tab.input_drag.take().is_some() {
                 self.cache.dirty = true;
@@ -565,17 +565,17 @@ impl ShellUi {
             if !self.input.tab_armed && !desktop::key_down(0x09) {
                 self.input.tab_armed = true;
             }
-            if self.input.shift_from_os && !desktop::key_down(0x10) {
-                self.input.shift_down = false;
-                self.input.shift_from_os = false;
+            if self.input.mods.shift_from_os && !desktop::key_down(0x10) {
+                self.input.mods.shift_down = false;
+                self.input.mods.shift_from_os = false;
             }
-            if self.input.ctrl_from_os && !desktop::key_down(0x11) {
-                self.input.ctrl_down = false;
-                self.input.ctrl_from_os = false;
+            if self.input.mods.ctrl_from_os && !desktop::key_down(0x11) {
+                self.input.mods.ctrl_down = false;
+                self.input.mods.ctrl_from_os = false;
             }
         }
-        if alt_now != self.input.alt_down {
-            self.input.alt_down = alt_now;
+        if alt_now != self.input.mods.alt_down {
+            self.input.mods.alt_down = alt_now;
             self.cache.dirty = true;
         }
         synthetic_release

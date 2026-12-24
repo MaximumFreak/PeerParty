@@ -18,7 +18,8 @@ use eframe::egui::{self, Color32, Pos2, Rect, pos2};
 use backend::{AppBackend, NoopAppBackend};
 use desktop::{DesktopSlot, DesktopState};
 pub use idle::{
-    IdleBottomBarState, IdlePendingLaunch, IdleShortcutResult, IdleTopBarOutput, IdleTopBarState,
+    IdleBottomBarFocus, IdleBottomBarModals, IdleBottomBarState, IdlePendingLaunch,
+    IdleShortcutResult, IdleTopBarOutput, IdleTopBarState,
 };
 use peerparty_gfx::render;
 #[cfg(test)]
@@ -106,11 +107,14 @@ use inputs::owner_of_device;
 /// platform-specific preview window handles on Windows).
 pub type IdleShellUi = ShellUi<()>;
 
+/// Animation and controller-haptic feedback toggles for [`ShellUi`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ShellFeedback {
+    animations: bool,
+    haptics: bool,
+}
+
 /// Unified shell UI state shared across Idle launcher and in-game overlay modes.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent shell state flags"
-)]
 pub struct ShellUi<S = LayoutStudio> {
     /// Whether the shell overlay is currently open.
     pub active: bool,
@@ -125,8 +129,7 @@ pub struct ShellUi<S = LayoutStudio> {
     /// fluidly on the GPU instead of snapping in one frame.
     visual_stage: Option<Rect>,
     anim_at: Instant,
-    animations: bool,
-    haptics: bool,
+    feedback: ShellFeedback,
     /// Layout studio state (or `()` in `IdleShellUi`).
     pub studio: S,
     /// Narrow backend boundary for OS/library/update/SteamOS operations.
@@ -187,8 +190,10 @@ impl<S> ShellUi<S> {
             stage_t: 0.0,
             visual_stage: None,
             anim_at: now,
-            animations: true,
-            haptics: true,
+            feedback: ShellFeedback {
+                animations: true,
+                haptics: true,
+            },
             studio,
             backend,
             desktop: DesktopSlot::Empty,
@@ -207,11 +212,7 @@ impl<S> ShellUi<S> {
                 pad_pointer_anchor: None,
             },
             input: InputState {
-                shift_down: false,
-                ctrl_down: false,
-                alt_down: false,
-                shift_from_os: false,
-                ctrl_from_os: false,
+                mods: state::ModifierState::default(),
                 tab_armed: true,
                 esc_prev: peerparty_ui_kit::shared::EdgeLatch::new(false),
                 pad_prev: 0,
@@ -414,8 +415,8 @@ impl ShellUi {
 
     /// Keeps embedded [`DesktopState`] preferences synchronized when `SessionHost` updates `Prefs`.
     pub fn sync_prefs(&mut self, prefs: &Prefs) {
-        self.animations = prefs.effects;
-        self.haptics = prefs.haptics;
+        self.feedback.animations = prefs.ui.effects;
+        self.feedback.haptics = prefs.ui.haptics;
         self.with_desktop_mut(|d| d.sync_prefs_from_host(prefs));
         self.cache.dirty = true;
     }
@@ -425,7 +426,7 @@ impl ShellUi {
         haptic: peerparty_input::pad::Haptic,
         actions: &mut Vec<ShellAction>,
     ) {
-        if self.haptics {
+        if self.feedback.haptics {
             actions.push(ShellAction::Haptic(haptic));
         }
     }
@@ -479,7 +480,7 @@ impl ShellUi {
     /// stack below Local Players) over 160 ms after `open_launching()` takes over from the
     /// minimal launching bridge, avoiding an abrupt full-panel visual pop.
     pub(crate) fn launch_reveal_alpha(&self) -> f32 {
-        if !self.animations {
+        if !self.feedback.animations {
             return 1.0;
         }
         const LAUNCH_REVEAL_SECS: f32 = 0.16;
@@ -506,13 +507,13 @@ impl ShellUi {
             || (!opening && self.stage_t > 0.001)
             || self.phase.is_gliding()
             || (opening && self.cache.egui_fast_anim)
-            || (self.animations
+            || (self.feedback.animations
                 && opening
                 && self
                     .phase
                     .launch_started()
                     .is_some_and(|t| t.elapsed() < Duration::from_millis(180)))
-            || (self.animations
+            || (self.feedback.animations
                 && opening
                 && self.tab_anim_at.is_some_and(|t| {
                     t.elapsed() < Duration::from_secs_f32(TAB_TRANSITION_SECS + 0.015)
@@ -524,13 +525,13 @@ impl ShellUi {
                     .input_drag
                     .as_ref()
                     .is_some_and(InputDrag::is_active)
-                    || (self.animations
+                    || (self.feedback.animations
                         && (self.inputs_tab.pad_target_pane.is_some()
                             || self.inputs_tab.selected_device.is_some()
                             || self.inputs_tab.any_active
                             || !self.inputs_tab.drop_ripples.is_empty()
                             || !self.inputs_tab.snap_backs.is_empty()))))
-            || (self.animations
+            || (self.feedback.animations
                 && opening
                 && self.toast.as_ref().is_some_and(|t| {
                     let age = t.at.elapsed().as_secs_f32();
@@ -618,7 +619,7 @@ impl ShellUi {
     }
 
     fn spawn_drop_ripple(&mut self, pane: usize, center: Option<Pos2>) {
-        if !self.animations {
+        if !self.feedback.animations {
             return;
         }
         let c = center

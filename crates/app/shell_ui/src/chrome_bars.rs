@@ -225,7 +225,7 @@ impl ShellUi {
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) {
-        let tab_t = if self.animations {
+        let tab_t = if self.feedback.animations {
             self.tab_anim_at.map_or(1.0, |t| {
                 (t.elapsed().as_secs_f32() / TAB_TRANSITION_SECS).clamp(0.0, 1.0)
             })
@@ -234,7 +234,7 @@ impl ShellUi {
         };
         let tab_ease = 1.0 - (1.0 - tab_t).powi(3);
         let panel_alpha = ease * tab_ease;
-        let tab_slide_x = if self.animations {
+        let tab_slide_x = if self.feedback.animations {
             self.tab_slide_dir * 14.0 * (1.0 - tab_ease)
         } else {
             0.0
@@ -353,8 +353,8 @@ impl ShellUi {
                 if self.is_opening()
                     && let Some((before, after)) = updated_prefs
                 {
-                    self.animations = after.effects;
-                    self.haptics = after.haptics;
+                    self.feedback.animations = after.ui.effects;
+                    self.feedback.haptics = after.ui.haptics;
                     actions.push(ShellAction::SyncPrefs(before, after));
                 }
             }
@@ -384,9 +384,9 @@ impl ShellUi {
                 if self.is_opening()
                     && let Some((before, after)) = updated_prefs
                 {
-                    self.animations = after.effects;
-                    let enabled_haptics = !self.haptics && after.haptics;
-                    self.haptics = after.haptics;
+                    self.feedback.animations = after.ui.effects;
+                    let enabled_haptics = !self.feedback.haptics && after.ui.haptics;
+                    self.feedback.haptics = after.ui.haptics;
                     if enabled_haptics && self.input.last_nav_was_pad {
                         actions.push(ShellAction::Haptic(peerparty_input::pad::Haptic::Tick));
                     }
@@ -466,7 +466,7 @@ impl ShellUi {
         body: impl FnOnce(&mut Self, &mut egui::Ui) -> R,
     ) -> Option<R> {
         let pad = (screen.x * 0.022).clamp(16.0, 32.0);
-        let slide_x = if self.animations {
+        let slide_x = if self.feedback.animations {
             28.0 * (1.0 - ease) + tab_slide_x
         } else {
             0.0
@@ -701,7 +701,7 @@ impl ShellUi {
                 self.toast = None;
                 return;
             }
-            let f = if self.animations {
+            let f = if self.feedback.animations {
                 let in_f = (age / TOAST_IN_SECS).clamp(0.0, 1.0);
                 let out_f = ((show - age) / TOAST_OUT_SECS).clamp(0.0, 1.0);
                 let raw = in_f.min(out_f);
@@ -709,7 +709,7 @@ impl ShellUi {
             } else {
                 shell_ease
             };
-            let wakeup_wait = if self.animations {
+            let wakeup_wait = if self.feedback.animations {
                 let fade_out_at = show - TOAST_OUT_SECS;
                 (age >= TOAST_IN_SECS && age < fade_out_at)
                     .then(|| Duration::from_secs_f32((fade_out_at - age).max(0.01)))
@@ -721,13 +721,13 @@ impl ShellUi {
                 self.next_wakeup = Some(Instant::now() + wait);
             }
             f
-        } else if self.animations {
+        } else if self.feedback.animations {
             let in_f = (age / TOAST_IN_SECS).clamp(0.0, 1.0);
             (1.0 - (1.0 - in_f).powi(3)) * shell_ease
         } else {
             shell_ease
         };
-        let y_off = if self.animations {
+        let y_off = if self.feedback.animations {
             (1.0 - fade) * 8.0
         } else {
             0.0

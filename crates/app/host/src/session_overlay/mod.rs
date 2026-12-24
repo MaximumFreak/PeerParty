@@ -55,16 +55,23 @@ impl PrefsState {
                 }
             )*};
         }
+        macro_rules! take_ui {
+            ($($f:ident),*) => {$(
+                if now.ui.$f != was.ui.$f && p.ui.$f != now.ui.$f {
+                    p.ui.$f = now.ui.$f;
+                    what.push(stringify!($f));
+                }
+            )*};
+        }
         take!(
             overlay,
             overlay_scale,
             glyphs,
             hotkeys,
-            toasts,
             auto_accept,
-            perf_hud,
-            perf_hud_graph
+            perf_hud
         );
+        take_ui!(toasts, perf_hud_graph);
         if what.is_empty() {
             return None;
         }
@@ -103,6 +110,14 @@ impl PrefsState {
                     }
                 };
             }
+            macro_rules! sync_ui_field {
+                ($f:ident) => {
+                    if after.ui.$f != before.ui.$f && prefs.ui.$f != after.ui.$f {
+                        prefs.ui.$f = after.ui.$f;
+                        changed = true;
+                    }
+                };
+            }
             sync_field!(name);
             sync_field!(other_name);
             sync_field!(third_name);
@@ -115,22 +130,22 @@ impl PrefsState {
             sync_field!(internet);
             sync_field!(auto_accept);
             sync_field!(voice);
-            sync_field!(effects);
+            sync_ui_field!(effects);
             sync_field!(language);
             sync_field!(overlay);
             sync_field!(overlay_scale);
             sync_field!(glyphs);
             sync_field!(hotkeys);
-            sync_field!(toasts);
+            sync_ui_field!(toasts);
             sync_field!(perf_hud);
-            sync_field!(perf_hud_graph);
+            sync_ui_field!(perf_hud_graph);
             changed
         });
 
         self.mark_file_synced(after.clone());
 
-        if after.effects != before.effects {
-            peerparty_ui_kit::theme::set_effects(self.current.effects);
+        if after.ui.effects != before.ui.effects {
+            peerparty_ui_kit::theme::set_effects(self.current.ui.effects);
         }
         if after.language != before.language {
             peerparty_rt::i18n::set(&self.current.language);
@@ -449,7 +464,7 @@ impl OverlayController {
         title: impl Into<String>,
         detail: impl Into<String>,
     ) {
-        if !prefs.toasts {
+        if !prefs.ui.toasts {
             return;
         }
         let Some(c) = compositor else {
@@ -478,7 +493,7 @@ impl OverlayController {
         compositor: Option<&CompositorWindow>,
         pads: &PadFrame,
     ) {
-        if self.hint_shown || !prefs.toasts || shell_active || self.panes.is_empty() {
+        if self.hint_shown || !prefs.ui.toasts || shell_active || self.panes.is_empty() {
             return;
         }
         let Some(hint) = self.overlay_toast_hint(prefs, focus, compositor.is_some(), pads) else {

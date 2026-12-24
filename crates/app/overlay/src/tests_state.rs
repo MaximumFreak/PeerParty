@@ -280,8 +280,8 @@ fn voice_switches_show_while_voice_is_on() {
         !o.rows().iter().any(|r| r.main == Action::ToggleMic),
         "no voice, no switch"
     );
-    o.state.voice_in_use = true;
-    o.state.mic_on = true;
+    o.state.voice.in_use = true;
+    o.state.voice.mic_on = true;
     assert!(o.rows().iter().any(|r| r.main == Action::ToggleMic));
     // Someone in your lobby: A mutes them right from their row.
     let sam = o.rows().into_iter().find(|r| r.title == "Sam").unwrap();
@@ -523,7 +523,10 @@ fn internet_switch_leaves_left_right_to_pages() {
         &mut o,
         &mut prefs,
         Nav {
-            right: true,
+            dir: NavDir {
+                right: true,
+                ..NavDir::default()
+            },
             ..Nav::default()
         },
     );
@@ -537,7 +540,10 @@ fn internet_switch_leaves_left_right_to_pages() {
         &mut o,
         &mut prefs,
         Nav {
-            select: true,
+            act: NavAct {
+                select: true,
+                ..NavAct::default()
+            },
             ..Nav::default()
         },
     );

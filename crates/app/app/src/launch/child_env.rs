@@ -293,7 +293,7 @@ pub fn apply_set(p: &mut Prefs, k: &str, v: &str) {
         "overlay" => p.overlay = on,
         "voice" => p.voice = on,
         "steam_saves" => p.steam_saves = on,
-        "toasts" => p.toasts = on,
+        "toasts" => p.ui.toasts = on,
         "draw" => p.draw = v.to_string(),
         "room" => p.room = v.to_string(),
         "relay" => p.relay = v.to_string(),
@@ -302,7 +302,7 @@ pub fn apply_set(p: &mut Prefs, k: &str, v: &str) {
         "public_voice" => p.public_voice = on,
         "internet" => p.internet = on,
         "language" => p.language = v.to_string(),
-        "effects" => p.effects = on,
+        "effects" => p.ui.effects = on,
         k if k.starts_with("mode.") => {
             p.modes
                 .insert(k["mode.".len()..].to_string(), v.to_string());

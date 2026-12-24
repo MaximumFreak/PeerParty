@@ -189,7 +189,7 @@ impl PerfState {
             next.as_pref()
         );
         cur.send(&HostMsg::Note { text });
-        prefs.toasts.then(|| {
+        prefs.ui.toasts.then(|| {
             (
                 peerparty_rt::t!("perf.hud_title").to_string(),
                 peerparty_rt::t!("perf.toast_hud_mode", mode = next.label()),

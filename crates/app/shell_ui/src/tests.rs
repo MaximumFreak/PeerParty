@@ -172,7 +172,7 @@ fn players_tab_renders_live_session_overlay_features_and_room_settings() {
         "sdks": ["Steam", "Photon"],
         "internet": [{"mode": "public", "online": true, "nat": "hole-punch friendly", "dht_nodes": 24, "found": 1, "peers": [{"name": "Morgan", "rtt_ms": 32, "ipv6": true}]}]
     }));
-    game.voice_in_use = true;
+    game.voice.in_use = true;
     let view = ShellSessionView {
         session: ShellPlayersView {
             game_name: "Starlight Co-op".into(),

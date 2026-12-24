@@ -6,7 +6,7 @@ pub(super) fn prepare(prefs: &Prefs) {
     desktop::dpi_aware();
     input::start();
     peerparty_rt::i18n::set(&prefs.language);
-    peerparty_ui_kit::theme::set_effects(prefs.effects);
+    peerparty_ui_kit::theme::set_effects(prefs.ui.effects);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -379,7 +379,7 @@ impl SessionHost {
             *self.focus,
             *self.lifecycle.stagger.total_count,
             self.compositor.is_some(),
-            self.prefs.toasts,
+            self.prefs.ui.toasts,
             &self.instances,
         );
         if outcome.view_changed {

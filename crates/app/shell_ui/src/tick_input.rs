@@ -392,18 +392,18 @@ impl ShellUi {
     ) {
         match vk {
             0x10 | 0xA0 | 0xA1 => {
-                self.input.shift_down = down;
-                self.input.shift_from_os = false;
+                self.input.mods.shift_down = down;
+                self.input.mods.shift_from_os = false;
                 return;
             }
             0x11 | 0xA2 | 0xA3 => {
-                self.input.ctrl_down = down;
-                self.input.ctrl_from_os = false;
+                self.input.mods.ctrl_down = down;
+                self.input.mods.ctrl_from_os = false;
                 return;
             }
             0x12 | 0xA4 | 0xA5 => {
-                if self.input.alt_down != down {
-                    self.input.alt_down = down;
+                if self.input.mods.alt_down != down {
+                    self.input.mods.alt_down = down;
                     self.cache.dirty = true;
                 }
                 return;

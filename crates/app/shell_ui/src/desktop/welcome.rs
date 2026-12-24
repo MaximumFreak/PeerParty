@@ -62,10 +62,14 @@ pub(super) struct JoinPrompt {
     pub(super) focus: bool,
 }
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "orthogonal onboarding form checkboxes"
-)]
+/// Voice and invite-acceptance onboarding toggles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct WelcomeComms {
+    pub(super) voice: bool,
+    pub(super) public_voice: bool,
+    pub(super) auto_accept: bool,
+}
+
 pub struct Welcome {
     pub(super) step: WelcomeStep,
     pub(super) name: String,
@@ -83,9 +87,7 @@ pub struct Welcome {
     /// The player joined a friend's room on the last step (overrides any existing room).
     pub(super) joined: bool,
     pub(super) public: bool,
-    pub(super) voice: bool,
-    pub(super) public_voice: bool,
-    pub(super) auto_accept: bool,
+    pub(super) comms: WelcomeComms,
     /// Run again from Settings: it starts from the settings as they are, and changes
     /// only what is answered differently.
     again: bool,
@@ -108,12 +110,14 @@ impl Welcome {
             join: None,
             joined: false,
             public: p.public,
-            voice: p.voice,
-            // Recommended off with strangers, whatever the stored default.
-            public_voice: false,
-            // On: a public player's invite is asked about whatever this says (the
-            // hook's invite.rs never takes one by itself).
-            auto_accept: true,
+            comms: WelcomeComms {
+                voice: p.voice,
+                // Recommended off with strangers, whatever the stored default.
+                public_voice: false,
+                // On: a public player's invite is asked about whatever this says (the
+                // hook's invite.rs never takes one by itself).
+                auto_accept: true,
+            },
             again: false,
             phase: ModalPhase::Open {
                 opened_at: Instant::now(),
@@ -128,8 +132,11 @@ impl Welcome {
     /// and voice with strangers off).
     pub fn again(p: &Prefs, backend: &dyn AppBackend) -> Welcome {
         Welcome {
-            public_voice: p.public_voice,
-            auto_accept: p.auto_accept,
+            comms: WelcomeComms {
+                voice: p.voice,
+                public_voice: p.public_voice,
+                auto_accept: p.auto_accept,
+            },
             again: true,
             ..Welcome::new(p, backend)
         }
@@ -206,10 +213,10 @@ impl Welcome {
         }
         p.public = self.public;
         if self.public {
-            p.public_voice = self.public_voice;
+            p.public_voice = self.comms.public_voice;
         }
-        p.voice = self.voice;
-        p.auto_accept = self.auto_accept;
+        p.voice = self.comms.voice;
+        p.auto_accept = self.comms.auto_accept;
         p.internet = !self.again || p.internet || newly_online;
         cleared
     }

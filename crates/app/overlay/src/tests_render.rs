@@ -73,7 +73,10 @@ fn the_selection_follows_its_row_through_state_updates() {
             &mut o,
             &mut prefs,
             Nav {
-                down: true,
+                dir: NavDir {
+                    down: true,
+                    ..NavDir::default()
+                },
                 ..Nav::default()
             },
         );
@@ -95,7 +98,10 @@ fn the_selection_follows_its_row_through_state_updates() {
         &mut o,
         &mut prefs,
         Nav {
-            select: true,
+            act: NavAct {
+                select: true,
+                ..NavAct::default()
+            },
             ..Nav::default()
         },
     );
@@ -148,7 +154,10 @@ fn select_waits_a_moment_when_the_selected_row_goes() {
             &mut o,
             &mut prefs,
             Nav {
-                down: true,
+                dir: NavDir {
+                    down: true,
+                    ..NavDir::default()
+                },
                 ..Nav::default()
             },
         );
@@ -161,7 +170,10 @@ fn select_waits_a_moment_when_the_selected_row_goes() {
         &mut o,
         &mut prefs,
         Nav {
-            select: true,
+            act: NavAct {
+                select: true,
+                ..NavAct::default()
+            },
             ..Nav::default()
         },
         t0,
@@ -179,7 +191,10 @@ fn select_waits_a_moment_when_the_selected_row_goes() {
         &mut o,
         &mut prefs,
         Nav {
-            select: true,
+            act: NavAct {
+                select: true,
+                ..NavAct::default()
+            },
             ..Nav::default()
         },
         before,
@@ -197,7 +212,10 @@ fn select_waits_a_moment_when_the_selected_row_goes() {
             &mut o,
             &mut prefs,
             Nav {
-                up: true,
+                dir: NavDir {
+                    up: true,
+                    ..NavDir::default()
+                },
                 ..Nav::default()
             },
             after,
@@ -209,7 +227,10 @@ fn select_waits_a_moment_when_the_selected_row_goes() {
         &mut o,
         &mut prefs,
         Nav {
-            select: true,
+            act: NavAct {
+                select: true,
+                ..NavAct::default()
+            },
             ..Nav::default()
         },
         after,
@@ -347,7 +368,10 @@ fn top_row_leaves_left_right_to_pages() {
         &mut o,
         &mut prefs,
         Nav {
-            left: true,
+            dir: NavDir {
+                left: true,
+                ..NavDir::default()
+            },
             ..Nav::default()
         },
     );
@@ -368,7 +392,10 @@ fn top_row_leaves_left_right_to_pages() {
             &mut o,
             &mut prefs,
             Nav {
-                down: true,
+                dir: NavDir {
+                    down: true,
+                    ..NavDir::default()
+                },
                 ..Nav::default()
             },
         );
@@ -379,7 +406,10 @@ fn top_row_leaves_left_right_to_pages() {
         &mut o,
         &mut prefs,
         Nav {
-            right: true,
+            dir: NavDir {
+                right: true,
+                ..NavDir::default()
+            },
             ..Nav::default()
         },
     );
@@ -696,7 +726,10 @@ fn telemetry_header_pill_colors_and_renders() {
         &mut o,
         &mut prefs,
         Nav {
-            select: true,
+            act: NavAct {
+                select: true,
+                ..NavAct::default()
+            },
             ..Nav::default()
         },
     );
@@ -751,7 +784,10 @@ fn row_action_opening_network_highlights_network_tab_immediately() {
         &mut o,
         &mut prefs,
         Nav {
-            select: true,
+            act: NavAct {
+                select: true,
+                ..NavAct::default()
+            },
             ..Nav::default()
         },
     );

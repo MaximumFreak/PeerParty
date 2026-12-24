@@ -305,7 +305,7 @@ fn prefs_state_deref_and_revision_tracking() {
     let mut host = session(1);
     let rev0 = host.prefs.view_rev();
     let gen0 = host.view_gen();
-    let initial_toasts = host.prefs.toasts;
+    let initial_toasts = host.prefs.ui.toasts;
     assert_eq!(host.prefs.view_rev(), rev0);
 
     // No-op edit does not bump rev.
@@ -314,10 +314,10 @@ fn prefs_state_deref_and_revision_tracking() {
 
     // Mutating edit bumps both PrefsState::view_rev and SessionHost::view_gen.
     assert!(host.prefs.edit_if(|p| {
-        p.toasts = !initial_toasts;
+        p.ui.toasts = !initial_toasts;
         true
     }));
-    assert_eq!(host.prefs.toasts, !initial_toasts);
+    assert_eq!(host.prefs.ui.toasts, !initial_toasts);
     assert_ne!(host.prefs.view_rev(), rev0);
     assert_ne!(host.view_gen(), gen0);
 }
@@ -445,7 +445,7 @@ fn platform_boundary_close_phase_transitions_via_shell_action() {
         shell_ui::ShellAction::SetPerfHudGraph(true),
     ]);
     assert_eq!(host.prefs.perf_hud, "minimal");
-    assert!(host.prefs.perf_hud_graph);
+    assert!(host.prefs.ui.perf_hud_graph);
 }
 
 #[test]

@@ -58,18 +58,18 @@ impl OverlayController {
                         continue;
                     }
                     match vk {
-                        0x26 => nav.up = true,
-                        0x28 => nav.down = true,
-                        0x25 => nav.left = true,
-                        0x27 => nav.right = true,
-                        0x0D | 0x20 => nav.select = true,
-                        0x2E | 0x58 => nav.second = true,
-                        0x59 => nav.third = true,
+                        0x26 => nav.dir.up = true,
+                        0x28 => nav.dir.down = true,
+                        0x25 => nav.dir.left = true,
+                        0x27 => nav.dir.right = true,
+                        0x0D | 0x20 => nav.act.select = true,
+                        0x2E | 0x58 => nav.act.second = true,
+                        0x59 => nav.act.third = true,
                         0x1B => {
-                            nav.back = true;
+                            nav.act.back = true;
                             hook_esc = true;
                         }
-                        0x08 => nav.back = true,
+                        0x08 => nav.act.back = true,
                         0x51 | 0x21 => nav.prev_tab = true,
                         0x45 | 0x22 => nav.next_tab = true,
                         0x09 if shift_now => nav.prev_tab = true,
@@ -152,7 +152,7 @@ impl OverlayController {
                 &mut self.nav.esc_down,
                 &mut self.nav.close_keys_down,
             );
-            nav.back |= poll_back;
+            nav.act.back |= poll_back;
             nav.close |= poll_close;
             if hook_esc {
                 self.nav.esc_down.latch();
@@ -175,14 +175,14 @@ impl OverlayController {
         // Held directions repeat after 400 ms, every 110 ms.
         let dirs = pad & (pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
         let fire = pressed | n.repeat.step(dirs, Instant::now());
-        nav.up |= fire & pad::UP != 0;
-        nav.down |= fire & pad::DOWN != 0;
-        nav.left |= fire & pad::LEFT != 0;
-        nav.right |= fire & pad::RIGHT != 0;
-        nav.select |= pressed & pad::SOUTH != 0;
-        nav.second |= pressed & pad::WEST != 0;
-        nav.third |= pressed & pad::NORTH != 0;
-        nav.back |= pressed & pad::EAST != 0;
+        nav.dir.up |= fire & pad::UP != 0;
+        nav.dir.down |= fire & pad::DOWN != 0;
+        nav.dir.left |= fire & pad::LEFT != 0;
+        nav.dir.right |= fire & pad::RIGHT != 0;
+        nav.act.select |= pressed & pad::SOUTH != 0;
+        nav.act.second |= pressed & pad::WEST != 0;
+        nav.act.third |= pressed & pad::NORTH != 0;
+        nav.act.back |= pressed & pad::EAST != 0;
         nav.prev_tab |= pressed & pad::LB != 0;
         nav.next_tab |= pressed & pad::RB != 0;
         // Home only opens the overlay (B goes back and closes, Start closes).

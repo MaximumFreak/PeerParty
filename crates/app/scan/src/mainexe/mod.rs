@@ -343,10 +343,15 @@ fn build(exe: &Path, len: u64) -> Option<Build> {
     })
 }
 
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "orthogonal executable scoring attributes"
-)]
+struct BinaryFlags {
+    /// 64-bit PE binary, and no stub.
+    x64: bool,
+    unity: bool,
+    old_renderer: bool,
+    /// Named after the folder, and no stub.
+    named: bool,
+}
+
 struct Candidate {
     path: PathBuf,
     size: u64,
@@ -358,17 +363,12 @@ struct Candidate {
     superseded: bool,
     /// Lives under a `compat` / `compatibility` / `legacy` subdirectory.
     compat: bool,
-    /// 64-bit PE binary, and no stub.
-    x64: bool,
     depth: usize,
     sort_key: String,
-    unity: bool,
     dir: PathBuf,
     base: String,
-    old_renderer: bool,
     tool: bool,
-    /// Named after the folder, and no stub.
-    named: bool,
+    bin: BinaryFlags,
 }
 
 /// The rules over these programs of `folder`.
@@ -388,7 +388,7 @@ pub fn choose_with_shortcuts(
     // shows why its program isn't the biggest one in its folder.
     if let Some(largest) = ranked
         .iter()
-        .filter(|c| c.unity == first.unity)
+        .filter(|c| c.bin.unity == first.bin.unity)
         .max_by_key(|c| c.size)
         && largest.path != first.path
     {
@@ -400,9 +400,9 @@ pub fn choose_with_shortcuts(
             "named as a tool"
         } else if largest.compat && !first.compat {
             "in a compatibility or legacy folder"
-        } else if first.named && !largest.named {
+        } else if first.bin.named && !largest.bin.named {
             "not named after the folder"
-        } else if first.x64 && !largest.x64 {
+        } else if first.bin.x64 && !largest.bin.x64 {
             "32-bit; this copy is 64-bit"
         } else {
             "ranked ahead by the folder's rules"
@@ -460,29 +460,31 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
             path: exe.clone(),
             size: meta.len(),
             modified: meta.modified().ok(),
-            x64: b.is_some_and(|b| b.machine == IMAGE_FILE_MACHINE_AMD64),
             build: b,
             shortcut,
             superseded: false,
             compat: dirs.iter().any(|d| COMPAT_DIR.is_match(d)),
             depth: parts.len(),
             sort_key: parts.join("/").to_lowercase(),
-            unity: dir.join(format!("{stem}_Data")).is_dir(),
             base: without_tags(&RENDERER_TAG, &stem).to_lowercase(),
-            old_renderer: OLD_RENDERER_TAG.is_match(&stem),
             tool: TOOL.is_match(&stem),
-            named: names_folder(&stem, &folder_name),
+            bin: BinaryFlags {
+                x64: b.is_some_and(|b| b.machine == IMAGE_FILE_MACHINE_AMD64),
+                unity: dir.join(format!("{stem}_Data")).is_dir(),
+                old_renderer: OLD_RENDERER_TAG.is_match(&stem),
+                named: names_folder(&stem, &folder_name),
+            },
             dir,
         });
     }
     let keep: Vec<bool> = candidates
         .iter()
         .map(|c| {
-            !(c.old_renderer
+            !(c.bin.old_renderer
                 && !c.shortcut
                 && candidates
                     .iter()
-                    .any(|o| o.dir == c.dir && o.base == c.base && !o.old_renderer))
+                    .any(|o| o.dir == c.dir && o.base == c.base && !o.bin.old_renderer))
         })
         .collect();
     let mut candidates: Vec<Candidate> = candidates
@@ -499,27 +501,27 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
     }
     // A Unity game's program first (the importer drops the rest; they stay here, after
     // it, to be picked by hand).
-    let unity = candidates.iter().any(|c| c.unity);
+    let unity = candidates.iter().any(|c| c.bin.unity);
     let biggest = candidates
         .iter()
-        .filter(|c| !c.tool && c.unity == unity)
+        .filter(|c| !c.tool && c.bin.unity == unity)
         .map(|c| c.size)
         .max()
         .unwrap_or(0);
     for c in &mut candidates {
         let non_stub = c.size.saturating_mul(STUB_SHARE) >= biggest;
-        c.named &= non_stub;
-        c.x64 &= non_stub;
+        c.bin.named &= non_stub;
+        c.bin.x64 &= non_stub;
     }
     candidates.sort_by(|a, b| {
         a.tool
             .cmp(&b.tool)
             .then(b.shortcut.cmp(&a.shortcut))
-            .then(b.unity.cmp(&a.unity))
+            .then(b.bin.unity.cmp(&a.bin.unity))
             .then(a.superseded.cmp(&b.superseded))
             .then(a.compat.cmp(&b.compat))
-            .then(b.named.cmp(&a.named))
-            .then(b.x64.cmp(&a.x64))
+            .then(b.bin.named.cmp(&a.bin.named))
+            .then(b.bin.x64.cmp(&a.bin.x64))
             .then(b.size.cmp(&a.size))
             .then(a.depth.cmp(&b.depth))
             .then(a.sort_key.cmp(&b.sort_key))

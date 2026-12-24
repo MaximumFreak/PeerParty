@@ -363,7 +363,7 @@ impl App {
         }
         if !w.split_only() {
             widgets::setting(ui, t!("together.voice"), t!("welcome.voice_sub"), |ui| {
-                widgets::switch(ui, &mut w.voice);
+                widgets::switch(ui, &mut w.comms.voice);
             });
             if w.public {
                 widgets::setting(
@@ -371,7 +371,7 @@ impl App {
                     t!("together.public_voice"),
                     t!("welcome.public_voice_sub"),
                     |ui| {
-                        widgets::switch(ui, &mut w.public_voice);
+                        widgets::switch(ui, &mut w.comms.public_voice);
                     },
                 );
             }
@@ -384,7 +384,7 @@ impl App {
                     t!("welcome.auto_accept_home")
                 },
                 |ui| {
-                    widgets::switch(ui, &mut w.auto_accept);
+                    widgets::switch(ui, &mut w.comms.auto_accept);
                 },
             );
         }
@@ -686,11 +686,13 @@ pub(super) mod tests {
         let backend = crate::backend::NoopAppBackend;
         let mut p = Prefs::default();
         let mut w = Welcome::new(&p, &backend);
-        assert!(!w.split && !w.friends && !w.public && w.auto_accept && !w.public_voice);
+        assert!(
+            !w.split && !w.friends && !w.public && w.comms.auto_accept && !w.comms.public_voice
+        );
         w.name = " Kim ".into();
         w.friends = true;
         w.public = true;
-        w.voice = false;
+        w.comms.voice = false;
         // The code the last step showed is the one Start saves.
         let shown = w.room_code(&p, &backend);
         w.apply(&mut p, &backend);
@@ -767,7 +769,7 @@ pub(super) mod tests {
             ..Prefs::default()
         };
         let mut w = Welcome::again(&p, &backend);
-        assert!(!w.auto_accept);
+        assert!(!w.comms.auto_accept);
         w.apply(&mut p, &backend);
         assert!(!p.auto_accept && !p.internet);
         // Friends newly chosen: a room, and the internet on to reach it.

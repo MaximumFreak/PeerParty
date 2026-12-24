@@ -312,25 +312,29 @@ impl IdleShellUi {
                 visible_count,
                 scanning: d.lib.scanning,
                 version_tag,
-                has_selected_game: d.lib.selected.is_some(),
-                search_non_empty: !d.lib.search.is_empty(),
-                in_grid,
-                typing,
-                can_open_osk: d.can_open_osk(),
-                on_danger_confirm: d.focused_danger_confirm(focused).is_some(),
+                focus: crate::IdleBottomBarFocus {
+                    has_selected_game: d.lib.selected.is_some(),
+                    search_non_empty: !d.lib.search.is_empty(),
+                    in_grid,
+                    typing,
+                    can_open_osk: d.can_open_osk(),
+                    on_danger_confirm: d.focused_danger_confirm(focused).is_some(),
+                },
                 can_start_play: d.views.current == ShellTab::Library
                     && d.lib.selected.is_some()
                     && !focused.is_some_and(|id| {
                         d.lib.is_header_id(id) || d.nav.shell_bar_ids.contains(&id)
                     }),
                 show_page_hint: visible_count > page_step,
-                welcome_open: d.modals.welcome.is_some(),
-                input_stage_open: d.modals.input_stage.is_some(),
-                update_modal_open,
-                update_restarting: matches!(
-                    d.backend.update_status(),
-                    Some(crate::backend::UpdateStatus::Restarting)
-                ),
+                modals: crate::IdleBottomBarModals {
+                    welcome_open: d.modals.welcome.is_some(),
+                    input_stage_open: d.modals.input_stage.is_some(),
+                    update_modal_open,
+                    update_restarting: matches!(
+                        d.backend.update_status(),
+                        Some(crate::backend::UpdateStatus::Restarting)
+                    ),
+                },
             };
             (state, d.views.current)
         };

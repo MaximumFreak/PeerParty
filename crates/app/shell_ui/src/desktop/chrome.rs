@@ -30,7 +30,7 @@ impl IdleShellUi {
             }
             let d = self.desktop_mut();
             if std::mem::take(&mut d.nav.nav_haptic_armed)
-                && d.settings.prefs.haptics
+                && d.settings.prefs.ui.haptics
                 && ctx.memory(|m| m.focused()) != d.nav.nav_prev_focus
             {
                 d.nav.pads.pulse(pad::Haptic::Tick);
@@ -514,7 +514,7 @@ impl DesktopState {
         if self.nav.nav_haptic_armed {
             if value_changed {
                 self.nav.nav_haptic_armed = false;
-                if self.settings.prefs.haptics {
+                if self.settings.prefs.ui.haptics {
                     self.nav.pads.pulse(pad::Haptic::Tick);
                 }
             } else {

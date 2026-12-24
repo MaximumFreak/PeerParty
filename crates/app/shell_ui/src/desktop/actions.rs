@@ -111,14 +111,14 @@ impl App {
                 args.push("--inputs".into());
                 args.push(inputs);
             }
-            if o.split_no_kbm && !o.has_kbm_player() {
+            if o.split.split_no_kbm && !o.has_kbm_player() {
                 args.push("--no-kbm".into());
             }
             if !o.split_stagger.is_empty() && !o.split_stagger.eq_ignore_ascii_case("smart") {
                 args.push("--stagger".into());
                 args.push(o.split_stagger.clone());
             }
-            if o.split_no_sync {
+            if o.split.split_no_sync {
                 args.push("--no-sync".into());
             }
             let scale = o.effective_split_render_scale();
@@ -129,17 +129,17 @@ impl App {
                 args.push("--render-scale".into());
                 args.push(scale.to_string());
             }
-            if o.split_no_upscale {
+            if o.split.split_no_upscale {
                 args.push("--no-upscale".into());
             }
             if let Some(fps) = o.split_fps.to_arg() {
                 args.push("--fps".into());
                 args.push(fps);
             }
-            if o.split_no_vram_budget {
+            if o.split.split_no_vram_budget {
                 args.push("--no-vram-budget".into());
             }
-            if o.split_no_cpu_balance {
+            if o.split.split_no_cpu_balance {
                 args.push("--no-cpu-balance".into());
             }
             if o.split_monitor >= 2 {
@@ -147,7 +147,7 @@ impl App {
                 args.push(o.split_monitor.to_string());
             }
             if o.split_audio_per_display
-                .unwrap_or(self.settings.prefs.audio_per_display)
+                .unwrap_or(self.settings.prefs.ui.audio_per_display)
             {
                 args.push("--audio-per-display".into());
             }

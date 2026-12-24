@@ -548,7 +548,7 @@ fn project_perf_view(host: &SessionHost, total_players: usize) -> shell_ui::Shel
         cpu_balance_live: *host.perf.cpu_balance_live,
         priority_boost: *host.perf.priority_boost,
         perf_hud: perf::PerfHudMode::from_pref(&host.prefs.perf_hud),
-        perf_hud_graph: host.prefs.perf_hud_graph,
+        perf_hud_graph: host.prefs.ui.perf_hud_graph,
     }
 }
 

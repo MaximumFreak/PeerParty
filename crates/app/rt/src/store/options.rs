@@ -31,13 +31,26 @@ pub struct LastGoodRun {
     pub when: u64,
 }
 
+/// Split-screen opt-out toggle flags flattened into [`GameOptions`] JSON.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct SplitToggles {
+    /// Turn off compositor-locked frame pacing (`--no-sync`; false = sync ON by default).
+    pub split_no_sync: bool,
+    /// Turn off Contrast Adaptive Sharpening (CAS) on upscaled panes (`--no-upscale`).
+    pub split_no_upscale: bool,
+    /// Turn off fair-share VRAM budget reporting (`--no-vram-budget`).
+    pub split_no_vram_budget: bool,
+    /// Turn off CPU core partitioning and worker thread scaling (`--no-cpu-balance`).
+    pub split_no_cpu_balance: bool,
+    /// Keep the PC's keyboard and mouse from reaching games in split screen (`--no-kbm`,
+    /// controllers only), unless a player explicitly chose keyboard and mouse.
+    pub split_no_kbm: bool,
+}
+
 /// Persisted per-game launch and compatibility options stored inside `ui.json`.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "orthogonal persisted per-game option toggles"
-)]
 pub struct GameOptions {
     /// Copies on this PC: 1, or 2–4 for local multiplayer / split screen.
     pub players: u8,
@@ -50,18 +63,13 @@ pub struct GameOptions {
     pub split_custom_layout: String,
     /// Split-screen launch staggering (`""` = smart ready-gate, `"0"` = at once, or seconds).
     pub split_stagger: String,
-    /// Turn off compositor-locked frame pacing (`--no-sync`; false = sync ON by default).
-    pub split_no_sync: bool,
     /// Per-pane render resolution percentage (`--render-scale`; 0 = platform default, 1 = auto, else 33..=100).
     pub split_render_scale: u8,
-    /// Turn off Contrast Adaptive Sharpening (CAS) on upscaled panes (`--no-upscale`).
-    pub split_no_upscale: bool,
     /// Per-copy FPS cap (`--fps`; default = match display refresh, `"1/2"`/`"1/3"`, or `15..=240`).
     pub split_fps: crate::launch_types::FpsCap,
-    /// Turn off fair-share VRAM budget reporting (`--no-vram-budget`).
-    pub split_no_vram_budget: bool,
-    /// Turn off CPU core partitioning and worker thread scaling (`--no-cpu-balance`).
-    pub split_no_cpu_balance: bool,
+    /// Split-screen opt-out toggle flags (flattened in `ui.json` for compatibility).
+    #[serde(flatten)]
+    pub split: SplitToggles,
     /// What each split-screen player plays with, by player: "auto", "kbm", "pad", or a
     /// pinned device token (`xinput:N`, `wgi:ID`, `hid:ID`); missing ones are "auto".
     pub split_inputs: Vec<String>,
@@ -69,9 +77,6 @@ pub struct GameOptions {
     /// so unplugged pinned devices still show a readable label.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub split_input_names: HashMap<String, String>,
-    /// Keep the PC's keyboard and mouse from reaching games in split screen (`--no-kbm`,
-    /// controllers only), unless a player explicitly chose keyboard and mouse.
-    pub split_no_kbm: bool,
     /// The monitor the split-screen window opens on (`--monitor`, from 1:
     /// `MonitorBounds::all`'s numbers); 0 or 1 is the main one.
     pub split_monitor: u8,
@@ -367,15 +372,11 @@ impl Default for GameOptions {
             split_layout: String::new(),
             split_custom_layout: String::new(),
             split_stagger: String::new(),
-            split_no_sync: false,
             split_render_scale: 0,
-            split_no_upscale: false,
             split_fps: crate::launch_types::FpsCap::Display,
-            split_no_vram_budget: false,
-            split_no_cpu_balance: false,
+            split: SplitToggles::default(),
             split_inputs: Vec::new(),
             split_input_names: HashMap::new(),
-            split_no_kbm: false,
             split_monitor: 0,
             split_audio_per_display: None,
             split_audio_outputs: Vec::new(),
@@ -437,14 +438,43 @@ impl Default for Hotkeys {
     }
 }
 
+/// Presentation and feedback preference toggles flattened into [`Prefs`] JSON.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct UiPrefs {
+    /// Corner notifications (invites, players arriving) while the overlay is closed.
+    pub toasts: bool,
+    /// The overlay's Game Bar tip has been shown.
+    pub guide_tip_shown: bool,
+    /// Lighting and animations in the window and the overlay (off also when Windows'
+    /// animation effects are off).
+    pub effects: bool,
+    /// Subtle controller rumble micro-pulses on navigation and game launch (Linux / Steam Deck).
+    pub haptics: bool,
+    /// Show live RTSS-style frametime graph inside the performance HUD (Compact/Full modes).
+    pub perf_hud_graph: bool,
+    /// Route each split-screen player's game audio to the sound device linked to their
+    /// display on Linux/SteamOS multi-monitor sessions. Off by default (opt-in).
+    pub audio_per_display: bool,
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self {
+            toasts: true,
+            guide_tip_shown: false,
+            effects: true,
+            haptics: true,
+            perf_hud_graph: true,
+            audio_per_display: false,
+        }
+    }
+}
+
 /// Settings for every game, changed in the launcher window's Settings page or the
 /// overlay. A game started from a shortcut or Steam reads them too.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "orthogonal persisted user preference toggles"
-)]
 pub struct Prefs {
     /// The name other players see, in every service (Steam's persona name, EOS and GOG
     /// display names, PlayFab, Unity). Empty: the Windows user name.
@@ -468,8 +498,6 @@ pub struct Prefs {
     pub hotkeys: Hotkeys,
     /// Overlay size, 0.75 to 1.5.
     pub overlay_scale: f32,
-    /// Corner notifications (invites, players arriving) while the overlay is closed.
-    pub toasts: bool,
     /// Button glyphs: "auto" (the pad in use), "xbox", "playstation" or "nintendo".
     pub glyphs: String,
     /// How the overlay is drawn: "auto", "window" (a window over the game) or "ingame"
@@ -500,33 +528,18 @@ pub struct Prefs {
     /// sessions are kept but not used, local network only. On by default; the overlay's
     /// Internet page flips it while a game runs.
     pub internet: bool,
-    /// The overlay's Game Bar tip has been shown.
-    pub guide_tip_shown: bool,
     /// The interface language: a code from `i18n::LANGS`, or empty for the system's.
     pub language: String,
-    /// Lighting and animations in the window and the overlay (off also when Windows'
-    /// animation effects are off).
-    pub effects: bool,
-    /// Subtle controller rumble micro-pulses on navigation and game launch (Linux / Steam Deck).
-    pub haptics: bool,
+    /// Presentation and feedback preference toggles (flattened in `ui.json`).
+    #[serde(flatten)]
+    pub ui: UiPrefs,
     /// In-game per-pane performance HUD preset: "off" (default), "minimal", "compact", or "full".
     #[serde(default)]
     pub perf_hud: String,
-    /// Show live RTSS-style frametime graph inside the performance HUD (Compact/Full modes).
-    #[serde(default = "default_true")]
-    pub perf_hud_graph: bool,
-    /// Route each split-screen player's game audio to the sound device linked to their
-    /// display on Linux/SteamOS multi-monitor sessions. Off by default (opt-in).
-    #[serde(default)]
-    pub audio_per_display: bool,
     /// Optional zero-knowledge UDP relay ("host:port", `PEERPARTY_INET_RELAY`) for
     /// symmetric NAT / CGNAT traversal when direct hole punching fails.
     #[serde(default)]
     pub relay: String,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 impl Default for Prefs {
@@ -541,7 +554,6 @@ impl Default for Prefs {
             overlay: true,
             hotkeys: Hotkeys::default(),
             overlay_scale: 1.0,
-            toasts: true,
             glyphs: "auto".into(),
             draw: "auto".into(),
             modes: HashMap::new(),
@@ -552,13 +564,9 @@ impl Default for Prefs {
             public_name: String::new(),
             public_voice: false,
             internet: true,
-            guide_tip_shown: false,
             language: String::new(),
-            effects: true,
-            haptics: true,
+            ui: UiPrefs::default(),
             perf_hud: "off".into(),
-            perf_hud_graph: true,
-            audio_per_display: false,
             relay: String::new(),
         }
     }

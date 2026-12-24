@@ -241,7 +241,10 @@ fn play_starts_one_copy_more() {
     let o3 = GameOptions {
         players: 3,
         split_screen: true,
-        split_no_kbm: true,
+        split: peerparty_rt::store::SplitToggles {
+            split_no_kbm: true,
+            ..Default::default()
+        },
         ..GameOptions::default()
     };
     let cmd3 = app.command(&g, &o3);

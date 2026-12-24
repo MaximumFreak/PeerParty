@@ -220,7 +220,7 @@ impl Overlay {
             conn.push_str(&t!("overlay.d_ip_to_type", ip = ip));
         }
         rows.push(Row::info(t!("overlay.connection"), conn));
-        if st.voice_in_use && !p.server {
+        if st.voice.in_use && !p.server {
             rows.push(
                 Row::toggle(
                     t!("overlay.mute_them"),
@@ -384,8 +384,8 @@ impl Overlay {
                 }
             }
             Action::ToggleMic => {
-                let on = !self.state.mic_on;
-                self.state.mic_on = on;
+                let on = !self.state.voice.mic_on;
+                self.state.voice.mic_on = on;
                 out.push(msg(HostMsg::Mic { on }));
             }
             Action::ToggleMute(i) => {

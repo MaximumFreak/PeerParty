@@ -64,11 +64,11 @@ impl DesktopState {
         self.player_devices(ui, key, o);
         ui.add_space(4.0);
         let kbm_forced = o.has_kbm_player();
-        let mut kbm_on = !o.split_no_kbm || kbm_forced;
+        let mut kbm_on = !o.split.split_no_kbm || kbm_forced;
         ui.add_enabled_ui(!kbm_forced, |ui| {
             stacked(ui, t!("game.split_kbm"), t!("game.split_kbm_sub"), |ui| {
                 if widgets::switch(ui, &mut kbm_on).changed() {
-                    o.split_no_kbm = !kbm_on;
+                    o.split.split_no_kbm = !kbm_on;
                 }
             });
         });
@@ -119,7 +119,7 @@ impl DesktopState {
             ui.add_space(6.0);
             let mut per_disp = o
                 .split_audio_per_display
-                .unwrap_or(self.settings.prefs.audio_per_display);
+                .unwrap_or(self.settings.prefs.ui.audio_per_display);
             stacked(
                 ui,
                 t!("game.audio_per_display"),

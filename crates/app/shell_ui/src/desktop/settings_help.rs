@@ -462,7 +462,7 @@ pub(super) fn overlay(
         });
         widgets::divider(ui);
         widgets::setting(ui, t!("settings.toasts"), t!("settings.toasts_sub"), |ui| {
-            widgets::switch(ui, &mut p.toasts);
+            widgets::switch(ui, &mut p.ui.toasts);
         });
     });
     ui.add_space(12.0);
@@ -629,11 +629,11 @@ fn take_resettable(p: &mut Prefs, from: &Prefs) {
     p.glyphs = from.glyphs.clone();
     p.draw = from.draw.clone();
     p.steam_saves = from.steam_saves;
-    p.toasts = from.toasts;
-    p.effects = from.effects;
-    p.haptics = from.haptics;
+    p.ui.toasts = from.ui.toasts;
+    p.ui.effects = from.ui.effects;
+    p.ui.haptics = from.ui.haptics;
     p.perf_hud = from.perf_hud.clone();
-    p.perf_hud_graph = from.perf_hud_graph;
+    p.ui.perf_hud_graph = from.ui.perf_hud_graph;
 }
 
 #[cfg(test)]
@@ -761,7 +761,10 @@ mod tests {
     fn reset_can_be_undone() {
         let mut p = Prefs {
             overlay_scale: 1.5,
-            haptics: false,
+            ui: peerparty_rt::store::UiPrefs {
+                haptics: false,
+                ..Default::default()
+            },
             ..Prefs::default()
         };
         p.hotkeys.shift_f3 = !p.hotkeys.shift_f3;
@@ -769,7 +772,7 @@ mod tests {
         let before = p.clone();
         reset_to_recommended(&mut p);
         assert!(p != before);
-        assert!(p.haptics, "reset should restore haptics to default true");
+        assert!(p.ui.haptics, "reset should restore haptics to default true");
         undo_reset(&mut p, &before);
         assert!(p == before, "undo didn't put everything back");
     }

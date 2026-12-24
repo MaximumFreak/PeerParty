@@ -102,7 +102,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
     platform::ensure_desktop_entry();
     let settings = Settings::load();
     peerparty_rt::i18n::set(&settings.prefs.language);
-    theme::set_effects(settings.prefs.effects);
+    theme::set_effects(settings.prefs.ui.effects);
     let couch = want_couch_fullscreen();
     #[cfg(unix)]
     if couch && std::env::var_os("WINIT_X11_SCALE_FACTOR").is_none() {

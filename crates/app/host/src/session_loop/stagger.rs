@@ -151,7 +151,7 @@ impl StaggerState {
                     launch_pid,
                 );
                 let mut pane_ov = PaneOverlay::new(ctx.game_title.to_string());
-                if ctx.prefs.toasts {
+                if ctx.prefs.ui.toasts {
                     self.pending_seat_toasts.retain(|(s, name)| {
                         if *s == seat_idx {
                             pane_ov.overlay.toast(

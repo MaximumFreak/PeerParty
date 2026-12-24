@@ -135,7 +135,7 @@ impl ShellUi {
             .as_ref()
             .filter(|d| d.is_active())
         {
-            let pick_t = if self.animations {
+            let pick_t = if self.feedback.animations {
                 drag.picked_at().map_or(1.0, |at| {
                     (at.elapsed().as_secs_f32() / INPUT_DRAG_PICKUP_SECS).clamp(0.0, 1.0)
                 })

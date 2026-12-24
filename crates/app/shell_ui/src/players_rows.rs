@@ -323,7 +323,7 @@ impl ShellUi {
         let can_peer_actions = !row.is_active
             && row.matched_peer.is_some_and(|p| {
                 if p.with_me {
-                    row.active_game.voice_in_use
+                    row.active_game.voice.in_use
                 } else {
                     !row.active_game.official_servers
                 }
@@ -361,7 +361,7 @@ impl ShellUi {
                 && !row.is_active
             {
                 if peer.with_me {
-                    if row.active_game.voice_in_use
+                    if row.active_game.voice.in_use
                         && shell_chrome::pill_button(
                             ui,
                             if peer.muted {
@@ -440,7 +440,7 @@ impl ShellUi {
             )
             .wrap(),
         );
-        if extra_ip.is_some() || row.active_game.voice_in_use {
+        if extra_ip.is_some() || row.active_game.voice.in_use {
             ui.add_space(5.0);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
@@ -456,7 +456,7 @@ impl ShellUi {
                     ui.ctx().copy_text(ip.to_string());
                     self.show_toast(t!("overlay.copied_ip", ip = ip), GOOD);
                 }
-                if row.active_game.voice_in_use {
+                if row.active_game.voice.in_use {
                     let lbl = if peer.muted {
                         t!("overlay.unmute")
                     } else {
@@ -559,7 +559,7 @@ impl ShellUi {
                                 }
                             }
                         } else if peer.with_me {
-                            if game.voice_in_use
+                            if game.voice.in_use
                                 && shell_chrome::pill_button(
                                     ui,
                                     if peer.muted {
@@ -652,7 +652,7 @@ impl ShellUi {
                         )
                         .wrap(),
                     );
-                    let has_voice = game.voice_in_use && !peer.server;
+                    let has_voice = game.voice.in_use && !peer.server;
                     if has_voice || peer.public() {
                         ui.add_space(5.0);
                         ui.horizontal_wrapped(|ui| {
