@@ -196,12 +196,12 @@ def _scan_rust_line(
             code_parts.append(" " * (i - comment_start))
             chunk_start = i
             continue
-        # Raw string literal: r"...", r#"..."#, br"...", br#"..."#.
+        # Raw string literal: r"...", r#"..."#, br"...", br#"..."#, cr"...", cr#"..."#.
         prefix_len = 0
         if ch == "r" and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")):
             prefix_len = 1
         elif (
-            ch == "b"
+            ch in ("b", "c")
             and i + 1 < n
             and line[i + 1] == "r"
             and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_"))
@@ -236,7 +236,7 @@ def _scan_rust_line(
         if ch == "'":
             if i + 2 < n and line[i + 1] == "\\":
                 end_q = line.find("'", i + 3)
-                if end_q != -1 and end_q - i <= 10:
+                if end_q != -1 and end_q - i <= 11:
                     i = end_q + 1
                     continue
             elif i + 2 < n and line[i + 2] == "'":
@@ -280,8 +280,8 @@ def is_test_file(path: pathlib.Path, rel: str | None = None) -> bool:
     )
 
 
-def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
-    """Yield (line_no, raw_line, code_without_comments) outside #[cfg(test)] items."""
+def _iter_prod_lines_with_delims(path: pathlib.Path) -> Iterator[tuple[int, str, str, str]]:
+    """Yield (line_no, raw_line, code_without_comments, delims) outside #[cfg(test)] items."""
     lines = path.read_text(encoding="utf-8").splitlines()
     if any(l.strip().startswith("#![cfg(test)]") for l in lines[:20]):
         return
@@ -293,11 +293,12 @@ def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
     block_depth = 0
     raw_hashes: int | None = None
     for i, line in enumerate(lines, 1):
+        was_in_raw = raw_hashes is not None
         code, line_opens, line_closes, delims, block_depth, raw_hashes = _scan_rust_line(
             line, block_depth, raw_hashes
         )
         if not in_test_item:
-            m = CFG_TEST_RE.match(code)
+            m = None if was_in_raw else CFG_TEST_RE.match(code)
             if m:
                 in_test_item = True
                 test_brace_depth = 0
@@ -351,6 +352,12 @@ def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
             ):
                 in_test_item = False
             continue
+        yield i, line, code, delims
+
+
+def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
+    """Yield (line_no, raw_line, code_without_comments) outside #[cfg(test)] items."""
+    for i, line, code, _ in _iter_prod_lines_with_delims(path):
         yield i, line, code
 
 
