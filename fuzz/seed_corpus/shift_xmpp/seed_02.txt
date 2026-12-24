@@ -1,0 +1,1 @@
+<presence from='a@chat.services.gearboxsoftware.com/p' to='b@chat.services.gearboxsoftware.com/p'/>

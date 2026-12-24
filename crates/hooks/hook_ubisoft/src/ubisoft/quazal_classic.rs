@@ -279,7 +279,7 @@ fn wrap(payload: &[u8]) -> Vec<u8> {
     out
 }
 
-pub(super) fn unwrap(wire: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn unwrap(wire: &[u8]) -> Option<Vec<u8>> {
     let mut plain = wire.to_vec();
     Rc4::new(DEFAULT_RC4_KEY).apply(&mut plain);
     let (&compressed, body) = plain.split_first()?;

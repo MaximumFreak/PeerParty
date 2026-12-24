@@ -23,6 +23,12 @@ peerparty_hook_blaze = { path = "../crates/hooks/hook_blaze" }
 peerparty_hook_colyseus = { path = "../crates/hooks/hook_colyseus" }
 peerparty_hook_gamespy = { path = "../crates/hooks/hook_gamespy" }
 peerparty_hook_photon = { path = "../crates/hooks/hook_photon", features = ["test-util"] }
+peerparty_hook_ubisoft = { path = "../crates/hooks/hook_ubisoft" }
+peerparty_hook_ugs = { path = "../crates/hooks/hook_ugs" }
+peerparty_hook_pros = { path = "../crates/hooks/hook_pros" }
+peerparty_hook_shift = { path = "../crates/hooks/hook_shift" }
+peerparty_scan = { path = "../crates/app/scan" }
+peerparty_sys = { path = "../crates/app/sys" }
 
 [[bin]]
 name = "core_wire"
@@ -83,6 +89,41 @@ bench = false
 [[bin]]
 name = "gamespy_proto"
 path = "fuzz_targets/gamespy_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ubisoft_proto"
+path = "fuzz_targets/ubisoft_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ugs_wire"
+path = "fuzz_targets/ugs_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pros_proto"
+path = "fuzz_targets/pros_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "shift_xmpp"
+path = "fuzz_targets/shift_xmpp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "scan_parsers"
+path = "fuzz_targets/scan_parsers.rs"
 test = false
 doc = false
 bench = false

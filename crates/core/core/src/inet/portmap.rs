@@ -963,5 +963,28 @@ fn upnp_map(controls: &[Control], client: Ipv4Addr, port: u16) -> Result<Mapping
     Err(PortMapError::Other(last))
 }
 
+/// Exercises PCP, NAT-PMP, SSDP, HTTP, chunked-encoding, URL, and UPnP XML parsers (for fuzz testing).
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub fn fuzz_portmap(data: &[u8]) {
+    let nonce = [0u8; 12];
+    let _ = parse_pcp(data, &nonce, 1234);
+    let _ = parse_natpmp(data, 1234);
+    let _ = parse_natpmp_addr(data);
+    let _ = dechunk(data);
+    let _ = parse_http(data);
+    let _ = complete(data);
+    if let Ok(s) = std::str::from_utf8(data) {
+        let _ = parse_url(s);
+        let _ = clean(s);
+        let _ = header(s, "location");
+        let _ = elements(s, "service");
+        let _ = element(s, "controlURL");
+        let _ = unescape(s);
+        let mut out = Vec::new();
+        let _ = take_ssdp_reply(&mut out, Ipv4Addr::new(192, 168, 1, 1), s, None);
+    }
+}
+
 #[cfg(test)]
 mod tests;

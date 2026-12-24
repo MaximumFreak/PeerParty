@@ -75,6 +75,11 @@ pub fn fuzz_wire_beacon(data: &[u8]) {
     }
 }
 
+/// Exercises PCP, NAT-PMP, SSDP, HTTP, and UPnP XML portmap parsers (for fuzz testing).
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub use inet::portmap::fuzz_portmap;
+
 /// The IPv4 addresses this PC has on its network interfaces (loopback included), as the
 /// system lists them. Opens no socket.
 pub fn local_ipv4() -> Vec<std::net::Ipv4Addr> {

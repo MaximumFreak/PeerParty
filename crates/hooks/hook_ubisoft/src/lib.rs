@@ -8,4 +8,21 @@ mod ubisoft;
 pub use ubisoft::agora::is_our_certificate;
 pub use ubisoft::{NS, cert_names, handle, is_host, prudp, quazal, redirect, rmc, storm, wanted};
 
+/// Exercises the classic Quazal RC4 + zlib payload unwrap helper (for fuzz testing).
+#[doc(hidden)]
+pub fn fuzz_quazal_classic_unwrap(data: &[u8]) {
+    let _ = ubisoft::quazal::classic::unwrap(data);
+}
+
+/// Exercises the Agora bit-buffer reader and value decoder (for fuzz testing).
+#[doc(hidden)]
+pub fn fuzz_agora_bits(data: &[u8]) {
+    if let Some(mut r) = ubisoft::agora::bits::Reader::new(data) {
+        let _ = r.values();
+    }
+    if let Ok(s) = std::str::from_utf8(data) {
+        let _ = ubisoft::agora::bits::Value::decode(s);
+    }
+}
+
 peerparty_hook_rt::baas_conformance_test!(crate::handle);

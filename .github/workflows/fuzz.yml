@@ -11,7 +11,13 @@ on:
       - 'crates/hooks/hook_blaze/**'
       - 'crates/hooks/hook_colyseus/**'
       - 'crates/hooks/hook_gamespy/**'
+      - 'crates/hooks/hook_ubisoft/**'
+      - 'crates/hooks/hook_ugs/**'
+      - 'crates/hooks/hook_pros/**'
+      - 'crates/hooks/hook_shift/**'
       - 'crates/hooks/hook_rt/**'
+      - 'crates/app/scan/**'
+      - 'crates/app/sys/**'
       - '.github/workflows/fuzz.yml'
   schedule:
     - cron: '0 4 * * *'
@@ -44,6 +50,11 @@ jobs:
           - blaze_tdf
           - colyseus_proto
           - gamespy_proto
+          - ubisoft_proto
+          - ugs_wire
+          - pros_proto
+          - shift_xmpp
+          - scan_parsers
           - vk_dmabuf
           - protocol_wire
           - hook_rt_ws
