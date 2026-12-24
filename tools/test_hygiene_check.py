@@ -1090,7 +1090,7 @@ class HygieneCheckTests(unittest.TestCase):
                 hc.check_own_socket_registration(
                     root, ["crates/hooks/hook_demo/src"], allowlist=frozenset()
                 ),
-                ["crates/hooks/hook_demo/src/latest.rs:2: TcpListener::bind without own::tcp() registration"],
+                ["crates/hooks/hook_demo/src/latest.rs:2: TcpListener::bind without own::tcp() registration in `g()`"],
             )
 
     def test_check_script_paths(self) -> None:
@@ -1400,6 +1400,23 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertTrue(
                 any("two_fns.rs:15" in e and "`udp_unreg()`" in e for e in errs), errs
             )
+
+    def test_check_own_socket_registration_single_line_fns(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "hook_demo" / "src"
+            src.mkdir(parents=True)
+            (src / "one_liners.rs").write_text(
+                'fn reg() { peerparty_base::own::tcp(1000).forever(); }\n'
+                'fn unreg() { let _ = TcpListener::bind("127.0.0.1:2000"); }\n',
+                encoding="utf-8",
+            )
+            errs = hc.check_own_socket_registration(
+                root, ["hook_demo/src"], allowlist=frozenset()
+            )
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("one_liners.rs:2", errs[0])
+            self.assertIn("`unreg()`", errs[0])
 
     def test_check_doc_paths_scans_github_md_and_env_rs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
