@@ -442,10 +442,11 @@ def check_repo(
             check_own_socket_registration(root, hook_src_dirs),
             "Register socket with peerparty_base::own::tcp() / own::udp() and hold guard for its lifetime",
         )
+        app_src_dirs = sorted(f"{m}/src" for m in members if m.startswith("crates/app/"))
         record(
             "ip-redaction",
-            "Unredacted peer address/IP in log!/note() (use redact::*)",
-            check_ip_redaction(root, [f"{core_member}/src", *hook_src_dirs]),
+            "Unredacted peer address/IP in log!/note()/eprintln!/tracing::* (use redact::*)",
+            check_ip_redaction(root, [f"{core_member}/src", *hook_src_dirs, *app_src_dirs]),
             "Redact peer address/IP with peerparty_base::redact::* before logging",
         )
         record(
@@ -471,8 +472,10 @@ def check_repo(
         try:
             _graph = _wg.load_workspace(root)
             _tier_errors = _wg.check_tier_direction(_graph)
-        except (AssertionError, FileNotFoundError, KeyError, ValueError):
-            _tier_errors = []
+        except (AssertionError, FileNotFoundError, KeyError, ValueError) as exc:
+            _tier_errors = [
+                f"workspace_graph tier-direction check failed: {type(exc).__name__}: {exc}"
+            ]
         record(
             "tier-direction",
             "Workspace architecture tier-direction violations",
