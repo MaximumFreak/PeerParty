@@ -737,4 +737,66 @@ mod tests {
         );
         assert_eq!(huge_grp.get("status").as_i64(), Some(400));
     }
+
+    #[test]
+    fn friends_channels_and_group_errors_roundtrip() {
+        let add_f = handle_message(
+            "friend",
+            "ADD_FRIENDS",
+            &Json::obj(vec![(
+                "profileIds",
+                Json::Arr(vec![Json::str("peer-friend-1")]),
+            )]),
+        );
+        assert_eq!(add_f.get("status").as_i64(), Some(200));
+
+        let rm_f = handle_message(
+            "friend",
+            "REMOVE_FRIENDS",
+            &Json::obj(vec![(
+                "profileIds",
+                Json::Arr(vec![Json::str("peer-friend-1")]),
+            )]),
+        );
+        assert_eq!(rm_f.get("status").as_i64(), Some(200));
+
+        let online = handle_message(
+            "friend",
+            "GET_USERS_ONLINE_STATUS",
+            &Json::obj(vec![(
+                "profileIds",
+                Json::Arr(vec![Json::str("peer-friend-1")]),
+            )]),
+        );
+        assert_eq!(online.get("status").as_i64(), Some(200));
+
+        let conn = handle_message(
+            "chat",
+            "CHANNEL_CONNECT",
+            &Json::obj(vec![("channelId", Json::str("0:gl:room42"))]),
+        );
+        assert_eq!(conn.get("status").as_i64(), Some(200));
+
+        let subs = handle_message("chat", "GET_SUBSCRIBED_CHANNELS", &Json::obj(vec![]));
+        assert_eq!(subs.get("status").as_i64(), Some(200));
+
+        let disc = handle_message(
+            "chat",
+            "CHANNEL_DISCONNECT",
+            &Json::obj(vec![("channelId", Json::str("0:gl:room42"))]),
+        );
+        assert_eq!(disc.get("status").as_i64(), Some(200));
+
+        let read_missing = handle_message(
+            "group",
+            "READ_GROUP",
+            &Json::obj(vec![("groupId", Json::str("missing-group"))]),
+        );
+        assert_eq!(read_missing.get("status").as_i64(), Some(404));
+
+        // Malformed LAN chat packets must be ignored safely.
+        on_lan_chat_packet(&[]);
+        on_lan_chat_packet(&[0xFF, 0xFE]);
+        on_lan_chat_packet(b"{bad json");
+    }
 }

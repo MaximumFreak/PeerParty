@@ -138,6 +138,7 @@ fn create_modification_respects_api_versions_and_clamps_max_players() {
 
     // Version 1 struct: smaller layout without bPresenceEnabled or SessionId.
     #[repr(C)]
+    #[expect(non_snake_case, reason = "EOS C ABI struct field names")]
     struct CreateOptionsV1 {
         ApiVersion: i32,
         SessionName: *const c_char,

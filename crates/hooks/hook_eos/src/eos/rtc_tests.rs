@@ -71,6 +71,7 @@ fn room_wish_respects_api_version_and_null() {
 
     // ApiVersion < 1 returns defaults without reading past ApiVersion.
     #[repr(C)]
+    #[expect(non_snake_case, reason = "EOS C ABI struct field names")]
     struct LocalRtcOptionsV0 {
         ApiVersion: i32,
     }

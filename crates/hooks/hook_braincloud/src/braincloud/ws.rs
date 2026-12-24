@@ -438,4 +438,124 @@ mod tests {
         let j_hb = Json::parse(&hb).expect("json");
         assert_eq!(j_hb.get_str("operation"), Some("HEARTBEAT"));
     }
+
+    #[test]
+    fn rtt_text_frame_rejects_malformed_and_unknown_messages() {
+        assert!(handle_rtt_text_frame("").is_none());
+        assert!(handle_rtt_text_frame("not json").is_none());
+        assert!(handle_rtt_text_frame("[]").is_none());
+        assert!(handle_rtt_text_frame(r#"{"service":"other","operation":"CONNECT"}"#).is_none());
+        assert!(handle_rtt_text_frame(r#"{"service":"rtt","operation":"NO_SUCH_OP"}"#).is_none());
+    }
+
+    struct DuplexMock {
+        read_buf: std::io::Cursor<Vec<u8>>,
+        written: Vec<u8>,
+    }
+
+    impl Read for DuplexMock {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.read_buf.read(buf)
+        }
+    }
+
+    impl Write for DuplexMock {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn serve_stream_handles_refused_path_missing_key_and_upgrade_roundtrip() {
+        // Refused path -> 403
+        let mut refused = DuplexMock {
+            read_buf: std::io::Cursor::new(Vec::new()),
+            written: Vec::new(),
+        };
+        serve_stream(
+            &mut refused,
+            &Request {
+                method: "GET".to_string(),
+                path: "/s2sdispatcher".to_string(),
+                headers: vec![(
+                    "Sec-WebSocket-Key".to_string(),
+                    "dGhlIHNhbXBsZSBub25jZQ==".to_string(),
+                )],
+                body: Vec::new(),
+            },
+            Vec::new(),
+            |_, _| {},
+        );
+        assert!(String::from_utf8_lossy(&refused.written).starts_with("HTTP/1.1 403"));
+
+        // Missing Sec-WebSocket-Key -> 400
+        let mut no_key = DuplexMock {
+            read_buf: std::io::Cursor::new(Vec::new()),
+            written: Vec::new(),
+        };
+        serve_stream(
+            &mut no_key,
+            &Request {
+                method: "GET".to_string(),
+                path: "/ws".to_string(),
+                headers: Vec::new(),
+                body: Vec::new(),
+            },
+            Vec::new(),
+            |_, _| {},
+        );
+        assert!(String::from_utf8_lossy(&no_key.written).starts_with("HTTP/1.1 400"));
+
+        // Valid upgrade + ping + heartbeat + close
+        let mut incoming = Vec::new();
+        incoming.extend_from_slice(&frame(OP_PING, b"hi"));
+        incoming.extend_from_slice(&frame(
+            OP_TEXT,
+            br#"{"service":"rtt","operation":"HEARTBEAT","data":null}"#,
+        ));
+        incoming.extend_from_slice(&frame(OP_CLOSE, &[]));
+
+        let mut ok_stream = DuplexMock {
+            read_buf: std::io::Cursor::new(incoming),
+            written: Vec::new(),
+        };
+        serve_stream(
+            &mut ok_stream,
+            &Request {
+                method: "GET".to_string(),
+                path: "/ws".to_string(),
+                headers: vec![(
+                    "Sec-WebSocket-Key".to_string(),
+                    "dGhlIHNhbXBsZSBub25jZQ==".to_string(),
+                )],
+                body: Vec::new(),
+            },
+            Vec::new(),
+            |_, _| {},
+        );
+        let out = String::from_utf8_lossy(&ok_stream.written);
+        assert!(out.starts_with("HTTP/1.1 101 Switching Protocols"));
+        assert!(out.contains("Sec-WebSocket-Accept:"));
+    }
+
+    #[test]
+    fn register_search_waiter_cleans_up_on_drop() {
+        let waiter = register_search_waiter(999_001);
+        assert!(
+            lock_ordered(state(), LockLevel::SdkState, "braincloud.ws")
+                .search_waiters
+                .contains_key(&999_001)
+        );
+        drop(waiter);
+        assert!(
+            !lock_ordered(state(), LockLevel::SdkState, "braincloud.ws")
+                .search_waiters
+                .contains_key(&999_001)
+        );
+    }
 }

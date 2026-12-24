@@ -15,6 +15,10 @@ on:
       - 'crates/hooks/hook_ugs/**'
       - 'crates/hooks/hook_pros/**'
       - 'crates/hooks/hook_shift/**'
+      - 'crates/hooks/hook_nakama/**'
+      - 'crates/hooks/hook_rallyhere/**'
+      - 'crates/hooks/hook_braincloud/**'
+      - 'crates/hooks/hook_coherence/**'
       - 'crates/hooks/hook_rt/**'
       - 'crates/app/scan/**'
       - 'crates/app/sys/**'
@@ -54,6 +58,10 @@ jobs:
           - ugs_wire
           - pros_proto
           - shift_xmpp
+          - nakama_proto
+          - rallyhere_proto
+          - braincloud_proto
+          - coherence_proto
           - scan_parsers
           - vk_dmabuf
           - protocol_wire
