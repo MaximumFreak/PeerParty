@@ -687,22 +687,30 @@ static WRITE_SLOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 /// # Safety
 /// `slot` must point to a valid, aligned IAT slot in the current process.
 pub unsafe fn write_slot(slot: *mut usize, value: usize) -> bool {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
-    if slot.is_null() || !slot.is_aligned() {
-        return false;
-    }
-    let _guard = WRITE_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    // SAFETY: Caller guarantees `slot` is a valid aligned IAT slot (null/alignment checked
-    // above); `WRITE_SLOT_LOCK` serializes `VirtualProtect` transitions while storing atomically.
-    unsafe {
-        let mut old = 0u32;
-        if VirtualProtect(slot.cast(), size_of::<usize>(), PAGE_READWRITE, &mut old) == 0 {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
+        if slot.is_null() || !slot.is_aligned() {
             return false;
         }
-        AtomicUsize::from_ptr(slot).store(value, Ordering::Release);
-        VirtualProtect(slot.cast(), size_of::<usize>(), old, &mut old);
-        true
+        let _guard = WRITE_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: Caller guarantees `slot` is a valid aligned IAT slot (null/alignment checked
+        // above); `WRITE_SLOT_LOCK` serializes `VirtualProtect` transitions while storing atomically.
+        unsafe {
+            let mut old = 0u32;
+            if VirtualProtect(slot.cast(), size_of::<usize>(), PAGE_READWRITE, &mut old) == 0 {
+                return false;
+            }
+            AtomicUsize::from_ptr(slot).store(value, Ordering::Release);
+            VirtualProtect(slot.cast(), size_of::<usize>(), old, &mut old);
+            true
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (slot, value);
+        false
     }
 }
 

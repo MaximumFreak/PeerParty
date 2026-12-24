@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
 use peerparty_protocol::ipc::Notice;
+#[cfg(windows)]
 use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use super::facade::hub;
@@ -64,6 +65,7 @@ impl HttpsHost for NoopHost {
         Err("noop host".to_string())
     }
 
+    #[cfg(windows)]
     fn tls_is_peerparty(&self, _: *const CERT_CONTEXT) -> bool {
         false
     }

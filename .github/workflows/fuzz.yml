@@ -1,6 +1,16 @@
 name: Fuzz
 
 on:
+  pull_request:
+    paths:
+      - 'fuzz/**'
+      - 'crates/core/protocol/**'
+      - 'crates/core/core/**'
+      - 'crates/core/vk_proto/**'
+      - 'crates/hooks/hook_photon/**'
+      - 'crates/hooks/hook_blaze/**'
+      - 'crates/hooks/hook_rt/**'
+      - '.github/workflows/fuzz.yml'
   schedule:
     - cron: '0 4 * * *'
   workflow_dispatch:
@@ -53,7 +63,7 @@ jobs:
           tool: cargo-fuzz
       - name: Run cargo-fuzz (${{ matrix.target }})
         env:
-          SECS: ${{ github.event.inputs.seconds_per_target || '60' }}
+          SECS: ${{ github.event_name == 'pull_request' && '10' || github.event.inputs.seconds_per_target || '60' }}
         run: |
           mkdir -p "fuzz/corpus/${{ matrix.target }}"
           cargo +nightly-2026-12-01 fuzz run "${{ matrix.target }}" --target x86_64-unknown-linux-gnu -- -max_total_time="${SECS}"

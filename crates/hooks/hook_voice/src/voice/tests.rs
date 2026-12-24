@@ -209,7 +209,6 @@ fn a_stranger_is_in_a_room_only_while_vouched_for() {
         while let Some(p) = them.receive_where(None, |s| s == sock) {
             got.push(p.data);
         }
-        std::thread::sleep(Duration::from_millis(10));
     };
     let wait = |what: &str,
                 got: &mut Vec<Vec<u8>>,
@@ -219,8 +218,19 @@ fn a_stranger_is_in_a_room_only_while_vouched_for() {
         while !done(got) {
             assert!(Instant::now() < until, "timed out waiting for {what}");
             turn(got);
+            if !done(got) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
         }
     };
+    let wait_quiet =
+        |dur: Duration, got: &mut Vec<Vec<u8>>, turn: &mut dyn FnMut(&mut Vec<Vec<u8>>)| {
+            let until = Instant::now() + dur;
+            while Instant::now() < until {
+                turn(got);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
     wait("the two to meet", &mut got, &mut turn, &|_| {
         me.peer_trust(them.me()) == Some(Trust::Public) && them.peer_trust(me.me()).is_some()
     });
@@ -240,9 +250,7 @@ fn a_stranger_is_in_a_room_only_while_vouched_for() {
     ] {
         them.send(me.me(), &sock, ch, &msg, reliable, reliable, true);
     }
-    for _ in 0..150 {
-        turn(&mut got);
-    }
+    wait_quiet(Duration::from_millis(1500), &mut got, &mut turn);
     assert!(
         members(&room).is_empty(),
         "a stranger joined a room by saying so"
@@ -300,9 +308,7 @@ fn a_stranger_is_in_a_room_only_while_vouched_for() {
         },
     );
     them.send(me.me(), &sock, CH_AUDIO, &audio, false, false, true);
-    for _ in 0..100 {
-        turn(&mut got);
-    }
+    wait_quiet(Duration::from_millis(1000), &mut got, &mut turn);
     assert!(
         got.is_empty() && members(&room).is_empty(),
         "audio went to, or came from, someone no longer in the room"
@@ -423,7 +429,7 @@ fn the_speakers_open_on_the_chosen_device_and_follow_the_choice() {
                 },
                 1.0,
             );
-            std::thread::sleep(Duration::from_millis(20));
+            std::thread::sleep(Duration::from_millis(5));
         }
     };
     for e in s.output.list.iter().take(2) {

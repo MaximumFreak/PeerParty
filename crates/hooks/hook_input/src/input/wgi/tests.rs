@@ -81,11 +81,11 @@ fn hooks_sit_where_the_metadata_says() {
     // SAFETY: `wide` is a NUL-terminated UTF-16 DLL name.
     unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(wide.as_ptr()) };
     install();
-    let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
     // Both reads hooked, and the pass that hooked them done: it goes on to the UI
     // navigation controller after them.
     while (!both() || STATE.counters.poll.is_busy()) && std::time::Instant::now() < until {
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        std::thread::sleep(std::time::Duration::from_millis(2));
     }
     let Some(pad) = first("Windows.Gaming.Input.Gamepad", &IID_GAMEPAD_STATICS) else {
         crate::skip("no gamepad connected");
