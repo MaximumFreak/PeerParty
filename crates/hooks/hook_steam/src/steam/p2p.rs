@@ -21,7 +21,17 @@ use crate::steam::lan::{bytes, my_steam_id, peer_of, steam_id};
 use crate::steam::obj::{call_real, vtable_group};
 use crate::sys::vtable::vmethod;
 
+mod auth;
+mod events;
 mod ext;
+mod user;
+
+#[cfg(test)]
+pub(crate) use auth::{GAME_CONN_LEN, write_game_conn_blob};
+pub(crate) use auth::{GameConnBlob, verify_game_conn_blob};
+#[cfg(test)]
+use auth::{PPAT_LEN, PPAT_MAGIC};
+pub use events::on_event;
 #[cfg(test)]
 use ext::MAX_EXT_PEER_CHANNELS;
 #[cfg(test)]
@@ -30,6 +40,9 @@ use ext::{
     ExtInbox, MAX_EXT_BYTES, encode_channel_packet, is_direct_channel, is_steam_p2p, is_to_server,
     next_packet_size, take_packet,
 };
+#[cfg(test)]
+use user::get_steam_id;
+pub use user::user;
 
 const SOCKET: &str = "steam:p2p";
 /// Client to game server, and game server to client.
@@ -127,94 +140,6 @@ impl P2pState {
 
 static STATE: P2pState = P2pState::new();
 const MAX_GAME_CONNS: usize = 64;
-
-const GAME_CONN_MAGIC: &[u8; 4] = b"PPGC";
-const PPAT_MAGIC: &[u8; 4] = b"PPAT";
-const PPAT_LEN: usize = 4 + 32 + 16 + 64;
-pub(crate) const GAME_CONN_LEN: usize = 4 + 8 + PPAT_LEN;
-
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum GameConnBlob {
-    NotOurs,
-    Valid(peerparty_core::PeerId),
-    Invalid,
-}
-
-/// Writes a PeerParty `InitiateGameConnection` auth blob (`PPGC` + `steam_id` + `PPAT`
-/// proof) into `dst`, bounded by `max`. Returns bytes written, or `0` on failure.
-pub(crate) fn write_game_conn_blob(dst: *mut u8, max: i32, steam_id: u64, proof: &[u8]) -> i32 {
-    if dst.is_null() || max <= 0 || steam_id == 0 || proof.len() != PPAT_LEN {
-        return 0;
-    }
-    if (max as usize) < GAME_CONN_LEN || &proof[..4] != PPAT_MAGIC {
-        return 0;
-    }
-    // SAFETY: checked `dst` is non-null and `max >= GAME_CONN_LEN`, and source slices are in bounds.
-    unsafe {
-        std::ptr::copy_nonoverlapping(GAME_CONN_MAGIC.as_ptr(), dst, 4);
-        std::ptr::copy_nonoverlapping(steam_id.to_le_bytes().as_ptr(), dst.add(4), 8);
-        std::ptr::copy_nonoverlapping(proof.as_ptr(), dst.add(12), PPAT_LEN);
-    }
-    GAME_CONN_LEN as i32
-}
-
-/// Verifies a `SendUserConnectAndAuthenticate` auth blob. Non-PeerParty blobs return
-/// `NotOurs`; PeerParty (`PPGC`) blobs must carry a valid Ed25519 `PPAT` proof.
-pub(crate) fn verify_game_conn_blob(blob: &[u8]) -> GameConnBlob {
-    if blob.len() < 4 || &blob[..4] != GAME_CONN_MAGIC {
-        return GameConnBlob::NotOurs;
-    }
-    if blob.len() < GAME_CONN_LEN {
-        return GameConnBlob::Invalid;
-    }
-    let claimed_id = u64::from_le_bytes(std::array::from_fn(|i| blob[4 + i]));
-    if claimed_id == 0 {
-        return GameConnBlob::Invalid;
-    }
-    let proof = &blob[12..GAME_CONN_LEN];
-    if &proof[..4] != PPAT_MAGIC {
-        return GameConnBlob::Invalid;
-    }
-    let Ok(key): Result<[u8; 32], _> = proof[4..36].try_into() else {
-        return GameConnBlob::Invalid;
-    };
-    let Ok(nonce): Result<[u8; 16], _> = proof[36..52].try_into() else {
-        return GameConnBlob::Invalid;
-    };
-    let Ok(sig): Result<[u8; 64], _> = proof[52..116].try_into() else {
-        return GameConnBlob::Invalid;
-    };
-    if !peerparty_core::identity_key::ticket_proves(&key, &sig, "", &nonce) {
-        return GameConnBlob::Invalid;
-    }
-    GameConnBlob::Valid(peerparty_core::PeerId::of_key(&key))
-}
-
-fn is_peerparty_game_server(server_id: u64, server_ip: u32) -> bool {
-    if !crate::steam::lan::real_steam_client() {
-        return true;
-    }
-    if crate::steam::gs::host_of(server_id).is_some() || peer_of(server_id).is_some() {
-        return true;
-    }
-    if server_ip == 0 {
-        return crate::steam::gs::my_server_id() != 0 || crate::net::vlan::active();
-    }
-    let v4 = std::net::Ipv4Addr::from(server_ip);
-    if v4.is_loopback()
-        || peerparty_core::fwd::is_vlan_ip(v4)
-        || peerparty_core::fwd::is_stand_in(v4)
-    {
-        return true;
-    }
-    if let Some(lan) = lan() {
-        let addr = std::net::IpAddr::V4(v4);
-        if lan.peers().iter().any(|(p, _)| lan.peer_has_ip(*p, addr)) {
-            return true;
-        }
-    }
-    false
-}
 
 fn used(server: bool, remote: u64, chan: i32) {
     crate::steam::lock_sdk(&STATE.used, "steam.p2p.used")
@@ -634,271 +559,6 @@ p2p_vtable!(
     gs_close_channel,
     gs_session_state
 );
-
-// ---- ISteamUser ----
-
-vtable_group! {
-    pub fn user() {
-        /// Legacy game-server auth (`SteamUser010`..`SteamUser023`): writes a signed
-        /// PeerParty blob when connecting to a PeerParty LAN/VLAN/loopback server so client
-        /// and server agree on the exact PeerParty `CSteamID`.
-        "InitiateGameConnection" fn initiate_game_connection(
-            this: usize,
-            auth_blob: *mut u8,
-            max_auth_blob: i32,
-            server_id: u64,
-            server_ip: u32,
-            server_port: u16,
-            secure: bool,
-        ) -> i32 {
-            if is_peerparty_game_server(server_id, server_ip)
-                && let Some(proof) = lan().and_then(|l| l.auth_ticket())
-            {
-                let id = my_steam_id();
-                let n = write_game_conn_blob(auth_blob, max_auth_blob, id, &proof);
-                if n > 0 {
-                    let mut conns = crate::steam::lock_sdk(&STATE.game_conns, "steam.p2p.game_conns");
-                    if conns.len() < MAX_GAME_CONNS {
-                        conns.insert((server_ip, server_port));
-                    }
-                    drop(conns);
-                    log!("steam-lan InitiateGameConnection: issued {n}-byte PeerParty ticket for {id}");
-                    return n;
-                }
-            }
-            call_real!(
-                this,
-                "InitiateGameConnection",
-                fn(*mut u8, i32, u64, u32, u16, bool) -> i32,
-                0,
-                auth_blob,
-                max_auth_blob,
-                server_id,
-                server_ip,
-                server_port,
-                secure
-            )
-        }
-        "TerminateGameConnection" fn terminate_game_connection(this: usize, server_ip: u32, server_port: u16) {
-            let ours = crate::steam::lock_sdk(&STATE.game_conns, "steam.p2p.game_conns").remove(&(server_ip, server_port));
-            if ours || (lan().is_some() && is_peerparty_game_server(0, server_ip)) {
-                return;
-            }
-            call_real!(this, "TerminateGameConnection", fn(u32, u16) -> (), (), server_ip, server_port);
-        }
-        /// PeerParty's own ticket for a game whose Demonware it answers (steamlan.rs).
-        "RequestEncryptedAppTicket" fn request_encrypted_app_ticket(this: usize, data: *const u8, len: i32) -> u64 {
-            // SAFETY: caller guarantees `data` points to `len` readable bytes when non-null.
-            match unsafe { crate::steam::lan::encrypted_ticket_requested(data, len) } {
-                Some(call) => call,
-                None => call_real!(this, "RequestEncryptedAppTicket", fn(*const u8, i32) -> u64, 0, data, len),
-            }
-        }
-        "GetEncryptedAppTicket" fn get_encrypted_app_ticket(this: usize, ticket: *mut u8, max: i32, len: *mut u32) -> bool {
-            // SAFETY: caller guarantees `ticket` holds `max` writable bytes and `len` is null or writable.
-            match unsafe { crate::steam::lan::encrypted_ticket(ticket, max, len) } {
-                Some(ok) => ok,
-                None => call_real!(this, "GetEncryptedAppTicket", fn(*mut u8, i32, *mut u32) -> bool, false, ticket, max, len),
-            }
-        }
-        /// Returns a CSteamID: through the hidden pointer MSVC passes after `this`.
-        "GetSteamID" fn get_steam_id(this: usize, ret: *mut u64) -> *mut u64 {
-            let id = my_steam_id();
-            let id = if id != 0 {
-                id
-            } else {
-                let mut real = 0u64;
-                let _ = call_real!(this, "GetSteamID", fn(*mut u64) -> *mut u64, std::ptr::null_mut(), &mut real);
-                real
-            };
-            crate::log_throttled!(3, |_| log!("steam-user GetSteamID answers {id}"));
-            if !ret.is_null() {
-                // SAFETY: caller provides a writable MSVC hidden sret pointer for CSteamID when non-null.
-                unsafe { ret.write_unaligned(id) };
-            }
-            ret
-        }
-        "GetAuthSessionTicket" fn get_auth_session_ticket(
-            this: usize,
-            ticket: *mut u8,
-            max: i32,
-            len: *mut u32,
-            identity: *const core::ffi::c_void,
-        ) -> u32 {
-            let h = call_real!(
-                this,
-                "GetAuthSessionTicket",
-                fn(*mut u8, i32, *mut u32, *const core::ffi::c_void) -> u32,
-                0,
-                ticket,
-                max,
-                len,
-                identity
-            );
-            // SAFETY: caller guarantees `ticket` holds `max` writable bytes and `len` is null or writable.
-            unsafe { crate::steam::lan::ensure_ticket_bytes(h, ticket, max, len) };
-            crate::steam::lan::auth_ticket_issued(h)
-        }
-        /// The shape before SteamUser022 (SDK 1.57), with no identity for the ticket: its
-        /// tickets need PeerParty's proof just the same, or the host refuses them.
-        "GetAuthSessionTicket~3" fn get_auth_session_ticket_3(this: usize, ticket: *mut u8, max: i32, len: *mut u32) -> u32 {
-            let h = call_real!(this, "GetAuthSessionTicket~3", fn(*mut u8, i32, *mut u32) -> u32, 0, ticket, max, len);
-            // SAFETY: caller guarantees `ticket` holds `max` writable bytes and `len` is null or writable.
-            unsafe { crate::steam::lan::ensure_ticket_bytes(h, ticket, max, len) };
-            crate::steam::lan::auth_ticket_issued(h)
-        }
-        "GetAuthTicketForWebApi" fn get_auth_ticket_for_web_api(this: usize, identity: *const core::ffi::c_char) -> u32 {
-            let h = call_real!(
-                this,
-                "GetAuthTicketForWebApi",
-                fn(*const core::ffi::c_char) -> u32,
-                0,
-                identity
-            );
-            crate::steam::lan::web_ticket_issued(h)
-        }
-        /// Reports signed in (see steamlan's `logged_on`).
-        "BLoggedOn" fn logged_on(_this: usize) -> bool {
-            true
-        }
-        "BeginAuthSession" fn begin_auth_session(this: usize, ticket: *const u8, len: i32, user: u64) -> i32 {
-            let Some(peer) = peer_of(user) else {
-                let r = call_real!(this, "BeginAuthSession", fn(*const u8, i32, u64) -> i32, 1, ticket, len, user);
-                crate::steam::obj::passed_on(this, "BeginAuthSession", || format!("{user} isn't a LAN player; steam_api says {r}, and any ValidateAuthTicketResponse_t is its to send"));
-                return r;
-            };
-            let verdict = crate::steam::lan::auth_verdict(ticket, len, user, peer);
-            if verdict != 0 {
-                return verdict;
-            }
-            // k_EBeginAuthSessionResultOK, then k_EAuthSessionResponseOK.
-            // Sign-in between PeerParty players (LEGAL.md, "Sign-in is answered locally"): OK
-            // for the player at that address, named as their own owner. Steam isn't asked.
-            crate::steam::inject(
-                VALIDATE_AUTH_TICKET_RESPONSE,
-                bytes(&AuthResponse { steam_id: user, response: 0, owner: user }),
-            );
-            0
-        }
-        "EndAuthSession" fn end_auth_session(this: usize, user: u64) {
-            if peer_of(user).is_none() {
-                call_real!(this, "EndAuthSession", fn(u64) -> (), (), user);
-            }
-        }
-        /// Synthetic handles issued when no Steam client answered `GetAuthSessionTicket` /
-        /// `GetAuthTicketForWebApi` end locally; real handles go on to `steam_api`.
-        "CancelAuthTicket" fn cancel_auth_ticket(this: usize, ticket: u32) {
-            if crate::steam::lan::is_synthetic_auth_ticket(ticket) {
-                return;
-            }
-            call_real!(this, "CancelAuthTicket", fn(u32) -> (), (), ticket);
-        }
-        /// steam_api answers; PeerParty never says "has a licence" itself.
-        /// With nothing to ask, or an answer that isn't one of EUserHasLicenseForAppResult's
-        /// three, it's k_EUserHasLicenseResultNoAuth (2): can't verify.
-        "UserHasLicenseForApp" fn user_has_license(this: usize, user: u64, app: u32) -> i32 {
-            let r = call_real!(this, "UserHasLicenseForApp", fn(u64, u32) -> i32, 2, user, app);
-            if (0..=2).contains(&r) { r } else { 2 }
-        }
-    }
-}
-
-// ---- LAN events -> Steam callbacks ----
-
-pub fn on_event(ev: &Event) {
-    match ev {
-        Event::ChanRequest { peer, socket }
-            if socket == TO_CLIENT
-                && crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted")
-                    .contains(peer) =>
-        {
-            if let Some(lan) = lan() {
-                lan.accept(*peer, TO_CLIENT);
-            }
-        }
-        Event::ChanRequest { peer, socket } if is_steam_p2p(socket) => {
-            let remote = if socket == TO_CLIENT {
-                crate::steam::gs::server_id_of(*peer).unwrap_or_else(|| steam_id(*peer))
-            } else {
-                steam_id(*peer)
-            };
-            log!("steam-lan P2P session request from {remote}");
-            crate::steam::inject(P2P_SESSION_REQUEST, bytes(&SessionRequest { remote }));
-        }
-        Event::ChanRequest { peer, socket } if is_to_server(socket) => {
-            let remote = steam_id(*peer);
-            log!("steam-lan game server P2P session request from {remote}");
-            crate::steam::inject_server(P2P_SESSION_REQUEST, bytes(&SessionRequest { remote }));
-        }
-        Event::ChanClosed {
-            peer,
-            socket,
-            reason: CloseReason::Lost,
-        } if is_steam_p2p(socket) || is_to_server(socket) => {
-            // The game-server sockets carry both directions: a client that sent to
-            // this host's game server hears that the game server is gone; the host's
-            // game server hears that the player is.
-            let server_link = socket == TO_SERVER || socket == TO_CLIENT;
-            let client_side = !server_link
-                || crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").contains(peer);
-            let remote = if server_link && client_side {
-                crate::steam::gs::server_id_of(*peer).unwrap_or_else(|| steam_id(*peer))
-            } else {
-                steam_id(*peer)
-            };
-            // Both of a game server link's sockets close together: one callback.
-            if !first_failure(!client_side, remote) {
-                return;
-            }
-            crate::steam::lock_sdk(&STATE.used, "steam.p2p.used").remove(&(!client_side, remote));
-            let recv_socket = if !client_side {
-                TO_SERVER
-            } else if server_link {
-                TO_CLIENT
-            } else {
-                SOCKET
-            };
-            crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox").drop_peer(
-                !client_side,
-                *peer,
-                Some(recv_socket),
-            );
-            let fail = bytes(&ConnectFail {
-                remote,
-                error: P2P_TIMEOUT,
-            });
-            if client_side {
-                crate::steam::inject(P2P_SESSION_CONNECT_FAIL, fail);
-            } else {
-                crate::steam::inject_server(P2P_SESSION_CONNECT_FAIL, fail);
-            }
-        }
-        Event::PeerLeft(peer) => {
-            crate::steam::lock_sdk(&STATE.contacted, "steam.p2p.contacted").remove(peer);
-            let mut ids = crate::steam::lan::known_steam_ids(*peer);
-            ids.extend(crate::steam::gs::server_ids_of(*peer));
-            {
-                let mut used = crate::steam::lock_sdk(&STATE.used, "steam.p2p.used");
-                for id in &ids {
-                    used.remove(&(false, *id));
-                    used.remove(&(true, *id));
-                }
-            }
-            {
-                let mut fail =
-                    crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure");
-                for id in &ids {
-                    fail.remove(&(false, *id));
-                    fail.remove(&(true, *id));
-                }
-            }
-            let mut ext = crate::steam::lock_sdk(&STATE.ext_inbox, "steam.p2p.ext_inbox");
-            ext.drop_peer(false, *peer, None);
-            ext.drop_peer(true, *peer, None);
-        }
-        _ => {}
-    }
-}
 
 #[cfg(test)]
 mod tests;
