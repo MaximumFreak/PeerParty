@@ -1,5 +1,5 @@
 use crate::*;
-use peerparty_layout::StudioSync;
+use peerparty_layout::{StudioPad, StudioSync};
 type ShellUi = crate::ShellUi;
 
 #[test]

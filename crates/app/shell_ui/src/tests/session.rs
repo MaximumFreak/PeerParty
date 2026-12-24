@@ -1,8 +1,9 @@
 use super::sample_inputs_view;
 use crate::*;
-use eframe::egui::vec2;
-use peerparty_layout::StudioSync;
+use eframe::egui::{pos2, vec2};
+use peerparty_layout::{StudioPad, StudioSync};
 use peerparty_protocol::session::PaneSlot;
+use std::time::Duration;
 type ShellUi = crate::ShellUi;
 
 #[test]

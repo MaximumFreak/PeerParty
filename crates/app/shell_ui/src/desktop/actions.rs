@@ -30,7 +30,7 @@ impl App {
     }
 
     pub(super) fn hidden(&self, key: &str) -> bool {
-        let mut cache = self.lib.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.lib.cache.lock();
         cache.sync_hidden(&self.settings.hidden);
         cache.hidden_keys.contains(key)
     }
@@ -45,28 +45,28 @@ impl App {
     }
 
     pub(super) fn is_added(&self, key: &str) -> bool {
-        let mut cache = self.lib.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.lib.cache.lock();
         cache.sync_added(&self.settings.added);
         cache.added_keys.contains(key)
     }
 
     /// The filters with games in them, in order, and how many each has.
     pub(super) fn categories(&self) -> Vec<(Category, usize)> {
-        let mut cache = self.lib.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.lib.cache.lock();
         cache.sync_counts(&self.lib, &self.settings);
         cache.categories.clone()
     }
 
     /// What the grid shows: the filter, or All narrowed by the search.
     pub(super) fn visible(&self) -> Vec<usize> {
-        let mut cache = self.lib.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.lib.cache.lock();
         cache.sync_visible(&self.lib, &self.settings);
         cache.visible.clone()
     }
 
     /// Number of games currently visible in the Library (zero allocation on cache hit).
     pub(super) fn visible_len(&self) -> usize {
-        let mut cache = self.lib.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.lib.cache.lock();
         cache.sync_visible(&self.lib, &self.settings);
         cache.visible.len()
     }
@@ -196,7 +196,7 @@ impl App {
                 self.sessions.pending.retain(|p| p.key != s.key);
             }
             let run_duration = s.started.elapsed();
-            let stderr_text = s.stderr.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let stderr_text = s.stderr.lock().clone();
             // PeerParty returns the game's own exit code; only a quick failure is news.
             if code != Some(0) && run_duration < Duration::from_secs(20) {
                 let why = why_text(&stderr_text)

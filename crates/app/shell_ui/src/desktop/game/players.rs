@@ -518,7 +518,7 @@ pub(super) fn monitors(
         updated_at: Option<std::time::Instant>,
         in_flight: bool,
     }
-    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Cache {
+    static CACHE: crate::sync::Mutex<Cache> = crate::sync::Mutex::new(Cache {
         entries: Vec::new(),
         updated_at: None,
         in_flight: false,
@@ -526,7 +526,7 @@ pub(super) fn monitors(
     const TTL: Duration = Duration::from_secs(5);
 
     let (cached, spawn) = {
-        let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = CACHE.lock();
         let stale = g.updated_at.is_none_or(|at| at.elapsed() >= TTL);
         let should_spawn = stale && !g.in_flight;
         if should_spawn {
@@ -557,7 +557,7 @@ pub(super) fn monitors(
                     }
                 }
                 let changed = {
-                    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut g = CACHE.lock();
                     let changed = g.entries != v || g.updated_at.is_none();
                     g.entries = v;
                     g.updated_at = Some(std::time::Instant::now());
@@ -570,7 +570,7 @@ pub(super) fn monitors(
             })
             .is_err()
         {
-            CACHE.lock().unwrap_or_else(|e| e.into_inner()).in_flight = false;
+            CACHE.lock().in_flight = false;
         }
     }
     cached
@@ -584,7 +584,7 @@ fn cached_display_audio_preview(ctx: &egui::Context) -> Option<String> {
         updated_at: Option<std::time::Instant>,
         in_flight: bool,
     }
-    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Cache {
+    static CACHE: crate::sync::Mutex<Cache> = crate::sync::Mutex::new(Cache {
         preview: None,
         updated_at: None,
         in_flight: false,
@@ -592,7 +592,7 @@ fn cached_display_audio_preview(ctx: &egui::Context) -> Option<String> {
     const TTL: Duration = Duration::from_secs(5);
 
     let (cached, spawn) = {
-        let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = CACHE.lock();
         let stale = g.updated_at.is_none_or(|at| at.elapsed() >= TTL);
         let should_spawn = stale && !g.in_flight;
         if should_spawn {
@@ -622,7 +622,7 @@ fn cached_display_audio_preview(ctx: &egui::Context) -> Option<String> {
                 let line = parts.join(" · ");
                 let next = (!line.is_empty()).then_some(line);
                 let changed = {
-                    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut g = CACHE.lock();
                     let changed = g.preview != next;
                     g.preview = next;
                     g.updated_at = Some(std::time::Instant::now());
@@ -635,7 +635,7 @@ fn cached_display_audio_preview(ctx: &egui::Context) -> Option<String> {
             })
             .is_err()
         {
-            CACHE.lock().unwrap_or_else(|e| e.into_inner()).in_flight = false;
+            CACHE.lock().in_flight = false;
         }
     }
     cached
@@ -654,7 +654,7 @@ fn gamescope_hidden_displays(ctx: &egui::Context, backend: &Arc<dyn AppBackend>)
         updated_at: Option<std::time::Instant>,
         in_flight: bool,
     }
-    static CACHE: std::sync::Mutex<Cache> = std::sync::Mutex::new(Cache {
+    static CACHE: crate::sync::Mutex<Cache> = crate::sync::Mutex::new(Cache {
         count: 0,
         updated_at: None,
         in_flight: false,
@@ -662,7 +662,7 @@ fn gamescope_hidden_displays(ctx: &egui::Context, backend: &Arc<dyn AppBackend>)
     const TTL: Duration = Duration::from_secs(5);
 
     let (n, spawn) = {
-        let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = CACHE.lock();
         let stale = g.updated_at.is_none_or(|at| at.elapsed() >= TTL);
         let should_spawn = stale && !g.in_flight;
         if should_spawn {
@@ -682,7 +682,7 @@ fn gamescope_hidden_displays(ctx: &egui::Context, backend: &Arc<dyn AppBackend>)
             .spawn(move || {
                 let count = backend.linux_connected_drm_count();
                 let changed = {
-                    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut g = CACHE.lock();
                     let changed = g.count != count || g.updated_at.is_none();
                     g.count = count;
                     g.updated_at = Some(std::time::Instant::now());
@@ -695,7 +695,7 @@ fn gamescope_hidden_displays(ctx: &egui::Context, backend: &Arc<dyn AppBackend>)
             })
             .is_err()
         {
-            CACHE.lock().unwrap_or_else(|e| e.into_inner()).in_flight = false;
+            CACHE.lock().in_flight = false;
         }
     }
     (n >= 2).then_some(n)

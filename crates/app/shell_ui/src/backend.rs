@@ -12,6 +12,23 @@ pub use peerparty_rt::store::UpdateChannel;
 use peerparty_rt::store::{GameOptions, Prefs};
 use peerparty_sys::diagnostics::RunDiagnosis;
 
+/// Structured error returned across the `AppBackend` trait boundary.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum BackendError {
+    /// Operation is unsupported on this backend or platform.
+    #[error("{0}")]
+    Unsupported(String),
+    /// SteamOS Gaming Mode registration or synchronization failed.
+    #[error("{0}")]
+    Steamos(String),
+    /// Linux Gamescope-to-Plasma handoff failed.
+    #[error("{0}")]
+    Handoff(String),
+    /// Generic backend failure.
+    #[error("{0}")]
+    Failed(String),
+}
+
 /// Where a discovered game came from.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum GameSource {
@@ -643,11 +660,13 @@ pub trait AppBackend: Send + Sync + 'static {
         false
     }
     /// Installs/registers PeerParty into SteamOS Gaming Mode.
-    fn steamos_install_self(&self) -> Result<SteamosInstallReport, String> {
-        Err("steamos install unsupported".into())
+    fn steamos_install_self(&self) -> Result<SteamosInstallReport, BackendError> {
+        Err(BackendError::Unsupported(
+            "steamos install unsupported".into(),
+        ))
     }
     /// Synchronizes SteamOS registration if needed.
-    fn steamos_sync_if_needed(&self) -> Option<Result<String, String>> {
+    fn steamos_sync_if_needed(&self) -> Option<Result<String, BackendError>> {
         None
     }
     /// Returns `true` when the SteamOS on-screen keyboard should open.
@@ -691,7 +710,7 @@ pub trait AppBackend: Send + Sync + 'static {
         _split_custom_layout: &str,
         _split_monitor: u8,
         _players: u8,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, BackendError> {
         Ok(false)
     }
     /// Updates the Gamescope application focus hint.
