@@ -20,6 +20,8 @@ peerparty_protocol = { path = "../crates/core/protocol" }
 peerparty_vk_proto = { path = "../crates/core/vk_proto" }
 peerparty_hook_rt = { path = "../crates/hooks/hook_rt" }
 peerparty_hook_blaze = { path = "../crates/hooks/hook_blaze" }
+peerparty_hook_colyseus = { path = "../crates/hooks/hook_colyseus" }
+peerparty_hook_gamespy = { path = "../crates/hooks/hook_gamespy" }
 peerparty_hook_photon = { path = "../crates/hooks/hook_photon", features = ["test-util"] }
 
 [[bin]]
@@ -60,6 +62,27 @@ bench = false
 [[bin]]
 name = "hook_rt_ws"
 path = "fuzz_targets/hook_rt_ws.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hook_rt_pe"
+path = "fuzz_targets/hook_rt_pe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "colyseus_proto"
+path = "fuzz_targets/colyseus_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gamespy_proto"
+path = "fuzz_targets/gamespy_proto.rs"
 test = false
 doc = false
 bench = false

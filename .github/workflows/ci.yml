@@ -295,6 +295,8 @@ jobs:
           if ($x86Args.Count -gt 0) {
             cargo clippy --locked --no-deps --all-targets @x86Args --target i686-pc-windows-msvc -- -D warnings
             if ($LASTEXITCODE -ne 0) { throw "x86 hook clippy failed" }
+            cargo clippy --locked --no-deps --lib @x86Args --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports
+            if ($LASTEXITCODE -ne 0) { throw "x86 hook lib dead_code clippy failed" }
           }
 
       - name: Show sccache stats
@@ -683,6 +685,18 @@ jobs:
             cargo nextest run --profile ci --locked "${LINUX_ARGS[@]}"
           fi
 
+      - name: Check Tier 0/1 feature matrix
+        shell: bash
+        env:
+          RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+          RUSTC_WRAPPER: sccache
+        run: |
+          set -euo pipefail
+          for crate in peerparty_base peerparty_protocol peerparty_vk_proto peerparty_core; do
+            cargo check --locked -p "$crate" --no-default-features
+            cargo check --locked -p "$crate" --all-features
+          done
+
       - name: Run headless Linux Vulkan layer probe
         if: contains(needs.changes.outputs.linux_pkgs, 'peerparty_vk_layer')
         shell: bash
@@ -824,6 +838,36 @@ jobs:
           PEERPARTY_NO_BUILD_SHA: "1"
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
         run: cargo build --locked --release -p peerparty --bin peerparty
+
+  win-release-check:
+    name: Release Profile Build Check (Windows)
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Setup Rust (Windows)
+        uses: ./.github/actions/setup-rust-win
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-win-release-check-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Verify release profile build (lto / codegen-units=1 / strip)
+        shell: pwsh
+        env:
+          PEERPARTY_HOOKS: none
+          PEERPARTY_NO_BUILD_SHA: "1"
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:RUSTFLAGS = "-Ctarget-feature=+crt-static"
+          cargo build --locked --release -p peerparty --bin peerparty
+          if ($LASTEXITCODE -ne 0) { throw "win release build check failed" }
 
   check:
     name: Build & Test
