@@ -56,6 +56,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+peerparty_base = {{ path = "../../core/base" }}
 peerparty_core = {{ path = "../../core/core" }}
 peerparty_hook_rt = {{ path = "../hook_rt" }}
 peerparty_protocol = {{ path = "../../core/protocol" }}
@@ -181,7 +182,7 @@ pub fn sdk_detected() -> bool {{
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 
 use crate::sys::lock_order::{{LockLevel, lock_ordered}};
 
@@ -367,9 +368,11 @@ Wiring checklist for `peerparty_hook_{slug}` ({display}):
      - Add `Sdk::{pascal}` variant, `label`, and `identify` export match.
   7. crates/app/scan/src/compat.rs & crates/core/protocol/src/detect.rs:
      - Add `DetectedSdk::{pascal}` filename/marker detection and unit test.
-  8. docs/architecture-map.md:
+  8. docs/design.md:
+     - Add `### {display} (`hook_{slug}/`)` heading under `## Front ends` (required by catalog-sync hygiene check).
+  9. docs/architecture-map.md:
      - Run `python3 tools/workspace_graph.py map --write` to update `docs/architecture-map.md`.
-  9. Verify:
+  10. Verify:
      - python3 tools/hygiene_check.py
      - python3 -m unittest discover -s tools -p 'test_*.py' -v
      - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings
@@ -437,10 +440,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Allow overwriting existing files in hook_<slug>/.",
     )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit JSON output with created_files and checklist.",
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    import json
+
     args = build_parser().parse_args(argv)
     try:
         slug = validate_slug(args.name)
@@ -452,14 +463,30 @@ def main(argv: list[str] | None = None) -> int:
             force=args.force,
         )
     except (ValueError, FileExistsError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        if args.as_json:
+            print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        else:
+            print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    verb = "Would create" if args.dry_run else "Created"
     root = args.root.resolve()
+    checklist = format_checklist(slug, args.display.strip() or slug)
+    if args.as_json:
+        print(
+            json.dumps(
+                {
+                    "created_files": [path.relative_to(root).as_posix() for path in targets],
+                    "checklist": checklist.strip(),
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    verb = "Would create" if args.dry_run else "Created"
     for path in targets:
         print(f"{verb}: {path.relative_to(root)}")
-    print(format_checklist(slug, args.display.strip() or slug))
+    print(checklist)
     return 0
 
 

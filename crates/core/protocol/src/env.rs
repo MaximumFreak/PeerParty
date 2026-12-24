@@ -300,11 +300,11 @@ pub const XBL_REAL: &str = "PEERPARTY_XBL_REAL";
 /// Enables Xbox Live HTTP/API trace logging.
 pub const XBL_TRACE: &str = "PEERPARTY_XBL_TRACE";
 /// `1`: log the game's HTTP calls to the services PeerParty knows, with their bodies
-/// (hook/src/curl/), through any curl it uses, XCurl or WinHTTP. `PEERPARTY_XBL_TRACE`
-/// still does the same.
+/// (`crates/hooks/hook/src/curl/`), through any curl it uses, XCurl or WinHTTP.
+/// `PEERPARTY_XBL_TRACE` still does the same.
 pub const HTTP_TRACE: &str = "PEERPARTY_HTTP_TRACE";
-/// The folder of hooks files (`<module>.json`, hook/src/config/hooks.rs) instead of
-/// `%LOCALAPPDATA%\peerparty\patterns`.
+/// The folder of hooks files (`<module>.json`, `crates/hooks/hook/src/config/hooks.rs`)
+/// instead of `%LOCALAPPDATA%\peerparty\patterns`.
 pub const PATTERNS_DIR: &str = "PEERPARTY_PATTERNS_DIR";
 /// Override for Steam account selection.
 pub const STEAM_ACCOUNTS: &str = "PEERPARTY_STEAM_ACCOUNTS";

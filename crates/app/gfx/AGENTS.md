@@ -13,7 +13,7 @@ D3D11/Vulkan split-screen compositing, DMA-BUF and shared-memory frame rings, HD
 - `crates/app/gfx/tests/`: `lavapipe_vulkan_smoke.rs` (Linux headless Vulkan) and `warp_d3d11_smoke.rs` (Windows WARP D3D11).
 
 ## Invariants
-- **Shader regeneration:** After editing any file under `crates/app/gfx/src/glsl/`, run `python tools/vk_shaders.py` to regenerate `crates/app/gfx/src/vkblit_shaders.rs`.
+- **Shader regeneration:** After editing any file under `crates/app/gfx/src/glsl/`, run `python3 tools/vk_shaders.py` to regenerate `crates/app/gfx/src/vkblit_shaders.rs`.
 - **Platform separation:** Keep D3D11 modules gated behind `#[cfg(windows)]` and preserve fail-open fallback to the CPU SHM `PixelFrames` path when DMA-BUF import is unavailable on Linux.
 - **Zero-stall compositing:** Synchronize frame slots with GPU fences / `sync_fd` rather than CPU cross-process blocking; clear `FLAG_COMPOSITOR_LIVE` and wake waiting copies when panes hide or stop.
 - **Documented unsafe:** Every `unsafe` block/fn requires a `// SAFETY:` or `# Safety` note.
