@@ -575,6 +575,24 @@ def parse_cargo_diagnostics(stdout: str) -> list[dict[str, object]]:
     return diags
 
 
+def _has_error_diagnostic(stdout: str) -> bool:
+    """Return True if Cargo JSON output contains at least one error-level compiler message."""
+    for raw_line in (stdout or "").splitlines():
+        line = raw_line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict) or obj.get("reason") != "compiler-message":
+            continue
+        msg = obj.get("message")
+        if isinstance(msg, dict) and str(msg.get("level") or "").startswith("error"):
+            return True
+    return False
+
+
 def run_steps(
     steps: list[Step],
     *,
@@ -610,11 +628,13 @@ def run_steps(
                 errors="replace",
             )
             violations = _extract_hygiene_violations(res.stdout or "") if s.name == "hygiene" else None
+            has_error_diag = False
             if "--message-format=json" in s.cmd:
                 parsed = parse_cargo_diagnostics(res.stdout or "")
                 if parsed:
                     diagnostics = parsed
-            if res.returncode == 0 or violations is not None or diagnostics is not None:
+                    has_error_diag = _has_error_diagnostic(res.stdout or "")
+            if res.returncode == 0 or violations is not None or has_error_diag:
                 tail = ""
             else:
                 tail = "\n".join((res.stdout or "").splitlines()[-40:])

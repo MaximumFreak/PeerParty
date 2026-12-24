@@ -729,6 +729,49 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertEqual(data["steps"][0]["tail"], "")
         self.assertEqual(len(data["steps"][0]["diagnostics"]), 1)
 
+        # Warning-only JSON diagnostics must NOT clear tail on non-zero exit (e.g. linker error).
+        warn_msg = json.dumps(
+            {
+                "reason": "compiler-message",
+                "message": {
+                    "level": "warning",
+                    "code": {"code": "dead_code"},
+                    "message": "function `unused` is never used",
+                    "spans": [
+                        {
+                            "file_name": "crates/core/base/src/lib.rs",
+                            "line_start": 4,
+                            "is_primary": True,
+                        }
+                    ],
+                },
+            }
+        )
+        steps_warn_only = [
+            verify.Step(
+                "clippy-linux",
+                (
+                    sys.executable,
+                    "-c",
+                    f"import sys; print({warn_msg!r}); print('error: linking with cc failed'); sys.exit(101)",
+                    "--message-format=json",
+                ),
+            )
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = verify.run_steps(
+                steps_warn_only,
+                root=pathlib.Path(__file__).resolve().parent.parent,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+            )
+        self.assertEqual(rc, 101)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(len(data["steps"][0]["diagnostics"]), 1)
+        self.assertIn("error: linking with cc failed", data["steps"][0]["tail"])
+
         # Fallback keeps tail when no JSON diagnostics exist.
         steps_fallback = [
             verify.Step(
