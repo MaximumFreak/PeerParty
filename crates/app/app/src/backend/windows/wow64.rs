@@ -7,8 +7,13 @@
 //!    import, the 32-bit kernel32 included, and run their start-ups, and the game hasn't
 //!    run any code of its own.
 //! 3. Find `LoadLibraryW` in the game's 32-bit kernel32 (its address differs from ours)
-//!    and run it on a remote thread with the hook DLL's path.
-//! 4. Turn our page into a `jmp` to the entry point. The caller resumes the main thread.
+//!    and run it on the parked main thread via a W^X trampoline stub (preserving all
+//!    registers and flags). Running `LoadLibraryW` on the main thread rather than a
+//!    short-lived `CreateRemoteThread` avoids a Wine/Proton WOW64 `fls_section` /
+//!    `loader_section` AB-BA deadlock when the remote thread exits while hook background
+//!    threads enter `THREAD_ATTACH`.
+//! 4. Patch the stub's completion spin into `popfd; popad; jmp` to the entry point. The
+//!    caller resumes the main thread.
 //!
 //! The game's own image is never written: a DLL's start-up may read the exe's entry
 //! point and act on what it finds there, and with `jmp $` written there a game quit at
@@ -26,7 +31,7 @@ use std::ffi::c_void;
 use std::path::Path;
 use std::{mem, ptr, thread, time::Duration, time::Instant};
 
-use windows_sys::Win32::Foundation::{HANDLE, HMODULE, STILL_ACTIVE, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{HANDLE, HMODULE, STILL_ACTIVE};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     FlushInstructionCache, ReadProcessMemory, WOW64_CONTEXT, WOW64_CONTEXT_CONTROL,
     WOW64_CONTEXT_INTEGER, Wow64GetThreadContext, Wow64SetThreadContext, WriteProcessMemory,
@@ -39,8 +44,7 @@ use windows_sys::Win32::System::ProcessStatus::{
     K32EnumProcessModulesEx, K32GetModuleBaseNameW, LIST_MODULES_32BIT,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateRemoteThread, GetExitCodeProcess, GetExitCodeThread, PROCESS_INFORMATION, ResumeThread,
-    SuspendThread, WaitForSingleObject,
+    GetExitCodeProcess, PROCESS_INFORMATION, ResumeThread, SuspendThread,
 };
 
 use super::launch::write_remote;
@@ -165,27 +169,7 @@ pub unsafe fn inject(
 
         let load_library = find_load_library(h)?;
         let path = write_remote(pi, &wide_bytes(dll.as_os_str())).map_err(|e| Wow64Error(e.0))?;
-        let start: unsafe extern "system" fn(*mut c_void) -> u32 =
-            mem::transmute(load_library as usize);
-        let thread = CreateRemoteThread(
-            h,
-            ptr::null(),
-            0,
-            Some(start),
-            path as *const c_void,
-            0,
-            ptr::null_mut(),
-        );
-        if thread.is_null() {
-            return Err(Wow64Error(os_error("CreateRemoteThread")));
-        }
-        let waited = WaitForSingleObject(thread, LOADER_TIMEOUT.as_millis() as u32);
-        let mut module = 0u32;
-        GetExitCodeThread(thread, &mut module);
-        windows_sys::Win32::Foundation::CloseHandle(thread);
-        if waited != WAIT_OBJECT_0 {
-            return Err(Wow64Error("LoadLibraryW in the game did not finish".into()));
-        }
+        let module = call_load_library_on_main_thread(pi, load_library, path as u32)?;
         if module == 0 {
             return Err(Wow64Error(format!(
                 "the game could not load {}",
@@ -193,6 +177,135 @@ pub unsafe fn inject(
             )));
         }
         Ok(())
+    }
+}
+
+/// Byte offset of the completion `jmp $` spin instruction inside [`build_load_library_stub`].
+const LOAD_STUB_SPIN_OFFSET: u32 = 26;
+
+/// Builds a 32-bit x86 trampoline that preserves all GPRs and EFLAGS, invokes
+/// `LoadLibraryW(path)` (`stdcall`), stores the returned `HMODULE` at `result_addr`,
+/// sets `done_addr` to `1`, and spins at offset [`LOAD_STUB_SPIN_OFFSET`].
+fn build_load_library_stub(
+    load_library: u32,
+    path: u32,
+    result_addr: u32,
+    done_addr: u32,
+) -> [u8; 28] {
+    let mut code = [0u8; 28];
+    code[0] = 0x60; // pushad
+    code[1] = 0x9C; // pushfd
+    code[2] = 0x68; // push imm32 (path)
+    code[3..7].copy_from_slice(&path.to_le_bytes());
+    code[7] = 0xB8; // mov eax, imm32 (LoadLibraryW)
+    code[8..12].copy_from_slice(&load_library.to_le_bytes());
+    code[12] = 0xFF; // call eax
+    code[13] = 0xD0;
+    code[14] = 0xA3; // mov dword ptr [result_addr], eax
+    code[15..19].copy_from_slice(&result_addr.to_le_bytes());
+    code[19] = 0xC6; // mov byte ptr [done_addr], 1
+    code[20] = 0x05;
+    code[21..25].copy_from_slice(&done_addr.to_le_bytes());
+    code[25] = 0x01;
+    code[26] = 0xEB; // spin: jmp spin
+    code[27] = 0xFE;
+    code
+}
+
+/// Builds the 7-byte tail (`popfd; popad; jmp resume_eip`) patched over the spin at
+/// `stub_addr + LOAD_STUB_SPIN_OFFSET` once `LoadLibraryW` completes.
+fn build_resume_tail(stub_addr: u32, resume_eip: u32) -> [u8; 7] {
+    let jmp_next = stub_addr.wrapping_add(LOAD_STUB_SPIN_OFFSET + 7);
+    let rel = resume_eip.wrapping_sub(jmp_next);
+    let mut tail = [0u8; 7];
+    tail[0] = 0x9D; // popfd
+    tail[1] = 0x61; // popad
+    tail[2] = 0xE9; // jmp rel32
+    tail[3..7].copy_from_slice(&rel.to_le_bytes());
+    tail
+}
+
+/// Runs `LoadLibraryW(path)` on the parked 32-bit main thread, leaving it suspended and
+/// poised to restore registers/flags and jump back to its previous `Eip`.
+///
+/// # Safety
+/// `pi` must hold valid handles to a WOW64 process whose main thread is currently suspended
+/// after static-import initialization; `load_library` and `path` must be valid 32-bit
+/// addresses in `pi.hProcess`.
+unsafe fn call_load_library_on_main_thread(
+    pi: &PROCESS_INFORMATION,
+    load_library: u32,
+    path: u32,
+) -> Result<u32, Wow64Error> {
+    // SAFETY: Caller guarantees `pi` is a valid suspended WOW64 process/thread and
+    // `load_library`/`path` are valid 32-bit addresses in `pi.hProcess`.
+    unsafe {
+        let h = pi.hProcess;
+        let mut ctx: WOW64_CONTEXT = mem::zeroed();
+        ctx.ContextFlags = WOW64_CONTEXT_CONTROL;
+        if Wow64GetThreadContext(pi.hThread, &mut ctx) == 0 {
+            return Err(Wow64Error(os_error("Wow64GetThreadContext(load stub)")));
+        }
+        let resume_eip = ctx.Eip;
+
+        let data_ptr = VirtualAllocEx(h, ptr::null(), 8, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        let stub_ptr = VirtualAllocEx(h, ptr::null(), 64, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        let free_allocs = |data_p: *mut c_void, stub_p: *mut c_void| {
+            if !data_p.is_null() {
+                VirtualFreeEx(h, data_p, 0, MEM_RELEASE);
+            }
+            if !stub_p.is_null() {
+                VirtualFreeEx(h, stub_p, 0, MEM_RELEASE);
+            }
+        };
+        if data_ptr.is_null() || stub_ptr.is_null() {
+            let err = Wow64Error(os_error("VirtualAllocEx(load stub)"));
+            free_allocs(data_ptr, stub_ptr);
+            return Err(err);
+        }
+        let (data_addr, stub_addr) = (data_ptr as usize as u32, stub_ptr as usize as u32);
+        let result_addr = data_addr;
+        let done_addr = data_addr + 4;
+        let spin_addr = stub_addr + LOAD_STUB_SPIN_OFFSET;
+
+        let code = build_load_library_stub(load_library, path, result_addr, done_addr);
+        if let Err(e) = write_code(h, stub_addr, &code) {
+            free_allocs(data_ptr, stub_ptr);
+            return Err(e);
+        }
+        let mut old = 0u32;
+        if VirtualProtectEx(h, stub_ptr, 64, PAGE_EXECUTE_READ, &mut old) == 0 {
+            let err = Wow64Error(os_error("VirtualProtectEx(load stub exec)"));
+            free_allocs(data_ptr, stub_ptr);
+            return Err(err);
+        }
+
+        ctx.Eip = stub_addr;
+        if Wow64SetThreadContext(pi.hThread, &ctx) == 0 {
+            let err = Wow64Error(os_error("Wow64SetThreadContext(load stub)"));
+            free_allocs(data_ptr, stub_ptr);
+            return Err(err);
+        }
+
+        let parked = park(pi, spin_addr, Some(done_addr), false);
+        let tail = build_resume_tail(stub_addr, resume_eip);
+        let released = if VirtualProtectEx(h, stub_ptr, 64, PAGE_READWRITE, &mut old) == 0 {
+            Err(Wow64Error(os_error("VirtualProtectEx(load stub write)")))
+        } else {
+            let w = write_code(h, spin_addr, &tail);
+            VirtualProtectEx(h, stub_ptr, 64, PAGE_EXECUTE_READ, &mut old);
+            w
+        };
+        if let Err(e) = parked {
+            VirtualFreeEx(h, data_ptr, 0, MEM_RELEASE);
+            return Err(Wow64Error(format!(
+                "LoadLibraryW in the game did not finish: {e}"
+            )));
+        }
+        released?;
+        let module = read_u32(h, result_addr);
+        VirtualFreeEx(h, data_ptr, 0, MEM_RELEASE);
+        module
     }
 }
 
@@ -264,7 +377,7 @@ unsafe fn park_on_stub(
             free_allocs(flag_ptr, stub_ptr);
             return Err(err);
         }
-        let parked = park(pi, spin, Some(flag));
+        let parked = park(pi, spin, Some(flag), true);
         // Whatever happened, the game must not keep spinning on our stub.
         let mut jump = [0xE9, 0, 0, 0, 0];
         jump[1..].copy_from_slice(&target.wrapping_sub(spin + 5).to_le_bytes());
@@ -300,7 +413,7 @@ unsafe fn park_on_entry(pi: &PROCESS_INFORMATION, entry: u32) -> Result<(), Wow6
         if VirtualProtectEx(h, entry as *const c_void, 2, old, &mut old) == 0 {
             return Err(Wow64Error(os_error("VirtualProtectEx(entry point exec)")));
         }
-        let parked = park(pi, entry, None);
+        let parked = park(pi, entry, None, true);
         // Whatever happened, the game must not keep spinning on our patch.
         let mut cur = 0u32;
         let restored =
@@ -323,7 +436,12 @@ unsafe fn park_on_entry(pi: &PROCESS_INFORMATION, entry: u32) -> Result<(), Wow6
 ///
 /// # Safety
 /// `pi` must hold valid WOW64 process/thread handles and `at` must be a reachable `jmp $` stub.
-unsafe fn park(pi: &PROCESS_INFORMATION, at: u32, flag: Option<u32>) -> Result<(), Wow64Error> {
+unsafe fn park(
+    pi: &PROCESS_INFORMATION,
+    at: u32,
+    flag: Option<u32>,
+    log_park: bool,
+) -> Result<(), Wow64Error> {
     // SAFETY: Caller guarantees `pi` holds valid handles and `at` (and optional `flag`) are valid.
     unsafe {
         let started = Instant::now();
@@ -356,10 +474,12 @@ unsafe fn park(pi: &PROCESS_INFORMATION, at: u32, flag: Option<u32>) -> Result<(
                 if ctx.Eip == at
                     && flag.is_none_or(|f| read_bytes::<1>(pi.hProcess, f).is_ok_and(|b| b[0] == 1))
                 {
-                    crate::launch::shell_note(&format!(
-                        "the game's main thread stopped for the hook after {:.2} s",
-                        started.elapsed().as_secs_f64()
-                    ));
+                    if log_park {
+                        crate::launch::shell_note(&format!(
+                            "the game's main thread stopped for the hook after {:.2} s",
+                            started.elapsed().as_secs_f64()
+                        ));
+                    }
                     return Ok(());
                 }
                 last = ctx.Eip;
@@ -794,7 +914,41 @@ unsafe fn write_code(h: HANDLE, addr: u32, bytes: &[u8]) -> Result<(), Wow64Erro
 
 #[cfg(test)]
 mod tests {
-    use super::{pe32_has_data_dir, pe32_table_entry_rva};
+    use super::{
+        LOAD_STUB_SPIN_OFFSET, build_load_library_stub, build_resume_tail, pe32_has_data_dir,
+        pe32_table_entry_rva,
+    };
+
+    #[test]
+    fn load_library_stub_and_resume_tail_encode_valid_x86_sequence() {
+        let stub = build_load_library_stub(0x7654_3210, 0x0040_1000, 0x0050_0000, 0x0050_0004);
+        assert_eq!(stub[0], 0x60); // pushad
+        assert_eq!(stub[1], 0x9C); // pushfd
+        assert_eq!(stub[2], 0x68); // push path
+        assert_eq!(&stub[3..7], &0x0040_1000u32.to_le_bytes());
+        assert_eq!(stub[7], 0xB8); // mov eax, LoadLibraryW
+        assert_eq!(&stub[8..12], &0x7654_3210u32.to_le_bytes());
+        assert_eq!(&stub[12..14], &[0xFF, 0xD0]); // call eax
+        assert_eq!(stub[14], 0xA3); // mov [result], eax
+        assert_eq!(&stub[15..19], &0x0050_0000u32.to_le_bytes());
+        assert_eq!(&stub[19..21], &[0xC6, 0x05]); // mov byte ptr [done], 1
+        assert_eq!(&stub[21..25], &0x0050_0004u32.to_le_bytes());
+        assert_eq!(stub[25], 0x01);
+        assert_eq!(
+            &stub[LOAD_STUB_SPIN_OFFSET as usize..LOAD_STUB_SPIN_OFFSET as usize + 2],
+            &[0xEB, 0xFE]
+        );
+
+        let stub_addr = 0x0100_0000u32;
+        let resume_eip = 0x0100_0100u32;
+        let tail = build_resume_tail(stub_addr, resume_eip);
+        assert_eq!(tail[0], 0x9D); // popfd
+        assert_eq!(tail[1], 0x61); // popad
+        assert_eq!(tail[2], 0xE9); // jmp rel32
+        let rel = u32::from_le_bytes([tail[3], tail[4], tail[5], tail[6]]);
+        let jmp_next = stub_addr.wrapping_add(LOAD_STUB_SPIN_OFFSET + 7);
+        assert_eq!(jmp_next.wrapping_add(rel), resume_eip);
+    }
 
     #[test]
     fn pe32_data_dir_bounds_reject_short_or_truncated_headers() {
