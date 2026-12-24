@@ -531,6 +531,11 @@ fn source_exe_prefers_appimage_and_sync_copies_vk_layer() {
         b"fake-vk-layer-32"
     );
 
+    // Re-syncing without a 32-bit layer removes any stale 32-bit copy.
+    fs::remove_file(lib32_dir.join(linux_vk_layer::LAYER_SO_NAME)).unwrap();
+    sync_installed_binaries(&inner_elf, &install_dir, "v1.7.1").unwrap();
+    assert!(!install_dir.join(linux_vk_layer::LAYER_SO_32_NAME).exists());
+
     let _ = fs::remove_dir_all(&root);
 }
 

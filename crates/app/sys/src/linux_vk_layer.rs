@@ -197,13 +197,66 @@ pub fn ld_preload_path(layer_dir: &Path) -> PathBuf {
     layer_dir.join("$LIB").join(LAYER_SO_NAME)
 }
 
+fn stage_layer_32(src_32: &Path, layer_dir: &Path, implicit_dir: Option<&Path>) -> io::Result<()> {
+    let staged_so_32 = layer_dir.join(LAYER_SO_32_NAME);
+    copy_so_atomic(src_32, &staged_so_32)?;
+    ensure_arch_preload_link(
+        &format!("../{LAYER_SO_32_NAME}"),
+        &layer_dir.join("lib32").join(LAYER_SO_NAME),
+        &staged_so_32,
+    )?;
+    ensure_arch_preload_link(
+        &format!("../../{LAYER_SO_32_NAME}"),
+        &layer_dir
+            .join("lib")
+            .join("i386-linux-gnu")
+            .join(LAYER_SO_NAME),
+        &staged_so_32,
+    )?;
+
+    let manifest_32 = manifest_json_32(&staged_so_32);
+    write_manifest_atomic(layer_dir, LAYER_MANIFEST_32_NAME, &manifest_32)?;
+
+    if let Some(imp_dir) = implicit_dir
+        && imp_dir != layer_dir
+        && let Err(e) = write_manifest_atomic(imp_dir, LAYER_MANIFEST_32_NAME, &manifest_32)
+    {
+        eprintln!(
+            "peerparty: vk_layer: couldn't write 32-bit implicit manifest into {}: {e}",
+            imp_dir.display()
+        );
+    }
+    Ok(())
+}
+
+fn cleanup_stale_layer_32(layer_dir: &Path, implicit_dir: Option<&Path>) {
+    let _ = fs::remove_file(layer_dir.join(LAYER_SO_32_NAME));
+    let _ = fs::remove_file(layer_dir.join("lib32").join(LAYER_SO_NAME));
+    let _ = fs::remove_dir(layer_dir.join("lib32"));
+    let _ = fs::remove_file(
+        layer_dir
+            .join("lib")
+            .join("i386-linux-gnu")
+            .join(LAYER_SO_NAME),
+    );
+    let _ = fs::remove_dir(layer_dir.join("lib").join("i386-linux-gnu"));
+    let _ = fs::remove_file(layer_dir.join(LAYER_MANIFEST_32_NAME));
+    if let Some(imp_dir) = implicit_dir
+        && imp_dir != layer_dir
+    {
+        let _ = fs::remove_file(imp_dir.join(LAYER_MANIFEST_32_NAME));
+    }
+}
+
 /// Stages `src_so` (64-bit) and optional `src_so_32` (32-bit) along with their generated
 /// manifest JSON files into `<data_dir>/vk_layer/` using atomic temp-file + rename writes
 /// so concurrent slot launches never observe partial files, populates `$LIB` aliases
 /// (`lib/`, `lib64/`, `lib/x86_64-linux-gnu/` for 64-bit; `lib32/`, `lib/i386-linux-gnu/`
 /// when 32-bit is provided), and best-effort mirrors the manifests into `implicit_dir`
 /// (normally `${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/implicit_layer.d`). Skips
-/// copying a `.so` when the staged copy already matches length and mtime.
+/// copying a `.so` when the staged copy already matches length and mtime. Optional 32-bit
+/// staging failures log and keep 64-bit capture active; omitting `src_so_32` cleans up
+/// any stale 32-bit files from earlier installs.
 pub fn stage_layer_from_pair(
     src_so: &Path,
     src_so_32: Option<&Path>,
@@ -248,34 +301,15 @@ pub fn stage_layer_from_pair(
     }
 
     if let Some(src_32) = src_so_32 {
-        let staged_so_32 = layer_dir.join(LAYER_SO_32_NAME);
-        copy_so_atomic(src_32, &staged_so_32)?;
-        ensure_arch_preload_link(
-            &format!("../{LAYER_SO_32_NAME}"),
-            &layer_dir.join("lib32").join(LAYER_SO_NAME),
-            &staged_so_32,
-        )?;
-        ensure_arch_preload_link(
-            &format!("../../{LAYER_SO_32_NAME}"),
-            &layer_dir
-                .join("lib")
-                .join("i386-linux-gnu")
-                .join(LAYER_SO_NAME),
-            &staged_so_32,
-        )?;
-
-        let manifest_32 = manifest_json_32(&staged_so_32);
-        write_manifest_atomic(&layer_dir, LAYER_MANIFEST_32_NAME, &manifest_32)?;
-
-        if let Some(imp_dir) = implicit_dir
-            && imp_dir != layer_dir.as_path()
-            && let Err(e) = write_manifest_atomic(imp_dir, LAYER_MANIFEST_32_NAME, &manifest_32)
-        {
+        if let Err(e) = stage_layer_32(src_32, &layer_dir, implicit_dir) {
             eprintln!(
-                "peerparty: vk_layer: couldn't write 32-bit implicit manifest into {}: {e}",
-                imp_dir.display()
+                "peerparty: vk_layer: couldn't stage 32-bit {} into {}: {e}; 64-bit capture remains active",
+                src_32.display(),
+                layer_dir.display()
             );
         }
+    } else {
+        cleanup_stale_layer_32(&layer_dir, implicit_dir);
     }
 
     Ok(layer_dir)
@@ -679,6 +713,38 @@ mod tests {
         assert_eq!(fs::read(&staged_so_32).unwrap(), b"\x7fELF32-v2-longer");
         assert_eq!(fs::read(&lib32_so).unwrap(), b"\x7fELF32-v2-longer");
         assert_eq!(fs::read(&i386_so).unwrap(), b"\x7fELF32-v2-longer");
+
+        // Re-staging without a 32-bit .so removes stale 32-bit files and manifests while keeping 64-bit.
+        stage_layer_from_pair(&src_so_64, None, &data_dir, Some(&implicit_dir))
+            .expect("re-stage 64-bit only");
+        assert!(!staged_so_32.exists());
+        assert!(!lib32_so.exists());
+        assert!(!i386_so.exists());
+        assert!(!staged_dir.join("lib32").exists());
+        assert!(!staged_dir.join("lib").join("i386-linux-gnu").exists());
+        assert!(!staged_dir.join(LAYER_MANIFEST_32_NAME).exists());
+        assert!(!implicit_dir.join(LAYER_MANIFEST_32_NAME).exists());
+        assert_eq!(
+            fs::read(staged_dir.join(LAYER_SO_NAME)).unwrap(),
+            b"\x7fELF64-v1"
+        );
+        assert!(staged_dir.join(LAYER_MANIFEST_NAME).is_file());
+        assert!(implicit_dir.join(LAYER_MANIFEST_NAME).is_file());
+
+        // A missing/unreadable optional 32-bit .so logs and fails open without disabling 64-bit staging.
+        let missing_32 = root.join("does-not-exist-32.so");
+        let kept_dir = stage_layer_from_pair(
+            &src_so_64,
+            Some(&missing_32),
+            &data_dir,
+            Some(&implicit_dir),
+        )
+        .expect("64-bit staging succeeds when optional 32-bit fails");
+        assert_eq!(kept_dir, staged_dir);
+        assert_eq!(
+            fs::read(staged_dir.join(LAYER_SO_NAME)).unwrap(),
+            b"\x7fELF64-v1"
+        );
 
         let _ = fs::remove_dir_all(&root);
     }
