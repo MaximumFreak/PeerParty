@@ -36,10 +36,10 @@ impl QuazalEndpoint {
 
     fn handle_ticket_granting(&mut self, req: &RmcRequest, peer: SocketAddr) -> Vec<u8> {
         let pid = self.peer_state(peer).pid;
-        let lan_ip = super::super::reachable_lan_ip(self.server_ip);
+        // This copy's own Secure server: it listens on `server_ip` only.
         let secure_url = format!(
             "prudp:/address={};port={};CID=1;PID={};sid=1;stream=10;type=2",
-            lan_ip, self.secure_port, pid
+            self.server_ip, self.secure_port, pid
         );
         let session_key = generate_session_rc4_key();
         let ticket = encode_session_ticket(pid, &session_key);

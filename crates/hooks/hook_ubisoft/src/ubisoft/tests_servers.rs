@@ -9,26 +9,51 @@ thread_local! {
     pub(super) static LAN_IP: std::cell::Cell<Option<Ipv4Addr>> = const { std::cell::Cell::new(None) };
 }
 
-/// The Auth server listens on this copy's loopback address only, so that is where the online
-/// config sends its game, not to this PC's address on the network, where nothing answers.
+/// The servers this copy starts listen on its loopback address only, so that is where its
+/// own game is sent, not to this PC's address on the network, where nothing answers.
 #[test]
-fn the_online_config_names_the_auth_server_where_it_listens() {
+fn the_game_is_sent_to_its_own_servers_where_they_listen() {
     let ours = Ipv4Addr::new(127, 80, 89, 172);
     LAN_IP.set(Some(Ipv4Addr::new(192, 168, 1, 20)));
     assert_eq!(reachable_lan_ip(ours), Ipv4Addr::new(192, 168, 1, 20));
-    let req = Request {
-        method: "GET".into(),
-        path: "/OnlineConfigService.svc/GetOnlineConfig?onlineConfigID=abc".into(),
-        headers: vec![("Host".into(), "onlineconfigservice.ubi.com".into())],
-        body: Vec::new(),
+    let get = |path: &str| {
+        let req = Request {
+            method: "GET".into(),
+            path: path.into(),
+            headers: vec![("Host".into(), "onlineconfigservice.ubi.com".into())],
+            body: Vec::new(),
+        };
+        storm::handle_http(&req, ours, 21035, 21037).1
     };
-    let said = storm::handle_http(&req, ours, 21035, 21037).1;
-    LAN_IP.set(None);
+    for path in [
+        "/OnlineConfigService.svc/GetOnlineConfig?onlineConfigID=abc",
+        "/v1/applications/abc/parameters",
+        "/v1/spaces/abc/configuration",
+    ] {
+        let said = get(path);
+        assert!(
+            said.contains("prudp:/address=127.80.89.172;port=21035"),
+            "{path}: {said}"
+        );
+        assert!(!said.contains("192.168.1.20"), "{path}: {said}");
+    }
+    let nat = get("/v1/nat");
     assert!(
-        said.contains("prudp:/address=127.80.89.172;port=21035"),
+        nat.contains("udp:/address=127.80.89.172;port=21037"),
+        "{nat}"
+    );
+
+    // TicketGranting::Login: the Secure server's URL.
+    let mut auth = quazal::QuazalEndpoint::new(true, ours, 21036);
+    let login = rmc::encode_rmc_request(quazal::PROTO_TICKET_GRANTING, 1, 1, &[]);
+    let login = rmc::parse_rmc_request(&login).unwrap();
+    let said = auth.dispatch_rmc(&login, "127.0.0.1:50000".parse().unwrap());
+    let said = String::from_utf8_lossy(&said).into_owned();
+    assert!(
+        said.contains("prudp:/address=127.80.89.172;port=21036"),
         "{said}"
     );
-    assert!(!said.contains("192.168.1.20"), "{said}");
+    LAN_IP.set(None);
 }
 
 /// Asked before the LAN and online menus; the game is given this copy's servers only.

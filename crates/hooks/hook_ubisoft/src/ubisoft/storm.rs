@@ -266,6 +266,8 @@ pub fn handle_http(
     let path_only = req.path.split('?').next().unwrap_or(req.path.as_str());
     let lower = path_only.to_ascii_lowercase();
     let method = req.method.to_ascii_uppercase();
+    // Where other players reach this PC. PeerParty's own servers listen on `server_ip` only
+    // (this copy's loopback address): the URLs of those give the game that one.
     let lan_ip = super::reachable_lan_ip(server_ip);
 
     if crate::config::HookConfig::global().log.ubisoft_trace {
@@ -291,7 +293,6 @@ pub fn handle_http(
 
     // 3. OnlineConfigService (Quazal bootstrap config).
     if lower.contains("onlineconfigservice") || lower.contains("getonlineconfig") {
-        // The Auth server listens on this copy's own address only.
         let sandbox_url = format!("prudp:/address={server_ip};port={auth_port}");
         let ws_url = format!("https://{server_ip}/");
         let body = format!(
@@ -333,7 +334,7 @@ pub fn handle_http(
 
     // 8. Storm NAT / Relay discovery endpoints.
     if lower.contains("/nat") || lower.contains("/relay") || lower.contains("/storm") {
-        let nat_url = format!("udp:/address={lan_ip};port={storm_port}");
+        let nat_url = format!("udp:/address={server_ip};port={storm_port}");
         let body = format!(
             r#"{{"natType":"Open","address":{},"port":{},"relayUrl":{},"echoUrl":{}}}"#,
             json_str(&lan_ip.to_string()),
@@ -349,7 +350,7 @@ pub fn handle_http(
         || lower.starts_with("/v1/spaces/") && lower.ends_with("/parameters")
         || lower.contains("/parameters")
     {
-        let sandbox_url = format!("prudp:/address={lan_ip};port={auth_port}");
+        let sandbox_url = format!("prudp:/address={server_ip};port={auth_port}");
         let ws_url = format!("wss://{server_ip}/v1/notifications");
         let body = format!(
             r#"{{"parameters":{{"SandboxUrl":{},"WebSocketUrl":{},"StormPort":{},"ConnectionTimeout":30000,"Features":["matchmaking","sessions","presence"]}}}}"#,
@@ -360,9 +361,9 @@ pub fn handle_http(
         return (200, body);
     }
     if lower.contains("/configuration") {
-        let sandbox_url = format!("prudp:/address={lan_ip};port={auth_port}");
+        let sandbox_url = format!("prudp:/address={server_ip};port={auth_port}");
         let ws_url = format!("wss://{server_ip}/v1/notifications");
-        let nat_url = format!("udp:/address={lan_ip};port={storm_port}");
+        let nat_url = format!("udp:/address={server_ip};port={storm_port}");
         let body = format!(
             r#"{{"configuration":{{"sandboxUrl":{},"websocketUrl":{},"natRelayUrl":{},"features":{{"multiplayer":true,"matchmaking":true,"presence":true,"store":false}},"events":{{"enabled":false}},"gatewayResources":{{}}}}}}"#,
             json_str(&sandbox_url),
