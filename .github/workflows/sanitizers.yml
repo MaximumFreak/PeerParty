@@ -1,6 +1,14 @@
 name: Sanitizers & Coverage
 
 on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "crates/core/base/**"
+      - "crates/core/protocol/**"
+      - "crates/core/vk_proto/**"
+      - "crates/core/core/**"
+      - ".github/workflows/sanitizers.yml"
   schedule:
     - cron: "0 5 * * *"
   workflow_dispatch:
@@ -85,16 +93,28 @@ jobs:
         with:
           tool: cargo-llvm-cov
 
-      - name: Run cargo-llvm-cov summary
+      - name: Run cargo-llvm-cov summary and LCOV report
         env:
           PEERPARTY_LOOPBACK: "1"
         run: |
+          mkdir -p coverage
+          cargo +nightly-2026-12-01 llvm-cov --locked \
+            -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core \
+            --lcov --output-path coverage/lcov.info
+          cargo +nightly-2026-12-01 llvm-cov report --summary-only > coverage/summary.txt
           {
             echo "## Tier 0/1 Coverage Summary"
             echo ""
             echo '```'
-            cargo +nightly-2026-12-01 llvm-cov --locked \
-              -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core \
-              --summary-only
+            cat coverage/summary.txt
             echo '```'
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat coverage/summary.txt
+
+      - name: Upload coverage report artifact
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: tier0-1-coverage
+          path: coverage/
+          retention-days: 14
+          if-no-files-found: error
