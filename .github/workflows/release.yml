@@ -360,31 +360,44 @@ jobs:
           fi
           cargo nextest run --profile ci --locked "${ARGS[@]}"
 
-      - name: Build shipping Linux / SteamOS binary and Vulkan capture layer
+      - name: Build shipping Linux / SteamOS binary and Vulkan capture layers
         shell: bash
         env:
+          DEBIAN_FRONTEND: noninteractive
           PEERPARTY_HOOKS: none
           PEERPARTY_ICON_OUT: ${{ github.workspace }}/linux-out/peerparty.png
         run: |
+          set -euo pipefail
+          if ! rustup target list --installed | grep -qx i686-unknown-linux-gnu; then
+            rustup target add i686-unknown-linux-gnu
+          fi
+          if [ ! -e /usr/lib32/crti.o ] && [ ! -e /usr/include/i386-linux-gnu/gnu/stubs-32.h ]; then
+            apt-get update -qq -o Acquire::Retries=3
+            apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 gcc-multilib
+          fi
           CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
           RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
           export RUSTFLAGS="-C link-arg=-fuse-ld=lld --remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
           cargo build --release --locked -p peerparty
           cargo build --release --locked -p peerparty_vk_layer
+          cargo build --release --locked --target i686-unknown-linux-gnu -p peerparty_vk_layer
 
       - name: Verify Linux ELF binaries
         run: |
           cp target/release/peerparty linux-out/peerparty
           cp target/release/libpeerparty_vk_layer.so linux-out/libpeerparty_vk_layer.so
+          cp target/i686-unknown-linux-gnu/release/libpeerparty_vk_layer.so linux-out/libpeerparty_vk_layer32.so
           python3 - << 'EOF'
           import pathlib
-          elf = pathlib.Path("linux-out/peerparty").read_bytes()[:4]
-          assert elf == b"\x7fELF", f"Expected ELF binary, got {elf!r}"
-          layer_elf = pathlib.Path("linux-out/libpeerparty_vk_layer.so").read_bytes()[:4]
-          assert layer_elf == b"\x7fELF", f"Expected ELF shared library, got {layer_elf!r}"
+          elf = pathlib.Path("linux-out/peerparty").read_bytes()[:5]
+          assert elf == b"\x7fELF\x02", f"Expected 64-bit ELF binary, got {elf!r}"
+          layer_elf = pathlib.Path("linux-out/libpeerparty_vk_layer.so").read_bytes()[:5]
+          assert layer_elf == b"\x7fELF\x02", f"Expected 64-bit ELF shared library, got {layer_elf!r}"
+          layer32_elf = pathlib.Path("linux-out/libpeerparty_vk_layer32.so").read_bytes()[:5]
+          assert layer32_elf == b"\x7fELF\x01", f"Expected 32-bit ELF shared library, got {layer32_elf!r}"
           png = pathlib.Path("linux-out/peerparty.png").read_bytes()[:8]
           assert png == b"\x89PNG\r\n\x1a\n", f"Expected PNG icon, got {png!r}"
-          print("Verified Linux ELF binary, Vulkan capture layer .so, and PNG icon.")
+          print("Verified Linux ELF binary, 64-bit & 32-bit Vulkan capture layer .so, and PNG icon.")
           EOF
 
       - name: Summarize Linux binary sizes
@@ -394,6 +407,7 @@ jobs:
           items = [
               ("peerparty", pathlib.Path("linux-out/peerparty")),
               ("libpeerparty_vk_layer.so", pathlib.Path("linux-out/libpeerparty_vk_layer.so")),
+              ("libpeerparty_vk_layer32.so", pathlib.Path("linux-out/libpeerparty_vk_layer32.so")),
           ]
           lines = ["### Linux Binary Sizes (Release)", "", "| Artifact | Bytes | MiB |", "| --- | ---: | ---: |"]
           for label, p in items:

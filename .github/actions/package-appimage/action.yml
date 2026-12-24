@@ -3,7 +3,7 @@ description: Assembles PeerParty.AppDir and builds the Linux/SteamOS AppImage us
 
 inputs:
   linux-bin-dir:
-    description: Directory containing peerparty, libpeerparty_vk_layer.so, and peerparty.png
+    description: Directory containing peerparty, libpeerparty_vk_layer.so, libpeerparty_vk_layer32.so, and peerparty.png
     required: false
     default: linux-bin
   win-exe:
@@ -32,10 +32,11 @@ runs:
         OUT_PATH: ${{ inputs.out-path }}
       run: |
         set -euo pipefail
-        mkdir -p PeerParty.AppDir/usr/bin PeerParty.AppDir/usr/lib "$(dirname "$OUT_PATH")"
+        mkdir -p PeerParty.AppDir/usr/bin PeerParty.AppDir/usr/lib PeerParty.AppDir/usr/lib32 "$(dirname "$OUT_PATH")"
         install -m 755 "$LINUX_BIN_DIR/peerparty" PeerParty.AppDir/usr/bin/peerparty
         install -m 755 "$WIN_EXE" PeerParty.AppDir/usr/bin/peerparty.exe
         install -m 755 "$LINUX_BIN_DIR/libpeerparty_vk_layer.so" PeerParty.AppDir/usr/lib/libpeerparty_vk_layer.so
+        install -m 755 "$LINUX_BIN_DIR/libpeerparty_vk_layer32.so" PeerParty.AppDir/usr/lib32/libpeerparty_vk_layer.so
         install -m 644 THIRD-PARTY-NOTICES.md PeerParty.AppDir/THIRD-PARTY-NOTICES.md
         install -m 644 "$LINUX_BIN_DIR/peerparty.png" PeerParty.AppDir/peerparty.png
         install -m 644 "$LINUX_BIN_DIR/peerparty.png" PeerParty.AppDir/.DirIcon

@@ -513,11 +513,22 @@ fn source_exe_prefers_appimage_and_sync_copies_vk_layer() {
     );
     assert_eq!(source_exe_for_install(&inner_elf, None), inner_elf);
 
-    // Unpacked install copies ../lib/libpeerparty_vk_layer.so into install_dir.
+    // Unpacked install copies ../lib/libpeerparty_vk_layer.so and optional ../lib32/libpeerparty_vk_layer.so into install_dir.
+    let lib32_dir = root.join("mount/usr/lib32");
+    fs::create_dir_all(&lib32_dir).unwrap();
+    fs::write(
+        lib32_dir.join(linux_vk_layer::LAYER_SO_NAME),
+        b"fake-vk-layer-32",
+    )
+    .unwrap();
     sync_installed_binaries(&inner_elf, &install_dir, "v1.7.0").unwrap();
     assert_eq!(
         fs::read(install_dir.join(linux_vk_layer::LAYER_SO_NAME)).unwrap(),
         b"fake-vk-layer"
+    );
+    assert_eq!(
+        fs::read(install_dir.join(linux_vk_layer::LAYER_SO_32_NAME)).unwrap(),
+        b"fake-vk-layer-32"
     );
 
     let _ = fs::remove_dir_all(&root);
