@@ -39,7 +39,7 @@ pub(super) fn request(req: &RmcRequest, answer: &[u8]) {
     }
 }
 
-/// Logs what a classic game answers to a request of ours: taken, or its error.
+/// Logs what a classic game answers to a request of ours (an invite, say): taken, or its error.
 pub(super) fn answer_to_us(rmc: &[u8]) {
     // After the size: the protocol (without the bit of a request), then whether it went well,
     // and the error if not.

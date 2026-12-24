@@ -67,11 +67,16 @@ Back to [PeerParty design](../../design.md#front-ends).
   (`Notification`, `0x0E`), as the game waits for that instead of asking to join. Quazal's
   protocols are numbered below 100; from there on each game numbers its own, and one PeerParty
   does not know is refused.
+- Their invites (`invites.rs`) are text messages to a friend that hold a match's number
+  (`MessageDelivery`, `0x1B`). One goes to the friend's copy as a PeerParty invite with the match
+  itself, and that copy's Secure server hands it to its game, which asks the player: the overlay
+  does not offer it.
 - Some of them ask `gconnect.ubi.com:3074` (GameConnect, `gameconnect.rs`) for their servers
   first, and find online matches with Agora, Ubisoft's layer over Demonware's lobby (`agora/`,
   no relation to the Agora RTC voice SDK): a sign-in on TCP 3081 and the lobby on TCP 3105, both
-  on this copy's loopback address. Matches are shared through LAN presence, private ones never,
-  without the host's addresses. The game checks that Ubisoft signed the sign-in's certificate;
+  on this copy's loopback address. Matches are shared through LAN presence, private ones
+  only with the players their host invites, without the host's addresses. The game checks that
+  Ubisoft signed the sign-in's certificate;
   `crates/hooks/hook/src/ubisoft/agora_trust.rs` has that check, in memory, take PeerParty's certificate and
   no other. Leaderboards are empty.
 - Store, purchase, checkout, wallet, and subscription routes strictly return `403 Forbidden`,

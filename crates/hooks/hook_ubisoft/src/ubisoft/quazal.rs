@@ -132,10 +132,11 @@ fn generate_session_rc4_key() -> [u8; 16] {
     out
 }
 
-/// Derives a stable 32-bit Quazal PID from a PeerParty `PeerId`.
+/// Derives a stable Quazal PID from a PeerParty `PeerId`. It is 24 bits long: some games' menus
+/// pass a friend's through a float, which rounds any more, and an invite then names nobody.
 pub fn pid_from_peer(peer: PeerId) -> u32 {
     let raw = u32::from_le_bytes([peer.0[0], peer.0[1], peer.0[2], peer.0[3]]);
-    (raw & 0x7FFF_FFFF).max(1000)
+    (raw & 0x00FF_FFFF).max(1000)
 }
 
 /// Derives a deterministic UUID string from a PeerParty `PeerId`.
@@ -665,6 +666,7 @@ fn pump_loop() {
                     let mut s = store().lock();
                     rmc_dispatch::apply_member_status(&mut s, &lobby, pid, local_pid(), status);
                 }
+                Event::Invite { from, connect, .. } => super::invites::arrived(from, &connect),
                 _ => {}
             }
         }
