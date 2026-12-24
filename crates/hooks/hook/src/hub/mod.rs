@@ -73,7 +73,7 @@ pub static HTTPS: &[&HttpsService] = &[
     &crate::playfab::HTTPS,
 ];
 
-pub static SCHANNEL: &[&SchannelService] = &[
+pub(crate) static SCHANNEL: &[&SchannelService] = &[
     &crate::demonware::SCHANNEL,
     &crate::shift::SCHANNEL,
     &crate::pros::SCHANNEL,
@@ -89,7 +89,7 @@ pub static INVITES: &[&InviteCarrier] = &[
     &crate::discord::INVITES,
 ];
 
-pub static OTHER_LOBBIES: &[&str] = &[
+pub(crate) static OTHER_LOBBIES: &[&str] = &[
     crate::playfab::party::NS,
     crate::ugs::lobby::NS,
     crate::rallyhere::session::NS,
@@ -118,7 +118,7 @@ pub static OTHER_LOBBIES: &[&str] = &[
     crate::gamespy::NS,
 ];
 
-pub static OVERLAY: &[&OverlayListener] = &[
+pub(crate) static OVERLAY: &[&OverlayListener] = &[
     &crate::steam::OVERLAY,
     &crate::eos::OVERLAY,
     &crate::galaxy::OVERLAY,

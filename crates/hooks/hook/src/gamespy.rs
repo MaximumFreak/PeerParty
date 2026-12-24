@@ -1,7 +1,7 @@
-pub use peerparty_hook_gamespy::{NS, handle, is_host, redirect, wanted};
+pub(crate) use peerparty_hook_gamespy::{NS, handle, is_host, redirect, wanted};
 
 #[cfg(test)]
-pub use peerparty_hook_gamespy::{crypto, gp, ms, natneg, qr};
+pub(crate) use peerparty_hook_gamespy::{crypto, gp, ms, natneg, qr};
 
 crate::sdk_shim::https_dns_service! {
     name: "gamespy",

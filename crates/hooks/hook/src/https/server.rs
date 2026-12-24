@@ -11,7 +11,7 @@ use std::time::Duration;
 use super::tls::TlsStream;
 use crate::log;
 use crate::util::http::{Dechunk, find, reason};
-pub use crate::util::http::{HttpResponse, Request};
+pub(crate) use crate::util::http::{HttpResponse, Request};
 
 fn connection_closes(req: &Request) -> bool {
     req.headers
@@ -21,7 +21,7 @@ fn connection_closes(req: &Request) -> bool {
         .any(|tok| tok.trim().eq_ignore_ascii_case("close"))
 }
 
-pub fn serve(conn: TcpStream) {
+pub(crate) fn serve(conn: TcpStream) {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(120)));
     let _ = conn.set_nodelay(true);
     let mut tls = match TlsStream::accept(conn) {
@@ -64,7 +64,7 @@ pub fn serve(conn: TcpStream) {
 
 /// Serves plain HTTP/1.1 requests (and cleartext WebSocket upgrades for services that
 /// support them, e.g. Nakama on port 80 or 7350) on this process's loopback address.
-pub fn serve_plain(mut conn: TcpStream) {
+pub(crate) fn serve_plain(mut conn: TcpStream) {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(120)));
     let _ = conn.set_nodelay(true);
     let mut pending = Vec::new();
@@ -100,7 +100,7 @@ pub fn serve_plain(mut conn: TcpStream) {
 
 /// Auto-detects TLS (`0x16` ClientHello) vs plain HTTP/1.1 on ports that can carry either
 /// (such as Nakama's default port 7350).
-pub fn serve_auto(conn: TcpStream) {
+pub(crate) fn serve_auto(conn: TcpStream) {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(30)));
     let mut first = [0u8; 1];
     loop {

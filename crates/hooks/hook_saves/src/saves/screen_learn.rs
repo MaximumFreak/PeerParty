@@ -387,13 +387,16 @@ pub fn note_frames(w: u32, h: u32) {
         }
         s.push((w, h));
     }
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("peerparty-screen-learn".into())
         .spawn(move || {
             super::BUSY.with(|b| b.set(true));
             std::thread::sleep(LOOK_AFTER);
             let _ = std::panic::catch_unwind(|| learn(w, h));
-        });
+        })
+    {
+        crate::log!("screen: failed to spawn peerparty-screen-learn thread: {err}");
+    }
 }
 
 fn learn(w: u32, h: u32) {

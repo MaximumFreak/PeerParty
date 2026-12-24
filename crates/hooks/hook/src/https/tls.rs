@@ -57,13 +57,13 @@ mod tests;
 mod trust;
 
 use ca_bundle::export_ca_bundle;
-pub use ca_bundle::{preseed_ca_bundle_env, session_ca_pem_path};
+pub(crate) use ca_bundle::{preseed_ca_bundle_env, session_ca_pem_path};
 use root_store::OpenStoreFn;
-pub use root_store::{arm_root_store, note_open_store};
-pub use stream::TlsStream;
+pub(crate) use root_store::{arm_root_store, note_open_store};
+pub(crate) use stream::TlsStream;
 pub(super) use stream::{buf, desc, read_more};
 use trust::GetChainFn;
-pub use trust::{arm_crypt32, curl_pin, is_peerparty, note_crypt32};
+pub(crate) use trust::{arm_crypt32, curl_pin, is_peerparty, note_crypt32};
 
 const ROOT_CA_SUBJECT: &str = "CN=PeerParty Local Root CA";
 const CONTAINER: &str = "peerparty-playfab";

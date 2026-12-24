@@ -1,11 +1,11 @@
-pub use peerparty_hook_playfab::{core_loaded, entity_of, is_host, party, redirect};
+pub(crate) use peerparty_hook_playfab::{core_loaded, entity_of, is_host, party, redirect};
 
-pub mod mp {
-    pub use peerparty_hook_playfab::mp::{CONNECT_PREFIX, NS, attach, current_connect};
+pub(crate) mod mp {
+    pub(crate) use peerparty_hook_playfab::mp::{CONNECT_PREFIX, NS, attach, current_connect};
 
     /// PlayFab lobbies carry invites; a lobby's connection string is this library's alone
     /// when the game uses it.
-    pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
+    pub(crate) static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
         front: crate::net::Front::PfLobby,
         namespaces: &[NS],
         current_lobby: || None,

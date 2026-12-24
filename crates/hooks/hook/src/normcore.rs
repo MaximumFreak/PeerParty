@@ -1,4 +1,4 @@
-pub use peerparty_hook_normcore::{ROOM_NS, attach_native, handle, redirect, wanted};
+pub(crate) use peerparty_hook_normcore::{ROOM_NS, attach_native, handle, redirect, wanted};
 
 crate::sdk_shim::https_dns_service! {
     name: "normcore",

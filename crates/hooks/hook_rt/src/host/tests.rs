@@ -55,7 +55,12 @@ impl HttpsHost for StubHost {
     ) -> bool {
         false
     }
-    fn pass_on(&self, _: &'static str, _: &Request, _: Waits) -> Result<(u16, String), String> {
+    fn pass_on(
+        &self,
+        _: &'static str,
+        _: &Request,
+        _: Waits,
+    ) -> Result<(u16, String), HostRpcError> {
         Ok((200, String::new()))
     }
     #[cfg(windows)]
@@ -324,7 +329,12 @@ impl HttpsHost for AltHost {
     ) -> bool {
         false
     }
-    fn pass_on(&self, _: &'static str, _: &Request, _: Waits) -> Result<(u16, String), String> {
+    fn pass_on(
+        &self,
+        _: &'static str,
+        _: &Request,
+        _: Waits,
+    ) -> Result<(u16, String), HostRpcError> {
         Ok((204, String::new()))
     }
     #[cfg(windows)]
@@ -730,4 +740,41 @@ fn typed_bridge_extension_dispatches_through_scoped_host() {
 
     let _noop = with_test_host(&NoopHost);
     assert!(bridge::<SampleBridge>().is_none());
+}
+
+#[test]
+fn host_rpc_error_reports_unregistered_noop_and_transport() {
+    let req = Request {
+        method: "GET".into(),
+        path: "/".into(),
+        headers: Vec::new(),
+        body: Vec::new(),
+    };
+    let waits = Waits {
+        connect: std::time::Duration::from_secs(1),
+        answer: std::time::Duration::from_secs(1),
+    };
+    {
+        let _cleared = without_test_host();
+        assert_eq!(
+            https::client::pass_on("example.invalid", &req, waits),
+            Err(HostRpcError::HostNotRegistered)
+        );
+    }
+    {
+        let _noop = with_test_host(&NoopHost);
+        assert_eq!(
+            https::client::pass_on("example.invalid", &req, waits),
+            Err(HostRpcError::NoopHost)
+        );
+    }
+    assert_eq!(
+        HostRpcError::HostNotRegistered.to_string(),
+        "host not registered"
+    );
+    assert_eq!(HostRpcError::NoopHost.to_string(), "noop host");
+    assert_eq!(
+        HostRpcError::Transport("timeout".into()).to_string(),
+        "timeout"
+    );
 }

@@ -385,7 +385,7 @@ fn poll_modules() {
         "module watch: no load notifications; checking the loaded modules every {} ms instead",
         EVERY.as_millis()
     );
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("peerparty-modules".into())
         .spawn(|| {
             loop {
@@ -411,7 +411,10 @@ fn poll_modules() {
                     }
                 }
             }
-        });
+        })
+    {
+        log!("module watch: failed to spawn peerparty-modules thread: {err}");
+    }
 }
 
 /// Whether this thread is inside a module load (PeerParty's load notification or its

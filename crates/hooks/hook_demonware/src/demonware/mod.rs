@@ -107,15 +107,21 @@ fn start(ip: Ipv4Addr) {
             Ok(listener) => {
                 peerparty_base::own::tcp(PORT).forever();
                 log!("demonware lobby service on {ip}:{PORT} (tcp)");
-                let _ = std::thread::Builder::new()
+                if let Err(err) = std::thread::Builder::new()
                     .name("peerparty-demonware-lobby".into())
                     .spawn(move || {
                         for conn in listener.incoming().flatten() {
-                            let _ = std::thread::Builder::new()
+                            if let Err(err) = std::thread::Builder::new()
                                 .name("peerparty-demonware-conn".into())
-                                .spawn(move || lobby::serve(conn));
+                                .spawn(move || lobby::serve(conn))
+                            {
+                                log!("demonware: failed to spawn conn thread: {err}");
+                            }
                         }
-                    });
+                    })
+                {
+                    log!("demonware: failed to spawn lobby thread: {err}");
+                }
             }
             Err(e) => log!("demonware lobby service could not listen on {ip}:{PORT}: {e}"),
         }
@@ -123,9 +129,12 @@ fn start(ip: Ipv4Addr) {
             Ok(sock) => {
                 peerparty_base::own::udp(PORT).forever();
                 log!("demonware stun service on {ip}:{PORT} (udp)");
-                let _ = std::thread::Builder::new()
+                if let Err(err) = std::thread::Builder::new()
                     .name("peerparty-demonware-stun".into())
-                    .spawn(move || stun::serve(sock));
+                    .spawn(move || stun::serve(sock))
+                {
+                    log!("demonware: failed to spawn stun thread: {err}");
+                }
             }
             Err(e) => log!("demonware stun service could not listen on {ip}:{PORT}: {e}"),
         }

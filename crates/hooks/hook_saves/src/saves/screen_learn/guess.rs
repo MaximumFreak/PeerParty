@@ -293,7 +293,7 @@ pub(super) fn confirm_guesses() {
     if ids.is_empty() || STATE.confirmed.swap(true, Ordering::Relaxed) {
         return;
     }
-    let _ = std::thread::Builder::new().name("peerparty-screen-confirm".into()).spawn(move || {
+    if let Err(err) = std::thread::Builder::new().name("peerparty-screen-confirm".into()).spawn(move || {
         crate::saves::BUSY.with(|b| b.set(true));
         let l = learned();
         for id in ids {
@@ -303,7 +303,9 @@ pub(super) fn confirm_guesses() {
             }
         }
         log!("screen: the game draws at its pane's size: the saved resolution recognised on sight was right");
-    });
+    }) {
+        log!("screen: failed to spawn peerparty-screen-confirm thread: {err}");
+    }
 }
 
 /// Pure helper: which side a registry value (lowercase) recognised on sight as a saved

@@ -15,6 +15,20 @@ pub struct Waits {
     pub answer: Duration,
 }
 
+/// Structured error returned by host outbound HTTPS pass-through RPCs (`HttpsHost::pass_on`).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum HostRpcError {
+    /// No host capability implementation has been registered yet.
+    #[error("host not registered")]
+    HostNotRegistered,
+    /// The active host is a no-op stub that does not perform outbound RPCs.
+    #[error("noop host")]
+    NoopHost,
+    /// The underlying outbound HTTPS pass-through request failed.
+    #[error("{0}")]
+    Transport(String),
+}
+
 /// How a front end handles an invite it is delivering to the game.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InviteDecision {

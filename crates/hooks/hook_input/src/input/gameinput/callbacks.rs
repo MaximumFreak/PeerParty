@@ -291,10 +291,12 @@ pub(super) fn replay_device_callbacks(own_id: usize) {
 }
 
 pub(super) fn wake_probe() {
-    if !STATE.probe.started.swap(true, Ordering::AcqRel) {
-        let _ = std::thread::Builder::new()
+    if !STATE.probe.started.swap(true, Ordering::AcqRel)
+        && let Err(err) = std::thread::Builder::new()
             .name("peerparty-gi-probe".into())
-            .spawn(probe_loop);
+            .spawn(probe_loop)
+    {
+        crate::log!("gameinput: failed to spawn peerparty-gi-probe thread: {err}");
     }
     STATE.probe.notify();
 }

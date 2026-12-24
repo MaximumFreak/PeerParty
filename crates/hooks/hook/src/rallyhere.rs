@@ -1,7 +1,7 @@
-pub use peerparty_hook_rallyhere::{harvest, session, wanted};
+pub(crate) use peerparty_hook_rallyhere::{harvest, session, wanted};
 
 #[cfg(test)]
-pub use peerparty_hook_rallyhere::{rh_config as config, tests_support};
+pub(crate) use peerparty_hook_rallyhere::{rh_config as config, tests_support};
 
 crate::sdk_shim::https_dns_service! {
     name: "rallyhere",

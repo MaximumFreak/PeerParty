@@ -1,7 +1,7 @@
-pub use peerparty_hook_blaze::{NS, handle, is_host, redirect, wanted};
+pub(crate) use peerparty_hook_blaze::{NS, handle, is_host, redirect, wanted};
 
 #[cfg(test)]
-pub use peerparty_hook_blaze::{frame, qos, tdf};
+pub(crate) use peerparty_hook_blaze::{frame, qos, tdf};
 
 crate::sdk_shim::https_dns_service! {
     name: "blaze",

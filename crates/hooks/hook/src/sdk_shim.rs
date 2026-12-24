@@ -1,7 +1,7 @@
 //! Declarative glue for thin HTTP/DNS/WebSocket SDK adapter modules.
 
-/// Defines `pub static HTTPS` and `pub static DNS` (plus optional WebSocket upgrade
-/// handlers and optional `pub static SCHANNEL`) for a thin SDK adapter shim.
+/// Defines `pub(crate) static HTTPS` and `pub(crate) static DNS` (plus optional WebSocket upgrade
+/// handlers and optional `pub(crate) static SCHANNEL`) for a thin SDK adapter shim.
 macro_rules! https_dns_service {
     (
         name: $name:expr,
@@ -18,7 +18,7 @@ macro_rules! https_dns_service {
         })? $(,)?
     ) => {
         /// Local HTTPS/HTTP service registration for this SDK layer.
-        pub static HTTPS: $crate::https::HttpsService = $crate::https::HttpsService {
+        pub(crate) static HTTPS: $crate::https::HttpsService = $crate::https::HttpsService {
             name: $name,
             cert_names: $cert_names,
             is_host: $is_host,
@@ -29,7 +29,7 @@ macro_rules! https_dns_service {
         };
 
         /// DNS redirection registration for this SDK layer.
-        pub static DNS: $crate::net::dns::DnsService = $crate::net::dns::DnsService {
+        pub(crate) static DNS: $crate::net::dns::DnsService = $crate::net::dns::DnsService {
             layer: $name,
             is_host: $is_host,
             redirect: $redirect,
@@ -37,7 +37,7 @@ macro_rules! https_dns_service {
 
         $(
             /// Windows SChannel TLS registration for this SDK layer.
-            pub static SCHANNEL: $crate::https::SchannelService = $crate::https::SchannelService {
+            pub(crate) static SCHANNEL: $crate::https::SchannelService = $crate::https::SchannelService {
                 name: $name,
                 active_or_wanted: $active_or_wanted,
                 is_active_host: $is_active_host,

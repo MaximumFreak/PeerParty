@@ -1,7 +1,7 @@
-pub use peerparty_hook_demonware::{active, auth, is_host, mm, schannel, storage};
+pub(crate) use peerparty_hook_demonware::{active, auth, is_host, mm, schannel, storage};
 
 #[cfg(test)]
-pub use peerparty_hook_demonware::{crypto, lobby, set_active, stun};
+pub(crate) use peerparty_hook_demonware::{crypto, lobby, set_active, stun};
 
 crate::sdk_shim::https_dns_service! {
     name: "demonware",
@@ -20,7 +20,7 @@ pub(crate) fn handle(req: &crate::https::Request) -> (u16, String) {
     peerparty_hook_demonware::auth::handle(req)
 }
 
-pub fn register_host() {
+pub(crate) fn register_host() {
     crate::register_host_services();
 }
 

@@ -1,4 +1,4 @@
-pub use peerparty_hook_hydra::{MATCH_NS, PARTY_NS, handle, redirect, wanted};
+pub(crate) use peerparty_hook_hydra::{MATCH_NS, PARTY_NS, handle, redirect, wanted};
 
 crate::sdk_shim::https_dns_service! {
     name: "hydra",

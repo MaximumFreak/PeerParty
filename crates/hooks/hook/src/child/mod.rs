@@ -40,7 +40,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use console::note_own_console;
-pub use handover::claim_later;
-pub use hook::attach_kernelbase;
-pub use state::{enabled, is_helper, sdk_loaded, sdk_seen, starter_pending, was_followed};
+pub(crate) use console::note_own_console;
+pub(crate) use handover::claim_later;
+pub(crate) use hook::attach_kernelbase;
+pub(crate) use state::{enabled, is_helper, sdk_loaded, sdk_seen, starter_pending, was_followed};

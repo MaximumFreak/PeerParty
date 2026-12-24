@@ -17,7 +17,7 @@ fn module(name: &str) -> Option<windows_sys::Win32::Foundation::HMODULE> {
 type GetResult = unsafe extern "system" fn(usize, *mut Overlapped, *mut u32, i32) -> i32;
 type GetResultEx = unsafe extern "system" fn(usize, *mut Overlapped, *mut u32, u32, i32) -> i32;
 
-pub use crate::sys::win::Overlapped;
+pub(crate) use crate::sys::win::Overlapped;
 
 struct OverlappedHooks {
     result: DetourSlot<GetResult>,
@@ -37,7 +37,7 @@ static HOOKS: OverlappedHooks = OverlappedHooks::new();
 
 /// Hooks `GetOverlappedResult` and `GetOverlappedResultEx` in `kernelbase.dll` once.
 /// Returns the number of entry points newly hooked.
-pub fn install() -> usize {
+pub(crate) fn install() -> usize {
     let Some(kb) = module("kernelbase.dll") else {
         return 0;
     };

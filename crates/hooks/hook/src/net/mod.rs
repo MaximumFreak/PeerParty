@@ -461,7 +461,7 @@ pub fn lan() -> Option<&'static Lan> {
                         .cloned()
                         .collect(),
                 );
-                let _ = std::thread::Builder::new()
+                if let Err(err) = std::thread::Builder::new()
                     .name("peerparty-ws2-check".into())
                     .spawn(|| {
                         let mut gap_logged = false;
@@ -484,7 +484,10 @@ pub fn lan() -> Option<&'static Lan> {
                                 gap_logged = true;
                             }
                         }
-                    });
+                    })
+                {
+                    log!("net: failed to spawn peerparty-ws2-check thread: {err}");
+                }
                 Some(l)
             }
             Err(e) => {

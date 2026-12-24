@@ -1,7 +1,7 @@
-pub use peerparty_hook_shift::{active, is_host, session};
+pub(crate) use peerparty_hook_shift::{active, is_host, session};
 
 #[cfg(test)]
-pub use peerparty_hook_shift::{discovery, handle, subdomain_of, trace, whisper, xmpp};
+pub(crate) use peerparty_hook_shift::{discovery, handle, subdomain_of, trace, whisper, xmpp};
 
 crate::sdk_shim::https_dns_service! {
     name: "shift",

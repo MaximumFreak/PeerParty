@@ -123,12 +123,15 @@ pub fn connected() -> bool {
 pub fn start() {
     let Some(spec) = endpoint_var() else { return };
     STATE.start.call_once(|| {
-        let _ = std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("peerparty-ipc".into())
             .spawn(move || {
                 crate::log::enable_async();
                 run(&spec);
-            });
+            })
+        {
+            crate::log!("ipc: failed to spawn peerparty-ipc thread: {err}");
+        }
     });
 }
 
@@ -607,7 +610,7 @@ fn set_internet(value: &str) {
         return;
     };
     peerparty_core::choose_internet(on);
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("peerparty-internet".into())
         .spawn(move || {
             if lan.set_internet(on) {
@@ -616,7 +619,10 @@ fn set_internet(value: &str) {
                     if on { "on" } else { "off" }
                 );
             }
-        });
+        })
+    {
+        log!("ipc: failed to spawn peerparty-internet thread: {err}");
+    }
 }
 
 #[path = "ipc_state.rs"]

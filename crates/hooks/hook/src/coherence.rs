@@ -1,4 +1,4 @@
-pub use peerparty_hook_coherence::{LOBBY_NS, ROOM_NS, WORLD_NS, handle, redirect, wanted};
+pub(crate) use peerparty_hook_coherence::{LOBBY_NS, ROOM_NS, WORLD_NS, handle, redirect, wanted};
 
 crate::sdk_shim::https_dns_service! {
     name: "coherence",

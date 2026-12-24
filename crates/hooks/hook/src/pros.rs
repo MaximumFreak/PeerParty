@@ -1,4 +1,4 @@
-pub use peerparty_hook_pros::{PARTY_NS, SESSION_NS, active, handle, redirect, wanted};
+pub(crate) use peerparty_hook_pros::{PARTY_NS, SESSION_NS, active, handle, redirect, wanted};
 
 crate::sdk_shim::https_dns_service! {
     name: "pros",

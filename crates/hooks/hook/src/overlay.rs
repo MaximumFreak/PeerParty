@@ -138,9 +138,12 @@ pub fn pads_held_back() -> bool {
         );
         // Not in tests: it would reset the input counters other tests read, out of turn.
         #[cfg(not(test))]
-        let _ = std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("peerparty-hold".into())
-            .spawn(crate::input::hidden);
+            .spawn(crate::input::hidden)
+        {
+            crate::log!("overlay: failed to spawn peerparty-hold thread: {err}");
+        }
     }
     false
 }
