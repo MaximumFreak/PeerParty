@@ -3,7 +3,7 @@
 This directory vendors `retour` 0.3.1 (BSD-2-Clause, see [LICENSE](LICENSE)) via
 `[patch.crates-io]` in the workspace `Cargo.toml`.
 
-PeerParty carries four local fixes over upstream `retour` 0.3.1:
+PeerParty carries five local fixes over upstream `retour` 0.3.1:
 
 1. **Locate the real RIP-relative displacement offset**
    - Files: `src/arch/x86/trampoline/disasm.rs`, `src/arch/x86/trampoline/mod.rs`
@@ -40,6 +40,17 @@ PeerParty carries four local fixes over upstream `retour` 0.3.1:
      `protect::flush_icache` calling `FlushInstructionCache`.
    - This avoids `region::protect_with_handle`, which allocates a `Vec` on the process
      heap and can deadlock when invoked while other threads are suspended.
+
+5. **Drop `region` dependency on Windows**
+   - Files: `Cargo.toml`, `src/error.rs`, `src/arch/detour.rs`, `src/util.rs`,
+     `src/alloc/search.rs`
+   - Moved `region = "3.0.0"` under `[target."cfg(not(windows))".dependencies]` so
+     Windows builds do not pull `region` (or its transitive `bitflags 1.x` and
+     `windows-sys 0.52` edges).
+   - Replaced the remaining Windows uses with direct `kernel32` FFI
+     (`VirtualQuery` and `GetSystemInfo` in `util::win_mem`) and `std::io::Error`
+     for `Error::RegionFailure` on `#[cfg(windows)]`. Non-Windows targets keep
+     `region` unchanged.
 
 ## Toolchain Compatibility Note
 

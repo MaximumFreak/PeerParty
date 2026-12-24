@@ -4758,11 +4758,11 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### glifo 0.3.0, itoa 1.0.18, libc 0.2.191, litrs 1.0.1, proc-macro2 1.0.107, quote 1.0.47 and 12 more
+### glifo 0.3.0, itoa 1.0.18, libc 0.2.192, litrs 1.0.1, proc-macro2 1.0.107, quote 1.0.47 and 12 more
 
 - glifo 0.3.0 (Apache-2.0 OR MIT), https://github.com/linebender/vello
 - itoa 1.0.18 (MIT OR Apache-2.0), https://github.com/dtolnay/itoa
-- libc 0.2.191 (MIT OR Apache-2.0), https://github.com/rust-lang/libc
+- libc 0.2.192 (MIT OR Apache-2.0), https://github.com/rust-lang/libc
 - litrs 1.0.1 (MIT OR Apache-2.0), https://github.com/LukasKalbertodt/litrs
 - proc-macro2 1.0.107 (MIT OR Apache-2.0), https://github.com/dtolnay/proc-macro2
 - quote 1.0.47 (MIT OR Apache-2.0), https://github.com/dtolnay/quote
@@ -5424,9 +5424,9 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-### libc 0.2.191
+### libc 0.2.192
 
-- libc 0.2.191 (MIT OR Apache-2.0), https://github.com/rust-lang/libc
+- libc 0.2.192 (MIT OR Apache-2.0), https://github.com/rust-lang/libc
 
 ```text
 Copyright (c) The Rust Project Developers

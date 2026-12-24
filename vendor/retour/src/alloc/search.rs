@@ -41,6 +41,7 @@ impl FreeRegionIter {
   }
 }
 
+#[cfg(not(windows))]
 impl Iterator for FreeRegionIter {
   type Item = Result<*const ()>;
 
@@ -70,6 +71,47 @@ impl Iterator for FreeRegionIter {
             SearchDirection::After => self.current + page_size,
           };
 
+          return result;
+        },
+      }
+    }
+
+    None
+  }
+}
+
+#[cfg(windows)]
+impl Iterator for FreeRegionIter {
+  type Item = Result<*const ()>;
+
+  /// Returns the closest free region for the current address.
+  fn next(&mut self) -> Option<Self::Item> {
+    use crate::util::win_mem;
+
+    let page_size = win_mem::page_size();
+
+    while self.current > 0 && self.range.contains(&self.current) {
+      match win_mem::query(self.current as *const ()) {
+        Ok(Some(range)) => {
+          self.current = match self.search {
+            SearchDirection::Before => range.start.saturating_sub(page_size),
+            SearchDirection::After => range.end,
+          };
+        },
+        Ok(None) => {
+          let result = Some(Ok(self.current as *const ()));
+          self.current = match self.search {
+            SearchDirection::Before => self.current.saturating_sub(page_size),
+            SearchDirection::After => self.current.saturating_add(page_size),
+          };
+          return result;
+        },
+        Err(error) => {
+          let result = Some(Err(Error::RegionFailure(error)));
+          self.current = match self.search {
+            SearchDirection::Before => self.current.saturating_sub(page_size),
+            SearchDirection::After => self.current.saturating_add(page_size),
+          };
           return result;
         },
       }
