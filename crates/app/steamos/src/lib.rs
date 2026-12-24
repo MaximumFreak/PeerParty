@@ -511,6 +511,14 @@ fn sync_installed_binaries_locked(
         )?;
     }
 
+    if let Some(layer_so_32) = linux_vk_layer::find_layer_so_32(Some(current_exe)) {
+        copy_atomic(
+            &layer_so_32,
+            &install_dir.join(linux_vk_layer::LAYER_SO_32_NAME),
+            true,
+        )?;
+    }
+
     write_version_stamp(install_dir, build_id)?;
     Ok(copied_windows_exe)
 }
