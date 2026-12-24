@@ -633,14 +633,15 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 self.assertFalse(p_fuzz["test_hook"], rel)
                 self.assertFalse(p_fuzz["linux_ci"], rel)
 
-            # deny.toml is supply-chain config and must trigger full CI (not skip).
-            p_deny = wg.compute_ci_plan(
-                g_std,
-                event_name="pull_request",
-                changed_files=["deny.toml"],
-                pr_labels=set(),
-            )
-            self.assertTrue(p_deny["run_all"])
+            # deny.toml and lint/format/nextest configs must trigger full CI (not skip).
+            for rel in ("deny.toml", "clippy.toml", "rustfmt.toml", ".config/nextest.toml"):
+                p_cfg = wg.compute_ci_plan(
+                    g_std,
+                    event_name="pull_request",
+                    changed_files=[rel],
+                    pr_labels=set(),
+                )
+                self.assertTrue(p_cfg["run_all"], rel)
 
     def test_check_tier_direction_live_and_violations(self) -> None:
         g_live = wg.load_workspace()

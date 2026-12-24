@@ -55,6 +55,22 @@ FFI_ALLOWLIST = frozenset({
     ("crates/hooks/hook/src/curl/mod.rs", "cleanup"),
     ("crates/hooks/hook/src/sys/swap.rs", "chained_get_proc"),
     ("crates/hooks/hook_rt/src/sys/hook/mod.rs", "on_enter"),
+    # Non-hook/non-vk OS callbacks (Win32 wndprocs, EnumWindows, hooks, X11 error & signal handlers).
+    ("crates/app/app/src/backend/windows/tree.rs", "each"),
+    ("crates/app/app/src/platform/windows.rs", "each"),
+    ("crates/app/app/src/ui/shell_win/wnd_proc.rs", "wnd_proc"),
+    ("crates/app/display/src/desktop.rs", "each"),
+    ("crates/app/display/src/window.rs", "proc"),
+    ("crates/app/display/src/x11/ffi.rs", "ignore_x11_error"),
+    ("crates/app/host/src/compositor/win/input.rs", "proc"),
+    ("crates/app/input/src/input.rs", "keyboard"),
+    ("crates/app/input/src/input.rs", "mouse_proc"),
+    ("crates/app/input/src/input_hub/raw.rs", "proc"),
+    ("crates/app/rt/src/display.rs", "each"),
+    ("crates/app/rt/src/linux_display/xrandr.rs", "ignore_x11_error"),
+    ("crates/app/rt/src/linux_display/xrandr.rs", "log_x11_io_error"),
+    ("crates/app/rt/src/logging.rs", "handle_fatal_signal"),
+    ("crates/core/core/src/sys/windows.rs", "each"),
 })
 
 ENV_ALLOWLIST = frozenset({"crates/core/protocol/src/env.rs"})

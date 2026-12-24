@@ -31,6 +31,9 @@ FULL_TRIGGER_FILES = (
     "Cargo.lock",
     "rust-toolchain.toml",
     "deny.toml",
+    "clippy.toml",
+    "rustfmt.toml",
+    ".config/nextest.toml",
     "crates/app/app/build.rs",
     "crates/hooks/hook/build.rs",
     ".github/workflows/ci.yml",
@@ -55,7 +58,7 @@ NON_CODE_RE = re.compile(
     r"[^/]+\.md$|(?:crates/[^/]+/)?[^/]+/AGENTS\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$)"
 )
 FULL_TRIGGER_RE = re.compile(
-    r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|deny\.toml$|\.cargo/|"
+    r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|deny\.toml$|clippy\.toml$|rustfmt\.toml$|\.config/nextest\.toml$|\.cargo/|"
     r"crates/(?:app/app|hooks/hook)/build\.rs$|crates/app/app/build_support/|"
     r"\.github/(actions/|workflows/ci\.yml$)|tools/|vendor/)"
 )

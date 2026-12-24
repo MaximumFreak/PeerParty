@@ -190,6 +190,136 @@ class NewSdkTests(unittest.TestCase):
             self.assertIn("crates/hooks/hook_acme_json/Cargo.toml", payload["created_files"])
             self.assertIn("### Acme Json (`hook_acme_json/`)", payload["checklist"])
 
+    def _make_wiring_repo(self, root: pathlib.Path) -> None:
+        (root / "Cargo.toml").write_text(
+            '[workspace]\nmembers = ["crates/hooks/hook_alpha", "crates/hooks/hook_omega", "crates/core/base"]\n',
+            encoding="utf-8",
+        )
+        hook_cargo = root / "crates" / "hooks" / "hook" / "Cargo.toml"
+        hook_cargo.parent.mkdir(parents=True)
+        hook_cargo.write_text(
+            "[dependencies]\n"
+            'peerparty_hook_alpha = { path = "../hook_alpha" }\n'
+            'peerparty_hook_omega = { path = "../hook_omega" }\n',
+            encoding="utf-8",
+        )
+        hook_lib = root / "crates" / "hooks" / "hook" / "src" / "lib.rs"
+        hook_lib.parent.mkdir(parents=True)
+        hook_lib.write_text(
+            "// The SDK layers.\n"
+            "mod alpha;\n"
+            "mod omega;\n\n"
+            "fn end() {}\n",
+            encoding="utf-8",
+        )
+        env_rs = root / "crates" / "core" / "protocol" / "src" / "env.rs"
+        env_rs.parent.mkdir(parents=True)
+        env_rs.write_text(
+            'pub const MODE_PREFIX: &str = "PEERPARTY_MODE_";\n'
+            '/// Mode override for Alpha.\n'
+            'pub const MODE_ALPHA: &str = "PEERPARTY_MODE_ALPHA";\n'
+            '/// Mode override for Steam player ID handling.\n'
+            'pub const MODE_STEAMID: &str = "PEERPARTY_MODE_STEAMID";\n',
+            encoding="utf-8",
+        )
+        catalog_rs = root / "crates" / "core" / "protocol" / "src" / "catalog.rs"
+        catalog_rs.write_text(
+            "pub const SDKS: &[SdkEntry] = &[\n"
+            "    // Whether the game gets a SteamID of its own\n"
+            "    SdkEntry { ..sdk(\"steamid\", \"Steam ID\", env::MODE_STEAMID, AutoProbe::None) },\n"
+            "];\n"
+            "pub const LAYERS: &[LayerEntry] = &[\n"
+            "    // The game's own SteamID for this PC\n"
+            '    LayerEntry { on_game_page: false, ..service("steamown", false) },\n'
+            "];\n",
+            encoding="utf-8",
+        )
+
+    def test_wire_dry_run_does_not_modify_existing_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._make_wiring_repo(root)
+            orig_cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = new_sdk.main(
+                    [
+                        "--name",
+                        "beta",
+                        "--display",
+                        "Beta SDK",
+                        "--root",
+                        str(root),
+                        "--wire",
+                        "--dry-run",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), orig_cargo)
+            out = buf.getvalue()
+            self.assertIn("Would wire: Cargo.toml", out)
+            self.assertIn("Would wire: crates/hooks/hook/Cargo.toml", out)
+            self.assertIn("Would wire: crates/hooks/hook/src/lib.rs", out)
+            self.assertIn("Would wire: crates/core/protocol/src/env.rs", out)
+            self.assertIn("Would wire: crates/core/protocol/src/catalog.rs", out)
+            self.assertIn("Remaining domain-specific steps", out)
+            self.assertIn("docs/env-vars.md", out)
+
+    def test_wire_applies_edits_and_is_idempotent(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._make_wiring_repo(root)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = new_sdk.main(
+                    [
+                        "--name",
+                        "beta",
+                        "--display",
+                        "Beta SDK",
+                        "--root",
+                        str(root),
+                        "--wire",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(
+                payload["wired_files"],
+                [
+                    "Cargo.toml",
+                    "crates/hooks/hook/Cargo.toml",
+                    "crates/hooks/hook/src/lib.rs",
+                    "crates/core/protocol/src/env.rs",
+                    "crates/core/protocol/src/catalog.rs",
+                ],
+            )
+            self.assertEqual(
+                (root / "Cargo.toml").read_text(encoding="utf-8"),
+                '[workspace]\nmembers = ["crates/hooks/hook_alpha", "crates/hooks/hook_beta", "crates/hooks/hook_omega", "crates/core/base"]\n',
+            )
+            self.assertIn(
+                'peerparty_hook_beta = { path = "../hook_beta" }',
+                (root / "crates/hooks/hook/Cargo.toml").read_text(encoding="utf-8"),
+            )
+            self.assertIn(
+                "mod alpha;\nmod beta;\nmod omega;",
+                (root / "crates/hooks/hook/src/lib.rs").read_text(encoding="utf-8"),
+            )
+            self.assertIn(
+                'pub const MODE_BETA: &str = "PEERPARTY_MODE_BETA";',
+                (root / "crates/core/protocol/src/env.rs").read_text(encoding="utf-8"),
+            )
+            cat_text = (root / "crates/core/protocol/src/catalog.rs").read_text(encoding="utf-8")
+            self.assertIn('layer: Some("beta")', cat_text)
+            self.assertIn('..service("beta", true)', cat_text)
+
+            # Re-running wire_workspace is a no-op.
+            self.assertEqual(new_sdk.wire_workspace(root, "beta", "Beta SDK"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
