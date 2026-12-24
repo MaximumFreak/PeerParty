@@ -10,18 +10,26 @@
 /// An area on screen, in pixels (right and bottom exclusive).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
+    /// Left edge X coordinate in pixels.
     pub left: i32,
+    /// Top edge Y coordinate in pixels.
     pub top: i32,
+    /// Exclusive right edge X coordinate in pixels.
     pub right: i32,
+    /// Exclusive bottom edge Y coordinate in pixels.
     pub bottom: i32,
 }
 
 /// Who has the foreground: a process, whether its window is a console's or a standard
 /// Win32 dialog box (`#32770`), or nothing (`none`: a Windows prompt has the screen).
 pub struct Foreground {
+    /// Process ID owning the foreground window, or `0` if none.
     pub pid: u32,
+    /// Whether no window currently holds foreground focus.
     pub none: bool,
+    /// Whether the foreground window is a console or terminal host.
     pub console: bool,
+    /// Whether the foreground window is a standard Win32 dialog box.
     pub dialog: bool,
 }
 
@@ -135,6 +143,7 @@ mod win {
         state as u16 & 0x8000 != 0
     }
 
+    /// Returns information about the process currently owning the foreground window.
     pub fn foreground() -> Foreground {
         let mut pid = 0u32;
         // SAFETY: `GetForegroundWindow` takes no arguments and may return null.
@@ -149,8 +158,7 @@ mod win {
         }
     }
 
-    /// The process whose window is in front is `pid`.
-    /// Whether `hwnd` is still a window.
+    /// Whether `hwnd` is still a valid window.
     pub fn window_alive(hwnd: u64) -> bool {
         if hwnd == 0 {
             return false;
@@ -159,6 +167,7 @@ mod win {
         unsafe { IsWindow(hwnd as usize as HWND) != 0 }
     }
 
+    /// Returns `true` if the foreground window belongs to process `pid`.
     pub fn in_front(pid: u32) -> bool {
         if pid == 0 {
             return false;
@@ -309,6 +318,7 @@ mod win {
     pub struct GameWindow(HWND);
 
     impl GameWindow {
+        /// Returns an empty handle representing no window.
         pub fn none() -> GameWindow {
             GameWindow(std::ptr::null_mut())
         }
@@ -454,6 +464,7 @@ mod unix {
     /// Under Gamescope nothing shows over the game but what it draws itself.
     pub const DRAWS_OVER_GAMES: bool = false;
 
+    /// No-op on Unix; DPI scaling is handled by the compositor backend.
     pub fn dpi_aware() {}
 
     /// Waits up to `ms` for the game to end or fresh gamepad input to arrive. True once
@@ -496,6 +507,7 @@ mod unix {
         crate::unix::input::key_down(vk)
     }
 
+    /// Returns a placeholder [`Foreground`] on Unix (no Win32 foreground window).
     pub fn foreground() -> Foreground {
         Foreground {
             pid: 0,
@@ -505,16 +517,17 @@ mod unix {
         }
     }
 
-    /// The game has the screen.
     /// Off Windows there are no window handles to outlive.
     pub fn window_alive(_hwnd: u64) -> bool {
         true
     }
 
+    /// Returns whether the PeerParty compositor window currently holds focus on Unix.
     pub fn in_front(_pid: u32) -> bool {
         crate::x11::peer_focused()
     }
 
+    /// Always `false` on Unix; exclusive fullscreen probing is Windows-only.
     pub fn exclusive_fullscreen() -> bool {
         false
     }
@@ -535,18 +548,22 @@ mod unix {
     pub struct GameWindow(Option<Rect>);
 
     impl GameWindow {
+        /// Returns an empty handle representing no window.
         pub fn none() -> GameWindow {
             GameWindow(None)
         }
 
+        /// Returns whether this handle holds a screen rectangle.
         pub fn alive(&self) -> bool {
             self.0.is_some()
         }
 
+        /// Always `0` on Unix where there are no Win32 HWNDs.
         pub fn hwnd(&self) -> u64 {
             0
         }
 
+        /// Returns a [`GameWindow`] covering the primary screen.
         pub fn find(_pid: u32) -> GameWindow {
             let (w, h) = screen();
             GameWindow(Some(Rect {
@@ -557,6 +574,7 @@ mod unix {
             }))
         }
 
+        /// Returns the screen rectangle represented by this handle.
         pub fn rect(&self) -> Option<Rect> {
             self.0
         }

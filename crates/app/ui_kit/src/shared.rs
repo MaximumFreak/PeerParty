@@ -156,22 +156,27 @@ pub struct EdgeLatch {
 }
 
 impl EdgeLatch {
+    /// Creates a new latch with initial pressed state `down`.
     pub const fn new(down: bool) -> Self {
         Self { down }
     }
 
+    /// Creates a latch pre-armed as already pressed so the next `true` poll does not rise.
     pub const fn latched() -> Self {
         Self { down: true }
     }
 
+    /// Returns whether the input is currently recorded as down.
     pub const fn is_down(&self) -> bool {
         self.down
     }
 
+    /// Overwrites the tracked pressed state directly.
     pub fn set(&mut self, down: bool) {
         self.down = down;
     }
 
+    /// Marks the input as held down so a fresh release is required before the next edge.
     pub fn latch(&mut self) {
         self.down = true;
     }
@@ -202,34 +207,42 @@ impl<const N: usize> Default for KeyEdges<N> {
 }
 
 impl<const N: usize> KeyEdges<N> {
+    /// Creates a latch array with every slot initialized to `initial`.
     pub const fn new(initial: bool) -> Self {
         Self { down: [initial; N] }
     }
 
+    /// Creates a latch array with every slot pre-latched as pressed.
     pub const fn latched() -> Self {
         Self::new(true)
     }
 
+    /// Wraps an explicit array of per-slot pressed states.
     pub const fn from_array(down: [bool; N]) -> Self {
         Self { down }
     }
 
+    /// Returns the underlying per-slot pressed states.
     pub const fn as_array(&self) -> &[bool; N] {
         &self.down
     }
 
+    /// Sets every slot to `down`.
     pub fn set_all(&mut self, down: bool) {
         self.down = [down; N];
     }
 
+    /// Pre-latches every slot as pressed.
     pub fn latch_all(&mut self) {
         self.down = [true; N];
     }
 
+    /// Replaces all slot states from `down`.
     pub fn set_from(&mut self, down: [bool; N]) {
         self.down = down;
     }
 
+    /// Pre-latches slot `index` as pressed.
     pub fn latch(&mut self, index: usize) {
         self.down[index] = true;
     }
@@ -257,6 +270,7 @@ impl Default for RepeatTimer {
 }
 
 impl RepeatTimer {
+    /// Creates a repeat timer with the given initial delay and subsequent repeat period.
     pub fn with_cadence(initial: Duration, period: Duration) -> Self {
         Self {
             held: None,
@@ -265,6 +279,7 @@ impl RepeatTimer {
         }
     }
 
+    /// Clears the currently tracked held direction and repeat schedule.
     pub fn reset(&mut self) {
         self.held = None;
     }
@@ -290,8 +305,11 @@ impl RepeatTimer {
 /// Outcome of one frame of a controller hold-to-confirm destructive guardrail.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum HoldStep {
+    /// No active hold ramp is progressing.
     Idle,
+    /// The hold is actively ramping, optionally emitting a haptic pulse this frame.
     Holding(Option<pad::Haptic>),
+    /// The hold completed this frame (fires once until released).
     Completed,
 }
 
@@ -339,13 +357,17 @@ pub struct HoldConfirm {
 }
 
 impl HoldConfirm {
+    /// Total duration (in seconds) the button must be held to confirm.
     pub const DURATION_SECS: f32 = 0.55;
+    /// Duration (in seconds) of the retract animation after an early release.
     pub const DECAY_SECS: f32 = 0.16;
 
+    /// Resets the hold state back to idle.
     pub fn reset(&mut self) {
         self.state = HoldState::Idle;
     }
 
+    /// Returns the normalized progress (`0.0..=1.0`) of the current hold or decay ramp.
     pub fn progress(&self, now: Instant) -> f32 {
         self.progress_with_effects(now, theme::effects())
     }

@@ -12,22 +12,33 @@ use crate::pad::DevicePin;
 /// A physical device on the Input Stage dock that can be assigned to any instance.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StageDevice {
+    /// A physical keyboard device.
     Keyboard {
+        /// Stable Raw Input / evdev device key.
         key: u64,
+        /// Human-readable device label.
         label: String,
     },
+    /// A physical mouse device.
     Mouse {
+        /// Stable Raw Input / evdev device key.
         key: u64,
+        /// Human-readable device label.
         label: String,
     },
+    /// A physical game controller device.
     Pad {
+        /// Pin identifying this controller across reconnections.
         pin: DevicePin,
+        /// Serialized token key used for persisted name overrides.
         token: String,
+        /// Human-readable device label.
         label: String,
     },
 }
 
 impl StageDevice {
+    /// Returns the `(persisted_key, display_label)` pair for naming overrides.
     pub fn name_entry(&self) -> (String, String) {
         match self {
             StageDevice::Keyboard { key, label } => (format!("kb:{key:016x}"), label.clone()),
@@ -236,6 +247,7 @@ pub fn apply_preset_pads_only(count: usize) -> Vec<InstanceInputs> {
         .collect()
 }
 
+/// Returns `true` when active (non-watch-only) profiles route multiple distinct mice.
 pub fn multi_mouse_in(profiles: &[InstanceInputs]) -> bool {
     let mut mice = Vec::new();
     let mut has_shared = false;

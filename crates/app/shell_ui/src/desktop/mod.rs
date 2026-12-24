@@ -61,13 +61,16 @@ use peerparty_rt::t;
 /// Default non-maximized window size in logical points (fits comfortably at 1280x800).
 pub const DEFAULT_WINDOW_SIZE: [f32; 2] = [1080.0, 700.0];
 
+/// Minimum window size in logical points.
 pub const MIN_WINDOW_SIZE: [f32; 2] = [900.0, 560.0];
 
+/// Returns the finite physical width in pixels if at least 320 px.
 pub fn couch_physical_width(logical_w: f32, pixels_per_point: f32) -> Option<f32> {
     let phys = logical_w * pixels_per_point;
     (phys.is_finite() && phys >= 320.0).then_some(phys)
 }
 
+/// Returns the finite physical `(width, height)` in pixels if at least 320x240 px.
 pub fn couch_physical_size(logical: egui::Rect, pixels_per_point: f32) -> Option<(f32, f32)> {
     let w = couch_physical_width(logical.width(), pixels_per_point)?;
     let h = logical.height() * pixels_per_point;
@@ -76,6 +79,7 @@ pub fn couch_physical_size(logical: egui::Rect, pixels_per_point: f32) -> Option
 
 pub use peerparty_rt::shell_state::couch_target_ppp;
 
+/// Computes the clamped egui zoom factor needed to achieve `target_ppp` over `native_ppp`.
 pub fn couch_zoom_for_native(target_ppp: f32, native_ppp: f32) -> f32 {
     let native = if native_ppp.is_finite() && native_ppp > 0.05 {
         native_ppp
@@ -92,9 +96,12 @@ pub fn couch_zoom_for_native(target_ppp: f32, native_ppp: f32) -> f32 {
 /// out-of-process CLI sessions lazily construct [`DesktopSlot::Owned`] on demand.
 #[derive(Default)]
 pub enum DesktopSlot {
+    /// No desktop state attached yet.
     #[default]
     Empty,
+    /// Exclusively owned desktop state.
     Owned(Box<DesktopState>),
+    /// Shared desktop state borrowed across an in-process session.
     Shared(Arc<Mutex<Option<Box<DesktopState>>>>),
 }
 
@@ -148,6 +155,7 @@ impl DesktopSlot {
     }
 }
 
+/// Unified desktop and embedded launcher state.
 pub struct DesktopState {
     pub(crate) ctx: egui::Context,
     pub(crate) backend: Arc<dyn AppBackend>,
@@ -245,6 +253,7 @@ impl DesktopState {
         }
     }
 
+    /// Creates a new desktop launcher state with initial library scanning enabled.
     pub fn new(ctx: egui::Context, settings: Settings, backend: Arc<dyn AppBackend>) -> Self {
         Self::with(ctx, settings, true, backend)
     }
@@ -326,10 +335,12 @@ impl DesktopState {
         self.icons.icons.clear();
     }
 
+    /// Shows a brief status notification using the launcher snackbar.
     pub fn say_public(&mut self, msg: impl Into<String>, ok: bool) {
         self.say(msg, ok);
     }
 
+    /// Updates couch-mode scaling state and enables controller navigation when active.
     pub fn set_couch_mode(&mut self, couch: bool, w: u32, h: u32, native_milli: u32, zoom: f32) {
         #[cfg(not(windows))]
         {
@@ -347,14 +358,17 @@ impl DesktopState {
         }
     }
 
+    /// Returns `true` if an embedded modal (Input Stage or game switch) is open.
     pub fn has_embedded_modal(&self) -> bool {
         self.modals.input_stage.is_some() || self.modals.pending_switch_game.is_some()
     }
 
+    /// Returns `true` if the Input Stage modal is currently open.
     pub fn has_input_stage_open(&self) -> bool {
         self.modals.input_stage.is_some()
     }
 
+    /// Returns `true` if the open Input Stage modal permits right-stick scrolling.
     pub fn input_stage_allows_scroll(&self) -> bool {
         self.modals
             .input_stage
@@ -362,16 +376,19 @@ impl DesktopState {
             .is_some_and(|s| !s.wizard_active())
     }
 
+    /// Returns `true` if any launcher modal (including welcome) is open.
     #[cfg(windows)]
     pub fn has_modal(&self) -> bool {
         self.modals.welcome.is_some() || self.has_embedded_modal()
     }
 
+    /// Returns the draggable title-bar rectangle for custom window chrome.
     #[cfg(windows)]
     pub fn titlebar_drag_rect(&self) -> Option<Rect> {
         self.window.titlebar_drag_rect
     }
 
+    /// Steps/dismisses the active embedded modal and returns `true` if handled.
     pub fn dismiss_embedded_modal(&mut self) -> bool {
         if let Some(stage) = self.modals.input_stage.as_mut() {
             if !stage.is_closing() && stage.dismiss_step() {
@@ -387,20 +404,24 @@ impl DesktopState {
         self.modals.pending_switch_game.take().is_some()
     }
 
+    /// Requests focus on the library search input on the next frame.
     pub fn focus_library_search(&mut self) {
         self.lib.focus_search = true;
     }
 
+    /// Triggers a library rescan when embedded if one is not already running.
     pub fn rescan_embedded(&mut self) {
         if !self.lib.scanning {
             self.rescan();
         }
     }
 
+    /// Clears cached icon/artwork GPU textures.
     pub fn clear_cached_textures(&mut self) {
         self.icons.icons.clear();
     }
 
+    /// Advances background polling for embedded mode and returns `true` if UI state changed.
     pub fn step_embedded(&mut self, ctx: &egui::Context) -> bool {
         let before_entries = self.lib.entries.len();
         let before_scanning = self.lib.scanning;
@@ -449,15 +470,18 @@ impl DesktopState {
             || self.nav.binding_input.is_some()
     }
 
+    /// Returns the number of games discovered in the library.
     pub fn library_count(&self) -> usize {
         self.lib.entries.len()
     }
 
+    /// Returns the configured overlay scale factor.
     #[cfg(windows)]
     pub fn overlay_scale(&self) -> f32 {
         self.settings.prefs.overlay_scale
     }
 
+    /// Updates local preferences from the session host snapshot.
     pub fn sync_prefs_from_host(&mut self, prefs: &Prefs) {
         if self.settings.prefs != *prefs {
             self.settings.prefs = prefs.clone();
@@ -466,6 +490,7 @@ impl DesktopState {
         }
     }
 
+    /// Queues an in-process game switch request from the embedded Library.
     #[cfg(windows)]
     pub fn queue_inprocess_switch(&mut self, req: SwitchGameRequest) {
         self.lib.selected = Some(req.key.clone());
@@ -476,62 +501,74 @@ impl DesktopState {
         }
     }
 
+    /// Renders embedded Play Together sections and returns `(before, after)` if preferences changed.
     pub fn draw_together_embedded_sections(&mut self, ui: &mut egui::Ui) -> Option<(Prefs, Prefs)> {
         let before = self.settings.prefs.clone();
         self.together_embedded_sections(ui);
         (self.settings.prefs != before).then(|| (before, self.settings.prefs.clone()))
     }
 
+    /// Consumes any pending snackbar notification produced while embedded.
     pub fn take_embedded_snack(&mut self) -> Option<(String, SnackTone)> {
         self.modals.snack.take().map(|s| (s.text, s.tone))
     }
 
+    /// Updates the right-stick vertical scroll velocity for embedded views.
     pub fn set_embedded_pad_scroll(&mut self, vel: f32) {
         self.nav.pad_scroll_y = vel;
     }
 
+    /// Updates whether controller navigation mode is active for embedded views.
     pub fn set_embedded_pad_mode(&mut self, pad_mode: bool) {
         self.nav.pad_mode = pad_mode;
         widgets::set_pad_mode(&self.ctx, pad_mode);
     }
 
+    /// Renders the embedded Settings panel and returns `(before, after)` if preferences changed.
     pub fn draw_settings_embedded(&mut self, ui: &mut egui::Ui) -> Option<(Prefs, Prefs)> {
         let before = self.settings.prefs.clone();
         self.settings_page(ui);
         (self.settings.prefs != before).then(|| (before, self.settings.prefs.clone()))
     }
 
+    /// Requests focus on the first control in the embedded panel on the next frame.
     pub fn request_embedded_focus(&mut self) {
         self.nav.focus_first = true;
     }
 
+    /// Enables in-process split-screen launches on Windows.
     #[cfg(windows)]
     pub fn enable_inprocess_split(&mut self) {
         self.shell.inprocess_split_enabled = true;
     }
 
+    /// Updates custom chrome and maximized flags for the desktop window.
     #[cfg(windows)]
     pub fn set_window_chrome(&mut self, custom_chrome: bool, maximized: bool) {
         self.window.custom_chrome = custom_chrome;
         self.window.maximized = maximized;
     }
 
+    /// Rebinds the desktop state to a recreated `egui::Context` and clears GPU texture caches.
     #[cfg(windows)]
     pub fn reset_gpu_context(&mut self, ctx: egui::Context) {
         self.ctx = ctx;
         self.icons.icons.clear();
     }
 
+    /// Returns `true` if an in-process split-screen launch is queued.
     #[cfg(windows)]
     pub fn has_pending_inprocess_split(&self) -> bool {
         self.shell.pending_inprocess_split.is_some()
     }
 
+    /// Takes the queued in-process split-screen launch request, if any.
     #[cfg(windows)]
     pub fn take_inprocess_split(&mut self) -> Option<(String, String, Vec<String>, u8)> {
         self.shell.pending_inprocess_split.take()
     }
 
+    /// Records the outcome of a finished in-process split-screen session and triggers diagnostics.
     #[cfg(windows)]
     pub fn on_inprocess_split_ended(
         &mut self,
@@ -584,6 +621,7 @@ impl DesktopState {
         }
     }
 
+    /// Persists the provided window placement if it differs from the saved value.
     #[cfg(windows)]
     pub fn save_window_place(&mut self, place: Option<store::WindowPlace>) {
         let Some(place) = place else { return };

@@ -37,30 +37,46 @@ pub(crate) fn publish_state(state: &peerparty_base::sync::Mutex<State>, next: St
 /// `struct input_event`: `timeval` (two `c_long` words), then type (u16), code (u16), value (i32).
 #[cfg(unix)]
 pub const EVENT_SIZE: usize = std::mem::size_of::<libc::input_event>();
+/// Size in bytes of a Linux `struct input_event` on 64-bit targets.
 #[cfg(not(unix))]
 pub const EVENT_SIZE: usize = 24;
 
+/// Synchronization event type (`EV_SYN`).
 pub const EV_SYN: u16 = 0x00;
+/// Key/button event type (`EV_KEY`).
 pub const EV_KEY: u16 = 0x01;
+/// Absolute axis event type (`EV_ABS`).
 pub const EV_ABS: u16 = 0x03;
+/// Force-feedback event type (`EV_FF`).
 #[cfg(any(target_os = "linux", test))]
 pub const EV_FF: u16 = 0x15;
+/// Force-feedback rumble effect type (`FF_RUMBLE`).
 #[cfg(any(target_os = "linux", test))]
 pub const FF_RUMBLE: u16 = 0x50;
+/// Packet delimiter synchronization code (`SYN_REPORT`).
 pub const SYN_REPORT: u16 = 0;
+/// Ring-buffer overflow synchronization code (`SYN_DROPPED`).
 pub const SYN_DROPPED: u16 = 3;
 
+/// Left stick horizontal axis (`ABS_X`).
 pub const ABS_X: u16 = 0x00;
+/// Left stick vertical axis (`ABS_Y`).
 pub const ABS_Y: u16 = 0x01;
 /// The kernel's gamepad layout: Z / Rz the triggers, Rx / Ry the right stick.
 pub const ABS_Z: u16 = 0x02;
+/// Right stick horizontal axis (`ABS_RX`).
 pub const ABS_RX: u16 = 0x03;
+/// Right stick vertical axis (`ABS_RY`).
 pub const ABS_RY: u16 = 0x04;
+/// Right trigger axis (`ABS_RZ`).
 pub const ABS_RZ: u16 = 0x05;
 /// Digital triggers, on pads without trigger axes.
 pub const BTN_TL2: u16 = 0x138;
+/// Digital right trigger button (`BTN_TR2`).
 pub const BTN_TR2: u16 = 0x139;
+/// D-pad hat horizontal axis (`ABS_HAT0X`).
 pub const ABS_HAT0X: u16 = 0x10;
+/// D-pad hat vertical axis (`ABS_HAT0Y`).
 pub const ABS_HAT0Y: u16 = 0x11;
 
 /// Returns cumulative system suspend time in seconds (`CLOCK_BOOTTIME - CLOCK_MONOTONIC`)
@@ -92,8 +108,11 @@ pub const BTN_SOUTH: u16 = 0x130;
 /// One `input_event`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Event {
+    /// Event type (`EV_SYN`, `EV_KEY`, `EV_ABS`, etc.).
     pub kind: u16,
+    /// Event code within `kind`.
     pub code: u16,
+    /// Event payload value.
     pub value: i32,
 }
 
@@ -319,7 +338,9 @@ pub fn uses_xbox_labels(bus: u16, vid: u16, product: &str) -> bool {
 /// An absolute axis's range (`EVIOCGABS`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AbsRange {
+    /// Minimum reported axis value.
     pub min: i32,
+    /// Maximum reported axis value.
     pub max: i32,
 }
 
@@ -339,11 +360,17 @@ impl AbsRange {
 /// sticks and 8-bit triggers, the common ones).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Ranges {
+    /// Left stick horizontal axis range (`ABS_X`).
     pub x: AbsRange,
+    /// Left stick vertical axis range (`ABS_Y`).
     pub y: AbsRange,
+    /// Right stick horizontal axis range (`ABS_RX`).
     pub rx: AbsRange,
+    /// Right stick vertical axis range (`ABS_RY`).
     pub ry: AbsRange,
+    /// Left trigger axis range (`ABS_Z`).
     pub z: AbsRange,
+    /// Right trigger axis range (`ABS_RZ`).
     pub rz: AbsRange,
 }
 
@@ -376,6 +403,7 @@ impl AbsRange {
 /// closes the packet, which hands out the whole state.
 #[derive(Clone, Debug, Default)]
 pub struct Translate {
+    /// Axis ranges queried from the device via `EVIOCGABS`.
     pub ranges: Ranges,
     /// True for `xpad` / `xpadneo` / Steam Input virtual Xbox 360 pads where `0x133`
     /// (`BTN_X`) is physical `WEST` and `0x134` (`BTN_Y`) is physical `NORTH`.
@@ -394,6 +422,7 @@ pub struct Translate {
 }
 
 impl Translate {
+    /// Creates a translator using kernel positional button mapping.
     #[cfg(test)]
     pub fn new(ranges: Ranges) -> Translate {
         Translate {
@@ -402,6 +431,7 @@ impl Translate {
         }
     }
 
+    /// Creates a translator with explicit Xbox-label vs. positional face-button mapping.
     pub fn with_xbox_labels(ranges: Ranges, xbox_labels: bool) -> Translate {
         Translate {
             ranges,
@@ -483,6 +513,7 @@ impl Translate {
         }
     }
 
+    /// Returns the accumulated controller state including D-pad hat buttons.
     pub fn state(&self) -> State {
         let hat = match self.hat_x {
             -1 => LEFT,
@@ -514,35 +545,45 @@ pub(crate) use device::{FfHandle, clear_non_gamepads, watch_hotplug};
 #[cfg(unix)]
 pub(crate) use device::{list_kbm_devices, list_kbm_devices_with_wake, scan};
 
-/// Linux UAPI `<linux/input.h>` force-feedback structs for `EVIOCSFF` (`FF_RUMBLE`).
+/// Linux UAPI force-feedback trigger descriptor (`struct ff_trigger`).
 #[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub struct FfTrigger {
+    /// Trigger button code.
     pub button: u16,
+    /// Minimum delay between triggers in milliseconds.
     pub interval: u16,
 }
 
+/// Linux UAPI force-feedback replay timing (`struct ff_replay`).
 #[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub struct FfReplay {
+    /// Effect duration in milliseconds.
     pub length: u16,
+    /// Delay before effect playback starts in milliseconds.
     pub delay: u16,
 }
 
+/// Linux UAPI force-feedback rumble magnitudes (`struct ff_rumble_effect`).
 #[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 pub struct FfRumbleEffect {
+    /// Strong (low-frequency) motor magnitude.
     pub strong_magnitude: u16,
+    /// Weak (high-frequency) motor magnitude.
     pub weak_magnitude: u16,
 }
 
+/// Linux UAPI force-feedback effect union (`union ff_effect::u`).
 #[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub union FfUnion {
+    /// Rumble effect payload.
     pub rumble: FfRumbleEffect,
     /// Matches `sizeof(struct ff_periodic_effect)` (32 bytes on 64-bit, 28 bytes on 32-bit).
     #[cfg(target_pointer_width = "64")]
@@ -551,20 +592,28 @@ pub union FfUnion {
     _pad: [u32; 7],
 }
 
+/// Linux UAPI force-feedback effect descriptor (`struct ff_effect`) passed to `EVIOCSFF`.
 #[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct FfEffect {
+    /// Effect type constant (e.g. `FF_RUMBLE`).
     pub kind: u16,
+    /// Kernel-assigned effect slot ID (`-1` to allocate a new slot).
     pub id: i16,
+    /// Direction of the effect.
     pub direction: u16,
+    /// Trigger configuration.
     pub trigger: FfTrigger,
+    /// Replay timing configuration.
     pub replay: FfReplay,
+    /// Type-specific effect payload.
     pub u: FfUnion,
 }
 
 #[cfg(any(target_os = "linux", test))]
 impl FfEffect {
+    /// Constructs a zero-padded `FF_RUMBLE` effect ready for `ioctl(EVIOCSFF)`.
     pub fn rumble(
         id: i16,
         duration_ms: u16,

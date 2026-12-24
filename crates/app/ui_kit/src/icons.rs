@@ -13,49 +13,89 @@ mod vector;
 use super::theme;
 use peerparty_input::pad::Style;
 
+/// Interface icon glyph mapped to Segoe Fluent / MDL2 code points or vector fallbacks.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
+    /// Library / bookshelf icon.
     Library,
+    /// Multiple people / players icon.
     People,
+    /// Single person icon.
     Person,
+    /// Globe / network icon.
     Globe,
+    /// Home icon.
     Home,
+    /// Settings gear icon.
     Settings,
+    /// Play triangle icon.
     Play,
+    /// Search magnifying glass icon.
     Search,
+    /// Plus / add icon.
     Add,
+    /// Close / dismiss cross icon.
     Close,
+    /// Grid view icon.
     Grid,
+    /// List view icon.
     List,
+    /// Refresh / reload arrow icon.
     Refresh,
+    /// Folder icon.
     Folder,
+    /// Checkmark icon.
     Check,
+    /// Warning triangle icon.
     Warning,
+    /// Shield / security icon.
     Shield,
+    /// Gamepad controller icon.
     Gamepad,
+    /// Microphone icon.
     Mic,
+    /// Information circle icon.
     Info,
+    /// Padlock icon.
     Lock,
+    /// Copy to clipboard icon.
     Copy,
+    /// Chain link icon.
     Link,
+    /// Back arrow icon.
     Back,
+    /// Right-pointing chevron icon.
     ChevronRight,
+    /// Hidden / eye-off icon.
     Hidden,
+    /// Lightning bolt icon.
     Bolt,
+    /// Keyboard icon.
     Keyboard,
+    /// Mouse icon.
     Mouse,
+    /// Brush / appearance icon.
     Brush,
+    /// Sliders / tuning icon.
     Sliders,
+    /// Notification bell icon.
     Bell,
+    /// Wi-Fi signal icon.
     Wifi,
+    /// Paste from clipboard icon.
     Paste,
+    /// Leave / exit door icon.
     Leave,
+    /// Help question circle icon.
     Help,
+    /// Code brackets icon.
     Code,
+    /// Open external link icon.
     Open,
 }
 
 impl Icon {
+    /// Returns the Unicode Private Use Area code point for this icon.
     pub fn code(self) -> char {
         let c = match self {
             Icon::Library => 0xE8F1,
@@ -119,18 +159,31 @@ impl Icon {
 /// A controller button.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Glyph {
+    /// Bottom face button (A / Cross / B on Nintendo).
     South,
+    /// Right face button (B / Circle / A on Nintendo).
     East,
+    /// Left face button (X / Square / Y on Nintendo).
     West,
+    /// Top face button (Y / Triangle / X on Nintendo).
     North,
+    /// Left bumper / shoulder button.
     Lb,
+    /// Right bumper / shoulder button.
     Rb,
+    /// Left trigger.
     Lt,
+    /// Right trigger.
     Rt,
+    /// View / Create / Minus button.
     Back,
+    /// Menu / Options / Plus button.
     Start,
+    /// Directional pad.
     Dpad,
+    /// Left analog stick.
     LStick,
+    /// Right analog stick.
     RStick,
 }
 

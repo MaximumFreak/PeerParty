@@ -31,6 +31,7 @@ pub fn nav_mode() -> bool {
     NAV.load(Ordering::Relaxed)
 }
 
+/// Enables or disables keyboard/controller navigation mode (controls focus-ring visibility).
 pub fn set_nav_mode(on: bool) {
     NAV.store(on, Ordering::Relaxed);
 }
@@ -45,6 +46,7 @@ pub fn pad_mode(ctx: &egui::Context) -> bool {
     })
 }
 
+/// Records whether a controller is currently the active navigation device for `ctx`.
 pub fn set_pad_mode(ctx: &egui::Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique(PAD_MODE_KEY), on));
 }
@@ -232,11 +234,16 @@ pub fn ring_only(ui: &Ui, r: &Response, radius: f32) {
     }
 }
 
+/// Visual style variant for [`button`] and [`wide_button`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
+    /// High-emphasis filled gradient action button.
     Primary,
+    /// Medium-emphasis elevated card button.
     Secondary,
+    /// Low-emphasis borderless text/icon button.
     Ghost,
+    /// Destructive/warning-tinted button.
     Danger,
 }
 

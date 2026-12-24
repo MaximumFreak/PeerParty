@@ -19,6 +19,7 @@ impl IdleShellUi {
         }
     }
 
+    /// Preprocesses raw input events, updates pointer/pad mode, and polls controller navigation.
     pub fn prepare_raw_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         // Complete post-`end_pass` focus-delta haptics from the previous frame before this
         // frame's controller step can re-arm it.
@@ -44,11 +45,13 @@ impl IdleShellUi {
         self.sync_desktop_tab_anim();
     }
 
+    /// Advances non-UI background state and syncs pending tab transition animations.
     pub fn step_logic(&mut self, ctx: &egui::Context) {
         self.desktop_mut().step_logic_inner(ctx);
         self.sync_desktop_tab_anim();
     }
 
+    /// Renders a single desktop/idle shell frame including top bar, active tab, and modals.
     pub fn draw_frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let (modal_open, pad_mode) = {

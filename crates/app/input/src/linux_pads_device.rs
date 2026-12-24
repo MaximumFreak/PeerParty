@@ -377,6 +377,7 @@ pub fn list_kbm_devices_with_wake(wake: Option<Box<dyn FnOnce() + Send>>) -> Vec
     out
 }
 
+/// Returns the cached physical keyboard/mouse device list without registering a wake callback.
 pub fn list_kbm_devices() -> Vec<KbmDeviceInfo> {
     list_kbm_devices_with_wake(None)
 }

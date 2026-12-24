@@ -26,10 +26,12 @@ pub enum ShellPhase {
 }
 
 impl ShellPhase {
+    /// Encodes the phase as its `u8` discriminant.
     pub const fn as_u8(self) -> u8 {
         self as u8
     }
 
+    /// Decodes a `u8` discriminant into a [`ShellPhase`], defaulting to [`ShellPhase::Desktop`].
     pub const fn from_u8(v: u8) -> ShellPhase {
         match v {
             1 => ShellPhase::Morphing,
@@ -65,7 +67,9 @@ pub enum LifecycleEvent {
     SetOverlayActive(bool),
     /// Split-screen compositor detaches (`WM_APP_RESTORE_TO_SHELL`).
     DetachSession {
+        /// Whether to remain in borderless fullscreen after detaching.
         keep_fullscreen: bool,
+        /// Whether to defer desktop window geometry restoration for a smooth glide.
         defer_geometry: bool,
     },
     /// Deferred desktop style/placement restoration finishes (`finish_window_restore`).
@@ -79,9 +83,13 @@ pub enum LifecycleEvent {
 /// Outcome of applying a `LifecycleEvent` to `ShellLifecycle`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TransitionEffect {
+    /// Phase before the event was applied.
     pub prev: ShellPhase,
+    /// Phase after the event was applied.
     pub next: ShellPhase,
+    /// Whether the visible phase changed.
     pub changed: bool,
+    /// Logical focus owner after the transition.
     pub focus_owner: FocusOwner,
 }
 
@@ -102,6 +110,7 @@ impl Default for ShellLifecycle {
 }
 
 impl ShellLifecycle {
+    /// Creates a lifecycle starting in [`ShellPhase::Desktop`].
     pub const fn new(couch: bool) -> Self {
         Self {
             phase: ShellPhase::Desktop,
@@ -122,6 +131,7 @@ impl ShellLifecycle {
         }
     }
 
+    /// Returns the current lifecycle phase.
     pub const fn phase(self) -> ShellPhase {
         self.phase
     }
@@ -134,22 +144,27 @@ impl ShellLifecycle {
         }
     }
 
+    /// Returns whether couch (fullscreen controller-first) mode is active.
     pub const fn is_couch(self) -> bool {
         self.couch
     }
 
+    /// Updates whether couch mode is active.
     pub fn set_couch(&mut self, couch: bool) {
         self.couch = couch;
     }
 
+    /// Returns whether window placement restoration is currently in progress.
     pub const fn is_restoring_placement(self) -> bool {
         self.restoring_placement
     }
 
+    /// Sets whether window placement restoration is currently in progress.
     pub fn set_restoring_placement(&mut self, restoring: bool) {
         self.restoring_placement = restoring;
     }
 
+    /// Returns whether the window is currently minimized.
     pub const fn is_minimized(self) -> bool {
         matches!(self.phase, ShellPhase::Minimized)
     }
@@ -329,18 +344,22 @@ impl Default for AtomicShellLifecycle {
 }
 
 impl AtomicShellLifecycle {
+    /// Creates an atomic lifecycle starting in [`ShellPhase::Desktop`].
     pub const fn new(couch: bool) -> Self {
         Self(AtomicU32::new(ShellLifecycle::new(couch).pack()))
     }
 
+    /// Creates an atomic lifecycle starting in [`ShellPhase::Session`].
     pub const fn new_session() -> Self {
         Self(AtomicU32::new(ShellLifecycle::new_session().pack()))
     }
 
+    /// Returns a consistent snapshot of the current lifecycle state.
     pub fn snapshot(&self) -> ShellLifecycle {
         ShellLifecycle::unpack(self.0.load(Ordering::Acquire))
     }
 
+    /// Atomically applies `event` and returns the resulting [`TransitionEffect`].
     pub fn transition(&self, event: LifecycleEvent) -> TransitionEffect {
         let mut effect = TransitionEffect {
             prev: ShellPhase::Desktop,
@@ -358,6 +377,7 @@ impl AtomicShellLifecycle {
         effect
     }
 
+    /// Atomically updates the couch-mode flag.
     pub fn set_couch(&self, couch: bool) {
         let _ = self
             .0
@@ -368,6 +388,7 @@ impl AtomicShellLifecycle {
             });
     }
 
+    /// Atomically updates the placement-restore suppression flag.
     pub fn set_restoring_placement(&self, restoring: bool) {
         let _ = self
             .0

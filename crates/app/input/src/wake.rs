@@ -12,10 +12,12 @@ unsafe impl Send for WakeHandle {}
 unsafe impl Sync for WakeHandle {}
 
 impl WakeHandle {
+    /// Wraps a raw Win32 event `HANDLE` (owned and closed on drop).
     pub fn new(handle: HANDLE) -> Self {
         Self(handle)
     }
 
+    /// Signals the underlying event handle if non-null.
     pub fn signal(&self) {
         if !self.0.is_null() {
             // SAFETY: `self.0` is non-null and kept alive until `Drop`.
@@ -23,6 +25,7 @@ impl WakeHandle {
         }
     }
 
+    /// Returns the raw handle value as a `usize`.
     pub fn raw(&self) -> usize {
         self.0 as usize
     }

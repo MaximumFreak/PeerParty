@@ -11,36 +11,59 @@ use super::lock;
 /// keyboards/mice are unreadable).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ForwardedInput {
+    /// Keyboard key transition on `monitor`.
     Key {
+        /// Source monitor index.
         monitor: usize,
+        /// Windows virtual-key code (`VK_*`).
         vk: u8,
+        /// `true` on press, `false` on release.
         down: bool,
     },
+    /// Pointer motion event on `monitor`.
     MouseMove {
+        /// Source monitor index.
         monitor: usize,
+        /// Client X coordinate in pixels.
         cx: i32,
+        /// Client Y coordinate in pixels.
         cy: i32,
+        /// Horizontal relative delta in pixels.
         dx: i32,
+        /// Vertical relative delta in pixels.
         dy: i32,
     },
+    /// Mouse button transition on `monitor`.
     MouseButton {
+        /// Source monitor index.
         monitor: usize,
+        /// Client X coordinate in pixels.
         cx: i32,
+        /// Client Y coordinate in pixels.
         cy: i32,
+        /// Mouse button bitmask (`MOUSE_*`).
         bit: u32,
+        /// `true` on press, `false` on release.
         down: bool,
     },
+    /// Scroll wheel event on `monitor`.
     MouseWheel {
+        /// Source monitor index.
         monitor: usize,
+        /// Client X coordinate in pixels.
         cx: i32,
+        /// Client Y coordinate in pixels.
         cy: i32,
+        /// Scroll wheel delta in Win32 wheel units.
         delta: i32,
     },
+    /// Releases all held forwarded keys and mouse buttons.
     ReleaseAll,
 }
 
 static FORWARDED: Mutex<Vec<ForwardedInput>> = Mutex::new(Vec::new());
 
+/// Enqueues a forwarded X11 input event, coalescing consecutive mouse moves on the same monitor.
 pub fn push_forwarded(ev: ForwardedInput) {
     let mut q = lock(&FORWARDED);
     if let ForwardedInput::MouseMove {
@@ -161,6 +184,7 @@ pub(super) fn keysym_to_vk(sym: KeySym) -> Option<u32> {
 /// Non-blocking self-pipe so the host thread wakes the X11/Wayland/Vulkan compositor thread
 /// immediately via `poll()` without 500 Hz busy-sleeping.
 pub struct WakePipe {
+    /// Read end file descriptor monitored by `poll()`.
     pub read_fd: c_int,
     write_fd: c_int,
 }
@@ -211,6 +235,7 @@ impl WakePipe {
         }
     }
 
+    /// Drains all pending wake bytes from the pipe.
     pub fn drain(&self) {
         let mut buf = [0u8; 64];
         loop {

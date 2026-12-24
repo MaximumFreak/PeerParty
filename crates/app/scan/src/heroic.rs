@@ -13,8 +13,11 @@ use peerparty_rt::store::key_of;
 /// One installed Heroic game entry before executable resolution.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installed {
+    /// Store or Heroic app identifier, if present in the manifest.
     pub app_name: Option<String>,
+    /// Display title of the game.
     pub title: String,
+    /// Installation directory of the game.
     pub dir: PathBuf,
     /// The program, relative to `dir` or absolute (may be empty: found by mainexe.rs then).
     pub exe: String,
@@ -29,6 +32,7 @@ pub struct Seen {
 }
 
 impl Seen {
+    /// Returns `true` if `exe` (or its canonical target) was already recorded.
     pub fn has_exe(&self, exe: &Path) -> bool {
         self.exes.contains(&key_of(exe))
             || fs::canonicalize(exe)
@@ -36,6 +40,7 @@ impl Seen {
                 .is_some_and(|real| self.exes.contains(&key_of(&real)))
     }
 
+    /// Records `exe` (and its canonical target, if available) as seen.
     pub fn record_exe(&mut self, exe: &Path) {
         self.exes.insert(key_of(exe));
         if let Ok(real) = fs::canonicalize(exe) {
@@ -43,11 +48,13 @@ impl Seen {
         }
     }
 
+    /// Records `dir` (canonicalized when possible) as a seen game folder.
     pub fn record_dir(&mut self, dir: &Path) {
         self.dirs
             .push(fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf()));
     }
 
+    /// Returns `true` if `dir` or any subdirectory beneath it was already recorded.
     pub fn has_dir_or_child(&self, dir: &Path) -> bool {
         let real = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         self.dirs

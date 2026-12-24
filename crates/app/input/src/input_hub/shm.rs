@@ -27,6 +27,7 @@ unsafe impl Send for InputMapping {}
 unsafe impl Sync for InputMapping {}
 
 impl InputMapping {
+    /// Returns a reference to the core `InputHeader` at the start of the mapped region.
     pub fn header(&self) -> &InputHeader {
         #[expect(
             clippy::expect_used,
@@ -38,26 +39,31 @@ impl InputMapping {
             .expect("a mapped view is aligned and long enough")
     }
 
+    /// Returns the bidirectional cursor and coalesced-move channel, if present.
     pub fn cursor_channel(&self) -> Option<&CursorChannel> {
         // SAFETY: `self.view` is mapped read/write for `MAPPED` bytes for the lifetime of `self`.
         unsafe { CursorChannel::from_mapping(self.view, MAPPED) }
     }
 
+    /// Returns the lock-free fast mouse block, if present.
     pub fn fast_mouse(&self) -> Option<&FastMouseBlock> {
         // SAFETY: `self.view` is mapped read/write for `MAPPED` bytes for the lifetime of `self`.
         unsafe { FastMouseBlock::from_mapping(self.view, MAPPED) }
     }
 
+    /// Returns the lock-free fast keyboard block, if present.
     pub fn fast_keyboard(&self) -> Option<&FastKeyboardBlock> {
         // SAFETY: `self.view` is mapped read/write for `MAPPED` bytes for the lifetime of `self`.
         unsafe { FastKeyboardBlock::from_mapping(self.view, MAPPED) }
     }
 
+    /// Returns the lock-free multi-pad block, if present.
     pub fn multi_pads(&self) -> Option<&MultiPadsBlock> {
         // SAFETY: `self.view` is mapped read/write for `MAPPED` bytes for the lifetime of `self`.
         unsafe { MultiPadsBlock::from_mapping(self.view, MAPPED) }
     }
 
+    /// Returns the shared BGRA cursor bitmap slot, if present.
     pub fn cursor_bitmap(&self) -> Option<&CursorBitmapSlot> {
         // SAFETY: `self.view` is mapped read/write for `MAPPED` bytes for the lifetime of `self`.
         unsafe { CursorBitmapSlot::from_mapping(self.view, MAPPED) }

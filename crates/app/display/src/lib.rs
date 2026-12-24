@@ -3,7 +3,11 @@
 //! windows, Linux Vulkan presentation, Win32 layered overlay window, desktop geometry,
 //! and Unix overlay input/window shims.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    missing_docs,
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc
+)]
 
 pub mod desktop;
 pub mod lifecycle;

@@ -206,9 +206,13 @@ pub fn dispatch_pad_keys(
 /// Cardinal direction for D-pad / stick spatial focus moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavDir {
+    /// Move focus upward.
     Up,
+    /// Move focus downward.
     Down,
+    /// Move focus left.
     Left,
+    /// Move focus right.
     Right,
 }
 
@@ -216,7 +220,9 @@ pub enum NavDir {
 /// internally (such as `stepper`, `sparkline`, or desktop `TextEdit`).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NavFlags {
+    /// Whether this control consumes Left/Right directional inputs internally.
     pub locks_horizontal: bool,
+    /// Whether this control consumes Up/Down directional inputs internally.
     pub locks_vertical: bool,
 }
 

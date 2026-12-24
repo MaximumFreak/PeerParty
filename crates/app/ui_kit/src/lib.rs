@@ -3,6 +3,7 @@
 //! navigation and debounce gating, and lightweight pattern matching.
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 pub mod fx;
 pub mod icons;

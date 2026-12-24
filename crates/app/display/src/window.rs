@@ -12,6 +12,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use peerparty_gfx::raster::Canvas;
 
+/// Topmost, click-through layered Win32 popup window for alpha-blended overlays.
 pub struct Layered {
     hwnd: HWND,
     dc: HDC,
@@ -63,6 +64,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 }
 
 impl Layered {
+    /// Creates a new hidden layered overlay window, or `None` if Win32 creation fails.
     pub fn new() -> Option<Layered> {
         // SAFETY: Passing null returns the current executable's module handle.
         let module = unsafe { GetModuleHandleW(std::ptr::null()) };
@@ -278,6 +280,7 @@ impl Layered {
         self.shown = true;
     }
 
+    /// Hides the layered overlay window if currently visible.
     pub fn hide(&mut self) {
         if self.shown {
             // SAFETY: `self.hwnd` is a valid layered overlay window owned by `self`.

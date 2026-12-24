@@ -84,17 +84,25 @@ const STORES: &[(&str, SourceKind)] = &[
     ("ugs", SourceKind::Ugs),
 ];
 
+/// Error returned by save-management operations.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SaveError {
     /// A copy of the game is running (as this player, 1-based).
     Running(u32),
+    /// Source and destination refer to the same player slot.
     Same,
+    /// Player number is outside `1..=MAX_PLAYERS`.
     BadPlayer(u32),
+    /// Save data exceeds the maximum copy size limit.
     TooBig {
+        /// Human-readable description of the oversized save source.
         what: String,
+        /// Size limit in megabytes.
         mb: u64,
     },
+    /// The requested backup ID does not exist.
     NoBackup(String),
+    /// Filesystem or serialization error message.
     Io(String),
 }
 
@@ -125,16 +133,24 @@ fn io(what: &str, p: &Path, e: std::io::Error) -> SaveError {
 /// What a player's saves are made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SourceKind {
+    /// Regular filesystem save files.
     Files,
+    /// Windows registry preference keys.
     Prefs,
+    /// Steam Remote Storage cloud files.
     Steam,
+    /// Epic Online Services stand-in storage.
     Eos,
+    /// GOG Galaxy stand-in storage.
     Galaxy,
+    /// PlayFab stand-in storage.
     PlayFab,
+    /// Unity Gaming Services stand-in storage.
     Ugs,
 }
 
 impl SourceKind {
+    /// Short display label for this save source kind.
     pub fn label(self) -> &'static str {
         match self {
             SourceKind::Files => "Files",
@@ -153,7 +169,9 @@ impl SourceKind {
 pub struct Backup {
     /// Its folder's name, `<yyyymmdd-hhmmss>-<why>`.
     pub id: String,
+    /// Full path to the backup snapshot directory.
     pub path: PathBuf,
+    /// Creation or modification timestamp, if readable.
     pub when: Option<SystemTime>,
 }
 
@@ -162,17 +180,24 @@ pub struct Backup {
 pub struct PlayerSaves {
     /// 0 for player 1.
     pub slot: u32,
+    /// Total number of save files found.
     pub files: usize,
+    /// Total size of save files in bytes.
     pub bytes: u64,
+    /// Timestamp of the most recently modified save file.
     pub newest: Option<SystemTime>,
+    /// Distinct save source kinds present for this player.
     pub kinds: Vec<SourceKind>,
+    /// Available backups for this player, newest first.
     pub backups: Vec<Backup>,
     /// Its folder (player 1's: the first of its saves' folders, if known).
     pub folder: Option<PathBuf>,
+    /// Whether an instance of the game is currently holding this player's lock.
     pub running: bool,
 }
 
 impl PlayerSaves {
+    /// Returns `true` if any save source kind is present for this player.
     pub fn has_saves(&self) -> bool {
         !self.kinds.is_empty()
     }
@@ -181,7 +206,9 @@ impl PlayerSaves {
 /// What a copy, swap, reset or restore did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
+    /// Number of files copied or installed.
     pub files: usize,
+    /// Number of registry keys exported or imported.
     pub keys: usize,
     /// The backup made of what was replaced.
     pub backup: Option<String>,
@@ -191,8 +218,11 @@ pub struct Report {
 
 /// One game's saves.
 pub struct GameSaves {
+    /// Stable game identifier derived from the launcher key.
     pub id: String,
+    /// Root PeerParty data directory.
     pub data: PathBuf,
+    /// Known filesystem roots for save zone classification.
     pub roots: Roots,
     /// Where the game's identity keys are (`Identity::default_dir`).
     pub identity: PathBuf,

@@ -10,8 +10,9 @@
 //! pointer or keyboard input. Dismisses automatically when the child session touches its
 //! readiness sentinel, on explicit `dismiss()`, or after a safety timeout.
 
-/// HD XRGB8888 buffer size scaled via `wp_viewporter` across every fullscreen output.
+/// HD XRGB8888 buffer width scaled via `wp_viewporter` across every fullscreen output.
 pub const CURTAIN_W: u32 = 1280;
+/// HD XRGB8888 buffer height scaled via `wp_viewporter` across every fullscreen output.
 pub const CURTAIN_H: u32 = 720;
 
 /// Minimal 5x7 uppercase bitmap font used for the native Wayland loading curtain so it

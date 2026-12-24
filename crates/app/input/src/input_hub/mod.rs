@@ -1,23 +1,6 @@
-//! A session's input, read once for every copy of the game in it: the controllers
-//! (pad.rs, every API there is), the keyboards and mice apart (Windows' raw input, by
-//! device handle: `RawInput`), and wheels as readers for them come. Each copy that has a
-//! virtual input block (`InputBlock`, `peerparty_protocol::input_shm`) gets what its
-//! `InputAssignment` names written into it (`publish`), and the hook in that copy answers
-//! the game's input calls from it:
-//!
-//! | assignment | the copy's block |
-//! |---|---|
-//! | `All` | `PassThrough`: the game reads the real devices |
-//! | `None` | `BlockAll` |
-//! | `Controller { index }` | `Virtual`: that controller (`Pads::readings`' seat) as its only pad |
-//! | `KeyboardMouse { device_id }` | `Virtual`: that keyboard, and the mouse paired with it (`pair_mouse`; the mouse of the same id unpaired) |
-//! | `KeyboardMouse { ANY_KEYBOARD }` | `Virtual`, no controller: every keyboard and mouse together while its pane has the focus |
-//! | `Wheel { device_id }` | `Virtual`: that wheel |
-//!
-//! While the overlay is open every block says `BlockAll`: the overlay has the input.
-//!
-//! A copy alone (`host::run`) has no block: its hook holds the controllers back while
-//! the overlay shows, as before (`HostMsg::Overlay`).
+//! A session's input, read once for every copy in it: controllers (`pad`), keyboards and
+//! mice (`RawInput` / evdev), and wheels. Each copy with an `InputBlock` gets what its
+//! `InputAssignment` names (`publish`). While the overlay is open every block says `BlockAll`.
 
 #[cfg(any(windows, unix))]
 mod direct;
@@ -64,17 +47,24 @@ use peerparty_rt::launch_types::{InstanceInputMode, InstanceInputs, KbmDeviceBin
 
 use routing::{combined_excluding, route_profile_excluding, route_profile_from};
 
-/// The session's devices and every copy's block.
 /// Minimal per-instance surface needed by `InputHub` to publish virtual input state.
 pub trait InputInstance {
+    /// Returns `true` if this instance has exited or disconnected.
     fn is_gone(&self) -> bool;
+    /// Returns `true` if this instance has a mapped virtual input block.
     fn has_input_block(&self) -> bool;
+    /// Returns a mutable reference to this instance's virtual input block, if any.
     fn input_block_mut(&mut self) -> Option<&mut InputBlock>;
+    /// Returns this instance's client screen dimensions in pixels, if known.
     fn screen_size(&self) -> Option<(u32, u32)>;
+    /// Returns this instance's active input assignment.
     fn input_assignment(&self) -> InputAssignment;
+    /// Sends a `HostMsg` notification to this instance's hook.
     fn send_host_msg(&mut self, msg: &peerparty_protocol::ipc::HostMsg);
 }
 
+/// Coordinates polling and publishing of controllers, keyboards, mice, and wheels
+/// into every session instance's virtual input shared-memory block.
 pub struct InputHub {
     pads: pad::Pads,
     /// The controllers as last published, and their packet numbers (which change when a
@@ -126,6 +116,7 @@ impl InputHub {
     pub fn stop_rumble(&mut self) {
         self.pads.stop_rumble();
     }
+    /// Creates a new `InputHub` with default polling and routing state.
     pub fn new() -> InputHub {
         InputHub {
             pads: pad::Pads::new(),
@@ -983,11 +974,13 @@ pub fn ensure_kbm_monitor() {
     raw::ensure_global_monitor();
 }
 
+/// Starts the background evdev KB/M listener on Unix (idempotent).
 #[cfg(unix)]
 pub fn ensure_kbm_monitor() {
     linux_raw::ensure_global_monitor();
 }
 
+/// No-op KB/M monitor stub on platforms without Raw Input or evdev support.
 #[cfg(not(any(windows, unix)))]
 pub fn ensure_kbm_monitor() {}
 

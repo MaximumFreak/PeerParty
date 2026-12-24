@@ -25,6 +25,7 @@ use crate::theme::{
 use crate::widgets;
 use peerparty_rt::t;
 
+/// Standard height (in logical points) of the unified top navigation bar.
 pub const TOP_BAR_H: f32 = 52.0;
 pub use crate::shared::{BOTTOM_BAR_H, top_bar_divider, top_bar_divider_h};
 
@@ -273,8 +274,6 @@ fn tab_pill_inner(
     resp
 }
 
-/// Renders a vertical subtle separator inside the top bar (separating session tabs from
-/// global launcher tabs).
 /// Renders a sleek capsule status pill on the right of the top bar (e.g. `2P · 60 FPS`,
 /// `Room AB12`, or `v1.5.4`).
 pub fn status_pill(
@@ -506,8 +505,11 @@ pub fn gamepad_pill(ui: &mut egui::Ui, count: usize, pad_active: bool) -> Respon
 /// Actions emitted by the custom integrated title-bar window controls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowChromeAction {
+    /// Minimize the window to the taskbar/dock.
     Minimize,
+    /// Toggle between maximized and restored window states.
     ToggleMaximize,
+    /// Close the window.
     Close,
 }
 

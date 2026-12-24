@@ -11,6 +11,7 @@ const MAX_DEPTH: usize = 16;
 #[cfg(windows)]
 const MAX_KEYS: usize = 20_000;
 
+/// Returns whether the HKCU registry key at `path` exists.
 pub fn exists(path: &str) -> bool {
     #[cfg(windows)]
     {
@@ -23,6 +24,7 @@ pub fn exists(path: &str) -> bool {
     }
 }
 
+/// Deletes the HKCU registry key tree at `path`.
 pub fn delete(path: &str) {
     #[cfg(windows)]
     delete_hkcu_tree(path);

@@ -44,6 +44,7 @@ pub(super) const IDLE_CURSOR_HIDE: Duration = Duration::from_millis(1500);
 pub struct WaylandWindowGuard(usize);
 
 impl WaylandWindowGuard {
+    /// Registers an active native Wayland compositor window for `monitor`.
     pub fn register(monitor: usize) -> Self {
         let _focus_guard = lock(&WAYLAND_FOCUS_LOCK);
         WAYLAND_WINDOWS.fetch_add(1, Ordering::AcqRel);
@@ -193,6 +194,7 @@ pub fn peer_focused() -> bool {
     PEER_FOCUSED.load(Ordering::Acquire)
 }
 
+/// Returns whether the native X11 cursor should be hidden based on explicit hide state or idle time.
 pub fn should_hide_x11_cursor(hide: bool, idle_hide: bool, idle_elapsed: Duration) -> bool {
     hide || (idle_hide && idle_elapsed >= IDLE_CURSOR_HIDE)
 }

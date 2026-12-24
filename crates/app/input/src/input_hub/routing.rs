@@ -21,8 +21,11 @@ pub struct Devices {
     pub pad_names: Vec<Option<String>>,
     /// Whether each seat's controller is currently carrying a first-use claim press.
     pub pad_claim_press: Vec<bool>,
+    /// Connected keyboards keyed by stable `kbm_device_key`.
     pub keyboards: HashMap<u64, VirtualKeyboard>,
+    /// Connected mice keyed by stable `kbm_device_key`.
     pub mice: HashMap<u64, VirtualMouse>,
+    /// Connected racing wheels keyed by device ID.
     pub wheels: HashMap<u64, VirtualWheel>,
     /// A keyboard's mouse, by their ids: `KeyboardMouse { device_id }` is the keyboard
     /// `device_id` and this mouse.
@@ -91,7 +94,9 @@ pub(super) fn combined_excluding(
 /// Whether a Raw Input KBM device is a keyboard or a mouse.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KbmKind {
+    /// Physical keyboard device.
     Keyboard,
+    /// Physical mouse or pointing device.
     Mouse,
 }
 
@@ -103,6 +108,7 @@ pub struct KbmDeviceInfo {
     pub key: u64,
     /// Canonical token (`kb:<hex>` or `mouse:<hex>`).
     pub token: String,
+    /// Whether this device is a keyboard or a mouse.
     pub kind: KbmKind,
     /// Friendly hardware product name (or `"Keyboard #N"` / `"Mouse #N"`).
     pub label: String,
@@ -117,23 +123,33 @@ pub struct KbmDeviceInfo {
 /// Direct lock-free target for a pinned physical keyboard on the dedicated Raw Input thread.
 #[derive(Clone)]
 pub struct DirectKbTarget {
+    /// Index of the target game instance in the session.
     pub instance_idx: usize,
+    /// Shared-memory mapping backing the instance's `FastKeyboardBlock`.
     pub mapping: std::sync::Arc<InputMapping>,
+    /// Target game window handle (`0` when unset).
     pub hwnd: isize,
+    /// Whether direct posting to this target is currently active.
     pub active: bool,
 }
 
 /// Direct lock-free target for a pinned physical mouse on the dedicated Raw Input thread.
 #[derive(Clone)]
 pub struct DirectMouseTarget {
+    /// Shared-memory mapping backing the instance's `FastMouseBlock`.
     pub mapping: std::sync::Arc<InputMapping>,
+    /// Target game window handle (`0` when unset).
     pub hwnd: isize,
+    /// Target client width in pixels for virtual cursor clamping.
     pub client_w: u32,
+    /// Target client height in pixels for virtual cursor clamping.
     pub client_h: u32,
+    /// Whether this target renders a compositor-driven virtual cursor.
     pub virtual_cursor: bool,
     /// Optional ref-counted Win32 event handle (`gpu.rs` wake event) pulsed on virtual cursor move.
     #[cfg(windows)]
     pub wake_event: Option<std::sync::Arc<crate::wake::WakeHandle>>,
+    /// Whether direct posting to this target is currently active.
     pub active: bool,
 }
 
@@ -141,7 +157,9 @@ pub struct DirectMouseTarget {
 /// by the dedicated Raw Input thread on every `WM_INPUT` packet.
 #[derive(Clone, Default)]
 pub struct DirectRouting {
+    /// Pinned keyboard targets keyed by `kbm_device_key`.
     pub keyboards: HashMap<u64, DirectKbTarget>,
+    /// Pinned mouse targets keyed by `kbm_device_key`.
     pub mice: HashMap<u64, DirectMouseTarget>,
     /// Active shared (unpinned) mouse target (the focused pane when its mouse binding is
     /// `KbmDeviceBinding::Shared`), so raw deltas/buttons/wheel land in `FastMouseBlock`
@@ -536,7 +554,9 @@ pub fn reading_wheel(r: &pad::Reading) -> Option<VirtualWheel> {
 /// The keyboards and mice apart, from their raw input events (`RawInput` on Windows).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Kbm {
+    /// Connected keyboards keyed by stable `kbm_device_key`.
     pub keyboards: HashMap<u64, VirtualKeyboard>,
+    /// Connected mice keyed by stable `kbm_device_key`.
     pub mice: HashMap<u64, VirtualMouse>,
     /// The client size of the copy each mouse moves in, its cursor kept inside.
     pub(super) bounds: HashMap<u64, (u32, u32)>,
@@ -562,25 +582,38 @@ pub(super) fn modifier(vk: u8) -> bool {
 /// yet: an evdev reader would make these.)
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RawEvent {
+    /// Keyboard key transition.
     Key {
+        /// Stable keyboard device key.
         device: u64,
+        /// Virtual-key code.
         vk: u8,
+        /// `true` for key press, `false` for release.
         down: bool,
     },
     /// Relative motion.
     Motion {
+        /// Stable mouse device key.
         device: u64,
+        /// Relative horizontal delta.
         dx: i32,
+        /// Relative vertical delta.
         dy: i32,
     },
     /// `MOUSE_*` buttons gone down and up.
     Buttons {
+        /// Stable mouse device key.
         device: u64,
+        /// Bitmask of buttons pressed.
         down: u32,
+        /// Bitmask of buttons released.
         up: u32,
     },
+    /// Mouse scroll wheel delta.
     Wheel {
+        /// Stable mouse device key.
         device: u64,
+        /// Vertical scroll delta.
         delta: i32,
     },
 }
@@ -599,6 +632,7 @@ impl Kbm {
         }
     }
 
+    /// Applies one raw keyboard or mouse event to the tracked device state.
     pub fn apply(&mut self, e: RawEvent) {
         match e {
             RawEvent::Key { device, vk, down } => {
