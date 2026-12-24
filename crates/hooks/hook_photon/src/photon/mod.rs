@@ -109,6 +109,7 @@ pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
     crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
 }
 
+/// Returns whether Photon LAN interception is enabled for this session.
 pub fn wanted() -> bool {
     crate::net::enabled()
         && !crate::net::skip("photon")
@@ -119,6 +120,7 @@ pub fn wanted() -> bool {
 /// Whether this game has looked up Photon (it joins rooms by code).
 static USED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Returns whether this game has resolved a Photon host lookup.
 pub fn in_use() -> bool {
     USED.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -237,10 +239,13 @@ const ROOM_PRESENCE: &str = "photon_room";
 /// A room the player is in, on whichever PC hosts Photon.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RoomView {
+    /// Room code or name.
     pub code: String,
     /// 0 = no limit.
     pub max: u32,
+    /// Peer currently hosting the room.
     pub host: PeerId,
+    /// Peers currently in the room.
     pub members: Vec<PeerId>,
 }
 

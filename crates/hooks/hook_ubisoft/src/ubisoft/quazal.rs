@@ -39,25 +39,40 @@ pub const AUTH_PORT_DEFAULT: u16 = 21035;
 /// Default Quazal Secure UDP port (falls back to ephemeral if occupied).
 pub const SECURE_PORT_DEFAULT: u16 = 21036;
 
-/// Quazal RMC protocol IDs.
+/// NATTraversal protocol ID.
 pub const PROTO_NAT_TRAVERSAL: u16 = 0x03;
+/// TicketGranting protocol ID.
 pub const PROTO_TICKET_GRANTING: u16 = 0x0A;
+/// SecureConnection protocol ID.
 pub const PROTO_SECURE_CONNECTION: u16 = 0x0B;
+/// Friends protocol ID.
 pub const PROTO_FRIENDS: u16 = 0x14;
+/// MatchMakeExtension protocol ID.
 pub const PROTO_MATCHMAKING_EXT: u16 = 0x15;
+/// Presence protocol ID.
 pub const PROTO_PRESENCE: u16 = 0x16;
+/// Notification protocol ID.
 pub const PROTO_NOTIFICATION: u16 = 0x17;
+/// Tracking protocol ID.
 pub const PROTO_TRACKING: u16 = 0x19;
+/// Storage protocol ID.
 pub const PROTO_STORAGE: u16 = 0x1A;
+/// DataStore protocol ID.
 pub const PROTO_DATA_STORE: u16 = 0x6B;
+/// MatchMaking protocol ID.
 pub const PROTO_MATCHMAKING: u16 = 0x6D;
+/// GameSession protocol ID.
 pub const PROTO_GAME_SESSION: u16 = 0x6E;
+/// Privileges protocol ID.
 pub const PROTO_PRIVILEGES: u16 = 0x73;
+/// UbiAccountManagement protocol ID.
 pub const PROTO_UBI_ACCOUNT: u16 = 0x76;
+/// GameSessionEx protocol ID.
 pub const PROTO_GAME_SESSION_EX: u16 = 0x77;
 
 /// Structured ticket blob header carrying per-session RC4 key and assigned PID.
 const TICKET_MAGIC: &[u8; 5] = b"PPQT\x01";
+/// Encoded byte length of a structured Quazal session ticket blob.
 pub const TICKET_BLOB_LEN: usize = 5 + 16 + 4;
 
 const MAX_PEERS: usize = 256;
@@ -247,6 +262,7 @@ pub struct QuazalEndpoint {
 }
 
 impl QuazalEndpoint {
+    /// Creates a new Quazal Auth (`is_auth = true`) or Secure UDP endpoint.
     pub fn new(is_auth: bool, server_ip: Ipv4Addr, secure_port: u16) -> Self {
         Self {
             is_auth,

@@ -23,6 +23,7 @@ use crate::util::ws::{
 use super::matcher::{error_json, handle_matcher_message, is_commerce_or_billing_path};
 use super::{AUDIO_SOCK, DATA_SOCK, SIG_SOCK};
 
+/// Read-timeout polling interval for Normcore Matcher WebSocket connections.
 pub const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
 const MESSAGE_MAX: usize = 1 << 20;
@@ -66,6 +67,7 @@ pub struct SearchWaiter {
 }
 
 impl SearchWaiter {
+    /// Waits up to `timeout` for the matching `Event::SearchDone` lobby list.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
         self.rx.recv_timeout(timeout)
     }
@@ -209,6 +211,7 @@ pub fn serve_plain(conn: TcpStream, req: &Request, initial: Vec<u8>) {
     serve_stream(conn, req, initial);
 }
 
+/// Upgrades an arbitrary `Read + Write` stream into a Normcore Matcher WebSocket session.
 pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<u8>) {
     ensure_pump();
 

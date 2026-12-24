@@ -56,12 +56,18 @@ const REFUSED_FRAGMENTS: &[&str] = &[
     "/wallet",
 ];
 
+/// Deterministic LootLocker identity for a local or LAN player.
 #[derive(Clone, Debug)]
 pub struct PlayerIdentity {
+    /// Positive numeric LootLocker player ID.
     pub player_id: u64,
+    /// 26-character Crockford Base32 player ULID.
     pub player_ulid: String,
+    /// 8-character uppercase public UID.
     pub public_uid: String,
+    /// Provider- or game-supplied player identifier (defaults to `player_ulid`).
     pub player_identifier: String,
+    /// Display name returned by player profile and lookup endpoints.
     pub player_name: String,
 }
 
@@ -222,6 +228,7 @@ fn parse_query_params(raw_path: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Returns the first value matching query parameter `key` (case-insensitive).
 pub fn query_param(raw_path: &str, key: &str) -> Option<String> {
     parse_query_params(raw_path)
         .into_iter()
@@ -229,6 +236,7 @@ pub fn query_param(raw_path: &str, key: &str) -> Option<String> {
         .map(|(_, v)| v)
 }
 
+/// Returns all comma-separated or repeated values for query parameter `key` (or `key[]`).
 pub fn query_params_all(raw_path: &str, key: &str) -> Vec<String> {
     parse_query_params(raw_path)
         .into_iter()
@@ -251,6 +259,7 @@ fn from_hex_digit(b: u8) -> Option<u8> {
     }
 }
 
+/// Decodes `%XX` hex escapes and `+` spaces into a lossy UTF-8 string.
 pub fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

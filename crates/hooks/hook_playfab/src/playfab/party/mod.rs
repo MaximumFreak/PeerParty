@@ -47,6 +47,7 @@ use crate::sys::pe::Export;
 
 use exports::{note, resolve};
 
+/// Lobby namespace used for PlayFab Party networks.
 pub const NS: &str = "party.network";
 const SOCKET_PREFIX: &str = "party:";
 const DESCRIPTOR_PREFIX: &str = "PP1-";
@@ -620,6 +621,7 @@ pub(super) fn detect_unified(base: usize, exports: &[Export], core_loaded: bool)
             }))
 }
 
+/// Attaches PlayFab Party stand-in exports on x64 targets.
 pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usize> {
     // The generic answers (one body for any number of arguments) are only right where
     // the caller cleans the stack (x64); in a 32-bit game's stdcall they would unbalance

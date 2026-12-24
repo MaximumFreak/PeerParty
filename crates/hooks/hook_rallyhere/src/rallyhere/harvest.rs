@@ -80,15 +80,21 @@ pub const MAX_BODY: usize = config::MAX_FILE as usize;
 /// The harvested folder's name inside the game's RallyHere folder.
 const FOLDER: &str = config::HARVESTED_FOLDER;
 
+/// Title-data resource categories harvested from the real RallyHere service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resource {
+    /// Session templates from `GET /session/v1/template`.
     Templates,
+    /// Key-value pairs from `GET /config/v2/kv`.
     Kv,
+    /// Region entries from `GET /session/v1/regions`.
     Regions,
+    /// Blanked instance parameter shape from instance and session responses.
     Instance,
 }
 
 impl Resource {
+    /// Returns the relative [`TitleFile`] descriptor for this resource.
     pub fn file(self) -> TitleFile {
         match self {
             Resource::Templates => config::TEMPLATE_FILE,

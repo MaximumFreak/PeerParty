@@ -12,6 +12,7 @@ impl World {
     }
 }
 
+/// Builds a minimal [`World`] fixture containing the local player and `peers`.
 pub fn test_world(me: PeerId, name: &str, peers: &[(PeerId, &str)]) -> World {
     World {
         me,
@@ -72,6 +73,7 @@ pub fn call(
     (r.status, r.body)
 }
 
+/// Creates and returns a unique temporary directory tagged with `tag` for tests.
 pub fn temp_dir(tag: &str) -> PathBuf {
     let n = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

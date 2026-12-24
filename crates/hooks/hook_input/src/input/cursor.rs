@@ -655,6 +655,7 @@ pub fn begin_synth_setcursor() {
     SYNTH_SETCURSOR_HIT.with(|f| f.set(false));
 }
 
+/// Ends a synthetic `WM_SETCURSOR` bracket and returns whether `SetCursor` was called.
 pub fn end_synth_setcursor() -> bool {
     SYNTH_SETCURSOR_HIT.with(|f| f.replace(false))
 }

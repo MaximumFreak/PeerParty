@@ -18,9 +18,11 @@ use crate::config::HookConfig;
 use crate::https::Request;
 use crate::util::json::Json;
 
-/// PeerParty LAN lobby namespaces for AccelByte game sessions, parties, and matchmaking.
+/// PeerParty LAN lobby namespace for AccelByte game sessions.
 pub const GAME_SESSION_NS: &str = "accelbyte.session";
+/// PeerParty LAN lobby namespace for AccelByte parties.
 pub const PARTY_NS: &str = "accelbyte.party";
+/// PeerParty LAN lobby namespace for AccelByte matchmaking tickets.
 pub const MM_NS: &str = "accelbyte.mm";
 
 /// PeerParty LAN P2P channel socket names for AccelByte realtime traffic.

@@ -31,9 +31,11 @@ pub const ROOM_NS: &str = "normcore.room";
 /// Default Normcore Matcher port (`normcore-matcher.normcore.io:3000`).
 const NORMCORE_PORT: u16 = 3000;
 
-/// PeerParty LAN P2P socket names for Normcore signaling, data, and audio.
+/// PeerParty LAN P2P socket name for Normcore signaling traffic.
 pub const SIG_SOCK: &str = "normcore:sig";
+/// PeerParty LAN P2P socket name for Normcore room data traffic.
 pub const DATA_SOCK: &str = "normcore:data";
+/// PeerParty LAN P2P socket name for Normcore audio traffic.
 pub const AUDIO_SOCK: &str = "normcore:audio";
 
 /// Maximum accepted HTTP request body size (2 MiB).

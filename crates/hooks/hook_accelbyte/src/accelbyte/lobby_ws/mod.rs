@@ -56,16 +56,26 @@ enum Out {
     Text(String),
 }
 
+/// Active AccelByte Match2 ticket tracked in local lobby state.
 #[derive(Clone)]
 pub struct MatchTicket {
+    /// Unique ticket identifier.
     pub ticket_id: String,
+    /// Target matchmaking pool name.
     pub match_pool: String,
+    /// AccelByte namespace owning the ticket.
     pub namespace: String,
+    /// Backing PeerParty lobby ID.
     pub lobby_id: String,
+    /// Creation timestamp formatted as RFC 3339.
     pub created_at: String,
+    /// Minimum player count required to match.
     pub min_players: usize,
+    /// Maximum player count allowed in the match.
     pub max_players: usize,
+    /// Raw JSON string of ticket attributes.
     pub attributes_json: String,
+    /// Matched session ID once matchmaking completes, if any.
     pub matched_session_id: Option<String>,
 }
 
@@ -185,6 +195,7 @@ pub struct JoinWaiter {
 }
 
 impl JoinWaiter {
+    /// Waits up to `timeout` for the matching `Event::JoinDone` result.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<JoinResult, mpsc::RecvTimeoutError> {
         self.rx.recv_timeout(timeout)
     }
@@ -210,6 +221,7 @@ pub struct SearchWaiter {
 }
 
 impl SearchWaiter {
+    /// Waits up to `timeout` for the matching `Event::SearchDone` lobby list.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
         self.rx.recv_timeout(timeout)
     }

@@ -20,21 +20,34 @@ const MAX_VARINT_BYTES: usize = 10;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum TdfType {
+    /// Variable-length signed integer.
     VarInt = 0x00,
+    /// Length-prefixed UTF-8 string (NUL-terminated on wire).
     String = 0x01,
+    /// Length-prefixed raw byte blob.
     Blob = 0x02,
+    /// Nested struct/group of tagged fields.
     Group = 0x03,
+    /// Homogeneous list of values.
     List = 0x04,
+    /// Key-value map of values.
     Map = 0x05,
+    /// Discriminated union.
     Union = 0x06,
+    /// List of variable-length signed integers.
     VarIntList = 0x07,
+    /// `(component, entity_type)` pair.
     ObjectType = 0x08,
+    /// `(component, entity_type, entity_id)` triple.
     ObjectId = 0x09,
+    /// 32-bit big-endian IEEE 754 float.
     Float = 0x0A,
+    /// Generic dynamically-typed wrapper.
     Generic = 0x0C,
 }
 
 impl TdfType {
+    /// Converts a wire type byte into a `TdfType`.
     pub fn from_u8(b: u8) -> Option<Self> {
         match b {
             0x00 => Some(Self::VarInt),
@@ -109,53 +122,80 @@ impl TdfTag {
 /// Blaze ObjectType pair `(component, entity_type)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TdfObjectType {
+    /// Blaze component identifier.
     pub component: u16,
+    /// Entity type within the component.
     pub entity_type: u16,
 }
 
 /// Blaze ObjectId triple `(component, entity_type, entity_id)`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TdfObjectId {
+    /// Blaze component identifier.
     pub component: u16,
+    /// Entity type within the component.
     pub entity_type: u16,
+    /// Unique entity identifier.
     pub entity_id: i64,
 }
 
 /// Blaze tagged union: `active_member == 0x7F` means unset.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TdfUnion {
+    /// Discriminant selecting the active union member (`0x7F` when unset).
     pub active_member: u8,
+    /// Active member tag and value, if set.
     pub value: Option<(TdfTag, Box<TdfValue>)>,
 }
 
 /// Decoded or constructed Blaze TDF value.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TdfValue {
+    /// Variable-length signed integer.
     VarInt(i64),
+    /// Length-prefixed UTF-8 string.
     String(String),
+    /// Length-prefixed raw byte blob.
     Blob(Vec<u8>),
+    /// Nested struct/group of tagged fields.
     Group(Vec<(TdfTag, TdfValue)>),
+    /// Homogeneous list of values.
     List {
+        /// Wire type of each list element.
         elem_type: TdfType,
+        /// List element values.
         items: Vec<TdfValue>,
     },
+    /// Key-value map of values.
     Map {
+        /// Wire type of map keys.
         key_type: TdfType,
+        /// Wire type of map values.
         val_type: TdfType,
+        /// Map key-value entry pairs.
         entries: Vec<(TdfValue, TdfValue)>,
     },
+    /// Discriminated union.
     Union(TdfUnion),
+    /// List of variable-length signed integers.
     VarIntList(Vec<i64>),
+    /// `(component, entity_type)` pair.
     ObjectType(TdfObjectType),
+    /// `(component, entity_type, entity_id)` triple.
     ObjectId(TdfObjectId),
+    /// 32-bit IEEE 754 float.
     Float(f32),
+    /// Generic dynamically-typed wrapper.
     Generic {
+        /// Numeric TDF type identifier for the wrapped value.
         tdf_id: i64,
+        /// Wrapped member tag and value, if present.
         value: Option<(TdfTag, Box<TdfValue>)>,
     },
 }
 
 impl TdfValue {
+    /// Returns the Blaze wire type byte corresponding to this value.
     pub fn wire_type(&self) -> TdfType {
         match self {
             Self::VarInt(_) => TdfType::VarInt,
@@ -173,6 +213,7 @@ impl TdfValue {
         }
     }
 
+    /// Returns the inner integer if this value is a [`TdfValue::VarInt`].
     pub fn as_i64(&self) -> Option<i64> {
         match self {
             Self::VarInt(v) => Some(*v),
@@ -180,10 +221,12 @@ impl TdfValue {
         }
     }
 
+    /// Returns the inner integer as `u64` if this value is a non-negative [`TdfValue::VarInt`].
     pub fn as_u64(&self) -> Option<u64> {
         self.as_i64().and_then(|v| u64::try_from(v).ok())
     }
 
+    /// Returns the inner string slice if this value is a [`TdfValue::String`].
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(s) => Some(s.as_str()),
@@ -191,6 +234,7 @@ impl TdfValue {
         }
     }
 
+    /// Returns the inner field slice if this value is a [`TdfValue::Group`].
     pub fn as_group(&self) -> Option<&[(TdfTag, TdfValue)]> {
         match self {
             Self::Group(fields) => Some(fields.as_slice()),
@@ -198,6 +242,7 @@ impl TdfValue {
         }
     }
 
+    /// Extracts string-to-string entries if this value is a [`TdfValue::Map`].
     pub fn as_string_map(&self) -> BTreeMap<String, String> {
         let mut out = BTreeMap::new();
         if let Self::Map { entries, .. } = self {
@@ -312,10 +357,12 @@ pub struct TdfWriter {
 }
 
 impl TdfWriter {
+    /// Creates an empty TDF payload writer.
     pub fn new() -> Self {
         Self { buf: Vec::new() }
     }
 
+    /// Consumes the writer and returns the encoded TDF bytes.
     pub fn into_bytes(self) -> Vec<u8> {
         self.buf
     }

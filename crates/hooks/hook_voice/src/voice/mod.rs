@@ -67,6 +67,7 @@ pub use endpoints::{
 #[cfg(target_arch = "x86_64")]
 pub use endpoints::{Side, chosen};
 
+/// Socket name prefix for voice room mesh channels.
 pub const SOCKET_PREFIX: &str = "rtc:";
 pub(super) const CH_CTRL: u8 = 0;
 pub(super) const CH_AUDIO: u8 = 1;
@@ -74,6 +75,7 @@ pub(super) const CH_DATA: u8 = 2;
 pub(super) const JOIN: u8 = 1;
 pub(super) const HERE: u8 = 2;
 pub(super) const LEAVE: u8 = 3;
+/// Wire tag for uncompressed PCM voice frames.
 pub const AUDIO: u8 = 4;
 pub(super) const DATA: u8 = 5;
 /// An Opus packet: rate (u32), channels (u8), samples per channel (u16), the packet.
@@ -88,20 +90,29 @@ pub(super) const FRAME: usize = 320;
 /// A speaker stops "speaking" this long after its last frame.
 pub(super) const SPEAKING_HOLD: Duration = Duration::from_millis(300);
 
+/// Decoded PCM audio frame for a voice room.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
+    /// Sample rate in Hz.
     pub rate: u32,
+    /// Number of interleaved audio channels.
     pub channels: u32,
     /// Interleaved samples, `frames * channels` of them.
     pub samples: Vec<i16>,
 }
 
+/// Event emitted for a joined voice room.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RoomEvent {
+    /// A peer joined the room.
     Joined(PeerId),
+    /// A peer left the room.
     Left(PeerId),
+    /// An audio frame arrived from a peer.
     Audio(PeerId, Frame),
+    /// An opaque data message arrived from a peer.
     Data(PeerId, Vec<u8>),
+    /// A peer's speaking indicator changed.
     Speaking(PeerId, bool),
 }
 
@@ -253,6 +264,7 @@ pub fn set_mic(on: bool) {
     MIC_OFF.store(!on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Returns whether the overlay microphone switch is enabled.
 pub fn mic_on() -> bool {
     !MIC_OFF.load(std::sync::atomic::Ordering::Relaxed)
 }
@@ -274,6 +286,7 @@ pub fn set_player_muted(peer: PeerId, muted: bool) {
     }
 }
 
+/// Returns whether `peer` is muted via the overlay.
 pub fn player_muted(peer: PeerId) -> bool {
     crate::sys::lock(&PLAYER_MUTED).contains(&peer)
 }
@@ -291,6 +304,7 @@ pub fn in_use() -> bool {
     !crate::sys::lock(&S).rooms.is_empty()
 }
 
+/// Returns whether voice capture and playback devices are permitted for this copy.
 pub fn devices_allowed() -> bool {
     crate::config::HookConfig::global().net.voice != Some(false) && !quiet_copy()
 }
@@ -362,6 +376,7 @@ pub fn join(lan: &Lan, room: &str, device_in: bool, device_out: bool) {
     devices::update();
 }
 
+/// Leaves `room`, notifying current members and dropping device state.
 pub fn leave(lan: &Lan, room: &str) -> bool {
     let Some(r) = crate::sys::lock(&S).rooms.remove(room) else {
         return false;
@@ -375,14 +390,17 @@ pub fn leave(lan: &Lan, room: &str) -> bool {
     true
 }
 
+/// Returns whether this process has joined `room`.
 pub fn joined(room: &str) -> bool {
     crate::sys::lock(&S).rooms.contains_key(room)
 }
 
+/// Returns the names of all currently joined voice rooms.
 pub fn rooms() -> Vec<String> {
     crate::sys::lock(&S).rooms.keys().cloned().collect()
 }
 
+/// Returns the peers currently present in `room`.
 pub fn members(room: &str) -> Vec<PeerId> {
     crate::sys::lock(&S)
         .rooms
@@ -395,6 +413,7 @@ pub(super) fn with_room<T>(room: &str, f: impl FnOnce(&mut Room) -> T) -> Option
     crate::sys::lock(&S).rooms.get_mut(room).map(f)
 }
 
+/// Enables or disables outgoing audio transmission in `room`.
 pub fn set_sending(room: &str, on: bool) -> bool {
     let r = with_room(room, |r| r.sending = on).is_some();
     devices::update();
@@ -439,6 +458,7 @@ pub fn set_blocked(room: &str, peer: PeerId, on: bool) -> bool {
     ok
 }
 
+/// Enables or disables outgoing data channel messages in `room`.
 pub fn set_data_sending(room: &str, on: bool) -> bool {
     with_room(room, |r| r.data_sending = on).is_some()
 }
@@ -595,6 +615,7 @@ pub fn send_audio(lan: &Lan, room: &str, frame: &Frame) -> bool {
     true
 }
 
+/// Broadcasts an opaque data payload to peers in `room` when data sending is enabled.
 pub fn send_data(lan: &Lan, room: &str, data: &[u8]) -> bool {
     let members = {
         let s = crate::sys::lock(&S);

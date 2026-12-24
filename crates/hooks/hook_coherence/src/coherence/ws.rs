@@ -29,6 +29,7 @@ use crate::util::ws::{
 use super::auth::unix_ms;
 use super::{CHAT_SOCK, INVITE_SOCK, RS_SOCK, SIG_SOCK, dispatch_play_request, lobbies, rs};
 
+/// Poll interval for coherence Cloud WebSocket event checks.
 pub const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
 const MESSAGE_MAX: usize = 1 << 20;
@@ -92,6 +93,7 @@ pub struct SearchWaiter {
 }
 
 impl SearchWaiter {
+    /// Waits up to `timeout` for the matching `Event::SearchDone` lobby list.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
         self.rx.recv_timeout(timeout)
     }

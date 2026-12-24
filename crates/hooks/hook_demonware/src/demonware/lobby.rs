@@ -87,6 +87,7 @@ impl LobbyState {
     }
 }
 
+/// Records the latest 24-byte session key issued during sign-in.
 pub fn remember_session_key(key: [u8; 24]) {
     super::state().lobby.remember_session_key(key);
 }
@@ -151,32 +152,44 @@ fn service_name(id: u8) -> &'static str {
 
 /// Demonware's typed encoding (byte_buffer with data types): a type byte, then the value.
 pub mod typed {
+    /// Type tag for a boolean byte.
     pub const BOOL: u8 = 1;
+    /// Type tag for an unsigned 8-bit integer.
     pub const UBYTE: u8 = 3;
+    /// Type tag for a little-endian unsigned 16-bit integer.
     pub const UINT16: u8 = 6;
+    /// Type tag for a little-endian unsigned 32-bit integer.
     pub const UINT32: u8 = 8;
+    /// Type tag for a little-endian unsigned 64-bit integer.
     pub const UINT64: u8 = 10;
+    /// Type tag for a little-endian 32-bit float.
     pub const FLOAT32: u8 = 13;
 
+    /// Appends a typed unsigned byte to `out`.
     pub fn u8(out: &mut Vec<u8>, v: u8) {
         out.extend_from_slice(&[UBYTE, v]);
     }
+    /// Appends a typed little-endian `u16` to `out`.
     pub fn u16(out: &mut Vec<u8>, v: u16) {
         out.push(UINT16);
         out.extend_from_slice(&v.to_le_bytes());
     }
+    /// Appends a typed little-endian `u32` to `out`.
     pub fn u32(out: &mut Vec<u8>, v: u32) {
         out.push(UINT32);
         out.extend_from_slice(&v.to_le_bytes());
     }
+    /// Appends a typed little-endian `u64` to `out`.
     pub fn u64(out: &mut Vec<u8>, v: u64) {
         out.push(UINT64);
         out.extend_from_slice(&v.to_le_bytes());
     }
+    /// Appends a typed little-endian `f32` to `out`.
     pub fn f32(out: &mut Vec<u8>, v: f32) {
         out.push(FLOAT32);
         out.extend_from_slice(&v.to_le_bytes());
     }
+    /// Appends a typed boolean byte to `out`.
     pub fn bool(out: &mut Vec<u8>, v: bool) {
         out.extend_from_slice(&[BOOL, v as u8]);
     }
@@ -371,6 +384,7 @@ pub fn open(keys: &Keys, msg: &[u8]) -> Option<Vec<u8>> {
     crypto::cbc_decrypt(&keys.client_to_server, &iv, body)
 }
 
+/// Serves one connected Demonware lobby TCP session on `conn`.
 pub fn serve(mut conn: TcpStream) {
     let peer = conn.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     log!("demonware lobby: a game connected from {peer}");

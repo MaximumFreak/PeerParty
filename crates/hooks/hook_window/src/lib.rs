@@ -1,7 +1,11 @@
 //! Per-instance window containment, virtual viewport/display spoofing, focus spoofing,
 //! message hooks, and mouse-in-pointer translation for PeerParty's hook.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    missing_docs,
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc
+)]
 
 pub(crate) use peerparty_hook_input as input;
 pub(crate) use peerparty_hook_rt::host::net;
@@ -12,7 +16,9 @@ pub(crate) use peerparty_hook_video as video;
 /// the shared `peerparty_hook_rt::host` traits.
 #[derive(Clone, Copy)]
 pub struct WindowBridge {
+    /// Notifies the saves layer of the assigned split-screen slot and reason.
     pub saves_own_slot_from_host: fn(u32, &str),
+    /// Attaches screen-preference registry hooks for `kernelbase.dll` exports.
     pub screen_prefs_attach_kernelbase: fn(&[peerparty_hook_rt::sys::pe::Export]) -> usize,
 }
 

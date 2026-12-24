@@ -17,17 +17,23 @@ pub const MAX_DDL_BUFFER: usize = 32_768;
 /// Maximum DDL list item count.
 pub const MAX_DDL_LIST: usize = 256;
 
-/// Standard Quazal RMC result / error codes.
+/// Standard Quazal RMC success result code.
 pub const RESULT_OK: u32 = 0x0001_0001;
+/// Quazal RMC unimplemented method error code.
 pub const ERR_UNIMPLEMENTED: u32 = 0x8001_0002;
+/// Quazal RMC missing data error code.
 pub const ERR_MISSING_DATA: u32 = 0x8001_0009;
 
 /// Decoded Quazal RMC request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RmcRequest {
+    /// Target RMC protocol identifier.
     pub protocol_id: u16,
+    /// Caller-assigned request identifier echoed in the response.
     pub call_id: u32,
+    /// Invoked method identifier.
     pub method_id: u32,
+    /// Serialized DDL parameter bytes.
     pub params: Vec<u8>,
 }
 
@@ -35,15 +41,24 @@ pub struct RmcRequest {
 #[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RmcResponse {
+    /// Successful RMC response carrying serialized method output.
     Ok {
+        /// Target protocol identifier.
         protocol_id: u16,
+        /// Caller-assigned request identifier echoed from the request.
         call_id: u32,
+        /// Invoked method identifier.
         method_id: u32,
+        /// Serialized DDL return payload bytes.
         result: Vec<u8>,
     },
+    /// Error RMC response carrying a protocol error code.
     Err {
+        /// Target protocol identifier.
         protocol_id: u16,
+        /// Caller-assigned request identifier echoed from the request.
         call_id: u32,
+        /// Protocol-specific error code.
         error_code: u32,
     },
 }
@@ -245,10 +260,12 @@ pub struct DdlReader<'a> {
 }
 
 impl<'a> DdlReader<'a> {
+    /// Creates a new reader starting at offset 0 of `buf`.
     pub fn new(buf: &'a [u8]) -> Self {
         Self { buf, pos: 0 }
     }
 
+    /// Reads a single `u8` value.
     #[cfg(test)]
     pub fn read_u8(&mut self) -> Option<u8> {
         let b = *self.buf.get(self.pos)?;
@@ -256,23 +273,27 @@ impl<'a> DdlReader<'a> {
         Some(b)
     }
 
+    /// Reads a single boolean byte.
     #[cfg(test)]
     pub fn read_bool(&mut self) -> Option<bool> {
         self.read_u8().map(|b| b != 0)
     }
 
+    /// Reads a little-endian `u16`.
     pub fn read_u16(&mut self) -> Option<u16> {
         let slice = self.buf.get(self.pos..self.pos + 2)?;
         self.pos += 2;
         Some(u16::from_le_bytes([slice[0], slice[1]]))
     }
 
+    /// Reads a little-endian `u32`.
     pub fn read_u32(&mut self) -> Option<u32> {
         let slice = self.buf.get(self.pos..self.pos + 4)?;
         self.pos += 4;
         Some(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
     }
 
+    /// Reads a little-endian `u64`.
     #[cfg(test)]
     pub fn read_u64(&mut self) -> Option<u64> {
         let slice = self.buf.get(self.pos..self.pos + 8)?;
@@ -282,6 +303,7 @@ impl<'a> DdlReader<'a> {
         ]))
     }
 
+    /// Reads a `u16 LE` length-prefixed NUL-terminated DDL string.
     pub fn read_string(&mut self) -> Option<String> {
         let len = self.read_u16()? as usize;
         if len == 0 {
@@ -296,6 +318,7 @@ impl<'a> DdlReader<'a> {
         Some(String::from_utf8_lossy(trimmed).into_owned())
     }
 
+    /// Reads a `u32 LE` length-prefixed byte buffer.
     pub fn read_buffer(&mut self) -> Option<Vec<u8>> {
         let len = self.read_u32()? as usize;
         if len > MAX_DDL_BUFFER {
@@ -306,6 +329,7 @@ impl<'a> DdlReader<'a> {
         Some(slice.to_vec())
     }
 
+    /// Reads a bounded `u32 LE` DDL list element count.
     pub fn read_list_len(&mut self) -> Option<usize> {
         let n = self.read_u32()? as usize;
         if n > MAX_DDL_LIST {
@@ -322,22 +346,27 @@ pub struct DdlWriter {
 }
 
 impl DdlWriter {
+    /// Creates an empty DDL writer.
     pub fn new() -> Self {
         Self { buf: Vec::new() }
     }
 
+    /// Appends a single boolean byte.
     pub fn write_bool(&mut self, v: bool) {
         self.buf.push(u8::from(v));
     }
 
+    /// Appends a little-endian `u16`.
     pub fn write_u16(&mut self, v: u16) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
+    /// Appends a little-endian `u32`.
     pub fn write_u32(&mut self, v: u32) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
+    /// Appends a little-endian `u64`.
     #[cfg(test)]
     pub fn write_u64(&mut self, v: u64) {
         self.buf.extend_from_slice(&v.to_le_bytes());
@@ -364,6 +393,7 @@ impl DdlWriter {
         self.buf.extend_from_slice(&data[..take]);
     }
 
+    /// Consumes the writer and returns the encoded DDL bytes.
     pub fn into_bytes(self) -> Vec<u8> {
         self.buf
     }

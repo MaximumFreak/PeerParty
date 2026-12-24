@@ -19,9 +19,11 @@ use crate::config::HookConfig;
 use crate::https::Request;
 use crate::util::json::Json;
 
-/// PeerParty LAN lobby namespaces for coherence rooms, worlds, and lobbies.
+/// PeerParty LAN lobby namespace for coherence rooms.
 pub const ROOM_NS: &str = "coherence.room";
+/// PeerParty LAN lobby namespace for coherence worlds.
 pub const WORLD_NS: &str = "coherence.world";
+/// PeerParty LAN lobby namespace for coherence lobbies.
 pub const LOBBY_NS: &str = "coherence.lobby";
 
 /// PeerParty LAN P2P channel socket names for coherence realtime traffic.

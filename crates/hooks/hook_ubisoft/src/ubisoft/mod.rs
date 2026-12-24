@@ -41,6 +41,7 @@ pub const NS: &str = "ubisoft.session";
 static BOUND_IP: OnceLock<Ipv4Addr> = OnceLock::new();
 static SERVERS_STARTED: AtomicBool = AtomicBool::new(false);
 
+/// Wildcard SANs covering Ubisoft Services, Quazal, and Storm hosts.
 pub fn cert_names() -> Vec<&'static str> {
     vec![
         "public-ubiservices.ubi.com",

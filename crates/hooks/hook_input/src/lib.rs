@@ -1,7 +1,11 @@
 //! Virtual and blocked input layer for the game process (XInput, DirectInput, Raw Input,
 //! Win32 KBM, Windows.Gaming.Input, GameInput, direct HID, cursor, and audio filtering).
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    missing_docs,
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc
+)]
 
 pub(crate) use peerparty_hook_rt::host::{net, saves};
 pub(crate) use peerparty_hook_rt::{log, log_gap, log_throttled, sys};
@@ -135,6 +139,7 @@ pub use input::{
 };
 pub use peerparty_hook_rt::host::{HostServices as InputHost, set_host};
 
+/// Direct HID overlapped I/O callback bridge.
 pub mod hid {
     /// # Safety
     /// If non-null, `ol` and `n` must be valid pointers for the overlapped result.

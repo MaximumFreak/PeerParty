@@ -40,12 +40,17 @@ use crate::sys::detour::DetourSlot;
 /// Which Steam module is being attached.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SteamSdk {
+    /// `steam_api` / `steam_api64` client wrapper DLL.
     SteamApi,
+    /// `steamclient` / `steamclient64` core DLL.
     SteamClient,
 }
 
+/// Summary of typed Steam hooks installed during attach.
 pub struct Typed {
+    /// Export addresses patched with typed detours and skipped by the generic pass.
     pub skip: HashSet<usize>,
+    /// Number of typed hooks installed.
     pub hooked: usize,
 }
 

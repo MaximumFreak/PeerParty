@@ -844,10 +844,12 @@ fn sync_peer_presence(state: &mut SessionState, lan: &peerparty_core::Lan) -> St
     out
 }
 
+/// Returns the bare XMPP JID (`shift_<id>@<domain>`) for a peer.
 pub fn peer_bare_jid(peer: PeerId) -> String {
     format!("shift_{}@{XMPP_DOMAIN}", account::shift_id_str(peer))
 }
 
+/// Returns the full XMPP JID (`shift_<id>@<domain>/peerparty`) for a peer.
 pub fn peer_full_jid(peer: PeerId) -> String {
     format!("{}/peerparty", peer_bare_jid(peer))
 }

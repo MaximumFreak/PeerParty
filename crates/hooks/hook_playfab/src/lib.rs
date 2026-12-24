@@ -1,7 +1,11 @@
 //! PlayFab web API, Multiplayer (Lobby & Matchmaking), and Party interception layer
 //! for PeerParty.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    missing_docs,
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc
+)]
 
 pub(crate) use peerparty_hook_rt::{config, log, sys, util};
 pub(crate) use peerparty_hook_voice as voice;
@@ -11,8 +15,11 @@ pub(crate) use peerparty_hook_rt::host::{https, hub, ipc, modes, net, saves, swa
 /// Cross-SDK bridge wired by `peerparty_hook` for Xbox Live XUID lookups.
 #[derive(Clone, Copy)]
 pub struct XboxLiveBridge {
+    /// Records an observed Xbox Live XUID for the local player.
     pub learn: fn(u64),
+    /// Returns the local player's Xbox Live XUID, if known.
     pub my_xuid: fn() -> Option<u64>,
+    /// Resolves an Xbox Live XUID to its PeerParty [`peerparty_core::PeerId`], if known.
     pub peer_of: fn(u64) -> Option<peerparty_core::PeerId>,
 }
 
@@ -94,17 +101,21 @@ pub use playfab::{
     HOST_SUFFIX, core_loaded, entity_id, entity_of, game_wants, is_host, redirect, wanted,
 };
 
+/// PlayFab HTTP web API handlers.
 pub mod api {
     pub use crate::playfab::api::{handle, lobby_address};
 }
 
+/// PlayFab Multiplayer (Lobby & Matchmaking) hooks.
 pub mod mp {
     pub use crate::playfab::mp::{CONNECT_PREFIX, NS, attach, current_connect};
 }
 
+/// PlayFab Party hooks.
 pub mod party {
     pub use crate::playfab::party::{NS, attach};
 
+    /// PlayFab Party Xbox Live integration hooks.
     pub mod xbl {
         pub use crate::playfab::party::xbl::attach;
     }

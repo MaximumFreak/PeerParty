@@ -16,6 +16,7 @@ use crate::sys::pe::Export;
 use crate::sys::read;
 use std::collections::{HashSet, VecDeque};
 
+/// Installs typed Steam API/client callback dispatch detours for `sdk`.
 pub fn attach(sdk: SteamSdk, exports: &[Export]) -> Typed {
     let mut out = Typed {
         skip: HashSet::new(),

@@ -22,8 +22,9 @@ use crate::config::HookConfig;
 use crate::https::{HttpResponse, Request};
 use crate::util::json::Json;
 
-/// PeerParty LAN lobby namespaces for Hydra parties and matches.
+/// PeerParty LAN lobby namespace for Hydra parties.
 pub const PARTY_NS: &str = "hydra.party";
+/// PeerParty LAN lobby namespace for Hydra matches.
 pub const MATCH_NS: &str = "hydra.match";
 /// PeerParty LAN P2P socket name for Hydra party invites.
 pub const INVITE_SOCK: &str = "hydra:invite";
@@ -34,6 +35,7 @@ const CONTENT_TYPE_HYDRA_BIN: &str = "application/x-ag-binary";
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// Wildcard SANs covering WB Games Hydra hosts plus any configured custom hosts.
 pub fn cert_names() -> Vec<&'static str> {
     let mut names = vec![
         "wbgames.com",

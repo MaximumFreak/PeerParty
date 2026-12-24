@@ -25,15 +25,22 @@ const MID_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum MsgType {
+    /// Client-to-server RPC request.
     Request = 0,
+    /// Server-to-client RPC response.
     Response = 1,
+    /// Asynchronous server notification.
     Notify = 2,
+    /// RPC error reply.
     Error = 3,
+    /// Keepalive ping request.
     Ping = 4,
+    /// Keepalive ping reply.
     PingReply = 5,
 }
 
 impl MsgType {
+    /// Decodes a message type from the upper nibble of wire header byte 8.
     pub fn from_wire(byte: u8) -> Option<Self> {
         match byte >> 4 {
             0 => Some(Self::Request),
@@ -46,6 +53,7 @@ impl MsgType {
         }
     }
 
+    /// Encodes the message type into the upper nibble of wire header byte 8.
     pub fn to_wire(self) -> u8 {
         (self as u8) << 4
     }
@@ -54,15 +62,22 @@ impl MsgType {
 /// A single decoded or outgoing Blaze Fire2 frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FireFrame {
+    /// Blaze component identifier.
     pub component: u16,
+    /// Command identifier within `component`.
     pub command: u16,
+    /// Blaze error code (`0` on success).
     pub error: u16,
+    /// Fire2 message type nibble.
     pub msg_type: MsgType,
+    /// Message sequence identifier correlating requests and responses.
     pub seq: u16,
+    /// Encoded TDF payload bytes.
     pub payload: Vec<u8>,
 }
 
 impl FireFrame {
+    /// Builds a `Response` frame correlated with `req`.
     pub fn response(req: &FireFrame, payload: Vec<u8>) -> Self {
         Self {
             component: req.component,
@@ -74,6 +89,7 @@ impl FireFrame {
         }
     }
 
+    /// Builds an `Error` reply frame correlated with `req`.
     pub fn error_reply(req: &FireFrame, error: u16, payload: Vec<u8>) -> Self {
         Self {
             component: req.component,
@@ -85,6 +101,7 @@ impl FireFrame {
         }
     }
 
+    /// Builds an unsolicited server `Notify` frame.
     pub fn notify(component: u16, command: u16, payload: Vec<u8>) -> Self {
         Self {
             component,
@@ -96,6 +113,7 @@ impl FireFrame {
         }
     }
 
+    /// Builds a `PingReply` frame correlated with `req`.
     pub fn ping_reply(req: &FireFrame) -> Self {
         Self {
             component: req.component,

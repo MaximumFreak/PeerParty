@@ -216,6 +216,7 @@ pub fn player_id(peer: PeerId) -> String {
     peer.0[..14].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Returns the local player's 28-character UGS player id (empty if LAN is stopped).
 pub fn my_player_id() -> String {
     net::lan().map(|l| player_id(l.me())).unwrap_or_default()
 }

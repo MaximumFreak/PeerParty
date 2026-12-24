@@ -4,11 +4,16 @@
 pub(super) const MAX_STANZA_LEN: usize = 64 * 1024;
 const MAX_XML_DEPTH: usize = 32;
 
+/// Parsed top-level event from an XMPP XML stream buffer.
 #[derive(Debug, PartialEq, Eq)]
 pub enum XmlEvent {
+    /// Opening `<stream:stream ...>` tag.
     StreamOpen,
+    /// Closing `</stream:stream>` tag.
     StreamClose,
+    /// Complete top-level XML stanza.
     Stanza(String),
+    /// Malformed, oversized, or overly nested XML input.
     Invalid,
 }
 
@@ -149,6 +154,7 @@ pub(super) fn root_tag_name(xml: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }
 
+/// Extracts and XML-unescapes an attribute value from the opening tag of `xml`.
 pub fn extract_attr(xml: &str, name: &str) -> Option<String> {
     let open_end = find_tag_end(xml.as_bytes(), 0)?;
     let head = &xml[..open_end];
@@ -404,6 +410,7 @@ pub(super) fn sanitize_jid_resource(s: &str) -> String {
         .collect()
 }
 
+/// Escapes special XML characters and strips disallowed control characters.
 pub fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {

@@ -109,6 +109,7 @@ class NewSdkTests(unittest.TestCase):
 
             lib_rs = (crate / "src/lib.rs").read_text(encoding="utf-8")
             self.assertIn("#![forbid(unsafe_code)]", lib_rs)
+            self.assertIn("#![deny(missing_docs)]", lib_rs)
             self.assertIn("peerparty_hook_rt::baas_hook_prelude!(log, sys, util);", lib_rs)
             self.assertIn("mod acme_cloud;", lib_rs)
             self.assertNotIn("\npub mod config;", lib_rs)

@@ -1,6 +1,7 @@
 //! Gearbox SHiFT / Spark stand-in extracted from `peerparty_hook`.
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 mod shift;
 

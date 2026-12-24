@@ -1,7 +1,11 @@
 //! Shared voice chat engine (WASAPI capture/playback, AEC, Opus codec, device watcher)
 //! and Vivox SDK interception layer for PeerParty.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    missing_docs,
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc
+)]
 
 pub(crate) use peerparty_hook_input as input;
 #[cfg_attr(
@@ -17,6 +21,7 @@ pub(crate) use peerparty_hook_rt::host::{ipc, net};
 /// Cross-SDK bridge wired by `peerparty_hook` for UGS activation checks.
 #[derive(Clone, Copy)]
 pub struct UgsBridge {
+    /// Returns whether the Unity Gaming Services stand-in is wanted.
     pub wanted: fn() -> bool,
 }
 
@@ -45,14 +50,17 @@ pub use voice::{
 #[cfg(target_arch = "x86_64")]
 pub use voice::{Side, chosen};
 
+/// Vivox voice SDK interception hooks.
 pub mod vivox {
     pub use crate::voice::vivox::{attach, looked_up};
 }
 
+/// Odin voice SDK interception hooks.
 pub mod odin {
     pub use crate::voice::odin::{attach, looked_up};
 }
 
+/// Agora voice SDK interception hooks.
 pub mod agora {
     pub use crate::voice::agora::{attach, looked_up};
 }

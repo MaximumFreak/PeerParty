@@ -42,10 +42,12 @@ impl DemonwareState {
         }
     }
 
+    /// Returns whether Demonware redirection is currently active.
     pub fn active(&self) -> bool {
         self.active.load(Ordering::Relaxed)
     }
 
+    /// Marks Demonware redirection as active.
     pub fn set_active(&self) {
         self.active.store(true, Ordering::Relaxed);
     }

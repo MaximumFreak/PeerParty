@@ -54,7 +54,9 @@ use search::{Clause, SortKey};
 pub(crate) use search::{rest_lobby, summaries};
 use types::*;
 
+/// Lobby namespace used for PlayFab Multiplayer lobbies.
 pub const NS: &str = "playfab.lobby";
+/// Prefix identifying PeerParty-issued PlayFab connection strings.
 pub const CONNECT_PREFIX: &str = "LBL-";
 const ARRANGED_PREFIX: &str = "LBA-";
 const ENTITY_TYPE: &str = "title_player_account";
@@ -698,6 +700,7 @@ pub fn loaded() -> bool {
     LOADED.load(Ordering::Relaxed)
 }
 
+/// Attaches PlayFab Multiplayer stand-in exports on x64 targets.
 pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usize> {
     // The generic answers (one body for any number of arguments) are only right where
     // the caller cleans the stack (x64); in a 32-bit game's stdcall they would unbalance

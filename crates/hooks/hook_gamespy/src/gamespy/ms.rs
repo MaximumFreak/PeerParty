@@ -32,14 +32,23 @@ static MS_V1_PORT: AtomicU16 = AtomicU16::new(MS_V1_PORT_DEFAULT);
 /// Parsed Server Browsing V2 (`enctypex`) client list request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MsV2Request {
+    /// Protocol list format version requested by the client.
     pub list_version: u8,
+    /// `enctypex` encoding version (`0` for plaintext).
     pub encoding_version: u8,
+    /// Client-reported game build version.
     pub game_version: u32,
+    /// Target GameSpy game name identifier.
     pub gamename: String,
+    /// Game name used for authentication/encryption lookup.
     pub gamename_for: String,
+    /// 8-byte client challenge token used to seed `enctypex`.
     pub validate: [u8; 8],
+    /// Server browser filter expression.
     pub filter: String,
+    /// Requested server info field names.
     pub fields: Vec<String>,
+    /// Bitmask of server list request options.
     pub options: u32,
 }
 

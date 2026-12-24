@@ -19,15 +19,25 @@ const LAN_SEARCH_THROTTLE: Duration = Duration::from_millis(500);
 /// A Quazal / Storm multiplayer session tracked locally and mirrored to PeerParty LAN.
 #[derive(Clone, Debug)]
 pub struct SessionRecord {
+    /// Numeric session identifier.
     pub session_id: u32,
+    /// Optional Storm/Quazal UUID identifier.
     pub session_uuid: Option<String>,
+    /// Game-defined session type identifier.
     pub type_id: u32,
+    /// Quazal PID of the session host.
     pub host_pid: u32,
+    /// Advertised host connection URL.
     pub host_url: String,
+    /// Human-readable session name.
     pub name: String,
+    /// Maximum number of participants allowed.
     pub max_players: u32,
+    /// Currently joined participant PIDs.
     pub participants: Vec<u32>,
+    /// Associated PeerParty LAN lobby ID, if published.
     pub lobby_id: Option<String>,
+    /// Arbitrary session key/value attributes.
     pub attrs: HashMap<String, String>,
 }
 

@@ -1,6 +1,10 @@
 //! Steamworks SDK interception, LAN stand-in, game server, and Web API layer for PeerParty.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    missing_docs,
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc
+)]
 
 pub(crate) use peerparty_hook_input as input;
 pub(crate) use peerparty_hook_playfab as playfab;
@@ -63,36 +67,43 @@ pub use peerparty_hook_rt::host::{
 };
 pub use steam::{SteamSdk, Typed, attach, client_started, note_call};
 
+/// Steam game server hooks and server invite helpers.
 pub mod gs {
     pub use crate::steam::gs::{
         is_server_invite, join_server, note_join_socket, server_invite, server_started,
     };
 }
 
+/// Steam ID mapping and rewrite helpers.
 pub mod ids {
     pub use crate::steam::ids::{
         Swapped, find_ids, hex_head, lan_steam_id, legacy_lan_steam_id, rewrite,
     };
 }
 
+/// Steam LAN stand-in integration helpers.
 pub mod lan {
     pub use crate::steam::lan::{
         attach, my_connect, my_steam_id, on, overlay_activated, peer_of, steam_id, takes_joins,
     };
 }
 
+/// Steam matchmaking namespace and lobby helpers.
 pub mod mm {
     pub use crate::steam::mm::{NS, current_lobby};
 }
 
+/// Steam object wrapper and invite diagnosis helpers.
 pub mod obj {
     pub use crate::steam::obj::{attach, invite_diagnosis, is_stand_in};
 }
 
+/// Steam Web API stand-in handler and host helpers.
 pub mod web {
     pub use crate::steam::web::{HOST, decided_early, handle, is_host, redirect};
 }
 
+/// Test utilities exposed under the `test-util` feature.
 #[cfg(feature = "test-util")]
 pub mod test_util {
     pub use crate::steam::injected;

@@ -11,9 +11,11 @@ use crate::util::json::Json;
 use peerparty_core::PeerId;
 use peerparty_core::sync::traced::Mutex;
 
-/// brainCloud reason codes used in error responses.
+/// brainCloud reason code for malformed or invalid requests.
 pub const REASON_BAD_REQUEST: i64 = 40001;
+/// brainCloud reason code for refused or forbidden operations.
 pub const REASON_FORBIDDEN: i64 = 40301;
+/// brainCloud reason code for missing entities or endpoints.
 pub const REASON_NOT_FOUND: i64 = 40401;
 
 const MAX_ATTRIBUTES: usize = 256;

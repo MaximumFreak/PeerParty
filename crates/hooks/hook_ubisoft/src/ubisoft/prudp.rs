@@ -20,26 +20,36 @@ pub const V1_MAGIC: [u8; 2] = [0xEA, 0xD0];
 /// PRUDP Lite header magic byte.
 pub const LITE_MAGIC: u8 = 0x80;
 
-/// PRUDP packet types.
+/// PRUDP SYN packet type.
 pub const TYPE_SYN: u8 = 0;
+/// PRUDP CONNECT packet type.
 pub const TYPE_CONNECT: u8 = 1;
+/// PRUDP DATA packet type.
 pub const TYPE_DATA: u8 = 2;
+/// PRUDP DISCONNECT packet type.
 pub const TYPE_DISCONNECT: u8 = 3;
+/// PRUDP PING packet type.
 pub const TYPE_PING: u8 = 4;
 
-/// PRUDP packet flags.
+/// PRUDP ACK flag.
 pub const FLAG_ACK: u16 = 0x01;
+/// PRUDP RELIABLE flag.
 pub const FLAG_RELIABLE: u16 = 0x02;
+/// PRUDP NEED_ACK flag.
 pub const FLAG_NEED_ACK: u16 = 0x04;
+/// PRUDP HAS_SIZE flag.
 pub const FLAG_HAS_SIZE: u16 = 0x08;
+/// PRUDP MULTI_ACK flag (tests).
 #[cfg(test)]
 pub const FLAG_MULTI_ACK: u16 = 0x200;
 
-/// Quazal PRUDP stream types (upper 4 bits of virtual port byte).
+/// Quazal Rendez-Vous stream type (tests).
 #[cfg(test)]
 pub const STREAM_RV: u8 = 2;
+/// Quazal Rendez-Vous Secure stream type (tests).
 #[cfg(test)]
 pub const STREAM_RV_SEC: u8 = 3;
+/// Quazal Game stream type (tests).
 #[cfg(test)]
 pub const STREAM_GAME: u8 = 10;
 
@@ -59,11 +69,14 @@ pub enum PrudpVersion {
 /// PRUDP virtual port combining a 4-bit stream type and a 4-bit port number.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VPort {
+    /// 4-bit stream type.
     pub stream_type: u8,
+    /// 4-bit port number.
     pub port: u8,
 }
 
 impl VPort {
+    /// Decodes a virtual port from a single wire byte.
     pub fn from_byte(b: u8) -> Self {
         Self {
             stream_type: (b >> 4) & 0x0F,
@@ -71,6 +84,7 @@ impl VPort {
         }
     }
 
+    /// Encodes the virtual port into a single wire byte.
     pub fn to_byte(self) -> u8 {
         ((self.stream_type & 0x0F) << 4) | (self.port & 0x0F)
     }
@@ -79,21 +93,37 @@ impl VPort {
 /// Parsed PRUDP datagram.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PrudpPacket {
+    /// PRUDP framing version.
     pub version: PrudpVersion,
+    /// Source virtual port.
     pub src: VPort,
+    /// Destination virtual port.
     pub dst: VPort,
+    /// Packet type (`TYPE_*`).
     pub pkt_type: u8,
+    /// Packet flags bitmask (`FLAG_*`).
     pub flags: u16,
+    /// Session identifier byte.
     pub session_id: u8,
+    /// Multi-ACK version byte (V1).
     pub multi_ack_ver: u8,
+    /// Wire packet signature bytes.
     pub signature: Vec<u8>,
+    /// Sequence identifier.
     pub seq_id: u16,
+    /// Connection signature bytes (SYN/CONNECT).
     pub conn_sig: Vec<u8>,
+    /// Fragment identifier (`0` = final or unfragmented).
     pub fragment_id: u8,
+    /// Optional V1 TLV option 0 supported functions mask.
     pub supported_functions: Option<u32>,
+    /// Optional V1 TLV option 3 initial sequence id.
     pub initial_seq_id: Option<u16>,
+    /// Optional V1 TLV option 4 max substream id.
     pub max_substream_id: Option<u8>,
+    /// PRUDP Lite substream identifier.
     pub substream_id: u8,
+    /// Packet payload bytes.
     pub payload: Vec<u8>,
     /// Wire checksum length detected for V0 Classic packets (1 or 4 bytes).
     pub checksum_len: usize,
@@ -937,6 +967,7 @@ pub struct Rc4 {
 }
 
 impl Rc4 {
+    /// Initializes an RC4 cipher state from `key` (falling back to [`DEFAULT_RC4_KEY`] if empty).
     pub fn new(key: &[u8]) -> Self {
         let mut s = [0u8; 256];
         for (idx, slot) in s.iter_mut().enumerate() {
@@ -951,6 +982,7 @@ impl Rc4 {
         Self { s, i: 0, j: 0 }
     }
 
+    /// XORs `buf` in place with the RC4 keystream.
     pub fn apply(&mut self, buf: &mut [u8]) {
         for b in buf.iter_mut() {
             self.i = self.i.wrapping_add(1);

@@ -257,12 +257,20 @@ macro_rules! input_iface_shims {
         }
 
         crate::sys::ffi::ffi_fn! {
+            /// Shim for `GetDigitalActionData` that applies LAN input filtering.
+            ///
+            /// # Safety
+            /// `this` must be a valid interface pointer (or wrapped proxy) for the target export.
             $vis_d unsafe extern "C" fn $digital(this: usize, input: u64, action: u64) -> u16 {
                 digital($exp_d, this, input, action)
             }
         }
 
         crate::sys::ffi::ffi_fn! {
+            /// Shim for `GetAnalogActionData` that applies LAN input filtering.
+            ///
+            /// # Safety
+            /// `this` must be a valid interface pointer (or wrapped proxy) and `out` must be writable.
             $vis_a unsafe extern "C" fn $analog(out: *mut u8, this: usize, input: u64, action: u64) -> *mut u8 {
                 analog($exp_a, out, this, input, action)
             }

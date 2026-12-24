@@ -27,6 +27,7 @@ use super::{INVITE_SOCK, multiplayer, social};
 
 const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
+/// Maximum accepted WebSocket text frame payload size in bytes.
 pub const MESSAGE_MAX: usize = 1 << 20;
 const MAX_SOCKETS: usize = 32;
 const MAX_PENDING_SEARCHES: usize = 128;
@@ -93,6 +94,7 @@ pub struct SearchWaiter {
 }
 
 impl SearchWaiter {
+    /// Waits up to `timeout` for the matching `Event::SearchDone` results.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
         self.rx.recv_timeout(timeout)
     }
@@ -240,6 +242,7 @@ fn drain_outgoing<S: Write>(stream: &mut S, rx: &Receiver<String>) -> bool {
     }
 }
 
+/// Upgrades and serves a Pragma JSON-RPC WebSocket stream.
 pub fn serve_stream<S: Read + Write>(
     mut stream: S,
     req: &Request,

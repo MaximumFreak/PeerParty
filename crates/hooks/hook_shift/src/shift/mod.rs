@@ -40,33 +40,57 @@ use crate::host::Request;
 use crate::log;
 use crate::util::json::Json;
 
+/// Domain suffix for Gearbox SHiFT service hosts (`*.services.gearboxsoftware.com`).
 pub const HOST_SUFFIX: &str = ".services.gearboxsoftware.com";
+/// Apex domain for Gearbox SHiFT service hosts.
 pub const HOST_EXACT: &str = "services.gearboxsoftware.com";
+/// Legacy domain suffix for Gearbox SHiFT service hosts (`*.services.gearbox.com`).
 pub const HOST_SUFFIX_GBX: &str = ".services.gearbox.com";
+/// Legacy apex domain for Gearbox SHiFT service hosts.
 pub const HOST_EXACT_GBX: &str = "services.gearbox.com";
 
 /// Classified Gearbox SHiFT service subdomain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subdomain {
+    /// Service discovery endpoint.
     Discovery,
+    /// Account, auth, and identity endpoints.
     Account,
+    /// Fellowship social service.
     Fellowship,
+    /// Hermes/Shindig messaging service.
     Hermes,
+    /// Odyssey service endpoint.
     Odyssey,
+    /// Whisper notification and WebSocket service.
     Whisper,
+    /// Chat/Hyena service endpoint.
     Chat,
+    /// Presence service endpoint.
     Presence,
+    /// Lobby service endpoint.
     Lobby,
+    /// Matchmaking service endpoint.
     Matchmaking,
+    /// Portunus service endpoint.
     Portunus,
+    /// Tribe service endpoint.
     Tribe,
+    /// News feed endpoint.
     News,
+    /// Zeppelin/QoS endpoint.
     Zeppelin,
+    /// Caliber service endpoint.
     Caliber,
+    /// Maw/telemetry/Leviathan endpoint.
     Maw,
+    /// CDN endpoint.
     Cdn,
+    /// Mercury service endpoint.
     Mercury,
+    /// Spark/TMS service endpoint.
     Spark,
+    /// Unclassified SHiFT subdomain.
     Other,
 }
 
@@ -170,6 +194,7 @@ pub fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
 
+/// Marks the SHiFT stand-in as active (tests only).
 #[cfg(test)]
 pub fn set_active() {
     ACTIVE.store(true, Ordering::Relaxed);

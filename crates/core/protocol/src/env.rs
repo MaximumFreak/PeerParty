@@ -303,7 +303,7 @@ pub const XBL_TRACE: &str = "PEERPARTY_XBL_TRACE";
 /// (`crates/hooks/hook/src/curl/`), through any curl it uses, XCurl or WinHTTP.
 /// `PEERPARTY_XBL_TRACE` still does the same.
 pub const HTTP_TRACE: &str = "PEERPARTY_HTTP_TRACE";
-/// The folder of hooks files (`<module>.json`, `crates/hooks/hook/src/config/hooks.rs`)
+/// The folder of hooks files (`<module>.json`, `crates/hooks/hook_rt/src/config/hooks.rs`)
 /// instead of `%LOCALAPPDATA%\peerparty\patterns`.
 pub const PATTERNS_DIR: &str = "PEERPARTY_PATTERNS_DIR";
 /// Override for Steam account selection.

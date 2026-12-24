@@ -405,6 +405,7 @@ pub fn compositor_hwnd() -> u64 {
     shm::compositor_hwnd()
 }
 
+/// Attaches a named virtual input shared-memory block and installs hooks if not skipped.
 pub fn attach_shm(name: &str) {
     if skipped() {
         return;
@@ -807,6 +808,7 @@ pub fn audio_loaded() {
     }
 }
 
+/// Handles late-loaded input DLLs (`hid.dll`, `combase.dll`, `windows.gaming.input.dll`).
 pub fn module_loaded(name: &str) {
     let lower = name.to_ascii_lowercase();
     if matches!(lower.as_str(), "hid.dll" | "hid") {

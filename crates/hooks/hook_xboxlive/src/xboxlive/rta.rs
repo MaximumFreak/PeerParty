@@ -31,6 +31,7 @@ use crate::util::ws::{
     OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
 };
 
+/// Poll interval for RTA WebSocket event checks.
 pub const POLL: Duration = Duration::from_millis(50);
 
 const MSG_SUBSCRIBE: u64 = 1;

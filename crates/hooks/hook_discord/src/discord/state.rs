@@ -29,16 +29,26 @@ use crate::net;
 mod lobby;
 pub use lobby::*;
 
+/// LAN lobby namespace used by Discord Game SDK lobbies.
 pub const NS: &str = "discord.lobby";
+/// LAN socket name carrying Discord lobby chat messages.
 pub const SOCK_LOBBY_CHAT: &str = "discord:chat";
+/// LAN socket name carrying Discord lobby network packets.
 pub const SOCK_LOBBY_NET: &str = "discord:lnet";
+/// LAN socket name carrying Discord peer-to-peer network packets.
 pub const SOCK_NET: &str = "discord:net";
 
+/// Prefix for Discord-scoped keys in LAN presence metadata.
 pub const PRESENCE_PREFIX: &str = "peerparty:discord:";
+/// Presence key storing a player's Discord user ID.
 pub const KEY_USER_ID: &str = "peerparty:discord:uid";
+/// Lobby attribute key storing the Discord lobby secret.
 pub const KEY_LOBBY_SECRET: &str = "peerparty:discord:secret";
+/// Lobby attribute key storing whether the Discord lobby is locked.
 pub const KEY_LOBBY_LOCKED: &str = "peerparty:discord:locked";
+/// Lobby attribute key storing the Discord lobby ID.
 pub const KEY_LOBBY_ID: &str = "peerparty:discord:lid";
+/// Prefix marking internal PeerParty presence/attribute keys hidden from the game.
 pub const HIDDEN_PREFIX: &str = "peerparty:";
 
 /// Shared state of the most recently created live `CoreObject`.
@@ -48,6 +58,7 @@ static ACTIVE_STATE: Mutex<Option<Arc<Mutex<State>>>> = Mutex::new("discord.acti
 /// Cached overlay visibility mirrored from `overlay_changed`.
 pub static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
 
+/// Stores the shared state of the most recently created live `CoreObject`.
 pub fn set_active_state(state: Arc<Mutex<State>>) {
     *ACTIVE_STATE.lock() = Some(state);
 }

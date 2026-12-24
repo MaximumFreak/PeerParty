@@ -78,7 +78,9 @@ pub fn app_ticket(steam_id: u64, included: &[u8]) -> Vec<u8> {
 /// What the sign-in learns from the game's app ticket.
 #[derive(Debug, Default, PartialEq)]
 pub struct Player {
+    /// Player's Steam ID extracted from the app ticket.
     pub steam_id: u64,
+    /// Player's display name from the app ticket.
     pub name: String,
     /// The key the game put in its ticket (the client ticket's encryption key).
     pub key: Vec<u8>,

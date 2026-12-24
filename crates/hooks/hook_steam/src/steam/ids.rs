@@ -222,11 +222,14 @@ pub fn swaps_out(to: Option<Seen>, others: &[Seen], mine: u64, my_net: u64) -> V
 /// What `rewrite` swapped: whole SteamIDs, and account IDs (a SteamID's low 32 bits).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Swapped {
+    /// Number of full 64-bit SteamIDs rewritten.
     pub ids: usize,
+    /// Number of 32-bit account IDs rewritten.
     pub accounts: usize,
 }
 
 impl Swapped {
+    /// Returns whether at least one SteamID or account ID was rewritten.
     pub fn any(self) -> bool {
         self.ids + self.accounts > 0
     }

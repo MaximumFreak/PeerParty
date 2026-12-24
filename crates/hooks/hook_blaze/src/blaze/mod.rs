@@ -38,6 +38,7 @@ const HTTPS_REDIRECTOR_PORTS: [u16; 2] = [42230, 44125];
 static BOUND_MAIN_PORT: AtomicU16 = AtomicU16::new(MAIN_PORT_DEFAULT);
 static BOUND_IP: OnceLock<Ipv4Addr> = OnceLock::new();
 
+/// Wildcard SANs covering EA Blaze and DirtySDK service hosts.
 pub fn cert_names() -> Vec<&'static str> {
     vec![
         "gosredirector.ea.com",

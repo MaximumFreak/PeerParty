@@ -50,6 +50,7 @@ pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
     crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
 }
 
+/// Returns whether the EOS LAN shim is enabled.
 pub fn enabled() -> bool {
     net::enabled()
 }
@@ -429,8 +430,9 @@ pub fn reject_request_to_join(from: PeerId) {
     custominvites::decline_request(from);
 }
 
-/// Lobby and session invite namespaces carried by EOS.
+/// Lobby invite namespace carried by EOS.
 pub const LOBBY_NS: &str = lobby::NS;
+/// Session invite namespace carried by EOS.
 pub const SESSIONS_NS: &str = sessions::NS;
 
 /// Whether a LAN invite is a reply to an EOS request to join.

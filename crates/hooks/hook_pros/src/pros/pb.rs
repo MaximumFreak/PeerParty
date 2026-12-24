@@ -6,10 +6,13 @@ const MAX_NESTING: usize = 32;
 /// Maximum gRPC frame payload size accepted from a client (4 MiB).
 pub const MAX_GRPC_PAYLOAD: usize = 4 * 1024 * 1024;
 
-/// Wire types in the Protobuf binary encoding.
+/// Wire type for Protobuf variable-length integers.
 pub const WIRE_VARINT: u32 = 0;
+/// Wire type for Protobuf fixed 64-bit values.
 pub const WIRE_I64: u32 = 1;
+/// Wire type for Protobuf length-delimited values.
 pub const WIRE_LEN: u32 = 2;
+/// Wire type for Protobuf fixed 32-bit values.
 pub const WIRE_I32: u32 = 5;
 
 /// Minimal Protobuf binary writer.
@@ -19,18 +22,22 @@ pub struct PbWriter {
 }
 
 impl PbWriter {
+    /// Creates an empty Protobuf writer.
     pub fn new() -> Self {
         Self { buf: Vec::new() }
     }
 
+    /// Consumes the writer and returns the encoded bytes.
     pub fn into_bytes(self) -> Vec<u8> {
         self.buf
     }
 
+    /// Writes a `(field, wire)` tag.
     pub fn write_tag(&mut self, field: u32, wire: u32) {
         self.write_varint(u64::from((field << 3) | (wire & 7)));
     }
 
+    /// Writes an unsigned base-128 varint.
     pub fn write_varint(&mut self, mut v: u64) {
         while v >= 0x80 {
             self.buf.push(((v as u8) & 0x7F) | 0x80);
@@ -39,6 +46,7 @@ impl PbWriter {
         self.buf.push(v as u8);
     }
 
+    /// Writes a non-zero `i32` field.
     pub fn write_i32(&mut self, field: u32, v: i32) {
         if v != 0 {
             self.write_tag(field, WIRE_VARINT);
@@ -46,6 +54,7 @@ impl PbWriter {
         }
     }
 
+    /// Writes a non-zero `i64` field.
     pub fn write_i64(&mut self, field: u32, v: i64) {
         if v != 0 {
             self.write_tag(field, WIRE_VARINT);
@@ -53,6 +62,7 @@ impl PbWriter {
         }
     }
 
+    /// Writes a `true` boolean field.
     pub fn write_bool(&mut self, field: u32, v: bool) {
         if v {
             self.write_tag(field, WIRE_VARINT);
@@ -60,30 +70,35 @@ impl PbWriter {
         }
     }
 
+    /// Writes a non-empty length-delimited byte slice field.
     pub fn write_bytes(&mut self, field: u32, data: &[u8]) {
         if !data.is_empty() {
             self.write_bytes_always(field, data);
         }
     }
 
+    /// Writes a length-delimited byte slice field even when empty.
     pub fn write_bytes_always(&mut self, field: u32, data: &[u8]) {
         self.write_tag(field, WIRE_LEN);
         self.write_varint(data.len() as u64);
         self.buf.extend_from_slice(data);
     }
 
+    /// Writes a non-empty UTF-8 string field.
     pub fn write_string(&mut self, field: u32, s: &str) {
         if !s.is_empty() {
             self.write_bytes_always(field, s.as_bytes());
         }
     }
 
+    /// Writes a non-empty embedded message field.
     pub fn write_message(&mut self, field: u32, msg: &[u8]) {
         if !msg.is_empty() {
             self.write_bytes_always(field, msg);
         }
     }
 
+    /// Writes an embedded message field even when empty.
     pub fn write_message_always(&mut self, field: u32, msg: &[u8]) {
         self.write_bytes_always(field, msg);
     }
@@ -97,6 +112,7 @@ pub struct PbReader<'a> {
 }
 
 impl<'a> PbReader<'a> {
+    /// Creates a new reader over `buf`.
     pub fn new(buf: &'a [u8]) -> Self {
         Self {
             buf,
@@ -105,10 +121,12 @@ impl<'a> PbReader<'a> {
         }
     }
 
+    /// Returns `true` when the cursor has reached the end of the buffer.
     pub fn is_eof(&self) -> bool {
         self.pos >= self.buf.len()
     }
 
+    /// Reads an unsigned base-128 varint.
     pub fn read_varint(&mut self) -> Option<u64> {
         let mut out: u64 = 0;
         let mut shift: u32 = 0;
@@ -144,6 +162,7 @@ impl<'a> PbReader<'a> {
         Some((field, wire))
     }
 
+    /// Reads a length-delimited byte slice.
     pub fn read_bytes(&mut self) -> Option<&'a [u8]> {
         let len = usize::try_from(self.read_varint()?).ok()?;
         let end = self.pos.checked_add(len)?;
@@ -155,20 +174,24 @@ impl<'a> PbReader<'a> {
         Some(slice)
     }
 
+    /// Reads a length-delimited UTF-8 string (lossy).
     pub fn read_string(&mut self) -> Option<String> {
         let b = self.read_bytes()?;
         Some(String::from_utf8_lossy(b).into_owned())
     }
 
+    /// Reads a varint-encoded `i32`.
     pub fn read_i32(&mut self) -> Option<i32> {
         Some(self.read_varint()? as i32)
     }
 
+    /// Reads a varint-encoded boolean.
     #[cfg(test)]
     pub fn read_bool(&mut self) -> Option<bool> {
         Some(self.read_varint()? != 0)
     }
 
+    /// Skips a field value of the given wire type.
     pub fn skip(&mut self, wire: u32) -> Option<()> {
         if self.depth >= MAX_NESTING {
             return None;
@@ -271,12 +294,16 @@ pub fn decode_nullable_string(raw: &[u8]) -> Option<String> {
 /// Parsed Hydra `ServiceVersion` (`1: major; 2: minor; 3: hash`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServiceVersion {
+    /// Major version number.
     pub major: i32,
+    /// Minor version number.
     pub minor: i32,
+    /// Build or commit hash string.
     pub hash: String,
 }
 
 impl ServiceVersion {
+    /// Decodes a `ServiceVersion` from raw protobuf bytes.
     pub fn decode(raw: &[u8]) -> Self {
         let mut out = Self::default();
         let mut r = PbReader::new(raw);
@@ -307,6 +334,7 @@ impl ServiceVersion {
         out
     }
 
+    /// Encodes this `ServiceVersion` to raw protobuf bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut w = PbWriter::new();
         w.write_i32(1, self.major);
@@ -319,11 +347,14 @@ impl ServiceVersion {
 /// Parsed Hydra `ServiceIdentity` (`1: name; 2: ServiceVersion`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServiceIdentity {
+    /// Service name string.
     pub name: String,
+    /// Service version metadata.
     pub version: ServiceVersion,
 }
 
 impl ServiceIdentity {
+    /// Decodes a `ServiceIdentity` from raw protobuf bytes.
     pub fn decode(raw: &[u8]) -> Self {
         let mut out = Self::default();
         let mut r = PbReader::new(raw);
@@ -349,6 +380,7 @@ impl ServiceIdentity {
         out
     }
 
+    /// Encodes this `ServiceIdentity` to raw protobuf bytes.
     pub fn encode(&self) -> Vec<u8> {
         let mut w = PbWriter::new();
         w.write_string(1, &self.name);

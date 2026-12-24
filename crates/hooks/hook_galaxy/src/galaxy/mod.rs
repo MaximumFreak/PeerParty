@@ -50,6 +50,7 @@ use crate::sys::pe::Export;
 use crate::sys::vtable::{Names, vmethod};
 use crate::sys::win::LastErrorGuard;
 
+/// LAN lobby namespace used by GOG Galaxy matchmaking lobbies.
 pub const NS: &str = "galaxy.lobby";
 const P2P: &str = "galaxy:p2p";
 const CHAT: &str = "galaxy:chat";

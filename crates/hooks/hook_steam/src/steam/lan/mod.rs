@@ -182,6 +182,7 @@ struct LobbyInvite {
     game: u64,
 }
 
+/// Attaches Steam LAN shim handlers to exported functions in `module_name`.
 pub fn attach(base: usize, module_name: &str, exports: &[Export]) {
     {
         let mut real = REAL.write();

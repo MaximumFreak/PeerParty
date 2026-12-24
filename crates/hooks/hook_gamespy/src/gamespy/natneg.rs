@@ -59,6 +59,7 @@ pub struct NatNegServer {
 }
 
 impl NatNegServer {
+    /// Creates a new empty NAT negotiation server state.
     pub fn new() -> Self {
         Self {
             cookies: Mutex::new("gamespy.natneg.cookies", HashMap::new()),

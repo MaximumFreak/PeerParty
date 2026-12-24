@@ -23,13 +23,17 @@ use super::lobby::typed;
 /// A typed-encoding reader (lobby.rs `typed`): each value after its type byte.
 pub struct Reader<'a> {
     b: &'a [u8],
+    /// Current byte offset into the input slice.
     pub at: usize,
 }
 
+/// Type tag for a NUL-terminated string.
 pub const STRING: u8 = 0x10;
+/// Type tag for a length-prefixed byte blob.
 pub const BLOB: u8 = 0x13;
 
 impl<'a> Reader<'a> {
+    /// Creates a new reader positioned at the start of `b`.
     pub fn new(b: &'a [u8]) -> Self {
         Reader { b, at: 0 }
     }
@@ -44,32 +48,38 @@ impl<'a> Reader<'a> {
         (self.take(1)?[0] == t).then_some(())
     }
 
+    /// Reads a typed boolean value.
     pub fn bool(&mut self) -> Option<bool> {
         self.tag(typed::BOOL)?;
         Some(self.take(1)?[0] != 0)
     }
 
+    /// Reads a typed little-endian `u16` value.
     pub fn u16(&mut self) -> Option<u16> {
         self.tag(typed::UINT16)?;
         Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
     }
 
+    /// Reads a typed little-endian `u32` value.
     pub fn u32(&mut self) -> Option<u32> {
         self.tag(typed::UINT32)?;
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
 
+    /// Reads a typed little-endian `u64` value.
     pub fn u64(&mut self) -> Option<u64> {
         self.tag(typed::UINT64)?;
         Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
     }
 
+    /// Reads a typed length-prefixed byte blob.
     pub fn blob(&mut self) -> Option<&'a [u8]> {
         self.tag(BLOB)?;
         let n = self.u32()? as usize;
         self.take(n)
     }
 
+    /// Reads a typed NUL-terminated string.
     pub fn string(&mut self) -> Option<&'a [u8]> {
         self.tag(STRING)?;
         let rest = self.b.get(self.at..)?;
@@ -78,11 +88,13 @@ impl<'a> Reader<'a> {
         Some(&rest[..n])
     }
 
+    /// Returns the remaining unread bytes.
     pub fn rest(&self) -> &'a [u8] {
         self.b.get(self.at..).unwrap_or_default()
     }
 }
 
+/// Appends a typed length-prefixed byte blob to `out`.
 pub fn blob(out: &mut Vec<u8>, v: &[u8]) {
     out.push(BLOB);
     typed::u32(out, v.len() as u32);
@@ -92,6 +104,7 @@ pub fn blob(out: &mut Vec<u8>, v: &[u8]) {
 /// A session: its id and info (see the module comment).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
+    /// 8-byte Demonware session identifier.
     pub id: [u8; 8],
     /// The host's address, as the blob's bytes.
     pub addr: Vec<u8>,
@@ -149,6 +162,7 @@ impl Session {
         )
     }
 
+    /// Decodes a dot-separated hex session descriptor string.
     pub fn decode(text: &str) -> Option<Session> {
         let mut parts = text.split('.');
         let mut next = || unhex(parts.next()?);
