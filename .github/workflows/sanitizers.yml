@@ -1,0 +1,100 @@
+name: Sanitizers & Coverage
+
+on:
+  schedule:
+    - cron: "0 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: sanitizers-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  asan:
+    name: ASan (base, protocol, core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install pinned nightly toolchain
+        run: rustup toolchain install nightly-2026-12-01 --profile minimal
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: sanitizers-asan-v1
+
+      - name: Run AddressSanitizer tests
+        env:
+          PEERPARTY_LOOPBACK: "1"
+          ASAN_OPTIONS: "detect_leaks=0"
+          RUSTFLAGS: "-Zsanitizer=address"
+        run: |
+          cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib \
+            -p peerparty_base -p peerparty_protocol -p peerparty_core
+
+  tsan:
+    name: TSan (base, protocol, core)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install pinned nightly toolchain
+        run: rustup toolchain install nightly-2026-12-01 --profile minimal
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: sanitizers-tsan-v1
+
+      - name: Run ThreadSanitizer tests
+        env:
+          PEERPARTY_LOOPBACK: "1"
+          TSAN_OPTIONS: "halt_on_error=1"
+          RUSTFLAGS: "-Zsanitizer=thread"
+        run: |
+          cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib \
+            -p peerparty_base -p peerparty_protocol -p peerparty_core
+
+  coverage:
+    name: Coverage (Tier 0/1)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Install pinned nightly toolchain with llvm-tools
+        run: |
+          rustup toolchain install nightly-2026-12-01 --component llvm-tools-preview --profile minimal
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: sanitizers-cov-v1
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Run cargo-llvm-cov summary
+        env:
+          PEERPARTY_LOOPBACK: "1"
+        run: |
+          {
+            echo "## Tier 0/1 Coverage Summary"
+            echo ""
+            echo '```'
+            cargo +nightly-2026-12-01 llvm-cov --locked \
+              -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core \
+              --summary-only
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
