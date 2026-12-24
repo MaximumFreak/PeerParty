@@ -329,6 +329,7 @@ mod tests {
         assert!(readable_end(p).is_some_and(|e| e >= p + v.len()));
     }
 
+    #[cfg(windows)]
     #[test]
     fn modules_and_exports_are_found() {
         let code = wide as fn(&str) -> Vec<u16> as usize;

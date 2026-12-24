@@ -511,16 +511,27 @@ fn gameinput_readings_hold_still() {
         return;
     };
     gameinput::install();
-    assert!(
-        gameinput::reads_hooked() >= 2,
-        "every version's reads hooked"
-    );
     // SAFETY: `GameInputCreate` returns an `IGameInput*` COM object via its out-param.
     let create: unsafe extern "system" fn(*mut usize) -> i32 =
         unsafe { std::mem::transmute(proc_addr(m, c"GameInputCreate".as_ptr().cast()).unwrap()) };
     let mut gi = 0usize;
     // SAFETY: `gi` is a valid writable out-pointer.
-    assert!(unsafe { create(&mut gi) } >= 0);
+    let hr = unsafe { create(&mut gi) };
+    // Some Windows Server SysWOW64 `GameInput.dll` stubs return `E_NOTIMPL` (0x80004001)
+    // with no `GameInputInitialize`, so no `IGameInput` vtable exists to hook.
+    const E_NOTIMPL: i32 = 0x8000_4001_u32 as i32;
+    if hr == E_NOTIMPL
+        && proc_addr(m, c"GameInputInitialize".as_ptr().cast()).is_none()
+        && gameinput::reads_hooked() == 0
+    {
+        eprintln!("GameInput: GameInputCreate returned E_NOTIMPL (stub DLL); skipping");
+        return;
+    }
+    assert!(
+        gameinput::reads_hooked() >= 2,
+        "every version's reads hooked"
+    );
+    assert!(hr >= 0 && gi != 0, "GameInputCreate failed: {hr:#x}");
     // SAFETY: `GameInputCreate` succeeded, so `gi` points to a valid COM object with a vtable.
     let vt = unsafe { *(gi as *const *const usize) };
     // SAFETY: slots 4 and 5 of `IGameInput`'s vtable are `GetCurrentReading` and `GetNextReading`.

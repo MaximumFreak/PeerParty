@@ -1,8 +1,12 @@
 use super::*;
+#[cfg(windows)]
 use std::ffi::OsStr;
+#[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
+#[cfg(windows)]
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 
+#[cfg(windows)]
 #[test]
 fn parses_a_loaded_system_dll() {
     let wide: Vec<u16> = OsStr::new("kernel32.dll")
@@ -37,6 +41,7 @@ fn parses_a_loaded_system_dll() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn reads_and_patches_an_import_slot() {
     // SAFETY: Inspects this test binary's own mapped PE image and rewrites one IAT slot
@@ -62,7 +67,10 @@ fn reads_and_patches_an_import_slot() {
 
 #[test]
 fn imports_and_exports_handle_null_and_short_data_directories() {
-    let mut img = vec![0u8; 0x300];
+    #[repr(align(8))]
+    struct AlignedPe([u8; 0x300]);
+    let mut aligned = AlignedPe([0u8; 0x300]);
+    let img = &mut aligned.0;
     let lfanew = 0x80usize;
     img[0..2].copy_from_slice(&0x5a4du16.to_le_bytes());
     img[0x3c..0x40].copy_from_slice(&(lfanew as u32).to_le_bytes());
@@ -163,6 +171,7 @@ fn rejects_out_of_bounds_section_tables_and_truncated_optional_headers() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn write_slot_serializes_concurrent_writes_on_readonly_page() {
     use windows_sys::Win32::System::Memory::{

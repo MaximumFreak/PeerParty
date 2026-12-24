@@ -2,7 +2,7 @@
 //! lobbies, search, presence/invites, P2P networking, overlay, storage, voice, store).
 
 use std::ffi::{CStr, CString, c_char, c_void};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicUsize, Ordering};
 
 use super::abi::{
     DISCORD_ACTIVITY_ACTION_JOIN, DISCORD_LOBBY_TYPE_PRIVATE, DISCORD_LOBBY_TYPE_PUBLIC,
@@ -271,7 +271,7 @@ fn activity_v2_and_v3_and_overlay_toggle() {
 #[test]
 fn lobby_crud_metadata_search_and_messages() {
     let _g = crate::test_guard();
-    static CREATED_ID: AtomicUsize = AtomicUsize::new(0);
+    static CREATED_ID: AtomicI64 = AtomicI64::new(0);
     static LAST_RES: AtomicI32 = AtomicI32::new(-1);
     static MSG_LEN: AtomicUsize = AtomicUsize::new(0);
 
@@ -279,7 +279,7 @@ fn lobby_crud_metadata_search_and_messages() {
         LAST_RES.store(res, Ordering::SeqCst);
         if res == DISCORD_RESULT_OK && !lobby.is_null() {
             // SAFETY: Non-null `lobby` is valid for the duration of the callback.
-            CREATED_ID.store(unsafe { (*lobby).id } as usize, Ordering::SeqCst);
+            CREATED_ID.store(unsafe { (*lobby).id }, Ordering::SeqCst);
         }
     }
     unsafe extern "C" fn on_res(_: *mut c_void, res: i32) {

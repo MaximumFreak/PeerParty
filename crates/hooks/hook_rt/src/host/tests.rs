@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
 use peerparty_protocol::ipc::Notice;
+#[cfg(windows)]
 use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
 use super::*;
@@ -57,6 +58,7 @@ impl HttpsHost for StubHost {
     fn pass_on(&self, _: &'static str, _: &Request, _: Waits) -> Result<(u16, String), String> {
         Ok((200, String::new()))
     }
+    #[cfg(windows)]
     fn tls_is_peerparty(&self, _: *const CERT_CONTEXT) -> bool {
         false
     }
@@ -325,6 +327,7 @@ impl HttpsHost for AltHost {
     fn pass_on(&self, _: &'static str, _: &Request, _: Waits) -> Result<(u16, String), String> {
         Ok((204, String::new()))
     }
+    #[cfg(windows)]
     fn tls_is_peerparty(&self, _: *const CERT_CONTEXT) -> bool {
         false
     }
