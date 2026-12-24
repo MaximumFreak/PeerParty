@@ -293,11 +293,16 @@ unsafe fn call_load_library_on_main_thread(
             Err(Wow64Error(os_error("VirtualProtectEx(load stub write)")))
         } else {
             let w = write_code(h, spin_addr, &tail);
-            VirtualProtectEx(h, stub_ptr, 64, PAGE_EXECUTE_READ, &mut old);
-            w
+            if VirtualProtectEx(h, stub_ptr, 64, PAGE_EXECUTE_READ, &mut old) == 0 && w.is_ok() {
+                Err(Wow64Error(os_error("VirtualProtectEx(load stub exec)")))
+            } else {
+                w
+            }
         };
         if let Err(e) = parked {
-            VirtualFreeEx(h, data_ptr, 0, MEM_RELEASE);
+            // Keep `data_ptr` mapped like `stub_ptr`: if `park` timed out while `LoadLibraryW`
+            // was still running, the stub will still write `result_addr` and `done_addr` when
+            // it returns (e.g. if the caller honors `--keep-suspended`).
             return Err(Wow64Error(format!(
                 "LoadLibraryW in the game did not finish: {e}"
             )));
