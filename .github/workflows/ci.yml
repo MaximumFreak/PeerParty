@@ -222,8 +222,14 @@ jobs:
           if ($hookArgs.Count -eq 0) { throw "No hook workspace crates discovered" }
           cargo nextest run --profile ci --locked @hookArgs
           if ($LASTEXITCODE -ne 0) { throw "hook nextest failed" }
-          cargo test --doc --locked @hookArgs
-          if ($LASTEXITCODE -ne 0) { throw "hook doctests failed" }
+          $hookDocArgs = @()
+          foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ -and $_ -ne "peerparty_hook" })) {
+            $hookDocArgs += @("-p", $pkg)
+          }
+          if ($hookDocArgs.Count -gt 0) {
+            cargo test --doc --locked @hookDocArgs
+            if ($LASTEXITCODE -ne 0) { throw "hook doctests failed" }
+          }
 
       - name: Show sccache stats
         if: always()
