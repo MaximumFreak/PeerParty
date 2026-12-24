@@ -219,6 +219,18 @@ fn window_place(
     })
 }
 
+/// Error returned when an in-process split-screen session fails to start or exits unexpectedly.
+#[cfg(windows)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum InProcessSplitError {
+    /// Launching the session failed with a CLI or startup error message.
+    #[error("{0}")]
+    Launch(String),
+    /// The dedicated session thread terminated without reporting an outcome.
+    #[error("session thread exited unexpectedly")]
+    ThreadExitedUnexpectedly,
+}
+
 impl DesktopState {
     /// Saves where the window is once it has stayed there a moment.
     fn remember_window(&mut self, ctx: &egui::Context) {
@@ -577,7 +589,7 @@ impl DesktopState {
         split_players: u8,
         started_wall: SystemTime,
         run_duration: Duration,
-        result: Result<u32, String>,
+        result: Result<u32, InProcessSplitError>,
     ) {
         if !key.is_empty() {
             self.lib.selected = Some(key.to_string());
@@ -594,7 +606,7 @@ impl DesktopState {
         self.lib.rebuild(&self.settings);
         let (exit_code, stderr, user_closed) = match &result {
             Ok(code) => (Some(*code as i32), String::new(), *code == 0),
-            Err(err) => (Some(1), err.clone(), false),
+            Err(err) => (Some(1), err.to_string(), false),
         };
         if let Err(err) = result {
             self.say(t!("snack.didnt_start_split", game = name, why = err), false);

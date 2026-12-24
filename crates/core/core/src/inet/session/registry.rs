@@ -240,7 +240,7 @@ impl<'a> SessionRegistry<'a> {
                     if self.sh.record_full_logged(from) {
                         acts.push(Act::Log(format!(
                             "{} is punching through to us, but all {} sessions are in use: ignored",
-                            redact::addr(from),
+                            redact::RedactedAddr::new(from),
                             self.sh.max_sessions
                         )));
                     }
@@ -268,7 +268,7 @@ impl<'a> SessionRegistry<'a> {
             } else {
                 acts.push(Act::Log(format!(
                     "{} is punching through to us",
-                    redact::addr(from)
+                    redact::RedactedAddr::new(from)
                 )));
                 let mut sess = Session::new(from, self.sh.epoch(), now, true, self.sh.mode());
                 sess.set_relay_token(relay_token);
@@ -684,7 +684,7 @@ fn handle_confirm_packet(
             reg.remove_slot(key_addr, &slot);
             acts.push(Act::Log(format!(
                 "{} is {fp_str} again: {PUBLIC_PER_KEY} sessions with that key already, refused",
-                redact::addr(from)
+                redact::RedactedAddr::new(from)
             )));
             acts.push(Act::Ended(key_addr, false));
             return;
@@ -706,7 +706,7 @@ fn handle_confirm_packet(
         }
     }
     if let Some((old, old_slot, quiet)) = dup {
-        let at = redact::addr(old);
+        let at = redact::RedactedAddr::new(old);
         if quiet < sh.cfg.replace_quiet {
             // Already up at another of its addresses, and that one is alive: keep it.
             // This address counts as one that didn't answer, so discovery backs off
@@ -716,7 +716,7 @@ fn handle_confirm_packet(
             reg.remove_slot(key_addr, &slot);
             acts.push(Act::Log(format!(
                 "{} is {} again (already connected at {at})",
-                redact::addr(from),
+                redact::RedactedAddr::new(from),
                 verified.info.name
             )));
             acts.push(Act::Ended(key_addr, false));
@@ -736,7 +736,7 @@ fn handle_confirm_packet(
             reg.remove_slot(old, &old_slot);
             acts.push(Act::Log(format!(
                 "{} is {} again; its old session at {at} has been quiet for {}s: replaced",
-                redact::addr(from),
+                redact::RedactedAddr::new(from),
                 verified.info.name,
                 quiet.as_secs()
             )));
@@ -755,13 +755,13 @@ fn handle_confirm_packet(
             "connected to public player {} ({}, key {fp}) at {}",
             verified.info.name,
             verified.info.id,
-            redact::addr(from)
+            redact::RedactedAddr::new(from)
         ))),
         None => acts.push(Act::Log(format!(
             "connected to {} ({}) at {}",
             verified.info.name,
             verified.info.id,
-            redact::addr(from)
+            redact::RedactedAddr::new(from)
         ))),
     }
     s.commit_confirm(

@@ -222,8 +222,8 @@ impl Session {
             self.probe_until = None;
             acts.push(Act::Log(format!(
                 "{}: direct over IPv6 now ({})",
-                redact::addr(pkt.key),
-                redact::addr(pkt.from)
+                redact::RedactedAddr::new(pkt.key),
+                redact::RedactedAddr::new(pkt.from)
             )));
         }
         let alt_gen_before = self.alt_gen;
@@ -277,13 +277,13 @@ impl Session {
                 let reason = if self.inbound {
                     format!(
                         "{} was punching through to us, but the handshake never finished in {}s: our replies aren't reaching them (a one-way path)",
-                        redact::addr(self.addr),
+                        redact::RedactedAddr::new(self.addr),
                         now.duration_since(self.created).as_secs()
                     )
                 } else if self.handshake.peer().is_some() {
                     format!(
                         "{} answered our punch, but the handshake never finished in {}s",
-                        redact::addr(self.addr),
+                        redact::RedactedAddr::new(self.addr),
                         now.duration_since(self.created).as_secs()
                     )
                 } else {
@@ -335,7 +335,7 @@ impl Session {
                 was_up: true,
                 reason: format!(
                     "{} went quiet for {}s: dropped",
-                    redact::addr(addr),
+                    redact::RedactedAddr::new(addr),
                     DEAD_AFTER.as_secs()
                 ),
             };
@@ -352,7 +352,10 @@ impl Session {
                 addr,
                 bridge: self.bridge.take_bridge(),
                 was_up: true,
-                reason: format!("{}: the mesh connection closed", redact::addr(addr)),
+                reason: format!(
+                    "{}: the mesh connection closed",
+                    redact::RedactedAddr::new(addr)
+                ),
             };
         }
         if self
@@ -372,7 +375,10 @@ impl Session {
                     addr,
                     bridge: self.bridge.take_bridge(),
                     was_up: true,
-                    reason: format!("{}: the mesh connection finished", redact::addr(addr)),
+                    reason: format!(
+                        "{}: the mesh connection finished",
+                        redact::RedactedAddr::new(addr)
+                    ),
                 };
             }
         }
@@ -394,7 +400,7 @@ impl Session {
                     let addr = self.addr;
                     acts.push(Act::Log(format!(
                         "{}: the IPv6 path went quiet: back to IPv4",
-                        redact::addr(addr)
+                        redact::RedactedAddr::new(addr)
                     )));
                     self.set_path(addr);
                 } else if now.duration_since(self.v4_ping) >= KEEPALIVE {

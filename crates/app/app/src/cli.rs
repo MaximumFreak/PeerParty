@@ -579,40 +579,63 @@ pub fn execute(args: Vec<OsString>) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    match cmd {
-        Command::Launch { launch, why_lines } => match launch::start(launch) {
-            Ok(exited) => {
-                if why_lines && let Some((reason, value)) = exited.why() {
-                    eprintln!("{}", launch::why_line(reason, &value));
+    let util = match cmd {
+        Command::Launch { launch, why_lines } => {
+            return match launch::start(launch) {
+                Ok(exited) => {
+                    if why_lines && let Some((reason, value)) = exited.why() {
+                        eprintln!("{}", launch::why_line(reason, &value));
+                    }
+                    std::process::exit(exited.code() as i32);
                 }
-                std::process::exit(exited.code() as i32);
-            }
-            Err(e) => {
-                eprintln!("peerparty: {e}");
-                if why_lines && let Some((reason, value)) = e.why() {
-                    eprintln!("{}", launch::why_line(reason, &value));
+                Err(e) => {
+                    eprintln!("peerparty: {e}");
+                    if why_lines && let Some((reason, value)) = e.why() {
+                        eprintln!("{}", launch::why_line(reason, &value));
+                    }
+                    ExitCode::from(1)
                 }
-                ExitCode::from(1)
-            }
-        },
+            };
+        }
         Command::ResumeHandoff => {
             #[cfg(unix)]
             {
-                crate::backend::linux::handoff::run_resume_handoff()
+                return crate::backend::linux::handoff::run_resume_handoff();
             }
             #[cfg(not(unix))]
             {
                 eprintln!("peerparty: --resume-handoff is only supported on Linux/SteamOS");
-                ExitCode::from(1)
+                return ExitCode::from(1);
             }
         }
-        other => match run_utility(other) {
-            Ok(code) => std::process::exit(code as i32),
-            Err(e) => {
-                eprintln!("peerparty: {e}");
-                ExitCode::from(1)
-            }
+        Command::Help => UtilityCommand::Help,
+        Command::NewRoom => UtilityCommand::NewRoom,
+        Command::NetTest => UtilityCommand::NetTest,
+        Command::RelayServer(bind) => UtilityCommand::RelayServer(bind),
+        Command::UploadLogs => UtilityCommand::UploadLogs,
+        Command::BlockList { what, arg } => UtilityCommand::BlockList { what, arg },
+        Command::Invite => UtilityCommand::Invite,
+        Command::Firewall(exe) => UtilityCommand::Firewall(exe),
+        Command::FixFirewall {
+            exe,
+            public,
+            report,
+        } => UtilityCommand::FixFirewall {
+            exe,
+            public,
+            report,
         },
+        Command::RemoveFirewall => UtilityCommand::RemoveFirewall,
+        Command::Pads => UtilityCommand::Pads,
+        Command::Attach(rest) => UtilityCommand::Attach(rest),
+        Command::Saves { op, game } => UtilityCommand::Saves { op, game },
+    };
+    match run_utility(util) {
+        Ok(code) => std::process::exit(code as i32),
+        Err(e) => {
+            eprintln!("peerparty: {e}");
+            ExitCode::from(1)
+        }
     }
 }
 
@@ -633,13 +656,39 @@ pub fn run_launch_in_process(args: &[String]) -> Result<u32, CliError> {
     }
 }
 
-fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
+enum UtilityCommand {
+    Help,
+    NewRoom,
+    NetTest,
+    RelayServer(String),
+    UploadLogs,
+    BlockList {
+        what: String,
+        arg: Option<String>,
+    },
+    Invite,
+    Firewall(PathBuf),
+    FixFirewall {
+        exe: PathBuf,
+        public: bool,
+        report: Option<String>,
+    },
+    RemoveFirewall,
+    Pads,
+    Attach(Vec<String>),
+    Saves {
+        op: SaveOp,
+        game: PathBuf,
+    },
+}
+
+fn run_utility(cmd: UtilityCommand) -> Result<u32, LaunchError> {
     match cmd {
-        Command::Help => {
+        UtilityCommand::Help => {
             println!("{USAGE}");
             Ok(0)
         }
-        Command::NewRoom => {
+        UtilityCommand::NewRoom => {
             let code = peerparty_core::inet::RoomCode::generate();
             println!("{code}");
             eprintln!(
@@ -647,13 +696,17 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
             );
             Ok(0)
         }
-        Command::NetTest => net_test().map_err(|e| LaunchError::Other(e.0)),
-        Command::RelayServer(bind) => relay_server(&bind).map_err(|e| LaunchError::Other(e.0)),
-        Command::UploadLogs => crate::log_upload::run_cli().map_err(|e| LaunchError::Other(e.0)),
-        Command::BlockList { what, arg } => {
+        UtilityCommand::NetTest => net_test().map_err(|e| LaunchError::Other(e.0)),
+        UtilityCommand::RelayServer(bind) => {
+            relay_server(&bind).map_err(|e| LaunchError::Other(e.0))
+        }
+        UtilityCommand::UploadLogs => {
+            crate::log_upload::run_cli().map_err(|e| LaunchError::Other(e.0))
+        }
+        UtilityCommand::BlockList { what, arg } => {
             block_list(&what, arg).map_err(|e| LaunchError::Other(e.0))
         }
-        Command::Invite => {
+        UtilityCommand::Invite => {
             #[cfg(unix)]
             let Ok(taken) = backend::signal_invite(false);
             #[cfg(windows)]
@@ -666,7 +719,7 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
                 Err(LaunchError::Other("no game took the invite: it goes to a game started through peerparty whose window is in front".into()))
             }
         }
-        Command::Firewall(exe) => {
+        UtilityCommand::Firewall(exe) => {
             let exe = std::path::absolute(&exe).unwrap_or(exe);
             let v = firewall::Checker::default().verdict(&exe);
             match (v.warning(), v.note()) {
@@ -682,7 +735,7 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
             }
             Ok(if v.blocked() { 1 } else { 0 })
         }
-        Command::FixFirewall {
+        UtilityCommand::FixFirewall {
             exe,
             public,
             report,
@@ -703,7 +756,7 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
                 }
             }
         }
-        Command::RemoveFirewall => match firewall::remove_all() {
+        UtilityCommand::RemoveFirewall => match firewall::remove_all() {
             Ok(msg) => {
                 eprintln!("peerparty: {msg}");
                 Ok(0)
@@ -712,13 +765,14 @@ fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
                 "removing the firewall rules failed (run it as administrator): {e}"
             ))),
         },
-        Command::Pads => {
+        UtilityCommand::Pads => {
             host::print_pads(30);
             Ok(0)
         }
-        Command::Attach(rest) => backend::attach(&rest),
-        Command::Saves { op, game } => save_command(op, &game).map_err(|e| LaunchError::Other(e.0)),
-        Command::Launch { .. } | Command::ResumeHandoff => unreachable!(),
+        UtilityCommand::Attach(rest) => backend::attach(&rest),
+        UtilityCommand::Saves { op, game } => {
+            save_command(op, &game).map_err(|e| LaunchError::Other(e.0))
+        }
     }
 }
 

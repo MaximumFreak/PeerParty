@@ -20,7 +20,7 @@ pub(super) type SessionOutcome = (
     u8,
     SystemTime,
     Duration,
-    Result<u32, String>,
+    Result<u32, peerparty_shell_ui::desktop::InProcessSplitError>,
     Option<crate::ui::SwitchGameRequest>,
     Option<Box<DesktopState>>,
 );
@@ -169,7 +169,8 @@ fn spawn_session_thread(
             let mut res;
             let mut pending_non_split_switch = None;
             loop {
-                res = crate::cli::run_launch_in_process(&cur_args).map_err(|e| e.to_string());
+                res = crate::cli::run_launch_in_process(&cur_args)
+                    .map_err(|e| peerparty_shell_ui::desktop::InProcessSplitError::Launch(e.to_string()));
                 if let Some(req) = handoff.take_pending_switch() {
                     if state.close_requested.load(Ordering::Acquire) {
                         break;
@@ -298,7 +299,7 @@ pub(super) fn finish_inprocess_session(
             fallback_players,
             SystemTime::now(),
             Duration::ZERO,
-            Err("session thread exited unexpectedly".into()),
+            Err(peerparty_shell_ui::desktop::InProcessSplitError::ThreadExitedUnexpectedly),
             None,
             None,
         ),
