@@ -1,0 +1,2 @@
+POST /users/v2/auth/login
+{"grant_type":"anon"}

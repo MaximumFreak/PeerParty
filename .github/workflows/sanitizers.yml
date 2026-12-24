@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   asan:
-    name: ASan (base, protocol, core, hook_rt)
+    name: ASan (base, protocol, vk_proto, core, hook_rt)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -41,16 +41,18 @@ jobs:
       - name: Run AddressSanitizer tests
         env:
           PEERPARTY_LOOPBACK: "1"
+          # Disable LeakSanitizer: Rust's test harness and intentionally leaked
+          # static/OnceLock allocations trigger false positives under ASan.
           ASAN_OPTIONS: "detect_leaks=0"
           RUSTFLAGS: "-Zsanitizer=address"
         run: |
           cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib \
-            -p peerparty_base -p peerparty_protocol -p peerparty_core
+            -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core
           cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib \
             -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
 
   tsan:
-    name: TSan (base, protocol, core, hook_rt)
+    name: TSan (base, protocol, vk_proto, core, hook_rt)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -72,7 +74,7 @@ jobs:
           RUSTFLAGS: "-Zsanitizer=thread"
         run: |
           cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
-            -p peerparty_base -p peerparty_protocol -p peerparty_core
+            -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core
           cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
             -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
 

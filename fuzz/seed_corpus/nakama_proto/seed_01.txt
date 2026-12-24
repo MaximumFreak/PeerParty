@@ -1,0 +1,2 @@
+POST /v2/account/authenticate/custom
+{"id":"peer-1"}

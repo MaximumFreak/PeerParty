@@ -368,7 +368,7 @@ jobs:
           PEERPARTY_ICON_OUT: ${{ github.workspace }}/linux-out/peerparty.png
         run: |
           set -euo pipefail
-          if ! rustup target list --installed | grep -qx i686-unknown-linux-gnu; then
+          if ! grep -qx i686-unknown-linux-gnu < <(rustup target list --installed); then
             rustup target add i686-unknown-linux-gnu
           fi
           if [ ! -e /usr/lib32/crti.o ] && [ ! -e /usr/include/i386-linux-gnu/gnu/stubs-32.h ]; then
@@ -487,6 +487,7 @@ jobs:
         run: |
           VERSION="${TAG#v}"
           TITLE="${CUSTOM_TITLE:-PeerParty $VERSION}"
+          # shellcheck disable=SC2016
           NOTES=$(printf 'SHA-256 checksums:\n- `peerparty.exe`: `%s`\n- `PeerParty-Linux-SteamOS.AppImage`: `%s`\n' "$WIN_SHA" "$LINUX_SHA")
           ARGS=(
             release create "$TAG"

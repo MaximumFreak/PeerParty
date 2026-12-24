@@ -3,6 +3,35 @@ name: Fuzz
 on:
   pull_request:
     paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'vendor/**'
+      - 'fuzz/**'
+      - 'crates/core/protocol/**'
+      - 'crates/core/core/**'
+      - 'crates/core/vk_proto/**'
+      - 'crates/hooks/hook_photon/**'
+      - 'crates/hooks/hook_blaze/**'
+      - 'crates/hooks/hook_colyseus/**'
+      - 'crates/hooks/hook_gamespy/**'
+      - 'crates/hooks/hook_ubisoft/**'
+      - 'crates/hooks/hook_ugs/**'
+      - 'crates/hooks/hook_pros/**'
+      - 'crates/hooks/hook_shift/**'
+      - 'crates/hooks/hook_nakama/**'
+      - 'crates/hooks/hook_rallyhere/**'
+      - 'crates/hooks/hook_braincloud/**'
+      - 'crates/hooks/hook_coherence/**'
+      - 'crates/hooks/hook_rt/**'
+      - 'crates/app/scan/**'
+      - 'crates/app/sys/**'
+      - '.github/workflows/fuzz.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'vendor/**'
       - 'fuzz/**'
       - 'crates/core/protocol/**'
       - 'crates/core/core/**'
