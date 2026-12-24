@@ -52,6 +52,7 @@ impl XboxLiveState {
         }
     }
 
+    /// Returns this instance's learned XUID, or `None` if not yet observed.
     pub fn my_xuid(&self) -> Option<u64> {
         Some(self.me.load(Ordering::Relaxed)).filter(|x| *x != 0)
     }

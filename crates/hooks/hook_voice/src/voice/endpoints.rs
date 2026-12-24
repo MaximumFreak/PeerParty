@@ -47,10 +47,12 @@ pub(super) fn set_active(active: bool) {
     }
 }
 
+/// Audio input or output device reported by the OS.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
     /// The endpoint id (IMMDevice::GetId), what the SDKs hand back to choose it.
     pub id: String,
+    /// Human-readable device name.
     pub name: String,
 }
 
@@ -89,8 +91,10 @@ fn prefer_wine_pulse_default_now(output: bool) -> bool {
     )
 }
 
+/// Snapshot of audio endpoints for one direction (input or output).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Side {
+    /// Available audio endpoints in enumeration order.
     pub list: Vec<Endpoint>,
     /// Sound settings' default device's id.
     pub system: Option<String>,
@@ -99,6 +103,7 @@ pub struct Side {
 }
 
 impl Side {
+    /// Looks up an endpoint by its OS device identifier.
     pub fn get(&self, id: &str) -> Option<&Endpoint> {
         self.list.iter().find(|e| e.id == id)
     }
@@ -290,6 +295,7 @@ pub fn choose(output: bool, c: Choice) {
     }
 }
 
+/// Returns the currently selected input or output device choice.
 pub fn chosen(output: bool) -> Choice {
     crate::sys::lock(&CHOICE)[output as usize].clone()
 }

@@ -26,13 +26,16 @@ use crate::https::{HttpResponse, Request};
 /// Default PROS / Hydra Global Endpoint Dispatcher (EDS) TLS port.
 const EDS_PORT: u16 = 11702;
 
-/// PeerParty LAN lobby namespaces for PROS game sessions and parties.
+/// PeerParty LAN lobby namespace for PROS game sessions.
 pub const SESSION_NS: &str = "pros.session";
+/// PeerParty LAN lobby namespace for PROS parties.
 pub const PARTY_NS: &str = "pros.party";
 
-/// PeerParty LAN P2P channel socket names for PROS realtime traffic.
+/// PeerParty LAN P2P channel socket name for PROS signaling traffic.
 pub const SIG_SOCK: &str = "pros:sig";
+/// PeerParty LAN P2P channel socket name for PROS chat traffic.
 pub const CHAT_SOCK: &str = "pros:chat";
+/// PeerParty LAN P2P channel socket name for PROS invite traffic.
 pub const INVITE_SOCK: &str = "pros:invite";
 
 /// Wildcard SANs covering PROS (`*.prismray.io`) and Hydra (`*.hydrapi.net`) plus any

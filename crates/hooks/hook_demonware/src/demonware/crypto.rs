@@ -5,6 +5,7 @@
 use crate::util::crypto::Aes;
 use crate::util::crypto::sha1;
 
+/// Computes HMAC-SHA1 over `data` using `key`.
 pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     let mut k = [0u8; 64];
     if key.len() > 64 {

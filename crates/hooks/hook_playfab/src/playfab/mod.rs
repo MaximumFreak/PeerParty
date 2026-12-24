@@ -147,6 +147,7 @@ use crate::sys::pe::Export;
 
 pub use api::{entity_id, entity_of};
 
+/// Domain suffix matching PlayFab API hosts.
 pub const HOST_SUFFIX: &str = ".playfabapi.com";
 
 /// Whether `host` (a lookup or a Host header, port and case aside) is PlayFab's.

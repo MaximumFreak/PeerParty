@@ -27,6 +27,7 @@ use crate::https::server::Request;
 use crate::log;
 use crate::net;
 
+/// Hostname matched for Steam Web API requests.
 pub const HOST: &str = "api.steampowered.com";
 /// A request passed on: to connect, and the whole exchange at most.
 const WAITS: Waits = Waits {
@@ -166,6 +167,7 @@ fn server_info(now: i64) -> String {
     .to_string()
 }
 
+/// Handles a redirected Steam Web API HTTP request and returns `(status, body)`.
 pub fn handle(req: &Request) -> (u16, String) {
     let path = path_of(req);
     if is_server_info(path) {

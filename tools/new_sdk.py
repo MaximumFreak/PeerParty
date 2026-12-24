@@ -71,6 +71,7 @@ workspace = true
     lib_rs = f"""//! {display} local LAN stand-in.
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
 
@@ -239,6 +240,7 @@ fn error_json(code: u16, message: &str) -> String {{
     .to_string()
 }}
 
+/// Whether `path` targets a refused store, billing, purchase, entitlement, license, or admin endpoint.
 pub fn is_refused_path(path: &str) -> bool {{
     let lower = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
     REFUSED_PREFIXES.iter().any(|p| {{

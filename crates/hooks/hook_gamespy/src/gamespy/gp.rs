@@ -213,6 +213,7 @@ pub struct GpcmSession {
 }
 
 impl GpcmSession {
+    /// Creates a new GPCM session with a freshly generated server challenge and session key.
     pub fn new() -> Self {
         let sk = next_sesskey();
         let hex = crypto::md5_hex(format!("pp-gpcm-chal-{sk}").as_bytes());

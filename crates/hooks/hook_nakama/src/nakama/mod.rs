@@ -20,19 +20,24 @@ use crate::config::HookConfig;
 use crate::https::Request;
 use crate::util::encoding::guid;
 
-/// PeerParty LAN lobby namespaces for Nakama matches, parties, and matchmaker tickets.
+/// PeerParty LAN lobby namespace for Nakama matches.
 pub const MATCH_NS: &str = "nakama.match";
+/// PeerParty LAN lobby namespace for Nakama parties.
 pub const PARTY_NS: &str = "nakama.party";
+/// PeerParty LAN lobby namespace for Nakama matchmaker tickets.
 pub const MM_NS: &str = "nakama.mm";
 
-/// PeerParty LAN P2P channel socket names for Nakama realtime data.
+/// PeerParty LAN P2P channel socket name for Nakama match data.
 pub const MATCH_SOCK: &str = "nakama:match";
+/// PeerParty LAN P2P channel socket name for Nakama party data.
 pub const PARTY_SOCK: &str = "nakama:party";
+/// PeerParty LAN P2P channel socket name for Nakama chat data.
 pub const CHAT_SOCK: &str = "nakama:chat";
 
 /// Default Nakama HTTP/WebSocket port.
 const NAKAMA_PORT: u16 = 7350;
 
+/// Wildcard SANs covering Nakama Cloud hosts plus any configured custom hosts.
 pub fn cert_names() -> Vec<&'static str> {
     let mut names = vec!["*.heroiclabs.com", "*.nakamacloud.io"];
     for host in config::custom_hosts() {

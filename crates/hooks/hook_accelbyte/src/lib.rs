@@ -1,6 +1,7 @@
 //! AccelByte Gaming Services local LAN stand-in extracted from `peerparty_hook`.
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
 

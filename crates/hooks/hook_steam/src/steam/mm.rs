@@ -39,6 +39,7 @@ use crate::log;
 use crate::net;
 use crate::steam::lan::{bytes, publish_presence};
 
+/// Lobby namespace used for Steam matchmaking lobbies.
 pub const NS: &str = "steam.lobby";
 const CHAT_SOCKET: &str = "steam:chat:";
 const HIDDEN: &str = "peerparty:";
@@ -432,6 +433,7 @@ fn regular_to_leave(mine: &[(u64, i64)], kept: u64) -> Vec<u64> {
         .collect()
 }
 
+/// Returns the local player's currently active Steam lobby, if any.
 pub fn current_lobby() -> Option<Lobby> {
     let lan = net::lan_if_started()?;
     let mine = lan.my_lobbies(NS);

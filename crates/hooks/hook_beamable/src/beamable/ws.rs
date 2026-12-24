@@ -25,6 +25,7 @@ use crate::util::ws::{
 use super::auth::gamer_tag_of;
 use super::{CHAT_SOCK, INVITE_SOCK, SIG_SOCK, social};
 
+/// Read timeout poll interval for Beamable WebSocket streams.
 pub const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
 const MESSAGE_MAX: usize = 1 << 20;
@@ -78,6 +79,7 @@ pub struct SearchWaiter {
 }
 
 impl SearchWaiter {
+    /// Waits up to `timeout` for the matching `Event::SearchDone` results.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
         self.rx.recv_timeout(timeout)
     }

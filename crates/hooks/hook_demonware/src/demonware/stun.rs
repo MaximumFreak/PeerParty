@@ -10,9 +10,13 @@ use crate::log;
 
 use super::hex;
 
+/// STUN packet kind requesting the client's observed IP address.
 pub const IP_REQUEST: u8 = 30;
+/// STUN reply carrying the client's observed IP address.
 pub const IP_REPLY: u8 = 31;
+/// STUN packet kind requesting NAT classification.
 pub const NAT_REQUEST: u8 = 20;
+/// STUN reply carrying NAT classification data.
 pub const NAT_REPLY: u8 = 21;
 
 /// The answer to one packet from `from`, or None for one this doesn't know.
@@ -43,6 +47,7 @@ pub fn answer(packet: &[u8], from: SocketAddr, server: SocketAddr) -> Option<Vec
     Some(out)
 }
 
+/// Runs the local Demonware STUN UDP responder loop on `sock`.
 pub fn serve(sock: UdpSocket) {
     let server = sock.local_addr().ok();
     let mut buf = [0u8; 2048];

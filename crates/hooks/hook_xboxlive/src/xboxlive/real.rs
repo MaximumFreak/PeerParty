@@ -136,6 +136,7 @@ struct Learned {
     permissions: HashMap<(u64, String), Verdict>,
 }
 
+/// Returns the monotonic counter incremented whenever learned real privacy state changes.
 pub fn generation() -> u64 {
     super::state().real.generation()
 }
@@ -241,6 +242,7 @@ fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: 
 const SEND_AUDIO: u32 = 0x3;
 const RECEIVE_AUDIO: u32 = 0xC;
 const RECEIVE_TEXT: u32 = 0x10;
+/// Bitmask enabling all PlayFab Party chat permissions (send/receive audio and text).
 pub const ALL_CHAT: u32 = 0x1F;
 const REASON_NONE: u32 = 0;
 const REASON_PRIVILEGE: u32 = 2;

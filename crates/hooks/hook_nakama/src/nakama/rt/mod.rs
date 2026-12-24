@@ -292,6 +292,7 @@ fn append_frame(message: &mut Vec<u8>, payload: &[u8]) -> bool {
     true
 }
 
+/// Runs a Nakama real-time WebSocket session on an upgraded stream until it closes.
 pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, mut pending: Vec<u8>) {
     ensure_pump();
     let Some(key) = req.header("Sec-WebSocket-Key").map(str::to_string) else {

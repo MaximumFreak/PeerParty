@@ -16,10 +16,15 @@ use super::Subdomain;
 /// Parsed `/v{1,2}/client/{platform}/{store}/{title}/{endpoint}` path segments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClientRoute {
+    /// API version segment (`v1` or `v2`).
     pub version: String,
+    /// Client platform identifier (lowercased).
     pub platform: String,
+    /// Storefront identifier (lowercased; may be empty for 5-segment routes).
     pub store: String,
+    /// Game title identifier (lowercased).
     pub title: String,
+    /// Trailing endpoint path segments (lowercased, slash-joined).
     pub endpoint: String,
 }
 

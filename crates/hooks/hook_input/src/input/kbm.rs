@@ -156,8 +156,10 @@ thread_local! {
     static IN_FOCUS_GAIN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
+/// RAII guard that suppresses mouse button queries while dispatching synthetic focus gain.
 pub struct FocusGainGuard;
 
+/// Begins suppressing mouse buttons during synthetic focus activation until the returned guard drops.
 pub fn suppress_focus_click_buttons() -> FocusGainGuard {
     IN_FOCUS_GAIN.with(|n| n.set(n.get().saturating_add(1)));
     FocusGainGuard

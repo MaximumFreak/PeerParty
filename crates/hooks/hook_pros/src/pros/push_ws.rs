@@ -50,13 +50,19 @@ const MAX_EARLY_SEARCHES: usize = 32;
 const EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
 const MAX_TRACKED_LOBBIES: usize = 64;
 
-/// `PushMessageType` enum values from Hydra Push proto.
+/// Push message type for user presence updates.
 pub const PUSH_MSG_PRESENCE_USER_UPDATE: i32 = 1;
+/// Push message type for party presence updates.
 pub const PUSH_MSG_PRESENCE_PARTY_UPDATE: i32 = 2;
+/// Push message type for session presence updates.
 pub const PUSH_MSG_PRESENCE_SESSION_UPDATE: i32 = 3;
+/// Push message type for relayed P2P signaling payloads.
 pub const PUSH_MSG_SIGNALING: i32 = 5;
+/// Push message type for async messaging updates.
 pub const PUSH_MSG_MESSAGING_USER_UPDATE: i32 = 6;
+/// Push message type for initial server configuration.
 pub const PUSH_MSG_CONFIGURATION: i32 = 9;
+/// Push message type for heartbeat pong replies.
 pub const PUSH_MSG_SERVER_PONG: i32 = 12;
 
 /// `PushClientMessageType` enum values from Hydra Push proto.
@@ -154,6 +160,7 @@ pub struct JoinWaiter {
 }
 
 impl JoinWaiter {
+    /// Waits up to `timeout` for the matching `Event::JoinDone` result.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<JoinResult, mpsc::RecvTimeoutError> {
         self.rx.recv_timeout(timeout)
     }
@@ -178,6 +185,7 @@ pub struct SearchWaiter {
 }
 
 impl SearchWaiter {
+    /// Waits up to `timeout` for the matching `Event::SearchDone` lobby list.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
         self.rx.recv_timeout(timeout)
     }
@@ -237,6 +245,7 @@ pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
     SearchWaiter { search_id, rx }
 }
 
+/// Records a joined PROS game session ID (bounded to `MAX_TRACKED_LOBBIES`).
 pub fn note_joined_session(id: &str) {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
     if st.joined_sessions.len() >= MAX_TRACKED_LOBBIES
@@ -248,12 +257,14 @@ pub fn note_joined_session(id: &str) {
     st.joined_sessions.insert(id.to_string());
 }
 
+/// Removes a left PROS game session ID from the tracked set.
 pub fn note_left_session(id: &str) {
     lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
         .joined_sessions
         .remove(id);
 }
 
+/// Returns a snapshot of currently tracked PROS game session IDs.
 pub fn joined_sessions() -> Vec<String> {
     lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
         .joined_sessions
@@ -262,6 +273,7 @@ pub fn joined_sessions() -> Vec<String> {
         .collect()
 }
 
+/// Records a joined PROS party ID (bounded to `MAX_TRACKED_LOBBIES`).
 pub fn note_joined_party(id: &str) {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
     if st.joined_parties.len() >= MAX_TRACKED_LOBBIES
@@ -273,12 +285,14 @@ pub fn note_joined_party(id: &str) {
     st.joined_parties.insert(id.to_string());
 }
 
+/// Removes a left PROS party ID from the tracked set.
 pub fn note_left_party(id: &str) {
     lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
         .joined_parties
         .remove(id);
 }
 
+/// Returns a snapshot of currently tracked PROS party IDs.
 pub fn joined_parties() -> Vec<String> {
     lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
         .joined_parties
@@ -287,14 +301,17 @@ pub fn joined_parties() -> Vec<String> {
         .collect()
 }
 
+/// Updates the cached static user presence data for the local player.
 pub fn set_local_static_data(data: String) {
     lock_ordered(state(), LockLevel::SdkState, "pros.push_ws").user_static_data = data;
 }
 
+/// Updates the cached dynamic user presence data for the local player.
 pub fn set_local_dynamic_data(data: String) {
     lock_ordered(state(), LockLevel::SdkState, "pros.push_ws").user_dynamic_data = data;
 }
 
+/// Returns `(static_data, dynamic_data)` cached for the local player.
 pub fn local_user_data() -> (String, String) {
     let st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
     (st.user_static_data.clone(), st.user_dynamic_data.clone())

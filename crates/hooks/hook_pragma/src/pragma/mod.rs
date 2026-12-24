@@ -24,8 +24,9 @@ use crate::config::HookConfig;
 use crate::https::Request;
 use crate::util::json::Json;
 
-/// PeerParty LAN lobby namespaces for Pragma parties and game instances.
+/// PeerParty LAN lobby namespace for Pragma parties.
 pub const PARTY_NS: &str = "pragma.party";
+/// PeerParty LAN lobby namespace for Pragma game instances.
 pub const GAME_NS: &str = "pragma.game";
 
 /// PeerParty LAN P2P socket name for Pragma party invite packets.

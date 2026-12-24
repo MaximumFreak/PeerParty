@@ -91,14 +91,19 @@ pub enum Route {
 pub struct State {
     /// 0: player 1 (watching only); 1 and up: a later player's own.
     pub slot: u32,
+    /// Save root directories configured for this game.
     pub roots: Roots,
+    /// Precompiled matchers derived from `roots`.
     pub compiled: CompiledRoots,
+    /// Game identifier used to scope discovered save paths.
     pub game: String,
     /// `player-N`, and its `fs`.
     pub player: PathBuf,
+    /// Redirected filesystem directory backing this player's saves.
     pub fs: PathBuf,
     /// Player 1's folder (`discovered.txt`).
     pub first: PathBuf,
+    /// Whether player 1's saves should be copied into this player's folder on first access.
     pub seed: bool,
 }
 

@@ -24,6 +24,7 @@ use super::{CHAT_SOCK, SIGNAL_SOCK, lobbies, social};
 
 const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
+/// Maximum WebSocket message payload size accepted on a brainCloud RTT socket.
 pub const MESSAGE_MAX: usize = 1 << 20;
 const MAX_READ_BUF: usize = MESSAGE_MAX + 64;
 const MAX_SOCKETS: usize = 32;
@@ -86,6 +87,7 @@ pub struct SearchWaiter {
 }
 
 impl SearchWaiter {
+    /// Waits up to `timeout` for the matching `Event::SearchDone` lobby list.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
         self.rx.recv_timeout(timeout)
     }
@@ -269,6 +271,7 @@ fn drain_outgoing<S: Write>(stream: &mut S, rx: &Receiver<String>) -> bool {
     }
 }
 
+/// Runs a brainCloud RTT WebSocket session on an upgraded stream until it closes.
 pub fn serve_stream<S: Read + Write>(
     mut stream: S,
     req: &Request,

@@ -105,6 +105,7 @@ pub(crate) fn steam_id_cached(peer: PeerId) -> u64 {
     id
 }
 
+/// Returns the synthetic or mapped 64-bit SteamID representing `peer`.
 pub fn steam_id(peer: PeerId) -> u64 {
     let lan = net::lan();
     if lan.is_some_and(|l| l.me() == peer) {

@@ -13,13 +13,21 @@
 
 use crate::util::json::Json;
 
+/// Colyseus protocol code for joining or acknowledging a room seat.
 pub const JOIN_ROOM: u8 = 10;
+/// Colyseus protocol code for server error frames.
 pub const ERROR: u8 = 11;
+/// Colyseus protocol code for leaving a room.
 pub const LEAVE_ROOM: u8 = 12;
+/// Colyseus protocol code for MessagePack room messages.
 pub const ROOM_DATA: u8 = 13;
+/// Colyseus protocol code for full serialized room state snapshots.
 pub const ROOM_STATE: u8 = 14;
+/// Colyseus protocol code for incremental room state patches.
 pub const ROOM_STATE_PATCH: u8 = 15;
+/// Colyseus protocol code for schema-encoded room data.
 pub const ROOM_DATA_SCHEMA: u8 = 16;
+/// Colyseus protocol code for raw binary room data messages.
 pub const ROOM_DATA_BYTES: u8 = 17;
 
 /// Standard Colyseus error code for refused/unauthorized operations.
@@ -226,13 +234,21 @@ fn encode_msgpack_str(out: &mut Vec<u8>, s: &str) {
 /// Classifies an incoming binary frame from a Colyseus client.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ClientFrame<'a> {
+    /// Client acknowledgement of a `JOIN_ROOM` frame.
     JoinAck,
+    /// Client request to leave the room.
     LeaveRoom,
+    /// Raw MessagePack room data frame.
     RoomData(&'a [u8]),
+    /// Raw binary room data frame.
     RoomDataBytes(&'a [u8]),
+    /// Full serialized room state snapshot frame.
     RoomState(&'a [u8]),
+    /// Incremental room state patch frame.
     RoomStatePatch(&'a [u8]),
+    /// Schema-encoded room data frame.
     RoomDataSchema(&'a [u8]),
+    /// Unrecognized protocol code byte.
     Unknown(u8),
 }
 

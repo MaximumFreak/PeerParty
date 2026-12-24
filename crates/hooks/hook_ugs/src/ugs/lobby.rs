@@ -43,6 +43,7 @@ use super::{error_body, peer_of, player_id, wire};
 use crate::util::encoding::random_text;
 use crate::util::time::now_iso;
 
+/// Wire namespace for Unity Gaming Services lobby records.
 pub const NS: &str = "ugs.lobby";
 const SEARCH_WAIT: Duration = Duration::from_secs(2);
 const JOIN_WAIT: Duration = Duration::from_secs(8);

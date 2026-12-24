@@ -1,6 +1,10 @@
 //! Normcore local LAN stand-in extracted from `peerparty_hook`.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    missing_docs,
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc
+)]
 
 peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
 

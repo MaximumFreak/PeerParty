@@ -323,13 +323,14 @@ pub(crate) fn layout(version: &str) -> Option<(&'static str, Names)> {
     tables().find(|(v, _)| *v == version)
 }
 
-/// The slot of `name` in `version`, when it has the newest signature. An overloaded
-/// method's slots share a name: `name@N` is the Nth of them (from 0, in vtable order).
+/// Returns the number of vtable slots in `version`'s layout, if known.
 #[cfg(feature = "test-util")]
 pub fn layout_len(version: &str) -> Option<usize> {
     layout(version).map(|(_, names)| names.len())
 }
 
+/// The slot of `name` in `version`, when it has the newest signature. An overloaded
+/// method's slots share a name: `name@N` is the Nth of them (from 0, in vtable order).
 pub fn slot(version: &str, name: &str) -> Option<usize> {
     let names = layout(version)?.1;
     match name
@@ -391,6 +392,7 @@ pub fn wrap_as(real: usize, version: &str, server: bool) -> usize {
     wrap_as_if(real, version, server, crate::net::enabled())
 }
 
+/// Test helper that wraps `real` for `version` as a client interface regardless of [`crate::net::enabled`].
 #[cfg(any(test, feature = "test-util"))]
 pub fn wrap_for_test(real: usize, version: &str) -> usize {
     wrap_as_if(real, version, false, true)

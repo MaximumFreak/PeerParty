@@ -25,6 +25,7 @@ use crate::https::server::Request;
 use crate::log;
 use crate::util::json::Json;
 
+/// Socket read poll interval so outbound Wire push frames are flushed promptly.
 pub const POLL: Duration = Duration::from_millis(50);
 use crate::util::ws::{
     OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,

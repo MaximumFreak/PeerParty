@@ -117,7 +117,9 @@ pub fn redirect(host: &str) -> Option<String> {
 /// The title, from the package's MicrosoftGame.config.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Title {
+    /// Hex title ID from `MicrosoftGame.config`.
     pub id: u32,
+    /// Display name from `DefaultDisplayName`, if non-resource.
     pub name: String,
 }
 
@@ -276,6 +278,7 @@ fn published_xuid(lan: &peerparty_core::Lan, peer: PeerId) -> Option<u64> {
         .and_then(|(_, v)| v.parse().ok())
 }
 
+/// Returns the XUID representing `peer`, falling back to a deterministic stand-in on missing or clashing IDs.
 pub fn xuid_of(peer: PeerId) -> u64 {
     let lan = net::lan();
     if lan.is_some_and(|l| l.me() == peer) {

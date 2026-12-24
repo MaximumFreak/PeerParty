@@ -42,6 +42,7 @@ pub(crate) use render::render_session_body;
 use render::render_summary;
 use render::{apply_member_patch, default_constants, default_member_json, default_properties};
 
+/// LAN lobby namespace used by Xbox Live MPSD sessions.
 pub const NS: &str = "xboxlive.mpsd";
 const CONTRACT_VERSION: u64 = 107;
 const SEARCH_WAIT: Duration = Duration::from_secs(2);

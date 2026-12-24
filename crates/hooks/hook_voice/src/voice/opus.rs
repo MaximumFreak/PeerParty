@@ -188,6 +188,7 @@ pub(super) fn encode_audio(f: &Frame) -> Vec<u8> {
     out
 }
 
+/// Decodes a raw PCM voice packet into a [`Frame`].
 pub fn decode_audio(b: &[u8]) -> Option<Frame> {
     if b.len() < 6 || b[0] != AUDIO {
         return None;

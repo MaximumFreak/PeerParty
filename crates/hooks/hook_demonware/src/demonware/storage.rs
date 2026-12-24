@@ -47,16 +47,25 @@ const MAX_LIST: usize = 256;
 /// Outcome of one `bdStorage` task call, with a short key (`detail`, usually the file
 /// name) so the lobby logger throttles per file rather than hiding later file names.
 pub enum StorageReply {
+    /// Successful reply containing serialized result records.
     Results {
+        /// Serialized result payloads returned to the game.
         results: Vec<Vec<u8>>,
+        /// Short key (usually the file name) for log throttling.
         detail: String,
+        /// Human-readable summary note for logging.
         note: String,
     },
+    /// Error reply carrying a Demonware error code.
     Error {
+        /// Demonware numeric error code.
         code: u32,
+        /// Short key (usually the file name) for log throttling.
         detail: String,
+        /// Human-readable reason for the error.
         why: String,
     },
+    /// Task was not handled locally.
     Unhandled,
 }
 

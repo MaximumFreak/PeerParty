@@ -36,6 +36,7 @@ pub const BUDDY_SOCK: &str = "gamespy:buddy";
 
 static BOUND_IP: OnceLock<Ipv4Addr> = OnceLock::new();
 
+/// Wildcard SANs covering GameSpy multiplayer service hosts.
 pub fn cert_names() -> Vec<&'static str> {
     vec![
         "*.gamespy.com",

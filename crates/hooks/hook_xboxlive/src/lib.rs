@@ -1,7 +1,11 @@
 //! Xbox Live friends, profile, presence, privacy, MPSD sessions, RTA WebSocket, Multiplayer
 //! Activity, GDK UI, and WinHTTP trace layer for PeerParty.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    missing_docs,
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc
+)]
 
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 
@@ -10,7 +14,9 @@ pub(crate) use peerparty_hook_rt::host::{https, invite, ipc, net, overlay};
 /// Cross-SDK bridge wired by `peerparty_hook` for HTTP trace state.
 #[derive(Clone, Copy)]
 pub struct CurlBridge {
+    /// Returns whether general HTTP request tracing is enabled.
     pub trace: fn() -> bool,
+    /// Returns whether XCurl HTTP request tracing is enabled.
     pub xcurl_traced: fn() -> bool,
 }
 

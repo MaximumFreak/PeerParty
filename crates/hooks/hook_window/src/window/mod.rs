@@ -582,6 +582,7 @@ fn forget_window(hwnd: usize) {
     }
 }
 
+/// Applies an updated [`InstanceSpec`] and refreshes window hooks and pane sizing.
 pub fn update_spec(spec: InstanceSpec) {
     let pane = spec.pane;
     let slot = spec.slot;

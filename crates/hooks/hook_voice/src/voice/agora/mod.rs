@@ -61,6 +61,7 @@ mod x64 {
         })
     }
 
+    /// Registers the loaded Agora RTC module exports with the swap table.
     pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usize> {
         let _ = REAL.set(
             exports
@@ -76,6 +77,7 @@ mod x64 {
         exports.iter().map(|e| e.addr as usize).collect()
     }
 
+    /// Rewrites cached imports after the game looks up Agora exports.
     pub fn looked_up(_module: usize) {
         if IMPORTS_DONE.load(Ordering::Relaxed) || SDK_BASE.load(Ordering::Relaxed) == 0 {
             return;
@@ -98,6 +100,7 @@ mod x64 {
 #[cfg(target_arch = "x86_64")]
 pub use x64::{attach, looked_up};
 
+/// No-op non-x86_64 stub; PeerParty only hooks 64-bit Agora RTC.
 #[cfg(not(target_arch = "x86_64"))]
 pub fn attach(
     _base: usize,
@@ -110,5 +113,6 @@ pub fn attach(
     std::collections::HashSet::new()
 }
 
+/// No-op non-x86_64 stub for post-lookup Agora handling.
 #[cfg(not(target_arch = "x86_64"))]
 pub fn looked_up(_module: usize) {}

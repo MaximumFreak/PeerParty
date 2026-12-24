@@ -52,6 +52,7 @@ pub struct SearchWaiter {
 }
 
 impl SearchWaiter {
+    /// Waits up to `timeout` for the matching `Event::SearchDone` lobby list.
     pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
         self.rx.recv_timeout(timeout)
     }
@@ -263,6 +264,7 @@ pub fn serve_plain(stream: TcpStream, req: &Request, leftover: Vec<u8>) {
     serve_stream(stream, req, leftover);
 }
 
+/// Serves an upgraded Colyseus WebSocket room relay over any bidirectional stream.
 pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, leftover: Vec<u8>) {
     ensure_pump();
 

@@ -79,6 +79,7 @@ pub fn active() -> bool {
     state().active()
 }
 
+/// Marks Demonware redirection as active (test helper).
 #[cfg(any(test, feature = "test-util"))]
 pub fn set_active() {
     state().set_active();

@@ -1,6 +1,10 @@
 //! Save-file isolation, VFS, registry, and screen-preference redirection layer for PeerParty.
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    missing_docs,
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc
+)]
 
 pub(crate) use peerparty_hook_input as input;
 pub(crate) use peerparty_hook_rt::host::screen_prefs;
@@ -8,26 +12,32 @@ pub(crate) use peerparty_hook_rt::host::screen_prefs;
 /// Cross-SDK bridge wired by `peerparty_hook` for Demonware storage harvesting.
 #[derive(Clone, Copy)]
 pub struct DemonwareStorageBridge {
+    /// Returns whether Demonware LPC storage harvesting is currently requested.
     pub harvest_wanted: fn() -> bool,
+    /// Records a Demonware LPC file write and whether it has been finalized.
     pub note_lpc_write: fn(&str, bool),
 }
 
 /// Cross-SDK bridge wired by `peerparty_hook` for GFWL XUID lookups.
 #[derive(Clone, Copy)]
 pub struct GfwlBridge {
+    /// Returns whether the GFWL stand-in is currently active.
     pub active: fn() -> bool,
+    /// Resolves a PeerParty [`peerparty_core::PeerId`] to its GFWL XUID.
     pub peer_xuid: fn(peerparty_core::PeerId) -> u64,
 }
 
 /// Cross-SDK bridge wired by `peerparty_hook` for PlayFab entity ID lookups.
 #[derive(Clone, Copy)]
 pub struct PlayFabBridge {
+    /// Resolves a PeerParty [`peerparty_core::PeerId`] to its PlayFab entity ID string.
     pub entity_of: fn(peerparty_core::PeerId) -> String,
 }
 
 /// Cross-SDK bridge wired by `peerparty_hook` for Steam LAN ID lookups.
 #[derive(Clone, Copy)]
 pub struct SteamBridge {
+    /// Resolves a PeerParty [`peerparty_core::PeerId`] to its synthetic LAN Steam ID.
     pub lan_steam_id: fn(peerparty_core::PeerId) -> u64,
 }
 

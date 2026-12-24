@@ -54,14 +54,17 @@ pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
     crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
 }
 
+/// Returns whether the synthetic GFWL (`xlive.dll`) shim is enabled.
 pub fn wanted() -> bool {
     net::enabled() && !net::skip("gfwl")
 }
 
+/// Returns whether the synthetic `xlive.dll` module is currently active.
 pub fn active() -> bool {
     SYNTHETIC_ACTIVE.load(Ordering::Acquire)
 }
 
+/// Activates the synthetic `xlive.dll` shim and patches imports in `loaded_mods`.
 pub fn init(loaded_mods: &[(usize, String)]) {
     if !wanted() {
         return;
@@ -118,6 +121,7 @@ pub fn init(loaded_mods: &[(usize, String)]) {
     install_loader_hooks();
 }
 
+/// Patches `xlive.dll` IAT imports in a newly loaded module when the shim is active.
 pub fn on_module_loaded(base: usize, full: &str) {
     if !SYNTHETIC_ACTIVE.load(Ordering::Acquire) {
         return;

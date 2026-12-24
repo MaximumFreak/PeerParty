@@ -18,9 +18,11 @@ use crate::config::HookConfig;
 use crate::https::{HttpResponse, Request};
 use crate::util::json::Json;
 
-/// PeerParty LAN lobby namespaces for Beamable lobbies, matchmaking, and parties.
+/// PeerParty LAN lobby namespace for Beamable lobbies.
 pub const LOBBY_NS: &str = "beamable.lobby";
+/// PeerParty LAN lobby namespace for Beamable matchmaking.
 pub const MATCH_NS: &str = "beamable.match";
+/// PeerParty LAN lobby namespace for Beamable parties.
 pub const PARTY_NS: &str = "beamable.party";
 
 /// PeerParty LAN P2P socket names for Beamable realtime messages.

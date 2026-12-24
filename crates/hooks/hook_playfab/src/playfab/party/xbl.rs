@@ -86,6 +86,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     f(g.get_or_insert_with(State::default))
 }
 
+/// Attaches PlayFab Party Xbox Live stand-in exports on x64 targets.
 pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usize> {
     // The generic answers (one body for any number of arguments) are only right where
     // the caller cleans the stack (x64); in a 32-bit game's stdcall they would unbalance

@@ -14,20 +14,32 @@ use crate::util::json::Json;
 /// Validation or I/O error returned while reading or parsing RallyHere config files.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
+    /// Opening the config file failed.
     #[error("can't be opened ({0:?})")]
     Open(std::io::ErrorKind),
+    /// Reading the config file failed.
     #[error("can't be read ({0:?})")]
     Read(std::io::ErrorKind),
+    /// File exceeded the maximum allowed size in bytes (reported in KiB).
     #[error("is larger than {0} KiB")]
     FileTooLarge(u64),
+    /// File contents were not valid UTF-8.
     #[error("isn't UTF-8 text")]
     InvalidUtf8,
+    /// File contents were not valid JSON or exceeded the nesting limit.
     #[error("isn't valid JSON (or nests too deeply)")]
     InvalidJson,
+    /// Top-level JSON value was not an object.
     #[error("isn't a JSON object")]
     NotObject,
+    /// A specific field failed validation.
     #[error("{what}: {msg}")]
-    Field { what: String, msg: String },
+    Field {
+        /// Dotted field path or section name.
+        what: String,
+        /// Human-readable validation failure reason.
+        msg: String,
+    },
 }
 
 impl ConfigError {
@@ -39,9 +51,13 @@ impl ConfigError {
     }
 }
 
+/// Maximum size in bytes of a RallyHere config or harvested JSON file.
 pub const MAX_FILE: u64 = 256 * 1024;
+/// Maximum number of RallyHere hostnames allowed in `config.json`.
 pub const MAX_HOSTS: usize = 16;
+/// Maximum number of session templates allowed in `template.json`.
 pub const MAX_TEMPLATES: usize = 64;
+/// Maximum number of entries allowed in `kv.json` or an instance map.
 pub const MAX_KV: usize = 256;
 /// The most platforms one template names.
 pub const MAX_PLATFORMS: usize = 16;
@@ -60,7 +76,9 @@ pub const HARVESTED_FOLDER: &str = "harvested";
 /// A title data file: the folder named after its API, and the file's name in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TitleFile {
+    /// API folder name (for example, `"session"` or `"config"`).
     pub api: &'static str,
+    /// JSON file name within the API folder (for example, `"template.json"`).
     pub name: &'static str,
 }
 
@@ -105,6 +123,7 @@ pub const MOVED_KEYS: [(&str, TitleFile); 3] = [
     ("instance", INSTANCE_FILE),
 ];
 
+/// Parsed contents of a game's RallyHere `config.json`.
 #[derive(Debug, Default, PartialEq)]
 pub struct Config {
     /// Normalized (`normalize`), without duplicates.
@@ -117,7 +136,9 @@ pub struct Config {
 /// JSON values (a string, or an object of strings).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InstanceDefaults {
+    /// Default key-value entries for `instance_startup_params`.
     pub startup: Vec<(String, Json)>,
+    /// Default key-value entries for `join_params`.
     pub join: Vec<(String, Json)>,
 }
 
@@ -148,6 +169,7 @@ pub fn normalize(host: &str) -> String {
         .to_ascii_lowercase()
 }
 
+/// Parses and validates a RallyHere `config.json` document.
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
     let root = Json::parse(text.trim_start_matches('\u{feff}')).ok_or(ConfigError::InvalidJson)?;
     if !matches!(root, Json::Obj(_)) {

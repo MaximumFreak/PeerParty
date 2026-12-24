@@ -7,6 +7,7 @@
 //! and DLC checks remain with the store (`LEGAL.md`).
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
 

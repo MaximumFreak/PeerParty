@@ -1,6 +1,15 @@
 //! Photon Realtime, PUN, Chat, Voice, Bolt, and Fusion LAN server layer for PeerParty.
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
+// Internal protocol modules re-exported under `test-util` for fuzzers and tests.
+#![cfg_attr(
+    feature = "test-util",
+    allow(
+        missing_docs,
+        reason = "internal protocol modules re-exported under test-util for fuzzers and tests"
+    )
+)]
 
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 
@@ -14,6 +23,7 @@ pub use photon::{
     wanted,
 };
 
+/// Photon WebSocket/WSS splice and upstream helpers.
 pub mod wss {
     pub use crate::photon::wss::{
         PORTS, SpliceStream, cert_names, connect_upstream, connect_upstream_plain,
