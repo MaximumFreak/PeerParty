@@ -362,6 +362,20 @@ def build_plan(
                         cargo_env,
                     )
                 )
+            if hook_x86_pkgs and include_x86 and has_i686_target:
+                steps.append(
+                    Step(
+                        "tests-x86",
+                        (
+                            *test_runner,
+                            "--lib",
+                            *_pkg_args(hook_x86_pkgs),
+                            "--target",
+                            "i686-pc-windows-msvc",
+                        ),
+                        cargo_env,
+                    )
+                )
             doctest_pkgs = [p for p in test_pkgs if p not in DOCTEST_EXCLUDE]
             if doctest_pkgs:
                 steps.append(

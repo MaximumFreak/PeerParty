@@ -394,9 +394,11 @@ Wiring checklist for `peerparty_hook_{slug}` ({display}):
      - Add `DetectedSdk::{pascal}` filename/marker detection and unit test.
   8. docs/design.md:
      - Add `### {display} (`hook_{slug}/`)` heading under `## Front ends` (required by catalog-sync hygiene check).
-  9. docs/architecture-map.md:
+  9. AGENTS.md:
+     - Register `hook_{slug}` under `## Layout` -> Tier 2b (required by agents-sync hygiene check).
+  10. docs/architecture-map.md:
      - Run `python3 tools/workspace_graph.py map --write` to update `docs/architecture-map.md`.
-  10. Verify:
+  11. Verify:
      - python3 tools/hygiene_check.py
      - python3 -m unittest discover -s tools -p 'test_*.py' -v
      - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings

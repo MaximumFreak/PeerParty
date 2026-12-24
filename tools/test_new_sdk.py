@@ -59,6 +59,8 @@ class NewSdkTests(unittest.TestCase):
                 "crates/app/scan/src/compat.rs",
                 "docs/design.md",
                 "### Acme Net (`hook_acme/`)",
+                "AGENTS.md",
+                "## Layout",
                 "docs/architecture-map.md",
             ]:
                 self.assertIn(item, out)

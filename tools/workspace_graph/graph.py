@@ -1,0 +1,259 @@
+"""Workspace dependency graph model, loader, and hook cache hashing."""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import pathlib
+from typing import Iterable
+
+from .toml_fallback import load_toml
+
+ROOT_DEFAULT = pathlib.Path(__file__).resolve().parent.parent.parent
+
+# Workspace-level files that affect the Windows hook DLL build alongside the
+# transitive hook crate closure (`*/src/**`, `*/build.rs`, `*/Cargo.toml`).
+HOOK_ROOT_FILES = (
+    "Cargo.toml",
+    "Cargo.lock",
+    ".cargo/config.toml",
+    "rust-toolchain.toml",
+)
+
+# App/UI/host crates (not hooks, not shared core/protocol crates, not Linux-only).
+APP_MEMBERS = frozenset({
+    "app",
+    "rt",
+    "sys",
+    "input",
+    "gfx",
+    "display",
+    "ui_kit",
+    "layout",
+    "scan",
+    "perf",
+    "overlay",
+    "steamos",
+    "shell_ui",
+    "host",
+})
+
+# Crates that only target Linux (not Windows-only hooks, and not part of Windows
+# core/hook CI jobs, though still tested in Linux CI and `cargo test --workspace`).
+LINUX_ONLY_MEMBERS = frozenset({"vk_layer"})
+
+
+def member_name(member: str) -> str:
+    """Return the crate directory leaf name (e.g. `crates/core/base` -> `base`)."""
+    return member.rsplit("/", 1)[-1]
+
+
+@dataclasses.dataclass(frozen=True)
+class WorkspaceGraph:
+    root: pathlib.Path
+    members: tuple[str, ...]
+    pkg_name: dict[str, str]
+    deps: dict[str, frozenset[str]]
+    all_deps: dict[str, frozenset[str]]
+    rev_deps: dict[str, frozenset[str]]
+
+    @property
+    def member_set(self) -> frozenset[str]:
+        return frozenset(self.members)
+
+    def find_member(self, name: str) -> str | None:
+        if name in self.member_set:
+            return name
+        for m in self.members:
+            if member_name(m) == name:
+                return m
+        return None
+
+    @property
+    def hook_members(self) -> tuple[str, ...]:
+        return tuple(m for m in self.members if member_name(m) == "hook" or member_name(m).startswith("hook_"))
+
+    @property
+    def app_members(self) -> tuple[str, ...]:
+        return tuple(m for m in self.members if member_name(m) in APP_MEMBERS)
+
+    @property
+    def linux_only_members(self) -> tuple[str, ...]:
+        return tuple(m for m in self.members if member_name(m) in LINUX_ONLY_MEMBERS)
+
+    @property
+    def shared_members(self) -> tuple[str, ...]:
+        special = set(self.hook_members) | set(self.app_members) | set(self.linux_only_members)
+        return tuple(m for m in self.members if m not in special)
+
+    @property
+    def linux_test_members(self) -> tuple[str, ...]:
+        hooks = set(self.hook_members)
+        return tuple(m for m in self.members if m not in hooks)
+
+    @property
+    def windows_test_members(self) -> tuple[str, ...]:
+        return self.members
+
+    def transitive_deps(self, roots: Iterable[str], *, include_dev: bool = False) -> tuple[str, ...]:
+        edges = self.all_deps if include_dev else self.deps
+        seen: set[str] = set()
+        queue = [r for r in roots if r in self.member_set]
+        while queue:
+            cur = queue.pop()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            for dep in edges.get(cur, ()):
+                if dep not in seen:
+                    queue.append(dep)
+        return tuple(sorted(seen))
+
+    @property
+    def hook_closure(self) -> tuple[str, ...]:
+        """All workspace crates transitively feeding `peerparty_hook` (Windows hook DLLs)."""
+        hook = self.find_member("hook")
+        return self.transitive_deps([hook] if hook else [], include_dev=False)
+
+    @property
+    def vk_layer_closure(self) -> tuple[str, ...]:
+        """All workspace crates transitively feeding `peerparty_vk_layer`."""
+        vk = self.find_member("vk_layer")
+        return self.transitive_deps([vk] if vk else [], include_dev=False)
+
+    def pkgs_for(self, members: Iterable[str]) -> list[str]:
+        return [self.pkg_name[m] for m in members]
+
+    def affected_members(self, changed: Iterable[str]) -> set[str]:
+        affected = {m for m in changed if m in self.member_set}
+        queue = list(affected)
+        while queue:
+            cur = queue.pop()
+            for dep_by in self.rev_deps.get(cur, ()):
+                if dep_by not in affected:
+                    affected.add(dep_by)
+                    queue.append(dep_by)
+        return affected
+
+
+def load_workspace(root: pathlib.Path = ROOT_DEFAULT, *, force_fallback: bool = False) -> WorkspaceGraph:
+    root = root.resolve()
+    ws = load_toml(root / "Cargo.toml", force_fallback=force_fallback)
+    ws_table = ws.get("workspace", {})
+    assert isinstance(ws_table, dict), f"{root / 'Cargo.toml'}: missing [workspace] table"
+    raw_members = ws_table.get("members", [])
+    assert isinstance(raw_members, list) and raw_members, f"{root / 'Cargo.toml'}: empty workspace.members"
+    members = tuple(str(m) for m in raw_members)
+    member_set = set(members)
+
+    ws_path_deps: dict[str, str] = {}
+    ws_deps = ws_table.get("dependencies", {})
+    if isinstance(ws_deps, dict):
+        for dep_name, spec in ws_deps.items():
+            if isinstance(spec, dict) and isinstance(spec.get("path"), str):
+                try:
+                    rel = (root / spec["path"]).resolve().relative_to(root).as_posix()
+                except ValueError:
+                    rel = None
+                if rel in member_set:
+                    ws_path_deps[dep_name] = rel
+
+    pkg_name: dict[str, str] = {}
+    deps: dict[str, set[str]] = {m: set() for m in members}
+    all_deps: dict[str, set[str]] = {m: set() for m in members}
+    rev_deps: dict[str, set[str]] = {m: set() for m in members}
+
+    def collect_table(member: str, tbl: object, *, is_dev: bool) -> None:
+        if not isinstance(tbl, dict):
+            return
+        for dep_key, spec in tbl.items():
+            if not isinstance(spec, dict):
+                continue
+            dep_member: str | None = None
+            if isinstance(spec.get("path"), str):
+                try:
+                    rel = (root / member / spec["path"]).resolve().relative_to(root).as_posix()
+                except ValueError:
+                    rel = None
+                if rel in member_set:
+                    dep_member = rel
+            elif spec.get("workspace") is True and dep_key in ws_path_deps:
+                dep_member = ws_path_deps[dep_key]
+            if dep_member and dep_member != member:
+                all_deps[member].add(dep_member)
+                rev_deps[dep_member].add(member)
+                if not is_dev:
+                    deps[member].add(dep_member)
+
+    for m in members:
+        data = load_toml(root / m / "Cargo.toml", force_fallback=force_fallback)
+        pkg = data.get("package", {})
+        assert isinstance(pkg, dict) and isinstance(pkg.get("name"), str), f"{m}/Cargo.toml: missing package.name"
+        pkg_name[m] = pkg["name"]
+
+        collect_table(m, data.get("dependencies"), is_dev=False)
+        collect_table(m, data.get("build-dependencies"), is_dev=False)
+        collect_table(m, data.get("dev-dependencies"), is_dev=True)
+        targets = data.get("target", {})
+        if isinstance(targets, dict):
+            for tgt in targets.values():
+                if isinstance(tgt, dict):
+                    collect_table(m, tgt.get("dependencies"), is_dev=False)
+                    collect_table(m, tgt.get("build-dependencies"), is_dev=False)
+                    collect_table(m, tgt.get("dev-dependencies"), is_dev=True)
+
+    return WorkspaceGraph(
+        root=root,
+        members=members,
+        pkg_name=pkg_name,
+        deps={m: frozenset(v) for m, v in deps.items()},
+        all_deps={m: frozenset(v) for m, v in all_deps.items()},
+        rev_deps={m: frozenset(v) for m, v in rev_deps.items()},
+    )
+
+
+def hook_hash_files(graph: WorkspaceGraph) -> list[str]:
+    """Return sorted POSIX-relative paths of all inputs feeding `peerparty_hook`."""
+    root = graph.root
+    rel_paths: set[str] = set()
+
+    for member in graph.hook_closure:
+        mdir = root / member
+        for single in ("Cargo.toml", "build.rs"):
+            p = mdir / single
+            if p.is_file():
+                rel_paths.add(p.relative_to(root).as_posix())
+        src = mdir / "src"
+        if src.is_dir():
+            for p in src.rglob("*"):
+                if p.is_file():
+                    rel_paths.add(p.relative_to(root).as_posix())
+
+    vendor = root / "vendor"
+    if vendor.is_dir():
+        for p in vendor.rglob("*"):
+            if p.is_file():
+                rel_paths.add(p.relative_to(root).as_posix())
+
+    for single in HOOK_ROOT_FILES:
+        p = root / single
+        if p.is_file():
+            rel_paths.add(p.relative_to(root).as_posix())
+
+    return sorted(rel_paths)
+
+
+def compute_hook_hash(graph: WorkspaceGraph) -> tuple[str, list[str]]:
+    """Compute a deterministic SHA-256 over all transitive `peerparty_hook` inputs."""
+    files = hook_hash_files(graph)
+    h = hashlib.sha256()
+    for rel in files:
+        data = (graph.root / rel).read_bytes()
+        # Normalize CRLF -> LF on text files so Windows and Linux checkouts hash identically.
+        if b"\0" not in data:
+            data = data.replace(b"\r\n", b"\n")
+        h.update(rel.encode("utf-8"))
+        h.update(b"\0")
+        h.update(f"{len(data)}\0".encode("ascii"))
+        h.update(data)
+    return h.hexdigest(), files
