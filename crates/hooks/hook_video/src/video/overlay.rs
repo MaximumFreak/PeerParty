@@ -81,6 +81,18 @@ pub fn attach(name: &str) -> bool {
     }
 }
 
+/// Clears the attached test overlay block so it cannot leak into subsequent tests in
+/// the same process.
+#[cfg(test)]
+pub(super) fn detach() {
+    let mut known = crate::sys::lock(&STATE.view_name);
+    STATE.view.store(std::ptr::null_mut(), Ordering::Release);
+    known.clear();
+    if STATE.held.swap(false, Ordering::AcqRel) {
+        *STATE.copy.lock() = Vec::new();
+    }
+}
+
 /// Maps a frame block, a named mapping or a file (`ShmBacking`): its base and its size as
 /// mapped, so a frame can't be read past the block's end whatever its header says.
 fn open(name: &str) -> Option<(usize, usize)> {
