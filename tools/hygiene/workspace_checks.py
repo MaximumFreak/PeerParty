@@ -395,3 +395,79 @@ def check_workspace_parity(root: pathlib.Path, members: list[str]) -> list[str]:
                     f"tools/workspace_graph.py HOOK_ROOT_FILES ({'; '.join(parts)})"
                 )
     return errors
+
+
+_LOCALE_PLURAL_SUFFIX_RE = re.compile(r"\.(?:zero|one|two|few|many|other)$")
+_STALE_DOC_LAUNCHER_SRC_RE = re.compile(r"(?<![A-Za-z0-9_./\\-])launcher[\\/]src[\\/]")
+
+
+def _parse_locale_keys(path: pathlib.Path) -> tuple[set[str], list[str]]:
+    """Parse base message keys from a locale `.txt` file, ignoring blank lines and `#` comments.
+
+    CLDR plural suffixes (`.zero`, `.one`, `.two`, `.few`, `.many`, `.other`) are stripped so
+    CJK (`.other`-only) and Slavic (`.one`/`.few`/`.many`) locales compare cleanly against `en.txt`.
+    Exact duplicate keys are reported separately.
+    """
+    raw_keys: set[str] = set()
+    base_keys: set[str] = set()
+    dups: list[str] = []
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key = line.split("=", 1)[0].strip()
+        if not key:
+            continue
+        if key in raw_keys:
+            dups.append(key)
+        raw_keys.add(key)
+        base_keys.add(_LOCALE_PLURAL_SUFFIX_RE.sub("", key))
+    return base_keys, dups
+
+
+def check_locale_sync(root: pathlib.Path) -> list[str]:
+    """Verify all locale files under `crates/app/rt/locales/*.txt` cover identical base message keys."""
+    locales_dir = root / "crates" / "app" / "rt" / "locales"
+    if not locales_dir.is_dir():
+        return []
+    files = sorted(p for p in locales_dir.glob("*.txt") if p.is_file())
+    if not files:
+        return []
+    ref_path = locales_dir / "en.txt"
+    if not ref_path.is_file():
+        return ["crates/app/rt/locales/en.txt: missing reference locale file"]
+    ref_keys, ref_dups = _parse_locale_keys(ref_path)
+    errors: list[str] = []
+    if ref_dups:
+        errors.append(
+            f"crates/app/rt/locales/en.txt: duplicate keys: {', '.join(sorted(set(ref_dups)))}"
+        )
+    for f in files:
+        if f == ref_path:
+            continue
+        rel = f.relative_to(root).as_posix()
+        keys, dups = _parse_locale_keys(f)
+        if dups:
+            errors.append(f"{rel}: duplicate keys: {', '.join(sorted(set(dups)))}")
+        missing = sorted(ref_keys - keys)
+        extra = sorted(keys - ref_keys)
+        if missing:
+            errors.append(f"{rel}: missing keys vs en.txt: {', '.join(missing)}")
+        if extra:
+            errors.append(f"{rel}: extra keys vs en.txt: {', '.join(extra)}")
+    return errors
+
+
+def check_stale_doc_comments(root: pathlib.Path) -> list[str]:
+    """Flag retired launcher source path references inside `//!` doc comments under `crates/`."""
+    crates_dir = root / "crates"
+    if not crates_dir.is_dir():
+        return []
+    errors: list[str] = []
+    for f in sorted(crates_dir.rglob("*.rs")):
+        rel = f.relative_to(root).as_posix()
+        for ln, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.lstrip()
+            if stripped.startswith("//!") and _STALE_DOC_LAUNCHER_SRC_RE.search(stripped):
+                errors.append(f"{rel}:{ln}: stale retired launcher path in doc comment ({stripped})")
+    return errors

@@ -1,4 +1,4 @@
-//! OS-specific host backend boundary for `launcher/src/host`.
+//! OS-specific host backend boundary for `crates/app/host`.
 //!
 //! Isolates Windows and Unix/Linux platform behavior (IPC pipe transport, shared-memory
 //! allocation, cursor/DPI/handoff hooks, input capture, PipeWire audio routing, and

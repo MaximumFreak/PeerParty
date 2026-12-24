@@ -84,9 +84,11 @@ from hygiene import (  # noqa: E402, F401
     check_file_sizes,
     check_fn_sizes,
     check_ip_redaction,
+    check_locale_sync,
     check_own_socket_registration,
     check_raw_com_refcount,
     check_script_paths,
+    check_stale_doc_comments,
     check_unsafe_policy,
     check_unsafe_safety,
     check_workspace_parity,
@@ -399,6 +401,18 @@ def check_repo(
             "Stale retired launcher path references in tools scripts",
             check_script_paths(root),
             "Update stale launcher/ path reference to crates/app/app/",
+        )
+        record(
+            "stale-doc-comments",
+            "Stale retired launcher path references in //! doc comments under crates/",
+            check_stale_doc_comments(root),
+            "Update stale launcher/ path reference in //! doc comment to its crates/ path",
+        )
+        record(
+            "locale-sync",
+            "Locale key drift across crates/app/rt/locales/*.txt",
+            check_locale_sync(root),
+            "Sync missing/extra/duplicate keys in crates/app/rt/locales/*.txt against en.txt",
         )
         record(
             "empty-src-dirs",

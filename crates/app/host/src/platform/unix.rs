@@ -1,4 +1,4 @@
-//! Unix / Linux / SteamOS host backend implementation for `launcher/src/host`.
+//! Unix / Linux / SteamOS host backend implementation for `crates/app/host`.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
