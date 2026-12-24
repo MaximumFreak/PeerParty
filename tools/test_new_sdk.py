@@ -148,6 +148,7 @@ class NewSdkTests(unittest.TestCase):
                     ]
                 )
             self.assertEqual(rc_dup, 2)
+            self.assertIn("crates/hooks/hook_acme_cloud/AGENTS.md", err_buf.getvalue())
             self.assertIn("refusing to overwrite", err_buf.getvalue())
 
             # --force allows regeneration.
