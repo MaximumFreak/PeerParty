@@ -57,6 +57,7 @@ pub fn tags<'a>(xml: &'a str, name: &str) -> Vec<&'a str> {
     found
 }
 
+/// Returns the first start tag `<name ...` in `xml`, skipping XML comments.
 pub fn tag<'a>(xml: &'a str, name: &str) -> Option<&'a str> {
     tags(xml, name).into_iter().next()
 }

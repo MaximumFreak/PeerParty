@@ -39,11 +39,15 @@ pub const ID_CONTROLLER_DECK_STATE: u8 = 0x09;
 
 /// Feature report command IDs (from the Valve controller HID protocol).
 pub const ID_CLEAR_DIGITAL_MAPPINGS: u8 = 0x81;
+/// Feature report command ID restoring default digital mappings.
 pub const ID_SET_DEFAULT_DIGITAL_MAPPINGS: u8 = 0x85;
+/// Feature report command ID writing controller setting registers.
 pub const ID_SET_SETTINGS_VALUES: u8 = 0x87;
+/// Feature report command ID restoring default firmware settings.
 pub const ID_LOAD_DEFAULT_SETTINGS: u8 = 0x8e;
 /// Settings register IDs used with `ID_SET_SETTINGS_VALUES`.
 pub const SETTING_LIZARD_MODE: u8 = 0x09;
+/// Settings register ID enabling/disabling the Steam-client watchdog.
 pub const SETTING_STEAM_WATCHDOG_ENABLE: u8 = 0x47;
 
 /// Parses a 64-byte Steam Deck `0x09` (`ID_CONTROLLER_DECK_STATE`) raw HID input report
@@ -173,11 +177,14 @@ pub struct DeckInputBlender {
 }
 
 impl DeckInputBlender {
+    /// Updates the direct `hidraw` report assuming no Steam overlay is open.
     #[cfg(test)]
     pub fn on_hidraw(&mut self, s: State, now: std::time::Instant) -> State {
         self.on_hidraw_with_overlay(s, now, false)
     }
 
+    /// Updates the direct `hidraw` report, suppressing raw input when `steam_overlay_active`
+    /// is true and falling back from Steam Input if Steam stays silent past the threshold.
     pub fn on_hidraw_with_overlay(
         &mut self,
         s: State,
@@ -215,6 +222,7 @@ impl DeckInputBlender {
         self.effective()
     }
 
+    /// Updates the Steam Input virtual pad state and marks Steam Input live when active.
     pub fn on_steam(&mut self, s: State) -> State {
         self.steam = s;
         if s.in_use() {
@@ -224,6 +232,7 @@ impl DeckInputBlender {
         self.effective()
     }
 
+    /// Clears Steam Input state on disconnect and reverts immediately to direct `hidraw`.
     pub fn on_steam_disconnected(&mut self) -> State {
         self.steam = State::default();
         self.steam_live = false;
@@ -231,11 +240,13 @@ impl DeckInputBlender {
         self.effective()
     }
 
+    /// Returns whether Steam Input's virtual pad is currently the active input source.
     #[cfg(test)]
     pub fn is_steam_live(&self) -> bool {
         self.steam_live
     }
 
+    /// Returns the blended controller state (Steam Input + `QUICK_ACCESS`, or `hidraw`).
     pub fn effective(&self) -> State {
         if self.steam_live {
             let mut out = self.steam;

@@ -8,6 +8,7 @@
 //! `Library` ? `Players` ? `Settings` | `Layout` ? `Inputs` ? `Performance`
 //! plus live status pills, bottom hint bar, and `? Resume`.
 #![cfg_attr(not(test), forbid(unsafe_code))]
+#![deny(missing_docs)]
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -87,6 +88,7 @@ mod players_rows;
 mod tests;
 mod tick;
 mod tick_input;
+/// Shared shell state snapshots, tab definitions, and emitted action types.
 pub mod types;
 
 pub use chrome::{paint_stage_bezel, paint_stage_placeholder_card, paint_stage_status_pill};
@@ -104,16 +106,20 @@ use inputs::owner_of_device;
 /// platform-specific preview window handles on Windows).
 pub type IdleShellUi = ShellUi<()>;
 
+/// Unified shell UI state shared across Idle launcher and in-game overlay modes.
 #[expect(
     clippy::struct_excessive_bools,
     reason = "independent shell state flags"
 )]
 pub struct ShellUi<S = LayoutStudio> {
+    /// Whether the shell overlay is currently open.
     pub active: bool,
+    /// Currently selected top-level tab.
     pub tab: ShellTab,
     pub(crate) mode: ShellMode,
     single_copy: bool,
     phase: ShellPhase,
+    /// Zoom-out animation progress (`0.0` hidden, `1.0` fully open).
     pub stage_t: f32,
     /// Smoothed logical stage rect so switching between tabs glides the live game panes
     /// fluidly on the GPU instead of snapping in one frame.
@@ -121,6 +127,7 @@ pub struct ShellUi<S = LayoutStudio> {
     anim_at: Instant,
     animations: bool,
     haptics: bool,
+    /// Layout studio state (or `()` in `IdleShellUi`).
     pub studio: S,
     /// Narrow backend boundary for OS/library/update/SteamOS operations.
     backend: Arc<dyn AppBackend>,
@@ -144,6 +151,7 @@ pub struct ShellUi<S = LayoutStudio> {
     confirm_close: Option<CloseConfirm>,
     close_hold: peerparty_ui_kit::shared::HoldConfirm,
     players_tab: PlayersTabState,
+    /// Timestamp of the last rendered shell frame.
     pub last_frame: Instant,
     cache: RenderCache,
 }
@@ -320,6 +328,7 @@ impl<S> ShellUi<S> {
         }
     }
 
+    /// Returns whether this session shows only a single game copy.
     pub fn single_copy(&self) -> bool {
         self.single_copy
     }
@@ -377,10 +386,12 @@ impl<S> ShellUi<S> {
 }
 
 impl ShellUi {
+    /// Creates a new session-mode shell using [`NoopAppBackend`].
     pub fn new(_has_library: bool) -> ShellUi {
         Self::new_with_studio(LayoutStudio::new(), Arc::new(NoopAppBackend))
     }
 
+    /// Creates a new session-mode shell backed by `backend`.
     pub fn new_with_backend(backend: Arc<dyn AppBackend>) -> ShellUi {
         Self::new_with_studio(LayoutStudio::new(), backend)
     }
@@ -577,10 +588,12 @@ impl ShellUi {
         self.cache.last_stage_px
     }
 
+    /// Displays a transient toast notification with a default check icon.
     pub fn show_toast(&mut self, text: impl Into<String>, color: Color32) {
         self.show_toast_with_icon(text, color, peerparty_ui_kit::icons::Icon::Check);
     }
 
+    /// Displays a transient toast notification with a custom icon and accent color.
     pub fn show_toast_with_icon(
         &mut self,
         text: impl Into<String>,

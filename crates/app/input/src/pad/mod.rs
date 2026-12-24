@@ -157,7 +157,9 @@ impl Hid {
 pub struct Reading {
     /// "XInput slot 0", "HID 054c:0ce6": the log's name for it.
     pub name: String,
+    /// Glyph style for UI button prompts.
     pub style: Style,
+    /// Controller category (gamepad, wheel, flight stick, or joystick).
     pub kind: DeviceKind,
     /// Its buttons (the stick not folded in), sticks and triggers.
     pub state: State,
@@ -292,6 +294,7 @@ struct Live {
 /// What one seat holds now, for the overlay's list of this PC's players.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SeatInfo {
+    /// Glyph style for UI button prompts.
     pub style: Style,
     /// "XInput slot 0", "HID 054c:0ce6".
     pub name: String,
@@ -299,6 +302,7 @@ pub struct SeatInfo {
     pub here: bool,
 }
 
+/// Polls and tracks seats for all connected XInput, HID/evdev, and WGI controllers.
 pub struct Pads {
     xinput: Option<GetStateFn>,
     #[cfg(windows)]
@@ -375,6 +379,7 @@ pub struct Pads {
     x_raw: [[u8; 12]; 4],
     /// The first HID scan has finished (until then `found` may be missing HID pads).
     scanned: Arc<AtomicBool>,
+    /// Glyph style of the most recently active controller.
     pub style: Style,
     last_buttons: u32,
     /// Home was down at the last poll, or hasn't been seen up yet, per XInput slot.
@@ -443,6 +448,7 @@ impl Pads {
         h
     }
 
+    /// Creates a new controller poller and starts platform hotplug watchers.
     pub fn new() -> Pads {
         let threads = Threads::new();
         let hotplug_dirty = Arc::new(AtomicBool::new(false));

@@ -4,6 +4,8 @@ use super::hid::*;
 use super::*;
 
 impl Pads {
+    /// Marks the Home/Guide button as already held on every connected pad so a press carried
+    /// over from closing an external overlay does not immediately re-trigger ours.
     pub fn hold_home(&mut self) {
         self.x_home = [true; 4];
         for h in self.hid.lock().iter_mut() {

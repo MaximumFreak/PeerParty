@@ -28,13 +28,29 @@ use std::fmt;
 /// Error returned by [`Pattern::try_new`] when a pattern uses invalid or unsupported syntax.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatternError {
-    UnexpectedCloseParen { at: usize },
+    /// Encountered an unmatched closing parenthesis at byte offset `at`.
+    UnexpectedCloseParen {
+        /// Byte offset of the unexpected `)`.
+        at: usize,
+    },
+    /// Reached end of input before closing a `(...)` group.
     UnclosedGroup,
+    /// Reached end of input before closing a `(?P<name>...)` header.
     UnclosedNamedGroup,
+    /// Reached end of input before closing a `[...]` character class.
     UnclosedCharClass,
+    /// Input ended with a dangling backslash escape.
     TrailingEscape,
-    NothingToRepeat { found: char },
-    UnsupportedRepeat { found: char },
+    /// A quantifier appeared with no preceding atom to repeat.
+    NothingToRepeat {
+        /// The unexpected quantifier character.
+        found: char,
+    },
+    /// A regex quantifier outside the supported `?`/`*` subset was used.
+    UnsupportedRepeat {
+        /// The unsupported quantifier character.
+        found: char,
+    },
 }
 
 impl fmt::Display for PatternError {

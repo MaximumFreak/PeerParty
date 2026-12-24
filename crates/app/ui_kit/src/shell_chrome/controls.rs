@@ -316,13 +316,21 @@ pub fn bottom_hint_bar(
 
 /// Visual specification for a unified floating shell toast/snackbar pill.
 pub struct ToastSpec<'a> {
+    /// Message text displayed inside the toast pill.
     pub text: &'a str,
+    /// Accent color used for the icon, glow, and border.
     pub color: Color32,
+    /// Leading icon drawn before `text`.
     pub icon: Icon,
+    /// Opacity multiplier in `0.0..=1.0`.
     pub fade: f32,
+    /// Whether clicking the trailing close button dismisses the toast.
     pub dismissible: bool,
+    /// Font size (in logical points) for `text`.
     pub font_size: f32,
+    /// Whether to render `text` in the semibold font weight.
     pub strong_font: bool,
+    /// Unique salt for the foreground egui layer hosting the toast.
     pub layer_salt: &'static str,
 }
 

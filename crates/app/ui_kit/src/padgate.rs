@@ -17,6 +17,8 @@ pub const SETTLE: Duration = Duration::from_millis(400);
 /// How long after the controller started a game A / Cross is ignored.
 pub const PLAY_COOLDOWN: Duration = Duration::from_secs(5);
 
+/// Filters raw controller input so presses only count while the launcher is in front
+/// and settled, preventing accidental activation on focus return or launch.
 #[derive(Default)]
 pub struct PadGate {
     /// When the window last came to the front (None while it isn't in front).

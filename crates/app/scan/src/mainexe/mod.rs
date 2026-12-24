@@ -28,6 +28,7 @@ use std::time::SystemTime;
 use crate::lnk::norm_path;
 use peerparty_ui_kit::pattern::Pattern;
 
+/// Maximum directory depth searched below a game root for candidate executables.
 pub const MAX_DEPTH: usize = 6;
 const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
 

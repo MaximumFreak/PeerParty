@@ -271,8 +271,11 @@ pub fn layout_pane_chips(widths: &[f32], avail_w: f32, gap: f32) -> Vec<Vec<(usi
 
 /// Computed geometry for the bottom-right `P1..PN` quick-assign mini-buttons on a device card.
 pub struct QuickAssignLayout {
+    /// Leftmost X coordinate occupied by the quick-assign pills.
     pub pills_left: f32,
+    /// Font size selected for pill labels based on player count.
     pub pill_font: f32,
+    /// `(player_index, pill_rect)` pairs for hit-testing and drawing.
     pub rects: Vec<(usize, Rect)>,
 }
 
@@ -328,10 +331,15 @@ pub fn layout_quick_assign_pills(
 /// Visual state for painting a shared device card background/border/glow.
 #[derive(Clone, Copy)]
 pub struct DeviceCardFrame {
+    /// Whether the device is currently receiving live input.
     pub active: bool,
+    /// Whether the card is currently selected.
     pub selected: bool,
+    /// Whether the card is dimmed (e.g. while dragging or unassigned).
     pub dimmed: bool,
+    /// Hover/focus animation factor in `0.0..=1.0`.
     pub hot: f32,
+    /// Border stroke width when `active` or `selected`.
     pub active_border_w: f32,
 }
 
@@ -441,12 +449,19 @@ pub fn paint_truncated_text(
 /// Parameters for painting one `P1..PN` quick-assign mini-pill.
 #[derive(Clone, Copy)]
 pub struct QuickAssignPillDraw {
+    /// Zero-based player slot index.
     pub player_idx: usize,
+    /// Accent color assigned to the player slot.
     pub player_col: Color32,
+    /// Whether this player currently owns the device.
     pub is_owner: bool,
+    /// Hover/focus animation factor in `0.0..=1.0`.
     pub hot: f32,
+    /// Label font size in points.
     pub font_size: f32,
+    /// Corner radius in points.
     pub radius: f32,
+    /// Whether to draw an outline stroke when `is_owner` is true.
     pub stroke_owner: bool,
 }
 

@@ -36,8 +36,11 @@ pub(super) enum StagePhase {
     Closing { at: Instant },
 }
 
+/// Interactive Input Stage modal state held on the launcher while open.
 pub struct InputStage {
+    /// Canonical key of the game being configured.
     pub game_key: String,
+    /// Display name of the game being configured.
     pub game_name: String,
     pub(super) selected: Option<StageDevice>,
     pub(super) wizard: Option<WizardState>,
@@ -52,6 +55,7 @@ pub struct InputStage {
 }
 
 impl InputStage {
+    /// Opens a new Input Stage modal for `game_key` with `count` player slots.
     pub fn open(game_key: String, game_name: String, count: usize) -> InputStage {
         input_hub::ensure_kbm_monitor();
         InputStage {
@@ -69,20 +73,24 @@ impl InputStage {
         }
     }
 
+    /// Requests focus on the modal's primary control on the next frame.
     pub fn request_focus_first(&mut self) {
         self.focus_first = true;
     }
 
+    /// Starts the closing transition if the modal is currently open.
     pub fn begin_close(&mut self) {
         if matches!(self.phase, StagePhase::Open { .. }) {
             self.phase = StagePhase::Closing { at: Instant::now() };
         }
     }
 
+    /// Returns `true` while the closing animation is active.
     pub fn is_closing(&self) -> bool {
         matches!(self.phase, StagePhase::Closing { .. })
     }
 
+    /// Returns `true` while the guided assignment wizard is active.
     pub fn wizard_active(&self) -> bool {
         self.wizard.is_some()
     }

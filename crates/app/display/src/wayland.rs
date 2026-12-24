@@ -36,11 +36,15 @@ mod tests;
 #[cfg(unix)]
 pub(crate) use imp::run;
 
-/// Linux `input-event-codes.h` mouse button constants delivered by `wl_pointer.button`.
+/// Linux `input-event-codes.h` primary (left) mouse button code.
 pub const BTN_LEFT: u32 = 0x110;
+/// Linux `input-event-codes.h` secondary (right) mouse button code.
 pub const BTN_RIGHT: u32 = 0x111;
+/// Linux `input-event-codes.h` middle mouse button code.
 pub const BTN_MIDDLE: u32 = 0x112;
+/// Linux `input-event-codes.h` side (X1) mouse button code.
 pub const BTN_SIDE: u32 = 0x113;
+/// Linux `input-event-codes.h` extra (X2) mouse button code.
 pub const BTN_EXTRA: u32 = 0x114;
 
 /// Computes the native physical Vulkan swapchain extent for a Wayland surface of logical

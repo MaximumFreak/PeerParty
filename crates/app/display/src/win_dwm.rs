@@ -67,17 +67,24 @@ fn dwmapi_proc(name: &CStr) -> Option<unsafe extern "system" fn() -> isize> {
     unsafe { GetProcAddress(module, name.as_ptr().cast()) }
 }
 
+/// Function pointer signature for `DwmSetWindowAttribute`.
 pub type DwmSetAttrFn = unsafe extern "system" fn(HWND, u32, *const i32, u32) -> i32;
+/// Function pointer signature for `DwmExtendFrameIntoClientArea`.
 pub type DwmExtendFrameFn = unsafe extern "system" fn(HWND, *const DwmMargins) -> i32;
+/// Function pointer signature for `DwmFlush`.
 pub type DwmFlushFn = unsafe extern "system" fn() -> i32;
 
 /// Win32 `MARGINS` for `DwmExtendFrameIntoClientArea`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DwmMargins {
+    /// Width of the left border margin in pixels.
     pub left: i32,
+    /// Width of the right border margin in pixels.
     pub right: i32,
+    /// Height of the top border margin in pixels.
     pub top: i32,
+    /// Height of the bottom border margin in pixels.
     pub bottom: i32,
 }
 
@@ -87,17 +94,27 @@ pub type Thumbnail = isize;
 /// `DWM_THUMBNAIL_PROPERTIES` (`dwmapi.h` wraps all structs in `#include <pshpack1.h>`).
 #[repr(C, packed(1))]
 pub struct ThumbnailProperties {
+    /// Bitmask of `DWM_TNP_*` flags indicating which fields are active.
     pub flags: u32,
+    /// Destination rectangle in the target window's client area.
     pub destination: RECT,
+    /// Source rectangle within the source window.
     pub source: RECT,
+    /// Thumbnail opacity (`0` = transparent, `255` = opaque).
     pub opacity: u8,
+    /// Non-zero to render the thumbnail visibly.
     pub visible: BOOL,
+    /// Non-zero to include only the source window's client area.
     pub client_area_only: BOOL,
 }
 
+/// `DWM_THUMBNAIL_PROPERTIES` flag enabling the `destination` rectangle.
 pub const DWM_TNP_RECTDESTINATION: u32 = 0x1;
+/// `DWM_THUMBNAIL_PROPERTIES` flag enabling the `opacity` field.
 pub const DWM_TNP_OPACITY: u32 = 0x4;
+/// `DWM_THUMBNAIL_PROPERTIES` flag enabling the `visible` field.
 pub const DWM_TNP_VISIBLE: u32 = 0x8;
+/// `DWM_THUMBNAIL_PROPERTIES` flag enabling the `client_area_only` field.
 pub const DWM_TNP_SOURCECLIENTAREAONLY: u32 = 0x10;
 
 impl ThumbnailProperties {
@@ -124,9 +141,13 @@ impl ThumbnailProperties {
 
 /// Cached `dwmapi.dll` thumbnail API table loaded strictly from System32.
 pub struct DwmThumbnails {
+    /// Function pointer for `DwmRegisterThumbnail`.
     pub register: unsafe extern "system" fn(HWND, HWND, *mut Thumbnail) -> i32,
+    /// Function pointer for `DwmUnregisterThumbnail`.
     pub unregister: unsafe extern "system" fn(Thumbnail) -> i32,
+    /// Function pointer for `DwmUpdateThumbnailProperties`.
     pub update: unsafe extern "system" fn(Thumbnail, *const ThumbnailProperties) -> i32,
+    /// Optional function pointer for `DwmQueryThumbnailSourceSize`.
     pub query_size: Option<unsafe extern "system" fn(Thumbnail, *mut SIZE) -> i32>,
 }
 

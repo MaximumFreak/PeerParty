@@ -16,21 +16,37 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// Primary window background color.
 pub const BG: Color32 = rgb(0x0d, 0x0e, 0x12);
+/// Sidebar and top-bar background color.
 pub const SIDEBAR: Color32 = rgb(0x11, 0x12, 0x17);
+/// Elevated surface background color (modals, popups, panels).
 pub const SURFACE: Color32 = rgb(0x15, 0x17, 0x1d);
+/// Default card background color.
 pub const CARD: Color32 = rgb(0x1b, 0x1d, 0x25);
+/// Highlighted/elevated card background color.
 pub const CARD_HI: Color32 = rgb(0x23, 0x26, 0x30);
+/// Card background color on pointer hover.
 pub const CARD_HOVER: Color32 = rgb(0x2c, 0x30, 0x3c);
+/// Input field and recessed well background color.
 pub const FIELD: Color32 = rgb(0x0f, 0x10, 0x15);
+/// Primary foreground text color.
 pub const TEXT: Color32 = rgb(0xee, 0xf0, 0xf6);
+/// Secondary foreground text color.
 pub const TEXT2: Color32 = rgb(0xb2, 0xb8, 0xca);
+/// Muted tertiary text and placeholder color.
 pub const TEXT3: Color32 = rgb(0x87, 0x8e, 0xa4);
+/// Primary brand accent blue.
 pub const ACCENT: Color32 = rgb(0x5b, 0x8d, 0xff);
+/// Brightened accent blue for highlights and focus states.
 pub const ACCENT_HI: Color32 = rgb(0x86, 0xab, 0xff);
+/// Secondary violet accent paired with [`ACCENT`] in gradients.
 pub const VIOLET: Color32 = rgb(0x9a, 0x72, 0xff);
+/// Positive/connected status color.
 pub const GOOD: Color32 = rgb(0x3d, 0xd6, 0x9a);
+/// Warning/attention status color.
 pub const WARN: Color32 = rgb(0xff, 0xbe, 0x55);
+/// Error/destructive status color.
 pub const BAD: Color32 = rgb(0xff, 0x70, 0x70);
 
 /// Hairlines: card borders and separators.
@@ -38,12 +54,16 @@ pub fn line() -> Color32 {
     Color32::from_white_alpha(16)
 }
 
+/// Stronger hairline border color for hovered or emphasized edges.
 pub fn line_strong() -> Color32 {
     Color32::from_white_alpha(28)
 }
 
+/// Small corner radius (in logical points).
 pub const R_SM: u8 = 6;
+/// Medium corner radius (in logical points).
 pub const R_MD: u8 = 10;
+/// Large corner radius (in logical points).
 pub const R_LG: u8 = 14;
 
 static EFFECTS: AtomicBool = AtomicBool::new(true);
@@ -53,6 +73,7 @@ pub fn effects() -> bool {
     EFFECTS.load(Ordering::Relaxed)
 }
 
+/// Enables or disables UI lighting and animations (still gated by system reduced-motion).
 pub fn set_effects(on: bool) {
     EFFECTS.store(
         on && crate::sys_fonts::animations_enabled(),
@@ -71,18 +92,22 @@ pub fn anim(ctx: &egui::Context, id: egui::Id, on: bool) -> f32 {
     ctx.animate_bool_with_time_and_easing(id, on, anim_time(), egui::emath::easing::cubic_out)
 }
 
+/// Returns the named semibold [`FontFamily`].
 pub fn semibold() -> FontFamily {
     FontFamily::Name("semibold".into())
 }
 
+/// Returns the named icon [`FontFamily`].
 pub fn icons() -> FontFamily {
     FontFamily::Name("icons".into())
 }
 
+/// Returns the regular proportional font at `size` logical points.
 pub fn font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Proportional)
 }
 
+/// Returns the semibold font at `size` logical points.
 pub fn strong(size: f32) -> FontId {
     FontId::new(size, semibold())
 }

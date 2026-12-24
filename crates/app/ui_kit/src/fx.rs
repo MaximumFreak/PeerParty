@@ -82,6 +82,7 @@ pub fn glow(p: &Painter, rect: Rect, r: f32, color: Color32, reach: f32) {
     p.add(glow_shape(rect, r, color, reach));
 }
 
+/// Builds the [`Shape`] for [`glow`].
 pub fn glow_shape(rect: Rect, r: f32, color: Color32, reach: f32) -> Shape {
     if !theme::effects() || reach <= 0.5 || color.a() == 0 {
         return Shape::Noop;
@@ -109,6 +110,7 @@ pub fn light(p: &Painter, center: Pos2, radius: Vec2, color: Color32) {
     p.add(light_shape(center, radius, color));
 }
 
+/// Builds the [`Shape`] for [`light`].
 pub fn light_shape(center: Pos2, radius: Vec2, color: Color32) -> Shape {
     if !theme::effects() || color.a() == 0 {
         return Shape::Noop;
@@ -149,6 +151,7 @@ pub fn spotlight(p: &Painter, rect: Rect, r: f32, at: Pos2, reach: f32, color: C
     p.add(spotlight_shape(rect, r, at, reach, color));
 }
 
+/// Builds the [`Shape`] for [`spotlight`].
 pub fn spotlight_shape(rect: Rect, r: f32, at: Pos2, reach: f32, color: Color32) -> Shape {
     if !theme::effects()
         || color.a() == 0
@@ -231,6 +234,7 @@ pub fn gradient(p: &Painter, rect: Rect, r: f32, vertical: bool, stops: &[(f32, 
     p.add(gradient_shape(rect, r, vertical, stops));
 }
 
+/// Builds the [`Shape`] for [`gradient`].
 pub fn gradient_shape(rect: Rect, r: f32, vertical: bool, stops: &[(f32, Color32)]) -> Shape {
     let r = r.min(rect.width() / 2.0).min(rect.height() / 2.0).max(0.0);
     let (len, cross0, cross1) = if vertical {

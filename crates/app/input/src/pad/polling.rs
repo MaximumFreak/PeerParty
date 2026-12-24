@@ -6,6 +6,8 @@ use super::seats::*;
 use super::*;
 
 impl Pads {
+    /// Polls all connected XInput, HID/evdev, and WGI controllers, updates seat assignments,
+    /// and returns the combined button bitmask across all active devices.
     pub fn poll(&mut self) -> u32 {
         self.tick_rumble();
         self.polls += 1;

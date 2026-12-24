@@ -1,25 +1,40 @@
 pub use peerparty_rt::DevicePin;
 
+/// South face button (A / Cross / B).
 pub const SOUTH: u32 = 1 << 0;
+/// East face button (B / Circle / A).
 pub const EAST: u32 = 1 << 1;
+/// West face button (X / Square / Y).
 pub const WEST: u32 = 1 << 2;
+/// North face button (Y / Triangle / X).
 pub const NORTH: u32 = 1 << 3;
+/// Left bumper / shoulder button.
 pub const LB: u32 = 1 << 4;
+/// Right bumper / shoulder button.
 pub const RB: u32 = 1 << 5;
+/// Back / View / Create / Minus button.
 pub const BACK: u32 = 1 << 6;
+/// Start / Menu / Options / Plus button.
 pub const START: u32 = 1 << 7;
+/// Home / Guide / PlayStation button.
 pub const HOME: u32 = 1 << 8;
+/// D-pad Up.
 pub const UP: u32 = 1 << 9;
+/// D-pad Down.
 pub const DOWN: u32 = 1 << 10;
+/// D-pad Left.
 pub const LEFT: u32 = 1 << 11;
+/// D-pad Right.
 pub const RIGHT: u32 = 1 << 12;
-/// The stick clicks (L3 / R3).
+/// Left stick click (L3).
 pub const LSTICK: u32 = 1 << 13;
+/// Right stick click (R3).
 pub const RSTICK: u32 = 1 << 14;
 /// Steam Deck Quick Access ("...") button (Desktop Mode overlay trigger; never forwarded to games).
 pub const QUICK_ACCESS: u32 = 1 << 15;
-/// Digital trigger bits for UI page-jump navigation (`Pads::triggers`).
+/// Digital left trigger bit for UI page-jump navigation (`Pads::triggers`).
 pub const TRIG_LT: u8 = 1 << 0;
+/// Digital right trigger bit for UI page-jump navigation (`Pads::triggers`).
 pub const TRIG_RT: u8 = 1 << 1;
 
 /// Subtle UI haptic feedback presets for Linux / Steam Deck evdev (`FF_RUMBLE`)
@@ -34,6 +49,7 @@ pub enum Haptic {
 }
 
 impl Haptic {
+    /// Converts a raw wire byte back into a `Haptic` preset, if valid.
     pub fn from_u8(v: u8) -> Option<Haptic> {
         match v {
             1 => Some(Haptic::Tick),
@@ -52,21 +68,29 @@ impl Haptic {
     }
 }
 
+/// Button glyph style for a controller family.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Style {
+    /// Xbox-style A/B/X/Y glyphs.
     #[default]
     Xbox,
+    /// PlayStation-style Cross/Circle/Square/Triangle glyphs.
     PlayStation,
+    /// Nintendo-style B/A/Y/X glyphs.
     Nintendo,
 }
 
 /// What kind of physical controller a device is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DeviceKind {
+    /// Standard gamepad.
     #[default]
     Gamepad,
+    /// Racing wheel and pedals.
     Wheel,
+    /// Flight stick / HOTAS.
     FlightStick,
+    /// Generic joystick.
     Joystick,
 }
 
@@ -79,23 +103,30 @@ pub struct DeviceInfo {
     pub label: String,
     /// Short badge ("XInput 1", "Extended #5", "PlayStation", "Wheel", "Flight", ...).
     pub badge: String,
+    /// Controller category (gamepad, wheel, flight stick, or joystick).
     pub kind: DeviceKind,
+    /// Glyph style for UI button prompts.
     pub style: Style,
     /// Currently receiving input (button down, stick/wheel deflected, or trigger/pedal pressed).
     pub active: bool,
 }
 
+/// Normalized controller input state across all backends.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct State {
+    /// Logical button bitmask (`SOUTH`, `EAST`, `WEST`, `NORTH`, ...).
     pub buttons: u32,
-    /// Left stick, -1..1, up positive.
+    /// Left stick horizontal axis, -1..1, right positive.
     pub lx: f32,
+    /// Left stick vertical axis, -1..1, up positive.
     pub ly: f32,
-    /// Right stick, the same way.
+    /// Right stick horizontal axis, -1..1, right positive.
     pub rx: f32,
+    /// Right stick vertical axis, -1..1, up positive.
     pub ry: f32,
-    /// Triggers, 0 (released) to 1.
+    /// Left trigger, 0 (released) to 1.
     pub lt: f32,
+    /// Right trigger, 0 (released) to 1.
     pub rt: f32,
 }
 

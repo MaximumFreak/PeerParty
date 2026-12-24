@@ -343,6 +343,7 @@ impl LinuxWindow {
         lock(&self.shared.click).take()
     }
 
+    /// Returns `true` if a window-close request was received since the last call.
     pub fn take_close_requested(&self) -> bool {
         self.shared.close.swap(false, Ordering::AcqRel)
     }

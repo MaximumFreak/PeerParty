@@ -26,10 +26,13 @@ pub const MAX_WGI_PADS: usize = 16;
 pub struct WgiPad {
     /// Stable 64-bit device identifier (FNV-1a of `NonRoamableId`, else vendor/product/ordinal).
     pub id: u64,
+    /// USB Vendor ID (0 if unavailable).
     pub vid: u16,
+    /// USB Product ID (0 if unavailable).
     pub pid: u16,
     /// Display name from `IRawGameController2::DisplayName` (empty if unavailable).
     pub product: String,
+    /// Latest polled button, trigger, and stick state.
     pub state: State,
 }
 
@@ -90,6 +93,7 @@ pub struct WgiPads {
 }
 
 impl WgiPads {
+    /// Starts the background `Windows.Gaming.Input` reader thread (no-op off Windows).
     #[cfg(windows)]
     pub fn start() -> WgiPads {
         let list = Arc::new(Mutex::new(Vec::new()));
@@ -102,6 +106,7 @@ impl WgiPads {
         WgiPads { list, stop, thread }
     }
 
+    /// Starts a no-op reader on non-Windows targets.
     #[cfg(not(windows))]
     pub fn start() -> WgiPads {
         WgiPads {

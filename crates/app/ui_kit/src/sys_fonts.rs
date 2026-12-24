@@ -5,7 +5,9 @@ use std::path::PathBuf;
 /// One face in a font file (a `.ttc` holds several).
 #[derive(Clone, Debug)]
 pub struct FontFile {
+    /// Filesystem path to the font file.
     pub path: PathBuf,
+    /// Zero-based face index inside the font file (used for `.ttc` collections).
     pub index: u32,
 }
 
@@ -13,7 +15,9 @@ pub struct FontFile {
 /// fallback font, fills in).
 #[derive(Clone, Debug, Default)]
 pub struct UiFonts {
+    /// Primary regular-weight UI font face.
     pub regular: Option<FontFile>,
+    /// Semibold or bold UI font face for headings and emphasis.
     pub semibold: Option<FontFile>,
     /// For room codes and paths.
     pub mono: Option<FontFile>,

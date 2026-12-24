@@ -51,14 +51,16 @@ pub fn is_steam_companion_path(path: &str) -> bool {
     })
 }
 
-/// Claims the Steam Input companion slot for `vpad_path` (`28de:11ff`, pad 0), returning
-/// the shared blender, Deck `Hid` state, and Deck `alive` flag.
+/// Shared blender, Deck `Hid` state, and `alive` flag returned when claiming the
+/// Steam Input companion slot.
 pub type SteamCompanion = (
     Arc<Mutex<DeckInputBlender>>,
     Arc<Mutex<State>>,
     Arc<AtomicBool>,
 );
 
+/// Claims the Steam Input companion slot for `vpad_path` (`28de:11ff`, pad 0), returning
+/// the shared blender, Deck `Hid` state, and Deck `alive` flag.
 pub fn claim_steam_companion(vpad_path: &str) -> Option<SteamCompanion> {
     let mut guard = DECK_BRIDGE.lock();
     let b = guard.as_mut()?;

@@ -11,21 +11,33 @@ use std::sync::mpsc::Sender;
 
 use crate::mainexe;
 
+/// Origin store or discovery method for a library game entry.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub enum Source {
+    /// Discovered via Steam manifests.
     Steam,
+    /// Discovered via Epic Games Store or Heroic Legendary.
     Epic,
+    /// Discovered via GOG Galaxy or Heroic GOG.
     Gog,
+    /// Discovered via the Xbox app / Microsoft Store.
     Xbox,
+    /// Discovered by scanning a configured games folder.
     Folder,
+    /// Manually added by the user.
     Added,
 }
 
+/// Metadata for a discovered or manually added game.
 #[derive(Clone, Debug)]
 pub struct Game {
+    /// Display name of the game.
     pub name: String,
+    /// Path to the main game executable.
     pub exe: PathBuf,
+    /// Installation directory of the game.
     pub dir: PathBuf,
+    /// Store or method from which this game was discovered.
     pub source: Source,
     /// Box art (Steam's library capsule), portrait.
     pub cover: Option<PathBuf>,
@@ -33,8 +45,11 @@ pub struct Game {
     pub art: Option<PathBuf>,
 }
 
+/// Message emitted by the background library scanner.
 pub enum Found {
+    /// A game entry discovered during scanning.
     Game(Game),
+    /// Signals that scanning has finished.
     Done,
 }
 
@@ -57,6 +72,7 @@ const NOT_GAME_FOLDERS: &[&str] = &[
 /// themselves (Heroic installs games under `~/Games/Heroic/<Game>`).
 const CONTAINER_FOLDERS: &[&str] = &["Heroic"];
 
+/// Returns `true` if a folder name is hidden or a known non-game directory.
 pub fn is_not_game_folder(name: &str) -> bool {
     name.starts_with('.')
         || NOT_GAME_FOLDERS
@@ -199,6 +215,7 @@ pub fn acf_value(text: &str, key: &str) -> Option<String> {
     })
 }
 
+/// Returns all `steamapps` library directories referenced by `steam`'s `libraryfolders.vdf`.
 pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
     let mut libs = vec![steam.join("steamapps")];
     if let Ok(vdf) = fs::read_to_string(steam.join("steamapps").join("libraryfolders.vdf")) {

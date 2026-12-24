@@ -3,6 +3,7 @@
 //! modularized from `app`.
 
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 pub mod compat;
 pub mod heroic;

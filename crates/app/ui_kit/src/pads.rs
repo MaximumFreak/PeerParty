@@ -13,6 +13,8 @@ use eframe::egui;
 
 use peerparty_input::pad::{self, DeviceInfo, Haptic, Style};
 
+/// Background controller polling thread that feeds button, stick, trigger, and device updates
+/// into the UI while the window is in front.
 pub struct PadThread {
     rx: Receiver<(u32, Style, f32, u8)>,
     front: Arc<AtomicBool>,
@@ -25,6 +27,7 @@ pub struct PadThread {
     right_stick_y: f32,
     triggers: u8,
     triggers_seen: u8,
+    /// Glyph style of the most recently active controller.
     pub style: Style,
 }
 
@@ -35,6 +38,7 @@ impl Drop for PadThread {
 }
 
 impl PadThread {
+    /// Spawns the background controller polling thread wired to repaint `ctx`.
     pub fn start(ctx: egui::Context) -> PadThread {
         let (tx, rx) = channel();
         let front = Arc::new(AtomicBool::new(false));

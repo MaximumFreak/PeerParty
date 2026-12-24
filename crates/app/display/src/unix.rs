@@ -7,16 +7,43 @@
 //!   the game's frames via `frame.rs` or onto the Vulkan compositor swap chain).
 //! - `gamebar`: Windows Game Bar stub (not present on Linux).
 
+/// Thread-safe event queue and live key-state bitmap for Unix overlay/shell input.
 pub mod input {
     use peerparty_base::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
+    /// Input event delivered to the captured overlay or shell UI queue on Unix.
     #[derive(Clone, Copy, Debug, PartialEq)]
     pub enum Input {
-        Key { vk: u32, down: bool },
-        Move { dx: i32, dy: i32 },
-        Pos { x: i32, y: i32 },
-        Button { left: bool, down: bool },
+        /// Keyboard key transition.
+        Key {
+            /// Windows virtual-key code (`VK_*`).
+            vk: u32,
+            /// `true` on press, `false` on release.
+            down: bool,
+        },
+        /// Relative pointer movement delta in pixels.
+        Move {
+            /// Horizontal delta in pixels.
+            dx: i32,
+            /// Vertical delta in pixels.
+            dy: i32,
+        },
+        /// Absolute desktop pointer position in pixels.
+        Pos {
+            /// Horizontal coordinate in pixels.
+            x: i32,
+            /// Vertical coordinate in pixels.
+            y: i32,
+        },
+        /// Mouse button transition.
+        Button {
+            /// `true` for primary (left) button, `false` for secondary (right).
+            left: bool,
+            /// `true` on press, `false` on release.
+            down: bool,
+        },
+        /// Vertical scroll wheel delta in egui wheel steps.
         Wheel(f32),
     }
 
@@ -34,10 +61,13 @@ pub mod input {
     /// Serializes cross-crate tests that mutate the shared input queue/cursor state.
     pub static TEST_LOCK: Mutex<()> = Mutex::new(());
 
+    /// No-op on Unix (Windows hook heartbeat compatibility shim).
     pub fn heartbeat() {}
 
+    /// No-op on Unix (Windows hook start compatibility shim).
     pub fn start() {}
 
+    /// No-op on Unix (hardware cursor bounds are handled by the compositor).
     pub fn set_hardware_cursor(_on: bool, _bounds: Option<(i32, i32, i32, i32)>) {}
 
     /// Current monitor owning captured input (`None` = any monitor).
@@ -66,6 +96,7 @@ pub mod input {
         is_captured() && accepts_input_from(monitor)
     }
 
+    /// Enables or disables UI input capture for the overlay/shell queue.
     pub fn capture(on: bool) {
         let was = CAPTURED.swap(on, Ordering::AcqRel);
         if !was && on {
@@ -84,27 +115,33 @@ pub mod input {
         }
     }
 
+    /// Returns whether UI input capture is currently active.
     pub fn is_captured() -> bool {
         CAPTURED.load(Ordering::Acquire)
     }
 
+    /// Configures the virtual-key codes monitored as overlay hotkeys.
     pub fn watch_hotkeys(vks: &[u32]) {
         peerparty_input::input_hub::linux_raw::set_watched_hotkeys(vks);
     }
 
+    /// Returns and clears the most recently triggered watched hotkey, if any.
     pub fn take_hotkey() -> Option<u32> {
         let v = HOTKEY_HIT.swap(0, Ordering::AcqRel);
         (v != 0).then_some(v)
     }
 
+    /// Drains all queued captured input events.
     pub fn take() -> Vec<Input> {
         std::mem::take(&mut *QUEUE.lock())
     }
 
+    /// Returns whether any captured input events are waiting in the queue.
     pub fn pending() -> bool {
         !QUEUE.lock().is_empty()
     }
 
+    /// Returns whether virtual-key code `vk` is currently held down.
     pub fn key_down(vk: i32) -> bool {
         usize::try_from(vk)
             .ok()
@@ -112,6 +149,7 @@ pub mod input {
             .is_some_and(|b| b.load(Ordering::Acquire))
     }
 
+    /// Returns whether either Alt key is currently held down.
     pub fn alt_down() -> bool {
         key_down(0x12) || key_down(0xA4) || key_down(0xA5)
     }
@@ -171,6 +209,7 @@ pub mod input {
         false
     }
 
+    /// Enqueues a relative pointer movement delta while UI input is captured.
     pub fn push_move(dx: i32, dy: i32) {
         if !is_captured() || (dx == 0 && dy == 0) {
             return;
@@ -228,16 +267,19 @@ pub mod input {
         }
     }
 
+    /// Records an unscoped pointer position and queues it when UI input is captured.
     pub fn push_pos(x: i32, y: i32) {
         record_cursor_pos(x, y);
         push_pos_queued(x, y);
     }
 
+    /// Records a monitor-tagged pointer position and queues it when UI input is captured.
     pub fn push_pos_on(monitor: usize, x: i32, y: i32) {
         record_cursor_pos_on(monitor, x, y);
         push_pos_queued(x, y);
     }
 
+    /// Enqueues a mouse button event while UI input is captured.
     pub fn push_button(left: bool, down: bool) {
         if !is_captured() {
             return;
@@ -248,6 +290,7 @@ pub mod input {
         }
     }
 
+    /// Enqueues a vertical scroll wheel delta while UI input is captured.
     pub fn push_wheel(delta: f32) {
         if !is_captured() || delta == 0.0 {
             return;
@@ -258,6 +301,7 @@ pub mod input {
         }
     }
 
+    /// Clears all tracked key-down states.
     pub fn clear_keys() {
         for b in &KEYS_DOWN {
             b.store(false, Ordering::Release);
@@ -265,6 +309,7 @@ pub mod input {
     }
 }
 
+/// No-op layered overlay window shim on Unix.
 pub mod window {
     use peerparty_gfx::raster::Canvas;
 
@@ -273,27 +318,34 @@ pub mod window {
     pub struct Layered(());
 
     impl Layered {
+        /// Always returns `None` on Unix.
         pub fn new() -> Option<Layered> {
             None
         }
 
+        /// No-op on Unix.
         pub fn present(&mut self, _canvas: &Canvas, _x: i32, _y: i32, _dirty: &[[i32; 4]]) {}
 
+        /// No-op on Unix.
         pub fn hide(&mut self) {}
     }
 }
 
+/// Stub Windows Game Bar module on Unix.
 pub mod gamebar {
     use crate::desktop::Rect;
 
+    /// No-op placeholder for Windows Game Bar integration on Unix.
     #[derive(Default)]
     pub struct GameBar;
 
     impl GameBar {
+        /// Creates a new stub [`GameBar`].
         pub fn new() -> GameBar {
             GameBar
         }
 
+        /// Always returns `false` on Unix.
         pub fn open(&mut self, _area: Option<Rect>) -> bool {
             false
         }

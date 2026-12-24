@@ -140,6 +140,7 @@ fn refresh_routing(st: &mut DirectState) {
     );
 }
 
+/// Replaces the direct KB/M routing table and flushes held keys/buttons on deactivated targets.
 pub fn set_routing(r: DirectRouting) {
     direct::store_routing(r);
     // Apply pause/deactivation key releases immediately rather than waiting for the next event.
@@ -147,22 +148,27 @@ pub fn set_routing(r: DirectRouting) {
     refresh_routing(&mut st);
 }
 
+/// Consumes and returns a pending per-keyboard overlay open request, if any.
 pub fn take_overlay_instance() -> Option<usize> {
     direct::take_overlay_instance()
 }
 
+/// Updates the set of virtual-key codes monitored for overlay hotkey chords.
 pub fn set_watched_hotkeys(vks: &[u32]) {
     direct::set_watched_hotkeys(vks);
 }
 
+/// Returns `true` if `vk` is in the currently watched hotkey set.
 pub fn is_watched_hotkey(vk: u32) -> bool {
     direct::is_watched_hotkey(vk)
 }
 
+/// Returns `true` if at least one physical evdev keyboard is currently open.
 pub fn evdev_has_keyboard() -> bool {
     EVDEV.has_kb.load(Ordering::Acquire)
 }
 
+/// Returns `true` if at least one physical evdev mouse is currently open.
 pub fn evdev_has_mouse() -> bool {
     EVDEV.has_mouse.load(Ordering::Acquire)
 }
