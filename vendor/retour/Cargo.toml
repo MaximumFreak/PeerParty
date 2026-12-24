@@ -74,7 +74,7 @@ package = "mmap-fixed-fixed"
 version = "1.18.0"
 
 [dependencies.region]
-version = "3.0.0"
+version = "4.0.2"
 
 [dependencies.slice-pool]
 version = "0.4.3"
