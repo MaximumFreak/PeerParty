@@ -95,7 +95,13 @@ fn ole32() -> Option<&'static Ole32> {
                 >(uninit),
                 co_create: std::mem::transmute::<
                     unsafe extern "system" fn() -> isize,
-                    unsafe extern "system" fn(*const Guid, usize, u32, *const Guid, *mut usize) -> i32,
+                    unsafe extern "system" fn(
+                        *const Guid,
+                        usize,
+                        u32,
+                        *const Guid,
+                        *mut usize,
+                    ) -> i32,
                 >(create),
             })
         }

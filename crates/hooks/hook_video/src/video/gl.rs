@@ -371,25 +371,46 @@ fn gl() -> Option<&'static Gl> {
         }};
     }
     let g = Gl {
-        make_current: f!(c"wglMakeCurrent", unsafe extern "system" fn(usize, usize) -> i32),
-        create_context: f!(c"wglCreateContext", unsafe extern "system" fn(usize) -> usize),
+        make_current: f!(
+            c"wglMakeCurrent",
+            unsafe extern "system" fn(usize, usize) -> i32
+        ),
+        create_context: f!(
+            c"wglCreateContext",
+            unsafe extern "system" fn(usize) -> usize
+        ),
         delete_context: f!(c"wglDeleteContext", unsafe extern "system" fn(usize) -> i32),
-        get_context: f!(c"wglGetCurrentContext", unsafe extern "system" fn() -> usize),
+        get_context: f!(
+            c"wglGetCurrentContext",
+            unsafe extern "system" fn() -> usize
+        ),
         get_dc: f!(c"wglGetCurrentDC", unsafe extern "system" fn() -> usize),
         viewport: f!(c"glViewport", unsafe extern "system" fn(i32, i32, i32, i32)),
         matrix_mode: f!(c"glMatrixMode", unsafe extern "system" fn(u32)),
         load_identity: f!(c"glLoadIdentity", unsafe extern "system" fn()),
-        ortho: f!(c"glOrtho", unsafe extern "system" fn(f64, f64, f64, f64, f64, f64)),
+        ortho: f!(
+            c"glOrtho",
+            unsafe extern "system" fn(f64, f64, f64, f64, f64, f64)
+        ),
         enable: f!(c"glEnable", unsafe extern "system" fn(u32)),
         disable: f!(c"glDisable", unsafe extern "system" fn(u32)),
         blend_func: f!(c"glBlendFunc", unsafe extern "system" fn(u32, u32)),
         gen_textures: f!(c"glGenTextures", unsafe extern "system" fn(i32, *mut u32)),
-        delete_textures: f!(c"glDeleteTextures", unsafe extern "system" fn(i32, *const u32)),
+        delete_textures: f!(
+            c"glDeleteTextures",
+            unsafe extern "system" fn(i32, *const u32)
+        ),
         bind_texture: f!(c"glBindTexture", unsafe extern "system" fn(u32, u32)),
         tex_parameteri: f!(c"glTexParameteri", unsafe extern "system" fn(u32, u32, i32)),
         pixel_storei: f!(c"glPixelStorei", unsafe extern "system" fn(u32, i32)),
-        tex_image: f!(c"glTexImage2D", unsafe extern "system" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const u8)),
-        tex_sub_image: f!(c"glTexSubImage2D", unsafe extern "system" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const u8)),
+        tex_image: f!(
+            c"glTexImage2D",
+            unsafe extern "system" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const u8)
+        ),
+        tex_sub_image: f!(
+            c"glTexSubImage2D",
+            unsafe extern "system" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const u8)
+        ),
         begin: f!(c"glBegin", unsafe extern "system" fn(u32)),
         end: f!(c"glEnd", unsafe extern "system" fn()),
         tex_coord: f!(c"glTexCoord2f", unsafe extern "system" fn(f32, f32)),

@@ -138,8 +138,9 @@ fn swap_control(g: &Gl) -> Option<&'static SwapControl> {
             let m = com::module("opengl32.dll");
             type GetProc = unsafe extern "system" fn(*const u8) -> usize;
             // SAFETY: `wglGetProcAddress` in `opengl32.dll` matches `GetProc`.
-            let get_proc: GetProc =
-                unsafe { std::mem::transmute::<usize, GetProc>(com::proc(m, c"wglGetProcAddress")?) };
+            let get_proc: GetProc = unsafe {
+                std::mem::transmute::<usize, GetProc>(com::proc(m, c"wglGetProcAddress")?)
+            };
             let ext = |n: &std::ffi::CStr| {
                 // SAFETY: `n` is a valid NUL-terminated C string and an OpenGL context is current.
                 let p = unsafe { get_proc(n.as_ptr().cast()) };

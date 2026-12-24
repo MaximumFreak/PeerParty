@@ -254,10 +254,9 @@ mod win {
                 },
                 // SAFETY: `WindowsGetStringRawBuffer` matches the `WinGetStringRawBuffer` ABI.
                 raw_buffer: unsafe {
-                    std::mem::transmute::<
-                        unsafe extern "system" fn() -> isize,
-                        WinGetStringRawBuffer,
-                    >(raw_buf_p)
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, WinGetStringRawBuffer>(
+                        raw_buf_p,
+                    )
                 },
                 // SAFETY: `RoGetActivationFactory` matches the `RoGetFactory` ABI.
                 factory: unsafe {

@@ -87,8 +87,9 @@ fn fns() -> Option<Fns> {
     let m = super::com::module("opengl32.dll");
     type GetProc = unsafe extern "system" fn(*const u8) -> usize;
     // SAFETY: `wglGetProcAddress` has signature `extern "system" fn(*const c_char) -> PROC`.
-    let get: GetProc =
-        unsafe { std::mem::transmute::<usize, GetProc>(super::com::proc(m, c"wglGetProcAddress")?) };
+    let get: GetProc = unsafe {
+        std::mem::transmute::<usize, GetProc>(super::com::proc(m, c"wglGetProcAddress")?)
+    };
     let ext = |n: &CStr| {
         // SAFETY: `n` is a valid NUL-terminated C string passed to `wglGetProcAddress`.
         let p = unsafe { get(n.as_ptr().cast()) };
@@ -110,23 +111,62 @@ fn fns() -> Option<Fns> {
         };
     }
     Some(Fns {
-        open_device: e!(c"wglDXOpenDeviceNV", unsafe extern "system" fn(usize) -> usize),
-        close_device: e!(c"wglDXCloseDeviceNV", unsafe extern "system" fn(usize) -> i32),
-        register: e!(c"wglDXRegisterObjectNV", unsafe extern "system" fn(usize, usize, u32, u32, u32) -> usize),
-        unregister: e!(c"wglDXUnregisterObjectNV", unsafe extern "system" fn(usize, usize) -> i32),
-        lock: e!(c"wglDXLockObjectsNV", unsafe extern "system" fn(usize, i32, *const usize) -> i32),
-        unlock: e!(c"wglDXUnlockObjectsNV", unsafe extern "system" fn(usize, i32, *const usize) -> i32),
-        gen_framebuffers: e!(c"glGenFramebuffers", unsafe extern "system" fn(i32, *mut u32)),
+        open_device: e!(
+            c"wglDXOpenDeviceNV",
+            unsafe extern "system" fn(usize) -> usize
+        ),
+        close_device: e!(
+            c"wglDXCloseDeviceNV",
+            unsafe extern "system" fn(usize) -> i32
+        ),
+        register: e!(
+            c"wglDXRegisterObjectNV",
+            unsafe extern "system" fn(usize, usize, u32, u32, u32) -> usize
+        ),
+        unregister: e!(
+            c"wglDXUnregisterObjectNV",
+            unsafe extern "system" fn(usize, usize) -> i32
+        ),
+        lock: e!(
+            c"wglDXLockObjectsNV",
+            unsafe extern "system" fn(usize, i32, *const usize) -> i32
+        ),
+        unlock: e!(
+            c"wglDXUnlockObjectsNV",
+            unsafe extern "system" fn(usize, i32, *const usize) -> i32
+        ),
+        gen_framebuffers: e!(
+            c"glGenFramebuffers",
+            unsafe extern "system" fn(i32, *mut u32)
+        ),
         bind_framebuffer: e!(c"glBindFramebuffer", unsafe extern "system" fn(u32, u32)),
-        framebuffer_texture: e!(c"glFramebufferTexture2D", unsafe extern "system" fn(u32, u32, u32, u32, i32)),
-        check_framebuffer_status: e!(c"glCheckFramebufferStatus", unsafe extern "system" fn(u32) -> u32),
-        blit: e!(c"glBlitFramebuffer", unsafe extern "system" fn(i32, i32, i32, i32, i32, i32, i32, i32, u32, u32)),
-        delete_framebuffers: e!(c"glDeleteFramebuffers", unsafe extern "system" fn(i32, *const u32)),
+        framebuffer_texture: e!(
+            c"glFramebufferTexture2D",
+            unsafe extern "system" fn(u32, u32, u32, u32, i32)
+        ),
+        check_framebuffer_status: e!(
+            c"glCheckFramebufferStatus",
+            unsafe extern "system" fn(u32) -> u32
+        ),
+        blit: e!(
+            c"glBlitFramebuffer",
+            unsafe extern "system" fn(i32, i32, i32, i32, i32, i32, i32, i32, u32, u32)
+        ),
+        delete_framebuffers: e!(
+            c"glDeleteFramebuffers",
+            unsafe extern "system" fn(i32, *const u32)
+        ),
         gen_textures: x!(c"glGenTextures", unsafe extern "system" fn(i32, *mut u32)),
-        delete_textures: x!(c"glDeleteTextures", unsafe extern "system" fn(i32, *const u32)),
+        delete_textures: x!(
+            c"glDeleteTextures",
+            unsafe extern "system" fn(i32, *const u32)
+        ),
         bind_texture: x!(c"glBindTexture", unsafe extern "system" fn(u32, u32)),
         tex_parameteri: x!(c"glTexParameteri", unsafe extern "system" fn(u32, u32, i32)),
-        tex_image: x!(c"glTexImage2D", unsafe extern "system" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const u8)),
+        tex_image: x!(
+            c"glTexImage2D",
+            unsafe extern "system" fn(u32, i32, i32, i32, i32, i32, u32, u32, *const u8)
+        ),
         read_buffer: x!(c"glReadBuffer", unsafe extern "system" fn(u32)),
         get_integer: x!(c"glGetIntegerv", unsafe extern "system" fn(u32, *mut i32)),
         is_enabled: x!(c"glIsEnabled", unsafe extern "system" fn(u32) -> u8),
@@ -135,7 +175,9 @@ fn fns() -> Option<Fns> {
         get_error: x!(c"glGetError", unsafe extern "system" fn() -> u32),
         attachment: ext(c"glGetFramebufferAttachmentParameteriv").map(|p| {
             // SAFETY: `ext` returned a valid `glGetFramebufferAttachmentParameteriv` pointer.
-            unsafe { std::mem::transmute::<usize, unsafe extern "system" fn(u32, u32, u32, *mut i32)>(p) }
+            unsafe {
+                std::mem::transmute::<usize, unsafe extern "system" fn(u32, u32, u32, *mut i32)>(p)
+            }
         }),
         luid: ext(c"glGetUnsignedBytevEXT").map(|p| {
             // SAFETY: `ext` returned a valid `glGetUnsignedBytevEXT` pointer.
