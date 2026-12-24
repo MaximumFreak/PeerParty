@@ -46,13 +46,13 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - name: Install pinned nightly toolchain
-        run: rustup toolchain install nightly-2026-12-01 --profile minimal
+      - name: Install pinned nightly toolchain with rust-src
+        run: rustup toolchain install nightly-2026-12-01 --component rust-src --profile minimal
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: sanitizers-tsan-v1
+          shared-key: sanitizers-tsan-v2
 
       - name: Run ThreadSanitizer tests
         env:
@@ -60,7 +60,7 @@ jobs:
           TSAN_OPTIONS: "halt_on_error=1"
           RUSTFLAGS: "-Zsanitizer=thread"
         run: |
-          cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib \
+          cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
             -p peerparty_base -p peerparty_protocol -p peerparty_core
 
   coverage:
@@ -97,4 +97,4 @@ jobs:
               -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core \
               --summary-only
             echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
