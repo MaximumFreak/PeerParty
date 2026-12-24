@@ -70,6 +70,30 @@ fn present_hook_draws_the_shared_frame() {
     assert!(!map.is_null());
     // SAFETY: `map` is a valid read/write file mapping of length `size`.
     let view = unsafe { MapViewOfFile(map, FILE_MAP_ALL_ACCESS, 0, 0, size) }.Value as *mut u32;
+    struct OverlayCleanup {
+        map: windows_sys::Win32::Foundation::HANDLE,
+        view: *mut u32,
+        size: usize,
+    }
+    impl Drop for OverlayCleanup {
+        fn drop(&mut self) {
+            // SAFETY: `self.view` remains mapped until `UnmapViewOfFile` below.
+            if let Some(h) = unsafe {
+                peerparty_protocol::shm::FrameHeader::from_raw(self.view as *const u8, self.size)
+            } {
+                h.publish(&peerparty_protocol::shm::FrameWrite::default(), || {});
+            }
+            super::super::overlay::detach();
+            // SAFETY: `self.view` was returned by `MapViewOfFile` and `self.map` by `CreateFileMappingW`.
+            unsafe {
+                UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                    Value: self.view as *mut _,
+                });
+                windows_sys::Win32::Foundation::CloseHandle(self.map);
+            }
+        }
+    }
+    let _cleanup = OverlayCleanup { map, view, size };
     // SAFETY: `view` points to a mapped buffer of `size` bytes initialized by this test.
     let header =
         unsafe { peerparty_protocol::shm::FrameHeader::from_raw(view as *const u8, size) }.unwrap();

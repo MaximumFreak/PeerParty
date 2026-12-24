@@ -228,7 +228,7 @@ impl<T> CtxTable<T> {
 /// `hook_video` mutex while holding it; `gl`, `swap_control`, and `skip_swap_enabled`
 /// are one-shot `OnceLock` caches initialized outside or independently of `ctx`.
 struct GlState {
-    gl: OnceLock<Option<Gl>>,
+    gl: OnceLock<Gl>,
     ctx: Mutex<CtxTable<Ctx>>,
     /// Lock-free mirror of `!ctx.is_empty()` so `release_window_capture` skips locking on
     /// steady-state translated swaps where OpenGL never initialized a context entry.
@@ -357,46 +357,49 @@ pub(crate) fn should_skip_real_swap(
 }
 
 fn gl() -> Option<&'static Gl> {
-    STATE
-        .gl
-        .get_or_init(|| {
-            let m = com::module("opengl32.dll");
-            macro_rules! f {
-                ($n:literal) => {{
-                    // SAFETY: Resolved export from `opengl32.dll` matches its corresponding `Gl` field signature.
-                    unsafe { std::mem::transmute(com::proc(m, $n)?) }
-                }};
-            }
-            Some(Gl {
-                make_current: f!(c"wglMakeCurrent"),
-                create_context: f!(c"wglCreateContext"),
-                delete_context: f!(c"wglDeleteContext"),
-                get_context: f!(c"wglGetCurrentContext"),
-                get_dc: f!(c"wglGetCurrentDC"),
-                viewport: f!(c"glViewport"),
-                matrix_mode: f!(c"glMatrixMode"),
-                load_identity: f!(c"glLoadIdentity"),
-                ortho: f!(c"glOrtho"),
-                enable: f!(c"glEnable"),
-                disable: f!(c"glDisable"),
-                blend_func: f!(c"glBlendFunc"),
-                gen_textures: f!(c"glGenTextures"),
-                delete_textures: f!(c"glDeleteTextures"),
-                bind_texture: f!(c"glBindTexture"),
-                tex_parameteri: f!(c"glTexParameteri"),
-                pixel_storei: f!(c"glPixelStorei"),
-                tex_image: f!(c"glTexImage2D"),
-                tex_sub_image: f!(c"glTexSubImage2D"),
-                begin: f!(c"glBegin"),
-                end: f!(c"glEnd"),
-                tex_coord: f!(c"glTexCoord2f"),
-                vertex: f!(c"glVertex2f"),
-                color: f!(c"glColor4f"),
-                tex_env: f!(c"glTexEnvi"),
-                flush: f!(c"glFlush"),
-            })
-        })
-        .as_ref()
+    if let Some(g) = STATE.gl.get() {
+        return Some(g);
+    }
+    let m = com::module("opengl32.dll");
+    if m.is_null() {
+        return None;
+    }
+    macro_rules! f {
+        ($n:literal) => {{
+            // SAFETY: Resolved export from `opengl32.dll` matches its corresponding `Gl` field signature.
+            unsafe { std::mem::transmute(com::proc(m, $n)?) }
+        }};
+    }
+    let g = Gl {
+        make_current: f!(c"wglMakeCurrent"),
+        create_context: f!(c"wglCreateContext"),
+        delete_context: f!(c"wglDeleteContext"),
+        get_context: f!(c"wglGetCurrentContext"),
+        get_dc: f!(c"wglGetCurrentDC"),
+        viewport: f!(c"glViewport"),
+        matrix_mode: f!(c"glMatrixMode"),
+        load_identity: f!(c"glLoadIdentity"),
+        ortho: f!(c"glOrtho"),
+        enable: f!(c"glEnable"),
+        disable: f!(c"glDisable"),
+        blend_func: f!(c"glBlendFunc"),
+        gen_textures: f!(c"glGenTextures"),
+        delete_textures: f!(c"glDeleteTextures"),
+        bind_texture: f!(c"glBindTexture"),
+        tex_parameteri: f!(c"glTexParameteri"),
+        pixel_storei: f!(c"glPixelStorei"),
+        tex_image: f!(c"glTexImage2D"),
+        tex_sub_image: f!(c"glTexSubImage2D"),
+        begin: f!(c"glBegin"),
+        end: f!(c"glEnd"),
+        tex_coord: f!(c"glTexCoord2f"),
+        vertex: f!(c"glVertex2f"),
+        color: f!(c"glColor4f"),
+        tex_env: f!(c"glTexEnvi"),
+        flush: f!(c"glFlush"),
+    };
+    let _ = STATE.gl.set(g);
+    STATE.gl.get()
 }
 
 /// Detours `addr` with `detour` (once). Callers resolve `addr` outside the hook lock so
