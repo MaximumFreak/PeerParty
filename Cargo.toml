@@ -57,7 +57,7 @@ wayland-client = { version = "0.31", features = ["system", "dlopen"] }
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 windows-sys = "0.61"
 winresource = "0.1"
-x25519-dalek = { version = "2", default-features = false, features = ["static_secrets", "zeroize"] }
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize"] }
 zeroize = "1"
 
 # retour 0.3.1 writes a relocated RIP displacement over the last four bytes of the
