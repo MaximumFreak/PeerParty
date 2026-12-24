@@ -163,7 +163,7 @@ jobs:
           profile: release
 
       - name: Upload x64 hook DLL
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-hook-x64
           path: hook-out/peerparty_hook64.dll
@@ -197,7 +197,7 @@ jobs:
           profile: release
 
       - name: Upload x86 hook DLL
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-hook-x86
           path: hook-out/peerparty_hook32.dll
@@ -299,7 +299,7 @@ jobs:
           exe: target/release/peerparty.exe
 
       - name: Upload Windows release binary
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-windows
           path: dist-win/*
@@ -433,7 +433,7 @@ jobs:
             --vk-layer target/release/libpeerparty_vk_layer.so
 
       - name: Upload Linux release binary
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-linux-bin
           path: linux-out/*
