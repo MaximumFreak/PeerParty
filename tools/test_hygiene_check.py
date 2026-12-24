@@ -1168,6 +1168,101 @@ class HygieneCheckTests(unittest.TestCase):
             for v in payload["violations"]:
                 self.assertTrue(v["fix_cmd"].strip(), f"Empty fix_cmd for rule {v['rule']}")
 
+    def test_check_repo_records_tier_direction_loader_errors(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/core/demo"]\n', encoding="utf-8"
+            )
+            (root / "crates" / "core" / "demo" / "src").mkdir(parents=True)
+            (root / "crates" / "core" / "demo" / "Cargo.toml").write_text(
+                '[package]\nname = "demo"\nlicense = "MIT"\n', encoding="utf-8"
+            )
+            (root / "crates" / "core" / "demo" / "src" / "lib.rs").write_text(
+                "#![forbid(unsafe_code)]\npub fn f() {}\n", encoding="utf-8"
+            )
+            with mock.patch("workspace_graph.load_workspace", side_effect=ValueError("bad manifest")):
+                violations = hc.check_repo(root, check_git_tracked=False, as_json=True)
+            tier_vs = [v for v in violations if v["rule"] == "tier-direction"]
+            self.assertEqual(len(tier_vs), 1, tier_vs)
+            self.assertIn("ValueError: bad manifest", tier_vs[0]["message"])
+
+    def test_scan_code_line_and_fn_delims_strip_block_comments_and_multiline_raw(self) -> None:
+        code, opens, closes = hc._scan_code_line("let x = 1; /* { ignored } /* nested { */ */ let y = { 2 };")
+        self.assertEqual((opens, closes), (1, 1))
+        self.assertNotIn("ignored", code)
+        self.assertNotIn("nested", code)
+        self.assertEqual(hc._scan_fn_delims("fn f(/* ( */ a: i32) { /* } */ }"), "(){}")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "block.rs"
+            p.write_text(
+                "fn before() {}\n"
+                "/*\n"
+                "#[cfg(test)]\n"
+                "mod fake { }\n"
+                "*/\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                '    let s = r#"\n'
+                "    }}}\n"
+                '    "#;\n'
+                "    fn hidden() {}\n"
+                "}\n"
+                "fn after() {}\n",
+                encoding="utf-8",
+            )
+            lines = [code.strip() for _, _, code in hc.iter_prod_lines(p)]
+            self.assertIn("fn before() {}", lines)
+            self.assertIn("fn after() {}", lines)
+            self.assertFalse(any("hidden" in l for l in lines))
+
+    def test_check_ip_redaction_catches_eprintln_and_tracing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates" / "app" / "demo" / "src"
+            src.mkdir(parents=True)
+            (src / "log.rs").write_text(
+                "fn f(peer_addr: SocketAddr, client_ip: IpAddr) {\n"
+                '    eprintln!("raw {peer_addr}");\n'
+                '    tracing::info!("ip {}", client_ip);\n'
+                '    tracing::warn!("ok {}", redact::addr(peer_addr));\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ip_redaction(root, ["crates/app/demo/src"], allowlist=frozenset())
+            self.assertTrue(any("log.rs:2" in e and "peer_addr" in e for e in errs), errs)
+            self.assertTrue(any("log.rs:3" in e and "client_ip" in e for e in errs), errs)
+            self.assertFalse(any("log.rs:4" in e for e in errs), errs)
+
+    def test_check_doc_paths_validates_toml_yml_and_md(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "crates" / "core" / "demo" / "src").mkdir(parents=True)
+            (root / "crates" / "core" / "demo" / "Cargo.toml").write_text("", encoding="utf-8")
+            (root / "docs").mkdir()
+            (root / "docs" / "guide.md").write_text(
+                "See crates/core/demo/Cargo.toml, crates/core/demo/missing.yml, and docs/missing.md.\n"
+                "Also tools/missing.toml.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_paths(root, ["crates/core/demo"])
+            self.assertTrue(any("crates/core/demo/missing.yml" in e for e in errs), errs)
+            self.assertTrue(any("tools/missing.toml" in e for e in errs), errs)
+            self.assertFalse(any("Cargo.toml" in e for e in errs), errs)
+
+    def test_check_script_paths_scans_tools_hygiene_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            hdir = root / "tools" / "hygiene"
+            hdir.mkdir(parents=True)
+            (hdir / "sample.py").write_text('REF = "launcher/src/app.rs"\n', encoding="utf-8")
+            errs = hc.check_script_paths(root)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("tools/hygiene/sample.py:1", errs[0])
+
 
 if __name__ == "__main__":
     unittest.main()

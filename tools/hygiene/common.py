@@ -14,7 +14,7 @@ DEFAULT_MAX_FILE_LINES = 1000
 DEFAULT_MAX_FN_LINES = 250
 HEADROOM_SLACK = 25
 ROOT_DOC_FILES = ("AGENTS.md", "README.md", "LEGAL.md", "SECURITY.md", "CONTRIBUTING.md")
-DOC_PATH_EXT_RE = r"\.(?:rs|py|ps1|json|txt|glsl|vert|frag)"
+DOC_PATH_EXT_RE = r"\.(?:rs|py|ps1|json|txt|glsl|vert|frag|toml|yml|md)"
 UNSAFE_BLOCK_RE = re.compile(r"\bunsafe\s*\{")
 FN_START_RE = re.compile(
     r'^\s*(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+"[^"]+"\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b'
@@ -73,7 +73,9 @@ REDACT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
 RAW_BIND_RE = re.compile(r"\b(TcpListener|UdpSocket)::bind\s*\(")
 OWN_REG_TCP_RE = re.compile(r"\bown::tcp\s*\(")
 OWN_REG_UDP_RE = re.compile(r"\bown::udp\s*\(")
-LOG_OR_NOTE_RE = re.compile(r"(?:\blog!\s*[\(\[\{]|\bnote\s*\()")
+LOG_OR_NOTE_RE = re.compile(
+    r"(?:\b(?:log|eprintln)!\s*[\(\[\{]|\btracing::[A-Za-z_][A-Za-z0-9_]*!\s*[\(\[\{]|\bnote\s*\()"
+)
 SENSITIVE_ADDR_VAR_NAMES = (
     r"(?:peer_addr|remote_addr|src_addr|dst_addr|from_addr|client_addr|socket_addr|"
     r"peer_ip|remote_ip|src_ip|dst_ip|from_ip|client_ip|public_ip|public_addr|"
@@ -107,32 +109,116 @@ OR_ELSE_FALLBACK_RE = re.compile(r"\.or_else\s*\(\s*\|[^|]*\|\s*\Z")
 _VIOLATION_LOC_RE = re.compile(r"^([A-Za-z0-9_./\\-]+):(\d+)(?::|\s)\s*(.*)$")
 
 
-def _scan_code_line(line: str) -> tuple[str, int, int]:
-    """Strip line comments outside literals and count `{`/`}` outside string/char literals."""
+def _scan_rust_line(
+    line: str,
+    block_depth: int = 0,
+    raw_hashes: int | None = None,
+) -> tuple[str, int, int, str, int, int | None]:
+    """Strip line/block comments outside literals and collect `{`/`}` counts and `()[]{};` delims.
+
+    Tracks nested `/* ... */` block comments (`block_depth`) and multi-line raw strings
+    (`raw_hashes`) across lines. String/raw-string/char literals are preserved verbatim in the
+    returned code string so downstream literal-matching regexes continue to work.
+    """
     n = len(line)
+    if (
+        block_depth == 0
+        and raw_hashes is None
+        and "/" not in line
+        and '"' not in line
+        and "'" not in line
+    ):
+        opens = line.count("{")
+        closes = line.count("}")
+        delims = "".join(ch for ch in line if ch in "()[]{};")
+        return line, opens, closes, delims, 0, None
+
     i = 0
     opens = 0
     closes = 0
-    code_end = n
+    delims: list[str] = []
+    code_parts: list[str] | None = None
+    chunk_start = 0
+
+    if raw_hashes is not None:
+        end_tok = '"' + ("#" * raw_hashes)
+        k = line.find(end_tok)
+        if k == -1:
+            return line, 0, 0, "", 0, raw_hashes
+        i = k + len(end_tok)
+        raw_hashes = None
+
     while i < n:
         ch = line[i]
+        # Inside a nested block comment.
+        if block_depth > 0:
+            if code_parts is None:
+                code_parts = [line[:chunk_start]]
+            comment_start = i
+            while i < n and block_depth > 0:
+                c = line[i]
+                if c == "/" and i + 1 < n and line[i + 1] == "*":
+                    block_depth += 1
+                    i += 2
+                elif c == "*" and i + 1 < n and line[i + 1] == "/":
+                    block_depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            code_parts.append(" " * (i - comment_start))
+            chunk_start = i
+            continue
         # Line comment outside literals.
         if ch == "/" and i + 1 < n and line[i + 1] == "/":
-            code_end = i
-            break
-        # Raw string literal: r"..." or r#"..."# (single-line handling).
+            if code_parts is None:
+                return line[:i], opens, closes, "".join(delims), 0, None
+            code_parts.append(line[chunk_start:i])
+            return "".join(code_parts), opens, closes, "".join(delims), 0, None
+        # Block comment start outside literals.
+        if ch == "/" and i + 1 < n and line[i + 1] == "*":
+            if code_parts is None:
+                code_parts = [line[:i]]
+            else:
+                code_parts.append(line[chunk_start:i])
+            block_depth = 1
+            comment_start = i
+            i += 2
+            while i < n and block_depth > 0:
+                c = line[i]
+                if c == "/" and i + 1 < n and line[i + 1] == "*":
+                    block_depth += 1
+                    i += 2
+                elif c == "*" and i + 1 < n and line[i + 1] == "/":
+                    block_depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            code_parts.append(" " * (i - comment_start))
+            chunk_start = i
+            continue
+        # Raw string literal: r"...", r#"..."#, br"...", br#"..."#.
+        prefix_len = 0
         if ch == "r" and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")):
-            j = i + 1
+            prefix_len = 1
+        elif (
+            ch == "b"
+            and i + 1 < n
+            and line[i + 1] == "r"
+            and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_"))
+        ):
+            prefix_len = 2
+        if prefix_len:
+            j = i + prefix_len
             while j < n and line[j] == "#":
                 j += 1
             if j < n and line[j] == '"':
-                hashes = j - (i + 1)
+                hashes = j - (i + prefix_len)
                 end_tok = '"' + ("#" * hashes)
                 k = line.find(end_tok, j + 1)
                 if k != -1:
                     i = k + len(end_tok)
                     continue
-                # Unclosed raw string runs to end of line.
+                raw_hashes = hashes
                 break
         # Byte/normal string literal.
         if ch == '"':
@@ -160,55 +246,25 @@ def _scan_code_line(line: str) -> tuple[str, int, int]:
             opens += 1
         elif ch == "}":
             closes += 1
+        if ch in "()[]{};":
+            delims.append(ch)
         i += 1
-    return line[:code_end], opens, closes
+    if code_parts is None:
+        return line, opens, closes, "".join(delims), block_depth, raw_hashes
+    code_parts.append(line[chunk_start:])
+    return "".join(code_parts), opens, closes, "".join(delims), block_depth, raw_hashes
+
+
+def _scan_code_line(line: str) -> tuple[str, int, int]:
+    """Strip comments outside literals and count `{`/`}` outside string/char literals."""
+    code, opens, closes, _, _, _ = _scan_rust_line(line)
+    return code, opens, closes
 
 
 def _scan_fn_delims(line: str) -> str:
-    """Return `()[]{};` tokens outside line comments and string/char/raw-string literals."""
-    n = len(line)
-    i = 0
-    out: list[str] = []
-    while i < n:
-        ch = line[i]
-        if ch == "/" and i + 1 < n and line[i + 1] == "/":
-            break
-        if ch == "r" and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")):
-            j = i + 1
-            while j < n and line[j] == "#":
-                j += 1
-            if j < n and line[j] == '"':
-                hashes = j - (i + 1)
-                end_tok = '"' + ("#" * hashes)
-                k = line.find(end_tok, j + 1)
-                if k != -1:
-                    i = k + len(end_tok)
-                    continue
-                break
-        if ch == '"':
-            i += 1
-            while i < n:
-                if line[i] == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if line[i] == '"':
-                    i += 1
-                    break
-                i += 1
-            continue
-        if ch == "'":
-            if i + 2 < n and line[i + 1] == "\\":
-                end_q = line.find("'", i + 3)
-                if end_q != -1 and end_q - i <= 10:
-                    i = end_q + 1
-                    continue
-            elif i + 2 < n and line[i + 2] == "'":
-                i += 3
-                continue
-        if ch in "()[]{};":
-            out.append(ch)
-        i += 1
-    return "".join(out)
+    """Return `()[]{};` tokens outside comments and string/char/raw-string literals."""
+    _, _, _, delims, _, _ = _scan_rust_line(line)
+    return delims
 
 
 def is_test_file(path: pathlib.Path, rel: str | None = None) -> bool:
@@ -225,7 +281,7 @@ def is_test_file(path: pathlib.Path, rel: str | None = None) -> bool:
 
 
 def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
-    """Yield (line_no, raw_line, code_without_line_comment) outside #[cfg(test)] items."""
+    """Yield (line_no, raw_line, code_without_comments) outside #[cfg(test)] items."""
     lines = path.read_text(encoding="utf-8").splitlines()
     if any(l.strip().startswith("#![cfg(test)]") for l in lines[:20]):
         return
@@ -234,9 +290,12 @@ def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
     test_paren_depth = 0
     seen_test_brace = False
     has_block_kw = False
+    block_depth = 0
+    raw_hashes: int | None = None
     for i, line in enumerate(lines, 1):
-        code, line_opens, line_closes = _scan_code_line(line)
-        delims = _scan_fn_delims(line)
+        code, line_opens, line_closes, delims, block_depth, raw_hashes = _scan_rust_line(
+            line, block_depth, raw_hashes
+        )
         if not in_test_item:
             m = CFG_TEST_RE.match(code)
             if m:

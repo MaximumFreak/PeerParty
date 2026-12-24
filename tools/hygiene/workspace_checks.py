@@ -84,15 +84,26 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
 
 
 def check_script_paths(root: pathlib.Path) -> list[str]:
-    """Flag stale `launcher/` or `launcher\\` path references in `tools/*.ps1` and `tools/*.py`."""
+    """Flag stale `launcher/` or `launcher\\` path references in `tools/*.ps1`, `tools/*.py`, and `tools/hygiene/*.py`."""
     tools_dir = root / "tools"
     if not tools_dir.is_dir():
         return []
+    hygiene_dir = tools_dir / "hygiene"
+    hygiene_scripts = (
+        sorted(f for f in hygiene_dir.glob("*.py") if f.is_file() and not f.name.startswith("test_"))
+        if hygiene_dir.is_dir()
+        else []
+    )
     scripts = sorted(
-        f
-        for pattern in ("*.ps1", "*.py")
-        for f in tools_dir.glob(pattern)
-        if f.is_file() and not f.name.startswith("test_")
+        [
+            *(
+                f
+                for pattern in ("*.ps1", "*.py")
+                for f in tools_dir.glob(pattern)
+                if f.is_file() and not f.name.startswith("test_")
+            ),
+            *hygiene_scripts,
+        ]
     )
     errors: list[str] = []
     for f in scripts:
