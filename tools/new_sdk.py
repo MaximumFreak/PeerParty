@@ -9,6 +9,7 @@ exact wiring checklist for the rest of the workspace.
 Usage:
     python3 tools/new_sdk.py --name example --display "Example SDK" --dry-run
     python3 tools/new_sdk.py --name example --display "Example SDK"
+    python3 tools/new_sdk.py --name example --display "Example SDK" --wire
 """
 
 from __future__ import annotations
@@ -406,6 +407,192 @@ Wiring checklist for `peerparty_hook_{slug}` ({display}):
 """
 
 
+def format_remaining_checklist(slug: str, display: str, wired: list[str]) -> str:
+    pascal = to_pascal_case(slug)
+    wired_note = (
+        "\nMechanically wired:\n" + "".join(f"  - {rel}\n" for rel in wired)
+        if wired
+        else ""
+    )
+    return f"""{wired_note}
+Remaining domain-specific steps for `peerparty_hook_{slug}` ({display}):
+  1. crates/hooks/hook/src/{slug}.rs:
+     - Add shim module exporting `HTTPS`, `DNS`, `SESSION_NS`, `handle`, `redirect`, `config`, `wanted`.
+  2. crates/hooks/hook/src/hub/mod.rs:
+     - Add `&crate::{slug}::DNS` to `DNS`.
+     - Add `&crate::{slug}::HTTPS` to `HTTPS` (before `&crate::playfab::HTTPS` catch-all).
+     - Add `crate::{slug}::SESSION_NS` to `OTHER_LOBBIES` (if publishing sessions/lobbies).
+     - Add a sample host ownership assertion in `hosts_belong_to_one_dns_service`.
+  3. crates/hooks/hook/src/watch/sdk.rs (only if native DLL exports exist):
+     - Add `Sdk::{pascal}` variant, `label`, and `identify` export match.
+  4. crates/app/scan/src/compat.rs & crates/core/protocol/src/detect.rs:
+     - Add `DetectedSdk::{pascal}` filename/marker detection and unit test.
+  5. docs/design.md:
+     - Add `### {display} (`hook_{slug}/`)` heading under `## Front ends` (required by catalog-sync hygiene check).
+  6. docs/env-vars.md:
+     - Document `MODE_{slug.upper()}` (`PEERPARTY_MODE_{slug.upper()}`).
+  7. AGENTS.md:
+     - Register `hook_{slug}` under `## Layout` -> Tier 2b (required by agents-sync hygiene check).
+  8. docs/architecture-map.md:
+     - Run `python3 tools/workspace_graph.py map --write` to update `docs/architecture-map.md`.
+  9. Verify:
+     - python3 tools/hygiene_check.py
+     - python3 -m unittest discover -s tools -p 'test_*.py' -v
+     - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings
+     - cargo nextest run --locked -p peerparty_hook_{slug}
+"""
+
+
+def _insert_sorted_hook_member(text: str, member: str) -> str | None:
+    if f'"{member}"' in text:
+        return None
+    m = re.search(r'(members\s*=\s*\[)([^\]]*)(\])', text)
+    if not m:
+        return None
+    items = re.findall(r'"([^"]+)"', m.group(2))
+    hook_indices = [i for i, item in enumerate(items) if item.startswith("crates/hooks/hook_")]
+    if hook_indices:
+        # Insert in sorted position among crates/hooks/hook_* entries.
+        insert_at = hook_indices[-1] + 1
+        for i in hook_indices:
+            if items[i] > member:
+                insert_at = i
+                break
+        items.insert(insert_at, member)
+    else:
+        items.append(member)
+    joined = ", ".join(f'"{item}"' for item in items)
+    return text[:m.start()] + f"{m.group(1)}{joined}{m.group(3)}" + text[m.end():]
+
+
+def _insert_hook_cargo_dep(text: str, slug: str) -> str | None:
+    dep_line = f'peerparty_hook_{slug} = {{ path = "../hook_{slug}" }}'
+    if f"peerparty_hook_{slug} =" in text:
+        return None
+    lines = text.splitlines(keepends=True)
+    hook_indices = [
+        i for i, line in enumerate(lines) if line.startswith("peerparty_hook_") and "=" in line
+    ]
+    if not hook_indices:
+        return None
+    insert_at = hook_indices[-1] + 1
+    for i in hook_indices:
+        if lines[i] > dep_line:
+            insert_at = i
+            break
+    lines.insert(insert_at, dep_line + "\n")
+    return "".join(lines)
+
+
+def _insert_hook_lib_mod(text: str, slug: str) -> str | None:
+    mod_line = f"mod {slug};"
+    if re.search(rf"(?m)^mod\s+{re.escape(slug)}\s*;", text):
+        return None
+    lines = text.splitlines(keepends=True)
+    marker = next((i for i, line in enumerate(lines) if line.strip() == "// The SDK layers."), None)
+    if marker is None:
+        return None
+    sdk_indices: list[int] = []
+    for i in range(marker + 1, len(lines)):
+        s = lines[i].strip()
+        if not s:
+            break
+        if s.startswith("mod ") and s.endswith(";"):
+            sdk_indices.append(i)
+    if not sdk_indices:
+        lines.insert(marker + 1, mod_line + "\n")
+        return "".join(lines)
+    insert_at = sdk_indices[-1] + 1
+    for i in sdk_indices:
+        if lines[i].strip() > mod_line:
+            insert_at = i
+            break
+    lines.insert(insert_at, mod_line + "\n")
+    return "".join(lines)
+
+
+def _insert_env_mode_const(text: str, slug: str, display: str) -> str | None:
+    upper = slug.upper()
+    const_name = f"MODE_{upper}"
+    if re.search(rf"(?m)^pub\s+const\s+{re.escape(const_name)}\s*:", text):
+        return None
+    lines = text.splitlines(keepends=True)
+    insert_at = None
+    for i, line in enumerate(lines):
+        if line.startswith("pub const MODE_") and "MODE_STEAMID" not in line and "MODE_PREFIX" not in line:
+            insert_at = i + 1
+    if insert_at is None:
+        return None
+    entry = f'/// Mode override for {display}.\npub const {const_name}: &str = "PEERPARTY_{const_name}";\n'
+    lines.insert(insert_at, entry)
+    return "".join(lines)
+
+
+def _insert_catalog_entries(text: str, slug: str, display: str) -> str | None:
+    upper = slug.upper()
+    changed = False
+    new_text = text
+    if f'layer: Some("{slug}")' not in new_text:
+        anchor = "    // Whether the game gets a SteamID of its own"
+        sdk_block = (
+            f"    SdkEntry {{\n"
+            f'        layer: Some("{slug}"),\n'
+            f"        uses_https: true,\n"
+            f'        ..sdk("{slug}", "{display}", env::MODE_{upper}, AutoProbe::None)\n'
+            f"    }},\n"
+        )
+        if anchor in new_text:
+            new_text = new_text.replace(anchor, sdk_block + anchor, 1)
+            changed = True
+    if f'service("{slug}",' not in new_text:
+        layer_anchor = '    // The game\'s own SteamID for this PC'
+        layer_block = (
+            f"    LayerEntry {{\n"
+            f"        on_game_page: false,\n"
+            f'        ..service("{slug}", true)\n'
+            f"    }},\n"
+        )
+        if layer_anchor in new_text:
+            new_text = new_text.replace(layer_anchor, layer_block + layer_anchor, 1)
+            changed = True
+    return new_text if changed else None
+
+
+def wire_workspace(
+    root: pathlib.Path,
+    slug: str,
+    display: str,
+    *,
+    dry_run: bool = False,
+) -> list[str]:
+    """Apply deterministic, idempotent mechanical wiring edits for `hook_<slug>`.
+
+    Returns the list of repo-relative files updated (or that would be updated with `dry_run`).
+    """
+    valid_slug = validate_slug(slug)
+    label = display.strip() or valid_slug
+    member = f"crates/hooks/hook_{valid_slug}"
+    plan: list[tuple[str, object]] = [
+        ("Cargo.toml", lambda t: _insert_sorted_hook_member(t, member)),
+        ("crates/hooks/hook/Cargo.toml", lambda t: _insert_hook_cargo_dep(t, valid_slug)),
+        ("crates/hooks/hook/src/lib.rs", lambda t: _insert_hook_lib_mod(t, valid_slug)),
+        ("crates/core/protocol/src/env.rs", lambda t: _insert_env_mode_const(t, valid_slug, label)),
+        ("crates/core/protocol/src/catalog.rs", lambda t: _insert_catalog_entries(t, valid_slug, label)),
+    ]
+    wired: list[str] = []
+    for rel, transform in plan:
+        path = root / rel
+        if not path.is_file():
+            continue
+        orig = path.read_text(encoding="utf-8")
+        updated = transform(orig)  # type: ignore[operator]
+        if updated is not None and updated != orig:
+            if not dry_run:
+                path.write_text(updated, encoding="utf-8", newline="\n")
+            wired.append(rel)
+    return wired
+
+
 def scaffold(
     root: pathlib.Path,
     slug: str,
@@ -472,6 +659,15 @@ def build_parser() -> argparse.ArgumentParser:
         dest="as_json",
         help="Emit JSON output with created_files and checklist.",
     )
+    parser.add_argument(
+        "--wire",
+        action="store_true",
+        help=(
+            "Apply deterministic mechanical wiring edits (Cargo.toml, hook/Cargo.toml, "
+            "hook/src/lib.rs, protocol/src/env.rs, protocol/src/catalog.rs) and print "
+            "only the remaining domain-specific steps."
+        ),
+    )
     return parser
 
 
@@ -481,12 +677,18 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         slug = validate_slug(args.name)
+        root = args.root.resolve()
         targets = scaffold(
-            args.root.resolve(),
+            root,
             slug,
             args.display,
             dry_run=args.dry_run,
             force=args.force,
+        )
+        wired = (
+            wire_workspace(root, slug, args.display, dry_run=args.dry_run)
+            if args.wire
+            else []
         )
     except (ValueError, FileExistsError) as exc:
         if args.as_json:
@@ -495,23 +697,29 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    root = args.root.resolve()
-    checklist = format_checklist(slug, args.display.strip() or slug)
+    display = args.display.strip() or slug
+    checklist = (
+        format_remaining_checklist(slug, display, wired)
+        if args.wire
+        else format_checklist(slug, display)
+    )
     if args.as_json:
-        print(
-            json.dumps(
-                {
-                    "created_files": [path.relative_to(root).as_posix() for path in targets],
-                    "checklist": checklist.strip(),
-                },
-                indent=2,
-            )
-        )
+        payload: dict[str, object] = {
+            "created_files": [path.relative_to(root).as_posix() for path in targets],
+            "checklist": checklist.strip(),
+        }
+        if args.wire:
+            payload["wired_files"] = wired
+        print(json.dumps(payload, indent=2))
         return 0
 
     verb = "Would create" if args.dry_run else "Created"
     for path in targets:
         print(f"{verb}: {path.relative_to(root)}")
+    if args.wire:
+        wire_verb = "Would wire" if args.dry_run else "Wired"
+        for rel in wired:
+            print(f"{wire_verb}: {rel}")
     print(checklist)
     return 0
 

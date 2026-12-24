@@ -18,11 +18,92 @@ from .common import (
     SENSITIVE_ADDR_VAR_NAMES,
     _extract_balanced_call,
     _is_bare_string_literal,
+    _iter_prod_lines_with_delims,
     _mask_rust_literals,
     _split_top_level_args,
+    FN_START_RE,
     is_test_file,
     iter_prod_lines,
 )
+
+
+def _scan_own_socket_scopes(
+    path: pathlib.Path,
+) -> list[tuple[str, list[int], list[int], int, int]]:
+    """Return per-function `(fn_name, tcp_binds, udp_binds, own_tcp, own_udp)` for prod lines.
+
+    Fallback chains like `TcpListener::bind(a).or_else(|_| TcpListener::bind(b))` create at most
+    one socket and count as a single bind site. Binds outside any detected `fn` body are grouped
+    under `"<module>"`.
+    """
+    depth = 0
+    pending: list[object] | None = None  # [name, paren_depth]
+    active: list[list[object]] = []  # [name, outer_depth, lines_list]
+    scopes: list[tuple[str, list[tuple[int, str]]]] = []
+    module_lines: list[tuple[int, str]] = []
+
+    for line_no, _raw, code, delims in _iter_prod_lines_with_delims(path):
+        masked = _mask_rust_literals(code)
+        if pending is None:
+            m = FN_START_RE.match(code)
+            if m:
+                pending = [m.group(1), 0]
+        if active:
+            active[-1][2].append((line_no, masked))  # type: ignore[union-attr]
+        else:
+            module_lines.append((line_no, masked))
+        for ch in delims:
+            if pending is not None:
+                pdepth = int(pending[1])  # type: ignore[arg-type]
+                if ch in "([":
+                    pending[1] = pdepth + 1
+                elif ch in ")]":
+                    pending[1] = max(0, pdepth - 1)
+                elif pdepth == 0 and ch == "{":
+                    active.append([pending[0], depth, []])
+                    pending = None
+                    depth += 1
+                    continue
+                elif pdepth == 0 and ch == ";":
+                    pending = None
+                    continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                while active and depth <= int(active[-1][1]):  # type: ignore[arg-type]
+                    name, _, fn_lines = active.pop()
+                    scopes.append((str(name), fn_lines))  # type: ignore[arg-type]
+
+    while active:
+        name, _, fn_lines = active.pop()
+        scopes.append((str(name), fn_lines))  # type: ignore[arg-type]
+    if module_lines:
+        scopes.append(("<module>", module_lines))
+
+    results: list[tuple[str, list[int], list[int], int, int]] = []
+    for name, fn_lines in scopes:
+        if not fn_lines:
+            continue
+        masked_joined = "\n".join(text for _, text in fn_lines)
+        line_nos = [ln for ln, _ in fn_lines]
+        tcp_binds: list[int] = []
+        udp_binds: list[int] = []
+        for m in RAW_BIND_RE.finditer(masked_joined):
+            prefix = masked_joined[max(0, m.start() - 64):m.start()]
+            if OR_ELSE_FALLBACK_RE.search(prefix):
+                continue
+            idx = masked_joined.count("\n", 0, m.start())
+            ln = line_nos[idx]
+            if m.group(1) == "TcpListener":
+                tcp_binds.append(ln)
+            elif m.group(1) == "UdpSocket":
+                udp_binds.append(ln)
+        own_tcp = len(OWN_REG_TCP_RE.findall(masked_joined))
+        own_udp = len(OWN_REG_UDP_RE.findall(masked_joined))
+        if tcp_binds or udp_binds or own_tcp or own_udp:
+            results.append((name, tcp_binds, udp_binds, own_tcp, own_udp))
+    return results
 
 
 def _scan_own_socket_counts(path: pathlib.Path) -> tuple[list[int], list[int], int, int]:
@@ -31,26 +112,56 @@ def _scan_own_socket_counts(path: pathlib.Path) -> tuple[list[int], list[int], i
     Fallback chains like `TcpListener::bind(a).or_else(|_| TcpListener::bind(b))` create at most
     one socket and count as a single bind site.
     """
-    prod_lines = [(line_no, _mask_rust_literals(code)) for line_no, _, code in iter_prod_lines(path)]
-    masked_joined = "\n".join(text for _, text in prod_lines)
-    line_nos = [line_no for line_no, _ in prod_lines]
-
     tcp_binds: list[int] = []
     udp_binds: list[int] = []
-    for m in RAW_BIND_RE.finditer(masked_joined):
-        prefix = masked_joined[max(0, m.start() - 64):m.start()]
-        if OR_ELSE_FALLBACK_RE.search(prefix):
-            continue
-        idx = masked_joined.count("\n", 0, m.start())
-        ln = line_nos[idx]
-        if m.group(1) == "TcpListener":
-            tcp_binds.append(ln)
-        elif m.group(1) == "UdpSocket":
-            udp_binds.append(ln)
-
-    own_tcp_count = len(OWN_REG_TCP_RE.findall(masked_joined))
-    own_udp_count = len(OWN_REG_UDP_RE.findall(masked_joined))
+    own_tcp_count = 0
+    own_udp_count = 0
+    for _, t_b, u_b, o_t, o_u in _scan_own_socket_scopes(path):
+        tcp_binds.extend(t_b)
+        udp_binds.extend(u_b)
+        own_tcp_count += o_t
+        own_udp_count += o_u
+    tcp_binds.sort()
+    udp_binds.sort()
     return tcp_binds, udp_binds, own_tcp_count, own_udp_count
+
+
+def _find_unregistered_own_sockets_from_scopes(
+    scopes: list[tuple[str, list[int], list[int], int, int]], rel: str
+) -> tuple[list[str], list[str]]:
+    """Return `(tcp_errors, udp_errors)` checking each pre-scanned function scope."""
+    tcp_errors: list[str] = []
+    udp_errors: list[str] = []
+    for fn_name, tcp_binds, udp_binds, own_tcp, own_udp in scopes:
+        scope_label = "" if fn_name == "<module>" else f" in `{fn_name}()`"
+        if len(tcp_binds) > own_tcp:
+            if own_tcp == 0:
+                tcp_errors.append(
+                    f"{rel}:{tcp_binds[0]}: TcpListener::bind without own::tcp() registration{scope_label}"
+                )
+            else:
+                tcp_errors.append(
+                    f"{rel}:{tcp_binds[own_tcp]}: {len(tcp_binds)} TcpListener::bind call(s) "
+                    f"but only {own_tcp} own::tcp() registration(s){scope_label}"
+                )
+        if len(udp_binds) > own_udp:
+            if own_udp == 0:
+                udp_errors.append(
+                    f"{rel}:{udp_binds[0]}: UdpSocket::bind without own::udp() registration{scope_label}"
+                )
+            else:
+                udp_errors.append(
+                    f"{rel}:{udp_binds[own_udp]}: {len(udp_binds)} UdpSocket::bind call(s) "
+                    f"but only {own_udp} own::udp() registration(s){scope_label}"
+                )
+    return tcp_errors, udp_errors
+
+
+def _find_unregistered_own_sockets(
+    path: pathlib.Path, rel: str
+) -> tuple[list[str], list[str]]:
+    """Return `(tcp_errors, udp_errors)` checking each function scope independently."""
+    return _find_unregistered_own_sockets_from_scopes(_scan_own_socket_scopes(path), rel)
 
 
 def check_own_socket_registration(
@@ -59,8 +170,13 @@ def check_own_socket_registration(
     *,
     allowlist: frozenset[tuple[str, str]] = OWN_SOCKET_ALLOWLIST,
 ) -> list[str]:
-    """Flag raw TcpListener::bind / UdpSocket::bind in prod hook*/src/ without own::tcp/udp."""
+    """Flag raw TcpListener::bind / UdpSocket::bind in prod hook*/src/ without own::tcp/udp.
+
+    Checked per function scope so an `own::tcp()`/`own::udp()` call in one function cannot mask
+    an unregistered bind in another.
+    """
     errors: list[str] = []
+    scope_cache: dict[str, list[tuple[str, list[int], list[int], int, int]]] = {}
     for rel, proto in sorted(allowlist):
         if proto not in ("tcp", "udp"):
             errors.append(f"Invalid own_socket_allowlist proto `{proto}` for {rel}")
@@ -71,12 +187,15 @@ def check_own_socket_registration(
             continue
         expected_cls = "TcpListener" if proto == "tcp" else "UdpSocket"
         expected_bind = f"{expected_cls}::bind"
-        tcp_binds, udp_binds, own_tcp, own_udp = _scan_own_socket_counts(p)
-        bind_count = len(tcp_binds) if proto == "tcp" else len(udp_binds)
-        own_count = own_tcp if proto == "tcp" else own_udp
+        if rel not in scope_cache:
+            scope_cache[rel] = _scan_own_socket_scopes(p)
+        scopes = scope_cache[rel]
+        bind_count = sum(len(t_b if proto == "tcp" else u_b) for _, t_b, u_b, _, _ in scopes)
+        tcp_errs, udp_errs = _find_unregistered_own_sockets_from_scopes(scopes, rel)
+        unreg = tcp_errs if proto == "tcp" else udp_errs
         if bind_count == 0:
             errors.append(f"Stale own_socket_allowlist entry ({expected_bind} not found): {rel}")
-        elif own_count >= bind_count:
+        elif not unreg:
             errors.append(f"Stale own_socket_allowlist entry (own::{proto}() now called): {rel}")
 
     for src_rel in hook_src_dirs:
@@ -87,27 +206,19 @@ def check_own_socket_registration(
             rel = f.relative_to(root).as_posix()
             if is_test_file(f, rel):
                 continue
-            tcp_binds, udp_binds, own_tcp, own_udp = _scan_own_socket_counts(f)
-            if len(tcp_binds) > own_tcp and (rel, "tcp") not in allowlist:
-                if own_tcp == 0:
-                    errors.append(
-                        f"{rel}:{tcp_binds[0]}: TcpListener::bind without own::tcp() registration"
-                    )
-                else:
-                    errors.append(
-                        f"{rel}:{tcp_binds[own_tcp]}: {len(tcp_binds)} TcpListener::bind call(s) "
-                        f"but only {own_tcp} own::tcp() registration(s)"
-                    )
-            if len(udp_binds) > own_udp and (rel, "udp") not in allowlist:
-                if own_udp == 0:
-                    errors.append(
-                        f"{rel}:{udp_binds[0]}: UdpSocket::bind without own::udp() registration"
-                    )
-                else:
-                    errors.append(
-                        f"{rel}:{udp_binds[own_udp]}: {len(udp_binds)} UdpSocket::bind call(s) "
-                        f"but only {own_udp} own::udp() registration(s)"
-                    )
+            if rel in scope_cache:
+                tcp_errs, udp_errs = _find_unregistered_own_sockets_from_scopes(
+                    scope_cache[rel], rel
+                )
+            else:
+                raw_text = f.read_text(encoding="utf-8")
+                if "bind" not in raw_text and "own::" not in raw_text:
+                    continue
+                tcp_errs, udp_errs = _find_unregistered_own_sockets(f, rel)
+            if tcp_errs and (rel, "tcp") not in allowlist:
+                errors.extend(tcp_errs)
+            if udp_errs and (rel, "udp") not in allowlist:
+                errors.extend(udp_errs)
     return errors
 
 
@@ -146,7 +257,12 @@ def check_ip_redaction(
     *,
     allowlist: frozenset[tuple[str, str]] = REDACT_ALLOWLIST,
 ) -> list[str]:
-    """Flag log!/note() calls in prod core/src and hook*/src formatting raw peer addr/ip vars."""
+    """Flag log!/note()/eprintln!/tracing::* calls formatting raw peer addr/ip vars.
+
+    Heuristic scope: matches variable names listed in `SENSITIVE_ADDR_VAR_NAMES` (e.g.
+    `peer_addr`, `remote_ip`, `client_addr`) rather than performing full type or dataflow
+    analysis, so renamed locals or struct fields are not tracked automatically.
+    """
     errors: list[str] = []
     for src_rel in src_dirs:
         src_dir = root / src_rel

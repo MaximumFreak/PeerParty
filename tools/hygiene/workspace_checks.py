@@ -54,17 +54,25 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
     docs_dir = root / "docs"
     if docs_dir.is_dir():
         doc_files.extend(sorted(docs_dir.rglob("*.md")))
+    github_dir = root / ".github"
+    if github_dir.is_dir():
+        doc_files.extend(sorted(p for p in github_dir.glob("*.md") if p.is_file()))
 
-    errors: list[str] = []
-    for doc in doc_files:
-        rel_doc = doc.relative_to(root).as_posix()
-        for ln, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+    # Known stale doc comment on `main` fixed by a separate PR touching crates/core/protocol/src/env.rs.
+    doc_path_allowlist = {
+        ("crates/core/protocol/src/env.rs", "hook/src/steam/web.rs"),
+    }
+
+    def _scan_lines(rel_doc: str, lines: list[tuple[int, str]], errors: list[str]) -> None:
+        for ln, line in lines:
             seen: set[str] = set()
             for m in path_re.finditer(line):
                 target = m.group(0).replace("\\", "/")
                 if target in seen:
                     continue
                 seen.add(target)
+                if (rel_doc, target) in doc_path_allowlist:
+                    continue
                 if not _path_exists(target):
                     errors.append(f"{rel_doc}:{ln}: broken path `{target}`")
             for m in backtick_re.finditer(line):
@@ -78,22 +86,44 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
                 if top not in known_prefixes:
                     continue
                 seen.add(target)
+                if (rel_doc, target) in doc_path_allowlist:
+                    continue
                 if not _path_exists(target):
                     errors.append(f"{rel_doc}:{ln}: broken path `{raw}`")
+
+    errors: list[str] = []
+    for doc in doc_files:
+        rel_doc = doc.relative_to(root).as_posix()
+        _scan_lines(
+            rel_doc,
+            list(enumerate(doc.read_text(encoding="utf-8").splitlines(), 1)),
+            errors,
+        )
+
+    env_rs = root / "crates" / "core" / "protocol" / "src" / "env.rs"
+    if env_rs.is_file():
+        doc_lines = [
+            (ln, line)
+            for ln, line in enumerate(env_rs.read_text(encoding="utf-8").splitlines(), 1)
+            if line.lstrip().startswith(("///", "//!"))
+        ]
+        _scan_lines("crates/core/protocol/src/env.rs", doc_lines, errors)
+
     return errors
 
 
 def check_script_paths(root: pathlib.Path) -> list[str]:
-    """Flag stale `launcher/` or `launcher\\` path references in `tools/*.ps1`, `tools/*.py`, and `tools/hygiene/*.py`."""
+    """Flag stale `launcher/` path references in `tools/*.ps1`, `tools/*.py`, `tools/hygiene/*.py`, and `tools/workspace_graph/*.py`."""
     tools_dir = root / "tools"
     if not tools_dir.is_dir():
         return []
-    hygiene_dir = tools_dir / "hygiene"
-    hygiene_scripts = (
-        sorted(f for f in hygiene_dir.glob("*.py") if f.is_file() and not f.name.startswith("test_"))
-        if hygiene_dir.is_dir()
-        else []
-    )
+    sub_scripts: list[pathlib.Path] = []
+    for subdir_name in ("hygiene", "workspace_graph"):
+        subdir = tools_dir / subdir_name
+        if subdir.is_dir():
+            sub_scripts.extend(
+                sorted(f for f in subdir.glob("*.py") if f.is_file() and not f.name.startswith("test_"))
+            )
     scripts = sorted(
         [
             *(
@@ -102,7 +132,7 @@ def check_script_paths(root: pathlib.Path) -> list[str]:
                 for f in tools_dir.glob(pattern)
                 if f.is_file() and not f.name.startswith("test_")
             ),
-            *hygiene_scripts,
+            *sub_scripts,
         ]
     )
     errors: list[str] = []
@@ -111,6 +141,68 @@ def check_script_paths(root: pathlib.Path) -> list[str]:
         for ln, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
             if STALE_SCRIPT_PATH_RE.search(line):
                 errors.append(f"{rel}:{ln}: stale launcher/ path reference ({line.strip()})")
+    return errors
+
+
+_ENV_CONST_RE = re.compile(
+    r'(?m)^\s*pub\s+const\s+([A-Z][A-Z0-9_]*)\s*:\s*&str\s*=\s*"(PEERPARTY_[A-Z0-9_]*)"\s*;'
+)
+
+
+def check_env_vars_doc(root: pathlib.Path) -> list[str]:
+    """Verify `docs/env-vars.md` documents every `pub const PEERPARTY_*` in `protocol/src/env.rs`."""
+    env_rs = root / "crates" / "core" / "protocol" / "src" / "env.rs"
+    env_doc = root / "docs" / "env-vars.md"
+    if not env_rs.is_file():
+        return []
+    if not env_doc.is_file():
+        return ["Missing docs/env-vars.md (expected reference for crates/core/protocol/src/env.rs)"]
+    doc_text = env_doc.read_text(encoding="utf-8")
+    errors: list[str] = []
+    for m in _ENV_CONST_RE.finditer(env_rs.read_text(encoding="utf-8")):
+        const_name, var_name = m.group(1), m.group(2)
+        if f"`{const_name}`" not in doc_text:
+            errors.append(
+                f"docs/env-vars.md: missing constant `{const_name}` ({var_name}) from crates/core/protocol/src/env.rs"
+            )
+    return errors
+
+
+NIGHTLY_PIN_WORKFLOWS = (
+    ".github/workflows/fuzz.yml",
+    ".github/workflows/miri.yml",
+    ".github/workflows/sanitizers.yml",
+)
+NIGHTLY_PIN_RE = re.compile(r"\bnightly-\d{4}-\d{2}-\d{2}\b")
+
+
+def check_nightly_pins(root: pathlib.Path) -> list[str]:
+    """Verify the pinned `nightly-YYYY-MM-DD` toolchain matches across fuzz, miri, and sanitizers workflows."""
+    existing = [rel for rel in NIGHTLY_PIN_WORKFLOWS if (root / rel).is_file()]
+    if not existing:
+        return []
+    pins_by_file: list[tuple[str, int, str]] = []
+    errors: list[str] = []
+    for rel in existing:
+        text = (root / rel).read_text(encoding="utf-8")
+        file_hits: list[tuple[int, str]] = []
+        for ln, line in enumerate(text.splitlines(), 1):
+            for m in NIGHTLY_PIN_RE.finditer(line):
+                file_hits.append((ln, m.group(0)))
+        if not file_hits:
+            errors.append(f"{rel}: no pinned nightly-YYYY-MM-DD toolchain found")
+            continue
+        for ln, pin in file_hits:
+            pins_by_file.append((rel, ln, pin))
+    if not pins_by_file:
+        return errors
+    counts: dict[str, int] = {}
+    for _, _, pin in pins_by_file:
+        counts[pin] = counts.get(pin, 0) + 1
+    expected = max(counts.items(), key=lambda item: (item[1], item[0]))[0]
+    for rel, ln, pin in pins_by_file:
+        if pin != expected:
+            errors.append(f"{rel}:{ln} pins {pin}, expected {expected} (keep nightly pins in sync)")
     return errors
 
 

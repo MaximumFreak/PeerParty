@@ -1367,6 +1367,112 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertEqual(len(errs), 1, errs)
             self.assertIn("crates/app/host/src/mod.rs:1", errs[0])
 
+    def test_check_own_socket_registration_function_scoped(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "hook_demo" / "src"
+            src.mkdir(parents=True)
+            (src / "two_fns.rs").write_text(
+                "fn registered() {\n"
+                '    let _ = TcpListener::bind("127.0.0.1:1000");\n'
+                "    peerparty_core::own::tcp(1000).forever();\n"
+                "    peerparty_core::own::tcp(1001).forever();\n"
+                "}\n"
+                "fn unregistered() {\n"
+                '    let _ = TcpListener::bind("127.0.0.1:2000");\n'
+                "}\n"
+                "fn udp_reg() {\n"
+                '    let _ = UdpSocket::bind("127.0.0.1:3000");\n'
+                "    peerparty_base::own::udp(3000).forever();\n"
+                "    peerparty_base::own::udp(3001).forever();\n"
+                "}\n"
+                "fn udp_unreg() {\n"
+                '    let _ = UdpSocket::bind("127.0.0.1:4000");\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_own_socket_registration(
+                root, ["hook_demo/src"], allowlist=frozenset()
+            )
+            self.assertTrue(
+                any("two_fns.rs:7" in e and "`unregistered()`" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any("two_fns.rs:15" in e and "`udp_unreg()`" in e for e in errs), errs
+            )
+
+    def test_check_doc_paths_scans_github_md_and_env_rs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / ".github").mkdir()
+            (root / ".github" / "PULL_REQUEST_TEMPLATE.md").write_text(
+                "Check `tools/missing_pr_helper.py`.\n", encoding="utf-8"
+            )
+            env_rs = root / "crates" / "core" / "protocol" / "src" / "env.rs"
+            env_rs.parent.mkdir(parents=True)
+            env_rs.write_text(
+                "/// See `tools/missing_env_ref.py`.\n"
+                'let _ = "tools/ignored_code_ref.py";\n',
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_paths(root, ["crates/core/protocol"])
+            self.assertEqual(
+                errs,
+                [
+                    ".github/PULL_REQUEST_TEMPLATE.md:1: broken path `tools/missing_pr_helper.py`",
+                    "crates/core/protocol/src/env.rs:1: broken path `tools/missing_env_ref.py`",
+                ],
+            )
+
+    def test_check_env_vars_doc(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            env_rs = root / "crates" / "core" / "protocol" / "src" / "env.rs"
+            env_rs.parent.mkdir(parents=True)
+            env_rs.write_text(
+                'pub const ALPHA: &str = "PEERPARTY_ALPHA";\n'
+                'pub const BETA: &str = "PEERPARTY_BETA";\n',
+                encoding="utf-8",
+            )
+            env_doc = root / "docs" / "env-vars.md"
+            env_doc.parent.mkdir(parents=True)
+            env_doc.write_text("| `ALPHA` | `PEERPARTY_ALPHA` | desc |\n", encoding="utf-8")
+            errs = hc.check_env_vars_doc(root)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("`BETA`", errs[0])
+            self.assertIn("PEERPARTY_BETA", errs[0])
+
+    def test_check_script_paths_scans_workspace_graph_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wg_dir = root / "tools" / "workspace_graph"
+            wg_dir.mkdir(parents=True)
+            (wg_dir / "helper.py").write_text('REF = "launcher/build.rs"\n', encoding="utf-8")
+            errs = hc.check_script_paths(root)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("tools/workspace_graph/helper.py:1", errs[0])
+
+    def test_check_nightly_pins_detects_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "fuzz.yml").write_text("run: rustup install nightly-2026-12-01\n", encoding="utf-8")
+            (wf / "miri.yml").write_text("run: rustup install nightly-2026-12-01\n", encoding="utf-8")
+            (wf / "sanitizers.yml").write_text(
+                "run: rustup install nightly-2026-12-01\n", encoding="utf-8"
+            )
+            self.assertEqual(hc.check_nightly_pins(root), [])
+
+            (wf / "sanitizers.yml").write_text(
+                "run: rustup install nightly-2026-11-15\n", encoding="utf-8"
+            )
+            errs = hc.check_nightly_pins(root)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("sanitizers.yml:1", errs[0])
+            self.assertIn("nightly-2026-11-15", errs[0])
+            self.assertIn("nightly-2026-12-01", errs[0])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -46,7 +46,10 @@ def check_bare_ffi(
             rel = f.relative_to(root).as_posix()
             if is_test_file(f, rel):
                 continue
-            raw_lines = f.read_text(encoding="utf-8").splitlines()
+            raw_text = f.read_text(encoding="utf-8")
+            if "extern" not in raw_text:
+                continue
+            raw_lines = raw_text.splitlines()
             prod_lines = [""] * len(raw_lines)
             for line_no, raw_line, _ in iter_prod_lines(f):
                 prod_lines[line_no - 1] = raw_line

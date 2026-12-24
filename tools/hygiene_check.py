@@ -41,6 +41,8 @@ from hygiene import (  # noqa: E402, F401
     HEADROOM_SLACK,
     INLINE_RAW_ADDR_FMT_RE,
     LOG_OR_NOTE_RE,
+    NIGHTLY_PIN_RE,
+    NIGHTLY_PIN_WORKFLOWS,
     OR_ELSE_FALLBACK_RE,
     OWN_REG_TCP_RE,
     OWN_REG_UDP_RE,
@@ -81,10 +83,12 @@ from hygiene import (  # noqa: E402, F401
     check_cross_crate_reaches,
     check_doc_paths,
     check_empty_src_dirs,
+    check_env_vars_doc,
     check_file_sizes,
     check_fn_sizes,
     check_ip_redaction,
     check_locale_sync,
+    check_nightly_pins,
     check_own_socket_registration,
     check_raw_com_refcount,
     check_script_paths,
@@ -261,8 +265,8 @@ def check_repo(
 
         record(
             "bare-ffi",
-            "Bare extern FFI entry points in hook/src or vk_layer/src (wrap in ffi_fn!)",
-            check_bare_ffi(root, hook_src_dirs, vk_src_dirs),
+            "Bare extern FFI entry points in workspace crate src/ (wrap in ffi_fn!)",
+            check_bare_ffi(root, all_src_dirs, []),
             "Wrap extern fn in ffi_fn! { ... } (hook_rt::sys::ffi / vk_layer::ffi)",
         )
 
@@ -391,10 +395,22 @@ def check_repo(
             "Update peerparty-ci-linux:<tag> in .github/workflows/*.yml to match rust-toolchain.toml",
         )
         record(
+            "nightly-pins",
+            "Pinned nightly toolchain drift across fuzz/miri/sanitizers workflows",
+            check_nightly_pins(root),
+            "Keep nightly-YYYY-MM-DD identical across .github/workflows/{fuzz,miri,sanitizers}.yml",
+        )
+        record(
             "doc-paths",
             "Broken file paths in Markdown docs",
             check_doc_paths(root, members),
             "Fix or remove broken path reference in Markdown documentation",
+        )
+        record(
+            "env-vars-doc",
+            "Undocumented PEERPARTY_* constants in docs/env-vars.md",
+            check_env_vars_doc(root),
+            "Add missing PEERPARTY_* constant(s) to docs/env-vars.md",
         )
         record(
             "script-paths",
