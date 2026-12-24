@@ -26,7 +26,11 @@ pub enum Error {
   /// The address contains an instruction that prevents detouring.
   UnsupportedInstruction,
   /// A memory operation failed.
+  #[cfg(not(windows))]
   RegionFailure(region::Error),
+  /// A memory operation failed.
+  #[cfg(windows)]
+  RegionFailure(std::io::Error),
 }
 
 impl StdError for Error {
@@ -55,8 +59,16 @@ impl fmt::Display for Error {
   }
 }
 
+#[cfg(not(windows))]
 impl From<region::Error> for Error {
   fn from(error: region::Error) -> Self {
+    Error::RegionFailure(error)
+  }
+}
+
+#[cfg(windows)]
+impl From<std::io::Error> for Error {
+  fn from(error: std::io::Error) -> Self {
     Error::RegionFailure(error)
   }
 }

@@ -110,7 +110,7 @@ impl Detour {
 
 #[cfg(windows)]
 mod protect {
-  use crate::error::Result;
+  use crate::error::{Error, Result};
   use std::ffi::c_void;
   use std::io;
 
@@ -145,7 +145,10 @@ mod protect {
   impl Guard {
     pub(super) unsafe fn new(area: &[u8]) -> Result<Self> {
       if area.is_empty() {
-        return Err(region::Error::InvalidParameter("size").into());
+        return Err(Error::RegionFailure(io::Error::new(
+          io::ErrorKind::InvalidInput,
+          "size",
+        )));
       }
       let mut guard = Guard {
         pages: [(0, 0, 0); 4],
@@ -155,7 +158,10 @@ mod protect {
       let mut rem = area.len();
       while rem > 0 {
         if guard.count >= guard.pages.len() {
-          return Err(region::Error::InvalidParameter("size").into());
+          return Err(Error::RegionFailure(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "size",
+          )));
         }
         let page_off = addr & (PAGE_SIZE - 1);
         let chunk = rem.min(PAGE_SIZE - page_off);
@@ -167,7 +173,7 @@ mod protect {
           &mut old,
         ) == 0
         {
-          return Err(region::Error::SystemCall(io::Error::last_os_error()).into());
+          return Err(Error::RegionFailure(io::Error::last_os_error()));
         }
         guard.pages[guard.count] = (addr, chunk, old);
         guard.count += 1;

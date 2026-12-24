@@ -73,7 +73,7 @@ package = "mmap-fixed-fixed"
 [dependencies.once_cell]
 version = "1.18.0"
 
-[dependencies.region]
+[target."cfg(not(windows))".dependencies.region]
 version = "3.0.0"
 
 [dependencies.slice-pool]
