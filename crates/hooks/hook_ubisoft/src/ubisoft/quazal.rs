@@ -514,7 +514,7 @@ impl QuazalEndpoint {
 }
 
 #[path = "quazal_classic.rs"]
-pub(super) mod classic;
+pub(crate) mod classic;
 #[path = "quazal_rmc.rs"]
 mod rmc_dispatch;
 

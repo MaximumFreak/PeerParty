@@ -9,7 +9,7 @@
 //! The formats were read in what a game sends and in how it reads the answers.
 
 mod auth;
-mod bits;
+pub(crate) mod bits;
 mod crypto;
 mod lobby;
 mod sessions;

@@ -535,6 +535,12 @@ fn decode_dib(blob: &[u8]) -> Option<Rgba> {
     })
 }
 
+/// Exercises the in-memory PE icon extractor on arbitrary bytes (for fuzz testing).
+#[doc(hidden)]
+pub fn fuzz_pe_icon(data: &[u8]) {
+    let _ = extract_from_reader(&mut std::io::Cursor::new(data), 128);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

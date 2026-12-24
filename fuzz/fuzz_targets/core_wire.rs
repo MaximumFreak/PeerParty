@@ -5,11 +5,12 @@ use std::net::Ipv4Addr;
 use libfuzzer_sys::fuzz_target;
 use peerparty_core::fwd;
 use peerparty_core::inet::{RoomCode, dht, public, relay, stun};
-use peerparty_core::{fuzz_wire_beacon, fuzz_wire_msg, redact};
+use peerparty_core::{fuzz_portmap, fuzz_wire_beacon, fuzz_wire_msg, redact};
 
 fuzz_target!(|data: &[u8]| {
     fuzz_wire_msg(data);
     fuzz_wire_beacon(data);
+    fuzz_portmap(data);
     if let Some(v) = dht::B::decode(data) {
         let _ = v.to_vec();
     }

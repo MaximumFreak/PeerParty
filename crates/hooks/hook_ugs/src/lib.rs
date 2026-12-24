@@ -20,7 +20,7 @@ pub mod wire {
 }
 
 pub mod dtls {
-    pub use crate::ugs::dtls::{handshake_msgs, is_dtls, records};
+    pub use crate::ugs::dtls::{check_hello, handshake_msgs, is_dtls, records};
 }
 
 pub mod relay {

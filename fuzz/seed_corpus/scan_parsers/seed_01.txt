@@ -1,0 +1,1 @@
+<Game><ExecutableList><Executable Name="Bin/App.exe" Id="App" /></ExecutableList><DesktopRegistration><MultiplayerProtocol Executable="Bin/App.exe" /></DesktopRegistration></Game>
