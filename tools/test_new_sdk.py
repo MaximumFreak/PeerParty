@@ -43,6 +43,7 @@ class NewSdkTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertFalse((root / "crates" / "hooks" / "hook_acme").exists())
             out = buf.getvalue()
+            self.assertIn("Would create: crates/hooks/hook_acme/AGENTS.md", out)
             self.assertIn("Would create: crates/hooks/hook_acme/Cargo.toml", out)
             self.assertIn("Would create: crates/hooks/hook_acme/src/lib.rs", out)
             self.assertIn("Would create: crates/hooks/hook_acme/src/acme/mod.rs", out)
@@ -81,6 +82,7 @@ class NewSdkTests(unittest.TestCase):
 
             crate = root / "crates" / "hooks" / "hook_acme_cloud"
             expected = [
+                "AGENTS.md",
                 "Cargo.toml",
                 "src/lib.rs",
                 "src/acme_cloud/mod.rs",
@@ -91,6 +93,12 @@ class NewSdkTests(unittest.TestCase):
             ]
             for rel in expected:
                 self.assertTrue((crate / rel).is_file(), f"missing {rel}")
+
+            agents_md = (crate / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn("# `hook_acme_cloud` Subsystem Guide", agents_md)
+            self.assertIn("## Key Modules", agents_md)
+            self.assertIn("## Invariants", agents_md)
+            self.assertIn("## Verification", agents_md)
 
             cargo = (crate / "Cargo.toml").read_text(encoding="utf-8")
             self.assertIn('name = "peerparty_hook_acme_cloud"', cargo)

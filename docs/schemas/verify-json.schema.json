@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://peerparty.local/schemas/verify-json.schema.json",
+  "title": "PeerParty tools/verify.py --json Output",
+  "description": "Structured JSON output emitted by `python3 tools/verify.py --json` for both normal runs and `--dry-run` plans.",
+  "oneOf": [
+    { "$ref": "#/$defs/RunResult" },
+    { "$ref": "#/$defs/DryRunPlan" }
+  ],
+  "$defs": {
+    "PlannedStep": {
+      "type": "object",
+      "required": ["name", "cmd", "env"],
+      "properties": {
+        "name": { "type": "string" },
+        "cmd": { "type": "array", "items": { "type": "string" } },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Diagnostic": {
+      "type": "object",
+      "required": ["file", "line", "code", "message", "suggestion"],
+      "properties": {
+        "file": { "type": "string" },
+        "line": { "type": ["integer", "null"] },
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "suggestion": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "StepResult": {
+      "type": "object",
+      "required": ["name", "ok", "rc", "duration_s", "tail"],
+      "properties": {
+        "name": { "type": "string" },
+        "ok": { "type": "boolean" },
+        "rc": { "type": "integer" },
+        "duration_s": { "type": "number", "minimum": 0 },
+        "tail": { "type": "string" },
+        "violations": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/Diagnostic" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RunResult": {
+      "type": "object",
+      "required": ["ok", "platform", "total_s", "warnings", "steps"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "platform": { "type": "string" },
+        "total_s": { "type": "number", "minimum": 0 },
+        "warnings": { "type": "array", "items": { "type": "string" } },
+        "steps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/StepResult" }
+        },
+        "error": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "DryRunPlan": {
+      "type": "object",
+      "required": ["platform", "run_all", "changed_files", "warnings", "plan", "steps"],
+      "properties": {
+        "platform": { "type": "string" },
+        "run_all": { "type": "boolean" },
+        "changed_files": {
+          "type": ["array", "null"],
+          "items": { "type": "string" }
+        },
+        "warnings": { "type": "array", "items": { "type": "string" } },
+        "plan": { "type": "object" },
+        "steps": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/PlannedStep" }
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

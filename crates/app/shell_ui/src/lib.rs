@@ -5,8 +5,8 @@
 //! the live Layer 1 game panes smoothly zoom out into a framed **Live Stage** via
 //! `StageTransform` (zero `WM_SIZE` sent to games!) while the unified PeerParty shell glides
 //! in with the exact same chrome, Library, Players, and Settings UI as out-of-game:
-//! `Library` ? `Players` ? `Settings` | `Layout` ? `Inputs` ? `Performance`
-//! plus live status pills, bottom hint bar, and `? Resume`.
+//! `Library` · `Players` · `Settings` | `Layout` · `Inputs` · `Performance`
+//! plus live status pills, bottom hint bar, and `<- Resume`.
 #![cfg_attr(not(test), forbid(unsafe_code))]
 #![deny(missing_docs)]
 

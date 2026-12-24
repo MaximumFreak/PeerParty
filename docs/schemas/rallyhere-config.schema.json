@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://peerparty.local/schemas/rallyhere-config.schema.json",
+  "title": "PeerParty RallyHere Configuration",
+  "description": "Schemas for RallyHere config.json and optional title-data files under config/ (matching docs/examples/rallyhere/). Keys starting with '_' are notes.",
+  "oneOf": [
+    { "$ref": "#/$defs/RootConfig" },
+    { "$ref": "#/$defs/KvConfig" },
+    { "$ref": "#/$defs/InstanceDefaults" },
+    { "$ref": "#/$defs/RegionsConfig" },
+    { "$ref": "#/$defs/SessionTemplates" }
+  ],
+  "$defs": {
+    "RootConfig": {
+      "description": "config.json listing the title's RallyHere API hostnames.",
+      "type": "object",
+      "required": ["hosts"],
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        }
+      },
+      "patternProperties": {
+        "^_": {}
+      },
+      "additionalProperties": true
+    },
+    "KvConfig": {
+      "description": "config/config/kv.json returned by GET /config/v2/kv.",
+      "type": "object",
+      "patternProperties": {
+        "^_": {}
+      },
+      "additionalProperties": { "type": "string" }
+    },
+    "InstanceDefaults": {
+      "description": "config/session/instance.json default fields for a player-hosted session instance.",
+      "type": "object",
+      "properties": {
+        "instance_startup_params": {
+          "type": "object",
+          "properties": {
+            "map": { "type": "string" },
+            "mode": { "type": "string" },
+            "misc_params": { "type": "string" }
+          },
+          "additionalProperties": true
+        },
+        "join_params": {
+          "type": "object",
+          "properties": {
+            "custom_data": { "type": "object" },
+            "private_conn_str": { "type": "string" },
+            "public_conn_str": { "type": "string" }
+          },
+          "additionalProperties": true
+        }
+      },
+      "patternProperties": {
+        "^_": {}
+      },
+      "additionalProperties": true
+    },
+    "RegionsConfig": {
+      "description": "config/session/regions.json listing available session regions.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["region_id", "sort_order", "custom_only", "description"],
+        "properties": {
+          "region_id": { "type": "string" },
+          "sort_order": { "type": "integer" },
+          "custom_only": { "type": "boolean" },
+          "description": { "type": "string" }
+        },
+        "additionalProperties": true
+      }
+    },
+    "SessionTemplates": {
+      "description": "config/session/template.json returned by GET /session/v1/template.",
+      "type": "object",
+      "patternProperties": {
+        "^_": {},
+        "^[^_]": {
+          "type": "object",
+          "required": ["engine_session_type"],
+          "properties": {
+            "engine_session_type": { "type": "string" },
+            "can_join_matchmaking": { "type": "boolean" },
+            "can_be_created_by_players_directly": { "type": "boolean" },
+            "notify_on_reservation": { "type": "boolean" },
+            "players_per_team": { "type": "integer", "minimum": 1 },
+            "platform_templates": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "object",
+                "required": ["platform_id", "platform", "platform_session_type"],
+                "properties": {
+                  "platform_id": { "type": "integer" },
+                  "platform": { "type": "string" },
+                  "platform_session_type": { "type": "string" }
+                },
+                "additionalProperties": true
+              }
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
