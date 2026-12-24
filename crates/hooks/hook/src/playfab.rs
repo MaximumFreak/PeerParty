@@ -23,29 +23,16 @@ pub mod mp {
     };
 }
 
-/// PlayFab's web API on the local HTTPS server: the last service, so it answers any
-/// request no other one claims (as PlayFab's SDKs always name its host, that's theirs).
-pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
+// PlayFab's web API is the last service in hub::HTTPS, answering any unclaimed request.
+crate::sdk_shim::https_dns_service! {
     name: "playfab",
     cert_names: || vec!["*.playfabapi.com", "playfabapi.com"],
-    is_host,
-    handle: |req| handle(req).into(),
-    upgrade: None,
-    plain_upgrade: None,
+    is_host: is_host,
+    handle: |req| peerparty_hook_playfab::api::handle(req).into(),
     // PlayFab's Unity SDK calls through UnityWebRequest: UnityTls reads the ROOT store
     // itself, maybe long before the first lookup.
     reads_root_early: || peerparty_hook_playfab::game_wants() == Some(true),
-};
-
-/// Lookups of PlayFab's hosts.
-pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
-    layer: "playfab",
-    is_host,
-    redirect,
-};
-
-fn handle(req: &crate::https::Request) -> (u16, String) {
-    peerparty_hook_playfab::api::handle(req)
+    redirect: redirect,
 }
 
 /// Wires the host `hook` crate's callbacks into `peerparty_hook_rt::host`.

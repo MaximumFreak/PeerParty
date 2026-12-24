@@ -7,7 +7,7 @@ use crate::https::Request;
 use crate::util::json::Json;
 use crate::util::ws::{OP_CLOSE, OP_PING, OP_PONG, frame, parse_frame};
 
-use super::config::{
+use super::sdk_config::{
     account_id_of, cert_names, is_host, is_notification_ws_host, peer_from_account_id,
     read_access_token, read_client_api_key,
 };

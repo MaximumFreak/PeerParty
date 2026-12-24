@@ -57,27 +57,14 @@ pub static OVERLAY: crate::overlay::OverlayListener = crate::overlay::OverlayLis
 pub mod web {
     use peerparty_hook_steam::web::{HOST, decided_early, is_host, redirect};
 
-    /// The Web API on the local HTTPS server.
-    pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
+    crate::sdk_shim::https_dns_service! {
         name: "steam",
         cert_names: || vec![HOST],
-        is_host,
-        handle: |req| handle(req).into(),
-        upgrade: None,
-        plain_upgrade: None,
+        is_host: is_host,
+        handle: |req| peerparty_hook_steam::web::handle(req).into(),
         // UnityWebRequest's TLS reads the ROOT store itself, before the first lookup.
         reads_root_early: || decided_early() == Some(true),
-    };
-
-    /// Lookups of the Web API's host.
-    pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
-        layer: "steam",
-        is_host,
-        redirect,
-    };
-
-    fn handle(req: &crate::https::Request) -> (u16, String) {
-        peerparty_hook_steam::web::handle(req)
+        redirect: redirect,
     }
 }
 

@@ -1995,6 +1995,7 @@ dependencies = [
  "peerparty_core",
  "peerparty_hook_accelbyte",
  "peerparty_hook_beamable",
+ "peerparty_hook_bethesda",
  "peerparty_hook_blaze",
  "peerparty_hook_braincloud",
  "peerparty_hook_coherence",
@@ -2048,6 +2049,15 @@ dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
  "peerparty_protocol",
+]
+
+[[package]]
+name = "peerparty_hook_bethesda"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_base",
+ "peerparty_core",
+ "peerparty_hook_rt",
 ]
 
 [[package]]

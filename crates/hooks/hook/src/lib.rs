@@ -15,6 +15,7 @@ mod curl;
 mod host;
 mod https;
 mod hub;
+mod sdk_shim;
 mod sys;
 
 // The process: module watching, the host's pipe, the overlay, the LAN engine.

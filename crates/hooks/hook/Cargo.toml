@@ -14,6 +14,7 @@ crate-type = ["cdylib"]
 peerparty_core = { path = "../../core/core" }
 peerparty_hook_accelbyte = { path = "../hook_accelbyte" }
 peerparty_hook_beamable = { path = "../hook_beamable" }
+peerparty_hook_bethesda = { path = "../hook_bethesda" }
 peerparty_hook_blaze = { path = "../hook_blaze" }
 peerparty_hook_braincloud = { path = "../hook_braincloud" }
 peerparty_hook_coherence = { path = "../hook_coherence" }

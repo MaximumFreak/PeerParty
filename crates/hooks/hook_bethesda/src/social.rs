@@ -3,13 +3,13 @@
 
 use std::sync::OnceLock;
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::sync::traced::Mutex;
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::json::Json;
 use crate::util::time::now_iso;
 
-use super::config::{account_id_of, local_identity, resolve_display_name, user_guid_of};
+use super::sdk_config::{account_id_of, local_identity, resolve_display_name, user_guid_of};
 
 #[derive(Clone, Debug)]
 struct LocalPresence {

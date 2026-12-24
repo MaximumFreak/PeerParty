@@ -5,30 +5,19 @@ pub use peerparty_hook_ubisoft::{NS, handle, is_host, wanted};
 #[cfg(test)]
 pub use peerparty_hook_ubisoft::{prudp, quazal, rmc, storm};
 
-/// Ubisoft Connect Services & Storm HTTP/HTTPS/WSS endpoints on PeerParty's local server.
-pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
+crate::sdk_shim::https_dns_service! {
     name: "ubisoft",
     cert_names: peerparty_hook_ubisoft::cert_names,
-    is_host,
+    is_host: is_host,
     handle: |req| handle(req).into(),
-    upgrade: Some(serve_tls),
-    plain_upgrade: None,
     reads_root_early: wanted,
-};
-
-/// Ubisoft Connect uses Windows SChannel (via `sspicli`) for TLS.
-pub static SCHANNEL: crate::https::SchannelService = crate::https::SchannelService {
-    name: "ubisoft",
-    active_or_wanted: wanted,
-    is_active_host: |h| wanted() && is_host(h),
-};
-
-/// DNS redirection for Ubisoft Connect multiplayer, Quazal, and Storm hosts.
-pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
-    layer: "ubisoft",
-    is_host,
-    redirect,
-};
+    redirect: redirect,
+    upgrade: crate::sdk_shim::tls_ws_opt_timeout!(peerparty_hook_ubisoft::storm::serve_ws),
+    schannel: {
+        active_or_wanted: wanted,
+        is_active_host: |h| wanted() && is_host(h),
+    },
+}
 
 /// Where a host of Ubisoft's goes, once the game takes PeerParty's sign-in for it.
 pub fn redirect(host: &str) -> Option<String> {
@@ -37,12 +26,6 @@ pub fn redirect(host: &str) -> Option<String> {
         agora_trust::arm();
     }
     Some(to)
-}
-
-fn serve_tls(tls: crate::https::tls::TlsStream, req: &crate::https::Request, leftover: Vec<u8>) {
-    peerparty_hook_ubisoft::storm::serve_ws(tls, req, leftover, |s, d| {
-        let _ = s.set_read_timeout(d);
-    });
 }
 
 #[cfg(test)]

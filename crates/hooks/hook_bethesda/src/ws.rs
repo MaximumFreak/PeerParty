@@ -24,7 +24,8 @@ pub fn is_ws_request(req: &Request) -> bool {
         .is_some_and(|v| v.eq_ignore_ascii_case("websocket"));
     let clean = req.path.split('?').next().unwrap_or(&req.path);
     let host = req.header("host").unwrap_or("");
-    upgrade && (clean == "/notification/v1/system" || super::config::is_notification_ws_host(host))
+    upgrade
+        && (clean == "/notification/v1/system" || super::sdk_config::is_notification_ws_host(host))
 }
 
 /// Builds the RFC 6455 `101 Switching Protocols` response for a WebSocket upgrade.
