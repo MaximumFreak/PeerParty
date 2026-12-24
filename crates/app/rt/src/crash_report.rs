@@ -384,10 +384,10 @@ mod win {
             // Event Log C API signatures declared in the `Evt*Fn` aliases above.
             let (query, next, render, close) = unsafe {
                 (
-                    std::mem::transmute(q),
-                    std::mem::transmute(n),
-                    std::mem::transmute(r),
-                    std::mem::transmute(c),
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, EvtQueryFn>(q),
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, EvtNextFn>(n),
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, EvtRenderFn>(r),
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, EvtCloseFn>(c),
                 )
             };
             Some(Self {

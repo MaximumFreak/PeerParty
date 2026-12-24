@@ -330,7 +330,7 @@ pub(in crate::pad) fn xinput_ids(slot: u32) -> Option<(u16, u16)> {
         // SAFETY: `m` is a loaded `xinput1_4.dll` module; ordinal 108 is `XInputGetCapabilitiesEx`.
         let p = unsafe { GetProcAddress(m, 108 as *const u8) }?;
         // SAFETY: Ordinal 108 in `xinput1_4.dll` matches the `CapsEx` ABI signature.
-        Some(unsafe { std::mem::transmute::<_, CapsEx>(p) })
+        Some(unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, CapsEx>(p) })
     }))?;
     // XINPUT_CAPABILITIES_EX (32 bytes): XINPUT_CAPABILITIES (20), VID (2), PID (2), version (2), unk1 (2), unk2 (4).
     let mut caps = [0u8; 32];

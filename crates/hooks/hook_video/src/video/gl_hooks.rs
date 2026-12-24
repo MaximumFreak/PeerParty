@@ -139,16 +139,22 @@ fn swap_control(g: &Gl) -> Option<&'static SwapControl> {
             type GetProc = unsafe extern "system" fn(*const u8) -> usize;
             // SAFETY: `wglGetProcAddress` in `opengl32.dll` matches `GetProc`.
             let get_proc: GetProc =
-                unsafe { std::mem::transmute(com::proc(m, c"wglGetProcAddress")?) };
+                unsafe { std::mem::transmute::<usize, GetProc>(com::proc(m, c"wglGetProcAddress")?) };
             let ext = |n: &std::ffi::CStr| {
                 // SAFETY: `n` is a valid NUL-terminated C string and an OpenGL context is current.
                 let p = unsafe { get_proc(n.as_ptr().cast()) };
                 (p > 3 && p != usize::MAX).then_some(p)
             };
             // SAFETY: `wglSwapIntervalEXT` matches `fn(i32) -> i32`.
-            let set = unsafe { std::mem::transmute(ext(c"wglSwapIntervalEXT")?) };
+            let set = unsafe {
+                std::mem::transmute::<usize, unsafe extern "system" fn(i32) -> i32>(ext(
+                    c"wglSwapIntervalEXT",
+                )?)
+            };
             // SAFETY: `wglGetSwapIntervalEXT` matches `fn() -> i32`.
-            let get = ext(c"wglGetSwapIntervalEXT").map(|p| unsafe { std::mem::transmute(p) });
+            let get = ext(c"wglGetSwapIntervalEXT").map(|p| unsafe {
+                std::mem::transmute::<usize, unsafe extern "system" fn() -> i32>(p)
+            });
             Some(SwapControl { set, get })
         })
         .as_ref()

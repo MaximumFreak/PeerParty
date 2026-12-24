@@ -85,9 +85,18 @@ fn ole32() -> Option<&'static Ole32> {
         // SAFETY: Each exported `ole32.dll` symbol matches the corresponding `Ole32` ABI signature.
         unsafe {
             Some(Ole32 {
-                co_init: std::mem::transmute(init),
-                co_uninit: std::mem::transmute(uninit),
-                co_create: std::mem::transmute(create),
+                co_init: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "system" fn(usize, u32) -> i32,
+                >(init),
+                co_uninit: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "system" fn(),
+                >(uninit),
+                co_create: std::mem::transmute::<
+                    unsafe extern "system" fn() -> isize,
+                    unsafe extern "system" fn(*const Guid, usize, u32, *const Guid, *mut usize) -> i32,
+                >(create),
             })
         }
     })

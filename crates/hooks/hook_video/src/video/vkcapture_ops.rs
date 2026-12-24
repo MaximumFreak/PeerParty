@@ -8,7 +8,9 @@ use peerparty_vk_proto::vk_ffi::raw::BufferBarrier;
 
 use super::{
     BeginInfo, D3D11_TEXTURE, D3D12_FENCE, Dedicated, Done, ExternalImage, Funcs, IGNORED,
-    ImageInfo, Import, ImportSemaphoreWin32, Job, MemAlloc, More, Pfn, PresentInfo,
+    ImageInfo, Import, ImportSemaphoreWin32, Job, MemAlloc, More, Pfn, PfnCmdCopyImage,
+    PfnCmdCopyImageToBuffer, PfnGetMemoryWin32HandleProperties, PfnImportSemaphoreWin32Handle,
+    PfnInvalidateMappedMemoryRanges, PfnWaitSemaphores, PresentInfo,
     SEMAPHORE_TYPE_TIMELINE, STATE, SemaphoreTypeInfo, SubmitInfo, TRANSFER_DST, TRANSFER_SRC,
     TimelineSubmitInfo, Win32Props, dxgi_color_space, made, pixel_format,
 };
@@ -231,12 +233,16 @@ pub(in crate::video) fn more(get: impl Fn(&CStr) -> Pfn) -> Option<More> {
     // SAFETY: Vulkan device proc pointers returned by `vkGetDeviceProcAddr` match their C signatures.
     (c != 0 && b != 0).then(|| unsafe {
         More {
-            copy_image: std::mem::transmute(c),
-            copy_to_buffer: std::mem::transmute(b),
-            win32_props: (p != 0).then(|| std::mem::transmute(p)),
-            import_sem_win32: (s != 0).then(|| std::mem::transmute(s)),
-            wait_semaphores: (wait_sem != 0).then(|| std::mem::transmute(wait_sem)),
-            invalidate_mem: (inv != 0).then(|| std::mem::transmute(inv)),
+            copy_image: std::mem::transmute::<Pfn, PfnCmdCopyImage>(c),
+            copy_to_buffer: std::mem::transmute::<Pfn, PfnCmdCopyImageToBuffer>(b),
+            win32_props: (p != 0)
+                .then(|| std::mem::transmute::<Pfn, PfnGetMemoryWin32HandleProperties>(p)),
+            import_sem_win32: (s != 0)
+                .then(|| std::mem::transmute::<Pfn, PfnImportSemaphoreWin32Handle>(s)),
+            wait_semaphores: (wait_sem != 0)
+                .then(|| std::mem::transmute::<Pfn, PfnWaitSemaphores>(wait_sem)),
+            invalidate_mem: (inv != 0)
+                .then(|| std::mem::transmute::<Pfn, PfnInvalidateMappedMemoryRanges>(inv)),
         }
     })
 }
