@@ -2,7 +2,7 @@
 //! transaction metadata ordering, membership disconnects, and null-buffer rejection.
 
 use std::ffi::{c_char, c_void};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicUsize, Ordering};
 
 use peerparty_core::{Event, Lobby, MemberStatus, PeerId};
 
@@ -173,9 +173,9 @@ fn overlay_toggle_reads_event_table_on_run_callbacks() {
 
 #[test]
 fn handle_lan_event_ignores_foreign_namespaces() {
-    static DELETED_LOBBY: AtomicUsize = AtomicUsize::new(0);
+    static DELETED_LOBBY: AtomicI64 = AtomicI64::new(0);
     unsafe extern "C" fn on_delete(_: *mut c_void, lid: i64, _reason: u32) {
-        DELETED_LOBBY.store(lid as usize, Ordering::SeqCst);
+        DELETED_LOBBY.store(lid, Ordering::SeqCst);
     }
     DELETED_LOBBY.store(0, Ordering::SeqCst);
 
@@ -330,14 +330,14 @@ fn storage_read_null_buffer_and_partial_u64_bounds() {
 #[test]
 fn lobby_and_member_transactions_preserve_metadata_op_order() {
     let _g = crate::test_guard();
-    static CREATED_ID: AtomicUsize = AtomicUsize::new(0);
+    static CREATED_ID: AtomicI64 = AtomicI64::new(0);
     static LAST_RES: AtomicI32 = AtomicI32::new(-1);
 
     unsafe extern "C" fn on_lobby(_: *mut c_void, res: i32, lobby: *mut DiscordLobby) {
         LAST_RES.store(res, Ordering::SeqCst);
         if res == DISCORD_RESULT_OK && !lobby.is_null() {
             // SAFETY: Non-null `lobby` is valid for the duration of the callback.
-            CREATED_ID.store(unsafe { (*lobby).id } as usize, Ordering::SeqCst);
+            CREATED_ID.store(unsafe { (*lobby).id }, Ordering::SeqCst);
         }
     }
     unsafe extern "C" fn on_res(_: *mut c_void, res: i32) {

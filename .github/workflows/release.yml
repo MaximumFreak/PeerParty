@@ -135,13 +135,7 @@ jobs:
             $x86Args += @("-p", $pkg)
           }
           if ($x86Args.Count -eq 0) { throw "No i686 hook closure packages discovered" }
-          # Exclude 3 pre-existing i686-only failures (matching ci.yml):
-          # - peerparty_hook_discord: lobby_and_member_transactions_preserve_metadata_op_order,
-          #   lobby_crud_metadata_search_and_messages (assert left: 9, right: 0)
-          # - peerparty_hook_input: input::tests::gameinput_readings_hold_still
-          #   ("every version's reads hooked")
-          $x86Filter = 'not (test(=discord::tests::extra::lobby_and_member_transactions_preserve_metadata_op_order) | test(=discord::tests::lobby_crud_metadata_search_and_messages) | test(=input::tests::gameinput_readings_hold_still))'
-          cargo nextest run --profile ci --locked --lib @x86Args --target i686-pc-windows-msvc -E $x86Filter
+          cargo nextest run --profile ci --locked --lib @x86Args --target i686-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "x86 release unit tests failed" }
 
   build-hook-x64:

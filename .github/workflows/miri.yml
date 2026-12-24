@@ -8,6 +8,7 @@ on:
       - "crates/core/protocol/**"
       - "crates/core/vk_proto/**"
       - "crates/core/core/**"
+      - "crates/hooks/hook_rt/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/miri.yml"
@@ -18,6 +19,7 @@ on:
       - "crates/core/protocol/**"
       - "crates/core/vk_proto/**"
       - "crates/core/core/**"
+      - "crates/hooks/hook_rt/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/miri.yml"
@@ -75,9 +77,10 @@ jobs:
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_vk_proto --
           --skip swapchain_lifecycle::
 
-      # Note: peerparty_hook_rt unit tests are skipped on Linux Miri because its
-      # #[cfg(test)] modules unconditionally import `windows_sys` and `std::os::windows`
-      # without `#[cfg(windows)]` guards, so the lib test harness fails to compile on Linux.
+      - name: Miri test peerparty_hook_rt (pure modules)
+        run: >
+          cargo +nightly-2026-12-01 miri test --locked -p peerparty_hook_rt --lib --
+          sys::pe::tests util::ws::tests util::http::tests
 
       - name: Miri test peerparty_core (pure logic modules)
         run: >

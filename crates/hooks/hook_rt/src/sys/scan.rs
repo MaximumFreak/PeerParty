@@ -241,6 +241,7 @@ mod tests {
     }
 
     /// A function of this test's own image, found by its first bytes and only there.
+    #[cfg(windows)]
     #[test]
     fn finds_a_function_in_a_loaded_module() {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;

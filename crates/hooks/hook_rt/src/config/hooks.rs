@@ -427,6 +427,7 @@ mod tests {
 
     /// A loaded module's file in a folder of hooks files: its entry by its version, then by
     /// its SHA-256; another build's entries don't apply.
+    #[cfg(windows)]
     #[test]
     fn a_loaded_modules_file_is_found_and_its_build_told() {
         use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;

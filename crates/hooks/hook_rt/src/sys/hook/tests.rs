@@ -1,24 +1,37 @@
 use super::*;
 use std::ffi::CString;
+#[cfg(windows)]
 use std::hint::black_box;
+#[cfg(windows)]
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 // State of `freeze_does_not_touch_the_heap_while_paused`. All atomics: the freezer
 // must not allocate between the holder's HeapLock and HeapUnlock.
+#[cfg(windows)]
 static SEAM_THREAD: AtomicU32 = AtomicU32::new(0);
+#[cfg(windows)]
 static LOCK_NOW: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 static LOCKED: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 static RELEASE: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 static DONE: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 static TIMED_OUT: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 static HOLDER_HANDLE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(windows)]
 static WATCHDOG_HANDLE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(windows)]
 static WATCHDOG_UP: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 static SETUP_FAILED: AtomicBool = AtomicBool::new(false);
 
 /// Called by `freeze` on thread `me` right before the first pause: the thread the
 /// test named gets a watchdog (made now, so it is not in the snapshot and stays
 /// running) and the holder takes the heap lock; the holder is then paused with it.
+#[cfg(windows)]
 pub(super) fn before_pause(me: u32) {
     use windows_sys::Win32::System::Threading::CreateThread;
     if SEAM_THREAD.load(Ordering::Acquire) != me {
@@ -63,6 +76,7 @@ pub(super) fn before_pause(me: u32) {
 
 /// Heap-free bound: if `freeze` is still blocked after 500 sleeps of 20 ms (~10 s, up to ~16 s at the default timer resolution), lets the paused holder
 /// go so the test fails instead of hanging.
+#[cfg(windows)]
 unsafe extern "system" fn watchdog(_: *mut std::ffi::c_void) -> u32 {
     use windows_sys::Win32::System::Threading::{ResumeThread, Sleep};
     WATCHDOG_UP.store(true, Ordering::Release);
@@ -113,6 +127,7 @@ fn decodes_version_callback_and_init_blob() {
     assert_eq!(got, "interfaces=SteamUser023 SteamFriends017");
 }
 
+#[cfg(windows)]
 #[inline(never)]
 unsafe extern "C" fn sum7(
     a: usize,
@@ -127,6 +142,7 @@ unsafe extern "C" fn sum7(
 }
 
 /// `sum7` again, a function of its own for the swap path.
+#[cfg(windows)]
 #[inline(never)]
 unsafe extern "C" fn sum8(
     a: usize,
@@ -140,24 +156,26 @@ unsafe extern "C" fn sum8(
     black_box(a + b + c + d + e + f) + g
 }
 
+#[cfg(windows)]
 #[inline(never)]
 unsafe extern "C" fn mix(n: u64, f: f64) -> f64 {
     f + n as f64
 }
 
+#[cfg(windows)]
 #[inline(never)]
 unsafe extern "C" fn find_iface(user: usize, ver: *const i8) -> usize {
     let _ = ver;
     user
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(windows, target_arch = "x86_64"))]
 static FLAG: i32 = -1;
 
 /// A crash seen in a game: a prologue starting with `cmp dword [rip+d], imm8`. The
 /// trampoline has to keep both the displacement and the trailing immediate.
 /// x86 has no RIP-relative addressing.
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(windows, target_arch = "x86_64"))]
 #[test]
 fn relocates_rip_operand_with_trailing_immediate() {
     use windows_sys::Win32::System::Memory::{
@@ -201,6 +219,7 @@ fn relocates_rip_operand_with_trailing_immediate() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn stub_preserves_registers_and_logs_the_version() {
     let dir = std::env::temp_dir().join(format!("peerparty-hook-test-{}", std::process::id()));
@@ -280,6 +299,7 @@ fn stub_preserves_registers_and_logs_the_version() {
     assert!(text.contains("user=7"), "{text}");
 }
 
+#[cfg(windows)]
 unsafe extern "C" fn ret_22() -> u32 {
     22
 }
@@ -287,6 +307,7 @@ unsafe extern "C" fn ret_22() -> u32 {
 /// `RawDetour::enable`/`disable` run inside `frozen` while every other thread is
 /// paused and may hold the process heap lock; toggling must never touch the heap,
 /// and must restore distinct protections across a straddled page boundary.
+#[cfg(windows)]
 #[test]
 fn enable_does_not_allocate_while_process_heap_is_locked() {
     use std::sync::Arc;
@@ -382,6 +403,7 @@ fn enable_does_not_allocate_while_process_heap_is_locked() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn frozen_enable_does_not_deadlock_with_allocating_threads() {
     use std::sync::Arc;
@@ -442,6 +464,7 @@ fn frozen_enable_does_not_deadlock_with_allocating_threads() {
 
 /// A thread paused by `freeze` may hold the process heap lock, and nothing runs to
 /// release it, so `freeze` must not allocate or free once it has paused anyone.
+#[cfg(windows)]
 #[test]
 fn freeze_does_not_touch_the_heap_while_paused() {
     use std::os::windows::io::AsRawHandle;
