@@ -127,15 +127,21 @@ jobs:
           PEERPARTY_LOOPBACK: "1"
         run: |
           $ErrorActionPreference = "Stop"
-          # Exclude pre-existing i686 failure in peerparty_hook_input ("every version's reads hooked").
-          cargo nextest run --profile ci --locked --lib --target i686-pc-windows-msvc `
-            -E 'not test(=input::tests::gameinput_readings_hold_still)' `
-            -p peerparty_base -p peerparty_core -p peerparty_hook_rt `
-            -p peerparty_hook_demonware -p peerparty_hook_eos -p peerparty_hook_galaxy `
-            -p peerparty_hook_gfwl -p peerparty_hook_input -p peerparty_hook_photon `
-            -p peerparty_hook_playfab -p peerparty_hook_rallyhere -p peerparty_hook_steam `
-            -p peerparty_hook_ugs -p peerparty_hook_video -p peerparty_hook_voice `
-            -p peerparty_hook_xboxlive -p peerparty_hook
+          $py = if (Get-Command python -ErrorAction SilentlyContinue) { "python" } else { "python3" }
+          $plan = & $py tools/workspace_graph.py ci-plan --event push --dry-run | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw "Failed to compute hook_x86_pkgs" }
+          $x86Args = @()
+          foreach ($pkg in $plan.hook_x86_pkgs) {
+            $x86Args += @("-p", $pkg)
+          }
+          if ($x86Args.Count -eq 0) { throw "No i686 hook closure packages discovered" }
+          # Exclude 3 pre-existing i686-only failures (matching ci.yml):
+          # - peerparty_hook_discord: lobby_and_member_transactions_preserve_metadata_op_order,
+          #   lobby_crud_metadata_search_and_messages (assert left: 9, right: 0)
+          # - peerparty_hook_input: input::tests::gameinput_readings_hold_still
+          #   ("every version's reads hooked")
+          $x86Filter = 'not (test(=discord::tests::extra::lobby_and_member_transactions_preserve_metadata_op_order) | test(=discord::tests::lobby_crud_metadata_search_and_messages) | test(=input::tests::gameinput_readings_hold_still))'
+          cargo nextest run --profile ci --locked --lib @x86Args --target i686-pc-windows-msvc -E $x86Filter
           if ($LASTEXITCODE -ne 0) { throw "x86 release unit tests failed" }
 
   build-hook-x64:

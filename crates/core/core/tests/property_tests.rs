@@ -155,6 +155,11 @@ fn room_code_parse_display_round_trip() {
         } else {
             canonical.replacen("PP1-", "", 1)
         };
+        if rng.next_bool()
+            && let Some(rest) = variant.strip_prefix("PP1")
+        {
+            variant = format!("LB1{rest}");
+        }
         if rng.next_bool() {
             variant = variant.to_ascii_lowercase();
         }
@@ -167,9 +172,6 @@ fn room_code_parse_display_round_trip() {
             variant = variant
                 .replace('0', if rng.next_bool() { "o" } else { "O" })
                 .replace('1', if rng.next_bool() { "l" } else { "I" });
-        }
-        if rng.next_bool() {
-            variant = variant.replacen("PP1", "LB1", 1);
         }
         assert_eq!(
             RoomCode::parse(&variant).as_ref(),
