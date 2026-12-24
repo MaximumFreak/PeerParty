@@ -72,6 +72,7 @@ fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, HttpErro
     ])
 }
 
+/// Performs an HTTPS GET request via `curl` and returns up to `max` response bytes.
 pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, HttpError> {
     let args = get_args(url, accept, max)?;
     let out = curl_cmd()
@@ -235,6 +236,7 @@ pub fn download_to_file(
     Ok(downloaded)
 }
 
+/// Performs an HTTPS POST request via `curl` using a `0600` temp config for headers.
 #[cfg(unix)]
 pub fn post(
     url: &str,

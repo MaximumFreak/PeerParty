@@ -37,6 +37,7 @@ pub struct PrewarmedInput {
 }
 
 impl PrewarmedInput {
+    /// Scans connected controllers and prepares the initial seat layout for all slots.
     pub fn prepare(all_inputs: &[SlotInput]) -> PrewarmedInput {
         let profiles: Vec<InstanceInputs> = all_inputs.iter().map(SlotInput::to_profile).collect();
         let any_multi = profiles.iter().any(|p| p.pads.len() > 1);
@@ -148,6 +149,7 @@ impl PrewarmedInput {
         }
     }
 
+    /// Builds the initial `InputSnapshot` for `slot` from the pre-scanned controllers.
     pub fn initial_snapshot(
         &mut self,
         slot: usize,
@@ -185,9 +187,13 @@ pub fn create_input_block_for_slot(slot: u32, pipe: &pipe::Pipe) -> Option<Input
 /// connection its hook makes, and its place in the session (its slot, identity and
 /// input; its pane is the layout's).
 pub struct SessionLaunch {
+    /// Handle or flag signaling when the game process has exited.
     pub process: Ended,
+    /// Process ID of the launched game instance.
     pub pid: u32,
+    /// IPC pipe connected to the game's injected hook.
     pub pipe: pipe::Pipe,
+    /// Session identity, slot, and layout spec for this copy.
     pub spec: InstanceSpec,
     /// What the player plays with (their spec's `input_assignment` says it to the hook).
     pub input: SlotInput,
@@ -261,20 +267,33 @@ pub fn initial_session_monitors(monitor: Option<u32>) -> Vec<MonitorBounds> {
     reason = "orthogonal split-screen launch configuration flags"
 )]
 pub struct SessionLook {
+    /// Initial split-screen layout preset.
     pub layout: LayoutPreset,
+    /// Anchor monitor bounds where the session opens.
     pub bounds: MonitorBounds,
     /// Ordered monitors available to the compositor (index 0 is the primary/chosen one).
     pub monitors: Vec<MonitorBounds>,
+    /// Whether to force DWM thumbnail compositing instead of GPU shared surfaces.
     pub dwm: bool,
+    /// Whether game frames are transferred via CPU pixel ring buffers.
     pub pixels: bool,
+    /// Whether keyboard and mouse input forwarding is disabled.
     pub no_kbm: bool,
+    /// Launch staggering policy for additional copies.
     pub stagger: StaggerMode,
+    /// Whether VSync frame pacing is enabled.
     pub sync: bool,
+    /// Virtual render resolution scale percentage (`50..=100`, or `RENDER_SCALE_AUTO`).
     pub render_scale: u8,
+    /// Whether CAS sharpening is enabled when upscaling panes.
     pub upscale: bool,
+    /// Target frame-rate cap for the session.
     pub fps: peerparty_rt::launch_types::FpsCap,
+    /// Whether VRAM budgeting is enabled at launch.
     pub vram_budget: bool,
+    /// Whether automatic CPU core balancing is enabled at launch.
     pub cpu_balance: bool,
+    /// Total planned number of game copies in the session.
     pub total_count: usize,
     /// Configured input mode for every planned slot `0..total_count` so pre-seating and
     /// pins are known before staggered copies finish launching.

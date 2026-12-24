@@ -45,6 +45,7 @@ pub(super) const MAX_DESC_SETS: u32 = 64;
 
 /// The functions used, looked up through `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`.
 pub struct Vk {
+    /// Loaded `vkGetInstanceProcAddr` entry point.
     pub gipa: PfnGetProcAddr,
     pub(super) _lib: Library,
 }
@@ -119,6 +120,7 @@ impl Library {
 }
 
 impl Vk {
+    /// Dynamically loads the Vulkan loader library and resolves `vkGetInstanceProcAddr`.
     pub fn load() -> Option<Vk> {
         let (lib, gipa) = Library::open()?;
         Some(Vk {
@@ -128,6 +130,7 @@ impl Vk {
         })
     }
 
+    /// Looks up a Vulkan instance-level function pointer by C symbol name.
     pub fn instance_fn(&self, instance: usize, name: &CStr) -> Pfn {
         // SAFETY: `self.gipa` is valid for the lifetime of `self._lib`, and `name` is a valid NUL-terminated C string.
         unsafe { (self.gipa)(instance, name.as_ptr()) }
@@ -261,16 +264,24 @@ impl GfxFns {
 
 /// The device-level functions the blits use.
 pub struct DeviceFns {
+    /// Core device-level Vulkan function pointers.
     pub core: RawDeviceCoreFns,
+    /// `vkCreateCommandPool` function pointer.
     pub create_pool: PfnCreateFlaggedWords,
+    /// `vkBeginCommandBuffer` function pointer.
     pub begin: PfnBeginCmdBufferWords,
     pub(super) copy_to_buffer: PfnCmdCopyImageToBuffer,
     pub(super) blit: PfnCmdBlitImage,
     pub(super) clear: PfnCmdClearColorImage,
+    /// `vkCreateFence` function pointer.
     pub create_fence: PfnCreateFlaggedWords,
+    /// `vkGetFenceStatus` function pointer.
     pub get_fence_status: PfnGetFenceStatus,
+    /// `vkCreateSemaphore` function pointer.
     pub create_semaphore: PfnCreateFlaggedWords,
+    /// `vkDeviceWaitIdle` function pointer.
     pub device_idle: PfnDeviceWaitIdle,
+    /// `vkDestroyDevice` function pointer.
     pub destroy_device: PfnDestroyDevice,
 }
 

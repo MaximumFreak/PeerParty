@@ -195,6 +195,7 @@ impl RingBlock {
         Some(Arc::new(b))
     }
 
+    /// Returns the mapped [`RingHeader`] shared with the game hook.
     pub fn header(&self) -> &RingHeader {
         #[expect(
             clippy::expect_used,
@@ -393,12 +394,17 @@ impl Drop for ReadMap {
 
 /// One generation of a copy's frames as pixels.
 pub struct PixelFrames {
+    /// Surface generation counter from the hook.
     pub generation: u32,
+    /// Frame width in pixels.
     pub width: u32,
+    /// Frame height in pixels.
     pub height: u32,
     /// A typed `DXGI_FORMAT` (`frame_ring::bytes_per_pixel` knows it).
     pub format: u32,
+    /// DXGI color space identifier.
     pub color_space: u32,
+    /// Row stride in bytes.
     pub stride: u32,
     slot: usize,
     map: ReadMap,

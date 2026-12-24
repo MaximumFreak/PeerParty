@@ -19,8 +19,11 @@ const ACCENT_HI: Color32 = Color32::from_rgb(0x86, 0xab, 0xff);
 const CURSOR_HOTSPOT_PT: f32 = 15.0;
 const CURSOR_SIZE_PT: (f32, f32) = (34.0, 40.0);
 
+/// Incremental software `egui` renderer that redraws only damaged regions and the cursor.
 pub struct Renderer {
+    /// Active premultiplied BGRA output canvas.
     pub canvas: Canvas,
+    /// Uploaded `egui` texture store.
     pub textures: Textures,
     /// The dimmed game and the panel's background, at the canvas's size and scale.
     base: Canvas,
@@ -66,6 +69,7 @@ impl Renderer {
         self.under = None;
     }
 
+    /// Resizes the output canvas and invalidates the cached frame when dimensions change.
     pub fn resize(&mut self, w: usize, h: usize) {
         if self.canvas.w != w || self.canvas.h != h {
             self.canvas.resize(w, h);

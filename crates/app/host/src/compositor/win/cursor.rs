@@ -399,10 +399,12 @@ fn drain_deferred_cursors_with(active: usize, mut destroy: impl FnMut(usize)) {
     }
 }
 
+/// Destroys all deferred game cursor copies except `active` (call on the UI thread).
 pub fn drain_deferred_cursors_except(active: usize) {
     drain_deferred_cursors_with(active, drop_game_cursor);
 }
 
+/// Destroys all deferred game cursor copies immediately (call on the UI thread).
 pub fn drain_deferred_cursors() {
     drain_deferred_cursors_except(0);
 }
@@ -498,6 +500,7 @@ impl HostWindow {
         true
     }
 
+    /// Returns the last cursor position for copy `i` in screen coordinates, or its client center.
     pub fn cursor_for(&self, i: usize) -> Option<(i32, i32)> {
         if let Some(p) = self.cursor_screen.get(i).copied().flatten() {
             return Some(p);
@@ -515,6 +518,7 @@ impl HostWindow {
         }))
     }
 
+    /// Computes the screen-space projection rect and UV crop for pane `i`.
     pub fn pane_projection(&self, i: usize, live_os: bool, front: bool) -> PaneProjection {
         let hwnd = self.hwnd as usize as u64;
         let Some(s) = self.shown.get(i).and_then(|s| s.as_ref()) else {
@@ -547,6 +551,7 @@ impl HostWindow {
         }
     }
 
+    /// Returns and clears whether a `WM_APP_CURSOR` notification was received.
     pub fn take_cursor_dirty(&self) -> bool {
         self.data().cursor_dirty.swap(false, Ordering::AcqRel)
     }

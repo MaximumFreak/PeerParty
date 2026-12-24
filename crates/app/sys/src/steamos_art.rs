@@ -10,9 +10,13 @@
 
 use std::f32::consts::{PI, TAU};
 
+/// Dimensions `(width, height)` of the vertical Library poster (`grid-capsule.png`).
 pub const CAPSULE_SIZE: (u32, u32) = (600, 900);
+/// Dimensions `(width, height)` of the wide Home recent-play tile (`grid-wide.png`).
 pub const WIDE_SIZE: (u32, u32) = (920, 430);
+/// Dimensions `(width, height)` of the widescreen hero banner (`grid-hero.png`).
 pub const HERO_SIZE: (u32, u32) = (1920, 620);
+/// Dimensions `(width, height)` of the transparent logo image (`grid-logo.png`).
 pub const LOGO_SIZE: (u32, u32) = (800, 240);
 
 type Rgb = [f32; 3];

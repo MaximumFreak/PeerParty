@@ -36,8 +36,11 @@ mod win;
 #[cfg(windows)]
 pub use win::{fix, fix_elevated, fix_or_open, open_settings, profiles, remove_all, report, rules};
 
+/// Domain network profile bit flag.
 pub const DOMAIN: u32 = 1;
+/// Private network profile bit flag.
 pub const PRIVATE: u32 = 2;
+/// Public network profile bit flag.
 pub const PUBLIC: u32 = 4;
 const ALL: u32 = DOMAIN | PRIVATE | PUBLIC;
 
@@ -54,11 +57,15 @@ const IMPORT: &str = r"$ErrorActionPreference='Stop'; $m = Join-Path $PSHOME 'Mo
 pub struct Rule {
     /// The rule's id: its registry value name (`Get-NetFirewallRule -Name`).
     pub id: String,
+    /// Display name stored on the firewall rule.
     pub name: String,
     /// The program, expanded and lowercased (`None`: every program).
     pub app: Option<String>,
+    /// True for Allow (or Bypass) rules; false for Block rules.
     pub allow: bool,
+    /// True for inbound rules; false for outbound rules.
     pub inbound: bool,
+    /// Whether the rule is currently enabled.
     pub active: bool,
     /// IP protocol number (`None`: any).
     pub protocol: Option<u8>,
@@ -290,6 +297,7 @@ pub struct Checker {
 impl Checker {
     const FRESH: Duration = Duration::from_secs(10);
 
+    /// Returns the cached or freshly queried firewall verdict for `exe`.
     pub fn verdict(&mut self, exe: &Path) -> Verdict {
         if self
             .seen
@@ -482,19 +490,24 @@ pub fn plan<'a>(
 /// How asking for the fix went.
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
+    /// The elevated fix completed successfully.
     Fixed,
     /// The administrator prompt was declined (or couldn't show).
     Declined,
+    /// The fix failed with the included message.
     Failed(String),
 }
 
 /// Error returned when modifying Windows Firewall rules fails or is unsupported.
 #[derive(Debug, thiserror::Error)]
 pub enum FirewallError {
+    /// Firewall management is unavailable on non-Windows platforms.
     #[error("Windows Firewall is Windows' own: there's nothing to change on this system")]
     UnsupportedPlatform,
+    /// Spawning PowerShell failed.
     #[error("PowerShell: {0}")]
     Spawn(#[source] std::io::Error),
+    /// PowerShell exited unsuccessfully with the captured message.
     #[error("{0}")]
     CommandFailed(String),
 }
@@ -505,6 +518,7 @@ pub fn rules() -> Vec<Rule> {
     Vec::new()
 }
 
+/// Off Windows: returns all-zero firewall profile flags.
 #[cfg(not(windows))]
 pub fn profiles() -> Profiles {
     Profiles {
@@ -518,21 +532,25 @@ pub fn profiles() -> Profiles {
 #[cfg(not(windows))]
 const NOT_HERE: &str = "Windows Firewall is Windows' own: there's nothing to change on this system";
 
+/// Off Windows: always returns [`FirewallError::UnsupportedPlatform`].
 #[cfg(not(windows))]
 pub fn fix(_exe: &Path, _public: bool) -> Result<String, FirewallError> {
     Err(FirewallError::UnsupportedPlatform)
 }
 
+/// Off Windows: always returns [`FirewallError::UnsupportedPlatform`].
 #[cfg(not(windows))]
 pub fn remove_all() -> Result<String, FirewallError> {
     Err(FirewallError::UnsupportedPlatform)
 }
 
+/// Off Windows: always returns `false`.
 #[cfg(not(windows))]
 pub fn report(_pipe: &str, _why: &str) -> bool {
     false
 }
 
+/// Off Windows: reports that Windows Firewall is unsupported on this platform.
 #[cfg(not(windows))]
 pub fn fix_or_open(_peerparty: &Path, exe: &Path, _public: bool) -> (String, bool) {
     let name = exe

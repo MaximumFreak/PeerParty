@@ -11,28 +11,42 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{HICON, WM_APP};
 use crate::compositor::MonitorBounds;
 use crate::compositor::win::WindowData;
 
+/// Requests a repaint of the persistent shell window.
 pub const WM_APP_REPAINT: u32 = WM_APP + 101;
+/// Requests morphing the persistent shell window into a borderless fullscreen session window.
 pub const WM_APP_MORPH_TO_SESSION: u32 = WM_APP + 102;
+/// Requests restoring the persistent shell window back to launcher mode after a session ends.
 pub const WM_APP_RESTORE_TO_SHELL: u32 = WM_APP + 103;
+/// Requests refreshing the Win32 hardware cursor on the persistent shell window's UI thread.
 pub const WM_APP_UPDATE_CURSOR: u32 = WM_APP + 104;
 
 /// Parameters passed synchronously via `SendMessageW(WM_APP_MORPH_TO_SESSION)` from
 /// `HostWindow::attach_persistent` on the session thread to `shell_win`'s owning thread.
 pub struct MorphParams {
+    /// Target monitor bounds for the borderless fullscreen session window.
     pub bounds: MonitorBounds,
+    /// NUL-terminated UTF-16 window title for the active game session.
     pub title: Vec<u16>,
+    /// Large (32x32) game icon handle transferred to `shell_win`.
     pub icon_big: HICON,
+    /// Small (16x16) game icon handle transferred to `shell_win`.
     pub icon_small: HICON,
+    /// Raw pointer to the session's `WindowData` borrowed by `shell_win` while active.
     pub wdata: *mut WindowData,
+    /// Whether the session window should remain hidden (used by automated tests).
     pub hidden: bool,
+    /// Live `Gpu` compositor handed back from `shell_win` to the session window.
     pub out_gpu: Option<Gpu>,
+    /// Set to `true` by `shell_win` when it accepts the morph request.
     pub accepted: bool,
 }
 
 /// Parameters passed synchronously via `SendMessageW(WM_APP_RESTORE_TO_SHELL)` from
 /// `HostWindow::drop` to return the live `Gpu` and restore the persistent window.
 pub struct RestoreParams {
+    /// Live `Gpu` compositor returned from the session window to `shell_win`.
     pub gpu: Option<Gpu>,
+    /// Whether to keep the window in borderless fullscreen (for split-to-split switches).
     pub keep_fullscreen: bool,
     /// When true, `restore_to_shell` switches back to `MODE_LAUNCHER` and returns `Gpu`
     /// while deferring the style/placement restore until `shell_win::run` has painted the

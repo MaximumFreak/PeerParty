@@ -22,6 +22,7 @@ const EVERY: Duration = Duration::from_millis(100);
 /// Forget which processes are Game Bar this often (process ids get reused).
 const NAMES_FOR: Duration = Duration::from_secs(30);
 
+/// Throttled hit-test probe detecting whether Xbox Game Bar covers a game pane.
 pub struct GameBar {
     open: bool,
     checked: Option<Instant>,
@@ -36,6 +37,7 @@ impl Default for GameBar {
 }
 
 impl GameBar {
+    /// Creates a new Game Bar visibility probe with an empty process cache.
     pub fn new() -> GameBar {
         GameBar {
             open: false,

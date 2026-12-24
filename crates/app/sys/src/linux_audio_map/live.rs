@@ -47,6 +47,7 @@ fn enumerate_sinks(default_sink: Option<&str>) -> Vec<AudioSink> {
     sinks
 }
 
+/// Lists active playback streams via `pactl`.
 pub fn list_sink_inputs() -> Vec<SinkInput> {
     run_cmd_stdout("pactl", &["--format=json", "list", "sink-inputs"])
         .and_then(|json| parse_pactl_sink_inputs_json(&json).ok())
@@ -57,6 +58,7 @@ pub fn list_sink_inputs() -> Vec<SinkInput> {
         .unwrap_or_default()
 }
 
+/// Reads all `/proc/asound/card*/eld#*` entries sorted by card and filename.
 pub fn read_alsa_elds() -> Vec<AlsaEld> {
     let mut out = Vec::new();
     let Ok(cards) = std::fs::read_dir(Path::new("/proc/asound")) else {
@@ -122,6 +124,7 @@ fn find_hdmi_pcm_for_eld(card_dir: &Path, eld_idx: u32) -> Option<u32> {
     hdmi_pcms.get(eld_idx as usize).copied()
 }
 
+/// Captures a fresh snapshot of sinks, ALSA ELDs, DRM displays, and resolved routes.
 pub fn resolve_live_snapshot() -> LiveAudioSnapshot {
     let default_sink = default_sink_name();
     let sinks = enumerate_sinks(default_sink.as_deref());

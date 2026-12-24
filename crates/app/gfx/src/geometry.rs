@@ -8,12 +8,14 @@ pub const CYCLE: [LayoutPreset; 3] = [
     LayoutPreset::Vertical,
     LayoutPreset::Grid2x2,
 ];
+/// Preset cycle including `MultiMonitor` when two or more displays are active.
 pub const CYCLE_MULTI: [LayoutPreset; 4] = [
     LayoutPreset::Horizontal,
     LayoutPreset::Vertical,
     LayoutPreset::Grid2x2,
     LayoutPreset::MultiMonitor,
 ];
+/// Preset cycle for 3-player sessions (prioritizing 2+1 and 1+2 layouts).
 pub const CYCLE_3: [LayoutPreset; 5] = [
     LayoutPreset::TopTwo,
     LayoutPreset::BottomTwo,
@@ -21,6 +23,7 @@ pub const CYCLE_3: [LayoutPreset; 5] = [
     LayoutPreset::Vertical,
     LayoutPreset::Grid2x2,
 ];
+/// Preset cycle for 3-player sessions when two or more displays are active.
 pub const CYCLE_3_MULTI: [LayoutPreset; 6] = [
     LayoutPreset::TopTwo,
     LayoutPreset::BottomTwo,
@@ -365,7 +368,9 @@ pub fn panes_cover_viewport(rects: impl IntoIterator<Item = PaneRect>, size: (u3
 /// ever resizing or sending `WM_SIZE` to running games.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StageTransform {
+    /// Full-monitor coordinate dimensions `(width, height)`.
     pub source_size: (u32, u32),
+    /// Destination rectangle `[x, y, width, height]` in swap-chain pixels.
     pub dest_rect: [f32; 4],
 }
 

@@ -183,10 +183,12 @@ impl QrCode {
         })
     }
 
+    /// Returns the side length of the square QR matrix in modules.
     pub fn size(&self) -> usize {
         self.size
     }
 
+    /// Returns whether the module at `(x, y)` is dark.
     pub fn get(&self, x: usize, y: usize) -> bool {
         self.modules[y * self.size + x]
     }

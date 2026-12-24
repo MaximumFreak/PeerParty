@@ -133,6 +133,7 @@ impl CompositorWindow {
             .is_some_and(|w| w.pointer_into(i))
     }
 
+    /// Returns the last known cursor position for copy `i` in that game's screen coordinates.
     pub fn cursor_screen(&self, i: usize) -> Option<(i32, i32)> {
         let m = self.pane_monitor(i);
         let fallback = self.pane_fallback_layout(i, m);

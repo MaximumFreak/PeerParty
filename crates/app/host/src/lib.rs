@@ -39,7 +39,11 @@
 //! drawn inside its frames only, worked with controllers (evdev), and the keyboard
 //! hooks, the window over the game and Game Bar are stand-ins (unix.rs).
 
-#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]
+#![deny(
+    clippy::undocumented_unsafe_blocks,
+    clippy::missing_safety_doc,
+    missing_docs
+)]
 
 pub mod session_handoff;
 pub use session_handoff::SessionHandoff;
@@ -132,6 +136,7 @@ fn current_cursor_rel_to(mon_idx: usize, mon: MonitorBounds) -> Option<(i32, i32
     platform::current_cursor_rel_to(mon_idx, mon)
 }
 
+/// How long the controller overlay chord must be held before triggering.
 pub const CHORD_HOLD: Duration = Duration::from_secs(1);
 /// Controller buttons (not the d-pad or the stick folded into it) still down when the
 /// overlay closes, the Start or B that closed it most often: the game's controllers stay

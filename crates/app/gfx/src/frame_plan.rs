@@ -122,12 +122,17 @@ pub const CADENCE_REPORT_INTERVAL: Duration = Duration::from_secs(30);
 /// pane shows each frame once; repeated or skipped sequence numbers surface stutter.
 #[derive(Default, Debug)]
 pub struct PresentationCadence {
+    /// Start of the current reporting window.
     pub since: Option<Instant>,
     /// The 24-bit sequence number last drawn.
     pub last: Option<u32>,
+    /// Distinct new frames shown in this window.
     pub new: u32,
+    /// Presents that repeated the previous sequence number.
     pub again: u32,
+    /// Skipped sequence numbers observed between consecutive new frames.
     pub missed: u32,
+    /// Total compositor presents recorded in this window.
     pub presents: u32,
 }
 
@@ -225,20 +230,32 @@ pub fn should_skip_clear(
 /// Per-pane visual and content identity recorded on a swapchain target image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaneSnapshot {
+    /// Index of the pane within the session.
     pub pane_index: usize,
+    /// Destination pixel rectangle on the target image.
     pub dest: PaneRect,
+    /// Bitwise representation of source UV bounds `[u0, v0, u1, v1]`.
     pub uv_bits: [u32; 4],
+    /// Pane z-order layer.
     pub z: u8,
+    /// Clockwise 90-degree rotation count (`0..=3`).
     pub rotation: u8,
+    /// Whether CAS sharpening was active for this pane.
     pub sharpen: bool,
+    /// Identity key for the pane's current source surface.
     pub source_key: u64,
+    /// Content sequence number for the drawn frame.
     pub content_seq: u64,
+    /// Source texture dimensions `(width, height)`.
     pub src_size: (u32, u32),
+    /// Shader input encoding mode.
     pub shader_mode: u32,
+    /// Whether the source was sampled vertically flipped.
     pub y_flip: bool,
 }
 
 impl PaneSnapshot {
+    /// Returns true when layout, UV crop, rotation, sharpening, and shader settings match.
     pub fn same_geometry_and_style(&self, other: &Self) -> bool {
         self.pane_index == other.pane_index
             && self.dest == other.dest
@@ -251,6 +268,7 @@ impl PaneSnapshot {
             && self.y_flip == other.y_flip
     }
 
+    /// Returns true when the underlying source surface and frame sequence match.
     pub fn same_content(&self, other: &Self) -> bool {
         self.source_key == other.source_key && self.content_seq == other.content_seq
     }
@@ -259,18 +277,26 @@ impl PaneSnapshot {
 /// Last composited state preserved on a swapchain target image.
 #[derive(Clone, Debug, Default)]
 pub struct TargetHistory {
+    /// Pane snapshots drawn on the previous pass.
     pub panes: Vec<PaneSnapshot>,
+    /// Whether an overlay layer was composited on top.
     pub had_overlay: bool,
+    /// Image layout left behind after the previous pass.
     pub final_layout: u32,
 }
 
 /// Target-level parameters for [`plan_partial_composite`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartialCompositeInput {
+    /// Whether an overlay layer will be drawn this frame.
     pub has_overlay: bool,
+    /// Image layout held on entry to the pass.
     pub caller_layout: u32,
+    /// Image layout expected after the pass.
     pub final_layout: u32,
+    /// Image layout required to preserve previous contents.
     pub preserved_layout: u32,
+    /// Target image dimensions `(width, height)`.
     pub size: (u32, u32),
 }
 
@@ -283,7 +309,10 @@ pub enum PartialPlan {
     SkipPass,
     /// Preserve clean panes via a load pass with tight `dirty_area` (`[x, y, w, h]`),
     /// drawing only panes flagged `true` in `dirty_flags`.
-    Partial { dirty_area: [u32; 4] },
+    Partial {
+        /// Bounding rectangle `[x, y, width, height]` of dirty panes.
+        dirty_area: [u32; 4],
+    },
 }
 
 /// Returns whether pane at z-sorted index `pane_order_idx` must be sampled/drawn under `plan`.

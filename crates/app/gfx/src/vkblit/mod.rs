@@ -85,7 +85,9 @@ pub(super) struct PaneImage {
 
 /// Premultiplied RGBA8 UI overlay (Layout Studio / Overlay) composited over all panes.
 pub struct OverlayPixels {
+    /// Overlay width in pixels.
     pub width: u32,
+    /// Overlay height in pixels.
     pub height: u32,
     /// Premultiplied RGBA8 bytes (`width * height * 4`).
     pub rgba: Vec<u8>,
@@ -93,13 +95,21 @@ pub struct OverlayPixels {
 
 /// A pane to draw: where, its source UV crop, Z-order, clockwise 90° rotation, CAS flag, and frames with slot/sequence.
 pub struct BlitPane {
+    /// Destination pixel rectangle on the target image.
     pub dest: PaneRect,
+    /// Source UV sub-rectangle `[u0, v0, u1, v1]`.
     pub uv: [f32; 4],
+    /// Draw order (higher values draw on top).
     pub z: u8,
+    /// Clockwise 90-degree rotation (`0..=3`).
     pub rotation: u8,
+    /// Whether Contrast Adaptive Sharpening applies when upscaling.
     pub sharpen: bool,
+    /// Shared pixel-frame backing for CPU-staged panes, if present.
     pub frames: Option<Arc<PixelFrames>>,
+    /// Slot index and frame sequence to read from `frames`.
     pub take: Option<(usize, u32)>,
+    /// Zero-copy DMA-BUF receiver for this pane on Unix.
     #[cfg(unix)]
     pub dmabuf: Option<Arc<DmabufReceiver>>,
 }
@@ -114,12 +124,19 @@ struct OverlayStage {
 
 /// The device, its queue, double-buffered command slots, GPU shader compositor, and panes' images.
 pub struct Blitter {
+    /// Loaded Vulkan loader entry points.
     pub vk: Vk,
+    /// Vulkan instance handle.
     pub instance: usize,
+    /// Selected Vulkan physical device handle.
     pub phys: usize,
+    /// Logical Vulkan device handle.
     pub dev: usize,
+    /// Graphics/transfer/present Vulkan queue handle.
     pub queue: usize,
+    /// Queue family index of `queue`.
     pub family: u32,
+    /// Loaded device-level Vulkan dispatch table.
     pub fx: DeviceFns,
     pool: u64,
     cmds: [usize; FRAMES],

@@ -10,10 +10,14 @@ use super::{find_steam_root, steam_user_dirs};
 /// Maximum nesting depth for binary VDF maps (guards against malformed input).
 pub(crate) const MAX_VDF_DEPTH: usize = 32;
 
+/// A typed value inside a binary VDF map.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VdfValue {
+    /// Nested map of child entries (`0x00`).
     Map(Vec<VdfEntry>),
+    /// NUL-terminated UTF-8/lossy string (`0x01`).
     Str(String),
+    /// Little-endian 32-bit unsigned integer (`0x02`).
     U32(u32),
     /// Preserves less-common 4-byte binary VDF types (0x03 float, 0x04 ptr, 0x06 color).
     Raw4(u8, [u8; 4]),
@@ -21,29 +25,45 @@ pub enum VdfValue {
     Raw8(u8, [u8; 8]),
 }
 
+/// A single key/value entry inside a binary VDF map.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VdfEntry {
+    /// Entry key name.
     pub key: String,
+    /// Associated VDF value.
     pub value: VdfValue,
 }
 
 /// Error returned while parsing or updating binary `shortcuts.vdf`.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum VdfError {
+    /// Reached end of buffer before finishing the current field.
     #[error("unexpected end of binary VDF")]
     UnexpectedEnd,
+    /// Encountered a string without a terminating NUL byte.
     #[error("unterminated string in binary VDF")]
     UnterminatedString,
+    /// Nested map depth exceeded `MAX_VDF_DEPTH`.
     #[error("binary VDF nesting exceeds maximum depth")]
     MaxDepthExceeded,
+    /// Truncated 4-byte integer value for the named key.
     #[error("truncated u32 for key {0:?}")]
     TruncatedU32(String),
+    /// Truncated 4-byte raw value for the named key.
     #[error("truncated 4-byte value for key {0:?}")]
     Truncated4(String),
+    /// Truncated 8-byte raw value for the named key.
     #[error("truncated 8-byte value for key {0:?}")]
     Truncated8(String),
+    /// Encountered an unrecognized binary VDF type tag.
     #[error("unsupported binary VDF type 0x{kind:02x} for key {key:?}")]
-    UnsupportedType { kind: u8, key: String },
+    UnsupportedType {
+        /// Unrecognized type tag byte.
+        kind: u8,
+        /// Key associated with the unsupported value.
+        key: String,
+    },
+    /// Map ended without a `0x08` sentinel byte.
     #[error("unterminated binary VDF map (missing 0x08 sentinel)")]
     UnterminatedMap,
 }
@@ -59,6 +79,7 @@ fn read_cstr(data: &[u8], pos: &mut usize) -> Result<String, VdfError> {
     Ok(s)
 }
 
+/// Parses a binary VDF map starting at `pos` with nesting counter `depth`.
 pub fn parse_vdf_map(
     data: &[u8],
     pos: &mut usize,
@@ -106,6 +127,7 @@ pub fn parse_vdf_map(
     Err(VdfError::UnterminatedMap)
 }
 
+/// Serializes a slice of binary VDF entries into `out`, terminated with `0x08`.
 pub fn write_vdf_map(items: &[VdfEntry], out: &mut Vec<u8>) {
     for entry in items {
         match &entry.value {

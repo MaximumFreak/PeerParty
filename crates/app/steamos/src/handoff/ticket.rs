@@ -54,8 +54,11 @@ pub(super) fn default_true() -> bool {
 /// Physical DRM display connector targeted by a multi-display handoff.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectorTarget {
+    /// DRM connector name (e.g. `eDP-1`, `HDMI-A-1`).
     pub name: String,
+    /// Active display width in pixels.
     pub width: u32,
+    /// Active display height in pixels.
     pub height: u32,
 }
 
@@ -72,12 +75,19 @@ impl From<&DrmDisplayInfo> for ConnectorTarget {
 /// One-shot launch handoff ticket passed from SteamOS Gaming Mode into Desktop Mode.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandoffTicket {
+    /// Ticket schema version (must equal `TICKET_VERSION`).
     pub version: u32,
+    /// Creation timestamp as seconds since Unix epoch.
     pub created_unix: u64,
+    /// Ticket lifetime in seconds.
     pub ttl_secs: u64,
+    /// Display name of the session being handed off.
     pub game_name: String,
+    /// Command-line arguments forwarded to the resumed session.
     pub args: Vec<String>,
+    /// Physical DRM connectors to enable and extend.
     pub connectors: Vec<ConnectorTarget>,
+    /// Whether to switch back to Gaming Mode once the session exits.
     pub return_to_gaming_mode: bool,
     /// True for Steam-store / official-server titles (keeps Steam running for store checks
     /// and launches via `steam://rungameid/` for automatic Gamepad Action Set). False for
@@ -88,6 +98,7 @@ pub struct HandoffTicket {
 }
 
 impl HandoffTicket {
+    /// Builds a handoff ticket with `requires_steam_client` defaulting to `true`.
     #[cfg(test)]
     pub fn new(
         game_name: String,
@@ -98,6 +109,7 @@ impl HandoffTicket {
         Self::new_with_steam(game_name, args, connectors, now_unix, true)
     }
 
+    /// Builds a handoff ticket with an explicit `requires_steam_client` flag.
     pub fn new_with_steam(
         game_name: String,
         args: Vec<String>,
@@ -135,13 +147,18 @@ impl HandoffTicket {
 /// Non-Steam shortcut (`steam://rungameid/<id>`) with no arguments.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandoffExec {
+    /// Creation timestamp as seconds since Unix epoch.
     pub created_unix: u64,
+    /// Payload lifetime in seconds.
     pub ttl_secs: u64,
+    /// Command-line arguments to execute in the launched process.
     pub args: Vec<String>,
+    /// Optional path where the launched process records its PID for handoff monitoring.
     pub pid_file: Option<String>,
 }
 
 impl HandoffExec {
+    /// Returns true if `args` is non-empty and the payload has not expired at `now_unix`.
     pub fn is_valid_at(&self, now_unix: u64) -> bool {
         if self.args.is_empty() {
             return false;
