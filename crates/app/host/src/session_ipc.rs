@@ -213,7 +213,7 @@ fn handle_state(
     }
     let my_id = st.me_id.clone();
     let focused = i == focus;
-    let toasts = prefs.toasts;
+    let toasts = prefs.ui.toasts;
     let has_comp = compositor.is_some();
     let hint = overlay.open_hint(prefs, focus, has_comp);
     let inst = &mut instances[i];
@@ -313,7 +313,7 @@ fn handle_state(
                 "overlay: {key} isn't used in this game: {store}'s overlay is loaded and opens on it too"
             ),
         });
-        if prefs.toasts {
+        if prefs.ui.toasts {
             let hint = overlay.open_hint(prefs, focus, has_comp);
             overlay.panes[i].overlay.toast(
                 peerparty_rt::t!("toast.key_left", key = key, store = store),

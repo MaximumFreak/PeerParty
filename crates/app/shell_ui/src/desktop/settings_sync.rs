@@ -449,13 +449,16 @@ mod tests {
         let base = Settings {
             prefs: store::Prefs {
                 overlay: true,
-                toasts: true,
+                ui: store::UiPrefs {
+                    toasts: true,
+                    ..store::UiPrefs::default()
+                },
                 ..store::Prefs::default()
             },
             ..Settings::default()
         };
         let mut dirty_pre = base.clone();
-        dirty_pre.prefs.toasts = false;
+        dirty_pre.prefs.ui.toasts = false;
         let mut in_session = base.clone();
         in_session.prefs.overlay = false;
 
@@ -481,7 +484,7 @@ mod tests {
         let mtime = Some(std::time::SystemTime::UNIX_EPOCH);
         assert!(sync.sync_after_inprocess_session(&mut settings, in_session, mtime));
         // Both the pre-session dirty edit and the in-session edit are preserved for sync flush.
-        assert!(!settings.prefs.toasts);
+        assert!(!settings.prefs.ui.toasts);
         assert!(!settings.prefs.overlay);
         assert!(!sync.base.prefs.overlay);
         assert_eq!(sync.seen, mtime);

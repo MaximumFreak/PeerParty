@@ -33,7 +33,7 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
         };
         let (nav, _, _) = host.gather(1, pane_rect);
         assert!(
-            !nav.back,
+            !nav.act.back,
             "Esc on Monitor 0 must not dismiss Monitor 1's Compact Overlay"
         );
         assert!(
@@ -52,7 +52,7 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
         assert!(input::push_key_on(1, 0x1B, true));
         let (nav, _, _) = host.gather(1, pane_rect);
         assert!(
-            nav.back,
+            nav.act.back,
             "monitor-scoped Esc on Monitor 1 still navigates back"
         );
         assert!(!nav.close);
@@ -101,7 +101,7 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
             bottom: 1080,
         };
         let (nav, _, _) = host.gather(0, pane_rect);
-        assert!(!nav.back && !nav.close);
+        assert!(!nav.act.back && !nav.close);
         assert!(
             host.overlay.nav.esc_down.is_down()
                 && host.overlay.nav.close_keys_down.as_array() == &[true; 4]
@@ -110,7 +110,7 @@ fn compact_overlay_gather_isolates_esc_and_hotkeys_when_global_poll_disabled() {
         // Monitor-scoped local fallback keys still dismiss the Compact Overlay.
         input::push_local_key(0x1B, true);
         let (nav, _, _) = host.gather(0, pane_rect);
-        assert!(nav.back, "local-fallback Esc still navigates back");
+        assert!(nav.act.back, "local-fallback Esc still navigates back");
 
         input::push_local_key(0x10, true);
         input::push_local_key(VK_TAB, true);
@@ -476,14 +476,14 @@ fn sync_all_fps_caps_paces_each_copy_to_its_hosting_monitor_hz() {
 fn overlay_hint_toast_fires_once_per_monitor_and_respects_prefs() {
     let mut host = multi_monitor_session();
     // Toast pref off: does not fire or consume the one-shot flag.
-    host.prefs.get_mut().toasts = false;
+    host.prefs.get_mut().ui.toasts = false;
     host.maybe_show_overlay_hint_toast();
     assert!(!host.overlay.hint_shown);
     assert!(host.overlay.panes[0].overlay.toast_list().is_empty());
 
     // Multi-monitor (Pane 0 on M0, Panes 1 & 2 on M1): fires once on Pane 0 and once on
     // Pane 1, without duplicating onto sibling Pane 2 on the same monitor.
-    host.prefs.get_mut().toasts = true;
+    host.prefs.get_mut().ui.toasts = true;
     host.maybe_show_overlay_hint_toast();
     assert!(host.overlay.hint_shown);
     assert_eq!(host.overlay.panes[0].overlay.toast_list().len(), 1);

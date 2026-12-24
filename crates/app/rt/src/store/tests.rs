@@ -8,7 +8,7 @@ fn older_settings_count_as_set_up() {
     let new = Settings::parse(&serde_json::to_string(&Settings::default()).unwrap()).unwrap();
     assert_eq!(new.ui_version, UI_VERSION);
     assert!(!new.onboarded);
-    assert!(Settings::default().prefs.effects && Settings::default().prefs.language.is_empty());
+    assert!(Settings::default().prefs.ui.effects && Settings::default().prefs.language.is_empty());
 }
 
 /// A game's options another process saved (a session's Layout Studio) come into the

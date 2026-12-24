@@ -100,22 +100,22 @@ pub struct IdleTopBarOutput {
     pub open_room: bool,
 }
 
-/// Snapshot of launcher state needed to render the unified Idle-mode bottom hint bar.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "flat view snapshot of independent bottom-bar hint flags"
-)]
-pub struct IdleBottomBarState {
-    /// Whether controller navigation mode is active.
-    pub pad_mode: bool,
-    /// Active controller glyph style.
-    pub pad_style: Style,
-    /// Number of visible library entries.
-    pub visible_count: usize,
-    /// Whether a library scan is currently running.
-    pub scanning: bool,
-    /// Formatted app version string.
-    pub version_tag: String,
+/// Modal-visibility state for the unified Idle-mode bottom hint bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IdleBottomBarModals {
+    /// Whether the welcome modal is open.
+    pub welcome_open: bool,
+    /// Whether the Input Stage modal is open.
+    pub input_stage_open: bool,
+    /// Whether the update modal is open.
+    pub update_modal_open: bool,
+    /// Whether the app is restarting to install an update.
+    pub update_restarting: bool,
+}
+
+/// Focus and selection state for the unified Idle-mode bottom hint bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IdleBottomBarFocus {
     /// Whether a game is selected in the library.
     pub has_selected_game: bool,
     /// Whether the search box contains text.
@@ -128,18 +128,28 @@ pub struct IdleBottomBarState {
     pub can_open_osk: bool,
     /// Whether focus is on a hold-to-confirm destructive action.
     pub on_danger_confirm: bool,
+}
+
+/// Snapshot of launcher state needed to render the unified Idle-mode bottom hint bar.
+pub struct IdleBottomBarState {
+    /// Whether controller navigation mode is active.
+    pub pad_mode: bool,
+    /// Active controller glyph style.
+    pub pad_style: Style,
+    /// Number of visible library entries.
+    pub visible_count: usize,
+    /// Whether a library scan is currently running.
+    pub scanning: bool,
+    /// Formatted app version string.
+    pub version_tag: String,
+    /// Focus and selection flags.
+    pub focus: IdleBottomBarFocus,
     /// Whether pressing Start can launch the selected game.
     pub can_start_play: bool,
     /// Whether to show the page-scroll trigger hint.
     pub show_page_hint: bool,
-    /// Whether the welcome modal is open.
-    pub welcome_open: bool,
-    /// Whether the Input Stage modal is open.
-    pub input_stage_open: bool,
-    /// Whether the update modal is open.
-    pub update_modal_open: bool,
-    /// Whether the app is restarting to install an update.
-    pub update_restarting: bool,
+    /// Open modal flags.
+    pub modals: IdleBottomBarModals,
 }
 
 /// Global keyboard shortcuts resolved by [`ShellUi::handle_idle_shortcuts`].
@@ -757,26 +767,26 @@ impl<S> ShellUi<S> {
                 % ShellTab::IDLE.len()]
             .label();
             let mut hints: Vec<(Option<Glyph>, &str, &str)> = Vec::new();
-            if state.update_modal_open {
-                if !state.update_restarting {
+            if state.modals.update_modal_open {
+                if !state.modals.update_restarting {
                     hints.push((Some(Glyph::South), "", t!("hint.select")));
                     hints.push((Some(Glyph::East), "", t!("hint.back")));
                 }
-            } else if state.input_stage_open {
+            } else if state.modals.input_stage_open {
                 hints.push((Some(Glyph::South), "", t!("hint.select")));
                 hints.push((Some(Glyph::East), "", t!("hint.back")));
                 hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
-            } else if state.typing {
-                if state.can_open_osk {
+            } else if state.focus.typing {
+                if state.focus.can_open_osk {
                     hints.push((Some(Glyph::South), "", t!("hint.select")));
                 }
                 hints.push((Some(Glyph::East), "", t!("hint.back")));
-            } else if state.in_grid {
+            } else if state.focus.in_grid {
                 hints.push((Some(Glyph::South), "", t!("hint.play")));
-                if state.has_selected_game {
+                if state.focus.has_selected_game {
                     hints.push((Some(Glyph::West), "", t!("hint.options")));
                 }
-                if state.search_non_empty {
+                if state.focus.search_non_empty {
                     hints.push((Some(Glyph::East), "", t!("common.clear")));
                 }
                 hints.push((Some(Glyph::North), "", next));
@@ -790,7 +800,7 @@ impl<S> ShellUi<S> {
                 hints.push((
                     Some(Glyph::South),
                     "",
-                    if state.on_danger_confirm {
+                    if state.focus.on_danger_confirm {
                         t!("hint.hold_confirm")
                     } else {
                         t!("hint.select")
@@ -800,13 +810,13 @@ impl<S> ShellUi<S> {
                 if state.can_start_play {
                     hints.push((Some(Glyph::Start), "", t!("hint.play")));
                 }
-                if !state.welcome_open {
+                if !state.modals.welcome_open {
                     hints.push((Some(Glyph::North), "", next));
                 }
                 if self.tab == ShellTab::Settings {
                     hints.push((Some(Glyph::Lb), "", t!("hint.section")));
                 }
-                if !state.welcome_open {
+                if !state.modals.welcome_open {
                     hints.push((Some(Glyph::RStick), "", t!("hint.scroll")));
                 }
             }
@@ -817,7 +827,7 @@ impl<S> ShellUi<S> {
                 ShellTab::Library => {
                     hints.push((None, "Ctrl+F", t!("shell.hint_search")));
                     hints.push((None, "Ctrl+Tab", t!("shell.hint_switch_tab")));
-                    if state.has_selected_game {
+                    if state.focus.has_selected_game {
                         if ui.ctx().memory(|m| m.focused()).is_none() {
                             hints.push((None, "Enter", t!("hint.play")));
                         }

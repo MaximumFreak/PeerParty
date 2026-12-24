@@ -431,11 +431,11 @@ pub(in super::super) fn check_open(host: &mut SessionHost) {
                 }
                 continue;
             }
-            if home && !host.prefs.guide_tip_shown {
+            if home && !host.prefs.ui.guide_tip_shown {
                 host.overlay.panes[i].overlay.tip =
                     Some(peerparty_rt::t!("toast.gamebar_tip").into());
                 host.prefs.edit_if(|p| {
-                    p.guide_tip_shown = true;
+                    p.ui.guide_tip_shown = true;
                     true
                 });
                 host.save_prefs();
@@ -448,10 +448,10 @@ pub(in super::super) fn check_open(host: &mut SessionHost) {
         if host.overlay.panes[i].visible {
             continue;
         }
-        if home && !host.prefs.guide_tip_shown {
+        if home && !host.prefs.ui.guide_tip_shown {
             host.overlay.panes[i].overlay.tip = Some(peerparty_rt::t!("toast.gamebar_tip").into());
             host.prefs.edit_if(|p| {
-                p.guide_tip_shown = true;
+                p.ui.guide_tip_shown = true;
                 true
             });
             host.save_prefs();

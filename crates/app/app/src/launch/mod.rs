@@ -310,10 +310,10 @@ fn solo_session(
     Some(SplitScreen {
         instances: 1,
         stagger: StaggerMode::Fixed(0),
-        no_sync: game.split_no_sync,
+        no_sync: game.split.split_no_sync,
         fps: game.split_fps,
         render_scale: game.effective_split_render_scale(),
-        no_upscale: game.split_no_upscale,
+        no_upscale: game.split.split_no_upscale,
         ..SplitScreen::default()
     })
 }

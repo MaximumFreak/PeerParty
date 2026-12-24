@@ -262,14 +262,14 @@ impl DesktopState {
             }
             shared::HoldStep::Holding(haptic) => {
                 if let Some(h) = haptic
-                    && self.settings.prefs.haptics
+                    && self.settings.prefs.ui.haptics
                 {
                     self.nav.pads.pulse(h);
                 }
                 ctx.request_repaint_after(std::time::Duration::from_millis(16));
             }
             shared::HoldStep::Completed => {
-                if self.settings.prefs.haptics {
+                if self.settings.prefs.ui.haptics {
                     self.nav.pads.pulse(pad::Haptic::Launch);
                 }
                 if let Some(kind) = active_danger {
@@ -411,7 +411,7 @@ impl DesktopState {
     ) -> bool {
         if fire & pad::NORTH != 0 && !popup {
             self.open_view(cycle_view(self.views.current, false), true);
-            if self.settings.prefs.haptics {
+            if self.settings.prefs.ui.haptics {
                 self.nav.pads.pulse(pad::Haptic::Tick);
             }
             return true;
@@ -423,7 +423,7 @@ impl DesktopState {
         {
             self.lib.pre_search_selected = self.lib.selected.clone();
             self.lib.focus_search = true;
-            if self.settings.prefs.haptics {
+            if self.settings.prefs.ui.haptics {
                 self.nav.pads.pulse(pad::Haptic::Tick);
             }
             ctx.request_repaint();
@@ -437,7 +437,7 @@ impl DesktopState {
             && let Some(k) = self.lib.selected.clone()
         {
             self.nav.pad_gate.played(now);
-            if self.settings.prefs.haptics {
+            if self.settings.prefs.ui.haptics {
                 self.nav.pads.pulse(pad::Haptic::Launch);
             }
             self.play(&k);
@@ -453,7 +453,7 @@ impl DesktopState {
                         .position(|(c, _)| *c == self.lib.shown())
                         .unwrap_or(0);
                     let next_cat = cats[nav::step_index_wrap(i, cats.len(), bumper)].0;
-                    if next_cat != self.lib.shown() && self.settings.prefs.haptics {
+                    if next_cat != self.lib.shown() && self.settings.prefs.ui.haptics {
                         self.nav.pads.pulse(pad::Haptic::Tick);
                     }
                     self.lib.pick_category(next_cat);
@@ -461,7 +461,7 @@ impl DesktopState {
                 }
                 ShellTab::Settings => {
                     self.set_settings_tab(self.views.settings_tab.step(bumper), true);
-                    if self.settings.prefs.haptics {
+                    if self.settings.prefs.ui.haptics {
                         self.nav.pads.pulse(pad::Haptic::Tick);
                     }
                 }
@@ -688,7 +688,7 @@ impl DesktopState {
         fire: u32,
         key: &dyn Fn(&mut egui::RawInput, Key),
     ) {
-        if fire & nav::DIR_MASK != 0 && self.settings.prefs.haptics {
+        if fire & nav::DIR_MASK != 0 && self.settings.prefs.ui.haptics {
             self.nav.nav_prev_focus = self.ctx.memory(|m| m.focused());
             self.nav.nav_haptic_armed = true;
         }
@@ -740,7 +740,7 @@ impl DesktopState {
             let next_key = self.lib.entry_key(visible[n]).to_string();
             if self.lib.selected.as_deref() != Some(next_key.as_str())
                 && self.nav.pad_mode
-                && self.settings.prefs.haptics
+                && self.settings.prefs.ui.haptics
             {
                 self.nav.pads.pulse(pad::Haptic::Tick);
             }
@@ -752,7 +752,7 @@ impl DesktopState {
                 Some(k) => {
                     let k = k.clone();
                     self.nav.pad_gate.played(Instant::now());
-                    if self.nav.pad_mode && self.settings.prefs.haptics {
+                    if self.nav.pad_mode && self.settings.prefs.ui.haptics {
                         self.nav.pads.pulse(pad::Haptic::Launch);
                     }
                     self.play(&k);

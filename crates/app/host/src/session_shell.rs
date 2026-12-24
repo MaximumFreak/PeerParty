@@ -433,7 +433,7 @@ pub(super) fn open_shell_launching(host: &mut SessionHost) {
     host.shell.ui.open_launching(
         slots,
         host.perf.studio_sync(),
-        host.prefs.effects,
+        host.prefs.ui.effects,
         (mon0.width, mon0.height),
         dpi_scale,
         host.prefs.overlay_scale,
@@ -557,7 +557,7 @@ pub(super) fn open_shell_on(
     host.shell.invoker = invoker;
     let cursor_rel = current_cursor_rel_to(target_mon, mon_bounds);
     let init_pad = host.shell_pad(target_mon).buttons;
-    let animations = host.prefs.effects;
+    let animations = host.prefs.ui.effects;
     let dpi_scale = ShellState::dpi_scale(host.compositor.as_ref(), target_mon, mon_bounds);
     let show_pointer = !from_guide && !is_couch_session() && !why.ends_with(" held");
     host.shell.ui.open(

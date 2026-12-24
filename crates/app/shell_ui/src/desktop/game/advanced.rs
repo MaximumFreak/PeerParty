@@ -266,29 +266,29 @@ fn advanced_split(ui: &mut egui::Ui, o: &mut GameOptions) {
     ui.add_space(6.0);
     if split_toggle_row(
         ui,
-        !o.split_no_upscale,
+        !o.split.split_no_upscale,
         t!("game.adv_upscale"),
         t!("game.adv_upscale_sub"),
     ) {
-        o.split_no_upscale = !o.split_no_upscale;
+        o.split.split_no_upscale = !o.split.split_no_upscale;
     }
     ui.add_space(6.0);
     if split_toggle_row(
         ui,
-        !o.split_no_vram_budget,
+        !o.split.split_no_vram_budget,
         t!("game.adv_vram_budget"),
         t!("game.adv_vram_budget_sub"),
     ) {
-        o.split_no_vram_budget = !o.split_no_vram_budget;
+        o.split.split_no_vram_budget = !o.split.split_no_vram_budget;
     }
     ui.add_space(6.0);
     if split_toggle_row(
         ui,
-        !o.split_no_cpu_balance,
+        !o.split.split_no_cpu_balance,
         t!("game.adv_cpu_balance"),
         t!("game.adv_cpu_balance_sub"),
     ) {
-        o.split_no_cpu_balance = !o.split_no_cpu_balance;
+        o.split.split_no_cpu_balance = !o.split.split_no_cpu_balance;
     }
     ui.add_space(6.0);
     advanced_split_stagger_and_compositor(ui, o);
@@ -310,12 +310,12 @@ fn split_toggle_row(ui: &mut egui::Ui, mut on: bool, label: &str, sub: &str) -> 
 fn advanced_split_sync_and_fps(ui: &mut egui::Ui, o: &mut GameOptions) {
     if split_toggle_row(
         ui,
-        !o.split_no_sync,
+        !o.split.split_no_sync,
         t!("game.adv_sync"),
         t!("game.adv_sync_sub"),
     ) {
-        o.split_no_sync = !o.split_no_sync;
-        if o.split_no_sync && o.split_fps.sync_divisor() > 1 {
+        o.split.split_no_sync = !o.split.split_no_sync;
+        if o.split.split_no_sync && o.split_fps.sync_divisor() > 1 {
             o.split_fps = peerparty_rt::launch_types::FpsCap::Display;
         }
     }
@@ -350,7 +350,7 @@ fn advanced_split_sync_and_fps(ui: &mut egui::Ui, o: &mut GameOptions) {
     if widgets::stepper(ui, "split-fps", &fps_labels, &mut fi, ui.available_width()).changed() {
         o.split_fps = fps_vals[fi];
         if o.split_fps.sync_divisor() > 1 {
-            o.split_no_sync = false;
+            o.split.split_no_sync = false;
         }
     }
     ui.add(
@@ -568,12 +568,12 @@ pub(super) fn advanced_changed(o: &GameOptions) -> bool {
         || !o.args.trim().is_empty()
         || !o.compositor.is_empty()
         || !o.split_stagger.is_empty()
-        || o.split_no_sync
+        || o.split.split_no_sync
         || o.effective_split_render_scale() != GameOptions::default().effective_split_render_scale()
-        || o.split_no_upscale
+        || o.split.split_no_upscale
         || o.split_fps != peerparty_rt::launch_types::FpsCap::Display
-        || o.split_no_vram_budget
-        || o.split_no_cpu_balance
+        || o.split.split_no_vram_budget
+        || o.split.split_no_cpu_balance
         || o.solo_compositor
 }
 

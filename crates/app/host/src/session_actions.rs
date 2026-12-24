@@ -113,10 +113,10 @@ impl PerfState {
             }
             ShellAction::SetPerfHudGraph(on) => {
                 prefs.edit_if(|p| {
-                    if p.perf_hud_graph == on {
+                    if p.ui.perf_hud_graph == on {
                         false
                     } else {
-                        p.perf_hud_graph = on;
+                        p.ui.perf_hud_graph = on;
                         true
                     }
                 });
@@ -272,7 +272,7 @@ impl PerfState {
         self.vram_budget_saved.set(on);
         let key = prefs.key.clone();
         peerparty_rt::store::Settings::update(|s| {
-            s.games.entry(key).or_default().split_no_vram_budget = !on;
+            s.games.entry(key).or_default().split.split_no_vram_budget = !on;
         });
         cur.send(&HostMsg::Note {
             text: format!(
@@ -297,7 +297,7 @@ impl PerfState {
         self.cpu_balance_live.set(on);
         let key = prefs.key.clone();
         peerparty_rt::store::Settings::update(|s| {
-            s.games.entry(key).or_default().split_no_cpu_balance = !on;
+            s.games.entry(key).or_default().split.split_no_cpu_balance = !on;
         });
         let count = perf::apply_cpu_balance_live(instances, on);
         cur.send(&HostMsg::Note {
@@ -448,12 +448,12 @@ impl PerfState {
         let cpu_on = *self.cpu_balance_live;
         peerparty_rt::store::Settings::update(|s| {
             let g = s.games.entry(key).or_default();
-            g.split_no_sync = !sync_on;
+            g.split.split_no_sync = !sync_on;
             g.split_fps = fps;
             g.split_render_scale = scale;
-            g.split_no_upscale = !upscale;
-            g.split_no_vram_budget = !vram_on;
-            g.split_no_cpu_balance = !cpu_on;
+            g.split.split_no_upscale = !upscale;
+            g.split.split_no_vram_budget = !vram_on;
+            g.split.split_no_cpu_balance = !cpu_on;
         });
         let scale_lbl = if scale == peerparty_protocol::session::RENDER_SCALE_AUTO {
             "Auto".to_string()
@@ -747,7 +747,7 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
             }
             host.reconcile_pane_overlay_monitors();
             host.update_capture();
-            if host.prefs.toasts {
+            if host.prefs.ui.toasts {
                 for i in affected {
                     host.overlay.panes[i]
                         .overlay

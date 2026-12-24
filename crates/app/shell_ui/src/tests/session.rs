@@ -499,18 +499,14 @@ fn idle_top_and_bottom_bars_render_cleanly_in_desktop_and_pad_modes() {
                 visible_count: 12,
                 scanning: false,
                 version_tag: "v1.0.0".into(),
-                has_selected_game: true,
-                search_non_empty: false,
-                in_grid: true,
-                typing: false,
-                can_open_osk: false,
-                on_danger_confirm: false,
+                focus: crate::IdleBottomBarFocus {
+                    has_selected_game: true,
+                    in_grid: true,
+                    ..Default::default()
+                },
                 can_start_play: false,
                 show_page_hint: true,
-                welcome_open: false,
-                input_stage_open: false,
-                update_modal_open: false,
-                update_restarting: false,
+                modals: crate::IdleBottomBarModals::default(),
             },
         );
         pad_hints = shell.draw_idle_bottom_bar(
@@ -521,18 +517,15 @@ fn idle_top_and_bottom_bars_render_cleanly_in_desktop_and_pad_modes() {
                 visible_count: 12,
                 scanning: false,
                 version_tag: "v1.0.0".into(),
-                has_selected_game: true,
-                search_non_empty: true,
-                in_grid: true,
-                typing: false,
-                can_open_osk: false,
-                on_danger_confirm: false,
+                focus: crate::IdleBottomBarFocus {
+                    has_selected_game: true,
+                    search_non_empty: true,
+                    in_grid: true,
+                    ..Default::default()
+                },
                 can_start_play: false,
                 show_page_hint: true,
-                welcome_open: false,
-                input_stage_open: false,
-                update_modal_open: false,
-                update_restarting: false,
+                modals: crate::IdleBottomBarModals::default(),
             },
         );
     })

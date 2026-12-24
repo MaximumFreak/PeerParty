@@ -374,7 +374,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), ShellError> {
     peerparty_host::desktop_dpi_aware();
     let settings = Settings::load();
     peerparty_rt::i18n::set(&settings.prefs.language);
-    theme::set_effects(settings.prefs.effects);
+    theme::set_effects(settings.prefs.ui.effects);
 
     let state = Arc::new(ShellState::default());
     let couch = want_couch_fullscreen();

@@ -298,7 +298,7 @@ impl Overlay {
         } else if self.invite_mode() {
             Row::action(name, detail, Action::Invite(i), t!("overlay.invite"))
                 .third(details.0, details.1)
-        } else if p.with_me && st.voice_in_use {
+        } else if p.with_me && st.voice.in_use {
             Row::action(
                 name,
                 detail,
@@ -372,12 +372,12 @@ impl Overlay {
                 .icon(Icon::Shield, Tone::Warn),
             );
         }
-        if st.voice_in_use {
+        if st.voice.in_use {
             rows.push(
                 Row::toggle(
                     t!("overlay.mic"),
                     t!("overlay.mic_detail"),
-                    st.mic_on,
+                    st.voice.mic_on,
                     Action::ToggleMic,
                 )
                 .icon(Icon::Mic, Tone::Plain),

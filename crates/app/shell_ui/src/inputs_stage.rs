@@ -221,7 +221,7 @@ impl ShellUi {
                 self.inputs_tab.pad_target_pane = None;
             }
             if drag.is_active() {
-                if self.animations {
+                if self.feedback.animations {
                     let alpha = 1.0 - (-dt_s * 24.0).exp();
                     drag.ghost_pos = pos2(
                         drag.ghost_pos.x + (pointer.cursor.x - drag.ghost_pos.x) * alpha,
@@ -277,7 +277,7 @@ impl ShellUi {
                         t!("shell.inputs_toast_unassigned", dev = label, n = src + 1),
                         ACCENT_HI,
                     );
-                } else if self.animations {
+                } else if self.feedback.animations {
                     // Sidebar drag missed all panes -> smooth snap-back to origin.
                     self.inputs_tab.snap_backs.push(SnapBack {
                         device: finished.device,

@@ -656,7 +656,7 @@ pub(crate) fn frame_compositor_toasts_pre(host: &mut SessionHost, scale: f32, ti
         peerparty_rt::launch_types::FpsCap::Fixed(n) => n,
         _ => 0,
     };
-    let show_graph = host.prefs.perf_hud_graph;
+    let show_graph = host.prefs.ui.perf_hud_graph;
     for (mon, mon_b) in monitors.iter().enumerate() {
         let Some(use_gpu_egui) = host
             .compositor

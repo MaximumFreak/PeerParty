@@ -259,13 +259,25 @@ pub fn initial_session_monitors(monitor: Option<u32>) -> Vec<MonitorBounds> {
     ordered
 }
 
+/// Performance and quality settings for a split-screen session.
+pub struct SessionPerf {
+    /// Whether VSync frame pacing is enabled.
+    pub sync: bool,
+    /// Virtual render resolution scale percentage (`50..=100`, or `RENDER_SCALE_AUTO`).
+    pub render_scale: u8,
+    /// Whether CAS sharpening is enabled when upscaling panes.
+    pub upscale: bool,
+    /// Target frame-rate cap for the session.
+    pub fps: peerparty_rt::launch_types::FpsCap,
+    /// Whether VRAM budgeting is enabled at launch.
+    pub vram_budget: bool,
+    /// Whether automatic CPU core balancing is enabled at launch.
+    pub cpu_balance: bool,
+}
+
 /// How a split-screen session's window looks: its layout, where it opens (the bounds
 /// `initial_session_monitors` gave the copies' panes), whether the copies' frames come
 /// as pixels (`ring::pixel_frames`), KBM lockout, launch staggering, and total copy count.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "orthogonal split-screen launch configuration flags"
-)]
 pub struct SessionLook {
     /// Initial split-screen layout preset.
     pub layout: LayoutPreset,
@@ -281,18 +293,8 @@ pub struct SessionLook {
     pub no_kbm: bool,
     /// Launch staggering policy for additional copies.
     pub stagger: StaggerMode,
-    /// Whether VSync frame pacing is enabled.
-    pub sync: bool,
-    /// Virtual render resolution scale percentage (`50..=100`, or `RENDER_SCALE_AUTO`).
-    pub render_scale: u8,
-    /// Whether CAS sharpening is enabled when upscaling panes.
-    pub upscale: bool,
-    /// Target frame-rate cap for the session.
-    pub fps: peerparty_rt::launch_types::FpsCap,
-    /// Whether VRAM budgeting is enabled at launch.
-    pub vram_budget: bool,
-    /// Whether automatic CPU core balancing is enabled at launch.
-    pub cpu_balance: bool,
+    /// Frame pacing, upscaling, FPS cap, and resource-balancing options.
+    pub perf: SessionPerf,
     /// Total planned number of game copies in the session.
     pub total_count: usize,
     /// Configured input mode for every planned slot `0..total_count` so pre-seating and
@@ -355,9 +357,9 @@ pub fn run_session(
     };
     let mut compositor = CompositorWindow::open_multi(look.layout, monitors, total, &title, exe);
     compositor.set_dwm_mode(look.dwm);
-    compositor.set_quality(look.render_scale, look.upscale);
-    compositor.set_sync_interval(if look.sync {
-        look.fps.sync_divisor()
+    compositor.set_quality(look.perf.render_scale, look.perf.upscale);
+    compositor.set_sync_interval(if look.perf.sync {
+        look.perf.fps.sync_divisor()
     } else {
         0
     });
@@ -370,12 +372,12 @@ pub fn run_session(
     host.set_single_copy(cfg!(windows) && total == 1);
     host.input.routing.kbm_player.resize(total, false);
     host.lifecycle.pixels = look.pixels;
-    host.perf.sync_frames.set(look.sync);
-    host.perf.fps_cap.set(look.fps);
-    host.perf.vram_budget_at_launch.set(look.vram_budget);
-    host.perf.vram_budget_saved.set(look.vram_budget);
-    host.perf.cpu_balance_at_launch.set(look.cpu_balance);
-    host.perf.cpu_balance_live.set(look.cpu_balance);
+    host.perf.sync_frames.set(look.perf.sync);
+    host.perf.fps_cap.set(look.perf.fps);
+    host.perf.vram_budget_at_launch.set(look.perf.vram_budget);
+    host.perf.vram_budget_saved.set(look.perf.vram_budget);
+    host.perf.cpu_balance_at_launch.set(look.perf.cpu_balance);
+    host.perf.cpu_balance_live.set(look.perf.cpu_balance);
     host.lifecycle.stagger.mode = look.stagger;
     if let Some(sp) = spawner {
         let start = host.instances.len() as u32;

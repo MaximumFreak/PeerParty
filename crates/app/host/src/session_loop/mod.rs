@@ -499,7 +499,7 @@ impl SessionHost {
             if let Some((title, detail)) = self
                 .perf
                 .cycle_hud_mode(&mut self.prefs, &self.instances[focus_idx])
-                && self.prefs.toasts
+                && self.prefs.ui.toasts
             {
                 self.overlay.panes[focus_idx].overlay.toast(title, detail);
             }
@@ -621,7 +621,7 @@ impl SessionHost {
             {
                 c.activate_pane(i, &self.instances);
             }
-            if keyed == Some(i) && self.prefs.toasts {
+            if keyed == Some(i) && self.prefs.ui.toasts {
                 self.overlay.panes[i].overlay.toast(
                     peerparty_rt::t!("toast.kbm_here", n = i + 1),
                     peerparty_rt::t!("toast.kbm_here_detail"),
@@ -696,7 +696,7 @@ impl SessionHost {
             let audio = self.audio.get_mut();
             audio.refresh();
             if let Some(msg) = platform::take_audio_fallback_toast(audio)
-                && self.prefs.toasts
+                && self.prefs.ui.toasts
                 && let Some(p) = self.overlay.panes.get_mut(*self.focus)
             {
                 p.overlay.toast(msg, String::new());

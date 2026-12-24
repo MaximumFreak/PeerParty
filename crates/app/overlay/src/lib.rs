@@ -85,13 +85,9 @@ fn tab_icon(p: &Page) -> Icon {
     }
 }
 
-/// One frame's navigation, as edges (pressed this frame).
+/// Directional navigation edges pressed this frame.
 #[derive(Default, Clone, Copy, Debug)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "per-frame edge-triggered directional and action inputs"
-)]
-pub struct Nav {
+pub struct NavDir {
     /// Move selection up.
     pub up: bool,
     /// Move selection down.
@@ -100,6 +96,18 @@ pub struct Nav {
     pub left: bool,
     /// Adjust selected setting right or step next.
     pub right: bool,
+}
+
+impl NavDir {
+    /// Returns `true` if any directional edge fired this frame.
+    pub fn any(&self) -> bool {
+        self.up || self.down || self.left || self.right
+    }
+}
+
+/// Face-button action edges pressed this frame.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct NavAct {
     /// South (A / Cross, Enter, Space): the row's main action.
     pub select: bool,
     /// West (X / Square, Delete, X): the row's secondary action.
@@ -108,6 +116,22 @@ pub struct Nav {
     pub third: bool,
     /// East (B / Circle, Escape): go back or close.
     pub back: bool,
+}
+
+impl NavAct {
+    /// Returns `true` if any action edge fired this frame.
+    pub fn any(&self) -> bool {
+        self.select || self.second || self.third || self.back
+    }
+}
+
+/// One frame's navigation, as edges (pressed this frame).
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Nav {
+    /// Directional movement / value-adjust edges.
+    pub dir: NavDir,
+    /// Face-button action edges.
+    pub act: NavAct,
     /// Switch to the previous tab.
     pub prev_tab: bool,
     /// Switch to the next tab.
@@ -119,17 +143,7 @@ pub struct Nav {
 impl Nav {
     /// Returns `true` if any navigation edge fired this frame.
     pub fn any(&self) -> bool {
-        self.up
-            || self.down
-            || self.left
-            || self.right
-            || self.select
-            || self.second
-            || self.third
-            || self.back
-            || self.prev_tab
-            || self.next_tab
-            || self.close
+        self.dir.any() || self.act.any() || self.prev_tab || self.next_tab || self.close
     }
 }
 

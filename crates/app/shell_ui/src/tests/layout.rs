@@ -57,16 +57,16 @@ fn open_launching_warmup_passes_produce_deltas_and_final_layer() {
 fn tracked_modifier_keys_drive_current_modifiers_for_shift_tab_close() {
     let mut shell = ShellUi::new(true);
     assert!(!shell.current_modifiers().shift);
-    shell.input.shift_down = true;
+    shell.input.mods.shift_down = true;
     assert!(
         shell.current_modifiers().shift,
         "tracked Shift state must be visible to Shift+Tab close even when OS key_down is false"
     );
-    shell.input.ctrl_down = true;
+    shell.input.mods.ctrl_down = true;
     assert!(shell.current_modifiers().ctrl);
-    shell.input.alt_down = true;
+    shell.input.mods.alt_down = true;
     assert!(shell.current_modifiers().alt);
-    shell.input.shift_down = false;
+    shell.input.mods.shift_down = false;
     assert!(!shell.current_modifiers().shift);
 }
 
@@ -297,7 +297,9 @@ fn off_monitor_modifiers_and_tab_do_not_leak_into_shell_ui() {
         0,
         true,
     );
-    assert!(!shell.input.shift_down && !shell.input.ctrl_down && !shell.input.alt_down);
+    assert!(
+        !shell.input.mods.shift_down && !shell.input.mods.ctrl_down && !shell.input.mods.alt_down
+    );
     assert!(
         shell.input.tab_armed,
         "Monitor 0 Tab must not disarm Monitor 1 ShellUi"
@@ -347,7 +349,7 @@ fn off_monitor_modifiers_and_tab_do_not_leak_into_shell_ui() {
         td.clear();
     }
     assert!(
-        !shell.input.alt_down,
+        !shell.input.mods.alt_down,
         "Monitor 0 Alt must not flip ShellUi alt_down during tick"
     );
 
@@ -370,7 +372,7 @@ fn off_monitor_modifiers_and_tab_do_not_leak_into_shell_ui() {
         td.clear();
     }
     assert!(
-        shell.input.alt_down,
+        shell.input.mods.alt_down,
         "Monitor 1 Alt must toggle ShellUi alt_down"
     );
     assert!(shell.current_modifiers().alt);
@@ -417,8 +419,8 @@ fn shift_from_os_self_heals_while_hook_shift_persists() {
         true,
     );
     // Simulate Shift held when Shift+Tab opened the shell, whose OS release was missed.
-    shell.input.shift_down = true;
-    shell.input.shift_from_os = true;
+    shell.input.mods.shift_down = true;
+    shell.input.mods.shift_from_os = true;
     shell.mark_dirty();
     let (_, layer, _) = shell.tick(
         (1920, 1080),
@@ -438,13 +440,13 @@ fn shift_from_os_self_heals_while_hook_shift_persists() {
     }
     if input::allow_global_key_poll() && !peerparty_display::desktop::key_down(0x10) {
         assert!(
-            !shell.input.shift_down && !shell.input.shift_from_os,
+            !shell.input.mods.shift_down && !shell.input.mods.shift_from_os,
             "OS-seeded shift_down must self-heal once OS Shift is up"
         );
     }
     // Shift pressed via hook while ShellUi is open (`shift_from_os == false`) must persist.
-    shell.input.shift_down = true;
-    shell.input.shift_from_os = false;
+    shell.input.mods.shift_down = true;
+    shell.input.mods.shift_from_os = false;
     shell.mark_dirty();
     let (_, layer, _) = shell.tick(
         (1920, 1080),
@@ -463,7 +465,7 @@ fn shift_from_os_self_heals_while_hook_shift_persists() {
         td.clear();
     }
     assert!(
-        shell.input.shift_down,
+        shell.input.mods.shift_down,
         "hook-tracked shift_down must persist for Shift+Tab close"
     );
 }
@@ -552,8 +554,8 @@ fn wheel_scroll_stays_vertical_after_reopen_and_arms_fast_anim() {
         true,
     );
     // Even with Shift held (e.g. immediately after Shift+Tab), wheel must scroll vertically.
-    shell.input.shift_down = true;
-    shell.input.shift_from_os = false;
+    shell.input.mods.shift_down = true;
+    shell.input.mods.shift_from_os = false;
     #[cfg(windows)]
     input::push_local(input::Input::Wheel(-1.0));
     #[cfg(unix)]

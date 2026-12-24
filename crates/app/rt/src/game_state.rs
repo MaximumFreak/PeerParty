@@ -36,12 +36,17 @@ pub fn layer_off_effect(layer: &str) -> Option<&'static str> {
         .and_then(|l| crate::i18n::tr_key(&format!("off.{}", l.id)))
 }
 
+/// In-game voice chat state reported by the hook.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VoiceState {
+    /// A voice chat is on in the game.
+    pub in_use: bool,
+    /// Whether the local player's microphone is enabled.
+    pub mic_on: bool,
+}
+
 /// The game's side, from the hook's `state` messages.
 #[derive(Default, Clone, Debug, PartialEq)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "orthogonal hook-reported game/network capability flags"
-)]
 pub struct GameState {
     /// Local player's display name.
     pub me: String,
@@ -57,10 +62,8 @@ pub struct GameState {
     pub me_stand_in: String,
     /// True when started in Official Servers mode (PeerParty's SDK networking is off).
     pub official_servers: bool,
-    /// A voice chat is on in the game.
-    pub voice_in_use: bool,
-    /// Whether the local player's microphone is enabled.
-    pub mic_on: bool,
+    /// In-game voice chat status and local microphone toggle.
+    pub voice: VoiceState,
     /// Other players and dedicated servers visible to this copy.
     pub peers: Vec<Peer>,
     /// Current lobby or room metadata, if joined.
@@ -461,16 +464,18 @@ impl GameState {
                     muted: p.get("muted").and_then(Value::as_bool).unwrap_or(false),
                 })
                 .collect(),
-            voice_in_use: v
-                .get("voice")
-                .and_then(|x| x.get("in_use"))
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
-            mic_on: v
-                .get("voice")
-                .and_then(|x| x.get("mic"))
-                .and_then(Value::as_bool)
-                .unwrap_or(true),
+            voice: VoiceState {
+                in_use: v
+                    .get("voice")
+                    .and_then(|x| x.get("in_use"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false),
+                mic_on: v
+                    .get("voice")
+                    .and_then(|x| x.get("mic"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+            },
             lobby: v.get("lobby").filter(|l| l.is_object()).map(|l| LobbyInfo {
                 id: s(l, "id"),
                 kind: s(l, "kind"),

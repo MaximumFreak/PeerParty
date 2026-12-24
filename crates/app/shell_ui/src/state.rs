@@ -163,12 +163,9 @@ pub(crate) struct PointerState {
     pub(crate) pad_pointer_anchor: Option<Pos2>,
 }
 
-/// Keyboard modifier tracking, controller navigation repeat, and focus haptics.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "orthogonal modifier/edge latches for shell input"
-)]
-pub(crate) struct InputState {
+/// Tracked keyboard modifier state and OS-seeding flags for shell input.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ModifierState {
     pub(crate) shift_down: bool,
     pub(crate) ctrl_down: bool,
     pub(crate) alt_down: bool,
@@ -177,6 +174,11 @@ pub(crate) struct InputState {
     /// the low-level keyboard hook took over.
     pub(crate) shift_from_os: bool,
     pub(crate) ctrl_from_os: bool,
+}
+
+/// Keyboard modifier tracking, controller navigation repeat, and focus haptics.
+pub(crate) struct InputState {
+    pub(crate) mods: ModifierState,
     pub(crate) tab_armed: bool,
     pub(crate) esc_prev: peerparty_ui_kit::shared::EdgeLatch,
     pub(crate) pad_prev: u32,

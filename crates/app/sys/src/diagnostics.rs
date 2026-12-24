@@ -91,20 +91,21 @@ impl RunDiagnosis {
 }
 
 #[derive(Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "independent diagnostic regex match indicators"
-)]
+struct NetworkSignals {
+    photon_timeout: bool,
+    firewall_blocked: bool,
+    lan_unreachable: bool,
+    lan_dial_timeouts: usize,
+}
+
+#[derive(Default)]
 struct LogSignals {
     sdks: Vec<String>,
     anticheat: bool,
     hook_blocked: bool,
     hook_panic: bool,
     game_crash: bool,
-    photon_timeout: bool,
-    firewall_blocked: bool,
-    lan_unreachable: bool,
-    lan_dial_timeouts: usize,
+    net: NetworkSignals,
     sdk_unanswered: bool,
     gap_lines: usize,
     child_handoff: bool,
@@ -293,18 +294,18 @@ fn parse_log_text(text: &str, acc: &mut LogSignals) {
             || line.contains("photon: no Photon server for a wss:// connection")
             || (line.contains("photon: Fusion") && line.contains("timed out"))
         {
-            acc.photon_timeout = true;
+            acc.net.photon_timeout = true;
         }
         if line.contains("firewall: Windows Firewall is blocking")
             || line.contains("Winsock's connect is patched by ")
         {
-            acc.firewall_blocked = true;
+            acc.net.firewall_blocked = true;
         }
         if line.contains("lan: ") && line.contains("couldn't be reached") {
-            acc.lan_unreachable = true;
+            acc.net.lan_unreachable = true;
         }
         if line.contains("lan dial ") && line.contains(" failed: ") && line.contains("timed out") {
-            acc.lan_dial_timeouts += 1;
+            acc.net.lan_dial_timeouts += 1;
         }
         if line.contains("peerparty didn't answer ") && line.contains(" kind(s) of call this run:")
         {
@@ -376,12 +377,12 @@ pub fn analyze_logs(
         Some(IssueKind::GameCrash)
     } else if paths.is_empty() && quick_nonzero {
         Some(IssueKind::HookNotLoaded)
-    } else if sig.photon_timeout {
+    } else if sig.net.photon_timeout {
         Some(IssueKind::PhotonTimeout)
-    } else if sig.firewall_blocked {
+    } else if sig.net.firewall_blocked {
         Some(IssueKind::FirewallBlocked)
-    } else if sig.lan_unreachable
-        || (sig.lan_dial_timeouts >= 3
+    } else if sig.net.lan_unreachable
+        || (sig.net.lan_dial_timeouts >= 3
             && (run_duration < Duration::from_secs(180) || nonzero_unclosed))
     {
         Some(IssueKind::NetworkUnreachable)

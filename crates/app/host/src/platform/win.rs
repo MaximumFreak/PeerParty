@@ -729,7 +729,7 @@ pub(crate) fn frame_perf_hud(host: &mut SessionHost) {
     host.perf.platform_hud.hud_gen = Some(snap_gen);
     let scale = host.prefs.overlay_scale;
     let time = host.lifecycle.started.elapsed().as_secs_f64();
-    let show_graph = host.prefs.perf_hud_graph;
+    let show_graph = host.prefs.ui.perf_hud_graph;
     let sync = host.studio_sync();
     let global_cap = match *host.perf.fps_cap {
         peerparty_rt::launch_types::FpsCap::Fixed(n) => n,

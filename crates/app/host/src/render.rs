@@ -2,7 +2,7 @@ pub use peerparty_gfx::render::*;
 
 #[cfg(test)]
 mod tests {
-    use super::super::ui::{self, GameState, Nav, Overlay, Page};
+    use super::super::ui::{self, GameState, Nav, NavAct, NavDir, Overlay, Page};
     use super::*;
     use eframe::egui::{self, Pos2};
     use peerparty_rt::store::Prefs;
@@ -57,7 +57,10 @@ mod tests {
         let (mut prefs, mut prefs2) = (Prefs::default(), Prefs::default());
         let screen = egui::vec2(w as f32 / ppp, h as f32 / ppp);
         let down = Nav {
-            down: true,
+            dir: NavDir {
+                down: true,
+                ..NavDir::default()
+            },
             ..Nav::default()
         };
         let mut steps = vec![Step::Nav(Nav::default()), Step::Nav(Nav::default())];
@@ -89,16 +92,25 @@ mod tests {
         // The controller-button pictures, round and back.
         for _ in 0..4 {
             steps.push(Step::Nav(Nav {
-                right: true,
+                dir: NavDir {
+                    right: true,
+                    ..NavDir::default()
+                },
                 ..Nav::default()
             }));
         }
         steps.push(Step::Nav(Nav {
-            up: true,
+            dir: NavDir {
+                up: true,
+                ..NavDir::default()
+            },
             ..Nav::default()
         }));
         steps.push(Step::Nav(Nav {
-            select: true,
+            act: NavAct {
+                select: true,
+                ..NavAct::default()
+            },
             ..Nav::default()
         }));
         let mut cursor: Option<egui::Pos2> = None;

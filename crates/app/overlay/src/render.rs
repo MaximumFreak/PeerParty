@@ -117,21 +117,21 @@ impl Overlay {
             .sel_moved
             .is_some_and(|t| now.saturating_duration_since(t) < MOVED_HOLD)
         {
-            nav.select = false;
-            nav.second = false;
-            nav.third = false;
+            nav.act.select = false;
+            nav.act.second = false;
+            nav.act.third = false;
         }
         // Left / right change the selected row's value when it has one, and switch pages
         // otherwise.
-        if nav.left || nav.right {
+        if nav.dir.left || nav.dir.right {
             let changes = rows
                 .get(self.sel)
                 .is_some_and(|r| r.selectable && r.change.is_some());
             if !changes {
-                nav.prev_tab |= nav.left;
-                nav.next_tab |= nav.right;
-                nav.left = false;
-                nav.right = false;
+                nav.prev_tab |= nav.dir.left;
+                nav.next_tab |= nav.dir.right;
+                nav.dir.left = false;
+                nav.dir.right = false;
             }
         }
         // Page switching and closing.
@@ -146,7 +146,7 @@ impl Overlay {
         if nav.close {
             out.push(Cmd::Close);
         }
-        if nav.back {
+        if nav.act.back {
             match self.parent() {
                 Some(p) => self.open(p, false),
                 None => out.push(Cmd::Close),
@@ -165,11 +165,11 @@ impl Overlay {
             self.sel = selectable.first().copied().unwrap_or(0);
         }
         let pos = selectable.iter().position(|&i| i == self.sel).unwrap_or(0);
-        if nav.down && pos + 1 < selectable.len() {
+        if nav.dir.down && pos + 1 < selectable.len() {
             self.sel = selectable[pos + 1];
             self.scroll_to_sel = true;
         }
-        if nav.up && pos > 0 {
+        if nav.dir.up && pos > 0 {
             self.sel = selectable[pos - 1];
             self.scroll_to_sel = true;
         }
@@ -177,15 +177,15 @@ impl Overlay {
         // new value, the page it opened): frames are only drawn on input.
         let mut nav_action = Action::None;
         if let Some(r) = rows.get(self.sel).filter(|r| r.selectable) {
-            if nav.select {
+            if nav.act.select {
                 nav_action = r.main;
-            } else if nav.second {
+            } else if nav.act.second {
                 nav_action = r.second;
-            } else if nav.third {
+            } else if nav.act.third {
                 nav_action = r.third;
-            } else if nav.left {
+            } else if nav.dir.left {
                 nav_action = r.change.map(|c| c.0).unwrap_or(Action::None);
-            } else if nav.right {
+            } else if nav.dir.right {
                 nav_action = r.change.map(|c| c.1).unwrap_or(Action::None);
             }
         }

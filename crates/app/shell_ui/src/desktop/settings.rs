@@ -233,8 +233,8 @@ impl App {
                 t!("settings.effects"),
                 t!("settings.effects_sub"),
                 |ui| {
-                    if widgets::switch(ui, &mut p.effects).changed() {
-                        theme::set_effects(p.effects);
+                    if widgets::switch(ui, &mut p.ui.effects).changed() {
+                        theme::set_effects(p.ui.effects);
                         theme::apply(&ctx);
                     }
                 },
@@ -249,8 +249,8 @@ impl App {
                         t!("settings.haptics"),
                         t!("settings.haptics_sub"),
                         |ui| {
-                            if widgets::switch(ui, &mut p.haptics).changed() {
-                                changed = p.haptics;
+                            if widgets::switch(ui, &mut p.ui.haptics).changed() {
+                                changed = p.ui.haptics;
                             }
                         },
                     );
@@ -269,7 +269,7 @@ impl App {
                     t!("settings.audio_per_display"),
                     t!("settings.audio_per_display_sub"),
                     |ui| {
-                        widgets::switch(ui, &mut p.audio_per_display);
+                        widgets::switch(ui, &mut p.ui.audio_per_display);
                     },
                 );
                 widgets::divider(ui);
@@ -621,12 +621,12 @@ impl App {
         if reset {
             self.settings_sync.reset_undo = Some(self.settings.prefs.clone());
             reset_to_recommended(&mut self.settings.prefs);
-            theme::set_effects(self.settings.prefs.effects);
+            theme::set_effects(self.settings.prefs.ui.effects);
             self.say(t!("settings.reset_done"), true);
         }
         if undo && let Some(before) = self.settings_sync.reset_undo.take() {
             undo_reset(&mut self.settings.prefs, &before);
-            theme::set_effects(self.settings.prefs.effects);
+            theme::set_effects(self.settings.prefs.ui.effects);
         }
     }
 
