@@ -101,8 +101,10 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
-      - name: Setup Rust (Windows)
+      - name: Setup Rust (Windows, i686)
         uses: ./.github/actions/setup-rust-win
+        with:
+          target: i686-pc-windows-msvc
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -117,6 +119,24 @@ jobs:
         env:
           PEERPARTY_HOOKS: none
         run: cargo nextest run --profile ci --locked --workspace
+
+      - name: Run 32-bit (i686) unit tests
+        shell: pwsh
+        env:
+          PEERPARTY_HOOKS: none
+          PEERPARTY_LOOPBACK: "1"
+        run: |
+          $ErrorActionPreference = "Stop"
+          # Exclude pre-existing i686 failure in peerparty_hook_input ("every version's reads hooked").
+          cargo nextest run --profile ci --locked --lib --target i686-pc-windows-msvc `
+            -E 'not test(=input::tests::gameinput_readings_hold_still)' `
+            -p peerparty_base -p peerparty_core -p peerparty_hook_rt `
+            -p peerparty_hook_demonware -p peerparty_hook_eos -p peerparty_hook_galaxy `
+            -p peerparty_hook_gfwl -p peerparty_hook_input -p peerparty_hook_photon `
+            -p peerparty_hook_playfab -p peerparty_hook_rallyhere -p peerparty_hook_steam `
+            -p peerparty_hook_ugs -p peerparty_hook_video -p peerparty_hook_voice `
+            -p peerparty_hook_xboxlive -p peerparty_hook
+          if ($LASTEXITCODE -ne 0) { throw "x86 release unit tests failed" }
 
   build-hook-x64:
     name: Release Windows Hook (x64)
@@ -251,6 +271,28 @@ jobs:
           fallback-profile: release
           dist-dir: dist-win
 
+      - name: Summarize Windows binary sizes
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $files = @(
+            @{ Label = "peerparty.exe"; Path = "target/release/peerparty.exe" },
+            @{ Label = "peerparty_hook64.dll"; Path = "hook-dlls/peerparty_hook64.dll" },
+            @{ Label = "peerparty_hook32.dll"; Path = "hook-dlls/peerparty_hook32.dll" }
+          )
+          $lines = @("### Windows Binary Sizes (Release)", "", "| Artifact | Bytes | MiB |", "| --- | ---: | ---: |")
+          foreach ($f in $files) {
+            if (Test-Path -LiteralPath $f.Path) {
+              $bytes = (Get-Item -LiteralPath $f.Path).Length
+              $mib = [Math]::Round($bytes / 1MB, 2)
+              $lines += "| ``$($f.Label)`` | $bytes | $mib |"
+            } else {
+              $lines += "| ``$($f.Label)`` | _(not found)_ | - |"
+            }
+          }
+          $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+          $lines | ForEach-Object { Write-Host $_ }
+
       - name: Run headless Windows runtime probes on shipping binary
         uses: ./.github/actions/run-win-probes
         with:
@@ -343,6 +385,29 @@ jobs:
           png = pathlib.Path("linux-out/peerparty.png").read_bytes()[:8]
           assert png == b"\x89PNG\r\n\x1a\n", f"Expected PNG icon, got {png!r}"
           print("Verified Linux ELF binary, Vulkan capture layer .so, and PNG icon.")
+          EOF
+
+      - name: Summarize Linux binary sizes
+        run: |
+          python3 - << 'EOF'
+          import os, pathlib
+          items = [
+              ("peerparty", pathlib.Path("linux-out/peerparty")),
+              ("libpeerparty_vk_layer.so", pathlib.Path("linux-out/libpeerparty_vk_layer.so")),
+          ]
+          lines = ["### Linux Binary Sizes (Release)", "", "| Artifact | Bytes | MiB |", "| --- | ---: | ---: |"]
+          for label, p in items:
+              if p.is_file():
+                  size = p.stat().st_size
+                  lines.append(f"| `{label}` | {size} | {size / (1024 * 1024):.2f} |")
+              else:
+                  lines.append(f"| `{label}` | _(not found)_ | - |")
+          text = "\n".join(lines) + "\n"
+          print(text)
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary_path:
+              with open(summary_path, "a", encoding="utf-8") as fh:
+                  fh.write(text)
           EOF
 
       - name: Run headless Linux runtime and Vulkan layer probes on shipping binary

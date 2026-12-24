@@ -7,6 +7,7 @@ on:
       - "crates/core/base/**"
       - "crates/core/protocol/**"
       - "crates/core/vk_proto/**"
+      - "crates/core/core/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/miri.yml"
@@ -16,6 +17,7 @@ on:
       - "crates/core/base/**"
       - "crates/core/protocol/**"
       - "crates/core/vk_proto/**"
+      - "crates/core/core/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - ".github/workflows/miri.yml"
@@ -35,7 +37,7 @@ env:
 
 jobs:
   miri:
-    name: Miri (base, protocol, vk_proto)
+    name: Miri (base, protocol, vk_proto, core)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -72,3 +74,12 @@ jobs:
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_vk_proto --
           --skip swapchain_lifecycle::
+
+      # Note: peerparty_hook_rt unit tests are skipped on Linux Miri because its
+      # #[cfg(test)] modules unconditionally import `windows_sys` and `std::os::windows`
+      # without `#[cfg(windows)]` guards, so the lib test harness fails to compile on Linux.
+
+      - name: Miri test peerparty_core (pure logic modules)
+        run: >
+          cargo +nightly-2026-12-01 miri test --locked -p peerparty_core --lib --
+          wire::tests sha1::tests crypto::tests
