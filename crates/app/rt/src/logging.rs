@@ -577,4 +577,145 @@ mod tests {
         }));
         assert!(ran);
     }
+
+    fn temp_test_dir(tag: &str) -> std::io::Result<PathBuf> {
+        let dir = env::temp_dir().join(format!("peerparty-rt-log-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+
+    #[test]
+    fn prune_logs_keeps_newest_and_preserves_other_entries() -> std::io::Result<()> {
+        let dir = temp_test_dir("prune")?;
+        for name in [
+            "app-20260101-000001-1.log",
+            "app-20260101-000002-2.log",
+            "app-20260101-000003-3.log",
+            "app-20260101-000004-4.log",
+            "app-20260101-000005-5.LOG",
+        ] {
+            fs::write(dir.join(name), "log\n")?;
+        }
+        let non_log = dir.join("notes.txt");
+        let sub_dir = dir.join("nested.log");
+        fs::write(&non_log, "keep")?;
+        fs::create_dir_all(&sub_dir)?;
+
+        assert_eq!(prune_logs(&dir, 2), 3);
+        assert!(non_log.is_file());
+        assert!(sub_dir.is_dir());
+        assert!(dir.join("app-20260101-000005-5.LOG").is_file());
+        assert!(dir.join("app-20260101-000004-4.log").is_file());
+        assert!(!dir.join("app-20260101-000001-1.log").exists());
+        assert_eq!(prune_logs(&dir, 2), 0);
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn prune_logs_returns_zero_for_missing_dir() {
+        let missing =
+            env::temp_dir().join(format!("peerparty-rt-log-missing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&missing);
+        assert_eq!(prune_logs(&missing, 5), 0);
+    }
+
+    #[test]
+    fn exit_meaning_and_exit_line_format_known_and_unknown_codes() {
+        assert_eq!(exit_meaning(0), Some("normal exit"));
+        assert_eq!(exit_meaning(0xC000_0005), Some("crash: access violation"));
+        assert_eq!(
+            exit_meaning(0xC000_0409),
+            Some("crash: fail fast / stack buffer overrun (__fastfail)")
+        );
+        assert_eq!(exit_meaning(0xC000_0374), Some("crash: heap corruption"));
+        assert_eq!(exit_meaning(0xC000_00FD), Some("crash: stack overflow"));
+        assert_eq!(
+            exit_meaning(0xE06D_7363),
+            Some("crash: unhandled C++ exception")
+        );
+        assert_eq!(exit_meaning(42), None);
+
+        assert_eq!(
+            exit_line(None, None),
+            "game exited; its exit code couldn't be read"
+        );
+        assert_eq!(
+            exit_line(Some(0), Some(std::time::Duration::from_millis(2500))),
+            "game exited after 2.5 s with exit code 0 (0x00000000), normal exit"
+        );
+        assert_eq!(
+            exit_line(Some(0xC000_0005), None),
+            "game exited with exit code 3221225477 (0xC0000005), crash: access violation"
+        );
+        assert_eq!(
+            exit_line(Some(7), None),
+            "game exited with exit code 7 (0x00000007)"
+        );
+    }
+
+    #[test]
+    fn find_log_matches_exact_pid_suffix() -> std::io::Result<()> {
+        let dir = temp_test_dir("find")?;
+        let target = dir.join("game-20260101-120000-1234.log");
+        let other = dir.join("game-20260101-120001-12345.log");
+        fs::write(&target, "target")?;
+        fs::write(&other, "other")?;
+
+        assert_eq!(find_log(&dir, 1234), Some(target));
+        assert_eq!(find_log(&dir, 123), None);
+        assert_eq!(find_log(&dir, 12345), Some(other));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn note_recent_appends_and_trims_at_double_keep() -> std::io::Result<()> {
+        let dir = temp_test_dir("recent")?;
+        let file = dir.join("recent.tsv");
+        let keep = 3usize;
+        for i in 0..(keep * 2 - 1) {
+            note_recent(&file, &format!("100{i}\tgame-{i}.exe"), keep);
+        }
+        let before = fs::read_to_string(&file)?;
+        assert_eq!(before.lines().count(), keep * 2 - 1);
+
+        note_recent(&file, "1005\tgame-5.exe", keep);
+        let after = fs::read_to_string(&file)?;
+        let lines: Vec<&str> = after.lines().collect();
+        assert_eq!(
+            lines,
+            vec!["1003\tgame-3.exe", "1004\tgame-4.exe", "1005\tgame-5.exe"]
+        );
+        let tmp = file.with_extension(format!("tsv.{}.tmp", std::process::id()));
+        assert!(!tmp.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn log_exit_creates_new_log_and_redacts_user_path() -> std::io::Result<()> {
+        let dir = temp_test_dir("create")?;
+        let pid = 51515;
+        log_exit(
+            &dir,
+            Path::new("SampleGame.exe"),
+            pid,
+            r"launched from C:\Users\Bob\Games\SampleGame.exe",
+        );
+        let path = match find_log(&dir, pid) {
+            Some(p) => p,
+            None => panic!("expected log_exit to create a log file for pid {pid}"),
+        };
+        let text = fs::read_to_string(&path)?;
+        assert!(text.contains("SampleGame.exe"));
+        assert!(!text.contains("Bob"));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
 }

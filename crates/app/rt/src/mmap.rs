@@ -91,4 +91,74 @@ mod tests {
         shm.remove().unwrap();
         assert!(Mmap::shared(&std::fs::File::open("/dev/null").unwrap(), 0).is_err());
     }
+
+    #[test]
+    fn shared_rejects_zero_length_with_invalid_input() -> std::io::Result<()> {
+        let dev_null = std::fs::File::open("/dev/null")?;
+        let err = match Mmap::shared(&dev_null, 0) {
+            Ok(_) => panic!("zero-length mapping must fail"),
+            Err(e) => e,
+        };
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        Ok(())
+    }
+
+    #[test]
+    fn two_shared_mappings_observe_each_other_writes() -> std::io::Result<()> {
+        let dir = std::env::temp_dir();
+        let path = FileShm::path_in(&dir, std::process::id(), &[0x11, 0x22]);
+        let len: usize = 8192;
+        let shm = FileShm::create(&path, len as u64)?;
+        let writer = Mmap::shared(&shm.file, len)?;
+        let reader = Mmap::shared(&shm.file, len)?;
+        assert_eq!(writer.len(), len);
+        assert_eq!(reader.len(), len);
+
+        for (offset, byte) in [
+            (0usize, 0x1au8),
+            (4095, 0x2b),
+            (4096, 0x3c),
+            (len - 1, 0x4d),
+        ] {
+            // SAFETY: both mappings are valid and `len` bytes long; every offset is `< len`.
+            unsafe {
+                writer.as_ptr().add(offset).write(byte);
+                assert_eq!(reader.as_ptr().add(offset).read(), byte);
+            }
+        }
+
+        drop(writer);
+        // SAFETY: `reader` holds an independent mapping of the same file of length `len`.
+        unsafe {
+            reader.as_ptr().add(128).write(0x99);
+            assert_eq!(reader.as_ptr().add(128).read(), 0x99);
+        }
+        drop(reader);
+        shm.remove()?;
+        Ok(())
+    }
+
+    #[test]
+    fn shared_mapping_persists_across_remap() -> std::io::Result<()> {
+        let dir = std::env::temp_dir();
+        let path = FileShm::path_in(&dir, std::process::id(), &[0x33, 0x44]);
+        let len: usize = 8192;
+        let shm = FileShm::create(&path, len as u64)?;
+        {
+            let map = Mmap::shared(&shm.file, len)?;
+            // SAFETY: `map` is valid for `len` bytes; slice spans the 4096-byte page boundary.
+            unsafe {
+                let dst = std::slice::from_raw_parts_mut(map.as_ptr().add(4092), 8);
+                dst.copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+            }
+        }
+        {
+            let remapped = Mmap::shared(&shm.file, len)?;
+            // SAFETY: `remapped` is valid for `len` bytes; slice spans the same 8 bytes.
+            let got = unsafe { std::slice::from_raw_parts(remapped.as_ptr().add(4092), 8) };
+            assert_eq!(got, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        }
+        shm.remove()?;
+        Ok(())
+    }
 }
