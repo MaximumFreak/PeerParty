@@ -21,8 +21,8 @@ from .common import (
     RAW_COM_REFCOUNT_RE,
     UNSAFE_BLOCK_RE,
     UNSAFE_SAFETY_BASELINE_REL,
+    _iter_prod_lines_with_delims,
     _mask_rust_literals,
-    _scan_rust_line,
     is_test_file,
     iter_prod_lines,
 )
@@ -331,14 +331,11 @@ def scan_long_fns(
     pending: list[object] | None = None  # [name, start_line, paren_depth]
     active: list[list[object]] = []  # [name, start_line, outer_depth]
     results: dict[str, int] = {}
-    block_depth = 0
-    raw_hashes: int | None = None
-    for line_no, raw, code in iter_prod_lines(path):
+    for line_no, _raw, code, delims in _iter_prod_lines_with_delims(path):
         if pending is None:
             m = FN_START_RE.match(code)
             if m:
                 pending = [m.group(1), line_no, 0]
-        _, _, _, delims, block_depth, raw_hashes = _scan_rust_line(raw, block_depth, raw_hashes)
         for ch in delims:
             if pending is not None:
                 pdepth = int(pending[2])  # type: ignore[arg-type]

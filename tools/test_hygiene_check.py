@@ -1263,6 +1263,48 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertEqual(len(errs), 1, errs)
             self.assertIn("tools/hygiene/sample.py:1", errs[0])
 
+    def test_scan_rust_line_handles_raw_c_strings_and_max_unicode_escape(self) -> None:
+        code, opens, closes = hc._scan_code_line('let s = cr#"{"}"#; let c = \'\\u{10FFFF}\'; { }')
+        self.assertEqual((opens, closes), (1, 1))
+        self.assertIn('cr#"{"}"#', code)
+        self.assertEqual(
+            hc._scan_fn_delims('let s = cr#"()[]"#; let c = \'\\u{10FFFF}\'; fn f() {}'),
+            ";;(){}",
+        )
+
+    def test_iter_prod_lines_ignores_cfg_test_inside_multiline_raw_string(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "raw_cfg.rs"
+            p.write_text(
+                "fn template() -> &'static str {\n"
+                '    r#"\n'
+                "#[cfg(test)]\n"
+                "mod fake {\n"
+                "}\n"
+                '"#\n'
+                "}\n"
+                "fn after_template() {}\n",
+                encoding="utf-8",
+            )
+            lines = [code.strip() for _, _, code in hc.iter_prod_lines(p)]
+            self.assertIn("fn after_template() {}", lines)
+
+    def test_scan_long_fns_stays_synced_after_cfg_test_opening_block_comment(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "comment_sync.rs"
+            p.write_text(
+                "#[cfg(test)] fn t() {} /*\n"
+                "{\n"
+                "*/\n"
+                "fn prod() {\n"
+                "    let x = 1;\n"
+                "    let y = 2;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            long_fns = hc.scan_long_fns(p, rel="demo/src/lib.rs", max_lines=3)
+            self.assertEqual(long_fns, {"demo/src/lib.rs::prod": 4})
+
 
 if __name__ == "__main__":
     unittest.main()
