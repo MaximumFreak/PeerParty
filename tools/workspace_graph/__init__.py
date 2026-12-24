@@ -1,0 +1,72 @@
+"""Shared workspace dependency graph, hook cache hashing, and CI package planning.
+
+Single source of truth for `.github/workflows/ci.yml`, `.github/workflows/nightly.yml`,
+and `.github/workflows/release.yml` (mirrored by `crates/app/app/build.rs` for cargo
+`rerun-if-changed` tracking).
+
+Works on Python 3.10+ using stdlib only (`tomllib` on 3.11+, minimal fallback on 3.10).
+"""
+
+from __future__ import annotations
+
+from .arch_map import (
+    ARCHITECTURE_MAP_REL,
+    TIER0_MEMBERS,
+    TIER1_MEMBERS,
+    TIER3_MEMBERS,
+    check_tier_direction,
+    detect_unsafe_policy,
+    render_architecture_map,
+)
+from .ci_plan import (
+    CROSS_CRATE_WATCH_DIRS,
+    FULL_TRIGGER_DIRS,
+    FULL_TRIGGER_FILES,
+    FULL_TRIGGER_RE,
+    NON_CODE_DIRS,
+    NON_CODE_FILES,
+    NON_CODE_RE,
+    compute_ci_plan,
+)
+from .cli import main
+from .graph import (
+    APP_MEMBERS,
+    HOOK_ROOT_FILES,
+    LINUX_ONLY_MEMBERS,
+    ROOT_DEFAULT,
+    WorkspaceGraph,
+    compute_hook_hash,
+    hook_hash_files,
+    load_workspace,
+    member_name,
+)
+from .toml_fallback import load_toml
+
+__all__ = [
+    "APP_MEMBERS",
+    "ARCHITECTURE_MAP_REL",
+    "CROSS_CRATE_WATCH_DIRS",
+    "FULL_TRIGGER_DIRS",
+    "FULL_TRIGGER_FILES",
+    "FULL_TRIGGER_RE",
+    "HOOK_ROOT_FILES",
+    "LINUX_ONLY_MEMBERS",
+    "NON_CODE_DIRS",
+    "NON_CODE_FILES",
+    "NON_CODE_RE",
+    "ROOT_DEFAULT",
+    "TIER0_MEMBERS",
+    "TIER1_MEMBERS",
+    "TIER3_MEMBERS",
+    "WorkspaceGraph",
+    "check_tier_direction",
+    "compute_ci_plan",
+    "compute_hook_hash",
+    "detect_unsafe_policy",
+    "hook_hash_files",
+    "load_toml",
+    "load_workspace",
+    "main",
+    "member_name",
+    "render_architecture_map",
+]

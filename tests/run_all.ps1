@@ -477,7 +477,21 @@ try {
         $env:PEERPARTY_HOOKS = 'none'
         $runner = if ($nextest) { 'cargo nextest' } else { 'cargo test' }
         Invoke-CargoTests $runner @('--workspace', '--no-fail-fast')
-        Invoke-CargoTests "$runner (32-bit)" @('-p', 'peerparty_base', '-p', 'peerparty_core', '-p', 'peerparty_hook_rt', '-p', 'peerparty_hook_demonware', '-p', 'peerparty_hook_eos', '-p', 'peerparty_hook_galaxy', '-p', 'peerparty_hook_gfwl', '-p', 'peerparty_hook_input', '-p', 'peerparty_hook_photon', '-p', 'peerparty_hook_playfab', '-p', 'peerparty_hook_rallyhere', '-p', 'peerparty_hook_steam', '-p', 'peerparty_hook_ugs', '-p', 'peerparty_hook_video', '-p', 'peerparty_hook_voice', '-p', 'peerparty_hook_xboxlive', '-p', 'peerparty_hook', '--lib', '--target', 'i686-pc-windows-msvc')
+        $py = if (Get-Command python -ErrorAction SilentlyContinue) { 'python' } else { 'python3' }
+        $plan = & $py (Join-Path $root 'tools\workspace_graph.py') ci-plan --event push --dry-run | ConvertFrom-Json
+        if ($LASTEXITCODE -ne 0) {
+            Note "$runner (32-bit)" 'FAIL' 'failed to compute hook_x86_pkgs from workspace_graph.py' 0
+        }
+        else {
+            $x86Args = @()
+            foreach ($pkg in @($plan.hook_x86_pkgs)) { $x86Args += @('-p', $pkg) }
+            if ($x86Args.Count -eq 0) {
+                Note "$runner (32-bit)" 'FAIL' 'no i686 hook closure packages discovered' 0
+            }
+            else {
+                Invoke-CargoTests "$runner (32-bit)" ($x86Args + @('--lib', '--target', 'i686-pc-windows-msvc'))
+            }
+        }
         # nextest doesn't run doctests.
         $t = Get-Date
         cargo test --doc --workspace --locked --exclude peerparty_vk_layer 2>&1 | Select-String '^test result|FAILED|panicked|error(\[|:)' | ForEach-Object Line

@@ -67,6 +67,7 @@ class VerifyPlanTests(unittest.TestCase):
                 "doc-check",
                 "clippy-x86",
                 "tests",
+                "tests-x86",
                 "doctests",
             ],
         )
@@ -75,6 +76,11 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertIn("i686-pc-windows-msvc", by_name["clippy-x86"].cmd)
         self.assertEqual(by_name["tests"].cmd[:3], ("cargo", "nextest", "run"))
         self.assertEqual(by_name["tests"].env["PEERPARTY_HOOKS"], "none")
+        self.assertEqual(by_name["tests-x86"].cmd[:5], ("cargo", "nextest", "run", "--profile", "ci"))
+        self.assertIn("--lib", by_name["tests-x86"].cmd)
+        self.assertIn("i686-pc-windows-msvc", by_name["tests-x86"].cmd)
+        self.assertIn("peerparty_hook_shift", by_name["tests-x86"].cmd)
+        self.assertEqual(by_name["tests-x86"].env["PEERPARTY_HOOKS"], "none")
 
     def test_windows_missing_i686_warns_cleanly(self) -> None:
         _, steps, warnings = verify.build_plan(

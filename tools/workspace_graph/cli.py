@@ -1,0 +1,224 @@
+"""Command-line interface for PeerParty workspace graph & CI helper."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import subprocess
+import sys
+
+from .arch_map import ARCHITECTURE_MAP_REL, render_architecture_map
+from .ci_plan import compute_ci_plan
+from .graph import ROOT_DEFAULT, compute_hook_hash, load_workspace
+
+
+def _write_github_outputs(pairs: dict[str, str]) -> None:
+    out_path = os.environ.get("GITHUB_OUTPUT")
+    if not out_path:
+        sys.exit("--github-output requires GITHUB_OUTPUT environment variable")
+    with open(out_path, "a", encoding="utf-8") as fh:
+        for k, v in pairs.items():
+            fh.write(f"{k}={v}\n")
+
+
+def _fetch_pr_files(repo: str, pr_num: str) -> list[str] | None:
+    res = subprocess.run(
+        [
+            "gh",
+            "api",
+            "--paginate",
+            f"repos/{repo}/pulls/{pr_num}/files",
+            "--jq",
+            ".[] | .filename, (.previous_filename // empty)",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode != 0 or not res.stdout.strip():
+        print(f"Could not list PR files (rc={res.returncode}); running full suite.", file=sys.stderr)
+        return None
+    files = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+    if len(files) >= 3000:
+        print("PR touches >=3000 files; running full suite.", file=sys.stderr)
+        return None
+    return files
+
+
+def _format_pkgs(pkgs: list[str], cargo_args: bool) -> str:
+    if cargo_args:
+        return " ".join(f"-p {p}" for p in pkgs)
+    return " ".join(pkgs)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="PeerParty workspace graph & CI helper")
+    parser.add_argument("--root", type=pathlib.Path, default=ROOT_DEFAULT, help="Workspace root directory")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_hash = sub.add_parser("hook-hash", help="Compute deterministic SHA-256 over transitive hook inputs")
+    p_hash.add_argument("--github-output", action="store_true", help="Write hook_hash to $GITHUB_OUTPUT")
+    p_hash.add_argument("--list-files", action="store_true", help="Print the exact hashed file list to stderr")
+
+    p_linux = sub.add_parser("linux-test-pkgs", help="List Linux-testable workspace package names")
+    p_linux.add_argument("--cargo-args", action="store_true", help="Format as `-p <pkg>` arguments")
+
+    p_win = sub.add_parser("windows-test-pkgs", help="List Windows-testable workspace package names")
+    p_win.add_argument("--cargo-args", action="store_true", help="Format as `-p <pkg>` arguments")
+
+    p_plan = sub.add_parser("ci-plan", help="Compute CI change plan and hook cache hash")
+    p_plan.add_argument("--github-output", action="store_true", help="Write outputs to $GITHUB_OUTPUT")
+    p_plan.add_argument("--dry-run", action="store_true", help="Print plan as JSON without writing outputs")
+    p_plan.add_argument("--event", default=None, help="GitHub event name (defaults to $EVENT_NAME)")
+    p_plan.add_argument("--file", action="append", dest="files", help="Simulate a changed file (repeatable)")
+    p_plan.add_argument("--label", action="append", dest="labels", help="Simulate a PR label (repeatable)")
+
+    p_sum = sub.add_parser("summary", help="Print workspace graph summary")
+    p_sum.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON")
+
+    p_map = sub.add_parser("map", help="Generate or check docs/architecture-map.md")
+    map_mode = p_map.add_mutually_exclusive_group()
+    map_mode.add_argument("--write", action="store_true", help="Write docs/architecture-map.md")
+    map_mode.add_argument("--check", action="store_true", help="Verify docs/architecture-map.md is up to date")
+
+    args = parser.parse_args(argv)
+    graph = load_workspace(args.root)
+
+    if args.cmd == "map":
+        rendered = render_architecture_map(graph)
+        out_path = graph.root / ARCHITECTURE_MAP_REL
+        if args.write:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(rendered, encoding="utf-8", newline="\n")
+            print(f"Wrote {ARCHITECTURE_MAP_REL} ({len(graph.members)} crates).")
+            return 0
+        if args.check:
+            if not out_path.is_file():
+                print(
+                    f"Missing {ARCHITECTURE_MAP_REL}; run `python3 tools/workspace_graph.py map --write`.",
+                    file=sys.stderr,
+                )
+                return 1
+            actual = out_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+            if actual != rendered:
+                print(
+                    f"Stale {ARCHITECTURE_MAP_REL}; run `python3 tools/workspace_graph.py map --write`.",
+                    file=sys.stderr,
+                )
+                return 1
+            print(f"{ARCHITECTURE_MAP_REL} is up to date.")
+            return 0
+        sys.stdout.write(rendered)
+        return 0
+
+    if args.cmd == "hook-hash":
+        digest, files = compute_hook_hash(graph)
+        if args.list_files:
+            for rel in files:
+                print(rel, file=sys.stderr)
+        if args.github_output:
+            _write_github_outputs({"hook_hash": digest})
+        print(digest)
+        return 0
+
+    if args.cmd == "linux-test-pkgs":
+        print(_format_pkgs(graph.pkgs_for(graph.linux_test_members), args.cargo_args))
+        return 0
+
+    if args.cmd == "windows-test-pkgs":
+        print(_format_pkgs(graph.pkgs_for(graph.windows_test_members), args.cargo_args))
+        return 0
+
+    if args.cmd == "summary":
+        digest, files = compute_hook_hash(graph)
+        info = {
+            "members": list(graph.members),
+            "hook_closure": list(graph.hook_closure),
+            "vk_layer_closure": list(graph.vk_layer_closure),
+            "hook_members": list(graph.hook_members),
+            "app_members": list(graph.app_members),
+            "shared_members": list(graph.shared_members),
+            "linux_only_members": list(graph.linux_only_members),
+            "linux_test_pkgs": graph.pkgs_for(graph.linux_test_members),
+            "windows_test_pkgs": graph.pkgs_for(graph.windows_test_members),
+            "hook_hash": digest,
+            "hook_file_count": len(files),
+        }
+        if args.as_json:
+            print(json.dumps(info, indent=2))
+        else:
+            print(f"Workspace members ({len(graph.members)}): {', '.join(graph.members)}")
+            print(f"Hook closure ({len(graph.hook_closure)}): {', '.join(graph.hook_closure)}")
+            print(f"VK layer closure ({len(graph.vk_layer_closure)}): {', '.join(graph.vk_layer_closure)}")
+            print(f"Linux-testable pkgs ({len(info['linux_test_pkgs'])}): {' '.join(info['linux_test_pkgs'])}")
+            print(f"Windows-testable pkgs ({len(info['windows_test_pkgs'])}): {' '.join(info['windows_test_pkgs'])}")
+            print(f"Hook hash ({len(files)} files): {digest}")
+        return 0
+
+    if args.cmd == "ci-plan":
+        event = args.event if args.event is not None else os.environ.get("EVENT_NAME", "push")
+        if args.labels is not None:
+            labels = set(args.labels)
+        else:
+            try:
+                labels = set(json.loads(os.environ.get("PR_LABELS") or "[]"))
+            except Exception:
+                labels = set()
+
+        changed_files: list[str] | None
+        if args.files is not None:
+            changed_files = list(args.files)
+        elif event == "pull_request":
+            pr_num = os.environ.get("PR_NUMBER", "")
+            repo = os.environ.get("REPO", "")
+            changed_files = _fetch_pr_files(repo, pr_num) if (pr_num and repo) else None
+        else:
+            changed_files = None
+
+        plan = compute_ci_plan(
+            graph,
+            event_name=event,
+            changed_files=changed_files,
+            pr_labels=labels,
+        )
+
+        if args.dry_run:
+            print(json.dumps(plan, indent=2))
+            return 0
+
+        if args.github_output:
+            _write_github_outputs(
+                {
+                    "core_pkgs": " ".join(plan["core_pkgs"]),
+                    "hook_pkgs": " ".join(plan["hook_pkgs"]),
+                    "hook_x86_pkgs": " ".join(plan["hook_x86_pkgs"]),
+                    "app_pkgs": " ".join(plan["app_pkgs"]),
+                    "linux_pkgs": " ".join(plan["linux_pkgs"]),
+                    "hook_hash": str(plan["hook_hash"]),
+                    "test_core": "true" if plan["test_core"] else "false",
+                    "test_hook": "true" if plan["test_hook"] else "false",
+                    "test_app": "true" if plan["test_app"] else "false",
+                    "linux_ci": "true" if plan["linux_ci"] else "false",
+                    "win_full_build": "true" if plan["win_full_build"] else "false",
+                    "linux_full_build": "true" if plan["linux_full_build"] else "false",
+                }
+            )
+
+        print(f"Changed files ({len(changed_files or [])}): {(changed_files or [])[:20]}")
+        print(f"Changed members: {plan['changed_members']}, run_all={plan['run_all']}")
+        print(f"core_pkgs ({len(plan['core_pkgs'])}): {plan['core_pkgs']}")
+        print(f"hook_pkgs ({len(plan['hook_pkgs'])}): {plan['hook_pkgs']}")
+        print(f"hook_x86_pkgs ({len(plan['hook_x86_pkgs'])}): {plan['hook_x86_pkgs']}")
+        print(f"app_pkgs ({len(plan['app_pkgs'])}): {plan['app_pkgs']}")
+        print(f"linux_pkgs ({len(plan['linux_pkgs'])}): {plan['linux_pkgs']}")
+        print(
+            f"Flags: test_core={plan['test_core']} test_hook={plan['test_hook']} "
+            f"test_app={plan['test_app']} linux_ci={plan['linux_ci']} "
+            f"win_full_build={plan['win_full_build']} linux_full_build={plan['linux_full_build']} "
+            f"labels={sorted(labels)} hook_hash={str(plan['hook_hash'])[:12]} "
+            f"({plan['hook_file_count']} files)"
+        )
+        return 0
+
+    return 1

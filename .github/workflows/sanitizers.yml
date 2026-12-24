@@ -8,6 +8,7 @@ on:
       - "crates/core/protocol/**"
       - "crates/core/vk_proto/**"
       - "crates/core/core/**"
+      - "crates/hooks/hook_rt/**"
       - ".github/workflows/sanitizers.yml"
   schedule:
     - cron: "0 5 * * *"
@@ -22,7 +23,7 @@ permissions:
 
 jobs:
   asan:
-    name: ASan (base, protocol, core)
+    name: ASan (base, protocol, core, hook_rt)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -45,9 +46,11 @@ jobs:
         run: |
           cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib \
             -p peerparty_base -p peerparty_protocol -p peerparty_core
+          cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib \
+            -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
 
   tsan:
-    name: TSan (base, protocol, core)
+    name: TSan (base, protocol, core, hook_rt)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -70,9 +73,11 @@ jobs:
         run: |
           cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
             -p peerparty_base -p peerparty_protocol -p peerparty_core
+          cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
+            -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
 
   coverage:
-    name: Coverage (Tier 0/1)
+    name: Coverage (Tier 0/1 + hook_rt)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -98,12 +103,14 @@ jobs:
           PEERPARTY_LOOPBACK: "1"
         run: |
           mkdir -p coverage
-          cargo +nightly-2026-12-01 llvm-cov --locked \
-            -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core \
-            --lcov --output-path coverage/lcov.info
+          cargo +nightly-2026-12-01 llvm-cov --no-report --locked \
+            -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core
+          cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib \
+            -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
+          cargo +nightly-2026-12-01 llvm-cov report --lcov --output-path coverage/lcov.info
           cargo +nightly-2026-12-01 llvm-cov report --summary-only > coverage/summary.txt
           {
-            echo "## Tier 0/1 Coverage Summary"
+            echo "## Tier 0/1 & hook_rt Coverage Summary"
             echo ""
             echo '```'
             cat coverage/summary.txt
