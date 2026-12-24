@@ -1,7 +1,7 @@
 use crate::inputs::{layout_pane_chips, next_unassigned_pane, step_target_pane};
 use crate::*;
-use eframe::egui::{Modifiers, vec2};
-use peerparty_layout::StudioSync;
+use eframe::egui::{Modifiers, Pos2, pos2, vec2};
+use peerparty_layout::{StudioPad, StudioSync};
 type ShellUi = crate::ShellUi;
 use super::sample_inputs_view;
 

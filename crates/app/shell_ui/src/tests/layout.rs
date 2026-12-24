@@ -1,7 +1,7 @@
 use super::sample_inputs_view;
 use crate::*;
 use eframe::egui::vec2;
-use peerparty_layout::StudioSync;
+use peerparty_layout::{StudioPad, StudioSync};
 use peerparty_protocol::session::PaneSlot;
 type ShellUi = crate::ShellUi;
 

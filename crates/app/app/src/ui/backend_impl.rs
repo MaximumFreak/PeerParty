@@ -9,10 +9,10 @@ use std::time::{Duration, SystemTime};
 
 use eframe::egui;
 use peerparty_shell_ui::backend::{
-    AppBackend, CompatInfo, GameEntry, GameSource, LaunchArgsRequest, LogUploadStatus,
-    RgbaImageData, RoomCodeInfo, SaveBackupInfo, SaveOpError, SavePlayerInfo, SaveSourceKind,
-    ScanEvent, SteamIdLook, SteamosInstallReport, UpdateChannel, UpdatePreview, UpdateRelease,
-    UpdateStatus,
+    AppBackend, BackendError, CompatInfo, GameEntry, GameSource, LaunchArgsRequest,
+    LogUploadStatus, RgbaImageData, RoomCodeInfo, SaveBackupInfo, SaveOpError, SavePlayerInfo,
+    SaveSourceKind, ScanEvent, SteamIdLook, SteamosInstallReport, UpdateChannel, UpdatePreview,
+    UpdateRelease, UpdateStatus,
 };
 use peerparty_sys::diagnostics::RunDiagnosis;
 
@@ -619,18 +619,19 @@ impl AppBackend for AppBackendImpl {
             == peerparty_steamos::PromptDecision::Show
     }
 
-    fn steamos_install_self(&self) -> Result<SteamosInstallReport, String> {
+    fn steamos_install_self(&self) -> Result<SteamosInstallReport, BackendError> {
         peerparty_steamos::install_self()
             .map(|r| SteamosInstallReport {
                 registered: true,
                 profiles_updated: r.profiles_updated,
                 summary: r.install_dir.display().to_string(),
             })
-            .map_err(|e| e.to_string())
+            .map_err(|e| BackendError::Steamos(e.to_string()))
     }
 
-    fn steamos_sync_if_needed(&self) -> Option<Result<String, String>> {
-        peerparty_steamos::sync_installed_self_if_needed().map(|r| r.map_err(|e| e.to_string()))
+    fn steamos_sync_if_needed(&self) -> Option<Result<String, BackendError>> {
+        peerparty_steamos::sync_installed_self_if_needed()
+            .map(|r| r.map_err(|e| BackendError::Steamos(e.to_string())))
     }
 
     fn steamos_should_open_osk(&self, typing: bool, pad_mode: bool) -> bool {
@@ -733,7 +734,7 @@ impl AppBackend for AppBackendImpl {
         split_custom_layout: &str,
         split_monitor: u8,
         players: u8,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, BackendError> {
         #[cfg(unix)]
         {
             let in_gs = crate::backend::linux::display::in_gamescope();
@@ -775,7 +776,7 @@ impl AppBackend for AppBackendImpl {
                 args.to_vec(),
                 requires_steam,
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| BackendError::Handoff(e.to_string()))?;
             Ok(true)
         }
         #[cfg(not(unix))]

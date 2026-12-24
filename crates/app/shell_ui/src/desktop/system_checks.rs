@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use eframe::egui;
 
-use crate::backend::{AppBackend, SteamIdLook, SteamosInstallReport};
+use crate::backend::{AppBackend, BackendError, SteamIdLook, SteamosInstallReport};
 use peerparty_sys::firewall;
 
 /// never blocks the UI thread.
@@ -79,7 +79,7 @@ pub(crate) enum SteamOsInstall {
     Deferred,
     /// Background installation worker is running; `was_registered` preserves prior state on error.
     Installing {
-        rx: Receiver<Result<SteamosInstallReport, String>>,
+        rx: Receiver<Result<SteamosInstallReport, BackendError>>,
         was_registered: bool,
     },
     /// Already registered in Steam's `shortcuts.vdf`.
@@ -115,7 +115,7 @@ pub(crate) struct SteamOsState {
     pub(crate) install: SteamOsInstall,
     /// Background startup sync worker that refreshes an outdated `~/.local/share/peerparty`
     /// copy when a newer AppImage/binary is launched from outside the install directory.
-    pub(crate) syncing: Option<Receiver<Option<Result<String, String>>>>,
+    pub(crate) syncing: Option<Receiver<Option<Result<String, BackendError>>>>,
     /// Whether the Steam Gaming Mode card appears in Settings > General (Linux/SteamOS).
     pub(crate) show_settings_card: bool,
 }

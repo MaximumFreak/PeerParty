@@ -2,13 +2,13 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 
 use crate::backend::AppBackend;
+use crate::sync::Mutex;
 
 pub(crate) struct Session {
     pub(crate) id: u64,
@@ -121,9 +121,7 @@ impl SessionManager {
             args,
             Box::new(move |code, buf| {
                 if !buf.is_empty() {
-                    sink.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push_str(&buf);
+                    sink.lock().push_str(&buf);
                 }
                 let _ = tx.send((id, code));
                 #[cfg(unix)]

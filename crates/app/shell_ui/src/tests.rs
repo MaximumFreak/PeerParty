@@ -5,8 +5,8 @@ mod session;
 
 use super::chrome::draw_gpu_cursor;
 use super::*;
-use eframe::egui::vec2;
-use peerparty_layout::StudioSync;
+use eframe::egui::{Pos2, pos2, vec2};
+use peerparty_layout::{StudioPad, StudioSync};
 use peerparty_protocol::session::PaneSlot;
 type ShellUi = super::ShellUi;
 

@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eframe::egui;
-use std::sync::Mutex;
+
+use crate::sync::Mutex;
 
 use crate::backend::{
     AppBackend, CompatInfo, GameEntry as Game, GameSource as Source, ScanEvent as Found,
@@ -541,7 +542,7 @@ impl LibraryState {
             self.rebuild(settings);
         }
         if done {
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = self.cache.lock();
             cache.sync_entries(self.entries_gen, &self.entries);
             let before = self.compat.len();
             self.compat
@@ -554,14 +555,14 @@ impl LibraryState {
     }
 
     pub(crate) fn entry_key(&self, index: usize) -> Arc<str> {
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.cache.lock();
         cache.sync_entries(self.entries_gen, &self.entries);
         Arc::clone(&cache.entry_keys[index])
     }
 
     pub(crate) fn game(&self, key: &str) -> Option<&Game> {
         let idx = {
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = self.cache.lock();
             cache.sync_entries(self.entries_gen, &self.entries);
             cache.key_to_index.get(key).copied()
         };
@@ -761,7 +762,7 @@ mod tests {
 
         let mut settings = Settings::default();
         {
-            let mut cache = lib.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = lib.cache.lock();
             cache.sync_visible(&lib, &settings);
             // Recent sorts descending by timestamp: Gamma (500) before Alpha (100).
             assert_eq!(cache.visible, vec![2, 0]);
@@ -783,7 +784,7 @@ mod tests {
         lib.search = "beta".into();
         assert_eq!(lib.shown(), Category::All);
         {
-            let mut cache = lib.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = lib.cache.lock();
             cache.sync_visible(&lib, &settings);
             assert_eq!(cache.visible, vec![1]);
         }
@@ -791,7 +792,7 @@ mod tests {
         // Hiding Beta removes it from All/search and puts it in Hidden.
         settings.hidden.push(beta_key.clone());
         {
-            let mut cache = lib.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = lib.cache.lock();
             cache.sync_visible(&lib, &settings);
             assert!(cache.visible.is_empty());
             assert!(cache.categories.contains(&(Category::Hidden, 1)));
@@ -803,7 +804,7 @@ mod tests {
         assert_eq!(lib.search, "beta");
         assert_eq!(lib.shown(), Category::Hidden);
         {
-            let mut cache = lib.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let mut cache = lib.cache.lock();
             cache.sync_visible(&lib, &settings);
             assert_eq!(cache.visible, vec![1]);
         }
