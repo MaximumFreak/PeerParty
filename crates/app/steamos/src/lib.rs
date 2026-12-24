@@ -517,6 +517,8 @@ fn sync_installed_binaries_locked(
             &install_dir.join(linux_vk_layer::LAYER_SO_32_NAME),
             true,
         )?;
+    } else {
+        let _ = fs::remove_file(install_dir.join(linux_vk_layer::LAYER_SO_32_NAME));
     }
 
     write_version_stamp(install_dir, build_id)?;
