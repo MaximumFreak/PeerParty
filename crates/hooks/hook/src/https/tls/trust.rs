@@ -24,7 +24,7 @@ pub(super) type GetChainFn = unsafe extern "system" fn(
 /// Notes crypt32's `CertGetCertificateChain` without touching it; it's hooked only once
 /// the local HTTPS server starts (`arm_crypt32`), for compatibility, and then changes
 /// the chain only for PeerParty's own certificate.
-pub fn note_crypt32(exports: &[Export]) -> bool {
+pub(crate) fn note_crypt32(exports: &[Export]) -> bool {
     let Some(e) = exports.iter().find(|e| e.name == "CertGetCertificateChain") else {
         return false;
     };
@@ -35,7 +35,7 @@ pub fn note_crypt32(exports: &[Export]) -> bool {
 }
 
 /// Hooks the noted `CertGetCertificateChain` (once). 1 if it's hooked now.
-pub fn arm_crypt32() -> usize {
+pub(crate) fn arm_crypt32() -> usize {
     if STATE.get_chain.is_armed() {
         return 1;
     }
@@ -51,7 +51,7 @@ pub fn arm_crypt32() -> usize {
 
 /// Whether a certificate is the server's own (for the GDK's pin check, xboxlive/ui.rs,
 /// and the client's refusal to talk to itself).
-pub fn is_peerparty(context: *const CERT_CONTEXT) -> bool {
+pub(crate) fn is_peerparty(context: *const CERT_CONTEXT) -> bool {
     is_ours(context).is_some()
 }
 
@@ -59,7 +59,7 @@ pub fn is_peerparty(context: *const CERT_CONTEXT) -> bool {
 /// and the base64 of the SHA-256 of its DER SubjectPublicKeyInfo. A curl whose own
 /// certificate checks are off for PeerParty's hosts still talks only to the server with
 /// this key (curl/tls.rs).
-pub fn curl_pin() -> Option<&'static std::ffi::CStr> {
+pub(crate) fn curl_pin() -> Option<&'static std::ffi::CStr> {
     STATE
         .pin
         .get_or_init(|| {

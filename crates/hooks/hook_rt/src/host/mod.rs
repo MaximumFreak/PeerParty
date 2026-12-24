@@ -26,7 +26,7 @@ pub use traits::{
     BridgeHost, ConfigHost, Host, HostServices, HttpsHost, HubHost, InviteHost, IpcHost, NetHost,
     NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn,
 };
-pub use types::{InviteDecision, Request, Waits};
+pub use types::{HostRpcError, InviteDecision, Request, Waits};
 
 static HOST: OnceLock<&'static dyn Host> = OnceLock::new();
 

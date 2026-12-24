@@ -19,7 +19,7 @@ use peerparty_core::sync::{Condvar, traced::Mutex};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
 use std::sync::OnceLock;
 
-pub use server::{HttpResponse, Request};
+pub(crate) use server::{HttpResponse, Request};
 use tls::TlsStream;
 
 use crate::log;

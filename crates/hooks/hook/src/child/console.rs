@@ -64,7 +64,7 @@ pub(super) fn console_note(image: &str) -> &'static str {
 
 /// Says in a split-screen copy's log whether it's a console program, and so whether the
 /// launcher started it with its console's window hidden (launcher launch.rs).
-pub fn note_own_console() {
+pub(crate) fn note_own_console() {
     let Ok(exe) = std::env::current_exe() else {
         return;
     };

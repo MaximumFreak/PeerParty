@@ -28,7 +28,7 @@ mod routing;
 #[cfg(test)]
 mod tests;
 
-pub use caller::caller_is_peerparty;
+pub(crate) use caller::caller_is_peerparty;
 pub use hooks::{attach_iphlpapi, attach_winsock};
 pub use routing::{
     ConnectAction, UdpSendAction, fix_interface_list, local_dns_ip, plan_udp_send, rewrite_connect,

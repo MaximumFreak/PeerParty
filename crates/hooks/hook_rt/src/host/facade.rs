@@ -64,17 +64,17 @@ pub mod https {
     /// Outbound HTTPS pass-through client helpers.
     pub mod client {
         use crate::host::traits::HttpsHost;
-        use crate::host::types::Request;
         pub use crate::host::types::Waits;
+        use crate::host::types::{HostRpcError, Request};
 
         /// Forwards `req` upstream to `host` using the given timeouts.
         pub fn pass_on(
             host: &'static str,
             req: &Request,
             waits: Waits,
-        ) -> Result<(u16, String), String> {
+        ) -> Result<(u16, String), HostRpcError> {
             crate::host::host()
-                .ok_or_else(|| "host not registered".to_string())
+                .ok_or(HostRpcError::HostNotRegistered)
                 .and_then(|h| HttpsHost::pass_on(h, host, req, waits))
         }
     }

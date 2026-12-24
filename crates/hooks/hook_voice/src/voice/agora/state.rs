@@ -461,9 +461,12 @@ pub fn ensure_pump_started() {
         .is_ok()
     {
         let generation = PUMP_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-        let _ = std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("peerparty-agora".into())
-            .spawn(move || pump_loop(generation));
+            .spawn(move || pump_loop(generation))
+        {
+            crate::log!("agora: failed to spawn peerparty-agora thread: {err}");
+        }
     }
 }
 

@@ -83,7 +83,7 @@ fn start_stun_on(ip: Ipv4Addr) -> Option<u16> {
     let port = sock.local_addr().ok()?.port();
     peerparty_core::own::udp(port).forever();
     log!("shift stun: listening on {ip}:{port} (for stun.services.gearboxsoftware.com)");
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("peerparty-shift-stun".into())
         .spawn(move || {
             let mut buf = [0u8; 1500];
@@ -109,7 +109,10 @@ fn start_stun_on(ip: Ipv4Addr) -> Option<u16> {
                     );
                 }
             }
-        });
+        })
+    {
+        log!("shift stun: failed to spawn peerparty-shift-stun thread: {err}");
+    }
     Some(port)
 }
 

@@ -73,7 +73,7 @@ fn is_system_net_module(addr: usize) -> bool {
 /// `peerparty_hook.dll` (PeerParty's own mesh, forwarder, HTTPS, STUN, DHT or IPC),
 /// rather than the game (even when the game is running inside an SDK callback we invoked).
 #[inline(never)]
-pub fn caller_is_peerparty() -> bool {
+pub(crate) fn caller_is_peerparty() -> bool {
     if bypassed() {
         return true;
     }

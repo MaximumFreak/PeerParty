@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-peerparty_hook_rt::baas_hook_prelude!(sys, util);
+peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
 
 mod beamable;
 pub use beamable::{

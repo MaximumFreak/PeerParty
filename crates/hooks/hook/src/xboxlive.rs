@@ -1,4 +1,4 @@
-pub use peerparty_hook_xboxlive::{
+pub(crate) use peerparty_hook_xboxlive::{
     learn, my_xuid, own_xuid_in, peer_of, real, shape, ui, winhttp, xuid_of,
 };
 
@@ -20,6 +20,6 @@ crate::sdk_shim::https_dns_service! {
     ),
 }
 
-pub fn register_host() {
+pub(crate) fn register_host() {
     crate::register_host_services();
 }

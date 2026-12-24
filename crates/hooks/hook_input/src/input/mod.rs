@@ -472,19 +472,21 @@ pub fn install() {
             // A split-screen copy's CreateFile keeps other players' controllers from it
             // (device.rs `refuse_open`): the file hooks go in even when it has no saves
             // of its own. Off this thread: it may hold the loader lock.
-            let _ = std::thread::Builder::new().name("peerparty-input".into()).spawn(crate::saves::arm_now);
+            let _ = std::thread::Builder::new()
+                .name("peerparty-input".into())
+                .spawn(crate::saves::arm_now)
+                .inspect_err(|e| log!("input: spawn (saves) failed: {e}"));
         }
-        // Hook RoGetActivationFactory early so WGI gamepads are intercepted synchronously
-        // the moment the game creates them (no polling race).
+        // Hook RoGetActivationFactory early so WGI gamepads are intercepted synchronously.
         wgi::hook_factory();
     });
-    // Windows.Gaming.Input's methods are found through a connected pad, so this is
-    // tried at every opening until it works; GameInput's through objects of its own,
-    // which mustn't be made under the loader lock (its start-up waits on threads).
+    // WGI's methods are found via a connected pad (retried on open); GameInput's objects
+    // must not be created under the loader lock (startup waits on threads).
     if crate::watch::in_loader() {
         let _ = std::thread::Builder::new()
             .name("peerparty-input".into())
-            .spawn(install_objects);
+            .spawn(install_objects)
+            .inspect_err(|e| log!("input: spawn (objects) failed: {e}"));
     } else {
         install_objects();
     }

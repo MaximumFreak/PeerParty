@@ -456,9 +456,12 @@ pub fn ensure_started() -> u16 {
         BOUND_PORT.store(bound, Ordering::Release);
         peerparty_core::own::udp(bound).forever();
         let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
-        let _ = std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("hydra-rollback-udp".into())
-            .spawn(move || serve_loop(sock));
+            .spawn(move || serve_loop(sock))
+        {
+            crate::log!("hydra: failed to spawn hydra-rollback-udp thread: {err}");
+        }
         crate::log!("hydra rollback UDP server listening on 0.0.0.0:{bound}");
         bound
     })

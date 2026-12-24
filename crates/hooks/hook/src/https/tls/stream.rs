@@ -18,7 +18,7 @@ use super::{
 
 // ---- a server-side TLS stream ----
 
-pub struct TlsStream {
+pub(crate) struct TlsStream {
     pub(in crate::https) sock: TcpStream,
     pub(in crate::https) ctx: SecHandle,
     pub(in crate::https) sizes: SecPkgContext_StreamSizes,

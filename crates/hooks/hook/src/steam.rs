@@ -1,9 +1,9 @@
-pub use peerparty_hook_steam::{Typed, client_started, gs, ids, lan, note_call, obj};
+pub(crate) use peerparty_hook_steam::{Typed, client_started, gs, ids, lan, note_call, obj};
 
 use crate::sys::pe::Export;
 use crate::watch::sdk::Sdk;
 
-pub fn attach(sdk: Sdk, exports: &[Export]) -> Typed {
+pub(crate) fn attach(sdk: Sdk, exports: &[Export]) -> Typed {
     match sdk {
         Sdk::SteamApi => {
             peerparty_hook_steam::attach(peerparty_hook_steam::SteamSdk::SteamApi, exports)
@@ -20,7 +20,7 @@ pub fn attach(sdk: Sdk, exports: &[Export]) -> Typed {
 
 /// Steam lobbies and rich presence carry invites; a game in a Demonware session (over
 /// Steam's ids) plays with players its lobbies don't list.
-pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
+pub(crate) static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
     front: crate::net::Front::Steam,
     namespaces: &[peerparty_hook_steam::mm::NS],
     current_lobby: peerparty_hook_steam::mm::current_lobby,
@@ -50,11 +50,11 @@ pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier 
 };
 
 /// The game hears PeerParty's overlay as Steam's (`GameOverlayActivated_t`).
-pub static OVERLAY: crate::overlay::OverlayListener = crate::overlay::OverlayListener {
+pub(crate) static OVERLAY: crate::overlay::OverlayListener = crate::overlay::OverlayListener {
     on_overlay_visible: lan::overlay_activated,
 };
 
-pub mod web {
+pub(crate) mod web {
     use peerparty_hook_steam::web::{HOST, decided_early, is_host, redirect};
 
     crate::sdk_shim::https_dns_service! {

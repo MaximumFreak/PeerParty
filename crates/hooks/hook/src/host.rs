@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use peerparty_core::{Event, Lan, Lobby, PeerId};
 use peerparty_hook_rt::host::{
-    BridgeHost, ConfigHost, HttpsHost, HubHost, InviteDecision, InviteHost, IpcHost, NetHost,
-    NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, Request, SavesHost, Waits,
+    BridgeHost, ConfigHost, HostRpcError, HttpsHost, HubHost, InviteDecision, InviteHost, IpcHost,
+    NetHost, NetIpfwdHost, NetVlanHost, OverlayHost, ProcessHost, Request, SavesHost, Waits,
 };
 use peerparty_protocol::ipc::Notice;
 use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
@@ -94,12 +94,12 @@ impl HttpsHost for HookHost {
         host: &'static str,
         req: &Request,
         waits: Waits,
-    ) -> Result<(u16, String), String> {
+    ) -> Result<(u16, String), HostRpcError> {
         let w = https::client::Waits {
             connect: waits.connect,
             answer: waits.answer,
         };
-        https::client::pass_on(host, req, w).map_err(|e| e.to_string())
+        https::client::pass_on(host, req, w).map_err(|e| HostRpcError::Transport(e.to_string()))
     }
 
     fn tls_is_peerparty(&self, context: *const CERT_CONTEXT) -> bool {

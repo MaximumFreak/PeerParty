@@ -14,7 +14,7 @@ use super::traits::{
     BridgeHost, ConfigHost, HttpsHost, HubHost, InviteHost, IpcHost, NetHost, NetIpfwdHost,
     NetVlanHost, OverlayHost, ProcessHost, SavesHost, TlsConn,
 };
-use super::types::{Front, InviteDecision, Request, Waits};
+use super::types::{Front, HostRpcError, InviteDecision, Request, Waits};
 
 /// Reusable no-op `Host` adapter for unit tests that need a registered host
 /// without implementing every capability trait manually.
@@ -61,8 +61,13 @@ impl HttpsHost for NoopHost {
         false
     }
 
-    fn pass_on(&self, _: &'static str, _: &Request, _: Waits) -> Result<(u16, String), String> {
-        Err("noop host".to_string())
+    fn pass_on(
+        &self,
+        _: &'static str,
+        _: &Request,
+        _: Waits,
+    ) -> Result<(u16, String), HostRpcError> {
+        Err(HostRpcError::NoopHost)
     }
 
     #[cfg(windows)]

@@ -1,9 +1,9 @@
 mod agora_trust;
 
-pub use peerparty_hook_ubisoft::{NS, handle, is_host, wanted};
+pub(crate) use peerparty_hook_ubisoft::{NS, handle, is_host, wanted};
 
 #[cfg(test)]
-pub use peerparty_hook_ubisoft::{prudp, quazal, rmc, storm};
+pub(crate) use peerparty_hook_ubisoft::{prudp, quazal, rmc, storm};
 
 crate::sdk_shim::https_dns_service! {
     name: "ubisoft",
@@ -20,7 +20,7 @@ crate::sdk_shim::https_dns_service! {
 }
 
 /// Where a host of Ubisoft's goes, once the game takes PeerParty's sign-in for it.
-pub fn redirect(host: &str) -> Option<String> {
+pub(crate) fn redirect(host: &str) -> Option<String> {
     let to = peerparty_hook_ubisoft::redirect(host)?;
     if host.eq_ignore_ascii_case("gconnect.ubi.com") {
         agora_trust::arm();

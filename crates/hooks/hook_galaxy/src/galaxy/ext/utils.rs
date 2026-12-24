@@ -99,7 +99,7 @@ fn open_in_browser(url: String) {
             .chain(std::iter::once(0))
             .collect::<Vec<u16>>()
     };
-    let _ = std::thread::Builder::new()
+    if let Err(err) = std::thread::Builder::new()
         .name("peerparty-url".into())
         .spawn(move || {
             let (op, file) = (wide("open"), wide(&url));
@@ -125,7 +125,10 @@ fn open_in_browser(url: String) {
                     CoUninitialize();
                 }
             }
-        });
+        })
+    {
+        log!("galaxy: failed to spawn peerparty-url thread: {err}");
+    }
 }
 
 /// PeerParty's overlay showed or hid: Galaxy's overlay visibility listeners hear it.

@@ -329,7 +329,7 @@ const UNDELIVERED_AFTER: std::time::Duration = std::time::Duration::from_secs(10
 /// waiting on PeerParty's answer otherwise just sits there ("Creating session...").
 fn watch_undelivered() {
     STATE.watch_started.call_once(|| {
-        let _ = std::thread::Builder::new().name("peerparty steam watch".into()).spawn(|| {
+        if let Err(err) = std::thread::Builder::new().name("peerparty steam watch".into()).spawn(|| {
             loop {
                 std::thread::sleep(std::time::Duration::from_secs(5));
                 // The game's own (a game server's has its own dispatch, which may never run).
@@ -357,7 +357,9 @@ fn watch_undelivered() {
                     log!("steam-lan: {n} callback(s) wait undelivered, the oldest {what} for {}s: {how} (n={k})", age.as_secs())
                 });
             }
-        });
+        }) {
+            log!("steam-lan: failed to spawn peerparty steam watch thread: {err}");
+        }
     });
 }
 

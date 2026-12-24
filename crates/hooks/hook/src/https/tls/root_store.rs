@@ -60,7 +60,7 @@ pub(super) fn enter_making_guard() -> (MakingGuard, bool) {
 }
 
 /// Notes crypt32's `CertOpenStore` without touching it.
-pub fn note_open_store(exports: &[Export]) -> bool {
+pub(crate) fn note_open_store(exports: &[Export]) -> bool {
     let Some(e) = exports.iter().find(|e| e.name == "CertOpenStore") else {
         return false;
     };
@@ -73,7 +73,7 @@ pub fn note_open_store(exports: &[Export]) -> bool {
 /// Hooks the noted `CertOpenStore` (once): ROOT stores the game opens from now on list
 /// PeerParty's certificate too. 1 if it's hooked now. Safe under the loader lock: the
 /// certificate is made on the first ROOT store opened after this, not here.
-pub fn arm_root_store() -> usize {
+pub(crate) fn arm_root_store() -> usize {
     if STATE.open_store.is_armed() {
         return 1;
     }

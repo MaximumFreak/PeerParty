@@ -1,7 +1,7 @@
-pub use peerparty_hook_lootlocker::{handle, redirect, sdk_config as config, wanted};
+pub(crate) use peerparty_hook_lootlocker::{handle, redirect, sdk_config as config, wanted};
 
 #[cfg(test)]
-pub use peerparty_hook_lootlocker::auth;
+pub(crate) use peerparty_hook_lootlocker::auth;
 
 crate::sdk_shim::https_dns_service! {
     name: "lootlocker",

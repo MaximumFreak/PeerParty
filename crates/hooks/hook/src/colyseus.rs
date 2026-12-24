@@ -1,7 +1,7 @@
-pub use peerparty_hook_colyseus::{ROOM_NS, handle, redirect, sdk_config as config, wanted};
+pub(crate) use peerparty_hook_colyseus::{ROOM_NS, handle, redirect, sdk_config as config, wanted};
 
 #[cfg(test)]
-pub use peerparty_hook_colyseus::protocol;
+pub(crate) use peerparty_hook_colyseus::protocol;
 
 crate::sdk_shim::https_dns_service! {
     name: "colyseus",

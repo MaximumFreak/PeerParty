@@ -1,4 +1,4 @@
-pub use peerparty_hook_pragma::{
+pub(crate) use peerparty_hook_pragma::{
     GAME_NS, PARTY_NS, active, handle, redirect, sdk_config as config, wanted,
 };
 

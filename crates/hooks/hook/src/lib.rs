@@ -9,7 +9,7 @@
 )]
 
 // Shared infrastructure (re-exported from `peerparty_hook_rt` where extracted).
-pub use peerparty_hook_rt::{log, log_gap, log_throttled, util};
+pub(crate) use peerparty_hook_rt::{log, log_throttled, util};
 mod config;
 mod curl;
 mod host;

@@ -1,4 +1,4 @@
-pub use peerparty_hook_accelbyte::{
+pub(crate) use peerparty_hook_accelbyte::{
     GAME_SESSION_NS, PARTY_NS, handle, redirect, sdk_config as config, wanted,
 };
 

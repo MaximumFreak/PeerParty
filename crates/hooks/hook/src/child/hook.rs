@@ -39,7 +39,7 @@ pub(super) const CREATE_NEW_CONSOLE: u32 = 0x10;
 pub(super) const CREATE_UNICODE_ENVIRONMENT: u32 = 0x400;
 pub(super) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-pub fn attach_kernelbase(exports: &[Export]) -> usize {
+pub(crate) fn attach_kernelbase(exports: &[Export]) -> usize {
     let Some(e) = exports.iter().find(|e| e.name == "CreateProcessInternalW") else {
         log!("child: CreateProcessInternalW not exported");
         return 0;

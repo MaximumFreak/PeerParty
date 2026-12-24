@@ -11,7 +11,7 @@ use peerparty_protocol::ipc::Notice;
 #[cfg(windows)]
 use windows_sys::Win32::Security::Cryptography::CERT_CONTEXT;
 
-use super::types::{Front, InviteDecision, Request, Waits};
+use super::types::{Front, HostRpcError, InviteDecision, Request, Waits};
 
 /// Per-layer mode configuration capability.
 pub trait ConfigHost: Send + Sync {
@@ -58,7 +58,7 @@ pub trait HttpsHost: Send + Sync {
         host: &'static str,
         req: &Request,
         waits: Waits,
-    ) -> Result<(u16, String), String>;
+    ) -> Result<(u16, String), HostRpcError>;
     /// Returns whether `context` is PeerParty's own local TLS certificate.
     #[cfg(windows)]
     fn tls_is_peerparty(&self, context: *const CERT_CONTEXT) -> bool;

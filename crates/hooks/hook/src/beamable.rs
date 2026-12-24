@@ -1,4 +1,4 @@
-pub use peerparty_hook_beamable::{
+pub(crate) use peerparty_hook_beamable::{
     LOBBY_NS, MATCH_NS, PARTY_NS, handle, redirect, sdk_config as config, wanted,
 };
 

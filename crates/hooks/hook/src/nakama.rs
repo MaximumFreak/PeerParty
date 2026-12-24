@@ -1,4 +1,4 @@
-pub use peerparty_hook_nakama::{
+pub(crate) use peerparty_hook_nakama::{
     MATCH_NS, PARTY_NS, ensure_port_7350, handle, redirect, sdk_config as config, wanted,
 };
 

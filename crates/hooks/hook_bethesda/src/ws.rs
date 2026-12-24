@@ -53,9 +53,12 @@ pub fn handshake_response(req: &Request) -> Option<Vec<u8>> {
 pub fn ensure_pump_started() {
     static PUMP: OnceLock<()> = OnceLock::new();
     PUMP.get_or_init(|| {
-        let _ = std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("bethesda-lan-pump".into())
-            .spawn(pump_loop);
+            .spawn(pump_loop)
+        {
+            crate::log!("bethesda: failed to spawn bethesda-lan-pump thread: {err}");
+        }
     });
 }
 

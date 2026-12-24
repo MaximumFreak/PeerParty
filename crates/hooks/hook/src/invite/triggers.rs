@@ -64,14 +64,17 @@ pub(super) fn beep(ok: bool) {
 }
 
 /// Starts the trigger thread (once).
-pub fn start() {
+pub(crate) fn start() {
     if !net::enabled() {
         return;
     }
     START.call_once(|| {
-        let _ = std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("peerparty-invite".into())
-            .spawn(run);
+            .spawn(run)
+        {
+            crate::log!("invite: failed to spawn peerparty-invite thread: {err}");
+        }
     });
 }
 

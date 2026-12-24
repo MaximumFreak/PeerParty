@@ -57,7 +57,7 @@ mod x86 {
     }
 
     /// Looks for the check in the game's own program, once.
-    pub fn arm() {
+    pub(crate) fn arm() {
         static ONCE: Once = Once::new();
         ONCE.call_once(|| {
             use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -79,7 +79,7 @@ mod x86 {
 }
 
 /// Called when the game looks for Ubisoft's matchmaking, well before it signs in.
-pub fn arm() {
+pub(crate) fn arm() {
     #[cfg(target_arch = "x86")]
     x86::arm();
 }

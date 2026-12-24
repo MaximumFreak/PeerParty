@@ -41,7 +41,7 @@ static FILTER_INSTALLED: AtomicBool = AtomicBool::new(false);
 static LOGGING_CRASH: AtomicBool = AtomicBool::new(false);
 static PREV_FILTER: AtomicUsize = AtomicUsize::new(0);
 
-pub fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
+pub(crate) fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
     let mut n = 0;
     let ntdll: Vec<u16> = "ntdll.dll".encode_utf16().chain(Some(0)).collect();
     // SAFETY: `ntdll` is a NUL-terminated UTF-16 module name live for the call.

@@ -46,7 +46,7 @@ pub use peerparty_protocol::ipc::{
     INVITE_ACK_EVENT as EVENT_ACK, INVITE_EVENT as EVENT_NAME, INVITE_LAST_EVENT as EVENT_LAST,
 };
 pub use queue::{accept, arrived, code_arrived, decision, decline, pending, type_clipboard};
-pub use triggers::start;
+pub(crate) use triggers::start;
 
 use learned::{learn, learned_connect};
 use triggers::beep;

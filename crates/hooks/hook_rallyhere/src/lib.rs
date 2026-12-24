@@ -3,9 +3,9 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
-pub(crate) use peerparty_hook_rt::{config, log, sys, util};
+peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
 
-pub(crate) use peerparty_hook_rt::host::{https, hub, modes, net};
+pub(crate) use peerparty_hook_rt::host::{hub, modes};
 
 /// Cross-SDK bridge wired by `peerparty_hook` for EOS product user ID lookups.
 #[derive(Clone, Copy)]

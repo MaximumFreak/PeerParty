@@ -1,3 +1,3 @@
-pub use peerparty_hook_rt::config::*;
+pub(crate) use peerparty_hook_rt::config::*;
 
 pub(crate) mod modes;

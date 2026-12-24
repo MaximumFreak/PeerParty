@@ -153,7 +153,7 @@ pub fn ensure_pump() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
         crate::net::subscribe(Front::Colyseus);
-        let _ = std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("peerparty-colyseus-pump".into())
             .spawn(|| {
                 loop {
@@ -183,7 +183,10 @@ pub fn ensure_pump() {
                     }
                     std::thread::sleep(Duration::from_millis(16));
                 }
-            });
+            })
+        {
+            crate::log!("colyseus: failed to spawn peerparty-colyseus-pump thread: {err}");
+        }
     });
 }
 

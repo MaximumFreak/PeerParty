@@ -1,7 +1,7 @@
-pub use peerparty_hook_ugs::{lobby, wanted};
+pub(crate) use peerparty_hook_ugs::{lobby, wanted};
 
 #[cfg(test)]
-pub use peerparty_hook_ugs::{dtls, relay};
+pub(crate) use peerparty_hook_ugs::{dtls, relay};
 
 crate::sdk_shim::https_dns_service! {
     name: "ugs",
@@ -23,6 +23,6 @@ crate::sdk_shim::https_dns_service! {
     ),
 }
 
-pub fn register_host() {
+pub(crate) fn register_host() {
     crate::register_host_services();
 }

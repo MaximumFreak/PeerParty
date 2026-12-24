@@ -251,7 +251,7 @@ fn shifted(found: i16) -> bool {
 pub fn type_code(code: String) {
     set_clipboard(&code);
     if crate::window::focus_spoofed() {
-        let _ = std::thread::Builder::new().name("peerparty-type".into()).spawn(move || {
+        if let Err(err) = std::thread::Builder::new().name("peerparty-type".into()).spawn(move || {
             let until = Instant::now() + Duration::from_secs(5);
             while Instant::now() < until && crate::overlay::visible() {
                 std::thread::sleep(Duration::from_millis(50));
@@ -267,10 +267,12 @@ pub fn type_code(code: String) {
                 std::thread::sleep(Duration::from_millis(25));
             }
             log!("type: typed the room code {code} into this copy's window ({} characters)", code.chars().count());
-        });
+        }) {
+            log!("type: failed to spawn peerparty-type thread: {err}");
+        }
         return;
     }
-    let _ = std::thread::Builder::new().name("peerparty-type".into()).spawn(move || {
+    if let Err(err) = std::thread::Builder::new().name("peerparty-type".into()).spawn(move || {
         let until = Instant::now() + Duration::from_secs(5);
         while Instant::now() < until && (crate::overlay::visible() || !game_in_front()) {
             std::thread::sleep(Duration::from_millis(50));
@@ -286,7 +288,9 @@ pub fn type_code(code: String) {
             std::thread::sleep(Duration::from_millis(25));
         }
         log!("type: typed the room code {code} into the game ({} characters)", code.chars().count());
-    });
+    }) {
+        log!("type: failed to spawn peerparty-type thread: {err}");
+    }
 }
 
 #[cfg(test)]

@@ -111,9 +111,12 @@ pub fn search_lobbies(lan: &Lan, query: peerparty_core::Query, timeout: Duration
 pub fn ensure_pump_started() {
     static PUMP: OnceLock<()> = OnceLock::new();
     PUMP.get_or_init(|| {
-        let _ = std::thread::Builder::new()
+        if let Err(err) = std::thread::Builder::new()
             .name("hydra-lan-pump".into())
-            .spawn(pump_loop);
+            .spawn(pump_loop)
+        {
+            crate::log!("hydra: failed to spawn hydra-lan-pump thread: {err}");
+        }
     });
 }
 

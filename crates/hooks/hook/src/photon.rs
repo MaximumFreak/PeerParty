@@ -1,20 +1,20 @@
-pub use peerparty_hook_photon::{gave, in_use, is_server_target, local_room, room_view};
+pub(crate) use peerparty_hook_photon::{gave, in_use, is_server_target, local_room, room_view};
 
 #[cfg(test)]
-pub use peerparty_hook_photon::{enet, fusion, gp16, gp18, message, value, ws};
+pub(crate) use peerparty_hook_photon::{enet, fusion, gp16, gp18, message, value, ws};
 
 /// Lookups of Photon Cloud's hosts go to the LAN's Photon servers.
-pub static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
+pub(crate) static DNS: crate::net::dns::DnsService = crate::net::dns::DnsService {
     layer: "photon",
     is_host: peerparty_hook_photon::is_photon_host,
     redirect: peerparty_hook_photon::redirect,
 };
 
-pub mod wss {
-    pub use peerparty_hook_photon::wss::*;
+pub(crate) mod wss {
+    pub(crate) use peerparty_hook_photon::wss::*;
 
     /// Photon's hosts on the local HTTPS server.
-    pub static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
+    pub(crate) static HTTPS: crate::https::HttpsService = crate::https::HttpsService {
         name: "photon",
         cert_names: peerparty_hook_photon::wss::cert_names,
         is_host: peerparty_hook_photon::wss::is_wss_host,
@@ -61,7 +61,7 @@ pub mod wss {
         }
     }
 
-    pub fn serve_plain(
+    pub(crate) fn serve_plain(
         mut conn: std::net::TcpStream,
         req: &crate::https::Request,
         pending: Vec<u8>,

@@ -220,6 +220,7 @@ fn pass_to_steam(req: &Request, path: &str) -> (u16, String) {
             (status, body)
         }
         Err(why) => {
+            let why = why.to_string();
             log!(
                 "steam-web {} {path}: Steam didn't answer in {} ms ({why}): 503, as it would have failed without PeerParty",
                 req.method,

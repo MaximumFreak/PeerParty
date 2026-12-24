@@ -1,6 +1,6 @@
-pub use peerparty_hook_galaxy::attach;
+pub(crate) use peerparty_hook_galaxy::attach;
 
-pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
+pub(crate) static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
     front: crate::net::Front::Galaxy,
     namespaces: &[peerparty_hook_galaxy::NS],
     current_lobby: || None,
@@ -18,10 +18,10 @@ pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier 
 };
 
 /// The game hears PeerParty's overlay as Galaxy's (`IOverlayVisibilityChangeListener`).
-pub static OVERLAY: crate::overlay::OverlayListener = crate::overlay::OverlayListener {
+pub(crate) static OVERLAY: crate::overlay::OverlayListener = crate::overlay::OverlayListener {
     on_overlay_visible: peerparty_hook_galaxy::overlay_changed,
 };
 
-pub fn register_host() {
+pub(crate) fn register_host() {
     crate::register_host_services();
 }

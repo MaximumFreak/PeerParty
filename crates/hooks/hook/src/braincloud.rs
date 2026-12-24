@@ -1,7 +1,9 @@
-pub use peerparty_hook_braincloud::{LOBBY_NS, handle, redirect, sdk_config as config, wanted};
+pub(crate) use peerparty_hook_braincloud::{
+    LOBBY_NS, handle, redirect, sdk_config as config, wanted,
+};
 
 #[cfg(test)]
-pub use peerparty_hook_braincloud::{auth, lobbies, social, ws};
+pub(crate) use peerparty_hook_braincloud::{auth, lobbies, social, ws};
 
 crate::sdk_shim::https_dns_service! {
     name: "braincloud",
