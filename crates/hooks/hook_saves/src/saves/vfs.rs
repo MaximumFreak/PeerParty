@@ -597,31 +597,49 @@ fn game_dir_tracked(rel: &str, any_noted: bool, any_own: bool, any_white: bool) 
 
 /// The game's own folder: read through until written (module comment).
 fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
-    if matches!(intent, Intent::Read) {
-        if layout::strict_in_game_dir(rel) {
-            return Route::To(as_game_path(&layout::sandbox_path(
-                &st.fs,
-                Zone::GameDir,
-                rel,
-            )));
-        }
-        let any_noted = VFS.noted_game_dir_any.load(Ordering::Acquire);
-        let any_own = VFS.own_any.load(Ordering::Acquire);
-        let any_white = VFS.whiteouts_any.load(Ordering::Acquire);
-        if !any_noted && !any_own && !any_white {
-            return Route::Same;
-        }
-        let redirect = game_dir_tracked(rel, any_noted, any_own, any_white);
-        return if redirect {
-            Route::To(as_game_path(&layout::sandbox_path(
-                &st.fs,
-                Zone::GameDir,
-                rel,
-            )))
-        } else {
-            Route::Same
-        };
+    enum WriteIntent {
+        Write,
+        WriteExisting,
+        MoveFrom,
+        Create,
+        Mkdir,
+        Delete,
+        RemoveDir,
     }
+    let write_intent = match intent {
+        Intent::Read => {
+            if layout::strict_in_game_dir(rel) {
+                return Route::To(as_game_path(&layout::sandbox_path(
+                    &st.fs,
+                    Zone::GameDir,
+                    rel,
+                )));
+            }
+            let any_noted = VFS.noted_game_dir_any.load(Ordering::Acquire);
+            let any_own = VFS.own_any.load(Ordering::Acquire);
+            let any_white = VFS.whiteouts_any.load(Ordering::Acquire);
+            if !any_noted && !any_own && !any_white {
+                return Route::Same;
+            }
+            let redirect = game_dir_tracked(rel, any_noted, any_own, any_white);
+            return if redirect {
+                Route::To(as_game_path(&layout::sandbox_path(
+                    &st.fs,
+                    Zone::GameDir,
+                    rel,
+                )))
+            } else {
+                Route::Same
+            };
+        }
+        Intent::Write => WriteIntent::Write,
+        Intent::WriteExisting => WriteIntent::WriteExisting,
+        Intent::MoveFrom => WriteIntent::MoveFrom,
+        Intent::Create => WriteIntent::Create,
+        Intent::Mkdir => WriteIntent::Mkdir,
+        Intent::Delete => WriteIntent::Delete,
+        Intent::RemoveDir => WriteIntent::RemoveDir,
+    };
     let sandbox = layout::sandbox_path(&st.fs, Zone::GameDir, rel);
     let key = rel.to_lowercase();
     let strict = layout::strict_in_game_dir(rel)
@@ -648,13 +666,17 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
             save_whiteouts(st);
         }
     };
-    match intent {
-        Intent::Read => unreachable!(),
-        Intent::Write | Intent::WriteExisting | Intent::MoveFrom => {
+    match write_intent {
+        WriteIntent::Write | WriteIntent::WriteExisting | WriteIntent::MoveFrom => {
             if own || strict || deleted {
                 // Moving from or modifying a whiteouted (deleted) path that the player does
                 // not own must fail without clearing the whiteout or recording phantom ownership.
-                if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) && !own && deleted {
+                if matches!(
+                    write_intent,
+                    WriteIntent::MoveFrom | WriteIntent::WriteExisting
+                ) && !own
+                    && deleted
+                {
                     return to();
                 }
                 ensure_parent(&sandbox);
@@ -666,8 +688,10 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
             let deleted_now =
                 VFS.whiteouts_any.load(Ordering::Acquire) && VFS.whiteouts.read().contains(&key);
             if own_now || deleted_now {
-                if matches!(intent, Intent::MoveFrom | Intent::WriteExisting)
-                    && !own_now
+                if matches!(
+                    write_intent,
+                    WriteIntent::MoveFrom | WriteIntent::WriteExisting
+                ) && !own_now
                     && deleted_now
                 {
                     return to();
@@ -709,7 +733,10 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                             to()
                         }
                         Err(e) => {
-                            if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) {
+                            if matches!(
+                                write_intent,
+                                WriteIntent::MoveFrom | WriteIntent::WriteExisting
+                            ) {
                                 log!(
                                     "gap: saves: {real} couldn't be copied for player {} ({e}); not claiming ownership",
                                     st.slot + 1
@@ -726,7 +753,10 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                     }
                 }
                 Err(_) => {
-                    if matches!(intent, Intent::MoveFrom | Intent::WriteExisting) {
+                    if matches!(
+                        write_intent,
+                        WriteIntent::MoveFrom | WriteIntent::WriteExisting
+                    ) {
                         return to();
                     }
                     ensure_parent(&sandbox);
@@ -735,12 +765,12 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                 }
             }
         }
-        Intent::Create | Intent::Mkdir => {
+        WriteIntent::Create | WriteIntent::Mkdir => {
             ensure_parent(&sandbox);
             mine(st);
             to()
         }
-        Intent::Delete | Intent::RemoveDir => {
+        WriteIntent::Delete | WriteIntent::RemoveDir => {
             let there = Path::new(real).exists();
             if own {
                 let mut o = VFS.own.write();

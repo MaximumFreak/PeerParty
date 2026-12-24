@@ -134,7 +134,7 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
                         if disc.stun_mapped.insert(server, mapped) != Some(mapped) {
                             sh.log(&format!(
                                 "stun: {} sees us as {}",
-                                redact::addr(server),
+                                redact::RedactedAddr::new(server),
                                 redact::own(mapped)
                             ));
                             let all: Vec<SocketAddr> = disc.stun_mapped.values().copied().collect();

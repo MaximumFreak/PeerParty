@@ -542,3 +542,27 @@ fn log_line_redacts_room_codes_and_tokens() {
         );
     }
 }
+
+#[test]
+fn redacted_addr_redacts_display_and_debug() {
+    let raw: SocketAddr = "203.0.113.42:7777".parse().unwrap();
+    let wrapped = RedactedAddr::new(raw);
+    assert_eq!(wrapped.get(), raw);
+    assert_eq!(RedactedAddr::from(raw), wrapped);
+    let shown = format!("{wrapped}");
+    let debugged = format!("{wrapped:?}");
+    let expected = addr(raw);
+    assert_eq!(shown, expected);
+    assert_eq!(debugged, expected);
+    if !debug() {
+        assert!(shown.starts_with("peer-"), "{shown}");
+        assert!(!shown.contains("203.0.113.42"), "{shown}");
+        assert!(!shown.contains("7777"), "{shown}");
+        assert!(!debugged.contains("203.0.113.42"), "{debugged}");
+        assert!(!debugged.contains("7777"), "{debugged}");
+    }
+    assert_eq!(
+        std::mem::size_of::<RedactedAddr>(),
+        std::mem::size_of::<SocketAddr>()
+    );
+}

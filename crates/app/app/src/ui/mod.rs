@@ -89,10 +89,19 @@ fn configure_viewport(
     (viewport, centered)
 }
 
+/// Error returned when the native desktop UI fails to start or run.
+#[cfg(not(windows))]
+#[derive(Debug, thiserror::Error)]
+pub enum UiError {
+    /// `eframe` failed to create or run the native window.
+    #[error("{0}")]
+    Eframe(String),
+}
+
 /// `after_update`: started by an update (`--updated`), or after PeerParty's files moved
 /// (`moved`, `--moved`), while the window before closes.
 #[cfg(not(windows))]
-pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
+pub fn run(after_update: bool, moved: bool) -> Result<(), UiError> {
     if !platform::first_instance(after_update) {
         return Ok(());
     }
@@ -173,7 +182,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), String> {
             Ok(Box::new(shell))
         }),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| UiError::Eframe(e.to_string()))
 }
 
 #[cfg(not(windows))]

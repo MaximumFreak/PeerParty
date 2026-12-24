@@ -427,7 +427,7 @@ pub(super) fn kick_blocked(sh: &Arc<Shared>) {
                 sh.block_addr(*a, fp.as_deref(), now);
                 acts.push(Act::Log(format!(
                     "{} ({}) is on the block list: dropped",
-                    redact::addr(*a),
+                    redact::RedactedAddr::new(*a),
                     fp.as_deref().unwrap_or("?")
                 )));
                 acts.push(Act::Gone(bridge, true));
@@ -572,7 +572,7 @@ fn process_ended_sessions(
             d.given_up.insert(addr, now + GIVE_UP_FOR);
             sh.log(&format!(
                 "giving up on {}: no answer after several tries",
-                redact::addr(addr)
+                redact::RedactedAddr::new(addr)
             ));
         }
     }
@@ -733,7 +733,7 @@ fn punch_due_candidates(sh: &Arc<Shared>, d: &mut Disc, local: Option<SocketAddr
         if punch(sh, a, punch_for) {
             sh.log(&format!(
                 "punching to {} ({})",
-                redact::addr(a),
+                redact::RedactedAddr::new(a),
                 if c.answered {
                     "it reached us before"
                 } else if c.from_dht {
@@ -808,7 +808,7 @@ fn poll_relay(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
     for synth in opened {
         sh.log(&format!(
             "relay: initiating encrypted tunnel to {}",
-            redact::addr(synth)
+            redact::RedactedAddr::new(synth)
         ));
     }
 }

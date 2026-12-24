@@ -27,6 +27,43 @@ fn hash(prefix: &str, what: &str) -> String {
     format!("{prefix}-{:02x}{:02x}{:02x}", m[0], m[1], m[2])
 }
 
+/// Zero-cost wrapper around a [`SocketAddr`] whose [`std::fmt::Display`] and
+/// [`std::fmt::Debug`] implementations always format through [`addr`], ensuring raw
+/// external peer IP addresses cannot accidentally be formatted into logs.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct RedactedAddr(SocketAddr);
+
+impl RedactedAddr {
+    /// Wraps `addr` so any `Display` or `Debug` formatting is automatically redacted.
+    pub const fn new(addr: SocketAddr) -> Self {
+        Self(addr)
+    }
+
+    /// Returns the underlying socket address for networking operations.
+    pub const fn get(self) -> SocketAddr {
+        self.0
+    }
+}
+
+impl From<SocketAddr> for RedactedAddr {
+    fn from(addr: SocketAddr) -> Self {
+        Self(addr)
+    }
+}
+
+impl std::fmt::Display for RedactedAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&addr(self.0))
+    }
+}
+
+impl std::fmt::Debug for RedactedAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&addr(self.0))
+    }
+}
+
 /// An internet address as logs show it: a tag, or the address with `debug()`.
 pub fn addr(a: SocketAddr) -> String {
     if debug() {
