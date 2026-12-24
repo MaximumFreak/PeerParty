@@ -634,6 +634,122 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertIn("--keep-going", cmd)
         self.assertIn("--json", cmd)
 
+    def test_build_plan_json_passes_message_format_json_to_cargo_steps(self) -> None:
+        _, steps, _ = verify.build_plan(
+            self.graph,
+            platform_name="win32",
+            changed_files=None,
+            run_all=True,
+            include_x86=True,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=True,
+            skip_deny=True,
+            skip_machete=True,
+            as_json=True,
+            python_exe="python3",
+        )
+        by_name = {s.name: s for s in steps}
+        for name in ("clippy-x64", "clippy-lib", "clippy-x86", "clippy-app", "doc-check", "bin-check"):
+            self.assertIn("--message-format=json", by_name[name].cmd, name)
+
+        _, linux_steps, _ = verify.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=None,
+            run_all=True,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            skip_deny=True,
+            skip_machete=True,
+            as_json=True,
+            python_exe="python3",
+        )
+        linux_by_name = {s.name: s for s in linux_steps}
+        for name in ("clippy-linux", "doc-check", "bin-check"):
+            self.assertIn("--message-format=json", linux_by_name[name].cmd, name)
+
+    def test_parse_cargo_diagnostics_and_run_steps_fallback(self) -> None:
+        msg = json.dumps(
+            {
+                "reason": "compiler-message",
+                "message": {
+                    "level": "error",
+                    "code": {"code": "E0425"},
+                    "message": "cannot find value `x` in this scope",
+                    "spans": [
+                        {
+                            "file_name": "crates/core/base/src/lib.rs",
+                            "line_start": 12,
+                            "is_primary": True,
+                            "suggested_replacement": "y",
+                        }
+                    ],
+                },
+            }
+        )
+        diag_list = verify.parse_cargo_diagnostics(f"{msg}\n{msg}\nnot json\n")
+        self.assertEqual(len(diag_list), 1)
+        self.assertEqual(
+            diag_list[0],
+            {
+                "file": "crates/core/base/src/lib.rs",
+                "line": 12,
+                "code": "E0425",
+                "message": "cannot find value `x` in this scope",
+                "suggestion": "y",
+            },
+        )
+
+        # Structured diagnostics clear tail.
+        steps_diag = [
+            verify.Step(
+                "clippy-linux",
+                (
+                    sys.executable,
+                    "-c",
+                    f"import sys; print({msg!r}); sys.exit(101)",
+                    "--message-format=json",
+                ),
+            )
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = verify.run_steps(
+                steps_diag,
+                root=pathlib.Path(__file__).resolve().parent.parent,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+            )
+        self.assertEqual(rc, 101)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["steps"][0]["tail"], "")
+        self.assertEqual(len(data["steps"][0]["diagnostics"]), 1)
+
+        # Fallback keeps tail when no JSON diagnostics exist.
+        steps_fallback = [
+            verify.Step(
+                "clippy-linux",
+                (sys.executable, "-c", "import sys; print('linker failure'); sys.exit(1)"),
+            )
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = verify.run_steps(
+                steps_fallback,
+                root=pathlib.Path(__file__).resolve().parent.parent,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+            )
+        self.assertEqual(rc, 1)
+        data = json.loads(buf.getvalue())
+        self.assertIn("linker failure", data["steps"][0]["tail"])
+        self.assertNotIn("diagnostics", data["steps"][0])
+
 
 if __name__ == "__main__":
     unittest.main()

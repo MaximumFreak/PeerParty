@@ -30,6 +30,18 @@ new-sdk name display:
 shaders:
     {{python}} tools/vk_shaders.py
 
+# Run non-Cargo hygiene and Python unit tests (fast pre-push check)
+hygiene:
+    {{python}} tools/verify.py --no-cargo
+
+# Regenerate docs/architecture-map.md from workspace dependency graph
+map:
+    {{python}} tools/workspace_graph.py map --write
+
+# Install opt-in git hooks from .githooks/ (runs hygiene + tools tests on push)
+install-hooks:
+    git config core.hooksPath .githooks
+
 # Fast workspace unit and loopback tests without building/embedding hook DLLs
 [unix]
 unit *args:

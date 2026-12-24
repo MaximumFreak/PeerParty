@@ -223,6 +223,7 @@ def build_plan(
     if is_windows:
         core_hook = [*core_pkgs, *hook_pkgs]
         doc_pkgs = [*core_pkgs, *hook_pkgs, *app_pkgs]
+        msg_fmt = ("--message-format=json",) if as_json else ()
         if core_hook:
             steps.append(
                 Step(
@@ -233,6 +234,7 @@ def build_plan(
                         "--locked",
                         "--no-deps",
                         "--all-targets",
+                        *msg_fmt,
                         *_pkg_args(core_hook),
                         "--",
                         "-D",
@@ -250,6 +252,7 @@ def build_plan(
                         "--locked",
                         "--no-deps",
                         "--lib",
+                        *msg_fmt,
                         *_pkg_args(core_hook),
                         "--",
                         "-D",
@@ -266,7 +269,7 @@ def build_plan(
                 steps.append(
                     Step(
                         "doc-check",
-                        ("cargo", "doc", "--locked", "--no-deps", *_pkg_args(doc_pkgs)),
+                        ("cargo", "doc", "--locked", "--no-deps", *msg_fmt, *_pkg_args(doc_pkgs)),
                         {**cargo_env, "RUSTDOCFLAGS": "-D warnings"},
                     )
                 )
@@ -281,6 +284,7 @@ def build_plan(
                             "--locked",
                             "--no-deps",
                             "--all-targets",
+                            *msg_fmt,
                             *_pkg_args(hook_x86_pkgs),
                             "--target",
                             "i686-pc-windows-msvc",
@@ -306,6 +310,7 @@ def build_plan(
                         "--locked",
                         "--no-deps",
                         "--all-targets",
+                        *msg_fmt,
                         *_pkg_args(app_pkgs),
                         "--",
                         "-D",
@@ -322,7 +327,7 @@ def build_plan(
                 steps.append(
                     Step(
                         "doc-check",
-                        ("cargo", "doc", "--locked", "--no-deps", *_pkg_args(doc_pkgs)),
+                        ("cargo", "doc", "--locked", "--no-deps", *msg_fmt, *_pkg_args(doc_pkgs)),
                         {**cargo_env, "RUSTDOCFLAGS": "-D warnings"},
                     )
                 )
@@ -337,6 +342,7 @@ def build_plan(
                         "peerparty",
                         "--bin",
                         "peerparty",
+                        *msg_fmt,
                         "--",
                         "-D",
                         "dead_code",
@@ -367,6 +373,7 @@ def build_plan(
                 )
     elif is_linux:
         pkgs = [*core_pkgs, *linux_pkgs]
+        msg_fmt = ("--message-format=json",) if as_json else ()
         if pkgs:
             steps.append(
                 Step(
@@ -377,6 +384,7 @@ def build_plan(
                         "--locked",
                         "--no-deps",
                         "--all-targets",
+                        *msg_fmt,
                         *_pkg_args(pkgs),
                         "--",
                         "-D",
@@ -394,7 +402,7 @@ def build_plan(
                 steps.append(
                     Step(
                         "doc-check",
-                        ("cargo", "doc", "--locked", "--no-deps", *_pkg_args(doc_pkgs)),
+                        ("cargo", "doc", "--locked", "--no-deps", *msg_fmt, *_pkg_args(doc_pkgs)),
                         {**cargo_env, "RUSTDOCFLAGS": "-D warnings"},
                     )
                 )
@@ -410,6 +418,7 @@ def build_plan(
                         "peerparty",
                         "--bin",
                         "peerparty",
+                        *msg_fmt,
                         "--",
                         "-D",
                         "dead_code",
@@ -484,6 +493,88 @@ def _extract_hygiene_violations(stdout: str) -> list[dict[str, object]] | None:
     return None
 
 
+def parse_cargo_diagnostics(stdout: str) -> list[dict[str, object]]:
+    """Parse Cargo `--message-format=json` lines into structured diagnostics.
+
+    Returns a deduplicated list of `{file, line, code, message, suggestion}` dicts
+    for compiler warnings and errors.
+    """
+    diags: list[dict[str, object]] = []
+    seen: set[tuple[str, int | None, str, str]] = set()
+    for raw_line in (stdout or "").splitlines():
+        line = raw_line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict) or obj.get("reason") != "compiler-message":
+            continue
+        msg = obj.get("message")
+        if not isinstance(msg, dict):
+            continue
+        level = str(msg.get("level") or "")
+        if level not in ("error", "warning") and not level.startswith("error"):
+            continue
+        code_obj = msg.get("code")
+        code = str(code_obj.get("code") or "") if isinstance(code_obj, dict) else ""
+        text = str(msg.get("message") or "")
+        spans = msg.get("spans")
+        primary: dict[str, object] | None = None
+        if isinstance(spans, list) and spans:
+            primary = next(
+                (s for s in spans if isinstance(s, dict) and s.get("is_primary")),
+                spans[0] if isinstance(spans[0], dict) else None,
+            )
+        file_name = (
+            str(primary.get("file_name") or "").replace("\\", "/") if primary else ""
+        )
+        line_no = primary.get("line_start") if primary else None
+        if not isinstance(line_no, int):
+            line_no = None
+
+        suggestion = ""
+        if isinstance(spans, list):
+            for sp in spans:
+                if isinstance(sp, dict) and sp.get("suggested_replacement"):
+                    suggestion = str(sp["suggested_replacement"])
+                    break
+        if not suggestion:
+            children = msg.get("children")
+            if isinstance(children, list):
+                for child in children:
+                    if not isinstance(child, dict):
+                        continue
+                    if child.get("level") != "help":
+                        continue
+                    child_spans = child.get("spans")
+                    if isinstance(child_spans, list):
+                        for sp in child_spans:
+                            if isinstance(sp, dict) and sp.get("suggested_replacement"):
+                                suggestion = str(sp["suggested_replacement"])
+                                break
+                    if not suggestion and child.get("message"):
+                        suggestion = str(child["message"])
+                    if suggestion:
+                        break
+
+        key = (file_name, line_no, code, text)
+        if key in seen:
+            continue
+        seen.add(key)
+        diags.append(
+            {
+                "file": file_name,
+                "line": line_no,
+                "code": code,
+                "message": text,
+                "suggestion": suggestion,
+            }
+        )
+    return diags
+
+
 def run_steps(
     steps: list[Step],
     *,
@@ -507,6 +598,7 @@ def run_steps(
         if not as_json:
             print(f"\n==> [{s.name}] {_format_cmd(s.cmd)}", flush=True)
         t0 = time.monotonic()
+        diagnostics: list[dict[str, object]] | None = None
         if as_json:
             res = subprocess.run(
                 s.cmd,
@@ -518,7 +610,11 @@ def run_steps(
                 errors="replace",
             )
             violations = _extract_hygiene_violations(res.stdout or "") if s.name == "hygiene" else None
-            if res.returncode == 0 or violations is not None:
+            if "--message-format=json" in s.cmd:
+                parsed = parse_cargo_diagnostics(res.stdout or "")
+                if parsed:
+                    diagnostics = parsed
+            if res.returncode == 0 or violations is not None or diagnostics is not None:
                 tail = ""
             else:
                 tail = "\n".join((res.stdout or "").splitlines()[-40:])
@@ -537,6 +633,8 @@ def run_steps(
         }
         if violations is not None:
             entry["violations"] = violations
+        if diagnostics is not None:
+            entry["diagnostics"] = diagnostics
         step_results.append(entry)
         if not as_json:
             status = "PASS" if ok else f"FAIL (rc={res.returncode})"

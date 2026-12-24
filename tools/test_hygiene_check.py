@@ -1116,6 +1116,58 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertTrue(any("tools/bad.ps1:1" in e for e in errs), errs)
             self.assertTrue(any("tools/bad.py:1" in e for e in errs), errs)
 
+    def test_check_agents_guide_sync(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            a = root / "crates" / "core" / "alpha" / "AGENTS.md"
+            b = root / "crates" / "app" / "beta" / "AGENTS.md"
+            a.parent.mkdir(parents=True)
+            b.parent.mkdir(parents=True)
+            a.write_text("# alpha\n", encoding="utf-8")
+            b.write_text("# beta\n", encoding="utf-8")
+            (root / "AGENTS.md").write_text(
+                "Scoped subsystem guides:\n\n- Tier 0: `crates/core/alpha/AGENTS.md`\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_agents_guide_sync(root)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("crates/app/beta/AGENTS.md", errs[0])
+
+            (root / "AGENTS.md").write_text(
+                "- Tier 0: `crates/core/alpha/AGENTS.md`\n"
+                "- Tier 2a: `crates/app/beta/AGENTS.md`\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_agents_guide_sync(root), [])
+
+    def test_check_repo_emits_non_empty_fix_cmd_for_all_rules(self) -> None:
+        import contextlib
+        import io
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/core/demo"]\n', encoding="utf-8"
+            )
+            (root / "crates" / "core" / "demo" / "src").mkdir(parents=True)
+            (root / "crates" / "core" / "demo" / "Cargo.toml").write_text(
+                '[package]\nname = "demo"\nlicense = "MIT"\n', encoding="utf-8"
+            )
+            (root / "crates" / "core" / "demo" / "src" / "lib.rs").write_text(
+                "#![forbid(unsafe_code)]\npub fn f() {}\n", encoding="utf-8"
+            )
+            (root / "CONTRIBUTING.md").write_text(
+                "Bad `crates/core/demo/src/missing.rs`.\n", encoding="utf-8"
+            )
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                violations = hc.check_repo(root, check_git_tracked=False, as_json=True)
+            self.assertTrue(violations)
+            payload = json.loads(buf.getvalue())
+            for v in payload["violations"]:
+                self.assertTrue(v["fix_cmd"].strip(), f"Empty fix_cmd for rule {v['rule']}")
+
 
 if __name__ == "__main__":
     unittest.main()

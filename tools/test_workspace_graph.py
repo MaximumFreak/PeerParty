@@ -642,6 +642,43 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             )
             self.assertTrue(p_deny["run_all"])
 
+    def test_check_tier_direction_live_and_violations(self) -> None:
+        g_live = wg.load_workspace()
+        self.assertEqual(wg.check_tier_direction(g_live), [])
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "Cargo.toml").write_text(
+                textwrap.dedent(
+                    """\
+                    [workspace]
+                    members = [
+                      "crates/core/base",
+                      "crates/app/input",
+                      "crates/hooks/hook_demo",
+                      "crates/app/app",
+                    ]
+                    """
+                ),
+                encoding="utf-8",
+            )
+            manifests = {
+                "crates/core/base": '[package]\nname = "peerparty_base"\n[dependencies]\npeerparty = { path = "../../app/app" }\n',
+                "crates/app/input": '[package]\nname = "peerparty_input"\n[dependencies]\npeerparty_hook_demo = { path = "../../hooks/hook_demo" }\n',
+                "crates/hooks/hook_demo": '[package]\nname = "peerparty_hook_demo"\n[dependencies]\n',
+                "crates/app/app": '[package]\nname = "peerparty"\n[dependencies]\n',
+            }
+            for member, content in manifests.items():
+                mdir = root / member
+                (mdir / "src").mkdir(parents=True)
+                (mdir / "Cargo.toml").write_text(content, encoding="utf-8")
+                (mdir / "src/lib.rs").write_text("// ok\n", encoding="utf-8")
+            g_bad = wg.load_workspace(root)
+            errs = wg.check_tier_direction(g_bad)
+            self.assertEqual(len(errs), 2, errs)
+            self.assertTrue(any("crates/core/base" in e and "crates/app/app" in e for e in errs), errs)
+            self.assertTrue(any("crates/app/input" in e and "crates/hooks/hook_demo" in e for e in errs), errs)
+
 
 if __name__ == "__main__":
     unittest.main()

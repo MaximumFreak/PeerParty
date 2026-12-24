@@ -56,6 +56,8 @@ class NewSdkTests(unittest.TestCase):
                 "crates/hooks/hook/src/hub/mod.rs",
                 "crates/hooks/hook/src/watch/sdk.rs",
                 "crates/app/scan/src/compat.rs",
+                "docs/design.md",
+                "### Acme Net (`hook_acme/`)",
                 "docs/architecture-map.md",
             ]:
                 self.assertIn(item, out)
@@ -92,6 +94,7 @@ class NewSdkTests(unittest.TestCase):
 
             cargo = (crate / "Cargo.toml").read_text(encoding="utf-8")
             self.assertIn('name = "peerparty_hook_acme_cloud"', cargo)
+            self.assertIn('peerparty_base = { path = "../../core/base" }', cargo)
             self.assertIn("rust-version.workspace = true", cargo)
             self.assertIn("[lints]\nworkspace = true", cargo)
             self.assertIn('features = ["test-util"]', cargo)
@@ -114,7 +117,7 @@ class NewSdkTests(unittest.TestCase):
             self.assertNotIn("Json::num(", http_rs)
 
             state_rs = (crate / "src/acme_cloud/state.rs").read_text(encoding="utf-8")
-            self.assertIn("peerparty_core::sync::traced::Mutex", state_rs)
+            self.assertIn("peerparty_base::sync::traced::Mutex", state_rs)
             self.assertIn("lock_ordered(", state_rs)
             self.assertNotIn("STATE.lock().map(", state_rs)
             self.assertNotIn("if let Ok(mut s) = STATE.lock()", state_rs)
@@ -150,6 +153,31 @@ class NewSdkTests(unittest.TestCase):
                     ]
                 )
             self.assertEqual(rc_force, 0)
+
+    def test_json_output_mode(self) -> None:
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = new_sdk.main(
+                    [
+                        "--name",
+                        "acme_json",
+                        "--display",
+                        "Acme Json",
+                        "--root",
+                        str(root),
+                        "--dry-run",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(set(payload.keys()), {"created_files", "checklist"})
+            self.assertIn("crates/hooks/hook_acme_json/Cargo.toml", payload["created_files"])
+            self.assertIn("### Acme Json (`hook_acme_json/`)", payload["checklist"])
 
 
 if __name__ == "__main__":

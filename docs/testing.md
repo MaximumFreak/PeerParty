@@ -55,12 +55,17 @@
   adverts refused; thousands of junk packets survived. Tests marked "needs the
   internet" use the real DHT (`cargo test -p peerparty_core -- --ignored` with
   `PEERPARTY_LOOPBACK=0`).
+- Linux runtime & Vulkan layer probe (`tests/linux_runtime_probe.py`): headless Linux
+  verification under `xvfb-run` with a Vulkan ICD (such as Lavapipe), checking the built
+  `peerparty` binary and `libpeerparty_vk_layer.so` implicit capture layer. Run with
+  `python3 tests/linux_runtime_probe.py --peerparty target/release/peerparty --vk-layer target/release/libpeerparty_vk_layer.so`.
 
 ### Faster builds and test runs (optional)
 
 - **Skip embedded hook builds during unit tests**: `crates/app/app/build.rs` spawns a nested
   build of both x64 and x86 `peerparty_hook` DLLs whenever `crates/core/core/`, `crates/core/protocol/`, or
-  `crates/hooks/hook/` changes. App unit tests never inject, so run `tests\unit.ps1` (which sets
+  `crates/hooks/hook/` changes. App unit tests never inject, so run `just unit` or
+  `tests\unit.ps1` (which sets
   `PEERPARTY_HOOKS=none` and uses `cargo-nextest` if installed, forwarding any extra
   arguments like `tests\unit.ps1 -p peerparty_hook log::`) or set `PEERPARTY_HOOKS=none`
   before `cargo test --workspace --locked`. `tests\run_all.ps1 -Only cargo` also sets

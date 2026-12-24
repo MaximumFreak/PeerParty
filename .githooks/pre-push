@@ -1,0 +1,6 @@
+#!/bin/sh
+# Opt-in pre-push hook for PeerParty.
+# Enable locally with: just install-hooks (or git config core.hooksPath .githooks)
+set -eu
+
+exec python3 tools/verify.py --changed --no-cargo

@@ -23,7 +23,7 @@ The pinned Rust toolchain is specified in `rust-toolchain.toml`.
 Run the CI-parity verifier before opening a PR:
 
 ```sh
-python tools/verify.py
+python3 tools/verify.py
 ```
 
 Useful flags:

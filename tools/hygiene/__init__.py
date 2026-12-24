@@ -75,6 +75,7 @@ from .security_checks import (
 )
 from .workspace_checks import (
     _parse_hub_modules,
+    check_agents_guide_sync,
     check_architecture_map,
     check_catalog_sync,
     check_ci_image_tags,
@@ -124,6 +125,7 @@ __all__ = [
     "UNSAFE_BLOCK_RE",
     "UNSAFE_SAFETY_BASELINE_REL",
     "UNTRACED_MUTEX_RE",
+    "check_agents_guide_sync",
     "check_architecture_map",
     "check_bare_ffi",
     "check_catalog_sync",
