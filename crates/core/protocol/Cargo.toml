@@ -11,5 +11,9 @@ publish = false
 # hooks and for Linux alike.
 [dependencies]
 
+[[bench]]
+name = "protocol_hot_paths"
+harness = false
+
 [lints]
 workspace = true
