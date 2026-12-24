@@ -8,7 +8,19 @@ const PROTO_UBI_ACCOUNT_CLASSIC: u16 = 0x1D;
 const PROTO_PRIVILEGES_CLASSIC: u16 = 0x23;
 const PROTO_TRACKING_CLASSIC: u16 = 0x24;
 const PROTO_LOCALIZATION: u16 = 0x27;
+const PROTO_USER_STORAGE: u16 = 0x35;
 const PROTO_UPLAY_WIN: u16 = 0x78;
+/// A game's own, for its ladders.
+const PROTO_LADDER: u16 = 0x6B;
+/// Overlord's core: Ubisoft's own layer over Quazal, from 5000 up.
+const PROTO_OVERLORD_CORE: u16 = 5003;
+const PROTO_OVERLORD_NEWS: u16 = 5002;
+const PROTO_OVERLORD_CHALLENGE: u16 = 5007;
+/// What the servers say of themselves. A game that finds another stage than the live one logs
+/// out and starts over; for any setting left out it keeps its own default.
+const OVERLORD_SETTINGS: [(&str, u64); 1] = [("VER_SERVER_STAGE", 10)];
+/// The byte that says a variant is a 64-bit integer, 1.
+const VARIANT_INTEGER: bool = true;
 
 /// The privilege to play online; the others are paid or earned content, never given.
 const PLAY_ONLINE: u32 = 1;
@@ -26,6 +38,11 @@ pub(super) fn answer(req: &RmcRequest) -> Option<Vec<u8>> {
             write_account(&mut w);
             w.write_bool(true);
         }
+        // The servers' time, which a game that gets an error asks for again at once.
+        (PROTO_LADDER, 1) if req.params.is_empty() => {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+            w.write_u32(now.as_secs() as u32);
+        }
         // GetPrivileges: a map, by id.
         (PROTO_PRIVILEGES_CLASSIC, 1) => {
             w.write_u32(1);
@@ -37,6 +54,19 @@ pub(super) fn answer(req: &RmcRequest) -> Option<Vec<u8>> {
         (PROTO_TRACKING_CLASSIC, 1) | (PROTO_LOCALIZATION, 2) => {}
         // GetConfiguration: the statistics to send, none. And Uplay's rewards and actions.
         (PROTO_TRACKING_CLASSIC, 4) | (PROTO_UPLAY_WIN, 5 | 7) => w.write_u32(0),
+        // GetSettings: a map of text to variant.
+        (PROTO_OVERLORD_CORE, 1) => {
+            w.write_u32(OVERLORD_SETTINGS.len() as u32);
+            for (name, value) in OVERLORD_SETTINGS {
+                w.write_string(name);
+                w.write_bool(VARIANT_INTEGER);
+                w.write_u32(value as u32);
+                w.write_u32((value >> 32) as u32);
+            }
+        }
+        // SearchContents, the count of news and the challenges: lists, all empty. A game that
+        // finds no newer data on the servers plays with its own; an error stops it.
+        (PROTO_USER_STORAGE | PROTO_OVERLORD_NEWS | PROTO_OVERLORD_CHALLENGE, 1) => w.write_u32(0),
         // GetRelationships: how many in all, then the list.
         (PROTO_FRIENDS, 13) => {
             let peers = crate::net::lan_if_started()

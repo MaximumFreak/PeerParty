@@ -266,3 +266,58 @@ fn what_the_game_asks_after_the_login_is_answered() {
     assert_eq!(friends[..4], friends[4..8]);
     assert_eq!(ask(7, 0x24, 4, ""), [0; 4]);
 }
+
+/// Overlord's settings name the live stage, as a 64-bit integer: a game that finds another one
+/// logs out.
+#[test]
+fn the_overlord_settings_name_the_live_stage() {
+    let mut secure = Game::new(false);
+    secure.connect(PLAYER, [1; 4], Vec::new());
+    let request = rmc::encode_rmc_request(5003, 21, 1, &[]);
+    let answer = secure.ask(PLAYER, 2, &request, [1; 4]);
+    let mut wanted = vec![1, 0, 0, 0, 17, 0];
+    wanted.extend(b"VER_SERVER_STAGE\0");
+    wanted.extend([1, 10, 0, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(answer, wanted);
+}
+
+/// Nothing published, no news and no challenge: empty lists, not errors.
+#[test]
+fn what_was_published_is_an_empty_list() {
+    let mut secure = Game::new(false);
+    secure.connect(PLAYER, [1; 4], Vec::new());
+    for (seq, protocol) in [(2, 0x35), (3, 5002), (4, 5007)] {
+        let request = rmc::encode_rmc_request(protocol, u32::from(seq), 1, &[]);
+        let answer = secure.ask(PLAYER, seq, &request, [1; 4]);
+        assert_eq!(answer, [0; 4], "{protocol:#x}");
+    }
+}
+
+/// A number of a game's own is refused, never answered as what another game calls so: here a
+/// ladder's 0x6B, the common handlers' data store.
+#[test]
+fn a_games_own_protocol_is_not_taken_for_anothers() {
+    let mut secure = Game::new(false);
+    secure.connect(PLAYER, [1; 4], Vec::new());
+    let conn = secure.classic.conns.values_mut().next().expect("signed in");
+    let mut server = QuazalEndpoint::new(false, Ipv4Addr::LOCALHOST, 21036);
+    for protocol in [PROTO_DATA_STORE, PROTO_GAME_SESSION] {
+        let request = rmc::encode_rmc_request(protocol, 33, 2, &[]);
+        let request = rmc::parse_rmc_request(&request).expect("a request");
+        assert_eq!(
+            conn.answer(&mut server, &request, PEER),
+            rmc::encode_rmc_error(protocol, 33, ERR_UNIMPLEMENTED)
+        );
+    }
+}
+
+/// The servers' time, four bytes: a game asks for it again and again when refused.
+#[test]
+fn the_ladders_time_is_given() {
+    let mut secure = Game::new(false);
+    secure.connect(PLAYER, [1; 4], Vec::new());
+    let request = rmc::encode_rmc_request(0x6b, 33, 1, &[]);
+    let said = secure.ask(PLAYER, 2, &request, [1; 4]);
+    let time = u32::from_le_bytes(said.try_into().expect("four bytes"));
+    assert!(time > 1_700_000_000, "{time}");
+}

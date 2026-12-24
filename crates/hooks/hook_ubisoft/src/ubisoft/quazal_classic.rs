@@ -24,6 +24,9 @@ const PLAYER_PASSWORD: &str = "UbiDummyPwd";
 /// The servers' own ids, as the original ones numbered them.
 const AUTH_SERVER_PID: u32 = 1;
 const SECURE_SERVER_PID: u32 = 2;
+/// Quazal's own protocols are numbered below this, the same for every game; from here on each
+/// game numbers its own, and the common handlers' numbers are those of others.
+const FIRST_OF_THE_GAMES: u16 = 100;
 /// The most a DATA packet carries before it is cut.
 const MAX_CHUNK: usize = 963;
 
@@ -263,6 +266,9 @@ impl Conn {
                         req.method_id,
                         &result,
                     );
+                }
+                if req.protocol_id >= FIRST_OF_THE_GAMES {
+                    return rmc::encode_rmc_error(req.protocol_id, req.call_id, ERR_UNIMPLEMENTED);
                 }
                 server.peer_state(peer).pid = self.pid;
                 return server.dispatch_rmc(req, peer);
