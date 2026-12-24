@@ -58,11 +58,6 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
     if github_dir.is_dir():
         doc_files.extend(sorted(p for p in github_dir.glob("*.md") if p.is_file()))
 
-    # Known stale doc comment on `main` fixed by a separate PR touching crates/core/protocol/src/env.rs.
-    doc_path_allowlist = {
-        ("crates/core/protocol/src/env.rs", "hook/src/steam/web.rs"),
-    }
-
     def _scan_lines(rel_doc: str, lines: list[tuple[int, str]], errors: list[str]) -> None:
         for ln, line in lines:
             seen: set[str] = set()
@@ -71,8 +66,6 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
                 if target in seen:
                     continue
                 seen.add(target)
-                if (rel_doc, target) in doc_path_allowlist:
-                    continue
                 if not _path_exists(target):
                     errors.append(f"{rel_doc}:{ln}: broken path `{target}`")
             for m in backtick_re.finditer(line):
@@ -86,8 +79,6 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
                 if top not in known_prefixes:
                     continue
                 seen.add(target)
-                if (rel_doc, target) in doc_path_allowlist:
-                    continue
                 if not _path_exists(target):
                     errors.append(f"{rel_doc}:{ln}: broken path `{raw}`")
 

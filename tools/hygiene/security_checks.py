@@ -48,10 +48,8 @@ def _scan_own_socket_scopes(
             m = FN_START_RE.match(code)
             if m:
                 pending = [m.group(1), 0]
-        if active:
-            active[-1][2].append((line_no, masked))  # type: ignore[union-attr]
-        else:
-            module_lines.append((line_no, masked))
+        target_lines = active[-1][2] if active else module_lines  # type: ignore[assignment]
+        opened_fn_lines: list[tuple[int, str]] | None = None
         for ch in delims:
             if pending is not None:
                 pdepth = int(pending[1])  # type: ignore[arg-type]
@@ -60,7 +58,10 @@ def _scan_own_socket_scopes(
                 elif ch in ")]":
                     pending[1] = max(0, pdepth - 1)
                 elif pdepth == 0 and ch == "{":
-                    active.append([pending[0], depth, []])
+                    fn_lines_new: list[tuple[int, str]] = []
+                    active.append([pending[0], depth, fn_lines_new])
+                    if opened_fn_lines is None:
+                        opened_fn_lines = fn_lines_new
                     pending = None
                     depth += 1
                     continue
@@ -74,6 +75,10 @@ def _scan_own_socket_scopes(
                 while active and depth <= int(active[-1][1]):  # type: ignore[arg-type]
                     name, _, fn_lines = active.pop()
                     scopes.append((str(name), fn_lines))  # type: ignore[arg-type]
+        if opened_fn_lines is not None:
+            opened_fn_lines.append((line_no, masked))
+        else:
+            target_lines.append((line_no, masked))
 
     while active:
         name, _, fn_lines = active.pop()
