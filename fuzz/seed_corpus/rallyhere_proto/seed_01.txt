@@ -1,0 +1,1 @@
+GET /sessions/v1/session/abc123

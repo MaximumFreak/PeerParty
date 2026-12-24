@@ -107,6 +107,7 @@ jobs:
             done
           fi
           RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --all -- --check
+          RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --manifest-path fuzz/Cargo.toml -- --check
 
   deny:
     name: Supply Chain (cargo-deny)
@@ -800,7 +801,7 @@ jobs:
           RUSTC_WRAPPER: sccache
         run: |
           set -euo pipefail
-          if ! rustup target list --installed | grep -qx i686-unknown-linux-gnu; then
+          if ! grep -qx i686-unknown-linux-gnu < <(rustup target list --installed); then
             rustup target add i686-unknown-linux-gnu
           fi
           if [ ! -e /usr/lib32/crti.o ] && [ ! -e /usr/include/i386-linux-gnu/gnu/stubs-32.h ]; then
@@ -959,12 +960,55 @@ jobs:
           cargo build --locked --release -p peerparty --bin peerparty
           if ($LASTEXITCODE -ne 0) { throw "win release build check failed" }
 
+  lint-scripts:
+    name: Workflow, Shell & Typo Linting
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      checks: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Run actionlint
+        uses: reviewdog/action-actionlint@d45c560fb3782db3d1dfa463ee1922f9ece3efa5 # v1.85.3
+        with:
+          reporter: github-check
+          fail_level: error
+          filter_mode: nofilter
+
+      - name: Run shellcheck
+        run: |
+          set -euo pipefail
+          mapfile -t sh_files < <(git ls-files '.githooks/*' '*.sh')
+          if [ "${#sh_files[@]}" -gt 0 ]; then
+            shellcheck "${sh_files[@]}"
+          fi
+
+      - name: Run typos
+        uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
+        with:
+          files: |
+            .github/
+            .githooks/
+            docs/
+            README.md
+            AGENTS.md
+            CLAUDE.md
+            CONTRIBUTING.md
+            LEGAL.md
+            SECURITY.md
+            CHANGELOG.md
+
   check:
     name: Build & Test
     needs:
       - changes
       - fmt
       - deny
+      - lint-scripts
       - win-core
       - win-hook
       - win-clippy
@@ -989,7 +1033,7 @@ jobs:
           for name, info in needs.items():
               res = info.get("result", "unknown")
               print(f"  {name}: {res}")
-              if name in ("changes", "fmt", "deny") and res != "success":
+              if name in ("changes", "fmt", "deny", "lint-scripts") and res != "success":
                   bad.append((name, res))
               elif res not in ("success", "skipped"):
                   bad.append((name, res))

@@ -2,7 +2,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use peerparty_hook_coherence::{handle, sdk_config, ws};
-use peerparty_hook_rt::host::https::Request;
+use peerparty_hook_rt::host::https::server::Request;
 
 fuzz_target!(|data: &[u8]| {
     if let Ok(s) = std::str::from_utf8(data) {

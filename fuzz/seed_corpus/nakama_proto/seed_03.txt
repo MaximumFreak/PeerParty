@@ -1,0 +1,1 @@
+*.heroiclabs.com, cloud.heroiclabs.com:7350

@@ -1,0 +1,20 @@
+[files]
+extend-exclude = [
+  "vendor/**",
+  "fuzz/seed_corpus/**",
+  "Cargo.lock",
+  "THIRD-PARTY-NOTICES.md",
+  "crates/core/vk_proto/src/vk_ffi_*.rs",
+]
+
+[default.extend-words]
+AGS = "AGS"
+CLL = "CLL"
+LOD = "LOD"
+Pn = "Pn"
+RTO = "RTO"
+flate = "flate"
+fo = "fo"
+lits = "lits"
+lod = "lod"
+sav = "sav"

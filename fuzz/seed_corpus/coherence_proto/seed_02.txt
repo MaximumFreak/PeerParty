@@ -1,0 +1,2 @@
+POST /v1/auth/guest
+{"clientId":"test-client"}

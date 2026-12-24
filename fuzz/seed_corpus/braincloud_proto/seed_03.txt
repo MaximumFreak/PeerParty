@@ -1,0 +1,1 @@
+*.braincloudservers.com, api.braincloudservers.com:443
