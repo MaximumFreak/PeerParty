@@ -112,7 +112,7 @@ Boolean values are parsed forgivingly (`1`/`on`/`yes`/`true` vs `0`/`off`/`no`/`
 | `VIVOX` / `ODIN` / `AGORA` | `PEERPARTY_VIVOX` / `_ODIN` / `_AGORA` | Switches for Vivox, ODIN, and Agora voice stand-ins. |
 | `XBL` / `XBL_REAL` / `XBL_TRACE` | `PEERPARTY_XBL*` | Switch, real-service override, and trace logging for Xbox Live. |
 | `HTTP_TRACE` | `PEERPARTY_HTTP_TRACE` | `1`: log HTTP calls and bodies to known services (curl, XCurl, WinHTTP). |
-| `PATTERNS_DIR` | `PEERPARTY_PATTERNS_DIR` | Folder of `<module>.json` libcurl pattern files. |
+| `PATTERNS_DIR` | `PEERPARTY_PATTERNS_DIR` | Folder of `<module>.json` libcurl pattern files (`crates/hooks/hook_rt/src/config/hooks.rs`). |
 | `STEAM_ACCOUNTS` | `PEERPARTY_STEAM_ACCOUNTS` | `1`: also swap 32-bit account IDs inside packets during SteamID clashes. |
 | `STEAM_DUMP` | `PEERPARTY_STEAM_DUMP` | `1`: hex-dump Steam packets/chat/lobby data for diagnostics. |
 | `STEAM_WEB` | `PEERPARTY_STEAM_WEB` | `0`: bypass local Steam Web API; `1`: answer it in any game. |
