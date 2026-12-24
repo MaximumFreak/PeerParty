@@ -1,4 +1,6 @@
 use super::*;
+use std::time::{Duration, Instant};
+
 use crate::diag::{ISSUE_HIDE_STREAK, IssueTracker, suggested_lower_scale};
 
 fn mk_copy(i: usize, fps: f32, cpu_pct: f32, capture: CaptureKind) -> CopyPerf {

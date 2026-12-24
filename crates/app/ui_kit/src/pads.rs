@@ -13,6 +13,70 @@ use eframe::egui;
 
 use peerparty_input::pad::{self, DeviceInfo, Haptic, Style};
 
+/// Tracks kernel suspend/resume cycles on Linux/Steam Deck so Bluetooth controllers are
+/// rescanned immediately on wake and again 1.5s later once they finish reconnecting.
+#[cfg(target_os = "linux")]
+struct WakeRescan {
+    last_suspend_secs: u64,
+    post_wake_rescan: Option<std::time::Instant>,
+}
+
+#[cfg(target_os = "linux")]
+impl WakeRescan {
+    fn new() -> Self {
+        Self {
+            last_suspend_secs: peerparty_input::linux_pads::suspend_secs(),
+            post_wake_rescan: None,
+        }
+    }
+
+    fn poll_wake(&mut self) -> bool {
+        let cur = peerparty_input::linux_pads::suspend_secs();
+        let woke = cur > self.last_suspend_secs;
+        self.last_suspend_secs = cur;
+        woke
+    }
+
+    fn schedule_follow_up(&mut self, woke: bool) {
+        if woke {
+            // Bluetooth controllers often reconnect 1–2s after Steam Deck wake.
+            self.post_wake_rescan = Some(std::time::Instant::now() + Duration::from_millis(1500));
+        }
+    }
+
+    fn take_due_follow_up(&mut self) -> bool {
+        if self
+            .post_wake_rescan
+            .is_some_and(|at| std::time::Instant::now() >= at)
+        {
+            self.post_wake_rescan = None;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+struct WakeRescan;
+
+#[cfg(not(target_os = "linux"))]
+impl WakeRescan {
+    fn new() -> Self {
+        Self
+    }
+
+    fn poll_wake(&mut self) -> bool {
+        false
+    }
+
+    fn schedule_follow_up(&mut self, _woke: bool) {}
+
+    fn take_due_follow_up(&mut self) -> bool {
+        false
+    }
+}
+
 /// Background controller polling thread that feeds button, stick, trigger, and device updates
 /// into the UI while the window is in front.
 pub struct PadThread {
@@ -63,24 +127,13 @@ impl PadThread {
                 let mut last_devs: Vec<DeviceInfo> = Vec::new();
                 let mut last_devs_sig: Option<u64> = None;
                 let mut was_front = false;
-                #[cfg(target_os = "linux")]
-                let mut last_suspend_secs = peerparty_input::linux_pads::suspend_secs();
-                #[cfg(target_os = "linux")]
-                let mut post_wake_rescan: Option<std::time::Instant> = None;
+                let mut wake_rescan = WakeRescan::new();
                 loop {
                     if stop_flag.load(Ordering::Relaxed) {
                         pads.stop_rumble();
                         return;
                     }
-                    #[cfg(target_os = "linux")]
-                    let woke_from_sleep = {
-                        let cur = peerparty_input::linux_pads::suspend_secs();
-                        let woke = cur > last_suspend_secs;
-                        last_suspend_secs = cur;
-                        woke
-                    };
-                    #[cfg(not(target_os = "linux"))]
-                    let woke_from_sleep = false;
+                    let woke_from_sleep = wake_rescan.poll_wake();
                     if !f.load(Ordering::Relaxed) {
                         was_front = false;
                         haptic_tx.store(0, Ordering::Relaxed);
@@ -106,16 +159,9 @@ impl PadThread {
                     if !was_front || woke_from_sleep {
                         was_front = true;
                         pads.request_rescan();
-                        #[cfg(target_os = "linux")]
-                        if woke_from_sleep {
-                            // Bluetooth controllers often reconnect 1–2s after Steam Deck wake.
-                            post_wake_rescan =
-                                Some(std::time::Instant::now() + Duration::from_millis(1500));
-                        }
+                        wake_rescan.schedule_follow_up(woke_from_sleep);
                     }
-                    #[cfg(target_os = "linux")]
-                    if post_wake_rescan.is_some_and(|at| std::time::Instant::now() >= at) {
-                        post_wake_rescan = None;
+                    if wake_rescan.take_due_follow_up() {
                         pads.request_rescan();
                     }
                     if let Some(h) = Haptic::from_u8(haptic_tx.swap(0, Ordering::AcqRel)) {

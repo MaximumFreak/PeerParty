@@ -1,7 +1,11 @@
 use super::test_info;
+#[cfg(unix)]
+use std::time::{Duration, Instant};
+
 use crate::geometry::*;
 use crate::*;
-use eframe::egui::pos2;
+use eframe::egui::{self, pos2};
+use peerparty_protocol::session::NormRect;
 
 #[cfg(unix)]
 #[test]

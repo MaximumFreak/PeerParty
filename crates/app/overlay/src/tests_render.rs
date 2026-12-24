@@ -1,10 +1,13 @@
 use super::tests_state::*;
 use super::*;
-use eframe::egui::{self, Pos2, Rect, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use peerparty_gfx::raster::Canvas;
 use peerparty_gfx::raster::Textures;
+use peerparty_protocol::ipc::HostMsg;
 use peerparty_rt::store::Prefs;
-use std::time::Duration;
+use peerparty_rt::t;
+use peerparty_ui_kit::theme;
+use std::time::{Duration, Instant};
 
 /// Draws one frame and returns what it asked for.
 fn press(

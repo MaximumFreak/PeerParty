@@ -1,10 +1,12 @@
 use super::sample_state;
 use crate::tests_render::{draw, two_seats};
 use crate::*;
-use eframe::egui::Vec2;
+use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use peerparty_gfx::raster::{Canvas, Textures};
-use peerparty_protocol::ipc::NoticeCode;
+use peerparty_protocol::ipc::{HostMsg, Notice, NoticeCode};
 use peerparty_rt::store::Prefs;
+use peerparty_rt::t;
+use peerparty_ui_kit::theme;
 use serde_json::Value;
 
 /// Renders each page to a PNG (in PEERPARTY_PREVIEW_DIR, when set) and checks the
