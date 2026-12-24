@@ -47,6 +47,7 @@ use render_loop::{pack_size_override, run};
 
 use peerparty_base::wide_str as wide;
 
+/// Resolves an exported function pointer from a DLL in System32.
 pub fn system_proc_pub(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
     system_proc(dll, name)
 }
@@ -103,13 +104,16 @@ pub use super::ring::RingBlock;
 /// its frames as pixels (`PEERPARTY_COMPOSITOR=pixels`, `ring::pixel_frames`), which the
 /// window uploads itself.
 pub struct SharedSurface {
+    /// Monotonic surface generation counter from the copy's capture hook.
     pub generation: u32,
     /// The copy's process (its log takes the pane's frame counts).
     pub pid: u32,
     textures: [HANDLE; SLOTS],
     content: HANDLE,
     release: HANDLE,
+    /// DXGI pixel format of the shared textures or pixel frames.
     pub format: u32,
+    /// DXGI color space identifier for the frames.
     pub color_space: u32,
     /// The frames' width and height: what the pane is fitted to.
     pub size: (u32, u32),
@@ -219,10 +223,13 @@ pub use crate::geometry::StageTransform;
 
 /// Premultiplied BGRA8 corner toast bitmap positioned inside a pane's un-zoomed rect.
 pub struct PaneToast {
-    /// Top-left offset in pixels relative to the pane's un-zoomed rect.
+    /// Horizontal offset in pixels relative to the pane's un-zoomed rect.
     pub x: i32,
+    /// Vertical offset in pixels relative to the pane's un-zoomed rect.
     pub y: i32,
+    /// Bitmap width in pixels.
     pub width: u32,
+    /// Bitmap height in pixels.
     pub height: u32,
     /// Premultiplied BGRA8 pixels (`width * height * 4` bytes).
     pub bgra: Vec<u8>,
@@ -233,6 +240,7 @@ pub struct PaneToast {
 /// optional input SHM for multi-mouse GPU virtual cursor rendering.
 #[derive(Clone)]
 pub struct PaneDraw {
+    /// Destination pixel rectangle on the swap chain.
     pub dest: PaneRect,
     /// Un-zoomed display pane rect on this monitor (for positioning per-pane overlays
     /// such as corner toasts inside the pane even before the first game frame arrives).
@@ -246,7 +254,9 @@ pub struct PaneDraw {
     pub rotation: u8,
     /// Apply single-pass Contrast Adaptive Sharpening (CAS) when scaling the source up.
     pub sharpen: bool,
+    /// Shared frame ring block for this pane's copy, if attached.
     pub ring: Option<Arc<RingBlock>>,
+    /// Duplicated shared surface handles or pixel buffer for this pane, if attached.
     pub surface: Option<Arc<SharedSurface>>,
     /// Input shared memory for reading live `FastMouseBlock`, `CursorChannel`, and
     /// `CursorBitmapSlot` when multi-mouse GPU virtual cursors are active.

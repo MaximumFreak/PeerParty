@@ -175,13 +175,16 @@ pub struct WindowData {
     last_move: AtomicU64,
     stage_active: AtomicBool,
     pub(super) shell_cursor: AtomicU8,
+    /// Whether an active overlay or shell owns the pointer and hides the native cursor.
     pub overlay_owns_pointer: AtomicBool,
     pub(super) idle_hide_pointer: AtomicBool,
+    /// Shared lifecycle state machine for this compositor window.
     pub lifecycle: AtomicShellLifecycle,
     labels: Mutex<Vec<(usize, PaneRect, String)>>,
 }
 
 impl WindowData {
+    /// Creates fresh per-window state for `monitor`.
     pub fn new(monitor: usize) -> WindowData {
         WindowData {
             monitor,
@@ -281,7 +284,9 @@ struct Shown {
     style: (u32, u32),
 }
 
+/// Win32 compositor output window owning pane containment, DWM thumbnails, and GPU presentation.
 pub struct HostWindow {
+    /// Native Win32 handle for this compositor output window.
     pub hwnd: HWND,
     /// True when `hwnd` and `gpu` are borrowed from `shell_win`'s single persistent
     /// window rather than owned/created by `create_for_monitor`.
@@ -699,6 +704,7 @@ impl HostWindow {
         }
     }
 
+    /// Enables or disables CAS sharpening for upscaled panes.
     pub fn set_upscale(&mut self, on: bool) {
         if self.upscale != on {
             self.upscale = on;
@@ -711,25 +717,30 @@ impl HostWindow {
         }
     }
 
+    /// Sets the GPU swap-chain VSync interval (`0` = unsynced, `1..=4` = divisor).
     pub fn set_sync_interval(&mut self, interval: u8) {
         if let Some(gpu) = &self.gpu {
             gpu.set_sync_interval(interval);
         }
     }
 
+    /// Returns and clears whether a `WM_DISPLAYCHANGE` notification was received.
     pub fn take_display_changed(&mut self) -> bool {
         self.data().display_changed.swap(false, Ordering::AcqRel)
     }
 
+    /// Returns whether this compositor window is currently minimized.
     pub fn is_minimized(&self) -> bool {
         // SAFETY: `self.hwnd` is a live compositor window handle.
         unsafe { IsIconic(self.hwnd) != 0 }
     }
 
+    /// Mirrors Monitor 0's minimized state into a secondary output window.
     pub fn set_parent_minimized(&mut self, minimized: bool) {
         self.parent_minimized = minimized;
     }
 
+    /// Moves and resizes this compositor window to `bounds` without activating it.
     pub fn move_to_bounds(&mut self, bounds: MonitorBounds) {
         // SAFETY: `self.hwnd` is a live compositor window handle.
         unsafe {
@@ -745,6 +756,7 @@ impl HostWindow {
         }
     }
 
+    /// Returns the adopted game window handle for pane `i`, if any.
     pub fn source_hwnd(&self, i: usize) -> Option<isize> {
         self.shown
             .get(i)
@@ -781,6 +793,7 @@ impl HostWindow {
         unpack(self.data().click.swap(NO_CLICK, Ordering::AcqRel))
     }
 
+    /// Returns and clears whether the user requested closing this compositor window.
     pub fn take_close_requested(&mut self) -> bool {
         self.data().close_requested.swap(false, Ordering::AcqRel)
     }

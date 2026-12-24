@@ -57,6 +57,7 @@ pub fn set_unified_shell_mode(on: bool) {
     peerparty_rt::shell_state::set_unified_shell_mode(on);
 }
 
+/// Returns whether `SessionHost` is running inside the unified GPU shell process.
 pub fn is_unified_shell_mode() -> bool {
     peerparty_rt::shell_state::is_unified_shell_mode()
 }
@@ -85,10 +86,12 @@ pub fn has_pending_split_switch() -> bool {
     peerparty_rt::shell_state::has_pending_split_switch()
 }
 
+/// Enables per-monitor DPI awareness for the current process.
 pub fn desktop_dpi_aware() {
     desktop::dpi_aware();
 }
 
+/// Returns the bounds of the primary display monitor.
 pub fn primary_monitor_bounds() -> MonitorBounds {
     MonitorBounds::primary()
 }

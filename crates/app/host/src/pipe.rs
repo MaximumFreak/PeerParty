@@ -78,9 +78,11 @@ impl PipeWriter {
     }
 }
 
+/// Host end of the JSON-lines IPC connection to a game's injected hook.
 pub struct Pipe {
     /// Where the hook connects: it goes in the game's environment, in `env_key`.
     pub endpoint: IpcEndpoint,
+    /// Receiver yielding decoded [`HookMsg`] messages from connected hook processes.
     pub rx: Receiver<HookMsg>,
     pub(crate) tx: Sender<WriterCmd>,
     shutdown: Arc<AtomicBool>,
@@ -171,6 +173,7 @@ impl Pipe {
         }
     }
 
+    /// Enqueues a [`HostMsg`] to be sent to the newest connected hook process.
     pub fn send(&self, msg: &HostMsg) {
         let _ = self.tx.send(WriterCmd::Send(msg.to_line()));
     }

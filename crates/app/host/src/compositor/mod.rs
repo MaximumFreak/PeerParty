@@ -46,6 +46,7 @@ mod tests;
 mod tests_ext;
 #[cfg(test)]
 mod tests_monitors;
+/// Windows compositor backend (Win32 windows, DWM, cursor, and swap-chain presentation).
 #[cfg(windows)]
 pub mod win;
 
@@ -62,6 +63,7 @@ pub use peerparty_rt::display::{MonitorBounds, MonitorInfo};
 
 use geometry::{CYCLE, CYCLE_3, CYCLE_3_MULTI, CYCLE_MULTI, HIDDEN};
 
+/// Multi-monitor split-screen compositor owning pane layouts and OS output windows.
 pub struct CompositorWindow {
     layout: LayoutPreset,
     /// Active session monitors (`monitors[0]` is the session's anchor/primary monitor;
@@ -222,6 +224,7 @@ impl CompositorWindow {
         self.pane_render_scales.clear();
     }
 
+    /// Whether CAS sharpening is enabled when upscaling panes.
     pub fn upscale(&self) -> bool {
         self.upscale
     }
@@ -321,6 +324,7 @@ impl CompositorWindow {
         c
     }
 
+    /// Returns the monitor index currently hosting the staging surface, if any.
     #[cfg(test)]
     pub fn stage_monitor(&self) -> Option<usize> {
         self.stage_monitor
@@ -336,6 +340,7 @@ impl CompositorWindow {
         }
     }
 
+    /// Returns the active split-screen layout preset.
     pub fn layout(&self) -> &LayoutPreset {
         &self.layout
     }
@@ -474,10 +479,12 @@ impl CompositorWindow {
             .collect()
     }
 
+    /// Index of the currently focused pane.
     pub fn focused(&self) -> usize {
         self.focus
     }
 
+    /// Whether the focused pane is currently zoomed to fill its monitor.
     pub fn zoomed(&self) -> bool {
         self.zoomed
     }

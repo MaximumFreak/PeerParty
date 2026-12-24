@@ -69,11 +69,15 @@ impl SlotAudioTarget {
 /// Lightweight selectable audio output entry surfaced to the Unified Shell UI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AudioSinkOption {
+    /// PipeWire/PulseAudio sink identifier.
     pub name: String,
+    /// Human-readable short label for UI display.
     pub label: String,
+    /// Whether this sink is currently the system default.
     pub is_default: bool,
 }
 
+/// Per-copy audio mute and (on Unix) per-display sink routing controller.
 #[derive(Default)]
 pub struct AudioMixer {
     muted: HashSet<u32>,
@@ -82,10 +86,12 @@ pub struct AudioMixer {
 }
 
 impl AudioMixer {
+    /// Creates a new `AudioMixer` with no muted processes.
     pub fn new() -> AudioMixer {
         AudioMixer::default()
     }
 
+    /// Returns whether process `pid` is currently tracked as muted.
     pub fn is_muted(&self, pid: u32) -> bool {
         pid != 0 && self.muted.contains(&pid)
     }

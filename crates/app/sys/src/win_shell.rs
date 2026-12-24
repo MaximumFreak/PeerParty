@@ -13,14 +13,23 @@ use windows_sys::core::{GUID, PWSTR};
 /// Subset of Windows `KNOWNFOLDERID` values used for save roots and shortcut discovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KnownFolder {
+    /// Current user's Desktop folder.
     Desktop,
+    /// Shared Public Desktop folder.
     PublicDesktop,
+    /// Current user's Start Menu Programs folder.
     Programs,
+    /// Shared All Users Start Menu Programs folder.
     CommonPrograms,
+    /// Current user's `LocalAppData` folder.
     LocalAppData,
+    /// Current user's `LocalAppDataLow` folder.
     LocalAppDataLow,
+    /// Current user's roaming `AppData` folder.
     RoamingAppData,
+    /// Current user's Documents folder.
     Documents,
+    /// Current user's Saved Games folder.
     SavedGames,
 }
 

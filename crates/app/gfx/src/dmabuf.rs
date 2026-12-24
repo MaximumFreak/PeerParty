@@ -42,7 +42,9 @@ mod imp {
 
     /// One generation of DMA-BUF capture images announced by the Vulkan capture layer.
     pub struct DmabufSurfaceSet {
+        /// Surface geometry, format, modifier, and plane metadata.
         pub surface: DmabufSurface,
+        /// Owned DMA-BUF file descriptors received over `SCM_RIGHTS`.
         pub fds: Vec<OwnedFd>,
         /// Host-side monotonic epoch assigned on every `DmabufMsg::Surface` so a
         /// reconnected peer or recreated `VkDevice` reusing `generation == 1` is never
@@ -224,6 +226,7 @@ mod imp {
             }))
         }
 
+        /// Returns the filesystem path of the bound Unix domain socket.
         pub fn sock_path(&self) -> &str {
             &self.sock_path
         }

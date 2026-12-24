@@ -25,25 +25,42 @@ pub use parsers::{
 /// One PipeWire / PulseAudio output sink discovered via `pactl list sinks`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AudioSink {
+    /// Numeric sink index assigned by PipeWire/PulseAudio.
     pub index: u32,
+    /// Unique sink name (used as `pactl` target).
     pub name: String,
+    /// Human-readable sink description.
     pub description: String,
+    /// Sink state string (for example `RUNNING`, `IDLE`, or `SUSPENDED`).
     pub state: String,
+    /// Active port name on this sink.
     pub active_port: String,
+    /// Whether the active port (or any port) is currently available.
     pub active_port_available: bool,
+    /// ALSA card number if backed by ALSA.
     pub alsa_card: Option<u32>,
+    /// ALSA PCM device number if backed by ALSA.
     pub alsa_device: Option<u32>,
+    /// ALSA card name property.
     pub alsa_card_name: String,
+    /// Device bus path property.
     pub device_bus_path: String,
+    /// Device API property (for example `alsa` or `bluez5`).
     pub device_api: String,
+    /// PipeWire `media.class` property.
     pub media_class: String,
+    /// PipeWire `node.name` property.
     pub node_name: String,
+    /// PipeWire `factory.name` property.
     pub factory_name: String,
+    /// Whether this sink is a virtual DSP `filter-chain` node.
     pub is_filter_chain: bool,
+    /// Whether this sink is currently the system default output.
     pub is_default: bool,
 }
 
 impl AudioSink {
+    /// Returns true if this sink targets an HDMI or DisplayPort output.
     pub fn is_hdmi_or_dp(&self) -> bool {
         let lower_name = self.name.to_ascii_lowercase();
         let lower_port = self.active_port.to_ascii_lowercase();
@@ -56,6 +73,7 @@ impl AudioSink {
             || lower_desc.contains("displayport")
     }
 
+    /// Returns true if this sink is a Bluetooth or USB audio device.
     pub fn is_bluetooth_or_usb(&self) -> bool {
         let lower = self.name.to_ascii_lowercase();
         let api = self.device_api.to_ascii_lowercase();
@@ -65,6 +83,7 @@ impl AudioSink {
             || api.contains("bluez")
     }
 
+    /// Returns true if this sink belongs to the internal built-in sound card.
     pub fn is_internal_card(&self) -> bool {
         if self.is_hdmi_or_dp() || self.is_bluetooth_or_usb() {
             return false;
@@ -86,6 +105,7 @@ impl AudioSink {
             || lower_desc.contains("built-in")
     }
 
+    /// Returns true if internal 3.5 mm headphones/headset are currently active.
     pub fn is_internal_headphones_active(&self) -> bool {
         if !self.is_internal_card() || !self.active_port_available {
             return false;
@@ -99,6 +119,7 @@ impl AudioSink {
             || lower_desc.contains("headphone")
     }
 
+    /// Returns true if this sink is an internal speaker DSP filter-chain sink.
     pub fn is_internal_speaker_filter(&self) -> bool {
         if !self.is_filter_chain || self.is_hdmi_or_dp() || self.is_bluetooth_or_usb() {
             return false;
@@ -117,46 +138,72 @@ impl AudioSink {
 /// One active PipeWire `filter-chain` virtual `Audio/Sink` node found via `pw-dump`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FilterChainSink {
+    /// PipeWire `node.name`.
     pub node_name: String,
+    /// PipeWire `node.description`.
     pub node_description: String,
+    /// Optional downstream `node.target` or `target.object` hint.
     pub target_hint: String,
 }
 
 /// One parsed `/proc/asound/card*/eld#*` entry from Linux's HDMI/DP audio driver.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AlsaEld {
+    /// ALSA card index.
     pub card: u32,
+    /// ELD proc filename (for example `eld#0.0`).
     pub eld_name: String,
+    /// Best-effort associated HDMI/DP PCM device number.
     pub pcm_device: Option<u32>,
+    /// Whether the driver reports a monitor connected.
     pub monitor_present: bool,
+    /// Whether the ELD payload is marked valid.
     pub eld_valid: bool,
+    /// Reported monitor name string from EDID/ELD.
     pub monitor_name: String,
+    /// EDID manufacturer ID.
     pub manufacture_id: Option<u16>,
+    /// EDID product ID.
     pub product_id: Option<u16>,
+    /// Connection type reported by the driver (for example `HDMI` or `DisplayPort`).
     pub connection_type: String,
 }
 
 /// One active playback stream (`sink-input`) discovered via `pactl list sink-inputs`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SinkInput {
+    /// Numeric sink-input index.
     pub index: u32,
+    /// Index of the sink this stream is currently routed to.
     pub sink_index: u32,
+    /// Whether the stream is currently muted.
     pub muted: bool,
+    /// Application or media display name.
     pub app_name: String,
+    /// Reported client process ID, if available.
     pub process_id: Option<u32>,
+    /// PeerParty host PID tag from `PULSE_PROP`/`PIPEWIRE_PROPS`, if present.
     pub peerparty_session: Option<u32>,
+    /// PeerParty player slot tag, if present.
     pub peerparty_slot: Option<usize>,
 }
 
 /// Resolved audio target for one physical DRM display connector.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DisplayAudioRoute {
+    /// DRM connector name (for example `eDP-1` or `HDMI-A-1`).
     pub connector: String,
+    /// Human-readable display label.
     pub display_name: String,
+    /// Whether this connector is the built-in internal panel.
     pub is_internal: bool,
+    /// Matched PipeWire sink name, if any.
     pub sink_name: Option<String>,
+    /// Matched PipeWire sink description, if any.
     pub sink_description: Option<String>,
+    /// Matched PipeWire sink index, if any.
     pub sink_index: Option<u32>,
+    /// Diagnostic explanation of how the route was chosen or why none matched.
     pub reason: String,
 }
 
@@ -164,10 +211,15 @@ pub struct DisplayAudioRoute {
 /// resolved display→sink routes (used both by the live router and for `[audio-route]` logs).
 #[derive(Clone, Debug, Default)]
 pub struct LiveAudioSnapshot {
+    /// Name of the system default sink, if reported.
     pub default_sink: Option<String>,
+    /// All enumerated PipeWire/PulseAudio output sinks.
     pub sinks: Vec<AudioSink>,
+    /// All parsed ALSA ELD entries.
     pub elds: Vec<AlsaEld>,
+    /// Connected DRM displays.
     pub displays: Vec<DrmDisplayInfo>,
+    /// Resolved per-display audio routes.
     pub routes: Vec<DisplayAudioRoute>,
 }
 

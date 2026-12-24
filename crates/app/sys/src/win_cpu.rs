@@ -18,11 +18,17 @@ use peerparty_rt::os::windows::wide;
 /// Parsed entry from Win32 `SYSTEM_CPU_SET_INFORMATION` (`Type == 0`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CpuSetEntry {
+    /// OS-assigned CPU Set ID passed to `SetProcessDefaultCpuSets`.
     pub id: u32,
+    /// Processor group number.
     pub group: u16,
+    /// Logical processor index within the group.
     pub logical_index: u8,
+    /// Physical core index shared by SMT siblings.
     pub core_index: u8,
+    /// Last-level cache (L3/CCD) domain index.
     pub llc_index: u8,
+    /// Efficiency class (higher values denote performance cores on hybrid CPUs).
     pub efficiency_class: u8,
 }
 

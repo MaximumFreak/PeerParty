@@ -12,6 +12,7 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 #![deny(clippy::missing_safety_doc)]
+#![deny(missing_docs)]
 pub mod handoff;
 #[cfg(test)]
 mod tests;
@@ -38,43 +39,63 @@ pub use vdf::{
 /// Error returned during SteamOS self-installation or binary synchronization.
 #[derive(Debug, thiserror::Error)]
 pub enum SteamosError {
+    /// Failed to parse or update binary `shortcuts.vdf`.
     #[error(transparent)]
     Vdf(#[from] VdfError),
+    /// Generic filesystem I/O error at `path`.
     #[error("{path}: {source}")]
     Io {
+        /// Filesystem path involved in the failed operation.
         path: String,
+        /// Underlying OS I/O error.
         #[source]
         source: std::io::Error,
     },
+    /// Failed copying a binary or asset from `src` to `dst`.
     #[error("copy {src} -> {dst}: {source}")]
     Copy {
+        /// Source file path.
         src: String,
+        /// Destination file path.
         dst: String,
+        /// Underlying OS I/O error.
         #[source]
         source: std::io::Error,
     },
+    /// Failed atomically renaming a staged file into `path`.
     #[error("install {path}: {source}")]
     Install {
+        /// Target installation path.
         path: String,
+        /// Underlying OS I/O error.
         #[source]
         source: std::io::Error,
     },
+    /// Failed creating the user-local symlink at `path`.
     #[error("symlink {path}: {source}")]
     Symlink {
+        /// Symlink path that could not be created.
         path: String,
+        /// Underlying OS I/O error.
         #[source]
         source: std::io::Error,
     },
+    /// Failed encoding or saving generated PNG artwork to `path`.
     #[error("{path}: {source}")]
     Image {
+        /// Destination image path.
         path: String,
+        /// Underlying image encoding error.
         #[source]
         source: image::ImageError,
     },
+    /// `HOME` environment variable was not set.
     #[error("HOME is not set")]
     HomeNotSet,
+    /// Could not determine the running executable path.
     #[error("current_exe: {0}")]
     CurrentExe(#[source] std::io::Error),
+    /// Operation is unsupported on this OS platform.
     #[error("SteamOS Gaming Mode installation is only available on Linux/SteamOS")]
     UnsupportedPlatform,
 }
@@ -135,9 +156,13 @@ pub fn is_prompt_dismissed(
 /// Whether the SteamOS Gaming Mode setup prompt should be shown in the PeerParty UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PromptDecision {
+    /// Show the setup prompt.
     Show,
+    /// Hide because the host is not running SteamOS.
     HiddenNotSteamOs,
+    /// Hide because PeerParty is already registered in Steam shortcuts.
     HiddenAlreadyRegistered,
+    /// Hide because the user dismissed the prompt for this build.
     HiddenDismissed,
 }
 
@@ -269,21 +294,33 @@ fn write_artwork(install_dir: &Path, icon_dir: &Path) -> Result<(), SteamosError
 
 // ---- Self-installation ----
 
+/// Target filesystem paths for user-local SteamOS installation.
 #[derive(Clone, Debug)]
 pub struct InstallPaths {
+    /// Source PeerParty executable (or AppImage) to install.
     pub current_exe: PathBuf,
+    /// Installation directory (typically `~/.local/share/peerparty`).
     pub install_dir: PathBuf,
+    /// User binary directory for the `peerparty` symlink (typically `~/.local/bin`).
     pub bin_dir: PathBuf,
+    /// XDG applications directory for `peerparty.desktop`.
     pub apps_dir: PathBuf,
+    /// Icon directory for `peerparty.png`.
     pub icon_dir: PathBuf,
+    /// Active Steam root directory, when present.
     pub steam_root: Option<PathBuf>,
 }
 
+/// Summary returned after installing PeerParty into SteamOS user directories.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InstallReport {
+    /// Directory where PeerParty binaries and artwork were installed.
     pub install_dir: PathBuf,
+    /// Number of Steam user profiles whose `shortcuts.vdf` was updated.
     pub profiles_updated: usize,
+    /// Non-Steam shortcut `appid` written for the last updated profile, if any.
     pub appid: Option<u32>,
+    /// Whether a sibling `peerparty.exe` Windows helper was copied alongside the binary.
     pub copied_windows_exe: bool,
 }
 
@@ -623,6 +660,7 @@ pub fn install_self() -> Result<InstallReport, SteamosError> {
     install_to(&paths)
 }
 
+/// Resolves default user-local paths on Linux/SteamOS and runs `install_to`.
 #[cfg(not(unix))]
 pub fn install_self() -> Result<InstallReport, SteamosError> {
     Err(SteamosError::UnsupportedPlatform)
@@ -666,6 +704,8 @@ pub fn sync_installed_self_if_needed() -> Option<Result<String, SteamosError>> {
     Some(sync_installed_binaries(&source_exe, &install_dir, &build_id).map(|_| build_id))
 }
 
+/// Updates an existing `~/.local/share/peerparty` install on Linux/SteamOS when running
+/// from a different binary/AppImage. Always returns `None` on non-Unix platforms.
 #[cfg(not(unix))]
 pub fn sync_installed_self_if_needed() -> Option<Result<String, SteamosError>> {
     None

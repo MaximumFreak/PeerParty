@@ -189,6 +189,7 @@ fn compile_egui(entry: &std::ffi::CStr, target: &std::ffi::CStr) -> Option<Vec<u
 }
 
 impl D3d11Egui {
+    /// Creates a new `D3d11Egui` renderer for the given raw `ID3D11Device` pointer.
     pub fn new(dev: usize) -> Option<D3d11Egui> {
         // SAFETY: Caller supplies a live `ID3D11Device` raw pointer borrowed for the duration of this call.
         let dev = unsafe { ComRef::<ID3D11Device>::from_raw(dev) }?;

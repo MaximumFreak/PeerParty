@@ -219,6 +219,7 @@ fn read_response_bytes(req: &H, max: usize) -> Result<Vec<u8>, HttpError> {
     Ok(out)
 }
 
+/// Performs an HTTPS GET request via WinHTTP and returns up to `max` response bytes.
 pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, HttpError> {
     let hdr_text = format_headers(&[("Accept", accept)])?;
     let http = open_https_request(
@@ -323,6 +324,7 @@ pub fn download_to_file(
     }
 }
 
+/// Performs an HTTPS POST request via WinHTTP and returns up to `max` response bytes.
 pub fn post(
     url: &str,
     headers: &[(&str, &str)],

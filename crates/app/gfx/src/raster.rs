@@ -14,12 +14,16 @@ use egui::epaint::{ClippedPrimitive, Primitive, TextureId};
 
 /// Premultiplied BGRA, one u32 per pixel (B in the low byte), top row first.
 pub struct Canvas {
+    /// Canvas width in pixels.
     pub w: usize,
+    /// Canvas height in pixels.
     pub h: usize,
+    /// Row-major premultiplied BGRA pixel buffer (`w * h` elements).
     pub px: Vec<u32>,
 }
 
 impl Canvas {
+    /// Allocates a transparent `w x h` canvas.
     pub fn new(w: usize, h: usize) -> Canvas {
         Canvas {
             w,
@@ -28,6 +32,7 @@ impl Canvas {
         }
     }
 
+    /// Resizes the canvas buffer when dimensions change, clearing to transparent.
     pub fn resize(&mut self, w: usize, h: usize) {
         if self.w != w || self.h != h {
             self.w = w;
@@ -64,6 +69,7 @@ impl Canvas {
         (c, out)
     }
 
+    /// Restores a pixel region previously captured with [`Self::save`].
     pub fn put(&mut self, saved: &([usize; 4], Vec<u32>)) {
         let ([x0, y0, x1, y1], px) = saved;
         if *x1 > self.w || *y1 > self.h {
@@ -262,6 +268,7 @@ struct Texture {
     linear: bool,
 }
 
+/// Software texture atlas backing `egui` rasterization onto a [`Canvas`].
 #[derive(Default)]
 pub struct Textures {
     map: HashMap<TextureId, Texture>,

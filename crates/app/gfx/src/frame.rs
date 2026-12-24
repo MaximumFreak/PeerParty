@@ -26,6 +26,7 @@ use windows_sys::Win32::System::Memory::*;
 
 use super::raster::Canvas;
 
+/// Shared-memory overlay frame block mapped into both host and hook processes.
 pub struct Shared {
     /// Where the hook finds it: a `ShmBacking` string.
     pub name: String,
@@ -248,6 +249,7 @@ impl Shared {
         self.last = (c.w, c.h);
     }
 
+    /// Marks the overlay frame hidden in the shared header.
     pub fn hide(&mut self) {
         self.header().hide();
     }

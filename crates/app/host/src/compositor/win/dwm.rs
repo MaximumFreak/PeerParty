@@ -303,6 +303,7 @@ impl HostWindow {
         self.push_panes();
     }
 
+    /// Enables or disables explicit DWM thumbnail compositing mode for this output.
     pub fn set_dwm_mode(&mut self, dwm: bool) {
         if self.dwm_mode != dwm {
             self.dwm_mode = dwm;
@@ -333,6 +334,7 @@ impl HostWindow {
         self.dwm_mode || self.pane_gpu_failed(i)
     }
 
+    /// Returns whether pane `i` is currently rendered through DWM thumbnail fallback.
     pub fn is_dwm_fallback(&self, i: usize) -> bool {
         self.shown
             .get(i)
@@ -340,6 +342,7 @@ impl HostWindow {
             .is_some_and(|s| !s.drawn && self.pane_allows_dwm(i))
     }
 
+    /// Marks pane `i`'s shared GPU surface as failed so DWM thumbnail fallback is enabled.
     pub fn mark_surface_failed(&mut self, i: usize) {
         if self.surface_failed.len() <= i {
             self.surface_failed.resize(i + 1, false);

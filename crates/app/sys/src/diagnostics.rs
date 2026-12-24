@@ -15,29 +15,46 @@ const HEAD_BYTES: usize = 128 * 1024;
 const TAIL_BYTES: usize = 384 * 1024;
 const MAX_LOGS_PER_RUN: usize = 4;
 
+/// Overall classification of a completed game run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
+    /// No actionable failure signals were detected.
     Clean,
+    /// At least one failure or warning signal was detected.
     Issue,
 }
 
+/// Specific problem category identified in run logs or exit status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum IssueKind {
+    /// Anti-cheat blocked or refused execution.
     AntiCheat,
+    /// The PeerParty hook DLL did not load into the game process.
     HookNotLoaded,
+    /// The hook panicked during execution.
     HookPanic,
+    /// The game exited with a crash code or error log.
     GameCrash,
+    /// Photon relay/connection timed out.
     PhotonTimeout,
+    /// Windows Firewall or socket interception blocked traffic.
     FirewallBlocked,
+    /// LAN peer connection could not be reached or repeatedly timed out.
     NetworkUnreachable,
+    /// Unanswered SDK calls or multiple gap lines occurred.
     SdkGaps,
+    /// No supported multiplayer SDK was detected during a short run.
     NoSdkDetected,
 }
 
+/// Structured summary produced by [`analyze_logs`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunDiagnosis {
+    /// Whether the run was clean or hit an issue.
     pub severity: Severity,
+    /// Primary detected issue, if any.
     pub issue: Option<IssueKind>,
+    /// Supported multiplayer SDK names detected in the logs.
     pub sdks: Vec<String>,
 }
 

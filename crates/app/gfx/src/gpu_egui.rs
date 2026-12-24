@@ -20,14 +20,18 @@ static NEXT_TEXTURE_CACHE_ID: AtomicU64 = AtomicU64::new(1);
 /// One tessellated `egui` frame ready for GPU composition.
 #[derive(Clone)]
 pub struct EguiLayer {
+    /// Tessellated clipped primitives produced by `egui::Context::tessellate`.
     pub shapes: Vec<egui::ClippedPrimitive>,
+    /// Scale factor mapping logical points to physical target pixels.
     pub pixels_per_point: f32,
 }
 
 /// CPU-side RGBA8 mirror of an `egui` texture (font atlas, cover art, icons).
 #[derive(Clone)]
 pub struct CachedTexture {
+    /// Texture width in pixels.
     pub width: u32,
+    /// Texture height in pixels.
     pub height: u32,
     /// Premultiplied sRGBA8 pixels (`width * height * 4` bytes).
     pub rgba: Vec<u8>,
@@ -60,8 +64,11 @@ impl CachedTexture {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EguiVertex {
+    /// Vertex position `[x, y]` in physical target pixels.
     pub pos: [f32; 2],
+    /// Normalized texture coordinates `[u, v]`.
     pub uv: [f32; 2],
+    /// Premultiplied sRGBA8 vertex color.
     pub color: [u8; 4],
 }
 
@@ -70,9 +77,13 @@ const _: () = assert!(std::mem::size_of::<EguiVertex>() == 20);
 /// Clipped pixel scissor rectangle in target-space coordinates (`[x, y, width, height]`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EguiScissor {
+    /// Left pixel coordinate.
     pub x: u32,
+    /// Top pixel coordinate.
     pub y: u32,
+    /// Scissor width in pixels.
     pub width: u32,
+    /// Scissor height in pixels.
     pub height: u32,
 }
 
@@ -99,9 +110,13 @@ impl EguiScissor {
 /// offsets already baked into `idxs`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EguiDrawBatch {
+    /// Scissor rectangle applied while drawing this batch.
     pub scissor: EguiScissor,
+    /// `egui` texture bound for this batch.
     pub tex_id: egui::TextureId,
+    /// Starting offset into the flattened index buffer.
     pub index_start: u32,
+    /// Number of indices in this draw call.
     pub index_count: u32,
 }
 
@@ -227,6 +242,7 @@ impl EguiTextureCache {
         self.id
     }
 
+    /// Applies incoming `egui::TexturesDelta` updates and frees into the CPU mirror.
     pub fn apply_delta(&mut self, mut delta: egui::TexturesDelta) {
         for (id, deltas) in &delta.set {
             for img_delta in deltas {
@@ -281,6 +297,7 @@ impl EguiTextureCache {
         delta.clear();
     }
 
+    /// Looks up a mirrored texture by its `egui::TextureId`.
     pub fn get(&self, id: &egui::TextureId) -> Option<&CachedTexture> {
         self.textures.get(id)
     }
@@ -291,6 +308,7 @@ impl EguiTextureCache {
         self.textures.clear();
     }
 
+    /// Iterates over all mirrored `(TextureId, CachedTexture)` entries.
     pub fn iter(&self) -> impl Iterator<Item = (&egui::TextureId, &CachedTexture)> {
         self.textures.iter()
     }

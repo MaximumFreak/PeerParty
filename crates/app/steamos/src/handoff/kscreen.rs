@@ -39,9 +39,13 @@ pub(super) fn is_internal_connector_name(name: &str) -> bool {
 /// Mode override chosen for an external connector during handheld multi-display handoff.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KscreenModeOverride {
+    /// DRM connector name (e.g. `HDMI-A-1`).
     pub connector: String,
+    /// Mode ID reported by `kscreen-doctor -o`.
     pub mode_id: String,
+    /// Human-readable mode specification (e.g. `1920x1080@60`).
     pub label: String,
+    /// Mode horizontal resolution in pixels.
     pub width: u32,
 }
 
