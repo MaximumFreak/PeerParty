@@ -49,6 +49,8 @@ skip = [
     { crate = "getrandom@0.3.4", reason = "transitive via ahash 0.8" },
     # petgraph uses hashbrown 0.15; indexmap/wgpu/vello use 0.17
     { crate = "hashbrown@0.15.5", reason = "transitive via petgraph 0.8" },
+    # criterion-plot 0.8 (dev-only benches) uses itertools 0.13; workspace uses 0.15
+    { crate = "itertools@0.13.0", reason = "dev-only transitive via criterion-plot 0.8" },
     # Paired with rustix 0.38 (winit / calloop 0.13) vs rustix 1.1
     { crate = "linux-raw-sys@0.4.15", reason = "transitive via rustix 0.38" },
     # png uses miniz_oxide 0.8; flate2 uses 0.9

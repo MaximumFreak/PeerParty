@@ -24,5 +24,12 @@ windows-sys = { workspace = true, features = [
     "Win32_System_Threading",
 ] }
 
+[dev-dependencies]
+criterion = { version = "0.8", default-features = false }
+
+[[bench]]
+name = "traced_mutex"
+harness = false
+
 [lints]
 workspace = true
