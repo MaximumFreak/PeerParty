@@ -304,4 +304,104 @@ mod tests {
                 .is_empty()
         );
     }
+
+    #[test]
+    fn health_ping_and_routing_errors() {
+        for path in ["", "/", "/health", "/ping", "/health?v=1"] {
+            let (status, body) = handle(&Request {
+                method: "GET".to_string(),
+                path: path.to_string(),
+                headers: Vec::new(),
+                body: Vec::new(),
+            });
+            assert_eq!(status, 200, "path={path}");
+            let j = Json::parse(&body).expect("json");
+            assert_eq!(j.get("data").get_str("status"), Some("ok"));
+        }
+
+        // Wrong method on /dispatcherv2 -> 404
+        assert_eq!(
+            handle(&Request {
+                method: "GET".to_string(),
+                path: "/dispatcherv2".to_string(),
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
+            .0,
+            404
+        );
+
+        // Unknown path -> 404
+        assert_eq!(
+            handle(&Request {
+                method: "POST".to_string(),
+                path: "/unknown/endpoint".to_string(),
+                headers: Vec::new(),
+                body: b"{}".to_vec(),
+            })
+            .0,
+            404
+        );
+
+        // Non-UTF-8 body -> 400
+        assert_eq!(
+            handle(&Request {
+                method: "POST".to_string(),
+                path: "/dispatcherv2".to_string(),
+                headers: Vec::new(),
+                body: vec![0xFF, 0xFE, 0x80],
+            })
+            .0,
+            400
+        );
+
+        // Malformed JSON -> 400
+        assert_eq!(post_dispatcher("{not valid json").0, 400);
+
+        // Oversized body -> 413
+        assert_eq!(
+            handle(&Request {
+                method: "POST".to_string(),
+                path: "/dispatcherv2".to_string(),
+                headers: Vec::new(),
+                body: vec![b'a'; MAX_HTTP_BODY + 1],
+            })
+            .0,
+            413
+        );
+    }
+
+    #[test]
+    fn mixed_batch_caps_at_max_and_returns_200_with_per_message_errors() {
+        let mut msgs = Vec::new();
+        msgs.push(
+            r#"{"service":"product","operation":"GET_SALES_INVENTORY","data":{}}"#.to_string(),
+        );
+        msgs.push(r#"{"service":"noSuchService","operation":"FOO","data":{}}"#.to_string());
+        for _ in 0..(MAX_BATCH_MESSAGES + 5) {
+            msgs.push(r#"{"service":"heartbeat","operation":"READ","data":{}}"#.to_string());
+        }
+        let body = format!(
+            r#"{{"packetId":42,"sessionId":"s","gameId":"12345","messages":[{}]}}"#,
+            msgs.join(",")
+        );
+        let (status, resp_body) = post_dispatcher(&body);
+        assert_eq!(status, 200);
+        let j = Json::parse(&resp_body).expect("json");
+        assert_eq!(j.get("packetId").as_i64(), Some(42));
+        let resps = j.get("responses").as_arr();
+        assert_eq!(resps.len(), MAX_BATCH_MESSAGES);
+        assert_eq!(resps[0].get("status").as_i64(), Some(403));
+        assert_eq!(resps[1].get("status").as_i64(), Some(404));
+        assert_eq!(resps[2].get("status").as_i64(), Some(200));
+    }
+
+    #[test]
+    fn empty_batch_returns_200_with_empty_responses() {
+        let (status, body) =
+            post_dispatcher(r#"{"packetId":9,"sessionId":"s","gameId":"12345","messages":[]}"#);
+        assert_eq!(status, 200);
+        let j = Json::parse(&body).expect("json");
+        assert!(j.get("responses").as_arr().is_empty());
+    }
 }

@@ -852,4 +852,37 @@ mod tests {
             Some("bc-profile-peer2")
         );
     }
+
+    #[test]
+    fn missing_lobby_and_invalid_lan_signal_do_not_panic() {
+        let missing = handle_message(
+            "GET_LOBBY_DATA",
+            &Json::obj(vec![("lobbyId", Json::str("does-not-exist"))]),
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(missing.get("status").as_i64(), Some(404));
+
+        let join_missing = handle_message(
+            "JOIN_LOBBY",
+            &Json::obj(vec![("lobbyId", Json::str("does-not-exist"))]),
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(join_missing.get("status").as_i64(), Some(404));
+
+        let unknown_op = handle_message(
+            "NO_SUCH_LOBBY_OP",
+            &Json::obj(vec![]),
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(unknown_op.get("status").as_i64(), Some(404));
+
+        // Malformed LAN signal payloads must be ignored safely.
+        on_lan_signal(&[]);
+        on_lan_signal(&[0xFF, 0xFE, 0x80]);
+        on_lan_signal(b"{truncated");
+        on_lan_signal(br#"{"lobbyId":"x","signalData":{}}"#);
+    }
 }

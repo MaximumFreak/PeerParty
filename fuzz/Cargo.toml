@@ -27,6 +27,10 @@ peerparty_hook_ubisoft = { path = "../crates/hooks/hook_ubisoft" }
 peerparty_hook_ugs = { path = "../crates/hooks/hook_ugs" }
 peerparty_hook_pros = { path = "../crates/hooks/hook_pros" }
 peerparty_hook_shift = { path = "../crates/hooks/hook_shift" }
+peerparty_hook_nakama = { path = "../crates/hooks/hook_nakama" }
+peerparty_hook_rallyhere = { path = "../crates/hooks/hook_rallyhere" }
+peerparty_hook_braincloud = { path = "../crates/hooks/hook_braincloud" }
+peerparty_hook_coherence = { path = "../crates/hooks/hook_coherence" }
 peerparty_scan = { path = "../crates/app/scan" }
 peerparty_sys = { path = "../crates/app/sys" }
 
@@ -124,6 +128,34 @@ bench = false
 [[bin]]
 name = "scan_parsers"
 path = "fuzz_targets/scan_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nakama_proto"
+path = "fuzz_targets/nakama_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rallyhere_proto"
+path = "fuzz_targets/rallyhere_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "braincloud_proto"
+path = "fuzz_targets/braincloud_proto.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "coherence_proto"
+path = "fuzz_targets/coherence_proto.rs"
 test = false
 doc = false
 bench = false

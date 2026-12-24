@@ -213,4 +213,42 @@ mod tests {
         let j = Json::parse(&body).expect("login json");
         assert!(j.get_str("session_token").is_some());
     }
+
+    #[test]
+    fn rejects_oversized_body_and_unknown_routes() {
+        let huge = Request {
+            method: "POST".to_string(),
+            path: "/v1/play/login/guest".to_string(),
+            headers: Vec::new(),
+            body: vec![b'x'; MAX_HTTP_BODY + 1],
+        };
+        assert_eq!(handle(&huge).0, 413);
+
+        let (code, body) = handle(&make_req("GET", "/v1/play/does-not-exist", ""));
+        assert_eq!(code, 404);
+        assert!(body.contains("ERR_NOT_FOUND"));
+
+        let (root_code, _) = handle(&make_req("GET", "/v1/play", ""));
+        assert_eq!(root_code, 200);
+        let (root_q_code, _) = handle(&make_req("GET", "/v1/play?foo=bar", ""));
+        assert_eq!(root_q_code, 200);
+    }
+
+    #[test]
+    fn dispatches_reports_and_legacy_match() {
+        let (c1, b1) = handle(&make_req("POST", "/v1/play/reports", "{}"));
+        assert_eq!(c1, 200);
+        assert!(
+            Json::parse(&b1)
+                .expect("report")
+                .get_str("report_id")
+                .is_some()
+        );
+
+        let (c2, b2) = handle(&make_req("POST", "/v1/play/match", "{}"));
+        assert_eq!(c2, 200);
+        let j2 = Json::parse(&b2).expect("match");
+        assert!(j2.get_str("match_id").is_some());
+        assert_eq!(j2.get("players").as_arr().len(), 1);
+    }
 }

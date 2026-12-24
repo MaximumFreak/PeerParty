@@ -748,4 +748,113 @@ mod tests {
                 .is_none()
         );
     }
+
+    #[test]
+    fn percent_decode_and_truncate_utf8_handle_edge_cases() {
+        assert_eq!(percent_decode("hello%20world"), "hello world");
+        assert_eq!(percent_decode("%252e%252e"), "..");
+        assert_eq!(percent_decode("bad%ZZhex%2"), "bad%ZZhex%2");
+        assert_eq!(truncate_utf8("abcdef", 3), "abc");
+        // Multi-byte UTF-8 boundary must not split code points or panic.
+        assert_eq!(truncate_utf8("aé€", 2), "a");
+        assert_eq!(truncate_utf8("aé€", 3), "aé");
+        assert_eq!(truncate_utf8("aé€", 5), "aé");
+        assert_eq!(truncate_utf8("aé€", 6), "aé€");
+    }
+
+    #[test]
+    fn player_state_attributes_name_and_locale_roundtrip() {
+        let name = handle_message(
+            "playerState",
+            "UPDATE_NAME",
+            &Json::obj(vec![("name", Json::str("LanPlayer"))]),
+            "sess-1",
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(name.get("status").as_i64(), Some(200));
+
+        let upd_attr = handle_message(
+            "playerState",
+            "UPDATE_ATTRIBUTES",
+            &Json::obj(vec![
+                (
+                    "attributes",
+                    Json::obj(vec![
+                        ("rank", Json::str("gold")),
+                        ("region", Json::str("lan")),
+                    ]),
+                ),
+                ("wipeExisting", Json::Bool(false)),
+            ]),
+            "sess-1",
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(upd_attr.get("status").as_i64(), Some(200));
+
+        let get_attr = handle_message(
+            "playerState",
+            "GET_ATTRIBUTES",
+            &Json::obj(vec![]),
+            "sess-1",
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(get_attr.get("status").as_i64(), Some(200));
+        assert_eq!(
+            get_attr.get("data").get("attributes").get_str("rank"),
+            Some("gold")
+        );
+
+        let rm_attr = handle_message(
+            "playerState",
+            "REMOVE_ATTRIBUTES",
+            &Json::obj(vec![("attributes", Json::Arr(vec![Json::str("rank")]))]),
+            "sess-1",
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(rm_attr.get("status").as_i64(), Some(200));
+
+        let after = handle_message(
+            "playerState",
+            "GET_ATTRIBUTES",
+            &Json::obj(vec![]),
+            "sess-1",
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert!(
+            after
+                .get("data")
+                .get("attributes")
+                .get_str("rank")
+                .is_none()
+        );
+        assert_eq!(
+            after.get("data").get("attributes").get_str("region"),
+            Some("lan")
+        );
+
+        let tz = handle_message(
+            "playerState",
+            "UPDATE_TIMEZONE_OFFSET",
+            &Json::obj(vec![("timeZoneOffset", Json::int(-5))]),
+            "sess-1",
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(tz.get("status").as_i64(), Some(200));
+
+        let lang = handle_message(
+            "playerState",
+            "UPDATE_LANGUAGE_CODE",
+            &Json::obj(vec![("languageCode", Json::str("en"))]),
+            "sess-1",
+            "12345",
+            "api.braincloudservers.com",
+        );
+        assert_eq!(lang.get("status").as_i64(), Some(200));
+    }
 }

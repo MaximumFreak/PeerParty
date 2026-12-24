@@ -1,8 +1,6 @@
 //! `Discord_Client_*` and global callback-pump FFI entry points for the
 //! Discord Social SDK (`discord_partner_sdk.dll`).
 
-#![expect(non_snake_case, reason = "vendor C ABI PascalCase naming")]
-
 pub(super) use std::collections::{BTreeMap, HashMap};
 pub(super) use std::ffi::c_void;
 pub(super) use std::sync::Arc;
@@ -138,6 +136,7 @@ pub(super) fn call_token_exchange_cb(cb: CallbackBox<TokenExchangeCb>, scopes: S
 // ---- Global callback pump ----
 
 ffi_fn! {
+    #[expect(non_snake_case, reason = "vendor C ABI PascalCase naming")]
     pub unsafe extern "C" fn Discord_SetFreeThreaded() {
         let was = FREE_THREADED.swap(true, Ordering::AcqRel);
         if !was {
@@ -156,6 +155,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
+    #[expect(non_snake_case, reason = "vendor C ABI PascalCase naming")]
     pub unsafe extern "C" fn Discord_ResetCallbacks() {
         FREE_THREADED.store(false, Ordering::Release);
         if let Some(state) = active_social() {
@@ -168,6 +168,7 @@ ffi_fn! {
 }
 
 ffi_fn! {
+    #[expect(non_snake_case, reason = "vendor C ABI PascalCase naming")]
     pub unsafe extern "C" fn Discord_RunCallbacks() {
         let _err = LastErrorGuard::new();
         if let Some(state) = active_social() {

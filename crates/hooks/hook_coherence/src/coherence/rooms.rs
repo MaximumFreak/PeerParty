@@ -778,4 +778,59 @@ mod tests {
         let (c5, _) = handle_rooms("DELETE", &format!("/rooms/{uid}/{secret}"), "");
         assert_eq!(c5, 200);
     }
+
+    #[test]
+    fn room_match_filters_and_invalid_uids_return_expected_errors() {
+        assert_eq!(
+            handle_rooms("PATCH", "/rooms/not-a-number/unlist", "").0,
+            400
+        );
+        assert_eq!(handle_rooms("DELETE", "/rooms/not-a-number/sec", "").0, 400);
+        assert_eq!(handle_rooms("PATCH", "/rooms/999999999/unlist", "").0, 404);
+        assert_eq!(handle_rooms("DELETE", "/rooms/999999999/sec", "").0, 404);
+
+        // create_if_none: false on non-matching filter -> 404
+        let (c, _) = handle_rooms(
+            "POST",
+            "/rooms/match",
+            r#"{"region":"nonexistent-region-xyz","create_if_none":false}"#,
+        );
+        assert_eq!(c, 404);
+    }
+
+    #[test]
+    fn gameserver_lifecycle_roundtrip() {
+        let (c1, b1) = handle_gameservers("POST", "/gameservers", r#"{"region":"lan"}"#);
+        assert_eq!(c1, 200);
+        let id = Json::parse(&b1)
+            .expect("gs json")
+            .get_str("id")
+            .expect("id")
+            .to_string();
+
+        let (c2, b2) = handle_gameservers("GET", &format!("/gameservers/{id}"), "");
+        assert_eq!(c2, 200);
+        assert_eq!(
+            Json::parse(&b2).expect("gs").get_str("status"),
+            Some("ready")
+        );
+
+        let (c3, b3) = handle_gameservers(
+            "PATCH",
+            &format!("/gameservers/{id}/status"),
+            r#"{"status":"busy"}"#,
+        );
+        assert_eq!(c3, 200);
+        assert_eq!(
+            Json::parse(&b3).expect("gs").get_str("status"),
+            Some("busy")
+        );
+
+        let (c4, _) = handle_gameservers("DELETE", &format!("/gameservers/{id}"), "");
+        assert_eq!(c4, 200);
+        assert_eq!(
+            handle_gameservers("GET", &format!("/gameservers/{id}"), "").0,
+            404
+        );
+    }
 }

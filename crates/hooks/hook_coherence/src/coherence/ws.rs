@@ -441,4 +441,97 @@ mod tests {
         );
         assert!(rewrite_play_push_endpoint("not json", "127.0.0.1", 49152).is_none());
     }
+
+    #[test]
+    fn ws_text_frame_handles_malformed_and_lowercase_request_id() {
+        assert!(handle_ws_text_frame("").is_none());
+        assert!(handle_ws_text_frame("not json\n{}").is_none());
+
+        let req = r#"{"id":9,"method":"get","headers":{"x-coherence-request-id":"lc-1"},"path":"/v1/play/health"}"#;
+        let resp = handle_ws_text_frame(req).expect("response");
+        let (meta_line, body_line) = resp.split_once('\n').expect("two lines");
+        let meta = Json::parse(meta_line).expect("meta");
+        assert_eq!(meta.get("id").as_i64(), Some(9));
+        assert_eq!(meta.get_str("requestId"), Some("lc-1"));
+        assert_eq!(meta.get("code").as_i64(), Some(200));
+        assert_eq!(body_line, "{}");
+
+        // Billing refusal over WebSocket returns code 403 inside ResponseMeta.
+        let refused =
+            handle_ws_text_frame(r#"{"id":10,"method":"GET","path":"/v1/play/billing/invoices"}"#)
+                .expect("refused response");
+        let (rm, _) = refused.split_once('\n').expect("two lines");
+        assert_eq!(
+            Json::parse(rm).expect("meta").get("code").as_i64(),
+            Some(403)
+        );
+    }
+
+    struct DuplexMock {
+        read_buf: std::io::Cursor<Vec<u8>>,
+        written: Vec<u8>,
+    }
+
+    impl Read for DuplexMock {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.read_buf.read(buf)
+        }
+    }
+
+    impl Write for DuplexMock {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn serve_stream_upgrades_and_echoes_ping_and_rpc() {
+        let mut incoming = Vec::new();
+        incoming.extend_from_slice(&frame(OP_PING, b"ok"));
+        incoming.extend_from_slice(&frame(
+            OP_TEXT,
+            br#"{"id":3,"method":"GET","path":"/health"}"#,
+        ));
+        incoming.extend_from_slice(&frame(OP_CLOSE, &[]));
+
+        let mock = DuplexMock {
+            read_buf: std::io::Cursor::new(incoming),
+            written: Vec::new(),
+        };
+        let req = Request {
+            method: "GET".to_string(),
+            path: "/v1/play/ws".to_string(),
+            headers: vec![(
+                "Sec-WebSocket-Key".to_string(),
+                "dGhlIHNhbXBsZSBub25jZQ==".to_string(),
+            )],
+            body: Vec::new(),
+        };
+        let mut stream = mock;
+        serve_stream(&mut stream, &req, Vec::new());
+        let out = String::from_utf8_lossy(&stream.written);
+        assert!(out.starts_with("HTTP/1.1 101 Switching Protocols"));
+        assert!(out.contains("Sec-WebSocket-Accept:"));
+    }
+
+    #[test]
+    fn search_waiter_removes_entry_on_drop() {
+        let waiter = register_search_waiter(888_002);
+        assert!(
+            lock_ordered(state(), LockLevel::SdkState, "coherence.ws")
+                .search_waiters
+                .contains_key(&888_002)
+        );
+        drop(waiter);
+        assert!(
+            !lock_ordered(state(), LockLevel::SdkState, "coherence.ws")
+                .search_waiters
+                .contains_key(&888_002)
+        );
+    }
 }
