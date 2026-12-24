@@ -141,6 +141,7 @@ fn a_request_is_wrapped_as_the_game_wraps_it() {
 /// to the Secure server and asks for a session there.
 #[test]
 fn a_player_logs_in_and_reaches_the_secure_server() {
+    let _alone = matches::tests::ALONE.lock();
     let mut auth = Game::new(true);
     let (mine, stats) = ([1, 2, 3, 4], [5, 6, 7, 8]);
     auth.connect(PLAYER, mine, Vec::new());
@@ -208,6 +209,7 @@ fn a_player_logs_in_and_reaches_the_secure_server() {
 
 #[test]
 fn a_repeated_request_gets_the_same_answer_and_a_cut_one_is_joined() {
+    let _alone = matches::tests::ALONE.lock();
     let mut auth = Game::new(true);
     auth.connect(PLAYER, [1; 4], Vec::new());
     let request = login(2, "someone");

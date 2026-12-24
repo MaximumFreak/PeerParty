@@ -12,7 +12,7 @@ mod auth;
 pub(crate) mod bits;
 mod crypto;
 mod lobby;
-mod sessions;
+pub(crate) mod sessions;
 
 #[cfg(test)]
 mod tests;

@@ -3,7 +3,7 @@ mod agora_trust;
 pub(crate) use peerparty_hook_ubisoft::{NS, handle, is_host, wanted};
 
 #[cfg(test)]
-pub(crate) use peerparty_hook_ubisoft::{prudp, quazal, rmc, storm};
+pub(crate) use peerparty_hook_ubisoft::{fuzz_shared_matches, prudp, quazal, rmc, storm};
 
 crate::sdk_shim::https_dns_service! {
     name: "ubisoft",

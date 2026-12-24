@@ -135,6 +135,10 @@ fn ubisoft_parsers_reject_hostile_bytes() {
         let _ = r.read_string();
         let _ = r.read_list_len();
     });
+    survives(
+        "ubisoft shared matches",
+        crate::ubisoft::fuzz_shared_matches,
+    );
     survives("ubisoft::storm", |b| {
         let _ = crate::ubisoft::storm::handle_storm_udp(b, peer);
         let text = String::from_utf8_lossy(b);

@@ -585,6 +585,11 @@ fn bind_quazal_udp(ip: Ipv4Addr, preferred_port: u16, is_auth: bool, secure_port
     if let Err(e) = builder.spawn(move || {
         let mut buf = [0u8; prudp::MAX_PACKET_SIZE];
         loop {
+            if !is_auth && let Some((to, packets)) = classic.message() {
+                for packet in packets {
+                    let _ = sock.send_to(&packet, to);
+                }
+            }
             let Ok((n, peer)) = sock.recv_from(&mut buf) else {
                 continue;
             };

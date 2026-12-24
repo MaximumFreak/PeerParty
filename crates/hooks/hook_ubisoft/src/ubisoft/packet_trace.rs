@@ -38,3 +38,21 @@ pub(super) fn request(req: &RmcRequest, answer: &[u8]) {
         );
     }
 }
+
+/// Logs what a classic game answers to a request of ours: taken, or its error.
+pub(super) fn answer_to_us(rmc: &[u8]) {
+    // After the size: the protocol (without the bit of a request), then whether it went well,
+    // and the error if not.
+    let Some(&[protocol, ok, a, b, c, d]) = rmc.get(4..10) else {
+        return;
+    };
+    if protocol & 0x80 == 0 && crate::config::HookConfig::global().log.ubisoft_trace {
+        let error = u32::from_le_bytes([a, b, c, d]);
+        match ok {
+            0 => crate::log!(
+                "ubisoft classic: the game refuses our proto=0x{protocol:02x}: {error:#010x}"
+            ),
+            _ => crate::log!("ubisoft classic: the game takes our proto=0x{protocol:02x}"),
+        }
+    }
+}

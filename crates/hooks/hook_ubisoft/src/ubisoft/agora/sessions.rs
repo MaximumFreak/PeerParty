@@ -188,5 +188,12 @@ fn others() -> Vec<Session> {
     })
 }
 
+/// Reads another player's match as it comes from its presence (for fuzz testing).
+pub(crate) fn fuzz_decode(text: &str) {
+    if let Some(s) = Session::decode(text) {
+        let _ = s.at([127, 0, 0, 1]).encode();
+    }
+}
+
 #[cfg(test)]
 mod tests;
