@@ -609,7 +609,7 @@ def scaffold(
     if not force:
         existing = [p for p in targets if p.exists()]
         if existing:
-            joined = ", ".join(str(p.relative_to(root)) for p in existing)
+            joined = ", ".join(p.relative_to(root).as_posix() for p in existing)
             raise FileExistsError(
                 f"refusing to overwrite existing files (pass --force to override): {joined}"
             )
@@ -715,7 +715,7 @@ def main(argv: list[str] | None = None) -> int:
 
     verb = "Would create" if args.dry_run else "Created"
     for path in targets:
-        print(f"{verb}: {path.relative_to(root)}")
+        print(f"{verb}: {path.relative_to(root).as_posix()}")
     if args.wire:
         wire_verb = "Would wire" if args.dry_run else "Wired"
         for rel in wired:
