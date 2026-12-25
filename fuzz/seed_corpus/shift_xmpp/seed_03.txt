@@ -1,0 +1,1 @@
+<message type='chat' id='msg-1' from='a@chat.services.gearboxsoftware.com/p' to='b@chat.services.gearboxsoftware.com/p'><body>hello</body></message>

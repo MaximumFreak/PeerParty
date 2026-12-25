@@ -11,6 +11,9 @@ unsafe_op_in_unsafe_fn = "deny"
 unused_lifetimes = "deny"
 
 [lints.clippy]
+# Enforce explicit Src/Dst type annotations on all mem::transmute calls.
+missing_transmute_annotations = "deny"
+struct_excessive_bools = "deny"
 undocumented_unsafe_blocks = "deny"
 missing_safety_doc = "deny"
 allow_attributes = "deny"

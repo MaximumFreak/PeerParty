@@ -1,0 +1,1 @@
+\queryid\1.1\hostname\local\numplayers\1\maxplayers\4\final\
