@@ -90,6 +90,9 @@ impl ShellUi {
             ask_close_shell,
         );
 
+        // 4a-bis. Companion Screen (Virtual Display 2 QR pairing & live streaming controls).
+        self.draw_companion_screen_section(ui, view, actions);
+
         // 4b. Local Servers (only shown if non-empty).
         self.draw_peer_bucket_section(
             ui,

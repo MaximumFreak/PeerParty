@@ -2,6 +2,8 @@
 
 use super::*;
 
+pub(super) type AltSessionMap = HashMap<SocketAddr, Vec<(SocketAddr, Arc<SessionSlot>)>>;
+
 /// Shared runtime state for the internet layer.
 ///
 /// ## Lock ordering
@@ -39,7 +41,7 @@ pub(super) struct Shared {
     pub(super) sessions: RwLock<HashMap<SocketAddr, Arc<SessionSlot>>>,
     /// Level 4 (leaf): secondary O(1) index from a peer's advertised IPv6 alternate
     /// address (`F_ADDRS6`) to `(primary_key, slot)` candidates.
-    pub(super) alt_sessions: RwLock<HashMap<SocketAddr, Vec<(SocketAddr, Arc<SessionSlot>)>>>,
+    pub(super) alt_sessions: RwLock<AltSessionMap>,
     pub(super) workers: Arc<Workers>,
     pub(super) naps: Naps,
     /// Level 1: discovery, DHT, STUN, and relay registration state.

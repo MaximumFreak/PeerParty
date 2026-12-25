@@ -120,6 +120,9 @@ pub struct CompositorWindow {
     last_monitor_remap: Option<Vec<Option<usize>>>,
     monitor_refresh_hz: Vec<u32>,
     refresh_hz_changed: bool,
+    /// Optional 0-based index of the virtual Companion Screen display inside `monitors`.
+    /// Never opens a native OS output window; frames are tapped directly by `CompanionServer`.
+    companion_monitor: Option<usize>,
     outputs: Vec<Option<CompositorOutput>>,
     cached_panes: Vec<CachedPane>,
     platform: PlatformState,
@@ -169,6 +172,7 @@ impl CompositorWindow {
             last_monitor_remap: None,
             monitor_refresh_hz: vec![60; n_mon],
             refresh_hz_changed: false,
+            companion_monitor: None,
             outputs: (0..n_mon).map(|_| None).collect(),
             cached_panes: Vec::new(),
             platform: PlatformState::new(n_mon),
@@ -253,13 +257,53 @@ impl CompositorWindow {
     }
 
     /// True if pane `i` is currently drawn directly by the GPU compositor (zero-copy
-    /// shared texture on Windows or Vulkan pixel ring on Linux).
+    /// shared texture on Windows or Vulkan pixel ring on Linux), or actively captured for
+    /// the virtual Companion Screen display.
     pub fn is_gpu_live(&self, i: usize) -> bool {
         let m = self.pane_monitor(i);
+        if self.companion_monitor == Some(m) {
+            return self.cached_panes.get(i).is_some_and(CachedPane::has_frame);
+        }
         self.outputs
             .get(m)
             .and_then(Option::as_ref)
             .is_some_and(|w| w.is_gpu_live(i))
+    }
+
+    /// Returns the 0-based virtual monitor index reserved for Companion Screen, if attached.
+    pub fn companion_monitor(&self) -> Option<usize> {
+        self.companion_monitor
+    }
+
+    /// True if monitor `m` is the virtual Companion Screen display.
+    pub fn is_companion_monitor(&self, m: usize) -> bool {
+        self.companion_monitor == Some(m)
+    }
+
+    /// Returns all pane indices currently assigned to the virtual Companion Screen display.
+    pub fn companion_panes(&self) -> Vec<usize> {
+        let Some(cm) = self.companion_monitor else {
+            return Vec::new();
+        };
+        (0..self.count)
+            .filter(|&i| self.pane_monitor(i) == cm)
+            .collect()
+    }
+
+    /// Extracts the live [`peerparty_companion::CompanionSource`] for `pane` when it is
+    /// hosted on the Companion Screen display.
+    pub fn companion_source_for(
+        &self,
+        pane: usize,
+    ) -> Option<peerparty_companion::CompanionSource> {
+        let cm = self.companion_monitor?;
+        if self.pane_monitor(pane) != cm {
+            return None;
+        }
+        let mirrored_on_physical = self.preview_host_for(cm).is_some();
+        self.cached_panes
+            .get(pane)?
+            .companion_source(pane, !mirrored_on_physical)
     }
 
     /// True if pane `i` is actively showing through DWM thumbnail fallback (either explicit

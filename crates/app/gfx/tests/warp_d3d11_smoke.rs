@@ -1,6 +1,3 @@
-#![cfg(windows)]
-#![expect(clippy::expect_used, reason = "integration test harness")]
-
 //! Headless D3D11 WARP (`D3D_DRIVER_TYPE_WARP`) runtime smoke tests for
 //! `peerparty_gfx`.
 //!
@@ -9,6 +6,9 @@
 //! pipeline/state creation, `D3d11Egui` rendering (cache miss, `layer_rev` cache hit,
 //! multi-namespace layering, scissor clipping, and slot eviction), and staging texture
 //! pixel readback.
+
+#![cfg(windows)]
+#![expect(clippy::expect_used, reason = "integration test harness")]
 
 use std::ffi::{CStr, c_void};
 

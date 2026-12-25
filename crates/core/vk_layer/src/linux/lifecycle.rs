@@ -439,6 +439,7 @@ ffi_fn! {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "device state init")]
 unsafe fn build_device_state(
     dev: vk::VkDevice,
     key: usize,

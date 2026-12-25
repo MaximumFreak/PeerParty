@@ -6,6 +6,10 @@ impl Lan {
     // ---- channels ----
 
     /// Sends `data` to `peer` on `(socket, channel)`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "public send API keeping delivery flags explicit at call sites"
+    )]
     pub fn send(
         &self,
         peer: PeerId,

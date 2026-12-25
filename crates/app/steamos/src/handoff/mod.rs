@@ -303,6 +303,25 @@ fn handle_missing_ticket(rt_dir: Option<&Path>) -> std::process::ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Updates or removes a process environment variable during single-threaded handoff startup.
+///
+/// # Safety
+/// Must only be called before spawning any threads (i.e. inside `run_resume_handoff` startup).
+#[cfg(unix)]
+#[expect(
+    unsafe_code,
+    reason = "single-threaded startup env update before spawning threads"
+)]
+fn set_startup_env(key: &str, value: Option<&str>) {
+    // SAFETY: callers execute single-threaded at process startup before spawning threads.
+    unsafe {
+        match value {
+            Some(v) => std::env::set_var(key, v),
+            None => std::env::remove_var(key),
+        }
+    }
+}
+
 #[cfg(unix)]
 fn discover_display_sockets(rt_dir: Option<&Path>, have_wl_init: bool, have_x11_init: bool) {
     use std::time::{Duration, Instant};
@@ -330,14 +349,7 @@ fn discover_display_sockets(rt_dir: Option<&Path>, have_wl_init: bool, have_x11_
                     "handoff: discovered live Wayland socket {wl:?} in {}ms",
                     wait_start.elapsed().as_millis()
                 ));
-                #[expect(
-                    unsafe_code,
-                    reason = "single-threaded startup env update before spawning threads"
-                )]
-                // SAFETY: `run_resume_handoff` runs single-threaded at startup before spawning threads.
-                unsafe {
-                    std::env::set_var("WAYLAND_DISPLAY", &wl)
-                };
+                set_startup_env("WAYLAND_DISPLAY", Some(&wl));
                 have_wl = true;
                 wl_found_at = Some(Instant::now());
             }
@@ -358,14 +370,7 @@ fn discover_display_sockets(rt_dir: Option<&Path>, have_wl_init: bool, have_x11_
                     "handoff: discovered live X11 display {x11:?} in {}ms",
                     wait_start.elapsed().as_millis()
                 ));
-                #[expect(
-                    unsafe_code,
-                    reason = "single-threaded startup env update before spawning threads"
-                )]
-                // SAFETY: `run_resume_handoff` runs single-threaded at startup before spawning threads.
-                unsafe {
-                    std::env::set_var("DISPLAY", &x11)
-                };
+                set_startup_env("DISPLAY", Some(&x11));
                 have_x11 = true;
             }
         }
@@ -605,14 +610,7 @@ pub fn run_resume_handoff() -> std::process::ExitCode {
 
     // Remove any stale Gamescope env var inherited from systemd --user before running
     // display probes, kscreen-doctor, or the child session (single-threaded here).
-    #[expect(
-        unsafe_code,
-        reason = "single-threaded startup env update before spawning threads"
-    )]
-    // SAFETY: `run_resume_handoff` runs single-threaded at process startup before spawning threads.
-    unsafe {
-        std::env::remove_var("GAMESCOPE_WAYLAND_DISPLAY")
-    };
+    set_startup_env("GAMESCOPE_WAYLAND_DISPLAY", None);
 
     // If launched right after KWin before WAYLAND_DISPLAY / DISPLAY was exported into our
     // unit environment, probe live Wayland and X11 sockets independently and export both so

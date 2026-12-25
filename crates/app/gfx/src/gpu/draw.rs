@@ -25,6 +25,10 @@ impl Renderer {
     /// Draws Layer 0 (underlay), Layer 1 (game panes), Layer 2 (overlay / Layout Studio),
     /// and Layer 3 (multi-mouse GPU virtual cursors) into `rtv`. Returns the panes drawn
     /// with their slots.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "compositor pass takes explicit split-borrowed underlay/overlay layers and caches"
+    )]
     pub(super) fn draw_layered(
         &mut self,
         rtv: &ComPtr<ID3D11RenderTargetView>,

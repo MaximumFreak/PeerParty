@@ -9,8 +9,9 @@ fn dev_broadcast_interface_delivers_nonempty_paths_to_ansi_and_unicode_windows()
         WNDCLASSA, WNDCLASSW,
     };
     const WM_QUIT_TEST: u32 = 0x8001;
+    type BroadcastEvent = (bool, usize, u32, [u8; 16], Vec<u8>);
     thread_local! {
-        static GOT: RefCell<Vec<(bool, usize, u32, [u8; 16], Vec<u8>)>> = const { RefCell::new(Vec::new()) };
+        static GOT: RefCell<Vec<BroadcastEvent>> = const { RefCell::new(Vec::new()) };
     }
     // SAFETY: Caller ensures `l` is either 0 or points to a valid `DEV_BROADCAST_DEVICEINTERFACE` header.
     unsafe fn record(unicode: bool, w: usize, l: isize) {

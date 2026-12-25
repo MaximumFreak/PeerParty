@@ -2,6 +2,10 @@
 
 use super::{OverlayPixels, PaneRect};
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "low-level CPU BGRA blit helper takes explicit source/destination buffers and dimensions"
+)]
 pub(super) fn blit_bgra_cpu(
     src: &[u8],
     sw: usize,

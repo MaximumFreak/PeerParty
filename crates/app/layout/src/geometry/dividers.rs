@@ -256,6 +256,7 @@ pub(crate) fn peer_edges(
     out
 }
 
+#[expect(clippy::too_many_arguments, reason = "pane edge drag geometry")]
 pub(crate) fn apply_resize_drag(
     slots: &[PaneSlot],
     pane: usize,

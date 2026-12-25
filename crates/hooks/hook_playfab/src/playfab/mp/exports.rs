@@ -398,6 +398,10 @@ pub(super) fn member_attrs(
 }
 
 /// A new LAN lobby holding a PlayFab lobby's settings, with us as its only member.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "PlayFab lobby creation parameters"
+)]
 pub(super) fn new_lobby(
     id: &str,
     lan: &Lan,
@@ -469,6 +473,7 @@ pub(super) fn insert_joining(
 }
 
 /// Starts joining a lobby by id; JoinDone finishes it.
+#[expect(clippy::too_many_arguments, reason = "PlayFab lobby join parameters")]
 pub(super) fn begin_join(
     s: &mut State,
     lan: &Lan,

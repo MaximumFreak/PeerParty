@@ -257,6 +257,10 @@ pub fn show_modal(
     (closed, changed)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "egui input stage header renderer"
+)]
 fn draw_modal_header_and_presets(
     ui: &mut egui::Ui,
     stage: &mut InputStage,

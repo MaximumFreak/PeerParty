@@ -353,6 +353,8 @@ pub struct SplitScreen {
     pub audio_per_display: bool,
     /// Optional per-player audio output tokens (`--audio-outputs auto,default,<sink>,...`).
     pub audio_outputs: Vec<String>,
+    /// Enable the Companion Screen virtual Display 2 streaming server (`--companion`).
+    pub companion: bool,
 }
 
 /// Per-copy split-screen frame rate cap (`--fps`).
@@ -538,6 +540,7 @@ impl Default for SplitScreen {
             no_cpu_balance: false,
             audio_per_display: false,
             audio_outputs: Vec::new(),
+            companion: false,
         }
     }
 }

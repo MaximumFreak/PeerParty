@@ -156,6 +156,7 @@ impl OverlayRenderer {
     /// `time`: seconds since the session started): inside its frames when `ingame` (the
     /// whole canvas, mostly clear, `frames` big when their size is known), else in a
     /// small window of their own. Only drawn again when what they show changed.
+    #[expect(clippy::too_many_arguments, reason = "corner toast renderer")]
     pub fn toasts(
         &mut self,
         inst: &mut InstanceConn,
@@ -393,6 +394,7 @@ impl OverlayRenderer {
     /// Paints a subtle localized scrim *only* over `pane_rect` so other panes on the same
     /// monitor stay completely un-dimmed, centers and clamps the compact overlay panel
     /// inside `pane_rect`, and returns `(EguiLayer, TexturesDelta)` for `D3d11Egui`.
+    #[expect(clippy::too_many_arguments, reason = "GPU overlay layer renderer")]
     pub fn draw_gpu(
         &mut self,
         overlay: &mut Overlay,

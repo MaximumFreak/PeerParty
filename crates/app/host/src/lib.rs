@@ -170,6 +170,7 @@ const SMART_STAGGER_MAX: Duration = Duration::from_secs(8);
 const SMART_STAGGER_ABORT_WINDOW: Duration = Duration::from_secs(5);
 
 mod session_actions;
+mod session_companion;
 mod session_host;
 mod session_host_ui;
 mod session_input;
@@ -254,6 +255,8 @@ struct SessionHost {
     firewall: FirewallState,
     /// Session identity, shutdown escalation, launch stagger queue, and event-loop health state.
     lifecycle: SessionLifecycle,
+    /// Companion Screen virtual display & ultra-low-latency streaming server.
+    companion: session_companion::CompanionHostState,
     /// Reusable per-tick scratch buffers avoiding heap allocations on 60-1000 Hz host loops.
     scratch: TickScratch,
 }

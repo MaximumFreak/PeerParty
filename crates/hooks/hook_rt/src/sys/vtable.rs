@@ -20,8 +20,18 @@ macro_rules! vmethod {
     ($(#[$m:meta])* $vis:vis fn $name:ident($($a:ident: $t:ty),* $(,)?) -> bool $body:block) => {
         $(#[$m])*
         #[cfg(target_arch = "x86")]
+        #[allow(
+            clippy::allow_attributes,
+            clippy::too_many_arguments,
+            reason = "stand-in vtable method signature must match the C++ ABI"
+        )]
         $vis unsafe extern "thiscall" fn $name($($a: $t),*) -> usize {
             #[inline(always)]
+            #[allow(
+                clippy::allow_attributes,
+                clippy::too_many_arguments,
+                reason = "stand-in vtable method signature must match the C++ ABI"
+            )]
             unsafe fn inner($($a: $t),*) -> bool $body
             $crate::sys::ffi::catch_ffi(0usize, || {
                 // SAFETY: Outer `unsafe extern "thiscall"` entry point transfers ABI invariants to `inner`.
@@ -30,8 +40,18 @@ macro_rules! vmethod {
         }
         $(#[$m])*
         #[cfg(not(target_arch = "x86"))]
+        #[allow(
+            clippy::allow_attributes,
+            clippy::too_many_arguments,
+            reason = "stand-in vtable method signature must match the C++ ABI"
+        )]
         $vis unsafe extern "C" fn $name($($a: $t),*) -> usize {
             #[inline(always)]
+            #[allow(
+                clippy::allow_attributes,
+                clippy::too_many_arguments,
+                reason = "stand-in vtable method signature must match the C++ ABI"
+            )]
             unsafe fn inner($($a: $t),*) -> bool $body
             $crate::sys::ffi::catch_ffi(0usize, || {
                 // SAFETY: Outer `unsafe extern "C"` entry point transfers ABI invariants to `inner`.
@@ -42,8 +62,18 @@ macro_rules! vmethod {
     ($(#[$m:meta])* $vis:vis fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
         $(#[$m])*
         #[cfg(target_arch = "x86")]
+        #[allow(
+            clippy::allow_attributes,
+            clippy::too_many_arguments,
+            reason = "stand-in vtable method signature must match the C++ ABI"
+        )]
         $vis unsafe extern "thiscall" fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
+            #[allow(
+                clippy::allow_attributes,
+                clippy::too_many_arguments,
+                reason = "stand-in vtable method signature must match the C++ ABI"
+            )]
             unsafe fn inner($($a: $t),*) $(-> $r)? $body
             $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || {
                 // SAFETY: Outer `unsafe extern "thiscall"` entry point transfers ABI invariants to `inner`.
@@ -52,8 +82,18 @@ macro_rules! vmethod {
         }
         $(#[$m])*
         #[cfg(not(target_arch = "x86"))]
+        #[allow(
+            clippy::allow_attributes,
+            clippy::too_many_arguments,
+            reason = "stand-in vtable method signature must match the C++ ABI"
+        )]
         $vis unsafe extern "C" fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
+            #[allow(
+                clippy::allow_attributes,
+                clippy::too_many_arguments,
+                reason = "stand-in vtable method signature must match the C++ ABI"
+            )]
             unsafe fn inner($($a: $t),*) $(-> $r)? $body
             $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || {
                 // SAFETY: Outer `unsafe extern "C"` entry point transfers ABI invariants to `inner`.

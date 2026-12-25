@@ -77,6 +77,8 @@ fn init_kept() -> Mutex<HashMap<(bool, String, String, bool), usize>> {
 /// each other and never held while invoking voice backend calls or game callbacks.
 /// `lobby_voice`, `local`, and `devices_seen` are lock-free atomics; `audio_init` runs once
 /// via `Once`.
+type KeptHandleKey = (bool, String, String, bool);
+
 struct RtcState {
     /// The game uses lobby voice rooms.
     lobby_voice: AtomicBool,
@@ -87,7 +89,7 @@ struct RtcState {
     /// LocalRTCOptions); a lobby not here gets the SDK's defaults.
     lobby_wishes: LazyLock<Mutex<HashMap<String, RoomWish>>>,
     audio_init: std::sync::Once,
-    kept: LazyLock<Mutex<HashMap<(bool, String, String, bool), usize>>>,
+    kept: LazyLock<Mutex<HashMap<KeptHandleKey, usize>>>,
     devices_seen: std::sync::atomic::AtomicU64,
     last_sync: Mutex<Option<std::time::Instant>>,
 }

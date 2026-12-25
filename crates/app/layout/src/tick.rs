@@ -230,6 +230,7 @@ impl LayoutStudio {
         (events, moved, pressed_now, released_now, close_asked)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui frame render helper")]
     fn render_gpu_layer(
         &mut self,
         screen: Vec2,
@@ -300,6 +301,7 @@ impl LayoutStudio {
         (layer, out.textures_delta)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui frame render helper")]
     fn render_software_layer(
         &mut self,
         bounds: ScreenRect,

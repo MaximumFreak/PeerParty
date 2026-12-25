@@ -261,7 +261,7 @@ pub(in crate::video::vulkan) fn command_ring(
     family: u32,
     n: usize,
     signalled: bool,
-) -> Option<(u64, Vec<(usize, u64, u64)>, usize)> {
+) -> Option<super::CommandRing> {
     let pool_info = Flagged {
         s_type: 39,
         next: 0,

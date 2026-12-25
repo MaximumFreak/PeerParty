@@ -165,6 +165,10 @@ crate::sys::vtable::vmethod! {
 ///
 /// # Safety
 /// `buf` must be writable for `cub.max(0)` bytes and `failed` must be null or writable.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches Steam GetAPICallResult ABI plus detour slot and label"
+)]
 pub(super) unsafe fn log_api_result(
     slot: &DetourSlot<ApiResultFn>,
     label: &'static str,

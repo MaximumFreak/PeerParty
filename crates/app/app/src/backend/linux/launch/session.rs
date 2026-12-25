@@ -43,8 +43,10 @@ struct SlotSpawnContext {
     host_dmabuf_caps: Option<peerparty_gfx::dmabuf::DmabufHostCaps>,
     cpu_cores: Option<u32>,
     shared_waiters: Arc<peerparty_core::sync::Mutex<Vec<(u32, Waiter)>>>,
-    shared_pids: Arc<peerparty_core::sync::Mutex<Vec<(u32, Arc<AtomicBool>)>>>,
+    shared_pids: SharedPids,
 }
+
+type SharedPids = Arc<peerparty_core::sync::Mutex<Vec<(u32, Arc<AtomicBool>)>>>;
 
 impl SlotSpawnContext {
     fn build_slot_spec(
@@ -717,9 +719,9 @@ pub fn start_session(
     let shared_waiters: Arc<peerparty_core::sync::Mutex<Vec<(u32, Waiter)>>> = Arc::new(
         peerparty_core::sync::Mutex::new(Vec::with_capacity(count as usize)),
     );
-    let shared_pids: Arc<peerparty_core::sync::Mutex<Vec<(u32, Arc<AtomicBool>)>>> = Arc::new(
-        peerparty_core::sync::Mutex::new(Vec::with_capacity(count as usize)),
-    );
+    let shared_pids: SharedPids = Arc::new(peerparty_core::sync::Mutex::new(Vec::with_capacity(
+        count as usize,
+    )));
 
     let audio_routing_any = split.audio_per_display
         || split
@@ -833,6 +835,7 @@ pub fn start_session(
         prewarmed_input,
         audio_per_display: split.audio_per_display,
         audio_outputs: split.audio_outputs.clone(),
+        companion: split.companion,
         backend: crate::ui::backend(),
     };
     host::run_session(launches, look, spawner, &t.exe, prefs, false);

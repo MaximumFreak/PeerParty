@@ -245,10 +245,12 @@ pub(super) fn size_text(n: u64) -> String {
 /// the oldest packet of the queues it wants, and the inbox's oldest goes first when it
 /// is full, both in a step per queue. One shared queue made every read walk past the
 /// packets of channels nobody reads (L-38).
+pub(super) type ChanQueueMap = HashMap<(u8, Arc<str>), VecDeque<(u64, Packet)>>;
+
 #[derive(Default)]
 pub(super) struct Inbox {
     /// By (channel, socket); emptied ones may stay (`KEPT_EMPTY_QUEUES`).
-    pub(super) queues: HashMap<(u8, Arc<str>), VecDeque<(u64, Packet)>>,
+    pub(super) queues: ChanQueueMap,
     pub(super) next: u64,
     pub(super) len: usize,
     pub(super) bytes: usize,

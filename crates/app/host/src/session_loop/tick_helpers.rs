@@ -265,6 +265,8 @@ impl SessionHost {
             focus_pane,
             &self.scratch.pane_hwnds,
         );
+        self.companion
+            .merge_remote_inputs(self.compositor.as_ref(), &mut self.instances);
         if let Some(c) = self.compositor.as_ref() {
             let _ = c.take_cursor_dirty();
         }

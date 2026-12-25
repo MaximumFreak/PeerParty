@@ -183,6 +183,10 @@ impl ObjDetours {
 
 pub(super) static DETOURS: ObjDetours = ObjDetours::new();
 
+type AccessorTable = (Vec<(String, usize, String, bool)>, usize);
+type MethodTable = (Vec<(String, usize, String)>, usize);
+type SlotCache = RwLock<HashMap<usize, HashMap<String, Option<usize>>>>;
+
 /// Flat API export tables, ABI detection atomics, and decoy-probe state.
 pub(super) struct FlatApiState {
     legacy: OnceLock<Vec<Legacy>>,
@@ -194,9 +198,9 @@ pub(super) struct FlatApiState {
     /// patch).
     internal: OnceLock<HashMap<&'static str, usize>>,
     /// The flat accessors `steam_api` exports and their executable stub block.
-    accessors: OnceLock<(Vec<(String, usize, String, bool)>, usize)>,
+    accessors: OnceLock<AccessorTable>,
     /// The flat methods of the interfaces PeerParty stands in for and their trampoline block.
-    methods: OnceLock<(Vec<(String, usize, String)>, usize)>,
+    methods: OnceLock<MethodTable>,
     /// Every flat method of those interfaces, by name, for the adapters' fallbacks.
     real: OnceLock<HashMap<String, usize>>,
     /// Export-name guess for whether flat CSteamID functions declare the class (hidden
@@ -260,7 +264,7 @@ pub(super) struct ObjState {
     /// Deduplicates one-time `passed_on` logs by `(version_ptr ^ server, method)`.
     seen_passes: LazyLock<Mutex<HashSet<(usize, String)>>>,
     /// Cached `slot(version, name)` lookups keyed by `version.as_ptr() as usize`.
-    slots: LazyLock<RwLock<HashMap<usize, HashMap<String, Option<usize>>>>>,
+    slots: LazyLock<SlotCache>,
     /// Whether at least one Steam interface has been wrapped by a stand-in proxy.
     wrapped_any: AtomicBool,
     /// Number of `SteamInternal_ContextInit` calls observed while no interface is wrapped.

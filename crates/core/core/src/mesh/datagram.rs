@@ -281,6 +281,10 @@ pub(super) fn parse_datagram(d: &[u8]) -> Option<(u8, PeerId, &[u8])> {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test wrapper forwarding arguments to handle_datagram_into"
+)]
 pub(super) fn handle_datagram(
     kind: u8,
     peer: PeerId,
@@ -300,6 +304,10 @@ pub(super) fn handle_datagram(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "hot-path datagram handler taking borrowed slice and output batch buffer"
+)]
 pub(super) fn handle_datagram_into<'a>(
     kind: u8,
     peer: PeerId,

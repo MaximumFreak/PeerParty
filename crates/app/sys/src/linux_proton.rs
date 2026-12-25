@@ -407,6 +407,10 @@ fn join_library_paths(libraries: &[PathBuf]) -> Option<String> {
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal runner builder passing discovered Steam/Proton paths directly"
+)]
 fn build_steam_proton_runner(
     exe: &Path,
     home: &Path,

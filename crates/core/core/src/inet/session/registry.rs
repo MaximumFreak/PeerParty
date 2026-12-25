@@ -450,6 +450,10 @@ pub(in crate::inet) fn on_packet_relayed_into(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal session dispatch passing borrowed packet context directly"
+)]
 fn handle_init_packet(
     sh: &Arc<Shared>,
     reg: SessionRegistry<'_>,

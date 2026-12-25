@@ -12,6 +12,10 @@ use peerparty_ui_kit::theme::{ACCENT, TEXT};
 
 impl DesktopState {
     /// Renders the embedded Library panel inside the in-game shell overlay.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "embedded library panel draw entry"
+    )]
     pub fn draw_library_embedded(
         &mut self,
         ui: &mut egui::Ui,

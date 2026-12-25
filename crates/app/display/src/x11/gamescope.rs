@@ -200,6 +200,7 @@ fn with_default_x11_display(
 /// # Safety
 /// `dpy` must be a valid open X11 `Display` connection returned by `x.open`, and `root_win`
 /// must be its root window.
+#[expect(clippy::too_many_arguments, reason = "Gamescope X11 focus helper")]
 pub(super) unsafe fn set_gamescope_pid_window_focus(
     x: &X,
     dpy: *mut Display,
@@ -720,6 +721,7 @@ fn is_steam_process(pid: u32) -> bool {
 /// `w->appID = 0`. When `force_rewrite` is true (`MAP_NOTIFY`, `pane_live`, `shell_open`),
 /// rewrites `STEAM_GAME = 0` even if it already reads `Some(0)` so `PropertyNotify` is
 /// guaranteed to arrive after `steamcompmgr` has processed `map_win`.
+#[expect(clippy::too_many_arguments, reason = "window demotion predicate")]
 pub(super) fn should_demote_gamescope_window(
     is_peer: bool,
     is_steam_system: bool,
@@ -839,6 +841,7 @@ pub(super) unsafe fn demote_gamescope_child_window(
 /// # Safety
 /// `dpy` must be a valid open X11 `Display` connection returned by `x.open`, and `root_win`
 /// must be its root window.
+#[expect(clippy::too_many_arguments, reason = "Gamescope X11 sweep helper")]
 pub(super) unsafe fn sweep_gamescope_windows(
     x: &X,
     dpy: *mut Display,
@@ -952,6 +955,7 @@ pub(crate) fn pane_became_live(prev: &[bool], now: &[bool]) -> bool {
 /// # Safety
 /// `dpy` must be a valid open X11 `Display` connection returned by `x.open`, and `root_win`
 /// must be its root window.
+#[expect(clippy::too_many_arguments, reason = "compositor X11 raise helper")]
 pub(super) unsafe fn raise_compositor_window(
     x: &X,
     dpy: *mut Display,

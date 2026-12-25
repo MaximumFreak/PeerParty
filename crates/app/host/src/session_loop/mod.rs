@@ -56,6 +56,10 @@ enum StepFastPath {
 /// perf HUD sampling) clamp below this cap as needed.
 const IDLE_EVENT_DRIVEN_WAIT_MS: u32 = 66;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "session loop fast-path classifier"
+)]
 fn classify_step(
     closing: bool,
     panes_stale: bool,
@@ -205,6 +209,7 @@ impl SessionHost {
         input::capture(false);
         input::watch_hotkeys(&[]);
         self.shell.ui.detach_desktop();
+        self.companion.stop(self.compositor.as_mut());
         self.prefs.finish();
         if had_compositor {
             self.compositor = None;
@@ -690,6 +695,13 @@ impl SessionHost {
             }
         }
         self.session_tick();
+        if self
+            .companion
+            .tick(self.compositor.as_mut(), &self.instances)
+        {
+            self.lifecycle.panes_stale = true;
+            self.shell.bump_external_view();
+        }
         self.stagger_tick();
         if self.audio.refresh.elapsed() >= Duration::from_secs(2) {
             self.audio.refresh = Instant::now();

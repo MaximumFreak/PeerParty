@@ -630,6 +630,10 @@ impl HostWindow {
     }
 
     /// Delivers a key/button release to whichever game window on this output got the press.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "forwarded input release dispatch"
+    )]
     pub(in super::super) fn handle_release(
         &mut self,
         ev: ForwardedInput,

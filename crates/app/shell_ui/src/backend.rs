@@ -624,6 +624,10 @@ pub trait AppBackend: Send + Sync + 'static {
     fn sign_out_log_upload(&self) {}
 
     /// Analyzes logs from a finished run to produce an optional diagnosis.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "AppBackend run-log analysis hook"
+    )]
     fn analyze_run_logs(
         &self,
         _exe: &Path,
@@ -699,6 +703,7 @@ pub trait AppBackend: Send + Sync + 'static {
         false
     }
     /// Attempts to hand off a split-screen launch to a Plasma desktop session.
+    #[expect(clippy::too_many_arguments, reason = "AppBackend Plasma handoff hook")]
     fn linux_check_and_run_handoff(
         &self,
         _game_name: &str,
@@ -748,23 +753,15 @@ pub trait AppBackend: Send + Sync + 'static {
     }
 
     /// Clears all blocked peers and returns the removed entries.
-    #[expect(
-        clippy::result_unit_err,
-        reason = "trait signature reports failure without structured error payload"
-    )]
-    fn blocklist_clear(&self) -> Result<Vec<(String, String)>, ()> {
+    fn blocklist_clear(&self) -> Result<Vec<(String, String)>, BackendError> {
         Ok(Vec::new())
     }
 
     /// Adds multiple peers to the blocklist and returns the updated entries.
-    #[expect(
-        clippy::result_unit_err,
-        reason = "trait signature reports failure without structured error payload"
-    )]
     fn blocklist_add_many(
         &self,
         _entries: &[(String, String)],
-    ) -> Result<Vec<(String, String)>, ()> {
+    ) -> Result<Vec<(String, String)>, BackendError> {
         Ok(Vec::new())
     }
 

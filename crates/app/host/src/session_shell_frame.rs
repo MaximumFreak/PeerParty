@@ -573,6 +573,7 @@ fn project_chrome_view(
         audio_per_display,
         audio_sinks,
         player_audio_labels,
+        companion: host.companion.ui_view(host.compositor.as_ref()),
     }
 }
 

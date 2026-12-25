@@ -255,6 +255,7 @@ pub(super) fn build_blit_panes(
 
 /// Logs first-frame non-black diagnostics once per surface set and marks non-preview
 /// `RingHeader`s as presented for every pane in `drawn`.
+#[expect(clippy::too_many_arguments, reason = "per-frame pane finish helper")]
 pub(super) fn finish_drawn_panes(
     backend: &str,
     monitor: usize,
@@ -512,6 +513,7 @@ impl PresentLoop {
     /// Runs idle wait, pacing, coalescing, swapchain acquire, record/submit, present, and
     /// `OUT_OF_DATE`/`SUBOPTIMAL` recreation for one loop iteration. Returns `false` if
     /// the compositor loop should terminate (quit requested or fatal poll error).
+    #[expect(clippy::too_many_arguments, reason = "present loop step helper")]
     pub(super) fn step_present(
         &mut self,
         backend: &str,

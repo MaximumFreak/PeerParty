@@ -21,6 +21,12 @@ use peerparty_display::unix::input;
 #[cfg(windows)]
 use peerparty_input::input;
 
+type ShellTickOutput = (
+    Vec<ShellAction>,
+    Option<(gpu_egui::EguiLayer, egui::TexturesDelta)>,
+    Option<[f32; 4]>,
+);
+
 #[derive(Clone, Copy)]
 pub(super) struct TickUiState {
     pub(super) accept_input: bool,
@@ -83,6 +89,7 @@ impl ShellUi {
     ///
     /// Returns `None` on idle ticks when nothing changed since the last rendered frame,
     /// allowing the host to skip building and deep-cloning `StudioInfo` and `ShellSessionView`.
+    #[expect(clippy::too_many_arguments, reason = "shell frame tick preparation")]
     pub fn prepare_tick(
         &mut self,
         screen_px: (u32, u32),
@@ -243,6 +250,7 @@ impl ShellUi {
     /// Returns `(actions, gpu_layer_and_delta, stage_rect_px)`. On Windows (`gpu_mode == true`),
     /// returns the tessellated `(EguiLayer, TexturesDelta)` for zero-copy HDR/SDR D3D11 Layer 2;
     /// on Linux (`gpu_mode == false`), renders into `self.render.canvas` for `take_overlay_pixels()`.
+    #[expect(clippy::too_many_arguments, reason = "shell frame tick entry point")]
     pub fn tick(
         &mut self,
         screen_px: (u32, u32),
@@ -256,11 +264,7 @@ impl ShellUi {
         gpu_mode: bool,
         hwnd: usize,
         accept_input: bool,
-    ) -> (
-        Vec<ShellAction>,
-        Option<(gpu_egui::EguiLayer, egui::TexturesDelta)>,
-        Option<[f32; 4]>,
-    ) {
+    ) -> ShellTickOutput {
         let Some(prepared) =
             self.prepare_tick_inner(screen_px, dpi_scale, overlay_scale, pad, None, accept_input)
         else {
@@ -270,6 +274,7 @@ impl ShellUi {
     }
 
     /// Completes a frame previously gated by [`Self::prepare_tick`].
+    #[expect(clippy::too_many_arguments, reason = "shell frame tick completion")]
     pub fn finish_tick(
         &mut self,
         prepared: PreparedTick,
@@ -279,11 +284,7 @@ impl ShellUi {
         perf: &PerfSnapshot,
         gpu_mode: bool,
         hwnd: usize,
-    ) -> (
-        Vec<ShellAction>,
-        Option<(gpu_egui::EguiLayer, egui::TexturesDelta)>,
-        Option<[f32; 4]>,
-    ) {
+    ) -> ShellTickOutput {
         let accept_input = prepared.flags & PREP_ACCEPT_INPUT != 0;
         let global_poll = prepared.flags & PREP_GLOBAL_POLL != 0;
         let alt_now = prepared.flags & PREP_ALT_NOW != 0;

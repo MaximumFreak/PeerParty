@@ -138,6 +138,8 @@ pub(super) struct MouseLast {
     pub(super) buttons: u32,
 }
 
+pub(super) type ObjectRanges = Arc<[Option<(i32, i32)>]>;
+
 /// One device, as asked once (and its format as the game set it). Copied out of `STATE.devs`
 /// on every read, so what's big is shared.
 #[derive(Clone)]
@@ -150,7 +152,7 @@ pub(super) struct Dev {
     pub(super) xinput_side: bool,
     pub(super) format: Option<Arc<Format>>,
     /// Each format object's range (`DIPROP_RANGE`), asked at the first read.
-    pub(super) ranges: Option<Arc<[Option<(i32, i32)>]>>,
+    pub(super) ranges: Option<ObjectRanges>,
     /// The last state its buffered reads handed out (a joystick carrying the virtual pad,
     /// or a pinned DirectInput keyboard).
     pub(super) last: Option<Arc<[u8]>>,

@@ -56,6 +56,10 @@ pub fn fmt_gpu_pct(pct: f32) -> String {
 /// Paints an RTSS / MangoHud-style telemetry HUD card anchored at `top_left` inside a
 /// pane of available size `(max_w, max_h)`. Returns the painted bounding `Rect` for
 /// hover/click hit-testing in the Live View Stage.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "egui RTSS-style pane OSD painter"
+)]
 pub fn paint_pane_osd(
     p: &egui::Painter,
     top_left: Pos2,
@@ -521,6 +525,7 @@ impl HudRenderer {
 
     /// Rasterizes pane `copy`'s top-left RTSS HUD into `self.canvas` and returns
     /// `(offset_x_px, offset_y_px, width_px, height_px)` relative to the pane's top-left.
+    #[expect(clippy::too_many_arguments, reason = "HUD rasterizer entry point")]
     pub fn rasterize_pane(
         &mut self,
         pane_w: u32,
@@ -588,6 +593,10 @@ impl HudRenderer {
 
     /// Rasterizes a pane HUD into a shared BGRA `PaneToast` for Windows GPU compositing.
     #[cfg(windows)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Windows GPU HUD renderer entry point"
+    )]
     pub fn render_win_hud(
         &mut self,
         pane_w: u32,

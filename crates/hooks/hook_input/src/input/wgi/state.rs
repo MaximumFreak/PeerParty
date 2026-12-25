@@ -448,6 +448,8 @@ impl Learner {
 ///   `Resolve`, `Release`, `GetWeakReference`, or `query_raw_meta`.
 /// - **Leaf locks**: `one`, `nav_one`, `multi_gamepads`, `stamps`, and each
 ///   `Learner::learnt` are leaf locks and must never be nested with any other WGI lock.
+pub(super) type MultiGamepadMap = traced::Mutex<(u64, Vec<(usize, usize, std::time::Instant)>)>;
+
 /// - **Lock-free paths**: `detours` are write-once `OnceLock`s, `counters` are atomics,
 ///   and `Learner::is` uses a seqlock fast path.
 pub(super) struct WgiState {
@@ -462,7 +464,7 @@ pub(super) struct WgiState {
     pub(super) nav_one: traced::Mutex<Option<(usize, std::time::Instant)>>,
     /// Multi-pad mapping from `IGamepad` COM object `this` -> `(port, last_read)` when a
     /// split-screen instance has >1 controllers assigned.
-    pub(super) multi_gamepads: traced::Mutex<(u64, Vec<(usize, usize, std::time::Instant)>)>,
+    pub(super) multi_gamepads: MultiGamepadMap,
     /// Each gamepad's last reading handed out: `(gamepad, what it said, its timestamp)`.
     pub(super) stamps: traced::Mutex<Vec<(usize, VirtualPad, u64)>>,
     /// Raw controllers' axes when held, per controller (`MAX_HELD_RAW` of them at most).

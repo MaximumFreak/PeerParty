@@ -666,6 +666,10 @@ impl VkCapture {
 
     /// The ring and its images for frames of `swap` (w x h, Vulkan `format` and
     /// `color_space`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "ensures Vulkan capture ring matching swapchain handle, dimensions, format, and color space"
+    )]
     fn ensure(
         &mut self,
         fx: &Funcs,

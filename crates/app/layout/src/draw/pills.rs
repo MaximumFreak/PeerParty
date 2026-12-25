@@ -3,6 +3,7 @@ use peerparty_protocol::session::{NormRect, PaneFit, VirtualAspect};
 
 use crate::controls::{paint_specular_top, pill_button, pill_button_icon};
 use crate::geometry::{move_pane_to_monitor, norm_to_egui, slot_monitor};
+use crate::studio::FixedResEntry;
 use crate::{
     LayoutStudio, PILL_BG, PLAYER_COLORS, PadMode, PlayerInfo, StudioAction, StudioInfo, pad, theme,
 };
@@ -12,6 +13,7 @@ use peerparty_ui_kit::icons::{Glyph, Icon};
 use peerparty_ui_kit::theme::{TEXT2, WARN};
 
 impl LayoutStudio {
+    #[expect(clippy::too_many_arguments, reason = "egui pane pills draw helper")]
     pub(super) fn draw_pane_pills(
         &mut self,
         ui: &mut egui::Ui,
@@ -23,7 +25,7 @@ impl LayoutStudio {
         order: &[usize],
         shown: &[NormRect],
         pictures: &[Option<NormRect>],
-        fixed_res: &[(usize, (u32, u32), (u32, u32))],
+        fixed_res: &[FixedResEntry],
         mon_count: usize,
         style: pad::Style,
         pad_browse: bool,
@@ -118,13 +120,14 @@ impl LayoutStudio {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui pill header draw helper")]
     fn draw_pane_pill_header(
         &self,
         ui: &mut egui::Ui,
         i: usize,
         p_info: Option<&PlayerInfo>,
         info: &StudioInfo,
-        fixed_res: &[(usize, (u32, u32), (u32, u32))],
+        fixed_res: &[FixedResEntry],
         color: Color32,
         compact: bool,
         max_pill_w: f32,
@@ -200,6 +203,7 @@ impl LayoutStudio {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui pill actions draw helper")]
     fn draw_pane_pill_actions(
         &mut self,
         ui: &mut egui::Ui,

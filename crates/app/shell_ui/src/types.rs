@@ -242,6 +242,61 @@ pub struct ShellPerfView {
     pub perf_hud_graph: bool,
 }
 
+/// Live Companion Screen virtual display & streaming telemetry shown in the Shell UI.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ShellCompanionView {
+    /// Whether the Companion Screen streaming server is currently running.
+    pub active: bool,
+    /// Bound TCP port (both HTTP/WS and TLS 1.3 HTTPS/WSS multiplex on this port).
+    pub port: u16,
+    /// Primary pairing URL currently encoded in the QR code.
+    pub qr_url: String,
+    /// Plain HTTP pairing URL.
+    pub http_url: String,
+    /// Encrypted HTTPS pairing URL (unlocks WebGPU + WebCodecs + Gamepad API).
+    pub https_url: String,
+    /// Whether the QR code currently encodes the HTTPS URL.
+    pub prefer_https: bool,
+    /// Short 6-character manual pairing PIN.
+    pub pin: String,
+    /// Active quality preset wire name (`"ultra_low_latency"`, `"balanced"`, `"crisp"`).
+    pub preset: String,
+    /// Whether remote Companion Screen gamepad/touch/KBM inputs are forwarded to `InputHub`.
+    pub input_enabled: bool,
+    /// Whether a companion device is paired and actively streaming.
+    pub connected: bool,
+    /// Friendly name of the connected device (e.g. `"iPad"`, `"Android"`).
+    pub device_name: String,
+    /// Negotiated companion display dimensions `(width, height)`.
+    pub viewport: (u32, u32),
+    /// Negotiated companion display refresh rate in Hz.
+    pub refresh_hz: u32,
+    /// Negotiated codec label (e.g. `"H.264 WebCodecs"`, `"Adaptive Tiles"`).
+    pub codec: String,
+    /// Host encoder backend label (e.g. `"MF HW H.264"`, `"Adaptive Tiles"`).
+    pub encoder: String,
+    /// Browser renderer path (e.g. `"WebGPU + CAS"`, `"WebGL2 + CAS"`).
+    pub renderer: String,
+    /// Smoothed network RTT in milliseconds.
+    pub rtt_ms: f32,
+    /// Smoothed host encode time in milliseconds.
+    pub encode_ms: f32,
+    /// Smoothed client decode time in milliseconds.
+    pub decode_ms: f32,
+    /// Achieved streaming frames per second.
+    pub fps: f32,
+    /// Current ABR target bitrate in kbps.
+    pub bitrate_kbps: u32,
+    /// Measured wire throughput in kbps.
+    pub wire_kbps: u32,
+    /// Whether a physical or virtual gamepad is currently active on the companion device.
+    pub has_remote_gamepad: bool,
+    /// 0-based virtual monitor index in the session compositor, if attached.
+    pub monitor_index: Option<usize>,
+    /// 0-based player pane indices currently assigned to the Companion Screen display.
+    pub assigned_panes: Vec<usize>,
+}
+
 /// Display topology, overlay hint text, and per-display/per-player audio routing state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShellChromeView {
@@ -255,6 +310,8 @@ pub struct ShellChromeView {
     pub audio_sinks: Vec<peerparty_sys::audio::AudioSinkOption>,
     /// Compact active audio output labels parallel to `session.players` (Linux/SteamOS).
     pub player_audio_labels: Vec<String>,
+    /// Live Companion Screen virtual display & streaming status.
+    pub companion: ShellCompanionView,
 }
 
 /// Snapshot of live session state displayed across the unified shell tabs,
@@ -484,6 +541,18 @@ pub enum ShellAction {
     CopyRoomCode(String),
     /// Switch the stage preview to another monitor index.
     SwitchStageMonitor(usize),
+    /// Start or stop the Companion Screen virtual display & streaming server.
+    ToggleCompanion(bool),
+    /// Toggle whether the Companion Screen QR code uses HTTPS (WebGPU/WebCodecs/Gamepad) or HTTP.
+    SetCompanionHttps(bool),
+    /// Update the Companion Screen latency/quality preset (`"ultra_low_latency"`, `"balanced"`, `"crisp"`).
+    SetCompanionQuality(String),
+    /// Enable or disable forwarding controller/touch/KBM input from the companion browser.
+    SetCompanionInputEnabled(bool),
+    /// Disconnect the currently paired companion device while keeping the server running.
+    DisconnectCompanion,
+    /// Move player pane `usize` directly onto the Companion Screen virtual display.
+    MovePaneToCompanion(usize),
     /// Trigger a controller haptic pulse.
     Haptic(peerparty_input::pad::Haptic),
 }

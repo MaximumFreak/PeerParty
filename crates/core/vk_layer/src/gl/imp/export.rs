@@ -71,6 +71,7 @@ unsafe fn collapse_single_bo_fds(fds: &[c_int], plane_count: usize) -> Option<Ra
     Some(fds[0])
 }
 
+#[expect(clippy::too_many_arguments, reason = "EGL slot export helper")]
 unsafe fn create_egl_slot(
     gl: &GlFuncs,
     egl_dpy: *mut c_void,
@@ -415,6 +416,7 @@ type VkMemSlotBuild = (
     [DmabufPlane; MAX_PLANES],
 );
 
+#[expect(clippy::too_many_arguments, reason = "VK mem slot builder")]
 unsafe fn build_vk_mem_slots(
     gl: &GlFuncs,
     alloc: &GlxVkAllocator,

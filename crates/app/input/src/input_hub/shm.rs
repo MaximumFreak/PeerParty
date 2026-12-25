@@ -310,6 +310,11 @@ impl InputBlock {
         self.mapping.cursor_bitmap()
     }
 
+    /// Returns the most recently published `InputSnapshot`, if any.
+    pub fn last_snapshot(&self) -> Option<InputSnapshot> {
+        self.last
+    }
+
     /// Marks whether `peerparty-rawinput` (`DirectRouting`) currently owns lock-free
     /// `FastMouseBlock` delta/button/wheel updates for this copy.
     pub fn set_direct_mouse(&mut self, on: bool) {

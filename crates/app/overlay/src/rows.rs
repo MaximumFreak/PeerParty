@@ -435,7 +435,8 @@ impl Overlay {
         if st.codes && !self.invite_mode() && !in_real_lobby {
             rows.push(self.paste_row());
         }
-        let groups: [(&str, fn(&Peer) -> bool); 4] = [
+        type PeerGroup<'a> = (&'a str, fn(&Peer) -> bool);
+        let groups: [PeerGroup<'_>; 4] = [
             (t!("overlay.net_pc"), |p| p.this_pc && !p.server),
             (t!("overlay.net_home"), |p| {
                 !p.this_pc && !p.server && (p.via.is_empty() || p.via == "lan")

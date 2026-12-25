@@ -619,6 +619,7 @@ pub fn start_session(
             prewarmed_input,
             audio_per_display: false,
             audio_outputs: Vec::new(),
+            companion: split.companion,
             backend: crate::ui::backend(),
         },
         spawner,

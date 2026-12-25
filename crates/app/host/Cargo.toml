@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 eframe = { workspace = true }
+peerparty_companion = { path = "../companion" }
 peerparty_core = { path = "../../core/core" }
 peerparty_display = { path = "../display" }
 peerparty_gfx = { path = "../gfx" }

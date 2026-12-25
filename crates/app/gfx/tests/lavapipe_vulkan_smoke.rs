@@ -1,12 +1,12 @@
+//! Headless software-Vulkan (Mesa Lavapipe) runtime smoke tests for
+//! `peerparty_gfx::vkblit`.
+
 #![cfg(target_os = "linux")]
 #![allow(
     clippy::expect_used,
     reason = "integration test panics on setup failure"
 )]
 
-//! Headless software-Vulkan (Mesa Lavapipe) runtime smoke tests for
-//! `peerparty_gfx::vkblit`.
-//!
 //! Runs automatically in `linux-ci` with `mesa-vulkan-drivers` installed (no physical GPU
 //! or display server required), exercising real Vulkan instance/device creation, SPIR-V
 //! shader module & graphics pipeline creation, multi-pane HDR10/SDR compositing with
@@ -71,6 +71,7 @@ fn open_headless_blitter() -> Option<Blitter> {
     }
 }
 
+#[expect(clippy::too_many_arguments, reason = "test frame builder")]
 fn make_solid_frames(
     dir: &Path,
     name: &str,

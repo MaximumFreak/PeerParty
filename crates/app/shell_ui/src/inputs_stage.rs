@@ -49,6 +49,10 @@ struct PaneLayout {
 }
 
 impl ShellUi {
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "egui inputs stage overlay painter"
+    )]
     pub(super) fn draw_inputs_stage_overlay(
         &mut self,
         ctx: &egui::Context,

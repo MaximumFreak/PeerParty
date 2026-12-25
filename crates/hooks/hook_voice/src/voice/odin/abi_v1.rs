@@ -476,6 +476,10 @@ fn handle_room_speaking(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Odin v1 event dispatcher forwards room handle, audio format, and out-queues"
+)]
 fn handle_room_event(
     s: &mut V1State,
     handle: OdinRoomHandle,
