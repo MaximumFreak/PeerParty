@@ -1704,6 +1704,37 @@ class HygieneCheckTests(unittest.TestCase):
                 [".github/ISSUE_TEMPLATE/bug.md:2: broken path `docs/missing.md`"],
             )
 
+    def test_file_cache_single_pass_and_reset(self) -> None:
+        from unittest import mock
+
+        import hygiene.common as _hc_common
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "sample.rs"
+            p.write_text("fn alpha() { let x = 1; }\n#[cfg(test)]\nmod t { fn b() {} }\n", encoding="utf-8")
+            with mock.patch.object(
+                _hc_common, "_scan_rust_line", wraps=_hc_common._scan_rust_line
+            ) as mock_scan:
+                with hc.file_cache() as cache:
+                    first = list(hc.iter_prod_lines(p))
+                    second = list(hc.iter_prod_lines(p))
+                    lines = hc.read_cached_lines(p)
+                    text = hc.read_cached_text(p)
+                    self.assertEqual(first, second)
+                    self.assertEqual(len(cache), 1)
+                    self.assertEqual(len(lines), 3)
+                    self.assertIn("fn alpha()", text)
+                    scan_calls_cached = mock_scan.call_count
+                    # Re-iterating inside the cache must not re-lex the file.
+                    self.assertGreater(scan_calls_cached, 0)
+                    _ = list(hc.iter_prod_lines(p))
+                    self.assertEqual(mock_scan.call_count, scan_calls_cached)
+
+            # After exiting file_cache(), updated file contents are read fresh.
+            p.write_text("fn beta() {}\n", encoding="utf-8")
+            fresh_lines = [code.strip() for _, _, code in hc.iter_prod_lines(p)]
+            self.assertEqual(fresh_lines, ["fn beta() {}"])
+
 
 if __name__ == "__main__":
     unittest.main()

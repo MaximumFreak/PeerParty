@@ -641,8 +641,8 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 self.assertFalse(p_fuzz["test_hook"], rel)
                 self.assertFalse(p_fuzz["linux_ci"], rel)
 
-            # deny.toml and lint/format/nextest configs must trigger full CI (not skip).
-            for rel in ("deny.toml", "clippy.toml", "rustfmt.toml", ".config/nextest.toml"):
+            # clippy.toml and nextest config still trigger full CI.
+            for rel in ("clippy.toml", ".config/nextest.toml"):
                 p_cfg = wg.compute_ci_plan(
                     g_std,
                     event_name="pull_request",
@@ -650,6 +650,46 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                     pr_labels=set(),
                 )
                 self.assertTrue(p_cfg["run_all"], rel)
+
+            # deny.toml and rustfmt.toml have dedicated CI jobs and do not trigger full rebuilds.
+            for rel in ("deny.toml", "rustfmt.toml"):
+                p_non_build = wg.compute_ci_plan(
+                    g_std,
+                    event_name="pull_request",
+                    changed_files=[rel],
+                    pr_labels=set(),
+                )
+                self.assertFalse(p_non_build["run_all"], rel)
+                self.assertFalse(p_non_build["test_core"], rel)
+                self.assertFalse(p_non_build["test_hook"], rel)
+                self.assertFalse(p_non_build["linux_ci"], rel)
+
+            # Standalone tools/ scripts do not trigger full rebuilds; CI/build tools do.
+            for rel in ("tools/new_sdk.py", "tools/test_schemas.py"):
+                p_tool = wg.compute_ci_plan(
+                    g_std,
+                    event_name="pull_request",
+                    changed_files=[rel],
+                    pr_labels=set(),
+                )
+                self.assertFalse(p_tool["run_all"], rel)
+                self.assertFalse(p_tool["test_core"], rel)
+                self.assertFalse(p_tool["test_hook"], rel)
+                self.assertFalse(p_tool["linux_ci"], rel)
+
+            for rel in (
+                "tools/workspace_graph/ci_plan.py",
+                "tools/hygiene/common.py",
+                "tools/hygiene_check.py",
+                "tools/dll-search-check.ps1",
+            ):
+                p_ci_tool = wg.compute_ci_plan(
+                    g_std,
+                    event_name="pull_request",
+                    changed_files=[rel],
+                    pr_labels=set(),
+                )
+                self.assertTrue(p_ci_tool["run_all"], rel)
 
     def test_check_tier_direction_live_and_violations(self) -> None:
         g_live = wg.load_workspace()

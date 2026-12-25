@@ -18,6 +18,8 @@ NON_CODE_FILES = (
     ".github/workflows/fuzz.yml",
     ".github/workflows/sanitizers.yml",
     ".github/workflows/bench.yml",
+    "deny.toml",
+    "rustfmt.toml",
     "LICENSE",
     ".gitignore",
     ".git-blame-ignore-revs",
@@ -32,19 +34,20 @@ FULL_TRIGGER_FILES = (
     "Cargo.toml",
     "Cargo.lock",
     "rust-toolchain.toml",
-    "deny.toml",
     "clippy.toml",
-    "rustfmt.toml",
     ".config/nextest.toml",
     "crates/app/app/build.rs",
     "crates/hooks/hook/build.rs",
     ".github/workflows/ci.yml",
+    "tools/hygiene_check.py",
+    "tools/dll-search-check.ps1",
 )
 FULL_TRIGGER_DIRS = (
     ".cargo",
     "crates/app/app/build_support",
     ".github/actions",
-    "tools",
+    "tools/workspace_graph",
+    "tools/hygiene",
     "vendor",
 )
 CROSS_CRATE_WATCH_DIRS = (
@@ -57,12 +60,14 @@ CROSS_CRATE_WATCH_DIRS = (
 NON_CODE_RE = re.compile(
     r"^(docs/|fuzz/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|ci/|"
     r"workflows/(nightly|release|auto-merge|ci-image|miri|fuzz|sanitizers|bench)\.yml$)|"
+    r"(?:deny|rustfmt)\.toml$|"
     r"[^/]+\.md$|(?:crates/[^/]+/)?[^/]+/AGENTS\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$)"
 )
 FULL_TRIGGER_RE = re.compile(
-    r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|deny\.toml$|clippy\.toml$|rustfmt\.toml$|\.config/nextest\.toml$|\.cargo/|"
+    r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|clippy\.toml$|\.config/nextest\.toml$|\.cargo/|"
     r"crates/(?:app/app|hooks/hook)/build\.rs$|crates/app/app/build_support/|"
-    r"\.github/(actions/|workflows/ci\.yml$)|tools/|vendor/)"
+    r"\.github/(actions/|workflows/ci\.yml$)|"
+    r"tools/(?:workspace_graph/|hygiene/|hygiene_check\.py$|dll-search-check\.ps1$)|vendor/)"
 )
 
 
@@ -100,7 +105,8 @@ def compute_ci_plan(
                 hook_rh = graph.find_member("hook_rallyhere")
                 if hook_rh:
                     changed_members.add(hook_rh)
-            elif NON_CODE_RE.match(f):
+            elif NON_CODE_RE.match(f) or f.startswith("tools/"):
+                # Standalone tools/ scripts still run hygiene & tools-tests unconditionally in CI.
                 continue
             else:
                 owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)

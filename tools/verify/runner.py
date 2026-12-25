@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import pathlib
@@ -18,6 +19,81 @@ from .diagnostics import (
     parse_cargo_diagnostics,
     parse_unittest_diagnostics,
 )
+
+# Read-only pre-Cargo checks that do not mutate source files or share Cargo's
+# target/ build lock, so they can safely run concurrently.
+_PARALLEL_PRE_CARGO_STEPS = frozenset(
+    {
+        "hygiene",
+        "tools-tests",
+        "rustfmt",
+        "rustfmt-fuzz",
+        "cargo-deny",
+        "cargo-machete",
+    }
+)
+
+
+def _execute_step(
+    s: Step,
+    *,
+    root: pathlib.Path,
+    as_json: bool,
+    capture: bool,
+) -> tuple[dict[str, object], str]:
+    """Execute a single step and return its result entry plus captured output (if any)."""
+    env = os.environ.copy()
+    env.update(s.env)
+    t0 = time.monotonic()
+    diagnostics: list[dict[str, object]] | None = None
+    captured_out = ""
+    if capture or as_json:
+        res = subprocess.run(
+            s.cmd,
+            cwd=root,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            errors="replace",
+        )
+        captured_out = res.stdout or ""
+    else:
+        res = subprocess.run(s.cmd, cwd=root, env=env)
+    if as_json:
+        violations = _extract_hygiene_violations(captured_out) if s.name == "hygiene" else None
+        has_error_diag = False
+        if "--message-format=json" in s.cmd:
+            parsed = parse_cargo_diagnostics(captured_out)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = _has_error_diagnostic(captured_out)
+        elif s.name == "tools-tests" and res.returncode != 0:
+            parsed = parse_unittest_diagnostics(captured_out, root=root)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = True
+        if res.returncode == 0 or violations is not None or has_error_diag:
+            tail = ""
+        else:
+            tail = "\n".join(captured_out.splitlines()[-40:])
+    else:
+        tail = ""
+        violations = None
+    dt = time.monotonic() - t0
+    ok = res.returncode == 0
+    entry: dict[str, object] = {
+        "name": s.name,
+        "ok": ok,
+        "rc": res.returncode,
+        "duration_s": round(dt, 2),
+        "tail": tail,
+    }
+    if violations is not None:
+        entry["violations"] = violations
+    if diagnostics is not None:
+        entry["diagnostics"] = diagnostics
+    return entry, captured_out
 
 
 def run_steps(
@@ -37,63 +113,59 @@ def run_steps(
     step_results: list[dict[str, object]] = []
     t_all = time.monotonic()
     exit_code = 0
-    for s in steps:
-        env = os.environ.copy()
-        env.update(s.env)
+    i = 0
+    n = len(steps)
+    while i < n:
+        if steps[i].name in _PARALLEL_PRE_CARGO_STEPS:
+            j = i + 1
+            while j < n and steps[j].name in _PARALLEL_PRE_CARGO_STEPS:
+                j += 1
+            batch = steps[i:j]
+            i = j
+            if len(batch) >= 2:
+                if not as_json:
+                    names = ", ".join(s.name for s in batch)
+                    print(f"\n==> [parallel] {names}", flush=True)
+                max_workers = min(len(batch), os.cpu_count() or 4)
+                with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
+                    futures = [
+                        pool.submit(_execute_step, s, root=root, as_json=as_json, capture=True)
+                        for s in batch
+                    ]
+                    batch_outcomes = [f.result() for f in futures]
+                failed_in_batch = False
+                for s, (entry, captured_out) in zip(batch, batch_outcomes):
+                    step_results.append(entry)
+                    ok = bool(entry["ok"])
+                    if not as_json:
+                        print(f"\n==> [{s.name}] {_format_cmd(s.cmd)}", flush=True)
+                        if captured_out:
+                            print(captured_out, end="" if captured_out.endswith("\n") else "\n", flush=True)
+                        status = "PASS" if ok else f"FAIL (rc={entry['rc']})"
+                        print(f"<== [{s.name}] {status} in {float(entry['duration_s']):.1f}s", flush=True)
+                    if not ok:
+                        failed_in_batch = True
+                        if exit_code == 0:
+                            exit_code = int(entry["rc"]) or 1
+                if failed_in_batch and not keep_going:
+                    break
+                continue
+            s = batch[0]
+        else:
+            s = steps[i]
+            i += 1
+
         if not as_json:
             print(f"\n==> [{s.name}] {_format_cmd(s.cmd)}", flush=True)
-        t0 = time.monotonic()
-        diagnostics: list[dict[str, object]] | None = None
-        if as_json:
-            res = subprocess.run(
-                s.cmd,
-                cwd=root,
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-            )
-            violations = _extract_hygiene_violations(res.stdout or "") if s.name == "hygiene" else None
-            has_error_diag = False
-            if "--message-format=json" in s.cmd:
-                parsed = parse_cargo_diagnostics(res.stdout or "")
-                if parsed:
-                    diagnostics = parsed
-                    has_error_diag = _has_error_diagnostic(res.stdout or "")
-            elif s.name == "tools-tests" and res.returncode != 0:
-                parsed = parse_unittest_diagnostics(res.stdout or "", root=root)
-                if parsed:
-                    diagnostics = parsed
-                    has_error_diag = True
-            if res.returncode == 0 or violations is not None or has_error_diag:
-                tail = ""
-            else:
-                tail = "\n".join((res.stdout or "").splitlines()[-40:])
-        else:
-            res = subprocess.run(s.cmd, cwd=root, env=env)
-            tail = ""
-            violations = None
-        dt = time.monotonic() - t0
-        ok = res.returncode == 0
-        entry: dict[str, object] = {
-            "name": s.name,
-            "ok": ok,
-            "rc": res.returncode,
-            "duration_s": round(dt, 2),
-            "tail": tail,
-        }
-        if violations is not None:
-            entry["violations"] = violations
-        if diagnostics is not None:
-            entry["diagnostics"] = diagnostics
+        entry, _ = _execute_step(s, root=root, as_json=as_json, capture=False)
+        ok = bool(entry["ok"])
         step_results.append(entry)
         if not as_json:
-            status = "PASS" if ok else f"FAIL (rc={res.returncode})"
-            print(f"<== [{s.name}] {status} in {dt:.1f}s", flush=True)
+            status = "PASS" if ok else f"FAIL (rc={entry['rc']})"
+            print(f"<== [{s.name}] {status} in {float(entry['duration_s']):.1f}s", flush=True)
         if not ok:
             if exit_code == 0:
-                exit_code = res.returncode or 1
+                exit_code = int(entry["rc"]) or 1
             if not keep_going:
                 break
 

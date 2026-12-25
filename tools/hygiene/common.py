@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+import dataclasses
 import pathlib
 import re
 from typing import Iterator
@@ -304,9 +307,61 @@ def is_test_file(path: pathlib.Path, rel: str | None = None) -> bool:
     )
 
 
-def _iter_prod_lines_with_delims(path: pathlib.Path) -> Iterator[tuple[int, str, str, str]]:
+@dataclasses.dataclass
+class _CachedFile:
+    text: str
+    lines: list[str] | None = None
+    prod_lines_with_delims: tuple[tuple[int, str, str, str], ...] | None = None
+
+
+_FILE_CACHE: contextvars.ContextVar[dict[pathlib.Path, _CachedFile] | None] = (
+    contextvars.ContextVar("hygiene_file_cache", default=None)
+)
+
+
+@contextlib.contextmanager
+def file_cache() -> Iterator[dict[pathlib.Path, _CachedFile]]:
+    """Scope an in-memory file text and Rust lexer cache to a single hygiene run."""
+    cache: dict[pathlib.Path, _CachedFile] = {}
+    token = _FILE_CACHE.set(cache)
+    try:
+        yield cache
+    finally:
+        _FILE_CACHE.reset(token)
+
+
+def _get_cached_entry(path: pathlib.Path) -> _CachedFile | None:
+    cache = _FILE_CACHE.get()
+    if cache is None:
+        return None
+    key = path.resolve()
+    entry = cache.get(key)
+    if entry is None:
+        entry = _CachedFile(text=path.read_text(encoding="utf-8"))
+        cache[key] = entry
+    return entry
+
+
+def read_cached_text(path: pathlib.Path) -> str:
+    """Read UTF-8 file text, reusing the active `file_cache()` entry when enabled."""
+    entry = _get_cached_entry(path)
+    if entry is None:
+        return path.read_text(encoding="utf-8")
+    return entry.text
+
+
+def read_cached_lines(path: pathlib.Path) -> list[str]:
+    """Read UTF-8 lines via `str.splitlines()`, reusing `file_cache()` when enabled."""
+    entry = _get_cached_entry(path)
+    if entry is None:
+        return path.read_text(encoding="utf-8").splitlines()
+    if entry.lines is None:
+        entry.lines = entry.text.splitlines()
+    return entry.lines
+
+
+def _scan_prod_lines_with_delims(lines: list[str]) -> Iterator[tuple[int, str, str, str]]:
     """Yield (line_no, raw_line, code_without_comments, delims) outside #[cfg(test)] items."""
-    lines = path.read_text(encoding="utf-8").splitlines()
     if any(l.strip().startswith("#![cfg(test)]") for l in lines[:20]):
         return
     in_test_item = False
@@ -377,6 +432,19 @@ def _iter_prod_lines_with_delims(path: pathlib.Path) -> Iterator[tuple[int, str,
                 in_test_item = False
             continue
         yield i, line, code, delims
+
+
+def _iter_prod_lines_with_delims(path: pathlib.Path) -> Iterator[tuple[int, str, str, str]]:
+    """Yield (line_no, raw_line, code_without_comments, delims) outside #[cfg(test)] items."""
+    entry = _get_cached_entry(path)
+    if entry is None:
+        yield from _scan_prod_lines_with_delims(path.read_text(encoding="utf-8").splitlines())
+        return
+    if entry.prod_lines_with_delims is None:
+        if entry.lines is None:
+            entry.lines = entry.text.splitlines()
+        entry.prod_lines_with_delims = tuple(_scan_prod_lines_with_delims(entry.lines))
+    yield from entry.prod_lines_with_delims
 
 
 def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
