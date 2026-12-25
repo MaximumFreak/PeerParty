@@ -279,10 +279,11 @@ impl LastErrorGuard {
 
     /// Disarms restoration so the current thread's last-error code is left untouched.
     #[inline]
-    pub fn disarm(mut self) {
+    pub fn disarm(self) {
         #[cfg(windows)]
         {
-            self.active = false;
+            let mut this = self;
+            this.active = false;
         }
     }
 }
@@ -309,6 +310,7 @@ impl Drop for LastErrorGuard {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn memory_queries_tell_good_from_bad() {
         let v = vec![0u8; 3 * 4096];

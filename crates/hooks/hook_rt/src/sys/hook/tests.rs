@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(windows)]
 use std::ffi::CString;
 #[cfg(windows)]
 use std::hint::black_box;
@@ -109,6 +110,7 @@ fn calls_skip_takes_name_prefixes() {
     assert!(!calls_skipped("SteamAPI_Init", " , "));
 }
 
+#[cfg(windows)]
 #[test]
 fn decodes_version_callback_and_init_blob() {
     let ver = CString::new("SteamNetworkingSockets012").unwrap();

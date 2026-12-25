@@ -117,7 +117,11 @@ def compute_ci_plan(
         hook_members_sel = list(graph.hook_members)
         hook_x86_members_sel = [m for m in graph.members if m in hook_closure_set]
         app_members_sel = list(graph.app_members)
-        linux_other_members_sel = list(graph.app_members) + list(graph.linux_only_members)
+        linux_other_members_sel = (
+            list(graph.app_members)
+            + list(graph.linux_only_members)
+            + list(graph.linux_hook_test_members)
+        )
         win_full_build = True
         linux_full_build = True
     else:
@@ -136,9 +140,11 @@ def compute_ci_plan(
         if app_affected and rt_member:
             app_affected.add(rt_member)
         app_members_sel = [m for m in graph.app_members if m in app_affected]
-        linux_other_members_sel = app_members_sel + [
-            m for m in graph.linux_only_members if m in affected
-        ]
+        linux_other_members_sel = (
+            app_members_sel
+            + [m for m in graph.linux_only_members if m in affected]
+            + [m for m in graph.linux_hook_test_members if m in affected]
+        )
         win_full_build = "build-exe" in pr_labels
         linux_full_build = "build-exe" in pr_labels
 

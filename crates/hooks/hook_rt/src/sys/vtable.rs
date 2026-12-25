@@ -408,7 +408,9 @@ fn note_code(i: usize, note: usize, forward: usize) -> Vec<u8> {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     vmethod! { fn twenty(this: usize, a: u32) -> usize { this.wrapping_add(20 + a as usize) } }
+    #[cfg(windows)]
     vmethod! { fn ours(_this: usize, a: u32) -> usize { 1000 + a as usize } }
     vmethod! {
         fn is_nonzero(_this: usize, a: u32) -> bool {
@@ -416,12 +418,14 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[repr(C)]
     struct Proxy {
         vtable: *const usize,
         real: usize,
     }
 
+    #[cfg(windows)]
     #[test]
     fn stand_ins_forward_what_they_dont_answer() {
         // A "real" object whose slot 1 is `twenty`.
@@ -450,8 +454,10 @@ mod tests {
         assert!(forward_stub(MAX_SLOTS).is_none() && forward_stub(0).is_some());
     }
 
+    #[cfg(windows)]
     static NOTED: peerparty_core::sync::Mutex<Vec<(usize, usize)>> =
         peerparty_core::sync::Mutex::new(Vec::new());
+    #[cfg(windows)]
     unsafe extern "C" fn note(this: usize, slot: usize) {
         NOTED.lock().push((this, slot));
         // SAFETY: `note` is only invoked from `build_noted` stubs on a valid `Proxy`.
@@ -459,12 +465,14 @@ mod tests {
         // SAFETY: `vt` came from `build_noted` and `slot` is in bounds.
         unsafe { forwarded(vt, slot) };
     }
+    #[cfg(windows)]
     vmethod! {
         fn many(this: usize, a: u32, b: f64, c: u32, d: f32, e: u32, f: f64) -> usize {
             this.wrapping_add(a as usize + b as usize * 10 + c as usize * 100 + d as usize * 1000 + e as usize * 10000 + f as usize * 100000)
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn noted_slots_are_told_once_and_still_reach_the_real_method() {
         let real_vt = [

@@ -45,11 +45,14 @@ class LiveWorkspaceTests(unittest.TestCase):
             ("crates/core/protocol", "crates/core/vk_layer", "crates/core/vk_proto"),
         )
 
-        # Every non-hook member must be in linux_test_members.
+        # Every non-hook member and every opted-in pure hook member must be in linux_test_members.
         for m in g.members:
             name = wg.member_name(m)
             if name == "hook" or name.startswith("hook_"):
-                self.assertNotIn(m, g.linux_test_members)
+                if name in wg.LINUX_HOOK_TEST_MEMBERS:
+                    self.assertIn(m, g.linux_test_members)
+                else:
+                    self.assertNotIn(m, g.linux_test_members)
             else:
                 self.assertIn(m, g.linux_test_members)
 
@@ -101,7 +104,7 @@ class LiveWorkspaceTests(unittest.TestCase):
             "Workspace crate directories missing from Cargo.toml [workspace].members",
         )
 
-        # APP_MEMBERS and LINUX_ONLY_MEMBERS must not contain stale entries.
+        # APP_MEMBERS, LINUX_ONLY_MEMBERS, and LINUX_HOOK_TEST_MEMBERS must not contain stale entries.
         member_names = {wg.member_name(m) for m in g.members}
         self.assertTrue(
             wg.APP_MEMBERS.issubset(member_names),
@@ -110,6 +113,11 @@ class LiveWorkspaceTests(unittest.TestCase):
         self.assertTrue(
             wg.LINUX_ONLY_MEMBERS.issubset(member_names),
             f"Stale LINUX_ONLY_MEMBERS entries: {sorted(wg.LINUX_ONLY_MEMBERS - member_names)}",
+        )
+        hook_member_names = {wg.member_name(m) for m in g.hook_members}
+        self.assertTrue(
+            wg.LINUX_HOOK_TEST_MEMBERS.issubset(hook_member_names),
+            f"Non-hook or stale LINUX_HOOK_TEST_MEMBERS entries: {sorted(wg.LINUX_HOOK_TEST_MEMBERS - hook_member_names)}",
         )
 
         # Every workspace member must belong to exactly one classification bucket.

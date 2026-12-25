@@ -138,11 +138,14 @@ fn openssl() -> Option<std::path::PathBuf> {
         std::path::PathBuf::from(r"C:\Program Files\Git\usr\bin\openssl.exe"),
     ];
     candidates.into_iter().find(|p| {
-        use std::os::windows::process::CommandExt;
-        std::process::Command::new(p)
+        let mut cmd = std::process::Command::new(p);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
             // No console window of its own (tests mustn't flash one on screen).
-            .creation_flags(0x0800_0000)
-            .arg("version")
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.arg("version")
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .status()
@@ -223,10 +226,14 @@ fn openssl_s_client_completes_the_handshake() {
         })
     };
     let psk_hex: String = psk.iter().map(|b| format!("{b:02x}")).collect();
-    use std::os::windows::process::CommandExt;
-    let mut child = Command::new(openssl)
+    let mut cmd = Command::new(openssl);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
         // No console window of its own (tests mustn't flash one on screen).
-        .creation_flags(0x0800_0000)
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd
         .args([
             "s_client",
             "-dtls1_2",

@@ -42,6 +42,29 @@ APP_MEMBERS = frozenset({
 # core/hook CI jobs, though still tested in Linux CI and `cargo test --workspace`).
 LINUX_ONLY_MEMBERS = frozenset({"vk_layer"})
 
+# Hook crates (plus `hook_rt`) whose unit tests compile and pass natively on Linux.
+LINUX_HOOK_TEST_MEMBERS = frozenset({
+    "hook_rt",
+    "hook_accelbyte",
+    "hook_beamable",
+    "hook_bethesda",
+    "hook_blaze",
+    "hook_braincloud",
+    "hook_coherence",
+    "hook_colyseus",
+    "hook_gamespy",
+    "hook_hydra",
+    "hook_lootlocker",
+    "hook_nakama",
+    "hook_photon",
+    "hook_pragma",
+    "hook_pros",
+    "hook_rallyhere",
+    "hook_shift",
+    "hook_ubisoft",
+    "hook_ugs",
+})
+
 
 def member_name(member: str) -> str:
     """Return the crate directory leaf name (e.g. `crates/core/base` -> `base`)."""
@@ -87,8 +110,12 @@ class WorkspaceGraph:
         return tuple(m for m in self.members if m not in special)
 
     @property
+    def linux_hook_test_members(self) -> tuple[str, ...]:
+        return tuple(m for m in self.members if member_name(m) in LINUX_HOOK_TEST_MEMBERS)
+
+    @property
     def linux_test_members(self) -> tuple[str, ...]:
-        hooks = set(self.hook_members)
+        hooks = set(self.hook_members) - set(self.linux_hook_test_members)
         return tuple(m for m in self.members if m not in hooks)
 
     @property
