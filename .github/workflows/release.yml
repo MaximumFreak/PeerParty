@@ -432,6 +432,55 @@ jobs:
             --peerparty target/release/peerparty \
             --vk-layer target/release/libpeerparty_vk_layer.so
 
+      - name: Generate CycloneDX SBOM from Cargo.lock
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          mkdir -p linux-out
+          python3 - << 'EOF'
+          import datetime, json, os, subprocess, uuid
+
+          meta = json.loads(
+              subprocess.check_output(
+                  ["cargo", "metadata", "--format-version", "1", "--locked"],
+                  text=True,
+              )
+          )
+          components = []
+          for pkg in sorted(meta["packages"], key=lambda p: (p["name"], p["version"])):
+              comp = {
+                  "type": "library",
+                  "name": pkg["name"],
+                  "version": pkg["version"],
+                  "purl": f"pkg:cargo/{pkg['name']}@{pkg['version']}",
+              }
+              if pkg.get("license"):
+                  comp["licenses"] = [{"expression": pkg["license"]}]
+              if pkg.get("repository"):
+                  comp["externalReferences"] = [{"type": "vcs", "url": pkg["repository"]}]
+              components.append(comp)
+          bom = {
+              "bomFormat": "CycloneDX",
+              "specVersion": "1.5",
+              "serialNumber": f"urn:uuid:{uuid.uuid4()}",
+              "version": 1,
+              "metadata": {
+                  "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "component": {
+                      "type": "application",
+                      "name": "PeerParty",
+                      "version": os.environ.get("TAG", "").lstrip("v") or "0.0.0",
+                  },
+              },
+              "components": components,
+          }
+          out_path = "linux-out/peerparty-sbom.cdx.json"
+          with open(out_path, "w", encoding="utf-8") as fh:
+              json.dump(bom, fh, indent=2)
+              fh.write("\n")
+          print(f"Wrote {out_path} with {len(components)} components.")
+          EOF
+
       - name: Upload Linux release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -474,54 +523,6 @@ jobs:
             release-assets/peerparty.exe
             release-assets/PeerParty-Linux-SteamOS.AppImage
 
-      - name: Generate CycloneDX SBOM from Cargo.lock
-        env:
-          TAG: ${{ needs.prepare.outputs.tag }}
-        run: |
-          python3 - << 'EOF'
-          import datetime, json, os, subprocess, uuid
-
-          meta = json.loads(
-              subprocess.check_output(
-                  ["cargo", "metadata", "--format-version", "1", "--locked"],
-                  text=True,
-              )
-          )
-          components = []
-          for pkg in sorted(meta["packages"], key=lambda p: (p["name"], p["version"])):
-              comp = {
-                  "type": "library",
-                  "name": pkg["name"],
-                  "version": pkg["version"],
-                  "purl": f"pkg:cargo/{pkg['name']}@{pkg['version']}",
-              }
-              if pkg.get("license"):
-                  comp["licenses"] = [{"expression": pkg["license"]}]
-              if pkg.get("repository"):
-                  comp["externalReferences"] = [{"type": "vcs", "url": pkg["repository"]}]
-              components.append(comp)
-          bom = {
-              "bomFormat": "CycloneDX",
-              "specVersion": "1.5",
-              "serialNumber": f"urn:uuid:{uuid.uuid4()}",
-              "version": 1,
-              "metadata": {
-                  "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                  "component": {
-                      "type": "application",
-                      "name": "PeerParty",
-                      "version": os.environ.get("TAG", "").lstrip("v") or "0.0.0",
-                  },
-              },
-              "components": components,
-          }
-          out_path = "release-assets/peerparty-sbom.cdx.json"
-          with open(out_path, "w", encoding="utf-8") as fh:
-              json.dump(bom, fh, indent=2)
-              fh.write("\n")
-          print(f"Wrote {out_path} with {len(components)} components.")
-          EOF
-
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -543,7 +544,7 @@ jobs:
             release-assets/peerparty.exe.sha256
             release-assets/PeerParty-Linux-SteamOS.AppImage
             release-assets/PeerParty-Linux-SteamOS.AppImage.sha256
-            release-assets/peerparty-sbom.cdx.json
+            linux-bin/peerparty-sbom.cdx.json
             THIRD-PARTY-NOTICES.md
             --target "$TARGET_SHA"
             --title "$TITLE"
