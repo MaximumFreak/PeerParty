@@ -417,9 +417,9 @@ def check_repo(
         )
         record(
             "env-vars-doc",
-            "Undocumented PEERPARTY_* constants in docs/env-vars.md",
+            "Missing or stale PEERPARTY_* constants in docs/env-vars.md",
             check_env_vars_doc(root),
-            "Add missing PEERPARTY_* constant(s) to docs/env-vars.md",
+            "Sync docs/env-vars.md with crates/core/protocol/src/env.rs",
         )
         record(
             "script-paths",

@@ -803,6 +803,61 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertIn("linker failure", data["steps"][0]["tail"])
         self.assertNotIn("diagnostics", data["steps"][0])
 
+    def test_parse_unittest_diagnostics_and_run_steps(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        output = (
+            "test_ok (test_demo.DemoTests.test_ok) ... ok\n"
+            "test_fail (test_demo.DemoTests.test_fail) ... FAIL\n"
+            "test_err (test_demo.DemoTests.test_err) ... ERROR\n"
+            "\n"
+            "======================================================================\n"
+            "FAIL: test_fail (test_demo.DemoTests.test_fail)\n"
+            "----------------------------------------------------------------------\n"
+            "Traceback (most recent call last):\n"
+            f'  File "{root / "tools" / "test_demo.py"}", line 14, in test_fail\n'
+            "    self.assertEqual(1, 2)\n"
+            "AssertionError: 1 != 2\n"
+            "\n"
+            "======================================================================\n"
+            "ERROR: test_err (test_demo.DemoTests.test_err)\n"
+            "----------------------------------------------------------------------\n"
+            "Traceback (most recent call last):\n"
+            f'  File "{root / "tools" / "test_demo.py"}", line 22, in test_err\n'
+            "    raise ValueError('bad input')\n"
+            "ValueError: bad input\n"
+            "----------------------------------------------------------------------\n"
+            "Ran 3 tests in 0.01s\n"
+        )
+        diags = verify.parse_unittest_diagnostics(output, root=root)
+        self.assertEqual(len(diags), 2)
+        self.assertEqual(diags[0]["file"], "tools/test_demo.py")
+        self.assertEqual(diags[0]["line"], 14)
+        self.assertEqual(diags[0]["code"], "AssertionError")
+        self.assertIn("1 != 2", str(diags[0]["message"]))
+        self.assertIn("test_demo.DemoTests.test_fail", str(diags[0]["suggestion"]))
+        self.assertEqual(diags[1]["line"], 22)
+        self.assertEqual(diags[1]["code"], "ValueError")
+
+        steps = [
+            verify.Step(
+                "tools-tests",
+                (sys.executable, "-c", f"import sys; print({output!r}); sys.exit(1)"),
+            )
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = verify.run_steps(
+                steps,
+                root=root,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+            )
+        self.assertEqual(rc, 1)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["steps"][0]["tail"], "")
+        self.assertEqual(len(data["steps"][0]["diagnostics"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
