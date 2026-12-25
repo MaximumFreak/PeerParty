@@ -275,7 +275,7 @@ impl LinuxWindow {
     /// running natively on Wayland, or `None` on X11/XWayland.
     pub fn live_scale(&self) -> Option<f32> {
         let s120 = self.shared.live_scale_120.load(Ordering::Acquire);
-        (s120 > 0).then(|| s120 as f32 / 120.0)
+        (s120 > 0).then_some(s120 as f32 / 120.0)
     }
 
     /// X11 Window ID or opaque native Wayland surface token (0 if closed).

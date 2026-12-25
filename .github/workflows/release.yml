@@ -247,17 +247,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $workspace = (Get-Location).Path
-          $target = Join-Path $workspace "target"
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-
           $flags = @(
-            "--remap-path-prefix=$env:USERPROFILE=~",
-            "--remap-path-prefix=$cargoHome=~/.cargo",
-            "--remap-path-prefix=$rustupHome=~/.rustup",
-            "--remap-path-prefix=$target=target",
-            "--remap-path-prefix=$workspace=.",
             "-Clink-arg=/PDBALTPATH:%_PDB%",
             "-Ctarget-feature=+crt-static"
           )
@@ -316,7 +306,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -380,9 +370,7 @@ jobs:
             apt-get update -qq -o Acquire::Retries=3
             apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 gcc-multilib
           fi
-          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
-          RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
-          export RUSTFLAGS="-C link-arg=-fuse-ld=lld --remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
+          export RUSTFLAGS="-C link-arg=-fuse-ld=lld"
           cargo build --release --locked -p peerparty
           cargo build --release --locked -p peerparty_vk_layer
           cargo build --release --locked --target i686-unknown-linux-gnu -p peerparty_vk_layer

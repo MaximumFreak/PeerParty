@@ -391,6 +391,11 @@ pub(crate) fn read_init_title(first: usize, unified: bool) -> String {
     if first == 0 {
         return String::new();
     }
+    let is_title_id = |s: &String| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    };
     let from_struct = || {
         if !crate::sys::read::readable(first, std::mem::size_of::<usize>()) {
             return None;
@@ -404,7 +409,15 @@ pub(crate) fn read_init_title(first: usize, unified: bool) -> String {
     if unified {
         from_struct().or_else(from_cstr).unwrap_or_default()
     } else {
-        from_cstr().or_else(from_struct).unwrap_or_default()
+        // On 32-bit targets a `.rdata` pointer in `0x0020_0000..0x007F_FFFF` can have three
+        // printable ASCII low bytes followed by a NUL high byte, fooling `from_cstr` into
+        // reading the pointer's own bytes as a 3-char string. Prefer struct indirection when
+        // the first word already points to a valid title ID.
+        from_struct()
+            .filter(is_title_id)
+            .or_else(from_cstr)
+            .or_else(from_struct)
+            .unwrap_or_default()
     }
 }
 

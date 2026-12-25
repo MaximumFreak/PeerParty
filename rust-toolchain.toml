@@ -2,7 +2,7 @@
 # target the launcher's build script needs for the hook) on first use. Move it forward
 # on purpose, with a full test run, not whenever stable moves.
 [toolchain]
-channel = "1.100.0"
+channel = "1.101.0"
 components = ["rustfmt", "clippy"]
 targets = ["x86_64-pc-windows-msvc", "i686-pc-windows-msvc"]
 profile = "minimal"

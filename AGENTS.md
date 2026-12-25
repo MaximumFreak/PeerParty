@@ -88,6 +88,9 @@ Scoped subsystem guides (53 crates; enforced by `agents-sync` in `tools/hygiene_
   in the repo root (gitignored).
 - The repo is formatted with `cargo fmt --all` (default `rustfmt` with `edition = "2024"`,
   enforced in CI).
+- Pinned toolchain (`rust-toolchain.toml`, Rust 1.101.0+): Cargo `trim-paths = "object"`
+  (enabled on `[profile.release]` and inherited by `[profile.testexe]`) and per-function
+  `#[optimize(size | speed | none)]` are stable—do not gate them behind nightly features.
 - Socket tests bind 127.0.0.1 (`PEERPARTY_LOOPBACK=1`, set by .cargo/config.toml) and use
   a local test DHT. A test that needs the internet is `#[ignore]`d.
 

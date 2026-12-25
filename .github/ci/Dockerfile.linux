@@ -3,7 +3,7 @@
 # preserving the Ubuntu 22.04 (glibc 2.35) binary compatibility floor.
 FROM ubuntu:22.04
 
-ARG RUST_CHANNEL=1.100.0
+ARG RUST_CHANNEL=1.101.0
 ARG DEBIAN_FRONTEND=noninteractive
 
 ENV RUSTUP_HOME=/usr/local/rustup \
