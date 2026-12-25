@@ -24,7 +24,7 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
         leaf = m.rsplit("/", 1)[-1]
         if leaf != m:
             leaf_to_member[leaf] = m
-    known_prefixes = set(members) | set(leaf_to_member.keys()) | {"crates", "tools", "tests", "vendor"}
+    known_prefixes = set(members) | set(leaf_to_member.keys()) | {"crates", "tools", "tests", "vendor", "docs", ".github"}
     prefixes = sorted(known_prefixes, key=len, reverse=True)
     alt = "|".join(re.escape(p) for p in prefixes)
     path_re = re.compile(rf"(?<![A-Za-z0-9_./\\-])(?:{alt})[\\/][A-Za-z0-9_./\\-]+{DOC_PATH_EXT_RE}")

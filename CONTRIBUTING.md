@@ -31,7 +31,17 @@ Useful flags:
 - `--all`: verify the entire workspace instead of only affected crates.
 - `--dry-run`: preview the planned steps without running them.
 - `--linux` (or `--platform {auto,win32,linux}`): run the Linux CI-parity plan.
-- `--fix`: format code, regenerate `docs/architecture-map.md`, and update baselines.
+- `--fix`: format code and regenerate `docs/architecture-map.md`.
+- `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`) are missing.
+
+If you use `just`, common task-runner shortcuts wrap these commands:
+
+- `just verify`: run `python3 tools/verify.py` on affected crates (`just verify-all` for full workspace).
+- `just hygiene`: run non-Cargo hygiene checks and Python tool unit tests (`tools/verify.py --no-cargo`).
+- `just install-hooks`: enable opt-in git hooks from `.githooks/` (runs hygiene and tool tests on push).
+- `just new-sdk <slug> "<Name>"`: scaffold a new BaaS hook crate via `tools/new_sdk.py` (pass `--wire` to apply deterministic workspace wiring).
+
+If your environment has a local **CodeGraph** index (`.codegraph/` outside cloud-synced folders), use it for cross-crate symbol lookup, caller/callee tracing, and blast-radius impact checks before broad grep/read loops.
 
 For faster Windows unit tests without rebuilding embedded x64/x86 hook DLLs, run
 `tests\unit.ps1` (or set `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`).

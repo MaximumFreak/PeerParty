@@ -21,6 +21,18 @@
       },
       "additionalProperties": false
     },
+    "Violation": {
+      "type": "object",
+      "required": ["rule", "file", "line", "message", "fix_cmd"],
+      "properties": {
+        "rule": { "type": "string" },
+        "file": { "type": "string" },
+        "line": { "type": ["integer", "null"] },
+        "message": { "type": "string" },
+        "fix_cmd": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
     "Diagnostic": {
       "type": "object",
       "required": ["file", "line", "code", "message", "suggestion"],
@@ -44,7 +56,7 @@
         "tail": { "type": "string" },
         "violations": {
           "type": "array",
-          "items": { "type": "object" }
+          "items": { "$ref": "#/$defs/Violation" }
         },
         "diagnostics": {
           "type": "array",

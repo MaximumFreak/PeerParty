@@ -84,7 +84,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skip-deny", action="store_true", help="Skip optional cargo-deny check")
     parser.add_argument("--skip-machete", action="store_true", help="Skip optional cargo-machete check")
     parser.add_argument("--skip-tests", action="store_true", help="Skip Rust test execution")
-    parser.add_argument("--fix", action="store_true", help="Auto-format, regenerate architecture map, and tighten baselines before checks")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Fail instead of warning when optional tools (cargo-deny, cargo-machete) are missing",
+    )
+    parser.add_argument("--fix", action="store_true", help="Auto-format and regenerate architecture map before checks")
     parser.add_argument("--keep-going", action="store_true", help="Run all remaining verification steps even after a failure")
     parser.add_argument("--dry-run", action="store_true", help="Print planned steps without running them")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output (for both --dry-run and real runs)")
@@ -139,8 +144,17 @@ def main(argv: list[str] | None = None) -> int:
         has_cargo_machete=has_cargo_machete,
         skip_deny=args.skip_deny,
         skip_machete=args.skip_machete,
+        strict=args.strict,
         as_json=args.as_json,
     )
+    if args.strict and not args.no_cargo:
+        strict_errors = [w for w in warnings if "(--strict)" in w]
+        if strict_errors:
+            return _emit_error(
+                " ".join(strict_errors),
+                platform_name=target_platform,
+                as_json=args.as_json,
+            )
     if args.fix:
         steps = [*build_fix_steps(no_cargo=args.no_cargo), *steps]
 

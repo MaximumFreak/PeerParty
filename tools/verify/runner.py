@@ -175,6 +175,8 @@ def build_wsl_command(
         cmd.append("--skip-machete")
     if args.skip_tests:
         cmd.append("--skip-tests")
+    if getattr(args, "strict", False):
+        cmd.append("--strict")
     if args.fix:
         cmd.append("--fix")
     if args.keep_going:

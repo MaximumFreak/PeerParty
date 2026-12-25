@@ -333,6 +333,38 @@ class SchemaValidationTests(unittest.TestCase):
         err_out = json.loads(buf.getvalue())
         self.assertEqual(validate_json_schema(err_out, schema), [])
 
+        # 5. StepResult.violations must match the 5-field Violation schema
+        valid_violation = {
+            "rule": "doc-paths",
+            "file": "README.md",
+            "line": 12,
+            "message": "broken path",
+            "fix_cmd": "Fix it",
+        }
+        violation_run = {
+            "ok": False,
+            "platform": "linux",
+            "total_s": 0.1,
+            "warnings": [],
+            "steps": [
+                {
+                    "name": "hygiene",
+                    "ok": False,
+                    "rc": 1,
+                    "duration_s": 0.1,
+                    "tail": "",
+                    "violations": [valid_violation],
+                }
+            ],
+        }
+        self.assertEqual(validate_json_schema(violation_run, schema), [])
+        bad_violation_run = json.loads(json.dumps(violation_run))
+        del bad_violation_run["steps"][0]["violations"][0]["fix_cmd"]
+        self.assertTrue(validate_json_schema(bad_violation_run, schema))
+        extra_field_run = json.loads(json.dumps(violation_run))
+        extra_field_run["steps"][0]["violations"][0]["extra"] = "nope"
+        self.assertTrue(validate_json_schema(extra_field_run, schema))
+
     def test_example_configs_conform_to_schemas(self) -> None:
         libcurl_schema = json.loads(
             (ROOT / "docs" / "schemas" / "libcurl-pattern.schema.json").read_text(encoding="utf-8")

@@ -30,7 +30,7 @@ edge:
   `glossary.md`, `examples/`, `adr/`, `schemas/`, `usage.md`, `internet-dht.md`,
   `public-sessions.md`, `testing.md`.
 - `CLAUDE.md`: concise root pointer to `AGENTS.md` and `docs/architecture-map.md`.
-- `justfile`: task runner wrapping `tools/verify.py` (`verify`, `verify-all`, `fix`,
+- `justfile`: task runner wrapping `tools/verify.py` and `tools/new_sdk.py` (`verify`, `verify-all`, `fix`,
   `verify-linux`, `verify-json`, `hygiene`, `map`, `new-sdk`, `shaders`,
   `install-hooks`, `unit`).
 
@@ -71,9 +71,9 @@ Scoped subsystem guides (54 crates; enforced by `agents-sync` in `tools/hygiene_
   `tools` unit tests, `rustfmt`, `clippy`, non-test `peerparty` binary check, and tests);
   pass `--all` for the full workspace, `--dry-run` to preview the plan, `--linux` (or
   `--platform {auto,win32,linux}`) to target the Linux CI-parity plan (dispatches via WSL
-  on Windows when not `--dry-run`), `--fix` to format, regenerate
-  `docs/architecture-map.md`, and tighten baselines first, or `--json` for structured step
-  results.
+  on Windows when not `--dry-run`), `--fix` to format and regenerate
+  `docs/architecture-map.md` first, `--strict` to fail if optional tools (`cargo-deny`,
+  `cargo-machete`) are missing, or `--json` for structured step results.
 - On non-Cargo environments, run `python3 tools/verify.py --no-cargo` for fast local hygiene checks.
 - Windows with the MSVC Rust toolchain and `rustup target add i686-pc-windows-msvc`.
   `tests\unit.ps1` (or `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`) must
@@ -197,7 +197,7 @@ and LEGAL.md are part of what a release must carry.
 
 | Task | Touchpoints |
 | --- | --- |
-| Add/update an SDK mode or layer | `crates/core/protocol/src/catalog.rs`, `crates/core/protocol/src/env.rs`, `crates/core/protocol/src/detect.rs`, `crates/hooks/hook/src/watch/`, `crates/hooks/hook/src/hub/`, `crates/app/scan/src/compat.rs`, `docs/design.md` |
+| Add/update an SDK mode or layer | `python3 tools/new_sdk.py --name <slug> --display "<Name>" --wire` (or `just new-sdk <slug> "<Name>"`), `crates/core/protocol/src/catalog.rs`, `crates/core/protocol/src/env.rs`, `crates/core/protocol/src/detect.rs`, `crates/hooks/hook/src/watch/`, `crates/hooks/hook/src/hub/`, `crates/app/scan/src/compat.rs`, `docs/design/front-ends/*.md` |
 | Static SDK filename detection | `crates/core/protocol/src/detect.rs`, `docs/architecture-map.md` |
 | Add a user preference | `crates/app/rt/src/store/` (`options.rs` / `mod.rs`, including `take_resettable`), `crates/app/shell_ui/src/desktop/settings.rs`, `crates/app/host/src/session_overlay/mod.rs` (hot-reload / `apply_sync`), `crates/app/rt/locales/*.txt` (all 15 locales) |
 | Add an IPC message | `crates/core/protocol/src/ipc.rs`, `crates/hooks/hook/src/ipc.rs`, `crates/app/host/src/session_ipc.rs` |

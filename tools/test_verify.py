@@ -231,7 +231,7 @@ class VerifyPlanTests(unittest.TestCase):
 
     def test_build_fix_steps_order(self) -> None:
         steps = verify.build_fix_steps("python")
-        self.assertEqual([s.name for s in steps], ["fix-fmt", "fix-map", "fix-baseline"])
+        self.assertEqual([s.name for s in steps], ["fix-fmt", "fix-map"])
 
     def test_run_steps_json_pass_and_fail(self) -> None:
         ok_steps = [verify.Step("ok-step", (sys.executable, "-c", "print('hello')"))]
@@ -352,7 +352,7 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertEqual(warnings, [])
 
         fix_steps = verify.build_fix_steps("python3", no_cargo=True)
-        self.assertEqual([s.name for s in fix_steps], ["fix-map", "fix-baseline"])
+        self.assertEqual([s.name for s in fix_steps], ["fix-map"])
 
     def test_optional_cargo_deny_and_machete_plan(self) -> None:
         _, steps_present, warnings_present = verify.build_plan(
@@ -441,7 +441,7 @@ class VerifyPlanTests(unittest.TestCase):
         data = json.loads(buf.getvalue())
         self.assertEqual(
             [s["name"] for s in data["steps"]],
-            ["fix-map", "fix-baseline", "hygiene", "tools-tests"],
+            ["fix-map", "hygiene", "tools-tests"],
         )
         self.assertEqual(data["warnings"], [])
 
@@ -659,13 +659,34 @@ class VerifyPlanTests(unittest.TestCase):
             skip_deny=False,
             skip_machete=False,
             skip_tests=False,
+            strict=True,
             fix=False,
             keep_going=True,
             as_json=True,
         )
         cmd = verify.build_wsl_command(args, wsl_exe="wsl.exe", wsl_root="/mnt/c/repo")
+        self.assertIn("--strict", cmd)
         self.assertIn("--keep-going", cmd)
         self.assertIn("--json", cmd)
+
+    def test_strict_fails_when_optional_tools_missing(self) -> None:
+        buf = io.StringIO()
+        with (
+            mock.patch.object(verify.os, "name", "posix"),
+            mock.patch.object(verify.sys, "platform", "linux"),
+            mock.patch.object(verify, "detect_nextest", return_value=False),
+            mock.patch.object(verify, "detect_cargo_deny", return_value=False),
+            mock.patch.object(verify, "detect_cargo_machete", return_value=False),
+            mock.patch.object(verify, "run_steps") as mock_run_steps,
+            contextlib.redirect_stdout(buf),
+        ):
+            rc = verify.main(["--linux", "--strict", "--json"])
+        self.assertEqual(rc, 1)
+        mock_run_steps.assert_not_called()
+        data = json.loads(buf.getvalue())
+        self.assertFalse(data["ok"])
+        self.assertIn("cargo-deny", data["error"])
+        self.assertIn("cargo-machete", data["error"])
 
     def test_build_plan_json_passes_message_format_json_to_cargo_steps(self) -> None:
         _, steps, _ = verify.build_plan(
