@@ -492,7 +492,7 @@ def check_repo(
             "catalog-sync",
             "Catalog sync violations",
             check_catalog_sync(root),
-            "Keep protocol/src/{catalog,detect}.rs, hook/src/{hub/mod,watch/sdk}.rs, and docs/design.md in sync",
+            "Keep protocol/src/{catalog,detect}.rs, hook/src/{hub/mod,watch/sdk}.rs, and docs/design/front-ends/*.md in sync",
         )
         record(
             "workspace-parity",

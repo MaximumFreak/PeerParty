@@ -916,6 +916,30 @@ class HygieneCheckTests(unittest.TestCase):
             )
             self.assertEqual(hc.check_catalog_sync(root), [])
 
+            # A LAYERS-only entry backed by a crates/hooks/hook_<id>/ dir must also be documented.
+            (root / "crates" / "core" / "protocol" / "src" / "catalog.rs").write_text(
+                "pub const SDKS: &[SdkEntry] = &[\n"
+                "    SdkEntry {\n"
+                '        layer: Some("alpha"),\n'
+                "        // uses_https: true,\n"
+                "        // is_lobby_carrier: true,\n"
+                '        // stray closing bracket ]\n'
+                '        ..sdk("alpha", "Alpha", env::MODE_ALPHA, AutoProbe::None)\n'
+                "    },\n"
+                "];\n"
+                "pub const LAYERS: &[LayerEntry] = &[\n"
+                '    service("alpha", true),\n'
+                '    service("legacy", false),\n'
+                "];\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "hooks" / "hook_legacy").mkdir(parents=True)
+            layer_errs = hc.check_catalog_sync(root)
+            self.assertTrue(
+                any("missing documentation heading for SDK layer `legacy`" in e for e in layer_errs),
+                layer_errs,
+            )
+
     def test_check_doc_paths_contributing_and_shorthand(self) -> None:
         self.assertIn("CONTRIBUTING.md", hc.ROOT_DOC_FILES)
         with tempfile.TemporaryDirectory() as tmp:

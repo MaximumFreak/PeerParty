@@ -59,7 +59,7 @@ game.exe
  │
  └─ peerparty_hook.dll  (loaded first by peerparty.exe)
       ├─ front ends:  Steam · EOS · PlayFab · Galaxy · Photon · UGS · Xbox Live · Discord ·
-      │               and 32 extracted hook crates (`crates/hooks/hook_*/`)
+      │               and other SDK layers (32 Tier 2b crates total in `crates/hooks/hook_*/`)
       └─ LAN core:    identity · discovery · mesh · lobbies · presence · invites · channels · voice
                          │
                          └── TCP + UDP on the LAN, or an encrypted tunnel over the internet
@@ -111,7 +111,7 @@ Per-SDK front-end design notes are split into focused files under
 |---|---|
 | [stores-and-platforms.md](design/front-ends/stores-and-platforms.md) | Steamworks (`hook_steam`), Epic Online Services (`hook_eos`), Discord Game SDK & Social SDK (`hook_discord`), GOG Galaxy (`hook_galaxy`), Xbox Live (`hook_xboxlive`) |
 | [cloud-multiplayer.md](design/front-ends/cloud-multiplayer.md) | PlayFab (`hook_playfab`), Photon (`hook_photon`), Unity Gaming Services & Vivox (`hook_ugs`, `hook_voice`), RallyHere (`hook_rallyhere`) |
-| [publisher-and-legacy.md](design/front-ends/publisher-and-legacy.md) | Demonware (`hook_demonware`), EA Blaze / DirtySDK (`hook_blaze`), Ubisoft Connect / Quazal / Storm (`hook_ubisoft`), GameSpy (`hook_gamespy`), Gearbox SHiFT (`hook_shift`), WB Games Hydra (`hook_hydra`), Bethesda.net (`hook_bethesda`) |
+| [publisher-and-legacy.md](design/front-ends/publisher-and-legacy.md) | Demonware (`hook_demonware`), EA Blaze / DirtySDK (`hook_blaze`), Ubisoft Connect / Quazal / Storm (`hook_ubisoft`), GameSpy (`hook_gamespy`), Gearbox SHiFT (`hook_shift`), WB Games Hydra (`hook_hydra`), Bethesda.net (`hook_bethesda`), Games for Windows Live / GFWL (`hook_gfwl`) |
 | [baas-services.md](design/front-ends/baas-services.md) | Nakama (`hook_nakama`), AccelByte Gaming Services (`hook_accelbyte`), Prism Ray Online Services / PROS (`hook_pros`), coherence (`hook_coherence`), LootLocker (`hook_lootlocker`), Beamable (`hook_beamable`), Normcore (`hook_normcore`), Colyseus (`hook_colyseus`), Pragma Engine (`hook_pragma`), brainCloud (`hook_braincloud`) |
 
 ## Networking, HTTPS trust, and official servers
@@ -134,7 +134,7 @@ Moved to [docs/design/app-updates-and-firewall.md](design/app-updates-and-firewa
 - Ownership, entitlements, DLC and licence checks, by design.
 - Anti-cheat games, by design.
 - RallyHere's matchmaking tickets, its voice other than through Epic, and its inventory and DLC data.
-- Interfaces listed as gaps above, and anything a game's log names in a `gap:` line.
+- Interfaces listed as gaps in the per-SDK notes under [docs/design/front-ends/](design/front-ends/), and anything a game's log names in a `gap:` line.
 
 ## Safety rails
 
