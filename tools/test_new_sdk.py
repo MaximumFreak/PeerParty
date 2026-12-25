@@ -393,6 +393,38 @@ class NewSdkTests(unittest.TestCase):
             )
             self.assertIn("3 Tier 2b crates total", design_path.read_text(encoding="utf-8"))
 
+            # Re-running main --wire --force when docs/design.md is already in sync
+            # suppresses the false-positive manual checklist item.
+            buf_rerun = io.StringIO()
+            with contextlib.redirect_stdout(buf_rerun):
+                rc_rerun = new_sdk.main(
+                    [
+                        "--name",
+                        "beta",
+                        "--display",
+                        "Beta SDK",
+                        "--root",
+                        str(root),
+                        "--wire",
+                        "--force",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc_rerun, 0)
+            rerun_payload = json.loads(buf_rerun.getvalue())
+            self.assertEqual(rerun_payload["wired_files"], [])
+            self.assertNotIn("docs/design.md:", rerun_payload["checklist"])
+
+            # format_remaining_checklist also suppresses docs/architecture-map.md when in_sync.
+            suppressed = new_sdk.format_remaining_checklist(
+                "beta",
+                "Beta SDK",
+                [],
+                in_sync={"docs/design.md", "docs/architecture-map.md"},
+            )
+            self.assertNotIn("docs/design.md:", suppressed)
+            self.assertNotIn("docs/architecture-map.md:", suppressed)
+
     def test_wire_warns_to_stderr_when_anchor_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

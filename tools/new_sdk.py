@@ -409,9 +409,16 @@ Wiring checklist for `peerparty_hook_{slug}` ({display}):
 """
 
 
-def format_remaining_checklist(slug: str, display: str, wired: list[str]) -> str:
+def format_remaining_checklist(
+    slug: str,
+    display: str,
+    wired: list[str],
+    *,
+    in_sync: set[str] | None = None,
+) -> str:
     pascal = to_pascal_case(slug)
     wired_set = set(wired)
+    done_docs = wired_set | (in_sync or set())
     wired_note = (
         "\nMechanically wired:\n" + "".join(f"  - {rel}\n" for rel in wired)
         if wired
@@ -452,12 +459,12 @@ def format_remaining_checklist(slug: str, display: str, wired: list[str]) -> str
             "AGENTS.md:\n"
             f"     - Register `crates/hooks/hook_{slug}/AGENTS.md` under `## Layout` -> Tier 2b (required by agents-sync hygiene check)."
         )
-    if "docs/design.md" not in wired_set:
+    if "docs/design.md" not in done_docs:
         items.append(
             "docs/design.md:\n"
             "     - Bump the Tier 2b crate count (`N Tier 2b crates total`)."
         )
-    if "docs/architecture-map.md" not in wired_set:
+    if "docs/architecture-map.md" not in done_docs:
         items.append(
             "docs/architecture-map.md:\n"
             "     - Run `python3 tools/workspace_graph.py map --write` to update `docs/architecture-map.md`."
@@ -866,6 +873,41 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _docs_already_in_sync(root: pathlib.Path, slug: str, *, dry_run: bool) -> set[str]:
+    """Return doc paths managed by `--wire` that already match the workspace state."""
+    in_sync: set[str] = set()
+    cargo_path = root / "Cargo.toml"
+    design_path = root / "docs" / "design.md"
+    if cargo_path.is_file() and design_path.is_file():
+        cargo_text = cargo_path.read_text(encoding="utf-8")
+        if dry_run:
+            projected = _insert_sorted_hook_member(cargo_text, f"crates/hooks/hook_{slug}")
+            if projected is not None:
+                cargo_text = projected
+        actual_count = _count_tier2b_crates(cargo_text)
+        if actual_count is not None:
+            design_text = design_path.read_text(encoding="utf-8")
+            m = re.search(r"\((\d+) Tier 2b crates total\b", design_text)
+            if m and int(m.group(1)) == actual_count:
+                in_sync.add("docs/design.md")
+    tools_dir = str(pathlib.Path(__file__).resolve().parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import workspace_graph as wg
+
+    map_path = root / wg.ARCHITECTURE_MAP_REL
+    if cargo_path.is_file() and map_path.is_file():
+        try:
+            expected = wg.render_architecture_map(wg.load_workspace(root))
+        except (AssertionError, FileNotFoundError, KeyError, ValueError):
+            expected = None
+        if expected is not None:
+            actual = map_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+            if actual == expected:
+                in_sync.add("docs/architecture-map.md")
+    return in_sync
+
+
 def main(argv: list[str] | None = None) -> int:
     import json
 
@@ -893,8 +935,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     display = args.display.strip() or slug
+    in_sync = (
+        _docs_already_in_sync(root, slug, dry_run=args.dry_run)
+        if args.wire
+        else None
+    )
     checklist = (
-        format_remaining_checklist(slug, display, wired)
+        format_remaining_checklist(slug, display, wired, in_sync=in_sync)
         if args.wire
         else format_checklist(slug, display)
     )

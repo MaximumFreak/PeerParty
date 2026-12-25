@@ -12,7 +12,8 @@ on:
       - "crates/app/scan/**"
       - "crates/app/steamos/**"
       - "crates/app/ui_kit/**"
-      - "crates/hooks/hook_rt/**"
+      - "crates/hooks/**"
+      - "tools/workspace_graph/**"
       - ".github/workflows/sanitizers.yml"
   push:
     branches: [main]
@@ -25,7 +26,8 @@ on:
       - "crates/app/scan/**"
       - "crates/app/steamos/**"
       - "crates/app/ui_kit/**"
-      - "crates/hooks/hook_rt/**"
+      - "crates/hooks/**"
+      - "tools/workspace_graph/**"
       - ".github/workflows/sanitizers.yml"
   schedule:
     - cron: "0 5 * * *"

@@ -32,6 +32,8 @@ Useful flags:
 - `--dry-run`: preview the planned steps without running them.
 - `--linux` (or `--platform {auto,win32,linux}`): run the Linux CI-parity plan.
 - `--fix`: format code and regenerate `docs/architecture-map.md`.
+- `--no-cargo`: run only non-Cargo hygiene checks and Python tool unit tests.
+- `--json`: emit a machine-readable JSON summary of planned or executed steps.
 - `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`) are missing.
 
 If you use `just`, common task-runner shortcuts wrap these commands:
@@ -39,7 +41,7 @@ If you use `just`, common task-runner shortcuts wrap these commands:
 - `just verify`: run `python3 tools/verify.py` on affected crates (`just verify-all` for full workspace).
 - `just hygiene`: run non-Cargo hygiene checks and Python tool unit tests (`tools/verify.py --no-cargo`).
 - `just install-hooks`: enable opt-in git hooks from `.githooks/` (runs hygiene and tool tests on push).
-- `just new-sdk <slug> "<Name>"`: scaffold a new BaaS hook crate via `tools/new_sdk.py` (pass `--wire` to apply deterministic workspace wiring).
+- `just new-sdk <slug> "<Name>"`: scaffold a new BaaS hook crate via `tools/new_sdk.py` (pass `--dry-run` to preview without writing, or `--wire` to apply deterministic workspace wiring).
 
 If your environment has a local **CodeGraph** index (`.codegraph/` outside cloud-synced folders), use it for cross-crate symbol lookup, caller/callee tracing, and blast-radius impact checks before broad grep/read loops.
 
