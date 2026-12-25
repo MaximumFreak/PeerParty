@@ -53,8 +53,7 @@ impl Lan {
                     if !auto_accept {
                         return SendResult::NoChannel;
                     }
-                    s.chans
-                        .insert(key.clone(), Chan::new(ChanState::Requested, socket));
+                    s.insert_chan(key.clone(), Chan::new(ChanState::Requested, socket));
                     s.events.push_back(Event::ChanRequest {
                         peer,
                         socket: socket.to_string(),
@@ -120,7 +119,7 @@ impl Lan {
             if !auto_accept {
                 return SendResult::NoChannel;
             }
-            s.chans.insert(
+            s.insert_chan(
                 (peer, socket.to_string()),
                 Chan::new(ChanState::Pending, socket),
             );
@@ -210,7 +209,7 @@ impl Lan {
                 Some(ChanState::Open | ChanState::Pending) => {}
                 Some(ChanState::Requested) => s.open_local_chan(&key),
                 None => {
-                    s.chans.insert(key, Chan::new(ChanState::Pending, socket));
+                    s.insert_chan(key, Chan::new(ChanState::Pending, socket));
                 }
             }
             return;
@@ -233,7 +232,7 @@ impl Lan {
                 },
             ),
             None => {
-                s.chans.insert(key, Chan::new(ChanState::Pending, socket));
+                s.insert_chan(key, Chan::new(ChanState::Pending, socket));
                 s.send_to(
                     peer,
                     &Msg::ChanRequest {

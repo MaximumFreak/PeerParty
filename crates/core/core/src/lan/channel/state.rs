@@ -189,7 +189,7 @@ impl State {
     }
 
     pub(in crate::lan) fn close_chan(&mut self, key: (PeerId, String), local: bool) {
-        if self.chans.remove(&key).is_none() {
+        if self.remove_chan(&key).is_none() {
             return;
         }
         if local {
@@ -238,8 +238,7 @@ impl State {
                 let key = (from, socket.clone());
                 match self.chans.get(&key).map(|c| c.state) {
                     None => {
-                        self.chans
-                            .insert(key, Chan::new(ChanState::Requested, socket.as_str()));
+                        self.insert_chan(key, Chan::new(ChanState::Requested, socket.as_str()));
                         self.events
                             .push_back(Event::ChanRequest { peer: from, socket });
                     }
@@ -284,7 +283,7 @@ impl State {
                     }
                 }
                 None => {
-                    self.chans.insert(
+                    self.insert_chan(
                         (from, socket.clone()),
                         Chan::new(ChanState::Requested, socket.as_str()),
                     );
@@ -339,7 +338,7 @@ impl State {
             }
             None => {
                 let socket_str = socket.to_owned();
-                self.chans.insert(
+                self.insert_chan(
                     (from, socket_str.clone()),
                     Chan::new(ChanState::Requested, socket),
                 );
