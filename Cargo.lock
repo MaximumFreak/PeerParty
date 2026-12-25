@@ -2217,7 +2217,6 @@ name = "peerparty_hook_bethesda"
 version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_base",
- "peerparty_core",
  "peerparty_hook_rt",
 ]
 
@@ -2336,7 +2335,7 @@ dependencies = [
 name = "peerparty_hook_lootlocker"
 version = "2.0.0-beta.1"
 dependencies = [
- "peerparty_core",
+ "peerparty_base",
  "peerparty_hook_rt",
  "peerparty_protocol",
 ]

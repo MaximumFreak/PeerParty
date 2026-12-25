@@ -5,8 +5,8 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
-use peerparty_core::PeerId;
-use peerparty_core::sync::traced::Mutex;
+use peerparty_base::PeerId;
+use peerparty_base::sync::traced::Mutex;
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::random_text;

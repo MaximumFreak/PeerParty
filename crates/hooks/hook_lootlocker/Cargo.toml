@@ -8,7 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-peerparty_core = { path = "../../core/core" }
+peerparty_base = { path = "../../core/base" }
 peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_protocol = { path = "../../core/protocol" }
 
