@@ -605,7 +605,14 @@ fn a_repeated_join_resends_state_to_requester() {
         guest.tick();
         host_joined |= host.poll().iter().any(is_host_join);
         joined |= guest.poll().iter().any(is_ok);
-        joined && host_joined
+        // Wait for the initial Msg::State to arrive on `guest` too; otherwise removing
+        // `created.id` below can race with the in-flight Msg::State and make `handle_state`
+        // emit a spurious Msg::Leave, causing `host` to drop `guest` and re-add it on re-join.
+        joined
+            && host_joined
+            && guest
+                .lobby(&created.id)
+                .is_some_and(|l| l.member(guest.me()).is_some())
     });
     assert!(
         ok,
