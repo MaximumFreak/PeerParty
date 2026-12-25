@@ -46,13 +46,14 @@ jobs:
     timeout-minutes: 5
     outputs:
       sanitizers: ${{ steps.filter.outputs.sanitizers }}
+      coverage: ${{ steps.filter.outputs.coverage }}
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Check whether ASan/TSan targets changed
+      - name: Check whether ASan/TSan/coverage targets changed
         id: filter
         shell: bash
         env:
@@ -62,6 +63,7 @@ jobs:
           set -euo pipefail
           if [ "$EVENT_NAME" != "pull_request" ]; then
             echo "sanitizers=true" >> "$GITHUB_OUTPUT"
+            echo "coverage=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           git fetch --no-tags origin "$BASE_REF"
@@ -72,6 +74,11 @@ jobs:
             echo "sanitizers=true" >> "$GITHUB_OUTPUT"
           else
             echo "sanitizers=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/app/(layout|scan|steamos|ui_kit)/|crates/hooks/|tools/workspace_graph/|\.github/workflows/sanitizers\.yml$)' <<< "$CHANGED"; then
+            echo "coverage=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "coverage=false" >> "$GITHUB_OUTPUT"
           fi
 
   asan:
@@ -136,6 +143,8 @@ jobs:
 
   coverage:
     name: Coverage (Tier 0/1 + Tier 2a + Linux hooks)
+    needs: changes
+    if: needs.changes.outputs.coverage == 'true'
     runs-on: ubuntu-latest
     # Prebaked Ubuntu 22.04 image with GUI/X11/Wayland/Vulkan dev libs needed by Tier 2a crates.
     container:
