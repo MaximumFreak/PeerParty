@@ -68,7 +68,7 @@ def _needs_supply_chain(changed_files: list[str]) -> bool:
     """Return True if any changed file can affect `cargo-deny` or `cargo-machete`."""
     for raw in changed_files:
         p = _normalize_path(raw)
-        if p.endswith("/Cargo.toml") or p in _SUPPLY_CHAIN_FILES:
+        if p.endswith(("/Cargo.toml", "/Cargo.lock")) or p in _SUPPLY_CHAIN_FILES:
             return True
     return False
 
