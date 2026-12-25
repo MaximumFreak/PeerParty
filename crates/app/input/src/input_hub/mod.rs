@@ -483,11 +483,15 @@ impl InputHub {
                     }
                 }
             }
+            let (mut rm, mut rk) = (false, false);
             if let Some(ov) = self.remote_overlay
                 && ov.instance == idx
             {
+                rm = ov.mouse.active;
+                rk = ov.keyboard.active;
                 merge_overlay_kbm(&mut s, &ov);
             }
+            block.set_remote_kbm(rm, rk);
             block.publish(&s);
         }
     }
@@ -757,10 +761,13 @@ impl InputHub {
                 {
                     snapshot.flags |= INPUT_FLAG_PAD_STANDBY;
                 }
+                let (mut rm, mut rk) = (false, false);
                 if let Some(ov) = self.remote_overlay
                     && ov.instance == idx
                     && snapshot.mode == InputMode::Virtual
                 {
+                    rm = ov.mouse.active;
+                    rk = ov.keyboard.active;
                     merge_overlay_pad(&mut snapshot, &ov);
                     merge_overlay_kbm(&mut snapshot, &ov);
                 }
@@ -768,6 +775,7 @@ impl InputHub {
                     apply_pad_held(&mut snapshot);
                 }
                 if let Some(block) = inst.input_block_mut() {
+                    block.set_remote_kbm(rm, rk);
                     block.publish(&snapshot);
                     if block.note_pad(&snapshot) {
                         pad_notes_needed.push((idx, snapshot));

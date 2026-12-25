@@ -23,6 +23,8 @@ pub(crate) struct CompanionHostState {
     last_pane: Option<usize>,
     last_surface_gen: u32,
     last_owns_pane: bool,
+    active_rumble: (u16, u16),
+    last_rumble_refresh: Option<Instant>,
     last_view_bump: Option<Instant>,
     status_rev: u64,
 }
@@ -77,6 +79,8 @@ impl CompanionHostState {
         self.last_pane = None;
         self.last_surface_gen = 0;
         self.last_owns_pane = false;
+        self.active_rumble = (0, 0);
+        self.last_rumble_refresh = None;
         self.status_rev = self.status_rev.wrapping_add(1);
         Ok(status)
     }
@@ -92,6 +96,8 @@ impl CompanionHostState {
             self.last_pane = None;
             self.last_surface_gen = 0;
             self.last_owns_pane = false;
+            self.active_rumble = (0, 0);
+            self.last_rumble_refresh = None;
             self.status_rev = self.status_rev.wrapping_add(1);
         }
     }
@@ -215,6 +221,8 @@ impl CompanionHostState {
                     }
                 }
                 CompanionEvent::Disconnected => {
+                    self.active_rumble = (0, 0);
+                    self.last_rumble_refresh = None;
                     peerparty_rt::logging::shell_note("companion: device disconnected");
                 }
             }
@@ -286,12 +294,14 @@ impl CompanionHostState {
 
     /// Polls lock-free in-game virtual-pad rumble from the Companion pane's `CursorChannel`
     /// (`XInputSetState`) and queues it for delivery over WebSocket to the companion controller.
+    /// Periodically refreshes non-zero rumble so sustained vibrations do not cut off early.
     pub(crate) fn poll_game_rumble(
-        &self,
+        &mut self,
         compositor: Option<&CompositorWindow>,
         instances: &mut [InstanceConn],
     ) {
         let Some(srv) = self.server.as_ref() else {
+            self.active_rumble = (0, 0);
             return;
         };
         let Some(c) = compositor else {
@@ -308,15 +318,31 @@ impl CompanionHostState {
             && let Some(block) = inst.input.as_mut()
             && let Some((low_freq, high_freq)) = block.poll_virtual_rumble()
         {
+            self.active_rumble = (low_freq, high_freq);
+            self.last_rumble_refresh = Some(Instant::now());
             let duration_ms = if low_freq == 0 && high_freq == 0 {
                 0
             } else {
-                250
+                1000
             };
             srv.input_state().push_rumble(RumbleCommand {
                 low_freq,
                 high_freq,
                 duration_ms,
+            });
+            return;
+        }
+        let (low_freq, high_freq) = self.active_rumble;
+        if (low_freq != 0 || high_freq != 0)
+            && self
+                .last_rumble_refresh
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(600))
+        {
+            self.last_rumble_refresh = Some(Instant::now());
+            srv.input_state().push_rumble(RumbleCommand {
+                low_freq,
+                high_freq,
+                duration_ms: 1000,
             });
         }
     }

@@ -7,7 +7,7 @@
 //!   encoding, and immediately wake PeerParty's `InputHub`.
 //! - The video capture/encode/write loop paces frames smoothly without blocking on socket reads.
 
-use std::io::{self, Write};
+use std::io::Write;
 use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,7 +30,9 @@ use crate::ws;
 use super::encoder::SessionEncoder;
 use super::{CompanionEvent, SharedState};
 
-const MAX_CONSECUTIVE_WRITE_TIMEOUTS: u32 = 8;
+/// Write-time threshold above which we proactively signal ABR send backpressure so bitrate
+/// steps down before TCP congestion ever hits the hard socket write timeout.
+const WRITE_BACKPRESSURE_THRESHOLD: Duration = Duration::from_millis(120);
 
 struct TelemetrySample {
     rtt_us: u32,
@@ -66,7 +68,6 @@ struct SessionLoopState {
     seq: u32,
     start_epoch: Instant,
     last_status_push: Instant,
-    consecutive_write_timeouts: u32,
     abr: AbrController,
     tap: FrameTap,
     enc: SessionEncoder,
@@ -118,6 +119,7 @@ pub(super) fn run_ws_session(
     stop: Arc<AtomicBool>,
     shared: Arc<Mutex<SharedState>>,
     input: Arc<CompanionInputState>,
+    active_session: Arc<Mutex<()>>,
 ) {
     let Some(hello) = read_initial_hello(&mut conn) else {
         return;
@@ -127,15 +129,30 @@ pub(super) fn run_ws_session(
         return;
     }
 
-    let (my_gen, preset, game_title, https_url, input_enabled) = {
+    // Evict any prior active client immediately and serialize handoff under `active_session`
+    // so the exiting session finishes releasing its FrameTap ring & input state BEFORE this
+    // new session acquires capture ownership or publishes inputs.
+    let (my_gen, old_sock) = {
         let mut g = shared.lock();
         g.disconnect_gen = g.disconnect_gen.wrapping_add(1);
+        (g.disconnect_gen, g.active_sock.take())
+    };
+    if let Some(s) = old_sock {
+        let _ = s.shutdown(Shutdown::Both);
+    }
+    let _session_guard = active_session.lock();
+
+    let (preset, game_title, https_url, input_enabled) = {
+        let mut g = shared.lock();
+        if g.disconnect_gen != my_gen || stop.load(Ordering::Acquire) {
+            return;
+        }
+        g.active_sock = conn.get_ref().try_clone().ok();
         if let Some(p) = QualityPreset::parse(&hello.quality) {
             g.config.preset = p;
             g.status.preset = p;
         }
         (
-            g.disconnect_gen,
             g.config.preset,
             g.config.game_title.clone(),
             g.status.https_url.clone(),
@@ -173,6 +190,8 @@ pub(super) fn run_ws_session(
     }
 
     // Split connection into independent blocking reader & writer halves.
+    // Use a 1 s hard write timeout; on any write error (including timeout) we tear down
+    // immediately rather than risking a half-written WebSocket frame or TLS 1.3 record.
     let Ok((reader, mut writer)) = conn.into_split() else {
         finish_session(&shared, &input, my_gen);
         return;
@@ -180,7 +199,7 @@ pub(super) fn run_ws_session(
     let _ = reader.get_ref().set_read_timeout(None);
     let _ = writer
         .get_ref()
-        .set_write_timeout(Some(Duration::from_millis(250)));
+        .set_write_timeout(Some(Duration::from_secs(1)));
 
     let start_epoch = Instant::now();
     let mut st = SessionLoopState {
@@ -197,7 +216,6 @@ pub(super) fn run_ws_session(
         seq: 1,
         start_epoch,
         last_status_push: Instant::now(),
-        consecutive_write_timeouts: 0,
         abr: AbrController::new(preset, cur_hz),
         tap: FrameTap::new(),
         enc,
@@ -528,22 +546,14 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
         );
         st.seq = st.seq.wrapping_add(1);
         total_bytes = total_bytes.saturating_add(st.wire_buf.len());
-        match ws::write_frame(writer, ws::OP_BINARY, &st.wire_buf) {
-            Ok(()) => {
-                st.consecutive_write_timeouts = 0;
-            }
-            Err(e)
-                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
-            {
-                st.consecutive_write_timeouts = st.consecutive_write_timeouts.saturating_add(1);
-                st.abr.note_send_backpressure();
-                st.abr.request_keyframe();
-                if st.consecutive_write_timeouts >= MAX_CONSECUTIVE_WRITE_TIMEOUTS {
-                    return false;
-                }
-                return true;
-            }
-            Err(_) => return false,
+        let write_t0 = Instant::now();
+        if ws::write_frame(writer, ws::OP_BINARY, &st.wire_buf).is_err() {
+            // Never continue after a failed or timed-out `write_all`: a partial TLS record
+            // or WebSocket frame would permanently desynchronize the wire stream.
+            return false;
+        }
+        if write_t0.elapsed() >= WRITE_BACKPRESSURE_THRESHOLD {
+            st.abr.note_send_backpressure();
         }
     }
     if total_bytes > 0 {
@@ -554,9 +564,10 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
 }
 
 fn finish_session(shared: &Arc<Mutex<SharedState>>, input: &Arc<CompanionInputState>, my_gen: u64) {
-    input.clear_all();
     let mut g = shared.lock();
     if g.disconnect_gen == my_gen {
+        input.clear_all();
+        g.active_sock = None;
         g.status.connected = false;
         g.status.device_name.clear();
         g.status.client_renderer.clear();

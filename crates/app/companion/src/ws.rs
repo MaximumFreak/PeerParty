@@ -60,10 +60,54 @@ pub fn write_frame<W: Write>(w: &mut W, opcode: u8, payload: &[u8]) -> io::Resul
     w.write_all(&buf)
 }
 
-/// Reads and unmasks a single client-to-server WebSocket frame bounded by `max_payload`.
-/// Returns `Ok(None)` cleanly on `WouldBlock` / `TimedOut` so non-blocking loops can interleave
-/// video frame transmission with incoming input polling.
+/// Reads and unmasks a client-to-server WebSocket message bounded by `max_payload`,
+/// reassembling `FIN == 0` fragmented continuation frames per RFC 6455 §5.4.
+/// Returns `Ok(None)` cleanly on `WouldBlock` / `TimedOut`.
 pub fn read_frame<R: Read>(r: &mut R, max_payload: usize) -> io::Result<Option<WsFrame>> {
+    let Some((fin, opcode, mut payload)) = read_single_raw_frame(r, max_payload)? else {
+        return Ok(None);
+    };
+    if opcode == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected websocket continuation frame",
+        ));
+    }
+    if fin {
+        return Ok(Some(WsFrame { opcode, payload }));
+    }
+    // Control frames (opcode >= 0x8) MUST NOT be fragmented per RFC 6455 §5.5.
+    if opcode >= 0x8 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "fragmented websocket control frame",
+        ));
+    }
+    loop {
+        let remaining = max_payload.saturating_sub(payload.len());
+        let Some((c_fin, c_op, c_data)) = read_single_raw_frame(r, remaining)? else {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "timed out awaiting websocket continuation frame",
+            ));
+        };
+        if c_op != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected websocket continuation frame",
+            ));
+        }
+        payload.extend_from_slice(&c_data);
+        if c_fin {
+            return Ok(Some(WsFrame { opcode, payload }));
+        }
+    }
+}
+
+fn read_single_raw_frame<R: Read>(
+    r: &mut R,
+    max_payload: usize,
+) -> io::Result<Option<(bool, u8, Vec<u8>)>> {
     let mut head = [0u8; 2];
     match read_first_byte(r, &mut head[0])? {
         FirstByte::WouldBlock => return Ok(None),
@@ -76,6 +120,7 @@ pub fn read_frame<R: Read>(r: &mut R, max_payload: usize) -> io::Result<Option<W
         FirstByte::Got => {}
     }
     r.read_exact(&mut head[1..2])?;
+    let fin = (head[0] & 0x80) != 0;
     let opcode = head[0] & 0x0F;
     let masked = (head[1] & 0x80) != 0;
     let len_code = head[1] & 0x7F;
@@ -115,7 +160,7 @@ pub fn read_frame<R: Read>(r: &mut R, max_payload: usize) -> io::Result<Option<W
             *b ^= mask[i & 3];
         }
     }
-    Ok(Some(WsFrame { opcode, payload }))
+    Ok(Some((fin, opcode, payload)))
 }
 
 enum FirstByte {
@@ -208,5 +253,29 @@ mod tests {
         let mut out = Vec::new();
         write_frame(&mut out, OP_BINARY, b"world").expect("write");
         assert_eq!(out, &[0x82, 0x05, b'w', b'o', b'r', b'l', b'd']);
+    }
+
+    #[test]
+    fn reassembles_fragmented_continuation_frames() {
+        let mask = [0x11u8, 0x22, 0x33, 0x44];
+        let mut wire = Vec::new();
+        // Fragment 1: FIN=0, opcode=OP_BINARY, "foo"
+        wire.extend_from_slice(&[OP_BINARY, 0x80 | 3]);
+        wire.extend_from_slice(&mask);
+        for (i, &b) in b"foo".iter().enumerate() {
+            wire.push(b ^ mask[i & 3]);
+        }
+        // Fragment 2: FIN=1, opcode=0 (continuation), "bar"
+        wire.extend_from_slice(&[0x80, 0x80 | 3]);
+        wire.extend_from_slice(&mask);
+        for (i, &b) in b"bar".iter().enumerate() {
+            wire.push(b ^ mask[i & 3]);
+        }
+        let mut cur = Cursor::new(wire);
+        let f = read_frame(&mut cur, 16)
+            .expect("read fragmented")
+            .expect("frame");
+        assert_eq!(f.opcode, OP_BINARY);
+        assert_eq!(f.payload, b"foobar");
     }
 }

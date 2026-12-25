@@ -63,9 +63,9 @@ fn has_hw_mft(procs: &MfProcs, subtype: Guid) -> bool {
 
 /// Outcome of feeding one frame to [`MfHardwareEncoder::encode_rgba`].
 pub enum MfEncodeOutcome {
-    /// Hardware encoder emitted an encoded Annex-B access unit `(bytes, is_keyframe)`.
-    Frame(Vec<u8>, bool),
-    /// Encoder accepted the frame and needs another input before emitting output.
+    /// Hardware encoder emitted one or more Annex-B access units `(bytes, is_keyframe)`.
+    Frames(Vec<(Vec<u8>, bool)>),
+    /// Encoder accepted the frame (or is warming up) and needs more input before output.
     NeedMoreInput,
     /// Hardware MFT faulted; caller should fail open to another encoder.
     Fault,
@@ -82,6 +82,7 @@ pub struct MfHardwareEncoder {
     is_async: bool,
     pending_need_input: u32,
     pending_have_output: u32,
+    pending_force_idr: bool,
     codec: HwCodec,
     width: u32,
     height: u32,
@@ -92,6 +93,14 @@ pub struct MfHardwareEncoder {
 
 // SAFETY: `MfHardwareEncoder` is exclusively owned and driven on the single Companion encoder thread.
 unsafe impl Send for MfHardwareEncoder {}
+
+impl Drop for MfHardwareEncoder {
+    fn drop(&mut self) {
+        let _ = mft_process_message(&self.mft, MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+        let _ = mft_process_message(&self.mft, MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+        mft_shutdown(&self.mft);
+    }
+}
 
 impl MfHardwareEncoder {
     /// Creates and configures a hardware low-latency Media Foundation encoder for `codec`.
@@ -141,6 +150,7 @@ impl MfHardwareEncoder {
         mf_attr_set_u32(&out_mt, &MF_MT_INTERLACE_MODE, 2).ok()?; // Progressive
         mf_attr_set_u64(&out_mt, &MF_MT_FRAME_SIZE, pack_u32_pair(width, height)).ok()?;
         mf_attr_set_u64(&out_mt, &MF_MT_FRAME_RATE, pack_u32_pair(fps, 1)).ok()?;
+        set_bt709_colorimetry(&out_mt);
         if codec == HwCodec::H264 {
             // eAVEncH264VProfile_Main = 77 (universally supported by WebCodecs + MSE).
             let _ = mf_attr_set_u32(&out_mt, &MF_MT_MPEG2_PROFILE, 77);
@@ -149,13 +159,14 @@ impl MfHardwareEncoder {
             return None;
         }
 
-        // Configure NV12 input media type.
+        // Configure NV12 input media type with matching BT.709 limited-range colorimetry.
         let in_mt = create_media_type(&procs)?;
         mf_attr_set_guid(&in_mt, &MF_MT_MAJOR_TYPE, &MF_MEDIATYPE_VIDEO).ok()?;
         mf_attr_set_guid(&in_mt, &MF_MT_SUBTYPE, &MF_VIDEO_FORMAT_NV12).ok()?;
         mf_attr_set_u32(&in_mt, &MF_MT_INTERLACE_MODE, 2).ok()?;
         mf_attr_set_u64(&in_mt, &MF_MT_FRAME_SIZE, pack_u32_pair(width, height)).ok()?;
         mf_attr_set_u64(&in_mt, &MF_MT_FRAME_RATE, pack_u32_pair(fps, 1)).ok()?;
+        set_bt709_colorimetry(&in_mt);
         if !mft_set_input_type(&mft, 0, &in_mt) {
             return None;
         }
@@ -164,12 +175,17 @@ impl MfHardwareEncoder {
         let codec_api = mft.query(&IID_ICODEC_API);
         if let Some(api) = codec_api.as_ref() {
             let _ = codec_api_set(api, &CODECAPI_AV_LOW_LATENCY_MODE, &Variant::bool_true());
-            // 3 = eAVEncCommonRateControlMode_LowDelayVBR
-            let _ = codec_api_set(
+            if !codec_api_set(
                 api,
                 &CODECAPI_AVENC_COMMON_RATE_CONTROL_MODE,
-                &Variant::u32(3),
-            );
+                &Variant::u32(RATE_CONTROL_LOW_DELAY_VBR),
+            ) {
+                let _ = codec_api_set(
+                    api,
+                    &CODECAPI_AVENC_COMMON_RATE_CONTROL_MODE,
+                    &Variant::u32(RATE_CONTROL_CBR),
+                );
+            }
             let _ = codec_api_set(
                 api,
                 &CODECAPI_AVENC_COMMON_MEAN_BITRATE,
@@ -184,9 +200,8 @@ impl MfHardwareEncoder {
             let _ = codec_api_set(api, &CODECAPI_AVENC_MPV_GOP_SIZE, &Variant::u32(fps * 2));
         }
 
-        // Notify stream start: BEGIN_STREAMING (0x1000_0000) + START_OF_STREAM (0x1000_0003).
-        let _ = mft_process_message(&mft, 0x1000_0000, 0);
-        let _ = mft_process_message(&mft, 0x1000_0003, 0);
+        let _ = mft_process_message(&mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+        let _ = mft_process_message(&mft, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
 
         let nv12_len = (width as usize * height as usize * 3) / 2;
         Some(Self {
@@ -198,6 +213,7 @@ impl MfHardwareEncoder {
             is_async,
             pending_need_input: 0,
             pending_have_output: 0,
+            pending_force_idr: false,
             codec,
             width,
             height,
@@ -259,7 +275,11 @@ impl MfHardwareEncoder {
         true
     }
 
-    /// Encodes one RGBA/BGRA frame into an Annex-B H.264/HEVC access unit.
+    /// Encodes one RGBA/BGRA frame into Annex-B H.264/HEVC access unit(s).
+    ///
+    /// For Async MFTs (NVENC/AMF/QSV), drains any queued `METransformHaveOutput` frames
+    /// without discarding the new input frame, only runs BT.709 NV12 conversion once
+    /// `METransformNeedInput` is ready, and latches `force_idr` across warm-up ticks.
     pub fn encode_rgba(
         &mut self,
         pixels: &[u8],
@@ -273,27 +293,40 @@ impl MfHardwareEncoder {
             return MfEncodeOutcome::Fault;
         }
         if force_idr {
-            self.force_keyframe();
+            self.pending_force_idr = true;
         }
-        rgba_to_nv12_bt709(pixels, stride, w, h, is_bgra, &mut self.nv12_scratch);
 
+        let mut out_frames: Vec<(Vec<u8>, bool)> = Vec::new();
         if self.is_async {
-            if !self
-                .pump_async_events(self.pending_need_input == 0 && self.pending_have_output == 0)
-            {
+            if !self.pump_async_events(false) {
                 return MfEncodeOutcome::Fault;
             }
-            if self.pending_have_output > 0 {
-                self.pending_have_output -= 1;
-                if let Some(frame) = self.drain_one_output() {
-                    return frame;
+            if !self.drain_async_outputs(&mut out_frames) {
+                return MfEncodeOutcome::Fault;
+            }
+            if self.pending_need_input == 0 && out_frames.is_empty() {
+                if !self.pump_async_events(true) {
+                    return MfEncodeOutcome::Fault;
+                }
+                if !self.drain_async_outputs(&mut out_frames) {
+                    return MfEncodeOutcome::Fault;
                 }
             }
             if self.pending_need_input == 0 {
-                return MfEncodeOutcome::NeedMoreInput;
+                return if out_frames.is_empty() {
+                    MfEncodeOutcome::NeedMoreInput
+                } else {
+                    MfEncodeOutcome::Frames(out_frames)
+                };
             }
             self.pending_need_input -= 1;
         }
+
+        if self.pending_force_idr {
+            self.pending_force_idr = false;
+            self.force_keyframe();
+        }
+        rgba_to_nv12_bt709(pixels, stride, w, h, is_bgra, &mut self.nv12_scratch);
 
         let Some(sample) = create_nv12_sample(&self.procs, &self.nv12_scratch) else {
             return MfEncodeOutcome::Fault;
@@ -308,40 +341,76 @@ impl MfHardwareEncoder {
         }
 
         if self.is_async {
-            if !self.pump_async_events(self.pending_have_output == 0) {
+            if !self.pump_async_events(out_frames.is_empty() && self.pending_have_output == 0) {
                 return MfEncodeOutcome::Fault;
             }
-            if self.pending_have_output == 0 {
-                return MfEncodeOutcome::NeedMoreInput;
+            if !self.drain_async_outputs(&mut out_frames) {
+                return MfEncodeOutcome::Fault;
             }
-            self.pending_have_output -= 1;
+        } else if !self.drain_sync_output(&mut out_frames) {
+            return MfEncodeOutcome::Fault;
         }
 
-        self.drain_one_output()
-            .unwrap_or(MfEncodeOutcome::NeedMoreInput)
+        if out_frames.is_empty() {
+            MfEncodeOutcome::NeedMoreInput
+        } else {
+            MfEncodeOutcome::Frames(out_frames)
+        }
     }
 
-    fn drain_one_output(&mut self) -> Option<MfEncodeOutcome> {
+    fn drain_async_outputs(&mut self, out: &mut Vec<(Vec<u8>, bool)>) -> bool {
+        while self.pending_have_output > 0 {
+            self.pending_have_output -= 1;
+            match mft_process_output(&self.procs, &self.mft, self.codec) {
+                ProcessOutResult::Frame(bytes, is_key) => out.push((bytes, is_key)),
+                ProcessOutResult::NeedMoreInput => break,
+                ProcessOutResult::StreamChange => {
+                    // On Async MFTs, renegotiate the output type and wait for the next
+                    // `METransformHaveOutput` event rather than calling `ProcessOutput` again.
+                    if !self.renegotiate_output_type() {
+                        return false;
+                    }
+                    break;
+                }
+                ProcessOutResult::Fault => return false,
+            }
+        }
+        true
+    }
+
+    fn drain_sync_output(&mut self, out: &mut Vec<(Vec<u8>, bool)>) -> bool {
         for _ in 0..2 {
             match mft_process_output(&self.procs, &self.mft, self.codec) {
                 ProcessOutResult::Frame(bytes, is_key) => {
-                    return Some(MfEncodeOutcome::Frame(bytes, is_key));
+                    out.push((bytes, is_key));
+                    return true;
                 }
-                ProcessOutResult::NeedMoreInput => return Some(MfEncodeOutcome::NeedMoreInput),
+                ProcessOutResult::NeedMoreInput => return true,
                 ProcessOutResult::StreamChange => {
-                    // Re-select output media type per Microsoft MFT specification and retry.
-                    let Some(new_mt) = mft_get_output_available_type(&self.mft, 0, 0) else {
-                        return Some(MfEncodeOutcome::Fault);
-                    };
-                    if !mft_set_output_type(&self.mft, 0, &new_mt) {
-                        return Some(MfEncodeOutcome::Fault);
+                    if !self.renegotiate_output_type() {
+                        return false;
                     }
                 }
-                ProcessOutResult::Fault => return Some(MfEncodeOutcome::Fault),
+                ProcessOutResult::Fault => return false,
             }
         }
-        Some(MfEncodeOutcome::NeedMoreInput)
+        true
     }
+
+    fn renegotiate_output_type(&self) -> bool {
+        let Some(new_mt) = mft_get_output_available_type(&self.mft, 0, 0) else {
+            return false;
+        };
+        set_bt709_colorimetry(&new_mt);
+        mft_set_output_type(&self.mft, 0, &new_mt)
+    }
+}
+
+fn set_bt709_colorimetry(mt: &RawCom) {
+    let _ = mf_attr_set_u32(mt, &MF_MT_YUV_MATRIX, MF_VIDEO_TRANSFER_MATRIX_BT709);
+    let _ = mf_attr_set_u32(mt, &MF_MT_VIDEO_PRIMARIES, MF_VIDEO_PRIMARIES_BT709);
+    let _ = mf_attr_set_u32(mt, &MF_MT_TRANSFER_FUNCTION, MF_VIDEO_TRANS_FUNC_709);
+    let _ = mf_attr_set_u32(mt, &MF_MT_VIDEO_NOMINAL_RANGE, MF_NOMINAL_RANGE_16_235);
 }
 
 #[cfg(test)]

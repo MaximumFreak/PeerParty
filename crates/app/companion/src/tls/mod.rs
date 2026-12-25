@@ -18,6 +18,8 @@ mod tests;
 
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use chacha20poly1305::aead::{AeadInPlace, KeyInit};
 use chacha20poly1305::{ChaCha20Poly1305, Nonce, Tag};
@@ -207,6 +209,7 @@ fn fill_tls_read_buf<R: Read>(
     read_buf: &mut Vec<u8>,
     read_pos: &mut usize,
     eof: &mut bool,
+    key_update_requested: &AtomicBool,
 ) -> io::Result<usize> {
     let mut ccs_count = 0usize;
     loop {
@@ -261,9 +264,20 @@ fn fill_tls_read_buf<R: Read>(
                 return Ok(plain_len);
             }
             REC_HANDSHAKE => {
-                // Handle RFC 8446 §4.6.3 KeyUpdate by rotating the read traffic secret.
+                // Handle RFC 8446 §4.6.3 KeyUpdate by rotating the read traffic secret
+                // and flagging the writer to reciprocate when `update_requested == 1`.
                 if plain_len >= 5 && payload[0] == HS_KEY_UPDATE {
+                    let req = payload[4];
+                    if req > 1 {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "invalid tls13 KeyUpdate request flag",
+                        ));
+                    }
                     cipher.advance_key_update();
+                    if req == 1 {
+                        key_update_requested.store(true, Ordering::Release);
+                    }
                 }
                 continue;
             }
@@ -281,6 +295,23 @@ fn fill_tls_read_buf<R: Read>(
     }
 }
 
+/// Sends a reciprocal `KeyUpdate(update_not_requested)` record and rotates `write_cipher`
+/// when the peer requested a key update per RFC 8446 §4.6.3.
+fn maybe_send_reciprocal_key_update<W: Write>(
+    inner: &mut W,
+    write_cipher: &mut TrafficCipher,
+    write_scratch: &mut Vec<u8>,
+    key_update_requested: &AtomicBool,
+) -> io::Result<()> {
+    if key_update_requested.swap(false, Ordering::AcqRel) {
+        let ku = [HS_KEY_UPDATE, 0x00, 0x00, 0x01, 0x00];
+        write_cipher.encrypt_record(REC_HANDSHAKE, &ku, write_scratch)?;
+        inner.write_all(write_scratch)?;
+        write_cipher.advance_key_update();
+    }
+    Ok(())
+}
+
 /// Active RFC 8446 TLS 1.3 server stream wrapping an underlying byte transport.
 pub struct TlsServerStream<S> {
     inner: S,
@@ -289,6 +320,7 @@ pub struct TlsServerStream<S> {
     read_buf: Vec<u8>,
     read_pos: usize,
     write_scratch: Vec<u8>,
+    key_update_requested: Arc<AtomicBool>,
     eof: bool,
 }
 
@@ -298,6 +330,7 @@ pub struct TlsReader<R> {
     cipher: TrafficCipher,
     read_buf: Vec<u8>,
     read_pos: usize,
+    key_update_requested: Arc<AtomicBool>,
     eof: bool,
 }
 
@@ -306,6 +339,7 @@ pub struct TlsWriter<W> {
     inner: W,
     cipher: TrafficCipher,
     write_scratch: Vec<u8>,
+    key_update_requested: Arc<AtomicBool>,
 }
 
 impl<R: Read> Read for TlsReader<R> {
@@ -320,6 +354,7 @@ impl<R: Read> Read for TlsReader<R> {
                 &mut self.read_buf,
                 &mut self.read_pos,
                 &mut self.eof,
+                &self.key_update_requested,
             )? == 0
         {
             return Ok(0);
@@ -337,6 +372,12 @@ impl<W: Write> Write for TlsWriter<W> {
         if buf.is_empty() {
             return Ok(0);
         }
+        maybe_send_reciprocal_key_update(
+            &mut self.inner,
+            &mut self.cipher,
+            &mut self.write_scratch,
+            &self.key_update_requested,
+        )?;
         let chunk_len = buf.len().min(MAX_RECORD_PLAINTEXT);
         self.cipher
             .encrypt_record(REC_APP_DATA, &buf[..chunk_len], &mut self.write_scratch)?;
@@ -365,11 +406,17 @@ impl<S: Read + Write> TlsServerStream<S> {
         let parsed = parse_client_hello(&ch_msg[4..])?;
         transcript.update(&ch_msg);
 
-        // 2. X25519 ephemeral key exchange.
+        // 2. X25519 ephemeral key exchange (reject non-contributory low-order points).
         let server_secret = StaticSecret::from(peerparty_base::random_array::<32>());
         let server_public = X25519Public::from(&server_secret);
         let client_public = X25519Public::from(parsed.x25519_key);
         let shared = server_secret.diffie_hellman(&client_public);
+        if !shared.was_contributory() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "tls13 non-contributory X25519 key share",
+            ));
+        }
         let mut shared_bytes = shared.to_bytes();
 
         // 3. Build ServerHello + derive handshake keys (RFC 8446 §7.1).
@@ -482,6 +529,7 @@ impl<S: Read + Write> TlsServerStream<S> {
             read_buf: Vec::new(),
             read_pos: 0,
             write_scratch: Vec::with_capacity(4096),
+            key_update_requested: Arc::new(AtomicBool::new(false)),
             eof: false,
         })
     }
@@ -507,12 +555,14 @@ impl TlsServerStream<TcpStream> {
             cipher: self.read_cipher,
             read_buf: self.read_buf,
             read_pos: self.read_pos,
+            key_update_requested: Arc::clone(&self.key_update_requested),
             eof: self.eof,
         };
         let writer = TlsWriter {
             inner: write_sock,
             cipher: self.write_cipher,
             write_scratch: self.write_scratch,
+            key_update_requested: self.key_update_requested,
         };
         Ok((reader, writer))
     }
@@ -530,6 +580,7 @@ impl<S: Read + Write> Read for TlsServerStream<S> {
                 &mut self.read_buf,
                 &mut self.read_pos,
                 &mut self.eof,
+                &self.key_update_requested,
             )? == 0
         {
             return Ok(0);
@@ -547,6 +598,12 @@ impl<S: Read + Write> Write for TlsServerStream<S> {
         if buf.is_empty() {
             return Ok(0);
         }
+        maybe_send_reciprocal_key_update(
+            &mut self.inner,
+            &mut self.write_cipher,
+            &mut self.write_scratch,
+            &self.key_update_requested,
+        )?;
         let chunk_len = buf.len().min(MAX_RECORD_PLAINTEXT);
         self.write_cipher.encrypt_record(
             REC_APP_DATA,

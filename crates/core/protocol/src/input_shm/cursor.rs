@@ -124,11 +124,14 @@ impl CursorChannel {
     }
 
     /// Hook: publishes virtual-pad vibration motor strengths (`XInputSetState` on a virtual pad)
-    /// lock-free so the host can forward haptics to a remote Companion controller.
+    /// lock-free so the host can forward haptics to a remote Companion controller. Deduplicates
+    /// identical consecutive `(left, right)` values so games polling `(0, 0)` every frame do not
+    /// spam idle packets.
     pub fn record_virtual_rumble(&self, left: u16, right: u16) {
         let packed = (u32::from(left) << 16) | u32::from(right);
-        self.rumble_motors.store(packed, Ordering::Relaxed);
-        self.rumble_seq.fetch_add(1, Ordering::Release);
+        if self.rumble_motors.swap(packed, Ordering::Relaxed) != packed {
+            self.rumble_seq.fetch_add(1, Ordering::Release);
+        }
     }
 
     /// Host: polls for a newer virtual-pad rumble update since `last_seq`.
@@ -379,5 +382,30 @@ impl CursorBitmapSlot {
             out.clear();
         }
         res
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn virtual_rumble_deduplicates_unchanged_motor_values() {
+        let ch = CursorChannel::new();
+        let mut seq = 0u32;
+        assert_eq!(ch.read_virtual_rumble(&mut seq), None);
+        // Repeated idle (0, 0) writes do not advance rumble_seq.
+        ch.record_virtual_rumble(0, 0);
+        assert_eq!(ch.read_virtual_rumble(&mut seq), None);
+        // Non-zero update publishes once; duplicate identical write is skipped.
+        ch.record_virtual_rumble(30_000, 12_000);
+        assert_eq!(ch.read_virtual_rumble(&mut seq), Some((30_000, 12_000)));
+        ch.record_virtual_rumble(30_000, 12_000);
+        assert_eq!(ch.read_virtual_rumble(&mut seq), None);
+        // Return to (0, 0) publishes once.
+        ch.record_virtual_rumble(0, 0);
+        assert_eq!(ch.read_virtual_rumble(&mut seq), Some((0, 0)));
+        ch.record_virtual_rumble(0, 0);
+        assert_eq!(ch.read_virtual_rumble(&mut seq), None);
     }
 }

@@ -151,9 +151,9 @@ impl SessionEncoder {
             frame.is_bgra,
         );
         #[cfg(windows)]
-        if self.want_hw {
-            let ew = (w & !1).max(320);
-            let eh = (h & !1).max(240);
+        if self.want_hw && w >= 320 && h >= 240 {
+            let ew = w & !1;
+            let eh = h & !1;
             if self.mf.is_none() || self.mf_dims != (ew, eh) {
                 self.mf = crate::encoder::mf_win::MfHardwareEncoder::new(
                     self.mf_codec,
@@ -193,28 +193,31 @@ impl SessionEncoder {
             if let Some(mf) = self.mf.as_mut() {
                 mf.set_bitrate_kbps(bitrate_kbps);
                 match mf.encode_rgba(pixels, stride, is_bgra, force_keyframe) {
-                    crate::encoder::mf_win::MfEncodeOutcome::Frame(annex_b, is_key) => {
-                        let flags = if is_key { VIDEO_FLAG_KEYFRAME } else { 0 };
-                        if let Some(mux) = self.fmp4.as_mut() {
-                            let (init, frag) = mux.mux_access_unit(&annex_b);
-                            let mut pkts = Vec::with_capacity(2);
-                            if let Some(init_bytes) = init {
-                                pkts.push((
-                                    MSG_VIDEO_FMP4,
-                                    VIDEO_FLAG_KEYFRAME | VIDEO_FLAG_FMP4_INIT,
-                                    init_bytes,
-                                ));
+                    crate::encoder::mf_win::MfEncodeOutcome::Frames(units) => {
+                        let mut pkts = Vec::with_capacity(units.len() * 2);
+                        for (annex_b, is_key) in units {
+                            let flags = if is_key { VIDEO_FLAG_KEYFRAME } else { 0 };
+                            if let Some(mux) = self.fmp4.as_mut() {
+                                let (init, frag) = mux.mux_access_unit(&annex_b);
+                                if let Some(init_bytes) = init {
+                                    pkts.push((
+                                        MSG_VIDEO_FMP4,
+                                        VIDEO_FLAG_KEYFRAME | VIDEO_FLAG_FMP4_INIT,
+                                        init_bytes,
+                                    ));
+                                }
+                                if let Some(frag_bytes) = frag {
+                                    pkts.push((MSG_VIDEO_FMP4, flags, frag_bytes));
+                                }
+                            } else {
+                                let tag = match self.mf_codec {
+                                    HwCodec::H264 => MSG_VIDEO_H264,
+                                    HwCodec::Hevc => MSG_VIDEO_HEVC,
+                                };
+                                pkts.push((tag, flags, annex_b));
                             }
-                            if let Some(frag_bytes) = frag {
-                                pkts.push((MSG_VIDEO_FMP4, flags, frag_bytes));
-                            }
-                            return pkts;
                         }
-                        let tag = match self.mf_codec {
-                            HwCodec::H264 => MSG_VIDEO_H264,
-                            HwCodec::Hevc => MSG_VIDEO_HEVC,
-                        };
-                        return vec![(tag, flags, annex_b)];
+                        return pkts;
                     }
                     crate::encoder::mf_win::MfEncodeOutcome::NeedMoreInput => return Vec::new(),
                     crate::encoder::mf_win::MfEncodeOutcome::Fault => {
@@ -227,6 +230,10 @@ impl SessionEncoder {
                     }
                 }
             }
+        } else if self.want_hw {
+            // Skip transient sub-320x240 splash/minimized frames without permanently
+            // disabling the hardware encoder for the rest of the session.
+            return Vec::new();
         }
 
         let _ = bitrate_kbps;

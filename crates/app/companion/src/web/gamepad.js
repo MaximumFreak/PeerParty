@@ -4,15 +4,22 @@
 // - Keyboard + Mouse + unadjusted Pointer Lock FPS aiming
 
 const DOM_CODE_TO_VK = {
-  Backspace: 0x08, Tab: 0x09, Enter: 0x0D, ShiftLeft: 0x10, ShiftRight: 0x10,
-  ControlLeft: 0x11, ControlRight: 0x11, AltLeft: 0x12, AltRight: 0x12,
-  Escape: 0x1B, Space: 0x20, PageUp: 0x21, PageDown: 0x22, End: 0x23, Home: 0x24,
+  Backspace: 0x08, Tab: 0x09, Enter: 0x0D, NumpadEnter: 0x0D,
+  ShiftLeft: 0x10, ShiftRight: 0x10, ControlLeft: 0x11, ControlRight: 0x11,
+  AltLeft: 0x12, AltRight: 0x12, CapsLock: 0x14, Escape: 0x1B, Space: 0x20,
+  PageUp: 0x21, PageDown: 0x22, End: 0x23, Home: 0x24,
   ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28,
-  Insert: 0x2D, Delete: 0x2E, Comma: 0xBC, Minus: 0xBD, Period: 0xBE, Slash: 0xBF,
+  Insert: 0x2D, Delete: 0x2E,
+  NumpadMultiply: 0x6A, NumpadAdd: 0x6B, NumpadSubtract: 0x6D,
+  NumpadDecimal: 0x6E, NumpadDivide: 0x6F, NumLock: 0x90, ScrollLock: 0x91,
+  Semicolon: 0xBA, Equal: 0xBB, Comma: 0xBC, Minus: 0xBD, Period: 0xBE, Slash: 0xBF,
   Backquote: 0xC0, BracketLeft: 0xDB, Backslash: 0xDC, BracketRight: 0xDD, Quote: 0xDE,
 };
 for (let i = 0; i < 26; i++) DOM_CODE_TO_VK['Key' + String.fromCharCode(65 + i)] = 0x41 + i;
-for (let i = 0; i < 10; i++) DOM_CODE_TO_VK['Digit' + i] = 0x30 + i;
+for (let i = 0; i < 10; i++) {
+  DOM_CODE_TO_VK['Digit' + i] = 0x30 + i;
+  DOM_CODE_TO_VK['Numpad' + i] = 0x60 + i;
+}
 for (let i = 1; i <= 12; i++) DOM_CODE_TO_VK['F' + i] = 0x6F + i;
 
 // Standard W3C Gamepad button index -> XInput bitmask
@@ -49,9 +56,15 @@ class CompanionInput {
     this.lastPadKey = '';
     this.lastPadSent = 0;
     this.mouseButtons = 0;
+    this.lastMousePos = [0, 0];
     this.pressedKeys = new Set();
     this.bindTouchControls();
     this.bindKeyboardMouse();
+  }
+
+  setCanvas(newCanvas) {
+    this.canvas = newCanvas;
+    this.bindCanvasMouseEvents();
   }
 
   bindTouchControls() {
@@ -135,24 +148,6 @@ class CompanionInput {
       this.pressedKeys.delete(vk);
       sendKey(false, vk);
     });
-    const releaseAllInputs = () => {
-      for (const vk of this.pressedKeys) sendKey(false, vk);
-      this.pressedKeys.clear();
-      this.mouseButtons = 0;
-      if (this.touchBits || this.touchLT || this.touchRT || this.touchAxes.some((v) => v !== 0) || this.lastPadKey) {
-        this.touchBits = 0;
-        this.touchLT = 0;
-        this.touchRT = 0;
-        this.touchAxes.fill(0);
-        this.lastPadKey = '';
-        const buf = new ArrayBuffer(15);
-        new DataView(buf).setUint8(0, 0x14);
-        this.sendBinary(new Uint8Array(buf));
-      }
-    };
-    window.addEventListener('blur', releaseAllInputs);
-    document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAllInputs(); });
-
     const sendMouse = (isRel, x, y, dx, dy, wheel, btns) => {
       const buf = new ArrayBuffer(17);
       const dv = new DataView(buf);
@@ -166,6 +161,34 @@ class CompanionInput {
       dv.setUint8(16, btns & 0x1F);
       this.sendBinary(new Uint8Array(buf));
     };
+    this._sendMouse = sendMouse;
+    this.releaseAllInputs = () => {
+      for (const vk of this.pressedKeys) sendKey(false, vk);
+      this.pressedKeys.clear();
+      if (this.mouseButtons !== 0) {
+        this.mouseButtons = 0;
+        const [lx, ly] = this.lastMousePos;
+        sendMouse(false, lx, ly, 0, 0, 0, 0);
+      }
+      document.querySelectorAll('#touchPad .tp-btn.pressed').forEach((el) => el.classList.remove('pressed'));
+      const nubL = document.getElementById('nubL');
+      const nubR = document.getElementById('nubR');
+      if (nubL) nubL.style.transform = 'translate(0,0)';
+      if (nubR) nubR.style.transform = 'translate(0,0)';
+      if (this.touchBits || this.touchLT || this.touchRT || this.touchAxes.some((v) => v !== 0) || this.lastPadKey) {
+        this.touchBits = 0;
+        this.touchLT = 0;
+        this.touchRT = 0;
+        this.touchAxes.fill(0);
+        this.lastPadKey = '';
+        const buf = new ArrayBuffer(15);
+        new DataView(buf).setUint8(0, 0x14);
+        this.sendBinary(new Uint8Array(buf));
+      }
+    };
+    window.addEventListener('blur', () => this.releaseAllInputs());
+    document.addEventListener('visibilitychange', () => { if (document.hidden) this.releaseAllInputs(); });
+
     const mapCoords = (e) => {
       const r = this.canvas.getBoundingClientRect();
       const [vw, vh] = this.getVirtualSize();
@@ -174,10 +197,29 @@ class CompanionInput {
       const uv = computeUvRect(vw, vh, Math.max(1, r.width), Math.max(1, r.height), this.getFitMode());
       const nx = Math.max(0, Math.min(1, uv[0] + sx * (uv[2] - uv[0])));
       const ny = Math.max(0, Math.min(1, uv[1] + sy * (uv[3] - uv[1])));
-      return [Math.round(nx * vw), Math.round(ny * vh)];
+      const pt = [Math.round(nx * vw), Math.round(ny * vh)];
+      this.lastMousePos = pt;
+      return pt;
     };
     const btnBit = (b) => b === 0 ? 1 : b === 2 ? 2 : b === 1 ? 4 : b === 3 ? 8 : b === 4 ? 16 : 0;
+    this._mapCoords = mapCoords;
+    this._btnBit = btnBit;
 
+    window.addEventListener('mouseup', (e) => {
+      const bit = btnBit(e.button);
+      if (!(this.mouseButtons & bit)) return;
+      this.mouseButtons &= ~bit;
+      const isRel = document.pointerLockElement === this.canvas;
+      const [x, y] = mapCoords(e);
+      sendMouse(isRel, x, y, 0, 0, 0, this.mouseButtons);
+    });
+    this.bindCanvasMouseEvents();
+  }
+
+  bindCanvasMouseEvents() {
+    const mapCoords = this._mapCoords;
+    const sendMouse = this._sendMouse;
+    const btnBit = this._btnBit;
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     this.canvas.addEventListener('mousemove', (e) => {
       if (!this.enabled) return;
@@ -188,14 +230,6 @@ class CompanionInput {
     this.canvas.addEventListener('mousedown', (e) => {
       if (!this.enabled) return;
       this.mouseButtons |= btnBit(e.button);
-      const isRel = document.pointerLockElement === this.canvas;
-      const [x, y] = mapCoords(e);
-      sendMouse(isRel, x, y, 0, 0, 0, this.mouseButtons);
-    });
-    window.addEventListener('mouseup', (e) => {
-      const bit = btnBit(e.button);
-      if (!(this.mouseButtons & bit)) return;
-      this.mouseButtons &= ~bit;
       const isRel = document.pointerLockElement === this.canvas;
       const [x, y] = mapCoords(e);
       sendMouse(isRel, x, y, 0, 0, 0, this.mouseButtons);
@@ -252,10 +286,21 @@ class CompanionInput {
   }
 
   playRumble(low, high, durationMs) {
+    const isStop = (low === 0 && high === 0) || durationMs === 0;
     let played = false;
     if (navigator.getGamepads) {
       for (const gp of navigator.getGamepads()) {
-        if (gp?.connected && gp.vibrationActuator?.playEffect) {
+        if (!gp?.connected || !gp.vibrationActuator) continue;
+        if (isStop) {
+          if (typeof gp.vibrationActuator.reset === 'function') {
+            gp.vibrationActuator.reset().catch(() => {});
+          } else if (gp.vibrationActuator.playEffect) {
+            gp.vibrationActuator.playEffect('dual-rumble', {
+              duration: 1, strongMagnitude: 0, weakMagnitude: 0,
+            }).catch(() => {});
+          }
+          played = true;
+        } else if (gp.vibrationActuator.playEffect) {
           gp.vibrationActuator.playEffect('dual-rumble', {
             duration: Math.min(1000, Math.max(20, durationMs)),
             strongMagnitude: low / 65535,
@@ -265,8 +310,11 @@ class CompanionInput {
         }
       }
     }
-    if (!played && navigator.vibrate && (low > 4000 || high > 4000)) {
-      try { navigator.vibrate(Math.min(120, Math.max(12, durationMs))); } catch (_) {}
+    if (!played && navigator.vibrate) {
+      try {
+        if (isStop) navigator.vibrate(0);
+        else if (low > 4000 || high > 4000) navigator.vibrate(Math.min(200, Math.max(12, durationMs)));
+      } catch (_) {}
     }
   }
 }
