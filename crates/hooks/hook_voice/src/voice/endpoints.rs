@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Once};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use super::com::{self, CAPTURE, COMMUNICATIONS, CONSOLE, RENDER, release};
 use crate::log;
 
@@ -61,6 +62,7 @@ const WINEPULSE_DEFAULT_RENDER: &str = "PulseAudio Output";
 /// Pure helper: whether voice output should prefer Wine's default `"PulseAudio Output"`
 /// endpoint so `winepulse.drv` leaves `pulse_name` empty (honoring `PULSE_SINK` /
 /// `PIPEWIRE_NODE` and omitting `PA_STREAM_DONT_MOVE` for runtime sink moves).
+#[cfg(any(windows, test))]
 fn prefer_wine_pulse_default(
     output: bool,
     is_wine: bool,
@@ -75,6 +77,7 @@ fn prefer_wine_pulse_default(
             || pulse_prop.is_some_and(|v| v.contains("peerparty.slot=")))
 }
 
+#[cfg(windows)]
 fn prefer_wine_pulse_default_now(output: bool) -> bool {
     if !output || !crate::sys::wine::is_wine() {
         return false;
@@ -185,6 +188,7 @@ static CHOICE: LazyLock<Mutex<[Choice; 2]>> = LazyLock::new(|| {
     )
 });
 
+#[cfg(windows)]
 fn side(enumerator: usize, flow: u32) -> Side {
     let mut list = Vec::new();
     for dev in com::active_devices(enumerator, flow) {
@@ -209,36 +213,43 @@ fn side(enumerator: usize, flow: u32) -> Side {
 }
 
 fn refresh() {
-    let Some(e) = com::enumerator() else {
-        // No device list to be had (an audio stack without MMDevice, as under some
-        // Wine setups): that's the look, so nobody waits for one that never comes.
-        if TAKEN.fetch_add(1, Ordering::Relaxed) == 0 {
-            log!(
-                "voice: Windows won't list its sound devices{}; voice uses the default devices",
-                crate::sys::wine::tag()
-            );
-        }
-        return;
-    };
-    let (input, output) = (side(e, CAPTURE), side(e, RENDER));
-    release(e);
-    let mut s = crate::sys::lock(&SNAP);
-    if TAKEN.load(Ordering::Relaxed) == 0 || s.input != input || s.output != output {
-        let version = s.version + 1;
-        if TAKEN.load(Ordering::Relaxed) > 0 {
-            log!(
-                "voice: Windows' sound devices changed ({} microphones, {} speakers)",
-                input.list.len(),
-                output.list.len()
-            );
-        }
-        *s = Arc::new(Snapshot {
-            input,
-            output,
-            version,
-        });
+    #[cfg(not(windows))]
+    {
+        TAKEN.fetch_add(1, Ordering::Relaxed);
     }
-    TAKEN.fetch_add(1, Ordering::Relaxed);
+    #[cfg(windows)]
+    {
+        let Some(e) = com::enumerator() else {
+            // No device list to be had (an audio stack without MMDevice, as under some
+            // Wine setups): that's the look, so nobody waits for one that never comes.
+            if TAKEN.fetch_add(1, Ordering::Relaxed) == 0 {
+                log!(
+                    "voice: Windows won't list its sound devices{}; voice uses the default devices",
+                    crate::sys::wine::tag()
+                );
+            }
+            return;
+        };
+        let (input, output) = (side(e, CAPTURE), side(e, RENDER));
+        release(e);
+        let mut s = crate::sys::lock(&SNAP);
+        if TAKEN.load(Ordering::Relaxed) == 0 || s.input != input || s.output != output {
+            let version = s.version + 1;
+            if TAKEN.load(Ordering::Relaxed) > 0 {
+                log!(
+                    "voice: Windows' sound devices changed ({} microphones, {} speakers)",
+                    input.list.len(),
+                    output.list.len()
+                );
+            }
+            *s = Arc::new(Snapshot {
+                input,
+                output,
+                version,
+            });
+        }
+        TAKEN.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Starts watching Windows' devices (the first look takes a moment).
@@ -301,6 +312,7 @@ pub fn chosen(output: bool) -> Choice {
 }
 
 /// The endpoint voice uses now each way, by the game's choice.
+#[cfg(windows)]
 pub fn effective(output: bool) -> Option<Endpoint> {
     let c = chosen(output);
     snapshot()

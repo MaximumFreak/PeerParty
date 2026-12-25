@@ -1,8 +1,10 @@
 //! waveIn / waveOut on the chosen devices, each on its own thread.
+#[cfg(windows)]
 use super::opus::from_microphone;
 use super::*;
 
 /// Windows `WAVEFORMATEX` (`mmreg.h` under `pshpack1.h`): 18 bytes with no tail padding.
+#[cfg(windows)]
 #[repr(C, packed(2))]
 struct WaveFormatEx {
     format_tag: u16,
@@ -14,9 +16,11 @@ struct WaveFormatEx {
     cb_size: u16,
 }
 
+#[cfg(windows)]
 const _: () =
     assert!(size_of::<WaveFormatEx>() == 18 && std::mem::offset_of!(WaveFormatEx, cb_size) == 16);
 
+#[cfg(windows)]
 #[repr(C)]
 struct WaveHdr {
     data: *mut u8,
@@ -29,6 +33,7 @@ struct WaveHdr {
     reserved: usize,
 }
 
+#[cfg(windows)]
 #[link(name = "winmm")]
 unsafe extern "system" {
     fn waveInOpen(
@@ -66,6 +71,7 @@ unsafe extern "system" {
 
 /// The waveIn / waveOut number of endpoint `id` (DRV_QUERYFUNCTIONINSTANCEID gives
 /// each wave device's endpoint id).
+#[cfg(windows)]
 pub(super) fn wave_index(output: bool, id: &str) -> Option<u32> {
     const QUERY_ID: u32 = 0x0800 + 17;
     const QUERY_ID_SIZE: u32 = 0x0800 + 18;
@@ -103,11 +109,13 @@ pub(super) fn wave_index(output: bool, id: &str) -> Option<u32> {
 
 /// The wave device to open for an endpoint (the communications default when Windows
 /// can't say which one it is).
+#[cfg(windows)]
 fn wave_device(output: bool, ep: Option<&Endpoint>) -> u32 {
     ep.and_then(|e| wave_index(output, &e.id))
         .unwrap_or_else(|| communications(output))
 }
 
+#[cfg(windows)]
 fn label(ep: Option<&Endpoint>) -> String {
     ep.map_or_else(
         || "the communications default".to_string(),
@@ -116,20 +124,24 @@ fn label(ep: Option<&Endpoint>) -> String {
 }
 
 /// The endpoints the devices should be on now: [microphone, speakers].
+#[cfg(windows)]
 fn targets() -> [Option<Endpoint>; 2] {
     [endpoints::effective(false), endpoints::effective(true)]
 }
 
 /// How often an open device checks whether it should move.
+#[cfg(windows)]
 const RECHECK: Duration = Duration::from_millis(250);
 
 /// The speakers open now: Some(endpoint id, or None for the communications
 /// default by number), None while closed.
+#[cfg(windows)]
 pub(super) static SPEAKERS_OPEN: Mutex<Option<Option<String>>> =
     Mutex::new("voice.speakers_open", None);
 
 /// The communications default device (Sound settings), where voice chat belongs and
 /// where the echo canceller listens; the default device if Windows won't say.
+#[cfg(windows)]
 fn communications(output: bool) -> u32 {
     const DRVM_MAPPER_CONSOLEVOICECOM_GET: u32 = 0x2000 + 23;
     let (mut id, mut status) = (WAVE_MAPPER, 0u32);
@@ -147,26 +159,35 @@ fn communications(output: bool) -> u32 {
     if r == 0 { id } else { WAVE_MAPPER }
 }
 
+#[cfg(windows)]
 pub(super) fn input_count() -> u32 {
     // SAFETY: `waveInGetNumDevs` takes no arguments and is safe to call on Windows.
     unsafe { waveInGetNumDevs() }
 }
 
+#[cfg(windows)]
 pub(super) fn output_count() -> u32 {
     // SAFETY: `waveOutGetNumDevs` takes no arguments and is safe to call on Windows.
     unsafe { waveOutGetNumDevs() }
 }
 
+#[cfg(windows)]
 const WAVE_MAPPER: u32 = u32::MAX;
+#[cfg(windows)]
 const CALLBACK_EVENT: u32 = 0x0005_0000;
+#[cfg(windows)]
 const WHDR_DONE: u32 = 1;
+#[cfg(windows)]
 const BUFFERS: usize = 4;
+#[cfg(windows)]
 const HDR: u32 = std::mem::size_of::<WaveHdr>() as u32;
 
 /// Auto-reset Win32 event passed to `waveInOpen`/`waveOutOpen` (`CALLBACK_EVENT`),
 /// automatically closed on drop (always after `waveInClose`/`waveOutClose`).
+#[cfg(windows)]
 struct EventHandle(windows_sys::Win32::Foundation::HANDLE);
 
+#[cfg(windows)]
 impl EventHandle {
     fn new() -> Option<Self> {
         // SAFETY: Creates an unnamed auto-reset event with default security attributes.
@@ -194,6 +215,7 @@ impl EventHandle {
     }
 }
 
+#[cfg(windows)]
 impl Drop for EventHandle {
     fn drop(&mut self) {
         // SAFETY: `self.0` is a valid Win32 handle owned exclusively by `self` and closed once on drop.
@@ -204,6 +226,7 @@ impl Drop for EventHandle {
 }
 
 /// 16 kHz 16-bit PCM: mono for the microphone, stereo for the speakers.
+#[cfg(windows)]
 fn format(channels: u16) -> WaveFormatEx {
     WaveFormatEx {
         format_tag: 1, // WAVE_FORMAT_PCM
@@ -218,6 +241,7 @@ fn format(channels: u16) -> WaveFormatEx {
 
 static WANT_IN: AtomicBool = AtomicBool::new(false);
 static WANT_OUT: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
 static STARTED: std::sync::Once = std::sync::Once::new();
 /// Per (room, speaker) queues of 16 kHz stereo samples waiting to be played.
 static QUEUES: LazyLock<Mutex<HashMap<(String, PeerId), VecDeque<[i16; 2]>>>> =
@@ -240,6 +264,7 @@ pub(super) fn update() {
     endpoints::set_active(active);
     if active {
         endpoints::start();
+        #[cfg(windows)]
         STARTED.call_once(|| {
             std::thread::spawn(capture_loop);
             std::thread::spawn(playback_loop);
@@ -290,6 +315,7 @@ pub(super) fn has_queued_for_test(room: &str, peer: PeerId) -> bool {
 }
 
 /// One frame of everyone's voices, added together (interleaved stereo) into `dst`.
+#[cfg(windows)]
 fn mix_into(dst: &mut [i16; FRAME * 2]) {
     let mut acc = [0i32; FRAME * 2];
     let mut q = crate::sys::lock(&QUEUES);
@@ -310,12 +336,14 @@ fn mix_into(dst: &mut [i16; FRAME * 2]) {
     }
 }
 
+#[cfg(windows)]
 struct Buffers {
     hdrs: Box<[WaveHdr; BUFFERS]>,
     _data: Vec<Vec<i16>>,
 }
 
 /// Buffers of `samples` 16-bit samples each.
+#[cfg(windows)]
 fn buffers(samples: usize) -> Buffers {
     let mut data: Vec<Vec<i16>> = (0..BUFFERS).map(|_| vec![0i16; samples]).collect();
     let hdrs = Box::new(std::array::from_fn(|i| WaveHdr {
@@ -333,6 +361,7 @@ fn buffers(samples: usize) -> Buffers {
 
 /// Whether to try Windows' echo cancellation first (`PEERPARTY_VOICE_AEC=0` doesn't).
 /// Not under Wine, which has no Voice Capture DSP: waveIn from the start.
+#[cfg(windows)]
 fn aec_wanted() -> bool {
     if crate::sys::wine::is_wine() {
         log!(
@@ -346,6 +375,7 @@ fn aec_wanted() -> bool {
 
 /// The microphone through the Voice Capture DSP, while a room wants it and the
 /// devices stay `target`. False if the DSP couldn't start (waveIn takes over).
+#[cfg(windows)]
 fn capture_with_aec(gate: &mut Gate, target: &[Option<Endpoint>; 2]) -> bool {
     let Some(mic) = &target[0] else { return false };
     let Some(mut cap) = aec::Capture::open(&mic.id, target[1].as_ref().map(|e| e.id.as_str()))
@@ -389,6 +419,7 @@ fn capture_with_aec(gate: &mut Gate, target: &[Option<Endpoint>; 2]) -> bool {
 }
 
 /// Waits while a room wants the device and the targets stay as they are.
+#[cfg(windows)]
 fn wait_while_unchanged(want: &AtomicBool, target: &[Option<Endpoint>; 2]) {
     while want.load(Ordering::Relaxed) && targets() == *target {
         std::thread::sleep(Duration::from_millis(500));
@@ -397,6 +428,7 @@ fn wait_while_unchanged(want: &AtomicBool, target: &[Option<Endpoint>; 2]) {
 
 /// Whether the waveIn fallback loop should reopen to follow a mic change or retry AEC
 /// after a speaker/mic change.
+#[cfg(any(windows, test))]
 pub(super) fn should_reopen_wave_in(
     aec: bool,
     aec_failed_for: Option<&[Option<Endpoint>; 2]>,
@@ -406,6 +438,7 @@ pub(super) fn should_reopen_wave_in(
     now[0] != opened_for[0] || (aec && now[0].is_some() && aec_failed_for != Some(now))
 }
 
+#[cfg(windows)]
 fn capture_loop() {
     let mut gate = Gate { hold: 0 };
     let aec = aec_wanted();
@@ -550,6 +583,7 @@ fn capture_loop() {
     }
 }
 
+#[cfg(windows)]
 fn playback_loop() {
     loop {
         if !WANT_OUT.load(Ordering::Relaxed) {
