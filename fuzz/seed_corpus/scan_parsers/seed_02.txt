@@ -1,0 +1,4 @@
+<!-- comment --><Game><!-- <Executable Name="Ignored.exe" /> --><ExecutableList><Executable
+  xName="Decoy.exe"
+  Name="Bin/Helper.exe"
+  Id="Helper" /></ExecutableList></Game>
