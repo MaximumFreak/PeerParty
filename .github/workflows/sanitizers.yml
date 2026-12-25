@@ -59,15 +59,25 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" != "pull_request" ]; then
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git fetch --no-tags origin "$BASE_REF"
+            CHANGED="$(git diff --name-only "origin/${BASE_REF}...HEAD")"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            if [ -z "${BEFORE_SHA:-}" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+              echo "sanitizers=true" >> "$GITHUB_OUTPUT"
+              echo "coverage=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            CHANGED="$(git diff --name-only "${BEFORE_SHA}...${AFTER_SHA}")"
+          else
             echo "sanitizers=true" >> "$GITHUB_OUTPUT"
             echo "coverage=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          git fetch --no-tags origin "$BASE_REF"
-          CHANGED="$(git diff --name-only "origin/${BASE_REF}...HEAD")"
           echo "Changed files:"
           echo "$CHANGED"
           if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/hooks/hook_rt/|\.github/workflows/sanitizers\.yml$)' <<< "$CHANGED"; then
@@ -91,8 +101,17 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Cache pinned nightly toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/nightly-2026-12-01*
+          key: rustup-asan-${{ runner.os }}-nightly-2026-12-01
+
       - name: Install pinned nightly toolchain
-        run: rustup toolchain install nightly-2026-12-01 --profile minimal
+        run: |
+          if ! rustup toolchain list | grep -q '^nightly-2026-12-01'; then
+            rustup toolchain install nightly-2026-12-01 --profile minimal
+          fi
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -122,8 +141,17 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Cache pinned nightly toolchain (with rust-src)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/nightly-2026-12-01*
+          key: rustup-tsan-${{ runner.os }}-nightly-2026-12-01
+
       - name: Install pinned nightly toolchain with rust-src
-        run: rustup toolchain install nightly-2026-12-01 --component rust-src --profile minimal
+        run: |
+          if ! rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null | grep -q '^rust-src'; then
+            rustup toolchain install nightly-2026-12-01 --component rust-src --profile minimal
+          fi
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -157,9 +185,17 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Cache pinned nightly toolchain (with llvm-tools)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/nightly-2026-12-01*
+          key: rustup-cov-${{ runner.os }}-nightly-2026-12-01
+
       - name: Install pinned nightly toolchain with llvm-tools
         run: |
-          rustup toolchain install nightly-2026-12-01 --component llvm-tools-preview --profile minimal
+          if ! rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null | grep -q '^llvm-tools'; then
+            rustup toolchain install nightly-2026-12-01 --component llvm-tools-preview --profile minimal
+          fi
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2

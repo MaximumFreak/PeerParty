@@ -6,7 +6,7 @@ on:
   schedule:
     # Fallback sweep for PRs merged via GITHUB_TOKEN (which skips native
     # Closes #N issue closing).
-    - cron: "17 * * * *"
+    - cron: "17 */6 * * *"
   workflow_dispatch:
 
 jobs:
