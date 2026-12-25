@@ -104,6 +104,10 @@ impl CompanionInputState {
     }
 
     /// Applies a remote gamepad packet (XInput button bitmask + triggers + signed 16-bit sticks).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors MSG_INPUT_PAD wire fields"
+    )]
     pub fn apply_pad(
         &self,
         buttons: u32,
@@ -141,6 +145,10 @@ impl CompanionInputState {
     }
 
     /// Applies a remote mouse packet (either absolute pane pixel coords or relative deltas + buttons + wheel).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors MSG_INPUT_MOUSE wire fields"
+    )]
     pub fn apply_mouse(
         &self,
         is_relative: bool,

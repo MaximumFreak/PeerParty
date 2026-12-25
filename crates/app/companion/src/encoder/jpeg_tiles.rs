@@ -176,6 +176,10 @@ impl DirtyTileEncoder {
     }
 
     /// Encodes a rectangular tile `(x0, y0, tw, th)` into a self-contained Baseline 4:2:0 JPEG.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "explicit tile bounds and pixel format"
+    )]
     fn encode_tile_jpeg(
         &mut self,
         pixels: &[u8],
@@ -275,6 +279,10 @@ fn hash_tile(pixels: &[u8], stride: usize, x0: usize, y0: usize, tw: usize, th: 
     if h == 0 { 1 } else { h }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "MCU 4:2:0 sampler with output blocks"
+)]
 fn sample_mcu_420(
     pixels: &[u8],
     stride: usize,
