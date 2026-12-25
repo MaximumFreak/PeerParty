@@ -22,7 +22,7 @@ crate::sdk_shim::https_dns_service! {
     // read Windows' ROOT store at startup before the first SHiFT DNS lookup.
     reads_root_early: peerparty_hook_shift::wanted,
     redirect: peerparty_hook_shift::redirect,
-    upgrade: crate::sdk_shim::tls_ws_poll!(
+    upgrade: crate::sdk_shim::tls_ws!(
         peerparty_hook_shift::whisper::WS_READ_TIMEOUT,
         peerparty_hook_shift::whisper::serve_stream
     ),

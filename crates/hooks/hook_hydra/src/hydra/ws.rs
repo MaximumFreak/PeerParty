@@ -189,7 +189,7 @@ fn run_ws_loop<S: Read + Write>(
     mut stream: S,
     req: &Request,
     mut buf: Vec<u8>,
-    set_timeout: impl Fn(&mut S, Duration),
+    set_timeout: impl Fn(&S, Option<Duration>),
 ) {
     ensure_pump_started();
     let Some(resp) = handshake_response(req) else {
@@ -198,7 +198,7 @@ fn run_ws_loop<S: Read + Write>(
     if stream.write_all(&resp).is_err() {
         return;
     }
-    set_timeout(&mut stream, POLL);
+    set_timeout(&stream, Some(POLL));
 
     let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = mpsc::channel();
     let conn_id = next_conn_id();
@@ -317,7 +317,7 @@ pub fn serve_stream<S: Read + Write>(
     stream: S,
     req: &Request,
     pending: Vec<u8>,
-    set_timeout: impl Fn(&mut S, Duration),
+    set_timeout: impl Fn(&S, Option<Duration>),
 ) {
     run_ws_loop(stream, req, pending, set_timeout);
 }
@@ -325,6 +325,6 @@ pub fn serve_stream<S: Read + Write>(
 /// Upgrades a cleartext HTTP request to a Hydra Realtime WebSocket connection.
 pub fn serve_plain(conn: TcpStream, req: &Request, pending: Vec<u8>) {
     run_ws_loop(conn, req, pending, |s, d| {
-        let _ = s.set_read_timeout(Some(d));
+        let _ = s.set_read_timeout(d);
     });
 }

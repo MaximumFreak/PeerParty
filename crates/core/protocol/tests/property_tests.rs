@@ -633,3 +633,112 @@ fn frame_ring_math_and_state_invariants() {
         }
     }
 }
+
+#[test]
+fn transport_endpoint_and_backing_round_trip_and_panic_freedom() {
+    use peerparty_protocol::transport::{
+        IpcEndpoint, ShmBacking, ct_eq, host_pid, token_from_bytes, valid_token,
+    };
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    let seed = 0x51a0_0006_f00d_cafe;
+    let mut rng = Rng::new(seed);
+    for case in 0..CASES {
+        let tok_bytes_len = 16 + rng.range_usize(49); // 32..=128 hex chars
+        let raw_tok: Vec<u8> = (0..tok_bytes_len).map(|_| rng.next_u32() as u8).collect();
+        let token = token_from_bytes(&raw_tok);
+        assert!(valid_token(&token), "seed={seed:#x} case={case}");
+        assert!(ct_eq(token.as_bytes(), token.as_bytes()));
+
+        let port = (rng.next_u32() % 65535 + 1) as u16;
+        let addr = if rng.next_bool() {
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port)
+        } else {
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port)
+        };
+        let ep = IpcEndpoint::TcpToken { addr, token };
+        let env = ep.to_env_string();
+        assert_eq!(
+            IpcEndpoint::parse(&env).as_ref(),
+            Some(&ep),
+            "seed={seed:#x} case={case} env={env:?}"
+        );
+
+        let pid = (rng.next_u32() % 1_000_000) + 1;
+        let pipe = peerparty_protocol::transport::pipe_name(pid, &raw_tok[..8]);
+        assert_eq!(host_pid(&pipe), Some(pid), "seed={seed:#x} case={case}");
+        let pipe_ep = IpcEndpoint::WinPipe { name: pipe.clone() };
+        assert_eq!(
+            IpcEndpoint::parse(&pipe_ep.to_env_string()).as_ref(),
+            Some(&pipe_ep),
+            "seed={seed:#x} case={case}"
+        );
+
+        let backing = if rng.next_bool() {
+            ShmBacking::WinMapping {
+                name: peerparty_protocol::transport::frame_mapping_name(pid, &raw_tok[..8]),
+            }
+        } else {
+            ShmBacking::FileMmap {
+                path: format!("/run/user/1000/peerparty/f-{pid}-{}.bin", rng.next_u32()),
+            }
+        };
+        let back_env = backing.to_env_string();
+        assert_eq!(
+            ShmBacking::parse(&back_env).as_ref(),
+            Some(&backing),
+            "seed={seed:#x} case={case} back_env={back_env:?}"
+        );
+
+        // Arbitrary, truncated, and malformed strings must never panic.
+        let junk = rng.gen_unicode_str(160);
+        let _ = IpcEndpoint::parse(&junk);
+        let _ = ShmBacking::parse(&junk);
+        let _ = host_pid(&junk);
+        let _ = valid_token(&junk);
+        if !env.is_empty() {
+            let cut = rng.range_usize(env.len());
+            if let Some(prefix) = env.get(..cut) {
+                let _ = IpcEndpoint::parse(prefix);
+            }
+        }
+    }
+}
+
+#[test]
+fn ipc_notice_and_messages_never_panic_on_malformed_lines() {
+    let seed = 0x51a0_0007_beef_1234;
+    let mut rng = Rng::new(seed);
+    for case in 0..CASES {
+        let notice = rng.gen_notice();
+        let json = notice.to_json();
+        let decoded = Notice::from_json(&json);
+        assert_eq!(
+            decoded.code, notice.code,
+            "seed={seed:#x} case={case} json={json}"
+        );
+
+        // Truncated valid HookMsg/HostMsg lines never panic.
+        let hook_line = rng.gen_hook_msg().to_line();
+        if !hook_line.is_empty() {
+            let cut = rng.range_usize(hook_line.len());
+            if let Some(prefix) = hook_line.get(..cut) {
+                let _ = HookMsg::from_line(prefix);
+            }
+        }
+        let host_line = rng.gen_host_msg().to_line();
+        if !host_line.is_empty() {
+            let cut = rng.range_usize(host_line.len());
+            if let Some(prefix) = host_line.get(..cut) {
+                let _ = HostMsg::from_line(prefix);
+            }
+        }
+
+        // Arbitrary strings never panic.
+        let raw = rng.gen_unicode_str(120);
+        let _ = HookMsg::from_line(&raw);
+        let _ = HostMsg::from_line(&raw);
+        let _ = InviteBlock::from_json(&rng.gen_json(3));
+        let _ = Notice::from_json(&rng.gen_json(3));
+    }
+}

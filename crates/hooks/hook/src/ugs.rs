@@ -17,7 +17,7 @@ crate::sdk_shim::https_dns_service! {
     // UnityTls reads the ROOT store itself, maybe long before the first lookup.
     reads_root_early: peerparty_hook_ugs::wanted,
     redirect: peerparty_hook_ugs::redirect,
-    upgrade: crate::sdk_shim::tls_ws_poll!(
+    upgrade: crate::sdk_shim::tls_ws!(
         peerparty_hook_ugs::wire::POLL,
         peerparty_hook_ugs::wire::serve
     ),

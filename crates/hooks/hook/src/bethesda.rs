@@ -7,6 +7,6 @@ crate::sdk_shim::https_dns_service! {
     handle: handle,
     reads_root_early: wanted,
     redirect: redirect,
-    upgrade: crate::sdk_shim::tls_ws_timeout!(peerparty_hook_bethesda::ws::serve_stream),
+    upgrade: crate::sdk_shim::tls_ws!(peerparty_hook_bethesda::ws::serve_stream),
     plain_upgrade: peerparty_hook_bethesda::ws::serve_plain,
 }
