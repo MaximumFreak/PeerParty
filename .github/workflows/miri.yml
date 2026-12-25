@@ -86,3 +86,37 @@ jobs:
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_core --lib --
           wire::tests sha1::tests crypto::tests
+          mesh::tests::writer::writer_coalesces_queued_frames_and_preserves_order_and_boundaries
+          mesh::tests::writer::writer_respects_batch_cap_and_handles_oversized_frames_in_order
+          mesh::tests::writer::writer_reports_write_errors_and_accounts_for_pending
+          mesh::tests::lan_dial_timeouts_in_a_row_mark_a_peer_unreachable_until_one_connects
+          mesh::tests::datagrams_from_another_address_need_an_epoch
+          mesh::tests::seq_window_drops_duplicates_and_stale
+          mesh::tests::seq_window_wraps
+          mesh::tests::a_new_peer_epoch_starts_the_window_over
+          mesh::tests::a_datagram_from_another_port_on_this_pc_is_from_elsewhere
+          mesh::tests::unreliable_datagrams_parse_back
+          mesh::tests::frames_survive_short_writes
+          mesh::tests::an_oversized_frame_is_refused_unread
+          mesh::tests::caps_and_seq_bodies_round_trip
+          mesh::tests::stack_encoded_unreliable_chan_matches_wire_encoder
+          mesh::tests::waiting_and_dialing_guards_clean_up_on_unwind
+          lan::tests::inbox::inbox_drops_the_oldest_past_its_caps
+          lan::tests::inbox::a_strangers_share_of_the_inbox_is_bounded
+          lan::tests::inbox::inbox_reads_by_socket_and_channel_in_arrival_order
+          lan::tests::inbox::inbox_keeps_a_bounded_number_of_emptied_queues
+          lan::tests::inbox::channel_hold_is_bounded
+          lan::tests::inbox::spans_and_sizes_read_well
+          lan::tests::inbox::inbox_take_batch_single_queue_fast_path_and_multi_queue_order
+          lan::tests::inbox::chan_data_interns_socket_arc_across_packets
+          lan::tests::lobby_keys::only_the_lobbys_key_speaks_for_it
+          lan::tests::lobby_keys::lobby_secret_is_withheld_from_strangers_and_non_migrating_lobbies
+          lan::tests::lobby_keys::a_join_is_answered_under_the_lobbys_key
+          lan::tests::lobby_keys::a_join_by_id_takes_one_key_or_none
+          lan::tests::lobby_keys::unsigned_search_results_are_dropped
+          lan::tests::lobby_keys::voice_channels_are_told_apart_by_name
+          lan::tests::lobby_keys::companion_server_lobby_invite_accepted_only_when_companion_presence_attests_host_and_lobby
+          lan::tests::lobby_keys::greet_joins_only_send_targeted_secrets_to_the_lobby_owner
+          lan::tests::lobby_keys::duplicate_stranger_join_cleans_up_waiting_secret
+          lan::tests::lobby_keys::live_session_ignores_duplicate_initial_greeting_but_reconnects_on_restart_or_resume
+          lan::tests::lobby_keys::removed_while_joining_emits_join_done_instead_of_member_status

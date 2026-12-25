@@ -584,33 +584,13 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Build app (with non-test warning check)
-        shell: pwsh
-        env:
-          PEERPARTY_BUILD_CHANNEL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
-          PEERPARTY_NO_BUILD_SHA: ${{ github.event_name == 'pull_request' && '1' || '' }}
-          RUSTC_WRAPPER: sccache
-        run: |
-          $ErrorActionPreference = "Stop"
-          $workspace = (Get-Location).Path
-          $target = Join-Path $workspace "target"
-          $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-          $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-
-          $flags = @(
-            "--remap-path-prefix=$env:USERPROFILE=~",
-            "--remap-path-prefix=$cargoHome=~/.cargo",
-            "--remap-path-prefix=$rustupHome=~/.rustup",
-            "--remap-path-prefix=$target=target",
-            "--remap-path-prefix=$workspace=.",
-            "-Clink-arg=/PDBALTPATH:%_PDB%",
-            "-Ctarget-feature=+crt-static"
-          )
-          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
-          $env:PEERPARTY_HOOK_RUSTFLAGS = $env:CARGO_ENCODED_RUSTFLAGS
-          Remove-Item Env:PEERPARTY_HOOKS -ErrorAction SilentlyContinue
-
-          cargo rustc --profile testexe --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
-          if ($LASTEXITCODE -ne 0) { throw "cargo rustc --profile testexe failed" }
+        uses: ./.github/actions/build-win-app
+        with:
+          profile: testexe
+          channel: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
+          no-build-sha: ${{ github.event_name == 'pull_request' && '1' || '' }}
+          strict-warnings: "true"
+          use-sccache: "true"
 
       - name: Show sccache stats
         if: always()
@@ -804,52 +784,20 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Build Linux / SteamOS app and Vulkan capture layers (with non-test warning check)
-        shell: bash
-        env:
-          DEBIAN_FRONTEND: noninteractive
-          PEERPARTY_HOOKS: none
-          PEERPARTY_BUILD_CHANNEL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
-          PEERPARTY_NO_BUILD_SHA: ${{ github.event_name == 'pull_request' && '1' || '' }}
-          PEERPARTY_ICON_OUT: ${{ github.workspace }}/linux-out/peerparty.png
-          RUSTC_WRAPPER: sccache
-        run: |
-          set -euo pipefail
-          if ! grep -qx i686-unknown-linux-gnu < <(rustup target list --installed); then
-            rustup target add i686-unknown-linux-gnu
-          fi
-          if [ ! -e /usr/lib32/crti.o ] && [ ! -e /usr/include/i386-linux-gnu/gnu/stubs-32.h ]; then
-            apt-get update -qq -o Acquire::Retries=3
-            apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 gcc-multilib
-          fi
-          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
-          RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
-          export RUSTFLAGS="-C link-arg=-fuse-ld=lld --remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
-          cargo rustc --profile testexe --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
-          cargo build --locked --release -p peerparty_vk_layer
-          cargo build --locked --release --target i686-unknown-linux-gnu -p peerparty_vk_layer
-          mkdir -p linux-out/vk-layer
-          cp target/release/libpeerparty_vk_layer.so linux-out/vk-layer/libpeerparty_vk_layer.so
-          cp target/i686-unknown-linux-gnu/release/libpeerparty_vk_layer.so linux-out/vk-layer/libpeerparty_vk_layer32.so
+        uses: ./.github/actions/build-linux-app
+        with:
+          profile: testexe
+          channel: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
+          no-build-sha: ${{ github.event_name == 'pull_request' && '1' || '' }}
+          strict-warnings: "true"
+          use-sccache: "true"
+          icon-out: linux-out/peerparty.png
+          vk-layer-out-dir: linux-out/vk-layer
 
       - name: Show sccache stats
         if: always()
         shell: bash
         run: sccache --show-stats
-
-      - name: Verify Linux ELF binaries
-        run: |
-          python3 - << 'EOF'
-          import pathlib
-          elf = pathlib.Path("target/testexe/peerparty").read_bytes()[:5]
-          assert elf == b"\x7fELF\x02", f"Expected 64-bit ELF binary, got {elf!r}"
-          layer_elf = pathlib.Path("linux-out/vk-layer/libpeerparty_vk_layer.so").read_bytes()[:5]
-          assert layer_elf == b"\x7fELF\x02", f"Expected 64-bit ELF shared library, got {layer_elf!r}"
-          layer32_elf = pathlib.Path("linux-out/vk-layer/libpeerparty_vk_layer32.so").read_bytes()[:5]
-          assert layer32_elf == b"\x7fELF\x01", f"Expected 32-bit ELF shared library, got {layer32_elf!r}"
-          png = pathlib.Path("linux-out/peerparty.png").read_bytes()[:8]
-          assert png == b"\x89PNG\r\n\x1a\n", f"Expected PNG icon, got {png!r}"
-          print("Verified Linux ELF binary, 64-bit & 32-bit Vulkan capture layer .so, and PNG icon.")
-          EOF
 
       - name: Summarize Linux binary sizes
         run: |
