@@ -688,6 +688,19 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertIn("cargo-deny", data["error"])
         self.assertIn("cargo-machete", data["error"])
 
+    def test_strict_with_no_cargo_warns_to_stderr(self) -> None:
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        with (
+            contextlib.redirect_stdout(out_buf),
+            contextlib.redirect_stderr(err_buf),
+        ):
+            rc = verify.main(["--strict", "--no-cargo", "--dry-run", "--json"])
+        self.assertEqual(rc, 0)
+        self.assertIn("--strict has no effect with --no-cargo", err_buf.getvalue())
+        data = json.loads(out_buf.getvalue())
+        self.assertEqual([s["name"] for s in data["steps"]], ["hygiene", "tools-tests"])
+
     def test_build_plan_json_passes_message_format_json_to_cargo_steps(self) -> None:
         _, steps, _ = verify.build_plan(
             self.graph,

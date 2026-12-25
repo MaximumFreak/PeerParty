@@ -3,4 +3,10 @@
 # Enable locally with: just install-hooks (or git config core.hooksPath .githooks)
 set -eu
 
-exec python3 tools/verify.py --changed --no-cargo
+if command -v python3 >/dev/null 2>&1; then
+    PYTHON=python3
+else
+    PYTHON=python
+fi
+
+exec "$PYTHON" tools/verify.py --changed --no-cargo

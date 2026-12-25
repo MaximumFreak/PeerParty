@@ -147,7 +147,12 @@ def main(argv: list[str] | None = None) -> int:
         strict=args.strict,
         as_json=args.as_json,
     )
-    if args.strict and not args.no_cargo:
+    if args.strict and args.no_cargo:
+        print(
+            "WARN: --strict has no effect with --no-cargo (optional Cargo tool checks skipped)",
+            file=sys.stderr,
+        )
+    elif args.strict and not args.no_cargo:
         strict_errors = [w for w in warnings if "(--strict)" in w]
         if strict_errors:
             return _emit_error(

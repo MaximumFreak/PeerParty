@@ -262,7 +262,7 @@ class NewSdkTests(unittest.TestCase):
         )
         design_md = root / "docs" / "design.md"
         design_md.write_text(
-            "and other SDK layers (32 Tier 2b crates total in `crates/hooks/hook_*/`)\n",
+            "and other SDK layers (2 Tier 2b crates total in `crates/hooks/hook_*/`)\n",
             encoding="utf-8",
         )
 
@@ -377,9 +377,34 @@ class NewSdkTests(unittest.TestCase):
             # Re-running wire_workspace is a no-op.
             self.assertEqual(new_sdk.wire_workspace(root, "beta", "Beta SDK"), [])
             self.assertIn(
-                "33 Tier 2b crates total",
+                "3 Tier 2b crates total",
                 (root / "docs" / "design.md").read_text(encoding="utf-8"),
             )
+
+            # Even when Cargo.toml is already wired, a stale docs/design.md count is corrected.
+            design_path = root / "docs" / "design.md"
+            design_path.write_text(
+                "and other SDK layers (99 Tier 2b crates total in `crates/hooks/hook_*/`)\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                new_sdk.wire_workspace(root, "beta", "Beta SDK"),
+                ["docs/design.md"],
+            )
+            self.assertIn("3 Tier 2b crates total", design_path.read_text(encoding="utf-8"))
+
+    def test_wire_warns_to_stderr_when_anchor_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            hook_lib = root / "crates" / "hooks" / "hook" / "src" / "lib.rs"
+            hook_lib.parent.mkdir(parents=True)
+            hook_lib.write_text("// No anchor comment here\n", encoding="utf-8")
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                wired = new_sdk.wire_workspace(root, "gamma", "Gamma SDK")
+            self.assertEqual(wired, [])
+            self.assertIn("WARN: --wire skipped crates/hooks/hook/src/lib.rs", err_buf.getvalue())
+            self.assertIn("// The SDK layers.", err_buf.getvalue())
 
 
 if __name__ == "__main__":

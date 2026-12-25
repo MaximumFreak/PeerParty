@@ -22,7 +22,7 @@ verify-linux:
 verify-json *args:
     {{python}} tools/verify.py --json {{args}}
 
-# Scaffold a new BaaS hook crate (usage: just new-sdk my_sdk "My SDK" --wire)
+# Scaffold a new BaaS hook crate (usage: just new-sdk my_sdk "My SDK" --wire; supports --dry-run)
 new-sdk name display *args:
     {{python}} tools/new_sdk.py --name {{name}} --display "{{display}}" {{args}}
 

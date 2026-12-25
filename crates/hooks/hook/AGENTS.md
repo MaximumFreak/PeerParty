@@ -12,7 +12,7 @@ Injected DLL (`peerparty_hook.dll`, x64 and x86) wiring `hook_rt` and all extrac
 ## Invariants
 - See root `AGENTS.md` § Architecture & Hook Invariants.
 - **Anti-cheat stop:** Never weaken detection or termination when anti-cheat modules load.
-- **Adding a layer:** Scaffold new BaaS hook crates with `python3 tools/new_sdk.py --name <slug> --display "<Name>" --wire` (or `just new-sdk <slug> "<Name>"`; supports `--dry-run`) and keep `crates/core/protocol/src/catalog.rs`, `crates/core/protocol/src/env.rs`, `crates/hooks/hook/src/hub/mod.rs`, `crates/hooks/hook/src/watch/`, `crates/app/scan/src/compat.rs`, and `docs/design/front-ends/*.md` in sync.
+- **Adding a layer:** Scaffold new BaaS hook crates with `python3 tools/new_sdk.py --name <slug> --display "<Name>" --wire` (or `just new-sdk <slug> "<Name>" --wire`; supports `--dry-run`) and keep `crates/core/protocol/src/catalog.rs`, `crates/core/protocol/src/env.rs`, `crates/hooks/hook/src/hub/mod.rs`, `crates/hooks/hook/src/watch/`, `crates/app/scan/src/compat.rs`, and `docs/design/front-ends/*.md` in sync.
 
 ## Verification
 - `cargo clippy --locked --no-deps --lib -p peerparty_hook -- -D warnings -D dead_code -D unused_imports`

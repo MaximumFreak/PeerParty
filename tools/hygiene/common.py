@@ -19,7 +19,6 @@ ROOT_DOC_FILES = (
     "LEGAL.md",
     "SECURITY.md",
     "CONTRIBUTING.md",
-    "CLAUDE.md",
     "CHANGELOG.md",
     "THIRD-PARTY-NOTICES.md",
 )

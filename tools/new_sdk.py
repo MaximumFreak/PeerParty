@@ -475,11 +475,16 @@ Remaining domain-specific steps for `peerparty_hook_{slug}` ({display}):
 {numbered}"""
 
 
+def _warn_missing_anchor(rel: str, description: str) -> None:
+    print(f"WARN: --wire skipped {rel}: anchor not found ({description})", file=sys.stderr)
+
+
 def _insert_sorted_hook_member(text: str, member: str) -> str | None:
     if f'"{member}"' in text:
         return None
     m = re.search(r'(members\s*=\s*\[)([^\]]*)(\])', text)
     if not m:
+        _warn_missing_anchor("Cargo.toml", "members = [...]")
         return None
     items = re.findall(r'"([^"]+)"', m.group(2))
     hook_indices = [i for i, item in enumerate(items) if item.startswith("crates/hooks/hook_")]
@@ -506,6 +511,7 @@ def _insert_hook_cargo_dep(text: str, slug: str) -> str | None:
         i for i, line in enumerate(lines) if line.startswith("peerparty_hook_") and "=" in line
     ]
     if not hook_indices:
+        _warn_missing_anchor("crates/hooks/hook/Cargo.toml", "peerparty_hook_* dependency entries")
         return None
     insert_at = hook_indices[-1] + 1
     for i in hook_indices:
@@ -523,6 +529,7 @@ def _insert_hook_lib_mod(text: str, slug: str) -> str | None:
     lines = text.splitlines(keepends=True)
     marker = next((i for i, line in enumerate(lines) if line.strip() == "// The SDK layers."), None)
     if marker is None:
+        _warn_missing_anchor("crates/hooks/hook/src/lib.rs", "// The SDK layers.")
         return None
     sdk_indices: list[int] = []
     for i in range(marker + 1, len(lines)):
@@ -554,6 +561,7 @@ def _insert_env_mode_const(text: str, slug: str, display: str) -> str | None:
         if line.startswith("pub const MODE_") and "MODE_STEAMID" not in line and "MODE_PREFIX" not in line:
             insert_at = i + 1
     if insert_at is None:
+        _warn_missing_anchor("crates/core/protocol/src/env.rs", "pub const MODE_* constants")
         return None
     entry = f'/// Mode override for {display}.\npub const {const_name}: &str = "PEERPARTY_{const_name}";\n'
     lines.insert(insert_at, entry)
@@ -576,6 +584,11 @@ def _insert_catalog_entries(text: str, slug: str, display: str) -> str | None:
         if anchor in new_text:
             new_text = new_text.replace(anchor, sdk_block + anchor, 1)
             changed = True
+        else:
+            _warn_missing_anchor(
+                "crates/core/protocol/src/catalog.rs",
+                "// Whether the game gets a SteamID of its own",
+            )
     if f'service("{slug}",' not in new_text:
         layer_anchor = '    // The game\'s own SteamID for this PC'
         layer_block = (
@@ -587,6 +600,11 @@ def _insert_catalog_entries(text: str, slug: str, display: str) -> str | None:
         if layer_anchor in new_text:
             new_text = new_text.replace(layer_anchor, layer_block + layer_anchor, 1)
             changed = True
+        else:
+            _warn_missing_anchor(
+                "crates/core/protocol/src/catalog.rs",
+                "// The game's own SteamID for this PC",
+            )
     return new_text if changed else None
 
 
@@ -597,9 +615,11 @@ def _insert_agents_guide(text: str, slug: str) -> str | None:
         return None
     m = re.search(r"(?ms)^(- Tier 2b: )(.+?)(?=^- Tier 3:|\Z)", text)
     if not m:
+        _warn_missing_anchor("AGENTS.md", "- Tier 2b: ... - Tier 3:")
         return None
     guides = re.findall(r"`(crates/hooks/hook_[^/]+/AGENTS\.md)`", m.group(2))
     if not guides:
+        _warn_missing_anchor("AGENTS.md", "hook_*/AGENTS.md entries under - Tier 2b:")
         return None
     guides_sorted = sorted({*guides, entry})
     # Wrap at ~85 chars with 2-space continuation indent matching existing AGENTS.md style.
@@ -652,6 +672,7 @@ def _insert_env_vars_doc(text: str, slug: str, display: str) -> str | None:
             continue
         mode_rows.append((i, name))
     if not mode_rows:
+        _warn_missing_anchor("docs/env-vars.md", "| `MODE_*` | rows")
         return None
     # Insert at first row whose constant name sorts after `const_name`, else after the last one.
     insert_at = mode_rows[-1][0] + 1
@@ -687,15 +708,28 @@ def _update_architecture_map(root: pathlib.Path, *, dry_run: bool) -> bool:
     return True
 
 
-def _bump_design_tier2b_count(text: str) -> str | None:
-    """Increment `N Tier 2b crates total` in `docs/design.md`."""
-    updated, count = re.subn(
-        r"(\()(\d+)( Tier 2b crates total\b)",
-        lambda cm: f"{cm.group(1)}{int(cm.group(2)) + 1}{cm.group(3)}",
-        text,
-        count=1,
+def _count_tier2b_crates(cargo_toml_text: str) -> int | None:
+    """Count Tier 2b hook crates (`crates/hooks/hook_*`, excluding `hook_rt`) in `Cargo.toml`."""
+    m = re.search(r"members\s*=\s*\[([^\]]*)\]", cargo_toml_text)
+    if not m:
+        return None
+    items = re.findall(r'"([^"]+)"', m.group(1))
+    return sum(
+        1
+        for item in items
+        if item.startswith("crates/hooks/hook_") and item != "crates/hooks/hook_rt"
     )
-    return updated if count else None
+
+
+def _sync_design_tier2b_count(text: str, actual_count: int) -> str | None:
+    """Set `N Tier 2b crates total` in `docs/design.md` to `actual_count` if different."""
+    m = re.search(r"(\()(\d+)( Tier 2b crates total\b)", text)
+    if not m:
+        _warn_missing_anchor("docs/design.md", "(N Tier 2b crates total)")
+        return None
+    if int(m.group(2)) == actual_count:
+        return None
+    return text[: m.start()] + f"{m.group(1)}{actual_count}{m.group(3)}" + text[m.end() :]
 
 
 def wire_workspace(
@@ -732,11 +766,18 @@ def wire_workspace(
             if not dry_run:
                 path.write_text(updated, encoding="utf-8", newline="\n")
             wired.append(rel)
-    if "Cargo.toml" in wired:
-        design_path = root / "docs" / "design.md"
-        if design_path.is_file():
+    cargo_path = root / "Cargo.toml"
+    design_path = root / "docs" / "design.md"
+    if cargo_path.is_file() and design_path.is_file():
+        cargo_text = cargo_path.read_text(encoding="utf-8")
+        if dry_run:
+            projected = _insert_sorted_hook_member(cargo_text, member)
+            if projected is not None:
+                cargo_text = projected
+        actual_count = _count_tier2b_crates(cargo_text)
+        if actual_count is not None:
             orig = design_path.read_text(encoding="utf-8")
-            updated = _bump_design_tier2b_count(orig)
+            updated = _sync_design_tier2b_count(orig, actual_count)
             if updated is not None and updated != orig:
                 if not dry_run:
                     design_path.write_text(updated, encoding="utf-8", newline="\n")

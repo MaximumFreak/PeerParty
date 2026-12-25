@@ -1350,8 +1350,9 @@ class HygieneCheckTests(unittest.TestCase):
             long_fns = hc.scan_long_fns(p, rel="demo/src/lib.rs", max_lines=3)
             self.assertEqual(long_fns, {"demo/src/lib.rs::prod": 4})
 
-    def test_root_doc_files_includes_claude_changelog_and_notices(self) -> None:
-        self.assertIn("CLAUDE.md", hc.ROOT_DOC_FILES)
+    def test_root_doc_files_includes_agents_changelog_and_notices(self) -> None:
+        self.assertIn("AGENTS.md", hc.ROOT_DOC_FILES)
+        self.assertNotIn("CLAUDE.md", hc.ROOT_DOC_FILES)
         self.assertIn("CHANGELOG.md", hc.ROOT_DOC_FILES)
         self.assertIn("THIRD-PARTY-NOTICES.md", hc.ROOT_DOC_FILES)
 
