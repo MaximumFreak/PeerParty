@@ -169,18 +169,31 @@ fn room_code_parse_display_round_trip() {
             variant = variant.replace('-', "");
         }
         if rng.next_bool() {
-            variant = variant
-                .replace('0', if rng.next_bool() { "o" } else { "O" })
-                .replace('1', if rng.next_bool() { "l" } else { "I" });
+            let zero = if rng.next_bool() { "o" } else { "O" };
+            let one = if rng.next_bool() { "l" } else { "I" };
+            // Keep the optional PP1/LB1 prefix intact while injecting 0/1 typos into the body.
+            let split = if variant.len() >= 3
+                && (variant[..3].eq_ignore_ascii_case("PP1")
+                    || variant[..3].eq_ignore_ascii_case("LB1"))
+            {
+                3
+            } else {
+                0
+            };
+            let (prefix, body) = variant.split_at(split);
+            variant = format!("{prefix}{}", body.replace('0', zero).replace('1', one));
         }
         assert_eq!(
             RoomCode::parse(&variant).as_ref(),
             Some(&code),
             "seed={seed:#x} case={case} variant={variant:?}"
         );
-        assert!(
-            !format!("{code:?}").contains(&canonical[4..8]),
-            "seed={seed:#x} case={case} Debug leaked room secret"
+        // Debug must only ever expose the fingerprint (checking !contains(&canonical[4..8])
+        // flakes when 4 all-digit Crockford chars randomly appear inside the 8-hex fingerprint).
+        assert_eq!(
+            format!("{code:?}"),
+            format!("RoomCode({})", code.fingerprint()),
+            "seed={seed:#x} case={case} Debug must only show fingerprint"
         );
 
         // Panic-freedom on arbitrary invalid inputs.

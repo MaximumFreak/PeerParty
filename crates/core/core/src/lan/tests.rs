@@ -595,15 +595,22 @@ fn a_repeated_join_resends_state_to_requester() {
     guest.join(&created).expect("initial join");
 
     let is_ok = |ev: &Event| matches!(ev, Event::JoinDone { lobby, result: JoinResult::Ok } if *lobby == created.id);
-    let mut joined = false;
+    let is_host_join = |ev: &Event| {
+        matches!(ev, Event::MemberStatus { lobby, member, status: MemberStatus::Joined }
+            if *lobby == created.id && *member == guest.me())
+    };
+    let (mut joined, mut host_joined) = (false, false);
     let ok = wait_until(Duration::from_secs(10), || {
         host.tick();
         guest.tick();
-        let _ = host.poll();
+        host_joined |= host.poll().iter().any(is_host_join);
         joined |= guest.poll().iter().any(is_ok);
-        joined
+        joined && host_joined
     });
-    assert!(ok, "initial join timed out");
+    assert!(
+        ok,
+        "initial join timed out (joined={joined}, host_joined={host_joined})"
+    );
 
     // Drop the guest's local lobby state and re-join with an empty placeholder
     // (as if the initial JoinReply + Msg::State were lost).
@@ -614,14 +621,10 @@ fn a_repeated_join_resends_state_to_requester() {
     guest.join(&placeholder).expect("re-join");
 
     let (mut rejoined, mut host_dup_join) = (false, false);
-    let is_dup = |ev: &Event| {
-        matches!(ev, Event::MemberStatus { lobby, member, status: MemberStatus::Joined }
-            if *lobby == created.id && *member == guest.me())
-    };
     let got_state = wait_until(Duration::from_secs(10), || {
         host.tick();
         guest.tick();
-        host_dup_join |= host.poll().iter().any(is_dup);
+        host_dup_join |= host.poll().iter().any(is_host_join);
         rejoined |= guest.poll().iter().any(is_ok);
         rejoined
             && guest
