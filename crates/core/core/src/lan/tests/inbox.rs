@@ -452,3 +452,115 @@ fn loopback_channel_delivers_held_and_live_packets() {
         SendResult::Held
     );
 }
+
+fn assert_inbox_counters_match_queues(inbox: &Inbox) {
+    let mut expected_len = 0usize;
+    let mut expected_bytes = 0usize;
+    let mut expected_per_peer: HashMap<PeerId, (usize, usize)> = HashMap::new();
+    for (_, p) in inbox.queues.values().flatten() {
+        expected_len += 1;
+        expected_bytes += p.data.len();
+        let entry = expected_per_peer.entry(p.peer).or_default();
+        entry.0 += 1;
+        entry.1 += p.data.len();
+    }
+    assert_eq!(inbox.len, expected_len, "len mismatch");
+    assert_eq!(inbox.bytes, expected_bytes, "bytes mismatch");
+    assert_eq!(inbox.per_peer, expected_per_peer, "per_peer mismatch");
+    assert!(
+        inbox.per_peer.values().all(|(n, _)| *n > 0),
+        "zero-count entry left in per_peer"
+    );
+    assert!(
+        inbox.queues.values().all(|q| !q.is_empty()),
+        "empty queue left after retain"
+    );
+}
+
+#[test]
+fn inbox_retain_noop_and_full_drain() {
+    let mut inbox = Inbox::default();
+    let sockets: Vec<Arc<str>> = (0..4).map(|i| Arc::from(format!("sock:{i}"))).collect();
+    for i in 0..32usize {
+        inbox.push_quiet(Packet {
+            peer: PeerId([(i % 4) as u8; 16]),
+            socket: Arc::clone(&sockets[i % sockets.len()]),
+            channel: (i % 3) as u8,
+            data: vec![i as u8; (i % 17) + 1],
+            ordered: i % 2 == 0,
+        });
+    }
+    let before = (inbox.len, inbox.bytes, inbox.per_peer.clone());
+
+    // No-op retain preserves every packet and counter untouched.
+    inbox.retain(|_| true);
+    assert_eq!((inbox.len, inbox.bytes, inbox.per_peer.clone()), before);
+    assert_inbox_counters_match_queues(&inbox);
+
+    // Full drain empties queues, counters, and per_peer without underflow.
+    inbox.retain(|_| false);
+    assert_eq!((inbox.len, inbox.bytes), (0, 0));
+    assert!(inbox.per_peer.is_empty());
+    assert!(inbox.queues.is_empty());
+    assert_inbox_counters_match_queues(&inbox);
+}
+
+#[test]
+fn inbox_retain_large_session_and_dropped_connections() {
+    let mut inbox = Inbox::default();
+    let num_peers = 16usize;
+    let num_channels = 64usize;
+    let sockets: Vec<Arc<str>> = (0..16).map(|i| Arc::from(format!("s:{i}"))).collect();
+
+    // Populate 2,048 packets across 64 (channel, socket) queues and 16 peers.
+    for i in 0..2_048usize {
+        let ch = (i % 4) as u8;
+        let sock = Arc::clone(&sockets[(i / 4) % sockets.len()]);
+        inbox.push_quiet(Packet {
+            peer: PeerId([(i % num_peers) as u8; 16]),
+            socket: sock,
+            channel: ch,
+            data: vec![i as u8; (i % 64) + 8],
+            ordered: i % 3 != 0,
+        });
+    }
+    assert_eq!(inbox.queues.len(), num_channels);
+    assert_inbox_counters_match_queues(&inbox);
+
+    // Close individual channels repeatedly while packets remain active.
+    for drop_ch in 0..4u8 {
+        let drop_sock = format!("s:{drop_ch}");
+        inbox.retain(|p| !(p.channel == drop_ch && p.socket.as_ref() == drop_sock));
+        assert_inbox_counters_match_queues(&inbox);
+    }
+
+    // Disconnect half the peers mid-burst while the remaining peers stay active.
+    for p in 0..num_peers {
+        if p % 2 == 0 {
+            let dead = PeerId([p as u8; 16]);
+            inbox.retain(|pkt| pkt.peer != dead);
+            assert!(!inbox.per_peer.contains_key(&dead));
+            assert_inbox_counters_match_queues(&inbox);
+        }
+    }
+
+    // Mix new bursts with further disconnects and partial channel drops.
+    for i in 0..256usize {
+        let peer_id = ((i % (num_peers / 2)) * 2 + 1) as u8;
+        inbox.push_quiet(Packet {
+            peer: PeerId([peer_id; 16]),
+            socket: Arc::clone(&sockets[i % sockets.len()]),
+            channel: (i % 4) as u8,
+            data: vec![0xaa; 32],
+            ordered: false,
+        });
+    }
+    inbox.retain(|p| p.ordered);
+    assert_inbox_counters_match_queues(&inbox);
+
+    // Drain remaining packets completely.
+    inbox.retain(|_| false);
+    assert_eq!((inbox.len, inbox.bytes), (0, 0));
+    assert!(inbox.per_peer.is_empty());
+    assert!(inbox.queues.is_empty());
+}
