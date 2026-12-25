@@ -126,50 +126,109 @@ jobs:
         run: cargo +nightly-2026-12-01 clippy --manifest-path fuzz/Cargo.toml --locked --all-targets -- -D warnings
 
   fuzz:
-    name: Fuzz (${{ matrix.target }})
+    name: Fuzz (shard ${{ matrix.shard }}/4)
     needs: discover
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(needs.discover.outputs.targets) }}
+        shard: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Select targets for shard ${{ matrix.shard }}
+        id: shard
+        env:
+          ALL_TARGETS_JSON: ${{ needs.discover.outputs.targets }}
+          SHARD_INDEX: ${{ matrix.shard }}
+          SHARD_COUNT: 4
+        run: |
+          python3 - << 'EOF'
+          import json, os
+
+          all_targets = sorted(json.loads(os.environ["ALL_TARGETS_JSON"]))
+          shard_idx = int(os.environ["SHARD_INDEX"])
+          shard_count = int(os.environ["SHARD_COUNT"])
+          selected = [t for i, t in enumerate(all_targets) if i % shard_count == shard_idx]
+          print(f"Shard {shard_idx}/{shard_count} assigned {len(selected)} targets: {', '.join(selected)}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"targets={' '.join(selected)}\n")
+          EOF
+      - name: Cache nightly toolchain
+        id: nightly_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains
+          key: rustup-nightly-2026-12-01-${{ runner.os }}
       - name: Install nightly toolchain
+        if: steps.nightly_cache.outputs.cache-hit != 'true'
         run: rustup toolchain install nightly-2026-12-01 --profile minimal
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz -> target
-          key: fuzz-${{ matrix.target }}
-      - name: Cache fuzz corpus (${{ matrix.target }})
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          key: fuzz-shard-${{ matrix.shard }}-v1
+      - name: Restore fuzz corpus (shard ${{ matrix.shard }})
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: fuzz/corpus/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          path: fuzz/corpus
+          key: fuzz-corpus-shard-${{ matrix.shard }}-${{ github.run_id }}
           restore-keys: |
-            fuzz-corpus-${{ matrix.target }}-
+            fuzz-corpus-shard-${{ matrix.shard }}-
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-fuzz
-      - name: Replay committed seed corpus (${{ matrix.target }})
-        run: |
-          mkdir -p "fuzz/corpus/${{ matrix.target }}"
-          if [ -d "fuzz/seed_corpus/${{ matrix.target }}" ]; then
-            cp -n "fuzz/seed_corpus/${{ matrix.target }}"/* "fuzz/corpus/${{ matrix.target }}/" 2>/dev/null || true
-            cargo +nightly-2026-12-01 fuzz run "${{ matrix.target }}" "fuzz/seed_corpus/${{ matrix.target }}" --target x86_64-unknown-linux-gnu -- -runs=0
-          fi
-      - name: Run cargo-fuzz (${{ matrix.target }})
+      - name: Replay committed seed corpus (shard ${{ matrix.shard }})
         env:
+          SHARD_TARGETS: ${{ steps.shard.outputs.targets }}
+        run: |
+          set -euo pipefail
+          failed=()
+          for target in ${SHARD_TARGETS}; do
+            mkdir -p "fuzz/corpus/${target}"
+            if [ -d "fuzz/seed_corpus/${target}" ]; then
+              echo "::group::Seed replay ${target}"
+              cp -n "fuzz/seed_corpus/${target}"/* "fuzz/corpus/${target}/" 2>/dev/null || true
+              if ! cargo +nightly-2026-12-01 fuzz run "${target}" "fuzz/seed_corpus/${target}" --target x86_64-unknown-linux-gnu -- -runs=0; then
+                failed+=("${target}")
+              fi
+              echo "::endgroup::"
+            fi
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "Seed replay failed for: ${failed[*]}" >&2
+            exit 1
+          fi
+      - name: Run cargo-fuzz (shard ${{ matrix.shard }})
+        env:
+          SHARD_TARGETS: ${{ steps.shard.outputs.targets }}
           SECS: ${{ github.event_name == 'pull_request' && '10' || github.event.inputs.seconds_per_target || '60' }}
         run: |
-          mkdir -p "fuzz/corpus/${{ matrix.target }}"
-          cargo +nightly-2026-12-01 fuzz run "${{ matrix.target }}" --target x86_64-unknown-linux-gnu -- -max_total_time="${SECS}"
-      - name: Upload crash artifacts (${{ matrix.target }})
+          set -euo pipefail
+          failed=()
+          for target in ${SHARD_TARGETS}; do
+            mkdir -p "fuzz/corpus/${target}"
+            echo "::group::Fuzz ${target} (${SECS}s)"
+            if ! cargo +nightly-2026-12-01 fuzz run "${target}" --target x86_64-unknown-linux-gnu -- -max_total_time="${SECS}"; then
+              failed+=("${target}")
+            fi
+            echo "::endgroup::"
+          done
+          if [ "${#failed[@]}" -gt 0 ]; then
+            echo "Fuzzing failed for: ${failed[*]}" >&2
+            exit 1
+          fi
+      - name: Save fuzz corpus (shard ${{ matrix.shard }})
+        if: github.event_name == 'push' || github.event_name == 'schedule'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: fuzz/corpus
+          key: fuzz-corpus-shard-${{ matrix.shard }}-${{ github.run_id }}
+      - name: Upload crash artifacts (shard ${{ matrix.shard }})
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: fuzz-artifacts-${{ matrix.target }}
-          path: fuzz/artifacts/${{ matrix.target }}
+          name: fuzz-artifacts-shard-${{ matrix.shard }}
+          path: fuzz/artifacts
           retention-days: 14
           if-no-files-found: ignore
