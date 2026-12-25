@@ -6,7 +6,8 @@ use std::sync::atomic::Ordering;
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, RingHeader};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 
-use super::{STATE, enabled, pixels, wide};
+use super::state::STATE;
+use super::{enabled, pixels, wide};
 
 /// The session's ring block, frame event, and optional pace event, mapped and opened.
 pub(super) struct Link {
