@@ -50,7 +50,8 @@ fn parses_launch_flags_and_split_screen() {
             no_vram_budget: false,
             no_cpu_balance: false,
             audio_per_display: false,
-            audio_outputs: Vec::new()
+            audio_outputs: Vec::new(),
+            companion: false,
         })
     );
     let split = launch.split.as_ref().unwrap();
@@ -131,6 +132,7 @@ fn three_or_four_players_default_to_a_grid() {
         "--audio-per-display",
         "--audio-outputs",
         "auto,bluez_output.AA_BB",
+        "--companion",
         "game.exe",
     ]);
     assert_eq!(
@@ -140,9 +142,10 @@ fn three_or_four_players_default_to_a_grid() {
             perf.fps,
             perf.no_vram_budget,
             perf.no_cpu_balance,
-            perf.audio_per_display
+            perf.audio_per_display,
+            perf.companion,
         ),
-        (75, true, launch::FpsCap::Fixed(60), true, true, true)
+        (75, true, launch::FpsCap::Fixed(60), true, true, true, true)
     );
     assert_eq!(
         perf.audio_outputs,

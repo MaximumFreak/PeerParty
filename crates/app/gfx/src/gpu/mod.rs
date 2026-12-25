@@ -126,6 +126,21 @@ unsafe impl Send for SharedSurface {}
 unsafe impl Sync for SharedSurface {}
 
 impl SharedSurface {
+    /// Returns the duplicated shared D3D11 texture handles for all ring slots.
+    pub fn texture_handles(&self) -> &[HANDLE; SLOTS] {
+        &self.textures
+    }
+
+    /// Returns the duplicated `(content, release)` GPU fence handles.
+    pub fn fence_handles(&self) -> (HANDLE, HANDLE) {
+        (self.content, self.release)
+    }
+
+    /// Returns the CPU shared-memory pixel frames backing this surface, if in pixel mode.
+    pub fn pixel_frames(&self) -> Option<&super::ring::PixelFrames> {
+        self.pixels.as_ref()
+    }
+
     /// The handles of a `surface`, duplicated out of the copy's process `pid`.
     pub fn duplicate(m: &SurfaceMsg) -> Option<SharedSurface> {
         use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle};

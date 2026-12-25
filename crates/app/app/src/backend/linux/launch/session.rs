@@ -833,6 +833,7 @@ pub fn start_session(
         prewarmed_input,
         audio_per_display: split.audio_per_display,
         audio_outputs: split.audio_outputs.clone(),
+        companion: split.companion,
         backend: crate::ui::backend(),
     };
     host::run_session(launches, look, spawner, &t.exe, prefs, false);

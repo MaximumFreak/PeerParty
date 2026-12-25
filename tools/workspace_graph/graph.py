@@ -23,6 +23,7 @@ HOOK_ROOT_FILES = (
 # App/UI/host crates (not hooks, not shared core/protocol crates, not Linux-only).
 APP_MEMBERS = frozenset({
     "app",
+    "companion",
     "rt",
     "sys",
     "input",

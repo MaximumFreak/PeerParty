@@ -350,7 +350,8 @@ fn split_screen_layouts_by_name() {
             no_vram_budget: false,
             no_cpu_balance: false,
             audio_per_display: false,
-            audio_outputs: Vec::new()
+            audio_outputs: Vec::new(),
+            companion: false,
         }
     );
     assert_eq!(FpsCap::parse("0"), Some(FpsCap::Display));

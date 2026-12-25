@@ -83,6 +83,9 @@ pub struct GameOptions {
     /// Route each player's game audio to the display's linked audio output (`--audio-per-display`);
     /// `None` follows `Prefs::audio_per_display`.
     pub split_audio_per_display: Option<bool>,
+    /// Start a Companion Screen virtual Display 2 streaming server for this split-screen game (`--companion`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub split_companion: bool,
     /// Optional per-player audio output overrides (`"auto"`, `"default"`, or PipeWire sink name).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub split_audio_outputs: Vec<String>,
@@ -379,6 +382,7 @@ impl Default for GameOptions {
             split_input_names: HashMap::new(),
             split_monitor: 0,
             split_audio_per_display: None,
+            split_companion: false,
             split_audio_outputs: Vec::new(),
             compositor: String::new(),
             args: String::new(),

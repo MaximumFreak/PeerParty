@@ -67,6 +67,7 @@ pub(crate) use state::{
 pub mod backend;
 mod chrome;
 mod chrome_bars;
+mod companion_card;
 pub mod desktop;
 mod geometry;
 #[cfg(windows)]
@@ -95,9 +96,9 @@ pub use chrome::{paint_stage_bezel, paint_stage_placeholder_card, paint_stage_st
 pub use geometry::map_slot_to_stage;
 pub use geometry::{compute_stage_rect, compute_stage_rect_for_aspect};
 pub use types::{
-    LibraryPanelOutcome, PaneVisualState, ShellAction, ShellChromeView, ShellInputView,
-    ShellInviteRow, ShellMode, ShellPerfView, ShellPlayerRow, ShellPlayersView, ShellSessionView,
-    ShellTab, SnackTone, SwitchGameRequest, resolve_glyph_style,
+    LibraryPanelOutcome, PaneVisualState, ShellAction, ShellChromeView, ShellCompanionView,
+    ShellInputView, ShellInviteRow, ShellMode, ShellPerfView, ShellPlayerRow, ShellPlayersView,
+    ShellSessionView, ShellTab, SnackTone, SwitchGameRequest, resolve_glyph_style,
 };
 
 /// `Send`-safe Idle-mode [`ShellUi`] without a session [`LayoutStudio`] (which owns

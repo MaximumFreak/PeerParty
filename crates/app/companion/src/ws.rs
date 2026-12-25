@@ -1,0 +1,212 @@
+//! Minimal, hardened RFC 6455 WebSocket framing for Companion Screen streaming.
+//!
+//! Computes `Sec-WebSocket-Accept` with `peerparty_core::sha1`, enforces strict client
+//! masking and payload bounds, and sends unmasked server binary frames in a single write
+//! syscall (preventing TCP segment splits when paired with `TCP_NODELAY`).
+
+use std::io::{self, Read, Write};
+
+const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+/// RFC 6455 opcode: text frame.
+pub const OP_TEXT: u8 = 0x1;
+/// RFC 6455 opcode: binary frame.
+pub const OP_BINARY: u8 = 0x2;
+/// RFC 6455 opcode: connection close.
+pub const OP_CLOSE: u8 = 0x8;
+/// RFC 6455 opcode: ping.
+pub const OP_PING: u8 = 0x9;
+/// RFC 6455 opcode: pong.
+pub const OP_PONG: u8 = 0xA;
+
+/// A single decoded RFC 6455 WebSocket frame from a client.
+#[derive(Clone, Debug)]
+pub struct WsFrame {
+    /// RFC 6455 opcode (`OP_BINARY`, `OP_TEXT`, `OP_PING`, `OP_CLOSE`, ...).
+    pub opcode: u8,
+    /// Unmasked payload bytes.
+    pub payload: Vec<u8>,
+}
+
+/// Computes the RFC 6455 `Sec-WebSocket-Accept` header value for a client's `Sec-WebSocket-Key`.
+pub fn accept_key(client_key: &str) -> String {
+    let mut input = Vec::with_capacity(client_key.len() + WS_GUID.len());
+    input.extend_from_slice(client_key.trim().as_bytes());
+    input.extend_from_slice(WS_GUID);
+    let hash = peerparty_core::sha1::sha1(&input);
+    base64_encode(&hash)
+}
+
+/// Writes an unmasked server-to-client WebSocket frame in one contiguous write.
+pub fn write_frame<W: Write>(w: &mut W, opcode: u8, payload: &[u8]) -> io::Result<()> {
+    let len = payload.len();
+    let mut hdr = [0u8; 10];
+    hdr[0] = 0x80 | (opcode & 0x0F);
+    let hdr_len = if len <= 125 {
+        hdr[1] = len as u8;
+        2
+    } else if len <= u16::MAX as usize {
+        hdr[1] = 126;
+        hdr[2..4].copy_from_slice(&(len as u16).to_be_bytes());
+        4
+    } else {
+        hdr[1] = 127;
+        hdr[2..10].copy_from_slice(&(len as u64).to_be_bytes());
+        10
+    };
+    let mut buf = Vec::with_capacity(hdr_len + len);
+    buf.extend_from_slice(&hdr[..hdr_len]);
+    buf.extend_from_slice(payload);
+    w.write_all(&buf)
+}
+
+/// Reads and unmasks a single client-to-server WebSocket frame bounded by `max_payload`.
+/// Returns `Ok(None)` cleanly on `WouldBlock` / `TimedOut` so non-blocking loops can interleave
+/// video frame transmission with incoming input polling.
+pub fn read_frame<R: Read>(r: &mut R, max_payload: usize) -> io::Result<Option<WsFrame>> {
+    let mut head = [0u8; 2];
+    match read_first_byte(r, &mut head[0])? {
+        FirstByte::WouldBlock => return Ok(None),
+        FirstByte::Eof => {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "websocket closed",
+            ));
+        }
+        FirstByte::Got => {}
+    }
+    r.read_exact(&mut head[1..2])?;
+    let opcode = head[0] & 0x0F;
+    let masked = (head[1] & 0x80) != 0;
+    let len_code = head[1] & 0x7F;
+    let payload_len: usize = match len_code {
+        0..=125 => usize::from(len_code),
+        126 => {
+            let mut ext = [0u8; 2];
+            r.read_exact(&mut ext)?;
+            usize::from(u16::from_be_bytes(ext))
+        }
+        127 => {
+            let mut ext = [0u8; 8];
+            r.read_exact(&mut ext)?;
+            let raw = u64::from_be_bytes(ext);
+            usize::try_from(raw).unwrap_or(usize::MAX)
+        }
+        _ => unreachable!(),
+    };
+    if !masked {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "client websocket frame must be masked",
+        ));
+    }
+    if payload_len > max_payload {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "websocket frame exceeds limit",
+        ));
+    }
+    let mut mask = [0u8; 4];
+    r.read_exact(&mut mask)?;
+    let mut payload = vec![0u8; payload_len];
+    if payload_len > 0 {
+        r.read_exact(&mut payload)?;
+        for (i, b) in payload.iter_mut().enumerate() {
+            *b ^= mask[i & 3];
+        }
+    }
+    Ok(Some(WsFrame { opcode, payload }))
+}
+
+enum FirstByte {
+    Got,
+    WouldBlock,
+    Eof,
+}
+
+fn read_first_byte<R: Read>(r: &mut R, out: &mut u8) -> io::Result<FirstByte> {
+    let mut one = [0u8; 1];
+    loop {
+        match r.read(&mut one) {
+            Ok(0) => return Ok(FirstByte::Eof),
+            Ok(_) => {
+                *out = one[0];
+                return Ok(FirstByte::Got);
+            }
+            Err(e)
+                if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
+            {
+                return Ok(FirstByte::WouldBlock);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn rfc6455_accept_key_vector() {
+        assert_eq!(
+            accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
+            "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+        );
+    }
+
+    #[test]
+    fn reads_masked_client_frame_and_writes_server_frame() {
+        let mask = [0x37u8, 0xFA, 0x21, 0x3D];
+        let plain = b"Hello";
+        let mut wire = vec![0x82, 0x80 | (plain.len() as u8)];
+        wire.extend_from_slice(&mask);
+        for (i, &b) in plain.iter().enumerate() {
+            wire.push(b ^ mask[i & 3]);
+        }
+        let mut cur = Cursor::new(wire);
+        let f = read_frame(&mut cur, 1024)
+            .expect("read")
+            .expect("some frame");
+        assert_eq!(f.opcode, OP_BINARY);
+        assert_eq!(f.payload, plain);
+
+        let mut out = Vec::new();
+        write_frame(&mut out, OP_BINARY, b"world").expect("write");
+        assert_eq!(out, &[0x82, 0x05, b'w', b'o', b'r', b'l', b'd']);
+    }
+}

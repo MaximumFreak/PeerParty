@@ -306,6 +306,8 @@ pub struct SessionLook {
     pub audio_per_display: bool,
     /// Optional per-player audio output override tokens (Unix).
     pub audio_outputs: Vec<String>,
+    /// Start Companion Screen virtual Display 2 streaming automatically at session launch.
+    pub companion: bool,
     /// Injected backend for constructing/configuring `DesktopState` in `ShellUi`.
     pub backend: std::sync::Arc<dyn shell_ui::backend::AppBackend>,
 }
@@ -364,6 +366,14 @@ pub fn run_session(
         0
     });
     let mut host = SessionHost::new(copies, Some(compositor), exe, prefs, packaged, look.backend);
+    let want_companion = look.companion
+        || peerparty_protocol::env::env_bool(peerparty_protocol::env::COMPANION).unwrap_or(false);
+    if want_companion && total >= 2 {
+        let title = host.lifecycle.game_title.clone();
+        if let Err(err) = host.companion.start(host.compositor.as_mut(), &title, true) {
+            peerparty_rt::logging::shell_note(&format!("companion: {err}"));
+        }
+    }
     if let Some(pre) = look.prewarmed_input {
         host.input.hub = pre.input;
     }

@@ -1,0 +1,571 @@
+// PeerParty Companion Screen Main Client:
+// - Auto-pairs via URL hash `#t=<token>` (zero typing) or 6-char manual PIN
+// - Negotiates best hardware decode path: WebCodecs HEVC -> WebCodecs H.264 -> MSE fMP4 -> Adaptive Tiles
+// - Runs NTP-style 4-timestamp clock sync + VR-inspired glass-to-glass latency telemetry & graph
+// - Zero-queue frame pacing + instant PLI recovery + Wake Lock + dynamic viewport resize
+
+(async function () {
+  const stage = document.getElementById('stage');
+  const mseVideo = document.getElementById('mseVideo');
+  const pill = document.getElementById('pill');
+  const pillDot = document.getElementById('pillDot');
+  const pillText = document.getElementById('pillText');
+  const drawer = document.getElementById('drawer');
+  const overlay = document.getElementById('overlay');
+  const statusMsg = document.getElementById('statusMsg');
+  const pinBox = document.getElementById('pinBox');
+  const pinInput = document.getElementById('pinInput');
+  const capChips = document.getElementById('capChips');
+  const graphCanvas = document.getElementById('graph');
+  const gctx = graphCanvas.getContext('2d');
+
+  // Parse token from URL fragment (#t=...) or query (?t=...)
+  const hashParams = new URLSearchParams((location.hash || '').replace(/^#/, ''));
+  const queryParams = new URLSearchParams(location.search);
+  let authToken = hashParams.get('t') || queryParams.get('t') || sessionStorage.getItem('pp_tok') || '';
+  if (authToken) sessionStorage.setItem('pp_tok', authToken);
+
+  let renderer = await createBestRenderer(stage);
+  let sharpness = 0.55;
+  let fitMode = 'fit';
+  let qualityPreset = 'balanced';
+  let virtualW = 1280, virtualH = 720;
+  let ws = null;
+  let wakeLock = null;
+  let connected = false;
+  let httpsUrl = '';
+  let activeCodecLabel = 'Adaptive Tiles';
+  let encoderName = '';
+  let expectedSeq = 0;
+
+  // Offscreen compositing canvas for dirty-tile delta updates
+  const tileCanvas = document.createElement('canvas');
+  const tileCtx = tileCanvas.getContext('2d', { alpha: false, desynchronized: true });
+
+  // WebCodecs VideoDecoder state
+  let videoDecoder = null;
+  let decoderCodec = '';
+  let waitingForKey = true;
+
+  // MSE low-latency fMP4 state
+  let mediaSource = null;
+  let sourceBuffer = null;
+  const mseQueue = [];
+
+  // Glass-to-glass telemetry history for VR frame-time graph
+  const history = [];
+  let rttUs = 0, prevRttUs = 0, jitterUs = 0, encUs = 0, decUs = 0, renUs = 0;
+  let framesInSec = 0, lastFpsAt = performance.now(), curFps = 0;
+  let bytesInSec = 0, curRxKbps = 0, droppedInWindow = 0;
+  let pillHideTimer = null;
+
+  const isTouchDevice = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
+  const touchPad = document.getElementById('touchPad');
+
+  // Detect browser capabilities
+  async function probeCapabilities() {
+    const caps = {
+      webgpu: renderer?.name?.startsWith('WebGPU') || false,
+      webgl2: renderer?.name?.startsWith('WebGL2') || false,
+      webcodecs_h264: false,
+      webcodecs_hevc: false,
+      mse_h264: typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('video/mp4; codecs="avc1.4d002a"'),
+    };
+    if (typeof VideoDecoder !== 'undefined' && typeof VideoDecoder.isConfigSupported === 'function') {
+      try {
+        const h264 = await VideoDecoder.isConfigSupported({
+          codec: 'avc1.4d002a', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true,
+        });
+        caps.webcodecs_h264 = !!h264.supported;
+      } catch (_) {}
+      try {
+        const hevc = await VideoDecoder.isConfigSupported({
+          codec: 'hvc1.1.6.L120.90', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true,
+        });
+        caps.webcodecs_hevc = !!hevc.supported;
+      } catch (_) {}
+    }
+    return caps;
+  }
+
+  const caps = await probeCapabilities();
+  const addChip = (label, ok) => {
+    const s = document.createElement('span');
+    s.className = 'chip' + (ok ? ' ok' : '');
+    s.textContent = label;
+    capChips.appendChild(s);
+  };
+  addChip(renderer ? renderer.name : 'Canvas 2D', !!caps.webgpu || !!caps.webgl2);
+  addChip(caps.webcodecs_hevc ? 'WebCodecs HEVC' : caps.webcodecs_h264 ? 'WebCodecs H.264' : caps.mse_h264 ? 'MSE H.264' : 'Delta Tiles', caps.webcodecs_h264 || caps.webcodecs_hevc || caps.mse_h264);
+  addChip(window.isSecureContext ? 'Secure Context' : 'HTTP Mode', window.isSecureContext);
+
+  function resizeStage() {
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    stage.width = Math.max(2, Math.round(window.innerWidth * dpr));
+    stage.height = Math.max(2, Math.round(window.innerHeight * dpr));
+  }
+  resizeStage();
+
+  function sendBinary(bytes) {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(bytes);
+  }
+  function sendJson(tag, obj) {
+    const raw = new TextEncoder().encode(JSON.stringify(obj));
+    const buf = new Uint8Array(1 + raw.length);
+    buf[0] = tag; buf.set(raw, 1);
+    sendBinary(buf);
+  }
+  function sendPli() {
+    const b = new Uint8Array(5);
+    b[0] = 0x13;
+    new DataView(b.buffer).setUint32(1, expectedSeq, true);
+    sendBinary(b);
+  }
+
+  const input = new CompanionInput(stage, sendBinary, () => [virtualW, virtualH]);
+
+  function ensureWebCodecs(codecStr) {
+    if (videoDecoder && decoderCodec === codecStr && videoDecoder.state === 'configured') return;
+    if (videoDecoder) { try { videoDecoder.close(); } catch (_) {} }
+    decoderCodec = codecStr;
+    waitingForKey = true;
+    videoDecoder = new VideoDecoder({
+      output: (frame) => {
+        const t0 = performance.now();
+        virtualW = frame.displayWidth || frame.codedWidth || virtualW;
+        virtualH = frame.displayHeight || frame.codedHeight || virtualH;
+        renderer.draw(frame, virtualW, virtualH, sharpness, fitMode);
+        frame.close();
+        renUs = (performance.now() - t0) * 1000;
+        noteRenderedFrame();
+      },
+      error: () => {
+        waitingForKey = true;
+        sendPli();
+      },
+    });
+    videoDecoder.configure({
+      codec: codecStr,
+      optimizeForLatency: true,
+      hardwareAcceleration: 'prefer-hardware',
+    });
+  }
+
+  function feedMse(bytes, isInit) {
+    if (!mediaSource || isInit) {
+      if (mediaSource) { try { URL.revokeObjectURL(mseVideo.src); } catch (_) {} }
+      mseQueue.length = 0;
+      mediaSource = new MediaSource();
+      mseVideo.src = URL.createObjectURL(mediaSource);
+      mediaSource.addEventListener('sourceopen', () => {
+        try {
+          sourceBuffer = mediaSource.addSourceBuffer('video/mp4; codecs="avc1.4d002a"');
+          sourceBuffer.mode = 'segments';
+          sourceBuffer.addEventListener('updateend', flushMse);
+          flushMse();
+          mseVideo.play().catch(() => {});
+        } catch (_) {}
+      }, { once: true });
+    }
+    mseQueue.push(bytes);
+    flushMse();
+  }
+
+  function flushMse() {
+    if (!sourceBuffer || sourceBuffer.updating || mseQueue.length === 0) return;
+    try {
+      sourceBuffer.appendBuffer(mseQueue.shift());
+      if (mseVideo.buffered.length > 0) {
+        const end = mseVideo.buffered.end(mseVideo.buffered.length - 1);
+        if (end - mseVideo.currentTime > 0.06) mseVideo.currentTime = Math.max(0, end - 0.015);
+      }
+    } catch (_) {
+      mseQueue.length = 0;
+      sendPli();
+    }
+  }
+
+  // Decode adaptive dirty JPEG tiles into persistent canvas -> GPU CAS pass
+  let tileBusy = false;
+  async function handleTilePacket(u8, w, h) {
+    if (tileBusy) { droppedInWindow++; return; }
+    tileBusy = true;
+    const tDec = performance.now();
+    try {
+      if (tileCanvas.width !== w || tileCanvas.height !== h) {
+        tileCanvas.width = w; tileCanvas.height = h;
+      }
+      virtualW = w; virtualH = h;
+      const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+      const count = dv.getUint16(0, true);
+      let off = 2;
+      const jobs = [];
+      for (let i = 0; i < count && off + 12 <= u8.byteLength; i++) {
+        const tx = dv.getUint16(off, true);
+        const ty = dv.getUint16(off + 2, true);
+        const tw = dv.getUint16(off + 4, true);
+        const th = dv.getUint16(off + 6, true);
+        const len = dv.getUint32(off + 8, true);
+        off += 12;
+        if (off + len > u8.byteLength) break;
+        const slice = u8.subarray(off, off + len);
+        off += len;
+        jobs.push(createImageBitmap(new Blob([slice], { type: 'image/jpeg' })).then((bmp) => ({ tx, ty, tw, th, bmp })));
+      }
+      const decoded = await Promise.all(jobs);
+      decUs = (performance.now() - tDec) * 1000;
+      const tRen = performance.now();
+      for (const t of decoded) {
+        tileCtx.drawImage(t.bmp, t.tx, t.ty, t.tw, t.th);
+        t.bmp.close();
+      }
+      renderer.draw(tileCanvas, w, h, sharpness, fitMode);
+      renUs = (performance.now() - tRen) * 1000;
+      noteRenderedFrame();
+    } catch (_) {
+      droppedInWindow++;
+    } finally {
+      tileBusy = false;
+    }
+  }
+
+  function noteRenderedFrame() {
+    framesInSec++;
+    const now = performance.now();
+    if (now - lastFpsAt >= 500) {
+      const dt = (now - lastFpsAt) / 1000;
+      curFps = framesInSec / dt;
+      curRxKbps = Math.round((bytesInSec * 8) / (dt * 1000));
+      framesInSec = 0;
+      bytesInSec = 0;
+      lastFpsAt = now;
+      updateHud();
+    }
+    history.push({ enc: encUs / 1000, net: (rttUs * 0.5) / 1000, dec: decUs / 1000, ren: renUs / 1000 });
+    if (history.length > 78) history.shift();
+    if (drawer.classList.contains('open')) drawGraph();
+  }
+
+  function drawGraph() {
+    const w = graphCanvas.width, h = graphCanvas.height;
+    gctx.clearRect(0, 0, w, h);
+    const maxMs = 33.3;
+    const bw = w / 78;
+    // 16.6ms target line
+    const y16 = h - (16.6 / maxMs) * h;
+    gctx.strokeStyle = 'rgba(255,255,255,0.14)';
+    gctx.beginPath(); gctx.moveTo(0, y16); gctx.lineTo(w, y16); gctx.stroke();
+    for (let i = 0; i < history.length; i++) {
+      const s = history[i];
+      let y = h;
+      const drawSeg = (ms, col) => {
+        const sh = Math.min(y, (ms / maxMs) * h);
+        if (sh <= 0.2) return;
+        gctx.fillStyle = col;
+        gctx.fillRect(i * bw, y - sh, Math.max(1.5, bw - 1), sh);
+        y -= sh;
+      };
+      drawSeg(s.enc, '#6366f1');
+      drawSeg(s.net, '#38bdf8');
+      drawSeg(s.dec, '#34d399');
+      drawSeg(s.ren, '#f59e0b');
+    }
+  }
+
+  function updateHud() {
+    const totalMs = (encUs + rttUs * 0.5 + decUs + renUs) / 1000;
+    const mbps = (curRxKbps / 1000).toFixed(1);
+    pillText.textContent = `${totalMs.toFixed(1)} ms · ${Math.round(curFps)} fps · ${mbps} Mbps`;
+    document.getElementById('totalLatency').textContent = `${totalMs.toFixed(1)} ms total`;
+    document.getElementById('legEnc').textContent = `Enc ${(encUs / 1000).toFixed(1)}ms`;
+    document.getElementById('legNet').textContent = `Net ${(rttUs * 0.5 / 1000).toFixed(1)}ms`;
+    document.getElementById('legDec').textContent = `Dec ${(decUs / 1000).toFixed(1)}ms`;
+    document.getElementById('legRen').textContent = `Ren ${(renUs / 1000).toFixed(1)}ms`;
+    document.getElementById('pipelineInfo').textContent =
+      `${renderer?.name || '2D'} · ${activeCodecLabel} · ${virtualW}×${virtualH}${encoderName ? ' · ' + encoderName : ''}`;
+  }
+
+  function handleMessage(buf) {
+    const u8 = new Uint8Array(buf);
+    if (u8.byteLength < 1) return;
+    bytesInSec += u8.byteLength;
+    const tag = u8[0];
+    const dv = new DataView(buf);
+
+    if (tag === 0x06 && u8.byteLength >= 25) {
+      const sentUs = Number(dv.getBigUint64(1, true));
+      const nowUs = Math.round(performance.now() * 1000);
+      const sample = Math.max(200, nowUs - sentUs);
+      jitterUs = jitterUs === 0 ? 0 : jitterUs * 0.8 + Math.abs(sample - prevRttUs) * 0.2;
+      prevRttUs = sample;
+      rttUs = rttUs === 0 ? sample : rttUs * 0.75 + sample * 0.25;
+      return;
+    }
+    if (tag === 0x07 && u8.byteLength >= 7) {
+      input.playRumble(dv.getUint16(1, true), dv.getUint16(3, true), dv.getUint16(5, true));
+      return;
+    }
+    if (tag === 0x08) {
+      try {
+        const st = JSON.parse(new TextDecoder().decode(u8.subarray(1)));
+        if (st.game_title) document.getElementById('gameTitle').textContent = st.game_title;
+        if (st.codec) activeCodecLabel = st.codec;
+        if (st.encoder) encoderName = st.encoder;
+        if (typeof st.input_enabled === 'boolean') input.enabled = st.input_enabled;
+        if (st.https_url) {
+          httpsUrl = st.https_url;
+          document.getElementById('httpsBanner').style.display =
+            (!window.isSecureContext && httpsUrl) ? 'flex' : 'none';
+        }
+        overlay.classList.add('hidden');
+        pillDot.className = 'dot live';
+        connected = true;
+        schedulePillQuiet();
+        updateHud();
+      } catch (_) {}
+      return;
+    }
+
+    // Video packets: [tag:1][flags:1][seq:4][cap_us:8][enc_us:4][w:2][h:2][payload...]
+    if ((tag === 0x01 || tag === 0x02 || tag === 0x03 || tag === 0x04) && u8.byteLength >= 22) {
+      const flags = u8[1];
+      const seq = dv.getUint32(2, true);
+      encUs = dv.getUint32(14, true);
+      const w = dv.getUint16(18, true);
+      const h = dv.getUint16(20, true);
+      const payload = u8.subarray(22);
+      const isKey = (flags & 1) !== 0;
+      expectedSeq = seq;
+
+      if (tag === 0x03) {
+        handleTilePacket(payload, w, h);
+      } else if (tag === 0x04) {
+        feedMse(payload, (flags & 2) !== 0);
+      } else if (tag === 0x01 || tag === 0x02) {
+        const codecStr = tag === 0x02 ? 'hvc1.1.6.L120.90' : 'avc1.4d002a';
+        ensureWebCodecs(codecStr);
+        if (waitingForKey && !isKey) { sendPli(); return; }
+        if (videoDecoder.decodeQueueSize > 1 && !isKey) {
+          droppedInWindow++;
+          return;
+        }
+        waitingForKey = false;
+        const tDec = performance.now();
+        try {
+          videoDecoder.decode(new EncodedVideoChunk({
+            type: isKey ? 'key' : 'delta',
+            timestamp: seq * 16667,
+            data: payload,
+          }));
+          decUs = (performance.now() - tDec) * 1000;
+        } catch (_) {
+          waitingForKey = true;
+          sendPli();
+        }
+      }
+    }
+  }
+
+  function connect() {
+    if (!authToken) {
+      overlay.classList.remove('hidden');
+      pinBox.style.display = 'flex';
+      statusMsg.textContent = 'Enter the 6-character PIN shown in PeerParty (or scan the QR code).';
+      pillDot.className = 'dot';
+      pillText.textContent = 'Pairing Required';
+      return;
+    }
+    pinBox.style.display = 'none';
+    statusMsg.textContent = 'Handshaking with PeerParty host…';
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${proto}//${location.host}/ws`);
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      sendJson(0x10, {
+        token: authToken,
+        device: detectDeviceName(),
+        width: Math.round(window.innerWidth * dpr),
+        height: Math.round(window.innerHeight * dpr),
+        dpr,
+        refresh_hz: 60,
+        webcodecs_h264: caps.webcodecs_h264,
+        webcodecs_hevc: caps.webcodecs_hevc,
+        mse_h264: caps.mse_h264,
+        webgpu: caps.webgpu,
+        webgl2: caps.webgl2,
+        renderer: renderer?.name || 'Canvas 2D',
+        quality: qualityPreset,
+      });
+      requestWakeLock();
+    };
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) handleMessage(ev.data);
+    };
+    ws.onclose = (ev) => {
+      connected = false;
+      pillDot.className = 'dot err';
+      pillText.textContent = 'Reconnecting…';
+      if (ev.code === 4001) {
+        authToken = '';
+        sessionStorage.removeItem('pp_tok');
+        overlay.classList.remove('hidden');
+        pinBox.style.display = 'flex';
+        statusMsg.textContent = 'Invalid pairing PIN. Please check PeerParty and try again.';
+        return;
+      }
+      overlay.classList.remove('hidden');
+      statusMsg.textContent = 'Connection lost — reconnecting automatically…';
+      setTimeout(connect, 1200);
+    };
+  }
+
+  function detectDeviceName() {
+    const ua = navigator.userAgent || '';
+    if (/iPad/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)) return 'iPad';
+    if (/iPhone/i.test(ua)) return 'iPhone';
+    if (/Android/i.test(ua)) return 'Android';
+    if (/Macintosh/i.test(ua)) return 'Mac Browser';
+    if (/Windows/i.test(ua)) return 'Windows Browser';
+    if (/Linux/i.test(ua)) return 'Linux Browser';
+    return 'Companion Browser';
+  }
+
+  async function requestWakeLock() {
+    if (navigator.wakeLock?.request) {
+      try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
+    }
+  }
+
+  // MSE render pump + gamepad poll loop
+  function frameLoop(now) {
+    input.pollGamepad(now);
+    if (mediaSource && mseVideo.readyState >= 2 && !mseVideo.paused) {
+      const vw = mseVideo.videoWidth || virtualW;
+      const vh = mseVideo.videoHeight || virtualH;
+      if (vw > 0 && vh > 0) {
+        const t0 = performance.now();
+        virtualW = vw; virtualH = vh;
+        renderer.draw(mseVideo, vw, vh, sharpness, fitMode);
+        renUs = (performance.now() - t0) * 1000;
+      }
+    }
+    requestAnimationFrame(frameLoop);
+  }
+  requestAnimationFrame(frameLoop);
+
+  // Periodic NTP-style clock sync ping + VR ABR telemetry feedback (every 250 ms)
+  setInterval(() => {
+    if (!connected || !ws || ws.readyState !== WebSocket.OPEN) return;
+    const ping = new ArrayBuffer(9);
+    const pdv = new DataView(ping);
+    pdv.setUint8(0, 0x11);
+    pdv.setBigUint64(1, BigInt(Math.round(performance.now() * 1000)), true);
+    sendBinary(new Uint8Array(ping));
+
+    const tel = new ArrayBuffer(26);
+    const tdv = new DataView(tel);
+    tdv.setUint8(0, 0x12);
+    tdv.setUint32(1, Math.round(rttUs), true);
+    tdv.setUint32(5, Math.round(jitterUs), true);
+    tdv.setUint32(9, Math.round(decUs), true);
+    tdv.setUint32(13, Math.round(renUs), true);
+    tdv.setUint16(17, Math.round(curFps * 10), true);
+    tdv.setUint16(19, droppedInWindow, true);
+    tdv.setUint8(21, videoDecoder ? Math.min(255, videoDecoder.decodeQueueSize) : 0);
+    tdv.setUint32(22, curRxKbps, true);
+    droppedInWindow = 0;
+    sendBinary(new Uint8Array(tel));
+  }, 250);
+
+  // Dynamic resize / tablet orientation rotation
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    resizeStage();
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => {
+      if (!connected) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      sendJson(0x17, {
+        width: Math.round(window.innerWidth * dpr),
+        height: Math.round(window.innerHeight * dpr),
+        refresh_hz: 60,
+        quality: qualityPreset,
+      });
+    }, 220);
+  });
+
+  // UI interactions
+  function schedulePillQuiet() {
+    clearTimeout(pillHideTimer);
+    pill.classList.remove('quiet');
+    pillHideTimer = setTimeout(() => {
+      if (!drawer.classList.contains('open')) pill.classList.add('quiet');
+    }, 3500);
+  }
+  const toggleDrawer = () => {
+    drawer.classList.toggle('open');
+    pill.classList.toggle('open', drawer.classList.contains('open'));
+    if (drawer.classList.contains('open')) drawGraph();
+    else schedulePillQuiet();
+  };
+  pill.addEventListener('click', toggleDrawer);
+  document.getElementById('closeDrawerBtn').addEventListener('click', toggleDrawer);
+  window.addEventListener('keydown', (e) => { if (e.code === 'F9') toggleDrawer(); });
+
+  document.getElementById('casSlider').addEventListener('input', (e) => {
+    sharpness = Number(e.target.value) / 100;
+    document.getElementById('casVal').textContent = `${e.target.value}%`;
+  });
+  document.getElementById('presetSeg').addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    qualityPreset = btn.dataset.val;
+    document.querySelectorAll('#presetSeg button').forEach((b) => b.classList.toggle('active', b === btn));
+    if (connected) {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      sendJson(0x17, {
+        width: Math.round(window.innerWidth * dpr),
+        height: Math.round(window.innerHeight * dpr),
+        refresh_hz: 60,
+        quality: qualityPreset,
+      });
+    }
+  });
+  document.getElementById('fitSeg').addEventListener('click', (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    fitMode = btn.dataset.val;
+    document.querySelectorAll('#fitSeg button').forEach((b) => b.classList.toggle('active', b === btn));
+  });
+  document.getElementById('fsBtn').addEventListener('click', () => {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else document.documentElement.requestFullscreen?.().catch(() => {});
+  });
+  document.getElementById('touchBtn').addEventListener('click', () => {
+    touchPad.classList.toggle('visible');
+  });
+  document.getElementById('ptrLockBtn').addEventListener('click', () => {
+    if (stage.requestPointerLock) {
+      try { stage.requestPointerLock({ unadjustedMovement: true }); }
+      catch (_) { stage.requestPointerLock(); }
+    }
+  });
+  document.getElementById('pliBtn').addEventListener('click', () => sendPli());
+  document.getElementById('upgradeHttpsBtn').addEventListener('click', () => {
+    if (httpsUrl) location.href = httpsUrl;
+  });
+  document.getElementById('pinConnectBtn').addEventListener('click', () => {
+    const v = pinInput.value.trim().toUpperCase();
+    if (v.length >= 4) { authToken = v; connect(); }
+  });
+  pinInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') document.getElementById('pinConnectBtn').click();
+  });
+
+  if (isTouchDevice) {
+    // Keep touch pad off by default so players holding a host-paired controller get a clean full view;
+    // one tap on "Touch Pad" enables it immediately.
+  }
+  connect();
+})();

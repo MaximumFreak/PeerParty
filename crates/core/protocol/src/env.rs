@@ -401,6 +401,10 @@ pub const LIBRARY: &str = "PEERPARTY_LIBRARY";
 /// `1`: a split-screen session's window is made but never shown or put in front (the
 /// split-screen smoke test, tests/sdk/split_screen_test.py, which mustn't cover the screen).
 pub const SESSION_HIDDEN: &str = "PEERPARTY_SESSION_HIDDEN";
+/// `1` / `0`: enable or disable Companion Screen virtual display streaming for split-screen sessions.
+pub const COMPANION: &str = "PEERPARTY_COMPANION";
+/// Optional TCP port override for the Companion Screen HTTP/HTTPS + WebSocket streaming server.
+pub const COMPANION_PORT: &str = "PEERPARTY_COMPANION_PORT";
 
 // --- Build time (crates/app/app/build.rs, tools/) ----------------------------------------
 
