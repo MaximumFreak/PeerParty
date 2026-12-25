@@ -6,7 +6,7 @@ rust-version = "1.101.0"
 publish = false
 license = "MIT"
 
-[lints.rust]
+[lints.rust] # missing_docs omitted: fuzz targets are [[bin]] with doc = false.
 unsafe_op_in_unsafe_fn = "deny"
 unused_lifetimes = "deny"
 

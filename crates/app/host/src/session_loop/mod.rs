@@ -57,43 +57,59 @@ enum StepFastPath {
 const IDLE_EVENT_DRIVEN_WAIT_MS: u32 = 66;
 
 #[derive(Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "fast-path step classification flags"
-)]
-struct StepInputs {
+struct StepLifecycle {
     closing: bool,
     panes_stale: bool,
-    open: bool,
-    has_unblocked_kbm: bool,
-    kbm_others_changed: bool,
-    pad_changed: bool,
-    home_changed: bool,
-    hook_msg_changed: bool,
+}
+
+#[derive(Default)]
+struct StepTiming {
     due_elapsed: bool,
+    hook_msg_changed: bool,
+}
+
+#[derive(Default)]
+struct StepOverlay {
+    open: bool,
     open_input_pending: bool,
+    has_unblocked_kbm: bool,
+}
+
+#[derive(Default)]
+struct StepInputChanges {
+    kbm_others: bool,
+    pad: bool,
+    home: bool,
+}
+
+#[derive(Default)]
+struct StepInputs {
+    lifecycle: StepLifecycle,
+    timing: StepTiming,
+    overlay: StepOverlay,
+    input: StepInputChanges,
 }
 
 fn classify_step(s: StepInputs) -> StepFastPath {
-    if s.closing
-        || s.panes_stale
-        || s.home_changed
-        || s.hook_msg_changed
-        || s.kbm_others_changed
-        || s.due_elapsed
-        || s.open_input_pending
+    if s.lifecycle.closing
+        || s.lifecycle.panes_stale
+        || s.input.home
+        || s.timing.hook_msg_changed
+        || s.input.kbm_others
+        || s.timing.due_elapsed
+        || s.overlay.open_input_pending
     {
         return StepFastPath::FullTick;
     }
-    if s.open {
-        return if !s.pad_changed && s.has_unblocked_kbm {
+    if s.overlay.open {
+        return if !s.input.pad && s.overlay.has_unblocked_kbm {
             StepFastPath::KbmOnly
         } else {
             StepFastPath::FullTick
         };
     }
-    if s.pad_changed {
-        if s.has_unblocked_kbm {
+    if s.input.pad {
+        if s.overlay.has_unblocked_kbm {
             StepFastPath::PadAndKbm
         } else {
             StepFastPath::PadOnly
@@ -147,16 +163,24 @@ impl SessionHost {
         let ph = peerparty_input::pad::home_seq();
         let hm = pipe::hook_msg_seq();
         let fast = classify_step(StepInputs {
-            closing: self.lifecycle.close.is_closing(),
-            panes_stale: self.lifecycle.panes_stale,
-            open,
-            has_unblocked_kbm: self.has_unblocked_kbm_instance(),
-            kbm_others_changed: o != *others,
-            pad_changed: ps != *pad_seq,
-            home_changed: ph != *pad_home,
-            hook_msg_changed: hm != self.lifecycle.last_hook_msg_seq,
-            due_elapsed: Instant::now() >= *due,
-            open_input_pending: open && input::pending(),
+            lifecycle: StepLifecycle {
+                closing: self.lifecycle.close.is_closing(),
+                panes_stale: self.lifecycle.panes_stale,
+            },
+            timing: StepTiming {
+                due_elapsed: Instant::now() >= *due,
+                hook_msg_changed: hm != self.lifecycle.last_hook_msg_seq,
+            },
+            overlay: StepOverlay {
+                open,
+                open_input_pending: open && input::pending(),
+                has_unblocked_kbm: self.has_unblocked_kbm_instance(),
+            },
+            input: StepInputChanges {
+                kbm_others: o != *others,
+                pad: ps != *pad_seq,
+                home: ph != *pad_home,
+            },
         });
         match fast {
             StepFastPath::KbmOnly => {

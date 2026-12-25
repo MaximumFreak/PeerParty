@@ -60,6 +60,27 @@ pub(crate) fn check_gl_skip_swap(val: Option<&str>) -> bool {
     val.and_then(env::parse_bool) != Some(false)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SwapSkipFrame {
+    pub(crate) skip_enabled: bool,
+    pub(crate) captured_this_frame: bool,
+    pub(crate) vk_capture_active: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SwapSkipHost {
+    pub(crate) dmabuf_active: bool,
+    pub(crate) compositor_live: bool,
+    pub(crate) pace_active: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SwapSkipState {
+    pub(crate) size: (u32, u32),
+    pub(crate) last_real_swap_size: Option<(u32, u32)>,
+    pub(crate) skipped_since_real: u32,
+}
+
 /// Pure decision helper: whether the real `glXSwapBuffers` / `eglSwapBuffers` call can be
 /// skipped for this frame on Linux.
 ///
@@ -69,34 +90,24 @@ pub(crate) fn check_gl_skip_swap(val: Option<&str>) -> bool {
 /// the game spin uncapped), matching dimensions since the last real swap (forcing a real
 /// swap on the first frame and on resize so DRI3/Wayland reallocates the backbuffer), and
 /// fewer than `KEEPALIVE_SWAP_INTERVAL - 1` consecutive skipped swaps.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pure decision predicate keeping all frame-skip inputs explicit at call site"
-)]
 pub(crate) fn should_skip_real_swap(
-    skip_enabled: bool,
-    captured_this_frame: bool,
-    vk_capture_active: bool,
-    dmabuf_active: bool,
-    compositor_live: bool,
-    pace_active: bool,
-    size: (u32, u32),
-    last_real_swap_size: Option<(u32, u32)>,
-    skipped_since_real: u32,
+    frame: SwapSkipFrame,
+    host: SwapSkipHost,
+    state: SwapSkipState,
 ) -> bool {
-    if !skip_enabled
-        || !captured_this_frame
-        || vk_capture_active
-        || !dmabuf_active
-        || !compositor_live
-        || !pace_active
+    if !frame.skip_enabled
+        || !frame.captured_this_frame
+        || frame.vk_capture_active
+        || !host.dmabuf_active
+        || !host.compositor_live
+        || !host.pace_active
     {
         return false;
     }
-    if size.0 == 0 || size.1 == 0 || last_real_swap_size != Some(size) {
+    if state.size.0 == 0 || state.size.1 == 0 || state.last_real_swap_size != Some(state.size) {
         return false;
     }
-    skipped_since_real.saturating_add(1) < KEEPALIVE_SWAP_INTERVAL
+    state.skipped_since_real.saturating_add(1) < KEEPALIVE_SWAP_INTERVAL
 }
 
 /// Cached properties of the default framebuffer, queried once per drawable/surface.

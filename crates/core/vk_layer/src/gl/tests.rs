@@ -266,138 +266,119 @@ fn gl_skip_swap_env_defaults_on_and_respects_opt_out() {
 #[test]
 fn should_skip_real_swap_enforces_dmabuf_live_pacing_zink_resize_and_keepalive() {
     let dims = (1280, 720);
+    let ok_frame = SwapSkipFrame {
+        skip_enabled: true,
+        captured_this_frame: true,
+        vk_capture_active: false,
+    };
+    let ok_host = SwapSkipHost {
+        dmabuf_active: true,
+        compositor_live: true,
+        pace_active: true,
+    };
+    let ok_state = SwapSkipState {
+        size: dims,
+        last_real_swap_size: Some(dims),
+        skipped_since_real: 0,
+    };
     // Steady-state captured frame with active DMA-BUF, live compositor, and pacer -> skip.
-    assert!(should_skip_real_swap(
-        true,
-        true,
-        false,
-        true,
-        true,
-        true,
-        dims,
-        Some(dims),
-        0
-    ));
+    assert!(should_skip_real_swap(ok_frame, ok_host, ok_state));
     // Opt-out env var -> do not skip.
     assert!(!should_skip_real_swap(
-        false,
-        true,
-        false,
-        true,
-        true,
-        true,
-        dims,
-        Some(dims),
-        0
+        SwapSkipFrame {
+            skip_enabled: false,
+            ..ok_frame
+        },
+        ok_host,
+        ok_state,
     ));
     // Frame was not captured/published this swap -> do not skip.
     assert!(!should_skip_real_swap(
-        true,
-        false,
-        false,
-        true,
-        true,
-        true,
-        dims,
-        Some(dims),
-        0
+        SwapSkipFrame {
+            captured_this_frame: false,
+            ..ok_frame
+        },
+        ok_host,
+        ok_state,
     ));
     // Lower Vulkan layer (e.g. Zink) active -> do not skip.
     assert!(!should_skip_real_swap(
-        true,
-        true,
-        true,
-        true,
-        true,
-        true,
-        dims,
-        Some(dims),
-        0
+        SwapSkipFrame {
+            vk_capture_active: true,
+            ..ok_frame
+        },
+        ok_host,
+        ok_state,
     ));
     // Host DMA-BUF surface not active yet -> do not skip.
     assert!(!should_skip_real_swap(
-        true,
-        true,
-        false,
-        false,
-        true,
-        true,
-        dims,
-        Some(dims),
-        0
+        ok_frame,
+        SwapSkipHost {
+            dmabuf_active: false,
+            ..ok_host
+        },
+        ok_state,
     ));
     // Compositor not live -> do not skip.
     assert!(!should_skip_real_swap(
-        true,
-        true,
-        false,
-        true,
-        false,
-        true,
-        dims,
-        Some(dims),
-        0
+        ok_frame,
+        SwapSkipHost {
+            compositor_live: false,
+            ..ok_host
+        },
+        ok_state,
     ));
     // FramePacer not active -> do not skip (prevents VSync'd games from spinning uncapped).
     assert!(!should_skip_real_swap(
-        true,
-        true,
-        false,
-        true,
-        true,
-        false,
-        dims,
-        Some(dims),
-        0
+        ok_frame,
+        SwapSkipHost {
+            pace_active: false,
+            ..ok_host
+        },
+        ok_state,
     ));
     // First frame or resize -> force real swap so DRI3/Wayland reallocates backbuffer.
     assert!(!should_skip_real_swap(
-        true, true, false, true, true, true, dims, None, 0
+        ok_frame,
+        ok_host,
+        SwapSkipState {
+            last_real_swap_size: None,
+            ..ok_state
+        },
     ));
     assert!(!should_skip_real_swap(
-        true,
-        true,
-        false,
-        true,
-        true,
-        true,
-        (1920, 1080),
-        Some(dims),
-        0
+        ok_frame,
+        ok_host,
+        SwapSkipState {
+            size: (1920, 1080),
+            ..ok_state
+        },
     ));
     assert!(!should_skip_real_swap(
-        true,
-        true,
-        false,
-        true,
-        true,
-        true,
-        (0, 720),
-        Some((0, 720)),
-        0
+        ok_frame,
+        ok_host,
+        SwapSkipState {
+            size: (0, 720),
+            last_real_swap_size: Some((0, 720)),
+            ..ok_state
+        },
     ));
     // Periodic keepalive: allow skipping frames 1..59, force real swap on 60th.
     assert!(should_skip_real_swap(
-        true,
-        true,
-        false,
-        true,
-        true,
-        true,
-        dims,
-        Some(dims),
-        KEEPALIVE_SWAP_INTERVAL - 2
+        ok_frame,
+        ok_host,
+        SwapSkipState {
+            skipped_since_real: KEEPALIVE_SWAP_INTERVAL - 2,
+            ..ok_state
+        },
     ));
     assert!(!should_skip_real_swap(
-        true,
-        true,
-        false,
-        true,
-        true,
-        true,
-        dims,
-        Some(dims),
-        KEEPALIVE_SWAP_INTERVAL - 1
+        ok_frame,
+        ok_host,
+        SwapSkipState {
+            skipped_since_real: KEEPALIVE_SWAP_INTERVAL - 1,
+            ..ok_state
+        },
     ));
 }
 
@@ -459,15 +440,21 @@ fn on_drawable_change_invalidates_cached_fb_props_and_skip_state() {
     assert_eq!(skipped_since_real, 0);
     assert_eq!(fb_props, None);
     assert!(!should_skip_real_swap(
-        true,
-        true,
-        false,
-        true,
-        true,
-        true,
-        (1280, 720),
-        last_real_swap_size,
-        skipped_since_real,
+        SwapSkipFrame {
+            skip_enabled: true,
+            captured_this_frame: true,
+            vk_capture_active: false,
+        },
+        SwapSkipHost {
+            dmabuf_active: true,
+            compositor_live: true,
+            pace_active: true,
+        },
+        SwapSkipState {
+            size: (1280, 720),
+            last_real_swap_size,
+            skipped_since_real,
+        },
     ));
 }
 

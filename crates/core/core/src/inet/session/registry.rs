@@ -442,7 +442,18 @@ pub(in crate::inet) fn on_packet_relayed_into(
     let reg = SessionRegistry::new(sh);
     let mut cx = sh.cx_batched(tx);
     match d[2] {
-        T_INIT => handle_init_packet(sh, reg, from, d, now, relay_token, &mut cx, acts),
+        T_INIT => handle_init_packet(
+            InitPacketCtx {
+                sh,
+                reg,
+                from,
+                now,
+                relay_token,
+            },
+            d,
+            &mut cx,
+            acts,
+        ),
         T_COOKIE => handle_cookie_packet(reg, from, d, now, &mut cx),
         T_CONFIRM => handle_confirm_packet(sh, reg, from, d, now, &mut cx, acts),
         T_DATA => handle_data_packet(reg, from, d, now, &mut cx, acts),
@@ -450,20 +461,22 @@ pub(in crate::inet) fn on_packet_relayed_into(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal session dispatch passing borrowed packet context directly"
-)]
-fn handle_init_packet(
-    sh: &Arc<Shared>,
-    reg: SessionRegistry<'_>,
+struct InitPacketCtx<'a> {
+    sh: &'a Arc<Shared>,
+    reg: SessionRegistry<'a>,
     from: SocketAddr,
-    d: &mut [u8],
     now: Instant,
     relay_token: Option<[u8; 16]>,
-    cx: &mut Ctx<'_>,
-    acts: &mut ActBuf,
-) {
+}
+
+fn handle_init_packet(ctx: InitPacketCtx<'_>, d: &mut [u8], cx: &mut Ctx<'_>, acts: &mut ActBuf) {
+    let InitPacketCtx {
+        sh,
+        reg,
+        from,
+        now,
+        relay_token,
+    } = ctx;
     let Some(pkt) = parse_init(d, &cx.room_id, cx.init_key) else {
         return;
     };
@@ -619,13 +632,15 @@ fn handle_confirm_packet(
         let (ad, sealed) = d.split_at_mut(CONFIRM_AD);
         let peer_tag = redact::addr(from);
         match s.verify_confirm(
-            hdr.sender,
-            hdr.target,
-            ad,
-            sealed,
-            &peer_tag,
-            &cx.room_id,
-            cx.psk,
+            super::state_machine::ConfirmInput {
+                sender: hdr.sender,
+                target: hdr.target,
+                ad,
+                sealed,
+                tag: &peer_tag,
+                room_id: &cx.room_id,
+                psk: cx.psk,
+            },
             &policy,
         ) {
             ConfirmVerify::Ignore => return,
@@ -774,15 +789,7 @@ fn handle_confirm_packet(
             redact::RedactedAddr::new(from)
         ))),
     }
-    s.commit_confirm(
-        hdr.sender,
-        verified.derived,
-        verified.info,
-        verified.key,
-        verified.fp,
-        cx,
-        now,
-    );
+    s.commit_confirm(hdr.sender, verified, cx, now);
 }
 
 fn handle_data_packet(

@@ -8,6 +8,8 @@ use std::hash::{Hash, Hasher};
 mod ops;
 mod state;
 
+pub(in crate::lan) use state::IncomingChanData;
+
 /// A `(T, String)` map key looked up as `(T, &str)` (`by`): channels and inbox queues
 /// are found once a packet, and a lookup that built the `String` allocated each time.
 pub(super) trait StrKey<T> {

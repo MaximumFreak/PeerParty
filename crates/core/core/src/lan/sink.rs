@@ -358,11 +358,13 @@ impl Inner {
                 }
                 let (dropped, over) = (s.inbox.dropped, s.inbox.over_share);
                 if s.handle_chan_data_at(
-                    conn.peer,
-                    socket,
-                    item.channel,
-                    item.data,
-                    false,
+                    super::channel::IncomingChanData {
+                        from: conn.peer,
+                        socket,
+                        channel: item.channel,
+                        data: item.data,
+                        ordered: false,
+                    },
                     now,
                     false,
                 ) {

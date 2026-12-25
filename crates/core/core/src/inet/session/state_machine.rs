@@ -348,6 +348,17 @@ pub(super) enum InitOutcome {
     Handled,
 }
 
+/// Inbound `T_CONFIRM` packet fields passed into [`Session::verify_confirm`].
+pub(super) struct ConfirmInput<'a> {
+    pub(super) sender: [u8; 48],
+    pub(super) target: [u8; 48],
+    pub(super) ad: &'a [u8],
+    pub(super) sealed: &'a mut [u8],
+    pub(super) tag: &'a str,
+    pub(super) room_id: &'a [u8; 8],
+    pub(super) psk: &'a [u8; 32],
+}
+
 /// Static local identity/mode policy passed into [`Session::verify_confirm`].
 pub(super) struct ConfirmPolicy<'a> {
     pub(super) mode: Mode,

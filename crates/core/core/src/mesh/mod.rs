@@ -187,15 +187,19 @@ impl Mesh {
     /// Dials a peer at a port on this PC (e.g. a relayed connection's local end), as for a beacon.
     pub fn dial_local(&self, port: u16, id: PeerId) {
         dial(
-            Ipv4Addr::LOCALHOST.into(),
-            port,
-            id,
-            false,
-            &self.cfg,
-            &self.sink,
-            &self.dialing,
-            &self.data,
-            &self.upgrades,
+            DialTarget {
+                ip: Ipv4Addr::LOCALHOST.into(),
+                port,
+                id,
+                lan: false,
+            },
+            MeshHandles {
+                cfg: &self.cfg,
+                sink: &self.sink,
+                dialing: &self.dialing,
+                data: &self.data,
+                upgrades: &self.upgrades,
+            },
         );
     }
 
@@ -249,7 +253,17 @@ impl Mesh {
                 continue;
             }
             handle_datagram_into(
-                kind, peer, body, None, false, &conn, &self.data, &self.sink, &mut out,
+                datagram::IncomingDgram {
+                    kind,
+                    peer,
+                    body,
+                    from: None,
+                    elsewhere: false,
+                },
+                &conn,
+                &self.data,
+                &self.sink,
+                &mut out,
             );
         }
         if !out.is_empty() {
@@ -301,18 +315,15 @@ pub(crate) fn start(cfg: Config, sink: Arc<dyn Sink>) -> io::Result<Mesh> {
     spawn_udp_thread(&data, &sink, &stop)?;
     spawn_accept_thread(listener, &cfg, &sink, &stop, &data)?;
     start_guard.accept_started = true;
-    spawn_beacon_thread(
-        udp.try_clone()?,
-        port,
-        &cfg,
-        &stop,
-        &sink,
-        &dialing,
-        &data,
-        &upgrades,
-        &heard,
-    )?;
-    spawn_discovery_thread(udp, &cfg, &sink, &stop, &dialing, &data, &upgrades, &heard)?;
+    let handles = MeshHandles {
+        cfg: &cfg,
+        sink: &sink,
+        dialing: &dialing,
+        data: &data,
+        upgrades: &upgrades,
+    };
+    spawn_beacon_thread(udp.try_clone()?, port, &stop, &heard, handles)?;
+    spawn_discovery_thread(udp, &stop, &heard, handles)?;
 
     start_guard.disarmed = true;
     Ok(Mesh {
@@ -399,22 +410,31 @@ fn spawn_accept_thread(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "thread spawn helper forwarding shared Arc state handles"
-)]
+#[derive(Clone, Copy)]
+struct MeshHandles<'a> {
+    cfg: &'a Arc<Config>,
+    sink: &'a Arc<dyn Sink>,
+    dialing: &'a Dialing,
+    data: &'a Arc<UdpSocket>,
+    upgrades: &'a Arc<Upgrades>,
+}
+
+#[derive(Clone, Copy)]
+struct DialTarget {
+    ip: IpAddr,
+    port: u16,
+    id: PeerId,
+    lan: bool,
+}
+
 fn spawn_beacon_thread(
     udp: UdpSocket,
     port: u16,
-    cfg: &Arc<Config>,
     stop: &Arc<AtomicBool>,
-    sink: &Arc<dyn Sink>,
-    dialing: &Dialing,
-    data: &Arc<UdpSocket>,
-    upgrades: &Arc<Upgrades>,
     heard: &Heard,
+    mesh: MeshHandles<'_>,
 ) -> io::Result<()> {
-    let (cfg, stop) = (cfg.clone(), stop.clone());
+    let (cfg, stop) = (mesh.cfg.clone(), stop.clone());
     let beacon = Beacon {
         game: cfg.game.clone(),
         id: cfg.me,
@@ -422,10 +442,10 @@ fn spawn_beacon_thread(
     }
     .encode();
     let (sink, dialing, data, upgrades, heard) = (
-        sink.clone(),
-        dialing.clone(),
-        data.clone(),
-        upgrades.clone(),
+        mesh.sink.clone(),
+        mesh.dialing.clone(),
+        mesh.data.clone(),
+        mesh.upgrades.clone(),
         heard.clone(),
     );
     thread::Builder::new()
@@ -477,15 +497,19 @@ fn spawn_beacon_thread(
                     for &(id, tcp) in &others {
                         if wanted(id, &cfg, &sink, &upgrades) {
                             dial(
-                                Ipv4Addr::LOCALHOST.into(),
-                                tcp,
-                                id,
-                                true,
-                                &cfg,
-                                &sink,
-                                &dialing,
-                                &data,
-                                &upgrades,
+                                DialTarget {
+                                    ip: Ipv4Addr::LOCALHOST.into(),
+                                    port: tcp,
+                                    id,
+                                    lan: true,
+                                },
+                                MeshHandles {
+                                    cfg: &cfg,
+                                    sink: &sink,
+                                    dialing: &dialing,
+                                    data: &data,
+                                    upgrades: &upgrades,
+                                },
                             );
                         }
                     }
@@ -509,7 +533,21 @@ fn spawn_beacon_thread(
                             && !upgrades.backing_off(id)
                             && wanted(id, &cfg, &sink, &upgrades)
                         {
-                            dial(ip, tcp, id, true, &cfg, &sink, &dialing, &data, &upgrades);
+                            dial(
+                                DialTarget {
+                                    ip,
+                                    port: tcp,
+                                    id,
+                                    lan: true,
+                                },
+                                MeshHandles {
+                                    cfg: &cfg,
+                                    sink: &sink,
+                                    dialing: &dialing,
+                                    data: &data,
+                                    upgrades: &upgrades,
+                                },
+                            );
                         }
                     }
                 }
@@ -520,27 +558,19 @@ fn spawn_beacon_thread(
     Ok(())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "thread spawn helper forwarding shared Arc state handles"
-)]
 fn spawn_discovery_thread(
     udp: UdpSocket,
-    cfg: &Arc<Config>,
-    sink: &Arc<dyn Sink>,
     stop: &Arc<AtomicBool>,
-    dialing: &Dialing,
-    data: &Arc<UdpSocket>,
-    upgrades: &Arc<Upgrades>,
     heard: &Heard,
+    mesh: MeshHandles<'_>,
 ) -> io::Result<()> {
     let (cfg, sink, stop, dialing, data, upgrades, heard) = (
-        cfg.clone(),
-        sink.clone(),
+        mesh.cfg.clone(),
+        mesh.sink.clone(),
         stop.clone(),
-        dialing.clone(),
-        data.clone(),
-        upgrades.clone(),
+        mesh.dialing.clone(),
+        mesh.data.clone(),
+        mesh.upgrades.clone(),
         heard.clone(),
     );
     thread::Builder::new()
@@ -580,15 +610,19 @@ fn spawn_discovery_thread(
                     continue;
                 }
                 dial(
-                    from.ip(),
-                    b.port,
-                    b.id,
-                    true,
-                    &cfg,
-                    &sink,
-                    &dialing,
-                    &data,
-                    &upgrades,
+                    DialTarget {
+                        ip: from.ip(),
+                        port: b.port,
+                        id: b.id,
+                        lan: true,
+                    },
+                    MeshHandles {
+                        cfg: &cfg,
+                        sink: &sink,
+                        dialing: &dialing,
+                        data: &data,
+                        upgrades: &upgrades,
+                    },
                 );
             }
         })?;
@@ -646,34 +680,25 @@ type Dialing = Arc<Mutex<HashSet<(PeerId, SocketAddr)>>>;
 /// end: LAN discovery turned off meanwhile (a pass of the beacon thread that had already
 /// looked, a dial still connecting) drops it, so a link cut just after can't come back
 /// on the LAN in place of its tunnel.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal dial helper forwarding shared mesh state handles"
-)]
-fn dial(
-    ip: IpAddr,
-    port: u16,
-    id: PeerId,
-    lan: bool,
-    cfg: &Arc<Config>,
-    sink: &Arc<dyn Sink>,
-    dialing: &Dialing,
-    data: &Arc<UdpSocket>,
-    upgrades: &Arc<Upgrades>,
-) {
+fn dial(target: DialTarget, mesh: MeshHandles<'_>) {
+    let DialTarget { ip, port, id, lan } = target;
     let addr = SocketAddr::new(ip, port);
     {
-        let mut d = dialing.lock();
+        let mut d = mesh.dialing.lock();
         if d.len() >= 4096 || !d.insert((id, addr)) {
             return;
         }
     }
     let guard = DialingGuard {
-        dialing: dialing.clone(),
+        dialing: mesh.dialing.clone(),
         key: (id, addr),
     };
-    let (cfg_c, sink_c, data_c, upgrades_c) =
-        (cfg.clone(), sink.clone(), data.clone(), upgrades.clone());
+    let (cfg_c, sink_c, data_c, upgrades_c) = (
+        mesh.cfg.clone(),
+        mesh.sink.clone(),
+        mesh.data.clone(),
+        mesh.upgrades.clone(),
+    );
     if let Err(e) = thread::Builder::new()
         .name("peerparty-dial".into())
         .spawn(move || {
@@ -704,7 +729,7 @@ fn dial(
             }
         })
     {
-        sink.log(&format!(
+        mesh.sink.log(&format!(
             "lan dial {} spawn failed: {e}",
             crate::redact::RedactedLanAddr::new(addr)
         ));

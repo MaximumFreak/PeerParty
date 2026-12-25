@@ -323,22 +323,28 @@ fn handle_datagram_uses_borrowed_chan_data_fast_path() {
     });
     let sink: Arc<dyn Sink> = sink_impl.clone();
 
+    let send = |kind: u8, body: &[u8]| {
+        handle_datagram(
+            crate::mesh::datagram::IncomingDgram {
+                kind,
+                peer,
+                body,
+                from: None,
+                elsewhere: false,
+            },
+            &conn,
+            &data_sock,
+            &sink,
+        );
+    };
+
     let m1 = Msg::ChanData {
         socket: "unseq".into(),
         channel: 1,
         reliable: false,
         data: b"abc".to_vec(),
     };
-    handle_datagram(
-        DGRAM_MSG,
-        peer,
-        &m1.encode(),
-        None,
-        false,
-        &conn,
-        &data_sock,
-        &sink,
-    );
+    send(DGRAM_MSG, &m1.encode());
 
     let m2 = Msg::ChanData {
         socket: "seq".into(),
@@ -347,42 +353,13 @@ fn handle_datagram_uses_borrowed_chan_data_fast_path() {
         data: b"xyz".to_vec(),
     };
     let seq_b = seq_body(77, 1, &m2.encode());
-    handle_datagram(
-        DGRAM_SEQ, peer, &seq_b, None, false, &conn, &data_sock, &sink,
-    );
+    send(DGRAM_SEQ, &seq_b);
 
     // Non-ChanData and malformed bodies are dropped without invoking Sink.
-    handle_datagram(
-        DGRAM_MSG,
-        peer,
-        &Msg::Bye.encode(),
-        None,
-        false,
-        &conn,
-        &data_sock,
-        &sink,
-    );
-    handle_datagram(
-        DGRAM_MSG,
-        peer,
-        &[13, 0xff, 0xff, 0xff, 0xff],
-        None,
-        false,
-        &conn,
-        &data_sock,
-        &sink,
-    );
+    send(DGRAM_MSG, &Msg::Bye.encode());
+    send(DGRAM_MSG, &[13, 0xff, 0xff, 0xff, 0xff]);
     let non_chan_seq = seq_body(77, 2, &Msg::Ack { recv: 1 }.encode());
-    handle_datagram(
-        DGRAM_SEQ,
-        peer,
-        &non_chan_seq,
-        None,
-        false,
-        &conn,
-        &data_sock,
-        &sink,
-    );
+    send(DGRAM_SEQ, &non_chan_seq);
 
     assert_eq!(sink_impl.fallback_msgs.load(Ordering::Relaxed), 0);
     assert_eq!(

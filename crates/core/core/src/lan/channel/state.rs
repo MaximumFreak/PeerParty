@@ -2,6 +2,14 @@
 
 use super::*;
 
+pub(in crate::lan) struct IncomingChanData<'a> {
+    pub(in crate::lan) from: PeerId,
+    pub(in crate::lan) socket: &'a str,
+    pub(in crate::lan) channel: u8,
+    pub(in crate::lan) data: &'a [u8],
+    pub(in crate::lan) ordered: bool,
+}
+
 impl State {
     /// Every TRAFFIC_EVERY, a line for each peer whose channels carried anything since
     /// the last one or that has packets waiting unread: what went each way by socket,
@@ -293,20 +301,19 @@ impl State {
     /// Borrowed fast path for `Msg::ChanData`, avoiding `String`/`Vec<u8>` allocations
     /// when the channel isn't open or a public player's inbox share is full.
     /// Returns `true` when a packet was pushed to `self.inbox`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "borrowed fast path passing decoded channel frame fields directly"
-    )]
     pub(in crate::lan) fn handle_chan_data_at(
         &mut self,
-        from: PeerId,
-        socket: &str,
-        channel: u8,
-        data: &[u8],
-        ordered: bool,
+        msg: IncomingChanData<'_>,
         now: Instant,
         notify: bool,
     ) -> bool {
+        let IncomingChanData {
+            from,
+            socket,
+            channel,
+            data,
+            ordered,
+        } = msg;
         match self.chans.get_mut(by(&(from, socket))) {
             Some(c) if c.state == ChanState::Open => {
                 c.traffic.note_got_at(data.len(), now);
