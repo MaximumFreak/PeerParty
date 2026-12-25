@@ -3,7 +3,8 @@ use std::sync::atomic::AtomicU64;
 use windows_sys::Win32::Foundation::RECT;
 
 use super::dwm::ThumbnailProperties;
-use super::input::{is_session_chord_vk, pack, pressed, released, resolve_wheel_target, unpack};
+use super::input::{is_session_chord_vk, pressed, released, resolve_wheel_target};
+use super::state::{compositor_monitor, is_peer_compositor, pack, unpack};
 use super::*;
 
 #[test]

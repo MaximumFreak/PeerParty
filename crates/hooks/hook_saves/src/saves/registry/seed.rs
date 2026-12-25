@@ -2,7 +2,8 @@
 
 use peerparty_protocol::saves as layout;
 
-use super::{BUSY, HKCU, STATE, vfs};
+use super::super::vfs;
+use super::state::{BUSY, HKCU, STATE};
 use crate::log;
 
 /// A later player's game keys start with the engine's record of the build's screen

@@ -18,10 +18,7 @@
 //! is (`read_through`). A subkey of HKCU some other way (`HKEY_USERS\<sid>`,
 //! `RegOpenCurrentUser`) isn't followed.
 
-use peerparty_core::sync::traced::Mutex;
-use std::collections::HashSet;
-use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 
 use crate::sys::detour::DetourSlot;
 use crate::sys::win::LastErrorGuard;
@@ -32,61 +29,20 @@ use crate::log;
 use crate::sys::pe::Export;
 
 mod seed;
+mod state;
 use seed::read_through;
 pub use seed::seed_build_defaults;
 #[cfg(test)]
 use seed::seed_key;
+use state::{BUSY, HKCU, STATE};
 
 #[cfg(test)]
 mod tests;
 
-/// `HKEY_CURRENT_USER`, as a handle value (sign-extended, as Windows defines it).
-const HKCU: isize = 0x8000_0001u32 as i32 as isize;
 /// Access that writes: set value, create subkey (KEY_WRITE, KEY_ALL_ACCESS), delete.
 const WRITE_ACCESS: u32 = 0x2 | 0x4 | 0x1_0000 | 0x0200_0000 | 0x1000_0000 | 0x4000_0000;
 /// `ERROR_GEN_FAILURE`, returned if a detour fires before its trampoline is stored.
 const ERROR_GEN_FAILURE: i32 = 31;
-
-fn init_software() -> Mutex<HashSet<isize>> {
-    Mutex::new("saves.registry.software", HashSet::new())
-}
-
-fn init_told_passthrough() -> Mutex<HashSet<String>> {
-    Mutex::new("saves.registry.told", HashSet::new())
-}
-
-/// Process-global registry hook arming, `HKCU\Software` handle tracking, and log-once state.
-///
-/// # Lock ordering
-/// `software` and `told_passthrough` are independent leaf locks, never nested with each
-/// other or held across Win32 registry calls. `software_len` is a lock-free fast-path
-/// counter paired with `software`; `told` and `armed` are lock-free atomics. TLS `BUSY`
-/// guards re-entrancy on hooked registry APIs.
-struct RegistryState {
-    /// Handles the game holds to `HKCU\Software` itself: a key opened under one is a path
-    /// under `Software`.
-    software: LazyLock<Mutex<HashSet<isize>>>,
-    /// How many: none nearly always, and then every RegCloseKey and every open under some
-    /// other key passes without the lock.
-    software_len: std::sync::atomic::AtomicUsize,
-    told: AtomicBool,
-    armed: AtomicBool,
-    told_passthrough: LazyLock<Mutex<HashSet<String>>>,
-}
-
-impl RegistryState {
-    const fn new() -> Self {
-        Self {
-            software: LazyLock::new(init_software),
-            software_len: std::sync::atomic::AtomicUsize::new(0),
-            told: AtomicBool::new(false),
-            armed: AtomicBool::new(false),
-            told_passthrough: LazyLock::new(init_told_passthrough),
-        }
-    }
-}
-
-static STATE: RegistryState = RegistryState::new();
 
 /// `h` is a handle to `HKCU\Software` itself (`STATE.software`).
 fn follow(h: isize) {
@@ -108,10 +64,6 @@ fn unfollow(h: isize) {
 fn followed(h: isize) -> bool {
     STATE.software_len.load(Ordering::Acquire) != 0
         && super::lock_sdk(&STATE.software, "saves.registry.software").contains(&h)
-}
-
-thread_local! {
-    static BUSY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The key a call names (`key` and `sub`), as the player's own: (the key to call with,

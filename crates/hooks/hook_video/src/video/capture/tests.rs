@@ -21,7 +21,7 @@ use super::d3d12::{STATE_COMMON, barrier};
 use super::link::{open_link, open_ring, with_ring};
 use super::pace::{PACE, pace_timeout_ms};
 use super::ring::{TAKE_OVER_MS, slot_wait_info_in_ring};
-use super::state::FrameTimeWindow;
+use super::state::{FrameTimeWindow, typed};
 use super::*;
 
 fn warp() -> (ComPtr<ID3D11Device>, ComPtr<ID3D11DeviceContext>) {

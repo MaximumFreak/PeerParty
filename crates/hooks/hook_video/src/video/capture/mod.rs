@@ -50,41 +50,14 @@ pub(super) use ring::{
     slot_wait_info_for,
 };
 pub use ring::{has_free_slot, pick, publish};
-
-fn wide(s: &str) -> Vec<u16> {
-    peerparty_base::wide_str(s)
-}
-
-/// Which `HostMsg::Capture` the current setup is (part of every capture's "made for", so
-/// a set made before it is never kept).
-pub fn epoch() -> u64 {
-    STATE.atomics.epoch.load(Ordering::Acquire)
-}
-
-/// Whether the session wants the frames, and has said where they go.
-pub fn enabled() -> bool {
-    STATE.atomics.enabled.load(Ordering::Acquire)
-}
+#[cfg(test)]
+use state::wide;
+pub use state::{Kind, enabled, epoch, next_generation, pixels, typeless};
 
 /// Whether this copy is a session's whose frames will be wanted, from its start (its
 /// `InstanceSpec`): Vulkan's device and swap chains are made ready for it as they're made.
 pub fn wanted() -> bool {
     enabled() || crate::window::compositor_capture()
-}
-
-/// Whether the session wants the frames as pixels rather than shared textures.
-pub fn pixels() -> bool {
-    STATE.atomics.pixels.load(Ordering::Acquire)
-}
-
-/// The next generation number.
-pub fn next_generation() -> u32 {
-    STATE
-        .atomics
-        .generation
-        .fetch_add(1, Ordering::AcqRel)
-        .wrapping_add(1)
-        .max(1)
 }
 
 /// The session's `HostMsg::Capture`, for shared textures.
@@ -154,38 +127,4 @@ pub(crate) fn reset() {
     apply_link(None, false);
     cloak::CLOAK.reset();
     super::reset_higher_layer();
-}
-
-/// What a set of frames is: its size, `DXGI_FORMAT` and colour space.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Kind {
-    pub width: u32,
-    pub height: u32,
-    pub format: u32,
-    pub color_space: u32,
-}
-
-/// The typeless format of a back buffer's format family, so a copy works whichever view
-/// format (sRGB or not) the game gave its buffers; the compositor reads it as UNORM.
-pub fn typeless(format: u32) -> u32 {
-    match format {
-        27..=29 => 27,      // R8G8B8A8
-        87 | 90 | 91 => 90, // B8G8R8A8
-        88 | 92 | 93 => 92, // B8G8R8X8
-        23..=25 => 23,      // R10G10B10A2
-        9..=14 => 9,        // R16G16B16A16
-        f => f,
-    }
-}
-
-/// The typed format of a typeless one (for resolving multisampled buffers).
-fn typed(format: u32) -> u32 {
-    match format {
-        27 => 28,
-        90 => 87,
-        92 => 88,
-        23 => 24,
-        9 => 10,
-        f => f,
-    }
 }

@@ -7,8 +7,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use peerparty_display::win_dwm;
 
-use super::maintain::restore_dialog_focus;
-use super::{GAME_CHROME, HostWindow, Shown, is_peer_compositor, notify_active};
+use super::state::{
+    GAME_CHROME, HostWindow, Shown, client_size, is_peer_compositor, notify_active,
+    restore_dialog_focus,
+};
 use crate::compositor::{
     MonitorBounds, PaneFit, PaneRect, compute_fit_rotated_aspect, effective_source_size,
 };
@@ -64,10 +66,6 @@ pub(in super::super) fn pane_labels(
             Some((i, p, text))
         })
         .collect()
-}
-
-pub(super) fn client_size(hwnd: HWND) -> (u32, u32) {
-    win_dwm::client_size_opt(hwnd).unwrap_or((0, 0))
 }
 
 /// True if `candidate` sits above `anchor` in the Win32 Z-order.

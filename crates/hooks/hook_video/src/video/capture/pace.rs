@@ -10,8 +10,7 @@ pub(super) use peerparty_vk_proto::pace::pace_timeout_ms;
 use peerparty_vk_proto::pace::{AtomicPaceState, PaceConfig};
 use windows_sys::Win32::Foundation::HANDLE;
 
-use super::enabled;
-use super::state::{STATE, mono_us};
+use super::state::{STATE, enabled, mono_us};
 use crate::log;
 
 pub(super) static PACE: AtomicPaceState = AtomicPaceState::new();

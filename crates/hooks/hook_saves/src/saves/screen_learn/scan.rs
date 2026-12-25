@@ -1,24 +1,6 @@
 //! Text scanning, rule matching, and byte splicing helpers for `screen_learn`.
 
-use super::NEAR_LINES;
-
-/// Where a file keeps the game's resolution (keys lowercase).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Rule {
-    /// Width and height under keys of their own (`ScreenWidth=`, `ScreenHeight=`).
-    Pair(String, String),
-    /// Both in one value (`resolution = 1024 768`, `"Resolution": "1920x1080"`).
-    Joined(String),
-}
-
-impl Rule {
-    pub(super) fn describe(&self) -> String {
-        match self {
-            Rule::Pair(a, b) => format!("{a}/{b}"),
-            Rule::Joined(k) => k.clone(),
-        }
-    }
-}
+use super::state::{NEAR_LINES, Rule};
 
 pub(super) fn plausible_w(v: u32) -> bool {
     (320..=16384).contains(&v)

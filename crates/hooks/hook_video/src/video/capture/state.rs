@@ -199,6 +199,87 @@ impl CaptureState {
 
 pub(super) static STATE: CaptureState = CaptureState::new();
 
+pub(super) const GENERIC_ALL: u32 = 0x1000_0000;
+
+/// D3D11/D3D12 fences return `u64::MAX` from `GetCompletedValue()` when the device has
+/// been removed or reset (TDR).
+pub(super) fn is_fence_device_removed(completed: u64) -> bool {
+    completed == u64::MAX
+}
+
+pub(super) fn wide(s: &str) -> Vec<u16> {
+    peerparty_base::wide_str(s)
+}
+
+/// Which `HostMsg::Capture` the current setup is (part of every capture's "made for", so
+/// a set made before it is never kept).
+pub fn epoch() -> u64 {
+    STATE
+        .atomics
+        .epoch
+        .load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Whether the session wants the frames, and has said where they go.
+pub fn enabled() -> bool {
+    STATE
+        .atomics
+        .enabled
+        .load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Whether the session wants the frames as pixels rather than shared textures.
+pub fn pixels() -> bool {
+    STATE
+        .atomics
+        .pixels
+        .load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// The next generation number.
+pub fn next_generation() -> u32 {
+    STATE
+        .atomics
+        .generation
+        .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+        .wrapping_add(1)
+        .max(1)
+}
+
+/// What a set of frames is: its size, `DXGI_FORMAT` and colour space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Kind {
+    pub width: u32,
+    pub height: u32,
+    pub format: u32,
+    pub color_space: u32,
+}
+
+/// The typeless format of a back buffer's format family, so a copy works whichever view
+/// format (sRGB or not) the game gave its buffers; the compositor reads it as UNORM.
+pub fn typeless(format: u32) -> u32 {
+    match format {
+        27..=29 => 27,      // R8G8B8A8
+        87 | 90 | 91 => 90, // B8G8R8A8
+        88 | 92 | 93 => 92, // B8G8R8X8
+        23..=25 => 23,      // R10G10B10A2
+        9..=14 => 9,        // R16G16B16A16
+        f => f,
+    }
+}
+
+/// The typed format of a typeless one (for resolving multisampled buffers).
+pub(super) fn typed(format: u32) -> u32 {
+    match format {
+        27 => 28,
+        90 => 87,
+        92 => 88,
+        23 => 24,
+        9 => 10,
+        f => f,
+    }
+}
+
 pub(super) fn mono_us() -> u64 {
     STATE.start.elapsed().as_micros() as u64 + 1
 }

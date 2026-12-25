@@ -10,9 +10,8 @@ use super::super::d3d12::d3d12_com::{
     ID3D12CommandAllocator, ID3D12CommandQueue, ID3D12Device, ID3D12Fence,
     ID3D12GraphicsCommandList, ID3D12Resource, IDXGISwapChain3,
 };
-use super::d3d11::{GENERIC_ALL, is_fence_device_removed};
 use super::ring::{pick_ready, publish, report_replacing, retire};
-use super::{Kind, epoch, next_generation, typeless};
+use super::state::{GENERIC_ALL, Kind, epoch, is_fence_device_removed, next_generation, typeless};
 use crate::log;
 
 #[repr(C)]

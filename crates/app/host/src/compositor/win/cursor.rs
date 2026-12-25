@@ -1,6 +1,5 @@
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use peerparty_core::sync::Mutex;
 
@@ -9,50 +8,12 @@ use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use super::dwm::client_size;
-use super::input::{input_queue, pack};
-use super::{HostWindow, WindowData, in_dpi_of, on_frames};
-use crate::compositor::{HIDDEN, PaneRect};
-
-/// The focused game hid its cursor (`ShowCursor < 0`, `SetCursor(NULL)`, or
-/// recentering): hidden over the focused pane's drawn frames (other panes still get
-/// the normal arrow unless confined).
-pub(super) static HIDE_POINTER: AtomicBool = AtomicBool::new(false);
-/// The real mouse is currently confined (`ClipCursor`) to the focused pane.
-pub(super) static CONFINED_POINTER: AtomicBool = AtomicBool::new(false);
-/// The game itself hid the cursor (or the overlay owns it), so moving the mouse doesn't unhide it.
-pub(super) static FORCE_HIDE_POINTER: AtomicBool = AtomicBool::new(false);
-/// When the mouse last moved or clicked over any session window (`mono_ms`; 0: never).
-pub(super) static LAST_MOUSE_MS: AtomicU64 = AtomicU64::new(0);
-/// How long the mouse sits still before auto-hiding in controller/idle mode.
-pub(super) const IDLE_HIDE_MS: u64 = 1500;
-/// Moves left out as not moving, since the pointer last showed or hid.
-pub(super) static STILL_MOVES: AtomicU64 = AtomicU64::new(0);
-/// Idle/movement pointer visibility transition recorded since the last poll.
-#[repr(u8)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PointerChange {
-    None = 0,
-    Hid = 1,
-    Showed = 2,
-}
-
-impl PointerChange {
-    fn from_u8(v: u8) -> PointerChange {
-        match v {
-            1 => PointerChange::Hid,
-            2 => PointerChange::Showed,
-            _ => PointerChange::None,
-        }
-    }
-}
-
-/// The pointer hid or showed for the mouse sitting idle or moving, since the last look.
-static POINTER_CHANGED: AtomicU8 = AtomicU8::new(PointerChange::None as u8);
-
-pub(super) fn set_pointer_change(change: PointerChange) {
-    POINTER_CHANGED.store(change as u8, Ordering::Relaxed);
-}
+use super::state::{
+    CONFINED_POINTER, FORCE_HIDE_POINTER, HIDE_POINTER, HostWindow, IDLE_HIDE_MS, LAST_MOUSE_MS,
+    POINTER_CHANGED, PointerChange, STILL_MOVES, WindowData, client_size, in_dpi_of, input_queue,
+    mono_ms, pointer_over_focused, set_pointer_change,
+};
+use crate::compositor::HIDDEN;
 
 /// Native Win32 hardware cursor shape shown while the Unified Shell overlay is active.
 #[repr(u8)]
@@ -177,39 +138,6 @@ fn shown_cursor() -> HCURSOR {
 fn arrow_cursor() -> HCURSOR {
     // SAFETY: `IDC_ARROW` is a built-in system cursor loaded with a null module handle.
     unsafe { LoadCursorW(std::ptr::null_mut(), IDC_ARROW) }
-}
-
-/// Whether the real pointer is currently over `hwnd`'s focused pane frames (or confined).
-pub(super) fn pointer_over_focused(hwnd: HWND, wd: Option<&WindowData>) -> bool {
-    let Some(d) = wd else { return false };
-    let (x, y, w, h) = (
-        d.focused_dest[0].load(Ordering::Relaxed),
-        d.focused_dest[1].load(Ordering::Relaxed),
-        d.focused_dest[2].load(Ordering::Relaxed),
-        d.focused_dest[3].load(Ordering::Relaxed),
-    );
-    if w <= 0 || h <= 0 {
-        return false;
-    }
-    if CONFINED_POINTER.load(Ordering::Relaxed) {
-        return true;
-    }
-    let mut pt = POINT { x: 0, y: 0 };
-    // SAFETY: `&mut pt` is a valid writable `POINT` and `hwnd` is a live compositor window handle.
-    unsafe {
-        GetCursorPos(&mut pt);
-        ScreenToClient(hwnd, &mut pt);
-    }
-    on_frames(
-        PaneRect {
-            x,
-            y,
-            width: w as u32,
-            height: h as u32,
-        },
-        pt.x,
-        pt.y,
-    )
 }
 
 /// The cursor to show over `hwnd`'s client area right now: hidden for overlay/idle,
@@ -420,16 +348,6 @@ pub(super) fn set_test_game_cursor(handle: usize, from: u64, shape_gen: u32) {
     GAME_CURSOR.store(handle, Ordering::Release);
     GAME_CURSOR_FROM.store(from, Ordering::Release);
     GAME_CURSOR_GEN.store(shape_gen, Ordering::Release);
-}
-
-/// Whether a mouse move to client `(x, y)` moved it.
-pub(in super::super) fn moved(last: &AtomicU64, x: i32, y: i32) -> bool {
-    last.swap(pack(x, y), Ordering::Relaxed) != pack(x, y)
-}
-
-pub(super) fn mono_ms() -> u64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_millis() as u64 + 1
 }
 
 fn mouse_idle() -> bool {

@@ -1,5 +1,3 @@
-use peerparty_core::sync::Mutex;
-use std::sync::OnceLock;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -13,14 +11,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use super::cursor::{
-    HIDE_POINTER, LAST_MOUSE_MS, PointerChange, STILL_MOVES, desired_cursor_at, mono_ms, moved,
-    pointer_over_focused, set_pointer_change,
-};
-use super::dwm::client_size;
-use super::{
-    ForwardedInput, HostWindow, WindowData, compositor_monitor, in_dpi_of, is_peer_compositor,
-    on_frames, release_of, window_data,
+use super::cursor::desired_cursor_at;
+use super::state::{
+    ForwardedInput, HIDE_POINTER, Held, HostWindow, LAST_MOUSE_MS, PointerChange, STILL_MOVES,
+    WindowData, client_size, compositor_monitor, in_dpi_of, input_queue, is_peer_compositor,
+    mono_ms, moved, on_frames, pack, pointer_over_focused, release_of, set_pointer_change,
+    window_data,
 };
 use crate::compositor::map_point_to_source_uv_rotated;
 use crate::instance::InstanceConn;
@@ -33,14 +29,6 @@ pub(in super::super) struct ReleaseArgs<'a> {
     pub(in super::super) forward_kb: bool,
     pub(in super::super) forward_mouse: bool,
     pub(in super::super) instances: &'a [InstanceConn],
-}
-
-/// A key or mouse button down in a game window, until it's let go.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in super::super) enum Held {
-    Key(usize),
-    /// A mouse button, by the message that lets it go (and which X button).
-    Button(u32, u16),
 }
 
 /// The mouse button a message is about, by the message that lets it go.
@@ -95,11 +83,6 @@ pub(in super::super) fn released(ev: &ForwardedInput) -> Option<Held> {
     }
 }
 
-pub(super) fn input_queue() -> &'static Mutex<Vec<ForwardedInput>> {
-    static Q: OnceLock<Mutex<Vec<ForwardedInput>>> = OnceLock::new();
-    Q.get_or_init(|| Mutex::new(Vec::new()))
-}
-
 fn push_input(ev: ForwardedInput) {
     let mut q = input_queue().lock();
     if q.len() < 256 {
@@ -141,17 +124,6 @@ pub(in super::super) fn drain_input() -> Vec<ForwardedInput> {
         coalesced.push(ev);
     }
     coalesced
-}
-
-pub(super) const NO_CLICK: u64 = u64::MAX;
-
-/// A click's position packed into `CLICK`, and back.
-pub(in super::super) fn pack(x: i32, y: i32) -> u64 {
-    u64::from(x as u32) | u64::from(y as u32) << 32
-}
-
-pub(in super::super) fn unpack(v: u64) -> Option<(i32, i32)> {
-    (v != NO_CLICK).then_some((v as u32 as i32, (v >> 32) as u32 as i32))
 }
 
 pub(super) fn is_session_chord_vk(vk: usize) -> bool {
