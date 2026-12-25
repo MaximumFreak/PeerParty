@@ -139,6 +139,9 @@ jobs:
       - name: Run cargo-machete (unused dependencies)
         run: cargo machete
 
+      - name: Verify THIRD-PARTY-NOTICES.md freshness
+        run: python3 tools/check_notices.py
+
   win-core:
     name: Windows Tests (core)
     needs: changes
