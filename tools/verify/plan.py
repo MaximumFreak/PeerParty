@@ -100,15 +100,15 @@ def build_plan(
     strict: bool = False,
     as_json: bool = False,
     python_exe: str = sys.executable,
-    gate_by_paths: bool = False,
+    gate_by_paths: bool = True,
 ) -> tuple[dict[str, object], list[Step], list[str]]:
     """Build the ordered CI-parity verification step list without executing anything.
 
-    When ``gate_by_paths=True`` and ``run_all=False`` with a non-empty
+    When ``gate_by_paths=True`` (default) and ``run_all=False`` with a non-empty
     ``changed_files`` list, unrelated checks (``tools-tests``, ``rustfmt``,
     ``rustfmt-fuzz``, ``cargo-deny``, ``cargo-machete``) are skipped based on
-    normalized POSIX paths. Defaults to ``False`` to preserve existing
-    ``tools/test_verify.py`` expectations until that test file can be updated.
+    normalized POSIX paths. Pass ``run_all=True`` or ``gate_by_paths=False`` to
+    run all checks regardless of changed paths.
     """
     event_name = "push" if run_all else "pull_request"
     plan = wg.compute_ci_plan(
