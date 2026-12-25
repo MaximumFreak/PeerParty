@@ -14,15 +14,13 @@ license = "MIT"
 # without passing a long list of `-A`/`-D` flags on the command line.
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+unused_lifetimes = "deny"
+missing_docs = "deny"
 
 [workspace.lints.clippy]
-# FFI hook detours and egui rendering helpers routinely exceed 7 parameters.
-too_many_arguments = "allow"
 # Enforce explicit Src/Dst type annotations on all mem::transmute calls.
 missing_transmute_annotations = "deny"
-# FFI function-pointer tables, COM/Win32 callbacks, and UI/layout tuples.
-type_complexity = "allow"
-struct_excessive_bools = "warn"
+struct_excessive_bools = "deny"
 undocumented_unsafe_blocks = "deny"
 missing_safety_doc = "deny"
 allow_attributes = "deny"

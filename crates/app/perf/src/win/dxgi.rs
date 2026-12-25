@@ -61,7 +61,8 @@ pub(super) fn query_primary_adapter_desc() -> Option<((u32, i32), String, u32)> 
     // SAFETY: `IDXGIFactory1::EnumAdapters1` is vtable slot 12.
     let enum_adapters1: unsafe extern "system" fn(usize, u32, *mut usize) -> i32 =
         unsafe { std::mem::transmute(*vt_f.add(12)) };
-    let mut best: Option<(((u32, i32), String, u32), bool)> = None;
+    type BestAdapter = (((u32, i32), String, u32), bool);
+    let mut best: Option<BestAdapter> = None;
     for idx in 0..8u32 {
         let mut adapter = 0usize;
         // SAFETY: `factory` is live and `adapter` is a writable out-pointer.

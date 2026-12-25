@@ -76,6 +76,7 @@ impl InputRoutingState {
 
     /// Reads the controllers once for the tick, returning view-invalidation and newly
     /// seated controller toast payloads for the host to dispatch.
+    #[expect(clippy::too_many_arguments, reason = "controller polling step")]
     pub(super) fn poll_pads(
         &mut self,
         focus: usize,

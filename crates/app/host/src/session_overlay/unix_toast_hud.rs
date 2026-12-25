@@ -109,6 +109,7 @@ pub(in super::super) struct UnixToastHudRenderer {
 }
 
 impl UnixToastHudRenderer {
+    #[expect(clippy::too_many_arguments, reason = "unix toast/HUD monitor renderer")]
     pub(in super::super) fn render_monitor(
         &mut self,
         mon_w: u32,
@@ -242,6 +243,12 @@ impl UnixToastHudRenderer {
     }
 }
 
+pub(super) type UnixToastPane = (
+    usize,
+    peerparty_protocol::session::PaneRect,
+    Vec<(String, String)>,
+);
+
 /// Computes a stable cache key for a monitor's active Unix corner toasts, or `None` when
 /// no pane on that monitor has visible corner toasts to composite.
 #[cfg_attr(
@@ -252,11 +259,7 @@ pub(super) fn unix_monitor_toast_key(
     mon_w: u32,
     mon_h: u32,
     overlay_scale: f32,
-    panes: &[(
-        usize,
-        peerparty_protocol::session::PaneRect,
-        Vec<(String, String)>,
-    )],
+    panes: &[UnixToastPane],
 ) -> Option<u64> {
     unix_monitor_toast_key_with_hud(mon_w, mon_h, overlay_scale, panes, None, true)
 }
@@ -268,11 +271,7 @@ pub(crate) fn unix_monitor_toast_key_with_hud(
     mon_w: u32,
     mon_h: u32,
     overlay_scale: f32,
-    panes: &[(
-        usize,
-        peerparty_protocol::session::PaneRect,
-        Vec<(String, String)>,
-    )],
+    panes: &[UnixToastPane],
     hud_tag: Option<(u64, u8, u8)>,
     use_gpu_egui: bool,
 ) -> Option<u64> {

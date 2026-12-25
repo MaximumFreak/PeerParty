@@ -609,13 +609,15 @@ impl Default for SessionTiming {
     }
 }
 
+pub(super) type SessionConfigBits = (SessionTiming, Option<(Vec<u8>, usize)>);
+
 /// Parses `DeterministicSessionConfig` for Quantum 1.2.x, advancing `r` by its exact
 /// bit length and returning both the parsed timing parameters and the verbatim raw bits
 /// so `SimulationStart` can echo the config bit-for-bit.
 pub(super) fn read_session_config(
     r: &mut BitReader<'_>,
     protocol_version: &str,
-) -> Option<(SessionTiming, Option<(Vec<u8>, usize)>)> {
+) -> Option<SessionConfigBits> {
     let start_bit = r.bit_pos;
     let is_null = r.read_bool()?;
     if is_null {

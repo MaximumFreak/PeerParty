@@ -483,6 +483,10 @@ pub(crate) fn gpu_wake_raw(compositor: Option<&CompositorWindow>, i: usize) -> u
         .map_or(0usize, |w| w.raw())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "direct mouse routing target builder"
+)]
 pub(crate) fn make_direct_mouse_target(
     compositor: Option<&CompositorWindow>,
     i: usize,

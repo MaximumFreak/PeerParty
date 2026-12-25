@@ -203,6 +203,10 @@ impl Stream {
 }
 
 /// Keeps both streams going while ticking, until `done`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "integration test helper keeping paired LAN endpoints explicit"
+)]
 fn stream_until(
     a: &Lan,
     ea: &mut Vec<Event>,

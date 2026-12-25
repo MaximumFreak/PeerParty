@@ -206,7 +206,8 @@ impl Overlay {
         let painter = ctx.painter;
         let inner = ctx.inner;
         let tabs_y = inner.top() + if ctx.narrow { 50.0 } else { 58.0 };
-        let tab_metas: Vec<(&str, Option<(String, Color32)>, f32)> = tabs
+        type TabMeta<'a> = (&'a str, Option<(String, Color32)>, f32);
+        let tab_metas: Vec<TabMeta<'_>> = tabs
             .iter()
             .map(|page| {
                 let name = tab_name(page);

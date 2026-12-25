@@ -469,6 +469,10 @@ fn spawn_accept_thread(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "thread spawn helper forwarding shared Arc state handles"
+)]
 fn spawn_beacon_thread(
     udp: UdpSocket,
     port: u16,
@@ -586,6 +590,10 @@ fn spawn_beacon_thread(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "thread spawn helper forwarding shared Arc state handles"
+)]
 fn spawn_discovery_thread(
     udp: UdpSocket,
     cfg: &Arc<Config>,
@@ -708,6 +716,10 @@ type Dialing = Arc<Mutex<HashSet<(PeerId, SocketAddr)>>>;
 /// end: LAN discovery turned off meanwhile (a pass of the beacon thread that had already
 /// looked, a dial still connecting) drops it, so a link cut just after can't come back
 /// on the LAN in place of its tunnel.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal dial helper forwarding shared mesh state handles"
+)]
 fn dial(
     ip: IpAddr,
     port: u16,

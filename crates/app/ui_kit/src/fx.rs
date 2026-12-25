@@ -198,6 +198,10 @@ pub fn spotlight_shape(rect: Rect, r: f32, at: Pos2, reach: f32, color: Color32)
 
 /// A card's edge catching light from `at`: a hairline of `width`, `base` everywhere and
 /// up to `color` where it's nearest the light.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "card edge-lighting draw helper takes explicit geometry, light source, and colors"
+)]
 pub fn rim(
     p: &Painter,
     rect: Rect,

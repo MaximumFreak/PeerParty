@@ -207,6 +207,7 @@ pub fn profile_chips(
     chips
 }
 
+#[expect(clippy::too_many_arguments, reason = "guided input wizard state step")]
 pub(super) fn step_guided_wizard(
     stage: &mut InputStage,
     o: &mut GameOptions,

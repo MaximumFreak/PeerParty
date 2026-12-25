@@ -34,6 +34,8 @@ pub(super) fn encoding(format: u32, color_space: u32) -> Encoding {
     }
 }
 
+pub(super) type OverlayTexture = (u64, u64, u32, u32, [u64; 2], bool, Option<usize>);
+
 /// The overlay's texture and pipeline objects on one device.
 pub(super) struct Gfx {
     pub(super) phys: usize,
@@ -52,7 +54,7 @@ pub(super) struct Gfx {
     pub(super) passes: HashMap<(u32, u32, Encoding), (u64, u64)>,
     /// The texture: image, memory, size, its UNORM and sRGB views, whether it holds a
     /// frame (so is in SHADER_READ_ONLY), and which view the set points at.
-    pub(super) tex: Option<(u64, u64, u32, u32, [u64; 2], bool, Option<usize>)>,
+    pub(super) tex: Option<OverlayTexture>,
     /// The quad's vertices: buffer, memory, mapped pointer, the frame size they're for.
     pub(super) quad: Option<(u64, u64, *mut u8, (u32, u32))>,
     /// Host-visible staging buffers (one per command-ring slot so updating the overlay

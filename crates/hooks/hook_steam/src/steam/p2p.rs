@@ -88,6 +88,10 @@ fn init_ext_inbox() -> peerparty_core::sync::traced::Mutex<ExtInbox> {
     peerparty_core::sync::traced::Mutex::new("steam.p2p.ext_inbox", ExtInbox::default())
 }
 
+type UsedChannels = peerparty_core::sync::traced::Mutex<
+    std::collections::HashMap<(bool, u64), std::collections::HashSet<i32>>,
+>;
+
 struct P2pState {
     /// Game server hosts this client has sent to: their replies need no accepting, as on
     /// Steam, where the session the client opened carries both ways.
@@ -96,11 +100,7 @@ struct P2pState {
     >,
     /// The channels each side has used with each remote SteamID (client side false, game
     /// server side true): Steam ends a session when the last of them is closed.
-    used: std::sync::LazyLock<
-        peerparty_core::sync::traced::Mutex<
-            std::collections::HashMap<(bool, u64), std::collections::HashSet<i32>>,
-        >,
-    >,
+    used: std::sync::LazyLock<UsedChannels>,
     /// `(server_ip, server_port)` connections handled locally by `InitiateGameConnection` so
     /// `TerminateGameConnection` can finish as a clean no-op without hitting `steam_api`.
     game_conns: std::sync::LazyLock<

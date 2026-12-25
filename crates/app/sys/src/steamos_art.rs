@@ -221,6 +221,10 @@ fn measure_text(text: &str, height: f32, tracking: f32) -> f32 {
     total
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "software rasterizer helper taking geometry and style parameters directly"
+)]
 fn draw_text(
     buf: &mut [u8],
     w: u32,
@@ -400,6 +404,10 @@ fn draw_split_cards(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, scale: f32
 }
 
 /// Renders the PeerParty 3-node constellation, orbital rings, halos, and party sparks.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "software rasterizer helper taking geometry and opacity parameters directly"
+)]
 fn draw_emblem(
     buf: &mut [u8],
     w: u32,

@@ -243,8 +243,10 @@ static WANT_IN: AtomicBool = AtomicBool::new(false);
 static WANT_OUT: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
 static STARTED: std::sync::Once = std::sync::Once::new();
+type SpeakerQueues = Mutex<HashMap<(String, PeerId), VecDeque<[i16; 2]>>>;
+
 /// Per (room, speaker) queues of 16 kHz stereo samples waiting to be played.
-static QUEUES: LazyLock<Mutex<HashMap<(String, PeerId), VecDeque<[i16; 2]>>>> =
+static QUEUES: LazyLock<SpeakerQueues> =
     LazyLock::new(|| Mutex::new("voice.queues", Default::default()));
 /// At most this much audio waits per speaker (the rest is late and dropped).
 const MAX_QUEUE: usize = DEVICE_RATE as usize * 3 / 10;

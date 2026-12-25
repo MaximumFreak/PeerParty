@@ -5,6 +5,7 @@ use super::super::*;
 impl OverlayController {
     /// Renders or delays a single pane's corner notifications when not handled directly
     /// by the compositor's native toast layer.
+    #[expect(clippy::too_many_arguments, reason = "fallback toast framer")]
     pub(in super::super) fn frame_pane_toast_fallback(
         &mut self,
         i: usize,

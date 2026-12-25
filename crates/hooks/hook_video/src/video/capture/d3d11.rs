@@ -266,6 +266,8 @@ impl Drop for D3d11Ring {
     }
 }
 
+type ReadbackFailedKey = (usize, (u32, u32, u32, u32), u32, u64);
+
 /// A Direct3D 11 game's frames: copied (or resolved) on its own device and context.
 #[derive(Default)]
 pub struct D3d11Capture {
@@ -275,7 +277,7 @@ pub struct D3d11Capture {
     made_for: (usize, Kind, u64),
     /// Pixel mode's (`pixels`), and what the last one that couldn't be made was for.
     readback: Option<D3d11Readback>,
-    readback_failed: Option<(usize, (u32, u32, u32, u32), u32, u64)>,
+    readback_failed: Option<ReadbackFailedKey>,
 }
 
 // SAFETY: `D3d11Capture` only holds `Send` resources synchronized behind a mutex.

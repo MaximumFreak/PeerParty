@@ -267,6 +267,7 @@ impl ShellUi {
         });
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui kbm sidebar section")]
     fn draw_kbm_sidebar_section(
         &mut self,
         ui: &mut egui::Ui,
@@ -387,6 +388,7 @@ impl ShellUi {
         ui.add_space(5.0);
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui quick-assign pill renderer")]
     fn draw_sidebar_quick_assign_pills(
         &mut self,
         ui: &mut egui::Ui,
@@ -461,6 +463,10 @@ impl ShellUi {
         pill_hit
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "egui sidebar card interaction handler"
+    )]
     fn handle_sidebar_card_interaction(
         &mut self,
         ui: &mut egui::Ui,

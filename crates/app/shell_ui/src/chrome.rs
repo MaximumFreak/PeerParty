@@ -23,6 +23,7 @@ struct StageBackdropCtx<'a> {
 }
 
 impl ShellUi {
+    #[expect(clippy::too_many_arguments, reason = "in-game shell draw entry")]
     pub(super) fn draw_shell(
         &mut self,
         ui: &mut egui::Ui,
@@ -147,6 +148,7 @@ impl ShellUi {
         self.draw_toast(ui.ctx(), screen, ease);
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui stage backdrop painter")]
     fn draw_stage_backdrop(
         &mut self,
         ui: &mut egui::Ui,

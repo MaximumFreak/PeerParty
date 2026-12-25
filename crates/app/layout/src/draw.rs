@@ -15,6 +15,7 @@ use peerparty_ui_kit::theme::TEXT;
 impl LayoutStudio {
     /// Embedded interactive Layout Studio canvas inside the unified zoom-out shell's
     /// `stage_rect` (with floating toolbar docked at `toolbar_y` below the shell tab bar).
+    #[expect(clippy::too_many_arguments, reason = "egui embedded studio draw entry")]
     pub fn draw_embedded(
         &mut self,
         ui: &mut egui::Ui,
@@ -68,6 +69,7 @@ impl LayoutStudio {
         );
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui studio canvas draw helper")]
     pub(super) fn draw_ui_in_canvas(
         &mut self,
         ui: &mut egui::Ui,
@@ -211,6 +213,7 @@ impl LayoutStudio {
         self.draw_bottom_hints_and_notice(ui, screen, mon_count, style, embedded, &fixed_res);
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui studio toolbar draw helper")]
     fn draw_top_toolbar(
         &mut self,
         ui: &mut egui::Ui,
@@ -406,6 +409,7 @@ impl LayoutStudio {
         top_area.response.rect
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui canvas drag handler")]
     fn handle_canvas_drag(
         &mut self,
         ui: &mut egui::Ui,

@@ -60,6 +60,7 @@ pub(super) fn pill_button(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "egui pill button helper")]
 pub(super) fn pill_button_icon(
     ui: &mut egui::Ui,
     icon: Icon,
@@ -84,6 +85,7 @@ pub(super) fn pill_button_icon(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "egui pill button helper")]
 pub(super) fn pill_button_focused(
     ui: &mut egui::Ui,
     label: &str,
@@ -99,6 +101,7 @@ pub(super) fn pill_button_focused(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "egui pill button helper")]
 pub(super) fn pill_button_warn(
     ui: &mut egui::Ui,
     label: &str,
@@ -114,6 +117,7 @@ pub(super) fn pill_button_warn(
     )
 }
 
+#[expect(clippy::too_many_arguments, reason = "egui pill button helper")]
 pub(super) fn pill_button_inner(
     ui: &mut egui::Ui,
     icon: Option<Icon>,

@@ -20,6 +20,10 @@ pub(super) struct Owned {
     data: Vec<u8>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "constructs SteamNetworkingMessage_t with all wire header fields"
+)]
 pub(super) fn hand_out(
     data: Vec<u8>,
     conn: u32,

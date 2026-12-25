@@ -460,9 +460,9 @@ pub fn encode_wire_message(
     out
 }
 
-pub fn decode_wire_message(
-    data: &[u8],
-) -> Option<(u64, u64, u64, String, BTreeMap<String, String>)> {
+pub type WireMessage = (u64, u64, u64, String, BTreeMap<String, String>);
+
+pub fn decode_wire_message(data: &[u8]) -> Option<WireMessage> {
     if data.len() < 30 {
         return None;
     }

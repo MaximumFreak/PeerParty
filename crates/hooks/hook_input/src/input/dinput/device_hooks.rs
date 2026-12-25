@@ -166,6 +166,10 @@ fn tick_count() -> u32 {
 /// # Safety
 /// `data` must be writable for `room` records of `sz` bytes (`sz >= EVENT_MIN`), and
 /// `count` must be non-null and writable.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors DirectInput GetDeviceData buffer parameters alongside device policy"
+)]
 unsafe fn dev_data_keyboard(
     this: usize,
     d: &Dev,
@@ -244,6 +248,10 @@ unsafe fn dev_data_keyboard(
 /// # Safety
 /// `data` must be writable for `room` records of `sz` bytes (`sz >= EVENT_MIN`), and
 /// `count` must be non-null and writable.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors DirectInput GetDeviceData buffer parameters alongside device policy"
+)]
 unsafe fn dev_data_mouse(
     this: usize,
     d: &Dev,
@@ -336,6 +344,10 @@ unsafe fn dev_data_mouse(
 /// # Safety
 /// `data` must be writable for `room` records of `sz` bytes (`sz >= EVENT_MIN`), and
 /// `count` must be non-null and writable.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors DirectInput GetDeviceData buffer parameters alongside device policy"
+)]
 unsafe fn dev_data_joystick(
     this: usize,
     d: &Dev,

@@ -21,6 +21,7 @@ use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT_HI, TEXT, TEXT2, TEXT3};
 
+#[expect(clippy::too_many_arguments, reason = "egui input stage hardware dock")]
 pub(super) fn draw_hardware_dock_column(
     ui: &mut egui::Ui,
     dock_w: f32,
@@ -152,6 +153,7 @@ pub(super) fn draw_hardware_dock_column(
     );
 }
 
+#[expect(clippy::too_many_arguments, reason = "egui input dock kbm section")]
 fn draw_dock_kbm_section(
     ui: &mut egui::Ui,
     kind: KbmKind,
@@ -305,6 +307,7 @@ pub(super) fn draw_drag_ghost_pill(ctx: &egui::Context) {
 /// drag-and-drop payload, and 1-click quick-assign `P1..PN` pills.
 /// Returns `Some(Some(target))` if a quick-assign player pill was clicked, `Some(None)` if
 /// the device itself was clicked (toggle select), or `None` otherwise.
+#[expect(clippy::too_many_arguments, reason = "egui input dock device pill")]
 fn draw_dock_device(
     ui: &mut egui::Ui,
     icon: Icon,

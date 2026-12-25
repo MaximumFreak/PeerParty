@@ -29,6 +29,10 @@ struct D3d11PresentResult {
     ring_info: Option<(u32, u64)>,
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "virtual swapchain present helper operates on split-borrowed ring and overlay fields"
+)]
 fn present_d3d12(
     queue: &Option<ComPtr<ID3D12CommandQueue>>,
     ring: &mut Option<SharedD3d12Ring>,
@@ -81,6 +85,10 @@ fn present_d3d12(
     Ok(None)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "virtual swapchain present helper operates on split-borrowed ring, overlay, and swapchain fields"
+)]
 fn present_d3d11(
     ring: &mut Option<SharedD3d11Ring>,
     overlay: &mut Option<Option<d3d11::Renderer>>,

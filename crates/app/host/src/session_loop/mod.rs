@@ -56,6 +56,10 @@ enum StepFastPath {
 /// perf HUD sampling) clamp below this cap as needed.
 const IDLE_EVENT_DRIVEN_WAIT_MS: u32 = 66;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "session loop fast-path classifier"
+)]
 fn classify_step(
     closing: bool,
     panes_stale: bool,

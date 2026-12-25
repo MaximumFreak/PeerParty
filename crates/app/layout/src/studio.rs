@@ -65,6 +65,10 @@ pub struct LayoutStudio {
     pub dirty: bool,
 }
 
+/// `(pane_index, actual_picture, target_size)` for a pane whose live picture differs
+/// from the virtual resolution PeerParty asked for.
+pub(crate) type FixedResEntry = (usize, (u32, u32), (u32, u32));
+
 /// Panes on `active_monitor` whose live game picture still differs from the virtual
 /// resolution PeerParty asked for, once a layout edit has settled. Returns
 /// `(pane_index, actual_picture, target_size)`.
@@ -73,7 +77,7 @@ pub(crate) fn fixed_res_panes(
     info: &StudioInfo,
     active_monitor: usize,
     settled: bool,
-) -> Vec<(usize, (u32, u32), (u32, u32))> {
+) -> Vec<FixedResEntry> {
     if !settled || info.screen.0 == 0 || info.screen.1 == 0 {
         return Vec::new();
     }

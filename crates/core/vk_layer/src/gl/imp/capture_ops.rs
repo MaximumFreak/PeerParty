@@ -3,6 +3,7 @@ use super::*;
 /// Connects the shared `DmabufClient` on first use and ensures a `GlContextEntry`
 /// exists for `ctx_key` (capped at 8 contexts), returning split mutable borrows across
 /// `GlInner` or `None` if capture cannot proceed.
+#[expect(clippy::type_complexity, reason = "split mutable borrows")]
 unsafe fn ensure_client_and_context(
     inner: &mut GlInner,
     ctx_key: usize,

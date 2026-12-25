@@ -106,13 +106,15 @@ fn init_names() -> Mutex<HashMap<String, CString>> {
 /// (`steam.remote.names`) are independent leaf mutexes; never hold more than one at a
 /// time, and never hold any of them across filesystem I/O. `told`, `noted`, and
 /// `next_stream` are lock-free atomics.
+type WriteStreams = Mutex<HashMap<u64, (String, Vec<u8>)>>;
+
 struct RemoteState {
     told: AtomicBool,
     noted: AtomicBool,
     /// Async reads done, waiting for `FileReadAsyncComplete`: call -> the bytes read.
     reads: LazyLock<Mutex<HashMap<u64, Vec<u8>>>>,
     /// Write streams open: handle -> (the game's name, the bytes so far).
-    streams: LazyLock<Mutex<HashMap<u64, (String, Vec<u8>)>>>,
+    streams: LazyLock<WriteStreams>,
     next_stream: AtomicU64,
     /// Names handed out by `GetFileNameAndSize`: the game reads them after the call.
     names: LazyLock<Mutex<HashMap<String, CString>>>,

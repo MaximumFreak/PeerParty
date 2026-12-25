@@ -213,6 +213,8 @@ pub(super) fn sort_lobbies(lobbies: &mut [Lobby], me: PeerId, keys: &[SortKey]) 
 }
 
 /// A lobby as PlayFab's REST `FindLobbies` lists it (playfab/api.rs).
+pub(crate) type MemberEntry = (String, String, Vec<(String, String)>);
+
 pub(crate) struct Summary {
     pub id: String,
     pub connection: String,
@@ -225,7 +227,7 @@ pub(crate) struct Summary {
     pub search: Vec<(String, String)>,
     /// Lobby data and members (entity, type, member data), for `GetLobby`.
     pub props: Vec<(String, String)>,
-    pub member_list: Vec<(String, String, Vec<(String, String)>)>,
+    pub member_list: Vec<MemberEntry>,
 }
 
 pub(super) fn texts(v: &[(CString, CString)]) -> Vec<(String, String)> {

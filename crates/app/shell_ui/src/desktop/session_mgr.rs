@@ -92,6 +92,7 @@ impl SessionManager {
     }
 
     /// Starts peerparty.exe for a game; a thread of its own waits for it to end.
+    #[expect(clippy::too_many_arguments, reason = "game session spawn parameters")]
     pub(crate) fn spawn(
         &mut self,
         ctx: &egui::Context,

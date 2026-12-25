@@ -29,6 +29,7 @@ enum SoftwarePassOutcome {
 impl OverlayController {
     /// Synchronizes canvas dimensions, expired notices, controller seats, audio mute/output,
     /// live FPS telemetry, and monitor badge state into pane `i`'s overlay before drawing.
+    #[expect(clippy::too_many_arguments, reason = "overlay pane state sync")]
     pub(super) fn sync_open_pane_state(
         &mut self,
         i: usize,
@@ -115,6 +116,7 @@ impl OverlayController {
 
     /// Draws pane `i`'s compact overlay onto the compositor's GPU Layer 2 pipeline and
     /// synchronizes the monitor's GPU texture cache on owner transitions.
+    #[expect(clippy::too_many_arguments, reason = "GPU overlay pane renderer")]
     pub(super) fn render_open_pane_gpu(
         &mut self,
         i: usize,

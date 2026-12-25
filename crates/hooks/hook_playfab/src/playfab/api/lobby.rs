@@ -12,9 +12,12 @@ use super::{ENTITY_TYPE, entity_id, error, ok};
 
 const SEARCH_WAIT: Duration = Duration::from_secs(2);
 
+type EntityKey = (String, String);
+type MemberData = Vec<(String, Option<String>)>;
+
 /// The member a lobby call is for (`MemberEntity`, or the first of `Members`) and its
 /// member data. This player when the call doesn't say.
-pub(super) fn member_of(body: &Json) -> ((String, String), Vec<(String, Option<String>)>) {
+pub(super) fn member_of(body: &Json) -> (EntityKey, MemberData) {
     let m = if matches!(body.get("MemberEntity"), Json::Null) {
         body.get("Members")
             .as_arr()

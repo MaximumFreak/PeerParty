@@ -247,6 +247,10 @@ pub(super) fn pack_mouse_state(
 ///
 /// # Safety
 /// `data` must be valid for writes of `room as usize * sz` bytes, and `sz` must be at least 16 bytes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "low-level DirectInput buffered event emitter takes caller buffer, format, and diff state"
+)]
 pub(super) unsafe fn emit_joystick_events(
     data: *mut u8,
     sz: usize,
@@ -360,6 +364,10 @@ pub(super) unsafe fn emit_pinned_keyboard_events(
 ///
 /// # Safety
 /// `data` must be valid for writes of `room as usize * sz` bytes, and `sz` must be at least 16 bytes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "low-level DirectInput buffered mouse emitter takes caller buffer, deltas, and diff state"
+)]
 pub(super) unsafe fn emit_pinned_mouse_events(
     data: *mut u8,
     sz: usize,

@@ -89,6 +89,11 @@ pub fn catch_ffi<T>(fallback: T, f: impl FnOnce() -> T) -> T {
 macro_rules! ffi_fn {
     ($(#[$m:meta])* $vis:vis unsafe extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? = $fallback:expr; $body:block) => {
         $(#[$m])*
+        #[allow(
+            clippy::allow_attributes,
+            clippy::too_many_arguments,
+            reason = "FFI detour signature must match the hooked C/COM ABI"
+        )]
         $vis unsafe extern $abi fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) $(-> $r)? $body
@@ -100,6 +105,11 @@ macro_rules! ffi_fn {
     };
     ($(#[$m:meta])* $vis:vis unsafe extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
         $(#[$m])*
+        #[allow(
+            clippy::allow_attributes,
+            clippy::too_many_arguments,
+            reason = "FFI detour signature must match the hooked C/COM ABI"
+        )]
         $vis unsafe extern $abi fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
             unsafe fn inner($($a: $t),*) $(-> $r)? $body
@@ -111,6 +121,11 @@ macro_rules! ffi_fn {
     };
     ($(#[$m:meta])* $vis:vis extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? = $fallback:expr; $body:block) => {
         $(#[$m])*
+        #[allow(
+            clippy::allow_attributes,
+            clippy::too_many_arguments,
+            reason = "FFI detour signature must match the hooked C/COM ABI"
+        )]
         $vis extern $abi fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
             fn inner($($a: $t),*) $(-> $r)? $body
@@ -119,6 +134,11 @@ macro_rules! ffi_fn {
     };
     ($(#[$m:meta])* $vis:vis extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
         $(#[$m])*
+        #[allow(
+            clippy::allow_attributes,
+            clippy::too_many_arguments,
+            reason = "FFI detour signature must match the hooked C/COM ABI"
+        )]
         $vis extern $abi fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
             fn inner($($a: $t),*) $(-> $r)? $body

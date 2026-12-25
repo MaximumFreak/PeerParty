@@ -212,6 +212,10 @@ impl SwapchainFit {
     /// Returns to `pane` size act immediately; any non-pane size arms a pending
     /// confirmation settled by `on_present` (unless within the pane-resize grace window,
     /// where `frame_fit` handles any genuinely persistent mismatch after `STRETCH_SETTLE`).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "pure resize state-machine helper takes full frame/client/pane geometry snapshot"
+    )]
     pub(crate) fn request(
         &mut self,
         hwnd: usize,
@@ -268,6 +272,10 @@ impl SwapchainFit {
     /// `chain`. Confirms once the requested size has persisted for `RESIZE_SETTLE` and
     /// been presented at least `RESIZE_SETTLE_FRAMES` times on that chain, then feeds the
     /// transition through `step` so oscillation backoff still applies.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "pure resize confirmation helper takes full frame/client/pane geometry snapshot"
+    )]
     pub(crate) fn on_present(
         &mut self,
         hwnd: usize,

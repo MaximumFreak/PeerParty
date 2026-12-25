@@ -351,6 +351,7 @@ impl GlxVkAllocator {
     }
 
     #[cfg(test)]
+    #[expect(clippy::too_many_arguments, reason = "test fn table")]
     pub(in crate::gl) fn new_for_test(
         queue_submit: vk::PfnVkQueueSubmit,
         create_semaphore: vk::PfnVkCreateSemaphore,

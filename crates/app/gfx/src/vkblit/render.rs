@@ -270,6 +270,10 @@ impl Blitter {
     /// When `target_is_rgba` is true (`VK_FORMAT_R8G8B8A8_UNORM`), uses `R8G8B8A8_UNORM` on the
     /// GPU path and swizzles the CPU staging buffer from BGRA to RGBA before `vkCmdCopyBufferToImage`
     /// on the fallback path.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "public Vulkan compositor entry point takes explicit swapchain target, layouts, and overlay"
+    )]
     pub fn record_with_overlay(
         &mut self,
         target: u64,
@@ -301,6 +305,10 @@ impl Blitter {
     /// Full-control entry point used by `x11.rs` / `wayland.rs`: specifies the swapchain's
     /// `target_format`, whether the target supports `COLOR_ATTACHMENT`, and the monotonic
     /// `overlay_rev` so static overlays never re-upload across game frames.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "public Vulkan compositor entry point takes explicit swapchain format, layouts, and overlay"
+    )]
     pub fn record_with_overlay_fmt(
         &mut self,
         target: u64,
@@ -330,6 +338,10 @@ impl Blitter {
     /// Same as `record_with_overlay_fmt`, plus an optional native GPU `egui` UI layer
     /// `(layer, layer_rev, tex_cache)` rendered directly inside the Vulkan render pass
     /// without CPU software rasterization or full-screen texture uploads.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "public Vulkan compositor entry point takes explicit swapchain format, overlay, and egui layer"
+    )]
     pub fn record_with_egui_fmt(
         &mut self,
         target: u64,
@@ -380,6 +392,10 @@ impl Blitter {
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Vulkan GPU compositor pass mirrors record_with_egui_fmt parameters"
+    )]
     fn record_gpu(
         &mut self,
         target: u64,
@@ -516,6 +532,10 @@ impl Blitter {
         self.drawn_scratch.truncate(keep_len);
     }
 
+    #[expect(
+        clippy::type_complexity,
+        reason = "internal tuple carries (source_key, gen, size, fmt, is_dmabuf) directly into cache lookup"
+    )]
     fn snapshot_meta_for(
         &self,
         i: usize,

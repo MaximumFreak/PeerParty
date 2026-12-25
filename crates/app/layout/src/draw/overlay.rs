@@ -5,6 +5,7 @@ use crate::controls::{
     pad_hint_item, pad_hint_pair, paint_corner_handles, paint_snap_guides, paint_specular_top,
 };
 use crate::geometry::{divider_egui_rect, norm_to_egui, paint_bars};
+use crate::studio::FixedResEntry;
 use crate::{
     Axis, BAR_BG, BORDER, DragMode, LayoutStudio, PLAYER_COLORS, PadMode, SharedDivider,
     StudioInfo, pad, theme,
@@ -15,6 +16,7 @@ use peerparty_ui_kit::icons::Glyph;
 use peerparty_ui_kit::theme::{ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2, WARN};
 
 impl LayoutStudio {
+    #[expect(clippy::too_many_arguments, reason = "egui overlay paint helper")]
     pub(super) fn paint_canvas_overlay(
         &self,
         ui: &mut egui::Ui,
@@ -73,6 +75,7 @@ impl LayoutStudio {
         );
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui pane frame paint helper")]
     fn paint_pane_frames(
         &self,
         p: &egui::Painter,
@@ -172,6 +175,7 @@ impl LayoutStudio {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui adjust card paint helper")]
     fn paint_adjust_card(
         &self,
         ui: &mut egui::Ui,
@@ -387,7 +391,7 @@ impl LayoutStudio {
         mon_count: usize,
         style: pad::Style,
         embedded: bool,
-        fixed_res: &[(usize, (u32, u32), (u32, u32))],
+        fixed_res: &[FixedResEntry],
     ) {
         let hints_h = if !embedded {
             let hints_resp = egui::Area::new(egui::Id::unique("studio-hints"))

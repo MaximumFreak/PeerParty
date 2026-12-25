@@ -164,6 +164,7 @@ pub struct Blitter {
     #[cfg(unix)]
     free_temp_sems: Vec<u64>,
     #[cfg(unix)]
+    #[expect(clippy::type_complexity, reason = "DMA-BUF release queue entries")]
     slot_releases: [Vec<(Arc<DmabufReceiver>, u64, u32, u8)>; FRAMES],
     #[cfg(unix)]
     wait_sems_scratch: Vec<u64>,

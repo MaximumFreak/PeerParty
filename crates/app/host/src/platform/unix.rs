@@ -293,6 +293,7 @@ pub(crate) fn gpu_wake_raw(_compositor: Option<&CompositorWindow>, _i: usize) ->
     0
 }
 
+#[expect(clippy::too_many_arguments, reason = "mouse target")]
 pub(crate) fn make_direct_mouse_target(
     _compositor: Option<&CompositorWindow>,
     _i: usize,
@@ -794,6 +795,13 @@ fn sample_unix_hud_snapshot(
     (Some(snap_gen), Some(snap))
 }
 
+type ToastPane = (
+    usize,
+    peerparty_protocol::session::PaneRect,
+    Vec<(String, String)>,
+);
+type HudPane = (usize, peerparty_protocol::session::PaneRect);
+
 fn collect_unix_monitor_toast_panes(
     host: &mut SessionHost,
     mon: usize,
@@ -801,14 +809,7 @@ fn collect_unix_monitor_toast_panes(
     hud_active: bool,
     pane_monitors: &[usize],
     display_panes: &[peerparty_protocol::session::PaneRect],
-) -> (
-    Vec<(
-        usize,
-        peerparty_protocol::session::PaneRect,
-        Vec<(String, String)>,
-    )>,
-    Vec<(usize, peerparty_protocol::session::PaneRect)>,
-) {
+) -> (Vec<ToastPane>, Vec<HudPane>) {
     let mut active_panes = Vec::new();
     let mut hud_panes = Vec::new();
     if !allowed {
@@ -841,6 +842,7 @@ fn collect_unix_monitor_toast_panes(
     (active_panes, hud_panes)
 }
 
+#[expect(clippy::too_many_arguments, reason = "GPU toast render")]
 fn render_unix_monitor_toasts_gpu(
     host: &mut SessionHost,
     mon: usize,
@@ -848,18 +850,14 @@ fn render_unix_monitor_toasts_gpu(
     mon_h: u32,
     scale: f32,
     time: f64,
-    hud_panes: &[(usize, peerparty_protocol::session::PaneRect)],
+    hud_panes: &[HudPane],
     perf_snap: Option<&perf::PerfSnapshot>,
     global_cap: u16,
     sync: StudioSync,
     hud_mode: perf::PerfHudMode,
     show_graph: bool,
     upscale: bool,
-    active_panes: &[(
-        usize,
-        peerparty_protocol::session::PaneRect,
-        Vec<(String, String)>,
-    )],
+    active_panes: &[ToastPane],
 ) {
     let need_snapshot = host
         .compositor
@@ -898,6 +896,7 @@ fn render_unix_monitor_toasts_gpu(
 }
 
 /// CPU OverlayPixels fallback strictly when the Vulkan swap chain lacks native GPU egui.
+#[expect(clippy::too_many_arguments, reason = "CPU toast render")]
 fn render_unix_monitor_toasts_cpu(
     host: &mut SessionHost,
     mon: usize,
@@ -905,18 +904,14 @@ fn render_unix_monitor_toasts_cpu(
     mon_h: u32,
     scale: f32,
     time: f64,
-    hud_panes: &[(usize, peerparty_protocol::session::PaneRect)],
+    hud_panes: &[HudPane],
     perf_snap: Option<&perf::PerfSnapshot>,
     global_cap: u16,
     sync: StudioSync,
     hud_mode: perf::PerfHudMode,
     show_graph: bool,
     upscale: bool,
-    active_panes: &[(
-        usize,
-        peerparty_protocol::session::PaneRect,
-        Vec<(String, String)>,
-    )],
+    active_panes: &[ToastPane],
 ) {
     if let Some(c) = host.compositor.as_mut() {
         c.mark_unix_toast_gpu_seeded(mon, false);

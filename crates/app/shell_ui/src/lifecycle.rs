@@ -20,6 +20,7 @@ impl ShellUi {
     /// Opens the unified shell immediately in framed `Players` launch mode (`stage_t = 1.0`,
     /// zero jump from the desktop launching bridge) and arms automatic zoom-in once the
     /// live game panes start rendering.
+    #[expect(clippy::too_many_arguments, reason = "shell launch opener entry point")]
     pub fn open_launching(
         &mut self,
         slots: Vec<PaneSlot>,
@@ -67,6 +68,7 @@ impl ShellUi {
     }
 
     /// Opens the unified shell on `tab` and starts the zoom-out animation.
+    #[expect(clippy::too_many_arguments, reason = "shell opener entry point")]
     pub fn open(
         &mut self,
         tab: ShellTab,
@@ -483,6 +485,7 @@ impl ShellUi {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "shell Escape dismiss handler")]
     pub(super) fn handle_esc_dismiss(
         &mut self,
         esc_handled: &mut bool,

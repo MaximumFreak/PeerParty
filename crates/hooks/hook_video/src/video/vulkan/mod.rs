@@ -216,12 +216,14 @@ impl Swap {
     }
 }
 
+pub(in crate::video::vulkan) type CommandRing = (u64, Vec<(usize, u64, u64)>, usize);
+
 /// Per device: what drawing needs.
 struct Dev {
     phys: usize,
     funcs: Option<Funcs>,
     /// Queue family -> command pool, ring of (command buffer, fence, semaphore).
-    pools: HashMap<u32, (u64, Vec<(usize, u64, u64)>, usize)>,
+    pools: HashMap<u32, CommandRing>,
     gfx: Option<Gfx>,
     /// Its frames for the session's window, when it can import shared textures.
     capture: Option<vkcapture::VkCapture>,

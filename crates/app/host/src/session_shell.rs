@@ -237,6 +237,10 @@ impl ShellState {
     /// without mutating a `Tracked<T>` field (pane GPU live/fallback transitions, compositor
     /// zoom/scale/render-scale overrides, controller topology/button highlights, active
     /// monitor/tab, and Inputs-tab live input).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shell external state fingerprint"
+    )]
     pub(super) fn fast_sig(
         &self,
         shell_mon: usize,

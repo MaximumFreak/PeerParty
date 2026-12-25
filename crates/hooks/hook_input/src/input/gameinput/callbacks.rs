@@ -494,6 +494,10 @@ pub(super) fn register_v0_detours() -> [RegisterV0; 2] {
         (this: usize, device: usize, kind: u32, threshold: f32, context: usize, callback: usize, token: *mut u64) -> i32)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches GameInput v0 RegisterReadingCallback COM ABI plus slot index"
+)]
 fn register_v0(
     i: usize,
     this: usize,
@@ -565,6 +569,10 @@ pub(super) fn register_device_detours() -> [RegisterDevice; 8] {
         (this: usize, device: usize, kind: u32, status_filter: u32, enum_kind: u32, context: usize, callback: usize, token: *mut u64) -> i32)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared registration helper for GameInput v0-v4 device callback detours"
+)]
 fn register_device_common(
     this: usize,
     kind: u32,
@@ -653,6 +661,10 @@ fn register_device_common(
     hr
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches GameInput RegisterDeviceCallback COM ABI plus slot index"
+)]
 fn register_device(
     i: usize,
     this: usize,

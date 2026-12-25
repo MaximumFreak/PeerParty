@@ -216,6 +216,10 @@ pub fn compute_pad_standby(
 /// Routes a composable `InstanceInputs` profile (independent keyboard, independent mouse,
 /// and `0..=8` ordered controller ports mapped via `flat_seats`) into an `InputSnapshot`.
 #[cfg(test)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "routing helper keeping all snapshot inputs explicit at call site"
+)]
 pub fn route_profile(
     profile: &InstanceInputs,
     flat_seats: &[usize],
@@ -242,6 +246,10 @@ pub fn route_profile(
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "routing helper keeping all snapshot inputs explicit at call site"
+)]
 pub(super) fn route_profile_excluding(
     profile: &InstanceInputs,
     flat_seats: &[usize],
@@ -274,6 +282,10 @@ pub(super) fn route_profile_excluding(
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "borrow-split routing helper passing disjoint device slices directly"
+)]
 pub(super) fn route_profile_from(
     profile: &InstanceInputs,
     flat_seats: &[usize],

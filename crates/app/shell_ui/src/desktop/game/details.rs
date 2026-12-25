@@ -618,6 +618,7 @@ impl App {
         });
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui play button draw helper")]
     fn play_button(
         &mut self,
         ui: &mut egui::Ui,

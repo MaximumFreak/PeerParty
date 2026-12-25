@@ -564,6 +564,10 @@ pub trait PresentBatchBackend {
 /// `p_swapchains.add(i)` and `p_image_indices.add(i)` must be valid for reads, and if
 /// `p_results` is non-null, `p_results.add(i)` must be valid for writes. If `orig_waits`
 /// is non-null, it must be valid for `orig_wait_count` reads for the duration of this call.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "FFI Vulkan present batch pointers forwarded directly to backend"
+)]
 pub unsafe fn drive_present_batch<B: PresentBatchBackend>(
     virtual_items: &[PresentBatchItem],
     real_indices: &[usize],

@@ -168,6 +168,9 @@ impl SteamAtomics {
 ///    `AcqRel` under `outstanding` for the lock-free `Acquire` fast path in `detour_free_last`.
 /// 2. `inject` — queued callbacks and call results waiting for delivery.
 /// 3. `completed`, `result_objs`, `registered` — leaf locks, never nested with each other.
+type CompletedCalls = Mutex<HashMap<u64, (i32, Vec<u8>)>>;
+type RegisteredCallbacks = Mutex<HashMap<i32, Vec<(usize, bool)>>>;
+
 struct SteamCallbackState {
     atomics: SteamAtomics,
     dispatch_epoch: OnceLock<std::time::Instant>,
@@ -177,7 +180,7 @@ struct SteamCallbackState {
     /// Callbacks and call results PeerParty wants the game to see, oldest first.
     inject: Mutex<VecDeque<Pending>>,
     /// Completed calls announced through ManualDispatch, until the game reads them.
-    completed: LazyLock<Mutex<HashMap<u64, (i32, Vec<u8>)>>>,
+    completed: LazyLock<CompletedCalls>,
     /// Our call -> the CCallResult object the game registered for it.
     result_objs: LazyLock<Mutex<HashMap<u64, usize>>>,
     /// The injected callback the game is holding on each pipe, until that pipe's
@@ -186,7 +189,7 @@ struct SteamCallbackState {
     outstanding: LazyLock<Mutex<HashMap<i32, Vec<u8>>>>,
     /// Callback id -> CCallbackBase objects the game registered (classic dispatch), each
     /// with whether it's a game server's.
-    registered: LazyLock<Mutex<HashMap<i32, Vec<(usize, bool)>>>>,
+    registered: LazyLock<RegisteredCallbacks>,
 }
 
 fn init_completed() -> Mutex<HashMap<u64, (i32, Vec<u8>)>> {

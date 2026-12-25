@@ -16,6 +16,7 @@ use peerparty_ui_kit::theme::{self, ACCENT_HI, BG, GOOD, SURFACE, WARN};
 use peerparty_ui_kit::widgets;
 
 impl ShellUi {
+    #[expect(clippy::too_many_arguments, reason = "egui shell top bar draw helper")]
     pub(super) fn draw_top_bar(
         &mut self,
         ui: &mut egui::Ui,
@@ -205,6 +206,7 @@ impl ShellUi {
             });
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui shell tab body dispatcher")]
     pub(super) fn draw_tab_body(
         &mut self,
         ui: &mut egui::Ui,
@@ -451,6 +453,7 @@ impl ShellUi {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui floating side panel helper")]
     fn draw_floating_side_panel<R>(
         &mut self,
         ui: &egui::Ui,

@@ -305,9 +305,11 @@ pub(super) fn should_latch_shm_fallback(
     }
 }
 
+pub(super) type XInputSummary = (u32, u16, u8, u8, i16, i16, i16, i16, bool);
+
 /// Summarizes an `XINPUT_STATE` buffer's contents and whether any button, trigger, or
 /// stick is active past a small deadzone.
-pub(super) fn xinput_inspect(out: *mut u8) -> Option<(u32, u16, u8, u8, i16, i16, i16, i16, bool)> {
+pub(super) fn xinput_inspect(out: *mut u8) -> Option<XInputSummary> {
     if out.is_null() {
         return None;
     }

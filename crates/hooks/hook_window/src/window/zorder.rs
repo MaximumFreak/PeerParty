@@ -494,9 +494,11 @@ pub(super) fn other_window_place(
     Some((to.0, to.1, kind == OtherWindow::Dialog))
 }
 
+pub(super) type WindowMove = ((i32, i32), (i32, i32), bool);
+
 /// Checks window `h`'s current screen rectangle against `other_window_place`. Returns
 /// `(from, to, is_dialog)` when it should move over its own pane.
-pub(super) fn current_other_window_place(h: isize) -> Option<((i32, i32), (i32, i32), bool)> {
+pub(super) fn current_other_window_place(h: isize) -> Option<WindowMove> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsIconic};
     if h == 0 {
         return None;
