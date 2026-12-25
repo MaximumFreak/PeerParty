@@ -3,7 +3,7 @@
 Low-level primitives shared across hooks, app crates, and the LAN engine (`peerparty_base`).
 
 ## Key Modules
-- `crates/core/base/src/sync.rs` & `crates/core/base/src/sync/traced/`: non-poisoning `Mutex`, `RwLock`, `Condvar`, and lock-order-checked `traced::Mutex`.
+- `crates/core/base/src/sync.rs` & `crates/core/base/src/sync/traced/`: non-poisoning `Mutex`, `RwLock`, `Condvar`, and lock-order-checked `traced::Mutex` (thread registry & formatting in `registry.rs`).
 - `crates/core/base/src/seqlock.rs`: lock-free-reader `SeqLock` over `AtomicU32` / `AtomicU64`.
 - `crates/core/base/src/com.rs` & `crates/core/base/src/com/`: RAII `ComPtr<T>` / `ComRef<'a, T>` wrappers and D3D11/DXGI/DirectComposition helpers (`d3d11`, `dxgi.rs`, `dcomp.rs`).
 - `crates/core/base/src/redact.rs` & `crates/core/base/src/redact/`: peer IP and personal path/PII redaction (`log_pii.rs`, `patterns.rs`).
