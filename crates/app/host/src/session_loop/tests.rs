@@ -28,7 +28,10 @@ fn classify_step_routes_event_driven_pad_and_kbm_wakeups() {
     // Closed, early wake on HID/evdev pad change, controller-only -> PadOnly.
     assert_eq!(
         classify_step(StepInputs {
-            pad_changed: true,
+            input: StepInputChanges {
+                pad: true,
+                ..StepInputChanges::default()
+            },
             ..StepInputs::default()
         }),
         StepFastPath::PadOnly
@@ -36,8 +39,14 @@ fn classify_step_routes_event_driven_pad_and_kbm_wakeups() {
     // Closed, early wake on HID/evdev pad change, KBM also active -> PadAndKbm.
     assert_eq!(
         classify_step(StepInputs {
-            has_unblocked_kbm: true,
-            pad_changed: true,
+            overlay: StepOverlay {
+                has_unblocked_kbm: true,
+                ..StepOverlay::default()
+            },
+            input: StepInputChanges {
+                pad: true,
+                ..StepInputChanges::default()
+            },
             ..StepInputs::default()
         }),
         StepFastPath::PadAndKbm
@@ -45,7 +54,10 @@ fn classify_step_routes_event_driven_pad_and_kbm_wakeups() {
     // Closed, mouse move only -> KbmOnly.
     assert_eq!(
         classify_step(StepInputs {
-            has_unblocked_kbm: true,
+            overlay: StepOverlay {
+                has_unblocked_kbm: true,
+                ..StepOverlay::default()
+            },
             ..StepInputs::default()
         }),
         StepFastPath::KbmOnly
@@ -53,8 +65,11 @@ fn classify_step_routes_event_driven_pad_and_kbm_wakeups() {
     // Home/Guide transition -> FullTick so overlay/shell opens immediately.
     assert_eq!(
         classify_step(StepInputs {
-            pad_changed: true,
-            home_changed: true,
+            input: StepInputChanges {
+                pad: true,
+                home: true,
+                ..StepInputChanges::default()
+            },
             ..StepInputs::default()
         }),
         StepFastPath::FullTick
@@ -62,7 +77,10 @@ fn classify_step_routes_event_driven_pad_and_kbm_wakeups() {
     // Incoming HookMsg over IPC -> FullTick immediately even before `due` elapses.
     assert_eq!(
         classify_step(StepInputs {
-            hook_msg_changed: true,
+            timing: StepTiming {
+                hook_msg_changed: true,
+                ..StepTiming::default()
+            },
             ..StepInputs::default()
         }),
         StepFastPath::FullTick
@@ -70,9 +88,15 @@ fn classify_step_routes_event_driven_pad_and_kbm_wakeups() {
     // Overlay open + pad changed -> FullTick so overlay/shell responds immediately.
     assert_eq!(
         classify_step(StepInputs {
-            open: true,
-            has_unblocked_kbm: true,
-            pad_changed: true,
+            overlay: StepOverlay {
+                open: true,
+                has_unblocked_kbm: true,
+                ..StepOverlay::default()
+            },
+            input: StepInputChanges {
+                pad: true,
+                ..StepInputChanges::default()
+            },
             ..StepInputs::default()
         }),
         StepFastPath::FullTick
@@ -80,8 +104,11 @@ fn classify_step_routes_event_driven_pad_and_kbm_wakeups() {
     // Overlay open + no pad change + unblocked KBM on another monitor -> KbmOnly.
     assert_eq!(
         classify_step(StepInputs {
-            open: true,
-            has_unblocked_kbm: true,
+            overlay: StepOverlay {
+                open: true,
+                has_unblocked_kbm: true,
+                ..StepOverlay::default()
+            },
             ..StepInputs::default()
         }),
         StepFastPath::KbmOnly
@@ -89,8 +116,14 @@ fn classify_step_routes_event_driven_pad_and_kbm_wakeups() {
     // Due elapsed -> FullTick.
     assert_eq!(
         classify_step(StepInputs {
-            pad_changed: true,
-            due_elapsed: true,
+            timing: StepTiming {
+                due_elapsed: true,
+                ..StepTiming::default()
+            },
+            input: StepInputChanges {
+                pad: true,
+                ..StepInputChanges::default()
+            },
             ..StepInputs::default()
         }),
         StepFastPath::FullTick

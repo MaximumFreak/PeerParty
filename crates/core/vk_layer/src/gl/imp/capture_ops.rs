@@ -459,15 +459,21 @@ fn publish_frame_and_decide_swap_skip(
             )
         });
     let skip_real_swap = should_skip_real_swap(
-        gl_skip_swap_enabled(),
-        send_ok,
-        crate::vk_capture_active(),
-        dmabuf_active,
-        compositor_live,
-        pace_active,
-        size,
-        entry.last_real_swap_size,
-        entry.skipped_since_real,
+        crate::gl::SwapSkipFrame {
+            skip_enabled: gl_skip_swap_enabled(),
+            captured_this_frame: send_ok,
+            vk_capture_active: crate::vk_capture_active(),
+        },
+        crate::gl::SwapSkipHost {
+            dmabuf_active,
+            compositor_live,
+            pace_active,
+        },
+        crate::gl::SwapSkipState {
+            size,
+            last_real_swap_size: entry.last_real_swap_size,
+            skipped_since_real: entry.skipped_since_real,
+        },
     );
     if skip_real_swap {
         entry.skipped_since_real = entry.skipped_since_real.saturating_add(1);

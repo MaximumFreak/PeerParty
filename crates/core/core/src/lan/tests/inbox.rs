@@ -332,8 +332,28 @@ fn chan_data_interns_socket_arc_across_packets() {
     s.chans
         .insert(key.clone(), Chan::new(ChanState::Open, key.1.as_str()));
     let now = Instant::now();
-    assert!(s.handle_chan_data_at(peer, "steam:p2p", 0, b"one", false, now, false));
-    assert!(s.handle_chan_data_at(peer, "steam:p2p", 0, b"two", false, now, false));
+    assert!(s.handle_chan_data_at(
+        crate::lan::channel::IncomingChanData {
+            from: peer,
+            socket: "steam:p2p",
+            channel: 0,
+            data: b"one",
+            ordered: false,
+        },
+        now,
+        false,
+    ));
+    assert!(s.handle_chan_data_at(
+        crate::lan::channel::IncomingChanData {
+            from: peer,
+            socket: "steam:p2p",
+            channel: 0,
+            data: b"two",
+            ordered: false,
+        },
+        now,
+        false,
+    ));
     let p1 = s.inbox.take(Some(0), |_| true).unwrap();
     let p2 = s.inbox.take(Some(0), |_| true).unwrap();
     let chan_arc = &s.chans[&key].socket;

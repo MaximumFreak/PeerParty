@@ -111,45 +111,42 @@ pub(super) fn parse_datagram(d: &[u8]) -> Option<(u8, PeerId, &[u8])> {
     Some((d[4], id, &d[DGRAM_HEADER..]))
 }
 
+pub(super) struct IncomingDgram<'a> {
+    pub(super) kind: u8,
+    pub(super) peer: PeerId,
+    pub(super) body: &'a [u8],
+    pub(super) from: Option<SocketAddr>,
+    pub(super) elsewhere: bool,
+}
+
 #[cfg(test)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "test wrapper forwarding arguments to handle_datagram_into"
-)]
 pub(super) fn handle_datagram(
-    kind: u8,
-    peer: PeerId,
-    body: &[u8],
-    from: Option<SocketAddr>,
-    elsewhere: bool,
+    dgram: IncomingDgram<'_>,
     conn: &Arc<Conn>,
     data: &UdpSocket,
     sink: &Arc<dyn Sink>,
 ) {
     let mut out = Vec::new();
-    handle_datagram_into(
-        kind, peer, body, from, elsewhere, conn, data, sink, &mut out,
-    );
+    handle_datagram_into(dgram, conn, data, sink, &mut out);
     if !out.is_empty() {
         sink.chan_data_batch(&out);
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "hot-path datagram handler taking borrowed slice and output batch buffer"
-)]
 pub(super) fn handle_datagram_into<'a>(
-    kind: u8,
-    peer: PeerId,
-    body: &'a [u8],
-    from: Option<SocketAddr>,
-    elsewhere: bool,
+    dgram: IncomingDgram<'a>,
     conn: &Arc<Conn>,
     data: &UdpSocket,
     sink: &Arc<dyn Sink>,
     out: &mut Vec<ChanDataItem<'a>>,
 ) {
+    let IncomingDgram {
+        kind,
+        peer,
+        body,
+        from,
+        elsewhere,
+    } = dgram;
     match kind {
         DGRAM_PING => {
             // A ping from another of the peer's addresses gets its pong
@@ -304,11 +301,13 @@ fn process_udp_datagram<'a>(
         return;
     }
     handle_datagram_into(
-        kind,
-        peer,
-        body,
-        Some(from),
-        elsewhere,
+        IncomingDgram {
+            kind,
+            peer,
+            body,
+            from: Some(from),
+            elsewhere,
+        },
         &conn,
         data,
         sink,

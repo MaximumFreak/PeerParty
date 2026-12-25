@@ -22,15 +22,32 @@ fn key() -> &'static [u8; 32] {
     K.get_or_init(crate::random_array)
 }
 
-fn hash(prefix: &str, what: &str) -> String {
-    let m = crate::mac16(key(), &[what.as_bytes()]);
-    format!("{prefix}-{:02x}{:02x}{:02x}", m[0], m[1], m[2])
-}
-
 /// Fixed stack buffer for formatting a [`SocketAddr`] without heap allocation.
 struct StackFmtBuf {
     buf: [u8; 64],
     len: usize,
+}
+
+impl StackFmtBuf {
+    fn fmt_addr(a: SocketAddr) -> Self {
+        use std::fmt::Write as _;
+        let mut buf = Self {
+            buf: [0u8; 64],
+            len: 0,
+        };
+        // IPv4/IPv6 SocketAddr <= 58 bytes (IPv6 with %scope_id) < 64-byte StackFmtBuf.
+        let ok = write!(buf, "{a}").is_ok();
+        debug_assert!(ok, "SocketAddr formatting exceeded 64-byte StackFmtBuf");
+        buf
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(self.as_bytes()).unwrap_or("")
+    }
 }
 
 impl std::fmt::Write for StackFmtBuf {
@@ -47,17 +64,11 @@ impl std::fmt::Write for StackFmtBuf {
 }
 
 fn fmt_addr(a: SocketAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    use std::fmt::Write as _;
     if debug() {
         return write!(f, "{a}");
     }
-    let mut buf = StackFmtBuf {
-        buf: [0u8; 64],
-        len: 0,
-    };
-    // IPv4/IPv6 SocketAddr <= 47 bytes < 64-byte StackFmtBuf.
-    let _ = write!(buf, "{a}");
-    let m = crate::mac16(key(), &[&buf.buf[..buf.len]]);
+    let buf = StackFmtBuf::fmt_addr(a);
+    let m = crate::mac16(key(), &[buf.as_bytes()]);
     write!(f, "peer-{:02x}{:02x}{:02x}", m[0], m[1], m[2])
 }
 
@@ -142,10 +153,12 @@ define_redacted_addr!(
 
 /// An internet address as logs show it: a tag, or the address with `debug()`.
 pub fn addr(a: SocketAddr) -> String {
+    let buf = StackFmtBuf::fmt_addr(a);
     if debug() {
-        a.to_string()
+        buf.as_str().to_owned()
     } else {
-        hash("peer", &a.to_string())
+        let m = crate::mac16(key(), &[buf.as_bytes()]);
+        format!("peer-{:02x}{:02x}{:02x}", m[0], m[1], m[2])
     }
 }
 
@@ -153,7 +166,7 @@ pub fn addr(a: SocketAddr) -> String {
 /// types apart), or all of it with `debug()`.
 pub fn own(a: SocketAddr) -> String {
     if debug() {
-        a.to_string()
+        StackFmtBuf::fmt_addr(a).as_str().to_owned()
     } else {
         format!("<hidden>:{}", a.port())
     }
@@ -162,7 +175,7 @@ pub fn own(a: SocketAddr) -> String {
 /// For LAN logs: addresses on the LAN or this PC as they are, anything else tagged.
 pub fn lan(a: SocketAddr) -> String {
     if is_local(a.ip()) {
-        a.to_string()
+        StackFmtBuf::fmt_addr(a).as_str().to_owned()
     } else {
         addr(a)
     }
