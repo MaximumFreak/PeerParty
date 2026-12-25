@@ -21,6 +21,8 @@ concurrency:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
   packages: read
 
 jobs:
@@ -371,6 +373,13 @@ jobs:
       - name: Package Linux AppImage (peerparty + Proton peerparty.exe)
         id: package
         uses: ./.github/actions/package-appimage
+
+      - name: Generate build provenance attestations
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: |
+            release-assets/peerparty.exe
+            release-assets/PeerParty-Linux-SteamOS.AppImage
 
       - name: Update rolling nightly tag and pre-release
         uses: ./.github/actions/publish-nightly

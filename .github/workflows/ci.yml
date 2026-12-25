@@ -124,6 +124,13 @@ jobs:
           command: check licenses bans sources advisories
           arguments: --locked
 
+      - name: Run cargo-deny (fuzz)
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          command: check advisories sources
+          arguments: --config deny.toml
+          manifest-path: fuzz/Cargo.toml
+
       - name: Install cargo-machete
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
@@ -987,6 +994,13 @@ jobs:
             shellcheck "${sh_files[@]}"
           fi
 
+      - name: Run ruff (Python lint)
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/ruff-venv"
+          "$RUNNER_TEMP/ruff-venv/bin/pip" install --quiet ruff
+          "$RUNNER_TEMP/ruff-venv/bin/ruff" check --select E9,F63,F7,F82 tools tests
+
       - name: Run typos
         uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
         with:
@@ -994,6 +1008,7 @@ jobs:
             .github/
             .githooks/
             docs/
+            tools/
             README.md
             AGENTS.md
             CLAUDE.md

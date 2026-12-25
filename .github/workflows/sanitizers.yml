@@ -10,6 +10,15 @@ on:
       - "crates/core/core/**"
       - "crates/hooks/hook_rt/**"
       - ".github/workflows/sanitizers.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/core/base/**"
+      - "crates/core/protocol/**"
+      - "crates/core/vk_proto/**"
+      - "crates/core/core/**"
+      - "crates/hooks/hook_rt/**"
+      - ".github/workflows/sanitizers.yml"
   schedule:
     - cron: "0 5 * * *"
   workflow_dispatch:
@@ -119,6 +128,32 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           cat coverage/summary.txt
+
+      - name: Enforce minimum line coverage floor
+        env:
+          MIN_LINE_COVERAGE: "40.0"
+        run: |
+          python3 - << 'EOF'
+          import os, pathlib, re, sys
+
+          text = pathlib.Path("coverage/summary.txt").read_text(encoding="utf-8")
+          total = next((line for line in text.splitlines() if line.startswith("TOTAL")), None)
+          if not total:
+              sys.exit("Could not find TOTAL row in coverage/summary.txt")
+          pcts = re.findall(r"(\d+(?:\.\d+)?)%", total)
+          # Columns: Regions, Missed Regions, Cover%, Functions, ..., Lines, Missed Lines, Cover%
+          if len(pcts) < 3:
+              sys.exit(f"Could not parse coverage percentages from TOTAL row: {total}")
+          line_cov = float(pcts[2])
+          floor = float(os.environ["MIN_LINE_COVERAGE"])
+          print(f"Line coverage: {line_cov:.2f}% (floor: {floor:.2f}%)")
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write(f"\nLine coverage: **{line_cov:.2f}%** (floor: **{floor:.2f}%**)\n")
+          if line_cov < floor:
+              sys.exit(f"Line coverage {line_cov:.2f}% dropped below floor {floor:.2f}%")
+          EOF
 
       - name: Upload coverage report artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

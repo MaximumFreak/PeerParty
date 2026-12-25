@@ -181,6 +181,12 @@ def build_plan(
         return plan, steps, warnings
 
     steps.append(Step("rustfmt", ("cargo", "fmt", "--all", "--", "--check")))
+    steps.append(
+        Step(
+            "rustfmt-fuzz",
+            ("cargo", "fmt", "--manifest-path", "fuzz/Cargo.toml", "--", "--check"),
+        )
+    )
 
     if not skip_deny:
         if has_cargo_deny:

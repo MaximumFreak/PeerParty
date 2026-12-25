@@ -38,7 +38,7 @@ class VerifyPlanTests(unittest.TestCase):
             skip_machete=True,
             python_exe="python",
         )
-        self.assertEqual([s.name for s in steps], ["hygiene", "tools-tests", "rustfmt"])
+        self.assertEqual([s.name for s in steps], ["hygiene", "tools-tests", "rustfmt", "rustfmt-fuzz"])
         self.assertEqual(warnings, [])
 
     def test_windows_hook_change_plans_x64_x86_and_nextest(self) -> None:
@@ -62,6 +62,7 @@ class VerifyPlanTests(unittest.TestCase):
                 "hygiene",
                 "tools-tests",
                 "rustfmt",
+                "rustfmt-fuzz",
                 "clippy-x64",
                 "clippy-lib",
                 "doc-check",
@@ -122,6 +123,7 @@ class VerifyPlanTests(unittest.TestCase):
                 "hygiene",
                 "tools-tests",
                 "rustfmt",
+                "rustfmt-fuzz",
                 "clippy-x64",
                 "clippy-lib",
                 "doc-check",
@@ -162,6 +164,7 @@ class VerifyPlanTests(unittest.TestCase):
                 "hygiene",
                 "tools-tests",
                 "rustfmt",
+                "rustfmt-fuzz",
                 "clippy-linux",
                 "doc-check",
                 "bin-check",
@@ -318,6 +321,7 @@ class VerifyPlanTests(unittest.TestCase):
                     "hygiene",
                     "tools-tests",
                     "rustfmt",
+                    "rustfmt-fuzz",
                     "clippy-linux",
                     "doc-check",
                     "bin-check",
@@ -366,7 +370,7 @@ class VerifyPlanTests(unittest.TestCase):
         )
         self.assertEqual(
             [s.name for s in steps_present],
-            ["hygiene", "tools-tests", "rustfmt", "cargo-deny", "cargo-machete"],
+            ["hygiene", "tools-tests", "rustfmt", "rustfmt-fuzz", "cargo-deny", "cargo-machete"],
         )
         self.assertEqual(warnings_present, [])
         by_name = {s.name: s for s in steps_present}
@@ -389,7 +393,7 @@ class VerifyPlanTests(unittest.TestCase):
             has_cargo_machete=False,
             python_exe="python3",
         )
-        self.assertEqual([s.name for s in steps_missing], ["hygiene", "tools-tests", "rustfmt"])
+        self.assertEqual([s.name for s in steps_missing], ["hygiene", "tools-tests", "rustfmt", "rustfmt-fuzz"])
         self.assertEqual(len(warnings_missing), 2)
 
     def test_doc_crates_linux_includes_hook_rt(self) -> None:
