@@ -40,17 +40,7 @@ runs:
           $env:RUSTC_WRAPPER = "sccache"
         }
 
-        $workspace = (Get-Location).Path
-        $target = Join-Path $workspace "target"
-        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-        $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
-
         $flags = @(
-          "--remap-path-prefix=$env:USERPROFILE=~",
-          "--remap-path-prefix=$cargoHome=~/.cargo",
-          "--remap-path-prefix=$rustupHome=~/.rustup",
-          "--remap-path-prefix=$target=target",
-          "--remap-path-prefix=$workspace=.",
           "-Clink-arg=/PDBALTPATH:%_PDB%",
           "-Ctarget-feature=+crt-static"
         )

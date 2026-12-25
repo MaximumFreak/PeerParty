@@ -645,7 +645,7 @@ jobs:
     runs-on: ubuntu-latest
     # Prebaked Ubuntu 22.04 image with GUI deps, pinned Rust (rust-toolchain.toml), clippy, lld, and cargo-nextest.
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -764,7 +764,7 @@ jobs:
     if: needs.changes.outputs.linux_full_build == 'true'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
@@ -867,7 +867,7 @@ jobs:
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     container:
-      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}

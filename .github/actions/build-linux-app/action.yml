@@ -63,9 +63,7 @@ runs:
           apt-get update -qq -o Acquire::Retries=3
           apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 gcc-multilib
         fi
-        CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
-        RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
-        export RUSTFLAGS="-C link-arg=-fuse-ld=lld --remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
+        export RUSTFLAGS="-C link-arg=-fuse-ld=lld"
         if [ "$STRICT_WARNINGS" = "true" ]; then
           cargo rustc --profile "$APP_PROFILE" --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
         else

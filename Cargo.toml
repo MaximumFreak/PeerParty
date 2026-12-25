@@ -7,7 +7,7 @@ members = ["crates/app/app", "crates/app/rt", "crates/app/input", "crates/app/gf
 # Tagged `v<version>` in git; peerparty.exe adds the commits since that tag (app/build.rs).
 version = "2.0.0-beta.1"
 edition = "2024"
-rust-version = "1.100.0"
+rust-version = "1.101.0"
 license = "MIT"
 
 # Shared lint configuration so local `cargo check` / `cargo clippy` match CI
@@ -91,6 +91,7 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
+trim-paths = "object"
 
 # Hot workspace crates stay at full speed.
 [profile.release.package.peerparty_core]
