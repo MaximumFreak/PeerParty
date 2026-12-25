@@ -30,7 +30,7 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 - Split screen: a Direct3D 12 game that only makes composition swap chains no longer stays
   on "starting"; its pane shows it.
 
-## [2.0.0-beta.1]
+## [2.0.0-beta.1] - 2026-12-15
 
 ### Added
 
