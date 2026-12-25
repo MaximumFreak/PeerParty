@@ -140,8 +140,12 @@ _ENV_CONST_RE = re.compile(
 )
 
 
+_ENV_DOC_CONST_RE = re.compile(r"`([A-Z][A-Z0-9_]*)`")
+_ENV_DOC_VAR_RE = re.compile(r"`(PEERPARTY_[A-Z0-9_]+)`")
+
+
 def check_env_vars_doc(root: pathlib.Path) -> list[str]:
-    """Verify `docs/env-vars.md` documents every `pub const PEERPARTY_*` in `protocol/src/env.rs`."""
+    """Verify `docs/env-vars.md` and `protocol/src/env.rs` stay bidirectionally in sync."""
     env_rs = root / "crates" / "core" / "protocol" / "src" / "env.rs"
     env_doc = root / "docs" / "env-vars.md"
     if not env_rs.is_file():
@@ -149,13 +153,43 @@ def check_env_vars_doc(root: pathlib.Path) -> list[str]:
     if not env_doc.is_file():
         return ["Missing docs/env-vars.md (expected reference for crates/core/protocol/src/env.rs)"]
     doc_text = env_doc.read_text(encoding="utf-8")
-    errors: list[str] = []
+    code_consts: dict[str, str] = {}
     for m in _ENV_CONST_RE.finditer(env_rs.read_text(encoding="utf-8")):
-        const_name, var_name = m.group(1), m.group(2)
+        code_consts[m.group(1)] = m.group(2)
+    code_vars = set(code_consts.values())
+
+    errors: list[str] = []
+    for const_name, var_name in code_consts.items():
         if f"`{const_name}`" not in doc_text:
             errors.append(
                 f"docs/env-vars.md: missing constant `{const_name}` ({var_name}) from crates/core/protocol/src/env.rs"
             )
+
+    seen_stale_consts: set[str] = set()
+    seen_stale_vars: set[str] = set()
+    for ln, line in enumerate(doc_text.splitlines(), 1):
+        stripped = line.strip()
+        if stripped.startswith("|") and not stripped.startswith("| ---"):
+            cells = [c.strip() for c in stripped.strip("|").split("|")]
+            if cells and cells[0] not in ("Constant", "Variable"):
+                for m in _ENV_DOC_CONST_RE.finditer(cells[0]):
+                    const_name = m.group(1)
+                    if const_name not in code_consts and const_name not in seen_stale_consts:
+                        seen_stale_consts.add(const_name)
+                        errors.append(
+                            f"docs/env-vars.md:{ln}: stale constant `{const_name}` not found in crates/core/protocol/src/env.rs"
+                        )
+        for m in _ENV_DOC_VAR_RE.finditer(line):
+            var_name = m.group(1)
+            # Skip wildcard/prefix mentions (e.g. `PEERPARTY_MODE_` or `PEERPARTY_NAKAMA*`).
+            after = line[m.end() :]
+            if after.startswith("*") or var_name.endswith("_"):
+                continue
+            if var_name not in code_vars and var_name not in seen_stale_vars:
+                seen_stale_vars.add(var_name)
+                errors.append(
+                    f"docs/env-vars.md:{ln}: stale variable `{var_name}` not found in crates/core/protocol/src/env.rs"
+                )
     return errors
 
 

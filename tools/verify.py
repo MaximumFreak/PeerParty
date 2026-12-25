@@ -12,6 +12,7 @@ import dataclasses
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -595,6 +596,102 @@ def parse_cargo_diagnostics(stdout: str) -> list[dict[str, object]]:
     return diags
 
 
+_UNITTEST_HEADER_RE = re.compile(r"^(FAIL|ERROR):\s+(.+)$")
+_UNITTEST_FRAME_RE = re.compile(r'^\s*File\s+"([^"]+)",\s+line\s+(\d+),\s+in\s+(.+)$')
+_UNITTEST_EXC_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Warning)?):\s*(.*)$")
+
+
+def parse_unittest_diagnostics(output: str, root: pathlib.Path | None = None) -> list[dict[str, object]]:
+    """Parse Python `unittest` FAIL/ERROR blocks into structured diagnostics.
+
+    Returns a deduplicated list of `{file, line, code, message, suggestion}` dicts.
+    """
+    lines = (output or "").splitlines()
+    root_resolved = root.resolve() if root is not None else None
+    diags: list[dict[str, object]] = []
+    seen: set[tuple[str, int | None, str, str]] = set()
+
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        if not line.startswith("=" * 20):
+            i += 1
+            continue
+        if i + 1 >= n:
+            break
+        hm = _UNITTEST_HEADER_RE.match(lines[i + 1].strip())
+        if not hm:
+            i += 1
+            continue
+        kind, test_label = hm.group(1), hm.group(2).strip()
+        j = i + 2
+        if j < n and lines[j].startswith("-" * 20):
+            j += 1
+        block_lines: list[str] = []
+        while j < n and not lines[j].startswith("=" * 20) and not lines[j].startswith("-" * 20):
+            block_lines.append(lines[j])
+            j += 1
+
+        frames: list[tuple[str, int]] = []
+        for bl in block_lines:
+            fm = _UNITTEST_FRAME_RE.match(bl)
+            if fm:
+                raw_path = fm.group(1)
+                line_no = int(fm.group(2))
+                norm_path = raw_path.replace("\\", "/")
+                if root_resolved is not None:
+                    try:
+                        norm_path = pathlib.Path(raw_path).resolve().relative_to(root_resolved).as_posix()
+                    except (OSError, ValueError):
+                        pass
+                frames.append((norm_path, line_no))
+
+        # Prefer the last frame under the repo (or `tools/`), else the last frame overall.
+        chosen_file = ""
+        chosen_line: int | None = None
+        if frames:
+            repo_frames = [
+                (fp, ln)
+                for fp, ln in frames
+                if not fp.startswith("/") and not (len(fp) >= 2 and fp[1] == ":")
+            ]
+            chosen_file, chosen_line = repo_frames[-1] if repo_frames else frames[-1]
+
+        detail_line = ""
+        for bl in reversed(block_lines):
+            stripped = bl.strip()
+            if stripped:
+                detail_line = stripped
+                break
+        code = kind
+        if detail_line:
+            em = _UNITTEST_EXC_RE.match(detail_line)
+            if em:
+                code = em.group(1)
+        message = f"{test_label}: {detail_line}" if detail_line else f"{kind}: {test_label}"
+        test_target = test_label
+        if "(" in test_label and test_label.endswith(")"):
+            test_target = test_label[test_label.find("(") + 1 : -1].strip()
+        suggestion = f"Re-run: python3 -m unittest {test_target}" if test_target else ""
+
+        key = (chosen_file, chosen_line, code, message)
+        if key not in seen:
+            seen.add(key)
+            diags.append(
+                {
+                    "file": chosen_file,
+                    "line": chosen_line,
+                    "code": code,
+                    "message": message,
+                    "suggestion": suggestion,
+                }
+            )
+        i = j
+
+    return diags
+
+
 def _has_error_diagnostic(stdout: str) -> bool:
     """Return True if Cargo JSON output contains at least one error-level compiler message."""
     for raw_line in (stdout or "").splitlines():
@@ -654,6 +751,11 @@ def run_steps(
                 if parsed:
                     diagnostics = parsed
                     has_error_diag = _has_error_diagnostic(res.stdout or "")
+            elif s.name == "tools-tests" and res.returncode != 0:
+                parsed = parse_unittest_diagnostics(res.stdout or "", root=root)
+                if parsed:
+                    diagnostics = parsed
+                    has_error_diag = True
             if res.returncode == 0 or violations is not None or has_error_diag:
                 tail = ""
             else:

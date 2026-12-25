@@ -1391,20 +1391,27 @@ class HygieneCheckTests(unittest.TestCase):
                 "fn bad_bare() {\n"
                 "    crate::sys::win::LastErrorGuard::default();\n"
                 "}\n"
+                "fn bad_drop() {\n"
+                "    drop(LastErrorGuard::new());\n"
+                "    std::mem::drop(crate::sys::win::LastErrorGuard::default());\n"
+                "}\n"
                 "fn good() {\n"
                 "    let _g = LastErrorGuard::new();\n"
                 '    let _ = "let _ = LastErrorGuard::new();";\n'
+                '    let _ = "drop(LastErrorGuard::new());";\n'
                 "}\n"
                 "#[cfg(test)]\n"
                 "mod tests {\n"
-                "    fn t() { let _ = LastErrorGuard::new(); }\n"
+                "    fn t() { let _ = LastErrorGuard::new(); drop(LastErrorGuard::new()); }\n"
                 "}\n",
                 encoding="utf-8",
             )
             hits = hc.check_last_error_guard(root, ["crates/hooks/hook_demo/src"])
-            self.assertEqual(len(hits), 2, hits)
+            self.assertEqual(len(hits), 4, hits)
             self.assertTrue(any("lib.rs:2" in h for h in hits), hits)
             self.assertTrue(any("lib.rs:5" in h for h in hits), hits)
+            self.assertTrue(any("lib.rs:8" in h for h in hits), hits)
+            self.assertTrue(any("lib.rs:9" in h for h in hits), hits)
 
     def test_check_own_socket_registration_function_scoped(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1492,11 +1499,18 @@ class HygieneCheckTests(unittest.TestCase):
             )
             env_doc = root / "docs" / "env-vars.md"
             env_doc.parent.mkdir(parents=True)
-            env_doc.write_text("| `ALPHA` | `PEERPARTY_ALPHA` | desc |\n", encoding="utf-8")
+            env_doc.write_text(
+                "| `ALPHA` | `PEERPARTY_ALPHA` | desc |\n"
+                "| `STALE_CONST` | `PEERPARTY_STALE_VAR` | removed |\n"
+                "| `ALPHA` | `PEERPARTY_MODE_` | prefix allowed |\n"
+                "| `ALPHA` | `PEERPARTY_ALPHA*` | wildcard allowed |\n",
+                encoding="utf-8",
+            )
             errs = hc.check_env_vars_doc(root)
-            self.assertEqual(len(errs), 1, errs)
-            self.assertIn("`BETA`", errs[0])
-            self.assertIn("PEERPARTY_BETA", errs[0])
+            self.assertEqual(len(errs), 3, errs)
+            self.assertTrue(any("missing constant `BETA`" in e and "PEERPARTY_BETA" in e for e in errs), errs)
+            self.assertTrue(any("stale constant `STALE_CONST`" in e for e in errs), errs)
+            self.assertTrue(any("stale variable `PEERPARTY_STALE_VAR`" in e for e in errs), errs)
 
     def test_check_script_paths_scans_workspace_graph_dir(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

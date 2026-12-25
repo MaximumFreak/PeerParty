@@ -3,14 +3,14 @@
 Native Linux Vulkan implicit capture layer (`libpeerparty_vk_layer.so`) for zero-copy DMA-BUF split-screen capture.
 
 ## Key Modules
-- `vk_layer/src/lib.rs`: layer exports and lifecycle entry points.
-- `vk_layer/src/ffi.rs`: `ffi_fn!` panic boundary macro for Vulkan C ABI entry points.
-- `vk_layer/src/capture.rs`, `virtual_swapchain.rs`, `pace.rs`, `vram.rs`, `ipc.rs`: capture ring, virtual swapchain, pacing, VRAM budget clamping, and `SCM_RIGHTS` Unix socket IPC.
-- `vk_layer/src/linux/`: Vulkan dispatch hooks (`dispatch.rs`), lifecycle (`lifecycle.rs`), and swapchain management (`swapchain.rs`).
-- `vk_layer/src/gl/`: OpenGL interop capture path.
+- `crates/core/vk_layer/src/lib.rs`: layer exports and lifecycle entry points.
+- `crates/core/vk_layer/src/ffi.rs`: `ffi_fn!` panic boundary macro for Vulkan C ABI entry points.
+- `crates/core/vk_layer/src/capture.rs`, `virtual_swapchain.rs`, `pace.rs`, `vram.rs`, `ipc.rs`: capture ring, virtual swapchain, pacing, VRAM budget clamping, and `SCM_RIGHTS` Unix socket IPC.
+- `crates/core/vk_layer/src/linux/`: Vulkan dispatch hooks (`dispatch.rs`), lifecycle (`lifecycle.rs`), and swapchain management (`swapchain.rs`).
+- `crates/core/vk_layer/src/gl/`: OpenGL interop capture path.
 
 ## Invariants
-- **FFI panic boundaries:** Wrap every exported Vulkan/GL C entry point in `ffi_fn!` (`vk_layer/src/ffi.rs`), verified by `tools/hygiene_check.py`.
+- **FFI panic boundaries:** Wrap every exported Vulkan/GL C entry point in `ffi_fn!` (`crates/core/vk_layer/src/ffi.rs`), verified by `tools/hygiene_check.py`.
 - **Bound C strings & counts:** Validate pointer nullness and bound all `CStr`/extension-count reads from host apps before slicing or copying.
 - **No `hook*` dependency:** Keep `vk_layer` self-contained over `protocol` and `vk_proto` (Linux CI tests `vk_layer_closure` directly).
 - **Fail open:** Any missing socket, unsupported modifier, or import error must cleanly fall back without crashing the game process.

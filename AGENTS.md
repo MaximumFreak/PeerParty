@@ -23,9 +23,9 @@ edge:
 - **Tier 3 — Composition Roots:** `host` (session host/compositor), `hook` (injected DLL
   wiring all `hook_*` crates), and `app` (`peerparty` executable).
 - `tools`: workspace graph/CI planner (`workspace_graph.py`), local verifier (`verify.py`),
-  hygiene checks (`hygiene_check.py`), SDK scaffolder (`new_sdk.py`), vtable/EOS table
-  generators (`*_vtables.py`, `eos_table.py`), Vulkan shader compiler (`vk_shaders.py`),
-  and `dll-search-check.ps1`.
+  hygiene checks (`hygiene_check.py`), third-party notices checker (`check_notices.py`),
+  SDK scaffolder (`new_sdk.py`), vtable/EOS table generators (`*_vtables.py`, `eos_table.py`),
+  Vulkan shader compiler (`vk_shaders.py`), and `dll-search-check.ps1`.
 - `docs`: `design.md`, `architecture-map.md`, `ipc-and-logging.md`, `env-vars.md`,
   `glossary.md`, `examples/`, `adr/`, `schemas/`, `usage.md`, `internet-dht.md`,
   `public-sessions.md`, `testing.md`.

@@ -90,7 +90,11 @@ def check_raw_com_refcount(
 
 
 _DROPPED_LAST_ERROR_GUARD_RE = re.compile(
+    r"(?:"
     r"(?:^|\blet\s+_\s*=\s*)(?:[A-Za-z_][A-Za-z0-9_]*::)*LastErrorGuard::(?:new|default)\s*\(\s*\)\s*;"
+    r"|"
+    r"\bdrop\s*\(\s*(?:[A-Za-z_][A-Za-z0-9_]*::)*LastErrorGuard::(?:new|default)\s*\(\s*\)\s*\)"
+    r")"
 )
 
 
@@ -98,7 +102,7 @@ def check_last_error_guard(
     root: pathlib.Path,
     hook_src_dirs: list[str],
 ) -> list[str]:
-    """Flag `LastErrorGuard::new()`/`default()` dropped immediately (`let _ = ...;` or bare statement)."""
+    """Flag `LastErrorGuard::new()`/`default()` dropped immediately (`let _ = ...;`, `drop(...)`, or bare statement)."""
     hits: list[str] = []
     for src_rel in hook_src_dirs:
         src_dir = root / src_rel
