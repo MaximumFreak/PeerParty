@@ -4,7 +4,7 @@ on:
   schedule:
     # Fallback for manual rebuilds or PRs auto-merged by GITHUB_TOKEN (which suppresses on: push).
     # Normal pushes to main publish directly from CI; this exits in ~5s when `nightly` already matches `main`.
-    - cron: "23 * * * *"
+    - cron: "23 */6 * * *"
   workflow_dispatch:
     inputs:
       force:
