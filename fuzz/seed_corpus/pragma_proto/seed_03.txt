@@ -1,0 +1,1 @@
+{"hosts":["api.custom.test","*.pragma.lan"]}

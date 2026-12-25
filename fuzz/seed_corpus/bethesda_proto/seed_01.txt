@@ -1,0 +1,1 @@
+GET /gsp/v1/profiles

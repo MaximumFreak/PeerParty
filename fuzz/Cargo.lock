@@ -1863,19 +1863,28 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "peerparty_core",
+ "peerparty_hook_accelbyte",
+ "peerparty_hook_beamable",
+ "peerparty_hook_bethesda",
  "peerparty_hook_blaze",
  "peerparty_hook_braincloud",
  "peerparty_hook_coherence",
  "peerparty_hook_colyseus",
+ "peerparty_hook_demonware",
  "peerparty_hook_gamespy",
+ "peerparty_hook_hydra",
+ "peerparty_hook_lootlocker",
  "peerparty_hook_nakama",
+ "peerparty_hook_normcore",
  "peerparty_hook_photon",
+ "peerparty_hook_pragma",
  "peerparty_hook_pros",
  "peerparty_hook_rallyhere",
  "peerparty_hook_rt",
  "peerparty_hook_shift",
  "peerparty_hook_ubisoft",
  "peerparty_hook_ugs",
+ "peerparty_hook_xboxlive",
  "peerparty_protocol",
  "peerparty_scan",
  "peerparty_sys",
@@ -1908,6 +1917,33 @@ dependencies = [
  "windows-sys 0.61.2",
  "x25519-dalek",
  "zeroize",
+]
+
+[[package]]
+name = "peerparty_hook_accelbyte"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
+]
+
+[[package]]
+name = "peerparty_hook_beamable"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
+]
+
+[[package]]
+name = "peerparty_hook_bethesda"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_base",
+ "peerparty_core",
+ "peerparty_hook_rt",
 ]
 
 [[package]]
@@ -1947,11 +1983,38 @@ dependencies = [
 ]
 
 [[package]]
+name = "peerparty_hook_demonware"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_base",
+ "peerparty_hook_rt",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "peerparty_hook_gamespy"
 version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
+]
+
+[[package]]
+name = "peerparty_hook_hydra"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
+]
+
+[[package]]
+name = "peerparty_hook_lootlocker"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
 ]
 
 [[package]]
@@ -1964,12 +2027,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "peerparty_hook_normcore"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
+ "retour",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "peerparty_hook_photon"
 version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "peerparty_hook_pragma"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "peerparty_protocol",
 ]
 
 [[package]]
@@ -2029,6 +2112,16 @@ dependencies = [
  "peerparty_core",
  "peerparty_hook_rt",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "peerparty_hook_xboxlive"
+version = "2.0.0-beta.1"
+dependencies = [
+ "peerparty_core",
+ "peerparty_hook_rt",
+ "retour",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

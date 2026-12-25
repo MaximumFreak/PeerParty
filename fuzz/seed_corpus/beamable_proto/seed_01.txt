@@ -1,0 +1,1 @@
+GET /basic/accounts/me

@@ -11,9 +11,17 @@ on:
       - 'crates/core/core/**'
       - 'crates/core/vk_proto/**'
       - 'crates/hooks/hook_photon/**'
+      - 'crates/hooks/hook_accelbyte/**'
+      - 'crates/hooks/hook_beamable/**'
+      - 'crates/hooks/hook_bethesda/**'
       - 'crates/hooks/hook_blaze/**'
       - 'crates/hooks/hook_colyseus/**'
+      - 'crates/hooks/hook_demonware/**'
       - 'crates/hooks/hook_gamespy/**'
+      - 'crates/hooks/hook_hydra/**'
+      - 'crates/hooks/hook_lootlocker/**'
+      - 'crates/hooks/hook_normcore/**'
+      - 'crates/hooks/hook_pragma/**'
       - 'crates/hooks/hook_ubisoft/**'
       - 'crates/hooks/hook_ugs/**'
       - 'crates/hooks/hook_pros/**'
@@ -22,6 +30,7 @@ on:
       - 'crates/hooks/hook_rallyhere/**'
       - 'crates/hooks/hook_braincloud/**'
       - 'crates/hooks/hook_coherence/**'
+      - 'crates/hooks/hook_xboxlive/**'
       - 'crates/hooks/hook_rt/**'
       - 'crates/app/scan/**'
       - 'crates/app/sys/**'
@@ -37,9 +46,17 @@ on:
       - 'crates/core/core/**'
       - 'crates/core/vk_proto/**'
       - 'crates/hooks/hook_photon/**'
+      - 'crates/hooks/hook_accelbyte/**'
+      - 'crates/hooks/hook_beamable/**'
+      - 'crates/hooks/hook_bethesda/**'
       - 'crates/hooks/hook_blaze/**'
       - 'crates/hooks/hook_colyseus/**'
+      - 'crates/hooks/hook_demonware/**'
       - 'crates/hooks/hook_gamespy/**'
+      - 'crates/hooks/hook_hydra/**'
+      - 'crates/hooks/hook_lootlocker/**'
+      - 'crates/hooks/hook_normcore/**'
+      - 'crates/hooks/hook_pragma/**'
       - 'crates/hooks/hook_ubisoft/**'
       - 'crates/hooks/hook_ugs/**'
       - 'crates/hooks/hook_pros/**'
@@ -48,6 +65,7 @@ on:
       - 'crates/hooks/hook_rallyhere/**'
       - 'crates/hooks/hook_braincloud/**'
       - 'crates/hooks/hook_coherence/**'
+      - 'crates/hooks/hook_xboxlive/**'
       - 'crates/hooks/hook_rt/**'
       - 'crates/app/scan/**'
       - 'crates/app/sys/**'
@@ -91,6 +109,15 @@ jobs:
           - rallyhere_proto
           - braincloud_proto
           - coherence_proto
+          - accelbyte_proto
+          - beamable_proto
+          - bethesda_proto
+          - demonware_proto
+          - hydra_proto
+          - lootlocker_proto
+          - normcore_proto
+          - pragma_proto
+          - xboxlive_proto
           - scan_parsers
           - vk_dmabuf
           - protocol_wire

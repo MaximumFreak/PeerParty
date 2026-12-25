@@ -1,0 +1,2 @@
+POST /game/v2/session/guest
+{"game_key":"test","player_identifier":"p1"}
