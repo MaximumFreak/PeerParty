@@ -332,15 +332,17 @@ impl App {
         player: u8,
         split_players: u8,
     ) -> bool {
-        match self.sessions.spawn(
-            &self.ctx,
-            &self.backend,
-            key,
-            name,
-            args,
-            player,
-            split_players,
-        ) {
+        match self
+            .sessions
+            .spawn(super::super::session_mgr::SpawnSessionArgs {
+                ctx: &self.ctx,
+                backend: &self.backend,
+                key,
+                name,
+                args,
+                player,
+                split_players,
+            }) {
             Ok(()) => true,
             Err(e) => {
                 self.say(t!("snack.cant_start", error = e), false);

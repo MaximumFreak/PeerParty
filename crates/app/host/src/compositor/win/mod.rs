@@ -24,8 +24,9 @@ pub(super) use cursor::moved;
 pub use cursor::{desired_cursor_at, drain_deferred_cursors, drain_deferred_cursors_except};
 #[cfg(test)]
 pub(super) use dwm::{PaneState, dialog_spot, pane_labels};
+pub(in crate::compositor) use dwm::{PreviewPaneArgs, ShowPaneArgs};
 pub use input::handle_session_msg;
-pub(super) use input::{Held, drain_input, released, unpack};
+pub(super) use input::{Held, ReleaseArgs, drain_input, released, unpack};
 #[cfg(test)]
 pub(super) use maintain::dialog_closed_focus;
 

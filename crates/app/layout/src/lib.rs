@@ -22,6 +22,7 @@ mod tests;
 mod tick;
 mod types;
 
+pub use draw::EmbeddedDrawArgs;
 pub use geometry::{move_pane_to_monitor, slot_monitor};
 pub use studio::LayoutStudio;
 pub(crate) use studio::fixed_res_panes;

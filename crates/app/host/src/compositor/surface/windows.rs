@@ -390,17 +390,7 @@ impl CompositorOutput {
     }
 
     pub fn update_focused_pointer(&mut self, u: &FocusedPointerUpdate<'_>) -> bool {
-        self.0.update_pointer(
-            u.focus,
-            u.confine,
-            u.clip_norm,
-            u.overlay_owns,
-            u.game_hide,
-            u.idle_hide,
-            u.shape,
-            u.shape_gen,
-            u.cursor_bmp,
-        )
+        self.0.update_pointer(u)
     }
 
     pub fn set_shell_cursor(&mut self, icon: Option<eframe::egui::CursorIcon>) {
@@ -447,8 +437,15 @@ impl CompositorOutput {
                 HIDDEN
             };
             let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
-            self.0
-                .preview_pane(i, display_pane, fit, z, rot, aspect, vp);
+            self.0.preview_pane(super::super::win::PreviewPaneArgs {
+                i,
+                display_pane,
+                fit,
+                z,
+                rotation: rot,
+                aspect,
+                viewport: vp,
+            });
         }
         self.0.push_panes();
     }
@@ -482,8 +479,15 @@ impl CompositorOutput {
                 HIDDEN
             };
             let vp = inst.viewport.as_ref().map(|v| (v.width, v.height));
-            self.0
-                .preview_pane(i, display_pane, fit, z, rot, aspect, vp);
+            self.0.preview_pane(super::super::win::PreviewPaneArgs {
+                i,
+                display_pane,
+                fit,
+                z,
+                rotation: rot,
+                aspect,
+                viewport: vp,
+            });
         }
         self.0.push_panes();
     }
@@ -536,8 +540,15 @@ impl CompositorOutput {
                     .then(|| cached.and_then(|c| c.hud.clone()))
                     .flatten();
                 self.0.set_pane_hud(i, hud);
-                self.0
-                    .preview_pane(i, display_pane, fit, z, rot, aspect, vp);
+                self.0.preview_pane(super::super::win::PreviewPaneArgs {
+                    i,
+                    display_pane,
+                    fit,
+                    z,
+                    rotation: rot,
+                    aspect,
+                    viewport: vp,
+                });
             } else {
                 let show_live = on_this && !inst.is_gone();
                 let toast = show_live
@@ -548,18 +559,18 @@ impl CompositorOutput {
                     .then(|| cached.and_then(|c| c.hud.clone()))
                     .flatten();
                 self.0.set_pane_hud(i, hud);
-                self.0.show(
+                self.0.show(super::super::win::ShowPaneArgs {
                     i,
                     source,
                     layout_pane,
                     display_pane,
                     fit,
                     z,
-                    rot,
+                    rotation: rot,
                     aspect,
                     bounds,
-                    vp,
-                );
+                    viewport: vp,
+                });
                 if inst.is_gone() {
                     self.0.set_surface(i, None, None);
                 }

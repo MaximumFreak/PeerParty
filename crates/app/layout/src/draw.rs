@@ -55,36 +55,49 @@ struct CanvasDragArgs<'a> {
     ui_blocked: &'a [Rect],
 }
 
+/// Input parameters for [`LayoutStudio::draw_embedded`].
+pub struct EmbeddedDrawArgs<'a> {
+    /// Outer shell screen size in points.
+    pub screen: Vec2,
+    /// Stage rectangle available to the interactive Layout Studio canvas.
+    pub stage_rect: Rect,
+    /// Vertical offset for the docked floating toolbar.
+    pub toolbar_y: f32,
+    /// Read-only snapshot describing panes, monitors, and picture rects.
+    pub info: &'a StudioInfo,
+    /// Current pointer position in screen coordinates.
+    pub cursor: Pos2,
+    /// Whether the primary pointer button is currently held.
+    pub pointer_down: bool,
+    /// Whether the primary pointer button transitioned down this frame.
+    pub pressed_now: bool,
+    /// Whether the primary pointer button transitioned up this frame.
+    pub released_now: bool,
+    /// Whether the Alt modifier key is held (disables snapping).
+    pub alt_down: bool,
+}
+
 impl LayoutStudio {
     /// Embedded interactive Layout Studio canvas inside the unified zoom-out shell's
     /// `stage_rect` (with floating toolbar docked at `toolbar_y` below the shell tab bar).
-    #[expect(clippy::too_many_arguments, reason = "egui embedded studio draw entry")]
     pub fn draw_embedded(
         &mut self,
         ui: &mut egui::Ui,
-        screen: Vec2,
-        stage_rect: Rect,
-        toolbar_y: f32,
-        info: &StudioInfo,
-        cursor: Pos2,
-        pointer_down: bool,
-        pressed_now: bool,
-        released_now: bool,
-        alt_down: bool,
+        args: EmbeddedDrawArgs<'_>,
         actions: &mut Vec<StudioAction>,
     ) {
-        self.cursor = cursor;
-        self.kbm.pointer_down = pointer_down;
-        self.kbm.alt_down = alt_down;
+        self.cursor = args.cursor;
+        self.kbm.pointer_down = args.pointer_down;
+        self.kbm.alt_down = args.alt_down;
         self.draw_ui_in_canvas(
             ui,
             CanvasDrawArgs {
-                screen,
-                canvas: stage_rect,
-                bar_y: toolbar_y,
-                info,
-                pressed_now,
-                released_now,
+                screen: args.screen,
+                canvas: args.stage_rect,
+                bar_y: args.toolbar_y,
+                info: args.info,
+                pressed_now: args.pressed_now,
+                released_now: args.released_now,
                 embedded: true,
             },
             actions,
@@ -618,13 +631,15 @@ impl LayoutStudio {
                 }) if local_cursor != anchor => {
                     let mut next_rect = apply_resize_drag(
                         &self.slots,
-                        pane,
-                        start_rect,
-                        edges,
-                        local_cursor - anchor,
-                        canvas_size,
-                        snap_on,
-                        mon_count,
+                        ResizeDragArgs {
+                            pane,
+                            start: start_rect,
+                            edges,
+                            delta: local_cursor - anchor,
+                            screen: canvas_size,
+                            snap: snap_on,
+                            mon_count,
+                        },
                     );
                     if let Some(a) = aspect {
                         next_rect = keep_aspect(start_rect, next_rect, edges, a, info.screen);

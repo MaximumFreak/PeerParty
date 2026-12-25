@@ -207,18 +207,28 @@ pub fn profile_chips(
     chips
 }
 
-#[expect(clippy::too_many_arguments, reason = "guided input wizard state step")]
-pub(super) fn step_guided_wizard(
-    stage: &mut InputStage,
-    o: &mut GameOptions,
-    kbm: &[KbmDeviceInfo],
-    active_pad: Option<&DeviceInfo>,
-    wizard_ui_acted: bool,
-    wizard_banner_hovered: bool,
-    closed: bool,
-    profiles: &mut [InstanceInputs],
-    changed: &mut bool,
-) {
+pub(super) struct GuidedWizardStepArgs<'a> {
+    pub(super) o: &'a mut GameOptions,
+    pub(super) kbm: &'a [KbmDeviceInfo],
+    pub(super) active_pad: Option<&'a DeviceInfo>,
+    pub(super) wizard_ui_acted: bool,
+    pub(super) wizard_banner_hovered: bool,
+    pub(super) closed: bool,
+    pub(super) profiles: &'a mut [InstanceInputs],
+    pub(super) changed: &'a mut bool,
+}
+
+pub(super) fn step_guided_wizard(stage: &mut InputStage, args: GuidedWizardStepArgs<'_>) {
+    let GuidedWizardStepArgs {
+        o,
+        kbm,
+        active_pad,
+        wizard_ui_acted,
+        wizard_banner_hovered,
+        closed,
+        profiles,
+        changed,
+    } = args;
     let Some(wiz) = stage.wizard.as_mut() else {
         return;
     };
@@ -351,14 +361,16 @@ mod tests {
         let esc_kb = vec![test_kbm(0xAA, KbmKind::Keyboard, "KB A", true, "Esc")];
         step_guided_wizard(
             &mut stage,
-            &mut opts,
-            &esc_kb,
-            None,
-            false,
-            false,
-            false,
-            &mut profiles,
-            &mut changed,
+            GuidedWizardStepArgs {
+                o: &mut opts,
+                kbm: &esc_kb,
+                active_pad: None,
+                wizard_ui_acted: false,
+                wizard_banner_hovered: false,
+                closed: false,
+                profiles: &mut profiles,
+                changed: &mut changed,
+            },
         );
         assert!(!changed);
         assert_eq!(owner_of_kbm(&profiles, KbmKind::Keyboard, 0xAA), None);
@@ -369,14 +381,16 @@ mod tests {
         let mouse = vec![test_kbm(0xBB, KbmKind::Mouse, "Mouse B", true, "LMB")];
         step_guided_wizard(
             &mut stage,
-            &mut opts,
-            &mouse,
-            None,
-            false,
-            true,
-            false,
-            &mut profiles,
-            &mut changed,
+            GuidedWizardStepArgs {
+                o: &mut opts,
+                kbm: &mouse,
+                active_pad: None,
+                wizard_ui_acted: false,
+                wizard_banner_hovered: true,
+                closed: false,
+                profiles: &mut profiles,
+                changed: &mut changed,
+            },
         );
         assert!(!changed);
 
@@ -384,14 +398,16 @@ mod tests {
         let kb = vec![test_kbm(0xCC, KbmKind::Keyboard, "Desk KB", true, "Space")];
         step_guided_wizard(
             &mut stage,
-            &mut opts,
-            &kb,
-            None,
-            false,
-            false,
-            false,
-            &mut profiles,
-            &mut changed,
+            GuidedWizardStepArgs {
+                o: &mut opts,
+                kbm: &kb,
+                active_pad: None,
+                wizard_ui_acted: false,
+                wizard_banner_hovered: false,
+                closed: false,
+                profiles: &mut profiles,
+                changed: &mut changed,
+            },
         );
         assert!(changed);
         assert_eq!(owner_of_kbm(&profiles, KbmKind::Keyboard, 0xCC), Some(1));
@@ -400,14 +416,16 @@ mod tests {
         changed = false;
         step_guided_wizard(
             &mut stage,
-            &mut opts,
-            &kb,
-            None,
-            false,
-            false,
-            false,
-            &mut profiles,
-            &mut changed,
+            GuidedWizardStepArgs {
+                o: &mut opts,
+                kbm: &kb,
+                active_pad: None,
+                wizard_ui_acted: false,
+                wizard_banner_hovered: false,
+                closed: false,
+                profiles: &mut profiles,
+                changed: &mut changed,
+            },
         );
         assert!(!changed);
 
@@ -422,14 +440,16 @@ mod tests {
         };
         step_guided_wizard(
             &mut stage,
-            &mut opts,
-            &[],
-            Some(&pad),
-            false,
-            false,
-            false,
-            &mut profiles,
-            &mut changed,
+            GuidedWizardStepArgs {
+                o: &mut opts,
+                kbm: &[],
+                active_pad: Some(&pad),
+                wizard_ui_acted: false,
+                wizard_banner_hovered: false,
+                closed: false,
+                profiles: &mut profiles,
+                changed: &mut changed,
+            },
         );
         assert!(changed);
         assert_eq!(owner_of_pad(&profiles, "xi:0"), Some((1, 0)));

@@ -45,6 +45,32 @@ struct GpuPassTarget {
     passes: FormatPasses,
 }
 
+struct RecordGpuArgs<'a> {
+    target: u64,
+    size: (u32, u32),
+    target_format: u32,
+    layout: u32,
+    final_layout: u32,
+    panes: &'a [BlitPane],
+    valid_ov: Option<&'a OverlayPixels>,
+    overlay_rev: u64,
+    egui_layer: Option<(
+        &'a super::super::gpu_egui::EguiLayer,
+        u64,
+        &'a super::super::gpu_egui::EguiTextureCache,
+    )>,
+}
+
+pub(super) struct RecordFallbackArgs<'a> {
+    pub(super) target: u64,
+    pub(super) size: (u32, u32),
+    pub(super) target_is_rgba: bool,
+    pub(super) layout: u32,
+    pub(super) final_layout: u32,
+    pub(super) panes: &'a [BlitPane],
+    pub(super) valid_ov: Option<&'a OverlayPixels>,
+}
+
 impl Blitter {
     /// Stages pane `i`'s newest frame into the current slot's staging buffer (`self.slot`).
     /// When the full-GPU shader compositor is active, copies raw game pixels via `memcpy`
@@ -367,7 +393,7 @@ impl Blitter {
         let use_gpu = can_render_target && size.0 > 0 && size.1 > 0 && self.gfx.is_some();
 
         if use_gpu
-            && let Some(drawn) = self.record_gpu(
+            && let Some(drawn) = self.record_gpu(RecordGpuArgs {
                 target,
                 size,
                 target_format,
@@ -377,41 +403,33 @@ impl Blitter {
                 valid_ov,
                 overlay_rev,
                 egui_layer,
-            )
+            })
         {
             return drawn;
         }
-        self.record_fallback(
+        self.record_fallback(RecordFallbackArgs {
             target,
             size,
-            target_format == R8G8B8A8_UNORM,
+            target_is_rgba: target_format == R8G8B8A8_UNORM,
             layout,
             final_layout,
             panes,
             valid_ov,
-        )
+        })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Vulkan GPU compositor pass mirrors record_with_egui_fmt parameters"
-    )]
-    fn record_gpu(
-        &mut self,
-        target: u64,
-        size: (u32, u32),
-        target_format: u32,
-        layout: u32,
-        final_layout: u32,
-        panes: &[BlitPane],
-        valid_ov: Option<&OverlayPixels>,
-        overlay_rev: u64,
-        egui_layer: Option<(
-            &super::super::gpu_egui::EguiLayer,
-            u64,
-            &super::super::gpu_egui::EguiTextureCache,
-        )>,
-    ) -> Option<Vec<usize>> {
+    fn record_gpu(&mut self, args: RecordGpuArgs<'_>) -> Option<Vec<usize>> {
+        let RecordGpuArgs {
+            target,
+            size,
+            target_format,
+            layout,
+            final_layout,
+            panes,
+            valid_ov,
+            overlay_rev,
+            egui_layer,
+        } = args;
         #[cfg(unix)]
         self.pending_wait_sems.clear();
 

@@ -60,6 +60,31 @@ struct ToastKey {
     target: ToastTarget,
 }
 
+/// Parameters for [`OverlayRenderer::toasts`].
+pub struct ToastDrawArgs<'a> {
+    pub inst: &'a mut InstanceConn,
+    pub overlay: &'a mut Overlay,
+    pub ingame: bool,
+    pub r: Rect,
+    pub frames: Option<(u32, u32)>,
+    pub overlay_scale: f32,
+    pub time: f64,
+}
+
+/// Parameters for [`OverlayRenderer::draw_gpu`].
+pub struct GpuOverlayDrawArgs<'a> {
+    pub overlay: &'a mut Overlay,
+    pub pane_rect: [f32; 4],
+    pub monitor_size: [u32; 2],
+    pub scale: f32,
+    pub time: f64,
+    pub nav: Nav,
+    pub events: Vec<egui::Event>,
+    pub cursor: Option<egui::Pos2>,
+    pub prefs: &'a mut peerparty_rt::store::Prefs,
+    pub cmds: &'a mut Vec<Cmd>,
+}
+
 impl OverlayRenderer {
     pub fn new() -> OverlayRenderer {
         OverlayRenderer {
@@ -152,21 +177,20 @@ impl OverlayRenderer {
         }
     }
 
-    /// Draws the corner notifications over the copy at `r` (its pane, or its window;
+    /// Draws the corner notifications over the copy at `args.r` (its pane, or its window;
     /// `time`: seconds since the session started): inside its frames when `ingame` (the
     /// whole canvas, mostly clear, `frames` big when their size is known), else in a
     /// small window of their own. Only drawn again when what they show changed.
-    #[expect(clippy::too_many_arguments, reason = "corner toast renderer")]
-    pub fn toasts(
-        &mut self,
-        inst: &mut InstanceConn,
-        overlay: &mut Overlay,
-        ingame: bool,
-        r: Rect,
-        frames: Option<(u32, u32)>,
-        overlay_scale: f32,
-        time: f64,
-    ) {
+    pub fn toasts(&mut self, args: ToastDrawArgs<'_>) {
+        let ToastDrawArgs {
+            inst,
+            overlay,
+            ingame,
+            r,
+            frames,
+            overlay_scale,
+            time,
+        } = args;
         self.fonts();
         let pane = (
             u32::try_from(r.right - r.left).unwrap_or(0),
@@ -394,20 +418,22 @@ impl OverlayRenderer {
     /// Paints a subtle localized scrim *only* over `pane_rect` so other panes on the same
     /// monitor stay completely un-dimmed, centers and clamps the compact overlay panel
     /// inside `pane_rect`, and returns `(EguiLayer, TexturesDelta)` for `D3d11Egui`.
-    #[expect(clippy::too_many_arguments, reason = "GPU overlay layer renderer")]
     pub fn draw_gpu(
         &mut self,
-        overlay: &mut Overlay,
-        pane_rect: [f32; 4],
-        monitor_size: [u32; 2],
-        scale: f32,
-        time: f64,
-        nav: Nav,
-        events: Vec<egui::Event>,
-        cursor: Option<egui::Pos2>,
-        prefs: &mut peerparty_rt::store::Prefs,
-        cmds: &mut Vec<Cmd>,
+        args: GpuOverlayDrawArgs<'_>,
     ) -> Option<(EguiLayer, egui::TexturesDelta)> {
+        let GpuOverlayDrawArgs {
+            overlay,
+            pane_rect,
+            monitor_size,
+            scale,
+            time,
+            nav,
+            events,
+            cursor,
+            prefs,
+            cmds,
+        } = args;
         if monitor_size[0] == 0
             || monitor_size[1] == 0
             || pane_rect[2] <= 0.0
@@ -558,18 +584,18 @@ mod tests {
         let mut cmds = Vec::new();
         let pane_rect = [960.0, 0.0, 960.0, 1080.0];
         let (layer, mut delta) = r
-            .draw_gpu(
-                &mut ov,
+            .draw_gpu(GpuOverlayDrawArgs {
+                overlay: &mut ov,
                 pane_rect,
-                [1920, 1080],
-                1.0,
-                1.0,
-                Nav::default(),
-                Vec::new(),
-                None,
-                &mut prefs,
-                &mut cmds,
-            )
+                monitor_size: [1920, 1080],
+                scale: 1.0,
+                time: 1.0,
+                nav: Nav::default(),
+                events: Vec::new(),
+                cursor: None,
+                prefs: &mut prefs,
+                cmds: &mut cmds,
+            })
             .expect("valid pane produces GPU EguiLayer");
         delta.clear();
         assert!(
@@ -590,18 +616,18 @@ mod tests {
             );
         }
         assert!(
-            r.draw_gpu(
-                &mut ov,
-                [0.0, 0.0, 0.0, 1080.0],
-                [1920, 1080],
-                1.0,
-                1.0,
-                Nav::default(),
-                Vec::new(),
-                None,
-                &mut prefs,
-                &mut cmds
-            )
+            r.draw_gpu(GpuOverlayDrawArgs {
+                overlay: &mut ov,
+                pane_rect: [0.0, 0.0, 0.0, 1080.0],
+                monitor_size: [1920, 1080],
+                scale: 1.0,
+                time: 1.0,
+                nav: Nav::default(),
+                events: Vec::new(),
+                cursor: None,
+                prefs: &mut prefs,
+                cmds: &mut cmds,
+            })
             .is_none(),
             "empty pane returns None"
         );
@@ -619,18 +645,18 @@ mod tests {
         let mut prefs = peerparty_rt::store::Prefs::default();
         let mut cmds = Vec::new();
         let (_, mut delta) = r
-            .draw_gpu(
-                &mut ov,
-                [0.0, 0.0, 960.0, 1080.0],
-                [1920, 1080],
-                1.0,
-                2.0,
-                Nav::default(),
-                Vec::new(),
-                None,
-                &mut prefs,
-                &mut cmds,
-            )
+            .draw_gpu(GpuOverlayDrawArgs {
+                overlay: &mut ov,
+                pane_rect: [0.0, 0.0, 960.0, 1080.0],
+                monitor_size: [1920, 1080],
+                scale: 1.0,
+                time: 2.0,
+                nav: Nav::default(),
+                events: Vec::new(),
+                cursor: None,
+                prefs: &mut prefs,
+                cmds: &mut cmds,
+            })
             .expect("GPU overlay renders after CPU toast");
         let has_font_atlas = delta
             .set

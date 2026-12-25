@@ -8,6 +8,7 @@ use windows_sys::Win32::System::Threading::{
 };
 
 use super::display::*;
+use super::draw::DrawLayeredArgs;
 use super::renderer::Renderer;
 use super::*;
 use crate::frame_plan::{LateLatchAction, decide_late_latch, should_defer_pace};
@@ -195,16 +196,16 @@ impl LoopState {
 
     fn sync_shared_state(&mut self, shared: &Shared) -> Option<(u32, u32)> {
         sync_shared_want(shared, &mut self.panes, &mut self.seen, &mut self.dirty);
-        sync_shared_ui(
+        sync_shared_ui(SyncSharedUiArgs {
             shared,
-            self.gpu.as_mut(),
-            &mut self.ui_seen,
-            &mut self.underlay,
-            &mut self.overlay,
-            &mut self.underlay_cache,
-            &mut self.overlay_cache,
-            &mut self.dirty,
-        );
+            gpu: self.gpu.as_mut(),
+            ui_seen: &mut self.ui_seen,
+            underlay: &mut self.underlay,
+            overlay: &mut self.overlay,
+            underlay_cache: &mut self.underlay_cache,
+            overlay_cache: &mut self.overlay_cache,
+            dirty: &mut self.dirty,
+        });
         // Optional GPU stage zoom transform (zoom-out shell frame).
         {
             let s = shared.stage.lock();
@@ -599,17 +600,17 @@ impl LoopState {
             self.drop_device(shared);
             return;
         };
-        let _drawn = r.draw_layered(
-            &rtv,
-            &mut self.panes,
-            &take,
-            self.underlay.as_deref(),
-            &self.underlay_cache,
-            self.overlay.as_deref(),
-            &self.overlay_cache,
-            self.ui_seen,
-            self.stage,
-        );
+        let _drawn = r.draw_layered(DrawLayeredArgs {
+            rtv: &rtv,
+            panes: &mut self.panes,
+            take: &take,
+            underlay: self.underlay.as_deref(),
+            underlay_cache: &self.underlay_cache,
+            overlay: self.overlay.as_deref(),
+            overlay_cache: &self.overlay_cache,
+            ui_rev: self.ui_seen,
+            stage: self.stage,
+        });
         // IDXGISwapChain::Present (8): 0 = immediate/tearing, 1 = full, 2 = 1/2, 3 = 1/3.
         // A one-shot `instant_present` on DirectComposition uses `Present(0, 0)` (legal and
         // tear-free under DComp) so a VSync-aligned morph finishes `ResizeBuffers` + `Commit`

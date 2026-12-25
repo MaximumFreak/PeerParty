@@ -239,15 +239,17 @@ fn pane_interior_hover_uses_move_cursor_icon() {
     let mut out = ctx.run_ui(raw, |ui| {
         studio.draw_embedded(
             ui,
-            screen,
-            stage_rect,
-            62.0,
-            &info,
-            cursor,
-            false,
-            false,
-            false,
-            false,
+            EmbeddedDrawArgs {
+                screen,
+                stage_rect,
+                toolbar_y: 62.0,
+                info: &info,
+                cursor,
+                pointer_down: false,
+                pressed_now: false,
+                released_now: false,
+                alt_down: false,
+            },
             &mut actions,
         );
     });

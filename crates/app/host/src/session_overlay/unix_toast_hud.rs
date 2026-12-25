@@ -187,16 +187,18 @@ impl UnixToastHudRenderer {
                     let painter = ui.painter().with_clip_rect(pane_pt);
                     let drawn = perf_hud::paint_pane_osd(
                         &painter,
-                        pane_pt.min + egui::vec2(10.0, 10.0),
-                        max_w,
-                        max_h,
-                        copy,
-                        tfps,
-                        hud_mode,
-                        show_graph,
-                        upscale,
-                        1.0,
-                        false,
+                        perf_hud::PaneOsdArgs {
+                            top_left: pane_pt.min + egui::vec2(10.0, 10.0),
+                            max_w,
+                            max_h,
+                            copy,
+                            target_fps: tfps,
+                            mode: hud_mode,
+                            show_graph,
+                            upscale,
+                            alpha: 1.0,
+                            highlighted: false,
+                        },
                     );
                     if drawn != egui::Rect::NOTHING && drawn.width() >= 4.0 && drawn.height() >= 4.0
                     {

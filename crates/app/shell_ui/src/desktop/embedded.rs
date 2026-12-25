@@ -10,22 +10,37 @@ use peerparty_input::pad::DeviceInfo;
 use peerparty_rt::t;
 use peerparty_ui_kit::theme::{ACCENT, TEXT};
 
+/// Inputs required to render the embedded Library panel inside the in-game overlay.
+pub struct EmbeddedLibraryArgs<'a> {
+    /// Display name of the currently running game.
+    pub live_game_name: &'a str,
+    /// Number of active players in the running session.
+    pub live_players: usize,
+    /// Smoothed FPS reported for the running session.
+    pub live_fps: f32,
+    /// Tracks whether the user has confirmed closing the running session.
+    pub confirm_close: &'a mut bool,
+    /// Currently connected gamepads supplied by `InputHub`.
+    pub live_pads: &'a [DeviceInfo],
+    /// Currently connected keyboard/mouse devices supplied by `InputHub`.
+    pub live_kbm: &'a [KbmDeviceInfo],
+}
+
 impl DesktopState {
     /// Renders the embedded Library panel inside the in-game shell overlay.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "embedded library panel draw entry"
-    )]
     pub fn draw_library_embedded(
         &mut self,
         ui: &mut egui::Ui,
-        live_game_name: &str,
-        live_players: usize,
-        live_fps: f32,
-        confirm_close: &mut bool,
-        live_pads: &[DeviceInfo],
-        live_kbm: &[KbmDeviceInfo],
+        args: EmbeddedLibraryArgs<'_>,
     ) -> LibraryPanelOutcome {
+        let EmbeddedLibraryArgs {
+            live_game_name,
+            live_players,
+            live_fps,
+            confirm_close,
+            live_pads,
+            live_kbm,
+        } = args;
         if !self.shell.library_scan_started {
             self.shell.library_scan_started = true;
             self.lib.rescan(ui.ctx(), &self.settings, &self.backend);

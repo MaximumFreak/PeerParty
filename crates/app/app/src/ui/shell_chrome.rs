@@ -75,22 +75,42 @@ pub fn launching_is_staggered(args: &[String], player_count: usize) -> bool {
 /// while split-screen hooks extract and game copies boot — matching `ShellUi`'s `Session`
 /// tab pixel-for-pixel so the transition into the live compositor has zero vanish or flash.
 /// Returns `(cancelled, chrome_action, drag_rect)`.
+/// Inputs for [`draw_launching_shell`].
 #[cfg(windows)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "egui launching shell view entry point"
-)]
+pub struct LaunchingShellArgs<'a> {
+    /// Logical screen size of the shell window.
+    pub screen: egui::Vec2,
+    /// Display name of the game being launched.
+    pub game_name: &'a str,
+    /// Number of players in the session.
+    pub player_count: usize,
+    /// Pane slots shown on the launching stage.
+    pub slots: &'a [peerparty_protocol::session::PaneSlot],
+    /// Whether instances launch staggered.
+    pub staggered: bool,
+    /// Number of games in the library badge.
+    pub lib_count: usize,
+    /// Whether the shell window is currently maximized.
+    pub maximized: bool,
+    /// Whether custom window chrome controls should be drawn.
+    pub show_window_controls: bool,
+}
+
+#[cfg(windows)]
 pub fn draw_launching_shell(
     ui: &mut egui::Ui,
-    screen: egui::Vec2,
-    game_name: &str,
-    player_count: usize,
-    slots: &[peerparty_protocol::session::PaneSlot],
-    staggered: bool,
-    lib_count: usize,
-    maximized: bool,
-    show_window_controls: bool,
+    args: LaunchingShellArgs<'_>,
 ) -> (bool, Option<WindowChromeAction>, Option<Rect>) {
+    let LaunchingShellArgs {
+        screen,
+        game_name,
+        player_count,
+        slots,
+        staggered,
+        lib_count,
+        maximized,
+        show_window_controls,
+    } = args;
     let bg_p = ui.ctx().layer_painter(egui::LayerId::background());
     bg_p.rect_filled(
         Rect::from_min_size(egui::Pos2::ZERO, screen),

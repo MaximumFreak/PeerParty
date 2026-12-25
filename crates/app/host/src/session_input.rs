@@ -102,15 +102,16 @@ impl InputController {
         toasts_enabled: bool,
         instances: &[InstanceConn],
     ) -> PollPadsOutcome {
-        self.routing.poll_pads(
-            focus,
-            total_count,
-            has_compositor,
-            toasts_enabled,
-            instances,
-            &mut self.hub,
-            &mut self.pads,
-        )
+        self.routing
+            .poll_pads(super::session_input_seats::PollPadsArgs {
+                focus,
+                stagger_total: total_count,
+                has_compositor,
+                toasts_enabled,
+                instances,
+                input: &mut self.hub,
+                pads_out: &mut self.pads,
+            })
     }
 
     #[cfg(test)]

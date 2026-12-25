@@ -53,26 +53,47 @@ pub fn fmt_gpu_pct(pct: f32) -> String {
     }
 }
 
-/// Paints an RTSS / MangoHud-style telemetry HUD card anchored at `top_left` inside a
-/// pane of available size `(max_w, max_h)`. Returns the painted bounding `Rect` for
-/// hover/click hit-testing in the Live View Stage.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "egui RTSS-style pane OSD painter"
-)]
-pub fn paint_pane_osd(
-    p: &egui::Painter,
-    top_left: Pos2,
-    max_w: f32,
-    max_h: f32,
-    copy: &CopyPerf,
-    target_fps: f32,
-    mode: PerfHudMode,
-    show_graph: bool,
-    upscale: bool,
-    alpha: f32,
-    highlighted: bool,
-) -> Rect {
+/// Visual and layout parameters for [`paint_pane_osd`].
+#[derive(Clone, Copy, Debug)]
+pub struct PaneOsdArgs<'a> {
+    /// Top-left anchor point inside the pane.
+    pub top_left: Pos2,
+    /// Maximum available width in points.
+    pub max_w: f32,
+    /// Maximum available height in points.
+    pub max_h: f32,
+    /// Performance metrics snapshot for this player copy.
+    pub copy: &'a CopyPerf,
+    /// Target frame rate used for health coloring and frametime scale.
+    pub target_fps: f32,
+    /// OSD density mode.
+    pub mode: PerfHudMode,
+    /// Whether to draw the scrolling frametime graph.
+    pub show_graph: bool,
+    /// Whether upscaling/CAS is enabled for the pane.
+    pub upscale: bool,
+    /// Overall opacity multiplier (`0.0..=1.0`).
+    pub alpha: f32,
+    /// Whether the pane border is highlighted as selected.
+    pub highlighted: bool,
+}
+
+/// Paints an RTSS / MangoHud-style telemetry HUD card anchored at `args.top_left` inside a
+/// pane of available size `(args.max_w, args.max_h)`. Returns the painted bounding `Rect`
+/// for hover/click hit-testing in the Live View Stage.
+pub fn paint_pane_osd(p: &egui::Painter, args: PaneOsdArgs<'_>) -> Rect {
+    let PaneOsdArgs {
+        top_left,
+        max_w,
+        max_h,
+        copy,
+        target_fps,
+        mode,
+        show_graph,
+        upscale,
+        alpha,
+        highlighted,
+    } = args;
     if mode == PerfHudMode::Off || max_w < 84.0 || max_h < 28.0 || alpha <= 0.01 {
         return Rect::NOTHING;
     }
@@ -512,6 +533,29 @@ impl Default for HudRenderer {
     }
 }
 
+/// Input parameters for [`HudRenderer::rasterize_pane`] and `HudRenderer::render_win_hud` (Windows).
+#[derive(Clone, Copy, Debug)]
+pub struct HudRenderArgs<'a> {
+    /// Pane pixel width.
+    pub pane_w: u32,
+    /// Pane pixel height.
+    pub pane_h: u32,
+    /// User HUD scale multiplier.
+    pub scale: f32,
+    /// Monotonic frame time in seconds.
+    pub time: f64,
+    /// Performance metrics snapshot for this player copy.
+    pub copy: &'a CopyPerf,
+    /// Target frame rate used for health coloring and frametime scale.
+    pub target_fps: f32,
+    /// OSD density mode.
+    pub mode: PerfHudMode,
+    /// Whether to draw the scrolling frametime graph.
+    pub show_graph: bool,
+    /// Whether upscaling/CAS is enabled for the pane.
+    pub upscale: bool,
+}
+
 impl HudRenderer {
     fn ensure_fonts(&mut self) {
         if !self.fonts_ready {
@@ -523,35 +567,23 @@ impl HudRenderer {
         }
     }
 
-    /// Rasterizes pane `copy`'s top-left RTSS HUD into `self.canvas` and returns
+    /// Rasterizes pane `args.copy`'s top-left RTSS HUD into `self.canvas` and returns
     /// `(offset_x_px, offset_y_px, width_px, height_px)` relative to the pane's top-left.
-    #[expect(clippy::too_many_arguments, reason = "HUD rasterizer entry point")]
-    pub fn rasterize_pane(
-        &mut self,
-        pane_w: u32,
-        pane_h: u32,
-        scale: f32,
-        time: f64,
-        copy: &CopyPerf,
-        target_fps: f32,
-        mode: PerfHudMode,
-        show_graph: bool,
-        upscale: bool,
-    ) -> Option<(i32, i32, u32, u32)> {
-        if mode == PerfHudMode::Off || pane_w < 120 || pane_h < 60 {
+    pub fn rasterize_pane(&mut self, args: HudRenderArgs<'_>) -> Option<(i32, i32, u32, u32)> {
+        if args.mode == PerfHudMode::Off || args.pane_w < 120 || args.pane_h < 60 {
             return None;
         }
         self.ensure_fonts();
-        let ppp =
-            ((pane_h as f32 / 900.0).clamp(0.85, 2.0) * scale.clamp(0.75, 1.5)).clamp(0.75, 2.5);
-        let max_w = (pane_w as f32 / ppp - 16.0).clamp(96.0, 340.0);
-        let max_h = (pane_h as f32 / ppp - 16.0).clamp(32.0, 200.0);
+        let ppp = ((args.pane_h as f32 / 900.0).clamp(0.85, 2.0) * args.scale.clamp(0.75, 1.5))
+            .clamp(0.75, 2.5);
+        let max_w = (args.pane_w as f32 / ppp - 16.0).clamp(96.0, 340.0);
+        let max_h = (args.pane_h as f32 / ppp - 16.0).clamp(32.0, 200.0);
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
                 vec2(max_w + 16.0, max_h + 16.0),
             )),
-            time: Some(time),
+            time: Some(args.time),
             ..Default::default()
         };
         self.ctx.set_pixels_per_point(ppp);
@@ -560,16 +592,18 @@ impl HudRenderer {
             let p = ui.painter();
             drawn = paint_pane_osd(
                 p,
-                pos2(2.0, 2.0),
-                max_w,
-                max_h,
-                copy,
-                target_fps,
-                mode,
-                show_graph,
-                upscale,
-                1.0,
-                false,
+                PaneOsdArgs {
+                    top_left: pos2(2.0, 2.0),
+                    max_w,
+                    max_h,
+                    copy: args.copy,
+                    target_fps: args.target_fps,
+                    mode: args.mode,
+                    show_graph: args.show_graph,
+                    upscale: args.upscale,
+                    alpha: 1.0,
+                    highlighted: false,
+                },
             );
         });
         self.textures.apply(out.textures_delta);
@@ -579,8 +613,8 @@ impl HudRenderer {
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         let x0 = (drawn.min.x * ppp).floor().max(0.0);
         let y0 = (drawn.min.y * ppp).floor().max(0.0);
-        let cw = (((drawn.max.x * ppp).ceil() - x0).max(1.0) as usize).min(pane_w as usize);
-        let ch = (((drawn.max.y * ppp).ceil() - y0).max(1.0) as usize).min(pane_h as usize);
+        let cw = (((drawn.max.x * ppp).ceil() - x0).max(1.0) as usize).min(args.pane_w as usize);
+        let ch = (((drawn.max.y * ppp).ceil() - y0).max(1.0) as usize).min(args.pane_h as usize);
         if self.canvas.w != cw || self.canvas.h != ch {
             self.canvas = raster::Canvas::new(cw, ch);
         }
@@ -593,25 +627,11 @@ impl HudRenderer {
 
     /// Rasterizes a pane HUD into a shared BGRA `PaneToast` for Windows GPU compositing.
     #[cfg(windows)]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Windows GPU HUD renderer entry point"
-    )]
     pub fn render_win_hud(
         &mut self,
-        pane_w: u32,
-        pane_h: u32,
-        scale: f32,
-        time: f64,
-        copy: &CopyPerf,
-        target_fps: f32,
-        mode: PerfHudMode,
-        show_graph: bool,
-        upscale: bool,
+        args: HudRenderArgs<'_>,
     ) -> Option<std::sync::Arc<peerparty_gfx::gpu::PaneToast>> {
-        let (x, y, width, height) = self.rasterize_pane(
-            pane_w, pane_h, scale, time, copy, target_fps, mode, show_graph, upscale,
-        )?;
+        let (x, y, width, height) = self.rasterize_pane(args)?;
         let mut bgra = Vec::with_capacity(self.canvas.px.len() * 4);
         for &px in &self.canvas.px {
             bgra.extend_from_slice(&px.to_le_bytes());
@@ -669,8 +689,18 @@ mod tests {
         let mut r = HudRenderer::default();
         let c = sample_copy();
         assert!(
-            r.rasterize_pane(960, 1080, 1.0, 1.0, &c, 60.0, PerfHudMode::Off, true, true)
-                .is_none()
+            r.rasterize_pane(HudRenderArgs {
+                pane_w: 960,
+                pane_h: 1080,
+                scale: 1.0,
+                time: 1.0,
+                copy: &c,
+                target_fps: 60.0,
+                mode: PerfHudMode::Off,
+                show_graph: true,
+                upscale: true,
+            })
+            .is_none()
         );
         for mode in [
             PerfHudMode::Minimal,
@@ -678,7 +708,17 @@ mod tests {
             PerfHudMode::Full,
         ] {
             let dims = r
-                .rasterize_pane(960, 1080, 1.0, 1.0, &c, 60.0, mode, true, true)
+                .rasterize_pane(HudRenderArgs {
+                    pane_w: 960,
+                    pane_h: 1080,
+                    scale: 1.0,
+                    time: 1.0,
+                    copy: &c,
+                    target_fps: 60.0,
+                    mode,
+                    show_graph: true,
+                    upscale: true,
+                })
                 .expect("HUD rasterized");
             assert!(dims.2 > 40 && dims.3 > 16, "mode {mode:?} dims={dims:?}");
             assert!(
@@ -698,8 +738,18 @@ mod tests {
         }
         let mut r = HudRenderer::default();
         let c = sample_copy();
-        r.rasterize_pane(960, 1080, 1.0, 1.0, &c, 60.0, PerfHudMode::Full, true, true)
-            .expect("HUD rasterized");
+        r.rasterize_pane(HudRenderArgs {
+            pane_w: 960,
+            pane_h: 1080,
+            scale: 1.0,
+            time: 1.0,
+            copy: &c,
+            target_fps: 60.0,
+            mode: PerfHudMode::Full,
+            show_graph: true,
+            upscale: true,
+        })
+        .expect("HUD rasterized");
         let text = "FPS 0123456789 CPU GPU VRAM RAM ms %";
         for font in [mono(10.5), FontId::proportional(12.0)] {
             assert!(

@@ -9,6 +9,27 @@ use std::time::{Duration, Instant};
 
 use crate::config::{CompanionTelemetry, QualityPreset};
 
+/// Periodic client telemetry feedback fields mirroring `MSG_TELEMETRY`.
+#[derive(Clone, Copy, Debug)]
+pub struct TelemetryInput {
+    /// Measured RTT in microseconds.
+    pub rtt_us: u32,
+    /// Measured inter-arrival jitter in microseconds.
+    pub jitter_us: u32,
+    /// Smoothed client decode duration in microseconds.
+    pub decode_us: u32,
+    /// Smoothed client GPU render duration in microseconds.
+    pub render_us: u32,
+    /// Achieved client FPS multiplied by 10.
+    pub fps_x10: u16,
+    /// Frames dropped since last report.
+    pub dropped: u16,
+    /// Current client decoder queue depth.
+    pub decode_queue: u8,
+    /// Measured receive throughput in kbps.
+    pub rx_kbps: u32,
+}
+
 /// Output directives computed by [`AbrController`] for the active video encoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AbrDecision {
@@ -127,50 +148,38 @@ impl AbrController {
     }
 
     /// Incorporates a periodic client telemetry report (`MSG_TELEMETRY`) and updates ABR targets.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors MSG_TELEMETRY wire fields"
-    )]
-    pub fn on_telemetry(
-        &mut self,
-        rtt_us: u32,
-        jitter_us: u32,
-        decode_us: u32,
-        render_us: u32,
-        fps_x10: u16,
-        dropped: u16,
-        decode_queue: u8,
-        rx_kbps: u32,
-    ) {
+    pub fn on_telemetry(&mut self, t: TelemetryInput) {
         let now = Instant::now();
-        if rtt_us > 0 {
-            if rtt_us < self.min_rtt_us
+        if t.rtt_us > 0 {
+            if t.rtt_us < self.min_rtt_us
                 || now.saturating_duration_since(self.min_rtt_at) > Duration::from_secs(15)
             {
-                self.min_rtt_us = rtt_us;
+                self.min_rtt_us = t.rtt_us;
                 self.min_rtt_at = now;
             }
-            self.ewma_rtt_us = ewma(self.ewma_rtt_us, rtt_us as f32, 0.25);
+            self.ewma_rtt_us = ewma(self.ewma_rtt_us, t.rtt_us as f32, 0.25);
         }
-        self.ewma_decode_us = ewma(self.ewma_decode_us, decode_us as f32, 0.25);
-        self.ewma_render_us = ewma(self.ewma_render_us, render_us as f32, 0.25);
-        self.achieved_fps = f32::from(fps_x10) / 10.0;
-        if rx_kbps > 0 {
-            self.wire_kbps = rx_kbps;
+        self.ewma_decode_us = ewma(self.ewma_decode_us, t.decode_us as f32, 0.25);
+        self.ewma_render_us = ewma(self.ewma_render_us, t.render_us as f32, 0.25);
+        self.achieved_fps = f32::from(t.fps_x10) / 10.0;
+        if t.rx_kbps > 0 {
+            self.wire_kbps = t.rx_kbps;
         }
-        self.dropped_frames = self.dropped_frames.saturating_add(u32::from(dropped));
+        self.dropped_frames = self.dropped_frames.saturating_add(u32::from(t.dropped));
 
-        let queue_delay_us = rtt_us.saturating_sub(self.min_rtt_us);
+        let queue_delay_us = t.rtt_us.saturating_sub(self.min_rtt_us);
         let threshold = self.preset.delay_threshold_us();
-        let congested =
-            queue_delay_us > threshold || jitter_us > threshold || decode_queue >= 2 || dropped > 0;
+        let congested = queue_delay_us > threshold
+            || t.jitter_us > threshold
+            || t.decode_queue >= 2
+            || t.dropped > 0;
 
         if congested {
             self.backoff();
             self.last_adjust = now;
         } else if now.saturating_duration_since(self.last_adjust) >= Duration::from_millis(250)
             && queue_delay_us < threshold / 2
-            && decode_queue <= 1
+            && t.decode_queue <= 1
         {
             self.ramp_up();
             self.last_adjust = now;
@@ -237,8 +246,26 @@ mod tests {
         let start_b = d0.bitrate_kbps;
 
         // Baseline clean RTT = 3 ms, then sudden 18 ms spike (15 ms queueing delay).
-        abr.on_telemetry(3_000, 400, 1_500, 800, 600, 0, 0, 12_000);
-        abr.on_telemetry(18_000, 2_000, 2_000, 900, 580, 1, 2, 12_000);
+        abr.on_telemetry(TelemetryInput {
+            rtt_us: 3_000,
+            jitter_us: 400,
+            decode_us: 1_500,
+            render_us: 800,
+            fps_x10: 600,
+            dropped: 0,
+            decode_queue: 0,
+            rx_kbps: 12_000,
+        });
+        abr.on_telemetry(TelemetryInput {
+            rtt_us: 18_000,
+            jitter_us: 2_000,
+            decode_us: 2_000,
+            render_us: 900,
+            fps_x10: 580,
+            dropped: 1,
+            decode_queue: 2,
+            rx_kbps: 12_000,
+        });
         let d1 = abr.next_decision();
         assert!(!d1.force_keyframe);
         assert!(d1.bitrate_kbps < start_b);
@@ -246,7 +273,16 @@ mod tests {
 
         // Simulate time elapsed and clean link recovery.
         abr.last_adjust = Instant::now() - Duration::from_secs(1);
-        abr.on_telemetry(3_200, 300, 1_400, 700, 600, 0, 0, 10_000);
+        abr.on_telemetry(TelemetryInput {
+            rtt_us: 3_200,
+            jitter_us: 300,
+            decode_us: 1_400,
+            render_us: 700,
+            fps_x10: 600,
+            dropped: 0,
+            decode_queue: 0,
+            rx_kbps: 10_000,
+        });
         let d2 = abr.next_decision();
         assert!(d2.bitrate_kbps > d1.bitrate_kbps);
     }

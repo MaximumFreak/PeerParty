@@ -28,14 +28,16 @@ fn route_profile_supports_split_kbm_multi_pad_and_wgi_overflow() {
         mode: InstanceInputMode::default(),
     };
     let s1 = route_profile(
-        &p1,
-        &[0, 2],
-        false,
-        false,
-        false,
-        None,
-        PaneProjection::default(),
-        PaneProjection::default(),
+        RouteCtx {
+            profile: &p1,
+            flat_seats: &[0, 2],
+            overlay_open: false,
+            is_focus: false,
+            multi_mouse: false,
+            focus_cursor: None,
+            focus_pane: PaneProjection::default(),
+            idle_pane: PaneProjection::default(),
+        },
         &d,
     );
     assert!(s1.keyboard.active);
@@ -54,14 +56,16 @@ fn route_profile_supports_split_kbm_multi_pad_and_wgi_overflow() {
         mode: InstanceInputMode::default(),
     };
     let s2 = route_profile(
-        &p2,
-        &[],
-        false,
-        false,
-        true,
-        None,
-        PaneProjection::default(),
-        PaneProjection::default(),
+        RouteCtx {
+            profile: &p2,
+            flat_seats: &[],
+            overlay_open: false,
+            is_focus: false,
+            multi_mouse: true,
+            focus_cursor: None,
+            focus_pane: PaneProjection::default(),
+            idle_pane: PaneProjection::default(),
+        },
         &d,
     );
     assert!(!s2.keyboard.active);
@@ -80,14 +84,16 @@ fn route_profile_preserves_compositor_hwnd_while_overlay_open_or_watch_only() {
     };
     let normal = InstanceInputs::default();
     let blocked = route_profile(
-        &normal,
-        &[],
-        true,
-        false,
-        false,
-        None,
-        PaneProjection::default(),
-        idle_pane,
+        RouteCtx {
+            profile: &normal,
+            flat_seats: &[],
+            overlay_open: true,
+            is_focus: false,
+            multi_mouse: false,
+            focus_cursor: None,
+            focus_pane: PaneProjection::default(),
+            idle_pane,
+        },
         &d,
     );
     assert_eq!(blocked.mode, InputMode::BlockAll);
@@ -98,14 +104,16 @@ fn route_profile_preserves_compositor_hwnd_while_overlay_open_or_watch_only() {
         ..Default::default()
     };
     let watch_snap = route_profile(
-        &watch,
-        &[],
-        false,
-        false,
-        false,
-        None,
-        PaneProjection::default(),
-        idle_pane,
+        RouteCtx {
+            profile: &watch,
+            flat_seats: &[],
+            overlay_open: false,
+            is_focus: false,
+            multi_mouse: false,
+            focus_cursor: None,
+            focus_pane: PaneProjection::default(),
+            idle_pane,
+        },
         &d,
     );
     assert_eq!(watch_snap.mode, InputMode::BlockAll);

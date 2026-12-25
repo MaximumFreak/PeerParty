@@ -237,14 +237,16 @@ pub fn show_modal(
     if !closing {
         step_guided_wizard(
             stage,
-            o,
-            kbm,
-            active_pad,
-            wizard_ui_acted,
-            wizard_banner_hovered,
-            closed,
-            &mut profiles,
-            &mut changed,
+            state::GuidedWizardStepArgs {
+                o,
+                kbm,
+                active_pad,
+                wizard_ui_acted,
+                wizard_banner_hovered,
+                closed,
+                profiles: &mut profiles,
+                changed: &mut changed,
+            },
         );
     }
 

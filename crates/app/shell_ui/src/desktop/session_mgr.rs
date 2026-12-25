@@ -60,6 +60,16 @@ pub(crate) struct SessionManager {
     pub(crate) live_children: Arc<std::sync::atomic::AtomicUsize>,
 }
 
+pub(crate) struct SpawnSessionArgs<'a> {
+    pub(crate) ctx: &'a egui::Context,
+    pub(crate) backend: &'a Arc<dyn AppBackend>,
+    pub(crate) key: &'a str,
+    pub(crate) name: &'a str,
+    pub(crate) args: Vec<String>,
+    pub(crate) player: u8,
+    pub(crate) split_players: u8,
+}
+
 impl SessionManager {
     pub(crate) fn new() -> SessionManager {
         let (ended_tx, ended_rx) = channel();
@@ -92,17 +102,16 @@ impl SessionManager {
     }
 
     /// Starts peerparty.exe for a game; a thread of its own waits for it to end.
-    #[expect(clippy::too_many_arguments, reason = "game session spawn parameters")]
-    pub(crate) fn spawn(
-        &mut self,
-        ctx: &egui::Context,
-        backend: &Arc<dyn AppBackend>,
-        key: &str,
-        name: &str,
-        args: Vec<String>,
-        player: u8,
-        split_players: u8,
-    ) -> Result<(), std::io::Error> {
+    pub(crate) fn spawn(&mut self, spawn: SpawnSessionArgs<'_>) -> Result<(), std::io::Error> {
+        let SpawnSessionArgs {
+            ctx,
+            backend,
+            key,
+            name,
+            args,
+            player,
+            split_players,
+        } = spawn;
         let id = self.next_session;
         let stderr = Arc::new(Mutex::new(String::new()));
         let sink = stderr.clone();

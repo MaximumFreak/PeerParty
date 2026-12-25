@@ -26,23 +26,48 @@ enum SoftwarePassOutcome {
     Ready(Vec<[i32; 4]>),
 }
 
+/// Parameters for [`OverlayController::sync_open_pane_state`].
+pub(super) struct SyncOpenPaneArgs<'a> {
+    pub i: usize,
+    pub r: Rect,
+    pub canvas_size: (usize, usize),
+    pub scale: f32,
+    pub seats: Option<ui::Seats>,
+    pub audio_muted: bool,
+    pub audio_output: Option<String>,
+    pub perf_readout: (Option<f32>, Option<f32>),
+    pub inst: &'a InstanceConn,
+    pub compositor: Option<&'a CompositorWindow>,
+}
+
+/// Parameters for [`OverlayController::render_open_pane_gpu`].
+pub(super) struct RenderOpenPaneGpuArgs<'a> {
+    pub i: usize,
+    pub target: GpuOverlayTarget,
+    pub frame: OpenFrameInput,
+    pub started: Instant,
+    pub prefs: &'a mut Prefs,
+    pub cmds: &'a mut Vec<Cmd>,
+    pub compositor: Option<&'a CompositorWindow>,
+    pub shell: &'a mut ShellState,
+}
+
 impl OverlayController {
     /// Synchronizes canvas dimensions, expired notices, controller seats, audio mute/output,
     /// live FPS telemetry, and monitor badge state into pane `i`'s overlay before drawing.
-    #[expect(clippy::too_many_arguments, reason = "overlay pane state sync")]
-    pub(super) fn sync_open_pane_state(
-        &mut self,
-        i: usize,
-        r: Rect,
-        (w, h): (usize, usize),
-        scale: f32,
-        seats: Option<ui::Seats>,
-        audio_muted: bool,
-        audio_output: Option<String>,
-        (fps, frame_ms): (Option<f32>, Option<f32>),
-        inst: &InstanceConn,
-        compositor: Option<&CompositorWindow>,
-    ) {
+    pub(super) fn sync_open_pane_state(&mut self, args: SyncOpenPaneArgs<'_>) {
+        let SyncOpenPaneArgs {
+            i,
+            r,
+            canvas_size: (w, h),
+            scale,
+            seats,
+            audio_muted,
+            audio_output,
+            perf_readout: (fps, frame_ms),
+            inst,
+            compositor,
+        } = args;
         let canvas = &self.panes[i].render.render.canvas;
         let pane = (
             usize::try_from(r.right - r.left).unwrap_or(0),
@@ -116,18 +141,17 @@ impl OverlayController {
 
     /// Draws pane `i`'s compact overlay onto the compositor's GPU Layer 2 pipeline and
     /// synchronizes the monitor's GPU texture cache on owner transitions.
-    #[expect(clippy::too_many_arguments, reason = "GPU overlay pane renderer")]
-    pub(super) fn render_open_pane_gpu(
-        &mut self,
-        i: usize,
-        target: GpuOverlayTarget,
-        frame: OpenFrameInput,
-        started: Instant,
-        prefs: &mut Prefs,
-        cmds: &mut Vec<Cmd>,
-        compositor: Option<&CompositorWindow>,
-        shell: &mut ShellState,
-    ) {
+    pub(super) fn render_open_pane_gpu(&mut self, args: RenderOpenPaneGpuArgs<'_>) {
+        let RenderOpenPaneGpuArgs {
+            i,
+            target,
+            frame,
+            started,
+            prefs,
+            cmds,
+            compositor,
+            shell,
+        } = args;
         let gpu_frame = {
             let p = &mut self.panes[i];
             if frame.nav.any() || !frame.events.is_empty() || frame.moved {
@@ -173,18 +197,18 @@ impl OverlayController {
                     target.pane_local.width as f32,
                     target.pane_local.height as f32,
                 ];
-                draw.draw_gpu(
+                draw.draw_gpu(overlay_render::GpuOverlayDrawArgs {
                     overlay,
                     pane_rect,
-                    target.mon_size,
-                    ppp,
-                    started.elapsed().as_secs_f64(),
-                    frame.nav,
-                    mon_events,
+                    monitor_size: target.mon_size,
+                    scale: ppp,
+                    time: started.elapsed().as_secs_f64(),
+                    nav: frame.nav,
+                    events: mon_events,
                     cursor,
                     prefs,
                     cmds,
-                )
+                })
             }
         };
         if let Some((layer, delta)) = gpu_frame {
@@ -309,18 +333,18 @@ pub(in super::super) fn frame_open(host: &mut SessionHost, i: usize) {
     let perf_readout = host
         .perf
         .sample_open_pane(i, &host.instances, host.compositor.as_ref());
-    host.overlay.sync_open_pane_state(
+    host.overlay.sync_open_pane_state(SyncOpenPaneArgs {
         i,
         r,
-        size,
+        canvas_size: size,
         scale,
         seats,
         audio_muted,
         audio_output,
         perf_readout,
-        &host.instances[i],
-        host.compositor.as_ref(),
-    );
+        inst: &host.instances[i],
+        compositor: host.compositor.as_ref(),
+    });
     let (nav, events, moved) = host.gather(i, r);
     let frame = OpenFrameInput { nav, events, moved };
     let mut cmds = Vec::new();
@@ -328,16 +352,16 @@ pub(in super::super) fn frame_open(host: &mut SessionHost, i: usize) {
     if let Some(target) =
         OverlayController::gpu_overlay_target(i, host.compositor.as_ref(), host.shell.monitor)
     {
-        host.overlay.render_open_pane_gpu(
+        host.overlay.render_open_pane_gpu(RenderOpenPaneGpuArgs {
             i,
             target,
             frame,
-            host.lifecycle.started,
-            &mut prefs,
-            &mut cmds,
-            host.compositor.as_ref(),
-            &mut host.shell,
-        );
+            started: host.lifecycle.started,
+            prefs: &mut prefs,
+            cmds: &mut cmds,
+            compositor: host.compositor.as_ref(),
+            shell: &mut host.shell,
+        });
     } else {
         let needs_recomposite = platform::needs_software_recomposite(host, i);
         match host.overlay.render_open_pane_software_pass(

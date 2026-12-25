@@ -196,35 +196,44 @@ pub fn spotlight_shape(rect: Rect, r: f32, at: Pos2, reach: f32, color: Color32)
     Shape::mesh(mesh)
 }
 
-/// A card's edge catching light from `at`: a hairline of `width`, `base` everywhere and
-/// up to `color` where it's nearest the light.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "card edge-lighting draw helper takes explicit geometry, light source, and colors"
-)]
-pub fn rim(
-    p: &Painter,
-    rect: Rect,
-    r: f32,
-    at: Pos2,
-    reach: f32,
-    base: Color32,
-    color: Color32,
-    width: f32,
-) {
+/// Styling and light source parameters for [`rim`].
+#[derive(Clone, Copy, Debug)]
+pub struct RimStyle {
+    /// Corner radius of the rounded rectangle.
+    pub r: f32,
+    /// Light source position.
+    pub at: Pos2,
+    /// Distance over which the light falls off.
+    pub reach: f32,
+    /// Base edge color away from the light.
+    pub base: Color32,
+    /// Peak edge color nearest the light.
+    pub color: Color32,
+    /// Edge hairline stroke width.
+    pub width: f32,
+}
+
+/// A card's edge catching light from `style.at`: a hairline of `style.width`, `style.base`
+/// everywhere and up to `style.color` where it's nearest the light.
+pub fn rim(p: &Painter, rect: Rect, style: RimStyle) {
     let s = sides(rect, 16.0);
-    let outer = outline(rect, r, 8, s);
-    let inner = outline(rect.shrink(width), (r - width).max(0.0), 8, s);
-    let lit = theme::effects() && reach.is_finite() && reach > 0.0;
+    let outer = outline(rect, style.r, 8, s);
+    let inner = outline(
+        rect.shrink(style.width),
+        (style.r - style.width).max(0.0),
+        8,
+        s,
+    );
+    let lit = theme::effects() && style.reach.is_finite() && style.reach > 0.0;
     let cols: Vec<Color32> = outer
         .iter()
         .map(|q| {
             let t = if lit {
-                (1.0 - ((*q - at).length() / reach).min(1.0)).powf(1.5)
+                (1.0 - ((*q - style.at).length() / style.reach).min(1.0)).powf(1.5)
             } else {
                 0.0
             };
-            theme::mix(base, color, t)
+            theme::mix(style.base, style.color, t)
         })
         .collect();
     let mut mesh = Mesh::default();

@@ -941,9 +941,21 @@ fn render_unix_monitor_toasts_cpu(
                     _ => hz,
                 }
             };
-            if let Some((ox, oy, _, _)) = host.perf.hud_renderer.rasterize_pane(
-                pr.width, pr.height, scale, time, copy, tfps, hud_mode, show_graph, upscale,
-            ) {
+            if let Some((ox, oy, _, _)) =
+                host.perf
+                    .hud_renderer
+                    .rasterize_pane(peerparty_perf::hud::HudRenderArgs {
+                        pane_w: pr.width,
+                        pane_h: pr.height,
+                        scale,
+                        time,
+                        copy,
+                        target_fps: tfps,
+                        mode: hud_mode,
+                        show_graph,
+                        upscale,
+                    })
+            {
                 unix_toast_hud::blend_canvas_into_monitor_rgba(
                     &mut rgba,
                     mw,

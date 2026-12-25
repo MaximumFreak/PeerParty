@@ -24,6 +24,15 @@ const SPARK: Duration = Duration::from_millis(900);
 /// The panel's compact 2:3 header thumbnail (keeps Play and split-screen controls above the fold).
 const POSTER: Vec2 = vec2(76.0, 114.0);
 
+struct PlayButtonArgs<'a> {
+    g: &'a Game,
+    key: &'a str,
+    o: &'a GameOptions,
+    running: &'a [u8],
+    fallback_focus: egui::Id,
+    actions: &'a mut Vec<Action>,
+}
+
 impl App {
     pub(in super::super) fn details(&mut self, ui: &mut egui::Ui, key: String) {
         let Some(g) = self.lib.game(&key).cloned() else {
@@ -79,7 +88,17 @@ impl App {
                             .inner;
                         ui.add_space(12.0);
                         ui.push_id("game-play", |ui| {
-                            self.play_button(ui, &g, &key, &o, &running, net_focus, &mut actions)
+                            self.play_button(
+                                ui,
+                                PlayButtonArgs {
+                                    g: &g,
+                                    key: &key,
+                                    o: &o,
+                                    running: &running,
+                                    fallback_focus: net_focus,
+                                    actions: &mut actions,
+                                },
+                            )
                         });
                         if running.is_empty() {
                             self.details_diag_banner(ui, &key, &mut actions);
@@ -618,17 +637,15 @@ impl App {
         });
     }
 
-    #[expect(clippy::too_many_arguments, reason = "egui play button draw helper")]
-    fn play_button(
-        &mut self,
-        ui: &mut egui::Ui,
-        g: &Game,
-        key: &str,
-        o: &GameOptions,
-        running: &[u8],
-        fallback_focus: egui::Id,
-        actions: &mut Vec<Action>,
-    ) {
+    fn play_button(&mut self, ui: &mut egui::Ui, args: PlayButtonArgs<'_>) {
+        let PlayButtonArgs {
+            g,
+            key,
+            o,
+            running,
+            fallback_focus,
+            actions,
+        } = args;
         let xbox = g.source == Source::Xbox;
         let waiting = self
             .sessions

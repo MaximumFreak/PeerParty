@@ -288,15 +288,17 @@ impl ShellUi {
             ShellTab::Layout => {
                 self.studio.draw_embedded(
                     ui,
-                    screen,
-                    stage_rect,
-                    TOP_BAR_H + 10.0,
-                    studio_info,
-                    cursor,
-                    pointer_down,
-                    pressed_now,
-                    released_now,
-                    alt_down,
+                    peerparty_layout::EmbeddedDrawArgs {
+                        screen,
+                        stage_rect,
+                        toolbar_y: TOP_BAR_H + 10.0,
+                        info: studio_info,
+                        cursor,
+                        pointer_down,
+                        pressed_now,
+                        released_now,
+                        alt_down,
+                    },
                     studio_actions,
                 );
             }
@@ -325,34 +327,20 @@ impl ShellUi {
                                 outcome = self.ensure_desktop_with(|d| {
                                     d.draw_library_embedded(
                                         ui,
-                                        &view.session.game_name,
-                                        view.session.player_count,
-                                        avg_fps,
-                                        &mut confirm_close,
-                                        &view.input.pad_devices,
-                                        &view.input.kbm_devices,
+                                        crate::desktop::EmbeddedLibraryArgs {
+                                            live_game_name: &view.session.game_name,
+                                            live_players: view.session.player_count,
+                                            live_fps: avg_fps,
+                                            confirm_close: &mut confirm_close,
+                                            live_pads: &view.input.pad_devices,
+                                            live_kbm: &view.input.kbm_devices,
+                                        },
                                     )
                                 });
                             });
                     });
                 if self.is_opening() {
-                    if confirm_close {
-                        self.confirm_close.get_or_insert(super::CloseConfirm {
-                            focus: false,
-                            btn_id: None,
-                        });
-                    } else {
-                        self.confirm_close = None;
-                    }
-                    if outcome.resume {
-                        *ask_close_shell = true;
-                    }
-                    if outcome.close_session {
-                        actions.push(ShellAction::CloseSession);
-                    }
-                    if let Some(req) = outcome.switch_game {
-                        actions.push(ShellAction::SwitchGame(req));
-                    }
+                    self.apply_library_outcome(confirm_close, outcome, ask_close_shell, actions);
                 }
             }
             ShellTab::Players => {
@@ -494,6 +482,32 @@ impl ShellUi {
                     },
                 );
             }
+        }
+    }
+
+    fn apply_library_outcome(
+        &mut self,
+        confirm_close: bool,
+        outcome: crate::types::LibraryPanelOutcome,
+        ask_close_shell: &mut bool,
+        actions: &mut Vec<ShellAction>,
+    ) {
+        if confirm_close {
+            self.confirm_close.get_or_insert(super::CloseConfirm {
+                focus: false,
+                btn_id: None,
+            });
+        } else {
+            self.confirm_close = None;
+        }
+        if outcome.resume {
+            *ask_close_shell = true;
+        }
+        if outcome.close_session {
+            actions.push(ShellAction::CloseSession);
+        }
+        if let Some(req) = outcome.switch_game {
+            actions.push(ShellAction::SwitchGame(req));
         }
     }
 

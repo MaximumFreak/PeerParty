@@ -542,15 +542,15 @@ impl CompositorWindow {
             if w.raw().has_pressed(held) {
                 let is_focus_out = ctx.mons.get(cur_focus).copied().unwrap_or(0) == m
                     && hit_mon.is_none_or(|hm| hm == m);
-                w.raw_mut().handle_release(
+                w.raw_mut().handle_release(super::win::ReleaseArgs {
                     ev,
                     held,
-                    cur_focus,
+                    focus: cur_focus,
                     is_focus_out,
-                    ctx.forward_kb,
-                    ctx.forward_mouse,
-                    ctx.instances,
-                );
+                    forward_kb: ctx.forward_kb,
+                    forward_mouse: ctx.forward_mouse,
+                    instances: ctx.instances,
+                });
                 return true;
             }
         }

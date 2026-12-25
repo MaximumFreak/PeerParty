@@ -408,16 +408,16 @@ fn sync_shared_ui_shares_arc_egui_layers_without_deep_clone() {
     let mut overlay_cache = crate::gpu_egui::EguiTextureCache::default();
     let mut dirty = false;
 
-    super::super::render_loop::sync_shared_ui(
-        &shared,
-        None,
-        &mut ui_seen,
-        &mut underlay,
-        &mut overlay,
-        &mut underlay_cache,
-        &mut overlay_cache,
-        &mut dirty,
-    );
+    super::super::render_loop::sync_shared_ui(super::super::render_loop::SyncSharedUiArgs {
+        shared: &shared,
+        gpu: None,
+        ui_seen: &mut ui_seen,
+        underlay: &mut underlay,
+        overlay: &mut overlay,
+        underlay_cache: &mut underlay_cache,
+        overlay_cache: &mut overlay_cache,
+        dirty: &mut dirty,
+    });
 
     assert!(dirty);
     assert_eq!(ui_seen, 1);
