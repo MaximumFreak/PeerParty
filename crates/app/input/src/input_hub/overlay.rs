@@ -87,7 +87,9 @@ pub(super) fn merge_overlay_kbm(dst: &mut InputSnapshot, ov: &RemoteInputOverlay
     if ov.mouse.active {
         if !dst.mouse.active {
             dst.mouse = ov.mouse;
+            dst.mouse.virtual_cursor = true;
         } else {
+            dst.mouse.virtual_cursor = true;
             dst.mouse.cursor_x = ov.mouse.cursor_x;
             dst.mouse.cursor_y = ov.mouse.cursor_y;
             dst.mouse.delta_x = dst.mouse.delta_x.wrapping_add(ov.mouse.delta_x);

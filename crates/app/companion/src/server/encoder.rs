@@ -23,7 +23,9 @@ pub(super) struct SessionEncoder {
     #[cfg(windows)]
     mf_codec: HwCodec,
     #[cfg(windows)]
-    allow_h264_fallback: bool,
+    client_webcodecs_h264: bool,
+    #[cfg(windows)]
+    client_mse_h264: bool,
     #[cfg(windows)]
     want_hw: bool,
     #[cfg(windows)]
@@ -65,16 +67,20 @@ impl SessionEncoder {
                 } else {
                     (false, HwCodec::H264, ActiveCodec::DeltaTiles, None)
                 };
-            let allow_h264_fallback = hello.webcodecs_h264 || hello.mse_h264;
+            let client_webcodecs_h264 = hello.webcodecs_h264;
+            let client_mse_h264 = hello.mse_h264;
             let mut mf = None;
             let mut mf_dims = (0, 0);
             if want_hw {
                 mf = crate::encoder::mf_win::MfHardwareEncoder::new(
                     mf_codec, ew, eh, fps, init_kbps,
                 );
-                if mf.is_none() && mf_codec == HwCodec::Hevc && allow_h264_fallback {
+                if mf.is_none()
+                    && mf_codec == HwCodec::Hevc
+                    && (client_webcodecs_h264 || client_mse_h264)
+                {
                     mf_codec = HwCodec::H264;
-                    if hello.webcodecs_h264 {
+                    if client_webcodecs_h264 {
                         codec = ActiveCodec::H264WebCodecs;
                     } else {
                         codec = ActiveCodec::H264Mse;
@@ -102,7 +108,8 @@ impl SessionEncoder {
                 mf,
                 mf_dims,
                 mf_codec,
-                allow_h264_fallback,
+                client_webcodecs_h264,
+                client_mse_h264,
                 want_hw,
                 fmp4,
                 fps,
@@ -126,6 +133,22 @@ impl SessionEncoder {
 
     pub(super) fn take_codec_changed(&mut self) -> bool {
         std::mem::take(&mut self.codec_changed)
+    }
+
+    pub(super) fn set_fps(&mut self, fps: u32) {
+        #[cfg(windows)]
+        {
+            let clamped = fps.clamp(30, 144);
+            if self.fps != clamped {
+                self.fps = clamped;
+                // Release the current HW session so the next frame reconfigures GOP/timestamps.
+                self.mf = None;
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = fps;
+        }
     }
 
     pub(super) fn backend_name(&self) -> &'static str {
@@ -155,6 +178,9 @@ impl SessionEncoder {
             let ew = w & !1;
             let eh = h & !1;
             if self.mf.is_none() || self.mf_dims != (ew, eh) {
+                // Drop any previous hardware encoder session BEFORE activating the new one
+                // so GPUs near their concurrent NVENC/AMF session limit never fail resize.
+                self.mf = None;
                 self.mf = crate::encoder::mf_win::MfHardwareEncoder::new(
                     self.mf_codec,
                     ew,
@@ -162,13 +188,18 @@ impl SessionEncoder {
                     self.fps,
                     bitrate_kbps,
                 );
-                if self.mf.is_none() && self.mf_codec == HwCodec::Hevc && self.allow_h264_fallback {
+                if self.mf.is_none()
+                    && self.mf_codec == HwCodec::Hevc
+                    && (self.client_webcodecs_h264 || self.client_mse_h264)
+                {
                     self.mf_codec = HwCodec::H264;
-                    self.codec = if self.fmp4.is_some() {
-                        ActiveCodec::H264Mse
+                    if self.client_webcodecs_h264 {
+                        self.codec = ActiveCodec::H264WebCodecs;
+                        self.fmp4 = None;
                     } else {
-                        ActiveCodec::H264WebCodecs
-                    };
+                        self.codec = ActiveCodec::H264Mse;
+                        self.fmp4 = Some(Fmp4Muxer::new(ew as u16, eh as u16, self.fps));
+                    }
                     self.codec_changed = true;
                     self.mf = crate::encoder::mf_win::MfHardwareEncoder::new(
                         HwCodec::H264,

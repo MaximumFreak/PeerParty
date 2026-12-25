@@ -10,7 +10,7 @@ mod session;
 
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -76,6 +76,8 @@ pub struct CompanionServer {
     stop: Arc<AtomicBool>,
     shared: Arc<Mutex<SharedState>>,
     input: Arc<CompanionInputState>,
+    active_session: Arc<Mutex<()>>,
+    source_ack: Arc<AtomicU64>,
     listener_thread: Option<JoinHandle<()>>,
     _own_tcp: Option<own::Held>,
 }
@@ -132,19 +134,25 @@ impl CompanionServer {
             logger: None,
         }));
         let active_session = Arc::new(Mutex::new(()));
+        let source_ack = Arc::new(AtomicU64::new(0));
 
         let t_stop = Arc::clone(&stop);
         let t_shared = Arc::clone(&shared);
         let t_input = Arc::clone(&input);
         let t_sess = Arc::clone(&active_session);
+        let t_ack = Arc::clone(&source_ack);
         let listener_thread = thread::Builder::new()
             .name("peerparty-companion".into())
-            .spawn(move || accept_loop(listener, identity, t_stop, t_shared, t_input, t_sess))?;
+            .spawn(move || {
+                accept_loop(listener, identity, t_stop, t_shared, t_input, t_sess, t_ack);
+            })?;
 
         Ok(Self {
             stop,
             shared,
             input,
+            active_session,
+            source_ack,
             listener_thread: Some(listener_thread),
             _own_tcp: Some(own_tcp),
         })
@@ -169,10 +177,27 @@ impl CompanionServer {
     }
 
     /// Updates the game frame source streamed to the Companion Screen.
+    ///
+    /// When clearing the source (`None`) while a client is streaming, waits briefly for the
+    /// active session thread to acknowledge releasing its `FrameTap` ring so Monitor 0 can
+    /// safely take ownership without racing on `FLAG_COMPOSITOR_LIVE` or `stop_reading()`.
     pub fn set_source(&self, source: Option<CompanionSource>) {
-        let mut g = self.shared.lock();
-        g.source = source;
-        g.source_rev = g.source_rev.wrapping_add(1);
+        let is_clear = source.is_none();
+        let (rev, connected) = {
+            let mut g = self.shared.lock();
+            g.source = source;
+            g.source_rev = g.source_rev.wrapping_add(1);
+            (g.source_rev, g.status.connected)
+        };
+        if is_clear && connected {
+            let deadline = Instant::now() + Duration::from_millis(200);
+            while self.source_ack.load(Ordering::Acquire) != rev
+                && self.shared.lock().status.connected
+                && Instant::now() < deadline
+            {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
     }
 
     /// Toggles whether the QR code displays `https://` (WebGPU/WebCodecs/Gamepad) or `http://`.
@@ -229,6 +254,8 @@ impl Drop for CompanionServer {
         if let Some(h) = self.listener_thread.take() {
             let _ = h.join();
         }
+        // Wait for any active streaming session to release its `FrameTap` ring before returning.
+        drop(self.active_session.lock());
     }
 }
 
@@ -264,6 +291,7 @@ fn accept_loop(
     shared: Arc<Mutex<SharedState>>,
     input: Arc<CompanionInputState>,
     active_session: Arc<Mutex<()>>,
+    source_ack: Arc<AtomicU64>,
 ) {
     let active_conns = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::Acquire) {
@@ -284,11 +312,12 @@ fn accept_loop(
                 let sh = Arc::clone(&shared);
                 let inp = Arc::clone(&input);
                 let sess = Arc::clone(&active_session);
+                let ack = Arc::clone(&source_ack);
                 if thread::Builder::new()
                     .name("peerparty-companion-conn".into())
                     .spawn(move || {
                         let _slot = guard;
-                        handle_connection(stream, id, st, sh, inp, sess);
+                        handle_connection(stream, id, st, sh, inp, sess, ack);
                     })
                     .is_err()
                 {
@@ -312,6 +341,7 @@ fn handle_connection(
     shared: Arc<Mutex<SharedState>>,
     input: Arc<CompanionInputState>,
     active_session: Arc<Mutex<()>>,
+    source_ack: Arc<AtomicU64>,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
@@ -349,7 +379,7 @@ fn handle_connection(
         if http::write_ws_upgrade(&mut conn, ws_key).is_err() {
             return;
         }
-        session::run_ws_session(conn, stop, shared, input, active_session);
+        session::run_ws_session(conn, stop, shared, input, active_session, source_ack);
     } else {
         serve_http_asset(&mut conn, &req, &shared);
     }

@@ -269,8 +269,11 @@ impl SessionHost {
             focus_pane,
             &self.scratch.pane_hwnds,
         );
-        self.companion
-            .poll_game_rumble(self.compositor.as_ref(), &mut self.instances);
+        self.companion.poll_game_rumble(
+            self.compositor.as_ref(),
+            &mut self.instances,
+            &self.scratch.open,
+        );
         if let Some(c) = self.compositor.as_ref() {
             let _ = c.take_cursor_dirty();
         }

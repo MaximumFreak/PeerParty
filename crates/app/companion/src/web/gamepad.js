@@ -170,6 +170,7 @@ class CompanionInput {
         const [lx, ly] = this.lastMousePos;
         sendMouse(false, lx, ly, 0, 0, 0, 0);
       }
+      this.playRumble(0, 0, 0);
       document.querySelectorAll('#touchPad .tp-btn.pressed').forEach((el) => el.classList.remove('pressed'));
       const nubL = document.getElementById('nubL');
       const nubR = document.getElementById('nubR');
