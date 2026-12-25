@@ -137,7 +137,23 @@ pub(super) fn set_state(i: usize, pad: u32, v: *mut u8) -> u32 {
     let slot = match topology() {
         Policy::Virtual(snap) => match route(pad, &snap) {
             Route::Real(k) => k,
-            Route::Virtual | Route::Standby => return 0,
+            Route::Virtual => {
+                if let Some(ch) = super::super::shm::cursor_channel() {
+                    if blocked || v.is_null() {
+                        ch.record_virtual_rumble(0, 0);
+                    } else {
+                        // SAFETY: Caller passes a readable 4-byte `XINPUT_VIBRATION` struct
+                        // (`wLeftMotorSpeed: u16`, `wRightMotorSpeed: u16`).
+                        let (left, right) = unsafe {
+                            let words = std::slice::from_raw_parts(v.cast::<u16>(), 2);
+                            (words[0], words[1])
+                        };
+                        ch.record_virtual_rumble(left, right);
+                    }
+                }
+                return 0;
+            }
+            Route::Standby => return 0,
             Route::Absent => return ERROR_DEVICE_NOT_CONNECTED,
         },
         _ => pad,

@@ -240,17 +240,21 @@ fn build_init_segment(width: u16, height: u16, timescale: u32, sps: &[u8], pps: 
     dref_b.extend_from_slice(&url);
     let dinf = mp4_box(b"dinf", &full_box(b"dref", 0, 0, &dref_b));
 
-    // avcC
+    // avcC (ISO/IEC 14496-15 §5.3.3.1.2)
     let profile = sps.get(1).copied().unwrap_or(0x42);
     let compat = sps.get(2).copied().unwrap_or(0xE0);
     let level = sps.get(3).copied().unwrap_or(0x28);
-    let mut avcc_b = Vec::with_capacity(11 + sps.len() + pps.len());
+    let mut avcc_b = Vec::with_capacity(15 + sps.len() + pps.len());
     avcc_b.extend_from_slice(&[1, profile, compat, level, 0xFF, 0xE1]);
     avcc_b.extend_from_slice(&(sps.len() as u16).to_be_bytes());
     avcc_b.extend_from_slice(sps);
     avcc_b.push(1);
     avcc_b.extend_from_slice(&(pps.len() as u16).to_be_bytes());
     avcc_b.extend_from_slice(pps);
+    // High / High 10 / High 4:2:2 / High 4:4:4 profiles require 4 trailing chroma/bit-depth bytes.
+    if matches!(profile, 100 | 110 | 122 | 144) {
+        avcc_b.extend_from_slice(&[0xFD, 0xF8, 0xF8, 0x00]);
+    }
     let avcc = mp4_box(b"avcC", &avcc_b);
 
     // avc1 visual sample entry

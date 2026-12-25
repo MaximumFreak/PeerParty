@@ -1,12 +1,13 @@
 //! Session-host bridge for Companion Screen virtual display streaming, frame tapping,
-//! dynamic viewport resizing, and bidirectional remote input injection into `InputHub`.
+//! dynamic viewport resizing, atomic `InputHub` remote-input overlay, and rumble feedback.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use peerparty_companion::{
-    CompanionConfig, CompanionEvent, CompanionServer, CompanionStatus, QualityPreset,
-    merge_into_snapshot,
+    CompanionConfig, CompanionEvent, CompanionServer, CompanionStatus, QualityPreset, RumbleCommand,
 };
+use peerparty_input::input_hub::RemoteInputOverlay;
 use peerparty_protocol::session::LayoutPreset;
 use peerparty_rt::display::MonitorBounds;
 
@@ -21,6 +22,7 @@ pub(crate) struct CompanionHostState {
     server: Option<CompanionServer>,
     last_pane: Option<usize>,
     last_surface_gen: u32,
+    last_owns_pane: bool,
     last_view_bump: Option<Instant>,
     status_rev: u64,
 }
@@ -54,6 +56,8 @@ impl CompanionHostState {
         };
         let srv = CompanionServer::start(cfg)
             .map_err(|e| format!("failed to start Companion Screen server: {e}"))?;
+        srv.set_input_wake(Some(Arc::new(crate::desktop::notify_input)));
+        srv.set_logger(Some(Arc::new(peerparty_rt::logging::shell_note)));
         let status = srv.status();
         if let Some(c) = compositor {
             let bounds = virtual_bounds(default_size.0, default_size.1);
@@ -66,12 +70,13 @@ impl CompanionHostState {
             }
         }
         peerparty_rt::logging::shell_note(&format!(
-            "companion: started Companion Screen server on port {} (pin={})",
-            status.port, status.pin
+            "companion: started Companion Screen server on port {}",
+            status.port
         ));
         self.server = Some(srv);
         self.last_pane = None;
         self.last_surface_gen = 0;
+        self.last_owns_pane = false;
         self.status_rev = self.status_rev.wrapping_add(1);
         Ok(status)
     }
@@ -86,6 +91,7 @@ impl CompanionHostState {
             }
             self.last_pane = None;
             self.last_surface_gen = 0;
+            self.last_owns_pane = false;
             self.status_rev = self.status_rev.wrapping_add(1);
         }
     }
@@ -146,6 +152,27 @@ impl CompanionHostState {
         true
     }
 
+    /// Moves player pane `pane` from the Companion Screen back onto Monitor 0.
+    pub(crate) fn move_pane_to_primary(
+        &mut self,
+        pane: usize,
+        compositor: Option<&mut CompositorWindow>,
+    ) -> bool {
+        let Some(c) = compositor else {
+            return false;
+        };
+        if pane >= c.slots().len() {
+            return false;
+        }
+        let mut slots = c.slots().to_vec();
+        peerparty_layout::move_pane_to_monitor(&mut slots, pane, 0, c.monitors().len());
+        c.set_zoomed(false);
+        c.set_layout(LayoutPreset::Slots(slots));
+        self.last_pane = None;
+        self.status_rev = self.status_rev.wrapping_add(1);
+        true
+    }
+
     /// Drains Companion Screen connection/resize events, updates virtual monitor geometry,
     /// and keeps the active pane's frame tap bound to the encoder thread.
     /// Returns `true` when compositor panes need to be re-synced to game processes.
@@ -193,7 +220,8 @@ impl CompanionHostState {
             }
         }
 
-        // Keep the encoder's frame source synced to the first live pane on the Companion monitor.
+        // Keep the encoder's frame source synced to the first live pane on the Companion monitor,
+        // including whenever Layout Studio preview toggles `owns_pane` ownership.
         if let Some(c) = compositor.as_deref() {
             let target_pane = c
                 .companion_panes()
@@ -203,13 +231,17 @@ impl CompanionHostState {
                 .and_then(|i| instances.get(i))
                 .and_then(|inst| inst.surface.as_ref())
                 .map_or(0, |s| s.generation);
-            if target_pane != self.last_pane || cur_gen != self.last_surface_gen {
-                let src = target_pane.and_then(|p| c.companion_source_for(p));
-                if src.is_some() || target_pane.is_none() {
-                    srv.set_source(src);
-                    self.last_pane = target_pane;
-                    self.last_surface_gen = cur_gen;
-                }
+            let src = target_pane.and_then(|p| c.companion_source_for(p));
+            let cur_owns = src.as_ref().is_some_and(|s| s.owns_pane);
+            if (target_pane != self.last_pane
+                || cur_gen != self.last_surface_gen
+                || cur_owns != self.last_owns_pane)
+                && (src.is_some() || target_pane.is_none())
+            {
+                srv.set_source(src);
+                self.last_pane = target_pane;
+                self.last_surface_gen = cur_gen;
+                self.last_owns_pane = cur_owns;
             }
         }
 
@@ -227,9 +259,34 @@ impl CompanionHostState {
         panes_stale
     }
 
-    /// Merges active remote Companion Screen inputs (Bluetooth gamepad, multi-touch virtual
-    /// controller, keyboard, mouse) into the player pane(s) assigned to the Companion display.
-    pub(crate) fn merge_remote_inputs(
+    /// Samples an atomic [`RemoteInputOverlay`] for `InputHub` so remote gamepad, touch,
+    /// keyboard, and mouse state merge once *before* SHM publication (and survive fast-path ticks).
+    pub(crate) fn remote_overlay(
+        &self,
+        compositor: Option<&CompositorWindow>,
+        instances: &[InstanceConn],
+    ) -> Option<RemoteInputOverlay> {
+        let srv = self.server.as_ref()?;
+        let remote = srv.input_state().snapshot();
+        if !remote.any_active {
+            return None;
+        }
+        let c = compositor?;
+        let target_pane = c
+            .companion_panes()
+            .into_iter()
+            .find(|&i| instances.get(i).is_some_and(|inst| !inst.is_gone()))?;
+        Some(RemoteInputOverlay {
+            instance: target_pane,
+            pad: remote.pad,
+            mouse: remote.mouse,
+            keyboard: remote.keyboard,
+        })
+    }
+
+    /// Polls lock-free in-game virtual-pad rumble from the Companion pane's `CursorChannel`
+    /// (`XInputSetState`) and queues it for delivery over WebSocket to the companion controller.
+    pub(crate) fn poll_game_rumble(
         &self,
         compositor: Option<&CompositorWindow>,
         instances: &mut [InstanceConn],
@@ -237,27 +294,47 @@ impl CompanionHostState {
         let Some(srv) = self.server.as_ref() else {
             return;
         };
-        let remote = srv.input_state().snapshot();
-        if !remote.any_active {
-            return;
-        }
         let Some(c) = compositor else {
             return;
         };
-        let target_pane = c
+        let Some(target_pane) = c
             .companion_panes()
             .into_iter()
-            .find(|&i| instances.get(i).is_some_and(|inst| !inst.is_gone()));
-        let Some(idx) = target_pane else {
+            .find(|&i| instances.get(i).is_some_and(|inst| !inst.is_gone()))
+        else {
             return;
         };
-        if let Some(inst) = instances.get_mut(idx)
+        if let Some(inst) = instances.get_mut(target_pane)
             && let Some(block) = inst.input.as_mut()
-            && let Some(mut snap) = block.last_snapshot()
+            && let Some((low_freq, high_freq)) = block.poll_virtual_rumble()
         {
-            merge_into_snapshot(&mut snap, &remote);
-            block.publish(&snap);
+            let duration_ms = if low_freq == 0 && high_freq == 0 {
+                0
+            } else {
+                250
+            };
+            srv.input_state().push_rumble(RumbleCommand {
+                low_freq,
+                high_freq,
+                duration_ms,
+            });
         }
+    }
+
+    /// Forwards a subtle Shell UI haptic pulse to the companion controller when connected.
+    pub(crate) fn push_ui_haptic(&self, haptic: peerparty_input::pad::Haptic) {
+        let Some(srv) = self.server.as_ref() else {
+            return;
+        };
+        if !srv.input_state().has_remote_gamepad() {
+            return;
+        }
+        let (duration_ms, low_freq, high_freq) = haptic.params();
+        srv.input_state().push_rumble(RumbleCommand {
+            low_freq,
+            high_freq,
+            duration_ms,
+        });
     }
 
     /// Builds a lightweight [`ShellCompanionView`] snapshot for the Unified Shell UI.
@@ -323,6 +400,7 @@ pub(crate) fn apply_shell_action(host: &mut crate::SessionHost, act: crate::shel
                 }
             } else {
                 host.companion.stop(host.compositor.as_mut());
+                host.input.hub.set_remote_overlay(None);
                 host.lifecycle.panes_stale = true;
                 host.shell.bump_external_view();
                 if let Some(c) = host.compositor.as_ref() {
@@ -356,6 +434,7 @@ pub(crate) fn apply_shell_action(host: &mut crate::SessionHost, act: crate::shel
         }
         ShellAction::DisconnectCompanion => {
             host.companion.disconnect_client();
+            host.input.hub.set_remote_overlay(None);
             host.shell.bump_external_view();
         }
         ShellAction::MovePaneToCompanion(pane) => {
@@ -374,13 +453,32 @@ pub(crate) fn apply_shell_action(host: &mut crate::SessionHost, act: crate::shel
                 );
             }
         }
+        ShellAction::MovePaneFromCompanion(pane) => {
+            if host
+                .companion
+                .move_pane_to_primary(pane, host.compositor.as_mut())
+            {
+                host.lifecycle.panes_stale = true;
+                host.shell.bump_external_view();
+                if let Some(c) = host.compositor.as_ref() {
+                    host.shell.ui.studio.set_slots(c.slots().to_vec());
+                }
+            }
+        }
+        ShellAction::CopyCompanionUrl(_url) => {
+            host.shell.ui.show_toast(
+                peerparty_rt::t!("companion.copy_url"),
+                peerparty_ui_kit::theme::GOOD,
+            );
+        }
         _ => {}
     }
 }
 
 fn virtual_bounds(width: u32, height: u32) -> MonitorBounds {
+    // Keep virtual X well within signed 16-bit Win32 coordinates (`i16::MAX = 32_767`).
     MonitorBounds {
-        x: 32_768,
+        x: 16_384,
         y: 0,
         width: width.max(320),
         height: height.max(240),

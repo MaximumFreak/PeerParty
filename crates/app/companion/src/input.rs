@@ -3,21 +3,23 @@
 //! Converts incoming compact binary WebSocket input packets (standard W3C Gamepad API,
 //! built-in multi-touch virtual controller, mouse absolute/Pointer-Lock deltas, and
 //! keyboard key presses) into PeerParty's `VirtualPad`, `VirtualMouse`, and
-//! `VirtualKeyboard` types so `SessionHost` can seamlessly merge them into the player
-//! pane(s) displayed on the Companion Screen.
+//! `VirtualKeyboard` types so `InputHub` atomically merges them into the player pane
+//! displayed on the Companion Screen.
+//!
+//! Held keys and connected virtual pad state live for the exact lifetime of the active
+//! WebSocket session (cleared immediately on disconnect, blur, `set_enabled(false)`, or
+//! explicit `clear_all`), avoiding premature key drops during long holds (e.g. sprinting).
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::{Duration, Instant};
 
 use peerparty_base::sync::Mutex;
 use peerparty_protocol::input_shm::{
-    KEY_WORDS, MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2, VirtualKeyboard,
-    VirtualMouse, VirtualPad,
+    InputMode, KEY_WORDS, MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2,
+    VirtualKeyboard, VirtualMouse, VirtualPad,
 };
 
-/// How long remote gamepad/mouse/keyboard state stays latched after the last packet if
-/// the browser disconnects unexpectedly (prevents stuck sticks or held keys).
-const STALE_TIMEOUT: Duration = Duration::from_secs(3);
+type WakeFn = Arc<dyn Fn() + Send + Sync>;
 
 /// Pending haptic rumble pulse to forward back to a Companion device's controller/phone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -30,7 +32,7 @@ pub struct RumbleCommand {
     pub duration_ms: u16,
 }
 
-/// Snapshot of remote Companion Screen inputs consumed each tick by `SessionHost`.
+/// Snapshot of remote Companion Screen inputs consumed each tick by `SessionHost` / `InputHub`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CompanionInputSnapshot {
     /// Remote gamepad (physical Bluetooth controller on tablet/phone or virtual touch pad).
@@ -39,23 +41,21 @@ pub struct CompanionInputSnapshot {
     pub mouse: VirtualMouse,
     /// Remote keyboard state.
     pub keyboard: VirtualKeyboard,
-    /// True if any remote input source has sent activity recently.
+    /// True if any remote input source is currently active in this session.
     pub any_active: bool,
 }
 
 #[derive(Default)]
 struct Inner {
     pad: VirtualPad,
-    pad_seen_at: Option<Instant>,
     mouse: VirtualMouse,
-    mouse_seen_at: Option<Instant>,
     keyboard: VirtualKeyboard,
-    kb_seen_at: Option<Instant>,
     pending_rumble: Option<RumbleCommand>,
+    wake: Option<WakeFn>,
 }
 
-/// Lock-light shared remote input state updated by the Companion WebSocket thread
-/// and sampled by `SessionHost`.
+/// Lock-light shared remote input state updated by the Companion WebSocket reader thread
+/// and sampled atomically by `InputHub`.
 pub struct CompanionInputState {
     enabled: AtomicBool,
     pad_packet: AtomicU32,
@@ -78,6 +78,19 @@ impl CompanionInputState {
         }
     }
 
+    /// Registers or clears a wakeup callback invoked whenever remote input state changes
+    /// (e.g. `desktop::notify_input()` so the host loop wakes in <1 ms).
+    pub fn set_wake(&self, wake: Option<WakeFn>) {
+        self.inner.lock().wake = wake;
+    }
+
+    fn fire_wake(&self) {
+        let cb = self.inner.lock().wake.clone();
+        if let Some(f) = cb {
+            f();
+        }
+    }
+
     /// Returns whether remote input forwarding is enabled.
     pub fn is_enabled(&self) -> bool {
         self.enabled.load(Ordering::Acquire)
@@ -93,14 +106,14 @@ impl CompanionInputState {
 
     /// Immediately clears all held buttons, sticks, keys, and mouse buttons (called on disconnect or blur).
     pub fn clear_all(&self) {
-        let mut g = self.inner.lock();
-        g.pad = VirtualPad::default();
-        g.pad_seen_at = None;
-        g.mouse.buttons = 0;
-        g.mouse.active = false;
-        g.mouse_seen_at = None;
-        g.keyboard = VirtualKeyboard::default();
-        g.kb_seen_at = None;
+        {
+            let mut g = self.inner.lock();
+            g.pad = VirtualPad::default();
+            g.mouse.buttons = 0;
+            g.mouse.active = false;
+            g.keyboard = VirtualKeyboard::default();
+        }
+        self.fire_wake();
     }
 
     /// Applies a remote gamepad packet (XInput button bitmask + triggers + signed 16-bit sticks).
@@ -125,23 +138,25 @@ impl CompanionInputState {
             .pad_packet
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1);
-        let mut g = self.inner.lock();
-        g.pad = VirtualPad {
-            connected: true,
-            buttons,
-            left_trigger,
-            right_trigger,
-            thumb_lx,
-            thumb_ly,
-            thumb_rx,
-            thumb_ry,
-            packet_number: pkt,
-            xinput_slot: None,
-            non_xinput_slot: None,
-            hid_key: 0,
-            wgi_id: 0,
-        };
-        g.pad_seen_at = Some(Instant::now());
+        {
+            let mut g = self.inner.lock();
+            g.pad = VirtualPad {
+                connected: true,
+                buttons,
+                left_trigger,
+                right_trigger,
+                thumb_lx,
+                thumb_ly,
+                thumb_rx,
+                thumb_ry,
+                packet_number: pkt,
+                xinput_slot: None,
+                non_xinput_slot: None,
+                hid_key: 0,
+                wgi_id: 0,
+            };
+        }
+        self.fire_wake();
     }
 
     /// Applies a remote mouse packet (either absolute pane pixel coords or relative deltas + buttons + wheel).
@@ -178,17 +193,19 @@ impl CompanionInputState {
         if (buttons_mask & 0x10) != 0 {
             buttons |= MOUSE_X2;
         }
-        let mut g = self.inner.lock();
-        g.mouse.active = true;
-        if !is_relative {
-            g.mouse.cursor_x = x;
-            g.mouse.cursor_y = y;
+        {
+            let mut g = self.inner.lock();
+            g.mouse.active = true;
+            if !is_relative {
+                g.mouse.cursor_x = x;
+                g.mouse.cursor_y = y;
+            }
+            g.mouse.delta_x = g.mouse.delta_x.wrapping_add(i32::from(dx));
+            g.mouse.delta_y = g.mouse.delta_y.wrapping_add(i32::from(dy));
+            g.mouse.wheel_delta = g.mouse.wheel_delta.wrapping_add(i32::from(wheel));
+            g.mouse.buttons = buttons;
         }
-        g.mouse.delta_x = g.mouse.delta_x.wrapping_add(i32::from(dx));
-        g.mouse.delta_y = g.mouse.delta_y.wrapping_add(i32::from(dy));
-        g.mouse.wheel_delta = g.mouse.wheel_delta.wrapping_add(i32::from(wheel));
-        g.mouse.buttons = buttons;
-        g.mouse_seen_at = Some(Instant::now());
+        self.fire_wake();
     }
 
     /// Applies a remote keyboard key-down or key-up event using a Win32 VK code (`0..=255`).
@@ -202,14 +219,16 @@ impl CompanionInputState {
         if word >= KEY_WORDS {
             return;
         }
-        let mut g = self.inner.lock();
-        g.keyboard.active = true;
-        if down {
-            g.keyboard.keys[word] |= bit;
-        } else {
-            g.keyboard.keys[word] &= !bit;
+        {
+            let mut g = self.inner.lock();
+            g.keyboard.active = true;
+            if down {
+                g.keyboard.keys[word] |= bit;
+            } else {
+                g.keyboard.keys[word] &= !bit;
+            }
         }
-        g.kb_seen_at = Some(Instant::now());
+        self.fire_wake();
     }
 
     /// Queues a controller rumble command to send to the connected companion client.
@@ -227,94 +246,84 @@ impl CompanionInputState {
         if !self.is_enabled() {
             return false;
         }
-        let g = self.inner.lock();
-        g.pad.connected && g.pad_seen_at.is_some_and(|t| t.elapsed() < STALE_TIMEOUT)
+        self.inner.lock().pad.connected
     }
 
-    /// Samples the current remote input state for merging into a player's `InputSnapshot`.
+    /// Samples the current remote input state for atomic merging into a player's `InputSnapshot`.
     pub fn snapshot(&self) -> CompanionInputSnapshot {
         if !self.is_enabled() {
             return CompanionInputSnapshot::default();
         }
-        let now = Instant::now();
-        let mut g = self.inner.lock();
-        let pad_live = g
-            .pad_seen_at
-            .is_some_and(|t| now.saturating_duration_since(t) < STALE_TIMEOUT);
-        if !pad_live && g.pad.connected {
-            g.pad = VirtualPad::default();
-        }
-        let mouse_live = g
-            .mouse_seen_at
-            .is_some_and(|t| now.saturating_duration_since(t) < STALE_TIMEOUT);
-        if !mouse_live && g.mouse.active {
-            g.mouse.buttons = 0;
-            g.mouse.active = false;
-        }
-        let kb_live = g
-            .kb_seen_at
-            .is_some_and(|t| now.saturating_duration_since(t) < STALE_TIMEOUT);
-        if !kb_live && g.keyboard.active {
-            g.keyboard = VirtualKeyboard::default();
-        }
+        let g = self.inner.lock();
+        let any_active = g.pad.connected || g.mouse.active || g.keyboard.active;
         CompanionInputSnapshot {
             pad: g.pad,
             mouse: g.mouse,
             keyboard: g.keyboard,
-            any_active: pad_live || mouse_live || kb_live,
+            any_active,
         }
     }
 }
 
 /// Merges `remote` Companion Screen inputs into an instance's `InputSnapshot` without
-/// overriding an active local host controller or keyboard/mouse (logical OR + axis merge).
+/// overriding an active local host controller or keyboard/mouse (only in `InputMode::Virtual`).
 pub fn merge_into_snapshot(
     dst: &mut peerparty_protocol::input_shm::InputSnapshot,
     remote: &CompanionInputSnapshot,
 ) {
-    if !remote.any_active {
+    if !remote.any_active || dst.mode != InputMode::Virtual {
         return;
     }
     if remote.pad.connected {
         if !dst.pad.connected {
             dst.pad = remote.pad;
+            dst.pads[0] = remote.pad;
+            if dst.pad_count == 0 {
+                dst.pad_count = 1;
+            }
         } else {
-            dst.pad.buttons |= remote.pad.buttons;
-            dst.pad.left_trigger = dst.pad.left_trigger.max(remote.pad.left_trigger);
-            dst.pad.right_trigger = dst.pad.right_trigger.max(remote.pad.right_trigger);
-            if remote.pad.thumb_lx.unsigned_abs() > dst.pad.thumb_lx.unsigned_abs() {
-                dst.pad.thumb_lx = remote.pad.thumb_lx;
-            }
-            if remote.pad.thumb_ly.unsigned_abs() > dst.pad.thumb_ly.unsigned_abs() {
-                dst.pad.thumb_ly = remote.pad.thumb_ly;
-            }
-            if remote.pad.thumb_rx.unsigned_abs() > dst.pad.thumb_rx.unsigned_abs() {
-                dst.pad.thumb_rx = remote.pad.thumb_rx;
-            }
-            if remote.pad.thumb_ry.unsigned_abs() > dst.pad.thumb_ry.unsigned_abs() {
-                dst.pad.thumb_ry = remote.pad.thumb_ry;
-            }
-            dst.pad.packet_number = dst.pad.packet_number.wrapping_add(remote.pad.packet_number);
+            merge_pad(&mut dst.pad, &remote.pad);
+            merge_pad(&mut dst.pads[0], &remote.pad);
         }
-        dst.pads[0] = dst.pad;
     }
     if remote.keyboard.active {
         dst.keyboard.active = true;
-        for (d, s) in dst.keyboard.keys.iter_mut().zip(&remote.keyboard.keys) {
-            *d |= *s;
+        for i in 0..KEY_WORDS {
+            dst.keyboard.keys[i] |= remote.keyboard.keys[i];
         }
     }
     if remote.mouse.active {
-        dst.mouse.active = true;
-        dst.mouse.buttons |= remote.mouse.buttons;
-        dst.mouse.delta_x = dst.mouse.delta_x.wrapping_add(remote.mouse.delta_x);
-        dst.mouse.delta_y = dst.mouse.delta_y.wrapping_add(remote.mouse.delta_y);
-        dst.mouse.wheel_delta = dst.mouse.wheel_delta.wrapping_add(remote.mouse.wheel_delta);
-        if remote.mouse.cursor_x != 0 || remote.mouse.cursor_y != 0 {
+        if !dst.mouse.active {
+            dst.mouse = remote.mouse;
+        } else {
             dst.mouse.cursor_x = remote.mouse.cursor_x;
             dst.mouse.cursor_y = remote.mouse.cursor_y;
+            dst.mouse.delta_x = dst.mouse.delta_x.wrapping_add(remote.mouse.delta_x);
+            dst.mouse.delta_y = dst.mouse.delta_y.wrapping_add(remote.mouse.delta_y);
+            dst.mouse.wheel_delta = dst.mouse.wheel_delta.wrapping_add(remote.mouse.wheel_delta);
+            dst.mouse.buttons |= remote.mouse.buttons;
         }
     }
+}
+
+fn merge_pad(dst: &mut VirtualPad, src: &VirtualPad) {
+    dst.connected = true;
+    dst.buttons |= src.buttons;
+    dst.left_trigger = dst.left_trigger.max(src.left_trigger);
+    dst.right_trigger = dst.right_trigger.max(src.right_trigger);
+    if i32::from(src.thumb_lx).abs() > i32::from(dst.thumb_lx).abs() {
+        dst.thumb_lx = src.thumb_lx;
+    }
+    if i32::from(src.thumb_ly).abs() > i32::from(dst.thumb_ly).abs() {
+        dst.thumb_ly = src.thumb_ly;
+    }
+    if i32::from(src.thumb_rx).abs() > i32::from(dst.thumb_rx).abs() {
+        dst.thumb_rx = src.thumb_rx;
+    }
+    if i32::from(src.thumb_ry).abs() > i32::from(dst.thumb_ry).abs() {
+        dst.thumb_ry = src.thumb_ry;
+    }
+    dst.packet_number = dst.packet_number.wrapping_add(src.packet_number);
 }
 
 #[cfg(test)]
@@ -324,29 +333,43 @@ mod tests {
 
     #[test]
     fn pad_mouse_key_merge_and_clear() {
-        let state = CompanionInputState::new(true);
-        state.apply_pad(0x1000, 200, 0, 16000, -12000, 0, 0);
-        state.apply_mouse(false, 640, 360, 12, -8, 120, 0x01);
-        state.apply_key(true, 0x57); // 'W'
-
-        let snap = state.snapshot();
+        let st = CompanionInputState::new(true);
+        st.apply_pad(0x1000, 200, 50, 12000, -4000, 0, 0);
+        st.apply_mouse(false, 640, 360, 10, -5, 120, 0x01);
+        st.apply_key(true, 0x57); // 'W'
+        let snap = st.snapshot();
         assert!(snap.any_active);
         assert!(snap.pad.connected);
         assert_eq!(snap.pad.buttons, 0x1000);
         assert_eq!(snap.mouse.cursor_x, 640);
         assert_eq!(snap.mouse.buttons, MOUSE_LEFT);
-        assert_ne!(snap.keyboard.keys[0x57 / 32] & (1 << (0x57 % 32)), 0);
 
-        let mut dst = InputSnapshot::default();
+        // Ignored when snapshot is BlockAll (overlay open).
+        let mut blocked = InputSnapshot {
+            mode: InputMode::BlockAll,
+            ..Default::default()
+        };
+        merge_into_snapshot(&mut blocked, &snap);
+        assert!(!blocked.pad.connected);
+        assert!(!blocked.keyboard.active);
+
+        // Applied cleanly when Virtual.
+        let mut dst = InputSnapshot {
+            mode: InputMode::Virtual,
+            ..Default::default()
+        };
         merge_into_snapshot(&mut dst, &snap);
         assert!(dst.pad.connected);
-        assert_eq!(dst.pad.thumb_lx, 16000);
+        assert_eq!(dst.pad_count, 1);
+        assert_eq!(dst.pad.buttons, 0x1000);
         assert!(dst.keyboard.active);
+        assert_ne!(dst.keyboard.keys[0x57 / 32] & (1 << (0x57 % 32)), 0);
         assert!(dst.mouse.active);
+        assert_eq!(dst.mouse.delta_x, 10);
 
-        state.set_enabled(false);
-        let cleared = state.snapshot();
-        assert!(!cleared.any_active);
-        assert!(!cleared.pad.connected);
+        st.clear_all();
+        let after = st.snapshot();
+        assert!(!after.any_active);
+        assert!(!after.pad.connected);
     }
 }

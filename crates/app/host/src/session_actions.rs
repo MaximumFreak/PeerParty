@@ -707,11 +707,14 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
             | ShellAction::SetCompanionQuality(_)
             | ShellAction::SetCompanionInputEnabled(_)
             | ShellAction::DisconnectCompanion
-            | ShellAction::MovePaneToCompanion(_) => {
+            | ShellAction::MovePaneToCompanion(_)
+            | ShellAction::MovePaneFromCompanion(_)
+            | ShellAction::CopyCompanionUrl(_) => {
                 session_companion::apply_shell_action(host, act);
             }
             ShellAction::Haptic(h) => {
                 host.input.hub.rumble(h);
+                host.companion.push_ui_haptic(h);
             }
         }
     }

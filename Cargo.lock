@@ -2084,7 +2084,6 @@ name = "peerparty_companion"
 version = "2.0.0-beta.1"
 dependencies = [
  "chacha20poly1305",
- "ed25519-dalek",
  "hkdf",
  "hmac",
  "libc",

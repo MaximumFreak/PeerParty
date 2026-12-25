@@ -151,6 +151,21 @@ impl DirtyTileEncoder {
         let is_full_frame = full
             || dirty_tiles.len() * FULL_REFRESH_RATIO_DEN >= total_tiles * FULL_REFRESH_RATIO_NUM;
 
+        // Coalesce into a single full-frame JPEG when most tiles changed (avoids repeating
+        // ~600 B of DQT/DHT headers and hundreds of `createImageBitmap` calls per frame).
+        if is_full_frame && dirty_tiles.len() > 1 {
+            self.encode_tile_jpeg(pixels, stride, 0, 0, width, height, is_bgra);
+            let mut out = Vec::with_capacity(self.tile_buf.len() + 16);
+            out.extend_from_slice(&1u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&(width as u16).to_le_bytes());
+            out.extend_from_slice(&(height as u16).to_le_bytes());
+            out.extend_from_slice(&(self.tile_buf.len() as u32).to_le_bytes());
+            out.extend_from_slice(&self.tile_buf);
+            return Some((out, true, 1));
+        }
+
         // Payload layout: [tile_count:u16] followed by repeated [x:u16][y:u16][w:u16][h:u16][len:u32][jpeg...]
         let mut out = Vec::with_capacity(dirty_tiles.len() * 1400 + 8);
         out.extend_from_slice(&(dirty_tiles.len() as u16).to_le_bytes());
@@ -467,8 +482,10 @@ fn encode_block(
                 run = 0;
             }
         } else {
-            let (cat, bits) = encode_vli(val);
-            let sym = ((run as usize) << 4) | (cat.min(10) as usize);
+            // Baseline Annex K AC Huffman tables define categories 1..=10 (magnitudes <= 1023).
+            let clamped = val.clamp(-1023, 1023);
+            let (cat, bits) = encode_vli(clamped);
+            let sym = ((run as usize) << 4) | (cat as usize);
             let (c, l) = ac_table[sym];
             bw.put_bits(u32::from(c), l);
             bw.put_bits(u32::from(bits), cat);
@@ -733,8 +750,12 @@ mod tests {
             .encode_frame(&frame, w * 4, w, h, false, false)
             .expect("first frame");
         assert!(full1);
-        assert_eq!(count1, 6); // 3x2 tiles of 64x64
-        // Verify first tile is a valid JPEG (SOI..EOI)
+        // Full-frame refresh coalesces into a single full-frame JPEG tile (1 header instead of 6).
+        assert_eq!(count1, 1);
+        let tw1 = u16::from_le_bytes(p1[6..8].try_into().expect("tw")) as usize;
+        let th1 = u16::from_le_bytes(p1[8..10].try_into().expect("th")) as usize;
+        assert_eq!((tw1, th1), (w, h));
+        // Verify coalesced tile is a valid JPEG (SOI..EOI)
         let tile_len = u32::from_le_bytes(p1[10..14].try_into().expect("len")) as usize;
         let jpeg = &p1[14..14 + tile_len];
         assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
@@ -748,13 +769,34 @@ mod tests {
         assert_eq!(count2, 0);
         assert!(p2.is_empty());
 
-        // Mutate a single pixel in tile (0, 0) -> only 1 dirty tile encoded!
+        // Mutate a single pixel in tile (0, 0) -> only 1 small 64x64 dirty tile encoded!
         frame[0] = 255;
         let (p3, full3, count3) = enc
             .encode_frame(&frame, w * 4, w, h, false, false)
             .expect("third frame");
         assert!(!full3);
         assert_eq!(count3, 1);
-        assert!(p3.len() < p1.len() / 2);
+        let tw3 = u16::from_le_bytes(p3[6..8].try_into().expect("tw")) as usize;
+        let th3 = u16::from_le_bytes(p3[8..10].try_into().expect("th")) as usize;
+        assert_eq!((tw3, th3), (TILE_SIZE, TILE_SIZE));
+        assert!(p3.len() < p1.len());
+
+        // High-contrast checkerboard at Q=95 stays valid (AC magnitudes clamped to Annex K <=1023).
+        let mut q95 = DirtyTileEncoder::new(95);
+        for y in 0..h {
+            for x in 0..w {
+                let v = if ((x + y) & 1) == 0 { 0u8 } else { 255u8 };
+                let o = (y * w + x) * 4;
+                frame[o..o + 4].copy_from_slice(&[v, v, v, 255]);
+            }
+        }
+        let (p95, full95, _) = q95
+            .encode_frame(&frame, w * 4, w, h, false, true)
+            .expect("q95");
+        assert!(full95);
+        let len95 = u32::from_le_bytes(p95[10..14].try_into().expect("len")) as usize;
+        let jpg95 = &p95[14..14 + len95];
+        assert_eq!(&jpg95[..2], &[0xFF, 0xD8]);
+        assert_eq!(&jpg95[jpg95.len() - 2..], &[0xFF, 0xD9]);
     }
 }

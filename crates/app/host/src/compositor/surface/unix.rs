@@ -40,11 +40,14 @@ impl CachedPane {
         owns_pane: bool,
     ) -> Option<peerparty_companion::CompanionSource> {
         let ring = self.ring.clone()?;
-        let pixels = self.frames.clone()?;
+        if self.frames.is_none() && self.dmabuf.is_none() {
+            return None;
+        }
         Some(peerparty_companion::CompanionSource {
             pane_index,
             ring: Some(ring),
-            pixels: Some(pixels),
+            pixels: self.frames.clone(),
+            dmabuf: self.dmabuf.clone(),
             owns_pane,
         })
     }

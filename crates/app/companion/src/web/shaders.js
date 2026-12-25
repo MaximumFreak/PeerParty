@@ -243,12 +243,24 @@ class WebGl2CasRenderer {
       const sh = gl.createShader(type);
       gl.shaderSource(sh, src);
       gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        gl.deleteShader(sh);
+        return null;
+      }
       return sh;
     };
+    const vs = compile(gl.VERTEX_SHADER, vsSrc);
+    const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
     const prog = gl.createProgram();
-    gl.attachShader(prog, compile(gl.VERTEX_SHADER, vsSrc));
-    gl.attachShader(prog, compile(gl.FRAGMENT_SHADER, fsSrc));
-    gl.linkProgram(prog);
+    this.ok = false;
+    if (vs && fs && prog) {
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      if (gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        this.ok = true;
+      }
+    }
     this.prog = prog;
     this.uUvRect = gl.getUniformLocation(prog, 'uUvRect');
     this.uTexel = gl.getUniformLocation(prog, 'uTexel');
@@ -265,7 +277,9 @@ class WebGl2CasRenderer {
     const gl = canvas.getContext('webgl2', {
       alpha: false, antialias: false, depth: false, desynchronized: true, powerPreference: 'high-performance',
     });
-    return gl ? new WebGl2CasRenderer(canvas, gl) : null;
+    if (!gl) return null;
+    const r = new WebGl2CasRenderer(canvas, gl);
+    return r.ok ? r : null;
   }
 
   draw(source, srcW, srcH, sharpness, fitMode) {

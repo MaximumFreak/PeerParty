@@ -52,11 +52,12 @@ impl DesktopState {
     }
 
     fn split_screen_section(&mut self, ui: &mut egui::Ui, key: &str, o: &mut GameOptions) {
-        let mut monitors = monitors(ui.ctx(), &self.backend);
+        let physical_monitors = monitors(ui.ctx(), &self.backend);
+        let mut preview_monitors = physical_monitors.clone();
         if o.split_companion {
-            monitors.push(peerparty_rt::display::MonitorInfo {
+            preview_monitors.push(peerparty_rt::display::MonitorInfo {
                 bounds: peerparty_rt::display::MonitorBounds {
-                    x: 32_768,
+                    x: 16_384,
                     y: 0,
                     width: 1920,
                     height: 1080,
@@ -67,10 +68,10 @@ impl DesktopState {
                 primary: false,
             });
         }
-        let layout = split_layout_selector(ui, o, &monitors);
-        split_layout_preview(ui, o, &monitors, layout);
+        let layout = split_layout_selector(ui, o, &preview_monitors);
+        split_layout_preview(ui, o, &preview_monitors, layout);
         #[cfg(unix)]
-        split_gamescope_note(ui, monitors.len(), &self.backend);
+        split_gamescope_note(ui, preview_monitors.len(), &self.backend);
         ui.add_space(4.0);
         let mut companion_on = o.split_companion;
         stacked(
@@ -82,14 +83,18 @@ impl DesktopState {
                     o.split_companion = companion_on;
                     if companion_on && o.split_layout.is_empty() {
                         o.split_layout = "monitors".into();
-                    } else if !companion_on && o.split_layout == "monitors" && monitors.len() <= 2 {
+                    } else if !companion_on
+                        && o.split_layout == "monitors"
+                        && physical_monitors.len() <= 1
+                    {
                         o.split_layout.clear();
                     }
                 }
             },
         );
-        if monitors.len() >= 2 || o.split_monitor >= 2 {
-            self.split_monitor_picker(ui, o, &monitors);
+        // Primary anchor picker only lists physical displays (never the virtual Companion screen).
+        if physical_monitors.len() >= 2 || o.split_monitor >= 2 {
+            self.split_monitor_picker(ui, o, &physical_monitors);
         }
         widgets::divider(ui);
         self.player_devices(ui, key, o);

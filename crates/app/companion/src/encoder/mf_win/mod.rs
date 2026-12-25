@@ -1,0 +1,362 @@
+//! Windows Hardware Low-Latency H.264 / HEVC Encoder via Media Foundation.
+//!
+//! Dynamically loads mfplat.dll and ole32.dll exclusively from System32
+//! (LOAD_LIBRARY_SEARCH_SYSTEM32) so peerparty.exe adds zero static DLL imports and
+//! passes `tools/dll-search-check.ps1` cleanly.
+
+#![cfg(windows)]
+
+mod ffi;
+
+use std::ffi::c_void;
+use std::ptr;
+
+use super::HwCodec;
+use ffi::*;
+use peerparty_base::com::Guid;
+
+/// Probes whether Windows Media Foundation exposes at least one hardware H.264/HEVC encoder MFT.
+pub fn probe_available_name() -> Option<&'static str> {
+    let procs = MfProcs::load()?;
+    let _guard = MfSessionGuard::init(procs)?;
+    if has_hw_mft(&procs, MF_VIDEO_FORMAT_H264) {
+        Some("MF HW H.264")
+    } else if has_hw_mft(&procs, MF_VIDEO_FORMAT_HEVC) {
+        Some("MF HW HEVC")
+    } else {
+        None
+    }
+}
+
+fn has_hw_mft(procs: &MfProcs, subtype: Guid) -> bool {
+    let out_info = MftRegisterTypeInfo {
+        major_type: MF_MEDIATYPE_VIDEO,
+        subtype,
+    };
+    let mut activates: *mut *mut c_void = ptr::null_mut();
+    let mut count: u32 = 0;
+    // SAFETY: `activates` and `count` are valid out-parameters; freed via `CoTaskMemFree`.
+    let hr = unsafe {
+        (procs.mft_enum_ex)(
+            MFT_CATEGORY_VIDEO_ENCODER,
+            MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+            ptr::null(),
+            &out_info,
+            &mut activates,
+            &mut count,
+        )
+    };
+    if hr < 0 || activates.is_null() {
+        return false;
+    }
+    for i in 0..count as usize {
+        // SAFETY: `activates` contains `count` `IMFActivate*` COM pointers owned by caller.
+        let act = unsafe { *activates.add(i) };
+        if !act.is_null() {
+            drop(RawCom(act));
+        }
+    }
+    // SAFETY: `activates` was allocated by `MFTEnumEx` with the COM task allocator.
+    unsafe { (procs.co_task_mem_free)(activates.cast()) };
+    count > 0
+}
+
+/// Outcome of feeding one frame to [`MfHardwareEncoder::encode_rgba`].
+pub enum MfEncodeOutcome {
+    /// Hardware encoder emitted an encoded Annex-B access unit `(bytes, is_keyframe)`.
+    Frame(Vec<u8>, bool),
+    /// Encoder accepted the frame and needs another input before emitting output.
+    NeedMoreInput,
+    /// Hardware MFT faulted; caller should fail open to another encoder.
+    Fault,
+}
+
+/// Active Media Foundation hardware low-latency H.264 / HEVC video encoder.
+pub struct MfHardwareEncoder {
+    procs: MfProcs,
+    // Drop COM objects BEFORE `_mf_guard` shuts down MF/COM!
+    codec_api: Option<RawCom>,
+    event_gen: Option<RawCom>,
+    mft: RawCom,
+    _mf_guard: MfSessionGuard,
+    is_async: bool,
+    pending_need_input: u32,
+    pending_have_output: u32,
+    codec: HwCodec,
+    width: u32,
+    height: u32,
+    fps: u32,
+    frame_index: u64,
+    nv12_scratch: Vec<u8>,
+}
+
+// SAFETY: `MfHardwareEncoder` is exclusively owned and driven on the single Companion encoder thread.
+unsafe impl Send for MfHardwareEncoder {}
+
+impl MfHardwareEncoder {
+    /// Creates and configures a hardware low-latency Media Foundation encoder for `codec`.
+    /// Returns `None` if no hardware MFT is available or configuration fails (fail-open).
+    pub fn new(
+        codec: HwCodec,
+        width: u32,
+        height: u32,
+        fps: u32,
+        bitrate_kbps: u32,
+    ) -> Option<Self> {
+        let width = (width & !1).max(320);
+        let height = (height & !1).max(240);
+        let fps = fps.clamp(30, 144);
+        let procs = MfProcs::load()?;
+        let mf_guard = MfSessionGuard::init(procs)?;
+        let subtype = match codec {
+            HwCodec::H264 => MF_VIDEO_FORMAT_H264,
+            HwCodec::Hevc => MF_VIDEO_FORMAT_HEVC,
+        };
+        let mft = activate_first_hw_mft(&procs, subtype)?;
+
+        // Check whether this hardware MFT is Asynchronous (NVENC / AMD AMF / Intel QSV).
+        let mut is_async = false;
+        if let Some(attrs) = mft_get_attributes(&mft)
+            && mf_attr_get_u32(&attrs, &MF_TRANSFORM_ASYNC).unwrap_or(0) != 0
+        {
+            is_async = true;
+            let _ = mf_attr_set_u32(&attrs, &MF_TRANSFORM_ASYNC_UNLOCK, 1);
+        }
+        let event_gen = if is_async {
+            Some(mft.query(&IID_IMF_MEDIA_EVENT_GENERATOR)?)
+        } else {
+            None
+        };
+
+        // Configure output media type first (H.264 or HEVC, progressive, target bitrate).
+        let out_mt = create_media_type(&procs)?;
+        mf_attr_set_guid(&out_mt, &MF_MT_MAJOR_TYPE, &MF_MEDIATYPE_VIDEO).ok()?;
+        mf_attr_set_guid(&out_mt, &MF_MT_SUBTYPE, &subtype).ok()?;
+        mf_attr_set_u32(
+            &out_mt,
+            &MF_MT_AVG_BITRATE,
+            bitrate_kbps.saturating_mul(1000),
+        )
+        .ok()?;
+        mf_attr_set_u32(&out_mt, &MF_MT_INTERLACE_MODE, 2).ok()?; // Progressive
+        mf_attr_set_u64(&out_mt, &MF_MT_FRAME_SIZE, pack_u32_pair(width, height)).ok()?;
+        mf_attr_set_u64(&out_mt, &MF_MT_FRAME_RATE, pack_u32_pair(fps, 1)).ok()?;
+        if codec == HwCodec::H264 {
+            // eAVEncH264VProfile_Main = 77 (universally supported by WebCodecs + MSE).
+            let _ = mf_attr_set_u32(&out_mt, &MF_MT_MPEG2_PROFILE, 77);
+        }
+        if !mft_set_output_type(&mft, 0, &out_mt) {
+            return None;
+        }
+
+        // Configure NV12 input media type.
+        let in_mt = create_media_type(&procs)?;
+        mf_attr_set_guid(&in_mt, &MF_MT_MAJOR_TYPE, &MF_MEDIATYPE_VIDEO).ok()?;
+        mf_attr_set_guid(&in_mt, &MF_MT_SUBTYPE, &MF_VIDEO_FORMAT_NV12).ok()?;
+        mf_attr_set_u32(&in_mt, &MF_MT_INTERLACE_MODE, 2).ok()?;
+        mf_attr_set_u64(&in_mt, &MF_MT_FRAME_SIZE, pack_u32_pair(width, height)).ok()?;
+        mf_attr_set_u64(&in_mt, &MF_MT_FRAME_RATE, pack_u32_pair(fps, 1)).ok()?;
+        if !mft_set_input_type(&mft, 0, &in_mt) {
+            return None;
+        }
+
+        // Apply VR-grade ultra-low-latency ICodecAPI properties.
+        let codec_api = mft.query(&IID_ICODEC_API);
+        if let Some(api) = codec_api.as_ref() {
+            let _ = codec_api_set(api, &CODECAPI_AV_LOW_LATENCY_MODE, &Variant::bool_true());
+            // 3 = eAVEncCommonRateControlMode_LowDelayVBR
+            let _ = codec_api_set(
+                api,
+                &CODECAPI_AVENC_COMMON_RATE_CONTROL_MODE,
+                &Variant::u32(3),
+            );
+            let _ = codec_api_set(
+                api,
+                &CODECAPI_AVENC_COMMON_MEAN_BITRATE,
+                &Variant::u32(bitrate_kbps.saturating_mul(1000)),
+            );
+            // 0 = max speed / minimum encode latency
+            let _ = codec_api_set(
+                api,
+                &CODECAPI_AVENC_COMMON_QUALITY_VS_SPEED,
+                &Variant::u32(0),
+            );
+            let _ = codec_api_set(api, &CODECAPI_AVENC_MPV_GOP_SIZE, &Variant::u32(fps * 2));
+        }
+
+        // Notify stream start: BEGIN_STREAMING (0x1000_0000) + START_OF_STREAM (0x1000_0003).
+        let _ = mft_process_message(&mft, 0x1000_0000, 0);
+        let _ = mft_process_message(&mft, 0x1000_0003, 0);
+
+        let nv12_len = (width as usize * height as usize * 3) / 2;
+        Some(Self {
+            procs,
+            codec_api,
+            event_gen,
+            mft,
+            _mf_guard: mf_guard,
+            is_async,
+            pending_need_input: 0,
+            pending_have_output: 0,
+            codec,
+            width,
+            height,
+            fps,
+            frame_index: 0,
+            nv12_scratch: vec![0u8; nv12_len],
+        })
+    }
+
+    /// Returns the human-readable backend name.
+    pub fn backend_name(&self) -> &'static str {
+        match self.codec {
+            HwCodec::H264 => "MF HW H.264",
+            HwCodec::Hevc => "MF HW HEVC",
+        }
+    }
+
+    /// Dynamically updates target bitrate without recreating the hardware encoder.
+    pub fn set_bitrate_kbps(&self, bitrate_kbps: u32) {
+        if let Some(api) = self.codec_api.as_ref() {
+            let _ = codec_api_set(
+                api,
+                &CODECAPI_AVENC_COMMON_MEAN_BITRATE,
+                &Variant::u32(bitrate_kbps.saturating_mul(1000)),
+            );
+        }
+    }
+
+    /// Forces the hardware encoder to emit an IDR keyframe on the very next frame.
+    pub fn force_keyframe(&self) {
+        if let Some(api) = self.codec_api.as_ref() {
+            let _ = codec_api_set(api, &CODECAPI_AVENC_VIDEO_FORCE_KEY_FRAME, &Variant::u32(1));
+        }
+    }
+
+    /// Pumps queued async MFT events without blocking (`MF_EVENT_FLAG_NO_WAIT`), or waits for
+    /// one event when `blocking == true`. Returns `false` on `MEError` or fatal failure.
+    fn pump_async_events(&mut self, blocking: bool) -> bool {
+        let Some(ev_gen) = self.event_gen.as_ref() else {
+            return true;
+        };
+        let mut first = blocking;
+        for _ in 0..8 {
+            let flags = if first { 0 } else { MF_EVENT_FLAG_NO_WAIT };
+            first = false;
+            match event_gen_get_event(ev_gen, flags) {
+                Ok(Some(ME_TRANSFORM_NEED_INPUT)) => {
+                    self.pending_need_input = self.pending_need_input.saturating_add(1);
+                }
+                Ok(Some(ME_TRANSFORM_HAVE_OUTPUT)) => {
+                    self.pending_have_output = self.pending_have_output.saturating_add(1);
+                }
+                Ok(Some(ME_ERROR)) => return false,
+                Ok(Some(_)) => {}
+                Ok(None) => break,
+                Err(()) => return false,
+            }
+        }
+        true
+    }
+
+    /// Encodes one RGBA/BGRA frame into an Annex-B H.264/HEVC access unit.
+    pub fn encode_rgba(
+        &mut self,
+        pixels: &[u8],
+        stride: usize,
+        is_bgra: bool,
+        force_idr: bool,
+    ) -> MfEncodeOutcome {
+        let w = self.width as usize;
+        let h = self.height as usize;
+        if stride < w * 4 || pixels.len() < stride * h {
+            return MfEncodeOutcome::Fault;
+        }
+        if force_idr {
+            self.force_keyframe();
+        }
+        rgba_to_nv12_bt709(pixels, stride, w, h, is_bgra, &mut self.nv12_scratch);
+
+        if self.is_async {
+            if !self
+                .pump_async_events(self.pending_need_input == 0 && self.pending_have_output == 0)
+            {
+                return MfEncodeOutcome::Fault;
+            }
+            if self.pending_have_output > 0 {
+                self.pending_have_output -= 1;
+                if let Some(frame) = self.drain_one_output() {
+                    return frame;
+                }
+            }
+            if self.pending_need_input == 0 {
+                return MfEncodeOutcome::NeedMoreInput;
+            }
+            self.pending_need_input -= 1;
+        }
+
+        let Some(sample) = create_nv12_sample(&self.procs, &self.nv12_scratch) else {
+            return MfEncodeOutcome::Fault;
+        };
+        let dur = 10_000_000i64 / i64::from(self.fps.max(1));
+        let pts = (self.frame_index as i64).saturating_mul(dur);
+        self.frame_index = self.frame_index.wrapping_add(1);
+        sample_set_time(&sample, pts, dur);
+
+        if !mft_process_input(&self.mft, 0, &sample) {
+            return MfEncodeOutcome::Fault;
+        }
+
+        if self.is_async {
+            if !self.pump_async_events(self.pending_have_output == 0) {
+                return MfEncodeOutcome::Fault;
+            }
+            if self.pending_have_output == 0 {
+                return MfEncodeOutcome::NeedMoreInput;
+            }
+            self.pending_have_output -= 1;
+        }
+
+        self.drain_one_output()
+            .unwrap_or(MfEncodeOutcome::NeedMoreInput)
+    }
+
+    fn drain_one_output(&mut self) -> Option<MfEncodeOutcome> {
+        for _ in 0..2 {
+            match mft_process_output(&self.procs, &self.mft, self.codec) {
+                ProcessOutResult::Frame(bytes, is_key) => {
+                    return Some(MfEncodeOutcome::Frame(bytes, is_key));
+                }
+                ProcessOutResult::NeedMoreInput => return Some(MfEncodeOutcome::NeedMoreInput),
+                ProcessOutResult::StreamChange => {
+                    // Re-select output media type per Microsoft MFT specification and retry.
+                    let Some(new_mt) = mft_get_output_available_type(&self.mft, 0, 0) else {
+                        return Some(MfEncodeOutcome::Fault);
+                    };
+                    if !mft_set_output_type(&self.mft, 0, &new_mt) {
+                        return Some(MfEncodeOutcome::Fault);
+                    }
+                }
+                ProcessOutResult::Fault => return Some(MfEncodeOutcome::Fault),
+            }
+        }
+        Some(MfEncodeOutcome::NeedMoreInput)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn has_idr_nal_respects_codec_without_false_positives() {
+        // H.264 SPS (0x67, type 7) + PPS (0x68, type 8) + non-IDR slice (0x26 = SEI with ref_idc=1)
+        let h264_non_idr = [0, 0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x26, 0x05];
+        assert!(!has_idr_nal(&h264_non_idr, HwCodec::H264));
+        // H.264 IDR (0x65, type 5)
+        let h264_idr = [0, 0, 0, 1, 0x65, 0x88];
+        assert!(has_idr_nal(&h264_idr, HwCodec::H264));
+        // HEVC IDR_W_RADL (nal_type = 19 -> b0 = 19 << 1 = 0x26)
+        assert!(has_idr_nal(&h264_non_idr, HwCodec::Hevc));
+    }
+}

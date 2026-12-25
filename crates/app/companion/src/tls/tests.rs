@@ -1,31 +1,56 @@
 use super::*;
 
 #[test]
-fn cert_der_is_valid_asn1_sequence() {
+fn cert_der_is_valid_ecdsa_p256_asn1_sequence() {
     let id = SelfSignedIdentity::generate(&[Ipv4Addr::new(192, 168, 1, 50)]);
-    assert_eq!(id.cert_der()[0], 0x30);
-    assert!(id.cert_der().len() > 200);
-    assert!(id.cert_der().windows(4).any(|w| w == [192, 168, 1, 50]));
+    let der = id.cert_der();
+    assert_eq!(der[0], 0x30);
+    assert!(der.len() > 250);
+    // Contains LAN IPv4 SAN entry.
+    assert!(der.windows(4).any(|w| w == [192, 168, 1, 50]));
+    // Contains ecdsa-with-SHA256 OID (1.2.840.10045.4.3.2).
+    assert!(
+        der.windows(8)
+            .any(|w| w == [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02])
+    );
+    // Contains secp256r1 / prime256v1 OID (1.2.840.10045.3.1.7).
+    assert!(
+        der.windows(8)
+            .any(|w| w == [0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x03, 0x01, 0x07])
+    );
 }
 
 #[test]
-fn tls13_full_handshake_and_appdata_roundtrip() {
+fn rejects_zero_length_handshake_record_and_unsupported_sig_alg() {
+    let mut cursor = std::io::Cursor::new([REC_HANDSHAKE, 0x03, 0x03, 0x00, 0x00]);
+    assert!(read_plaintext_handshake(&mut cursor).is_err());
+
+    let c_priv = StaticSecret::from([9u8; 32]);
+    let c_pub = X25519Public::from(&c_priv);
+    // ClientHello offering only Ed25519 (0x0807) and not ecdsa_secp256r1_sha256 (0x0403).
+    let ch = build_test_client_hello_with_sig(c_pub.as_bytes(), 0x0807);
+    assert!(parse_client_hello(&ch[4..]).is_err());
+}
+
+#[test]
+fn tls13_full_handshake_and_split_appdata_roundtrip() {
     let id = SelfSignedIdentity::generate(&[Ipv4Addr::LOCALHOST]);
     let (mut client_sock, server_sock) = loopback_pair();
 
     let id_clone = id.clone();
     let server_thread = std::thread::spawn(move || {
-        let mut tls = TlsServerStream::accept(server_sock, &id_clone).expect("tls accept");
+        let tls = TlsServerStream::accept(server_sock, &id_clone).expect("tls accept");
+        let (mut reader, mut writer) = tls.into_split().expect("tls split");
         let mut buf = [0u8; 64];
-        let n = tls.read(&mut buf).expect("tls read");
+        let n = reader.read(&mut buf).expect("tls read");
         assert_eq!(&buf[..n], b"hello companion");
-        tls.write_all(b"pong companion").expect("tls write");
-        tls.flush().expect("tls flush");
+        writer.write_all(b"pong companion").expect("tls write");
+        writer.flush().expect("tls flush");
     });
 
     let c_priv = StaticSecret::from([7u8; 32]);
     let c_pub = X25519Public::from(&c_priv);
-    let ch = build_test_client_hello(c_pub.as_bytes());
+    let ch = build_test_client_hello_with_sig(c_pub.as_bytes(), SIG_ECDSA_SECP256R1_SHA256);
     let mut transcript = Sha256::new();
     transcript.update(&ch);
 
@@ -57,6 +82,7 @@ fn tls13_full_handshake_and_appdata_roundtrip() {
     let mut c_hs_enc = TrafficCipher::from_secret(&c_hs);
 
     let mut hs_plain = Vec::new();
+    let mut saw_p256_cv = false;
     loop {
         let mut hdr = [0u8; 5];
         client_sock.read_exact(&mut hdr).expect("read rec hdr");
@@ -81,6 +107,11 @@ fn tls13_full_handshake_and_appdata_roundtrip() {
             if p + 4 + l > hs_plain.len() {
                 break;
             }
+            if t == HS_CERTIFICATE_VERIFY && l >= 4 {
+                let scheme = u16::from_be_bytes([hs_plain[p + 4], hs_plain[p + 5]]);
+                assert_eq!(scheme, SIG_ECDSA_SECP256R1_SHA256);
+                saw_p256_cv = true;
+            }
             if t == HS_FINISHED {
                 got_fin = true;
             }
@@ -90,6 +121,10 @@ fn tls13_full_handshake_and_appdata_roundtrip() {
             break;
         }
     }
+    assert!(
+        saw_p256_cv,
+        "server must sign CertificateVerify with 0x0403"
+    );
     transcript.update(&hs_plain);
     let sfin_hash: [u8; 32] = transcript.clone().finalize().into();
 
@@ -137,7 +172,7 @@ fn loopback_pair() -> (std::net::TcpStream, std::net::TcpStream) {
     (client, server)
 }
 
-fn build_test_client_hello(x25519_pub: &[u8; 32]) -> Vec<u8> {
+fn build_test_client_hello_with_sig(x25519_pub: &[u8; 32], sig_alg: u16) -> Vec<u8> {
     let mut body = Vec::new();
     body.extend_from_slice(&[0x03, 0x03]);
     body.extend_from_slice(&[1u8; 32]);
@@ -145,7 +180,12 @@ fn build_test_client_hello(x25519_pub: &[u8; 32]) -> Vec<u8> {
     body.extend_from_slice(&[0x00, 0x02, 0x13, 0x03]);
     body.extend_from_slice(&[0x01, 0x00]);
     let mut exts = Vec::new();
+    // signature_algorithms (13)
+    exts.extend_from_slice(&[0x00, 0x0D, 0x00, 0x04, 0x00, 0x02]);
+    exts.extend_from_slice(&sig_alg.to_be_bytes());
+    // supported_versions (43)
     exts.extend_from_slice(&[0x00, 0x2B, 0x00, 0x03, 0x02, 0x03, 0x04]);
+    // key_share (51)
     exts.extend_from_slice(&[0x00, 0x33, 0x00, 0x26, 0x00, 0x24]);
     exts.extend_from_slice(&GROUP_X25519.to_be_bytes());
     exts.extend_from_slice(&32u16.to_be_bytes());

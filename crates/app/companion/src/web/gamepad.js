@@ -36,10 +36,11 @@ const W3C_TO_XINPUT = [
 ];
 
 class CompanionInput {
-  constructor(canvas, sendBinary, getVirtualSize) {
+  constructor(canvas, sendBinary, getVirtualSize, getFitMode) {
     this.canvas = canvas;
     this.sendBinary = sendBinary;
     this.getVirtualSize = getVirtualSize;
+    this.getFitMode = getFitMode || (() => 'fit');
     this.enabled = true;
     this.touchBits = 0;
     this.touchLT = 0;
@@ -134,13 +135,23 @@ class CompanionInput {
       this.pressedKeys.delete(vk);
       sendKey(false, vk);
     });
-    const releaseAllKeys = () => {
+    const releaseAllInputs = () => {
       for (const vk of this.pressedKeys) sendKey(false, vk);
       this.pressedKeys.clear();
       this.mouseButtons = 0;
+      if (this.touchBits || this.touchLT || this.touchRT || this.touchAxes.some((v) => v !== 0) || this.lastPadKey) {
+        this.touchBits = 0;
+        this.touchLT = 0;
+        this.touchRT = 0;
+        this.touchAxes.fill(0);
+        this.lastPadKey = '';
+        const buf = new ArrayBuffer(15);
+        new DataView(buf).setUint8(0, 0x14);
+        this.sendBinary(new Uint8Array(buf));
+      }
     };
-    window.addEventListener('blur', releaseAllKeys);
-    document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAllKeys(); });
+    window.addEventListener('blur', releaseAllInputs);
+    document.addEventListener('visibilitychange', () => { if (document.hidden) releaseAllInputs(); });
 
     const sendMouse = (isRel, x, y, dx, dy, wheel, btns) => {
       const buf = new ArrayBuffer(17);
@@ -158,8 +169,11 @@ class CompanionInput {
     const mapCoords = (e) => {
       const r = this.canvas.getBoundingClientRect();
       const [vw, vh] = this.getVirtualSize();
-      const nx = Math.max(0, Math.min(1, (e.clientX - r.left) / Math.max(1, r.width)));
-      const ny = Math.max(0, Math.min(1, (e.clientY - r.top) / Math.max(1, r.height)));
+      const sx = (e.clientX - r.left) / Math.max(1, r.width);
+      const sy = (e.clientY - r.top) / Math.max(1, r.height);
+      const uv = computeUvRect(vw, vh, Math.max(1, r.width), Math.max(1, r.height), this.getFitMode());
+      const nx = Math.max(0, Math.min(1, uv[0] + sx * (uv[2] - uv[0])));
+      const ny = Math.max(0, Math.min(1, uv[1] + sy * (uv[3] - uv[1])));
       return [Math.round(nx * vw), Math.round(ny * vh)];
     };
     const btnBit = (b) => b === 0 ? 1 : b === 2 ? 2 : b === 1 ? 4 : b === 3 ? 8 : b === 4 ? 16 : 0;

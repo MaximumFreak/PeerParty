@@ -95,8 +95,12 @@ pub struct CursorChannel {
     /// Separate atomic bit set once `focus_proc` starts acknowledging coalesced moves
     /// (written without touching `cursor_seq`).
     pub coalescing: AtomicU32,
+    /// Monotonic sequence bumped whenever the hook captures virtual-pad rumble (`XInputSetState`).
+    pub rumble_seq: AtomicU32,
+    /// Packed `(left_u16 << 16) | right_u16` motor strengths for the copy's virtual pad.
+    pub rumble_motors: AtomicU32,
     /// Cache-line padding after hook-written fields.
-    pub _hook_pad: [AtomicU32; 5],
+    pub _hook_pad: [AtomicU32; 3],
 }
 
 const _: () = assert!(std::mem::size_of::<CursorChannel>() == CURSOR_CHANNEL_SIZE);
@@ -117,6 +121,25 @@ impl CursorChannel {
     pub unsafe fn from_mapping<'a>(base: *const u8, len: usize) -> Option<&'a CursorChannel> {
         // SAFETY: Caller upholds `map_at`'s validity, lifetime, and atomic-only access invariants.
         unsafe { map_at(base, len, CURSOR_CHANNEL_OFFSET) }
+    }
+
+    /// Hook: publishes virtual-pad vibration motor strengths (`XInputSetState` on a virtual pad)
+    /// lock-free so the host can forward haptics to a remote Companion controller.
+    pub fn record_virtual_rumble(&self, left: u16, right: u16) {
+        let packed = (u32::from(left) << 16) | u32::from(right);
+        self.rumble_motors.store(packed, Ordering::Relaxed);
+        self.rumble_seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// Host: polls for a newer virtual-pad rumble update since `last_seq`.
+    pub fn read_virtual_rumble(&self, last_seq: &mut u32) -> Option<(u16, u16)> {
+        let seq = self.rumble_seq.load(Ordering::Acquire);
+        if seq == *last_seq {
+            return None;
+        }
+        *last_seq = seq;
+        let packed = self.rumble_motors.load(Ordering::Relaxed);
+        Some(((packed >> 16) as u16, (packed & 0xFFFF) as u16))
     }
 
     /// Host: records the latest `WM_MOUSEMOVE` and bumps `move_seq`, returning the new

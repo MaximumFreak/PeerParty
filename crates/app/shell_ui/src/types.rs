@@ -553,6 +553,10 @@ pub enum ShellAction {
     DisconnectCompanion,
     /// Move player pane `usize` directly onto the Companion Screen virtual display.
     MovePaneToCompanion(usize),
+    /// Move player pane `usize` from the Companion Screen back onto Monitor 0.
+    MovePaneFromCompanion(usize),
+    /// Copy the Companion Screen pairing URL to the clipboard.
+    CopyCompanionUrl(String),
     /// Trigger a controller haptic pulse.
     Haptic(peerparty_input::pad::Haptic),
 }
