@@ -6,7 +6,7 @@
 //! `prod-notification-websocket.bethesda.net`, and
 //! `cert-notification-websocket.bethesda.net`).
 
-use peerparty_core::PeerId;
+use peerparty_base::PeerId;
 
 use crate::config::HookConfig;
 use crate::https::Request;

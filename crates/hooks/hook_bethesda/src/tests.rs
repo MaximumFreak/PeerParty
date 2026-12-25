@@ -1,7 +1,7 @@
 use std::io::Cursor;
 use std::time::Duration;
 
-use peerparty_core::PeerId;
+use peerparty_base::PeerId;
 
 use crate::https::Request;
 use crate::util::json::Json;

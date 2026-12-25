@@ -9,7 +9,6 @@ publish = false
 
 [dependencies]
 peerparty_base = { path = "../../core/base" }
-peerparty_core = { path = "../../core/core" }
 peerparty_hook_rt = { path = "../hook_rt" }
 
 [lints]
