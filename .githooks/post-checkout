@@ -1,0 +1,6 @@
+#!/bin/sh
+# Opt-in post-checkout hook: refresh the local CodeGraph index on branch switches.
+# Enable locally with: just install-hooks (or git config core.hooksPath .githooks)
+if [ "${3:-0}" = "1" ] && command -v codegraph >/dev/null 2>&1 && [ -d .codegraph ]; then
+    codegraph sync >/dev/null 2>&1 &
+fi

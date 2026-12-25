@@ -399,6 +399,29 @@ class VerifyPlanTests(unittest.TestCase):
     def test_doc_crates_linux_includes_hook_rt(self) -> None:
         self.assertIn("peerparty_hook_rt", verify.DOC_CRATES_LINUX)
 
+    def test_linux_doc_crates_is_derived_from_workspace_graph(self) -> None:
+        derived = verify.linux_doc_crates(self.graph)
+        self.assertEqual(derived, verify.DOC_CRATES_LINUX)
+        self.assertIn("peerparty_base", derived)
+        self.assertIn("peerparty_vk_layer", derived)
+        self.assertIn("peerparty_rt", derived)
+        self.assertIn("peerparty_hook_rt", derived)
+        self.assertNotIn("peerparty", derived)
+        self.assertNotIn("peerparty_hook", derived)
+
+        # Adding a synthetic app crate to a copy of the graph updates the derived set.
+        extra_member = "crates/app/synth_doc_crate"
+        custom_graph = wg.WorkspaceGraph(
+            root=self.graph.root,
+            members=(*self.graph.members, extra_member),
+            pkg_name={**self.graph.pkg_name, extra_member: "peerparty_synth_doc_crate"},
+            deps={**self.graph.deps, extra_member: frozenset()},
+            all_deps={**self.graph.all_deps, extra_member: frozenset()},
+            rev_deps={**self.graph.rev_deps, extra_member: frozenset()},
+        )
+        with mock.patch.object(wg, "APP_MEMBERS", wg.APP_MEMBERS | {"synth_doc_crate"}):
+            self.assertIn("peerparty_synth_doc_crate", verify.linux_doc_crates(custom_graph))
+
     def test_main_no_cargo_skips_detectors_and_wsl(self) -> None:
         buf = io.StringIO()
         with (

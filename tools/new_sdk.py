@@ -395,11 +395,13 @@ Wiring checklist for `peerparty_hook_{slug}` ({display}):
      - Add `DetectedSdk::{pascal}` filename/marker detection and unit test.
   8. docs/design.md:
      - Add `### {display} (`hook_{slug}/`)` heading under `## Front ends` (required by catalog-sync hygiene check).
-  9. AGENTS.md:
+  9. docs/env-vars.md:
+     - Document `MODE_{upper}` (`PEERPARTY_MODE_{upper}`) (required by env-vars-doc hygiene check).
+  10. AGENTS.md:
      - Register `hook_{slug}` under `## Layout` -> Tier 2b (required by agents-sync hygiene check).
-  10. docs/architecture-map.md:
+  11. docs/architecture-map.md:
      - Run `python3 tools/workspace_graph.py map --write` to update `docs/architecture-map.md`.
-  11. Verify:
+  12. Verify:
      - python3 tools/hygiene_check.py
      - python3 -m unittest discover -s tools -p 'test_*.py' -v
      - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings
@@ -409,38 +411,63 @@ Wiring checklist for `peerparty_hook_{slug}` ({display}):
 
 def format_remaining_checklist(slug: str, display: str, wired: list[str]) -> str:
     pascal = to_pascal_case(slug)
+    wired_set = set(wired)
     wired_note = (
         "\nMechanically wired:\n" + "".join(f"  - {rel}\n" for rel in wired)
         if wired
         else ""
     )
+    items: list[str] = [
+        (
+            f"crates/hooks/hook/src/{slug}.rs:\n"
+            f"     - Add shim module exporting `HTTPS`, `DNS`, `SESSION_NS`, `handle`, `redirect`, `config`, `wanted`."
+        ),
+        (
+            "crates/hooks/hook/src/hub/mod.rs:\n"
+            f"     - Add `&crate::{slug}::DNS` to `DNS`.\n"
+            f"     - Add `&crate::{slug}::HTTPS` to `HTTPS` (before `&crate::playfab::HTTPS` catch-all).\n"
+            f"     - Add `crate::{slug}::SESSION_NS` to `OTHER_LOBBIES` (if publishing sessions/lobbies).\n"
+            "     - Add a sample host ownership assertion in `hosts_belong_to_one_dns_service`."
+        ),
+        (
+            "crates/hooks/hook/src/watch/sdk.rs (only if native DLL exports exist):\n"
+            f"     - Add `Sdk::{pascal}` variant, `label`, and `identify` export match."
+        ),
+        (
+            "crates/app/scan/src/compat.rs & crates/core/protocol/src/detect.rs:\n"
+            f"     - Add `DetectedSdk::{pascal}` filename/marker detection and unit test."
+        ),
+        (
+            "docs/design.md:\n"
+            f"     - Add `### {display} (`hook_{slug}/`)` heading under `## Front ends` (required by catalog-sync hygiene check)."
+        ),
+    ]
+    if "docs/env-vars.md" not in wired_set:
+        items.append(
+            "docs/env-vars.md:\n"
+            f"     - Document `MODE_{slug.upper()}` (`PEERPARTY_MODE_{slug.upper()}`)."
+        )
+    if "AGENTS.md" not in wired_set:
+        items.append(
+            "AGENTS.md:\n"
+            f"     - Register `hook_{slug}` under `## Layout` -> Tier 2b (required by agents-sync hygiene check)."
+        )
+    if "docs/architecture-map.md" not in wired_set:
+        items.append(
+            "docs/architecture-map.md:\n"
+            "     - Run `python3 tools/workspace_graph.py map --write` to update `docs/architecture-map.md`."
+        )
+    items.append(
+        "Verify:\n"
+        "     - python3 tools/hygiene_check.py\n"
+        "     - python3 -m unittest discover -s tools -p 'test_*.py' -v\n"
+        f"     - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings\n"
+        f"     - cargo nextest run --locked -p peerparty_hook_{slug}"
+    )
+    numbered = "".join(f"  {idx}. {body}\n" for idx, body in enumerate(items, 1))
     return f"""{wired_note}
 Remaining domain-specific steps for `peerparty_hook_{slug}` ({display}):
-  1. crates/hooks/hook/src/{slug}.rs:
-     - Add shim module exporting `HTTPS`, `DNS`, `SESSION_NS`, `handle`, `redirect`, `config`, `wanted`.
-  2. crates/hooks/hook/src/hub/mod.rs:
-     - Add `&crate::{slug}::DNS` to `DNS`.
-     - Add `&crate::{slug}::HTTPS` to `HTTPS` (before `&crate::playfab::HTTPS` catch-all).
-     - Add `crate::{slug}::SESSION_NS` to `OTHER_LOBBIES` (if publishing sessions/lobbies).
-     - Add a sample host ownership assertion in `hosts_belong_to_one_dns_service`.
-  3. crates/hooks/hook/src/watch/sdk.rs (only if native DLL exports exist):
-     - Add `Sdk::{pascal}` variant, `label`, and `identify` export match.
-  4. crates/app/scan/src/compat.rs & crates/core/protocol/src/detect.rs:
-     - Add `DetectedSdk::{pascal}` filename/marker detection and unit test.
-  5. docs/design.md:
-     - Add `### {display} (`hook_{slug}/`)` heading under `## Front ends` (required by catalog-sync hygiene check).
-  6. docs/env-vars.md:
-     - Document `MODE_{slug.upper()}` (`PEERPARTY_MODE_{slug.upper()}`).
-  7. AGENTS.md:
-     - Register `hook_{slug}` under `## Layout` -> Tier 2b (required by agents-sync hygiene check).
-  8. docs/architecture-map.md:
-     - Run `python3 tools/workspace_graph.py map --write` to update `docs/architecture-map.md`.
-  9. Verify:
-     - python3 tools/hygiene_check.py
-     - python3 -m unittest discover -s tools -p 'test_*.py' -v
-     - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings
-     - cargo nextest run --locked -p peerparty_hook_{slug}
-"""
+{numbered}"""
 
 
 def _insert_sorted_hook_member(text: str, member: str) -> str | None:
@@ -558,6 +585,103 @@ def _insert_catalog_entries(text: str, slug: str, display: str) -> str | None:
     return new_text if changed else None
 
 
+def _insert_agents_guide(text: str, slug: str) -> str | None:
+    """Insert `crates/hooks/hook_<slug>/AGENTS.md` into root `AGENTS.md` Tier 2b list."""
+    entry = f"crates/hooks/hook_{slug}/AGENTS.md"
+    if f"`{entry}`" in text:
+        return None
+    m = re.search(r"(?ms)^(- Tier 2b: )(.+?)(?=^- Tier 3:|\Z)", text)
+    if not m:
+        return None
+    guides = re.findall(r"`(crates/hooks/hook_[^/]+/AGENTS\.md)`", m.group(2))
+    if not guides:
+        return None
+    guides_sorted = sorted({*guides, entry})
+    # Wrap at ~85 chars with 2-space continuation indent matching existing AGENTS.md style.
+    lines: list[str] = []
+    cur = m.group(1)
+    for idx, g in enumerate(guides_sorted):
+        tok = f"`{g}`" + ("," if idx < len(guides_sorted) - 1 else "")
+        if cur == m.group(1):
+            cur += tok
+        elif len(cur) + 1 + len(tok) <= 85:
+            cur += " " + tok
+        else:
+            lines.append(cur)
+            cur = "  " + tok
+    lines.append(cur)
+    new_block = "\n".join(lines) + "\n"
+    updated = text[: m.start()] + new_block + text[m.end() :]
+    # Bump crate counts in "The workspace has N crates" and "Scoped subsystem guides (N crates;"
+    updated = re.sub(
+        r"(The workspace has )(\d+)( crates\b)",
+        lambda cm: f"{cm.group(1)}{int(cm.group(2)) + 1}{cm.group(3)}",
+        updated,
+        count=1,
+    )
+    updated = re.sub(
+        r"(Scoped subsystem guides \()(\d+)( crates;)",
+        lambda cm: f"{cm.group(1)}{int(cm.group(2)) + 1}{cm.group(3)}",
+        updated,
+        count=1,
+    )
+    return updated
+
+
+def _insert_env_vars_doc(text: str, slug: str, display: str) -> str | None:
+    """Insert `MODE_<UPPER>` (`PEERPARTY_MODE_<UPPER>`) alphabetically among `MODE_*` rows."""
+    upper = slug.upper()
+    const_name = f"MODE_{upper}"
+    var_name = f"PEERPARTY_{const_name}"
+    if f"`{const_name}`" in text:
+        return None
+    row = f"| `{const_name}` | `{var_name}` | Mode override for {display}. |\n"
+    lines = text.splitlines(keepends=True)
+    mode_rows: list[tuple[int, str]] = []
+    for i, line in enumerate(lines):
+        m = re.match(r"^\|\s*`(MODE_[A-Z0-9_]+)`\s*\|", line)
+        if not m:
+            continue
+        name = m.group(1)
+        if name in ("MODE_PREFIX", "MODE_STEAMID"):
+            continue
+        mode_rows.append((i, name))
+    if not mode_rows:
+        return None
+    # Insert at first row whose constant name sorts after `const_name`, else after the last one.
+    insert_at = mode_rows[-1][0] + 1
+    for idx, name in mode_rows:
+        if name > const_name:
+            insert_at = idx
+            break
+    lines.insert(insert_at, row)
+    return "".join(lines)
+
+
+def _update_architecture_map(root: pathlib.Path, *, dry_run: bool) -> bool:
+    """Regenerate `docs/architecture-map.md` using `tools/workspace_graph` if valid."""
+    tools_dir = str(pathlib.Path(__file__).resolve().parent)
+    if tools_dir not in sys.path:
+        sys.path.insert(0, tools_dir)
+    import workspace_graph as wg
+
+    map_path = root / wg.ARCHITECTURE_MAP_REL
+    if not (root / "Cargo.toml").is_file():
+        return False
+    try:
+        graph = wg.load_workspace(root)
+        expected = wg.render_architecture_map(graph)
+    except (AssertionError, FileNotFoundError, KeyError, ValueError):
+        return False
+    actual = map_path.read_text(encoding="utf-8").replace("\r\n", "\n") if map_path.is_file() else None
+    if actual == expected:
+        return False
+    if not dry_run:
+        map_path.parent.mkdir(parents=True, exist_ok=True)
+        map_path.write_text(expected, encoding="utf-8", newline="\n")
+    return True
+
+
 def wire_workspace(
     root: pathlib.Path,
     slug: str,
@@ -578,6 +702,8 @@ def wire_workspace(
         ("crates/hooks/hook/src/lib.rs", lambda t: _insert_hook_lib_mod(t, valid_slug)),
         ("crates/core/protocol/src/env.rs", lambda t: _insert_env_mode_const(t, valid_slug, label)),
         ("crates/core/protocol/src/catalog.rs", lambda t: _insert_catalog_entries(t, valid_slug, label)),
+        ("docs/env-vars.md", lambda t: _insert_env_vars_doc(t, valid_slug, label)),
+        ("AGENTS.md", lambda t: _insert_agents_guide(t, valid_slug)),
     ]
     wired: list[str] = []
     for rel, transform in plan:
@@ -590,6 +716,8 @@ def wire_workspace(
             if not dry_run:
                 path.write_text(updated, encoding="utf-8", newline="\n")
             wired.append(rel)
+    if _update_architecture_map(root, dry_run=dry_run):
+        wired.append("docs/architecture-map.md")
     return wired
 
 
@@ -664,7 +792,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Apply deterministic mechanical wiring edits (Cargo.toml, hook/Cargo.toml, "
-            "hook/src/lib.rs, protocol/src/env.rs, protocol/src/catalog.rs) and print "
+            "hook/src/lib.rs, protocol/src/env.rs, protocol/src/catalog.rs, "
+            "docs/env-vars.md, AGENTS.md, and docs/architecture-map.md) and print "
             "only the remaining domain-specific steps."
         ),
     )
