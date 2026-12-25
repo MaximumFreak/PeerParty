@@ -127,6 +127,10 @@ impl AbrController {
     }
 
     /// Incorporates a periodic client telemetry report (`MSG_TELEMETRY`) and updates ABR targets.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors MSG_TELEMETRY wire fields"
+    )]
     pub fn on_telemetry(
         &mut self,
         rtt_us: u32,

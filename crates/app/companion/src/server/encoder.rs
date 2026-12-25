@@ -91,6 +91,7 @@ impl SessionEncoder {
         "Adaptive Tiles"
     }
 
+    #[expect(clippy::too_many_arguments, reason = "session frame encode parameters")]
     pub(super) fn encode(
         &mut self,
         pixels: &[u8],

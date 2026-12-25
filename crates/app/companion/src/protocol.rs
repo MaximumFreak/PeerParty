@@ -200,6 +200,10 @@ pub enum ClientMsg {
 }
 
 /// Encodes a video packet header + payload into `out` (reusing allocation).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "encodes all video packet header fields"
+)]
 pub fn encode_video_packet(
     msg_type: u8,
     flags: u8,
