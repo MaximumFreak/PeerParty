@@ -16,11 +16,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use peerparty_base::sync::{Condvar, traced::Mutex};
+use peerparty_protocol::input_shm::InputSnapshot;
 
-use super::super::{Slots, release};
+use super::super::{Policy, Slots, policy, release};
 use super::abi::{
-    Create, Current, Initialize, Next, Register, RegisterDevice, RegisterDeviceV4, RegisterV0,
-    Rumble, StopCallback, Unregister, UnregisterV0, add_ref,
+    Create, Current, Initialize, KEYBOARD, MOUSE, Next, Register, RegisterDevice, RegisterDeviceV4,
+    RegisterV0, Rumble, StopCallback, Unregister, UnregisterV0, add_ref,
 };
 
 /// Process-lifetime GameInput detour slots and discovered vtable metadata.
@@ -443,3 +444,78 @@ impl GameInputState {
 }
 
 pub(super) static STATE: GameInputState = GameInputState::new();
+
+/// A reading of `kind` goes to the game: counted while the overlay shows. `newer_only`
+/// (`current`, which a game polls every frame) counts a reading other than the last one
+/// handed out for that kind: its address says, with no call into GameInput.
+pub(super) fn note_reached(kind: u32, reading: usize, newer_only: bool) {
+    if !crate::overlay::visible() || !matches!(policy(), Policy::BlockAll) {
+        return;
+    }
+    for (i, asked) in [kind & KEYBOARD != 0, kind & MOUSE != 0, held_kind(kind)]
+        .into_iter()
+        .enumerate()
+    {
+        if asked {
+            STATE.reached.note(i, reading, newer_only);
+        }
+    }
+}
+
+/// The counts of `note_reached` (keyboard, mouse, controllers) for the opening that ended;
+/// the next starts from none.
+pub(in crate::input) fn take_reached() -> [u32; 3] {
+    STATE.reached.take()
+}
+
+/// Whether reads of `kind` are held back under `BlockAll` (anything but keyboard and
+/// mouse alone; 0 is "any kind", so held).
+pub(super) fn held_kind(kind: u32) -> bool {
+    kind == 0 || kind & !(KEYBOARD | MOUSE) != 0
+}
+
+/// Whether `kind` should be held under the current `Policy` (a split-screen copy's
+/// controller readings are filtered by device instead: `own_reading`).
+pub(super) fn should_hold(kind: u32) -> bool {
+    match policy() {
+        Policy::PassThrough => false,
+        Policy::BlockAll => held_kind(kind),
+        Policy::Virtual(snap) => {
+            if held_kind(kind) {
+                return false;
+            }
+            let wants_kb = kind & KEYBOARD != 0;
+            let wants_mouse = kind & MOUSE != 0;
+            (wants_kb && !snap.keyboard.active) || (wants_mouse && !snap.mouse.active)
+        }
+    }
+}
+
+/// In a split-screen copy, the snapshot when `kind` reads controllers (their readings
+/// are the copy's own device's alone).
+pub(super) fn filtered(kind: u32) -> Option<InputSnapshot> {
+    match policy() {
+        Policy::Virtual(snap) if held_kind(kind) => {
+            super::super::first_use(
+                &super::super::GLOBALS.api_usage.gameinput,
+                "GameInput controllers (its own device's readings only)",
+            );
+            Some(snap)
+        }
+        _ => None,
+    }
+}
+
+/// In a split-screen copy with dedicated physical KBM (`device_key != 0`), the snapshot
+/// when `kind` reads keyboard/mouse so only the seat's pinned physical device reaches it.
+pub(super) fn filtered_kbm(kind: u32) -> Option<InputSnapshot> {
+    match policy() {
+        Policy::Virtual(snap) if !held_kind(kind) => {
+            let filter_kb =
+                kind & KEYBOARD != 0 && snap.keyboard.active && snap.keyboard.device_key != 0;
+            let filter_mouse = kind & MOUSE != 0 && snap.mouse.active && snap.mouse.device_key != 0;
+            (filter_kb || filter_mouse).then_some(snap)
+        }
+        _ => None,
+    }
+}

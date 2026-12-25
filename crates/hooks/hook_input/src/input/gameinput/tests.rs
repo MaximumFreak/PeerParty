@@ -17,10 +17,13 @@ use super::device::{
     OWN_DISAGREES, device_is_controller, device_of, gamepad_matches, gamepad_state, is_own_device,
     learn_own, own_for_seat, pad_active, verify_own,
 };
+use super::devices_changed;
 use super::hooks::{call_create, hook_found, versions};
 use super::reading::{has_previous, relay, relay_v0};
-use super::state::{DETOURS, DeviceRelay, HeldReadings, ProbeWake, STATE, relay_for};
-use super::{devices_changed, held_kind, note_reached, take_reached};
+use super::state::{
+    DETOURS, DeviceRelay, HeldReadings, ProbeWake, STATE, held_kind, note_reached, relay_for,
+    take_reached,
+};
 
 #[test]
 fn keyboard_and_mouse_readings_go_through() {
@@ -835,7 +838,7 @@ fn non_gamepad_v4_reading_detects_button_and_switch_activity() {
 
 #[test]
 fn gameinput_rumble_params_zeroed_when_blocked() {
-    use super::hooks::effective_rumble_params;
+    use super::rumble::effective_rumble_params;
 
     let dummy = [1u8; 16];
     let ptr = dummy.as_ptr();

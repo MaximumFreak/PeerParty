@@ -3,7 +3,7 @@
 use crate::log;
 use crate::util::json::Json;
 
-use super::{entity_id, entity_key, playfab_id};
+use super::state::{entity_id, entity_key, playfab_id};
 
 /// What a call PeerParty has no stand-in for answers: its result as a title with nothing
 /// set up has it, with the lists and maps a game reads from it empty rather than missing

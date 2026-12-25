@@ -6,7 +6,8 @@ use std::time::{Duration, Instant};
 
 use peerparty_core::{Lobby, PeerId};
 
-use super::types::{CODE_PREFIX, JOIN_WAIT, join_request};
+use super::delivery::join_request;
+use super::types::{CODE_PREFIX, JOIN_WAIT};
 
 /// How a front end handles an invite it is delivering to the game.
 pub use peerparty_hook_rt::host::InviteDecision as Decision;

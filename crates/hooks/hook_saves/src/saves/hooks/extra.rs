@@ -2,14 +2,13 @@
 //! (`.ini`) detours for `saves::hooks`.
 
 use crate::log;
-use crate::saves::BUSY;
+use crate::saves::state::BUSY;
 use crate::saves::vfs::{self, Intent, Route};
 use crate::sys::detour::DetourSlot;
 use crate::sys::pe::Export;
 use crate::sys::win::LastErrorGuard;
 
-use super::path::fail;
-use super::{arm, one_path_impl, two_path_impl};
+use super::path::{arm, fail, one_path_impl, two_path_impl};
 
 type CopyW = unsafe extern "system" fn(*const u16, *const u16, i32) -> i32;
 type CopyA = unsafe extern "system" fn(*const u8, *const u8, i32) -> i32;

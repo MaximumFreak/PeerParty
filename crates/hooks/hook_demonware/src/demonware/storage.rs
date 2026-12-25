@@ -19,28 +19,28 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::log;
 use crate::util::crypto::sha1;
 use crate::util::local_store;
 
-use super::lobby::typed;
-use super::mm::{self, Reader};
+use super::wire::{self as mm, Reader, typed};
 
+mod common;
 mod harvest;
 mod tasks;
 #[cfg(test)]
 mod tests;
 
+pub use common::MAX_FILE_SIZE;
+pub use common::root;
+use common::{game_dir, is_ignored_cache_file, write_atomic_seq};
 pub(crate) use harvest::StorageState;
 pub use harvest::{harvest_lpc_dir, harvest_wanted, note_lpc_write};
 
 /// bdStorage's error for a file it doesn't have (`BD_NO_FILE`).
 pub const NO_FILE: u32 = 1000;
-/// Largest single publisher or user file read or stored (16 MiB).
-pub const MAX_FILE_SIZE: usize = 16 << 20;
 /// Most entries returned in one file listing or batch request.
 const MAX_LIST: usize = 256;
 
@@ -67,33 +67,6 @@ pub enum StorageReply {
     },
     /// Task was not handled locally.
     Unhandled,
-}
-
-/// Root folder for Demonware storage: `PEERPARTY_DEMONWARE_DIR`, else
-/// `%LOCALAPPDATA%\peerparty\demonware`.
-pub fn root() -> Option<PathBuf> {
-    if let Some(d) = crate::config::HookConfig::global().demonware_dir() {
-        return Some(d);
-    }
-    local_store::sdk_dir("demonware")
-}
-
-/// The game's own install folder (`PEERPARTY_GAME_ROOT`, else the executable's folder).
-fn game_dir() -> Option<PathBuf> {
-    if let Some(r) = crate::config::HookConfig::global()
-        .process
-        .game_root
-        .as_deref()
-    {
-        let p = PathBuf::from(r);
-        if !r.is_empty() {
-            return Some(p);
-        }
-    }
-    std::env::current_exe()
-        .ok()?
-        .parent()
-        .map(Path::to_path_buf)
 }
 
 struct StorageDirs {
@@ -209,25 +182,7 @@ fn user_file_path_in(dw: Option<&Path>, owner: u64, name: &str) -> Option<PathBu
 }
 
 fn write_atomic(dir: &Path, safe: &str, data: &[u8]) -> bool {
-    let _ = fs::create_dir_all(dir);
-    let dst = dir.join(safe);
-    let seq = super::state()
-        .storage
-        .tmp_seq
-        .fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!(".tmp-{safe}-{}-{seq}", std::process::id()));
-    if fs::write(&tmp, data).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return false;
-    }
-    if fs::rename(&tmp, &dst).is_err() {
-        let copied = fs::copy(&tmp, &dst).is_ok();
-        let _ = fs::remove_file(&tmp);
-        if !copied {
-            return false;
-        }
-    }
-    true
+    write_atomic_seq(dir, safe, data, &super::state().storage.tmp_seq)
 }
 
 fn write_user_file_in(dw: Option<&Path>, owner: u64, name: &str, data: &[u8]) -> Option<PathBuf> {
@@ -370,10 +325,6 @@ fn glob_match(pattern: &str, text: &str) -> bool {
         pi += 1;
     }
     pi == p.len()
-}
-
-fn is_ignored_cache_file(name: &str) -> bool {
-    name.is_empty() || name.starts_with('.') || name.to_ascii_lowercase().ends_with(".tmp")
 }
 
 /// Lists matching publisher files across candidate folders (deduplicated by lowercase name).

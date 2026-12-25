@@ -27,13 +27,8 @@
 //! id and the other adopts it. PlayFab's real rules live on its servers, per title;
 //! `compatible` approximates the common ones (see there).
 
-use peerparty_core::sync::traced::Mutex;
-use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
-use std::sync::LazyLock;
+use std::collections::BTreeMap;
 use std::time::SystemTime;
-
-use peerparty_core::PeerId;
 
 use crate::https::server::Request;
 use crate::log;
@@ -45,6 +40,7 @@ mod account;
 mod empty;
 mod lobby;
 mod matchmaking;
+mod state;
 #[cfg(test)]
 mod tests;
 
@@ -56,189 +52,12 @@ use lobby::{
     create_lobby, create_settings, find_lobbies, get_lobby, lobby_result, member_of, update_lobby,
 };
 pub(crate) use matchmaking::{Poll, cancel_ticket, open_ticket, poll_ticket};
-use matchmaking::{Ticket, cancel, create_ticket, get_match, get_ticket};
-
-const NS: &str = "playfab.ticket";
-const ENTITY_TYPE: &str = "title_player_account";
-
-/// A peer's PlayFab entity id: 16 hex digits, like PlayFab's own.
-pub fn entity_of(peer: PeerId) -> String {
-    peer.0[..8].iter().map(|b| format!("{b:02X}")).collect()
-}
-
-/// Our entity id, or empty before the LAN is up.
-pub fn entity_id() -> String {
-    net::lan().map(|l| entity_of(l.me())).unwrap_or_default()
-}
-
-fn playfab_id() -> String {
-    net::lan().map(|l| playfab_of(l.me())).unwrap_or_default()
-}
-
-/// A peer's PlayFab (master player) id.
-fn playfab_of(peer: PeerId) -> String {
-    peer.0[8..].iter().map(|b| format!("{b:02X}")).collect()
-}
-
-fn display_name() -> String {
-    net::lan().map(|l| l.name().to_string()).unwrap_or_default()
-}
-
-#[derive(Default)]
-struct State {
-    tickets: HashMap<String, Ticket>,
-    matches: HashMap<String, Vec<(String, String)>>,
-    avatar_url: String,
-    saved: Saved,
-}
-
-/// The player's statistics and user data, kept on disk.
-#[derive(Default)]
-struct Saved {
-    loaded: bool,
-    stats: BTreeMap<String, f64>,
-    user: BTreeMap<String, String>,
-    publisher: BTreeMap<String, String>,
-    version: f64,
-}
-
-/// `PEERPARTY_PLAYFAB_DIR` replaces the folder, for tests.
-fn saved_path() -> Option<PathBuf> {
-    use crate::util::local_store;
-    let id = entity_id();
-    if id.is_empty() {
-        return None;
-    }
-    let dir = crate::config::HookConfig::global()
-        .playfab_dir()
-        .or_else(|| local_store::game_dir("playfab"))?;
-    Some(dir.join(format!("{id}.json")))
-}
-
-fn strings_of(j: &Json) -> BTreeMap<String, String> {
-    match j {
-        Json::Obj(pairs) => pairs
-            .iter()
-            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
-            .collect(),
-        _ => BTreeMap::new(),
-    }
-}
-
-fn with_saved<T>(f: impl FnOnce(&mut Saved) -> T) -> T {
-    let mut st = super::lock_sdk(&STATE, "playfab.api.state");
-    let s = &mut st.saved;
-    if !s.loaded
-        && let Some(path) = saved_path()
-    {
-        s.loaded = true;
-        let text = std::fs::read(&path).ok();
-        let parsed = text
-            .as_ref()
-            .and_then(|t| Json::parse(std::str::from_utf8(t).ok()?));
-        if text.is_some() && parsed.is_none() {
-            crate::saves::set_aside_unreadable(&path, "playfab");
-        }
-        if let Some(j) = parsed {
-            if let Json::Obj(pairs) = j.get("Statistics") {
-                s.stats = pairs
-                    .iter()
-                    .filter_map(|(k, v)| {
-                        v.as_f64().filter(|n| n.is_finite()).map(|n| (k.clone(), n))
-                    })
-                    .collect();
-            }
-            s.user = strings_of(j.get("UserData"));
-            s.publisher = strings_of(j.get("UserPublisherData"));
-            s.version = j
-                .get("DataVersion")
-                .as_f64()
-                .filter(|n| n.is_finite())
-                .unwrap_or(0.0);
-        }
-    }
-    f(s)
-}
-
-fn save(s: &Saved) {
-    let Some(p) = saved_path() else { return };
-    let map = |m: &BTreeMap<String, String>| {
-        Json::Obj(
-            m.iter()
-                .map(|(k, v)| (k.clone(), Json::str(v.clone())))
-                .collect(),
-        )
-    };
-    let j = Json::obj(vec![
-        (
-            "Statistics",
-            Json::Obj(
-                s.stats
-                    .iter()
-                    .map(|(k, v)| (k.clone(), Json::Num(*v)))
-                    .collect(),
-            ),
-        ),
-        ("UserData", map(&s.user)),
-        ("UserPublisherData", map(&s.publisher)),
-        ("DataVersion", Json::Num(s.version)),
-    ]);
-    if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    crate::ipc::local_store("PlayFab", &p);
-    if crate::saves::write_whole(&p, j.to_string().as_bytes()).is_err() {
-        log!(
-            "playfab: couldn't save the player's data to {}",
-            p.display()
-        );
-    }
-}
-
-static STATE: LazyLock<Mutex<State>> =
-    LazyLock::new(|| Mutex::new("playfab.api.state", Default::default()));
-/// Matchmaking decides one ticket at a time (the LAN search before it runs without it:
-/// each search takes only its own answer from the shared event queue).
-static MATCHING: Mutex<()> = Mutex::new("playfab.api.matching", ());
-
-fn ok(data: Json) -> (u16, String) {
-    let body = Json::obj(vec![
-        ("code", Json::Num(200.0)),
-        ("status", Json::str("OK")),
-        ("data", data),
-    ]);
-    (200, body.to_string())
-}
-
-fn error(code: u16, name: &str, number: u32, message: &str) -> (u16, String) {
-    let body = Json::obj(vec![
-        ("code", Json::Num(code as f64)),
-        ("status", Json::str("BadRequest")),
-        ("error", Json::str(name)),
-        ("errorCode", Json::Num(number as f64)),
-        ("errorMessage", Json::str(message)),
-    ]);
-    (code, body.to_string())
-}
-
-fn entity_key(id: &str) -> Json {
-    Json::obj(vec![
-        ("Id", Json::str(id)),
-        ("Type", Json::str(ENTITY_TYPE)),
-        ("TypeString", Json::str(ENTITY_TYPE)),
-    ])
-}
-
-fn entity_token() -> Json {
-    Json::obj(vec![
-        (
-            "EntityToken",
-            Json::str(format!("peerparty-{}", entity_id())),
-        ),
-        ("TokenExpiration", Json::str("2099-12-31T00:00:00.000Z")),
-        ("Entity", entity_key(&entity_id())),
-    ])
-}
+use matchmaking::{cancel, create_ticket, get_match, get_ticket};
+use state::{
+    STATE, data_json, display_name, entity_key, entity_token, error, ok, playfab_id, playfab_of,
+    save, strings_of, with_saved,
+};
+pub use state::{entity_id, entity_of};
 
 /// Calls that buy, grant, redeem, trade or spend: purchases, receipts and refunds, coupons,
 /// virtual currency, grants, trades, consuming, moving, revoking or changing items, opening
@@ -604,23 +423,6 @@ fn handle_match(path: &str, body: &Json) -> Option<(u16, String)> {
 }
 
 // ---- player data, statistics, friends ----
-
-fn data_json(m: &BTreeMap<String, String>, now: &str) -> Json {
-    Json::Obj(
-        m.iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    Json::obj(vec![
-                        ("Value", Json::str(v.clone())),
-                        ("LastUpdated", Json::str(now)),
-                        ("Permission", Json::str("Private")),
-                    ]),
-                )
-            })
-            .collect(),
-    )
-}
 
 /// `GetUserData` / `GetUserPublisherData`: this player's, from disk; anyone else's is
 /// empty.

@@ -6,12 +6,9 @@ use std::time::Instant;
 use peerparty_core::PeerId;
 use peerparty_protocol::ipc::{InviteBlock, Notice};
 
-use super::delivery::{deliver, my_connect};
+use super::delivery::{beep, carriers, current_lobby, deliver, here, my_connect, name_of};
 use super::state::STATE;
-use super::types::{
-    JOIN_NOWHERE, JOIN_REQUEST, JOIN_TOGETHER, JOIN_WAIT, beep, carriers, current_lobby, here,
-    name_of,
-};
+use super::types::{JOIN_NOWHERE, JOIN_REQUEST, JOIN_TOGETHER, JOIN_WAIT};
 use crate::log;
 use crate::net;
 

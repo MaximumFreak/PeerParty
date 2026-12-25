@@ -8,7 +8,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use crate::log;
 use crate::util::local_store;
 
-use super::{MAX_FILE_SIZE, game_dir, is_ignored_cache_file, root, write_atomic};
+use super::super::wire::lock_sdk;
+use super::common::{MAX_FILE_SIZE, game_dir, is_ignored_cache_file, root, write_atomic_seq};
 
 /// Per-instance LPC harvester state.
 pub(crate) struct StorageState {
@@ -49,9 +50,7 @@ impl StorageState {
             .unwrap_or(0);
         let stamp = (meta.len(), mtime);
         let key = safe.to_ascii_lowercase();
-        if super::super::lock_sdk(&self.harvested, "demonware.storage.harvested").get(&key)
-            == Some(&stamp)
-        {
+        if lock_sdk(&self.harvested, "demonware.storage.harvested").get(&key) == Some(&stamp) {
             return false;
         }
         let Some(dst_dir) =
@@ -66,10 +65,10 @@ impl StorageState {
             return false;
         }
         let dst = dst_dir.join(&safe);
-        if !write_atomic(&dst_dir, &safe, &bytes) {
+        if !write_atomic_seq(&dst_dir, &safe, &bytes, &self.tmp_seq) {
             return false;
         }
-        super::super::lock_sdk(&self.harvested, "demonware.storage.harvested").insert(key, stamp);
+        lock_sdk(&self.harvested, "demonware.storage.harvested").insert(key, stamp);
         log!(
             "demonware storage: cached publisher file {safe} ({} bytes) from official session into {}",
             bytes.len(),

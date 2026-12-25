@@ -1,11 +1,84 @@
-//! Outgoing invite delivery and connect-string selection.
+//! Outgoing invite delivery, carrier lookup, lobby queries, chime, and connect-string selection.
 
 use peerparty_core::{Lobby, PeerId};
 
 use super::learned::learned_connect;
-use super::types::{CODE_PREFIX, carriers, current_lobby, here, pick_connect, room_lobby};
+use super::types::{CODE_PREFIX, InviteCarrier, JoinRequests, pick_connect};
 use crate::log;
 use crate::net;
+
+pub(super) fn carriers() -> &'static [&'static InviteCarrier] {
+    crate::hub::INVITES
+}
+
+/// The carrier whose join request `connect` is.
+pub(super) fn join_request(connect: &str) -> Option<&'static JoinRequests> {
+    carriers()
+        .iter()
+        .filter_map(|c| c.join_requests.as_ref())
+        .find(|j| (j.is_request)(connect))
+}
+
+/// Whether `connect` is a reply to a join request of ours (it waits for no answer).
+pub(super) fn is_reply(connect: &str) -> bool {
+    carriers()
+        .iter()
+        .filter_map(|c| c.join_requests.as_ref())
+        .any(|j| (j.is_reply)(connect))
+}
+
+/// The lobby we're in, by an SDK's own account of it (EOS's, Steam's).
+pub(super) fn here() -> Option<Lobby> {
+    carriers().iter().find_map(|c| (c.current_lobby)())
+}
+
+/// The Photon room we're in, as a lobby for the overlay (its code is the lobby's id).
+pub(super) fn room_lobby() -> Option<Lobby> {
+    let r = crate::photon::room_view()?;
+    let mut l = Lobby::new("photon.room");
+    l.id = r.code;
+    l.owner = r.host;
+    l.max_members = r.max;
+    l.members = r
+        .members
+        .into_iter()
+        .map(|id| peerparty_core::Member {
+            id,
+            attrs: Vec::new(),
+        })
+        .collect();
+    Some(l)
+}
+
+/// The lobby we're in, through any SDK, for the overlay. Never starts the LAN (the
+/// overlay asks from every process it talks to, a game's starter program too).
+pub fn current_lobby() -> Option<Lobby> {
+    let lan = net::lan_if_started()?;
+    if let Some(l) = here() {
+        return Some(l);
+    }
+    carriers()
+        .iter()
+        .flat_map(|c| c.namespaces.iter())
+        .chain(crate::hub::OTHER_LOBBIES)
+        .find_map(|ns| lan.my_lobbies(ns).into_iter().next())
+        .or_else(room_lobby)
+}
+
+/// A peer's name for the overlay's notes.
+pub(super) fn name_of(peer: PeerId) -> String {
+    net::lan_if_started()
+        .and_then(|l| l.peer_name(peer))
+        .filter(|n| !n.is_empty())
+        .unwrap_or_else(|| "That player".into())
+}
+
+pub(super) fn beep(ok: bool) {
+    use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONASTERISK, MB_ICONHAND};
+    // SAFETY: `MessageBeep` takes a standard icon flag constant and has no pointer preconditions.
+    unsafe { MessageBeep(if ok { MB_ICONASTERISK } else { MB_ICONHAND }) };
+}
 
 /// Where a friend joining us through an SDK's presence or learned invite should go
 /// (never a Photon room code).

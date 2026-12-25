@@ -1,3 +1,7 @@
+use std::path::PathBuf;
+
+use peerparty_protocol::saves::Discovered;
+
 use super::*;
 
 /// A folder the game names with a trailing backslash has the same real root as one

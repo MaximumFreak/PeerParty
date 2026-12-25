@@ -41,18 +41,17 @@ use peerparty_protocol::ipc::Notice;
 use crate::log;
 use crate::net::{self, Front};
 
+pub use delivery::current_lobby;
 pub use join::{can_invite, in_our_session, join_answered, join_requested, request_join, why_not};
 pub use queue::{accept, arrived, code_arrived, decision, decline, pending, type_clipboard};
 pub use types::{
     CODE_PREFIX, Claim, InviteCarrier, JOIN_NOWHERE, JOIN_REQUEST, JOIN_TOGETHER, JoinRequests,
-    current_lobby,
 };
 
-use delivery::{deliver, deliver_to, my_connect, real_connect};
+use delivery::{beep, carriers, deliver, deliver_to, here, my_connect, name_of, real_connect};
 use learned::learn;
 #[cfg(test)]
 use types::pick_connect;
-use types::{beep, carriers, here, name_of};
 
 /// Starts the OS invite trigger thread.
 pub(crate) fn start() {

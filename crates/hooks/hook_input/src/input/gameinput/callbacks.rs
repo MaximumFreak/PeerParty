@@ -17,10 +17,9 @@ use super::device::{
     is_own_device, learn_own, note_seen_device, own_for_seat, own_kbm_device, own_pad, own_pad_at,
     pad_active, pad_to_gamepad_state,
 };
-use super::held_kind;
-use super::hooks::{call_current, hook_rumble};
 use super::reading::{relay, relay_v0};
-use super::state::{DETOURS, DeviceRelay, InFlight, Relay, STATE, relay_for};
+use super::rumble::{call_current, hook_rumble};
+use super::state::{DETOURS, DeviceRelay, InFlight, Relay, STATE, held_kind, relay_for};
 use crate::log;
 
 crate::sys::ffi::ffi_fn! {

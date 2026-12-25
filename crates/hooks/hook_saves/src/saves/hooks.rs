@@ -32,21 +32,34 @@ use path::{
     might_be_screen_ini_w, move_flags,
 };
 use path::{
-    COPY_ALLOWED as MOVE_COPY_ALLOWED, Own, PathChar, done, fail, gone_path, harvest_path,
-    missing_trampoline_handle, move_flags as effective_move_flags, moved, not_there,
-    read_share_mode,
+    COPY_ALLOWED as MOVE_COPY_ALLOWED, Own, PathChar, arm, done, fail, gone_path, harvest_path,
+    missing_trampoline_handle, move_flags as effective_move_flags, moved, not_there, one_path_impl,
+    own, read_share_mode, two_path_impl,
 };
 
-/// Rebinds `$name` to the routed path, kept alive in `$keep`; `Done` returns `$done`.
-macro_rules! own {
-    ($f:expr, $name:ident, $intent:expr, $keep:ident, $done:expr) => {
-        let $keep = ($f)($name, $intent);
-        let $name = match &$keep {
-            Own::Same => $name,
-            Own::To(v) => v.as_ptr(),
-            Own::Done => return $done,
-        };
-    };
+/// Arms the file hooks now, from kernelbase as it's loaded (also for a split-screen
+/// copy without saves of its own to keep apart: its CreateFile keeps other players'
+/// controllers from it, input/device.rs).
+pub fn arm_now() {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    if armed() {
+        return;
+    }
+    let name: Vec<u16> = "kernelbase.dll".encode_utf16().chain(Some(0)).collect();
+    // SAFETY: `name` is a live NUL-terminated UTF-16 module name.
+    let base = unsafe { GetModuleHandleW(name.as_ptr()) };
+    if base.is_null() {
+        crate::log!("saves: kernelbase not found; saves aren't copied");
+        return;
+    }
+    // SAFETY: `base` is the non-null loaded module base of `kernelbase.dll`.
+    match unsafe { crate::sys::pe::exports(base.cast()) } {
+        Ok(t) => {
+            let n = crate::sys::detour::batch(|| attach_kernelbase(&t.code));
+            crate::log!("saves file hooks {n}");
+        }
+        Err(e) => crate::log!("saves: kernelbase's exports unreadable ({e}); saves aren't copied"),
+    }
 }
 
 type CreateFileW = unsafe extern "system" fn(*const u16, u32, u32, usize, u32, u32, isize) -> isize;
@@ -118,34 +131,6 @@ detours! {
 }
 
 static ARMED: AtomicBool = AtomicBool::new(false);
-
-/// Hooks `name` from kernelbase's exports, else kernel32's own (an export kernel32
-/// forwards to kernelbase is kernelbase's).
-pub(super) fn arm<T>(
-    kb: &[Export],
-    k32: &[Export],
-    name: &str,
-    slot: &DetourSlot<T>,
-    detour: T,
-) -> usize
-where
-    T: retour::Function + Copy + Send + Sync + 'static,
-{
-    if slot.is_armed() {
-        return 0;
-    }
-    let Some(e) = kb.iter().chain(k32).find(|e| e.name == name) else {
-        return 0;
-    };
-    // `arm_now` hooks these while the game runs (its threads may be in them): the
-    // others are paused while each prologue is written (not at the hook's own start,
-    // before the game has threads: `sys::hook::frozen`).
-    // SAFETY: `e.addr` is a code export resolved from `kernelbase.dll` or `kernel32.dll` matching signature `T`.
-    let target: T = unsafe { T::from_ptr(e.addr) };
-    usize::from(
-        slot.try_arm(target, detour, "saves", name, true) == crate::sys::detour::Armed::Hooked,
-    )
-}
 
 /// kernel32's exports (its own code, forwarders left out by `pe::exports`).
 fn kernel32_exports() -> Vec<Export> {
@@ -284,37 +269,6 @@ fn find_impl<C: PathChar>(name: *const C, call: impl FnOnce(*const C) -> isize) 
         C::check_listing(asked);
     }
     call(name)
-}
-
-fn one_path_impl<C: PathChar, R>(
-    name: *const C,
-    touch_first: bool,
-    intent: Intent,
-    on_done: impl FnOnce() -> R,
-    call: impl FnOnce(*const C) -> R,
-) -> R {
-    if touch_first {
-        C::touch(name);
-    }
-    own!(C::own, name, intent, keep, on_done());
-    call(name)
-}
-
-fn two_path_impl<C: PathChar, R>(
-    first: *const C,
-    second: *const C,
-    touch_path: Option<*const C>,
-    first_intent: Intent,
-    second_intent: Intent,
-    on_done: impl FnOnce() -> R,
-    call: impl FnOnce(*const C, *const C) -> R,
-) -> R {
-    if let Some(p) = touch_path {
-        C::touch(p);
-    }
-    own!(C::own, first, first_intent, keep_1, on_done());
-    own!(C::own, second, second_intent, keep_2, on_done());
-    call(first, second)
 }
 
 fn move_impl<C: PathChar>(
