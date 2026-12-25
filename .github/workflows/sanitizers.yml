@@ -109,9 +109,11 @@ jobs:
 
       - name: Install pinned nightly toolchain
         run: |
-          if ! grep -q '^nightly-2026-12-01' < <(rustup toolchain list); then
-            rustup toolchain install nightly-2026-12-01 --profile minimal
-          fi
+          toolchains="$(rustup toolchain list 2>/dev/null || true)"
+          case "$toolchains" in
+            *nightly-2026-12-01*) ;;
+            *) rustup toolchain install nightly-2026-12-01 --profile minimal ;;
+          esac
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -149,9 +151,11 @@ jobs:
 
       - name: Install pinned nightly toolchain with rust-src
         run: |
-          if ! grep -q '^rust-src' < <(rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null); then
-            rustup toolchain install nightly-2026-12-01 --component rust-src --profile minimal
-          fi
+          installed="$(rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null || true)"
+          case "$installed" in
+            *rust-src*) ;;
+            *) rustup toolchain install nightly-2026-12-01 --component rust-src --profile minimal ;;
+          esac
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -188,14 +192,16 @@ jobs:
       - name: Cache pinned nightly toolchain (with llvm-tools)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.rustup/toolchains/nightly-2026-12-01*
+          path: /usr/local/rustup/toolchains/nightly-2026-12-01*
           key: rustup-cov-${{ runner.os }}-nightly-2026-12-01
 
       - name: Install pinned nightly toolchain with llvm-tools
         run: |
-          if ! grep -q '^llvm-tools' < <(rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null); then
-            rustup toolchain install nightly-2026-12-01 --component llvm-tools-preview --profile minimal
-          fi
+          installed="$(rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null || true)"
+          case "$installed" in
+            *llvm-tools*) ;;
+            *) rustup toolchain install nightly-2026-12-01 --component llvm-tools-preview --profile minimal ;;
+          esac
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
