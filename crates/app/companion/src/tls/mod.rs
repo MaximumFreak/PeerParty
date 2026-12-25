@@ -266,16 +266,15 @@ fn fill_tls_read_buf<R: Read>(
             REC_HANDSHAKE => {
                 // Handle RFC 8446 §4.6.3 KeyUpdate by rotating the read traffic secret
                 // and flagging the writer to reciprocate when `update_requested == 1`.
-                if plain_len >= 5 && payload[0] == HS_KEY_UPDATE {
-                    let req = payload[4];
-                    if req > 1 {
+                if plain_len >= 1 && payload[0] == HS_KEY_UPDATE {
+                    if plain_len != 5 || payload[1..4] != [0x00, 0x00, 0x01] || payload[4] > 1 {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
-                            "invalid tls13 KeyUpdate request flag",
+                            "invalid tls13 KeyUpdate message",
                         ));
                     }
                     cipher.advance_key_update();
-                    if req == 1 {
+                    if payload[4] == 1 {
                         key_update_requested.store(true, Ordering::Release);
                     }
                 }

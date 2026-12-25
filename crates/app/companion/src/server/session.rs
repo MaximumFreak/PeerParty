@@ -10,7 +10,7 @@
 use std::io::Write;
 use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -120,6 +120,7 @@ pub(super) fn run_ws_session(
     shared: Arc<Mutex<SharedState>>,
     input: Arc<CompanionInputState>,
     active_session: Arc<Mutex<()>>,
+    source_ack: Arc<AtomicU64>,
 ) {
     let Some(hello) = read_initial_hello(&mut conn) else {
         return;
@@ -193,7 +194,8 @@ pub(super) fn run_ws_session(
     // Use a 1 s hard write timeout; on any write error (including timeout) we tear down
     // immediately rather than risking a half-written WebSocket frame or TLS 1.3 record.
     let Ok((reader, mut writer)) = conn.into_split() else {
-        finish_session(&shared, &input, my_gen);
+        input.clear_all();
+        finish_session(&shared, my_gen);
         return;
     };
     let _ = reader.get_ref().set_read_timeout(None);
@@ -224,23 +226,29 @@ pub(super) fn run_ws_session(
 
     if !send_server_state(&mut writer, &st) {
         let _ = writer.get_ref().shutdown(Shutdown::Both);
-        finish_session(&shared, &input, my_gen);
+        input.clear_all();
+        finish_session(&shared, my_gen);
         return;
     }
 
     let rx_closed = Arc::new(AtomicBool::new(false));
     let mailbox = Arc::new(Mutex::new(ReaderMailbox::default()));
-    let rx_thread = spawn_reader_thread(
+    let Some(rx_thread) = spawn_reader_thread(
         reader,
         Arc::clone(&stop),
         Arc::clone(&rx_closed),
         Arc::clone(&input),
         Arc::clone(&mailbox),
         start_epoch,
-    );
+    ) else {
+        let _ = writer.get_ref().shutdown(Shutdown::Both);
+        input.clear_all();
+        finish_session(&shared, my_gen);
+        return;
+    };
 
     while !stop.load(Ordering::Acquire) && !rx_closed.load(Ordering::Acquire) {
-        if !sync_host_changes(&shared, &mut st) {
+        if !sync_host_changes(&shared, &source_ack, &mut st) {
             break;
         }
         if !drain_mailbox(&mut writer, &shared, &mailbox, &mut st) {
@@ -271,13 +279,15 @@ pub(super) fn run_ws_session(
         thread::sleep(Duration::from_millis(1));
     }
 
-    // Release active ring flags & wake the game before tearing down the socket.
+    // Release active ring flags, join the reader, and unconditionally clear stale remote
+    // inputs while still holding `_session_guard` so an incoming evicted replacement client
+    // starts from a clean slate with zero ring or input overlap.
     st.tap.release_active_ring();
     let _ = writer.get_ref().shutdown(Shutdown::Both);
-    if let Some(h) = rx_thread {
-        let _ = h.join();
-    }
-    finish_session(&shared, &input, my_gen);
+    let _ = rx_thread.join();
+    input.clear_all();
+    source_ack.store(shared.lock().source_rev, Ordering::Release);
+    finish_session(&shared, my_gen);
 }
 
 fn send_server_state(writer: &mut MaybeTlsWriter, st: &SessionLoopState) -> bool {
@@ -416,7 +426,11 @@ fn dispatch_rx_msg(
     }
 }
 
-fn sync_host_changes(shared: &Arc<Mutex<SharedState>>, st: &mut SessionLoopState) -> bool {
+fn sync_host_changes(
+    shared: &Arc<Mutex<SharedState>>,
+    source_ack: &AtomicU64,
+    st: &mut SessionLoopState,
+) -> bool {
     let g = shared.lock();
     if g.disconnect_gen != st.my_gen {
         return false;
@@ -427,6 +441,7 @@ fn sync_host_changes(shared: &Arc<Mutex<SharedState>>, st: &mut SessionLoopState
         st.cached_source = g.source.clone();
         st.tap.reset();
         st.abr.request_keyframe();
+        source_ack.store(st.last_source_rev, Ordering::Release);
     }
     if g.config.preset != st.last_preset {
         st.last_preset = g.config.preset;
@@ -488,6 +503,7 @@ fn drain_mailbox(
             st.cur_hz
         };
         if (nw, nh, nhz) != (st.cur_w, st.cur_h, st.cur_hz) {
+            let hz_changed = nhz != st.cur_hz;
             st.cur_w = nw;
             st.cur_h = nh;
             st.cur_hz = nhz;
@@ -498,6 +514,9 @@ fn drain_mailbox(
                 height: st.cur_h,
                 refresh_hz: st.cur_hz,
             });
+            if hz_changed {
+                st.enc.set_fps(st.cur_hz);
+            }
             st.abr.set_target_fps(st.cur_hz);
             st.abr.request_keyframe();
         }
@@ -563,10 +582,9 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
     true
 }
 
-fn finish_session(shared: &Arc<Mutex<SharedState>>, input: &Arc<CompanionInputState>, my_gen: u64) {
+fn finish_session(shared: &Arc<Mutex<SharedState>>, my_gen: u64) {
     let mut g = shared.lock();
     if g.disconnect_gen == my_gen {
-        input.clear_all();
         g.active_sock = None;
         g.status.connected = false;
         g.status.device_name.clear();

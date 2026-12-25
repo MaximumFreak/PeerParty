@@ -111,6 +111,11 @@ pub struct InputBlock {
     pub(super) remote_mouse: bool,
     /// True while a remote input overlay is supplying keyboard state for this copy.
     pub(super) remote_kb: bool,
+    /// Whether the previously published snapshot had `remote_mouse` / `remote_kb` active;
+    /// forces one final full `fm.write`/`fk.write` flush when remote input transitions off
+    /// so held remote keys/buttons cannot stick in SHM under direct routing.
+    pub(super) last_remote_mouse: bool,
+    pub(super) last_remote_kb: bool,
     /// Last observed `CursorChannel::rumble_seq` from the copy's hook.
     pub(super) last_rumble_seq: u32,
 }
@@ -245,6 +250,8 @@ impl InputBlock {
             direct_mouse: false,
             remote_mouse: false,
             remote_kb: false,
+            last_remote_mouse: false,
+            last_remote_kb: false,
             last_rumble_seq: 0,
         };
         b.header().init_mode(initial);
@@ -296,6 +303,8 @@ impl InputBlock {
             direct_mouse: false,
             remote_mouse: false,
             remote_kb: false,
+            last_remote_mouse: false,
+            last_remote_kb: false,
             last_rumble_seq: 0,
         };
         b.header().init_mode(initial);
@@ -374,6 +383,7 @@ impl InputBlock {
         });
         if mouse_changed && let Some(fm) = self.mapping.fast_mouse() {
             let direct_mouse_owned = !self.remote_mouse
+                && !self.last_remote_mouse
                 && s.mode == InputMode::Virtual
                 && s.mouse.active
                 && (self.direct_mouse || s.mouse.device_key != 0)
@@ -401,6 +411,7 @@ impl InputBlock {
         }
         if kb_changed && let Some(fk) = self.mapping.fast_keyboard() {
             let direct_kb_owned = !self.remote_kb
+                && !self.last_remote_kb
                 && s.mode == InputMode::Virtual
                 && s.keyboard.device_key != 0
                 && prev.is_some_and(|p| {
@@ -427,6 +438,8 @@ impl InputBlock {
             self.header().publish(s);
         }
         self.last = Some(*s);
+        self.last_remote_mouse = self.remote_mouse;
+        self.last_remote_kb = self.remote_kb;
         true
     }
 
@@ -522,6 +535,15 @@ mod tests {
         assert_eq!(m_read.delta_x, 123);
         assert_eq!(m_read.buttons, MOUSE_LEFT);
         assert_eq!(k_read.keys[2], 1 << (0x57 % 32));
+
+        // Transitioning remote overlay off must flush one final full write so buttons/keys
+        // do not stick down in SHM under direct routing.
+        block.set_remote_kbm(false, false);
+        base.mouse.buttons = 0;
+        base.keyboard.keys[2] = 0;
+        assert!(block.publish(&base));
+        assert_eq!(fm.read().expect("read fast_mouse cleared").buttons, 0);
+        assert_eq!(fk.read().expect("read fast_keyboard cleared").keys[2], 0);
 
         drop(mapping);
         drop(block);

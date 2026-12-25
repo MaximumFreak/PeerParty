@@ -196,6 +196,7 @@ impl CompanionInputState {
         {
             let mut g = self.inner.lock();
             g.mouse.active = true;
+            g.mouse.virtual_cursor = true;
             if !is_relative {
                 g.mouse.cursor_x = x;
                 g.mouse.cursor_y = y;

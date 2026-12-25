@@ -60,9 +60,11 @@ pub fn write_frame<W: Write>(w: &mut W, opcode: u8, payload: &[u8]) -> io::Resul
     w.write_all(&buf)
 }
 
+const MAX_CONTINUATION_FRAMES: usize = 64;
+
 /// Reads and unmasks a client-to-server WebSocket message bounded by `max_payload`,
-/// reassembling `FIN == 0` fragmented continuation frames per RFC 6455 §5.4.
-/// Returns `Ok(None)` cleanly on `WouldBlock` / `TimedOut`.
+/// reassembling `FIN == 0` fragmented continuation frames (and allowing interleaved
+/// control frames per RFC 6455 §5.4). Returns `Ok(None)` cleanly on `WouldBlock` / `TimedOut`.
 pub fn read_frame<R: Read>(r: &mut R, max_payload: usize) -> io::Result<Option<WsFrame>> {
     let Some((fin, opcode, mut payload)) = read_single_raw_frame(r, max_payload)? else {
         return Ok(None);
@@ -83,7 +85,15 @@ pub fn read_frame<R: Read>(r: &mut R, max_payload: usize) -> io::Result<Option<W
             "fragmented websocket control frame",
         ));
     }
+    let mut fragments = 0usize;
     loop {
+        fragments += 1;
+        if fragments > MAX_CONTINUATION_FRAMES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "too many websocket continuation frames",
+            ));
+        }
         let remaining = max_payload.saturating_sub(payload.len());
         let Some((c_fin, c_op, c_data)) = read_single_raw_frame(r, remaining)? else {
             return Err(io::Error::new(
@@ -91,6 +101,21 @@ pub fn read_frame<R: Read>(r: &mut R, max_payload: usize) -> io::Result<Option<W
                 "timed out awaiting websocket continuation frame",
             ));
         };
+        if c_op >= 0x8 {
+            if !c_fin {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "fragmented interleaved websocket control frame",
+                ));
+            }
+            if c_op == OP_CLOSE {
+                return Ok(Some(WsFrame {
+                    opcode: OP_CLOSE,
+                    payload: c_data,
+                }));
+            }
+            continue;
+        }
         if c_op != 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -143,6 +168,12 @@ fn read_single_raw_frame<R: Read>(
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "client websocket frame must be masked",
+        ));
+    }
+    if opcode >= 0x8 && payload_len > 125 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "websocket control frame exceeds 125 bytes",
         ));
     }
     if payload_len > max_payload {
@@ -265,6 +296,9 @@ mod tests {
         for (i, &b) in b"foo".iter().enumerate() {
             wire.push(b ^ mask[i & 3]);
         }
+        // Interleaved Ping control frame (RFC 6455 §5.4) between fragments.
+        wire.extend_from_slice(&[0x80 | OP_PING, 0x80]);
+        wire.extend_from_slice(&mask);
         // Fragment 2: FIN=1, opcode=0 (continuation), "bar"
         wire.extend_from_slice(&[0x80, 0x80 | 3]);
         wire.extend_from_slice(&mask);
@@ -277,5 +311,16 @@ mod tests {
             .expect("frame");
         assert_eq!(f.opcode, OP_BINARY);
         assert_eq!(f.payload, b"foobar");
+
+        // Unbounded empty continuation frames must be rejected.
+        let mut spam = Vec::new();
+        spam.extend_from_slice(&[OP_BINARY, 0x80]);
+        spam.extend_from_slice(&mask);
+        for _ in 0..=MAX_CONTINUATION_FRAMES {
+            spam.extend_from_slice(&[0x00, 0x80]);
+            spam.extend_from_slice(&mask);
+        }
+        let mut spam_cur = Cursor::new(spam);
+        assert!(read_frame(&mut spam_cur, 16).is_err());
     }
 }

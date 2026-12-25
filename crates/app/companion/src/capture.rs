@@ -299,7 +299,7 @@ impl FrameTap {
     #[cfg(unix)]
     fn grab_dmabuf(
         &mut self,
-        ring: &RingBlock,
+        ring: &Arc<RingBlock>,
         dmabuf: &Arc<peerparty_gfx::dmabuf::DmabufReceiver>,
         owns_pane: bool,
     ) -> Option<CapturedFrameRef<'_>> {
@@ -322,7 +322,8 @@ impl FrameTap {
             return None;
         }
 
-        // Maintain ref-counted `FLAG_DMABUF_ACTIVE` while actively capturing this peer.
+        // Bind `RingBlock` so `acquire_import` sets `FLAG_DMABUF_ACTIVE` and sends `PaceRing`
+        // even when no physical LinuxWindow currently hosts this pane.
         let need_import = self
             .active_dmabuf
             .as_ref()
@@ -332,6 +333,7 @@ impl FrameTap {
                 prev.release_import(pid);
             }
             if owns_pane {
+                dmabuf.bind_ring(Some(Arc::clone(ring)));
                 dmabuf.acquire_import(set.peer_id);
                 self.active_dmabuf = Some((Arc::clone(dmabuf), set.peer_id));
             }

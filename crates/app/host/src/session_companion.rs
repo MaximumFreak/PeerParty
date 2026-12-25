@@ -24,6 +24,7 @@ pub(crate) struct CompanionHostState {
     last_surface_gen: u32,
     last_owns_pane: bool,
     active_rumble: (u16, u16),
+    active_rumble_pane: Option<usize>,
     last_rumble_refresh: Option<Instant>,
     last_view_bump: Option<Instant>,
     status_rev: u64,
@@ -80,6 +81,7 @@ impl CompanionHostState {
         self.last_surface_gen = 0;
         self.last_owns_pane = false;
         self.active_rumble = (0, 0);
+        self.active_rumble_pane = None;
         self.last_rumble_refresh = None;
         self.status_rev = self.status_rev.wrapping_add(1);
         Ok(status)
@@ -88,7 +90,10 @@ impl CompanionHostState {
     /// Stops the Companion Screen streaming server and rescues any panes hosted on its
     /// virtual display cleanly back onto Monitor 0.
     pub(crate) fn stop(&mut self, compositor: Option<&mut CompositorWindow>) {
-        if self.server.take().is_some() {
+        if let Some(srv) = self.server.take() {
+            // Drop `srv` first so the active streaming session releases its `FrameTap` ring
+            // synchronously before `detach_companion_monitor()` hands panes back to Monitor 0.
+            drop(srv);
             peerparty_rt::logging::shell_note("companion: stopped Companion Screen server");
             if let Some(c) = compositor {
                 c.detach_companion_monitor();
@@ -97,6 +102,7 @@ impl CompanionHostState {
             self.last_surface_gen = 0;
             self.last_owns_pane = false;
             self.active_rumble = (0, 0);
+            self.active_rumble_pane = None;
             self.last_rumble_refresh = None;
             self.status_rev = self.status_rev.wrapping_add(1);
         }
@@ -159,6 +165,7 @@ impl CompanionHostState {
     }
 
     /// Moves player pane `pane` from the Companion Screen back onto Monitor 0.
+    /// Synchronously releases Companion's active `RingBlock` ownership before Monitor 0 adopts it.
     pub(crate) fn move_pane_to_primary(
         &mut self,
         pane: usize,
@@ -169,6 +176,9 @@ impl CompanionHostState {
         };
         if pane >= c.slots().len() {
             return false;
+        }
+        if let Some(srv) = self.server.as_ref() {
+            srv.set_source(None);
         }
         let mut slots = c.slots().to_vec();
         peerparty_layout::move_pane_to_monitor(&mut slots, pane, 0, c.monitors().len());
@@ -222,6 +232,7 @@ impl CompanionHostState {
                 }
                 CompanionEvent::Disconnected => {
                     self.active_rumble = (0, 0);
+                    self.active_rumble_pane = None;
                     self.last_rumble_refresh = None;
                     peerparty_rt::logging::shell_note("companion: device disconnected");
                 }
@@ -294,31 +305,50 @@ impl CompanionHostState {
 
     /// Polls lock-free in-game virtual-pad rumble from the Companion pane's `CursorChannel`
     /// (`XInputSetState`) and queues it for delivery over WebSocket to the companion controller.
-    /// Periodically refreshes non-zero rumble so sustained vibrations do not cut off early.
+    /// Periodically refreshes non-zero rumble so sustained vibrations do not cut off early,
+    /// and immediately stops rumble when the pane exits, switches, or is blocked by UI.
     pub(crate) fn poll_game_rumble(
         &mut self,
         compositor: Option<&CompositorWindow>,
         instances: &mut [InstanceConn],
+        ui_blocked: &[bool],
     ) {
         let Some(srv) = self.server.as_ref() else {
             self.active_rumble = (0, 0);
+            self.active_rumble_pane = None;
             return;
         };
-        let Some(c) = compositor else {
+        let target_pane = compositor.and_then(|c| {
+            c.companion_panes()
+                .into_iter()
+                .find(|&i| instances.get(i).is_some_and(|inst| !inst.is_gone()))
+        });
+        let blocked = target_pane.is_some_and(|p| ui_blocked.get(p).copied().unwrap_or(false));
+        let stop_needed = self.active_rumble != (0, 0)
+            && (target_pane.is_none() || blocked || target_pane != self.active_rumble_pane);
+        if stop_needed {
+            self.active_rumble = (0, 0);
+            self.active_rumble_pane = target_pane;
+            self.last_rumble_refresh = None;
+            srv.input_state().push_rumble(RumbleCommand {
+                low_freq: 0,
+                high_freq: 0,
+                duration_ms: 0,
+            });
+        }
+        let Some(target_pane) = target_pane else {
+            self.active_rumble_pane = None;
             return;
         };
-        let Some(target_pane) = c
-            .companion_panes()
-            .into_iter()
-            .find(|&i| instances.get(i).is_some_and(|inst| !inst.is_gone()))
-        else {
+        if blocked {
             return;
-        };
+        }
         if let Some(inst) = instances.get_mut(target_pane)
             && let Some(block) = inst.input.as_mut()
             && let Some((low_freq, high_freq)) = block.poll_virtual_rumble()
         {
             self.active_rumble = (low_freq, high_freq);
+            self.active_rumble_pane = Some(target_pane);
             self.last_rumble_refresh = Some(Instant::now());
             let duration_ms = if low_freq == 0 && high_freq == 0 {
                 0

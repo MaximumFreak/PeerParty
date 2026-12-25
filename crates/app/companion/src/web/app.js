@@ -254,19 +254,34 @@
     });
   }
 
+  // Extract exact `avc1.PPCCLL` MIME type from an fMP4 init segment's `avcC` box so MSE
+  // matches High/Baseline/Main profile and level emitted by the hardware encoder.
+  function extractMseMimeFromInit(u8) {
+    for (let i = 0; i + 8 < u8.length; i++) {
+      if (u8[i] === 0x61 && u8[i + 1] === 0x76 && u8[i + 2] === 0x63 && u8[i + 3] === 0x43 && u8[i + 4] === 1) {
+        const hex = (b) => b.toString(16).padStart(2, '0');
+        const mime = `video/mp4; codecs="avc1.${hex(u8[i + 5])}${hex(u8[i + 6])}${hex(u8[i + 7])}"`;
+        if (typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(mime)) return mime;
+        break;
+      }
+    }
+    return preferredMseMime;
+  }
+
   function feedMse(bytes, isInit) {
     if (!mediaSource || isInit) {
       if (mediaSource) { try { URL.revokeObjectURL(mseVideo.src); } catch (_) {} }
       sourceBuffer = null;
       mseQueue.length = 0;
       lastMseMediaTime = -1;
+      const mime = isInit ? extractMseMimeFromInit(bytes) : preferredMseMime;
       const ms = new MediaSource();
       mediaSource = ms;
       mseVideo.src = URL.createObjectURL(ms);
       ms.addEventListener('sourceopen', () => {
         if (mediaSource !== ms) return;
         try {
-          sourceBuffer = ms.addSourceBuffer(preferredMseMime);
+          sourceBuffer = ms.addSourceBuffer(mime);
           sourceBuffer.mode = 'segments';
           sourceBuffer.addEventListener('updateend', flushMse);
           flushMse();

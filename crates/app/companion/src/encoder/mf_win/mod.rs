@@ -10,6 +10,7 @@ mod ffi;
 
 use std::ffi::c_void;
 use std::ptr;
+use std::time::{Duration, Instant};
 
 use super::HwCodec;
 use ffi::*;
@@ -102,6 +103,28 @@ impl Drop for MfHardwareEncoder {
     }
 }
 
+/// Ensures an activated Async MFT is shut down (`IMFShutdown::Shutdown`) if configuration
+/// fails partway through `MfHardwareEncoder::new()`.
+struct MftInitGuard(Option<RawCom>);
+
+impl MftInitGuard {
+    fn get(&self) -> Option<&RawCom> {
+        self.0.as_ref()
+    }
+
+    fn into_inner(mut self) -> Option<RawCom> {
+        self.0.take()
+    }
+}
+
+impl Drop for MftInitGuard {
+    fn drop(&mut self) {
+        if let Some(mft) = self.0.as_ref() {
+            mft_shutdown(mft);
+        }
+    }
+}
+
 impl MfHardwareEncoder {
     /// Creates and configures a hardware low-latency Media Foundation encoder for `codec`.
     /// Returns `None` if no hardware MFT is available or configuration fails (fail-open).
@@ -121,11 +144,12 @@ impl MfHardwareEncoder {
             HwCodec::H264 => MF_VIDEO_FORMAT_H264,
             HwCodec::Hevc => MF_VIDEO_FORMAT_HEVC,
         };
-        let mft = activate_first_hw_mft(&procs, subtype)?;
+        let mft_guard = MftInitGuard(Some(activate_first_hw_mft(&procs, subtype)?));
+        let mft = mft_guard.get()?;
 
         // Check whether this hardware MFT is Asynchronous (NVENC / AMD AMF / Intel QSV).
         let mut is_async = false;
-        if let Some(attrs) = mft_get_attributes(&mft)
+        if let Some(attrs) = mft_get_attributes(mft)
             && mf_attr_get_u32(&attrs, &MF_TRANSFORM_ASYNC).unwrap_or(0) != 0
         {
             is_async = true;
@@ -155,7 +179,7 @@ impl MfHardwareEncoder {
             // eAVEncH264VProfile_Main = 77 (universally supported by WebCodecs + MSE).
             let _ = mf_attr_set_u32(&out_mt, &MF_MT_MPEG2_PROFILE, 77);
         }
-        if !mft_set_output_type(&mft, 0, &out_mt) {
+        if !mft_set_output_type(mft, 0, &out_mt) {
             return None;
         }
 
@@ -167,7 +191,7 @@ impl MfHardwareEncoder {
         mf_attr_set_u64(&in_mt, &MF_MT_FRAME_SIZE, pack_u32_pair(width, height)).ok()?;
         mf_attr_set_u64(&in_mt, &MF_MT_FRAME_RATE, pack_u32_pair(fps, 1)).ok()?;
         set_bt709_colorimetry(&in_mt);
-        if !mft_set_input_type(&mft, 0, &in_mt) {
+        if !mft_set_input_type(mft, 0, &in_mt) {
             return None;
         }
 
@@ -200,9 +224,10 @@ impl MfHardwareEncoder {
             let _ = codec_api_set(api, &CODECAPI_AVENC_MPV_GOP_SIZE, &Variant::u32(fps * 2));
         }
 
-        let _ = mft_process_message(&mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
-        let _ = mft_process_message(&mft, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+        let _ = mft_process_message(mft, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+        let _ = mft_process_message(mft, MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
 
+        let mft = mft_guard.into_inner()?;
         let nv12_len = (width as usize * height as usize * 3) / 2;
         Some(Self {
             procs,
@@ -249,30 +274,54 @@ impl MfHardwareEncoder {
         }
     }
 
-    /// Pumps queued async MFT events without blocking (`MF_EVENT_FLAG_NO_WAIT`), or waits for
-    /// one event when `blocking == true`. Returns `false` on `MEError` or fatal failure.
-    fn pump_async_events(&mut self, blocking: bool) -> bool {
+    /// Pumps queued async MFT events via non-blocking `MF_EVENT_FLAG_NO_WAIT` polling
+    /// (optionally waiting up to `wait_ms` milliseconds for the first event so a stalled
+    /// driver can never hang session teardown or disconnect indefinitely).
+    /// Returns `false` on `MEError` or fatal failure.
+    fn pump_async_events(&mut self, wait_ms: u32) -> bool {
         let Some(ev_gen) = self.event_gen.as_ref() else {
             return true;
         };
-        let mut first = blocking;
-        for _ in 0..8 {
-            let flags = if first { 0 } else { MF_EVENT_FLAG_NO_WAIT };
-            first = false;
-            match event_gen_get_event(ev_gen, flags) {
-                Ok(Some(ME_TRANSFORM_NEED_INPUT)) => {
-                    self.pending_need_input = self.pending_need_input.saturating_add(1);
+        let deadline = if wait_ms > 0 {
+            Some(Instant::now() + Duration::from_millis(u64::from(wait_ms)))
+        } else {
+            None
+        };
+        let mut got_any = false;
+        loop {
+            let mut drained = false;
+            for _ in 0..8 {
+                match event_gen_get_event(ev_gen, MF_EVENT_FLAG_NO_WAIT) {
+                    Ok(Some(ME_TRANSFORM_NEED_INPUT)) => {
+                        self.pending_need_input = self.pending_need_input.saturating_add(1);
+                        drained = true;
+                        got_any = true;
+                    }
+                    Ok(Some(ME_TRANSFORM_HAVE_OUTPUT)) => {
+                        self.pending_have_output = self.pending_have_output.saturating_add(1);
+                        drained = true;
+                        got_any = true;
+                    }
+                    Ok(Some(ME_ERROR)) => return false,
+                    Ok(Some(_)) => {
+                        drained = true;
+                    }
+                    Ok(None) => break,
+                    Err(()) => return false,
                 }
-                Ok(Some(ME_TRANSFORM_HAVE_OUTPUT)) => {
-                    self.pending_have_output = self.pending_have_output.saturating_add(1);
+            }
+            if got_any || !drained {
+                if got_any {
+                    return true;
                 }
-                Ok(Some(ME_ERROR)) => return false,
-                Ok(Some(_)) => {}
-                Ok(None) => break,
-                Err(()) => return false,
+                match deadline {
+                    Some(end) if Instant::now() < end => {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    _ => return true,
+                }
             }
         }
-        true
     }
 
     /// Encodes one RGBA/BGRA frame into Annex-B H.264/HEVC access unit(s).
@@ -298,14 +347,14 @@ impl MfHardwareEncoder {
 
         let mut out_frames: Vec<(Vec<u8>, bool)> = Vec::new();
         if self.is_async {
-            if !self.pump_async_events(false) {
+            if !self.pump_async_events(0) {
                 return MfEncodeOutcome::Fault;
             }
             if !self.drain_async_outputs(&mut out_frames) {
                 return MfEncodeOutcome::Fault;
             }
             if self.pending_need_input == 0 && out_frames.is_empty() {
-                if !self.pump_async_events(true) {
+                if !self.pump_async_events(25) {
                     return MfEncodeOutcome::Fault;
                 }
                 if !self.drain_async_outputs(&mut out_frames) {
@@ -341,7 +390,12 @@ impl MfHardwareEncoder {
         }
 
         if self.is_async {
-            if !self.pump_async_events(out_frames.is_empty() && self.pending_have_output == 0) {
+            let wait_ms = if out_frames.is_empty() && self.pending_have_output == 0 {
+                25
+            } else {
+                0
+            };
+            if !self.pump_async_events(wait_ms) {
                 return MfEncodeOutcome::Fault;
             }
             if !self.drain_async_outputs(&mut out_frames) {
