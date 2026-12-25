@@ -120,12 +120,12 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
 
 
 def check_script_paths(root: pathlib.Path) -> list[str]:
-    """Flag stale `launcher/` path references in `tools/*.ps1`, `tools/*.py`, `tools/hygiene/*.py`, and `tools/workspace_graph/*.py`."""
+    """Flag stale `launcher/` path references in `tools/*.ps1`, `tools/*.py`, `tools/hygiene/*.py`, `tools/verify/*.py`, and `tools/workspace_graph/*.py`."""
     tools_dir = root / "tools"
     if not tools_dir.is_dir():
         return []
     sub_scripts: list[pathlib.Path] = []
-    for subdir_name in ("hygiene", "workspace_graph"):
+    for subdir_name in ("hygiene", "verify", "workspace_graph"):
         subdir = tools_dir / subdir_name
         if subdir.is_dir():
             sub_scripts.extend(
