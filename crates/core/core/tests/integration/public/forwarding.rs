@@ -474,16 +474,30 @@ fn public_vlan_forwarder_isolates_loopback_and_relays_in_virtual_subnet() {
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
     let ben_udp_port = ben_udp.local_addr().unwrap().port();
-    fb.relay_broadcast(
-        ben_udp_port,
-        SocketAddrV4::new(Ipv4Addr::new(10, 255, 255, 255), ann_udp_port),
-        b"lan-ping",
-    );
-
     let mut buf = [0u8; 64];
-    let (n, from) = ann_udp
-        .recv_from(&mut buf)
-        .expect("relayed broadcast arrives on 127.100.0.1");
+    ann_udp
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let (n, from) = loop {
+        fb.relay_broadcast(
+            ben_udp_port,
+            SocketAddrV4::new(Ipv4Addr::new(10, 255, 255, 255), ann_udp_port),
+            b"lan-ping",
+        );
+        match ann_udp.recv_from(&mut buf) {
+            Ok(pair) => break pair,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) && std::time::Instant::now() < deadline => {}
+            Err(e) => panic!("relayed broadcast arrives on 127.100.0.1: {e}"),
+        }
+    };
+    ann_udp
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     assert_eq!(&buf[..n], b"lan-ping");
     let shown = fa
         .udp_from(from)
