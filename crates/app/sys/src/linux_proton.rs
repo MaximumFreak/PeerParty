@@ -407,21 +407,29 @@ fn join_library_paths(libraries: &[PathBuf]) -> Option<String> {
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal runner builder passing discovered Steam/Proton paths directly"
-)]
+struct SteamProtonCtx<'a> {
+    exe: &'a Path,
+    home: &'a Path,
+    data_dir: &'a Path,
+    steam_root: &'a Path,
+    libraries: &'a [PathBuf],
+    xdg_data_home: Option<&'a Path>,
+}
+
 fn build_steam_proton_runner(
-    exe: &Path,
-    home: &Path,
-    data_dir: &Path,
-    steam_root: &Path,
-    libraries: &[PathBuf],
-    xdg_data_home: Option<&Path>,
+    ctx: SteamProtonCtx<'_>,
     matched: Option<(String, PathBuf, PathBuf)>,
     proton: PathBuf,
     proton_name: String,
 ) -> ResolvedRunner {
+    let SteamProtonCtx {
+        exe,
+        home,
+        data_dir,
+        steam_root,
+        libraries,
+        xdg_data_home,
+    } = ctx;
     let (compat_data, app_id_str, install_path, label) =
         if let Some((appid, lib, app_root)) = matched {
             let cd = lib.join("steamapps").join("compatdata").join(&appid);
@@ -565,12 +573,14 @@ fn resolve_for_exe_with_xdg(
             find_proton_in_roots(steam_roots, &libraries, preferred)
         {
             return Some(build_steam_proton_runner(
-                exe,
-                home,
-                data_dir,
-                steam_root,
-                &libraries,
-                xdg_data_home,
+                SteamProtonCtx {
+                    exe,
+                    home,
+                    data_dir,
+                    steam_root,
+                    libraries: &libraries,
+                    xdg_data_home,
+                },
                 Some(matched),
                 proton,
                 proton_name,
@@ -611,12 +621,14 @@ fn resolve_for_exe_with_xdg(
             find_proton_in_roots(steam_roots, &libraries, preferred)
         {
             return Some(build_steam_proton_runner(
-                exe,
-                home,
-                data_dir,
-                steam_root,
-                &libraries,
-                xdg_data_home,
+                SteamProtonCtx {
+                    exe,
+                    home,
+                    data_dir,
+                    steam_root,
+                    libraries: &libraries,
+                    xdg_data_home,
+                },
                 None,
                 proton,
                 proton_name,

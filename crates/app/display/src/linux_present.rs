@@ -253,19 +253,32 @@ pub(super) fn build_blit_panes(
     }
 }
 
+/// Inputs for logging first-frame diagnostics and marking presented ring slots.
+pub(super) struct FinishDrawnArgs<'a> {
+    pub backend: &'a str,
+    pub monitor: usize,
+    pub wants: &'a [Want],
+    pub takes: &'a [Option<(usize, u32)>],
+    pub panes_buf: &'a [BlitPane],
+    pub logged_frame_gen: &'a mut Vec<Option<u32>>,
+    pub swap: Option<&'a Swap>,
+}
+
 /// Logs first-frame non-black diagnostics once per surface set and marks non-preview
 /// `RingHeader`s as presented for every pane in `drawn`.
-#[expect(clippy::too_many_arguments, reason = "per-frame pane finish helper")]
 pub(super) fn finish_drawn_panes(
-    backend: &str,
-    monitor: usize,
-    wants: &[Want],
-    takes: &[Option<(usize, u32)>],
-    panes_buf: &[BlitPane],
     drawn: impl IntoIterator<Item = usize>,
-    logged_frame_gen: &mut Vec<Option<u32>>,
-    swap: Option<&Swap>,
+    args: FinishDrawnArgs<'_>,
 ) {
+    let FinishDrawnArgs {
+        backend,
+        monitor,
+        wants,
+        takes,
+        panes_buf,
+        logged_frame_gen,
+        swap,
+    } = args;
     for i in drawn {
         if let (Some(frames), Some((slot, _))) = (&wants[i].frames, takes.get(i).copied().flatten())
         {
@@ -704,14 +717,16 @@ impl PresentLoop {
             ));
         }
         finish_drawn_panes(
-            backend,
-            monitor,
-            &self.wants,
-            &self.takes,
-            &self.panes_buf,
             drawn,
-            &mut self.logged_frame_gen,
-            swap.as_ref(),
+            FinishDrawnArgs {
+                backend,
+                monitor,
+                wants: &self.wants,
+                takes: &self.takes,
+                panes_buf: &self.panes_buf,
+                logged_frame_gen: &mut self.logged_frame_gen,
+                swap: swap.as_ref(),
+            },
         );
         self.coalescer.on_present(self.dirty);
         self.dirty = false;

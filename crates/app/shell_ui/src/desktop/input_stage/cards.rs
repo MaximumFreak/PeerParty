@@ -21,20 +21,44 @@ use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT_HI, GOOD, TEXT, TEXT2, TEXT3, WARN};
 
-#[expect(clippy::too_many_arguments, reason = "egui input stage cards column")]
-pub(super) fn draw_instance_cards_column(
-    ui: &mut egui::Ui,
-    cards_w: f32,
-    body_h: f32,
-    stage: &mut InputStage,
-    o: &mut GameOptions,
-    count: usize,
-    player_names: &[String],
-    pads: &[DeviceInfo],
-    kbm: &[KbmDeviceInfo],
-    profiles: &mut [InstanceInputs],
-    changed: &mut bool,
-) {
+pub(super) struct InstanceCardsArgs<'a> {
+    pub cards_w: f32,
+    pub body_h: f32,
+    pub stage: &'a mut InputStage,
+    pub o: &'a mut GameOptions,
+    pub count: usize,
+    pub player_names: &'a [String],
+    pub pads: &'a [DeviceInfo],
+    pub kbm: &'a [KbmDeviceInfo],
+    pub profiles: &'a mut [InstanceInputs],
+    pub changed: &'a mut bool,
+}
+
+struct InstanceCardArgs<'a> {
+    idx: usize,
+    width: f32,
+    player_name: &'a str,
+    profiles: &'a mut [InstanceInputs],
+    selected: Option<&'a StageDevice>,
+    wizard_focus: bool,
+    kbm: &'a [KbmDeviceInfo],
+    pads: &'a [DeviceInfo],
+    saved_names: &'a mut HashMap<String, String>,
+}
+
+pub(super) fn draw_instance_cards_column(ui: &mut egui::Ui, args: InstanceCardsArgs<'_>) {
+    let InstanceCardsArgs {
+        cards_w,
+        body_h,
+        stage,
+        o,
+        count,
+        player_names,
+        pads,
+        kbm,
+        profiles,
+        changed,
+    } = args;
     ui.allocate_ui_with_layout(
         vec2(cards_w, body_h),
         egui::Layout::top_down(egui::Align::Min),
@@ -89,15 +113,17 @@ pub(super) fn draw_instance_cards_column(
                                                 ui.set_max_width(card_w);
                                                 if draw_instance_card(
                                                     ui,
-                                                    idx,
-                                                    card_w,
-                                                    &pname,
-                                                    profiles,
-                                                    stage.selected.as_ref(),
-                                                    wiz_focus,
-                                                    kbm,
-                                                    pads,
-                                                    &mut o.split_input_names,
+                                                    InstanceCardArgs {
+                                                        idx,
+                                                        width: card_w,
+                                                        player_name: &pname,
+                                                        profiles,
+                                                        selected: stage.selected.as_ref(),
+                                                        wizard_focus: wiz_focus,
+                                                        kbm,
+                                                        pads,
+                                                        saved_names: &mut o.split_input_names,
+                                                    },
                                                 ) {
                                                     if stage.selected.is_some() {
                                                         stage.selected = None;
@@ -120,19 +146,18 @@ pub(super) fn draw_instance_cards_column(
 /// Renders one color-coded Player Instance Card (independent KB slot, independent Mouse
 /// slot, stacked 0..=8 controller ports, Watch Only / Reset toggles, and drop target).
 /// Returns `true` if `profiles` was modified.
-#[expect(clippy::too_many_arguments, reason = "egui player instance card")]
-fn draw_instance_card(
-    ui: &mut egui::Ui,
-    idx: usize,
-    width: f32,
-    player_name: &str,
-    profiles: &mut [InstanceInputs],
-    selected: Option<&StageDevice>,
-    wizard_focus: bool,
-    kbm: &[KbmDeviceInfo],
-    pads: &[DeviceInfo],
-    saved_names: &mut HashMap<String, String>,
-) -> bool {
+fn draw_instance_card(ui: &mut egui::Ui, args: InstanceCardArgs<'_>) -> bool {
+    let InstanceCardArgs {
+        idx,
+        width,
+        player_name,
+        profiles,
+        selected,
+        wizard_focus,
+        kbm,
+        pads,
+        saved_names,
+    } = args;
     let mut changed = false;
     let accent = PLAYER_COLORS[idx % PLAYER_COLORS.len()];
     let drag_payload: Option<std::sync::Arc<StageDevice>> =

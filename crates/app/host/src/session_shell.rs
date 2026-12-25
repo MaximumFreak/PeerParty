@@ -9,6 +9,19 @@ pub(super) use session_shell_frame::{
     open_layout_studio, save_custom_layout,
 };
 
+/// Narrow borrows needed to compute the external shell state fingerprint.
+pub(super) struct FastSigCtx<'a> {
+    pub shell_mon: usize,
+    pub mon_count: usize,
+    pub active_mon_bounds: MonitorBounds,
+    pub focus: usize,
+    pub instances: &'a [InstanceConn],
+    pub compositor: Option<&'a CompositorWindow>,
+    pub routing: &'a InputRoutingState,
+    pub pads: &'a PadFrame,
+    pub input: &'a mut InputHub,
+}
+
 impl ShellState {
     /// Records which UI layer currently owns monitor `mon`'s GPU Layer 2 texture cache.
     pub(crate) fn set_monitor_overlay_owner(&mut self, mon: usize, owner: Option<OverlayOwner>) {
@@ -237,22 +250,18 @@ impl ShellState {
     /// without mutating a `Tracked<T>` field (pane GPU live/fallback transitions, compositor
     /// zoom/scale/render-scale overrides, controller topology/button highlights, active
     /// monitor/tab, and Inputs-tab live input).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "shell external state fingerprint"
-    )]
-    pub(super) fn fast_sig(
-        &self,
-        shell_mon: usize,
-        mon_count: usize,
-        active_mon_bounds: MonitorBounds,
-        focus: usize,
-        instances: &[InstanceConn],
-        compositor: Option<&CompositorWindow>,
-        routing: &InputRoutingState,
-        pads: &PadFrame,
-        input: &mut InputHub,
-    ) -> u64 {
+    pub(super) fn fast_sig(&self, ctx: FastSigCtx<'_>) -> u64 {
+        let FastSigCtx {
+            shell_mon,
+            mon_count,
+            active_mon_bounds,
+            focus,
+            instances,
+            compositor,
+            routing,
+            pads,
+            input,
+        } = ctx;
         let mut h: u64 = 0xcbf29ce484222325;
         let mut mix = |v: u64| {
             h ^= v;

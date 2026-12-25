@@ -239,17 +239,27 @@ fn match_stream_slot(
     None
 }
 
-#[expect(clippy::too_many_arguments, reason = "Unix sink-input slot routing")]
-fn apply_slot_stream(
-    lock: &Mutex<SharedState>,
-    si: &SinkInput,
+struct SlotStreamRoute<'a> {
+    si: &'a SinkInput,
     sl: usize,
     how: &'static str,
     want_mute: bool,
-    target: Option<&(u32, String)>,
+    target: Option<&'a (u32, String)>,
+}
+
+fn apply_slot_stream(
+    lock: &Mutex<SharedState>,
+    route: SlotStreamRoute<'_>,
     slot_mute_failed: &mut HashSet<usize>,
     slot_move_failed: &mut HashSet<usize>,
 ) {
+    let SlotStreamRoute {
+        si,
+        sl,
+        how,
+        want_mute,
+        target,
+    } = route;
     if si.muted != want_mute {
         let flag = if want_mute { "1" } else { "0" };
         let ok = Command::new("pactl")
@@ -464,11 +474,13 @@ pub(super) fn sync_streams_once(lock: &Mutex<SharedState>) {
             matched_slots.insert(sl);
             apply_slot_stream(
                 lock,
-                si,
-                sl,
-                how,
-                inp.slots_cfg[sl].muted,
-                desired[sl].target.as_ref(),
+                SlotStreamRoute {
+                    si,
+                    sl,
+                    how,
+                    want_mute: inp.slots_cfg[sl].muted,
+                    target: desired[sl].target.as_ref(),
+                },
                 &mut slot_mute_failed,
                 &mut slot_move_failed,
             );

@@ -154,7 +154,15 @@ impl DirtyTileEncoder {
         // Coalesce into a single full-frame JPEG when most tiles changed (avoids repeating
         // ~600 B of DQT/DHT headers and hundreds of `createImageBitmap` calls per frame).
         if is_full_frame && dirty_tiles.len() > 1 {
-            self.encode_tile_jpeg(pixels, stride, 0, 0, width, height, is_bgra);
+            self.encode_tile_jpeg(TileRegion {
+                pixels,
+                stride,
+                x0: 0,
+                y0: 0,
+                tw: width,
+                th: height,
+                is_bgra,
+            });
             let mut out = Vec::with_capacity(self.tile_buf.len() + 16);
             out.extend_from_slice(&1u16.to_le_bytes());
             out.extend_from_slice(&0u16.to_le_bytes());
@@ -174,7 +182,15 @@ impl DirtyTileEncoder {
             let y0 = ty * TILE_SIZE;
             let tw = (width - x0).min(TILE_SIZE);
             let th = (height - y0).min(TILE_SIZE);
-            self.encode_tile_jpeg(pixels, stride, x0, y0, tw, th, is_bgra);
+            self.encode_tile_jpeg(TileRegion {
+                pixels,
+                stride,
+                x0,
+                y0,
+                tw,
+                th,
+                is_bgra,
+            });
             out.extend_from_slice(&(x0 as u16).to_le_bytes());
             out.extend_from_slice(&(y0 as u16).to_le_bytes());
             out.extend_from_slice(&(tw as u16).to_le_bytes());
@@ -191,20 +207,7 @@ impl DirtyTileEncoder {
     }
 
     /// Encodes a rectangular tile `(x0, y0, tw, th)` into a self-contained Baseline 4:2:0 JPEG.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "explicit tile bounds and pixel format"
-    )]
-    fn encode_tile_jpeg(
-        &mut self,
-        pixels: &[u8],
-        stride: usize,
-        x0: usize,
-        y0: usize,
-        tw: usize,
-        th: usize,
-        is_bgra: bool,
-    ) {
+    fn encode_tile_jpeg(&mut self, tile: TileRegion<'_>) {
         self.tile_buf.clear();
         // SOI
         self.tile_buf.extend_from_slice(&[0xFF, 0xD8]);
@@ -212,7 +215,7 @@ impl DirtyTileEncoder {
         write_dqt(&mut self.tile_buf, 0, &self.qt_y_u8);
         write_dqt(&mut self.tile_buf, 1, &self.qt_c_u8);
         // SOF0 (Baseline DCT, 8-bit, 3 components: Y 2x2, Cb 1x1, Cr 1x1)
-        write_sof0(&mut self.tile_buf, tw as u16, th as u16);
+        write_sof0(&mut self.tile_buf, tile.tw as u16, tile.th as u16);
         // Standard Annex K Huffman tables (DC/AC luma + DC/AC chroma)
         self.tile_buf.extend_from_slice(&STANDARD_DHT_BLOCK);
         // SOS
@@ -226,22 +229,9 @@ impl DirtyTileEncoder {
         let mut cb_block = [0i32; 64];
         let mut cr_block = [0i32; 64];
 
-        for mcu_y in (0..th).step_by(16) {
-            for mcu_x in (0..tw).step_by(16) {
-                sample_mcu_420(
-                    pixels,
-                    stride,
-                    x0,
-                    y0,
-                    tw,
-                    th,
-                    mcu_x,
-                    mcu_y,
-                    is_bgra,
-                    &mut y_mcu,
-                    &mut cb_block,
-                    &mut cr_block,
-                );
+        for mcu_y in (0..tile.th).step_by(16) {
+            for mcu_x in (0..tile.tw).step_by(16) {
+                sample_mcu_420(tile, mcu_x, mcu_y, &mut y_mcu, &mut cb_block, &mut cr_block);
                 for yb in &mut y_mcu {
                     fdct_8x8(yb);
                     encode_block(
@@ -294,24 +284,34 @@ fn hash_tile(pixels: &[u8], stride: usize, x0: usize, y0: usize, tw: usize, th: 
     if h == 0 { 1 } else { h }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "MCU 4:2:0 sampler with output blocks"
-)]
-fn sample_mcu_420(
-    pixels: &[u8],
+#[derive(Clone, Copy)]
+struct TileRegion<'a> {
+    pixels: &'a [u8],
     stride: usize,
     x0: usize,
     y0: usize,
     tw: usize,
     th: usize,
+    is_bgra: bool,
+}
+
+fn sample_mcu_420(
+    tile: TileRegion<'_>,
     mcu_x: usize,
     mcu_y: usize,
-    is_bgra: bool,
     y_mcu: &mut [[i32; 64]; 4],
     cb_block: &mut [i32; 64],
     cr_block: &mut [i32; 64],
 ) {
+    let TileRegion {
+        pixels,
+        stride,
+        x0,
+        y0,
+        tw,
+        th,
+        is_bgra,
+    } = tile;
     let mut cb_sum = [0i32; 64];
     let mut cr_sum = [0i32; 64];
 

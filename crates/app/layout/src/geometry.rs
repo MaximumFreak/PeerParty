@@ -137,22 +137,33 @@ pub(super) fn select_pane_dir(
     Some(same_mon[(pos + step) % same_mon.len()])
 }
 
+/// Parameters for a single controller-driven pane resize step.
+pub(super) struct ResizePaneStepArgs<'a> {
+    pub(super) pane: usize,
+    pub(super) dx: i32,
+    pub(super) dy: i32,
+    pub(super) snap: bool,
+    pub(super) fine: bool,
+    pub(super) pictures: &'a [Option<(u32, u32)>],
+    pub(super) screen: (u32, u32),
+    pub(super) mon_count: usize,
+}
+
 /// Resizes `pane` by one controller step in `(dx, dy)`: slides a shared interior divider
 /// on `pane`'s monitor when `pane` borders one on that axis (keeping zero gaps between
 /// tiled panes without disturbing other monitors), else adjusts `pane`'s own width/height
 /// directly (for PiP / free-form panes).
-#[expect(clippy::too_many_arguments, reason = "controller pane resize step")]
-pub(super) fn resize_pane_step(
-    slots: &mut [PaneSlot],
-    pane: usize,
-    dx: i32,
-    dy: i32,
-    snap: bool,
-    fine: bool,
-    pictures: &[Option<(u32, u32)>],
-    screen: (u32, u32),
-    mon_count: usize,
-) -> bool {
+pub(super) fn resize_pane_step(slots: &mut [PaneSlot], args: ResizePaneStepArgs<'_>) -> bool {
+    let ResizePaneStepArgs {
+        pane,
+        dx,
+        dy,
+        snap,
+        fine,
+        pictures,
+        screen,
+        mon_count,
+    } = args;
     if pane >= slots.len() {
         return false;
     }

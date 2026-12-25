@@ -15,20 +15,60 @@ use peerparty_ui_kit::shell_chrome::{self, BOTTOM_BAR_H, TOP_BAR_H};
 use peerparty_ui_kit::theme::{self, ACCENT_HI, BG, GOOD, SURFACE, WARN};
 use peerparty_ui_kit::widgets;
 
+pub(super) struct TopBarArgs<'a> {
+    pub screen: Vec2,
+    pub ease: f32,
+    pub view: &'a ShellSessionView,
+    pub perf: &'a PerfSnapshot,
+    pub avg_fps: f32,
+    pub pad_style: Style,
+    pub pad_connected: bool,
+}
+
+pub(super) struct TabBodyArgs<'a> {
+    pub screen: Vec2,
+    pub stage_rect: Rect,
+    pub ease: f32,
+    pub studio_info: &'a StudioInfo,
+    pub view: &'a ShellSessionView,
+    pub perf: &'a PerfSnapshot,
+    pub avg_fps: f32,
+    pub pad_style: Style,
+    pub cursor: Pos2,
+    pub pointer_down: bool,
+    pub pressed_now: bool,
+    pub released_now: bool,
+    pub alt_down: bool,
+}
+
+struct SidePanelArgs {
+    area_id: egui::Id,
+    tab: ShellTab,
+    screen: Vec2,
+    ease: f32,
+    panel_alpha: f32,
+    tab_slide_x: f32,
+    panel_w: f32,
+    fill_alpha: u8,
+    inner_margin: egui::Margin,
+}
+
 impl ShellUi {
-    #[expect(clippy::too_many_arguments, reason = "egui shell top bar draw helper")]
     pub(super) fn draw_top_bar(
         &mut self,
         ui: &mut egui::Ui,
-        screen: Vec2,
-        ease: f32,
-        view: &ShellSessionView,
-        perf: &PerfSnapshot,
-        avg_fps: f32,
-        pad_style: Style,
-        pad_connected: bool,
+        args: TopBarArgs<'_>,
         ask_close_shell: &mut bool,
     ) {
+        let TopBarArgs {
+            screen,
+            ease,
+            view,
+            perf,
+            avg_fps,
+            pad_style,
+            pad_connected,
+        } = args;
         let lib_count = self.with_desktop_ref(|d| d.library_count()).unwrap_or(0);
 
         let top_y = (ease - 1.0) * TOP_BAR_H;
@@ -206,27 +246,29 @@ impl ShellUi {
             });
     }
 
-    #[expect(clippy::too_many_arguments, reason = "egui shell tab body dispatcher")]
     pub(super) fn draw_tab_body(
         &mut self,
         ui: &mut egui::Ui,
-        screen: Vec2,
-        stage_rect: Rect,
-        ease: f32,
-        studio_info: &StudioInfo,
-        view: &ShellSessionView,
-        perf: &PerfSnapshot,
-        avg_fps: f32,
-        pad_style: Style,
-        cursor: Pos2,
-        pointer_down: bool,
-        pressed_now: bool,
-        released_now: bool,
-        alt_down: bool,
+        args: TabBodyArgs<'_>,
         studio_actions: &mut Vec<StudioAction>,
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) {
+        let TabBodyArgs {
+            screen,
+            stage_rect,
+            ease,
+            studio_info,
+            view,
+            perf,
+            avg_fps,
+            pad_style,
+            cursor,
+            pointer_down,
+            pressed_now,
+            released_now,
+            alt_down,
+        } = args;
         let tab_t = if self.feedback.animations {
             self.tab_anim_at.map_or(1.0, |t| {
                 (t.elapsed().as_secs_f32() / TAB_TRANSITION_SECS).clamp(0.0, 1.0)
@@ -318,15 +360,17 @@ impl ShellUi {
                 let updated_prefs = self
                     .draw_floating_side_panel(
                         ui,
-                        egui::Id::unique("shell-players-panel"),
-                        ShellTab::Players,
-                        screen,
-                        ease,
-                        panel_alpha,
-                        tab_slide_x,
-                        panel_w,
-                        248,
-                        egui::Margin::same(16),
+                        SidePanelArgs {
+                            area_id: egui::Id::unique("shell-players-panel"),
+                            tab: ShellTab::Players,
+                            screen,
+                            ease,
+                            panel_alpha,
+                            tab_slide_x,
+                            panel_w,
+                            fill_alpha: 248,
+                            inner_margin: egui::Margin::same(16),
+                        },
                         |this, ui| {
                             let mut prefs = None;
                             peerparty_ui_kit::widgets::vscroll()
@@ -365,15 +409,20 @@ impl ShellUi {
                 let updated_prefs = self
                     .draw_floating_side_panel(
                         ui,
-                        egui::Id::unique(("shell-embedded-panel", ShellTab::Settings as u8)),
-                        ShellTab::Settings,
-                        screen,
-                        ease,
-                        panel_alpha,
-                        tab_slide_x,
-                        panel_w,
-                        248,
-                        egui::Margin::symmetric(16, 10),
+                        SidePanelArgs {
+                            area_id: egui::Id::unique((
+                                "shell-embedded-panel",
+                                ShellTab::Settings as u8,
+                            )),
+                            tab: ShellTab::Settings,
+                            screen,
+                            ease,
+                            panel_alpha,
+                            tab_slide_x,
+                            panel_w,
+                            fill_alpha: 248,
+                            inner_margin: egui::Margin::symmetric(16, 10),
+                        },
                         |this, ui| {
                             peerparty_ui_kit::nav::scope_trapped(
                                 ui,
@@ -400,15 +449,17 @@ impl ShellUi {
                 let panel_w = (screen.x * 0.36).clamp(350.0, 490.0);
                 self.draw_floating_side_panel(
                     ui,
-                    egui::Id::unique(("shell-side-panel", tab as u8)),
-                    tab,
-                    screen,
-                    ease,
-                    panel_alpha,
-                    tab_slide_x,
-                    panel_w,
-                    246,
-                    egui::Margin::same(16),
+                    SidePanelArgs {
+                        area_id: egui::Id::unique(("shell-side-panel", tab as u8)),
+                        tab,
+                        screen,
+                        ease,
+                        panel_alpha,
+                        tab_slide_x,
+                        panel_w,
+                        fill_alpha: 246,
+                        inner_margin: egui::Margin::same(16),
+                    },
                     |this, ui| {
                         let mut scroll =
                             peerparty_ui_kit::widgets::vscroll().auto_shrink([false, false]);
@@ -453,21 +504,23 @@ impl ShellUi {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "egui floating side panel helper")]
     fn draw_floating_side_panel<R>(
         &mut self,
         ui: &egui::Ui,
-        area_id: egui::Id,
-        tab: ShellTab,
-        screen: Vec2,
-        ease: f32,
-        panel_alpha: f32,
-        tab_slide_x: f32,
-        panel_w: f32,
-        fill_alpha: u8,
-        inner_margin: egui::Margin,
+        args: SidePanelArgs,
         body: impl FnOnce(&mut Self, &mut egui::Ui) -> R,
     ) -> Option<R> {
+        let SidePanelArgs {
+            area_id,
+            tab,
+            screen,
+            ease,
+            panel_alpha,
+            tab_slide_x,
+            panel_w,
+            fill_alpha,
+            inner_margin,
+        } = args;
         let pad = (screen.x * 0.022).clamp(16.0, 32.0);
         let slide_x = if self.feedback.animations {
             28.0 * (1.0 - ease) + tab_slide_x

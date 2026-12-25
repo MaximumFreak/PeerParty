@@ -565,4 +565,17 @@ fn redacted_addr_redacts_display_and_debug() {
         std::mem::size_of::<RedactedAddr>(),
         std::mem::size_of::<SocketAddr>()
     );
+    let own_wrapped = RedactedOwnAddr::new(raw);
+    assert_eq!(own_wrapped.get(), raw);
+    assert_eq!(RedactedOwnAddr::from(raw), own_wrapped);
+    assert_eq!(format!("{own_wrapped}"), own(raw));
+    assert_eq!(format!("{own_wrapped:?}"), own(raw));
+    let lan_wrapped = RedactedLanAddr::new(raw);
+    assert_eq!(lan_wrapped.get(), raw);
+    assert_eq!(format!("{lan_wrapped}"), lan(raw));
+    assert_eq!(format!("{lan_wrapped:?}"), lan(raw));
+    let local: SocketAddr = "192.168.1.5:10".parse().unwrap();
+    assert_eq!(format!("{}", RedactedLanAddr::new(local)), lan(local));
+    assert_eq!(format!("{:?}", RedactedLanAddr::new(local)), lan(local));
+    assert!(RedactedAddr::new(local) < RedactedAddr::new(raw));
 }

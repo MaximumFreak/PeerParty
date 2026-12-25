@@ -68,43 +68,46 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "software pixel blender takes explicit buffer, dimensions, coords, and RGBA"
-)]
-fn blend_xrgb(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, r: u8, g: u8, b: u8, a: f32) {
-    if x < 0 || y < 0 || x as usize >= w || y as usize >= h || a <= 0.0 {
-        return;
-    }
-    let off = (y as usize * w + x as usize) * 4;
-    let a = a.clamp(0.0, 1.0);
-    let inv = 1.0 - a;
-    buf[off] = (buf[off] as f32 * inv + b as f32 * a)
-        .round()
-        .clamp(0.0, 255.0) as u8;
-    buf[off + 1] = (buf[off + 1] as f32 * inv + g as f32 * a)
-        .round()
-        .clamp(0.0, 255.0) as u8;
-    buf[off + 2] = (buf[off + 2] as f32 * inv + r as f32 * a)
-        .round()
-        .clamp(0.0, 255.0) as u8;
-    buf[off + 3] = 0xff;
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "bitmap text helper takes explicit buffer, dimensions, layout, and RGB color"
-)]
-fn draw_centered_text(
-    buf: &mut [u8],
+struct XrgbBuf<'a> {
+    buf: &'a mut [u8],
     w: usize,
     h: usize,
-    text: &str,
+}
+
+struct CurtainTextStyle {
     center_y: i32,
     scale: i32,
     tracking: i32,
     rgb: (u8, u8, u8),
-) {
+}
+
+fn blend_xrgb(dst: &mut XrgbBuf<'_>, x: i32, y: i32, rgba: (u8, u8, u8, f32)) {
+    let (r, g, b, a) = rgba;
+    if x < 0 || y < 0 || x as usize >= dst.w || y as usize >= dst.h || a <= 0.0 {
+        return;
+    }
+    let off = (y as usize * dst.w + x as usize) * 4;
+    let a = a.clamp(0.0, 1.0);
+    let inv = 1.0 - a;
+    dst.buf[off] = (dst.buf[off] as f32 * inv + b as f32 * a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    dst.buf[off + 1] = (dst.buf[off + 1] as f32 * inv + g as f32 * a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    dst.buf[off + 2] = (dst.buf[off + 2] as f32 * inv + r as f32 * a)
+        .round()
+        .clamp(0.0, 255.0) as u8;
+    dst.buf[off + 3] = 0xff;
+}
+
+fn draw_centered_text(dst: &mut XrgbBuf<'_>, text: &str, style: CurtainTextStyle) {
+    let CurtainTextStyle {
+        center_y,
+        scale,
+        tracking,
+        rgb,
+    } = style;
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() || scale <= 0 {
         return;
@@ -112,7 +115,7 @@ fn draw_centered_text(
     let glyph_w = 5 * scale;
     let glyph_h = 7 * scale;
     let total_w = chars.len() as i32 * glyph_w + (chars.len() as i32 - 1) * tracking;
-    let start_x = (w as i32 - total_w) / 2;
+    let start_x = (dst.w as i32 - total_w) / 2;
     let start_y = center_y - glyph_h / 2;
     for (idx, ch) in chars.into_iter().enumerate() {
         let rows = glyph_5x7(ch);
@@ -124,7 +127,7 @@ fn draw_centered_text(
                     let py = start_y + ry as i32 * scale;
                     for dy in 0..scale {
                         for dx in 0..scale {
-                            blend_xrgb(buf, w, h, px + dx, py + dy, rgb.0, rgb.1, rgb.2, 1.0);
+                            blend_xrgb(dst, px + dx, py + dy, (rgb.0, rgb.1, rgb.2, 1.0));
                         }
                     }
                 }
@@ -166,6 +169,11 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
         }
     }
 
+    let mut dst = XrgbBuf {
+        buf: &mut out,
+        w,
+        h,
+    };
     let min_dim = width.min(height) as i32;
     let icon_size = ((min_dim as f32 * 0.19).round() as usize).clamp(32, 160);
     let icon_rgba = peerparty_rt::icon_art::icon_rgba(icon_size);
@@ -177,15 +185,10 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
             let a = icon_rgba[s + 3] as f32 / 255.0;
             if a > 0.0 {
                 blend_xrgb(
-                    &mut out,
-                    w,
-                    h,
+                    &mut dst,
                     icon_x0 + ix as i32,
                     icon_y0 + iy as i32,
-                    icon_rgba[s],
-                    icon_rgba[s + 1],
-                    icon_rgba[s + 2],
-                    a,
+                    (icon_rgba[s], icon_rgba[s + 1], icon_rgba[s + 2], a),
                 );
             }
         }
@@ -194,14 +197,14 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
     let title_scale = (min_dim / 140).clamp(2, 6);
     let title_y = icon_y0 + icon_size as i32 + (min_dim / 14).max(20);
     draw_centered_text(
-        &mut out,
-        w,
-        h,
+        &mut dst,
         "PEERPARTY",
-        title_y,
-        title_scale,
-        title_scale * 2,
-        (241, 245, 249),
+        CurtainTextStyle {
+            center_y: title_y,
+            scale: title_scale,
+            tracking: title_scale * 2,
+            rgb: (241, 245, 249),
+        },
     );
 
     let sub_text = if label == "return" {
@@ -212,14 +215,14 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
     let sub_scale = (min_dim / 260).clamp(1, 3);
     let sub_y = title_y + 7 * title_scale + (min_dim / 24).max(16);
     draw_centered_text(
-        &mut out,
-        w,
-        h,
+        &mut dst,
         sub_text,
-        sub_y,
-        sub_scale,
-        sub_scale + 1,
-        (148, 163, 184),
+        CurtainTextStyle {
+            center_y: sub_y,
+            scale: sub_scale,
+            tracking: sub_scale + 1,
+            rgb: (148, 163, 184),
+        },
     );
 
     // Sleek rounded cyan -> indigo accent bar under the loading message.
@@ -234,17 +237,7 @@ pub fn render_curtain_xrgb_for(width: u32, height: u32, label: &str) -> Vec<u8> 
             let r = (56.0 * (1.0 - t) + 129.0 * t).round() as u8;
             let g = (189.0 * (1.0 - t) + 140.0 * t).round() as u8;
             let b = 248u8;
-            blend_xrgb(
-                &mut out,
-                w,
-                h,
-                bar_x0 + dx,
-                bar_y0 + dy,
-                r,
-                g,
-                b,
-                0.85 * edge,
-            );
+            blend_xrgb(&mut dst, bar_x0 + dx, bar_y0 + dy, (r, g, b, 0.85 * edge));
         }
     }
 

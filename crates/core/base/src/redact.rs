@@ -27,116 +27,120 @@ fn hash(prefix: &str, what: &str) -> String {
     format!("{prefix}-{:02x}{:02x}{:02x}", m[0], m[1], m[2])
 }
 
-/// Zero-cost wrapper around a [`SocketAddr`] whose [`std::fmt::Display`] and
-/// [`std::fmt::Debug`] implementations always format through [`addr`], ensuring raw
-/// external peer IP addresses cannot accidentally be formatted into logs.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(transparent)]
-pub struct RedactedAddr(SocketAddr);
+/// Fixed stack buffer for formatting a [`SocketAddr`] without heap allocation.
+struct StackFmtBuf {
+    buf: [u8; 64],
+    len: usize,
+}
 
-impl RedactedAddr {
-    /// Wraps `addr` so any `Display` or `Debug` formatting is automatically redacted.
-    pub const fn new(addr: SocketAddr) -> Self {
-        Self(addr)
-    }
-
-    /// Returns the underlying socket address for networking operations.
-    pub const fn get(self) -> SocketAddr {
-        self.0
+impl std::fmt::Write for StackFmtBuf {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        let bytes = s.as_bytes();
+        let avail = self.buf.len().saturating_sub(self.len);
+        if bytes.len() > avail {
+            return Err(std::fmt::Error);
+        }
+        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        Ok(())
     }
 }
 
-impl From<SocketAddr> for RedactedAddr {
-    fn from(addr: SocketAddr) -> Self {
-        Self(addr)
+fn fmt_addr(a: SocketAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    use std::fmt::Write as _;
+    if debug() {
+        return write!(f, "{a}");
+    }
+    let mut buf = StackFmtBuf {
+        buf: [0u8; 64],
+        len: 0,
+    };
+    if write!(buf, "{a}").is_ok() {
+        let m = crate::mac16(key(), &[&buf.buf[..buf.len]]);
+        write!(f, "peer-{:02x}{:02x}{:02x}", m[0], m[1], m[2])
+    } else {
+        f.write_str(&hash("peer", &a.to_string()))
     }
 }
 
-impl std::fmt::Display for RedactedAddr {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&addr(self.0))
+fn fmt_own(a: SocketAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    if debug() {
+        write!(f, "{a}")
+    } else {
+        write!(f, "<hidden>:{}", a.port())
     }
 }
 
-impl std::fmt::Debug for RedactedAddr {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&addr(self.0))
+fn fmt_lan(a: SocketAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    if is_local(a.ip()) {
+        write!(f, "{a}")
+    } else {
+        fmt_addr(a, f)
     }
 }
 
-/// Zero-cost wrapper around our own public [`SocketAddr`] whose [`std::fmt::Display`]
-/// and [`std::fmt::Debug`] implementations always format through [`own`], hiding the IP
-/// while keeping the port for NAT diagnostics unless `debug()` is enabled.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(transparent)]
-pub struct RedactedOwnAddr(SocketAddr);
+macro_rules! define_redacted_addr {
+    ($(#[$doc:meta])* $name:ident => $fmt_fn:ident, $new_doc:literal) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[repr(transparent)]
+        pub struct $name(SocketAddr);
 
-impl RedactedOwnAddr {
-    /// Wraps `addr` so any `Display` or `Debug` formatting goes through [`own`].
-    pub const fn new(addr: SocketAddr) -> Self {
-        Self(addr)
-    }
+        impl $name {
+            #[doc = $new_doc]
+            pub const fn new(addr: SocketAddr) -> Self {
+                Self(addr)
+            }
 
-    /// Returns the underlying socket address for networking operations.
-    pub const fn get(self) -> SocketAddr {
-        self.0
-    }
+            /// Returns the underlying socket address for networking operations.
+            pub const fn get(self) -> SocketAddr {
+                self.0
+            }
+        }
+
+        impl From<SocketAddr> for $name {
+            fn from(addr: SocketAddr) -> Self {
+                Self(addr)
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                $fmt_fn(self.0, f)
+            }
+        }
+
+        impl std::fmt::Debug for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                $fmt_fn(self.0, f)
+            }
+        }
+    };
 }
 
-impl From<SocketAddr> for RedactedOwnAddr {
-    fn from(addr: SocketAddr) -> Self {
-        Self(addr)
-    }
-}
+define_redacted_addr!(
+    /// Zero-cost wrapper around a [`SocketAddr`] whose [`std::fmt::Display`] and
+    /// [`std::fmt::Debug`] implementations always format through [`addr`], ensuring raw
+    /// external peer IP addresses cannot accidentally be formatted into logs.
+    RedactedAddr => fmt_addr,
+    "Wraps `addr` so any `Display` or `Debug` formatting is automatically redacted."
+);
 
-impl std::fmt::Display for RedactedOwnAddr {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&own(self.0))
-    }
-}
+define_redacted_addr!(
+    /// Zero-cost wrapper around our own public [`SocketAddr`] whose [`std::fmt::Display`]
+    /// and [`std::fmt::Debug`] implementations always format through [`own`], hiding the IP
+    /// while keeping the port for NAT diagnostics unless `debug()` is enabled.
+    RedactedOwnAddr => fmt_own,
+    "Wraps `addr` so any `Display` or `Debug` formatting goes through [`own`]."
+);
 
-impl std::fmt::Debug for RedactedOwnAddr {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&own(self.0))
-    }
-}
-
-/// Zero-cost wrapper around a LAN-facing [`SocketAddr`] whose [`std::fmt::Display`] and
-/// [`std::fmt::Debug`] implementations always format through [`lan`], showing local
-/// addresses verbatim and tagging external addresses.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(transparent)]
-pub struct RedactedLanAddr(SocketAddr);
-
-impl RedactedLanAddr {
-    /// Wraps `addr` so any `Display` or `Debug` formatting goes through [`lan`].
-    pub const fn new(addr: SocketAddr) -> Self {
-        Self(addr)
-    }
-
-    /// Returns the underlying socket address for networking operations.
-    pub const fn get(self) -> SocketAddr {
-        self.0
-    }
-}
-
-impl From<SocketAddr> for RedactedLanAddr {
-    fn from(addr: SocketAddr) -> Self {
-        Self(addr)
-    }
-}
-
-impl std::fmt::Display for RedactedLanAddr {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&lan(self.0))
-    }
-}
-
-impl std::fmt::Debug for RedactedLanAddr {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&lan(self.0))
-    }
-}
+define_redacted_addr!(
+    /// Zero-cost wrapper around a LAN-facing [`SocketAddr`] whose [`std::fmt::Display`] and
+    /// [`std::fmt::Debug`] implementations always format through [`lan`], showing local
+    /// addresses verbatim and tagging external addresses.
+    RedactedLanAddr => fmt_lan,
+    "Wraps `addr` so any `Display` or `Debug` formatting goes through [`lan`]."
+);
 
 /// An internet address as logs show it: a tag, or the address with `debug()`.
 pub fn addr(a: SocketAddr) -> String {

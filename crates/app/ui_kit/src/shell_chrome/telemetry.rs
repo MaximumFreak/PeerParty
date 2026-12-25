@@ -182,9 +182,9 @@ pub fn sparkline(
     if let (Some(idx), Some(pt)) = (inspect_idx, inspect_pt) {
         let fps = samples[idx];
         let dot_col = dot_color_for(fps);
-        paint_sparkline_tooltip(
+        paint_sparkline_tooltip(SparklineTooltip {
             ui,
-            &resp,
+            resp: &resp,
             rect,
             inner,
             pt,
@@ -193,7 +193,7 @@ pub fn sparkline(
             fps,
             sample_secs,
             dot_col,
-        );
+        });
     } else if min_sample.is_finite() {
         let stat = format!("{min_sample:.0}–{max_sample:.0}");
         let gal = p.layout_no_wrap(stat, theme::font(9.5), TEXT2);
@@ -262,13 +262,9 @@ fn handle_sparkline_scrub(ui: &egui::Ui, resp: &Response, scrub_id: egui::Id, n:
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "sparkline hover tooltip painter receives precomputed chart geometry and sample values"
-)]
-fn paint_sparkline_tooltip(
-    ui: &egui::Ui,
-    resp: &Response,
+struct SparklineTooltip<'a> {
+    ui: &'a egui::Ui,
+    resp: &'a Response,
     rect: Rect,
     inner: Rect,
     pt: egui::Pos2,
@@ -277,7 +273,21 @@ fn paint_sparkline_tooltip(
     fps: f32,
     sample_secs: f32,
     dot_col: Color32,
-) {
+}
+
+fn paint_sparkline_tooltip(tip: SparklineTooltip<'_>) {
+    let SparklineTooltip {
+        ui,
+        resp,
+        rect,
+        inner,
+        pt,
+        idx,
+        n,
+        fps,
+        sample_secs,
+        dot_col,
+    } = tip;
     let p = ui.painter();
     p.line_segment(
         [pos2(pt.x, inner.top()), pos2(pt.x, inner.bottom())],

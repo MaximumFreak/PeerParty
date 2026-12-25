@@ -10,6 +10,39 @@ use crate::types::{
     SampleMode, SystemPerf,
 };
 
+struct SampleCopyArgs<'a> {
+    index: usize,
+    inst: &'a PerfInstanceInput,
+    mode: SampleMode,
+    now: Instant,
+    logical_cores: u32,
+    target_hz: u32,
+    monitor_hz: &'a [u32],
+}
+
+struct RateQuery {
+    index: usize,
+    stat_pid: u32,
+    now: Instant,
+    generation: u32,
+    seq: u32,
+    cpu_100ns: Option<u64>,
+    logical_cores: u32,
+}
+
+struct CopyHistoryUpdate {
+    index: usize,
+    gone: bool,
+    stat_pid: u32,
+    short_dt: bool,
+    now: Instant,
+    generation: u32,
+    seq: u32,
+    cpu_100ns: Option<u64>,
+    fps: f32,
+    frame_ms: f32,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct PrevSample {
     pid: u32,
@@ -143,13 +176,15 @@ impl PerfMonitor {
         let mut proc_threads = batch.proc_threads;
         for (i, inst) in instances.iter().enumerate() {
             copies.push(self.sample_copy(
-                i,
-                inst,
-                mode,
-                now,
-                logical_cores,
-                target_hz,
-                monitor_hz,
+                SampleCopyArgs {
+                    index: i,
+                    inst,
+                    mode,
+                    now,
+                    logical_cores,
+                    target_hz,
+                    monitor_hz,
+                },
                 &mut proc_threads,
                 &batch.proc_groups,
             ));
@@ -185,19 +220,21 @@ impl PerfMonitor {
         push_history(&mut self.sys_cpu_history, self.sys_cpu_pct);
     }
 
-    #[expect(clippy::too_many_arguments, reason = "per-copy performance sampler")]
     fn sample_copy(
         &mut self,
-        i: usize,
-        inst: &PerfInstanceInput,
-        mode: SampleMode,
-        now: Instant,
-        logical_cores: u32,
-        target_hz: u32,
-        monitor_hz: &[u32],
+        args: SampleCopyArgs<'_>,
         proc_threads: &mut HashMap<u32, u32>,
         proc_groups: &HashMap<u32, (u64, u32, u32, Vec<u32>)>,
     ) -> CopyPerf {
+        let SampleCopyArgs {
+            index: i,
+            inst,
+            mode,
+            now,
+            logical_cores,
+            target_hz,
+            monitor_hz,
+        } = args;
         let name = inst.name.clone();
         let stat_pid = platform::stat_pid_for(inst);
 
@@ -210,8 +247,15 @@ impl PerfMonitor {
                 platform::query_copy_stats(&self.gpu, stat_pid, proc_threads, proc_groups)
             };
 
-        let (fps, cpu_pct, short_dt) =
-            self.compute_rates(i, stat_pid, now, generation, seq, cpu_100ns, logical_cores);
+        let (fps, cpu_pct, short_dt) = self.compute_rates(RateQuery {
+            index: i,
+            stat_pid,
+            now,
+            generation,
+            seq,
+            cpu_100ns,
+            logical_cores,
+        });
         let frame_ms = if short_dt {
             self.snapshot
                 .copies
@@ -224,9 +268,18 @@ impl PerfMonitor {
             0.0
         };
 
-        let (fps_history, frame_ms_history) = self.update_copy_history(
-            i, inst.gone, stat_pid, short_dt, now, generation, seq, cpu_100ns, fps, frame_ms,
-        );
+        let (fps_history, frame_ms_history) = self.update_copy_history(CopyHistoryUpdate {
+            index: i,
+            gone: inst.gone,
+            stat_pid,
+            short_dt,
+            now,
+            generation,
+            seq,
+            cpu_100ns,
+            fps,
+            frame_ms,
+        });
         let (fps_1pct_low, frame_ms_p99, pacing_jitter_ms) =
             compute_pacing(fps, frame_ms, ring_perf, &fps_history);
 
@@ -269,20 +322,16 @@ impl PerfMonitor {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "per-copy rate calculation helper"
-    )]
-    fn compute_rates(
-        &self,
-        i: usize,
-        stat_pid: u32,
-        now: Instant,
-        generation: u32,
-        seq: u32,
-        cpu_100ns: Option<u64>,
-        logical_cores: u32,
-    ) -> (f32, f32, bool) {
+    fn compute_rates(&self, q: RateQuery) -> (f32, f32, bool) {
+        let RateQuery {
+            index: i,
+            stat_pid,
+            now,
+            generation,
+            seq,
+            cpu_100ns,
+            logical_cores,
+        } = q;
         let mut fps = 0.0f32;
         let mut cpu_pct = 0.0f32;
         let mut short_dt = false;
@@ -315,20 +364,19 @@ impl PerfMonitor {
         (fps, cpu_pct, short_dt)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "per-copy history update helper")]
-    fn update_copy_history(
-        &mut self,
-        i: usize,
-        gone: bool,
-        stat_pid: u32,
-        short_dt: bool,
-        now: Instant,
-        generation: u32,
-        seq: u32,
-        cpu_100ns: Option<u64>,
-        fps: f32,
-        frame_ms: f32,
-    ) -> (Vec<f32>, Vec<f32>) {
+    fn update_copy_history(&mut self, u: CopyHistoryUpdate) -> (Vec<f32>, Vec<f32>) {
+        let CopyHistoryUpdate {
+            index: i,
+            gone,
+            stat_pid,
+            short_dt,
+            now,
+            generation,
+            seq,
+            cpu_100ns,
+            fps,
+            frame_ms,
+        } = u;
         let prev_pid = self.prev.get(&i).map(|p| p.pid);
         if !gone && stat_pid != 0 {
             if short_dt {

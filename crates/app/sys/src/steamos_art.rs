@@ -221,23 +221,45 @@ fn measure_text(text: &str, height: f32, tracking: f32) -> f32 {
     total
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "software rasterizer helper taking geometry and style parameters directly"
-)]
-fn draw_text(
-    buf: &mut [u8],
+struct Canvas<'a> {
+    buf: &'a mut [u8],
     w: u32,
     h: u32,
-    text: &str,
+}
+
+struct TextStyle {
     cx: f32,
     cy: f32,
     height: f32,
     stroke_ratio: f32,
     tracking: f32,
     shadow: bool,
+}
+
+struct EmblemStyle {
+    cx: f32,
+    cy: f32,
+    size: f32,
+    opacity: f32,
+    ring_boost: f32,
+}
+
+fn draw_text(
+    canvas: &mut Canvas<'_>,
+    text: &str,
+    style: TextStyle,
     color_fn: impl Fn(usize, f32, f32) -> Rgb,
 ) {
+    let Canvas { buf, w, h } = canvas;
+    let (w, h) = (*w, *h);
+    let TextStyle {
+        cx,
+        cy,
+        height,
+        stroke_ratio,
+        tracking,
+        shadow,
+    } = style;
     let total_w = measure_text(text, height, tracking);
     let x_start = cx - total_w * 0.5;
     let mut x_cursor = x_start;
@@ -404,20 +426,16 @@ fn draw_split_cards(buf: &mut [u8], w: u32, h: u32, cx: f32, cy: f32, scale: f32
 }
 
 /// Renders the PeerParty 3-node constellation, orbital rings, halos, and party sparks.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "software rasterizer helper taking geometry and opacity parameters directly"
-)]
-fn draw_emblem(
-    buf: &mut [u8],
-    w: u32,
-    h: u32,
-    cx: f32,
-    cy: f32,
-    size: f32,
-    opacity: f32,
-    ring_boost: f32,
-) {
+fn draw_emblem(canvas: &mut Canvas<'_>, style: EmblemStyle) {
+    let Canvas { buf, w, h } = canvas;
+    let (w, h) = (*w, *h);
+    let EmblemStyle {
+        cx,
+        cy,
+        size,
+        opacity,
+        ring_boost,
+    } = style;
     let r_outer = size * 0.58;
     let r_inner = size * 0.45;
 
@@ -657,41 +675,46 @@ pub fn render_capsule() -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     draw_backdrop(&mut buf, w, h, w as f32 * 0.5, h as f32 * 0.37);
     draw_split_cards(&mut buf, w, h, w as f32 * 0.5, h as f32 * 0.37, 470.0);
-    draw_emblem(
-        &mut buf,
+    let mut canvas = Canvas {
+        buf: &mut buf,
         w,
         h,
-        w as f32 * 0.5,
-        h as f32 * 0.37,
-        300.0,
-        1.0,
-        1.0,
+    };
+    draw_emblem(
+        &mut canvas,
+        EmblemStyle {
+            cx: w as f32 * 0.5,
+            cy: h as f32 * 0.37,
+            size: 300.0,
+            opacity: 1.0,
+            ring_boost: 1.0,
+        },
     );
     draw_text(
-        &mut buf,
-        w,
-        h,
+        &mut canvas,
         "PEERPARTY",
-        w as f32 * 0.5,
-        678.0,
-        68.0,
-        0.095,
-        7.0,
-        true,
+        TextStyle {
+            cx: w as f32 * 0.5,
+            cy: 678.0,
+            height: 68.0,
+            stroke_ratio: 0.095,
+            tracking: 7.0,
+            shadow: true,
+        },
         wordmark_color,
     );
-    draw_accent_bar(&mut buf, w, h, w as f32 * 0.5, 738.0, 130.0, 2.5);
+    draw_accent_bar(canvas.buf, w, h, w as f32 * 0.5, 738.0, 130.0, 2.5);
     draw_text(
-        &mut buf,
-        w,
-        h,
+        &mut canvas,
         "CO-OP · SPLIT SCREEN · LAN",
-        w as f32 * 0.5,
-        782.0,
-        20.0,
-        0.085,
-        5.5,
-        false,
+        TextStyle {
+            cx: w as f32 * 0.5,
+            cy: 782.0,
+            height: 20.0,
+            stroke_ratio: 0.085,
+            tracking: 5.5,
+            shadow: false,
+        },
         |_, _, _| [184.0, 198.0, 232.0],
     );
     draw_border(&mut buf, w, h);
@@ -704,32 +727,46 @@ pub fn render_wide() -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     draw_backdrop(&mut buf, w, h, 240.0, h as f32 * 0.5);
     draw_split_cards(&mut buf, w, h, 240.0, h as f32 * 0.5, 310.0);
-    draw_emblem(&mut buf, w, h, 240.0, h as f32 * 0.5, 225.0, 1.0, 1.0);
-    draw_text(
-        &mut buf,
+    let mut canvas = Canvas {
+        buf: &mut buf,
         w,
         h,
+    };
+    draw_emblem(
+        &mut canvas,
+        EmblemStyle {
+            cx: 240.0,
+            cy: h as f32 * 0.5,
+            size: 225.0,
+            opacity: 1.0,
+            ring_boost: 1.0,
+        },
+    );
+    draw_text(
+        &mut canvas,
         "PEERPARTY",
-        625.0,
-        182.0,
-        64.0,
-        0.095,
-        6.5,
-        true,
+        TextStyle {
+            cx: 625.0,
+            cy: 182.0,
+            height: 64.0,
+            stroke_ratio: 0.095,
+            tracking: 6.5,
+            shadow: true,
+        },
         wordmark_color,
     );
-    draw_accent_bar(&mut buf, w, h, 625.0, 238.0, 140.0, 2.5);
+    draw_accent_bar(canvas.buf, w, h, 625.0, 238.0, 140.0, 2.5);
     draw_text(
-        &mut buf,
-        w,
-        h,
+        &mut canvas,
         "CO-OP · SPLIT SCREEN · LAN",
-        625.0,
-        278.0,
-        19.0,
-        0.085,
-        5.0,
-        false,
+        TextStyle {
+            cx: 625.0,
+            cy: 278.0,
+            height: 19.0,
+            stroke_ratio: 0.085,
+            tracking: 5.0,
+            shadow: false,
+        },
         |_, _, _| [184.0, 198.0, 232.0],
     );
     draw_border(&mut buf, w, h);
@@ -742,15 +779,20 @@ pub fn render_hero() -> Vec<u8> {
     let mut buf = vec![0u8; (w * h * 4) as usize];
     draw_backdrop(&mut buf, w, h, w as f32 * 0.72, h as f32 * 0.48);
     draw_split_cards(&mut buf, w, h, w as f32 * 0.72, h as f32 * 0.48, 520.0);
-    draw_emblem(
-        &mut buf,
+    let mut canvas = Canvas {
+        buf: &mut buf,
         w,
         h,
-        w as f32 * 0.72,
-        h as f32 * 0.48,
-        340.0,
-        0.42,
-        1.0,
+    };
+    draw_emblem(
+        &mut canvas,
+        EmblemStyle {
+            cx: w as f32 * 0.72,
+            cy: h as f32 * 0.48,
+            size: 340.0,
+            opacity: 0.42,
+            ring_boost: 1.0,
+        },
     );
     buf
 }
@@ -759,32 +801,46 @@ pub fn render_hero() -> Vec<u8> {
 pub fn render_logo() -> Vec<u8> {
     let (w, h) = LOGO_SIZE;
     let mut buf = vec![0u8; (w * h * 4) as usize];
-    draw_emblem(&mut buf, w, h, 128.0, h as f32 * 0.5, 168.0, 1.0, 1.45);
-    draw_text(
-        &mut buf,
+    let mut canvas = Canvas {
+        buf: &mut buf,
         w,
         h,
+    };
+    draw_emblem(
+        &mut canvas,
+        EmblemStyle {
+            cx: 128.0,
+            cy: h as f32 * 0.5,
+            size: 168.0,
+            opacity: 1.0,
+            ring_boost: 1.45,
+        },
+    );
+    draw_text(
+        &mut canvas,
         "PEERPARTY",
-        495.0,
-        102.0,
-        68.0,
-        0.095,
-        6.5,
-        true,
+        TextStyle {
+            cx: 495.0,
+            cy: 102.0,
+            height: 68.0,
+            stroke_ratio: 0.095,
+            tracking: 6.5,
+            shadow: true,
+        },
         wordmark_color,
     );
-    draw_accent_bar(&mut buf, w, h, 495.0, 156.0, 130.0, 2.5);
+    draw_accent_bar(canvas.buf, w, h, 495.0, 156.0, 130.0, 2.5);
     draw_text(
-        &mut buf,
-        w,
-        h,
+        &mut canvas,
         "CO-OP · SPLIT SCREEN · LAN",
-        495.0,
-        192.0,
-        18.0,
-        0.085,
-        4.5,
-        true,
+        TextStyle {
+            cx: 495.0,
+            cy: 192.0,
+            height: 18.0,
+            stroke_ratio: 0.085,
+            tracking: 4.5,
+            shadow: true,
+        },
         |_, _, _| [218.0, 228.0, 250.0],
     );
     buf
