@@ -1,0 +1,6 @@
+#!/bin/sh
+# Opt-in post-merge hook: keep the local CodeGraph index fresh quietly in the background.
+# Enable locally with: just install-hooks (or git config core.hooksPath .githooks)
+if command -v codegraph >/dev/null 2>&1 && [ -d .codegraph ]; then
+    codegraph sync >/dev/null 2>&1 &
+fi

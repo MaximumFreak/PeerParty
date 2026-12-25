@@ -1,0 +1,206 @@
+"""Single-command local CI-parity verifier for PeerParty.
+
+Mirrors `.github/workflows/ci.yml` for the changed crates (default) or the full
+workspace (`--all`), using `tools/workspace_graph.py` as the single source of truth.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+_TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent.parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+import workspace_graph as wg  # noqa: E402
+
+from .common import (  # noqa: E402, F401
+    DOCTEST_EXCLUDE,
+    DOC_CRATES_LINUX,
+    ROOT_DEFAULT,
+    Step,
+    _cargo_env,
+    _emit_error,
+    _format_cmd,
+    _git_lines,
+    _pkg_args,
+    detect_cargo_deny,
+    detect_cargo_machete,
+    detect_changed_files,
+    detect_i686_target,
+    detect_nextest,
+    linux_doc_crates,
+    resolve_target_platform,
+)
+from .diagnostics import (  # noqa: E402, F401
+    _UNITTEST_EXC_RE,
+    _UNITTEST_FRAME_RE,
+    _UNITTEST_HEADER_RE,
+    _extract_hygiene_violations,
+    _has_error_diagnostic,
+    parse_cargo_diagnostics,
+    parse_unittest_diagnostics,
+)
+from .plan import build_fix_steps, build_plan  # noqa: E402, F401
+from .runner import (  # noqa: E402, F401
+    build_wsl_command,
+    dispatch_to_wsl,
+    map_path_to_wsl,
+    run_steps,
+)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run local CI-parity checks for PeerParty")
+    parser.add_argument("--root", type=pathlib.Path, default=ROOT_DEFAULT, help="Workspace root")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--changed", action="store_true", help="Check only affected crates (default)")
+    mode.add_argument("--all", action="store_true", help="Check all workspace crates")
+    plat = parser.add_mutually_exclusive_group()
+    plat.add_argument(
+        "--linux",
+        action="store_true",
+        help="Target Linux CI-parity plan (dispatches via WSL on Windows when not --dry-run)",
+    )
+    plat.add_argument(
+        "--platform",
+        choices=("auto", "win32", "linux"),
+        default="auto",
+        help="Target platform for planning/verification (default: auto)",
+    )
+    parser.add_argument("--base", default="origin/main", help="Git base ref for --changed (default: origin/main)")
+    parser.add_argument("--no-x86", action="store_true", help="Skip i686-pc-windows-msvc clippy")
+    parser.add_argument(
+        "--no-cargo",
+        action="store_true",
+        help="Run only non-Cargo hygiene, tools tests, and fixes without invoking Cargo",
+    )
+    parser.add_argument("--skip-deny", action="store_true", help="Skip optional cargo-deny check")
+    parser.add_argument("--skip-machete", action="store_true", help="Skip optional cargo-machete check")
+    parser.add_argument("--skip-tests", action="store_true", help="Skip Rust test execution")
+    parser.add_argument("--fix", action="store_true", help="Auto-format, regenerate architecture map, and tighten baselines before checks")
+    parser.add_argument("--keep-going", action="store_true", help="Run all remaining verification steps even after a failure")
+    parser.add_argument("--dry-run", action="store_true", help="Print planned steps without running them")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output (for both --dry-run and real runs)")
+    args = parser.parse_args(argv)
+
+    root = args.root.resolve()
+    host_platform = "win32" if os.name == "nt" else sys.platform
+    target_platform = resolve_target_platform(
+        host_platform,
+        platform_arg=args.platform,
+        force_linux=args.linux,
+    )
+
+    if not args.no_cargo and not args.dry_run and target_platform == "linux" and host_platform.startswith("win"):
+        return dispatch_to_wsl(root, args, as_json=args.as_json)
+    if not args.no_cargo and not args.dry_run and target_platform.startswith("win") and not host_platform.startswith("win"):
+        return _emit_error(
+            f"Cannot execute --platform {target_platform} verification on host platform "
+            f"`{host_platform}`. Run on Windows or pass `--platform {target_platform} --dry-run` "
+            "to preview the plan.",
+            platform_name=target_platform,
+            as_json=args.as_json,
+        )
+
+    graph = wg.load_workspace(root)
+    run_all = bool(args.all)
+    changed_files = None if run_all else detect_changed_files(root, args.base)
+    if args.no_cargo:
+        has_nextest = False
+        has_i686 = False
+        has_cargo_deny = False
+        has_cargo_machete = False
+    else:
+        has_nextest = detect_nextest()
+        has_i686 = (
+            not args.no_x86 and target_platform.startswith("win") and host_platform.startswith("win")
+        ) and detect_i686_target()
+        has_cargo_deny = False if args.skip_deny else detect_cargo_deny()
+        has_cargo_machete = False if args.skip_machete else detect_cargo_machete()
+
+    plan, steps, warnings = build_plan(
+        graph,
+        platform_name=target_platform,
+        changed_files=changed_files,
+        run_all=run_all,
+        include_x86=not args.no_x86,
+        skip_tests=args.skip_tests,
+        has_nextest=has_nextest,
+        has_i686_target=has_i686,
+        no_cargo=args.no_cargo,
+        has_cargo_deny=has_cargo_deny,
+        has_cargo_machete=has_cargo_machete,
+        skip_deny=args.skip_deny,
+        skip_machete=args.skip_machete,
+        as_json=args.as_json,
+    )
+    if args.fix:
+        steps = [*build_fix_steps(no_cargo=args.no_cargo), *steps]
+
+    if args.dry_run:
+        if args.as_json:
+            print(
+                json.dumps(
+                    {
+                        "platform": target_platform,
+                        "run_all": run_all,
+                        "changed_files": changed_files,
+                        "warnings": warnings,
+                        "plan": plan,
+                        "steps": [s.to_dict() for s in steps],
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            scope = "all workspace crates" if run_all else f"{len(changed_files or [])} changed file(s)"
+            print(f"verify plan ({target_platform}, {scope}):")
+            for w in warnings:
+                print(f"  WARN: {w}")
+            for i, s in enumerate(steps, 1):
+                print(f"  {i}. [{s.name}] {_format_cmd(s.cmd)}")
+        return 0
+
+    return run_steps(
+        steps,
+        root=root,
+        warnings=warnings,
+        platform_name=target_platform,
+        as_json=args.as_json,
+        keep_going=args.keep_going,
+    )
+
+
+__all__ = [
+    "DOCTEST_EXCLUDE",
+    "DOC_CRATES_LINUX",
+    "ROOT_DEFAULT",
+    "Step",
+    "build_fix_steps",
+    "build_plan",
+    "build_wsl_command",
+    "detect_cargo_deny",
+    "detect_cargo_machete",
+    "detect_changed_files",
+    "detect_i686_target",
+    "detect_nextest",
+    "dispatch_to_wsl",
+    "linux_doc_crates",
+    "main",
+    "map_path_to_wsl",
+    "os",
+    "parse_cargo_diagnostics",
+    "parse_unittest_diagnostics",
+    "resolve_target_platform",
+    "run_steps",
+    "shutil",
+    "subprocess",
+    "sys",
+]

@@ -59,6 +59,8 @@ class NewSdkTests(unittest.TestCase):
                 "crates/app/scan/src/compat.rs",
                 "docs/design.md",
                 "### Acme Net (`hook_acme/`)",
+                "docs/env-vars.md",
+                "PEERPARTY_MODE_ACME",
                 "AGENTS.md",
                 "## Layout",
                 "docs/architecture-map.md",
@@ -235,12 +237,35 @@ class NewSdkTests(unittest.TestCase):
             "];\n",
             encoding="utf-8",
         )
+        env_doc = root / "docs" / "env-vars.md"
+        env_doc.parent.mkdir(parents=True)
+        env_doc.write_text(
+            "| Constant | Variable | Purpose |\n"
+            "| --- | --- | --- |\n"
+            "| `MODE_PREFIX` | `PEERPARTY_MODE_` | Prefix for per-SDK mode overrides. |\n"
+            "| `MODE_ALPHA` | `PEERPARTY_MODE_ALPHA` | Mode override for Alpha. |\n"
+            "| `MODE_OMEGA` | `PEERPARTY_MODE_OMEGA` | Mode override for Omega. |\n"
+            "| `MODE_STEAMID` | `PEERPARTY_MODE_STEAMID` | Mode override for Steam player ID handling. |\n",
+            encoding="utf-8",
+        )
+        agents_md = root / "AGENTS.md"
+        agents_md.write_text(
+            "# Working on PeerParty\n\n"
+            "## Layout\n\n"
+            "The workspace has 3 crates grouped under `crates/`.\n\n"
+            "Scoped subsystem guides (3 crates; enforced by `agents-sync`):\n\n"
+            "- Tier 2b: `crates/hooks/hook_alpha/AGENTS.md`, `crates/hooks/hook_omega/AGENTS.md`\n"
+            "- Tier 3: `crates/app/app/AGENTS.md`\n",
+            encoding="utf-8",
+        )
 
     def test_wire_dry_run_does_not_modify_existing_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             self._make_wiring_repo(root)
             orig_cargo = (root / "Cargo.toml").read_text(encoding="utf-8")
+            orig_env_doc = (root / "docs" / "env-vars.md").read_text(encoding="utf-8")
+            orig_agents = (root / "AGENTS.md").read_text(encoding="utf-8")
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = new_sdk.main(
@@ -257,14 +282,17 @@ class NewSdkTests(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), orig_cargo)
+            self.assertEqual((root / "docs" / "env-vars.md").read_text(encoding="utf-8"), orig_env_doc)
+            self.assertEqual((root / "AGENTS.md").read_text(encoding="utf-8"), orig_agents)
             out = buf.getvalue()
             self.assertIn("Would wire: Cargo.toml", out)
             self.assertIn("Would wire: crates/hooks/hook/Cargo.toml", out)
             self.assertIn("Would wire: crates/hooks/hook/src/lib.rs", out)
             self.assertIn("Would wire: crates/core/protocol/src/env.rs", out)
             self.assertIn("Would wire: crates/core/protocol/src/catalog.rs", out)
+            self.assertIn("Would wire: docs/env-vars.md", out)
+            self.assertIn("Would wire: AGENTS.md", out)
             self.assertIn("Remaining domain-specific steps", out)
-            self.assertIn("docs/env-vars.md", out)
 
     def test_wire_applies_edits_and_is_idempotent(self) -> None:
         import json
@@ -296,6 +324,8 @@ class NewSdkTests(unittest.TestCase):
                     "crates/hooks/hook/src/lib.rs",
                     "crates/core/protocol/src/env.rs",
                     "crates/core/protocol/src/catalog.rs",
+                    "docs/env-vars.md",
+                    "AGENTS.md",
                 ],
             )
             self.assertEqual(
@@ -317,6 +347,24 @@ class NewSdkTests(unittest.TestCase):
             cat_text = (root / "crates/core/protocol/src/catalog.rs").read_text(encoding="utf-8")
             self.assertIn('layer: Some("beta")', cat_text)
             self.assertIn('..service("beta", true)', cat_text)
+
+            env_doc = (root / "docs" / "env-vars.md").read_text(encoding="utf-8")
+            self.assertIn("| `MODE_BETA` | `PEERPARTY_MODE_BETA` | Mode override for Beta SDK. |", env_doc)
+            self.assertLess(env_doc.index("MODE_ALPHA"), env_doc.index("MODE_BETA"))
+            self.assertLess(env_doc.index("MODE_BETA"), env_doc.index("MODE_OMEGA"))
+
+            agents_text = (root / "AGENTS.md").read_text(encoding="utf-8")
+            self.assertIn("The workspace has 4 crates", agents_text)
+            self.assertIn("Scoped subsystem guides (4 crates;", agents_text)
+            self.assertIn("`crates/hooks/hook_beta/AGENTS.md`", agents_text)
+            self.assertLess(
+                agents_text.index("hook_alpha/AGENTS.md"),
+                agents_text.index("hook_beta/AGENTS.md"),
+            )
+            self.assertLess(
+                agents_text.index("hook_beta/AGENTS.md"),
+                agents_text.index("hook_omega/AGENTS.md"),
+            )
 
             # Re-running wire_workspace is a no-op.
             self.assertEqual(new_sdk.wire_workspace(root, "beta", "Beta SDK"), [])
