@@ -58,15 +58,17 @@ impl Blitter {
                 let src =
                     unsafe { std::slice::from_raw_parts(p.buffers[p.staged_buf].2, sw * sh * 4) };
                 blit_bgra_cpu(
-                    src,
-                    sw,
-                    sh,
-                    panes[i].uv,
-                    panes[i].rotation,
                     dst,
-                    size.0 as usize,
-                    size.1 as usize,
-                    panes[i].dest,
+                    CpuBlitArgs {
+                        src,
+                        sw,
+                        sh,
+                        uv: panes[i].uv,
+                        rotation: panes[i].rotation,
+                        dw: size.0 as usize,
+                        dh: size.1 as usize,
+                        dest: panes[i].dest,
+                    },
                 );
             }
             if let Some(ov) = valid_ov {

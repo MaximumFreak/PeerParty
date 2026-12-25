@@ -48,25 +48,36 @@ struct PaneLayout {
     is_auto: bool,
 }
 
+pub(super) struct InputsStageArgs<'a> {
+    pub stage_rect: Rect,
+    pub ease: f32,
+    pub studio_info: &'a StudioInfo,
+    pub view: &'a ShellSessionView,
+    pub cursor: Pos2,
+    pub pointer_down: bool,
+    pub pressed_now: bool,
+    pub released_now: bool,
+    pub clicked_mon_pill: bool,
+}
+
 impl ShellUi {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "egui inputs stage overlay painter"
-    )]
     pub(super) fn draw_inputs_stage_overlay(
         &mut self,
         ctx: &egui::Context,
-        stage_rect: Rect,
-        ease: f32,
-        studio_info: &StudioInfo,
-        view: &ShellSessionView,
-        cursor: Pos2,
-        pointer_down: bool,
-        pressed_now: bool,
-        released_now: bool,
-        clicked_mon_pill: bool,
+        args: InputsStageArgs<'_>,
         actions: &mut Vec<ShellAction>,
     ) {
+        let InputsStageArgs {
+            stage_rect,
+            ease,
+            studio_info,
+            view,
+            cursor,
+            pointer_down,
+            pressed_now,
+            released_now,
+            clicked_mon_pill,
+        } = args;
         let now = Instant::now();
         let dt_s = now
             .saturating_duration_since(self.inputs_tab.last_tick)

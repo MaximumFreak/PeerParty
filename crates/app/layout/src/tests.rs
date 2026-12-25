@@ -126,10 +126,22 @@ fn the_dpad_resizes_kept_pictures_as_pictures() {
     let pics = [Some((1280, 720)), Some((1280, 720))];
     let mut slots = fit_pictures(&LayoutPreset::Horizontal.to_slots(2), &pics, screen).unwrap();
     assert!(slots.iter().all(|s| s.keep_picture));
-    assert!(
-        resize_pane_step(&mut slots, 0, 1, 0, false, false, &pics, screen, 1),
-        "right: the divider moves"
-    );
+    let step = |slots: &mut [PaneSlot], dx, dy| {
+        resize_pane_step(
+            slots,
+            ResizePaneStepArgs {
+                pane: 0,
+                dx,
+                dy,
+                snap: false,
+                fine: false,
+                pictures: &pics,
+                screen,
+                mon_count: 1,
+            },
+        )
+    };
+    assert!(step(&mut slots, 1, 0), "right: the divider moves");
     for s in &slots {
         assert!((shape(s.rect, screen) - 16.0 / 9.0).abs() < 0.02, "{s:?}");
         assert_eq!(
@@ -146,9 +158,7 @@ fn the_dpad_resizes_kept_pictures_as_pictures() {
     assert!(slots[0].rect.w > slots[1].rect.w);
     // Down: player 1 shrinks, as a picture, where it is.
     let before = slots[0].rect;
-    assert!(resize_pane_step(
-        &mut slots, 0, 0, -1, false, false, &pics, screen, 1
-    ));
+    assert!(step(&mut slots, 0, -1));
     let after = slots[0].rect;
     assert!(
         after.w < before.w && after.h < before.h,
@@ -157,9 +167,7 @@ fn the_dpad_resizes_kept_pictures_as_pictures() {
     assert!((shape(after, screen) - 16.0 / 9.0).abs() < 0.02);
     assert!(!rects_overlap(slots[0].rect, slots[1].rect));
     // Up again: it grows back without covering player 2.
-    assert!(resize_pane_step(
-        &mut slots, 0, 0, 1, false, false, &pics, screen, 1
-    ));
+    assert!(step(&mut slots, 0, 1));
     assert!(
         !rects_overlap(slots[0].rect, slots[1].rect),
         "{:?} {:?}",
@@ -168,9 +176,7 @@ fn the_dpad_resizes_kept_pictures_as_pictures() {
     );
     // A pane that doesn't keep its picture's shape resizes as before: its width alone.
     let mut free = LayoutPreset::Horizontal.to_slots(2);
-    assert!(resize_pane_step(
-        &mut free, 0, 1, 0, false, false, &pics, screen, 1
-    ));
+    assert!(step(&mut free, 1, 0));
     assert_eq!(free[0].rect.h, NORM_SCALE);
 }
 
@@ -773,14 +779,16 @@ fn multi_monitor_pad_ops_and_fixed_res_stay_isolated_per_monitor() {
     // Resizing P1 on Monitor 0 moves only Monitor 0's divider; Monitor 1 is untouched.
     assert!(resize_pane_step(
         &mut slots,
-        0,
-        1,
-        0,
-        false,
-        false,
-        &pics,
-        (1920, 1080),
-        2
+        ResizePaneStepArgs {
+            pane: 0,
+            dx: 1,
+            dy: 0,
+            snap: false,
+            fine: false,
+            pictures: &pics,
+            screen: (1920, 1080),
+            mon_count: 2
+        },
     ));
     assert!(slots[0].rect.w > 5000 && slots[1].rect.x == slots[0].rect.right());
     assert_eq!(

@@ -20,32 +20,43 @@ pub(super) struct IpcEffects {
     pub refresh_hints: bool,
 }
 
+/// Narrow borrows needed to dispatch a hook IPC message.
+pub(super) struct IpcMessageCtx<'a> {
+    pub focus: usize,
+    pub instances: &'a mut [InstanceConn],
+    pub overlay: &'a mut OverlayController,
+    pub compositor: &'a mut Option<CompositorWindow>,
+    pub audio: &'a mut AudioState,
+    pub firewall: &'a mut FirewallState,
+    pub prefs: &'a PrefsState,
+}
+
 /// Processes a single message from copy `i`'s hook using narrow explicit borrows.
-#[expect(clippy::too_many_arguments, reason = "hook IPC message dispatcher")]
-pub(super) fn handle_message(
-    i: usize,
-    msg: HookMsg,
-    focus: usize,
-    instances: &mut [InstanceConn],
-    overlay: &mut OverlayController,
-    compositor: &mut Option<CompositorWindow>,
-    audio: &mut AudioState,
-    firewall: &mut FirewallState,
-    prefs: &PrefsState,
-) -> IpcEffects {
+pub(super) fn handle_message(i: usize, msg: HookMsg, ctx: IpcMessageCtx<'_>) -> IpcEffects {
+    let IpcMessageCtx {
+        focus,
+        instances,
+        overlay,
+        compositor,
+        audio,
+        firewall,
+        prefs,
+    } = ctx;
     let mut effects = IpcEffects::default();
     match msg {
         HookMsg::State(state) => {
             return handle_state(
                 i,
                 &state,
-                focus,
-                instances,
-                overlay,
-                compositor.as_ref(),
-                audio,
-                firewall,
-                prefs,
+                IpcStateCtx {
+                    focus,
+                    instances,
+                    overlay,
+                    compositor: compositor.as_ref(),
+                    audio,
+                    firewall,
+                    prefs,
+                },
             );
         }
         HookMsg::Note(note) => {
@@ -150,20 +161,29 @@ pub(super) fn handle_message(
     effects
 }
 
+/// Narrow borrows needed to process a hook state snapshot.
+struct IpcStateCtx<'a> {
+    focus: usize,
+    instances: &'a mut [InstanceConn],
+    overlay: &'a mut OverlayController,
+    compositor: Option<&'a CompositorWindow>,
+    audio: &'a mut AudioState,
+    firewall: &'a mut FirewallState,
+    prefs: &'a PrefsState,
+}
+
 /// Processes copy `i`'s state snapshot: updates its overlay state and queues notifications
 /// for newly-arrived invites, peers, and unreachable LAN peers.
-#[expect(clippy::too_many_arguments, reason = "hook IPC state snapshot handler")]
-fn handle_state(
-    i: usize,
-    state: &peerparty_protocol::Json,
-    focus: usize,
-    instances: &mut [InstanceConn],
-    overlay: &mut OverlayController,
-    compositor: Option<&CompositorWindow>,
-    audio: &mut AudioState,
-    firewall: &mut FirewallState,
-    prefs: &PrefsState,
-) -> IpcEffects {
+fn handle_state(i: usize, state: &peerparty_protocol::Json, ctx: IpcStateCtx<'_>) -> IpcEffects {
+    let IpcStateCtx {
+        focus,
+        instances,
+        overlay,
+        compositor,
+        audio,
+        firewall,
+        prefs,
+    } = ctx;
     let mut effects = IpcEffects::default();
     // A starter program handed over to the game it started (pipe.rs): the overlay
     // follows the process that's talking now.
@@ -326,26 +346,37 @@ fn handle_state(
     effects
 }
 
+/// Inputs for diagnosing why an overlay open hotkey did not trigger.
+pub(super) struct WhyNotOpenCtx<'a> {
+    pub overlay: &'a mut OverlayController,
+    pub front: bool,
+    pub gamebar: bool,
+    pub prefs: &'a Prefs,
+    pub focus: usize,
+    pub has_compositor: bool,
+    pub pads: &'a PadFrame,
+    pub input: &'a mut InputHub,
+    pub pads_logged: &'a mut Option<Vec<String>>,
+    pub cur: &'a InstanceConn,
+}
+
 /// An opening hotkey or Home / Guide pressed while the overlay can't open: the game's
 /// log says why (another window in front, a console window such as a mod loader's
 /// among them, or Game Bar over the game), so a player's "it didn't open" has an
 /// answer.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "overlay open-blocked diagnostic logger"
-)]
-pub(super) fn why_not_open(
-    overlay: &mut OverlayController,
-    front: bool,
-    gamebar: bool,
-    prefs: &Prefs,
-    focus: usize,
-    has_compositor: bool,
-    pads: &PadFrame,
-    input: &mut InputHub,
-    pads_logged: &mut Option<Vec<String>>,
-    cur: &InstanceConn,
-) {
+pub(super) fn why_not_open(ctx: WhyNotOpenCtx<'_>) {
+    let WhyNotOpenCtx {
+        overlay,
+        front,
+        gamebar,
+        prefs,
+        focus,
+        has_compositor,
+        pads,
+        input,
+        pads_logged,
+        cur,
+    } = ctx;
     let shift = down(VK_SHIFT);
     let mut pressed = None;
     for (i, (on, vk)) in overlay

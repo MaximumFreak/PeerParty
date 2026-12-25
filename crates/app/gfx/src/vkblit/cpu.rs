@@ -2,21 +2,28 @@
 
 use super::{OverlayPixels, PaneRect};
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "low-level CPU BGRA blit helper takes explicit source/destination buffers and dimensions"
-)]
-pub(super) fn blit_bgra_cpu(
-    src: &[u8],
-    sw: usize,
-    sh: usize,
-    uv: [f32; 4],
-    rotation: u8,
-    dst: &mut [u8],
-    dw: usize,
-    dh: usize,
-    dest: PaneRect,
-) {
+pub(super) struct CpuBlitArgs<'a> {
+    pub src: &'a [u8],
+    pub sw: usize,
+    pub sh: usize,
+    pub uv: [f32; 4],
+    pub rotation: u8,
+    pub dw: usize,
+    pub dh: usize,
+    pub dest: PaneRect,
+}
+
+pub(super) fn blit_bgra_cpu(dst: &mut [u8], args: CpuBlitArgs<'_>) {
+    let CpuBlitArgs {
+        src,
+        sw,
+        sh,
+        uv,
+        rotation,
+        dw,
+        dh,
+        dest,
+    } = args;
     let Some([x0, y0, x1, y1]) =
         crate::geometry::clamp_rect_to_bounds(dest, (dw as u32, dh as u32))
     else {

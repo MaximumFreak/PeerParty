@@ -190,29 +190,33 @@ pub fn show_modal(
                                 ui.spacing_mut().item_spacing.x = 0.0;
                                 draw_hardware_dock_column(
                                     ui,
-                                    dock_w,
-                                    body_h,
-                                    stage,
-                                    o,
-                                    count,
-                                    pads,
-                                    kbm,
-                                    &mut profiles,
-                                    &mut changed,
+                                    dock::HardwareDockArgs {
+                                        dock_w,
+                                        body_h,
+                                        stage,
+                                        o,
+                                        count,
+                                        pads,
+                                        kbm,
+                                        profiles: &mut profiles,
+                                        changed: &mut changed,
+                                    },
                                 );
                                 ui.add_space(gap_cols);
                                 draw_instance_cards_column(
                                     ui,
-                                    cards_w,
-                                    body_h,
-                                    stage,
-                                    o,
-                                    count,
-                                    player_names,
-                                    pads,
-                                    kbm,
-                                    &mut profiles,
-                                    &mut changed,
+                                    cards::InstanceCardsArgs {
+                                        cards_w,
+                                        body_h,
+                                        stage,
+                                        o,
+                                        count,
+                                        player_names,
+                                        pads,
+                                        kbm,
+                                        profiles: &mut profiles,
+                                        changed: &mut changed,
+                                    },
                                 );
                             },
                         );
@@ -932,12 +936,7 @@ mod tests {
             split_screen: true,
             ..Default::default()
         };
-        let names = vec![
-            "Player 1".into(),
-            "Player 2".into(),
-            "Player 3".into(),
-            "Player 4".into(),
-        ];
+        let names: Vec<String> = (1..=4).map(|i| format!("Player {i}")).collect();
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0));
         let modal_w = (screen.width() - 32.0).clamp(320.0, 1080.0);
         let modal_h = (screen.height() - 32.0).clamp(320.0, 720.0);

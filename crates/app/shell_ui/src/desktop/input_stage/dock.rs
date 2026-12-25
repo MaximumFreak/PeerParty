@@ -21,19 +21,51 @@ use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT_HI, TEXT, TEXT2, TEXT3};
 
-#[expect(clippy::too_many_arguments, reason = "egui input stage hardware dock")]
-pub(super) fn draw_hardware_dock_column(
-    ui: &mut egui::Ui,
-    dock_w: f32,
-    body_h: f32,
-    stage: &mut InputStage,
-    o: &mut GameOptions,
+pub(super) struct HardwareDockArgs<'a> {
+    pub dock_w: f32,
+    pub body_h: f32,
+    pub stage: &'a mut InputStage,
+    pub o: &'a mut GameOptions,
+    pub count: usize,
+    pub pads: &'a [DeviceInfo],
+    pub kbm: &'a [KbmDeviceInfo],
+    pub profiles: &'a mut [InstanceInputs],
+    pub changed: &'a mut bool,
+}
+
+struct DockKbmArgs<'a> {
+    kind: KbmKind,
+    stage: &'a mut InputStage,
+    o: &'a mut GameOptions,
     count: usize,
-    pads: &[DeviceInfo],
-    kbm: &[KbmDeviceInfo],
-    profiles: &mut [InstanceInputs],
-    changed: &mut bool,
-) {
+    kbm: &'a [KbmDeviceInfo],
+    profiles: &'a mut [InstanceInputs],
+    changed: &'a mut bool,
+}
+
+struct DockDeviceArgs<'a> {
+    icon: Icon,
+    label: &'a str,
+    badge: &'a str,
+    active: bool,
+    owner: Option<(usize, Option<usize>)>,
+    selected: bool,
+    player_count: usize,
+    payload: &'a StageDevice,
+}
+
+pub(super) fn draw_hardware_dock_column(ui: &mut egui::Ui, args: HardwareDockArgs<'_>) {
+    let HardwareDockArgs {
+        dock_w,
+        body_h,
+        stage,
+        o,
+        count,
+        pads,
+        kbm,
+        profiles,
+        changed,
+    } = args;
     ui.allocate_ui_with_layout(
         vec2(dock_w, body_h),
         egui::Layout::top_down(egui::Align::Min),
@@ -79,24 +111,28 @@ pub(super) fn draw_hardware_dock_column(
                                 .show(ui, |ui| {
                                     draw_dock_kbm_section(
                                         ui,
-                                        KbmKind::Keyboard,
-                                        stage,
-                                        o,
-                                        count,
-                                        kbm,
-                                        profiles,
-                                        changed,
+                                        DockKbmArgs {
+                                            kind: KbmKind::Keyboard,
+                                            stage,
+                                            o,
+                                            count,
+                                            kbm,
+                                            profiles,
+                                            changed,
+                                        },
                                     );
                                     ui.add_space(8.0);
                                     draw_dock_kbm_section(
                                         ui,
-                                        KbmKind::Mouse,
-                                        stage,
-                                        o,
-                                        count,
-                                        kbm,
-                                        profiles,
-                                        changed,
+                                        DockKbmArgs {
+                                            kind: KbmKind::Mouse,
+                                            stage,
+                                            o,
+                                            count,
+                                            kbm,
+                                            profiles,
+                                            changed,
+                                        },
                                     );
                                     ui.add_space(8.0);
                                     draw_device_section_header(
@@ -119,14 +155,16 @@ pub(super) fn draw_hardware_dock_column(
                                             let owner = owner_of_device(profiles, &sd);
                                             if let Some(assign_to) = draw_dock_device(
                                                 ui,
-                                                Icon::Gamepad,
-                                                &dev.label,
-                                                &dev.badge,
-                                                dev.active,
-                                                owner,
-                                                stage.selected.as_ref() == Some(&sd),
-                                                count,
-                                                &sd,
+                                                DockDeviceArgs {
+                                                    icon: Icon::Gamepad,
+                                                    label: &dev.label,
+                                                    badge: &dev.badge,
+                                                    active: dev.active,
+                                                    owner,
+                                                    selected: stage.selected.as_ref() == Some(&sd),
+                                                    player_count: count,
+                                                    payload: &sd,
+                                                },
                                             ) {
                                                 if let Some(target) = assign_to {
                                                     assign_device_to_instance(
@@ -153,17 +191,16 @@ pub(super) fn draw_hardware_dock_column(
     );
 }
 
-#[expect(clippy::too_many_arguments, reason = "egui input dock kbm section")]
-fn draw_dock_kbm_section(
-    ui: &mut egui::Ui,
-    kind: KbmKind,
-    stage: &mut InputStage,
-    o: &mut GameOptions,
-    count: usize,
-    kbm: &[KbmDeviceInfo],
-    profiles: &mut [InstanceInputs],
-    changed: &mut bool,
-) {
+fn draw_dock_kbm_section(ui: &mut egui::Ui, args: DockKbmArgs<'_>) {
+    let DockKbmArgs {
+        kind,
+        stage,
+        o,
+        count,
+        kbm,
+        profiles,
+        changed,
+    } = args;
     let (icon, title) = kbm_section_meta(kind);
     draw_device_section_header(ui, None, title, None);
     let devs: Vec<&KbmDeviceInfo> = kbm.iter().filter(|d| d.kind == kind).collect();
@@ -181,14 +218,16 @@ fn draw_dock_kbm_section(
         let sub_badge = kbm_activity_sub_badge(dev);
         if let Some(assign_to) = draw_dock_device(
             ui,
-            icon,
-            &dev.label,
-            &sub_badge,
-            dev.active,
-            owner,
-            stage.selected.as_ref() == Some(&sd),
-            count,
-            &sd,
+            DockDeviceArgs {
+                icon,
+                label: &dev.label,
+                badge: &sub_badge,
+                active: dev.active,
+                owner,
+                selected: stage.selected.as_ref() == Some(&sd),
+                player_count: count,
+                payload: &sd,
+            },
         ) {
             if let Some(target) = assign_to {
                 assign_device_to_instance(profiles, target, &sd);
@@ -307,18 +346,17 @@ pub(super) fn draw_drag_ghost_pill(ctx: &egui::Context) {
 /// drag-and-drop payload, and 1-click quick-assign `P1..PN` pills.
 /// Returns `Some(Some(target))` if a quick-assign player pill was clicked, `Some(None)` if
 /// the device itself was clicked (toggle select), or `None` otherwise.
-#[expect(clippy::too_many_arguments, reason = "egui input dock device pill")]
-fn draw_dock_device(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    label: &str,
-    badge: &str,
-    active: bool,
-    owner: Option<(usize, Option<usize>)>,
-    selected: bool,
-    player_count: usize,
-    payload: &StageDevice,
-) -> Option<Option<usize>> {
+fn draw_dock_device(ui: &mut egui::Ui, args: DockDeviceArgs<'_>) -> Option<Option<usize>> {
+    let DockDeviceArgs {
+        icon,
+        label,
+        badge,
+        active,
+        owner,
+        selected,
+        player_count,
+        payload,
+    } = args;
     let mut result = None;
     let w = ui.available_width();
     let row_h = 48.0;

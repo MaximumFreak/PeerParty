@@ -197,18 +197,18 @@ impl SessionHost {
             input::watch_hotkeys(&[]);
             if !self.shell_active() {
                 let focus_idx = *self.focus;
-                session_ipc::why_not_open(
-                    &mut self.overlay,
+                session_ipc::why_not_open(session_ipc::WhyNotOpenCtx {
+                    overlay: &mut self.overlay,
                     front,
                     gamebar,
-                    &self.prefs,
-                    focus_idx,
-                    self.compositor.is_some(),
-                    &self.input.pads,
-                    &mut self.input.hub,
-                    &mut self.input.pads_logged,
-                    &self.instances[focus_idx],
-                );
+                    prefs: &self.prefs,
+                    focus: focus_idx,
+                    has_compositor: self.compositor.is_some(),
+                    pads: &self.input.pads,
+                    input: &mut self.input.hub,
+                    pads_logged: &mut self.input.pads_logged,
+                    cur: &self.instances[focus_idx],
+                });
             }
             self.input.hub.pads().hold_home();
             self.overlay.latch_open_keys();

@@ -13,24 +13,37 @@ use peerparty_layout::{PLAYER_COLORS, StudioInfo, slot_monitor};
 use peerparty_perf::hud as perf_hud;
 use peerparty_perf::{PerfHudMode, PerfSnapshot};
 
+pub(super) struct PerfStageArgs<'a> {
+    pub stage_rect: Rect,
+    pub ease: f32,
+    pub studio_info: &'a StudioInfo,
+    pub view: &'a ShellSessionView,
+    pub perf: &'a PerfSnapshot,
+    pub cursor: Pos2,
+    pub pressed_now: bool,
+    pub clicked_mon_pill: bool,
+}
+
 impl ShellUi {
     /// Draws top-left RTSS-style telemetry OSD cards on each live pane in `stage_rect`
     /// plus the top-right System Telemetry Ribbon. Returns `true` if the pointer is
     /// hovering or clicked one of the interactive OSD cards (so stage-click Resume stays
     /// out of the way when inspecting a player).
-    #[expect(clippy::too_many_arguments, reason = "egui perf stage overlay painter")]
     pub(super) fn draw_perf_stage_overlay(
         &mut self,
         ctx: &egui::Context,
-        stage_rect: Rect,
-        ease: f32,
-        studio_info: &StudioInfo,
-        view: &ShellSessionView,
-        perf: &PerfSnapshot,
-        cursor: Pos2,
-        pressed_now: bool,
-        clicked_mon_pill: bool,
+        args: PerfStageArgs<'_>,
     ) -> bool {
+        let PerfStageArgs {
+            stage_rect,
+            ease,
+            studio_info,
+            view,
+            perf,
+            cursor,
+            pressed_now,
+            clicked_mon_pill,
+        } = args;
         if ease <= 0.05 || stage_rect.width() < 80.0 || stage_rect.height() < 50.0 {
             return false;
         }

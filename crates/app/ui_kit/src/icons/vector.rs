@@ -2,32 +2,46 @@ use eframe::egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, Vec2, vec
 
 use super::Icon;
 
-/// Crisp geometric vector glyphs for Linux / SteamOS (where Segoe Fluent Icons isn't
-/// present): every icon renders as a recognizable, pixel-balanced mark.
-pub(super) fn paint_vector(icon: Icon, p: &Painter, c: Pos2, size: f32, color: Color32) {
-    let s = size * 0.42;
-    let sw = (size / 10.5).clamp(1.25, 2.2);
-    let st = Stroke::new(sw, color);
-    let thin = Stroke::new((sw * 0.85).max(1.1), color);
-    if !paint_vector_basic(icon, p, c, s, sw, st, thin, color) {
-        paint_vector_extra(icon, p, c, s, sw, st, thin, color);
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "vector icon sub-painter shares precomputed center, scale, strokes, and color"
-)]
-fn paint_vector_basic(
-    icon: Icon,
-    p: &Painter,
+#[derive(Clone, Copy)]
+struct VectorIconCtx<'a> {
+    p: &'a Painter,
     c: Pos2,
     s: f32,
     sw: f32,
     st: Stroke,
     thin: Stroke,
     color: Color32,
-) -> bool {
+}
+
+/// Crisp geometric vector glyphs for Linux / SteamOS (where Segoe Fluent Icons isn't
+/// present): every icon renders as a recognizable, pixel-balanced mark.
+pub(super) fn paint_vector(icon: Icon, p: &Painter, c: Pos2, size: f32, color: Color32) {
+    let s = size * 0.42;
+    let sw = (size / 10.5).clamp(1.25, 2.2);
+    let ctx = VectorIconCtx {
+        p,
+        c,
+        s,
+        sw,
+        st: Stroke::new(sw, color),
+        thin: Stroke::new((sw * 0.85).max(1.1), color),
+        color,
+    };
+    if !paint_vector_basic(icon, ctx) {
+        paint_vector_extra(icon, ctx);
+    }
+}
+
+fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
+    let VectorIconCtx {
+        p,
+        c,
+        s,
+        sw,
+        st,
+        thin,
+        color,
+    } = ctx;
     match icon {
         Icon::Close => {
             p.line_segment(
@@ -239,20 +253,16 @@ fn paint_vector_basic(
     true
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "vector icon sub-painter shares precomputed center, scale, strokes, and color"
-)]
-fn paint_vector_extra(
-    icon: Icon,
-    p: &Painter,
-    c: Pos2,
-    s: f32,
-    sw: f32,
-    st: Stroke,
-    thin: Stroke,
-    color: Color32,
-) {
+fn paint_vector_extra(icon: Icon, ctx: VectorIconCtx<'_>) {
+    let VectorIconCtx {
+        p,
+        c,
+        s,
+        sw,
+        st,
+        thin,
+        color,
+    } = ctx;
     match icon {
         Icon::Shield => {
             let pts = vec![
@@ -384,24 +394,20 @@ fn paint_vector_extra(
             ];
             p.add(eframe::egui::Shape::line(pts, st));
         }
-        other => paint_vector_tail(other, p, c, s, sw, st, thin, color),
+        other => paint_vector_tail(other, ctx),
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "vector icon sub-painter shares precomputed center, scale, strokes, and color"
-)]
-fn paint_vector_tail(
-    icon: Icon,
-    p: &Painter,
-    c: Pos2,
-    s: f32,
-    sw: f32,
-    st: Stroke,
-    thin: Stroke,
-    color: Color32,
-) {
+fn paint_vector_tail(icon: Icon, ctx: VectorIconCtx<'_>) {
+    let VectorIconCtx {
+        p,
+        c,
+        s,
+        sw,
+        st,
+        thin,
+        color,
+    } = ctx;
     match icon {
         Icon::Keyboard => {
             let r = Rect::from_center_size(c, vec2(s * 2.0, s * 1.24));

@@ -654,17 +654,17 @@ pub(super) fn frame_shell_inner(
         );
     }
     let (perf_gen, perf_snap) = host.perf.monitor.snapshot_with_gen();
-    let fast_sig = host.shell.fast_sig(
+    let fast_sig = host.shell.fast_sig(super::session_shell::FastSigCtx {
         shell_mon,
         mon_count,
         active_mon_bounds,
-        *host.focus,
-        &host.instances,
-        host.compositor.as_ref(),
-        &host.input.routing,
-        &host.input.pads,
-        &mut host.input.hub,
-    );
+        focus: *host.focus,
+        instances: &host.instances,
+        compositor: host.compositor.as_ref(),
+        routing: &host.input.routing,
+        pads: &host.input.pads,
+        input: &mut host.input.hub,
+    });
     host.shell.sync_fast_sig(fast_sig);
     let view_gen = host.view_gen();
     let pad = host.shell_pad(shell_mon);

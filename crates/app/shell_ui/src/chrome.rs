@@ -35,27 +35,44 @@ struct StageBackdropCtx<'a> {
     pressed_now: bool,
 }
 
+pub(super) struct DrawShellArgs<'a> {
+    pub screen: Vec2,
+    pub stage_rect: Rect,
+    pub studio_info: &'a StudioInfo,
+    pub view: &'a ShellSessionView,
+    pub perf: &'a PerfSnapshot,
+    pub pad_style: Style,
+    pub pad_connected: bool,
+    pub cursor: Pos2,
+    pub pointer_down: bool,
+    pub pressed_now: bool,
+    pub released_now: bool,
+    pub alt_down: bool,
+}
+
 impl ShellUi {
-    #[expect(clippy::too_many_arguments, reason = "in-game shell draw entry")]
     pub(super) fn draw_shell(
         &mut self,
         ui: &mut egui::Ui,
-        screen: Vec2,
-        stage_rect: Rect,
-        studio_info: &StudioInfo,
-        view: &ShellSessionView,
-        perf: &PerfSnapshot,
-        pad_style: Style,
-        pad_connected: bool,
-        cursor: Pos2,
-        pointer_down: bool,
-        pressed_now: bool,
-        released_now: bool,
-        alt_down: bool,
+        args: DrawShellArgs<'_>,
         studio_actions: &mut Vec<StudioAction>,
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) {
+        let DrawShellArgs {
+            screen,
+            stage_rect,
+            studio_info,
+            view,
+            perf,
+            pad_style,
+            pad_connected,
+            cursor,
+            pointer_down,
+            pressed_now,
+            released_now,
+            alt_down,
+        } = args;
         self.perf_tab.sparkline_focused = false;
         let ease = 1.0 - (1.0 - self.stage_t.clamp(0.0, 1.0)).powi(3);
         let bg_a = if self.stage_t >= 0.99 {
@@ -93,32 +110,36 @@ impl ShellUi {
         let avg_fps = average_live_fps(perf);
         self.draw_top_bar(
             ui,
-            screen,
-            ease,
-            view,
-            perf,
-            avg_fps,
-            pad_style,
-            pad_connected,
+            super::chrome_bars::TopBarArgs {
+                screen,
+                ease,
+                view,
+                perf,
+                avg_fps,
+                pad_style,
+                pad_connected,
+            },
             ask_close_shell,
         );
 
         // 3. Tab body content with subtle 130ms tab-switch cross-fade & directional micro-slide.
         self.draw_tab_body(
             ui,
-            screen,
-            stage_rect,
-            ease,
-            studio_info,
-            view,
-            perf,
-            avg_fps,
-            pad_style,
-            cursor,
-            pointer_down,
-            pressed_now,
-            released_now,
-            alt_down,
+            super::chrome_bars::TabBodyArgs {
+                screen,
+                stage_rect,
+                ease,
+                studio_info,
+                view,
+                perf,
+                avg_fps,
+                pad_style,
+                cursor,
+                pointer_down,
+                pressed_now,
+                released_now,
+                alt_down,
+            },
             studio_actions,
             actions,
             ask_close_shell,
@@ -142,15 +163,17 @@ impl ShellUi {
         {
             self.draw_inputs_stage_overlay(
                 ui.ctx(),
-                stage_rect,
-                ease,
-                studio_info,
-                view,
-                cursor,
-                pointer_down,
-                pressed_now,
-                released_now,
-                clicked_mon_pill,
+                super::inputs_stage::InputsStageArgs {
+                    stage_rect,
+                    ease,
+                    studio_info,
+                    view,
+                    cursor,
+                    pointer_down,
+                    pressed_now,
+                    released_now,
+                    clicked_mon_pill,
+                },
                 actions,
             );
         }
@@ -214,14 +237,16 @@ impl ShellUi {
             let hovered_perf_osd = if self.tab == ShellTab::Performance {
                 self.draw_perf_stage_overlay(
                     ui.ctx(),
-                    stage_rect,
-                    ease,
-                    studio_info,
-                    view,
-                    perf,
-                    cursor,
-                    pressed_now,
-                    clicked_mon_pill,
+                    super::perf_stage::PerfStageArgs {
+                        stage_rect,
+                        ease,
+                        studio_info,
+                        view,
+                        perf,
+                        cursor,
+                        pressed_now,
+                        clicked_mon_pill,
+                    },
                 )
             } else {
                 false

@@ -2,7 +2,7 @@
 //! `peerparty_gfx::vkblit`.
 
 #![cfg(target_os = "linux")]
-#![allow(
+#![expect(
     clippy::expect_used,
     reason = "integration test panics on setup failure"
 )]
@@ -71,17 +71,26 @@ fn open_headless_blitter() -> Option<Blitter> {
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "test frame builder")]
-fn make_solid_frames(
-    dir: &Path,
-    name: &str,
+struct SolidFrameSpec<'a> {
+    name: &'a str,
     w: u32,
     h: u32,
     slot: usize,
     color: [u8; 4],
     format: u32,
     color_space: u32,
-) -> Arc<PixelFrames> {
+}
+
+fn make_solid_frames(dir: &Path, spec: SolidFrameSpec<'_>) -> Arc<PixelFrames> {
+    let SolidFrameSpec {
+        name,
+        w,
+        h,
+        slot,
+        color,
+        format,
+        color_space,
+    } = spec;
     let stride = w * 4;
     let total = pixels_size(stride, h).expect("pixels_size");
     let mut bytes = vec![0u8; total];
@@ -181,7 +190,18 @@ fn lavapipe_split_screen_composite_hdr_and_partial_dirty_update() {
     );
     // Pane 1: HDR10 PQ 100-nit grey in R10G10B10A2 (format=24, color_space=12).
     let grey = (520u32 | (520 << 10) | (520 << 20) | (3 << 30)).to_le_bytes();
-    let hdr = make_solid_frames(dir.path(), "hdr", 4, 4, 2, grey, 24, 12);
+    let hdr = make_solid_frames(
+        dir.path(),
+        SolidFrameSpec {
+            name: "hdr",
+            w: 4,
+            h: 4,
+            slot: 2,
+            color: grey,
+            format: 24,
+            color_space: 12,
+        },
+    );
 
     // Frame 1 (cold UNDEFINED target): composite both panes.
     let panes_f1 = [
@@ -313,7 +333,18 @@ fn lavapipe_cpu_fallback_blits_and_blends_overlay() {
         .expect("readback buffer");
 
     // Solid blue in BGRA8.
-    let blue = make_solid_frames(dir.path(), "blue", 8, 8, 0, [255, 0, 0, 255], 87, 0);
+    let blue = make_solid_frames(
+        dir.path(),
+        SolidFrameSpec {
+            name: "blue",
+            w: 8,
+            h: 8,
+            slot: 0,
+            color: [255, 0, 0, 255],
+            format: 87,
+            color_space: 0,
+        },
+    );
     let mut ov_rgba = vec![0u8; (w * h * 4) as usize];
     for y in 0..16usize {
         for x in 0..w as usize {
@@ -630,7 +661,18 @@ fn lavapipe_resize_target_and_multi_frame_ring_sequence() {
         .buffer((w2 * h2 * 4) as usize, 0x2)
         .expect("readback2 buffer");
     let cyan = [255, 255, 0, 255];
-    let frames_v2 = make_solid_frames(dir.path(), "pane-ring-v2", 16, 12, 0, cyan, 87, 0);
+    let frames_v2 = make_solid_frames(
+        dir.path(),
+        SolidFrameSpec {
+            name: "pane-ring-v2",
+            w: 16,
+            h: 12,
+            slot: 0,
+            color: cyan,
+            format: 87,
+            color_space: 0,
+        },
+    );
     let panes_v2 = [BlitPane {
         dest: PaneRect {
             x: 8,

@@ -79,13 +79,15 @@ impl SessionHost {
         let effects = session_ipc::handle_message(
             i,
             msg,
-            *self.focus,
-            &mut self.instances,
-            &mut self.overlay,
-            &mut self.compositor,
-            &mut self.audio,
-            &mut self.firewall,
-            &self.prefs,
+            session_ipc::IpcMessageCtx {
+                focus: *self.focus,
+                instances: &mut self.instances,
+                overlay: &mut self.overlay,
+                compositor: &mut self.compositor,
+                audio: &mut self.audio,
+                firewall: &mut self.firewall,
+                prefs: &self.prefs,
+            },
         );
         if effects.panes_stale {
             self.lifecycle.panes_stale = true;

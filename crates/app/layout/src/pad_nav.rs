@@ -456,14 +456,16 @@ impl LayoutStudio {
         if (dx != 0 || dy != 0)
             && resize_pane_step(
                 &mut self.slots,
-                i,
-                dx,
-                dy,
-                self.snap && !fine,
-                fine,
-                &info.pictures,
-                info.screen,
-                mon_count,
+                ResizePaneStepArgs {
+                    pane: i,
+                    dx,
+                    dy,
+                    snap: self.snap && !fine,
+                    fine,
+                    pictures: &info.pictures,
+                    screen: info.screen,
+                    mon_count,
+                },
             )
         {
             actions.push(StudioAction::Commit(self.slots.clone()));

@@ -668,19 +668,21 @@ fn blit_bgra_cpu_clips_offscreen_dest_without_squashing() {
     // Left half off-screen (`x = -2`, `width = 4`): visible x=0..2 must sample src x=2..4.
     let mut dst = vec![0u8; 4 * 2 * 4];
     cpu::blit_bgra_cpu(
-        &src,
-        4,
-        2,
-        [0.0, 0.0, 1.0, 1.0],
-        0,
         &mut dst,
-        4,
-        2,
-        PaneRect {
-            x: -2,
-            y: 0,
-            width: 4,
-            height: 2,
+        cpu::CpuBlitArgs {
+            src: &src,
+            sw: 4,
+            sh: 2,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            rotation: 0,
+            dw: 4,
+            dh: 2,
+            dest: PaneRect {
+                x: -2,
+                y: 0,
+                width: 4,
+                height: 2,
+            },
         },
     );
     assert_eq!(&dst[0..4], &[2, 0, 0xAA, 0xFF]);
@@ -692,19 +694,21 @@ fn blit_bgra_cpu_clips_offscreen_dest_without_squashing() {
     // Overhanging right edge (`x = 2`, `width = 4`): visible x=2..4 must sample src x=0..2.
     let mut dst_right = vec![0u8; 4 * 2 * 4];
     cpu::blit_bgra_cpu(
-        &src,
-        4,
-        2,
-        [0.0, 0.0, 1.0, 1.0],
-        0,
         &mut dst_right,
-        4,
-        2,
-        PaneRect {
-            x: 2,
-            y: 0,
-            width: 4,
-            height: 2,
+        cpu::CpuBlitArgs {
+            src: &src,
+            sw: 4,
+            sh: 2,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            rotation: 0,
+            dw: 4,
+            dh: 2,
+            dest: PaneRect {
+                x: 2,
+                y: 0,
+                width: 4,
+                height: 2,
+            },
         },
     );
     assert_eq!(&dst_right[0..4], &[0, 0, 0, 0]);
