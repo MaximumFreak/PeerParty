@@ -13,6 +13,7 @@ use std::ffi::{CString, c_char, c_void};
 
 const MAX_CLIENT_MSG_LEN: usize = 16 * 1024 * 1024;
 
+#[cfg(windows)]
 use windows_sys::Win32::System::Com::CoTaskMemAlloc;
 
 use crate::config::HookConfig;
@@ -104,6 +105,7 @@ static CLIENT_GET_PROFILING: DetourSlot<ClientRecvOutPtrFn> = DetourSlot::new();
 
 /// Allocates a NUL-terminated UTF-8/ASCII string via `CoTaskMemAlloc` to match
 /// `RealtimeClient.dll`'s `[MarshalAs(UnmanagedType.LPStr)]` P/Invoke contract.
+#[cfg(windows)]
 fn alloc_com_str(s: &str) -> *mut c_char {
     let bytes = s.as_bytes();
     let len = bytes.len();
@@ -120,6 +122,11 @@ fn alloc_com_str(s: &str) -> *mut c_char {
         *ptr.add(len) = 0;
     }
     ptr as *mut c_char
+}
+
+#[cfg(not(windows))]
+fn alloc_com_str(_s: &str) -> *mut c_char {
+    std::ptr::null_mut()
 }
 
 /// Rewrites `wss://<host>...` to `ws://<host>...` when `<host>` is a Normcore Matcher

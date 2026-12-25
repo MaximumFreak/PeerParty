@@ -12,6 +12,7 @@ use std::sync::{LazyLock, OnceLock};
 use super::auth::AuthState;
 use super::lobby::LobbyState;
 use super::mm::MmState;
+#[cfg(windows)]
 use super::schannel::SchannelState;
 use super::storage::StorageState;
 
@@ -24,6 +25,7 @@ pub struct DemonwareState {
     pub(crate) lobby: LobbyState,
     pub(crate) mm: MmState,
     pub(crate) storage: StorageState,
+    #[cfg(windows)]
     pub(crate) schannel: SchannelState,
 }
 
@@ -38,6 +40,7 @@ impl DemonwareState {
             lobby: LobbyState::new(),
             mm: MmState::new(),
             storage: StorageState::new(),
+            #[cfg(windows)]
             schannel: SchannelState::new(),
         }
     }
@@ -131,16 +134,19 @@ mod tests {
             0x0110_0001_0000_0a02
         ));
 
-        // SChannel handle tracking is isolated per instance.
-        let twin = windows_sys::Win32::Security::Credentials::SecHandle {
-            dwLower: 10,
-            dwUpper: 20,
-        };
-        a.schannel.remember_twin((1, 2), twin);
-        a.schannel.note_context((3, 4));
-        assert!(a.schannel.get_twin((1, 2)).is_some());
-        assert!(a.schannel.is_ours((3, 4)));
-        assert!(b.schannel.get_twin((1, 2)).is_none());
-        assert!(!b.schannel.is_ours((3, 4)));
+        #[cfg(windows)]
+        {
+            // SChannel handle tracking is isolated per instance.
+            let twin = windows_sys::Win32::Security::Credentials::SecHandle {
+                dwLower: 10,
+                dwUpper: 20,
+            };
+            a.schannel.remember_twin((1, 2), twin);
+            a.schannel.note_context((3, 4));
+            assert!(a.schannel.get_twin((1, 2)).is_some());
+            assert!(a.schannel.is_ours((3, 4)));
+            assert!(b.schannel.get_twin((1, 2)).is_none());
+            assert!(!b.schannel.is_ours((3, 4)));
+        }
     }
 }

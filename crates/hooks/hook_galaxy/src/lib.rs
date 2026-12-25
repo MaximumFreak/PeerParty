@@ -10,7 +10,7 @@ pub(crate) use peerparty_hook_rt::{config, log, log_gap, log_throttled, sys, uti
 
 pub(crate) use peerparty_hook_rt::host::{invite, ipc, net, overlay, saves};
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 pub(crate) use peerparty_hook_rt::skip_test as skip;
 
 mod galaxy;

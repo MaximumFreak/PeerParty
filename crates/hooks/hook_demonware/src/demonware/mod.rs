@@ -31,7 +31,12 @@ pub mod auth;
 pub mod crypto;
 pub mod lobby;
 pub mod mm;
+#[cfg(windows)]
 pub mod schannel;
+#[cfg(not(windows))]
+pub mod schannel {
+    //! Non-Windows stub for the Windows SChannel detour module.
+}
 pub mod state;
 pub mod storage;
 pub mod stun;
@@ -80,7 +85,7 @@ pub fn active() -> bool {
 }
 
 /// Marks Demonware redirection as active (test helper).
-#[cfg(any(test, feature = "test-util"))]
+#[cfg(any(all(test, windows), feature = "test-util"))]
 pub fn set_active() {
     state().set_active();
 }

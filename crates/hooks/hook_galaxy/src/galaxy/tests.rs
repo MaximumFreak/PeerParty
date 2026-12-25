@@ -163,6 +163,7 @@ fn every_method_peerparty_answers_is_in_the_newest_sdk() {
     }
 }
 
+#[cfg(windows)]
 #[test]
 fn new_interfaces_match_galaxy_1_152_11() {
     // Slot counts in Galaxy 1.152.11's own vtables: PPTEST_GALAXY_DLL names a copy of a
@@ -263,6 +264,7 @@ fn comparisons_follow_galaxys_enum() {
     assert!(!compare(Greater, 5));
 }
 
+#[cfg(windows)]
 #[test]
 fn finds_galaxys_own_vtables_through_rtti() {
     use std::os::windows::ffi::OsStrExt;
