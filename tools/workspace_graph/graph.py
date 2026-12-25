@@ -248,8 +248,21 @@ def load_workspace(root: pathlib.Path = ROOT_DEFAULT, *, force_fallback: bool = 
     )
 
 
+def _is_test_only_source(path: pathlib.Path) -> bool:
+    """Return True for verified `#[cfg(test)]`-only source filenames.
+
+    Only matches `tests.rs` and `*_tests.rs` so non-test-only helpers like
+    `tests_support.rs` (`#[cfg(any(test, feature = "test-util"))]`) remain hashed.
+    """
+    return path.suffix == ".rs" and (path.stem == "tests" or path.stem.endswith("_tests"))
+
+
 def hook_hash_files(graph: WorkspaceGraph) -> list[str]:
-    """Return sorted POSIX-relative paths of all inputs feeding `peerparty_hook`."""
+    """Return sorted POSIX-relative paths of all inputs feeding `peerparty_hook`.
+
+    Skips verified `#[cfg(test)]`-only `tests.rs` and `*_tests.rs` files under
+    `src/` so editing unit tests does not invalidate the cached hook DLL build.
+    """
     root = graph.root
     rel_paths: set[str] = set()
 
@@ -262,7 +275,7 @@ def hook_hash_files(graph: WorkspaceGraph) -> list[str]:
         src = mdir / "src"
         if src.is_dir():
             for p in src.rglob("*"):
-                if p.is_file():
+                if p.is_file() and not _is_test_only_source(p):
                     rel_paths.add(p.relative_to(root).as_posix())
 
     vendor = root / "vendor"
