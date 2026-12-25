@@ -614,18 +614,26 @@ static DETOURS: EosDetours = EosDetours::new();
 /// the answer there is "carry on" (EOS_NoChange), in every mode. Returns the hooked
 /// function, for the call logging to leave alone.
 pub fn answer_restart_check(exports: &[Export]) -> Option<usize> {
-    let e = exports
-        .iter()
-        .find(|e| e.name == "EOS_Platform_CheckForLauncherAndRestart")?;
-    // SAFETY: Export address resolves to `EOS_Platform_CheckForLauncherAndRestart` in the EOS DLL.
-    let target: RestartCheckFn = unsafe { std::mem::transmute(e.addr) };
-    arm(
-        &DETOURS.restart_check,
-        target,
-        detour_restart_check,
-        "EOS_Platform_CheckForLauncherAndRestart",
-    )
-    .then_some(e.addr as usize)
+    #[cfg(not(windows))]
+    {
+        let _ = exports;
+        None
+    }
+    #[cfg(windows)]
+    {
+        let e = exports
+            .iter()
+            .find(|e| e.name == "EOS_Platform_CheckForLauncherAndRestart")?;
+        // SAFETY: Export address resolves to `EOS_Platform_CheckForLauncherAndRestart` in the EOS DLL.
+        let target: RestartCheckFn = unsafe { std::mem::transmute(e.addr) };
+        arm(
+            &DETOURS.restart_check,
+            target,
+            detour_restart_check,
+            "EOS_Platform_CheckForLauncherAndRestart",
+        )
+        .then_some(e.addr as usize)
+    }
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -635,6 +643,7 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+#[cfg(windows)]
 fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
 where
     T: retour::Function + Copy + Send + Sync + 'static,
@@ -647,7 +656,11 @@ where
 pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usize> {
     crate::swap::register(base, module_name, resolve);
     net::subscribe(Front::Eos);
+    #[cfg(not(windows))]
+    let skip = HashSet::new();
+    #[cfg(windows)]
     let mut skip = HashSet::new();
+    #[cfg(windows)]
     if let Some(e) = exports.iter().find(|e| e.name == "EOS_Platform_Create") {
         // SAFETY: Export address resolves to `EOS_Platform_Create` in the EOS DLL.
         let target: PlatformCreateFn = unsafe { std::mem::transmute(e.addr) };
@@ -660,6 +673,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
             skip.insert(e.addr as usize);
         }
     }
+    #[cfg(windows)]
     if let Some(e) = exports.iter().find(|e| e.name == "EOS_Platform_Tick") {
         // SAFETY: Export address resolves to `EOS_Platform_Tick` in the EOS DLL.
         let target: PlatformTickFn = unsafe { std::mem::transmute(e.addr) };

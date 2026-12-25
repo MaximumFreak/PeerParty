@@ -323,6 +323,7 @@ pub fn noted(name: &str, handler: usize) -> usize {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn noted_thunks_reach_the_handler_with_the_arguments() {
         let h = handler(Class::Copy(3), 4).unwrap();

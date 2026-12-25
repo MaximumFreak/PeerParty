@@ -12,6 +12,8 @@ peerparty_core = { path = "../../core/core" }
 peerparty_hook_rt = { path = "../hook_rt" }
 # Intentional Tier 2b dependency: EOS RTC directly drives the shared voice engine.
 peerparty_hook_voice = { path = "../hook_voice" }
+
+[target.'cfg(windows)'.dependencies]
 retour = { workspace = true }
 
 [dev-dependencies]

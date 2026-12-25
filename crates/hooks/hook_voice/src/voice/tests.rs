@@ -404,6 +404,7 @@ fn frames_play_in_stereo() {
 /// The speakers open on the chosen device and move when the choice does; silence
 /// plays (nothing to check on a PC with fewer than two speakers, or with
 /// `PEERPARTY_VOICE=0`).
+#[cfg(windows)]
 #[test]
 fn the_speakers_open_on_the_chosen_device_and_follow_the_choice() {
     let s = snapshot();
@@ -444,6 +445,7 @@ fn the_speakers_open_on_the_chosen_device_and_follow_the_choice() {
 
 /// Every endpoint Windows lists has its waveIn / waveOut number, so a chosen device
 /// opens (nothing to check on a PC without sound devices).
+#[cfg(windows)]
 #[test]
 fn endpoints_map_to_wave_devices() {
     let s = snapshot();

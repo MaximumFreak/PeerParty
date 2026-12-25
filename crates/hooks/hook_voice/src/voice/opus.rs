@@ -254,6 +254,7 @@ pub fn resample(f: &Frame, rate: u32) -> Vec<i16> {
 }
 
 /// The microphone's frame, sent to every room PeerParty does the devices for.
+#[cfg(windows)]
 pub(super) fn from_microphone(samples: &[i16]) {
     let Some(lan) = crate::net::lan() else { return };
     let rooms: Vec<String> = crate::sys::lock(&S)
@@ -274,10 +275,12 @@ pub(super) fn from_microphone(samples: &[i16]) {
 
 /// Whether a 20 ms frame carries voice: its level against a fixed floor, held open for
 /// 300 ms so words aren't clipped.
+#[cfg(any(windows, test))]
 pub(super) struct Gate {
     pub(super) hold: u32,
 }
 
+#[cfg(any(windows, test))]
 impl Gate {
     pub(super) fn open(&mut self, samples: &[i16]) -> bool {
         let n = samples.len().max(1) as f64;

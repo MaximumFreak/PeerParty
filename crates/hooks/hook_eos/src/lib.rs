@@ -11,6 +11,13 @@ pub(crate) use peerparty_hook_voice as voice;
 
 pub(crate) use peerparty_hook_rt::host::{hub, invite, ipc, net, overlay, saves, swap, watch};
 
+#[cfg_attr(
+    not(windows),
+    expect(
+        dead_code,
+        reason = "EOS detour entry points and dispatch graph are armed only on Windows"
+    )
+)]
 mod eos;
 
 pub use eos::{
