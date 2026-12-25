@@ -52,7 +52,9 @@ fn main() -> ExitCode {
     // put this exe in place (update.rs); `--moved`: by the window that moved
     // PeerParty's files (portable.rs).
     let args: Vec<OsString> = env::args_os().skip(1).collect();
-    if let Some(code) = backend::handle_startup_handoff(&args) {
+    // SAFETY: Called early in `main` before spawning any background threads or child
+    // processes, satisfying `handle_startup_handoff`'s single-threaded precondition.
+    if let Some(code) = unsafe { backend::handle_startup_handoff(&args) } {
         return code;
     }
     let restarted = |flag: &str| args.len() == 1 && args[0] == flag;

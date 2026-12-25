@@ -141,10 +141,7 @@ pub fn user_sid() -> Option<String> {
     }
 }
 
-/// A COM class or interface id, laid out as Windows' `GUID`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
+pub use peerparty_base::com::Guid;
 
 /// Calls `IUnknown::Release` (vtable slot 2) on a non-null raw COM object pointer.
 ///

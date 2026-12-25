@@ -56,20 +56,7 @@ impl ComObject {
     }
 }
 
-/// A GUID, laid out as Windows' (Data1, Data2, Data3, Data4).
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
-
-impl Guid {
-    /// Returns whether two GUIDs are equal.
-    pub fn same(&self, o: &Guid) -> bool {
-        self == o
-    }
-}
-
-/// Standard COM `IUnknown` interface ID (`00000000-0000-0000-C000-000000000046`).
-pub const IID_UNKNOWN: Guid = Guid(0, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+pub use peerparty_core::com::{Guid, IID_UNKNOWN};
 
 /// Calls slot `$slot` of a COM object's vtable (stdcall on x86, the one convention on
 /// x64): `vcall!(obj, 2, fn() -> u32)` is `IUnknown::Release`.
@@ -86,9 +73,10 @@ macro_rules! vcall {
     ($obj:expr, $slot:expr, fn($($t:ty),* $(,)?) -> $r:ty $(, $a:expr)* $(,)?) => {{
         let obj = $obj;
         let slot: usize = $slot;
+        let obj_ptr = std::ptr::with_exposed_provenance::<*const usize>(obj);
         // SAFETY: Caller guarantees `obj` is a valid COM object whose vtable slot `slot`
         // matches the supplied `extern "system"` signature.
-        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*(*(obj as *const *const usize)).add(slot)) };
+        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*(*obj_ptr).add(slot)) };
         // SAFETY: Invokes the COM vtable slot validated above with caller-supplied arguments.
         unsafe { f(obj $(, $a)*) }
     }};
@@ -231,7 +219,7 @@ fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
             return None;
         }
         // SAFETY: `readable` verified all pointer bytes are committed, non-guard, and readable.
-        Some(unsafe { (addr as *const usize).read_unaligned() })
+        Some(unsafe { std::ptr::with_exposed_provenance::<usize>(addr).read_unaligned() })
     }
 
     fn read_vtable_slot(obj: usize, slot_idx: usize) -> Option<usize> {
@@ -260,7 +248,9 @@ fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
             break;
         }
         // SAFETY: `readable_end` verified `len` bytes from `cur_fn` lie in a committed readable region.
-        let code = unsafe { std::slice::from_raw_parts(cur_fn as *const u8, len) };
+        let code = unsafe {
+            std::slice::from_raw_parts(std::ptr::with_exposed_provenance::<u8>(cur_fn), len)
+        };
         let Some(thunk) = parse_com_forwarding_thunk(code) else {
             break;
         };
@@ -290,10 +280,9 @@ fn resolve_hook_target_raw(obj: usize, slot_idx: usize) -> (usize, usize) {
     if obj == 0 {
         return (0, 0);
     }
+    let obj_ptr = std::ptr::with_exposed_provenance::<*const usize>(obj);
     // SAFETY: Caller supplies a valid COM object pointer `obj` with a vtable of length > `slot_idx`.
-    (obj, unsafe {
-        *(*(obj as *const *const usize)).add(slot_idx)
-    })
+    (obj, unsafe { *(*obj_ptr).add(slot_idx) })
 }
 
 /// Resolves the `(effective_obj, target_fn)` pair to **hook** at `slot_idx` of `obj`'s

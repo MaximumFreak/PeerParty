@@ -25,6 +25,30 @@ pub mod dxgi;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
 
+impl Guid {
+    /// Returns whether two GUIDs are equal.
+    #[inline]
+    pub fn same(&self, o: &Guid) -> bool {
+        self == o
+    }
+
+    /// Returns the little-endian 16-byte Windows `GUID` representation.
+    #[inline]
+    pub const fn to_bytes(self) -> [u8; 16] {
+        let a = self.0.to_le_bytes();
+        let b = self.1.to_le_bytes();
+        let c = self.2.to_le_bytes();
+        let d = self.3;
+        [
+            a[0], a[1], a[2], a[3], b[0], b[1], c[0], c[1], d[0], d[1], d[2], d[3], d[4], d[5],
+            d[6], d[7],
+        ]
+    }
+}
+
+/// Standard COM `IUnknown` interface ID (`00000000-0000-0000-C000-000000000046`).
+pub const IID_UNKNOWN: Guid = Guid(0, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+
 /// Marker trait for a COM interface whose vtable starts with `IUnknown`
 /// (`QueryInterface` = slot 0, `AddRef` = slot 1, `Release` = slot 2).
 ///
@@ -48,7 +72,7 @@ pub struct IUnknown;
 unsafe impl ComInterface for IUnknown {}
 // SAFETY: Matches the documented Windows COM IID for `IUnknown`.
 unsafe impl ComIid for IUnknown {
-    const IID: Guid = Guid(0, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+    const IID: Guid = IID_UNKNOWN;
 }
 
 /// Owning RAII smart pointer to a COM interface (`IUnknown`-derived).
@@ -94,7 +118,7 @@ impl<T: ComInterface> ComPtr<T> {
     /// reference count the caller is transferring to this `ComPtr`.
     #[inline]
     pub unsafe fn from_raw(ptr: usize) -> Option<Self> {
-        NonNull::new(ptr as *mut c_void).map(|ptr| Self {
+        NonNull::new(std::ptr::with_exposed_provenance_mut::<c_void>(ptr)).map(|ptr| Self {
             ptr,
             _marker: PhantomData,
         })
@@ -117,14 +141,14 @@ impl<T: ComInterface> ComPtr<T> {
     /// Returns the raw COM interface pointer as `usize` without transferring ownership.
     #[inline]
     pub fn as_raw(&self) -> usize {
-        self.ptr.as_ptr() as usize
+        self.ptr.as_ptr().expose_provenance()
     }
 
     /// Consumes this `ComPtr` and returns the raw pointer without calling `Release`.
     #[inline]
     pub fn into_raw(self) -> usize {
         let this = ManuallyDrop::new(self);
-        this.ptr.as_ptr() as usize
+        this.ptr.as_ptr().expose_provenance()
     }
 
     /// Reads the `slot`-th function pointer from this COM object's vtable.
@@ -132,7 +156,7 @@ impl<T: ComInterface> ComPtr<T> {
     /// # Safety
     /// `slot` must be a valid index into the COM interface's vtable for `T`.
     #[inline]
-    pub(self) unsafe fn vtable_slot(&self, slot: usize) -> usize {
+    unsafe fn vtable_slot(&self, slot: usize) -> usize {
         let obj = self.ptr.as_ptr() as *const *const usize;
         // SAFETY: `self.ptr` points to a valid COM object whose first word is its vtable
         // pointer, and the caller guarantees `slot` is in bounds for `T`'s vtable.

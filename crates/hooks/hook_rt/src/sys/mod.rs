@@ -17,6 +17,8 @@ pub mod com;
 pub mod detour;
 pub mod ffi;
 pub mod hook;
+#[cfg(target_os = "linux")]
+pub(crate) mod linux_mem;
 pub mod lock_order;
 pub mod pe;
 pub mod read;
