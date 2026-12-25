@@ -232,7 +232,7 @@ impl Inner {
             return "another player".into();
         }
         match self.trust(conn) {
-            Trust::Lan => crate::redact::lan(conn.addr),
+            Trust::Lan => crate::redact::RedactedLanAddr::new(conn.addr).to_string(),
             t => describe(t).into(),
         }
     }

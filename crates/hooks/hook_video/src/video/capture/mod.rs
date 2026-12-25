@@ -93,6 +93,25 @@ pub fn configure(on: bool, ring: Option<&str>, event: Option<&str>) {
     configure_as(on, ring, event, None, false);
 }
 
+/// Installs a new ring link (or `None` to disable), resetting pacing, frame-time
+/// stats, and reported surfaces. Returns `(was_enabled, new_epoch)`.
+fn apply_link(link: Option<Arc<state::Link>>, pixels: bool) -> (bool, u64) {
+    let ok = link.is_some();
+    STATE.atomics.pixels.store(pixels, Ordering::Release);
+    crate::sys::lock(&STATE.link).replace(link);
+    pace::PACE.reset();
+    // A new setup gets new sets: none of the old ones is drawn or reported again.
+    STATE.atomics.current.store(0, Ordering::Release);
+    STATE.atomics.current_at.store(0, Ordering::Release);
+    crate::sys::lock(&STATE.reported).clear();
+    let epoch = STATE.atomics.epoch.fetch_add(1, Ordering::AcqRel) + 1;
+    let was = STATE.atomics.enabled.swap(ok, Ordering::AcqRel);
+    if !ok {
+        cloak::sync_cloak(0);
+    }
+    (was, epoch)
+}
+
 /// The session's `HostMsg::Capture`.
 pub fn configure_as(
     on: bool,
@@ -108,7 +127,7 @@ pub fn configure_as(
         None
     };
     let ok = link.is_some();
-    let (was, epoch) = STATE.apply_link(link, on && pixels);
+    let (was, epoch) = apply_link(link, on && pixels);
     if was && ok {
         log!(
             "video: the session set up the frames again (setup {epoch}): new textures are made and reported at the next frame"
@@ -128,9 +147,13 @@ pub fn configure_as(
 }
 
 /// Resets all session-scoped capture, pacing, and DWM-cloak state for test isolation.
+/// Monotonic `generation` and `epoch` counters are preserved (with `epoch` incremented)
+/// so in-flight capture objects detect the reset.
 #[cfg(test)]
 pub(crate) fn reset() {
-    STATE.reset();
+    apply_link(None, false);
+    cloak::CLOAK.reset();
+    super::reset_higher_layer();
 }
 
 /// What a set of frames is: its size, `DXGI_FORMAT` and colour space.

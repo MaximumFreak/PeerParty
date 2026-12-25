@@ -826,7 +826,11 @@ pub unsafe fn rewrite_inbound_addr(s: usize, sa: *mut u8, salen: *mut i32) {
                     let shown_label = if fwd::is_vlan_ip(shown_ip) || shown_ip.is_loopback() {
                         format!("{shown_ip}:{}", src.port())
                     } else {
-                        redact::lan(SocketAddr::V4(SocketAddrV4::new(shown_ip, src.port())))
+                        redact::RedactedLanAddr::new(SocketAddr::V4(SocketAddrV4::new(
+                            shown_ip,
+                            src.port(),
+                        )))
+                        .to_string()
                     };
                     log!(
                         "vlan: inbound rewrite on slot {} from peer slot {peer_slot} ({src} -> {shown_label})",

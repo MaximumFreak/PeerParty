@@ -751,7 +751,7 @@ fn dial(
             if lan && !cfg_c.lan() {
                 sink_c.log(&format!(
                     "lan dial {} dropped: LAN discovery was turned off",
-                    crate::redact::lan(addr)
+                    crate::redact::RedactedLanAddr::new(addr)
                 ));
                 return;
             }
@@ -769,14 +769,14 @@ fn dial(
             if let Err(e) = result {
                 sink_c.log(&format!(
                     "lan dial {} failed: {e}",
-                    crate::redact::lan(addr)
+                    crate::redact::RedactedLanAddr::new(addr)
                 ));
             }
         })
     {
         sink.log(&format!(
             "lan dial {} spawn failed: {e}",
-            crate::redact::lan(addr)
+            crate::redact::RedactedLanAddr::new(addr)
         ));
     }
 }

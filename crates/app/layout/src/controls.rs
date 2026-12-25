@@ -46,6 +46,36 @@ pub(super) fn pad_hint_pair(ui: &mut egui::Ui, a: Glyph, b: Glyph, label: &str, 
     });
 }
 
+/// Visual and interaction options for [`pill_button_ex`].
+#[derive(Clone, Copy)]
+pub(super) struct PillButton<'a> {
+    pub(super) icon: Option<Icon>,
+    pub(super) label: &'a str,
+    pub(super) active: bool,
+    pub(super) primary: bool,
+    pub(super) warn: bool,
+    pub(super) pad_focused: bool,
+    pub(super) glyph: Option<Glyph>,
+    pub(super) style: pad::Style,
+    pub(super) tip: Option<&'a str>,
+}
+
+impl<'a> PillButton<'a> {
+    pub(super) const fn new(label: &'a str, style: pad::Style) -> Self {
+        Self {
+            icon: None,
+            label,
+            active: false,
+            primary: false,
+            warn: false,
+            pad_focused: false,
+            glyph: None,
+            style,
+            tip: None,
+        }
+    }
+}
+
 pub(super) fn pill_button(
     ui: &mut egui::Ui,
     label: &str,
@@ -55,81 +85,30 @@ pub(super) fn pill_button(
     style: pad::Style,
     tip: Option<&str>,
 ) -> bool {
-    pill_button_inner(
-        ui, None, label, active, primary, false, false, glyph, style, tip,
+    pill_button_ex(
+        ui,
+        PillButton {
+            active,
+            primary,
+            glyph,
+            tip,
+            ..PillButton::new(label, style)
+        },
     )
 }
 
-#[expect(clippy::too_many_arguments, reason = "egui pill button helper")]
-pub(super) fn pill_button_icon(
-    ui: &mut egui::Ui,
-    icon: Icon,
-    label: &str,
-    active: bool,
-    primary: bool,
-    glyph: Option<Glyph>,
-    style: pad::Style,
-    tip: Option<&str>,
-) -> bool {
-    pill_button_inner(
-        ui,
-        Some(icon),
+pub(super) fn pill_button_ex(ui: &mut egui::Ui, btn: PillButton<'_>) -> bool {
+    let PillButton {
+        icon,
         label,
         active,
         primary,
-        false,
-        false,
+        warn,
+        pad_focused,
         glyph,
         style,
         tip,
-    )
-}
-
-#[expect(clippy::too_many_arguments, reason = "egui pill button helper")]
-pub(super) fn pill_button_focused(
-    ui: &mut egui::Ui,
-    label: &str,
-    active: bool,
-    primary: bool,
-    focused: bool,
-    glyph: Option<Glyph>,
-    style: pad::Style,
-    tip: Option<&str>,
-) -> bool {
-    pill_button_inner(
-        ui, None, label, active, primary, false, focused, glyph, style, tip,
-    )
-}
-
-#[expect(clippy::too_many_arguments, reason = "egui pill button helper")]
-pub(super) fn pill_button_warn(
-    ui: &mut egui::Ui,
-    label: &str,
-    active: bool,
-    warn: bool,
-    focused: bool,
-    glyph: Option<Glyph>,
-    style: pad::Style,
-    tip: Option<&str>,
-) -> bool {
-    pill_button_inner(
-        ui, None, label, active, false, warn, focused, glyph, style, tip,
-    )
-}
-
-#[expect(clippy::too_many_arguments, reason = "egui pill button helper")]
-pub(super) fn pill_button_inner(
-    ui: &mut egui::Ui,
-    icon: Option<Icon>,
-    label: &str,
-    active: bool,
-    primary: bool,
-    warn: bool,
-    pad_focused: bool,
-    glyph: Option<Glyph>,
-    style: pad::Style,
-    tip: Option<&str>,
-) -> bool {
+    } = btn;
     let base_fill = if primary {
         ACCENT
     } else if active {

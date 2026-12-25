@@ -367,7 +367,7 @@ pub(super) fn handle_datagram_into<'a>(
                 match from {
                     Some(from) => sink.log(&format!(
                         "lan udp to {peer} works ({})",
-                        crate::redact::lan(from)
+                        crate::redact::RedactedLanAddr::new(from)
                     )),
                     None => sink.log(&format!("lan udp to {peer} works (tunnel)")),
                 }
@@ -466,8 +466,8 @@ fn process_udp_datagram<'a>(
         if *foreign <= 3 || foreign.is_power_of_two() {
             sink.log(&format!(
                 "lan ignored a datagram for {peer} from {} (connected from {}; {foreign} so far)",
-                crate::redact::lan(from),
-                crate::redact::lan(conn.addr)
+                crate::redact::RedactedLanAddr::new(from),
+                crate::redact::RedactedLanAddr::new(conn.addr)
             ));
         }
         return;

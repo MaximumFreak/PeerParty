@@ -223,7 +223,7 @@ pub(super) fn handshake(
     if !proved {
         sink.log(&format!(
             "lan: a connection from {} said it was {id} and couldn't prove it: dropped",
-            crate::redact::lan(addr)
+            crate::redact::RedactedLanAddr::new(addr)
         ));
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,

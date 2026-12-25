@@ -11,6 +11,19 @@ use peerparty_rt::t;
 use peerparty_ui_kit::theme::{self, ACCENT, ACCENT_HI, BG, CARD_HI, GOOD, TEXT, TEXT2, TEXT3};
 use peerparty_ui_kit::widgets;
 
+struct BackdropArgs<'a> {
+    screen: Vec2,
+    stage_rect: Rect,
+    ease: f32,
+    backdrop: Color32,
+    studio_info: &'a StudioInfo,
+    view: &'a ShellSessionView,
+    perf: &'a PerfSnapshot,
+    cursor: Pos2,
+    pressed_now: bool,
+    released_now: bool,
+}
+
 struct StageBackdropCtx<'a> {
     sr: Rect,
     ease: f32,
@@ -56,16 +69,18 @@ impl ShellUi {
         // inside `stage_rect` remain 100% crisp, un-dimmed, and native HDR/SDR.
         let clicked_mon_pill = self.draw_stage_backdrop(
             ui,
-            screen,
-            stage_rect,
-            ease,
-            backdrop,
-            studio_info,
-            view,
-            perf,
-            cursor,
-            pressed_now,
-            released_now,
+            BackdropArgs {
+                screen,
+                stage_rect,
+                ease,
+                backdrop,
+                studio_info,
+                view,
+                perf,
+                cursor,
+                pressed_now,
+                released_now,
+            },
             ask_close_shell,
         );
 
@@ -148,22 +163,24 @@ impl ShellUi {
         self.draw_toast(ui.ctx(), screen, ease);
     }
 
-    #[expect(clippy::too_many_arguments, reason = "egui stage backdrop painter")]
     fn draw_stage_backdrop(
         &mut self,
         ui: &mut egui::Ui,
-        screen: Vec2,
-        stage_rect: Rect,
-        ease: f32,
-        backdrop: Color32,
-        studio_info: &StudioInfo,
-        view: &ShellSessionView,
-        perf: &PerfSnapshot,
-        cursor: Pos2,
-        pressed_now: bool,
-        released_now: bool,
+        args: BackdropArgs<'_>,
         ask_close_shell: &mut bool,
     ) -> bool {
+        let BackdropArgs {
+            screen,
+            stage_rect,
+            ease,
+            backdrop,
+            studio_info,
+            view,
+            perf,
+            cursor,
+            pressed_now,
+            released_now,
+        } = args;
         let bg_painter = ui.ctx().layer_painter(egui::LayerId::background());
         if self.tab == ShellTab::Library {
             bg_painter.rect_filled(Rect::from_min_size(Pos2::ZERO, screen), 0.0, backdrop);
