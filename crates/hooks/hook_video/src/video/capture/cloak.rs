@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use windows_sys::Win32::Foundation::HWND;
 
-use super::{compositor_live, wide};
+use super::link::compositor_live;
+use super::state::wide;
 use crate::log;
 
 /// Lock-free DWM-cloaking state for the in-process game pane window.

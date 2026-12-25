@@ -43,221 +43,37 @@
 //! sized to its frames (video/fullscreen.rs) so the mouse is right, and is learned for the
 //! next run.
 
-use peerparty_core::sync::traced;
-use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, OnceLock};
-use std::time::{Duration, Instant};
+use std::sync::atomic::Ordering;
+use std::time::Instant;
 
 use crate::log;
 
 mod guess;
 mod scan;
+mod state;
 
 use guess::{confirm_guesses, games_own_key};
 pub(crate) use guess::{display_h, display_w, guess_reg_side, guessed_for};
 #[cfg(test)]
 pub(crate) use guess::{display_mode, guess_rules, settings_named};
 
-pub(crate) use scan::{Rule, restore_bytes, view_bytes};
 #[cfg(test)]
 pub(crate) use scan::{apply, find_rules, pair_of, restore};
 use scan::{as_text, excluded, plausible_h, plausible_w};
 #[cfg(not(test))]
 use scan::{find_rules, pair_of};
+pub(crate) use scan::{restore_bytes, view_bytes};
+
+#[cfg(test)]
+use state::parse_cache;
+use state::{
+    LEARN_FOR, LOOK_AFTER, MAX_FILE_BYTES, MAX_FILES, MAX_REG, MAX_RULES, STATE, key_path, learned,
+    not_the_games, remember,
+};
+pub(crate) use state::{Rule, TEXT_EXTS, file_id, text_like};
 
 #[cfg(test)]
 mod tests;
-
-/// How long after the copy starts its reads are noted, and its frames looked for.
-const LEARN_FOR: Duration = Duration::from_secs(180);
-/// Files and registry values noted at most.
-const MAX_FILES: usize = 64;
-const MAX_REG: usize = 128;
-/// A settings file is small: larger ones aren't looked in.
-const MAX_FILE_BYTES: u64 = 256 * 1024;
-/// More places matching the frames than this in one file (or the registry): not telling.
-const MAX_RULES: usize = 3;
-/// A width and its height are this many lines apart at most.
-const NEAR_LINES: usize = 40;
-/// How long after a new frame size the noted files are looked in: a game may read its
-/// settings just after making its window.
-const LOOK_AFTER: Duration = Duration::from_secs(3);
-
-// --- What was learned, per game ---
-
-#[derive(Default)]
-struct Learned {
-    /// (file id, rule).
-    files: Vec<(String, Rule)>,
-    /// (key id, width value name, height value name), lowercase.
-    regs: Vec<(String, String, String)>,
-    /// Runs a file's guess (`guess`) was tried in, and the files whose guess was
-    /// confirmed, by file id.
-    tried: HashMap<String, u32>,
-    confirmed: HashSet<String>,
-}
-
-fn init_guesses() -> traced::Mutex<HashMap<String, Vec<Rule>>> {
-    traced::Mutex::new("saves.screen_learn.guesses", HashMap::new())
-}
-
-/// Process-global learned screen-resolution watching, caching, and on-sight guessing state.
-///
-/// # Lock ordering
-/// Lock-free atomics (`any_files`, `any_regs`, `files_full`, `guess_full`, `any_guesses`,
-/// `confirmed`) fast-path hot file/registry hooks without taking locks. All mutexes
-/// (`learned`, `files`, `regs`, `sizes`, `guessed_regs`, `guesses`) are leaf locks and are
-/// never nested with each other; `start`, `skip`, and `nt_query_key` are one-time
-/// `OnceLock` caches. Never hold any lock while performing file I/O or spawning threads.
-struct ScreenLearnState {
-    learned: OnceLock<traced::Mutex<Learned>>,
-    any_files: AtomicBool,
-    any_regs: AtomicBool,
-    start: OnceLock<Instant>,
-    files: traced::Mutex<Vec<String>>,
-    files_full: AtomicBool,
-    regs: traced::Mutex<Vec<(String, String, u32)>>,
-    sizes: traced::Mutex<Vec<(u32, u32)>>,
-    skip: OnceLock<Vec<String>>,
-    nt_query_key: OnceLock<usize>,
-    /// Registry values recognised (key id, name), lowercase: their writes are skipped.
-    guessed_regs: traced::Mutex<Vec<(String, String)>>,
-    /// Files looked in this run, by id, and what was recognised (empty: nothing).
-    guesses: LazyLock<traced::Mutex<HashMap<String, Vec<Rule>>>>,
-    guess_full: AtomicBool,
-    any_guesses: AtomicBool,
-    confirmed: AtomicBool,
-}
-
-impl ScreenLearnState {
-    const fn new() -> Self {
-        Self {
-            learned: OnceLock::new(),
-            any_files: AtomicBool::new(false),
-            any_regs: AtomicBool::new(false),
-            start: OnceLock::new(),
-            files: traced::Mutex::new("saves.screen_learn.files", Vec::new()),
-            files_full: AtomicBool::new(false),
-            regs: traced::Mutex::new("saves.screen_learn.regs", Vec::new()),
-            sizes: traced::Mutex::new("saves.screen_learn.sizes", Vec::new()),
-            skip: OnceLock::new(),
-            nt_query_key: OnceLock::new(),
-            guessed_regs: traced::Mutex::new("saves.screen_learn.guessed_regs", Vec::new()),
-            guesses: LazyLock::new(init_guesses),
-            guess_full: AtomicBool::new(false),
-            any_guesses: AtomicBool::new(false),
-            confirmed: AtomicBool::new(false),
-        }
-    }
-}
-
-static STATE: ScreenLearnState = ScreenLearnState::new();
-
-/// A file's id: its last three path parts, lowercase, the same for every player's copy
-/// of it (vfs.rs) and the real one.
-pub(crate) fn file_id(path: &str) -> String {
-    let parts: Vec<&str> = path
-        .rsplit(['\\', '/'])
-        .filter(|p| !p.is_empty())
-        .take(3)
-        .collect();
-    parts
-        .iter()
-        .rev()
-        .map(|p| p.to_ascii_lowercase())
-        .collect::<Vec<_>>()
-        .join("\\")
-}
-
-fn cache_path() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let mut hash: u32 = 0x811c_9dc5;
-    for b in exe.to_string_lossy().to_lowercase().bytes() {
-        hash ^= u32::from(b);
-        hash = hash.wrapping_mul(0x0100_0193);
-    }
-    let game = crate::util::local_store::component(&crate::util::local_store::game_name()?);
-    Some(
-        crate::util::local_store::peerparty_dir()?
-            .join("screen-learned")
-            .join(format!("{game}-{hash:08x}.txt")),
-    )
-}
-
-/// Pure helper: the learned places in a cache file's text.
-fn parse_cache(text: &str) -> Learned {
-    let mut l = Learned::default();
-    for line in text.lines() {
-        let f: Vec<&str> = line.split('\t').collect();
-        match f.as_slice() {
-            ["file", id, "pair", a, b] => {
-                let r = Rule::Pair((*a).to_owned(), (*b).to_owned());
-                if !l.files.iter().any(|(i, x)| i == id && *x == r) {
-                    l.files.push(((*id).to_owned(), r));
-                }
-            }
-            ["file", id, "joined", k] => {
-                let r = Rule::Joined((*k).to_owned());
-                if !l.files.iter().any(|(i, x)| i == id && *x == r) {
-                    l.files.push(((*id).to_owned(), r));
-                }
-            }
-            ["tried", id] => *l.tried.entry((*id).to_owned()).or_default() += 1,
-            ["confirmed", id] => {
-                l.confirmed.insert((*id).to_owned());
-            }
-            ["reg", id, a, b] => {
-                let r = ((*id).to_owned(), (*a).to_owned(), (*b).to_owned());
-                if !l.regs.contains(&r) {
-                    l.regs.push(r);
-                }
-            }
-            _ => {}
-        }
-    }
-    l
-}
-
-fn learned() -> &'static traced::Mutex<Learned> {
-    STATE.learned.get_or_init(|| {
-        // Our own read: not routed to a player's folder or a view.
-        let l = {
-            let _busy = super::Busy::enter();
-            cache_path()
-                .and_then(|p| std::fs::read_to_string(p).ok())
-                .map(|t| parse_cache(&t))
-                .unwrap_or_default()
-        };
-        STATE
-            .any_files
-            .store(!l.files.is_empty(), Ordering::Relaxed);
-        STATE.any_regs.store(!l.regs.is_empty(), Ordering::Relaxed);
-        if !l.files.is_empty() || !l.regs.is_empty() {
-            log!(
-                "screen: {} learned place(s) of this game's resolution: read as its pane's",
-                l.files.len() + l.regs.len()
-            );
-        }
-        traced::Mutex::new("saves.screen_learn.learned", l)
-    })
-}
-
-fn remember(line: &str) {
-    use std::io::Write;
-    let Some(p) = cache_path() else { return };
-    if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&p)
-    {
-        let _ = writeln!(f, "{line}");
-    }
-}
 
 /// The learned places of the file at `path` (none: read as it is).
 pub(crate) fn rules_for(path: &str) -> Vec<Rule> {
@@ -298,58 +114,6 @@ pub(crate) fn guess_active() -> bool {
 
 fn learning() -> bool {
     STATE.start.get_or_init(Instant::now).elapsed() <= LEARN_FOR
-}
-
-pub(super) const TEXT_EXTS: &[&str] = &[
-    "ini",
-    "cfg",
-    "conf",
-    "config",
-    "txt",
-    "json",
-    "xml",
-    "yaml",
-    "yml",
-    "toml",
-    "properties",
-    "prefs",
-    "settings",
-    "set",
-    "opt",
-    "options",
-    "lua",
-    "vdf",
-    "dat2",
-];
-
-/// Pure helper: whether `path` may be a settings file worth noting.
-pub(crate) fn text_like(path: &str) -> bool {
-    let p = path.strip_prefix(r"\\?\").unwrap_or(path);
-    let b = p.as_bytes();
-    if b.len() < 4 || !b[0].is_ascii_alphabetic() || b[1] != b':' || !matches!(b[2], b'\\' | b'/') {
-        return false;
-    }
-    let name = p.rsplit(['\\', '/']).next().unwrap_or("");
-    match name.rsplit_once('.') {
-        Some((_, ext)) => TEXT_EXTS.iter().any(|e| e.eq_ignore_ascii_case(ext)),
-        None => !name.is_empty(),
-    }
-}
-
-/// Folders whose files aren't the game's settings: Windows', and PeerParty's own copies.
-fn not_the_games(lower: &str) -> bool {
-    let skip = STATE.skip.get_or_init(|| {
-        let mut v = Vec::new();
-        if let Some(r) = std::env::var_os("SystemRoot") {
-            v.push(format!("{}\\", r.to_string_lossy().to_lowercase()));
-        }
-        if let Some(d) = crate::util::local_store::peerparty_dir() {
-            v.push(d.join("screen").to_string_lossy().to_lowercase());
-        }
-        v
-    });
-    let lower = lower.strip_prefix(r"\\?\").unwrap_or(lower);
-    skip.iter().any(|s| lower.starts_with(s.as_str()))
 }
 
 /// The game opened `path` (its own copy, vfs.rs) to read while in a pane.
@@ -503,50 +267,6 @@ pub(crate) fn reg_sizeish(n: &str) -> bool {
             .iter()
             .any(|x| n.contains(x))
         && !excluded(n)
-}
-
-/// The full name of registry key `key` (`\REGISTRY\USER\...`), or the predefined key's.
-fn key_path(key: isize) -> Option<String> {
-    if key == 0 {
-        return None;
-    }
-    let low = key as u32;
-    if (low & 0xFFFF_FF00) == 0x8000_0000 && (key as i64) < 0 {
-        return Some(format!("hkey{low:x}"));
-    }
-    type QueryKey = unsafe extern "system" fn(isize, u32, *mut u8, u32, *mut u32) -> i32;
-    let f = *STATE.nt_query_key.get_or_init(|| {
-        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-        // SAFETY: `wide("ntdll.dll")` returns a live NUL-terminated UTF-16 buffer for this call.
-        let m = unsafe { GetModuleHandleW(crate::sys::win::wide("ntdll.dll").as_ptr()) };
-        crate::sys::win::proc_addr(m, c"NtQueryKey").unwrap_or(0)
-    });
-    if f == 0 {
-        return None;
-    }
-    // SAFETY: `f` was resolved directly from `ntdll.dll!NtQueryKey`, matching `QueryKey`.
-    let q: QueryKey = unsafe { std::mem::transmute(f) };
-    let mut buf = [0u32; 512];
-    let mut got = 0u32;
-    // KeyNameInformation: the name's length in bytes, then the name.
-    // SAFETY: `buf` is a live writable buffer whose byte capacity is passed to `NtQueryKey`.
-    if unsafe {
-        q(
-            key,
-            3,
-            buf.as_mut_ptr().cast(),
-            (buf.len() * 4) as u32,
-            &mut got,
-        )
-    } < 0
-    {
-        return None;
-    }
-    let n = (buf[0] as usize / 2).min((buf.len() - 1) * 2);
-    // SAFETY: `buf` holds a `u32` byte-length header followed by `(buf.len() - 1) * 2` UTF-16
-    // code units, and `n` is clamped within that region.
-    let w: &[u16] = unsafe { std::slice::from_raw_parts(buf.as_ptr().add(1).cast::<u16>(), n) };
-    Some(String::from_utf16_lossy(w))
 }
 
 /// A registry key's id: its last two parts, lowercase (`company\game`), the same for a

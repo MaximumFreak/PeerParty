@@ -7,9 +7,8 @@ use peerparty_protocol::frame_ring::{RingHeader, SLOTS};
 use peerparty_protocol::ipc::{HookMsg, SurfaceMsg};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 
-use super::Kind;
 use super::link::with_ring;
-use super::state::{LinkState, STATE, mono_us, now_ms};
+use super::state::{Kind, LinkState, STATE, mono_us, now_ms};
 use crate::log;
 
 /// A free slot of `generation` (`RingHeader::pick`), given how far the release fence got.

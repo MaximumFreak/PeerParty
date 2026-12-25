@@ -4,10 +4,10 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-use super::dwm::{
-    PaneState, client_size, contain_window, dialog_spot, is_above, keep_behind, pane_labels,
+use super::dwm::{PaneState, contain_window, dialog_spot, is_above, keep_behind, pane_labels};
+use super::state::{
+    HostWindow, client_size, is_peer_compositor, primary_compositor_hwnd, restore_dialog_focus,
 };
-use super::{HostWindow, is_peer_compositor, primary_compositor_hwnd};
 use crate::compositor::{HIDDEN, MonitorBounds, PaneRect};
 use crate::desktop;
 use crate::instance::InstanceConn;
@@ -76,31 +76,6 @@ fn is_orphaned_foreground(fg: HWND, instances: &[InstanceConn]) -> (bool, bool) 
         "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
     );
     (desktop, false)
-}
-
-/// Moves Windows foreground focus to `target` after a dialog dismissed. When focus is
-/// still held by one of our own hidden game windows (`own_game`), briefly attaches
-/// thread input so Windows grants the foreground switch reliably.
-pub(super) fn restore_dialog_focus(target: HWND, fg: HWND, own_game: bool) {
-    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-    if target.is_null() {
-        return;
-    }
-    // SAFETY: `target` is checked non-null and `fg` is checked non-null before querying its thread;
-    // `AttachThreadInput` is paired with a matching detach call on success.
-    unsafe {
-        if SetForegroundWindow(target) != 0 {
-            return;
-        }
-        if own_game && !fg.is_null() {
-            let fg_tid = GetWindowThreadProcessId(fg, std::ptr::null_mut());
-            let my_tid = GetCurrentThreadId();
-            if fg_tid != 0 && fg_tid != my_tid && AttachThreadInput(my_tid, fg_tid, 1) != 0 {
-                SetForegroundWindow(target);
-                AttachThreadInput(my_tid, fg_tid, 0);
-            }
-        }
-    }
 }
 
 /// The window Windows would activate were `fg` to go: the next one down that's shown,

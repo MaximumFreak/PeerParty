@@ -2,9 +2,9 @@
 
 use std::sync::atomic::Ordering;
 
-use super::scan::{Rule, as_text, excluded, numbers, occurrences, pair_of};
-use super::{
-    MAX_FILE_BYTES, STATE, file_id, key_path, learned, not_the_games, remember, text_like,
+use super::scan::{as_text, excluded, numbers, occurrences, pair_of};
+use super::state::{
+    MAX_FILE_BYTES, Rule, STATE, file_id, key_path, learned, not_the_games, remember, text_like,
 };
 use crate::log;
 

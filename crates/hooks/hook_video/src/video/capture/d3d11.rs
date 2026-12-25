@@ -13,14 +13,15 @@ use super::super::pixels::CpuFrames;
 use super::ring::{
     has_free_slot, pick_ready, pick_ready_except, publish, report_replacing, retire,
 };
-use super::{Kind, epoch, next_generation, pixels, typed, typeless};
+use super::state::{
+    GENERIC_ALL, Kind, epoch, is_fence_device_removed, next_generation, pixels, typed, typeless,
+};
 use crate::log;
 
 /// D3D11_RESOURCE_MISC_SHARED | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.
 const MISC_SHARED_NT: u32 = 0x2 | 0x800;
 /// DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE.
 const SHARED_READ_WRITE: u32 = 0x8000_0000 | 1;
-pub(super) const GENERIC_ALL: u32 = 0x1000_0000;
 
 /// Retires partially created NT handles if `D3d11Ring::new` bails out mid-construction.
 struct HandlesGuard(Vec<HANDLE>);
@@ -31,12 +32,6 @@ impl Drop for HandlesGuard {
             retire(std::mem::take(&mut self.0));
         }
     }
-}
-
-/// D3D11/D3D12 fences return `u64::MAX` from `GetCompletedValue()` when the device has
-/// been removed or reset (TDR).
-pub(super) fn is_fence_device_removed(completed: u64) -> bool {
-    completed == u64::MAX
 }
 
 /// Three shared textures and the two fences of one generation, on a Direct3D 11 device.

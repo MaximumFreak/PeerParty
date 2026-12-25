@@ -6,8 +6,7 @@ use std::sync::atomic::Ordering;
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, RingHeader};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 
-use super::state::{Link, STATE};
-use super::{enabled, pixels, wide};
+use super::state::{Link, STATE, enabled, pixels, wide};
 
 /// The ring's mapping: a named one (a plain name or `ShmBacking::WinMapping`), or one of
 /// the file `ShmBacking::FileMmap` names (a Linux path under Wine).
