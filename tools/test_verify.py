@@ -915,6 +915,53 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertEqual(data["steps"][0]["tail"], "")
         self.assertEqual(len(data["steps"][0]["diagnostics"]), 2)
 
+    def test_run_steps_parallel_pre_cargo_preserves_order_and_stops_before_cargo(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        # First step sleeps longer than the second; output order must remain deterministic.
+        steps = [
+            verify.Step("hygiene", (sys.executable, "-c", "import time; time.sleep(0.15); print('h')")),
+            verify.Step("tools-tests", (sys.executable, "-c", "print('t')")),
+            verify.Step("rustfmt", (sys.executable, "-c", "print('r')")),
+            verify.Step("clippy-linux", (sys.executable, "-c", "print('c')")),
+        ]
+        json_buf = io.StringIO()
+        with contextlib.redirect_stdout(json_buf):
+            rc = verify.run_steps(
+                steps,
+                root=root,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+            )
+        self.assertEqual(rc, 0)
+        data = json.loads(json_buf.getvalue())
+        self.assertEqual(
+            [s["name"] for s in data["steps"]],
+            ["hygiene", "tools-tests", "rustfmt", "clippy-linux"],
+        )
+
+        # Failure in parallel batch must stop before subsequent Cargo step when keep_going=False.
+        fail_steps = [
+            verify.Step("hygiene", (sys.executable, "-c", "import sys; print('bad'); sys.exit(2)")),
+            verify.Step("rustfmt", (sys.executable, "-c", "print('ok')")),
+            verify.Step("clippy-linux", (sys.executable, "-c", "print('should-not-run')")),
+        ]
+        human_buf = io.StringIO()
+        with contextlib.redirect_stdout(human_buf):
+            rc = verify.run_steps(
+                fail_steps,
+                root=root,
+                warnings=[],
+                platform_name="linux",
+                as_json=False,
+                keep_going=False,
+            )
+        self.assertEqual(rc, 2)
+        out = human_buf.getvalue()
+        self.assertIn("[parallel] hygiene, rustfmt", out)
+        self.assertLess(out.index("==> [hygiene]"), out.index("==> [rustfmt]"))
+        self.assertNotIn("should-not-run", out)
+
 
 if __name__ == "__main__":
     unittest.main()

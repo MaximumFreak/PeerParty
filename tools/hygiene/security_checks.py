@@ -24,6 +24,8 @@ from .common import (
     FN_START_RE,
     is_test_file,
     iter_prod_lines,
+    read_cached_lines,
+    read_cached_text,
 )
 
 
@@ -216,7 +218,7 @@ def check_own_socket_registration(
                     scope_cache[rel], rel
                 )
             else:
-                raw_text = f.read_text(encoding="utf-8")
+                raw_text = read_cached_text(f)
                 if "bind" not in raw_text and "own::" not in raw_text:
                     continue
                 tcp_errs, udp_errs = _find_unregistered_own_sockets(f, rel)
@@ -277,7 +279,7 @@ def check_ip_redaction(
             rel = f.relative_to(root).as_posix()
             if is_test_file(f, rel):
                 continue
-            raw_lines = f.read_text(encoding="utf-8").splitlines()
+            raw_lines = read_cached_lines(f)
             prod_lines = [""] * len(raw_lines)
             for line_no, _, code in iter_prod_lines(f):
                 prod_lines[line_no - 1] = code

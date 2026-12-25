@@ -50,8 +50,11 @@ from .common import (
     _skip_rust_literal,
     _split_top_level_args,
     _strip_rust_line_comments,
+    file_cache,
     is_test_file,
     iter_prod_lines,
+    read_cached_lines,
+    read_cached_text,
 )
 from .rust_checks import (
     check_bare_ffi,
@@ -157,8 +160,11 @@ __all__ = [
     "check_unsafe_safety",
     "check_workspace_parity",
     "count_undocumented_unsafe",
+    "file_cache",
     "is_test_file",
     "iter_prod_lines",
+    "read_cached_lines",
+    "read_cached_text",
     "scan_long_fns",
     "tighten_file_size_baseline",
     "tighten_fn_size_baseline",

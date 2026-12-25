@@ -98,8 +98,11 @@ from hygiene import (  # noqa: E402, F401
     check_unsafe_safety,
     check_workspace_parity,
     count_undocumented_unsafe,
+    file_cache,
     is_test_file,
     iter_prod_lines,
+    read_cached_lines,
+    read_cached_text,
     scan_long_fns,
     tighten_file_size_baseline,
     tighten_fn_size_baseline,
@@ -169,6 +172,7 @@ def check_repo(
             )
 
     if members:
+      with file_cache():
         if len(members) != len(set(members)):
             dups = sorted({m for m in members if members.count(m) > 1})
             record(

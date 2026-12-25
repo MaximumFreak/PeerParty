@@ -25,6 +25,8 @@ from .common import (
     _mask_rust_literals,
     is_test_file,
     iter_prod_lines,
+    read_cached_lines,
+    read_cached_text,
 )
 
 
@@ -46,10 +48,10 @@ def check_bare_ffi(
             rel = f.relative_to(root).as_posix()
             if is_test_file(f, rel):
                 continue
-            raw_text = f.read_text(encoding="utf-8")
+            raw_text = read_cached_text(f)
             if "extern" not in raw_text:
                 continue
-            raw_lines = raw_text.splitlines()
+            raw_lines = read_cached_lines(f)
             prod_lines = [""] * len(raw_lines)
             for line_no, raw_line, _ in iter_prod_lines(f):
                 prod_lines[line_no - 1] = raw_line
@@ -138,7 +140,7 @@ def check_cross_crate_reaches(root: pathlib.Path, members: list[str]) -> list[st
                 rs_files.extend(sorted(sub_dir.rglob("*.rs")))
         for f in rs_files:
             rel = f.relative_to(root_resolved).as_posix()
-            for ln, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            for ln, line in enumerate(read_cached_lines(f), 1):
                 code = line.split("//", 1)[0]
                 for m in CROSS_CRATE_REACH_RE.finditer(code):
                     target = m.group(1) or m.group(2)
@@ -195,7 +197,7 @@ def check_file_sizes(
             continue
         for f in sorted(src.rglob("*.rs")):
             rel = f.relative_to(root).as_posix()
-            count = len(f.read_text(encoding="utf-8").splitlines())
+            count = len(read_cached_lines(f))
             actual[rel] = count
             if count > max_lines:
                 if rel not in baseline:
@@ -253,7 +255,7 @@ def count_undocumented_unsafe(path: pathlib.Path, *, rel: str | None = None) -> 
     rel_posix = rel if rel is not None else path.as_posix()
     if is_test_file(path, rel_posix):
         return 0
-    lines = path.read_text(encoding="utf-8").splitlines()
+    lines = read_cached_lines(path)
     count = 0
     for line_no, _raw, code in iter_prod_lines(path):
         if UNSAFE_BLOCK_RE.search(code):

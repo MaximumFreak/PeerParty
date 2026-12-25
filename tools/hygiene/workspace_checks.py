@@ -14,6 +14,7 @@ from .common import (
     STALE_SCRIPT_PATH_RE,
     _extract_rust_block,
     _strip_rust_line_comments,
+    read_cached_lines,
 )
 
 
@@ -617,7 +618,7 @@ def check_stale_doc_comments(root: pathlib.Path) -> list[str]:
     errors: list[str] = []
     for f in sorted(crates_dir.rglob("*.rs")):
         rel = f.relative_to(root).as_posix()
-        for ln, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+        for ln, line in enumerate(read_cached_lines(f), 1):
             stripped = line.lstrip()
             if stripped.startswith(("///", "//!")) and _STALE_DOC_LAUNCHER_SRC_RE.search(stripped):
                 errors.append(f"{rel}:{ln}: stale retired launcher or app path in doc comment ({stripped})")
