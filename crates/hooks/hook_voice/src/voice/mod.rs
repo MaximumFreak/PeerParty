@@ -53,8 +53,10 @@ pub(super) use peerparty_core::{Event, Lan, PeerId, SendResult};
 
 pub(super) use crate::log;
 
+#[cfg(windows)]
 mod aec;
 pub(crate) mod agora;
+#[cfg(windows)]
 mod com;
 mod endpoints;
 pub(crate) mod odin;
@@ -86,6 +88,7 @@ pub(super) const EVENTS_MAX: usize = 4096;
 
 /// Device format: 16 kHz mono, 20 ms frames.
 pub const DEVICE_RATE: u32 = 16_000;
+#[cfg(windows)]
 pub(super) const FRAME: usize = 320;
 /// A speaker stops "speaking" this long after its last frame.
 pub(super) const SPEAKING_HOLD: Duration = Duration::from_millis(300);
@@ -153,7 +156,9 @@ mod opus;
 #[cfg(test)]
 mod tests;
 
-use opus::{Gate, encode_audio};
+#[cfg(any(windows, test))]
+use opus::Gate;
+use opus::encode_audio;
 pub use opus::{Opus, decode_audio, pan_gains, resample, to_device, to_stereo};
 
 impl Room {
@@ -315,13 +320,28 @@ pub fn devices_allowed() -> bool {
 /// and play none (it would come out of the same speakers again, and feed back into the
 /// microphone); their rooms, data and who's speaking still work.
 pub(super) fn quiet_copy() -> bool {
-    crate::window::session_slot().is_some_and(|s| s != 0)
+    #[cfg(windows)]
+    {
+        crate::window::session_slot().is_some_and(|s| s != 0)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
 
 /// Whether `peer`'s voice is this PC's own already: another copy in the same
 /// split-screen session, in the same room as the player.
 pub(super) fn same_room_here(peer: PeerId) -> bool {
-    crate::window::session_slot().is_some() && crate::ipc::on_this_pc(peer)
+    #[cfg(windows)]
+    {
+        crate::window::session_slot().is_some() && crate::ipc::on_this_pc(peer)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = peer;
+        false
+    }
 }
 
 pub(super) fn send(
@@ -367,6 +387,7 @@ pub fn join(lan: &Lan, room: &str, device_in: bool, device_out: bool) {
         "voice joined room {room} (devices: in={device_in} out={device_out}, allowed={})",
         devices_allowed()
     );
+    #[cfg(windows)]
     if quiet_copy() {
         log!(
             "voice: split-screen player {}: the PC's microphone and speakers are player 1's; this copy sends and plays no voice",

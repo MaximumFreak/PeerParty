@@ -300,6 +300,7 @@ fn decode_text(b: &[u8]) -> Option<(String, Vec<u8>)> {
     ))
 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn GetUserDefaultLocaleName(name: *mut u16, len: i32) -> i32;
@@ -307,14 +308,16 @@ unsafe extern "system" {
 
 /// The user's language as Windows has it (BCP 47, say en-AU), Party's default.
 fn default_language() -> String {
-    let mut buf = [0u16; 85];
-    // SAFETY: `buf` is a writable 85-element UTF-16 buffer matching `buf.len()`.
-    let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
-    if n > 1 {
-        String::from_utf16_lossy(&buf[..(n - 1) as usize])
-    } else {
-        "en-US".into()
+    #[cfg(windows)]
+    {
+        let mut buf = [0u16; 85];
+        // SAFETY: `buf` is a writable 85-element UTF-16 buffer matching `buf.len()`.
+        let n = unsafe { GetUserDefaultLocaleName(buf.as_mut_ptr(), buf.len() as i32) };
+        if n > 1 {
+            return String::from_utf16_lossy(&buf[..(n - 1) as usize]);
+        }
     }
+    "en-US".into()
 }
 
 // ---- chat state, kept in party.rs's State ----

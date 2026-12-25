@@ -52,17 +52,20 @@ LINUX_HOOK_TEST_MEMBERS = frozenset({
     "hook_braincloud",
     "hook_coherence",
     "hook_colyseus",
+    "hook_eos",
     "hook_gamespy",
     "hook_hydra",
     "hook_lootlocker",
     "hook_nakama",
     "hook_photon",
+    "hook_playfab",
     "hook_pragma",
     "hook_pros",
     "hook_rallyhere",
     "hook_shift",
     "hook_ubisoft",
     "hook_ugs",
+    "hook_voice",
 })
 
 
