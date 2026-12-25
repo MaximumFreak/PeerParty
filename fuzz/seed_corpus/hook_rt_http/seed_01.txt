@@ -1,0 +1,8 @@
+3
+abc
+2;x=y
+de
+0
+Trailer: 1
+
+NEXT

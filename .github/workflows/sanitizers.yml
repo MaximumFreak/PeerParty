@@ -40,8 +40,44 @@ permissions:
   packages: read
 
 jobs:
+  changes:
+    name: Detect sanitizer-relevant changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sanitizers: ${{ steps.filter.outputs.sanitizers }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Check whether ASan/TSan targets changed
+        id: filter
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "sanitizers=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git fetch --no-tags origin "$BASE_REF"
+          CHANGED="$(git diff --name-only "origin/${BASE_REF}...HEAD")"
+          echo "Changed files:"
+          echo "$CHANGED"
+          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/hooks/hook_rt/|\.github/workflows/sanitizers\.yml$)' <<< "$CHANGED"; then
+            echo "sanitizers=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "sanitizers=false" >> "$GITHUB_OUTPUT"
+          fi
+
   asan:
     name: ASan (base, protocol, vk_proto, core, hook_rt)
+    needs: changes
+    if: needs.changes.outputs.sanitizers == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -71,6 +107,8 @@ jobs:
 
   tsan:
     name: TSan (base, protocol, vk_proto, core, hook_rt)
+    needs: changes
+    if: needs.changes.outputs.sanitizers == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
