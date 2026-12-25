@@ -1,0 +1,105 @@
+name: Build Linux / SteamOS peerparty & Vulkan Layers
+description: Builds the Linux/SteamOS peerparty binary, 64-bit and 32-bit Vulkan capture layers, stages outputs, and verifies ELF/PNG headers.
+
+inputs:
+  profile:
+    description: Cargo build profile for the main app ('testexe' or 'release')
+    required: false
+    default: "testexe"
+  channel:
+    description: Optional build channel (e.g. 'nightly')
+    required: false
+    default: ""
+  no-build-sha:
+    description: Set to '1' to omit the embedded git SHA from the binary
+    required: false
+    default: ""
+  strict-warnings:
+    description: When 'true', builds the main app with cargo rustc and -D dead_code -D unused_imports
+    required: false
+    default: "false"
+  use-sccache:
+    description: Whether to wrap rustc with sccache ('true' or 'false')
+    required: false
+    default: "false"
+  icon-out:
+    description: Output path for the rendered PNG icon
+    required: false
+    default: "linux-out/peerparty.png"
+  vk-layer-out-dir:
+    description: Output directory for libpeerparty_vk_layer.so and libpeerparty_vk_layer32.so
+    required: false
+    default: "linux-out/vk-layer"
+  copy-app-to:
+    description: Optional destination path to copy the built peerparty binary into
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Build Linux / SteamOS binary and Vulkan capture layers
+      shell: bash
+      env:
+        DEBIAN_FRONTEND: noninteractive
+        PEERPARTY_HOOKS: none
+        APP_PROFILE: ${{ inputs.profile }}
+        PEERPARTY_BUILD_CHANNEL: ${{ inputs.channel }}
+        PEERPARTY_NO_BUILD_SHA: ${{ inputs.no-build-sha }}
+        PEERPARTY_ICON_OUT: ${{ github.workspace }}/${{ inputs.icon-out }}
+        STRICT_WARNINGS: ${{ inputs.strict-warnings }}
+        USE_SCCACHE: ${{ inputs.use-sccache }}
+        VK_LAYER_OUT_DIR: ${{ inputs.vk-layer-out-dir }}
+        COPY_APP_TO: ${{ inputs.copy-app-to }}
+      run: |
+        set -euo pipefail
+        if [ "$USE_SCCACHE" = "true" ]; then
+          export RUSTC_WRAPPER=sccache
+        fi
+        if ! grep -qx i686-unknown-linux-gnu < <(rustup target list --installed); then
+          rustup target add i686-unknown-linux-gnu
+        fi
+        if [ ! -e /usr/lib32/crti.o ] && [ ! -e /usr/include/i386-linux-gnu/gnu/stubs-32.h ]; then
+          apt-get update -qq -o Acquire::Retries=3
+          apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 gcc-multilib
+        fi
+        CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+        RUSTUP_HOME_DIR="${RUSTUP_HOME:-$HOME/.rustup}"
+        export RUSTFLAGS="-C link-arg=-fuse-ld=lld --remap-path-prefix=$HOME=~ --remap-path-prefix=$CARGO_HOME_DIR=~/.cargo --remap-path-prefix=$RUSTUP_HOME_DIR=~/.rustup --remap-path-prefix=$PWD=."
+        if [ "$STRICT_WARNINGS" = "true" ]; then
+          cargo rustc --profile "$APP_PROFILE" --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
+        else
+          cargo build --profile "$APP_PROFILE" --locked -p peerparty
+        fi
+        cargo build --locked --release -p peerparty_vk_layer
+        cargo build --locked --release --target i686-unknown-linux-gnu -p peerparty_vk_layer
+
+        mkdir -p "$VK_LAYER_OUT_DIR"
+        cp target/release/libpeerparty_vk_layer.so "$VK_LAYER_OUT_DIR/libpeerparty_vk_layer.so"
+        cp target/i686-unknown-linux-gnu/release/libpeerparty_vk_layer.so "$VK_LAYER_OUT_DIR/libpeerparty_vk_layer32.so"
+        if [ -n "$COPY_APP_TO" ]; then
+          mkdir -p "$(dirname "$COPY_APP_TO")"
+          cp "target/$APP_PROFILE/peerparty" "$COPY_APP_TO"
+        fi
+
+    - name: Verify Linux ELF binaries and icon
+      shell: bash
+      env:
+        APP_PROFILE: ${{ inputs.profile }}
+        ICON_OUT: ${{ inputs.icon-out }}
+        VK_LAYER_OUT_DIR: ${{ inputs.vk-layer-out-dir }}
+      run: |
+        python3 - << 'EOF'
+        import os, pathlib
+        profile = os.environ["APP_PROFILE"]
+        vk_dir = pathlib.Path(os.environ["VK_LAYER_OUT_DIR"])
+        icon = pathlib.Path(os.environ["ICON_OUT"])
+        elf = pathlib.Path("target") / profile / "peerparty"
+        assert elf.read_bytes()[:5] == b"\x7fELF\x02", f"Expected 64-bit ELF binary at {elf}"
+        layer = vk_dir / "libpeerparty_vk_layer.so"
+        assert layer.read_bytes()[:5] == b"\x7fELF\x02", f"Expected 64-bit ELF shared library at {layer}"
+        layer32 = vk_dir / "libpeerparty_vk_layer32.so"
+        assert layer32.read_bytes()[:5] == b"\x7fELF\x01", f"Expected 32-bit ELF shared library at {layer32}"
+        assert icon.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n", f"Expected PNG icon at {icon}"
+        print("Verified Linux ELF binary, 64-bit & 32-bit Vulkan capture layer .so, and PNG icon.")
+        EOF

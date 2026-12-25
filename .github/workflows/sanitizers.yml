@@ -8,6 +8,10 @@ on:
       - "crates/core/protocol/**"
       - "crates/core/vk_proto/**"
       - "crates/core/core/**"
+      - "crates/app/layout/**"
+      - "crates/app/scan/**"
+      - "crates/app/steamos/**"
+      - "crates/app/ui_kit/**"
       - "crates/hooks/hook_rt/**"
       - ".github/workflows/sanitizers.yml"
   push:
@@ -17,6 +21,10 @@ on:
       - "crates/core/protocol/**"
       - "crates/core/vk_proto/**"
       - "crates/core/core/**"
+      - "crates/app/layout/**"
+      - "crates/app/scan/**"
+      - "crates/app/steamos/**"
+      - "crates/app/ui_kit/**"
       - "crates/hooks/hook_rt/**"
       - ".github/workflows/sanitizers.yml"
   schedule:
@@ -29,6 +37,7 @@ concurrency:
 
 permissions:
   contents: read
+  packages: read
 
 jobs:
   asan:
@@ -88,8 +97,14 @@ jobs:
             -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
 
   coverage:
-    name: Coverage (Tier 0/1 + hook_rt)
+    name: Coverage (Tier 0/1 + Tier 2a + Linux hooks)
     runs-on: ubuntu-latest
+    # Prebaked Ubuntu 22.04 image with GUI/X11/Wayland/Vulkan dev libs needed by Tier 2a crates.
+    container:
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
     timeout-minutes: 30
     steps:
       - name: Check out repository
@@ -102,7 +117,7 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: sanitizers-cov-v1
+          shared-key: sanitizers-cov-v2
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
@@ -110,18 +125,33 @@ jobs:
           tool: cargo-llvm-cov
 
       - name: Run cargo-llvm-cov summary and LCOV report
+        shell: bash
         env:
           PEERPARTY_LOOPBACK: "1"
         run: |
+          set -euo pipefail
           mkdir -p coverage
           cargo +nightly-2026-12-01 llvm-cov --no-report --locked \
             -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core
           cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib \
+            -p peerparty_layout -p peerparty_scan -p peerparty_steamos -p peerparty_ui_kit
+          cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib \
             -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
+          HOOK_PKGS="$(python3 - << 'EOF'
+          import sys
+          sys.path.insert(0, "tools")
+          from workspace_graph.graph import LINUX_HOOK_TEST_MEMBERS
+          print(" ".join(f"-p peerparty_{m}" for m in sorted(LINUX_HOOK_TEST_MEMBERS) if m != "hook_rt"))
+          EOF
+          )"
+          if [ -n "$HOOK_PKGS" ]; then
+            # shellcheck disable=SC2086
+            cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib $HOOK_PKGS
+          fi
           cargo +nightly-2026-12-01 llvm-cov report --lcov --output-path coverage/lcov.info
           cargo +nightly-2026-12-01 llvm-cov report --summary-only > coverage/summary.txt
           {
-            echo "## Tier 0/1 & hook_rt Coverage Summary"
+            echo "## Tier 0/1, Tier 2a & Linux Hook Coverage Summary"
             echo ""
             echo '```'
             cat coverage/summary.txt
@@ -131,7 +161,9 @@ jobs:
 
       - name: Enforce minimum line coverage floor
         env:
-          MIN_LINE_COVERAGE: "40.0"
+          # Raised from 40.0% while widening scope beyond Tier 0/1 to include pure
+          # Tier 2a crates (layout, scan, steamos, ui_kit) and LINUX_HOOK_TEST_MEMBERS.
+          MIN_LINE_COVERAGE: "45.0"
         run: |
           python3 - << 'EOF'
           import os, pathlib, re, sys

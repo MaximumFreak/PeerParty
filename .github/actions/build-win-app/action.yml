@@ -1,0 +1,67 @@
+name: Build Windows peerparty.exe
+description: Builds the Windows peerparty.exe binary with static CRT, PDB path remapping, and optional strict warning checks.
+
+inputs:
+  profile:
+    description: Cargo build profile ('testexe' or 'release')
+    required: false
+    default: "testexe"
+  channel:
+    description: Optional build channel (e.g. 'nightly')
+    required: false
+    default: ""
+  no-build-sha:
+    description: Set to '1' to omit the embedded git SHA from the binary
+    required: false
+    default: ""
+  strict-warnings:
+    description: When 'true', builds with cargo rustc and -D dead_code -D unused_imports
+    required: false
+    default: "false"
+  use-sccache:
+    description: Whether to wrap rustc with sccache ('true' or 'false')
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Build Windows peerparty.exe (${{ inputs.profile }})
+      shell: pwsh
+      env:
+        APP_PROFILE: ${{ inputs.profile }}
+        PEERPARTY_BUILD_CHANNEL: ${{ inputs.channel }}
+        PEERPARTY_NO_BUILD_SHA: ${{ inputs.no-build-sha }}
+        STRICT_WARNINGS: ${{ inputs.strict-warnings }}
+        USE_SCCACHE: ${{ inputs.use-sccache }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        if ($env:USE_SCCACHE -eq "true") {
+          $env:RUSTC_WRAPPER = "sccache"
+        }
+
+        $workspace = (Get-Location).Path
+        $target = Join-Path $workspace "target"
+        $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+        $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+
+        $flags = @(
+          "--remap-path-prefix=$env:USERPROFILE=~",
+          "--remap-path-prefix=$cargoHome=~/.cargo",
+          "--remap-path-prefix=$rustupHome=~/.rustup",
+          "--remap-path-prefix=$target=target",
+          "--remap-path-prefix=$workspace=.",
+          "-Clink-arg=/PDBALTPATH:%_PDB%",
+          "-Ctarget-feature=+crt-static"
+        )
+        $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
+        $env:PEERPARTY_HOOK_RUSTFLAGS = $env:CARGO_ENCODED_RUSTFLAGS
+        Remove-Item Env:PEERPARTY_HOOKS -ErrorAction SilentlyContinue
+
+        if ($env:STRICT_WARNINGS -eq "true") {
+          cargo rustc --profile $env:APP_PROFILE --locked -p peerparty --bin peerparty -- -D dead_code -D unused_imports
+          if ($LASTEXITCODE -ne 0) { throw "cargo rustc --profile $env:APP_PROFILE failed" }
+        } else {
+          cargo build --profile $env:APP_PROFILE --locked -p peerparty
+          if ($LASTEXITCODE -ne 0) { throw "cargo build --profile $env:APP_PROFILE failed" }
+        }
