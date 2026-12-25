@@ -256,17 +256,26 @@ pub(crate) fn peer_edges(
     out
 }
 
-#[expect(clippy::too_many_arguments, reason = "pane edge drag geometry")]
-pub(crate) fn apply_resize_drag(
-    slots: &[PaneSlot],
-    pane: usize,
-    start: NormRect,
-    edges: Edges,
-    delta: Vec2,
-    screen: Vec2,
-    snap: bool,
-    mon_count: usize,
-) -> NormRect {
+pub(crate) struct ResizeDragArgs {
+    pub(crate) pane: usize,
+    pub(crate) start: NormRect,
+    pub(crate) edges: Edges,
+    pub(crate) delta: Vec2,
+    pub(crate) screen: Vec2,
+    pub(crate) snap: bool,
+    pub(crate) mon_count: usize,
+}
+
+pub(crate) fn apply_resize_drag(slots: &[PaneSlot], args: ResizeDragArgs) -> NormRect {
+    let ResizeDragArgs {
+        pane,
+        start,
+        edges,
+        delta,
+        screen,
+        snap,
+        mon_count,
+    } = args;
     let dx = (delta.x / screen.x.max(1.0) * f32::from(NORM_SCALE)).round() as i32;
     let dy = (delta.y / screen.y.max(1.0) * f32::from(NORM_SCALE)).round() as i32;
     let vx = peer_edges(slots, pane, Axis::Vertical, mon_count);

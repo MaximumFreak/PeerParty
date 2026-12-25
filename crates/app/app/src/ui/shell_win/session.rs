@@ -624,14 +624,16 @@ pub(super) fn draw_launching_frame(
     let out = ctx.run_ui(raw, |ui| {
         (cancel, chrome_act, drag_rect) = crate::ui::shell_chrome::draw_launching_shell(
             ui,
-            screen,
-            &cur_name,
-            usize::from(cur_players),
-            &cur_slots,
-            cur_staggered,
-            sess.lib_count,
-            maximized,
-            show_controls,
+            crate::ui::shell_chrome::LaunchingShellArgs {
+                screen,
+                game_name: &cur_name,
+                player_count: usize::from(cur_players),
+                slots: &cur_slots,
+                staggered: cur_staggered,
+                lib_count: sess.lib_count,
+                maximized,
+                show_window_controls: show_controls,
+            },
         );
     });
     let popup_open = egui::Popup::is_any_open(ctx);
@@ -741,14 +743,16 @@ fn morph_for_launch(env: &SessionEnv<'_>, ctx: &egui::Context, info: &LaunchMorp
         let out = ctx.run_ui(raw, |ui| {
             let _ = crate::ui::shell_chrome::draw_launching_shell(
                 ui,
-                screen,
-                info.name,
-                usize::from(info.split_players),
-                info.launching_slots,
-                info.staggered,
-                info.lib_count,
-                false,
-                false,
+                crate::ui::shell_chrome::LaunchingShellArgs {
+                    screen,
+                    game_name: info.name,
+                    player_count: usize::from(info.split_players),
+                    slots: info.launching_slots,
+                    staggered: info.staggered,
+                    lib_count: info.lib_count,
+                    maximized: false,
+                    show_window_controls: false,
+                },
             );
         });
         let shapes = ctx.tessellate(out.shapes, ppp);

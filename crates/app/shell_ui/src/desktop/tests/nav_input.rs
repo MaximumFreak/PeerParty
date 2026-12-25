@@ -53,12 +53,14 @@ fn embedded_library_input_stage_accepts_live_hub_devices() {
             .show(ui, |ui| {
                 let _ = app.draw_library_embedded(
                     ui,
-                    "Demo Game",
-                    2,
-                    60.0,
-                    &mut confirm_close,
-                    &live_pads,
-                    &[],
+                    crate::desktop::embedded::EmbeddedLibraryArgs {
+                        live_game_name: "Demo Game",
+                        live_players: 2,
+                        live_fps: 60.0,
+                        confirm_close: &mut confirm_close,
+                        live_pads: &live_pads,
+                        live_kbm: &[],
+                    },
                 );
             });
     });

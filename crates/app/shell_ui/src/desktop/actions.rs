@@ -9,6 +9,7 @@ use peerparty_rt::t;
 
 mod launch;
 mod ops;
+pub(in crate::desktop) use ops::AnalyzeRunEndArgs;
 
 pub(super) use super::actions_helpers::*;
 
@@ -213,15 +214,15 @@ impl App {
                 let players = s
                     .split_players
                     .max(self.settings.options(&s.key).players.max(1));
-                self.analyze_run_end(
-                    s.key.clone(),
+                self.analyze_run_end(AnalyzeRunEndArgs {
+                    key: s.key.clone(),
                     players,
-                    s.started_wall,
+                    started_wall: s.started_wall,
                     run_duration,
-                    code,
-                    stderr_text,
-                    s.user_closed,
-                );
+                    exit_code: code,
+                    stderr: stderr_text,
+                    user_closed: s.user_closed,
+                });
             }
             self.lib.reload_recent();
             self.lib.rebuild(&self.settings);

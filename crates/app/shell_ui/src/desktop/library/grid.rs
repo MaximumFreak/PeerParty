@@ -388,12 +388,14 @@ impl App {
             fx::rim(
                 p,
                 rect,
-                r,
-                at,
-                140.0,
-                Color32::from_white_alpha(18),
-                Color32::from_white_alpha((150.0 * hot) as u8),
-                1.2,
+                fx::RimStyle {
+                    r,
+                    at,
+                    reach: 140.0,
+                    base: Color32::from_white_alpha(18),
+                    color: Color32::from_white_alpha((150.0 * hot) as u8),
+                    width: 1.2,
+                },
             );
         } else {
             p.rect_stroke(

@@ -11,22 +11,28 @@ use crate::desktop::{App, PendingDiag, shared, store};
 use peerparty_rt::t;
 use peerparty_sys::firewall;
 
+pub(in crate::desktop) struct AnalyzeRunEndArgs {
+    pub(in crate::desktop) key: String,
+    pub(in crate::desktop) players: u8,
+    pub(in crate::desktop) started_wall: SystemTime,
+    pub(in crate::desktop) run_duration: Duration,
+    pub(in crate::desktop) exit_code: Option<i32>,
+    pub(in crate::desktop) stderr: String,
+    pub(in crate::desktop) user_closed: bool,
+}
+
 impl App {
     /// Runs post-run log analysis off the UI thread after a game session finishes.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "post-run log analysis parameters"
-    )]
-    pub(in crate::desktop) fn analyze_run_end(
-        &mut self,
-        key: String,
-        players: u8,
-        started_wall: SystemTime,
-        run_duration: Duration,
-        exit_code: Option<i32>,
-        stderr: String,
-        user_closed: bool,
-    ) {
+    pub(in crate::desktop) fn analyze_run_end(&mut self, args: AnalyzeRunEndArgs) {
+        let AnalyzeRunEndArgs {
+            key,
+            players,
+            started_wall,
+            run_duration,
+            exit_code,
+            stderr,
+            user_closed,
+        } = args;
         let Some(g) = self.lib.game(&key) else { return };
         let o = self.settings.options(&key);
         let official_servers = o.official_servers;

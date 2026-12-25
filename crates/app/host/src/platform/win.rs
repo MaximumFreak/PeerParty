@@ -782,9 +782,20 @@ pub(crate) fn frame_perf_hud(host: &mut SessionHost) {
                 _ => hz,
             }
         };
-        let hud = host.perf.hud_renderer.render_win_hud(
-            pr.width, pr.height, scale, time, copy, tfps, mode, show_graph, upscale,
-        );
+        let hud = host
+            .perf
+            .hud_renderer
+            .render_win_hud(peerparty_perf::hud::HudRenderArgs {
+                pane_w: pr.width,
+                pane_h: pr.height,
+                scale,
+                time,
+                copy,
+                target_fps: tfps,
+                mode,
+                show_graph,
+                upscale,
+            });
         updates.push((i, hud));
     }
     if let Some(c) = host.compositor.as_mut() {

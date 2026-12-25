@@ -2,6 +2,16 @@ use peerparty_protocol::ipc::HostMsg;
 
 use super::*;
 
+pub(super) struct PollPadsArgs<'a> {
+    pub(super) focus: usize,
+    pub(super) stagger_total: usize,
+    pub(super) has_compositor: bool,
+    pub(super) toasts_enabled: bool,
+    pub(super) instances: &'a [InstanceConn],
+    pub(super) input: &'a mut InputHub,
+    pub(super) pads_out: &'a mut PadFrame,
+}
+
 impl InputRoutingState {
     /// Whether a mouse click on pane `i` may switch keyboard-and-mouse focus to it.
     /// When a player explicitly chose keyboard and mouse, clicking an explicit
@@ -76,17 +86,16 @@ impl InputRoutingState {
 
     /// Reads the controllers once for the tick, returning view-invalidation and newly
     /// seated controller toast payloads for the host to dispatch.
-    #[expect(clippy::too_many_arguments, reason = "controller polling step")]
-    pub(super) fn poll_pads(
-        &mut self,
-        focus: usize,
-        stagger_total: usize,
-        has_compositor: bool,
-        toasts_enabled: bool,
-        instances: &[InstanceConn],
-        input: &mut InputHub,
-        pads_out: &mut PadFrame,
-    ) -> session_input::PollPadsOutcome {
+    pub(super) fn poll_pads(&mut self, args: PollPadsArgs<'_>) -> session_input::PollPadsOutcome {
+        let PollPadsArgs {
+            focus,
+            stagger_total,
+            has_compositor,
+            toasts_enabled,
+            instances,
+            input,
+            pads_out,
+        } = args;
         let open = self.seat_open(stagger_total, instances, has_compositor);
         let dev_changed = input.take_device_changed();
         let pads = input.pads();

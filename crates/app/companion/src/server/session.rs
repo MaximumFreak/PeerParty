@@ -16,13 +16,13 @@ use std::time::{Duration, Instant};
 
 use peerparty_base::sync::Mutex;
 
-use crate::abr::AbrController;
+use crate::abr::{AbrController, TelemetryInput};
 use crate::capture::{CompanionSource, FrameTap};
 use crate::config::{ActiveCodec, QualityPreset, clamp_companion_viewport};
-use crate::input::CompanionInputState;
+use crate::input::{CompanionInputState, MouseInput, PadInput};
 use crate::protocol::{
-    ClientHello, ClientMsg, ClientResize, MAX_CLIENT_MSG_BYTES, ServerStateMsg, decode_client_msg,
-    encode_pong, encode_rumble, encode_server_state, encode_video_packet,
+    ClientHello, ClientMsg, ClientResize, MAX_CLIENT_MSG_BYTES, ServerStateMsg, VideoPacketHeader,
+    decode_client_msg, encode_pong, encode_rumble, encode_server_state, encode_video_packet,
 };
 use crate::tls::{MaybeTlsReader, MaybeTlsStream, MaybeTlsWriter, constant_time_eq};
 use crate::ws;
@@ -358,7 +358,7 @@ fn dispatch_rx_msg(
             thumb_rx,
             thumb_ry,
         } => {
-            input.apply_pad(
+            input.apply_pad(PadInput {
                 buttons,
                 left_trigger,
                 right_trigger,
@@ -366,7 +366,7 @@ fn dispatch_rx_msg(
                 thumb_ly,
                 thumb_rx,
                 thumb_ry,
-            );
+            });
         }
         ClientMsg::InputMouse {
             is_relative,
@@ -377,7 +377,15 @@ fn dispatch_rx_msg(
             wheel,
             buttons,
         } => {
-            input.apply_mouse(is_relative, x, y, dx, dy, wheel, buttons);
+            input.apply_mouse(MouseInput {
+                is_relative,
+                x,
+                y,
+                dx,
+                dy,
+                wheel,
+                buttons_mask: buttons,
+            });
         }
         ClientMsg::InputKey { down, vk } => {
             input.apply_key(down, vk);
@@ -474,16 +482,16 @@ fn drain_mailbox(
         }
     }
     for t in drained.telemetry {
-        st.abr.on_telemetry(
-            t.rtt_us,
-            t.jitter_us,
-            t.decode_us,
-            t.render_us,
-            t.fps_x10,
-            t.dropped,
-            t.decode_queue,
-            t.rx_kbps,
-        );
+        st.abr.on_telemetry(TelemetryInput {
+            rtt_us: t.rtt_us,
+            jitter_us: t.jitter_us,
+            decode_us: t.decode_us,
+            render_us: t.render_us,
+            fps_x10: t.fps_x10,
+            dropped: t.dropped,
+            decode_queue: t.decode_queue,
+            rx_kbps: t.rx_kbps,
+        });
     }
     if drained.pli_requested {
         st.abr.request_keyframe();
@@ -553,13 +561,15 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
             continue;
         }
         encode_video_packet(
-            msg_type,
-            flags,
-            st.seq,
-            cap_us,
-            enc_us,
-            frame_w,
-            frame_h,
+            VideoPacketHeader {
+                msg_type,
+                flags,
+                seq: st.seq,
+                capture_us: cap_us,
+                encode_us: enc_us,
+                width: frame_w,
+                height: frame_h,
+            },
             &payload,
             &mut st.wire_buf,
         );

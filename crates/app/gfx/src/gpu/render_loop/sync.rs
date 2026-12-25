@@ -102,20 +102,29 @@ pub(in crate::gpu) fn sync_shared_want(
     *dirty = true;
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "render loop sync operates on split-borrowed UI layer and texture cache state"
-)]
-pub(in crate::gpu) fn sync_shared_ui(
-    shared: &Shared,
-    gpu: Option<&mut Renderer>,
-    ui_seen: &mut u64,
-    underlay: &mut Option<Arc<crate::gpu_egui::EguiLayer>>,
-    overlay: &mut Option<Arc<crate::gpu_egui::EguiLayer>>,
-    underlay_cache: &mut crate::gpu_egui::EguiTextureCache,
-    overlay_cache: &mut crate::gpu_egui::EguiTextureCache,
-    dirty: &mut bool,
-) {
+/// Split-borrowed UI layer and texture-cache state updated by [`sync_shared_ui`].
+pub(in crate::gpu) struct SyncSharedUiArgs<'a> {
+    pub(in crate::gpu) shared: &'a Shared,
+    pub(in crate::gpu) gpu: Option<&'a mut Renderer>,
+    pub(in crate::gpu) ui_seen: &'a mut u64,
+    pub(in crate::gpu) underlay: &'a mut Option<Arc<crate::gpu_egui::EguiLayer>>,
+    pub(in crate::gpu) overlay: &'a mut Option<Arc<crate::gpu_egui::EguiLayer>>,
+    pub(in crate::gpu) underlay_cache: &'a mut crate::gpu_egui::EguiTextureCache,
+    pub(in crate::gpu) overlay_cache: &'a mut crate::gpu_egui::EguiTextureCache,
+    pub(in crate::gpu) dirty: &'a mut bool,
+}
+
+pub(in crate::gpu) fn sync_shared_ui(args: SyncSharedUiArgs<'_>) {
+    let SyncSharedUiArgs {
+        shared,
+        gpu,
+        ui_seen,
+        underlay,
+        overlay,
+        underlay_cache,
+        overlay_cache,
+        dirty,
+    } = args;
     let (
         evict_underlay,
         evict_overlay,

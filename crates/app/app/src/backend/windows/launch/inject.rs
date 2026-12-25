@@ -26,6 +26,19 @@ use crate::launch::{self, ChildEnv, LaunchError};
 #[error("{0}")]
 pub struct InjectError(pub String);
 
+pub(super) struct StartInjectedArgs<'a> {
+    pub(super) exe: &'a Path,
+    pub(super) cmdline: &'a OsStr,
+    pub(super) cwd: &'a Path,
+    pub(super) env: &'a ChildEnv,
+    pub(super) dll: &'a Path,
+    pub(super) x86: bool,
+    pub(super) no_console_window: bool,
+    pub(super) tree: Option<&'a tree::Tree>,
+    pub(super) cpu_sets: Option<&'a [u32]>,
+    pub(super) opt_out_bg_throttling: bool,
+}
+
 /// Starts `exe` suspended, injects `dll`, optionally attaches it to `tree` and applies
 /// CPU sets / background-throttling opt-out, then resumes its main thread.
 ///
@@ -35,22 +48,21 @@ pub struct InjectError(pub String);
 /// - If `tree` is `Some`, its job handle must be open and valid.
 /// - On `Ok`, the caller owns the returned `PROCESS_INFORMATION` handles and any
 ///   returned loaded-event `HANDLE`, and must close them when done.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Windows CreateProcessW injection helper"
-)]
 pub(super) unsafe fn start_injected(
-    exe: &Path,
-    cmdline: &OsStr,
-    cwd: &Path,
-    env: &ChildEnv,
-    dll: &Path,
-    x86: bool,
-    no_console_window: bool,
-    tree: Option<&tree::Tree>,
-    cpu_sets: Option<&[u32]>,
-    opt_out_bg_throttling: bool,
+    args: StartInjectedArgs<'_>,
 ) -> Result<(PROCESS_INFORMATION, Option<HANDLE>), LaunchError> {
+    let StartInjectedArgs {
+        exe,
+        cmdline,
+        cwd,
+        env,
+        dll,
+        x86,
+        no_console_window,
+        tree,
+        cpu_sets,
+        opt_out_bg_throttling,
+    } = args;
     // SAFETY: `app`, `cmd`, `dir`, and `env_block` are valid null-terminated UTF-16 buffers
     // living for the duration of `CreateProcessW`. `si`/`pi` are POD structs valid when
     // zero-initialized with `si.cb` set. Returned handles are cleaned up on failure paths.

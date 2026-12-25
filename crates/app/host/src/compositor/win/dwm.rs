@@ -268,6 +268,31 @@ pub(super) fn keep_behind(compositor: HWND, src: HWND, bounds: MonitorBounds, ch
     }
 }
 
+/// Inputs for `HostWindow::preview_pane`.
+pub(in crate::compositor) struct PreviewPaneArgs {
+    pub i: usize,
+    pub display_pane: PaneRect,
+    pub fit: PaneFit,
+    pub z: u8,
+    pub rotation: u8,
+    pub aspect: VirtualAspect,
+    pub viewport: Option<(u32, u32)>,
+}
+
+/// Inputs for `HostWindow::show`.
+pub(in crate::compositor) struct ShowPaneArgs {
+    pub i: usize,
+    pub source: u64,
+    pub layout_pane: PaneRect,
+    pub display_pane: PaneRect,
+    pub fit: PaneFit,
+    pub z: u8,
+    pub rotation: u8,
+    pub aspect: VirtualAspect,
+    pub bounds: MonitorBounds,
+    pub viewport: Option<(u32, u32)>,
+}
+
 impl HostWindow {
     /// Releases pane `i` from this monitor's output without restoring game chrome
     /// (used when pane `i` is moving seamlessly to another monitor's output).
@@ -434,17 +459,16 @@ impl HostWindow {
 
     /// Updates pane `i`'s visual destination, fit mode, Z-order, rotation, and virtual aspect
     /// immediately for live Layout Studio dragging without touching the game window's Win32 bounds.
-    #[expect(clippy::too_many_arguments, reason = "compositor pane preview update")]
-    pub fn preview_pane(
-        &mut self,
-        i: usize,
-        display_pane: PaneRect,
-        fit: PaneFit,
-        z: u8,
-        rotation: u8,
-        aspect: VirtualAspect,
-        viewport: Option<(u32, u32)>,
-    ) {
+    pub(in crate::compositor) fn preview_pane(&mut self, args: PreviewPaneArgs) {
+        let PreviewPaneArgs {
+            i,
+            display_pane,
+            fit,
+            z,
+            rotation,
+            aspect,
+            viewport,
+        } = args;
         if self.display.len() <= i {
             self.display.resize(
                 i + 1,
@@ -470,20 +494,19 @@ impl HostWindow {
 
     /// Shows window `source` (0: none) in pane `i` of the client area; a display pane
     /// of no size hides its thumbnail.
-    #[expect(clippy::too_many_arguments, reason = "compositor pane show update")]
-    pub fn show(
-        &mut self,
-        i: usize,
-        source: u64,
-        layout_pane: PaneRect,
-        display_pane: PaneRect,
-        fit: PaneFit,
-        z: u8,
-        rotation: u8,
-        aspect: VirtualAspect,
-        bounds: MonitorBounds,
-        viewport: Option<(u32, u32)>,
-    ) {
+    pub(in crate::compositor) fn show(&mut self, args: ShowPaneArgs) {
+        let ShowPaneArgs {
+            i,
+            source,
+            layout_pane,
+            display_pane,
+            fit,
+            z,
+            rotation,
+            aspect,
+            bounds,
+            viewport,
+        } = args;
         if self.shown.len() <= i {
             self.shown.resize_with(i + 1, || None);
         }

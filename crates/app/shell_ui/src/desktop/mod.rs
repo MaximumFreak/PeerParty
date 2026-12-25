@@ -10,6 +10,7 @@ mod bars;
 mod chrome;
 mod controller;
 mod embedded;
+pub use embedded::EmbeddedLibraryArgs;
 mod game;
 mod icon_loader;
 mod input_stage;
@@ -621,15 +622,15 @@ impl DesktopState {
         if !key.is_empty() {
             self.diag.results.remove(key);
             self.diag.pending.retain(|d| d.key != key);
-            self.analyze_run_end(
-                key.to_string(),
-                split_players.max(1),
+            self.analyze_run_end(actions::AnalyzeRunEndArgs {
+                key: key.to_string(),
+                players: split_players.max(1),
                 started_wall,
                 run_duration,
                 exit_code,
                 stderr,
                 user_closed,
-            );
+            });
         }
     }
 

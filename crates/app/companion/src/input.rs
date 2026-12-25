@@ -21,6 +21,44 @@ use peerparty_protocol::input_shm::{
 
 type WakeFn = Arc<dyn Fn() + Send + Sync>;
 
+/// Remote gamepad packet fields mirroring `MSG_INPUT_PAD`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PadInput {
+    /// XInput-compatible button bitmask.
+    pub buttons: u32,
+    /// Left trigger (`0..=255`).
+    pub left_trigger: u8,
+    /// Right trigger (`0..=255`).
+    pub right_trigger: u8,
+    /// Left stick X (`-32768..=32767`).
+    pub thumb_lx: i16,
+    /// Left stick Y (`-32768..=32767`).
+    pub thumb_ly: i16,
+    /// Right stick X (`-32768..=32767`).
+    pub thumb_rx: i16,
+    /// Right stick Y (`-32768..=32767`).
+    pub thumb_ry: i16,
+}
+
+/// Remote mouse packet fields mirroring `MSG_INPUT_MOUSE`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MouseInput {
+    /// True when pointer lock relative mode is active.
+    pub is_relative: bool,
+    /// Absolute cursor X in virtual display pixels.
+    pub x: i32,
+    /// Absolute cursor Y in virtual display pixels.
+    pub y: i32,
+    /// Relative X delta.
+    pub dx: i16,
+    /// Relative Y delta.
+    pub dy: i16,
+    /// Scroll wheel delta (Win32 WHEEL_DELTA units).
+    pub wheel: i16,
+    /// Mouse button bitmask (`bit0=L, bit1=R, bit2=M, bit3=X1, bit4=X2`).
+    pub buttons_mask: u8,
+}
+
 /// Pending haptic rumble pulse to forward back to a Companion device's controller/phone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RumbleCommand {
@@ -128,20 +166,7 @@ impl CompanionInputState {
     }
 
     /// Applies a remote gamepad packet (XInput button bitmask + triggers + signed 16-bit sticks).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors MSG_INPUT_PAD wire fields"
-    )]
-    pub fn apply_pad(
-        &self,
-        buttons: u32,
-        left_trigger: u8,
-        right_trigger: u8,
-        thumb_lx: i16,
-        thumb_ly: i16,
-        thumb_rx: i16,
-        thumb_ry: i16,
-    ) {
+    pub fn apply_pad(&self, pad: PadInput) {
         if !self.is_enabled() {
             return;
         }
@@ -153,13 +178,13 @@ impl CompanionInputState {
             let mut g = self.inner.lock();
             g.pad = VirtualPad {
                 connected: true,
-                buttons,
-                left_trigger,
-                right_trigger,
-                thumb_lx,
-                thumb_ly,
-                thumb_rx,
-                thumb_ry,
+                buttons: pad.buttons,
+                left_trigger: pad.left_trigger,
+                right_trigger: pad.right_trigger,
+                thumb_lx: pad.thumb_lx,
+                thumb_ly: pad.thumb_ly,
+                thumb_rx: pad.thumb_rx,
+                thumb_ry: pad.thumb_ry,
                 packet_number: pkt,
                 xinput_slot: None,
                 non_xinput_slot: None,
@@ -171,50 +196,37 @@ impl CompanionInputState {
     }
 
     /// Applies a remote mouse packet (either absolute pane pixel coords or relative deltas + buttons + wheel).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "mirrors MSG_INPUT_MOUSE wire fields"
-    )]
-    pub fn apply_mouse(
-        &self,
-        is_relative: bool,
-        x: i32,
-        y: i32,
-        dx: i16,
-        dy: i16,
-        wheel: i16,
-        buttons_mask: u8,
-    ) {
+    pub fn apply_mouse(&self, mouse: MouseInput) {
         if !self.is_enabled() {
             return;
         }
         let mut buttons = 0u32;
-        if (buttons_mask & 0x01) != 0 {
+        if (mouse.buttons_mask & 0x01) != 0 {
             buttons |= MOUSE_LEFT;
         }
-        if (buttons_mask & 0x02) != 0 {
+        if (mouse.buttons_mask & 0x02) != 0 {
             buttons |= MOUSE_RIGHT;
         }
-        if (buttons_mask & 0x04) != 0 {
+        if (mouse.buttons_mask & 0x04) != 0 {
             buttons |= MOUSE_MIDDLE;
         }
-        if (buttons_mask & 0x08) != 0 {
+        if (mouse.buttons_mask & 0x08) != 0 {
             buttons |= MOUSE_X1;
         }
-        if (buttons_mask & 0x10) != 0 {
+        if (mouse.buttons_mask & 0x10) != 0 {
             buttons |= MOUSE_X2;
         }
         {
             let mut g = self.inner.lock();
             g.mouse.active = true;
             g.mouse.virtual_cursor = true;
-            if !is_relative {
-                g.mouse.cursor_x = x;
-                g.mouse.cursor_y = y;
+            if !mouse.is_relative {
+                g.mouse.cursor_x = mouse.x;
+                g.mouse.cursor_y = mouse.y;
             }
-            g.mouse.delta_x = g.mouse.delta_x.wrapping_add(i32::from(dx));
-            g.mouse.delta_y = g.mouse.delta_y.wrapping_add(i32::from(dy));
-            g.mouse.wheel_delta = g.mouse.wheel_delta.wrapping_add(i32::from(wheel));
+            g.mouse.delta_x = g.mouse.delta_x.wrapping_add(i32::from(mouse.dx));
+            g.mouse.delta_y = g.mouse.delta_y.wrapping_add(i32::from(mouse.dy));
+            g.mouse.wheel_delta = g.mouse.wheel_delta.wrapping_add(i32::from(mouse.wheel));
             g.mouse.buttons = buttons;
         }
         self.fire_wake();
@@ -346,8 +358,24 @@ mod tests {
     #[test]
     fn pad_mouse_key_merge_and_clear() {
         let st = CompanionInputState::new(true);
-        st.apply_pad(0x1000, 200, 50, 12000, -4000, 0, 0);
-        st.apply_mouse(false, 640, 360, 10, -5, 120, 0x01);
+        st.apply_pad(PadInput {
+            buttons: 0x1000,
+            left_trigger: 200,
+            right_trigger: 50,
+            thumb_lx: 12000,
+            thumb_ly: -4000,
+            thumb_rx: 0,
+            thumb_ry: 0,
+        });
+        st.apply_mouse(MouseInput {
+            is_relative: false,
+            x: 640,
+            y: 360,
+            dx: 10,
+            dy: -5,
+            wheel: 120,
+            buttons_mask: 0x01,
+        });
         st.apply_key(true, 0x57); // 'W'
         let snap = st.snapshot();
         assert!(snap.any_active);

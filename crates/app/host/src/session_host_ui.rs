@@ -6,19 +6,21 @@ impl SessionHost {
         let canvas = rect.map(|r| self.canvas_size(i, &r));
         let pad = self.pane_pad(i);
         let focus = *self.focus;
-        let opened = self.overlay.show_pane(
-            i,
-            page,
-            invite_mode,
-            why,
-            focus,
-            rect,
-            canvas,
-            pad,
-            self.prefs.overlay_scale,
-            &self.instances[i],
-            self.compositor.as_mut(),
-        );
+        let opened = self
+            .overlay
+            .show_pane(session_overlay::lifecycle::ShowPaneArgs {
+                i,
+                page,
+                invite_mode,
+                why,
+                focus,
+                rect,
+                canvas_size: canvas,
+                pad,
+                overlay_scale: self.prefs.overlay_scale,
+                inst: &self.instances[i],
+                compositor: self.compositor.as_mut(),
+            });
         if opened {
             self.update_capture();
         }
@@ -220,17 +222,18 @@ impl SessionHost {
     }
 
     pub(crate) fn collect_open_triggers(&mut self) -> Vec<(usize, String, bool, bool)> {
-        self.overlay.collect_open_triggers(
-            *self.focus,
-            self.shell_active(),
-            &self.prefs,
-            &self.input.routing,
-            &mut self.input.hub,
-            &self.input.pads,
-            &mut self.input.pads_logged,
-            &self.instances,
-            self.compositor.as_ref(),
-        )
+        self.overlay
+            .collect_open_triggers(session_overlay::lifecycle::OpenTriggersArgs {
+                focus: *self.focus,
+                shell_active: self.shell_active(),
+                prefs: &self.prefs,
+                routing: &self.input.routing,
+                input: &mut self.input.hub,
+                pads: &self.input.pads,
+                pads_logged: &mut self.input.pads_logged,
+                instances: &self.instances,
+                compositor: self.compositor.as_ref(),
+            })
     }
 
     #[cfg(test)]

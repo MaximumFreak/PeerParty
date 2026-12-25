@@ -55,12 +55,10 @@ fn fmt_addr(a: SocketAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result 
         buf: [0u8; 64],
         len: 0,
     };
-    if write!(buf, "{a}").is_ok() {
-        let m = crate::mac16(key(), &[&buf.buf[..buf.len]]);
-        write!(f, "peer-{:02x}{:02x}{:02x}", m[0], m[1], m[2])
-    } else {
-        f.write_str(&hash("peer", &a.to_string()))
-    }
+    // IPv4/IPv6 SocketAddr <= 47 bytes < 64-byte StackFmtBuf.
+    let _ = write!(buf, "{a}");
+    let m = crate::mac16(key(), &[&buf.buf[..buf.len]]);
+    write!(f, "peer-{:02x}{:02x}{:02x}", m[0], m[1], m[2])
 }
 
 fn fmt_own(a: SocketAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -82,7 +80,7 @@ fn fmt_lan(a: SocketAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 macro_rules! define_redacted_addr {
     ($(#[$doc:meta])* $name:ident => $fmt_fn:ident, $new_doc:literal) => {
         $(#[$doc])*
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
         #[repr(transparent)]
         pub struct $name(SocketAddr);
 

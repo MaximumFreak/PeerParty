@@ -25,6 +25,16 @@ use super::{
 use crate::compositor::map_point_to_source_uv_rotated;
 use crate::instance::InstanceConn;
 
+pub(in super::super) struct ReleaseArgs<'a> {
+    pub(in super::super) ev: ForwardedInput,
+    pub(in super::super) held: Held,
+    pub(in super::super) focus: usize,
+    pub(in super::super) is_focus_out: bool,
+    pub(in super::super) forward_kb: bool,
+    pub(in super::super) forward_mouse: bool,
+    pub(in super::super) instances: &'a [InstanceConn],
+}
+
 /// A key or mouse button down in a game window, until it's let go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Held {
@@ -630,20 +640,16 @@ impl HostWindow {
     }
 
     /// Delivers a key/button release to whichever game window on this output got the press.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "forwarded input release dispatch"
-    )]
-    pub(in super::super) fn handle_release(
-        &mut self,
-        ev: ForwardedInput,
-        held: Held,
-        focus: usize,
-        is_focus_out: bool,
-        forward_kb: bool,
-        forward_mouse: bool,
-        instances: &[InstanceConn],
-    ) {
+    pub(in super::super) fn handle_release(&mut self, args: ReleaseArgs<'_>) {
+        let ReleaseArgs {
+            ev,
+            held,
+            focus,
+            is_focus_out,
+            forward_kb,
+            forward_mouse,
+            instances,
+        } = args;
         let Some(i) = self.pressed.iter().position(|(h, _, _)| *h == held) else {
             return;
         };

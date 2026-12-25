@@ -38,11 +38,11 @@ mod session;
 use inject::listen_for_close_named;
 #[cfg(test)]
 pub use inject::loaded_event;
-pub use inject::{inject_running_x64, inject_x64, write_remote};
 use inject::{
-    listen_for_close, listen_for_close_with, pe_machine, quote, same_path, seed_compositor_hwnd,
-    start_injected, strip_verbatim, working_dir,
+    StartInjectedArgs, listen_for_close, listen_for_close_with, pe_machine, quote, same_path,
+    seed_compositor_hwnd, start_injected, strip_verbatim, working_dir,
 };
+pub use inject::{inject_running_x64, inject_x64, write_remote};
 #[cfg(test)]
 use session::remaining_wait_ms;
 pub use session::run_time;
@@ -231,18 +231,18 @@ pub fn start(
     // machine type matches `x86`; `tree` (if any) owns an open job handle. Returned
     // handles are closed before `start` returns.
     let (pi, loaded) = unsafe {
-        start_injected(
-            &exe,
-            &cmdline,
-            &cwd,
-            &env,
-            &dll,
+        start_injected(StartInjectedArgs {
+            exe: &exe,
+            cmdline: &cmdline,
+            cwd: &cwd,
+            env: &env,
+            dll: &dll,
             x86,
-            false,
-            tree.as_ref(),
-            None,
-            false,
-        )?
+            no_console_window: false,
+            tree: tree.as_ref(),
+            cpu_sets: None,
+            opt_out_bg_throttling: false,
+        })?
     };
     launch::remember(&t.listed);
     launch::shell_note(&format!(
@@ -811,18 +811,18 @@ impl SpawnCtx {
         // target whose machine type matches `self.x86`; `tree` (if any) owns an open job
         // handle. Returned handles are transferred to `SessionCopy` and closed in `wait_until`.
         let (pi, loaded) = unsafe {
-            start_injected(
-                &self.exe,
-                &line,
-                &self.cwd,
-                &env,
-                &self.dll,
-                self.x86,
-                self.console,
-                tree.as_ref(),
-                preferred_cpus,
-                true,
-            )?
+            start_injected(StartInjectedArgs {
+                exe: &self.exe,
+                cmdline: &line,
+                cwd: &self.cwd,
+                env: &env,
+                dll: &self.dll,
+                x86: self.x86,
+                no_console_window: self.console,
+                tree: tree.as_ref(),
+                cpu_sets: preferred_cpus,
+                opt_out_bg_throttling: true,
+            })?
         };
         launch::shell_note(&format!(
             "started player {} ({}, pid {}, {})",

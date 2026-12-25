@@ -11,23 +11,53 @@ pub(in super::super) struct HidePaneOutcome {
     pub cleared_mon: Option<usize>,
 }
 
+/// Inputs for `OverlayController::collect_open_triggers`.
+pub(in super::super) struct OpenTriggersArgs<'a> {
+    pub focus: usize,
+    pub shell_active: bool,
+    pub prefs: &'a Prefs,
+    pub routing: &'a InputRoutingState,
+    pub input: &'a mut InputHub,
+    pub pads: &'a PadFrame,
+    pub pads_logged: &'a mut Option<Vec<String>>,
+    pub instances: &'a [InstanceConn],
+    pub compositor: Option<&'a CompositorWindow>,
+}
+
+/// Inputs for `OverlayController::show_pane`.
+pub(in super::super) struct ShowPaneArgs<'a> {
+    pub i: usize,
+    pub page: Page,
+    pub invite_mode: bool,
+    pub why: &'a str,
+    pub focus: usize,
+    pub rect: Option<Rect>,
+    pub canvas_size: Option<(usize, usize)>,
+    pub pad: u32,
+    pub overlay_scale: f32,
+    pub inst: &'a InstanceConn,
+    pub compositor: Option<&'a mut CompositorWindow>,
+}
+
 impl OverlayController {
     /// Opening hotkeys and buttons while the game is in front, for each overlay that's
     /// closed: the keyboard's hotkeys open the focused copy's, a controller's Home or
     /// chord the overlay of the copy it plays.
-    #[expect(clippy::too_many_arguments, reason = "overlay open-trigger collector")]
     pub(in super::super) fn collect_open_triggers(
         &mut self,
-        focus: usize,
-        shell_active: bool,
-        prefs: &Prefs,
-        routing: &InputRoutingState,
-        input: &mut InputHub,
-        pads: &PadFrame,
-        pads_logged: &mut Option<Vec<String>>,
-        instances: &[InstanceConn],
-        compositor: Option<&CompositorWindow>,
+        args: OpenTriggersArgs<'_>,
     ) -> Vec<(usize, String, bool, bool)> {
+        let OpenTriggersArgs {
+            focus,
+            shell_active,
+            prefs,
+            routing,
+            input,
+            pads,
+            pads_logged,
+            instances,
+            compositor,
+        } = args;
         self.nav.diag_keys.latch_all();
         self.nav.diag_home.latch();
         // (copy, what opened it, Home / Guide did, triggered by global KBM hotkey)
@@ -134,21 +164,20 @@ impl OverlayController {
 
     /// Opens pane `i`'s overlay state after verifying geometry, returning `true` if
     /// capture state must be refreshed by the host.
-    #[expect(clippy::too_many_arguments, reason = "overlay pane opener")]
-    pub(in super::super) fn show_pane(
-        &mut self,
-        i: usize,
-        page: Page,
-        invite_mode: bool,
-        why: &str,
-        focus: usize,
-        rect: Option<Rect>,
-        canvas_size: Option<(usize, usize)>,
-        pad: u32,
-        overlay_scale: f32,
-        inst: &InstanceConn,
-        compositor: Option<&mut CompositorWindow>,
-    ) -> bool {
+    pub(in super::super) fn show_pane(&mut self, args: ShowPaneArgs<'_>) -> bool {
+        let ShowPaneArgs {
+            i,
+            page,
+            invite_mode,
+            why,
+            focus,
+            rect,
+            canvas_size,
+            pad,
+            overlay_scale,
+            inst,
+            compositor,
+        } = args;
         self.panes[i].overlay.open(page, invite_mode);
         if self.panes[i].visible {
             self.panes[i].render.dirty = true;

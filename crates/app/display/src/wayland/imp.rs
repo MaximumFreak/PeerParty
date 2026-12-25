@@ -619,15 +619,17 @@ pub(crate) fn run(
         );
         let vk_surface = vk.surface;
         if !pl.step_present(
-            "wayland",
-            monitor,
-            shared,
-            cur_sync,
-            cur_upscale,
-            poll,
-            &mut vk.b,
-            &vk.f,
-            &mut vk.swap,
+            crate::linux_present::StepPresentArgs {
+                backend: "wayland",
+                monitor,
+                shared,
+                cur_sync,
+                cur_upscale,
+                poll,
+                b: &mut vk.b,
+                f: &vk.f,
+                swap: &mut vk.swap,
+            },
             |timeout_ms| {
                 if let Err(reason) = poll_wayland(&mut ws.queue, shared, timeout_ms) {
                     peerparty_rt::logging::shell_note(&format!(

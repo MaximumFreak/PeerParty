@@ -577,5 +577,4 @@ fn redacted_addr_redacts_display_and_debug() {
     let local: SocketAddr = "192.168.1.5:10".parse().unwrap();
     assert_eq!(format!("{}", RedactedLanAddr::new(local)), lan(local));
     assert_eq!(format!("{:?}", RedactedLanAddr::new(local)), lan(local));
-    assert!(RedactedAddr::new(local) < RedactedAddr::new(raw));
 }

@@ -56,11 +56,12 @@ enum StepFastPath {
 /// perf HUD sampling) clamp below this cap as needed.
 const IDLE_EVENT_DRIVEN_WAIT_MS: u32 = 66;
 
+#[derive(Default)]
 #[expect(
-    clippy::too_many_arguments,
-    reason = "session loop fast-path classifier"
+    clippy::struct_excessive_bools,
+    reason = "fast-path step classification flags"
 )]
-fn classify_step(
+struct StepInputs {
     closing: bool,
     panes_stale: bool,
     open: bool,
@@ -71,26 +72,28 @@ fn classify_step(
     hook_msg_changed: bool,
     due_elapsed: bool,
     open_input_pending: bool,
-) -> StepFastPath {
-    if closing
-        || panes_stale
-        || home_changed
-        || hook_msg_changed
-        || kbm_others_changed
-        || due_elapsed
-        || open_input_pending
+}
+
+fn classify_step(s: StepInputs) -> StepFastPath {
+    if s.closing
+        || s.panes_stale
+        || s.home_changed
+        || s.hook_msg_changed
+        || s.kbm_others_changed
+        || s.due_elapsed
+        || s.open_input_pending
     {
         return StepFastPath::FullTick;
     }
-    if open {
-        return if !pad_changed && has_unblocked_kbm {
+    if s.open {
+        return if !s.pad_changed && s.has_unblocked_kbm {
             StepFastPath::KbmOnly
         } else {
             StepFastPath::FullTick
         };
     }
-    if pad_changed {
-        if has_unblocked_kbm {
+    if s.pad_changed {
+        if s.has_unblocked_kbm {
             StepFastPath::PadAndKbm
         } else {
             StepFastPath::PadOnly
@@ -143,18 +146,18 @@ impl SessionHost {
             peerparty_input::pad::input_seq().wrapping_add(u64::from(self.companion.pad_seq()));
         let ph = peerparty_input::pad::home_seq();
         let hm = pipe::hook_msg_seq();
-        let fast = classify_step(
-            self.lifecycle.close.is_closing(),
-            self.lifecycle.panes_stale,
+        let fast = classify_step(StepInputs {
+            closing: self.lifecycle.close.is_closing(),
+            panes_stale: self.lifecycle.panes_stale,
             open,
-            self.has_unblocked_kbm_instance(),
-            o != *others,
-            ps != *pad_seq,
-            ph != *pad_home,
-            hm != self.lifecycle.last_hook_msg_seq,
-            Instant::now() >= *due,
-            open && input::pending(),
-        );
+            has_unblocked_kbm: self.has_unblocked_kbm_instance(),
+            kbm_others_changed: o != *others,
+            pad_changed: ps != *pad_seq,
+            home_changed: ph != *pad_home,
+            hook_msg_changed: hm != self.lifecycle.last_hook_msg_seq,
+            due_elapsed: Instant::now() >= *due,
+            open_input_pending: open && input::pending(),
+        });
         match fast {
             StepFastPath::KbmOnly => {
                 if let Err(e) =

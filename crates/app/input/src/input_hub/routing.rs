@@ -213,57 +213,58 @@ pub fn compute_pad_standby(
     active
 }
 
+/// Common routing context for a single player instance profile.
+pub(super) struct RouteCtx<'a> {
+    pub(super) profile: &'a InstanceInputs,
+    pub(super) flat_seats: &'a [usize],
+    pub(super) overlay_open: bool,
+    pub(super) is_focus: bool,
+    pub(super) multi_mouse: bool,
+    pub(super) focus_cursor: Option<(i32, i32)>,
+    pub(super) focus_pane: PaneProjection,
+    pub(super) idle_pane: PaneProjection,
+}
+
+/// Borrow-split device slices passed into `route_profile_from`.
+pub(super) struct RouteDevices<'a> {
+    pub(super) all_pads: &'a [VirtualPad],
+    pub(super) all_pad_wheels: &'a [Option<VirtualWheel>],
+    pub(super) all_pad_claim_press: &'a [bool],
+    pub(super) keyboards: &'a HashMap<u64, VirtualKeyboard>,
+    pub(super) mice: &'a HashMap<u64, VirtualMouse>,
+    pub(super) pinned_kbs: &'a [u64],
+    pub(super) pinned_mice: &'a [u64],
+}
+
 /// Routes a composable `InstanceInputs` profile (independent keyboard, independent mouse,
 /// and `0..=8` ordered controller ports mapped via `flat_seats`) into an `InputSnapshot`.
 #[cfg(test)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "routing helper keeping all snapshot inputs explicit at call site"
-)]
-pub fn route_profile(
-    profile: &InstanceInputs,
-    flat_seats: &[usize],
-    overlay_open: bool,
-    is_focus: bool,
-    multi_mouse: bool,
-    focus_cursor: Option<(i32, i32)>,
-    focus_pane: PaneProjection,
-    idle_pane: PaneProjection,
-    d: &Devices,
-) -> InputSnapshot {
-    route_profile_excluding(
-        profile,
-        flat_seats,
-        overlay_open,
-        is_focus,
-        multi_mouse,
-        focus_cursor,
-        focus_pane,
-        idle_pane,
-        d,
-        &[],
-        &[],
-    )
+pub(super) fn route_profile(ctx: RouteCtx<'_>, d: &Devices) -> InputSnapshot {
+    route_profile_excluding(ctx, d, &[], &[])
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "routing helper keeping all snapshot inputs explicit at call site"
-)]
 pub(super) fn route_profile_excluding(
-    profile: &InstanceInputs,
-    flat_seats: &[usize],
-    overlay_open: bool,
-    is_focus: bool,
-    multi_mouse: bool,
-    focus_cursor: Option<(i32, i32)>,
-    focus_pane: PaneProjection,
-    idle_pane: PaneProjection,
+    ctx: RouteCtx<'_>,
     d: &Devices,
     pinned_kbs: &[u64],
     pinned_mice: &[u64],
 ) -> InputSnapshot {
     route_profile_from(
+        ctx,
+        RouteDevices {
+            all_pads: &d.pads,
+            all_pad_wheels: &d.pad_wheels,
+            all_pad_claim_press: &d.pad_claim_press,
+            keyboards: &d.keyboards,
+            mice: &d.mice,
+            pinned_kbs,
+            pinned_mice,
+        },
+    )
+}
+
+pub(super) fn route_profile_from(ctx: RouteCtx<'_>, devs: RouteDevices<'_>) -> InputSnapshot {
+    let RouteCtx {
         profile,
         flat_seats,
         overlay_open,
@@ -272,37 +273,16 @@ pub(super) fn route_profile_excluding(
         focus_cursor,
         focus_pane,
         idle_pane,
-        &d.pads,
-        &d.pad_wheels,
-        &d.pad_claim_press,
-        &d.keyboards,
-        &d.mice,
+    } = ctx;
+    let RouteDevices {
+        all_pads,
+        all_pad_wheels,
+        all_pad_claim_press,
+        keyboards,
+        mice,
         pinned_kbs,
         pinned_mice,
-    )
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "borrow-split routing helper passing disjoint device slices directly"
-)]
-pub(super) fn route_profile_from(
-    profile: &InstanceInputs,
-    flat_seats: &[usize],
-    overlay_open: bool,
-    is_focus: bool,
-    multi_mouse: bool,
-    focus_cursor: Option<(i32, i32)>,
-    focus_pane: PaneProjection,
-    idle_pane: PaneProjection,
-    all_pads: &[VirtualPad],
-    all_pad_wheels: &[Option<VirtualWheel>],
-    all_pad_claim_press: &[bool],
-    keyboards: &HashMap<u64, VirtualKeyboard>,
-    mice: &HashMap<u64, VirtualMouse>,
-    pinned_kbs: &[u64],
-    pinned_mice: &[u64],
-) -> InputSnapshot {
+    } = devs;
     // Preserve `idle_pane` (carrying `compositor_hwnd`) even in `BlockAll` so newly
     // created/shown game windows stay tucked behind the fullscreen compositor while the
     // launching shell or overlay is open.

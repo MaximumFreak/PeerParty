@@ -780,15 +780,17 @@ pub(super) fn run(
             }
         }
         if !pl.step_present(
-            "x11",
-            monitor,
-            shared,
-            cur_sync,
-            cur_upscale,
-            poll,
-            &mut b,
-            &f,
-            &mut swap,
+            crate::linux_present::StepPresentArgs {
+                backend: "x11",
+                monitor,
+                shared,
+                cur_sync,
+                cur_upscale,
+                poll,
+                b: &mut b,
+                f: &f,
+                swap: &mut swap,
+            },
             |timeout_ms| {
                 if !poll_wait(xwin.x11_fd, shared, timeout_ms) {
                     peerparty_rt::logging::shell_note(&format!(

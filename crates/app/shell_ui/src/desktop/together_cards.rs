@@ -85,20 +85,26 @@ fn room_join_form(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "renders the leave-room confirmation bar with explicit UI state"
-)]
-fn room_leave_confirm(
-    ui: &mut egui::Ui,
-    p: &mut Prefs,
-    st: &mut State,
-    room: &str,
+struct RoomLeaveConfirmArgs<'a> {
+    p: &'a mut Prefs,
+    st: &'a mut State,
+    room: &'a str,
     pad_mode: bool,
     hold_prog: f32,
     g_style: peerparty_input::pad::Style,
-    leave_btn_id: &mut Option<egui::Id>,
-) {
+    leave_btn_id: &'a mut Option<egui::Id>,
+}
+
+fn room_leave_confirm(ui: &mut egui::Ui, args: RoomLeaveConfirmArgs<'_>) {
+    let RoomLeaveConfirmArgs {
+        p,
+        st,
+        room,
+        pad_mode,
+        hold_prog,
+        g_style,
+        leave_btn_id,
+    } = args;
     let InlinePrompt::ConfirmLeave { focus: leave_focus } = &mut st.prompt else {
         return;
     };
@@ -149,23 +155,32 @@ fn room_leave_confirm(
         .rect_filled(lhi, 0.5, Color32::from_white_alpha(20));
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "renders the active room card controls with explicit UI state"
-)]
-fn room_active_card(
-    ui: &mut egui::Ui,
-    p: &mut Prefs,
-    st: &mut State,
-    focus: &mut bool,
-    room: &str,
-    fingerprint: &str,
+struct RoomActiveCardArgs<'a> {
+    p: &'a mut Prefs,
+    st: &'a mut State,
+    focus: &'a mut bool,
+    room: &'a str,
+    fingerprint: &'a str,
     pad_mode: bool,
     hold_prog: f32,
     g_style: peerparty_input::pad::Style,
-    leave_btn_id: &mut Option<egui::Id>,
-    say: &mut Option<String>,
-) {
+    leave_btn_id: &'a mut Option<egui::Id>,
+    say: &'a mut Option<String>,
+}
+
+fn room_active_card(ui: &mut egui::Ui, args: RoomActiveCardArgs<'_>) {
+    let RoomActiveCardArgs {
+        p,
+        st,
+        focus,
+        room,
+        fingerprint,
+        pad_mode,
+        hold_prog,
+        g_style,
+        leave_btn_id,
+        say,
+    } = args;
     // The room's name, big, and the code itself hidden until asked.
     ui.horizontal(|ui| {
         ui.label(
@@ -221,7 +236,18 @@ fn room_active_card(
             st.prompt = InlinePrompt::ConfirmLeave { focus: true };
         }
     });
-    room_leave_confirm(ui, p, st, room, pad_mode, hold_prog, g_style, leave_btn_id);
+    room_leave_confirm(
+        ui,
+        RoomLeaveConfirmArgs {
+            p,
+            st,
+            room,
+            pad_mode,
+            hold_prog,
+            g_style,
+            leave_btn_id,
+        },
+    );
     ui.add_space(4.0);
     widgets::note(ui, Icon::Lock, TEXT3, t!("together.room_private"));
 }
@@ -297,16 +323,18 @@ impl App {
                 match self.backend.parse_room_code(&room) {
                     Some(code) => room_active_card(
                         ui,
-                        p,
-                        st,
-                        focus,
-                        &room,
-                        &code.fingerprint,
-                        pad_mode,
-                        hold_prog,
-                        g_style,
-                        &mut leave_btn_id,
-                        &mut say,
+                        RoomActiveCardArgs {
+                            p,
+                            st,
+                            focus,
+                            room: &room,
+                            fingerprint: &code.fingerprint,
+                            pad_mode,
+                            hold_prog,
+                            g_style,
+                            leave_btn_id: &mut leave_btn_id,
+                            say: &mut say,
+                        },
                     ),
                     None if !room.is_empty() => {
                         widgets::note(ui, Icon::Warning, theme::BAD, t!("together.bad_code"));

@@ -4,20 +4,16 @@ use super::super::*;
 
 impl Blitter {
     /// Fallback `vkCmdBlitImage` / CPU path if a driver cannot render into the target image.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Vulkan fallback compositor mirrors record_gpu target/layout/overlay parameters"
-    )]
-    pub(super) fn record_fallback(
-        &mut self,
-        target: u64,
-        size: (u32, u32),
-        target_is_rgba: bool,
-        layout: u32,
-        final_layout: u32,
-        panes: &[BlitPane],
-        valid_ov: Option<&OverlayPixels>,
-    ) -> Vec<usize> {
+    pub(super) fn record_fallback(&mut self, args: super::RecordFallbackArgs<'_>) -> Vec<usize> {
+        let super::RecordFallbackArgs {
+            target,
+            size,
+            target_is_rgba,
+            layout,
+            final_layout,
+            panes,
+            valid_ov,
+        } = args;
         self.target_history.retain(|k, _| k.0 != target);
         let mut drawn = Vec::new();
         for (i, pane) in panes.iter().enumerate() {

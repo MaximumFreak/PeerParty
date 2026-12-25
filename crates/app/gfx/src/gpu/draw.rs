@@ -9,6 +9,19 @@ use super::render_loop::Pane;
 use super::renderer::Renderer;
 use super::*;
 
+/// Bundled layer and cache borrows for [`Renderer::draw_layered`].
+pub(super) struct DrawLayeredArgs<'a> {
+    pub(super) rtv: &'a ComPtr<ID3D11RenderTargetView>,
+    pub(super) panes: &'a mut [Pane],
+    pub(super) take: &'a [Option<(usize, u64)>],
+    pub(super) underlay: Option<&'a crate::gpu_egui::EguiLayer>,
+    pub(super) underlay_cache: &'a crate::gpu_egui::EguiTextureCache,
+    pub(super) overlay: Option<&'a crate::gpu_egui::EguiLayer>,
+    pub(super) overlay_cache: &'a crate::gpu_egui::EguiTextureCache,
+    pub(super) ui_rev: u64,
+    pub(super) stage: Option<StageTransform>,
+}
+
 impl Renderer {
     #[cfg(test)]
     pub(super) fn draw(
@@ -18,29 +31,35 @@ impl Renderer {
         take: &[Option<(usize, u64)>],
     ) -> Vec<(usize, usize)> {
         let empty = crate::gpu_egui::EguiTextureCache::default();
-        self.draw_layered(rtv, panes, take, None, &empty, None, &empty, 0, None)
-            .to_vec()
+        self.draw_layered(DrawLayeredArgs {
+            rtv,
+            panes,
+            take,
+            underlay: None,
+            underlay_cache: &empty,
+            overlay: None,
+            overlay_cache: &empty,
+            ui_rev: 0,
+            stage: None,
+        })
+        .to_vec()
     }
 
     /// Draws Layer 0 (underlay), Layer 1 (game panes), Layer 2 (overlay / Layout Studio),
-    /// and Layer 3 (multi-mouse GPU virtual cursors) into `rtv`. Returns the panes drawn
+    /// and Layer 3 (multi-mouse GPU virtual cursors) into `args.rtv`. Returns the panes drawn
     /// with their slots.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "compositor pass takes explicit split-borrowed underlay/overlay layers and caches"
-    )]
-    pub(super) fn draw_layered(
-        &mut self,
-        rtv: &ComPtr<ID3D11RenderTargetView>,
-        panes: &mut [Pane],
-        take: &[Option<(usize, u64)>],
-        underlay: Option<&crate::gpu_egui::EguiLayer>,
-        underlay_cache: &crate::gpu_egui::EguiTextureCache,
-        overlay: Option<&crate::gpu_egui::EguiLayer>,
-        overlay_cache: &crate::gpu_egui::EguiTextureCache,
-        ui_rev: u64,
-        stage: Option<StageTransform>,
-    ) -> &[(usize, usize)] {
+    pub(super) fn draw_layered(&mut self, args: DrawLayeredArgs<'_>) -> &[(usize, usize)] {
+        let DrawLayeredArgs {
+            rtv,
+            panes,
+            take,
+            underlay,
+            underlay_cache,
+            overlay,
+            overlay_cache,
+            ui_rev,
+            stage,
+        } = args;
         let skip_clear = crate::frame_plan::should_skip_clear(
             self.dcomp_dev.is_none(),
             underlay.is_some(),

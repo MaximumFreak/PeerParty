@@ -560,19 +560,21 @@ impl HostWindow {
     /// provided; None: lets it go), and updates the hardware pointer over the focused
     /// pane's drawn frames (hiding when `overlay_owns`, `game_hide`, or idle; never
     /// force-hiding just because `ClipCursor` is active). Returns whether confinement changed.
-    #[expect(clippy::too_many_arguments, reason = "compositor pointer update")]
-    pub fn update_pointer(
+    pub(in crate::compositor) fn update_pointer(
         &mut self,
-        focus: usize,
-        confine: Option<usize>,
-        clip_norm: Option<[f32; 4]>,
-        overlay_owns: bool,
-        game_hide: bool,
-        idle_hide: bool,
-        shape: u64,
-        shape_gen: u32,
-        cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>,
+        u: &crate::compositor::surface::FocusedPointerUpdate<'_>,
     ) -> bool {
+        let &crate::compositor::surface::FocusedPointerUpdate {
+            focus,
+            confine,
+            clip_norm,
+            overlay_owns,
+            game_hide,
+            idle_hide,
+            shape,
+            shape_gen,
+            cursor_bmp,
+        } = u;
         let focus_dest = self
             .shown
             .get(focus)

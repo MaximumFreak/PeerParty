@@ -199,31 +199,36 @@ pub enum ClientMsg {
     Resize(ClientResize),
 }
 
+/// Header fields for an encoded video packet frame.
+#[derive(Clone, Copy, Debug)]
+pub struct VideoPacketHeader {
+    /// Message type tag (`MSG_VIDEO_*`).
+    pub msg_type: u8,
+    /// Video frame flag bits (`VIDEO_FLAG_*`).
+    pub flags: u8,
+    /// Monotonic packet sequence number.
+    pub seq: u32,
+    /// Host capture timestamp in microseconds.
+    pub capture_us: u64,
+    /// Host encode duration in microseconds.
+    pub encode_us: u32,
+    /// Frame width in pixels.
+    pub width: u16,
+    /// Frame height in pixels.
+    pub height: u16,
+}
+
 /// Encodes a video packet header + payload into `out` (reusing allocation).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "encodes all video packet header fields"
-)]
-pub fn encode_video_packet(
-    msg_type: u8,
-    flags: u8,
-    seq: u32,
-    capture_us: u64,
-    encode_us: u32,
-    width: u16,
-    height: u16,
-    payload: &[u8],
-    out: &mut Vec<u8>,
-) {
+pub fn encode_video_packet(header: VideoPacketHeader, payload: &[u8], out: &mut Vec<u8>) {
     out.clear();
     out.reserve(22 + payload.len());
-    out.push(msg_type);
-    out.push(flags);
-    out.extend_from_slice(&seq.to_le_bytes());
-    out.extend_from_slice(&capture_us.to_le_bytes());
-    out.extend_from_slice(&encode_us.to_le_bytes());
-    out.extend_from_slice(&width.to_le_bytes());
-    out.extend_from_slice(&height.to_le_bytes());
+    out.push(header.msg_type);
+    out.push(header.flags);
+    out.extend_from_slice(&header.seq.to_le_bytes());
+    out.extend_from_slice(&header.capture_us.to_le_bytes());
+    out.extend_from_slice(&header.encode_us.to_le_bytes());
+    out.extend_from_slice(&header.width.to_le_bytes());
+    out.extend_from_slice(&header.height.to_le_bytes());
     out.extend_from_slice(payload);
 }
 

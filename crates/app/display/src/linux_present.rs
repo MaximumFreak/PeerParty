@@ -526,21 +526,23 @@ impl PresentLoop {
     /// Runs idle wait, pacing, coalescing, swapchain acquire, record/submit, present, and
     /// `OUT_OF_DATE`/`SUBOPTIMAL` recreation for one loop iteration. Returns `false` if
     /// the compositor loop should terminate (quit requested or fatal poll error).
-    #[expect(clippy::too_many_arguments, reason = "present loop step helper")]
     pub(super) fn step_present(
         &mut self,
-        backend: &str,
-        monitor: usize,
-        shared: &Shared,
-        cur_sync: u8,
-        cur_upscale: bool,
-        poll: PollSummary,
-        b: &mut Blitter,
-        f: &SwapFns,
-        swap: &mut Option<Swap>,
+        args: StepPresentArgs<'_>,
         mut poll_fn: impl FnMut(i32) -> bool,
         mut recreate_swap: impl FnMut(&mut Blitter, &mut Option<Swap>) -> bool,
     ) -> bool {
+        let StepPresentArgs {
+            backend,
+            monitor,
+            shared,
+            cur_sync,
+            cur_upscale,
+            poll,
+            b,
+            f,
+            swap,
+        } = args;
         if swap.is_none() {
             if !poll_fn(50) {
                 return false;
@@ -748,4 +750,17 @@ impl PresentLoop {
 
 fn swapchain_needs_recreate_after_present(acquire_res: i32, present_res: i32) -> bool {
     acquire_res == SUBOPTIMAL || present_res == OUT_OF_DATE || present_res == SUBOPTIMAL
+}
+
+/// Inputs for one iteration of [`PresentLoop::step_present`].
+pub(super) struct StepPresentArgs<'a> {
+    pub(super) backend: &'a str,
+    pub(super) monitor: usize,
+    pub(super) shared: &'a Shared,
+    pub(super) cur_sync: u8,
+    pub(super) cur_upscale: bool,
+    pub(super) poll: PollSummary,
+    pub(super) b: &'a mut Blitter,
+    pub(super) f: &'a SwapFns,
+    pub(super) swap: &'a mut Option<Swap>,
 }

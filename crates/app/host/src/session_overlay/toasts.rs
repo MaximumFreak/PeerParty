@@ -2,21 +2,32 @@ use std::time::Instant;
 
 use super::super::*;
 
+/// Parameters for [`OverlayController::frame_pane_toast_fallback`].
+pub(in super::super) struct PaneToastFallbackArgs<'a> {
+    pub i: usize,
+    pub inst: &'a mut InstanceConn,
+    pub rect: Option<Rect>,
+    pub ingame: bool,
+    pub front: bool,
+    pub shell_open: bool,
+    pub scale: f32,
+    pub time: f64,
+}
+
 impl OverlayController {
     /// Renders or delays a single pane's corner notifications when not handled directly
     /// by the compositor's native toast layer.
-    #[expect(clippy::too_many_arguments, reason = "fallback toast framer")]
-    pub(in super::super) fn frame_pane_toast_fallback(
-        &mut self,
-        i: usize,
-        inst: &mut InstanceConn,
-        rect: Option<Rect>,
-        ingame: bool,
-        front: bool,
-        shell_open: bool,
-        scale: f32,
-        time: f64,
-    ) {
+    pub(in super::super) fn frame_pane_toast_fallback(&mut self, args: PaneToastFallbackArgs<'_>) {
+        let PaneToastFallbackArgs {
+            i,
+            inst,
+            rect,
+            ingame,
+            front,
+            shell_open,
+            scale,
+            time,
+        } = args;
         // A toast in a window of its own is topmost: while another program or the
         // split-screen shell UI is in front it would sit over it, so it waits (one
         // drawn inside the game goes wherever the game goes), and the time away
@@ -42,8 +53,15 @@ impl OverlayController {
             .map(|v| (v.width, v.height));
         let p = &mut self.panes[i];
         p.render.fonts();
-        p.render
-            .toasts(inst, &mut p.overlay, ingame, r, frames, scale, time);
+        p.render.toasts(overlay_render::ToastDrawArgs {
+            inst,
+            overlay: &mut p.overlay,
+            ingame,
+            r,
+            frames,
+            overlay_scale: scale,
+            time,
+        });
     }
 }
 
@@ -77,15 +95,16 @@ pub(in super::super) fn frame_toasts(host: &mut SessionHost) {
         } else {
             host.pane_rect(i)
         };
-        host.overlay.frame_pane_toast_fallback(
-            i,
-            &mut host.instances[i],
-            rect,
-            ingame,
-            front,
-            shell_open,
-            scale,
-            time,
-        );
+        host.overlay
+            .frame_pane_toast_fallback(PaneToastFallbackArgs {
+                i,
+                inst: &mut host.instances[i],
+                rect,
+                ingame,
+                front,
+                shell_open,
+                scale,
+                time,
+            });
     }
 }

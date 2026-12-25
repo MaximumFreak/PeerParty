@@ -121,16 +121,18 @@ impl ShellUi {
             let selected = self.perf_tab.selected_pane == Some(i);
             let osd_rect = perf_hud::paint_pane_osd(
                 &p,
-                origin,
-                max_w,
-                max_h,
-                copy,
-                target_fps,
-                stage_mode,
-                view.perf.perf_hud_graph,
-                view.perf.upscale,
-                ease,
-                selected,
+                perf_hud::PaneOsdArgs {
+                    top_left: origin,
+                    max_w,
+                    max_h,
+                    copy,
+                    target_fps,
+                    mode: stage_mode,
+                    show_graph: view.perf.perf_hud_graph,
+                    upscale: view.perf.upscale,
+                    alpha: ease,
+                    highlighted: selected,
+                },
             );
             if osd_rect != Rect::NOTHING {
                 // Keep subtle player border highlight when selected so user sees which pane is focused.

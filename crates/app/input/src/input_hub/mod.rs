@@ -26,13 +26,12 @@ pub(super) fn session_raw_active() -> bool {
 
 pub use overlay::RemoteInputOverlay;
 use overlay::{apply_pad_held, merge_overlay_kbm, merge_overlay_pad, pane_hwnd_for};
-#[cfg(test)]
-pub use routing::route_profile;
 pub use routing::{
     Devices, DirectKbTarget, DirectMouseTarget, DirectRouting, Kbm, KbmDeviceInfo, KbmKind,
     RawEvent, assign_non_xinput_slots, compute_pad_standby, pad_standby_env_enabled, reading_pad,
     reading_wheel, route, virtual_pad, xinput_buttons,
 };
+use routing::{RouteCtx, RouteDevices};
 pub use shm::InputBlock;
 #[cfg(windows)]
 pub use shm::InputMapping;
@@ -174,19 +173,17 @@ impl InputHub {
         let has_any_physical_pad = self.pads.has_any_physical_pad();
         let prof = profiles.get(slot).cloned().unwrap_or_default();
         let flat_seats = seat_map.get(slot).map(Vec::as_slice).unwrap_or(&[]);
-        let mut snapshot = route_profile_excluding(
-            &prof,
+        let ctx = RouteCtx {
+            profile: &prof,
             flat_seats,
-            false,
-            false,
-            false,
-            None,
-            PaneProjection::default(),
-            PaneProjection::default(),
-            &devices,
-            &[],
-            &[],
-        );
+            overlay_open: false,
+            is_focus: false,
+            multi_mouse: false,
+            focus_cursor: None,
+            focus_pane: PaneProjection::default(),
+            idle_pane: PaneProjection::default(),
+        };
+        let mut snapshot = route_profile_excluding(ctx, &devices, &[], &[]);
         if self.standby_latched.len() <= slot {
             self.standby_latched.resize(slot + 1, false);
         }
@@ -719,23 +716,26 @@ impl InputHub {
                     compositor_hwnd: pane_hwnd,
                     ..focus_pane
                 };
-                let mut snapshot = route_profile_from(
-                    prof,
+                let ctx = RouteCtx {
+                    profile: prof,
                     flat_seats,
-                    is_open(idx),
-                    self.kbm_focus == Some(idx),
+                    overlay_open: is_open(idx),
+                    is_focus: self.kbm_focus == Some(idx),
                     multi_mouse,
                     focus_cursor,
-                    active_focus_pane,
+                    focus_pane: active_focus_pane,
                     idle_pane,
-                    &self.scratch_pads,
-                    &self.scratch_pad_wheels,
-                    &self.scratch_pad_claim_press,
-                    &kbm.keyboards,
-                    &kbm.mice,
-                    &self.scratch_pinned_kbs,
-                    &self.scratch_pinned_mice,
-                );
+                };
+                let devs = RouteDevices {
+                    all_pads: &self.scratch_pads,
+                    all_pad_wheels: &self.scratch_pad_wheels,
+                    all_pad_claim_press: &self.scratch_pad_claim_press,
+                    keyboards: &kbm.keyboards,
+                    mice: &kbm.mice,
+                    pinned_kbs: &self.scratch_pinned_kbs,
+                    pinned_mice: &self.scratch_pinned_mice,
+                };
+                let mut snapshot = route_profile_from(ctx, devs);
                 let any_seated_connected = flat_seats
                     .iter()
                     .take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE)

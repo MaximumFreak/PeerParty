@@ -64,6 +64,16 @@ struct SidebarCardState {
     pill_hit: bool,
 }
 
+struct SidebarCardInteractionArgs<'a> {
+    rect: Rect,
+    resp: egui::Response,
+    item: &'a SidebarDevice<'a>,
+    state: &'a SidebarCardState,
+    player_count: usize,
+    profiles: &'a [InstanceInputs],
+    ptr: SidebarPointer,
+}
+
 impl ShellUi {
     pub(super) fn draw_inputs_panel(
         &mut self,
@@ -424,13 +434,15 @@ impl ShellUi {
         };
         self.handle_sidebar_card_interaction(
             ui,
-            rect,
-            resp,
-            item,
-            &state,
-            player_count,
-            profiles,
-            ptr,
+            SidebarCardInteractionArgs {
+                rect,
+                resp,
+                item,
+                state: &state,
+                player_count,
+                profiles,
+                ptr,
+            },
         );
         ui.add_space(5.0);
     }
@@ -512,21 +524,20 @@ impl ShellUi {
         pill_hit
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "egui sidebar card interaction handler"
-    )]
     fn handle_sidebar_card_interaction(
         &mut self,
         ui: &mut egui::Ui,
-        rect: Rect,
-        resp: egui::Response,
-        item: &SidebarDevice<'_>,
-        state: &SidebarCardState,
-        player_count: usize,
-        profiles: &[InstanceInputs],
-        ptr: SidebarPointer,
+        args: SidebarCardInteractionArgs<'_>,
     ) {
+        let SidebarCardInteractionArgs {
+            rect,
+            resp,
+            item,
+            state,
+            player_count,
+            profiles,
+            ptr,
+        } = args;
         // Arm smooth drag-and-drop when pressing on the visible card body (outside P1..PN pills).
         if ptr.pressed_now
             && self.pointer.visible
