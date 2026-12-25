@@ -109,7 +109,7 @@ jobs:
 
       - name: Install pinned nightly toolchain
         run: |
-          if ! rustup toolchain list | grep -q '^nightly-2026-12-01'; then
+          if ! grep -q '^nightly-2026-12-01' < <(rustup toolchain list); then
             rustup toolchain install nightly-2026-12-01 --profile minimal
           fi
 
@@ -149,7 +149,7 @@ jobs:
 
       - name: Install pinned nightly toolchain with rust-src
         run: |
-          if ! rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null | grep -q '^rust-src'; then
+          if ! grep -q '^rust-src' < <(rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null); then
             rustup toolchain install nightly-2026-12-01 --component rust-src --profile minimal
           fi
 
@@ -193,7 +193,7 @@ jobs:
 
       - name: Install pinned nightly toolchain with llvm-tools
         run: |
-          if ! rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null | grep -q '^llvm-tools'; then
+          if ! grep -q '^llvm-tools' < <(rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null); then
             rustup toolchain install nightly-2026-12-01 --component llvm-tools-preview --profile minimal
           fi
 
