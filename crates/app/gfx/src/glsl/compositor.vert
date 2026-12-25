@@ -2,7 +2,7 @@
 // Full-GPU compositor quad for the Linux/Vulkan session window (vkblit.rs).
 // Drawn with 4 vertices (TRIANGLE_STRIP, no vertex buffer): push constants supply
 // destination NDC rect, source UV crop, tone-map/blend mode, and 90-degree rotation.
-// tools/vk_shaders.py compiles this into launcher/src/host/vkblit_shaders.rs.
+// tools/vk_shaders.py compiles this into crates/app/gfx/src/vkblit_shaders.rs.
 
 layout(push_constant) uniform Push {
     vec4 dest_ndc;

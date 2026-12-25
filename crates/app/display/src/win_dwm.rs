@@ -1,6 +1,6 @@
 //! Unified System32-only `dwmapi.dll` loader, DWM window-attribute and thumbnail
 //! API table, and shared Win32 DPI / client-rect / window-placement helpers for
-//! `app/src/ui/shell_win` and `host/src/compositor/win`.
+//! `crates/app/app/src/ui/shell_win` and `host/src/compositor/win`.
 //!
 //! All `dwmapi.dll` lookups load strictly from System32 via
 //! `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` to preserve the

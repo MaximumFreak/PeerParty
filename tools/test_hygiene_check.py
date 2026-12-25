@@ -1351,7 +1351,7 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertTrue(any("fr.txt" in e and "missing keys vs en.txt: common.cancel" in e for e in errs), errs)
             self.assertTrue(any("fr.txt" in e and "extra keys vs en.txt: common.extra" in e for e in errs), errs)
 
-    def test_check_stale_doc_comments_flags_inner_doc_only(self) -> None:
+    def test_check_stale_doc_comments_flags_doc_and_glsl_comments(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             src = root / "crates" / "app" / "host" / "src"
@@ -1359,13 +1359,52 @@ class HygieneCheckTests(unittest.TestCase):
             (src / "mod.rs").write_text(
                 "//! Backend for `launcher/src/host`.\n"
                 "//! Unified launcher/session shell.\n"
+                "/// Valid `crates/app/app/src/main.rs`.\n"
+                "/// Stale `app/src/main.rs`.\n"
                 "// Regular comment mentioning launcher/src/host\n"
                 "pub fn ok() {}\n",
                 encoding="utf-8",
             )
+            glsl = root / "crates" / "app" / "gfx" / "src" / "glsl"
+            glsl.mkdir(parents=True)
+            (glsl / "demo.frag").write_text(
+                "// Compiles into launcher_gfx/src/vkblit_shaders.rs.\n"
+                "// Compiles into crates/app/gfx/src/vkblit_shaders.rs.\n"
+                "void main() {}\n",
+                encoding="utf-8",
+            )
             errs = hc.check_stale_doc_comments(root)
-            self.assertEqual(len(errs), 1, errs)
-            self.assertIn("crates/app/host/src/mod.rs:1", errs[0])
+            self.assertEqual(len(errs), 3, errs)
+            self.assertTrue(any("crates/app/host/src/mod.rs:1" in e for e in errs), errs)
+            self.assertTrue(any("crates/app/host/src/mod.rs:4" in e for e in errs), errs)
+            self.assertTrue(any("crates/app/gfx/src/glsl/demo.frag:1" in e for e in errs), errs)
+
+    def test_check_last_error_guard_flags_immediate_drops(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates" / "hooks" / "hook_demo" / "src"
+            src.mkdir(parents=True)
+            (src / "lib.rs").write_text(
+                "fn bad_wildcard() {\n"
+                "    let _ = LastErrorGuard::new();\n"
+                "}\n"
+                "fn bad_bare() {\n"
+                "    crate::sys::win::LastErrorGuard::default();\n"
+                "}\n"
+                "fn good() {\n"
+                "    let _g = LastErrorGuard::new();\n"
+                '    let _ = "let _ = LastErrorGuard::new();";\n'
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests {\n"
+                "    fn t() { let _ = LastErrorGuard::new(); }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            hits = hc.check_last_error_guard(root, ["crates/hooks/hook_demo/src"])
+            self.assertEqual(len(hits), 2, hits)
+            self.assertTrue(any("lib.rs:2" in h for h in hits), hits)
+            self.assertTrue(any("lib.rs:5" in h for h in hits), hits)
 
     def test_check_own_socket_registration_function_scoped(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

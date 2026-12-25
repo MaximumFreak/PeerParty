@@ -1,7 +1,7 @@
 #version 450
 // Native Vulkan egui vertex shader for the Linux/SteamOS GPU compositor (vkblit/egui.rs).
 // Vertices are in physical pixels (already scaled by pixels_per_point); push constants supply
-// the swapchain target dimensions. tools/vk_shaders.py compiles this into launcher_gfx/src/vkblit_shaders.rs.
+// the swapchain target dimensions. tools/vk_shaders.py compiles this into crates/app/gfx/src/vkblit_shaders.rs.
 
 layout(push_constant) uniform Push {
     vec2 screen_size;

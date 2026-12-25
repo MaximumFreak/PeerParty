@@ -2,7 +2,7 @@
 // Native Vulkan egui fragment shader for the Linux/SteamOS GPU compositor (vkblit/egui.rs).
 // Multiplies premultiplied sRGBA vertex colors by the premultiplied sRGBA texture sample;
 // blending is performed in gamma space with (ONE, ONE_MINUS_SRC_ALPHA) to match egui & D3d11Egui.
-// tools/vk_shaders.py compiles this into launcher_gfx/src/vkblit_shaders.rs.
+// tools/vk_shaders.py compiles this into crates/app/gfx/src/vkblit_shaders.rs.
 
 layout(set = 0, binding = 0) uniform texture2D tex;
 layout(set = 0, binding = 1) uniform sampler smp;

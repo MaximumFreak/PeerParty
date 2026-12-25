@@ -87,6 +87,7 @@ from hygiene import (  # noqa: E402, F401
     check_file_sizes,
     check_fn_sizes,
     check_ip_redaction,
+    check_last_error_guard,
     check_locale_sync,
     check_nightly_pins,
     check_own_socket_registration,
@@ -359,6 +360,14 @@ def check_repo(
             "Manual COM .AddRef()/.Release() outside crates/core/base/src/com.rs (use ComPtr)",
             check_raw_com_refcount(root, all_src_dirs),
             "Use ComPtr<T> / ComRef<'a, T> (peerparty_base::com) instead of manual AddRef/Release",
+        )
+
+        # Ban immediately dropped LastErrorGuard temporaries (`let _ = ...;` or bare statement).
+        record(
+            "last-error-guard",
+            "Immediately dropped LastErrorGuard in hook*/src/ (bind to a named guard)",
+            check_last_error_guard(root, hook_src_dirs),
+            "Bind LastErrorGuard::new() to a named variable (e.g. `let _g = LastErrorGuard::new();`)",
         )
 
         # Enforce centralized PEERPARTY_* environment variable constants.

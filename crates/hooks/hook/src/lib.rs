@@ -126,7 +126,7 @@ pub extern "system" fn DllMain(
 }
 
 /// Tells PeerParty the hook is in (its event, made before the game ran:
-/// app/src/main.rs `watch_hook_load`). Nothing when it didn't make one.
+/// crates/app/app/src/backend/windows/launch/inject.rs `watch_hook_load`). Nothing when it didn't make one.
 fn loaded() {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{

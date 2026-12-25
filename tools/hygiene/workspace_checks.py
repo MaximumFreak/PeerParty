@@ -481,7 +481,9 @@ def check_workspace_parity(root: pathlib.Path, members: list[str]) -> list[str]:
 
 
 _LOCALE_PLURAL_SUFFIX_RE = re.compile(r"\.(?:zero|one|two|few|many|other)$")
-_STALE_DOC_LAUNCHER_SRC_RE = re.compile(r"(?<![A-Za-z0-9_./\\-])launcher[\\/]src[\\/]")
+_STALE_DOC_LAUNCHER_SRC_RE = re.compile(
+    r"(?<![A-Za-z0-9_./\\-])(?:launcher(?:_[a-z]+)?|app)[\\/]src[\\/]"
+)
 
 
 def _parse_locale_keys(path: pathlib.Path) -> tuple[set[str], list[str]]:
@@ -542,7 +544,7 @@ def check_locale_sync(root: pathlib.Path) -> list[str]:
 
 
 def check_stale_doc_comments(root: pathlib.Path) -> list[str]:
-    """Flag retired launcher source path references inside `//!` doc comments under `crates/`."""
+    """Flag retired launcher or app source path references in doc comments and GLSL comments under `crates/`."""
     crates_dir = root / "crates"
     if not crates_dir.is_dir():
         return []
@@ -551,6 +553,18 @@ def check_stale_doc_comments(root: pathlib.Path) -> list[str]:
         rel = f.relative_to(root).as_posix()
         for ln, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
             stripped = line.lstrip()
-            if stripped.startswith("//!") and _STALE_DOC_LAUNCHER_SRC_RE.search(stripped):
-                errors.append(f"{rel}:{ln}: stale retired launcher path in doc comment ({stripped})")
+            if stripped.startswith(("///", "//!")) and _STALE_DOC_LAUNCHER_SRC_RE.search(stripped):
+                errors.append(f"{rel}:{ln}: stale retired launcher or app path in doc comment ({stripped})")
+    shader_files = sorted(
+        p
+        for pattern in ("*.glsl", "*.vert", "*.frag")
+        for p in crates_dir.rglob(pattern)
+        if p.is_file()
+    )
+    for f in shader_files:
+        rel = f.relative_to(root).as_posix()
+        for ln, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
+            stripped = line.lstrip()
+            if stripped.startswith("//") and _STALE_DOC_LAUNCHER_SRC_RE.search(stripped):
+                errors.append(f"{rel}:{ln}: stale retired launcher or app path in shader comment ({stripped})")
     return errors

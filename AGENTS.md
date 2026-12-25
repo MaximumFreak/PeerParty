@@ -74,6 +74,7 @@ Scoped subsystem guides (53 crates; enforced by `agents-sync` in `tools/hygiene_
   on Windows when not `--dry-run`), `--fix` to format, regenerate
   `docs/architecture-map.md`, and tighten baselines first, or `--json` for structured step
   results.
+- On non-Cargo environments, run `python3 tools/verify.py --no-cargo` for fast local hygiene checks.
 - Windows with the MSVC Rust toolchain and `rustup target add i686-pc-windows-msvc`.
   `tests\unit.ps1` (or `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`) must
   pass with no new compiler warnings. Setting `PEERPARTY_HOOKS=none` avoids `crates/app/app/build.rs`
@@ -101,9 +102,10 @@ Scoped subsystem guides (53 crates; enforced by `agents-sync` in `tools/hygiene_
 - **FFI panic boundaries & no brittle `.unwrap()`.** Wrap every production `extern` FFI
   entry point in `crates/hooks/hook*/src/` and `crates/core/vk_layer/src/` with `ffi_fn!` (`hook_rt::sys::ffi` /
   `vk_layer::ffi`)—Rust 2024's `nounwind` extern ABI aborts the game on an uncaught panic.
-  Avoid `.unwrap()` on fallible map/option/collection lookups (`.get(...)`, `.get_mut()`,
-  `.remove()`, `.take()`, `.pop()`, `.as_ref()`, `.as_mut()`, `.first()`, `.last()`, etc.)
-  in production code; CI rejects them.
+  `Cargo.toml` denies `clippy::unwrap_used` and `clippy::expect_used` workspace-wide in
+  production code, and CI also rejects brittle `.unwrap()` calls on fallible map/option/collection
+  lookups (`.get(...)`, `.get_mut()`, `.remove()`, `.take()`, `.pop()`, `.as_ref()`, `.as_mut()`,
+  `.first()`, `.last()`, etc.).
 - **Lock ordering & traced mutexes.** Use `traced::Mutex` (`base::sync::traced`) in
   production `crates/hooks/hook*/src/` outside `crates/hooks/hook_rt/src/`; raw `std::sync::Mutex` and untraced
   `peerparty_{core,base}::sync::Mutex` are rejected by CI. Acquire hook locks in strictly
