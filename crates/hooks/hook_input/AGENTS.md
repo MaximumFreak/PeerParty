@@ -5,7 +5,7 @@ Virtual and blocked input layer inside the game process (XInput, DirectInput, Ra
 ## Key Modules
 - `crates/hooks/hook_input/src/lib.rs`: enforces `#![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]`; defines `InputBridge` wired by `peerparty_hook`.
 - `crates/hooks/hook_input/src/input/`: `xinput.rs`, `xinput_prime.rs`, `dinput/`, `gameinput/`, `wgi/`, `hid/`, `joy.rs`, `kbm.rs`, `raw.rs`, `cursor/`, `audio.rs`.
-- `crates/hooks/hook_input/src/input/`: `device/`, `seat.rs`, `shm.rs` (reads host SHM input ring), `state.rs`.
+- `crates/hooks/hook_input/src/input/`: `device/`, `events.rs`, `seat.rs`, `shm.rs` (reads host SHM input ring), `state.rs`.
 
 ## Invariants
 - See root `AGENTS.md` § Architecture & Hook Invariants.
