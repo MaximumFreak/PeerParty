@@ -93,6 +93,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "hook_rt_http"
+path = "fuzz_targets/hook_rt_http.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "colyseus_proto"
 path = "fuzz_targets/colyseus_proto.rs"
 test = false

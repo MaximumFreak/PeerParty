@@ -88,41 +88,52 @@ permissions:
   contents: read
 
 jobs:
+  discover:
+    name: Discover fuzz targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: list
+        name: Enumerate fuzz/fuzz_targets/*.rs
+        run: |
+          python3 - << 'EOF'
+          import json, os, pathlib
+
+          targets = sorted(p.stem for p in pathlib.Path("fuzz/fuzz_targets").glob("*.rs"))
+          if not targets:
+              raise SystemExit("No fuzz targets found in fuzz/fuzz_targets/*.rs")
+          print(f"Discovered {len(targets)} fuzz targets: {', '.join(targets)}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"targets={json.dumps(targets)}\n")
+          EOF
+
+  clippy:
+    name: Clippy (fuzz)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install nightly toolchain with clippy
+        run: rustup toolchain install nightly-2026-12-01 --component clippy --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: fuzz -> target
+          key: fuzz-clippy-v1
+      - name: Run cargo clippy on fuzz targets
+        run: cargo +nightly-2026-12-01 clippy --manifest-path fuzz/Cargo.toml --locked --all-targets -- -D warnings
+
   fuzz:
     name: Fuzz (${{ matrix.target }})
+    needs: discover
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        target:
-          - core_wire
-          - photon_proto
-          - blaze_tdf
-          - colyseus_proto
-          - gamespy_proto
-          - ubisoft_proto
-          - ugs_wire
-          - pros_proto
-          - shift_xmpp
-          - nakama_proto
-          - rallyhere_proto
-          - braincloud_proto
-          - coherence_proto
-          - accelbyte_proto
-          - beamable_proto
-          - bethesda_proto
-          - demonware_proto
-          - hydra_proto
-          - lootlocker_proto
-          - normcore_proto
-          - pragma_proto
-          - xboxlive_proto
-          - scan_parsers
-          - vk_dmabuf
-          - protocol_wire
-          - hook_rt_ws
-          - hook_rt_pe
+        target: ${{ fromJSON(needs.discover.outputs.targets) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install nightly toolchain
