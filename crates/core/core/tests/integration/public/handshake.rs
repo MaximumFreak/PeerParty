@@ -258,20 +258,31 @@ fn first_packets_get_a_cookie_and_no_session() {
     let room = RoomCode::public();
     let mut buf = [0u8; 2048];
     // Senders that never come back with their cookie: three times the half-open slots.
+    // Connect each socket to `target` and ignore any stray datagram from another source
+    // (parallel integration tests reuse ephemeral UDP ports).
     let socks: Vec<UdpSocket> = (0..24)
         .map(|_| {
             let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+            s.connect(target).unwrap();
             s.set_read_timeout(Some(Duration::from_millis(500)))
                 .unwrap();
             s
         })
         .collect();
+    let recv_from_target = |s: &UdpSocket, buf: &mut [u8], msg: &str| -> usize {
+        loop {
+            let (n, from) = s.recv_from(buf).expect(msg);
+            if from == target {
+                return n;
+            }
+        }
+    };
     let ephs: Vec<crypto::Ephemeral> = socks.iter().map(|_| crypto::Ephemeral::new()).collect();
     let mut cookies = Vec::new();
     for (s, e) in socks.iter().zip(&ephs) {
         let init = inet::testing::init(&room, e);
-        s.send_to(&init, target).unwrap();
-        let (n, _) = s.recv_from(&mut buf).expect("no answer to a first INIT");
+        s.send(&init).unwrap();
+        let n = recv_from_target(s, &mut buf, "no answer to a first INIT");
         assert!(
             n <= init.len(),
             "the answer ({n} bytes) is bigger than the INIT ({})",
@@ -290,10 +301,9 @@ fn first_packets_get_a_cookie_and_no_session() {
     std::thread::sleep(Duration::from_millis(500));
     for (i, s) in socks.iter().enumerate() {
         s.set_nonblocking(true).unwrap();
-        assert!(
-            s.recv_from(&mut buf).is_err(),
-            "more than one answer to INIT {i}"
-        );
+        while let Ok((_, from)) = s.recv_from(&mut buf) {
+            assert_ne!(from, target, "more than one answer to INIT {i}");
+        }
         s.set_nonblocking(false).unwrap();
     }
     a.tick();
@@ -318,8 +328,8 @@ fn first_packets_get_a_cookie_and_no_session() {
         ),
     ];
     for (i, (s, p)) in wrong.iter().enumerate() {
-        s.send_to(p, target).unwrap();
-        let (n, _) = s.recv_from(&mut buf).expect("no answer");
+        s.send(p).unwrap();
+        let n = recv_from_target(s, &mut buf, "no answer");
         assert!(
             inet::testing::confirm_sender(&room, &ephs[0], &buf[..n]).is_none(),
             "attempt {i} got a CONFIRM"
@@ -333,14 +343,16 @@ fn first_packets_get_a_cookie_and_no_session() {
     }
 
     // The right one does get a CONFIRM, and the session.
-    s0.send_to(
-        &inet::testing::init_with_cookie(&room, &ephs[0].blob, &cookies[0]),
-        target,
-    )
+    s0.send(&inet::testing::init_with_cookie(
+        &room,
+        &ephs[0].blob,
+        &cookies[0],
+    ))
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        if let Ok((n, _)) = s0.recv_from(&mut buf)
+        if let Ok((n, from)) = s0.recv_from(&mut buf)
+            && from == target
             && inet::testing::confirm_sender(&room, &ephs[0], &buf[..n]).is_some()
         {
             break;

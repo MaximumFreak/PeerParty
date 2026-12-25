@@ -3,6 +3,13 @@ use super::sockets::*;
 use super::utils_lan::*;
 use super::*;
 
+/// Serializes unit tests that mutate or flush the process-global `STATE` singleton so
+/// concurrent `flush()` calls cannot drain another test's pending callbacks mid-assertion.
+pub(super) fn serial_gns() -> std::sync::MutexGuard<'static, ()> {
+    static GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    GUARD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[test]
 fn an_ip_connection_goes_to_the_listener_it_names_or_to_nobody() {
     let (a, b, c) = (PeerId([1; 16]), PeerId([2; 16]), PeerId([3; 16]));
@@ -73,6 +80,7 @@ fn ipv4_round_trips_through_steams_mapped_form() {
 
 #[test]
 fn socket_pairs_carry_messages_between_their_ends() {
+    let _g = serial_gns();
     let (mut a, mut b) = (0u32, 0u32);
     assert!(
         // SAFETY: Test passes valid local out-parameters and null identities.
@@ -129,6 +137,7 @@ pub(super) fn injected_for(h: u32) -> Vec<bool> {
 
 #[test]
 fn a_game_servers_status_changes_go_to_its_own_dispatch() {
+    let _g = serial_gns();
     // A Steamworks.NET dedicated server reads them on the game server's
     // pipe only: queued for the game's, it never accepted anyone.
     // Looked at under the lock they were queued under: tests run at once, and any
@@ -156,6 +165,7 @@ fn a_game_servers_status_changes_go_to_its_own_dispatch() {
 
 #[test]
 fn a_connection_to_a_game_server_shows_the_servers_steamid() {
+    let _g = serial_gns();
     let gs = 0x0140_0000_0000_1234u64;
     let h = add_conn(false, gs);
     let info = info_of(&crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").conns[&h]);
@@ -199,6 +209,7 @@ fn unknown_objects_arent_game_server_interfaces() {
 
 #[test]
 fn in_process_loopback_ip_connect_accept_send_receive_and_close() {
+    let _g = serial_gns();
     let port = 43540u16;
     let lh = listen(None, Some(port), CreateOpts::default(), false);
     let addr = ip_addr(
@@ -378,6 +389,7 @@ fn send_message_and_send_many_reject_invalid_buffers_without_reading() {
 
 #[test]
 fn receive_conn_fast_path_and_multi_conn_receive_behave_consistently() {
+    let _g = serial_gns();
     let mut out = [std::ptr::null_mut::<Message>(); 4];
     assert_eq!(receive_conn(999_999, out.as_mut_ptr(), 4), -1);
 
@@ -447,6 +459,7 @@ fn receive_conn_fast_path_and_multi_conn_receive_behave_consistently() {
 
 #[test]
 fn explicit_init_auth_and_relay_queue_pending_callbacks() {
+    let _g = serial_gns();
     STATE.pending_ready.store(0, Ordering::Release);
     let mut buf = [0u8; 16 + 256];
     // SAFETY: `buf` is sized for `SteamRelayNetworkStatus_t` (16 + 256 bytes).

@@ -1,10 +1,12 @@
 use super::messages::*;
 use super::sockets::*;
+use super::tests::serial_gns;
 use super::utils_lan::*;
 use super::*;
 
 #[test]
 fn configure_lanes_and_send_messages_propagate_lane() {
+    let _g = serial_gns();
     let mut a = 0u32;
     let mut b = 0u32;
     assert!(
@@ -128,6 +130,7 @@ fn configure_lanes_and_send_messages_propagate_lane() {
 
 #[test]
 fn socket_pair_assigns_peer_identities_and_propagates_reliable_flag() {
+    let _g = serial_gns();
     let id1 = 0x0110_0001_0000_0001u64;
     let id2 = 0x0110_0001_0000_0002u64;
     let p1 = steam_identity(id1);
@@ -200,6 +203,7 @@ fn socket_pair_assigns_peer_identities_and_propagates_reliable_flag() {
 
 #[test]
 fn configure_lanes_rejects_reducing_lane_count() {
+    let _g = serial_gns();
     let (mut a, mut b) = (0u32, 0u32);
     assert!(
         // SAFETY: Test passes valid local out-parameters and null identities.
@@ -238,6 +242,7 @@ fn configure_lanes_rejects_reducing_lane_count() {
 
 #[test]
 fn connection_user_data_option_applies_at_creation_and_set_config_value() {
+    let _g = serial_gns();
     let port = 43544u16;
     let listen_opt = ConfigValue {
         value: CONFIG_USER_DATA,
@@ -386,6 +391,7 @@ fn is_local_ip_recognizes_own_virtual_ip() {
 
 #[test]
 fn loopback_socket_pair_enforces_local_queue_cap() {
+    let _g = serial_gns();
     let (mut a, mut b) = (0u32, 0u32);
     assert!(
         // SAFETY: Test passes valid local out-parameters and null identities.
@@ -403,6 +409,7 @@ fn loopback_socket_pair_enforces_local_queue_cap() {
 
 #[test]
 fn peer_left_and_clean_msg_close_clear_message_sessions() {
+    let _g = serial_gns();
     let p1 = PeerId([0x41; 16]);
     let p2 = PeerId([0x42; 16]);
     {

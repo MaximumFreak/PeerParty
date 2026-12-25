@@ -219,6 +219,11 @@ fn many_dead_addresses_dont_lock_out_a_live_player() {
         !logs.iter().any(|l| l.contains("sessions are in use")),
         "a handshake was turned away"
     );
+    drop(logs);
+    // Shut down both peers before releasing the silent `dead` sockets so no in-flight
+    // punch datagrams hit a sibling test that reuses one of those ephemeral ports.
+    a.shutdown();
+    b.shutdown();
     drop(dead);
 }
 
