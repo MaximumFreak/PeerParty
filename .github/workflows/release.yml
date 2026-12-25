@@ -243,20 +243,16 @@ jobs:
         with:
           shared-key: release-win-lto-app
 
-      - name: Build shipping peerparty.exe
+      - name: Set prebuilt hook DLL directory
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
-          $flags = @(
-            "-Clink-arg=/PDBALTPATH:%_PDB%",
-            "-Ctarget-feature=+crt-static"
-          )
-          $env:CARGO_ENCODED_RUSTFLAGS = $flags -join [char]0x1f
-          $env:PEERPARTY_HOOK_DIR = (Resolve-Path "hook-dlls").Path
-          Remove-Item Env:PEERPARTY_HOOKS -ErrorAction SilentlyContinue
+          $dir = (Resolve-Path "hook-dlls").Path
+          "PEERPARTY_HOOK_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
-          cargo build --release --locked -p peerparty
-          if ($LASTEXITCODE -ne 0) { throw "cargo build --release failed" }
+      - name: Build shipping peerparty.exe
+        uses: ./.github/actions/build-win-app
+        with:
+          profile: release
 
       - name: Verify embedded hooks, static CRT, and DLL search safety
         id: verify
@@ -355,43 +351,13 @@ jobs:
           fi
           cargo nextest run --profile ci --locked "${ARGS[@]}"
 
-      - name: Build shipping Linux / SteamOS binary and Vulkan capture layers
-        shell: bash
-        env:
-          DEBIAN_FRONTEND: noninteractive
-          PEERPARTY_HOOKS: none
-          PEERPARTY_ICON_OUT: ${{ github.workspace }}/linux-out/peerparty.png
-        run: |
-          set -euo pipefail
-          if ! grep -qx i686-unknown-linux-gnu < <(rustup target list --installed); then
-            rustup target add i686-unknown-linux-gnu
-          fi
-          if [ ! -e /usr/lib32/crti.o ] && [ ! -e /usr/include/i386-linux-gnu/gnu/stubs-32.h ]; then
-            apt-get update -qq -o Acquire::Retries=3
-            apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 gcc-multilib
-          fi
-          export RUSTFLAGS="-C link-arg=-fuse-ld=lld"
-          cargo build --release --locked -p peerparty
-          cargo build --release --locked -p peerparty_vk_layer
-          cargo build --release --locked --target i686-unknown-linux-gnu -p peerparty_vk_layer
-
-      - name: Verify Linux ELF binaries
-        run: |
-          cp target/release/peerparty linux-out/peerparty
-          cp target/release/libpeerparty_vk_layer.so linux-out/libpeerparty_vk_layer.so
-          cp target/i686-unknown-linux-gnu/release/libpeerparty_vk_layer.so linux-out/libpeerparty_vk_layer32.so
-          python3 - << 'EOF'
-          import pathlib
-          elf = pathlib.Path("linux-out/peerparty").read_bytes()[:5]
-          assert elf == b"\x7fELF\x02", f"Expected 64-bit ELF binary, got {elf!r}"
-          layer_elf = pathlib.Path("linux-out/libpeerparty_vk_layer.so").read_bytes()[:5]
-          assert layer_elf == b"\x7fELF\x02", f"Expected 64-bit ELF shared library, got {layer_elf!r}"
-          layer32_elf = pathlib.Path("linux-out/libpeerparty_vk_layer32.so").read_bytes()[:5]
-          assert layer32_elf == b"\x7fELF\x01", f"Expected 32-bit ELF shared library, got {layer32_elf!r}"
-          png = pathlib.Path("linux-out/peerparty.png").read_bytes()[:8]
-          assert png == b"\x89PNG\r\n\x1a\n", f"Expected PNG icon, got {png!r}"
-          print("Verified Linux ELF binary, 64-bit & 32-bit Vulkan capture layer .so, and PNG icon.")
-          EOF
+      - name: Build and verify shipping Linux / SteamOS binary and Vulkan capture layers
+        uses: ./.github/actions/build-linux-app
+        with:
+          profile: release
+          icon-out: linux-out/peerparty.png
+          vk-layer-out-dir: linux-out
+          copy-app-to: linux-out/peerparty
 
       - name: Summarize Linux binary sizes
         run: |

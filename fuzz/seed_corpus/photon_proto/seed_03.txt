@@ -1,0 +1,1 @@
+{"op":226,"params":{"room":"lobby-01","max":4}}
