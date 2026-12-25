@@ -16,6 +16,8 @@ NON_CODE_FILES = (
     ".github/workflows/ci-image.yml",
     ".github/workflows/miri.yml",
     ".github/workflows/fuzz.yml",
+    ".github/workflows/sanitizers.yml",
+    ".github/workflows/bench.yml",
     "LICENSE",
     ".gitignore",
     ".git-blame-ignore-revs",
@@ -54,7 +56,7 @@ CROSS_CRATE_WATCH_DIRS = (
 # PR path filters matching `.github/workflows/ci.yml` behavior.
 NON_CODE_RE = re.compile(
     r"^(docs/|fuzz/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|ci/|"
-    r"workflows/(nightly|release|auto-merge|ci-image|miri|fuzz)\.yml$)|"
+    r"workflows/(nightly|release|auto-merge|ci-image|miri|fuzz|sanitizers|bench)\.yml$)|"
     r"[^/]+\.md$|(?:crates/[^/]+/)?[^/]+/AGENTS\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$)"
 )
 FULL_TRIGGER_RE = re.compile(

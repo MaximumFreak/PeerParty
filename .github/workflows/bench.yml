@@ -1,0 +1,56 @@
+name: Benchmarks (Smoke)
+
+on:
+  schedule:
+    - cron: "0 7 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  bench-smoke:
+    name: Compile & Smoke-Run Criterion Benchmarks
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    timeout-minutes: 25
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: bench-smoke-linux-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Compile all criterion benchmarks
+        env:
+          RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+        run: |
+          cargo bench --locked --no-run \
+            -p peerparty_base \
+            -p peerparty_protocol \
+            -p peerparty_core \
+            -p peerparty_gfx
+
+      - name: Smoke-run criterion benchmarks (--test)
+        env:
+          RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+        run: |
+          set -euo pipefail
+          cargo bench --locked -p peerparty_base --bench traced_mutex -- --test
+          cargo bench --locked -p peerparty_protocol --bench protocol_hot_paths -- --test
+          cargo bench --locked -p peerparty_core --bench core_hot_paths -- --test
+          cargo bench --locked -p peerparty_core --bench wire_crypto -- --test
+          cargo bench --locked -p peerparty_gfx --bench frame_ring -- --test
