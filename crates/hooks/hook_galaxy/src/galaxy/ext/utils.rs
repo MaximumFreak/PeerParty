@@ -74,6 +74,7 @@ pub(super) fn web_url(u: &str) -> bool {
 /// Opens a web address with the default browser through the shell's URL handler (not a
 /// program given the address on its command line), on a thread of its own so the
 /// game's thread isn't held while it starts.
+#[cfg(windows)]
 fn open_in_browser(url: String) {
     #[link(name = "shell32")]
     unsafe extern "system" {
@@ -130,6 +131,9 @@ fn open_in_browser(url: String) {
         log!("galaxy: failed to spawn peerparty-url thread: {err}");
     }
 }
+
+#[cfg(not(windows))]
+fn open_in_browser(_url: String) {}
 
 /// PeerParty's overlay showed or hid: Galaxy's overlay visibility listeners hear it.
 pub fn overlay_changed(on: bool) {

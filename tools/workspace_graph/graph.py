@@ -52,10 +52,14 @@ LINUX_HOOK_TEST_MEMBERS = frozenset({
     "hook_braincloud",
     "hook_coherence",
     "hook_colyseus",
+    "hook_demonware",
+    "hook_discord",
+    "hook_galaxy",
     "hook_gamespy",
     "hook_hydra",
     "hook_lootlocker",
     "hook_nakama",
+    "hook_normcore",
     "hook_photon",
     "hook_pragma",
     "hook_pros",
@@ -63,6 +67,7 @@ LINUX_HOOK_TEST_MEMBERS = frozenset({
     "hook_shift",
     "hook_ubisoft",
     "hook_ugs",
+    "hook_xboxlive",
 })
 
 

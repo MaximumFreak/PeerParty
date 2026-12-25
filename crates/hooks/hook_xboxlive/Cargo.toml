@@ -11,6 +11,8 @@ publish = false
 peerparty_core = { path = "../../core/core" }
 peerparty_hook_rt = { path = "../hook_rt" }
 retour = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Security_Cryptography",
     "Win32_System_LibraryLoader",

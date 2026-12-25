@@ -365,6 +365,7 @@ crate::sys::ffi::ffi_fn! {
 
 /// The server certificate of a WinHTTP request (`WINHTTP_OPTION_SERVER_CERT_CONTEXT`),
 /// for the pin check; XCurl and libHttpClient both run on WinHTTP.
+#[cfg(windows)]
 fn server_cert(
     request: usize,
 ) -> Option<*const windows_sys::Win32::Security::Cryptography::CERT_CONTEXT> {
@@ -402,6 +403,7 @@ fn server_cert(
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn verify_cert(this: usize, request: usize, info: usize) -> i32 {
+        #[cfg(windows)]
         let ours = {
             let _err = LastErrorGuard::new();
             if let Some(cert) = server_cert(request) {
@@ -419,6 +421,8 @@ crate::sys::ffi::ffi_fn! {
                 false
             }
         };
+        #[cfg(not(windows))]
+        let ours = false;
         if ours {
             return 0;
         }
