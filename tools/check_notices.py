@@ -26,23 +26,60 @@ SECTION_HEADER = "## Rust crates linked into the program"
 COUNT_LINE_RE = re.compile(r"^(\d+)\s+crates:\s")
 NOTICE_BULLET_RE = re.compile(r"^-\s+([A-Za-z0-9_-]+)\s+(\d[^\s(]*)\s+\(")
 
-# Target cfg strings that never apply to Windows x64/x86 or Linux x86_64 builds.
-_EXCLUDED_TARGET_TOKENS = (
-    "android",
-    "apple",
-    "darwin",
-    "emscripten",
-    "freebsd",
-    "fuchsia",
-    "ios",
-    "macos",
-    "netbsd",
-    "openbsd",
-    "redox",
-    "solaris",
-    "wasi",
-    "wasm",
+# Target triple components that never apply to Windows x64/x86 or Linux x86_64 builds.
+_EXCLUDED_TRIPLE_TOKENS = frozenset(
+    {
+        "android",
+        "apple",
+        "darwin",
+        "emscripten",
+        "freebsd",
+        "fuchsia",
+        "ios",
+        "macos",
+        "netbsd",
+        "openbsd",
+        "redox",
+        "solaris",
+        "wasi",
+        "wasm",
+        "wasm32",
+        "wasm64",
+    }
 )
+
+# Shipped build targets used to evaluate `[target.'cfg(...)'.dependencies]` gates.
+_SHIPPED_TARGETS: tuple[dict[str, str], ...] = (
+    {
+        "target_os": "windows",
+        "target_family": "windows",
+        "target_arch": "x86_64",
+        "target_env": "msvc",
+        "target_vendor": "pc",
+        "target_pointer_width": "64",
+        "target_endian": "little",
+    },
+    {
+        "target_os": "windows",
+        "target_family": "windows",
+        "target_arch": "x86",
+        "target_env": "msvc",
+        "target_vendor": "pc",
+        "target_pointer_width": "32",
+        "target_endian": "little",
+    },
+    {
+        "target_os": "linux",
+        "target_family": "unix",
+        "target_arch": "x86_64",
+        "target_env": "gnu",
+        "target_vendor": "unknown",
+        "target_pointer_width": "64",
+        "target_endian": "little",
+    },
+)
+
+_CFG_TOKEN_RE = re.compile(r'\s*(?:([A-Za-z_][A-Za-z0-9_]*)|"([^"]*)"|([(),=]))')
 
 
 def parse_lock_packages(lock_path: pathlib.Path) -> dict[str, set[str]]:
@@ -86,9 +123,112 @@ def parse_notices(notices_path: pathlib.Path) -> tuple[int | None, list[tuple[st
     return declared_count, list(seen)
 
 
+def _tokenize_cfg(expr: str) -> list[tuple[str, str]] | None:
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    n = len(expr)
+    while pos < n:
+        if expr[pos].isspace():
+            pos += 1
+            continue
+        m = _CFG_TOKEN_RE.match(expr, pos)
+        if not m:
+            return None
+        ident, string, punct = m.groups()
+        if ident is not None:
+            tokens.append(("IDENT", ident))
+        elif string is not None:
+            tokens.append(("STR", string))
+        else:
+            tokens.append(("PUNCT", punct))
+        pos = m.end()
+    return tokens
+
+
+def _eval_cfg_for_target(tokens: list[tuple[str, str]], target: dict[str, str]) -> bool | None:
+    """Evaluate tokenized `cfg(...)` body with 3-valued logic (`True`, `False`, `None`)."""
+    idx = 0
+
+    def parse_expr() -> bool | None:
+        nonlocal idx
+        if idx >= len(tokens) or tokens[idx][0] != "IDENT":
+            raise ValueError("expected identifier")
+        ident = tokens[idx][1]
+        idx += 1
+
+        if idx < len(tokens) and tokens[idx] == ("PUNCT", "("):
+            idx += 1
+            args: list[bool | None] = []
+            if idx < len(tokens) and tokens[idx] != ("PUNCT", ")"):
+                while True:
+                    args.append(parse_expr())
+                    if idx < len(tokens) and tokens[idx] == ("PUNCT", ","):
+                        idx += 1
+                        if idx < len(tokens) and tokens[idx] == ("PUNCT", ")"):
+                            break
+                        continue
+                    break
+            if idx >= len(tokens) or tokens[idx] != ("PUNCT", ")"):
+                raise ValueError("expected ')'")
+            idx += 1
+            if ident == "not":
+                if len(args) != 1:
+                    raise ValueError("not() takes 1 argument")
+                return None if args[0] is None else (not args[0])
+            if ident == "all":
+                if any(a is False for a in args):
+                    return False
+                if all(a is True for a in args):
+                    return True
+                return None
+            if ident == "any":
+                if any(a is True for a in args):
+                    return True
+                if all(a is False for a in args):
+                    return False
+                return None
+            return None
+
+        if idx < len(tokens) and tokens[idx] == ("PUNCT", "="):
+            idx += 1
+            if idx >= len(tokens) or tokens[idx][0] != "STR":
+                raise ValueError("expected string literal")
+            val = tokens[idx][1]
+            idx += 1
+            if ident in target:
+                return target[ident] == val
+            return None
+
+        if ident == "windows":
+            return target["target_family"] == "windows"
+        if ident == "unix":
+            return target["target_family"] == "unix"
+        return None
+
+    try:
+        result = parse_expr()
+    except ValueError:
+        return None
+    if idx != len(tokens):
+        return None
+    return result
+
+
 def _target_applies_to_shipped_builds(target_spec: str) -> bool:
-    low = target_spec.lower()
-    if any(tok in low for tok in _EXCLUDED_TARGET_TOKENS):
+    """Return False only when `target_spec` is provably excluded from all shipped builds."""
+    spec = target_spec.strip()
+    if spec.startswith("cfg(") and spec.endswith(")"):
+        tokens = _tokenize_cfg(spec[4:-1])
+        if not tokens:
+            return True
+        # Fail safe: include the dependency unless it evaluates to False on every shipped target.
+        return any(_eval_cfg_for_target(tokens, target) is not False for target in _SHIPPED_TARGETS)
+
+    # Plain target triple (e.g. `x86_64-apple-darwin`, `wasm32-unknown-unknown`).
+    if "(" in spec or ")" in spec:
+        return True
+    parts = set(spec.lower().split("-"))
+    if parts & _EXCLUDED_TRIPLE_TOKENS:
         return False
     return True
 

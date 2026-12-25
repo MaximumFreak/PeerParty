@@ -157,6 +157,45 @@ class CheckNoticesTests(unittest.TestCase):
             )
             self.assertEqual(cn.check_notices(root), [])
 
+    def test_negated_and_compound_target_cfgs(self) -> None:
+        self.assertTrue(cn._target_applies_to_shipped_builds('cfg(not(target_os = "macos"))'))
+        self.assertTrue(cn._target_applies_to_shipped_builds('cfg(not(target_family = "wasm"))'))
+        self.assertTrue(cn._target_applies_to_shipped_builds('cfg(all(unix, not(target_os = "macos")))'))
+        self.assertTrue(cn._target_applies_to_shipped_builds('cfg(any(target_os = "macos", target_os = "linux"))'))
+        self.assertTrue(cn._target_applies_to_shipped_builds('cfg(not(feature = "foo"))'))
+        self.assertTrue(cn._target_applies_to_shipped_builds("x86_64-unknown-linux-gnu"))
+        self.assertFalse(cn._target_applies_to_shipped_builds('cfg(target_os = "macos")'))
+        self.assertFalse(cn._target_applies_to_shipped_builds('cfg(any(target_os = "macos", target_os = "ios"))'))
+        self.assertFalse(cn._target_applies_to_shipped_builds('cfg(all(target_os = "macos", feature = "foo"))'))
+        self.assertFalse(cn._target_applies_to_shipped_builds("x86_64-apple-darwin"))
+        self.assertFalse(cn._target_applies_to_shipped_builds("wasm32-unknown-unknown"))
+
+    def test_detects_missing_dep_under_negated_macos_cfg(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            _write_repo(
+                root,
+                lock_toml=(
+                    '[[package]]\nname = "alpha"\nversion = "1.0.0"\n\n'
+                    '[[package]]\nname = "non_mac"\nversion = "0.5.0"\n'
+                ),
+                notices_md=(
+                    "## Rust crates linked into the program\n\n"
+                    "1 crates: linked builds\n\n"
+                    "- alpha 1.0.0 (MIT), https://example.com/alpha\n"
+                ),
+                root_toml='[workspace]\nmembers = ["crates/app"]\n',
+                member_toml=(
+                    '[package]\nname = "my_app"\nversion = "0.1.0"\n\n'
+                    '[dependencies]\nalpha = "1.0"\n\n'
+                    '[target.\'cfg(not(target_os = "macos"))\'.dependencies]\n'
+                    'non_mac = "0.5"\n'
+                ),
+            )
+            errs = cn.check_notices(root)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("non_mac", errs[0])
+
 
 if __name__ == "__main__":
     unittest.main()
