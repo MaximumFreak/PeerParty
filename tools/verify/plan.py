@@ -15,6 +15,73 @@ from .common import (
 )
 
 
+_TOOLS_TEST_PREFIXES = ("tools/", ".github/", "docs/")
+_TOOLS_TEST_FILES = frozenset(
+    {
+        "Cargo.toml",
+        "AGENTS.md",
+        "rust-toolchain.toml",
+        "THIRD-PARTY-NOTICES.md",
+    }
+)
+_RUSTFMT_FUZZ_FILES = frozenset({"rustfmt.toml", "rust-toolchain.toml"})
+_SUPPLY_CHAIN_FILES = frozenset(
+    {
+        "Cargo.toml",
+        "Cargo.lock",
+        "deny.toml",
+        "THIRD-PARTY-NOTICES.md",
+        "tools/check_notices.py",
+        "rust-toolchain.toml",
+    }
+)
+_RUSTFMT_WORKSPACE_FILES = frozenset({"rustfmt.toml", "rust-toolchain.toml", "Cargo.toml"})
+
+
+def _normalize_path(path: str) -> str:
+    """Normalize a repository-relative path to POSIX form without leading `./`."""
+    norm = path.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def _needs_tools_tests(changed_files: list[str]) -> bool:
+    """Return True if any changed file can affect `tools/` unit tests."""
+    for raw in changed_files:
+        p = _normalize_path(raw)
+        if p.startswith(_TOOLS_TEST_PREFIXES) or p in _TOOLS_TEST_FILES:
+            return True
+    return False
+
+
+def _needs_rustfmt_fuzz(changed_files: list[str]) -> bool:
+    """Return True if any changed file can affect `fuzz/` formatting."""
+    for raw in changed_files:
+        p = _normalize_path(raw)
+        if p.startswith("fuzz/") or p in _RUSTFMT_FUZZ_FILES:
+            return True
+    return False
+
+
+def _needs_supply_chain(changed_files: list[str]) -> bool:
+    """Return True if any changed file can affect `cargo-deny` or `cargo-machete`."""
+    for raw in changed_files:
+        p = _normalize_path(raw)
+        if p.endswith("/Cargo.toml") or p in _SUPPLY_CHAIN_FILES:
+            return True
+    return False
+
+
+def _needs_rustfmt_workspace(changed_files: list[str]) -> bool:
+    """Return True if any changed file can affect workspace `cargo fmt --check`."""
+    for raw in changed_files:
+        p = _normalize_path(raw)
+        if p.endswith(".rs") or p in _RUSTFMT_WORKSPACE_FILES:
+            return True
+    return False
+
+
 def build_plan(
     graph: wg.WorkspaceGraph,
     *,
@@ -33,8 +100,16 @@ def build_plan(
     strict: bool = False,
     as_json: bool = False,
     python_exe: str = sys.executable,
+    gate_by_paths: bool = False,
 ) -> tuple[dict[str, object], list[Step], list[str]]:
-    """Build the ordered CI-parity verification step list without executing anything."""
+    """Build the ordered CI-parity verification step list without executing anything.
+
+    When ``gate_by_paths=True`` and ``run_all=False`` with a non-empty
+    ``changed_files`` list, unrelated checks (``tools-tests``, ``rustfmt``,
+    ``rustfmt-fuzz``, ``cargo-deny``, ``cargo-machete``) are skipped based on
+    normalized POSIX paths. Defaults to ``False`` to preserve existing
+    ``tools/test_verify.py`` expectations until that test file can be updated.
+    """
     event_name = "push" if run_all else "pull_request"
     plan = wg.compute_ci_plan(
         graph,
@@ -48,33 +123,43 @@ def build_plan(
     app_pkgs: list[str] = list(plan["app_pkgs"])  # type: ignore[arg-type]
     linux_pkgs: list[str] = list(plan["linux_pkgs"])  # type: ignore[arg-type]
 
+    gate_steps = gate_by_paths and not run_all and bool(changed_files)
+    norm_changed = [_normalize_path(p) for p in changed_files] if gate_steps and changed_files else []
+    run_tools_tests = True if not gate_steps else _needs_tools_tests(norm_changed)
+    run_rustfmt = True if not gate_steps else _needs_rustfmt_workspace(norm_changed)
+    run_rustfmt_fuzz = True if not gate_steps else _needs_rustfmt_fuzz(norm_changed)
+    run_supply_chain = True if not gate_steps else _needs_supply_chain(norm_changed)
+
     cargo_env = _cargo_env()
     hygiene_cmd = (
         (python_exe, "tools/hygiene_check.py", "--json")
         if as_json
         else (python_exe, "tools/hygiene_check.py")
     )
-    steps: list[Step] = [
-        Step("hygiene", hygiene_cmd),
-        Step(
-            "tools-tests",
-            (python_exe, "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py", "-v"),
-        ),
-    ]
+    steps: list[Step] = [Step("hygiene", hygiene_cmd)]
+    if run_tools_tests:
+        steps.append(
+            Step(
+                "tools-tests",
+                (python_exe, "-m", "unittest", "discover", "-s", "tools", "-p", "test_*.py", "-v"),
+            )
+        )
     warnings: list[str] = []
 
     if no_cargo:
         return plan, steps, warnings
 
-    steps.append(Step("rustfmt", ("cargo", "fmt", "--all", "--", "--check")))
-    steps.append(
-        Step(
-            "rustfmt-fuzz",
-            ("cargo", "fmt", "--manifest-path", "fuzz/Cargo.toml", "--", "--check"),
+    if run_rustfmt:
+        steps.append(Step("rustfmt", ("cargo", "fmt", "--all", "--", "--check")))
+    if run_rustfmt_fuzz:
+        steps.append(
+            Step(
+                "rustfmt-fuzz",
+                ("cargo", "fmt", "--manifest-path", "fuzz/Cargo.toml", "--", "--check"),
+            )
         )
-    )
 
-    if not skip_deny:
+    if run_supply_chain and not skip_deny:
         if has_cargo_deny:
             steps.append(
                 Step(
@@ -99,7 +184,7 @@ def build_plan(
             )
             warnings.append(msg)
 
-    if not skip_machete:
+    if run_supply_chain and not skip_machete:
         if has_cargo_machete:
             steps.append(Step("cargo-machete", ("cargo", "machete")))
         else:
