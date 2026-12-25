@@ -14,7 +14,6 @@ test-util = []
 [dependencies]
 peerparty_core = { path = "../../core/core" }
 peerparty_hook_input = { path = "../hook_input" }
-peerparty_hook_playfab = { path = "../hook_playfab" }
 peerparty_hook_rt = { path = "../hook_rt" }
 peerparty_hook_window = { path = "../hook_window" }
 peerparty_protocol = { path = "../../core/protocol" }

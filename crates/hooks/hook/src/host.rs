@@ -420,6 +420,10 @@ static DEMONWARE_BRIDGE: peerparty_hook_steam::DemonwareBridge =
         active: demonware::active,
         app_ticket: demonware::auth::app_ticket,
     };
+static STEAM_PLAYFAB_BRIDGE: peerparty_hook_steam::PlayFabBridge =
+    peerparty_hook_steam::PlayFabBridge {
+        lobby_address: peerparty_hook_playfab::api::lobby_address,
+    };
 static DEMONWARE_STORAGE_BRIDGE: peerparty_hook_saves::DemonwareStorageBridge =
     peerparty_hook_saves::DemonwareStorageBridge {
         harvest_wanted: demonware::storage::harvest_wanted,
@@ -486,6 +490,8 @@ impl BridgeHost for HookHost {
             Some(&UGS_BRIDGE as &(dyn Any + Send + Sync))
         } else if key == TypeId::of::<peerparty_hook_steam::DemonwareBridge>() {
             Some(&DEMONWARE_BRIDGE as &(dyn Any + Send + Sync))
+        } else if key == TypeId::of::<peerparty_hook_steam::PlayFabBridge>() {
+            Some(&STEAM_PLAYFAB_BRIDGE as &(dyn Any + Send + Sync))
         } else if key == TypeId::of::<peerparty_hook_saves::DemonwareStorageBridge>() {
             Some(&DEMONWARE_STORAGE_BRIDGE as &(dyn Any + Send + Sync))
         } else if key == TypeId::of::<peerparty_hook_saves::GfwlBridge>() {

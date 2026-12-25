@@ -69,13 +69,13 @@ SDK, service, video, input, voice, window, and save hook crates.
 | `crates/hooks/hook_nakama` | `peerparty_hook_nakama` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_nakama/AGENTS.md` |
 | `crates/hooks/hook_normcore` | `peerparty_hook_normcore` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_normcore/AGENTS.md` |
 | `crates/hooks/hook_photon` | `peerparty_hook_photon` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_photon/AGENTS.md` |
-| `crates/hooks/hook_playfab` | `peerparty_hook_playfab` | `documented` | `crates/core/core`, `crates/hooks/hook_rt`, `crates/hooks/hook_voice` | 2 | `crates/hooks/hook_playfab/AGENTS.md` |
+| `crates/hooks/hook_playfab` | `peerparty_hook_playfab` | `documented` | `crates/core/core`, `crates/hooks/hook_rt`, `crates/hooks/hook_voice` | 1 | `crates/hooks/hook_playfab/AGENTS.md` |
 | `crates/hooks/hook_pragma` | `peerparty_hook_pragma` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_pragma/AGENTS.md` |
 | `crates/hooks/hook_pros` | `peerparty_hook_pros` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_pros/AGENTS.md` |
 | `crates/hooks/hook_rallyhere` | `peerparty_hook_rallyhere` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_rallyhere/AGENTS.md` |
 | `crates/hooks/hook_saves` | `peerparty_hook_saves` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_window` | 1 | `crates/hooks/hook_saves/AGENTS.md` |
 | `crates/hooks/hook_shift` | `peerparty_hook_shift` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_shift/AGENTS.md` |
-| `crates/hooks/hook_steam` | `peerparty_hook_steam` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_playfab`, `crates/hooks/hook_rt`, `crates/hooks/hook_window` | 1 | `crates/hooks/hook_steam/AGENTS.md` |
+| `crates/hooks/hook_steam` | `peerparty_hook_steam` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_input`, `crates/hooks/hook_rt`, `crates/hooks/hook_window` | 1 | `crates/hooks/hook_steam/AGENTS.md` |
 | `crates/hooks/hook_ubisoft` | `peerparty_hook_ubisoft` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_ubisoft/AGENTS.md` |
 | `crates/hooks/hook_ugs` | `peerparty_hook_ugs` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_ugs/AGENTS.md` |
 | `crates/hooks/hook_video` | `peerparty_hook_video` | `documented` | `crates/core/base`, `crates/core/protocol`, `crates/core/vk_proto`, `crates/hooks/hook_rt` | 2 | `crates/hooks/hook_video/AGENTS.md` |

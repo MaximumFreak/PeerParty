@@ -2425,7 +2425,6 @@ version = "2.0.0-beta.1"
 dependencies = [
  "peerparty_core",
  "peerparty_hook_input",
- "peerparty_hook_playfab",
  "peerparty_hook_rt",
  "peerparty_hook_window",
  "peerparty_protocol",

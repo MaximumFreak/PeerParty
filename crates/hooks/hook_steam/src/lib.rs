@@ -7,10 +7,25 @@
 )]
 
 pub(crate) use peerparty_hook_input as input;
-pub(crate) use peerparty_hook_playfab as playfab;
 pub(crate) use peerparty_hook_rt::host::{https, invite, ipc, net, overlay};
 pub(crate) use peerparty_hook_rt::{config, log, log_throttled, sys, util};
 pub(crate) use peerparty_hook_window as window;
+
+/// Cross-SDK bridge wired by `peerparty_hook` for PlayFab lobby address lookups.
+#[derive(Clone, Copy)]
+pub struct PlayFabBridge {
+    /// Returns the address advertised by a player's PlayFab lobby for the given game port.
+    pub lobby_address: fn(peerparty_core::PeerId, u16) -> Option<String>,
+}
+
+pub(crate) mod playfab {
+    pub mod api {
+        pub fn lobby_address(owner: peerparty_core::PeerId, port: u16) -> Option<String> {
+            peerparty_hook_rt::host::bridge::<super::super::PlayFabBridge>()
+                .and_then(|b| (b.lobby_address)(owner, port))
+        }
+    }
+}
 
 /// Cross-SDK bridge wired by `peerparty_hook` for Demonware auth ticket calls.
 #[derive(Clone, Copy)]
