@@ -1,0 +1,1 @@
+{"hosts":["api.beam.local","*.beam.lan"]}

@@ -1,0 +1,2 @@
+POST /basic/auth/token
+{"grant_type":"guest"}

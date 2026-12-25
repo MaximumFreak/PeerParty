@@ -1,0 +1,2 @@
+POST /v1.0/tokens/lsg
+{"titleID":1234}

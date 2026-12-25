@@ -1,0 +1,2 @@
+POST /iam/v3/oauth/token
+grant_type=client_credentials

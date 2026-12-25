@@ -1,0 +1,1 @@
+GET /users/xuid(2533274812345678)/people?view=FriendList
