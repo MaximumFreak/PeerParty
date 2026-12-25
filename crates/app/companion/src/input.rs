@@ -104,14 +104,25 @@ impl CompanionInputState {
         }
     }
 
+    /// Returns a monotonic counter incremented on every remote gamepad / touch-pad packet
+    /// (and when active pad state is cleared) so `SessionHost` can take the `<1 ms` pad fast path.
+    pub fn pad_seq(&self) -> u32 {
+        self.pad_packet.load(Ordering::Acquire)
+    }
+
     /// Immediately clears all held buttons, sticks, keys, and mouse buttons (called on disconnect or blur).
     pub fn clear_all(&self) {
-        {
+        let had_pad = {
             let mut g = self.inner.lock();
+            let had_pad = g.pad.connected;
             g.pad = VirtualPad::default();
             g.mouse.buttons = 0;
             g.mouse.active = false;
             g.keyboard = VirtualKeyboard::default();
+            had_pad
+        };
+        if had_pad {
+            self.pad_packet.fetch_add(1, Ordering::AcqRel);
         }
         self.fire_wake();
     }

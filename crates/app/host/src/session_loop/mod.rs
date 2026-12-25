@@ -109,7 +109,8 @@ impl SessionHost {
         // lightweight `kbm_tick` / `pad_tick` path runs.
         let mut due = Instant::now();
         let mut others = self.input.hub.kbm_others();
-        let mut pad_seq = peerparty_input::pad::input_seq();
+        let mut pad_seq =
+            peerparty_input::pad::input_seq().wrapping_add(u64::from(self.companion.pad_seq()));
         let mut pad_home = peerparty_input::pad::home_seq();
         while self.step(&mut due, &mut others, &mut pad_seq, &mut pad_home) {}
         self.finish();
@@ -138,7 +139,8 @@ impl SessionHost {
             return false;
         }
         let o = self.input.hub.kbm_others();
-        let ps = peerparty_input::pad::input_seq();
+        let ps =
+            peerparty_input::pad::input_seq().wrapping_add(u64::from(self.companion.pad_seq()));
         let ph = peerparty_input::pad::home_seq();
         let hm = pipe::hook_msg_seq();
         let fast = classify_step(
@@ -651,6 +653,7 @@ impl SessionHost {
         }
         if std::mem::take(&mut self.lifecycle.panes_stale) {
             if let Some(c) = self.compositor.as_mut() {
+                self.companion.release_stale_source(c, &self.instances);
                 c.sync_instances(&mut self.instances);
                 for (i, inst) in self.instances.iter_mut().enumerate() {
                     if !inst.is_gone() {
