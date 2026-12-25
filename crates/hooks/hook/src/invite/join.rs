@@ -1,28 +1,20 @@
 //! Join-request handling and invite-readiness diagnostics (`why_not`).
 
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use peerparty_core::PeerId;
 use peerparty_protocol::ipc::{InviteBlock, Notice};
 
-use super::queue::STATE;
-use super::triggers::beep;
-use super::{carriers, current_lobby, deliver, here, my_connect, name_of};
+use super::delivery::{deliver, my_connect};
+use super::state::STATE;
+use super::types::{
+    JOIN_NOWHERE, JOIN_REQUEST, JOIN_TOGETHER, JOIN_WAIT, beep, carriers, current_lobby, here,
+    name_of,
+};
 use crate::log;
 use crate::net;
 
-/// The connect string of a "please invite me" message (the overlay's Join button). A
-/// copy that gets one invites the sender to where it is.
-pub const JOIN_REQUEST: &str = "peerparty:join-request";
-
-/// Players we asked to invite us, and when: their invite is accepted without asking.
-pub(super) const JOIN_WAIT: Duration = Duration::from_secs(20);
-
-/// The answers to a Join request that sends no invite, back to the player who asked:
-/// they're with us already, or we aren't anywhere to invite them to.
-pub const JOIN_TOGETHER: &str = "peerparty:join-together";
-pub const JOIN_NOWHERE: &str = "peerparty:join-nowhere";
 /// The first PeerParty that understands them.
 const ANSWERS_SINCE: (u32, u32, u32) = (0, 4, 7);
 
@@ -137,13 +129,6 @@ pub fn join_answered(from: PeerId, what: &str) {
         log!("join: {from} isn't anywhere we can join yet");
         crate::ipc::note_notice(Notice::cant_join(&name));
     }
-}
-
-/// Whether we asked this player to invite us a moment ago (peeks; `decision` takes it).
-pub(super) fn joining(from: PeerId) -> bool {
-    crate::sys::lock(&STATE.joining)
-        .iter()
-        .any(|(p, t)| *p == from && t.elapsed() < JOIN_WAIT)
 }
 
 /// Whether there's anywhere to invite to yet (never starts the LAN; see current_lobby).

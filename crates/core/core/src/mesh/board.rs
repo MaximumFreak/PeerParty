@@ -2,7 +2,7 @@ use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 
-use super::Config;
+use super::types::Config;
 use crate::id::PeerId;
 
 /// The same-PC peer board (see the module docs).

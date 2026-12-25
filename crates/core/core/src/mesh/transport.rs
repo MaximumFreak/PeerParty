@@ -7,10 +7,10 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::conn::{Conn, SEND_QUEUE_MAX, WireFrame, pack_udp_v4};
-use super::datagram::PeerSeq;
+use super::conn::{Conn, SEND_QUEUE_MAX, pack_udp_v4};
 use super::framing::{read_frame_into, read_frame_max, run_writer, write_frame};
-use super::{Config, Sink};
+use super::sink::Sink;
+use super::types::{Config, PeerSeq, TransportHandle, WireFrame};
 use crate::id::PeerId;
 use crate::sys::keepalive;
 use crate::wire::{Msg, VERSION};
@@ -27,22 +27,6 @@ pub(super) const KEEPALIVE_EVERY: Duration = Duration::from_secs(1);
 const PINGS: u32 = 10;
 /// After those, how often UDP is tried again while it hasn't got through.
 const PING_LATER: Duration = Duration::from_secs(15);
-
-pub(super) enum TransportHandle {
-    Tcp(TcpStream),
-    Direct(Arc<crate::inet::DirectControl>),
-}
-
-impl TransportHandle {
-    pub(super) fn shutdown(&self) {
-        match self {
-            Self::Tcp(s) => {
-                let _ = s.shutdown(std::net::Shutdown::Both);
-            }
-            Self::Direct(c) => c.shutdown(),
-        }
-    }
-}
 
 enum TransportReader {
     Tcp(TcpStream),

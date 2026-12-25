@@ -1,5 +1,6 @@
 use super::path::{is_peerparty, long_path_name, norm_path};
 use super::state::{STATE, follow_all};
+use super::types::is_bridge_launcher;
 
 /// Programs a game starts beside itself that are never the game: crash reporters and
 /// Epic's helper. Following one gave it the overlay (a game can start its crash
@@ -89,14 +90,6 @@ const NOT_GAME_DIRS: [&str; 15] = [
 fn is_java_runtime(path: &str) -> bool {
     let file = path.rsplit('\\').next().unwrap_or(path);
     file == "javaw.exe" || file == "java.exe"
-}
-
-/// Thin starter/bridge launcher spawned by hybrid-store games (after loading the store
-/// SDK) that relaunches the real game process outside `PEERPARTY_GAME_ROOT`.
-/// Store clients and embedded browsers remain blocked in `HELPERS`.
-pub(super) fn is_bridge_launcher(path: &str) -> bool {
-    let file = path.rsplit('\\').next().unwrap_or(path);
-    file.eq_ignore_ascii_case("ubisoftgamelauncher.exe")
 }
 
 /// Why a program is never followed, whatever folder it is in. `path` is `norm_path`'s.

@@ -6,7 +6,11 @@ use std::time::Duration;
 use crate::log;
 use crate::net;
 
-use super::{EVENT_ACK, EVENT_LAST, EVENT_NAME, FRONT_MAP, everyone};
+use peerparty_protocol::ipc::{
+    INVITE_ACK_EVENT as EVENT_ACK, INVITE_EVENT as EVENT_NAME, INVITE_LAST_EVENT as EVENT_LAST,
+};
+
+use super::types::FRONT_MAP;
 
 static START: Once = Once::new();
 
@@ -56,22 +60,15 @@ fn in_front() -> bool {
     pid == std::process::id()
 }
 
-pub(super) fn beep(ok: bool) {
-    use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONASTERISK, MB_ICONHAND};
-    // SAFETY: `MessageBeep` takes a standard icon flag constant and has no pointer preconditions.
-    unsafe { MessageBeep(if ok { MB_ICONASTERISK } else { MB_ICONHAND }) };
-}
-
 /// Starts the trigger thread (once).
-pub(crate) fn start() {
+pub(super) fn start(on_trigger: fn() -> usize) {
     if !net::enabled() {
         return;
     }
     START.call_once(|| {
         if let Err(err) = std::thread::Builder::new()
             .name("peerparty-invite".into())
-            .spawn(run)
+            .spawn(move || run(on_trigger))
         {
             crate::log!("invite: failed to spawn peerparty-invite thread: {err}");
         }
@@ -79,7 +76,7 @@ pub(crate) fn start() {
 }
 
 /// Waits on the `--invite` event and the launcher's button.
-fn run() {
+fn run(on_trigger: fn() -> usize) {
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::Threading::{
         CreateEventW, SetEvent, WaitForMultipleObjects, WaitForSingleObject,
@@ -136,7 +133,7 @@ fn run() {
                     // SAFETY: `ack` is checked non-null and is an open event handle.
                     unsafe { SetEvent(ack) };
                 }
-                everyone();
+                on_trigger();
             }
             if set || last_set {
                 // Still set: don't spin on it until the sender clears it.

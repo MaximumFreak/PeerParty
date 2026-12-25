@@ -9,35 +9,9 @@ use super::handover::{hand_over_when_claimed, make_follow_event, signal_parent_h
 use super::inject::inject;
 use super::path::{image_of, is_peerparty, long_wstr, norm_path};
 use super::state::{STATE, is_helper};
-
-pub(super) type CreateInternal = unsafe extern "system" fn(
-    usize,
-    *const u16,
-    *mut u16,
-    usize,
-    usize,
-    i32,
-    u32,
-    usize,
-    *const u16,
-    usize,
-    *mut ProcessInformation,
-    usize,
-) -> i32;
-
-#[repr(C)]
-pub(super) struct ProcessInformation {
-    pub(super) process: usize,
-    pub(super) thread: usize,
-    pub(super) pid: u32,
-    pub(super) tid: u32,
-}
-
-pub(super) const CREATE_SUSPENDED: u32 = 0x4;
-pub(super) const DETACHED_PROCESS: u32 = 0x8;
-pub(super) const CREATE_NEW_CONSOLE: u32 = 0x10;
-pub(super) const CREATE_UNICODE_ENVIRONMENT: u32 = 0x400;
-pub(super) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+use super::types::{
+    CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateInternal, ProcessInformation,
+};
 
 pub(crate) fn attach_kernelbase(exports: &[Export]) -> usize {
     let Some(e) = exports.iter().find(|e| e.name == "CreateProcessInternalW") else {

@@ -1,4 +1,4 @@
-use super::hook::{CREATE_NO_WINDOW, ProcessInformation};
+use super::types::{CREATE_NO_WINDOW, ProcessInformation};
 
 /// This DLL's own path (the child loads the same file).
 fn own_path() -> Option<Vec<u16>> {

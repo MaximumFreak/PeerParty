@@ -2,7 +2,7 @@ use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 
-use super::conn::WireFrame;
+use super::types::WireFrame;
 
 /// Room made for a frame's body before its bytes arrive: a length alone doesn't get a
 /// peer a big allocation, sending the bytes does.
