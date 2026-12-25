@@ -105,33 +105,67 @@ impl NvmlHandle {
         }
         let get_name = sym(c"nvmlDeviceGetName").map(|p| {
             // SAFETY: `nvmlDeviceGetName` has C ABI `fn(nvmlDevice_t, *mut c_char, u32) -> i32`.
-            unsafe { std::mem::transmute(p) }
+            unsafe {
+                std::mem::transmute::<
+                    *mut libc::c_void,
+                    unsafe extern "C" fn(*mut libc::c_void, *mut libc::c_char, u32) -> i32,
+                >(p)
+            }
         });
         let get_util = sym(c"nvmlDeviceGetUtilizationRates").map(|p| {
             // SAFETY: `nvmlDeviceGetUtilizationRates` matches the `NvmlUtilization` ABI.
-            unsafe { std::mem::transmute(p) }
+            unsafe {
+                std::mem::transmute::<
+                    *mut libc::c_void,
+                    unsafe extern "C" fn(*mut libc::c_void, *mut NvmlUtilization) -> i32,
+                >(p)
+            }
         });
         let get_mem = sym(c"nvmlDeviceGetMemoryInfo").map(|p| {
             // SAFETY: `nvmlDeviceGetMemoryInfo` matches the `NvmlMemory` ABI.
-            unsafe { std::mem::transmute(p) }
+            unsafe {
+                std::mem::transmute::<
+                    *mut libc::c_void,
+                    unsafe extern "C" fn(*mut libc::c_void, *mut NvmlMemory) -> i32,
+                >(p)
+            }
         });
         let get_temp = sym(c"nvmlDeviceGetTemperature").map(|p| {
             // SAFETY: `nvmlDeviceGetTemperature` has C ABI `fn(nvmlDevice_t, u32, *mut u32) -> i32`.
-            unsafe { std::mem::transmute(p) }
+            unsafe {
+                std::mem::transmute::<
+                    *mut libc::c_void,
+                    unsafe extern "C" fn(*mut libc::c_void, u32, *mut u32) -> i32,
+                >(p)
+            }
         });
         let get_power = sym(c"nvmlDeviceGetPowerUsage").map(|p| {
             // SAFETY: `nvmlDeviceGetPowerUsage` has C ABI `fn(nvmlDevice_t, *mut u32) -> i32`.
-            unsafe { std::mem::transmute(p) }
+            unsafe {
+                std::mem::transmute::<
+                    *mut libc::c_void,
+                    unsafe extern "C" fn(*mut libc::c_void, *mut u32) -> i32,
+                >(p)
+            }
         });
         let get_gfx_procs = sym(c"nvmlDeviceGetGraphicsRunningProcesses_v3")
             .or_else(|| sym(c"nvmlDeviceGetGraphicsRunningProcesses_v2"))
             .map(|p| {
                 // SAFETY: `nvmlDeviceGetGraphicsRunningProcesses_v{2,3}` matches `NvmlProcessInfo` ABI.
-                unsafe { std::mem::transmute(p) }
+                unsafe {
+                    std::mem::transmute::<
+                        *mut libc::c_void,
+                        unsafe extern "C" fn(
+                            *mut libc::c_void,
+                            *mut u32,
+                            *mut NvmlProcessInfo,
+                        ) -> i32,
+                    >(p)
+                }
             });
         let shutdown = shutdown_p.map(|p| {
             // SAFETY: `nvmlShutdown` has C ABI `fn() -> i32`.
-            unsafe { std::mem::transmute(p) }
+            unsafe { std::mem::transmute::<*mut libc::c_void, unsafe extern "C" fn() -> i32>(p) }
         });
         Some(Self {
             lib,

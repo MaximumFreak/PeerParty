@@ -218,37 +218,71 @@ fn x11_fns() -> Option<&'static X11Fns> {
         init_x11_threads();
         let lib = dlopen_permanent(&[c"libX11.so.6", c"libX11.so"])?;
         macro_rules! sym {
-            ($n:literal) => {{
+            ($n:literal, $ty:ty) => {{
                 // SAFETY: `lib` is a live `libX11` handle kept open permanently; `$n` is a NUL-terminated C literal.
                 let p = unsafe { libc::dlsym(lib, $n.as_ptr()) };
                 if p.is_null() {
                     return None;
                 }
                 // SAFETY: Each field of `X11Fns` matches the documented libX11 C signature for `$n`.
-                unsafe { std::mem::transmute::<*mut c_void, _>(p) }
+                unsafe { std::mem::transmute::<*mut c_void, $ty>(p) }
             }};
         }
         macro_rules! opt_sym {
-            ($n:literal) => {{
+            ($n:literal, $ty:ty) => {{
                 // SAFETY: `lib` is a live `libX11` handle kept open permanently; `$n` is a NUL-terminated C literal.
                 let p = unsafe { libc::dlsym(lib, $n.as_ptr()) };
                 (!p.is_null()).then(|| {
                     // SAFETY: Non-null `$n` symbol matches the corresponding optional libX11 C signature.
-                    unsafe { std::mem::transmute::<*mut c_void, _>(p) }
+                    unsafe { std::mem::transmute::<*mut c_void, $ty>(p) }
                 })
             }};
         }
         Some(X11Fns {
-            open: sym!(c"XOpenDisplay"),
-            close: sym!(c"XCloseDisplay"),
-            default_screen: sym!(c"XDefaultScreen"),
-            width: sym!(c"XDisplayWidth"),
-            height: sym!(c"XDisplayHeight"),
-            root_win: sym!(c"XRootWindow"),
-            get_geometry: opt_sym!(c"XGetGeometry"),
-            get_window_property: opt_sym!(c"XGetWindowProperty"),
-            xfree: opt_sym!(c"XFree"),
-            rdb_string: opt_sym!(c"XResourceManagerString"),
+            open: sym!(
+                c"XOpenDisplay",
+                unsafe extern "C" fn(*const c_char) -> *mut Display
+            ),
+            close: sym!(
+                c"XCloseDisplay",
+                unsafe extern "C" fn(*mut Display) -> c_int
+            ),
+            default_screen: sym!(
+                c"XDefaultScreen",
+                unsafe extern "C" fn(*mut Display) -> c_int
+            ),
+            width: sym!(
+                c"XDisplayWidth",
+                unsafe extern "C" fn(*mut Display, c_int) -> c_int
+            ),
+            height: sym!(
+                c"XDisplayHeight",
+                unsafe extern "C" fn(*mut Display, c_int) -> c_int
+            ),
+            root_win: sym!(
+                c"XRootWindow",
+                unsafe extern "C" fn(*mut Display, c_int) -> Window
+            ),
+            get_geometry: opt_sym!(
+                c"XGetGeometry",
+                unsafe extern "C" fn(
+                    *mut Display,
+                    Window,
+                    *mut Window,
+                    *mut c_int,
+                    *mut c_int,
+                    *mut c_uint,
+                    *mut c_uint,
+                    *mut c_uint,
+                    *mut c_uint,
+                ) -> c_int
+            ),
+            get_window_property: opt_sym!(c"XGetWindowProperty", XGetWindowPropertyFn),
+            xfree: opt_sym!(c"XFree", unsafe extern "C" fn(*mut c_void) -> c_int),
+            rdb_string: opt_sym!(
+                c"XResourceManagerString",
+                unsafe extern "C" fn(*mut Display) -> *const c_char
+            ),
         })
     })
     .as_ref()
@@ -259,14 +293,14 @@ fn xrr_fns() -> Option<&'static XrrFns> {
     FNS.get_or_init(|| {
         let lib = dlopen_permanent(&[c"libXrandr.so.2", c"libXrandr.so"])?;
         macro_rules! sym {
-            ($n:literal) => {{
+            ($n:literal, $ty:ty) => {{
                 // SAFETY: `lib` is a live `libXrandr` handle kept open permanently; `$n` is a NUL-terminated C literal.
                 let p = unsafe { libc::dlsym(lib, $n.as_ptr()) };
                 if p.is_null() {
                     return None;
                 }
                 // SAFETY: Each field of `XrrFns` matches the documented libXrandr C signature for `$n`.
-                unsafe { std::mem::transmute::<*mut c_void, _>(p) }
+                unsafe { std::mem::transmute::<*mut c_void, $ty>(p) }
             }};
         }
         let get_primary = {
@@ -274,7 +308,12 @@ fn xrr_fns() -> Option<&'static XrrFns> {
             let p = unsafe { libc::dlsym(lib, c"XRRGetOutputPrimary".as_ptr()) };
             (!p.is_null()).then(|| {
                 // SAFETY: Matches libXrandr's `XRRGetOutputPrimary` C signature.
-                unsafe { std::mem::transmute(p) }
+                unsafe {
+                    std::mem::transmute::<
+                        *mut c_void,
+                        unsafe extern "C" fn(*mut Display, Window) -> RROutput,
+                    >(p)
+                }
             })
         };
         let get_crtc_transform = {
@@ -282,16 +321,48 @@ fn xrr_fns() -> Option<&'static XrrFns> {
             let p = unsafe { libc::dlsym(lib, c"XRRGetCrtcTransform".as_ptr()) };
             (!p.is_null()).then(|| {
                 // SAFETY: Matches libXrandr's `XRRGetCrtcTransform` C signature.
-                unsafe { std::mem::transmute(p) }
+                unsafe {
+                    std::mem::transmute::<
+                        *mut c_void,
+                        unsafe extern "C" fn(
+                            *mut Display,
+                            RRCrtc,
+                            *mut *mut XRRCrtcTransformAttributes,
+                        ) -> c_int,
+                    >(p)
+                }
             })
         };
         Some(XrrFns {
-            get_res: sym!(c"XRRGetScreenResourcesCurrent"),
-            free_res: sym!(c"XRRFreeScreenResources"),
-            get_out: sym!(c"XRRGetOutputInfo"),
-            free_out: sym!(c"XRRFreeOutputInfo"),
-            get_crtc: sym!(c"XRRGetCrtcInfo"),
-            free_crtc: sym!(c"XRRFreeCrtcInfo"),
+            get_res: sym!(
+                c"XRRGetScreenResourcesCurrent",
+                unsafe extern "C" fn(*mut Display, Window) -> *mut XRRScreenResources
+            ),
+            free_res: sym!(
+                c"XRRFreeScreenResources",
+                unsafe extern "C" fn(*mut XRRScreenResources)
+            ),
+            get_out: sym!(
+                c"XRRGetOutputInfo",
+                unsafe extern "C" fn(
+                    *mut Display,
+                    *mut XRRScreenResources,
+                    RROutput,
+                ) -> *mut XRROutputInfo
+            ),
+            free_out: sym!(
+                c"XRRFreeOutputInfo",
+                unsafe extern "C" fn(*mut XRROutputInfo)
+            ),
+            get_crtc: sym!(
+                c"XRRGetCrtcInfo",
+                unsafe extern "C" fn(
+                    *mut Display,
+                    *mut XRRScreenResources,
+                    RRCrtc,
+                ) -> *mut XRRCrtcInfo
+            ),
+            free_crtc: sym!(c"XRRFreeCrtcInfo", unsafe extern "C" fn(*mut XRRCrtcInfo)),
             get_primary,
             get_crtc_transform,
         })

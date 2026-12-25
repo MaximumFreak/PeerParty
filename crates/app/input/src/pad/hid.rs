@@ -88,10 +88,16 @@ pub(super) fn xinput_pair() -> (Option<GetStateFn>, Option<SetStateFn>) {
                 let set =
                     unsafe { GetProcAddress(m, c"XInputSetState".as_ptr().cast()) }.map(|s| {
                         // SAFETY: `XInputSetState` in XInput DLLs matches `SetStateFn`.
-                        unsafe { std::mem::transmute::<_, SetStateFn>(s) }
+                        unsafe {
+                            std::mem::transmute::<unsafe extern "system" fn() -> isize, SetStateFn>(
+                                s,
+                            )
+                        }
                     });
                 // SAFETY: `XInputGetStateEx`/`XInputGetState` in XInput DLLs matches `GetStateFn`.
-                let get_fn = unsafe { std::mem::transmute::<_, GetStateFn>(f) };
+                let get_fn = unsafe {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, GetStateFn>(f)
+                };
                 return (Some(get_fn), set);
             }
         }

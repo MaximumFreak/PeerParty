@@ -30,8 +30,8 @@ pub(super) fn init_loader_lock_fns() -> Option<(LdrLockFn, LdrUnlockFn)> {
     // SAFETY: `LdrLockLoaderLock` and `LdrUnlockLoaderLock` in `ntdll.dll` match `LdrLockFn` and `LdrUnlockFn`.
     Some(unsafe {
         (
-            mem::transmute::<_, LdrLockFn>(lock),
-            mem::transmute::<_, LdrUnlockFn>(unlock),
+            mem::transmute::<unsafe extern "system" fn() -> isize, LdrLockFn>(lock),
+            mem::transmute::<unsafe extern "system" fn() -> isize, LdrUnlockFn>(unlock),
         )
     })
 }

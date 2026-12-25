@@ -164,11 +164,15 @@ fn dwm_window_api() -> &'static DwmWindowApi {
         // SAFETY: `dwmapi.dll` exports match the function pointer signatures in `dwmapi.h`.
         unsafe {
             DwmWindowApi {
-                set_window_attribute: dwmapi_proc(c"DwmSetWindowAttribute")
-                    .map(|p| std::mem::transmute(p)),
-                extend_frame: dwmapi_proc(c"DwmExtendFrameIntoClientArea")
-                    .map(|p| std::mem::transmute(p)),
-                flush: dwmapi_proc(c"DwmFlush").map(|p| std::mem::transmute(p)),
+                set_window_attribute: dwmapi_proc(c"DwmSetWindowAttribute").map(|p| {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, DwmSetAttrFn>(p)
+                }),
+                extend_frame: dwmapi_proc(c"DwmExtendFrameIntoClientArea").map(|p| {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, DwmExtendFrameFn>(p)
+                }),
+                flush: dwmapi_proc(c"DwmFlush").map(|p| {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, DwmFlushFn>(p)
+                }),
             }
         }
     })
@@ -193,10 +197,28 @@ pub fn dwm_thumbnails() -> Option<&'static DwmThumbnails> {
             // SAFETY: dwmapi's exports match these signatures (dwmapi.h).
             unsafe {
                 Some(DwmThumbnails {
-                    register: std::mem::transmute(r),
-                    unregister: std::mem::transmute(u),
-                    update: std::mem::transmute(p),
-                    query_size: q.map(|f| std::mem::transmute(f)),
+                    register: std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        unsafe extern "system" fn(
+                            *mut std::ffi::c_void,
+                            *mut std::ffi::c_void,
+                            *mut Thumbnail,
+                        ) -> i32,
+                    >(r),
+                    unregister: std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        unsafe extern "system" fn(Thumbnail) -> i32,
+                    >(u),
+                    update: std::mem::transmute::<
+                        unsafe extern "system" fn() -> isize,
+                        unsafe extern "system" fn(Thumbnail, *const ThumbnailProperties) -> i32,
+                    >(p),
+                    query_size: q.map(|f| {
+                        std::mem::transmute::<
+                            unsafe extern "system" fn() -> isize,
+                            unsafe extern "system" fn(Thumbnail, *mut SIZE) -> i32,
+                        >(f)
+                    }),
                 })
             }
         })

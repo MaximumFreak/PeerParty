@@ -56,19 +56,22 @@ struct AsyncPboFns {
 fn core_read_fns() -> Option<CoreReadFns> {
     let m = com::module("opengl32.dll");
     macro_rules! x {
-        ($n:literal) => {
+        ($n:literal, $ty:ty) => {
             // SAFETY: `com::proc` resolves the named OpenGL core export from `opengl32.dll`
             // whose ABI matches the corresponding field signature in `CoreReadFns`.
-            unsafe { std::mem::transmute(com::proc(m, $n)?) }
+            unsafe { std::mem::transmute::<usize, $ty>(com::proc(m, $n)?) }
         };
     }
     Some(CoreReadFns {
-        read_pixels: x!(c"glReadPixels"),
-        read_buffer: x!(c"glReadBuffer"),
-        get_integer: x!(c"glGetIntegerv"),
-        pixel_storei: x!(c"glPixelStorei"),
-        flush: x!(c"glFlush"),
-        get_error: x!(c"glGetError"),
+        read_pixels: x!(
+            c"glReadPixels",
+            unsafe extern "system" fn(i32, i32, i32, i32, u32, u32, usize)
+        ),
+        read_buffer: x!(c"glReadBuffer", unsafe extern "system" fn(u32)),
+        get_integer: x!(c"glGetIntegerv", unsafe extern "system" fn(u32, *mut i32)),
+        pixel_storei: x!(c"glPixelStorei", unsafe extern "system" fn(u32, i32)),
+        flush: x!(c"glFlush", unsafe extern "system" fn()),
+        get_error: x!(c"glGetError", unsafe extern "system" fn() -> u32),
     })
 }
 
@@ -76,30 +79,43 @@ fn async_pbo_fns() -> Option<AsyncPboFns> {
     let m = com::module("opengl32.dll");
     type GetProc = unsafe extern "system" fn(*const u8) -> usize;
     // SAFETY: `wglGetProcAddress` has signature `extern "system" fn(*const c_char) -> PROC`.
-    let get: GetProc = unsafe { std::mem::transmute(com::proc(m, c"wglGetProcAddress")?) };
+    let get: GetProc =
+        unsafe { std::mem::transmute::<usize, GetProc>(com::proc(m, c"wglGetProcAddress")?) };
     let ext = |n: &CStr| {
         // SAFETY: `n` is a valid NUL-terminated C string passed to `wglGetProcAddress`.
         let p = unsafe { get(n.as_ptr().cast()) };
         (p > 3 && p != usize::MAX).then_some(p)
     };
     macro_rules! e {
-        ($n:literal) => {
+        ($n:literal, $ty:ty) => {
             // SAFETY: `ext` verified a valid non-sentinel OpenGL extension function pointer
             // matching the corresponding field signature in `AsyncPboFns`.
-            unsafe { std::mem::transmute(ext($n)?) }
+            unsafe { std::mem::transmute::<usize, $ty>(ext($n)?) }
         };
     }
     Some(AsyncPboFns {
-        gen_buffers: e!(c"glGenBuffers"),
-        delete_buffers: e!(c"glDeleteBuffers"),
-        bind_buffer: e!(c"glBindBuffer"),
-        buffer_data: e!(c"glBufferData"),
-        map_range: e!(c"glMapBufferRange"),
-        unmap: e!(c"glUnmapBuffer"),
-        fence: e!(c"glFenceSync"),
-        client_wait: e!(c"glClientWaitSync"),
-        delete_sync: e!(c"glDeleteSync"),
-        bind_framebuffer: e!(c"glBindFramebuffer"),
+        gen_buffers: e!(c"glGenBuffers", unsafe extern "system" fn(i32, *mut u32)),
+        delete_buffers: e!(
+            c"glDeleteBuffers",
+            unsafe extern "system" fn(i32, *const u32)
+        ),
+        bind_buffer: e!(c"glBindBuffer", unsafe extern "system" fn(u32, u32)),
+        buffer_data: e!(
+            c"glBufferData",
+            unsafe extern "system" fn(u32, isize, usize, u32)
+        ),
+        map_range: e!(
+            c"glMapBufferRange",
+            unsafe extern "system" fn(u32, isize, isize, u32) -> *const u8
+        ),
+        unmap: e!(c"glUnmapBuffer", unsafe extern "system" fn(u32) -> u8),
+        fence: e!(c"glFenceSync", unsafe extern "system" fn(u32, u32) -> usize),
+        client_wait: e!(
+            c"glClientWaitSync",
+            unsafe extern "system" fn(usize, u32, u64) -> u32
+        ),
+        delete_sync: e!(c"glDeleteSync", unsafe extern "system" fn(usize)),
+        bind_framebuffer: e!(c"glBindFramebuffer", unsafe extern "system" fn(u32, u32)),
     })
 }
 
@@ -113,7 +129,7 @@ fn optional_sync_fns() -> (
         return (None, None);
     };
     // SAFETY: `wglGetProcAddress` has signature `extern "system" fn(*const c_char) -> PROC`.
-    let get: GetProc = unsafe { std::mem::transmute(get_raw) };
+    let get: GetProc = unsafe { std::mem::transmute::<usize, GetProc>(get_raw) };
     let ext = |n: &CStr| {
         // SAFETY: `n` is a valid NUL-terminated C string passed to `wglGetProcAddress`.
         let p = unsafe { get(n.as_ptr().cast()) };
@@ -121,11 +137,11 @@ fn optional_sync_fns() -> (
     };
     let bind_buffer = ext(c"glBindBuffer").map(|p| {
         // SAFETY: `ext` returned a valid `glBindBuffer` entry point with signature `(u32, u32)`.
-        unsafe { std::mem::transmute(p) }
+        unsafe { std::mem::transmute::<usize, unsafe extern "system" fn(u32, u32)>(p) }
     });
     let bind_framebuffer = ext(c"glBindFramebuffer").map(|p| {
         // SAFETY: `ext` returned a valid `glBindFramebuffer` entry point with signature `(u32, u32)`.
-        unsafe { std::mem::transmute(p) }
+        unsafe { std::mem::transmute::<usize, unsafe extern "system" fn(u32, u32)>(p) }
     });
     (bind_buffer, bind_framebuffer)
 }

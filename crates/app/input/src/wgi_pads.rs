@@ -233,17 +233,37 @@ mod win {
             let factory_p = sym(c"RoGetActivationFactory")?;
             Some(ComBase {
                 // SAFETY: `RoInitialize` matches the `RoInit` ABI.
-                init: unsafe { std::mem::transmute::<_, RoInit>(init_p) },
+                init: unsafe {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, RoInit>(init_p)
+                },
                 // SAFETY: `RoUninitialize` matches the `RoUninit` ABI.
-                uninit: unsafe { std::mem::transmute::<_, RoUninit>(uninit_p) },
+                uninit: unsafe {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, RoUninit>(uninit_p)
+                },
                 // SAFETY: `WindowsCreateString` matches the `WinCreateString` ABI.
-                create_string: unsafe { std::mem::transmute::<_, WinCreateString>(create_p) },
+                create_string: unsafe {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, WinCreateString>(
+                        create_p,
+                    )
+                },
                 // SAFETY: `WindowsDeleteString` matches the `WinDeleteString` ABI.
-                delete_string: unsafe { std::mem::transmute::<_, WinDeleteString>(delete_p) },
+                delete_string: unsafe {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, WinDeleteString>(
+                        delete_p,
+                    )
+                },
                 // SAFETY: `WindowsGetStringRawBuffer` matches the `WinGetStringRawBuffer` ABI.
-                raw_buffer: unsafe { std::mem::transmute::<_, WinGetStringRawBuffer>(raw_buf_p) },
+                raw_buffer: unsafe {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, WinGetStringRawBuffer>(
+                        raw_buf_p,
+                    )
+                },
                 // SAFETY: `RoGetActivationFactory` matches the `RoGetFactory` ABI.
-                factory: unsafe { std::mem::transmute::<_, RoGetFactory>(factory_p) },
+                factory: unsafe {
+                    std::mem::transmute::<unsafe extern "system" fn() -> isize, RoGetFactory>(
+                        factory_p,
+                    )
+                },
             })
         }
 

@@ -326,11 +326,17 @@ impl Blitter {
         init_guard.destroy_device = vkfn!(d(c"vkDestroyDevice"), PfnDestroyDevice);
         #[cfg(unix)]
         {
+            use peerparty_vk_proto::vk_ffi::{VkImportSemaphoreFdInfoKHR, VkMemoryFdPropertiesKHR};
+            type GetMemFdProps =
+                unsafe extern "system" fn(usize, u32, i32, *mut VkMemoryFdPropertiesKHR) -> i32;
+            type ImportSemFd =
+                unsafe extern "system" fn(usize, *const VkImportSemaphoreFdInfoKHR) -> i32;
             if dmabuf_ext.external_memory_fd {
-                dmabuf_ext.get_memory_fd_properties = vkfn!(d(c"vkGetMemoryFdPropertiesKHR"), _);
+                dmabuf_ext.get_memory_fd_properties =
+                    vkfn!(d(c"vkGetMemoryFdPropertiesKHR"), GetMemFdProps);
             }
             if want_ext_sem_fd {
-                dmabuf_ext.import_semaphore_fd = vkfn!(d(c"vkImportSemaphoreFdKHR"), _);
+                dmabuf_ext.import_semaphore_fd = vkfn!(d(c"vkImportSemaphoreFdKHR"), ImportSemFd);
             }
         }
         let fx = DeviceFns::load(&d)?;

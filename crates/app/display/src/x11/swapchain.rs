@@ -42,16 +42,29 @@ impl SwapFns {
             unsafe { gdpa(b.dev, n.as_ptr()) }
         };
         let i = |n: &CStr| b.vk.instance_fn(b.instance, n);
+        type Caps = unsafe extern "system" fn(usize, u64, *mut [u32; 13]) -> i32;
+        type Formats = unsafe extern "system" fn(usize, u64, *mut u32, *mut [u32; 2]) -> i32;
+        type PresentModes = unsafe extern "system" fn(usize, u64, *mut u32, *mut u32) -> i32;
+        type DestroySurface = unsafe extern "system" fn(usize, u64, usize);
+        type Create =
+            unsafe extern "system" fn(usize, *const SwapchainInfo, usize, *mut u64) -> i32;
+        type Destroy = unsafe extern "system" fn(usize, u64, usize);
+        type Images = unsafe extern "system" fn(usize, u64, *mut u32, *mut u64) -> i32;
+        type Acquire = unsafe extern "system" fn(usize, u64, u64, u64, u64, *mut u32) -> i32;
+        type Present = unsafe extern "system" fn(usize, *const PresentInfo) -> i32;
         Some(Self {
-            caps: vkfn!(i(c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR"), _)?,
-            formats: vkfn!(i(c"vkGetPhysicalDeviceSurfaceFormatsKHR"), _)?,
-            present_modes: vkfn!(i(c"vkGetPhysicalDeviceSurfacePresentModesKHR"), _),
-            destroy_surface: vkfn!(i(c"vkDestroySurfaceKHR"), _)?,
-            create: vkfn!(d(c"vkCreateSwapchainKHR"), _)?,
-            destroy: vkfn!(d(c"vkDestroySwapchainKHR"), _)?,
-            images: vkfn!(d(c"vkGetSwapchainImagesKHR"), _)?,
-            acquire: vkfn!(d(c"vkAcquireNextImageKHR"), _)?,
-            present: vkfn!(d(c"vkQueuePresentKHR"), _)?,
+            caps: vkfn!(i(c"vkGetPhysicalDeviceSurfaceCapabilitiesKHR"), Caps)?,
+            formats: vkfn!(i(c"vkGetPhysicalDeviceSurfaceFormatsKHR"), Formats)?,
+            present_modes: vkfn!(
+                i(c"vkGetPhysicalDeviceSurfacePresentModesKHR"),
+                PresentModes
+            ),
+            destroy_surface: vkfn!(i(c"vkDestroySurfaceKHR"), DestroySurface)?,
+            create: vkfn!(d(c"vkCreateSwapchainKHR"), Create)?,
+            destroy: vkfn!(d(c"vkDestroySwapchainKHR"), Destroy)?,
+            images: vkfn!(d(c"vkGetSwapchainImagesKHR"), Images)?,
+            acquire: vkfn!(d(c"vkAcquireNextImageKHR"), Acquire)?,
+            present: vkfn!(d(c"vkQueuePresentKHR"), Present)?,
         })
     }
 }

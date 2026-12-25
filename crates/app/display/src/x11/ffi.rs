@@ -185,66 +185,238 @@ impl X {
             .find(|h| !h.is_null())?;
         let lib = Lib(lib);
         macro_rules! f {
-            ($n:literal) => {{
+            ($n:literal, $ty:ty) => {{
                 // SAFETY: `lib.0` is a live `libX11` handle and `$n` is a NUL-terminated symbol.
                 let p = unsafe { libc::dlsym(lib.0, $n.as_ptr()) };
                 if p.is_null() {
                     return None;
                 }
                 // SAFETY: libX11 exports match the declared C ABI function pointer signatures.
-                unsafe { std::mem::transmute::<*mut c_void, _>(p) }
+                unsafe { std::mem::transmute::<*mut c_void, $ty>(p) }
             }};
         }
         macro_rules! opt {
-            ($n:literal) => {{
+            ($n:literal, $ty:ty) => {{
                 // SAFETY: `lib.0` is a live `libX11` handle and `$n` is a NUL-terminated symbol.
                 let p = unsafe { libc::dlsym(lib.0, $n.as_ptr()) };
                 // SAFETY: libX11 exports match the declared C ABI function pointer signatures.
-                (!p.is_null()).then(|| unsafe { std::mem::transmute(p) })
+                (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, $ty>(p) })
             }};
         }
         Some(X {
-            open: f!(c"XOpenDisplay"),
-            close: f!(c"XCloseDisplay"),
-            default_screen: f!(c"XDefaultScreen"),
-            root: f!(c"XRootWindow"),
-            width: f!(c"XDisplayWidth"),
-            height: f!(c"XDisplayHeight"),
-            black: f!(c"XBlackPixel"),
-            create: f!(c"XCreateSimpleWindow"),
-            move_resize: f!(c"XMoveResizeWindow"),
-            destroy: f!(c"XDestroyWindow"),
-            store_name: f!(c"XStoreName"),
-            select_input: f!(c"XSelectInput"),
-            intern: f!(c"XInternAtom"),
-            set_protocols: f!(c"XSetWMProtocols"),
-            change_property: f!(c"XChangeProperty"),
-            map: f!(c"XMapWindow"),
-            raise_window: opt!(c"XRaiseWindow"),
-            lower_window: opt!(c"XLowerWindow"),
-            iconify_window: opt!(c"XIconifyWindow"),
-            set_input_focus: opt!(c"XSetInputFocus"),
-            get_window_attributes: opt!(c"XGetWindowAttributes"),
-            flush: f!(c"XFlush"),
-            pending: f!(c"XPending"),
-            next_event: f!(c"XNextEvent"),
-            lookup_keysym: opt!(c"XLookupKeysym"),
-            get_input_focus: opt!(c"XGetInputFocus"),
-            query_tree: opt!(c"XQueryTree"),
-            xfree: opt!(c"XFree"),
-            set_error_handler: opt!(c"XSetErrorHandler"),
-            create_bitmap_from_data: opt!(c"XCreateBitmapFromData"),
-            create_pixmap_cursor: opt!(c"XCreatePixmapCursor"),
-            free_pixmap: opt!(c"XFreePixmap"),
-            define_cursor: opt!(c"XDefineCursor"),
-            undefine_cursor: opt!(c"XUndefineCursor"),
-            free_cursor: opt!(c"XFreeCursor"),
-            send_event: opt!(c"XSendEvent"),
-            translate_coordinates: opt!(c"XTranslateCoordinates"),
-            get_window_property: opt!(c"XGetWindowProperty"),
-            delete_property: opt!(c"XDeleteProperty"),
-            connection_number: opt!(c"XConnectionNumber"),
-            warp_pointer: opt!(c"XWarpPointer"),
+            open: f!(
+                c"XOpenDisplay",
+                unsafe extern "C" fn(*const c_char) -> *mut Display
+            ),
+            close: f!(
+                c"XCloseDisplay",
+                unsafe extern "C" fn(*mut Display) -> c_int
+            ),
+            default_screen: f!(
+                c"XDefaultScreen",
+                unsafe extern "C" fn(*mut Display) -> c_int
+            ),
+            root: f!(
+                c"XRootWindow",
+                unsafe extern "C" fn(*mut Display, c_int) -> Window
+            ),
+            width: f!(
+                c"XDisplayWidth",
+                unsafe extern "C" fn(*mut Display, c_int) -> c_int
+            ),
+            height: f!(
+                c"XDisplayHeight",
+                unsafe extern "C" fn(*mut Display, c_int) -> c_int
+            ),
+            black: f!(
+                c"XBlackPixel",
+                unsafe extern "C" fn(*mut Display, c_int) -> c_ulong
+            ),
+            create: f!(
+                c"XCreateSimpleWindow",
+                unsafe extern "C" fn(
+                    *mut Display,
+                    Window,
+                    c_int,
+                    c_int,
+                    u32,
+                    u32,
+                    u32,
+                    c_ulong,
+                    c_ulong,
+                ) -> Window
+            ),
+            move_resize: f!(
+                c"XMoveResizeWindow",
+                unsafe extern "C" fn(*mut Display, Window, c_int, c_int, u32, u32) -> c_int
+            ),
+            destroy: f!(
+                c"XDestroyWindow",
+                unsafe extern "C" fn(*mut Display, Window) -> c_int
+            ),
+            store_name: f!(
+                c"XStoreName",
+                unsafe extern "C" fn(*mut Display, Window, *const c_char) -> c_int
+            ),
+            select_input: f!(
+                c"XSelectInput",
+                unsafe extern "C" fn(*mut Display, Window, c_long) -> c_int
+            ),
+            intern: f!(
+                c"XInternAtom",
+                unsafe extern "C" fn(*mut Display, *const c_char, c_int) -> Atom
+            ),
+            set_protocols: f!(
+                c"XSetWMProtocols",
+                unsafe extern "C" fn(*mut Display, Window, *mut Atom, c_int) -> c_int
+            ),
+            change_property: f!(
+                c"XChangeProperty",
+                unsafe extern "C" fn(
+                    *mut Display,
+                    Window,
+                    Atom,
+                    Atom,
+                    c_int,
+                    c_int,
+                    *const u8,
+                    c_int,
+                ) -> c_int
+            ),
+            map: f!(
+                c"XMapWindow",
+                unsafe extern "C" fn(*mut Display, Window) -> c_int
+            ),
+            raise_window: opt!(
+                c"XRaiseWindow",
+                unsafe extern "C" fn(*mut Display, Window) -> c_int
+            ),
+            lower_window: opt!(
+                c"XLowerWindow",
+                unsafe extern "C" fn(*mut Display, Window) -> c_int
+            ),
+            iconify_window: opt!(
+                c"XIconifyWindow",
+                unsafe extern "C" fn(*mut Display, Window, c_int) -> c_int
+            ),
+            set_input_focus: opt!(
+                c"XSetInputFocus",
+                unsafe extern "C" fn(*mut Display, Window, c_int, c_ulong) -> c_int
+            ),
+            get_window_attributes: opt!(
+                c"XGetWindowAttributes",
+                unsafe extern "C" fn(*mut Display, Window, *mut XWindowAttributes) -> c_int
+            ),
+            flush: f!(c"XFlush", unsafe extern "C" fn(*mut Display) -> c_int),
+            pending: f!(c"XPending", unsafe extern "C" fn(*mut Display) -> c_int),
+            next_event: f!(
+                c"XNextEvent",
+                unsafe extern "C" fn(*mut Display, *mut [c_long; 24]) -> c_int
+            ),
+            lookup_keysym: opt!(
+                c"XLookupKeysym",
+                unsafe extern "C" fn(*mut [c_long; 24], c_int) -> KeySym
+            ),
+            get_input_focus: opt!(
+                c"XGetInputFocus",
+                unsafe extern "C" fn(*mut Display, *mut Window, *mut c_int) -> c_int
+            ),
+            query_tree: opt!(
+                c"XQueryTree",
+                unsafe extern "C" fn(
+                    *mut Display,
+                    Window,
+                    *mut Window,
+                    *mut Window,
+                    *mut *mut Window,
+                    *mut c_uint,
+                ) -> c_int
+            ),
+            xfree: opt!(c"XFree", unsafe extern "C" fn(*mut c_void) -> c_int),
+            set_error_handler: opt!(
+                c"XSetErrorHandler",
+                unsafe extern "C" fn(
+                    Option<unsafe extern "C" fn(*mut Display, *mut c_void) -> c_int>,
+                ) -> *mut c_void
+            ),
+            create_bitmap_from_data: opt!(
+                c"XCreateBitmapFromData",
+                unsafe extern "C" fn(*mut Display, Window, *const c_char, c_uint, c_uint) -> Pixmap
+            ),
+            create_pixmap_cursor: opt!(
+                c"XCreatePixmapCursor",
+                unsafe extern "C" fn(
+                    *mut Display,
+                    Pixmap,
+                    Pixmap,
+                    *mut XColor,
+                    *mut XColor,
+                    c_uint,
+                    c_uint,
+                ) -> Cursor
+            ),
+            free_pixmap: opt!(
+                c"XFreePixmap",
+                unsafe extern "C" fn(*mut Display, Pixmap) -> c_int
+            ),
+            define_cursor: opt!(
+                c"XDefineCursor",
+                unsafe extern "C" fn(*mut Display, Window, Cursor) -> c_int
+            ),
+            undefine_cursor: opt!(
+                c"XUndefineCursor",
+                unsafe extern "C" fn(*mut Display, Window) -> c_int
+            ),
+            free_cursor: opt!(
+                c"XFreeCursor",
+                unsafe extern "C" fn(*mut Display, Cursor) -> c_int
+            ),
+            send_event: opt!(
+                c"XSendEvent",
+                unsafe extern "C" fn(
+                    *mut Display,
+                    Window,
+                    c_int,
+                    c_long,
+                    *mut [c_long; 24],
+                ) -> c_int
+            ),
+            translate_coordinates: opt!(
+                c"XTranslateCoordinates",
+                unsafe extern "C" fn(
+                    *mut Display,
+                    Window,
+                    Window,
+                    c_int,
+                    c_int,
+                    *mut c_int,
+                    *mut c_int,
+                    *mut Window,
+                ) -> c_int
+            ),
+            get_window_property: opt!(c"XGetWindowProperty", XGetWindowPropertyFn),
+            delete_property: opt!(
+                c"XDeleteProperty",
+                unsafe extern "C" fn(*mut Display, Window, Atom) -> c_int
+            ),
+            connection_number: opt!(
+                c"XConnectionNumber",
+                unsafe extern "C" fn(*mut Display) -> c_int
+            ),
+            warp_pointer: opt!(
+                c"XWarpPointer",
+                unsafe extern "C" fn(
+                    *mut Display,
+                    Window,
+                    Window,
+                    c_int,
+                    c_int,
+                    c_uint,
+                    c_uint,
+                    c_int,
+                    c_int,
+                ) -> c_int
+            ),
             _lib: lib,
         })
     }
@@ -632,8 +804,13 @@ fn xinerama_fns() -> Option<&'static XineramaFns> {
         // SAFETY: libXinerama exports match the declared C ABI function pointer signatures.
         let (is_active, query_screens) = unsafe {
             (
-                std::mem::transmute(is_active_p),
-                std::mem::transmute(query_p),
+                std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut Display) -> c_int>(
+                    is_active_p,
+                ),
+                std::mem::transmute::<
+                    *mut c_void,
+                    unsafe extern "C" fn(*mut Display, *mut c_int) -> *mut XineramaScreenInfo,
+                >(query_p),
             )
         };
         Some(XineramaFns {

@@ -96,7 +96,23 @@ macro_rules! winsock_forward {
                 pub unsafe extern "system" fn $name($($arg: $ty,)* ov: *mut c_void, comp: *const c_void) -> i32 {
                     let _g = crate::net::vlan::GameCallerGuard::enter();
                     // SAFETY: Forwards caller arguments and casts the WinSock2 completion callback ABI verbatim.
-                    unsafe { $target($($arg,)* ov.cast(), std::mem::transmute(comp)) }
+                    unsafe {
+                        $target(
+                            $($arg,)*
+                            ov.cast(),
+                            std::mem::transmute::<
+                                *const c_void,
+                                Option<
+                                    unsafe extern "system" fn(
+                                        u32,
+                                        u32,
+                                        *mut windows_sys::Win32::System::IO::OVERLAPPED,
+                                        u32,
+                                    ),
+                                >,
+                            >(comp),
+                        )
+                    }
                 }
             }
         )*

@@ -332,8 +332,12 @@ pub(in crate::input) fn hid_interface_paths() -> Vec<Vec<u16>> {
     };
     // SAFETY: Exported `CM_Get_Device_Interface_List_SizeW` and `CM_Get_Device_Interface_ListW`
     // match the `Size` and `List` function pointer signatures.
-    let (size, list): (Size, List) =
-        unsafe { (std::mem::transmute(size), std::mem::transmute(list)) };
+    let (size, list): (Size, List) = unsafe {
+        (
+            std::mem::transmute::<usize, Size>(size),
+            std::mem::transmute::<usize, List>(list),
+        )
+    };
     // A device may arrive between the two calls: tried a few times.
     for _ in 0..3 {
         let mut len = 0u32;
