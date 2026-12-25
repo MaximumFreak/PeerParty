@@ -56,7 +56,7 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
         doc_files.extend(sorted(docs_dir.rglob("*.md")))
     github_dir = root / ".github"
     if github_dir.is_dir():
-        doc_files.extend(sorted(p for p in github_dir.glob("*.md") if p.is_file()))
+        doc_files.extend(sorted(p for p in github_dir.rglob("*.md") if p.is_file()))
 
     def _scan_lines(rel_doc: str, lines: list[tuple[int, str]], errors: list[str]) -> None:
         for ln, line in lines:

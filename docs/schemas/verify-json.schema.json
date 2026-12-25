@@ -81,6 +81,44 @@
       },
       "additionalProperties": false
     },
+    "CiPlan": {
+      "type": "object",
+      "required": [
+        "run_all",
+        "changed_members",
+        "hook_hash",
+        "hook_file_count",
+        "core_pkgs",
+        "hook_pkgs",
+        "hook_x86_pkgs",
+        "app_pkgs",
+        "linux_pkgs",
+        "test_core",
+        "test_hook",
+        "test_app",
+        "linux_ci",
+        "win_full_build",
+        "linux_full_build"
+      ],
+      "properties": {
+        "run_all": { "type": "boolean" },
+        "changed_members": { "type": "array", "items": { "type": "string" } },
+        "hook_hash": { "type": "string" },
+        "hook_file_count": { "type": "integer", "minimum": 0 },
+        "core_pkgs": { "type": "array", "items": { "type": "string" } },
+        "hook_pkgs": { "type": "array", "items": { "type": "string" } },
+        "hook_x86_pkgs": { "type": "array", "items": { "type": "string" } },
+        "app_pkgs": { "type": "array", "items": { "type": "string" } },
+        "linux_pkgs": { "type": "array", "items": { "type": "string" } },
+        "test_core": { "type": "boolean" },
+        "test_hook": { "type": "boolean" },
+        "test_app": { "type": "boolean" },
+        "linux_ci": { "type": "boolean" },
+        "win_full_build": { "type": "boolean" },
+        "linux_full_build": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
     "DryRunPlan": {
       "type": "object",
       "required": ["platform", "run_all", "changed_files", "warnings", "plan", "steps"],
@@ -92,7 +130,7 @@
           "items": { "type": "string" }
         },
         "warnings": { "type": "array", "items": { "type": "string" } },
-        "plan": { "type": "object" },
+        "plan": { "$ref": "#/$defs/CiPlan" },
         "steps": {
           "type": "array",
           "items": { "$ref": "#/$defs/PlannedStep" }
