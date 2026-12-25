@@ -31,6 +31,41 @@ pub(crate) struct CompanionHostState {
 }
 
 impl CompanionHostState {
+    /// Returns a monotonic counter bumped on every remote Companion gamepad / touch-pad update
+    /// so `SessionHost::step()` wakes directly into `pad_tick()` without waiting for a full tick.
+    pub(crate) fn pad_seq(&self) -> u32 {
+        self.server
+            .as_ref()
+            .map_or(0, |srv| srv.input_state().pad_seq())
+    }
+
+    /// Synchronously releases Companion's active `FrameTap` ring ownership before
+    /// `CompositorWindow::sync_instances()` hands any pane back to Monitor 0 (covering
+    /// Layout Studio `Commit`/`Preset`/`Save`, `Ctrl+Alt+L`, monitor changes, and swaps
+    /// onto an unready pane).
+    pub(crate) fn release_stale_source(
+        &mut self,
+        compositor: &CompositorWindow,
+        instances: &[InstanceConn],
+    ) {
+        let Some(srv) = self.server.as_ref() else {
+            return;
+        };
+        let Some(prev) = self.last_pane else {
+            return;
+        };
+        let target_pane = compositor
+            .companion_panes()
+            .into_iter()
+            .find(|&i| instances.get(i).is_some_and(|inst| !inst.is_gone()));
+        if target_pane != Some(prev) {
+            srv.set_source(None);
+            self.last_pane = None;
+            self.last_surface_gen = 0;
+            self.last_owns_pane = false;
+        }
+    }
+
     /// Returns a monotonic revision counter bumped when Companion Screen state changes.
     pub(crate) fn view_rev(&self) -> u64 {
         self.status_rev
@@ -239,13 +274,19 @@ impl CompanionHostState {
             }
         }
 
-        // Keep the encoder's frame source synced to the first live pane on the Companion monitor,
-        // including whenever Layout Studio preview toggles `owns_pane` ownership.
+        // Keep the encoder's frame source synced to the first live pane on the Companion monitor.
+        // Always release a stale pane immediately even if the new target pane is not yet ready.
         if let Some(c) = compositor.as_deref() {
             let target_pane = c
                 .companion_panes()
                 .into_iter()
                 .find(|&i| instances.get(i).is_some_and(|inst| !inst.is_gone()));
+            if self.last_pane.is_some() && target_pane != self.last_pane {
+                srv.set_source(None);
+                self.last_pane = None;
+                self.last_surface_gen = 0;
+                self.last_owns_pane = false;
+            }
             let cur_gen = target_pane
                 .and_then(|i| instances.get(i))
                 .and_then(|inst| inst.surface.as_ref())
