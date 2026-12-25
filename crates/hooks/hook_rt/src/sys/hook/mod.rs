@@ -71,7 +71,10 @@ pub fn set_call_observer(observer: CallObserver) {
 pub fn frozen<R>(at: usize, f: impl FnOnce() -> R) -> R {
     let paused = freeze(&[at]);
     let r = f();
+    #[cfg(windows)]
     drop(paused);
+    #[cfg(not(windows))]
+    let _ = paused;
     r
 }
 

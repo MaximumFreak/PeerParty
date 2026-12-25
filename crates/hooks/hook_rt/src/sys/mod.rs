@@ -26,27 +26,39 @@ pub mod win;
 pub mod wine;
 
 use peerparty_core::sync::{Mutex, MutexGuard, traced};
+#[cfg(windows)]
 use std::sync::OnceLock;
 
+#[cfg(windows)]
 struct LoaderHooks {
     starting: fn() -> bool,
     in_loader: fn() -> bool,
 }
 
+#[cfg(windows)]
 static LOADER_HOOKS: OnceLock<LoaderHooks> = OnceLock::new();
 
 /// Registers callbacks from the host `hook` crate for loader-lock state checks.
 pub fn set_loader_hooks(starting: fn() -> bool, in_loader: fn() -> bool) {
-    let _ = LOADER_HOOKS.set(LoaderHooks {
-        starting,
-        in_loader,
-    });
+    #[cfg(windows)]
+    {
+        let _ = LOADER_HOOKS.set(LoaderHooks {
+            starting,
+            in_loader,
+        });
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (starting, in_loader);
+    }
 }
 
+#[cfg(windows)]
 pub(crate) fn watch_starting() -> bool {
     LOADER_HOOKS.get().is_some_and(|h| (h.starting)())
 }
 
+#[cfg(windows)]
 pub(crate) fn watch_in_loader() -> bool {
     LOADER_HOOKS.get().is_some_and(|h| (h.in_loader)())
 }

@@ -32,6 +32,7 @@ from .cli import main
 from .graph import (
     APP_MEMBERS,
     HOOK_ROOT_FILES,
+    LINUX_HOOK_TEST_MEMBERS,
     LINUX_ONLY_MEMBERS,
     ROOT_DEFAULT,
     WorkspaceGraph,
@@ -50,6 +51,7 @@ __all__ = [
     "FULL_TRIGGER_FILES",
     "FULL_TRIGGER_RE",
     "HOOK_ROOT_FILES",
+    "LINUX_HOOK_TEST_MEMBERS",
     "LINUX_ONLY_MEMBERS",
     "NON_CODE_DIRS",
     "NON_CODE_FILES",

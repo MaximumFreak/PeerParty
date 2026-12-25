@@ -794,6 +794,7 @@ mod tests {
         let _ = try_arm(&slot, target as F, doubled as F, "test", "blocked", false);
     }
 
+    #[cfg(windows)]
     #[inline(never)]
     extern "system" fn rewrap_target(a: u64, b: u64, c: u64) -> u64 {
         let (a, b, c) = (
@@ -804,17 +805,23 @@ mod tests {
         a.wrapping_mul(9_000_017).wrapping_add(b.rotate_left(5)) ^ c.wrapping_mul(19)
     }
 
+    #[cfg(windows)]
     static REWRAP_SLOT: RewrapSlot<F> = RewrapSlot::new();
+    #[cfg(windows)]
     static REWRAP_THIRD: OnceLock<GenericDetour<F>> = OnceLock::new();
+    #[cfg(windows)]
     static REWRAP_INNER_HITS: std::sync::atomic::AtomicUsize =
         std::sync::atomic::AtomicUsize::new(0);
+    #[cfg(windows)]
     static REWRAP_THIRD_HITS: std::sync::atomic::AtomicUsize =
         std::sync::atomic::AtomicUsize::new(0);
 
+    #[cfg(windows)]
     thread_local! {
         static REWRAP_IN_OUTER: Cell<bool> = const { Cell::new(false) };
     }
 
+    #[cfg(windows)]
     extern "system" fn rewrap_inner(a: u64, b: u64, c: u64) -> u64 {
         if REWRAP_IN_OUTER.with(|f| f.get()) {
             return REWRAP_SLOT.call_real(0, |h| h.call(a, b, c));
@@ -825,6 +832,7 @@ mod tests {
             .wrapping_add(10)
     }
 
+    #[cfg(windows)]
     extern "system" fn rewrap_third_party(a: u64, b: u64, c: u64) -> u64 {
         REWRAP_THIRD_HITS.fetch_add(1, Ordering::Relaxed);
         if a == 0 {
@@ -836,6 +844,7 @@ mod tests {
             .wrapping_add(100)
     }
 
+    #[cfg(windows)]
     extern "system" fn rewrap_outer(a: u64, b: u64, c: u64) -> u64 {
         if a == 0 {
             return REWRAP_SLOT
@@ -847,6 +856,7 @@ mod tests {
         })
     }
 
+    #[cfg(windows)]
     #[test]
     fn rewrap_slot_bypasses_third_party_for_own_and_chains_for_other() {
         let f = rewrap_target as F;

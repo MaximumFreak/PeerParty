@@ -675,6 +675,7 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
     out
 }
 
+#[cfg(windows)]
 static WRITE_SLOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Overwrites one import slot, which normally sits in a read-only page.
