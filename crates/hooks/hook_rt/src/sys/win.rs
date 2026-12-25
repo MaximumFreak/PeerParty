@@ -109,29 +109,6 @@ fn can_exec(protect: u32) -> bool {
     )
 }
 
-#[cfg(target_os = "linux")]
-fn linux_region(p: usize) -> Option<(usize, usize, [u8; 4])> {
-    if p < 0x1_0000 {
-        return None;
-    }
-    let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
-    for line in maps.lines() {
-        let mut parts = line.split_whitespace();
-        let range = parts.next()?;
-        let perms = parts.next()?;
-        let (start_s, end_s) = range.split_once('-')?;
-        let start = usize::from_str_radix(start_s, 16).ok()?;
-        let end = usize::from_str_radix(end_s, 16).ok()?;
-        if p >= start && p < end {
-            let b = perms.as_bytes();
-            if b.len() >= 4 {
-                return Some((start, end.saturating_sub(start), [b[0], b[1], b[2], b[3]]));
-            }
-        }
-    }
-    None
-}
-
 /// Whether `p` points into executable memory.
 pub fn executable(p: usize) -> bool {
     #[cfg(windows)]
@@ -140,7 +117,7 @@ pub fn executable(p: usize) -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        linux_region(p).is_some_and(|(_, _, perms)| perms[2] == b'x')
+        super::linux_mem::region(p).is_some_and(|(_, _, perms)| perms[2] == b'x')
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     {
@@ -158,7 +135,7 @@ pub fn readable_end(p: usize) -> Option<usize> {
     }
     #[cfg(target_os = "linux")]
     {
-        let (base, size, perms) = linux_region(p)?;
+        let (base, size, perms) = super::linux_mem::region(p)?;
         (perms[0] == b'r').then_some(base.saturating_add(size))
     }
     #[cfg(not(any(windows, target_os = "linux")))]
@@ -219,7 +196,7 @@ pub fn readable(p: usize, len: usize) -> bool {
     #[cfg(target_os = "linux")]
     {
         span_allows_with(p, len, |addr| {
-            linux_region(addr)
+            super::linux_mem::region(addr)
                 .filter(|(_, _, perms)| perms[0] == b'r')
                 .map(|(base, size, _)| (base, size))
         })
@@ -240,7 +217,7 @@ pub fn writable(p: usize, len: usize) -> bool {
     #[cfg(target_os = "linux")]
     {
         span_allows_with(p, len, |addr| {
-            linux_region(addr)
+            super::linux_mem::region(addr)
                 .filter(|(_, _, perms)| perms[1] == b'w')
                 .map(|(base, size, _)| (base, size))
         })

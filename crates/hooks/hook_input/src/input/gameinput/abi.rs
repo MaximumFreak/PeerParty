@@ -124,7 +124,7 @@ pub(super) const IID_DEVICE_V4: [u8; 16] = guid(
     0x49D4,
     [0xB3, 0x02, 0xDB, 0xEA, 0xD9, 0x86, 0x10, 0x5F],
 );
-pub(super) const IID_UNKNOWN: [u8; 16] = guid(0, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]);
+pub(super) const IID_UNKNOWN: [u8; 16] = peerparty_base::com::IID_UNKNOWN.to_bytes();
 
 /// Prefix of `GameInput::v1::GameInputDeviceInfo` through `pnpPath` (exact on x86 and x64).
 #[repr(C)]

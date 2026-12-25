@@ -50,7 +50,13 @@ pub fn init_platform() {
 ///
 /// Returns `Some(exit_code)` when the handoff handled the process invocation and
 /// `main()` should exit immediately; returns `None` to continue normal startup.
-pub fn handle_startup_handoff(args: &[std::ffi::OsString]) -> Option<std::process::ExitCode> {
+///
+/// # Safety
+/// Must be called while the process is single-threaded (before spawning background
+/// threads or child processes) because Unix startup handoff calls `std::env::set_var`.
+pub unsafe fn handle_startup_handoff(
+    args: &[std::ffi::OsString],
+) -> Option<std::process::ExitCode> {
     #[cfg(unix)]
     if args.is_empty() {
         if let Some(exec) = linux::handoff::consume_pending_handoff_exec() {
@@ -60,8 +66,8 @@ pub fn handle_startup_handoff(args: &[std::ffi::OsString]) -> Option<std::proces
             // Single-threaded at process entry: mark couch mode for the Steam-launched session
             // and keep Steam's implicit Vulkan overlay layer out of PeerParty's own
             // multi-monitor Wayland compositor instances.
-            // SAFETY: Called early in `main` before spawning any background threads or
-            // running child processes, so mutating the process environment has no data race.
+            // SAFETY: Caller guarantees this runs single-threaded at process entry before
+            // spawning background threads or child processes.
             unsafe {
                 std::env::set_var(peerparty_protocol::env::COUCH, "1");
                 std::env::set_var("DISABLE_VK_LAYER_VALVE_steam_overlay_1", "1");
