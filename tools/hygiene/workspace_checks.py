@@ -100,6 +100,22 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
         ]
         _scan_lines("crates/core/protocol/src/env.rs", doc_lines, errors)
 
+    for member in sorted(members):
+        for fname in ("lib.rs", "main.rs"):
+            crate_root = root / member / "src" / fname
+            if not crate_root.is_file():
+                continue
+            rel = crate_root.relative_to(root).as_posix()
+            if rel == "crates/core/protocol/src/env.rs":
+                continue
+            doc_lines = [
+                (ln, line)
+                for ln, line in enumerate(crate_root.read_text(encoding="utf-8").splitlines(), 1)
+                if line.lstrip().startswith("//!")
+            ]
+            if doc_lines:
+                _scan_lines(rel, doc_lines, errors)
+
     return errors
 
 
@@ -401,20 +417,30 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
         if missing_labels:
             errors.append(f"hook/src/watch/sdk.rs: label() missing {', '.join(missing_labels)}")
 
-    # Verify every SDK layer in protocol/src/catalog.rs has a heading in docs/design.md.
+    # Verify every SDK layer in protocol/src/catalog.rs has a heading in docs/design.md
+    # or its split docs/design/front-ends/*.md files.
     design_path = root / "docs" / "design.md"
+    front_ends_dir = root / "docs" / "design" / "front-ends"
+    front_end_files = (
+        sorted(p for p in front_ends_dir.glob("*.md") if p.is_file())
+        if front_ends_dir.is_dir()
+        else []
+    )
     if not design_path.is_file():
         errors.append("catalog sync: missing required file docs/design.md")
     else:
         design_text = design_path.read_text(encoding="utf-8")
         front_ends_m = re.search(r"(?ms)^## Front ends\b(.*?)(?=^## |\Z)", design_text)
-        section_text = front_ends_m.group(1) if front_ends_m else design_text
-        headings = re.findall(r"(?m)^###\s+(.+)$", section_text)
+        section_parts = [front_ends_m.group(1) if front_ends_m else design_text]
+        for fe_file in front_end_files:
+            section_parts.append(fe_file.read_text(encoding="utf-8"))
+        headings = re.findall(r"(?m)^###\s+(.+)$", "\n".join(section_parts))
         headings_lower = "\n".join(headings).lower()
+        target_desc = "docs/design/front-ends/" if front_end_files else "docs/design.md"
         for slayer in sorted(sdk_layers):
             if not re.search(rf"\b{re.escape(slayer)}\b|hook_{re.escape(slayer)}\b", headings_lower):
                 errors.append(
-                    f"docs/design.md: Front ends section missing documentation heading for SDK layer `{slayer}`"
+                    f"{target_desc}: Front ends section missing documentation heading for SDK layer `{slayer}`"
                 )
 
     return errors

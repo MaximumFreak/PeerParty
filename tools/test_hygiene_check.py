@@ -1543,6 +1543,103 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertIn("nightly-2026-11-15", errs[0])
             self.assertIn("nightly-2026-12-01", errs[0])
 
+    def test_check_doc_paths_scans_crate_root_inner_docs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates" / "app" / "demo" / "src"
+            src.mkdir(parents=True)
+            (src / "real.rs").write_text("// ok\n", encoding="utf-8")
+            (src / "lib.rs").write_text(
+                "//! Good `crates/app/demo/src/real.rs`.\n"
+                "//! Bad `crates/app/demo/src/ghost.rs`.\n",
+                encoding="utf-8",
+            )
+            (src / "main.rs").write_text(
+                "//! Also bad `demo/src/missing.rs`.\n"
+                "// Not a doc comment: `demo/src/ignored.rs`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_paths(root, ["crates/app/demo"])
+            self.assertEqual(
+                errs,
+                [
+                    "crates/app/demo/src/lib.rs:2: broken path `crates/app/demo/src/ghost.rs`",
+                    "crates/app/demo/src/main.rs:1: broken path `demo/src/missing.rs`",
+                ],
+            )
+
+    def test_check_catalog_sync_split_front_ends(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "crates" / "core" / "protocol" / "src").mkdir(parents=True)
+            (root / "crates" / "hooks" / "hook" / "src" / "hub").mkdir(parents=True)
+            (root / "crates" / "hooks" / "hook" / "src" / "watch").mkdir(parents=True)
+            (root / "crates" / "core" / "protocol" / "src" / "catalog.rs").write_text(
+                "pub const SDKS: &[SdkEntry] = &[\n"
+                "    SdkEntry {\n"
+                '        layer: Some("alpha"),\n'
+                '        ..sdk("alpha", "Alpha", env::MODE_ALPHA, AutoProbe::None)\n'
+                "    },\n"
+                "    SdkEntry {\n"
+                '        layer: Some("beta"),\n'
+                '        ..sdk("beta", "Beta", env::MODE_BETA, AutoProbe::None)\n'
+                "    },\n"
+                "];\n"
+                "pub const LAYERS: &[LayerEntry] = &[\n"
+                '    service("alpha", true),\n'
+                '    service("beta", true),\n'
+                "];\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "hooks" / "hook" / "src" / "hub" / "mod.rs").write_text(
+                "pub static DNS: &[&DnsService] = &[];\n"
+                "pub static HTTPS: &[&HttpsService] = &[];\n"
+                "pub static SCHANNEL: &[&SchannelService] = &[];\n"
+                "pub static INVITES: &[&InviteCarrier] = &[];\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "core" / "protocol" / "src" / "detect.rs").write_text(
+                "pub enum DetectedSdk {\n    Alpha,\n    Beta,\n}\n"
+                "impl DetectedSdk {\n"
+                "    pub const ALL: &[DetectedSdk] = &[\n"
+                "        DetectedSdk::Alpha,\n        DetectedSdk::Beta,\n"
+                "    ];\n"
+                "    pub fn layer(self) -> &'static str {\n"
+                "        match self {\n"
+                '            DetectedSdk::Alpha => "alpha",\n'
+                '            DetectedSdk::Beta => "beta",\n'
+                "        }\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "hooks" / "hook" / "src" / "watch" / "sdk.rs").write_text(
+                "pub enum Sdk {\n    Alpha,\n}\n"
+                "pub fn label(sdk: Sdk) -> &'static str {\n"
+                '    match sdk { Sdk::Alpha => "alpha" }\n'
+                "}\n"
+                "pub fn is_anticheat(path: &str) -> bool {\n"
+                "    peerparty_protocol::catalog::is_anticheat_name(path)\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            fe = root / "docs" / "design" / "front-ends"
+            fe.mkdir(parents=True)
+            (root / "docs" / "design.md").write_text(
+                "## Front ends\n\nSee [front-ends](design/front-ends/).\n",
+                encoding="utf-8",
+            )
+            (fe / "group-a.md").write_text("### Alpha (`hook_alpha/`)\n", encoding="utf-8")
+            (fe / "group-b.md").write_text("### Beta (`hook_beta/`)\n", encoding="utf-8")
+            self.assertEqual(hc.check_catalog_sync(root), [])
+
+            (fe / "group-b.md").unlink()
+            errs = hc.check_catalog_sync(root)
+            self.assertTrue(
+                any("docs/design/front-ends/" in e and "beta" in e for e in errs),
+                errs,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
