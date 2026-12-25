@@ -150,17 +150,17 @@ impl CompanionInputState {
 
     /// Immediately clears all held buttons, sticks, keys, and mouse buttons (called on disconnect or blur).
     pub fn clear_all(&self) {
-        let had_pad = {
+        {
             let mut g = self.inner.lock();
             let had_pad = g.pad.connected;
             g.pad = VirtualPad::default();
             g.mouse.buttons = 0;
             g.mouse.active = false;
             g.keyboard = VirtualKeyboard::default();
-            had_pad
-        };
-        if had_pad {
-            self.pad_packet.fetch_add(1, Ordering::AcqRel);
+            if had_pad {
+                let next = self.pad_packet.load(Ordering::Relaxed).wrapping_add(1);
+                self.pad_packet.store(next, Ordering::Release);
+            }
         }
         self.fire_wake();
     }
@@ -170,12 +170,9 @@ impl CompanionInputState {
         if !self.is_enabled() {
             return;
         }
-        let pkt = self
-            .pad_packet
-            .fetch_add(1, Ordering::AcqRel)
-            .wrapping_add(1);
         {
             let mut g = self.inner.lock();
+            let pkt = self.pad_packet.load(Ordering::Relaxed).wrapping_add(1);
             g.pad = VirtualPad {
                 connected: true,
                 buttons: pad.buttons,
@@ -191,6 +188,9 @@ impl CompanionInputState {
                 hid_key: 0,
                 wgi_id: 0,
             };
+            // Publish `pad_packet` after writing `g.pad` under lock so `SessionHost::step()`
+            // can never observe the new sequence number ahead of the new pad state.
+            self.pad_packet.store(pkt, Ordering::Release);
         }
         self.fire_wake();
     }
