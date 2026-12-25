@@ -24,9 +24,7 @@ on:
         default: ""
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
   packages: read
 
 env:
@@ -112,13 +110,20 @@ jobs:
           shared-key: release-win-dev-workspace
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@a32e24eb93144056ae425be6a475a88517a381d4 # nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: nextest
 
       - name: Run workspace tests
         shell: pwsh
         env:
           PEERPARTY_HOOKS: none
-        run: cargo nextest run --profile ci --locked --workspace
+        run: |
+          $ErrorActionPreference = "Stop"
+          cargo nextest run --profile ci --locked --workspace
+          if ($LASTEXITCODE -ne 0) { throw "workspace nextest failed" }
+          cargo test --doc --locked --workspace
+          if ($LASTEXITCODE -ne 0) { throw "workspace doctests failed" }
 
       - name: Run 32-bit (i686) unit tests
         shell: pwsh
@@ -495,6 +500,10 @@ jobs:
     if: needs.prepare.outputs.tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Check out repository

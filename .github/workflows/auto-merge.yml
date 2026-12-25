@@ -28,12 +28,20 @@ jobs:
           GH_TOKEN: ${{ secrets.AUTO_MERGE_TOKEN || secrets.GITHUB_TOKEN }}
           PR_URL: ${{ github.event.pull_request.html_url }}
         run: |
-          sleep 3
-          skip="$(gh pr view "$PR_URL" --json state,autoMergeRequest -q '.state != "OPEN" or .autoMergeRequest != null')"
-          if [ "$skip" = "true" ]; then
-            echo "PR $PR_URL is no longer open or already has auto-merge armed; skipping."
-            exit 0
-          fi
+          for i in 1 2 3 4 5; do
+            if skip="$(gh pr view "$PR_URL" --json state,autoMergeRequest -q '.state != "OPEN" or .autoMergeRequest != null' 2>/dev/null)"; then
+              if [ "$skip" = "true" ]; then
+                echo "PR $PR_URL is no longer open or already has auto-merge armed; skipping."
+                exit 0
+              fi
+              break
+            fi
+            if [ "$i" -eq 5 ]; then
+              echo "Failed to query PR $PR_URL after $i attempts; exiting." >&2
+              exit 1
+            fi
+            sleep "$i"
+          done
           gh pr merge "$PR_URL" --auto --squash --delete-branch
 
   close-linked-issues:

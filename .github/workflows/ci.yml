@@ -64,7 +64,7 @@ jobs:
       - name: Check hook DLL cache
         id: hook_cache
         if: steps.plan.outputs.win_full_build == 'true'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls
           key: hooks-testexe-v4-${{ steps.plan.outputs.hook_hash }}
@@ -166,7 +166,9 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@a32e24eb93144056ae425be6a475a88517a381d4 # nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: nextest
 
       - name: Run core & shared crate tests
         shell: pwsh
@@ -216,7 +218,9 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@a32e24eb93144056ae425be6a475a88517a381d4 # nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: nextest
 
       - name: Run hook crate tests
         shell: pwsh
@@ -288,11 +292,8 @@ jobs:
           }
           if ($pkgs.Count -eq 0) { throw "No core/hook workspace crates discovered" }
 
-          cargo clippy --locked --no-deps --all-targets @pkgs -- -D warnings
+          cargo clippy --locked --no-deps --all-targets @pkgs -- -D warnings -D dead_code -D unused_imports
           if ($LASTEXITCODE -ne 0) { throw "x64 core/hook clippy failed" }
-
-          cargo clippy --locked --no-deps --lib @pkgs -- -D warnings -D dead_code -D unused_imports
-          if ($LASTEXITCODE -ne 0) { throw "x64 core/hook lib dead_code clippy failed" }
 
           $docArgs = @()
           foreach ($pkg in (($env:CORE_PKGS + " " + $env:HOOK_PKGS) -split '\s+' | Where-Object { $_ })) {
@@ -310,15 +311,15 @@ jobs:
             $x86Args += @("-p", $pkg)
           }
           if ($x86Args.Count -gt 0) {
-            cargo clippy --locked --no-deps --all-targets @x86Args --target i686-pc-windows-msvc -- -D warnings
+            cargo clippy --locked --no-deps --all-targets @x86Args --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports
             if ($LASTEXITCODE -ne 0) { throw "x86 hook clippy failed" }
-            cargo clippy --locked --no-deps --lib @x86Args --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports
-            if ($LASTEXITCODE -ne 0) { throw "x86 hook lib dead_code clippy failed" }
           }
 
       - name: Install cargo-nextest
         if: needs.changes.outputs.hook_x86_pkgs != ''
-        uses: taiki-e/install-action@a32e24eb93144056ae425be6a475a88517a381d4 # nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: nextest
 
       - name: Run 32-bit (i686) unit tests
         if: needs.changes.outputs.hook_x86_pkgs != ''
@@ -370,7 +371,9 @@ jobs:
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@a32e24eb93144056ae425be6a475a88517a381d4 # nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: nextest
 
       - name: Run app Clippy, non-test warning check, and tests
         shell: pwsh
@@ -522,7 +525,7 @@ jobs:
       - name: Restore cached hook DLLs
         id: restore_hooks
         if: needs.changes.outputs.hooks_cached == 'true'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: hook-dlls
           key: hooks-testexe-v4-${{ needs.changes.outputs.hook_hash }}
@@ -1001,7 +1004,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/ruff-venv"
-          "$RUNNER_TEMP/ruff-venv/bin/pip" install --quiet ruff
+          "$RUNNER_TEMP/ruff-venv/bin/pip" install --quiet ruff==0.17.8
           "$RUNNER_TEMP/ruff-venv/bin/ruff" check --select E9,F63,F7,F82 tools tests
 
       - name: Run typos
@@ -1010,7 +1013,10 @@ jobs:
           files: |
             .github/
             .githooks/
+            crates/
             docs/
+            fuzz/
+            tests/
             tools/
             README.md
             AGENTS.md
@@ -1108,6 +1114,8 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write
+      id-token: write
+      attestations: write
 
     steps:
       - name: Verify commit is still main HEAD
@@ -1180,6 +1188,14 @@ jobs:
         id: package
         if: steps.guard.outputs.should_publish == 'true'
         uses: ./.github/actions/package-appimage
+
+      - name: Generate build provenance attestations
+        if: steps.guard.outputs.should_publish == 'true'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: |
+            release-assets/peerparty.exe
+            release-assets/PeerParty-Linux-SteamOS.AppImage
 
       - name: Update rolling nightly tag and pre-release
         if: steps.guard.outputs.should_publish == 'true'
