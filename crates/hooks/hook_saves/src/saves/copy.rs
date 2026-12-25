@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 
 use crate::log;
 
-use super::STATE;
+use super::state::STATE;
 
 /// Copies what is newer under `from` to `to`. A link or junction inside the save is
 /// left out: following one would copy what `size_of_tree` didn't count (it doesn't

@@ -4,9 +4,8 @@ use std::path::{Path, PathBuf};
 
 use crate::log;
 
-use super::{
-    STATE, add, add_pair, adopt_on, arm_now, enabled, learn, lock_sdk, own_saves, save_slot,
-};
+use super::state::STATE;
+use super::{add, add_pair, adopt_on, arm_now, enabled, learn, lock_sdk, own_saves, save_slot};
 
 /// The game was shown SteamID `own` in place of steam_api's `game`: saves under its
 /// SteamID or account id start, once, from the ones under an earlier SteamID of its own

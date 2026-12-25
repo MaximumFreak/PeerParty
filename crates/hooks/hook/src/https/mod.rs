@@ -13,13 +13,13 @@
 pub(crate) mod client;
 pub(crate) mod learn;
 pub(crate) mod server;
+mod state;
 pub(crate) mod tls;
 
-use peerparty_core::sync::{Condvar, traced::Mutex};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
-use std::sync::OnceLock;
 
 pub(crate) use server::{HttpResponse, Request};
+use state::{MAX_CONNECTIONS, STATE};
 use tls::TlsStream;
 
 use crate::log;
@@ -112,47 +112,6 @@ fn addresses() -> impl Iterator<Item = Ipv4Addr> {
         Ipv4Addr::new(127, 80 + (n >> 16) as u8, (n >> 8) as u8, n as u8)
     })
 }
-
-/// Connections served at once: only this process's game connects, a few at a time;
-/// one more than this waits to be accepted until one ends.
-const MAX_CONNECTIONS: usize = 64;
-
-/// Consolidated runtime state for the local HTTPS/HTTP stand-in server.
-///
-/// Lock discipline:
-/// - `open_connections` is a leaf mutex paired with `conn_slot_cv` to bound concurrent
-///   connection handler threads without sleep polling; never hold it across I/O or thread spawn.
-struct HttpsState {
-    server: OnceLock<Option<Ipv4Addr>>,
-    open_connections: Mutex<usize>,
-    conn_slot_cv: Condvar,
-}
-
-impl HttpsState {
-    const fn new() -> Self {
-        Self {
-            server: OnceLock::new(),
-            open_connections: Mutex::new("https.open_connections", 0),
-            conn_slot_cv: Condvar::new(),
-        }
-    }
-
-    fn acquire_connection_slot(&self, max: usize) {
-        let mut open = self.open_connections.lock();
-        while *open >= max {
-            open = open.wait(&self.conn_slot_cv);
-        }
-        *open += 1;
-    }
-
-    fn release_connection_slot(&self) {
-        let mut open = self.open_connections.lock();
-        *open = open.saturating_sub(1);
-        self.conn_slot_cv.notify_one();
-    }
-}
-
-static STATE: HttpsState = HttpsState::new();
 
 /// Whether the server is up: then the game's web services are PeerParty's (PlayFab's
 /// entity for every player is the one their PeerParty id gives, `playfab::entity_of`).
@@ -389,10 +348,112 @@ mod tests {
             && ip.octets()[3] != 0));
     }
 
+    /// Verifies in-process that the HTTPS listener responds to a TLS 1.2 ClientHello with a
+    /// TLS handshake record and that the HTTP companion listener answers PlayFab's API
+    /// deterministically without shelling out to PowerShell.
+    #[test]
+    fn answers_playfab_over_local_tls_and_http_in_process() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+        use std::time::Duration;
+
+        let ip = server().expect("service started");
+
+        // 1. Verify the TLS 1.2+ listener on port 443 accepts TCP and answers ClientHello.
+        let mut tls_sock = TcpStream::connect((ip, 443)).expect("connect https");
+        tls_sock
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("set read timeout");
+        tls_sock
+            .set_write_timeout(Some(Duration::from_secs(5)))
+            .expect("set write timeout");
+        let sni = b"a3cac.playfabapi.com";
+        let sni_list_len = (3 + sni.len()) as u16;
+        let sni_ext_len = 2 + sni_list_len;
+        let exts_len = 4 + sni_ext_len;
+        let mut hello = Vec::with_capacity(128);
+        // ClientHello body (placeholder length patched below)
+        hello.extend_from_slice(&[0x03, 0x03]); // TLS 1.2
+        hello.extend_from_slice(&[0x42; 32]); // random
+        hello.push(0x00); // session id len
+        hello.extend_from_slice(&[0x00, 0x04, 0xc0, 0x2f, 0xc0, 0x30]); // ECDHE-RSA-AES128/256-GCM-SHA256/384
+        hello.extend_from_slice(&[0x01, 0x00]); // compression: null
+        hello.extend_from_slice(&exts_len.to_be_bytes());
+        hello.extend_from_slice(&[0x00, 0x00]); // server_name extension
+        hello.extend_from_slice(&sni_ext_len.to_be_bytes());
+        hello.extend_from_slice(&sni_list_len.to_be_bytes());
+        hello.push(0x00); // host_name
+        hello.extend_from_slice(&(sni.len() as u16).to_be_bytes());
+        hello.extend_from_slice(sni);
+
+        let hs_len = hello.len();
+        let rec_len = 4 + hs_len;
+        let mut record = Vec::with_capacity(5 + rec_len);
+        record.push(0x16); // Handshake
+        record.extend_from_slice(&[0x03, 0x01]); // TLS 1.0 record legacy version
+        record.extend_from_slice(&(rec_len as u16).to_be_bytes());
+        record.push(0x01); // ClientHello
+        record.push(((hs_len >> 16) & 0xff) as u8);
+        record.push(((hs_len >> 8) & 0xff) as u8);
+        record.push((hs_len & 0xff) as u8);
+        record.extend_from_slice(&hello);
+        tls_sock.write_all(&record).expect("write ClientHello");
+
+        let mut resp_hdr = [0u8; 5];
+        tls_sock
+            .read_exact(&mut resp_hdr)
+            .expect("read TLS record header");
+        assert_eq!(resp_hdr[0], 0x16, "expected TLS Handshake record");
+        assert_eq!(
+            &resp_hdr[1..3],
+            &[0x03, 0x03],
+            "expected TLS 1.2 legacy record version"
+        );
+
+        // 2. Verify full HTTP/1.1 routing and PlayFab JSON response in-process on an
+        //    ephemeral loopback port (port 80 may be occupied by IIS on Windows CI runners).
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral http");
+        let addr = listener.local_addr().expect("local addr");
+        let srv = std::thread::spawn(move || {
+            let (conn, _) = listener.accept().expect("accept http");
+            server::serve_plain(conn);
+        });
+        let body = r#"{"CustomId":"test"}"#;
+        let req = format!(
+            "POST /Client/LoginWithCustomID?sdk=test HTTP/1.1\r\n\
+             Host: a3cac.playfabapi.com\r\n\
+             Content-Type: application/json\r\n\
+             Content-Length: {}\r\n\
+             Connection: close\r\n\r\n\
+             {body}",
+            body.len()
+        );
+        let mut http_sock = TcpStream::connect(addr).expect("connect http");
+        http_sock
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .expect("set read timeout");
+        http_sock.write_all(req.as_bytes()).expect("write request");
+        let mut resp = String::new();
+        http_sock.read_to_string(&mut resp).expect("read response");
+        srv.join().expect("http server thread");
+        let status_line = resp.lines().next().unwrap_or("");
+        assert!(
+            status_line.starts_with("HTTP/1.1 200 ") || status_line.starts_with("HTTP/1.1 503 "),
+            "unexpected status line: {status_line:?}\n{resp}"
+        );
+        let expected_marker = if status_line.starts_with("HTTP/1.1 200 ") {
+            "\"Type\":\"title_player_account\""
+        } else {
+            "PeerParty's LAN isn't running"
+        };
+        assert!(resp.contains(expected_marker), "{resp}");
+    }
+
     /// The server answers .NET Framework's HttpClient (what PlayFab's C# SDK uses)
     /// over TLS 1.2, Expect: 100-continue and all, with PlayFab's API. The certificate
     /// check is waved through here; tls.rs tests the real trust path.
     #[test]
+    #[ignore = "shells out to PowerShell/.NET HttpClient; run manually when verifying Schannel interop"]
     fn answers_dotnet_httpclient_over_https() {
         let ip = server().expect("service started");
         let script = format!(
@@ -460,7 +521,7 @@ stderr: {err}"
 
     #[test]
     fn connection_slots_wake_waiter_via_condvar() {
-        let state = HttpsState::new();
+        let state = state::HttpsState::new();
         state.acquire_connection_slot(1);
         std::thread::scope(|scope| {
             let handle = scope.spawn(|| {

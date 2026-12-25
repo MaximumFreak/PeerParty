@@ -392,7 +392,10 @@ fn try_handle_data_on_slot(
             if !already_removed {
                 reg.remove_slot(key, slot);
                 if !reason.is_empty() && !leaving {
-                    acts.push(Act::Log(format!("{}: {reason}", redact::addr(key))));
+                    acts.push(Act::Log(format!(
+                        "{}: {reason}",
+                        redact::RedactedAddr::new(key)
+                    )));
                 }
                 acts.push(Act::Gone(bridge, leaving));
                 acts.push(Act::Ended(key, true));
@@ -542,7 +545,10 @@ fn handle_init_packet(
     };
     if let InitOutcome::ReplaceConfirmed { old_bridge } = outcome {
         slot.notify_all();
-        acts.push(Act::Log(format!("{} reconnected", redact::addr(from))));
+        acts.push(Act::Log(format!(
+            "{} reconnected",
+            redact::RedactedAddr::new(from)
+        )));
         acts.push(Act::Gone(old_bridge, false));
         let mut sess = Session::new(from, sh.epoch(), now, true, sh.mode());
         sess.set_relay_token(relay_token);
