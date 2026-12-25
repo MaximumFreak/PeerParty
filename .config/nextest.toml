@@ -33,18 +33,18 @@ final-status-level = "slow"
 filter = 'test(typed_ip_tcp_and_udp_cross_the_mesh)'
 test-group = 'heavy-io'
 
+[[profile.default.overrides]]
+filter = 'test(internet::) | test(internet_switch::)'
+test-group = 'internet'
+
 [profile.ci]
-# Inherits default fail-fast, failure-output, and test-groups; reports slow tests earlier.
+# Inherits default fail-fast, failure-output, test-groups, and overrides; reports slow tests earlier.
 # Retries are disabled so flaky timing bugs fail immediately instead of being hidden.
 # Keep default num-cpus here so timer-sensitive hook/launcher tests don't starve;
 # core integration tests pass `--test-threads 6` explicitly in CI, and loopback internet
-# tests are capped via `[test-groups.internet]` so concurrent runs don't starve timers on
-# 4-vCPU runners.
+# tests are capped via `[test-groups.internet]` (inherited from `[profile.default]`) so
+# concurrent runs don't starve timers on 4-vCPU runners or local multi-worktree PC runs.
 retries = 0
 slow-timeout = { period = "30s", terminate-after = 4 }
 status-level = "fail"
 final-status-level = "flaky"
-
-[[profile.ci.overrides]]
-filter = 'test(internet::) | test(internet_switch::)'
-test-group = 'internet'

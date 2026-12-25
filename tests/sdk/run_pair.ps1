@@ -37,59 +37,141 @@ $py = if ($env:PPTEST_PYTHON) { $env:PPTEST_PYTHON } else { (Get-Command python)
 # logs; nothing reads python's output.
 $pyw = Join-Path (Split-Path $py) 'pythonw.exe'
 if (Test-Path -LiteralPath $pyw) { $py = $pyw }
-$procs = foreach ($role in $Roles) {
-    $mine = foreach ($re in $RoleEnv) { $r, $kv = $re -split ':', 2; if ($r -eq $role) { $kv } }
-    foreach ($kv in $mine) { $k, $v = $kv -split '=', 2; Set-Item "env:$k" $v }
-    if ($Direct) {
-        # The role starts peerparty (one session for every copy), so it needs the exe.
-        $env:PPTEST_PEERPARTY = $pp
-        Start-Process -FilePath $py -ArgumentList @("`"$Test`"", $role) `
-            -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory (Split-Path $Test)
+# Track the entire process tree (including grandchildren that outlive their parent, such
+# as a starter's game) with a Win32 Job Object configured with KILL_ON_JOB_CLOSE so
+# teardown atomically kills any remaining descendants with zero WMI polling overhead.
+if (-not ([System.Management.Automation.PSTypeName]'PeerPartyTest.JobObject').Type) {
+    try {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+namespace PeerPartyTest
+{
+    public static class JobObject
+    {
+        private const int JobObjectExtendedLimitInformation = 9;
+        private const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct IO_COUNTERS
+        {
+            public ulong ReadOperationCount;
+            public ulong WriteOperationCount;
+            public ulong OtherOperationCount;
+            public ulong ReadTransferCount;
+            public ulong WriteTransferCount;
+            public ulong OtherTransferCount;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+        {
+            public long PerProcessUserTimeLimit;
+            public long PerJobUserTimeLimit;
+            public uint LimitFlags;
+            public UIntPtr MinimumWorkingSetSize;
+            public UIntPtr MaximumWorkingSetSize;
+            public uint ActiveProcessLimit;
+            public UIntPtr Affinity;
+            public uint PriorityClass;
+            public uint SchedulingClass;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+        {
+            public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+            public IO_COUNTERS IoInfo;
+            public UIntPtr ProcessMemoryLimit;
+            public UIntPtr JobMemoryLimit;
+            public UIntPtr PeakProcessMemoryUsed;
+            public UIntPtr PeakJobMemoryUsed;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetInformationJobObject(
+            IntPtr hJob,
+            int jobObjectInfoClass,
+            ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION lpJobObjectInfo,
+            uint cbJobObjectInfoLength);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool CloseHandle(IntPtr hObject);
+
+        public static IntPtr CreateKillOnCloseJob()
+        {
+            IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
+            if (job == IntPtr.Zero) return IntPtr.Zero;
+            var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            uint size = (uint)Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+            if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, ref info, size))
+            {
+                CloseHandle(job);
+                return IntPtr.Zero;
+            }
+            return job;
+        }
     }
-    else {
-        Start-Process -FilePath $pp -ArgumentList @('--multi-instance', '--log-dir', "$dir\logs", $py, "`"$Test`"", $role) `
-            -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory (Split-Path $Test)
-    }
-    foreach ($kv in $mine) { $k, $v = $kv -split '=', 2; Remove-Item "env:$k" -ErrorAction SilentlyContinue }
 }
-# Everything this pair's peerparty processes started, and what those started in turn (a
-# starter's game), now: once a copy exits its children's parent is gone, and they could
-# no longer be told from another pair's.
-# Each is kept with its start time: a process id seen once may belong to another program
-# by the end.
-function Get-Tree([int[]]$top) {
-    $all = @(Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, CreationDate)
-    $mine = @{}
-    foreach ($id in $top) { $mine[$id] = $null }
-    $grew = $true
-    while ($grew) {
-        $grew = $false
-        foreach ($p in $all) {
-            if ($mine.ContainsKey([int]$p.ParentProcessId) -and -not $mine.ContainsKey([int]$p.ProcessId)) {
-                $mine[[int]$p.ProcessId] = $p.CreationDate
-                $grew = $true
+'@
+    }
+    catch {
+        if (-not ([System.Management.Automation.PSTypeName]'PeerPartyTest.JobObject').Type) { throw }
+    }
+}
+$job = [PeerPartyTest.JobObject]::CreateKillOnCloseJob()
+$unassigned = @()
+$procs = @()
+try {
+    $procs = @(foreach ($role in $Roles) {
+        $mine = foreach ($re in $RoleEnv) { $r, $kv = $re -split ':', 2; if ($r -eq $role) { $kv } }
+        foreach ($kv in $mine) { $k, $v = $kv -split '=', 2; Set-Item "env:$k" $v }
+        $p = if ($Direct) {
+            # The role starts peerparty (one session for every copy), so it needs the exe.
+            $env:PPTEST_PEERPARTY = $pp
+            Start-Process -FilePath $py -ArgumentList @("`"$Test`"", $role) `
+                -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory (Split-Path $Test)
+        }
+        else {
+            Start-Process -FilePath $pp -ArgumentList @('--multi-instance', '--log-dir', "$dir\logs", $py, "`"$Test`"", $role) `
+                -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory (Split-Path $Test)
+        }
+        if ($job -ne [IntPtr]::Zero -and -not $p.HasExited) {
+            if (-not [PeerPartyTest.JobObject]::AssignProcessToJobObject($job, $p.Handle)) {
+                $unassigned += $p
+            }
+        }
+        elseif ($job -eq [IntPtr]::Zero) {
+            $unassigned += $p
+        }
+        $p
+        foreach ($kv in $mine) { $k, $v = $kv -split '=', 2; Remove-Item "env:$k" -ErrorAction SilentlyContinue }
+    })
+    $deadline = (Get-Date).AddSeconds(120)
+    foreach ($p in $procs) {
+        if (-not $p.HasExited) {
+            $remainingMs = [int][Math]::Max(0, ($deadline - (Get-Date)).TotalMilliseconds)
+            if ($remainingMs -gt 0) {
+                [void]$p.WaitForExit($remainingMs)
             }
         }
     }
-    foreach ($id in $top) { $mine.Remove($id) }
-    $mine
 }
-$ours = @($procs | ForEach-Object { $_.Id })
-$tree = @{}
-$deadline = (Get-Date).AddSeconds(120)
-while ((Get-Date) -lt $deadline -and @($procs | Where-Object { -not $_.HasExited }).Count) {
-    $now = Get-Tree $ours
-    foreach ($id in @($now.Keys)) { $tree[$id] = $now[$id] }
-    Start-Sleep -Seconds 2
-}
-# A copy that hung (a build that stops on a dialog, say) mustn't outlive its test, nor
-# anything it started.
-$procs | Where-Object { -not $_.HasExited } | ForEach-Object { & taskkill.exe /PID $_.Id /T /F 2>&1 | Out-Null }
-if ($tree.Count) {
-    foreach ($p in @(Get-CimInstance Win32_Process -Property ProcessId, CreationDate)) {
-        if ($tree.ContainsKey([int]$p.ProcessId) -and $tree[[int]$p.ProcessId] -eq $p.CreationDate) {
-            Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
-        }
+finally {
+    # A copy that hung (a build that stops on a dialog, say) mustn't outlive its test, nor
+    # anything it started. Closing the job handle terminates every process in the job.
+    if ($job -ne [IntPtr]::Zero) {
+        [void][PeerPartyTest.JobObject]::CloseHandle($job)
+        $job = [IntPtr]::Zero
     }
+    $unassigned | Where-Object { -not $_.HasExited } | ForEach-Object { & taskkill.exe /PID $_.Id /T /F 2>&1 | Out-Null }
 }
 foreach ($role in $Roles) { "---- $role (exit $((Get-Content "$dir\$role.result" -ErrorAction SilentlyContinue)))"; Get-Content "$dir\$role.log" -ErrorAction SilentlyContinue }
