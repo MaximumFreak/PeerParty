@@ -572,8 +572,42 @@ fn busy_guard_restores_flag_after_unwind() {
 
 #[test]
 fn ansi_rejects_null_low_and_unmapped_pointers() {
+    use windows_sys::Win32::System::Memory::{
+        MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc, VirtualFree,
+    };
+
+    struct GuardedPage(*mut std::ffi::c_void);
+    impl Drop for GuardedPage {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` was returned by `VirtualAlloc` and is released once on drop.
+            unsafe {
+                VirtualFree(self.0, 0, MEM_RELEASE);
+            }
+        }
+    }
+
     assert_eq!(ansi(std::ptr::null()), None);
     assert_eq!(ansi(0x1234 as *const u8), None);
-    assert_eq!(ansi(0x0001_0000 as *const u8), None);
+    // Probe deterministically unreadable pages instead of hardcoded 0x0001_0000,
+    // which is the lowest valid user-mode address and can be mapped on 32-bit Windows.
+    // SAFETY: Reserving 4096 bytes with `PAGE_NOACCESS` at a system-chosen address is safe.
+    let reserved = unsafe { VirtualAlloc(std::ptr::null(), 4096, MEM_RESERVE, PAGE_NOACCESS) };
+    assert!(!reserved.is_null(), "VirtualAlloc(MEM_RESERVE) failed");
+    let _reserved = GuardedPage(reserved);
+    assert_eq!(ansi(reserved.cast()), None);
+
+    // SAFETY: Committing 4096 bytes with `PAGE_NOACCESS` at a system-chosen address is safe.
+    let no_access = unsafe {
+        VirtualAlloc(
+            std::ptr::null(),
+            4096,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_NOACCESS,
+        )
+    };
+    assert!(!no_access.is_null(), "VirtualAlloc(PAGE_NOACCESS) failed");
+    let _no_access = GuardedPage(no_access);
+    assert_eq!(ansi(no_access.cast()), None);
+
     assert_eq!(ansi(c"save.dat".as_ptr().cast()), Some("save.dat".into()));
 }
