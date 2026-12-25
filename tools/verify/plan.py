@@ -30,6 +30,7 @@ def build_plan(
     has_cargo_machete: bool = False,
     skip_deny: bool = False,
     skip_machete: bool = False,
+    strict: bool = False,
     as_json: bool = False,
     python_exe: str = sys.executable,
 ) -> tuple[dict[str, object], list[Step], list[str]]:
@@ -91,17 +92,23 @@ def build_plan(
                 )
             )
         else:
-            warnings.append(
-                "Skipping cargo-deny: `cargo-deny` is not installed on PATH."
+            msg = (
+                "Missing required optional tool `cargo-deny` (--strict)."
+                if strict
+                else "Skipping cargo-deny: `cargo-deny` is not installed on PATH."
             )
+            warnings.append(msg)
 
     if not skip_machete:
         if has_cargo_machete:
             steps.append(Step("cargo-machete", ("cargo", "machete")))
         else:
-            warnings.append(
-                "Skipping cargo-machete: `cargo-machete` is not installed on PATH."
+            msg = (
+                "Missing required optional tool `cargo-machete` (--strict)."
+                if strict
+                else "Skipping cargo-machete: `cargo-machete` is not installed on PATH."
             )
+            warnings.append(msg)
 
     is_windows = platform_name.startswith("win")
     is_linux = platform_name.startswith("linux")
@@ -366,10 +373,5 @@ def build_fix_steps(
     steps: list[Step] = []
     if not no_cargo:
         steps.append(Step("fix-fmt", ("cargo", "fmt", "--all")))
-    steps.extend(
-        [
-            Step("fix-map", (python_exe, "tools/workspace_graph.py", "map", "--write")),
-            Step("fix-baseline", (python_exe, "tools/hygiene_check.py", "--tighten-baseline")),
-        ]
-    )
+    steps.append(Step("fix-map", (python_exe, "tools/workspace_graph.py", "map", "--write")))
     return steps

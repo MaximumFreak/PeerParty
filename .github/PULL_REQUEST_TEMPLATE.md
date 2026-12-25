@@ -9,7 +9,8 @@
 
 ## Testing
 
-- [ ] `python3 tools/verify.py` (or `just unit`) passes with no new compiler warnings
+- [ ] `python3 tools/verify.py` (full local CI-parity verification) passes with no new compiler warnings
+- [ ] `just unit` (fast unit/loopback tests without rebuilding hook DLLs) passes when running targeted unit checks
 - [ ] Manual verification (if applicable — note SDK, version, and setup such as two PCs, two local copies, or internet; game names are fine here for review but must stay out of code/comments/tests/docs)
 
 ## Checklist

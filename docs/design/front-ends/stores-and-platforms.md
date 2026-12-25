@@ -147,7 +147,7 @@ Back to [PeerParty design](../../design.md#front-ends).
   headers into `crates/hooks/hook_eos/src/eos/table.rs`. Ecom (ownership), Achievements, Stats and
   Leaderboards are deliberately left that way.
 
-### Discord Game SDK & Social SDK (`crates/hooks/hook/src/discord.rs`, `crates/hooks/hook_discord/`)
+### Discord Game SDK & Social SDK (`crates/hooks/hook_discord/`, `crates/hooks/hook/src/discord.rs`)
 
 - **Discord Game SDK** (`discord_game_sdk.dll`): `DiscordCreate` (SDK v2 and v3) hands
   out a stand-in `IDiscordCore` whose managers back the current user, relationships, rich
@@ -162,7 +162,7 @@ Back to [PeerParty design](../../design.md#front-ends).
   friends/relationships, rich presence and activity invites, secret-based lobbies with
   metadata, lobby and direct messaging over LAN channels, and local voice call state.
 
-### GOG Galaxy (`crates/hooks/hook/src/galaxy.rs`, `crates/hooks/hook_galaxy/`)
+### GOG Galaxy (`crates/hooks/hook_galaxy/`, `crates/hooks/hook/src/galaxy.rs`)
 
 - `galaxy::api::User()`, `Friends()`, `Matchmaking()`, `Networking()` and the listener
   registrar hand out stand-ins; `ProcessData()` runs PeerParty's listener calls after

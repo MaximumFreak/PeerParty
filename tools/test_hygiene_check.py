@@ -141,6 +141,27 @@ class HygieneCheckTests(unittest.TestCase):
             errs = hc.check_doc_paths(root, ["base"])
             self.assertEqual(errs, ["docs/arch.md:1: broken path `base/src/missing.rs`"])
 
+    def test_check_doc_paths_catches_docs_and_github_prefixes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs").mkdir()
+            (root / "docs" / "real.md").write_text("# real\n", encoding="utf-8")
+            (root / ".github").mkdir()
+            (root / ".github" / "ci.yml").write_text("name: ci\n", encoding="utf-8")
+            (root / "AGENTS.md").write_text(
+                "Valid `docs/real.md` and `.github/ci.yml`.\n"
+                "Broken `docs/missing.md` and `.github/workflows/nope.yml`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_paths(root, [])
+            self.assertEqual(
+                errs,
+                [
+                    "AGENTS.md:2: broken path `docs/missing.md`",
+                    "AGENTS.md:2: broken path `.github/workflows/nope.yml`",
+                ],
+            )
+
     def test_check_empty_src_dirs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

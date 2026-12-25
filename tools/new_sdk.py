@@ -393,11 +393,12 @@ Wiring checklist for `peerparty_hook_{slug}` ({display}):
   7. crates/app/scan/src/compat.rs & crates/core/protocol/src/detect.rs:
      - Add `DetectedSdk::{pascal}` filename/marker detection and unit test.
   8. docs/design/front-ends/*.md:
-     - Add `### {display} (`hook_{slug}/`)` heading to the matching front-end family file (required by catalog-sync hygiene check).
+     - Add `### {display} (`crates/hooks/hook_{slug}/src/{slug}/`)` heading to the matching front-end family file (required by catalog-sync hygiene check).
   9. docs/env-vars.md:
      - Document `MODE_{upper}` (`PEERPARTY_MODE_{upper}`) (required by env-vars-doc hygiene check).
-  10. AGENTS.md:
-     - Register `hook_{slug}` under `## Layout` -> Tier 2b (required by agents-sync hygiene check).
+  10. AGENTS.md & docs/design.md:
+     - Register `crates/hooks/hook_{slug}/AGENTS.md` under `## Layout` -> Tier 2b (required by agents-sync hygiene check).
+     - Bump the Tier 2b crate count in `docs/design.md` (done automatically by `--wire`).
   11. docs/architecture-map.md:
      - Run `python3 tools/workspace_graph.py map --write` to update `docs/architecture-map.md`.
   12. Verify:
@@ -438,7 +439,7 @@ def format_remaining_checklist(slug: str, display: str, wired: list[str]) -> str
         ),
         (
             "docs/design/front-ends/*.md:\n"
-            f"     - Add `### {display} (`hook_{slug}/`)` heading to the matching front-end family file (required by catalog-sync hygiene check)."
+            f"     - Add `### {display} (`crates/hooks/hook_{slug}/src/{slug}/`)` heading to the matching front-end family file (required by catalog-sync hygiene check)."
         ),
     ]
     if "docs/env-vars.md" not in wired_set:
@@ -449,7 +450,12 @@ def format_remaining_checklist(slug: str, display: str, wired: list[str]) -> str
     if "AGENTS.md" not in wired_set:
         items.append(
             "AGENTS.md:\n"
-            f"     - Register `hook_{slug}` under `## Layout` -> Tier 2b (required by agents-sync hygiene check)."
+            f"     - Register `crates/hooks/hook_{slug}/AGENTS.md` under `## Layout` -> Tier 2b (required by agents-sync hygiene check)."
+        )
+    if "docs/design.md" not in wired_set:
+        items.append(
+            "docs/design.md:\n"
+            "     - Bump the Tier 2b crate count (`N Tier 2b crates total`)."
         )
     if "docs/architecture-map.md" not in wired_set:
         items.append(
@@ -681,6 +687,17 @@ def _update_architecture_map(root: pathlib.Path, *, dry_run: bool) -> bool:
     return True
 
 
+def _bump_design_tier2b_count(text: str) -> str | None:
+    """Increment `N Tier 2b crates total` in `docs/design.md`."""
+    updated, count = re.subn(
+        r"(\()(\d+)( Tier 2b crates total\b)",
+        lambda cm: f"{cm.group(1)}{int(cm.group(2)) + 1}{cm.group(3)}",
+        text,
+        count=1,
+    )
+    return updated if count else None
+
+
 def wire_workspace(
     root: pathlib.Path,
     slug: str,
@@ -715,6 +732,15 @@ def wire_workspace(
             if not dry_run:
                 path.write_text(updated, encoding="utf-8", newline="\n")
             wired.append(rel)
+    if "Cargo.toml" in wired:
+        design_path = root / "docs" / "design.md"
+        if design_path.is_file():
+            orig = design_path.read_text(encoding="utf-8")
+            updated = _bump_design_tier2b_count(orig)
+            if updated is not None and updated != orig:
+                if not dry_run:
+                    design_path.write_text(updated, encoding="utf-8", newline="\n")
+                wired.append("docs/design.md")
     if _update_architecture_map(root, dry_run=dry_run):
         wired.append("docs/architecture-map.md")
     return wired

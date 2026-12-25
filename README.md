@@ -424,6 +424,7 @@ guidelines, and `python3 tools/verify.py` for local CI-parity checks.
 
 ## Docs
 
+- [docs/README.md](docs/README.md): documentation index covering user guides, design notes, and contributor references.
 - [docs/usage.md](docs/usage.md): the app, the command line, settings and
   environment variables, each SDK layer in detail, the overlay.
 - [docs/design.md](docs/design.md): the architecture, the per-SDK front ends, the shared
@@ -439,7 +440,7 @@ guidelines, and `python3 tools/verify.py` for local CI-parity checks.
   - [docs/env-vars.md](docs/env-vars.md): environment variable reference.
   - [docs/glossary.md](docs/glossary.md): terminology and project glossary.
   - [docs/ipc-and-logging.md](docs/ipc-and-logging.md): IPC transport and logging layout.
-  - [docs/adr/](docs/adr/): architecture decision records.
+  - [docs/adr/README.md](docs/adr/README.md): architecture decision records.
   - [docs/schemas/](docs/schemas/): JSON and protocol schemas.
 
 ## License

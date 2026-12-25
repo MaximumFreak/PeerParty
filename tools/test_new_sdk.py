@@ -58,10 +58,12 @@ class NewSdkTests(unittest.TestCase):
                 "crates/hooks/hook/src/watch/sdk.rs",
                 "crates/app/scan/src/compat.rs",
                 "docs/design/front-ends/*.md",
-                "### Acme Net (`hook_acme/`)",
+                "### Acme Net (`crates/hooks/hook_acme/src/acme/`)",
                 "docs/env-vars.md",
                 "PEERPARTY_MODE_ACME",
                 "AGENTS.md",
+                "crates/hooks/hook_acme/AGENTS.md",
+                "docs/design.md",
                 "## Layout",
                 "docs/architecture-map.md",
             ]:
@@ -191,7 +193,7 @@ class NewSdkTests(unittest.TestCase):
             payload = json.loads(buf.getvalue())
             self.assertEqual(set(payload.keys()), {"created_files", "checklist"})
             self.assertIn("crates/hooks/hook_acme_json/Cargo.toml", payload["created_files"])
-            self.assertIn("### Acme Json (`hook_acme_json/`)", payload["checklist"])
+            self.assertIn("### Acme Json (`crates/hooks/hook_acme_json/src/acme_json/`)", payload["checklist"])
 
     def _make_wiring_repo(self, root: pathlib.Path) -> None:
         (root / "Cargo.toml").write_text(
@@ -256,6 +258,11 @@ class NewSdkTests(unittest.TestCase):
             "Scoped subsystem guides (3 crates; enforced by `agents-sync`):\n\n"
             "- Tier 2b: `crates/hooks/hook_alpha/AGENTS.md`, `crates/hooks/hook_omega/AGENTS.md`\n"
             "- Tier 3: `crates/app/app/AGENTS.md`\n",
+            encoding="utf-8",
+        )
+        design_md = root / "docs" / "design.md"
+        design_md.write_text(
+            "and other SDK layers (32 Tier 2b crates total in `crates/hooks/hook_*/`)\n",
             encoding="utf-8",
         )
 
@@ -326,6 +333,7 @@ class NewSdkTests(unittest.TestCase):
                     "crates/core/protocol/src/catalog.rs",
                     "docs/env-vars.md",
                     "AGENTS.md",
+                    "docs/design.md",
                 ],
             )
             self.assertEqual(
@@ -368,6 +376,10 @@ class NewSdkTests(unittest.TestCase):
 
             # Re-running wire_workspace is a no-op.
             self.assertEqual(new_sdk.wire_workspace(root, "beta", "Beta SDK"), [])
+            self.assertIn(
+                "33 Tier 2b crates total",
+                (root / "docs" / "design.md").read_text(encoding="utf-8"),
+            )
 
 
 if __name__ == "__main__":

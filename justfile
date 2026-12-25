@@ -10,7 +10,7 @@ verify:
 verify-all:
     {{python}} tools/verify.py --all
 
-# Format, regenerate docs/architecture-map.md, tighten baselines, then verify
+# Format, regenerate docs/architecture-map.md, then verify
 fix:
     {{python}} tools/verify.py --fix
 
