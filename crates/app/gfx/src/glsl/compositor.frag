@@ -2,7 +2,7 @@
 // Full-GPU compositor fragment shader for the Linux/Vulkan session window (vkblit.rs).
 // Handles SDR panes (forced opaque), scRGB float16 HDR->SDR tone mapping, HDR10 PQ
 // BT.2020->BT.709 tone mapping, and premultiplied-alpha UI overlays in one render pass.
-// tools/vk_shaders.py compiles this into launcher/src/host/vkblit_shaders.rs.
+// tools/vk_shaders.py compiles this into crates/app/gfx/src/vkblit_shaders.rs.
 
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 color;

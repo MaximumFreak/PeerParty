@@ -34,7 +34,7 @@ and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 
 ### Added
 
-- Modular 52-crate Cargo workspace architecture (see `Cargo.toml` and
+- Modular 53-crate Cargo workspace architecture (see `Cargo.toml` and
   `docs/architecture-map.md`), with extracted `hook_*`, `rt`, `input`, `gfx`, `sys`,
   `ui_kit`, `display`, `layout`, `scan`, `perf`, `overlay`, `steamos`, `shell_ui`,
   `host`, `vk_proto`, and `vk_layer` crates.

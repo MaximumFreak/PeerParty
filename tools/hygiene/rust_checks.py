@@ -89,6 +89,34 @@ def check_raw_com_refcount(
     return hits
 
 
+_DROPPED_LAST_ERROR_GUARD_RE = re.compile(
+    r"(?:^|\blet\s+_\s*=\s*)(?:[A-Za-z_][A-Za-z0-9_]*::)*LastErrorGuard::(?:new|default)\s*\(\s*\)\s*;"
+)
+
+
+def check_last_error_guard(
+    root: pathlib.Path,
+    hook_src_dirs: list[str],
+) -> list[str]:
+    """Flag `LastErrorGuard::new()`/`default()` dropped immediately (`let _ = ...;` or bare statement)."""
+    hits: list[str] = []
+    for src_rel in hook_src_dirs:
+        src_dir = root / src_rel
+        if not src_dir.is_dir():
+            continue
+        for f in sorted(src_dir.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            if is_test_file(f, rel):
+                continue
+            for line_no, line, code in iter_prod_lines(f):
+                masked = _mask_rust_literals(code).strip()
+                if _DROPPED_LAST_ERROR_GUARD_RE.search(masked):
+                    hits.append(
+                        f"{rel}:{line_no}: LastErrorGuard dropped immediately (bind to a named guard like `let _g = LastErrorGuard::new();`): {line.strip()}"
+                    )
+    return hits
+
+
 def check_cross_crate_reaches(root: pathlib.Path, members: list[str]) -> list[str]:
     """Reject `#[path = ...]` or `include_str!/include_bytes!` reaching into another crate."""
     root_resolved = root.resolve()

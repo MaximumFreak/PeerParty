@@ -12,7 +12,7 @@ what is and isn't carried.
 - [The LAN core](#the-lan-core-cratescorecore)
 - [Front ends](#front-ends)
 - [Trust for the local HTTPS service](#trust-for-the-local-https-service)
-- [Official servers per service](#official-servers-per-service-crateshookshooksrcmodesrs)
+- [Official servers per service](#official-servers-per-service-crateshookshooksrcconfigmodesrs)
 - [Internet play](#internet-play-cratescorecoresrcinet)
 - [The overlay](#the-overlay-cratesapphostsrc-crateshookshook_videosrcvideo-crateshookshook_inputsrcinput)
 - [Split screen](#split-screen-cratesapphostsrc-crateshookshook_videosrcvideo-crateshookshook_inputsrcinput-crateshookshook_savessrcsaves)
@@ -69,6 +69,35 @@ game.exe
       └─ LAN core:    identity · discovery · mesh · lobbies · presence · invites · channels · voice
                          │
                          └── TCP + UDP on the LAN, or an encrypted tunnel over the internet
+```
+
+### End-to-end architecture & lifecycle
+
+One-hop map tracing cross-cutting flows from launcher to network (`app -> host -> vk_layer / hook_video -> hook -> core`):
+
+```
+[app] crates/app/app/   (UI, CLI, launch/inject, anti-cheat check, game root, env setup)
+  │  spawn suspended + inject DLL (Win32) or Proton + PEERPARTY_VK_LAYER=1 (Linux)
+  ▼
+[host] crates/app/host/ (SessionHost, per-monitor compositor, input routing, session IPC)
+  │  ├── IPC: named pipe (Win32) / Unix socket (Linux), JSON lines
+  │  │        (`protocol/src/ipc.rs` <-> `hook/src/ipc.rs` <-> `host/src/session_ipc.rs`)
+  │  ├── Frames (Win32): `hook_video` copies backbuffer -> shared textures + GPU fences
+  │  │        (`protocol/src/frame_ring.rs` -> `gfx/src/gpu/`)
+  │  └── Frames (Linux): `vk_layer` (`libpeerparty_vk_layer.so`) sends DMA-BUF fds over
+  │           0600 Unix socket (`vk_proto/src/dmabuf.rs` -> `gfx/src/dmabuf.rs` / `vkblit/`)
+  ▼
+[hook_video / hook_input / hook_saves / hook_*] crates/hooks/hook_*/
+  │  ffi_fn! boundary · DetourSlot · LastErrorGuard · traced::Mutex (LockLevel 1..8)
+  │  overlay draw-in-frame, virtual/per-player input gating, save redirection, SDK stand-ins
+  ▼
+[hook] crates/hooks/hook/  (composition root: DllMain -> watch -> hub/DNS/HTTPS -> SDKs)
+  │  registers `HookHost` (`hook_rt::host`), routes multiplayer calls to the shared engine
+  ▼
+[core] crates/core/core/   (identity, discovery/peer board, mesh, lobbies, presence, voice)
+     ├── LAN: TCP reliable (acked/resumed) + UDP unreliable + peer relay
+     └── Internet (`core/src/inet/`): DHT, UDP hole punch, encrypted tunnel, `redact.rs`,
+         typed-IP forwarder (`core/src/fwd/` <-> `hook/src/net/ipfwd/`, `own.rs` sockets)
 ```
 
 ## Starting a game
