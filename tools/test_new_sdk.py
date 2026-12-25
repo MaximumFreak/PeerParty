@@ -425,6 +425,49 @@ class NewSdkTests(unittest.TestCase):
             self.assertNotIn("docs/design.md:", suppressed)
             self.assertNotIn("docs/architecture-map.md:", suppressed)
 
+    def test_wire_dry_run_keeps_architecture_map_in_checklist(self) -> None:
+        import json
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._make_wiring_repo(root)
+            map_path = root / "docs" / "architecture-map.md"
+            map_path.write_text("# current map\n", encoding="utf-8")
+
+            import workspace_graph as wg
+
+            with (
+                mock.patch.object(wg, "load_workspace", return_value={}),
+                mock.patch.object(wg, "render_architecture_map", return_value="# current map\n"),
+            ):
+                self.assertNotIn(
+                    "docs/architecture-map.md",
+                    new_sdk._docs_already_in_sync(root, "beta", dry_run=True),
+                )
+                self.assertIn(
+                    "docs/architecture-map.md",
+                    new_sdk._docs_already_in_sync(root, "beta", dry_run=False),
+                )
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = new_sdk.main(
+                        [
+                            "--name",
+                            "beta",
+                            "--display",
+                            "Beta SDK",
+                            "--root",
+                            str(root),
+                            "--wire",
+                            "--dry-run",
+                            "--json",
+                        ]
+                    )
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertIn("docs/architecture-map.md:", payload["checklist"])
+
     def test_wire_warns_to_stderr_when_anchor_missing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
