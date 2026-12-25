@@ -336,7 +336,10 @@ pub fn open(keys: &Keys, msg: &[u8]) -> Option<Vec<u8>> {
 
 /// Serves one connected Demonware lobby TCP session on `conn`.
 pub fn serve(mut conn: TcpStream) {
-    let peer = conn.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+    let peer = conn
+        .peer_addr()
+        .map(|a| peerparty_base::redact::RedactedLanAddr::new(a).to_string())
+        .unwrap_or_default();
     log!("demonware lobby: a game connected from {peer}");
     let _ = conn.set_nodelay(true);
     let mut c = Conn {

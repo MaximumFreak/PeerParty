@@ -31,8 +31,8 @@ struct LocalRowCtx<'a> {
     internet_ip: Option<String>,
 }
 
-#[expect(clippy::too_many_arguments, reason = "egui player row renderers")]
 impl ShellUi {
+    #[expect(clippy::too_many_arguments, reason = "egui player row renderer")]
     pub(super) fn draw_local_player_row(
         &mut self,
         ui: &mut egui::Ui,
@@ -474,6 +474,7 @@ impl ShellUi {
         }
     }
 
+    #[expect(clippy::too_many_arguments, reason = "egui player row renderer")]
     pub(super) fn draw_peer_row(
         &mut self,
         ui: &mut egui::Ui,

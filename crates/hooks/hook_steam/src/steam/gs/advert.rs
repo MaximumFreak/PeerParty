@@ -348,25 +348,40 @@ pub(super) fn check_pending_join() {
 
 /// Asks the game to join `peer`'s server at `address`.
 pub(super) fn hand_server(peer: PeerId, address: &str) {
+    let display_addr = address
+        .parse::<std::net::SocketAddr>()
+        .map(|a| peerparty_core::inet::redact::RedactedLanAddr::new(a).to_string())
+        .or_else(|_| {
+            address.parse::<std::net::IpAddr>().map(|ip| {
+                peerparty_core::inet::redact::RedactedLanAddr::new(std::net::SocketAddr::new(ip, 0))
+                    .to_string()
+            })
+        })
+        .unwrap_or_else(|_| {
+            peerparty_core::inet::redact::scrub("address", address, std::net::Ipv4Addr::UNSPECIFIED)
+                .unwrap_or_else(|| address.to_owned())
+        });
     match server_join(
         crate::steam::delivers(GAME_SERVER_CHANGE_REQUESTED),
         crate::steam::lan::takes_joins(),
     ) {
         ServerJoin::ChangeServer => {
-            log!("steam-lan join: the game is asked to join {peer}'s game server at {address}");
+            log!(
+                "steam-lan join: the game is asked to join {peer}'s game server at {display_addr}"
+            );
             crate::steam::inject(GAME_SERVER_CHANGE_REQUESTED, change_server(address));
         }
         ServerJoin::Connect => {
             let connect = format!("+connect {address}");
             log!(
-                "steam-lan join: the game doesn't listen for \"join this server\": it is handed {peer}'s game server as a rich presence join ({connect})"
+                "steam-lan join: the game doesn't listen for \"join this server\": it is handed {peer}'s game server as a rich presence join (+connect {display_addr})"
             );
             arm_pending_join(peer, address);
             crate::steam::lan::rich_presence_join(peer, &connect);
         }
         ServerJoin::OwnList => {
             log!(
-                "steam-lan join: the game listens for neither \"join this server\" nor a rich presence join: it joins {peer}'s game server at {address} only from its own server list (or when started with +connect)"
+                "steam-lan join: the game listens for neither \"join this server\" nor a rich presence join: it joins {peer}'s game server at {display_addr} only from its own server list (or when started with +connect)"
             );
             let name = lan()
                 .and_then(|l| l.peer_name(peer))
