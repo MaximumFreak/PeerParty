@@ -281,6 +281,19 @@ class SchemaValidationTests(unittest.TestCase):
         dry_run = json.loads(buf.getvalue())
         self.assertEqual(validate_json_schema(dry_run, schema), [])
 
+        # DryRunPlan.plan must match the strict CiPlan schema.
+        missing_plan_key = json.loads(json.dumps(dry_run))
+        del missing_plan_key["plan"]["hook_hash"]
+        self.assertTrue(validate_json_schema(missing_plan_key, schema))
+
+        extra_plan_key = json.loads(json.dumps(dry_run))
+        extra_plan_key["plan"]["unexpected"] = True
+        self.assertTrue(validate_json_schema(extra_plan_key, schema))
+
+        bad_plan_type = json.loads(json.dumps(dry_run))
+        bad_plan_type["plan"]["hook_file_count"] = "many"
+        self.assertTrue(validate_json_schema(bad_plan_type, schema))
+
         # 2. Passing run_steps --json
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):

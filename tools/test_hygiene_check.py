@@ -1685,6 +1685,24 @@ class HygieneCheckTests(unittest.TestCase):
                 errs,
             )
 
+    def test_check_doc_paths_scans_nested_github_markdown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tpl_dir = root / ".github" / "ISSUE_TEMPLATE"
+            tpl_dir.mkdir(parents=True)
+            (root / "docs").mkdir()
+            (root / "docs" / "real.md").write_text("# real\n", encoding="utf-8")
+            (tpl_dir / "bug.md").write_text(
+                "Valid `docs/real.md`.\n"
+                "Broken `docs/missing.md`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_paths(root, [])
+            self.assertEqual(
+                errs,
+                [".github/ISSUE_TEMPLATE/bug.md:2: broken path `docs/missing.md`"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

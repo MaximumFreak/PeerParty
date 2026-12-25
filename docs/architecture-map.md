@@ -86,7 +86,7 @@ SDK, service, video, input, voice, window, and save hook crates.
 
 ## Tier 3 — Composition Roots
 
-Top-level session host, unified shell, injected DLL, and binary.
+Top-level session host, injected DLL, and binary.
 
 | Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
 | --- | --- | --- | --- | ---: | --- |

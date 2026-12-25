@@ -818,8 +818,8 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "Apply deterministic mechanical wiring edits (Cargo.toml, hook/Cargo.toml, "
             "hook/src/lib.rs, protocol/src/env.rs, protocol/src/catalog.rs, "
-            "docs/env-vars.md, AGENTS.md, and docs/architecture-map.md) and print "
-            "only the remaining domain-specific steps."
+            "docs/env-vars.md, AGENTS.md, docs/design.md, and docs/architecture-map.md) "
+            "and print only the remaining domain-specific steps."
         ),
     )
     return parser

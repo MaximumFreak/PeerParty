@@ -87,7 +87,7 @@ def render_architecture_map(graph: WorkspaceGraph) -> str:
         ("Tier 1 — Shared Core & Runtime", "Engine, app runtime, hook runtime, and Linux capture layer.", t1),
         ("Tier 2a — App Subsystems", "Modularized desktop, compositor, scan, input, layout, and UI crates.", t2a),
         ("Tier 2b — Extracted Hook Layers", "SDK, service, video, input, voice, window, and save hook crates.", t2b),
-        ("Tier 3 — Composition Roots", "Top-level session host, unified shell, injected DLL, and binary.", t3),
+        ("Tier 3 — Composition Roots", "Top-level session host, injected DLL, and binary.", t3),
     ]
 
     seen: set[str] = set()
