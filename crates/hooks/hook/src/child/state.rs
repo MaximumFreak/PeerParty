@@ -6,8 +6,8 @@ use crate::log;
 use crate::sys::detour::DetourSlot;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 
-use super::hook::CreateInternal;
 use super::path::{detect_package_roots, detect_temp_roots, detect_unreal_root, norm_dir};
+use super::types::{CreateInternal, is_helper_exe_name};
 
 /// Consolidated process-global state for child-process following, hand-over arbitration,
 /// and root-folder discovery.
@@ -195,13 +195,6 @@ pub fn sdk_seen() -> bool {
 /// is the game.
 pub fn starter_pending() -> bool {
     !sdk_seen() && STATE.has_pending_grants()
-}
-
-/// Whether a lowercase executable filename is a pure starter/bridge helper that never
-/// hosts the game itself.
-pub(super) fn is_helper_exe_name(file_name: &str) -> bool {
-    file_name.eq_ignore_ascii_case("gamelaunchhelper.exe")
-        || super::filter::is_bridge_launcher(file_name)
 }
 
 /// A game SDK loaded here (watch.rs).

@@ -4,12 +4,12 @@ use super::console::{console_program, console_subsystem, hidden_console};
 use super::env::{companion_block, filter_block};
 use super::filter::{Follow, dir_has_sdk_dll, has_server_arg, verdict};
 use super::handover::game_window_min;
-use super::hook::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_SUSPENDED, DETACHED_PROCESS};
 use super::inject::pe_imports_dll;
 use super::path::{
     is_peerparty, is_unreal_starter_dir, norm_dir, norm_path, program_of, safe_temp_dir,
 };
 use super::state::{STATE, sdk_seen, starter_pending, was_followed};
+use super::types::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, CREATE_SUSPENDED, DETACHED_PROCESS};
 
 /// A split-screen copy without a console starts console programs without a window;
 /// one that asked for a console of its own, or none, and one outside split screen
@@ -992,7 +992,7 @@ fn external_launcher_hands_over_to_in_tree_game_even_after_sdk() {
     assert!(vt(&game, &jre, false).is_err());
     assert_eq!(vt(&helper, &sfx, true), Ok(Follow::SdkHelper));
     assert!(vt(&game, &sfx, false).is_err());
-    assert!(super::state::is_helper_exe_name("GameLaunchHelper.exe"));
-    assert!(super::state::is_helper_exe_name("UbisoftGameLauncher.exe"));
-    assert!(!super::state::is_helper_exe_name("game.exe"));
+    assert!(super::types::is_helper_exe_name("GameLaunchHelper.exe"));
+    assert!(super::types::is_helper_exe_name("UbisoftGameLauncher.exe"));
+    assert!(!super::types::is_helper_exe_name("game.exe"));
 }

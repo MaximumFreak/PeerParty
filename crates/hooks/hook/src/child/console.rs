@@ -1,6 +1,6 @@
 use crate::log;
 
-use super::hook::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, DETACHED_PROCESS};
+use super::types::{CREATE_NEW_CONSOLE, CREATE_NO_WINDOW, DETACHED_PROCESS};
 
 /// The flags a split-screen copy (`split`) starts a program with, when they change: a
 /// console program started from a process without a console (`has_console`) gets a new

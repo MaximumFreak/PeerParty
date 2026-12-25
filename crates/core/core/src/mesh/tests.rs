@@ -8,16 +8,19 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::board::directed_broadcast;
-use super::conn::{Conn, PUBLIC_FRAME_MAX, UDP_V4_PRESENT, WireFrame, pack_udp_v4, unpack_udp_v4};
+use super::conn::{Conn, PUBLIC_FRAME_MAX, UDP_V4_PRESENT, pack_udp_v4, unpack_udp_v4};
 use super::datagram::{
-    CAP_SEQ, DGRAM_MSG, DGRAM_PING, DGRAM_PONG, DGRAM_SEQ, MAX_DATAGRAM, PeerSeq, SeqWindow,
-    UdpRecvBuf, caps_body, datagram, elsewhere, encode_unreliable_chan, foreign_ok,
-    handle_datagram, parse_caps, parse_datagram, parse_seq, pump_udp_once, seq_body, set_seq,
+    UdpRecvBuf, elsewhere, foreign_ok, handle_datagram, parse_caps, parse_datagram, parse_seq,
+    pump_udp_once, seq_body,
 };
 use super::framing::{
     FRAME_PREALLOC, WRITE_BATCH_MAX, read_frame_into, read_frame_max, run_writer, write_frame,
 };
-use super::transport::{HELLO_MAX, KEEPALIVE_EVERY, KEEPALIVE_IDLE, TransportHandle};
+use super::transport::{HELLO_MAX, KEEPALIVE_EVERY, KEEPALIVE_IDLE};
+use super::types::{
+    CAP_SEQ, DGRAM_MSG, DGRAM_PING, DGRAM_PONG, DGRAM_SEQ, MAX_DATAGRAM, PeerSeq, SeqWindow,
+    TransportHandle, WireFrame, caps_body, datagram, encode_unreliable_chan, set_seq,
+};
 use super::{
     Config, Dialing, DialingGuard, HANDSHAKE_TIMEOUT, LAN_UPGRADE_EVERY, SEND_QUEUE_MAX, Sink,
     Upgrades, WaitingGuard, start, subnet_broadcasts, unreliable_datagram,

@@ -33,9 +33,11 @@ mod board;
 mod conn;
 mod datagram;
 mod framing;
+mod sink;
 #[cfg(test)]
 mod tests;
 mod transport;
+mod types;
 
 pub(crate) use board::subnet_broadcasts;
 pub use conn::Conn;
@@ -43,6 +45,8 @@ pub(crate) use conn::SEND_QUEUE_MAX;
 pub(crate) use datagram::datagram_is_from;
 #[cfg(any(test, feature = "test-util"))]
 pub(crate) use datagram::unreliable_datagram;
+pub(crate) use sink::{ChanDataItem, Sink};
+pub(crate) use types::Config;
 
 use crate::sync::Mutex;
 use std::collections::{HashMap, HashSet};
@@ -58,7 +62,7 @@ use datagram::{UdpRecvBuf, handle_datagram_into, parse_datagram, pump_udp_once};
 use transport::{Transport, handshake};
 
 use crate::id::PeerId;
-use crate::wire::{Beacon, Msg, VERSION};
+use crate::wire::{Beacon, VERSION};
 
 /// Default UDP port for LAN discovery beacons.
 pub const DISCOVERY_PORT: u16 = 47590;
@@ -84,80 +88,6 @@ const MAX_HANDSHAKES: usize = 128;
 /// How often a peer we already reach through a tunnel is dialed on the LAN. Tests start
 /// an engine with a shorter one (`TestTiming`).
 pub(crate) const LAN_UPGRADE_EVERY: Duration = Duration::from_secs(15);
-
-/// One borrowed `Msg::ChanData` datagram queued for batched delivery to [`Sink::chan_data_batch`].
-pub(crate) struct ChanDataItem<'a> {
-    pub(crate) conn: Arc<Conn>,
-    pub(crate) socket: &'a str,
-    pub(crate) channel: u8,
-    pub(crate) reliable: bool,
-    pub(crate) data: &'a [u8],
-}
-
-pub(crate) trait Sink: Send + Sync + 'static {
-    /// A handshaken connection. Returns false when we already have a better one: the
-    /// new one is then retired, not cut, so what the peer already sent on it arrives.
-    fn connected(&self, conn: &Arc<Conn>, name: String) -> bool;
-    /// `ordered` is true for a frame off the TCP stream, false for a datagram.
-    fn message(&self, conn: &Arc<Conn>, msg: Msg, ordered: bool);
-    /// Borrowed fast path for unreliable `Msg::ChanData` datagrams.
-    fn chan_data(&self, conn: &Arc<Conn>, socket: &str, channel: u8, reliable: bool, data: &[u8]) {
-        self.message(
-            conn,
-            Msg::ChanData {
-                socket: socket.into(),
-                channel,
-                reliable,
-                data: data.to_vec(),
-            },
-            false,
-        );
-    }
-    /// Batched borrowed fast path for unreliable `Msg::ChanData` datagrams.
-    fn chan_data_batch(&self, items: &[ChanDataItem<'_>]) {
-        for item in items {
-            self.chan_data(
-                &item.conn,
-                item.socket,
-                item.channel,
-                item.reliable,
-                item.data,
-            );
-        }
-    }
-    fn disconnected(&self, conn: &Arc<Conn>);
-    fn knows(&self, peer: PeerId) -> bool;
-    /// Known, but only through an internet tunnel: a LAN connection would replace it.
-    fn upgradable(&self, peer: PeerId) -> bool;
-    /// The live connection to a peer.
-    fn conn(&self, peer: PeerId) -> Option<Arc<Conn>>;
-    /// A copy of our game that speaks another wire version (an older or newer PeerParty)
-    /// was heard: the two can't connect, and the player should know why.
-    fn other_version(&self, id: PeerId, version: u16);
-    fn log(&self, line: &str);
-}
-
-pub(crate) struct Config {
-    pub game: String,
-    pub me: PeerId,
-    /// The key `me` is the hash of: what our hello is proved with.
-    pub key: Arc<crate::identity_key::IdentityKey>,
-    pub name: String,
-    pub discovery_port: u16,
-    /// Extra beacon targets for networks broadcast doesn't cross (VPNs, other subnets).
-    pub extra_targets: Vec<SocketAddr>,
-    /// Beacons and the same-PC board. Off, the mesh only connects where it's told to
-    /// (`Mesh::dial_local`, from the internet tunnel) and to whoever dials it.
-    pub lan_discovery: AtomicBool,
-    pub handshake_timeout: Duration,
-    pub lan_upgrade_every: Duration,
-}
-
-impl Config {
-    pub(super) fn lan(&self) -> bool {
-        self.lan_discovery.load(Ordering::Relaxed)
-    }
-}
 
 /// When we last tried the LAN path to peers we reach through a tunnel (see
 /// LAN_UPGRADE_EVERY), and how many tries so far.

@@ -39,6 +39,7 @@ mod path;
 mod state;
 #[cfg(test)]
 mod tests;
+mod types;
 
 pub(crate) use console::note_own_console;
 pub(crate) use handover::claim_later;

@@ -6,10 +6,10 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::datagram::{
-    DGRAM_PING, MAX_DATAGRAM, PeerSeq, caps_body, datagram, encode_unreliable_chan, set_seq,
+use super::types::{
+    DGRAM_PING, MAX_DATAGRAM, PeerSeq, TransportHandle, WireFrame, caps_body, datagram,
+    encode_unreliable_chan, set_seq,
 };
-use super::transport::TransportHandle;
 use crate::id::PeerId;
 use crate::wire::{MAX_FRAME, Msg};
 
@@ -45,22 +45,6 @@ pub(super) fn unpack_udp_v4(raw: u64) -> Option<SocketAddr> {
     let ip = Ipv4Addr::from((raw >> 16) as u32);
     let port = raw as u16;
     Some(SocketAddr::V4(SocketAddrV4::new(ip, port)))
-}
-
-pub(crate) enum WireFrame {
-    Owned(Vec<u8>),
-    Shared(Arc<Vec<u8>>),
-}
-
-impl std::ops::Deref for WireFrame {
-    type Target = [u8];
-
-    fn deref(&self) -> &[u8] {
-        match self {
-            Self::Owned(v) => v,
-            Self::Shared(v) => v,
-        }
-    }
 }
 
 pub(super) type DgramTx = Arc<dyn Fn(&[u8]) + Send + Sync>;
