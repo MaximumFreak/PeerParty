@@ -5,7 +5,7 @@
 // - Zero-queue frame pacing + instant PLI recovery + Wake Lock + dynamic viewport resize
 
 (async function () {
-  const stage = document.getElementById('stage');
+  let stage = document.getElementById('stage');
   const mseVideo = document.getElementById('mseVideo');
   const pill = document.getElementById('pill');
   const pillDot = document.getElementById('pillDot');
@@ -19,13 +19,41 @@
   const graphCanvas = document.getElementById('graph');
   const gctx = graphCanvas.getContext('2d');
 
-  // Parse token from URL fragment (#t=...) or query (?t=...)
+  // Parse token from URL fragment (#t=...) or query (?t=...) and strip from browser history
   const hashParams = new URLSearchParams((location.hash || '').replace(/^#/, ''));
   const queryParams = new URLSearchParams(location.search);
   let authToken = hashParams.get('t') || queryParams.get('t') || sessionStorage.getItem('pp_tok') || '';
   if (authToken) sessionStorage.setItem('pp_tok', authToken);
+  if (location.hash || location.search) {
+    try { history.replaceState(null, '', location.pathname); } catch (_) {}
+  }
 
-  let renderer = await createBestRenderer(stage);
+  let input = null;
+  let renderer = null;
+  let recoveringGpu = false;
+  async function handleWebGpuLost(_info, lostRenderer) {
+    if (recoveringGpu || renderer !== lostRenderer) return;
+    recoveringGpu = true;
+    try {
+      const recovered = await WebGpuCasRenderer.create(stage, handleWebGpuLost);
+      if (recovered) {
+        renderer = recovered;
+        return;
+      }
+      // A canvas bound to `webgpu` cannot switch to `webgl2` in-place; swap the node cleanly.
+      const fresh = document.createElement('canvas');
+      fresh.id = 'stage';
+      stage.replaceWith(fresh);
+      stage = fresh;
+      resizeStage();
+      renderer = WebGl2CasRenderer.create(stage) || Canvas2dRenderer.create(stage);
+      if (input) input.setCanvas(stage);
+      updateHud();
+    } finally {
+      recoveringGpu = false;
+    }
+  }
+  renderer = await createBestRenderer(stage, handleWebGpuLost);
   let sharpness = 0.55;
   let fitMode = 'fit';
   let qualityPreset = 'balanced';
@@ -46,6 +74,8 @@
   let videoDecoder = null;
   let decoderCodec = '';
   let waitingForKey = true;
+  let lastPliSentAt = 0;
+  let reconnectTimer = null;
   const decodeEnqueuedAt = new Map();
 
   // MSE low-latency fMP4 state
@@ -53,6 +83,26 @@
   let sourceBuffer = null;
   let lastMseMediaTime = -1;
   const mseQueue = [];
+
+  // Extract exact `avc1.PPCCLL` codec string from an Annex-B H.264 SPS NAL unit (type 7)
+  // so WebCodecs matches NVENC/AMF/QSV output at any profile/level (e.g. 1440p120 Level 5.1).
+  function extractAvcCodecFromAnnexB(u8) {
+    for (let i = 0; i + 6 < u8.length; i++) {
+      if (u8[i] === 0 && u8[i + 1] === 0) {
+        let start = -1;
+        if (u8[i + 2] === 1) start = i + 3;
+        else if (u8[i + 2] === 0 && u8[i + 3] === 1) start = i + 4;
+        if (start >= 0 && start + 3 < u8.length) {
+          if ((u8[start] & 0x1F) === 7) {
+            const hex = (b) => b.toString(16).padStart(2, '0');
+            return `avc1.${hex(u8[start + 1])}${hex(u8[start + 2])}${hex(u8[start + 3])}`;
+          }
+          i = start;
+        }
+      }
+    }
+    return null;
+  }
 
   // Probe actual display refresh rate (60 / 90 / 120 / 144 Hz) over 8 rAF intervals
   let detectedHz = 60;
@@ -89,28 +139,40 @@
   const isTouchDevice = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
   const touchPad = document.getElementById('touchPad');
 
-  // Detect browser capabilities
+  // Detect browser capabilities (probe Level 5.1 for 1440p120 first, fallback to Level 4.2/4.0)
+  let preferredH264Codec = 'avc1.4d002a';
+  let preferredHevcCodec = 'hev1.1.6.L120.90';
+  let preferredMseMime = 'video/mp4; codecs="avc1.4d002a"';
   async function probeCapabilities() {
+    const mse51 = 'video/mp4; codecs="avc1.4d0033"';
+    const mse42 = 'video/mp4; codecs="avc1.4d002a"';
+    const hasMse51 = typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(mse51);
+    const hasMse42 = typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(mse42);
+    if (hasMse51) preferredMseMime = mse51;
     const caps = {
       webgpu: renderer?.name?.startsWith('WebGPU') || false,
       webgl2: renderer?.name?.startsWith('WebGL2') || false,
       webcodecs_h264: false,
       webcodecs_hevc: false,
-      mse_h264: typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('video/mp4; codecs="avc1.4d002a"'),
+      mse_h264: hasMse51 || hasMse42,
     };
     if (typeof VideoDecoder !== 'undefined' && typeof VideoDecoder.isConfigSupported === 'function') {
-      try {
-        const h264 = await VideoDecoder.isConfigSupported({
-          codec: 'avc1.4d002a', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true,
-        });
-        caps.webcodecs_h264 = !!h264.supported;
-      } catch (_) {}
-      try {
-        const hevc = await VideoDecoder.isConfigSupported({
-          codec: 'hev1.1.6.L120.90', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true,
-        });
-        caps.webcodecs_hevc = !!hevc.supported;
-      } catch (_) {}
+      for (const c of ['avc1.4d0033', 'avc1.4d002a']) {
+        try {
+          const res = await VideoDecoder.isConfigSupported({
+            codec: c, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true,
+          });
+          if (res.supported) { caps.webcodecs_h264 = true; preferredH264Codec = c; break; }
+        } catch (_) {}
+      }
+      for (const c of ['hev1.1.6.L150.90', 'hev1.1.6.L120.90']) {
+        try {
+          const res = await VideoDecoder.isConfigSupported({
+            codec: c, hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true,
+          });
+          if (res.supported) { caps.webcodecs_hevc = true; preferredHevcCodec = c; break; }
+        } catch (_) {}
+      }
     }
     return caps;
   }
@@ -142,14 +204,17 @@
     buf[0] = tag; buf.set(raw, 1);
     sendBinary(buf);
   }
-  function sendPli() {
+  function sendPli(force = false) {
+    const now = performance.now();
+    if (!force && now - lastPliSentAt < 350) return;
+    lastPliSentAt = now;
     const b = new Uint8Array(5);
     b[0] = 0x13;
     new DataView(b.buffer).setUint32(1, expectedSeq, true);
     sendBinary(b);
   }
 
-  const input = new CompanionInput(stage, sendBinary, () => [virtualW, virtualH], () => fitMode);
+  input = new CompanionInput(stage, sendBinary, () => [virtualW, virtualH], () => fitMode);
 
   function ensureWebCodecs(codecStr) {
     if (videoDecoder && decoderCodec === codecStr && videoDecoder.state === 'configured') return;
@@ -160,17 +225,22 @@
     videoDecoder = new VideoDecoder({
       output: (frame) => {
         const tOut = performance.now();
-        const enq = decodeEnqueuedAt.get(frame.timestamp);
-        if (enq !== undefined) {
-          decUs = Math.max(0, (tOut - enq) * 1000);
-          decodeEnqueuedAt.delete(frame.timestamp);
+        try {
+          const enq = decodeEnqueuedAt.get(frame.timestamp);
+          if (enq !== undefined) {
+            decUs = Math.max(0, (tOut - enq) * 1000);
+            decodeEnqueuedAt.delete(frame.timestamp);
+          }
+          virtualW = frame.displayWidth || frame.codedWidth || virtualW;
+          virtualH = frame.displayHeight || frame.codedHeight || virtualH;
+          if (renderer) renderer.draw(frame, virtualW, virtualH, sharpness, fitMode);
+          renUs = (performance.now() - tOut) * 1000;
+          noteRenderedFrame();
+        } catch (_) {
+          droppedInWindow++;
+        } finally {
+          frame.close();
         }
-        virtualW = frame.displayWidth || frame.codedWidth || virtualW;
-        virtualH = frame.displayHeight || frame.codedHeight || virtualH;
-        renderer.draw(frame, virtualW, virtualH, sharpness, fitMode);
-        frame.close();
-        renUs = (performance.now() - tOut) * 1000;
-        noteRenderedFrame();
       },
       error: () => {
         waitingForKey = true;
@@ -187,19 +257,28 @@
   function feedMse(bytes, isInit) {
     if (!mediaSource || isInit) {
       if (mediaSource) { try { URL.revokeObjectURL(mseVideo.src); } catch (_) {} }
+      sourceBuffer = null;
       mseQueue.length = 0;
       lastMseMediaTime = -1;
-      mediaSource = new MediaSource();
-      mseVideo.src = URL.createObjectURL(mediaSource);
-      mediaSource.addEventListener('sourceopen', () => {
+      const ms = new MediaSource();
+      mediaSource = ms;
+      mseVideo.src = URL.createObjectURL(ms);
+      ms.addEventListener('sourceopen', () => {
+        if (mediaSource !== ms) return;
         try {
-          sourceBuffer = mediaSource.addSourceBuffer('video/mp4; codecs="avc1.4d002a"');
+          sourceBuffer = ms.addSourceBuffer(preferredMseMime);
           sourceBuffer.mode = 'segments';
           sourceBuffer.addEventListener('updateend', flushMse);
           flushMse();
           mseVideo.play().catch(() => {});
         } catch (_) {}
       }, { once: true });
+    }
+    if (mseQueue.length > 24 && !isInit) {
+      mseQueue.length = 0;
+      droppedInWindow++;
+      sendPli();
+      return;
     }
     mseQueue.push(bytes);
     flushMse();
@@ -383,8 +462,13 @@
       } else if (tag === 0x04) {
         feedMse(payload, (flags & 2) !== 0);
       } else if (tag === 0x01 || tag === 0x02) {
-        // Annex-B HEVC requires `hev1.*` (in-band VPS/SPS/PPS); `hvc1.*` requires out-of-band hvcC.
-        const codecStr = tag === 0x02 ? 'hev1.1.6.L120.90' : 'avc1.4d002a';
+        // Annex-B HEVC requires `hev1.*` (in-band VPS/SPS/PPS); for H.264 keyframes derive
+        // exact `avc1.PPCCLL` from the SPS NAL and persist it for subsequent delta frames.
+        if (tag === 0x01 && isKey) {
+          const spsCodec = extractAvcCodecFromAnnexB(payload);
+          if (spsCodec) preferredH264Codec = spsCodec;
+        }
+        const codecStr = tag === 0x02 ? preferredHevcCodec : preferredH264Codec;
         ensureWebCodecs(codecStr);
         if (waitingForKey && !isKey) { sendPli(); return; }
         if (videoDecoder.decodeQueueSize > 1 && !isKey) {
@@ -450,6 +534,9 @@
     };
     ws.onclose = (ev) => {
       connected = false;
+      waitingForKey = true;
+      decodeEnqueuedAt.clear();
+      if (input) input.releaseAllInputs();
       pillDot.className = 'dot err';
       pillText.textContent = 'Reconnecting…';
       if (ev.code === 4001) {
@@ -462,7 +549,12 @@
       }
       overlay.classList.remove('hidden');
       statusMsg.textContent = 'Connection lost — reconnecting automatically…';
-      setTimeout(connect, 1200);
+      if (!reconnectTimer) {
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          connect();
+        }, 1200);
+      }
     };
   }
 
@@ -602,9 +694,14 @@
       catch (_) { stage.requestPointerLock(); }
     }
   });
-  document.getElementById('pliBtn').addEventListener('click', () => sendPli());
+  document.getElementById('pliBtn').addEventListener('click', () => sendPli(true));
   document.getElementById('upgradeHttpsBtn').addEventListener('click', () => {
-    if (httpsUrl) location.href = httpsUrl;
+    if (location.host) {
+      const hash = authToken ? `#t=${encodeURIComponent(authToken)}` : '';
+      location.href = `https://${location.host}/${hash}`;
+    } else if (httpsUrl) {
+      location.href = httpsUrl;
+    }
   });
   document.getElementById('pinConnectBtn').addEventListener('click', () => {
     const v = pinInput.value.trim().toUpperCase();

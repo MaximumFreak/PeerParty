@@ -46,6 +46,13 @@ fn tls13_full_handshake_and_split_appdata_roundtrip() {
         assert_eq!(&buf[..n], b"hello companion");
         writer.write_all(b"pong companion").expect("tls write");
         writer.flush().expect("tls flush");
+        // Second message arrives after client sends KeyUpdate(update_requested=1).
+        let n2 = reader.read(&mut buf).expect("tls read post-ku");
+        assert_eq!(&buf[..n2], b"after key update");
+        writer
+            .write_all(b"rotated reply")
+            .expect("tls write post-ku");
+        writer.flush().expect("tls flush post-ku");
     });
 
     let c_priv = StaticSecret::from([7u8; 32]);
@@ -160,6 +167,44 @@ fn tls13_full_handshake_and_split_appdata_roundtrip() {
         .expect("decrypt reply");
     assert_eq!(itype, REC_APP_DATA);
     assert_eq!(&body[..plen], b"pong companion");
+
+    // Send KeyUpdate(update_requested = 1), rotate client write key, and send app data.
+    let ku = [HS_KEY_UPDATE, 0x00, 0x00, 0x01, 0x01];
+    c_ap_enc
+        .encrypt_record(REC_HANDSHAKE, &ku, &mut out)
+        .expect("enc ku");
+    client_sock.write_all(&out).expect("send ku");
+    c_ap_enc.advance_key_update();
+    c_ap_enc
+        .encrypt_record(REC_APP_DATA, b"after key update", &mut out)
+        .expect("enc app2");
+    client_sock.write_all(&out).expect("send app2");
+    client_sock.flush().expect("flush app2");
+
+    // Server must first emit reciprocal KeyUpdate(update_not_requested = 0) under old key.
+    client_sock.read_exact(&mut hdr).expect("read ku hdr");
+    let rlen = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
+    let mut ku_body = vec![0u8; rlen];
+    client_sock.read_exact(&mut ku_body).expect("read ku body");
+    let (itype, plen) = s_ap_dec
+        .decrypt_record(&hdr, &mut ku_body)
+        .expect("decrypt ku");
+    assert_eq!(itype, REC_HANDSHAKE);
+    assert_eq!(&ku_body[..plen], &[HS_KEY_UPDATE, 0, 0, 1, 0]);
+    s_ap_dec.advance_key_update();
+
+    // Server's application data must decrypt cleanly under the rotated key.
+    client_sock.read_exact(&mut hdr).expect("read reply2 hdr");
+    let rlen = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
+    let mut body2 = vec![0u8; rlen];
+    client_sock
+        .read_exact(&mut body2)
+        .expect("read reply2 body");
+    let (itype, plen) = s_ap_dec
+        .decrypt_record(&hdr, &mut body2)
+        .expect("decrypt reply2");
+    assert_eq!(itype, REC_APP_DATA);
+    assert_eq!(&body2[..plen], b"rotated reply");
 
     server_thread.join().expect("server thread");
 }

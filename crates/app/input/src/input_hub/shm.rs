@@ -106,6 +106,11 @@ pub struct InputBlock {
     /// shared mouse), so `publish()` updates only cursor/metadata without overwriting
     /// fresher lock-free motion totals.
     pub(super) direct_mouse: bool,
+    /// True while a remote input overlay (e.g. Companion Screen) is supplying mouse state
+    /// for this copy, requiring full `FastMouseBlock` publication even under direct routing.
+    pub(super) remote_mouse: bool,
+    /// True while a remote input overlay is supplying keyboard state for this copy.
+    pub(super) remote_kb: bool,
     /// Last observed `CursorChannel::rumble_seq` from the copy's hook.
     pub(super) last_rumble_seq: u32,
 }
@@ -238,6 +243,8 @@ impl InputBlock {
             last: None,
             last_pad: None,
             direct_mouse: false,
+            remote_mouse: false,
+            remote_kb: false,
             last_rumble_seq: 0,
         };
         b.header().init_mode(initial);
@@ -287,6 +294,8 @@ impl InputBlock {
             last: None,
             last_pad: None,
             direct_mouse: false,
+            remote_mouse: false,
+            remote_kb: false,
             last_rumble_seq: 0,
         };
         b.header().init_mode(initial);
@@ -332,6 +341,14 @@ impl InputBlock {
         self.direct_mouse = on;
     }
 
+    /// Marks whether a remote overlay (e.g. Companion Screen) contributed mouse/keyboard
+    /// state to the next published snapshot so `publish()` writes full `FastMouseBlock` /
+    /// `FastKeyboardBlock` contents instead of metadata-only updates.
+    pub fn set_remote_kbm(&mut self, mouse: bool, kb: bool) {
+        self.remote_mouse = mouse;
+        self.remote_kb = kb;
+    }
+
     /// Publishes `s`, unless it's the one published last. Updates lock-free `FastMouseBlock`,
     /// `FastKeyboardBlock`, and `MultiPadsBlock` alongside `InputHeader` (only bumping each
     /// sub-block when its own slice actually changed to keep seqlock contention at zero).
@@ -356,7 +373,8 @@ impl InputBlock {
                 || p.pad != s.pad
         });
         if mouse_changed && let Some(fm) = self.mapping.fast_mouse() {
-            let direct_mouse_owned = s.mode == InputMode::Virtual
+            let direct_mouse_owned = !self.remote_mouse
+                && s.mode == InputMode::Virtual
                 && s.mouse.active
                 && (self.direct_mouse || s.mouse.device_key != 0)
                 && prev.is_some_and(|p| {
@@ -382,7 +400,8 @@ impl InputBlock {
             }
         }
         if kb_changed && let Some(fk) = self.mapping.fast_keyboard() {
-            let direct_kb_owned = s.mode == InputMode::Virtual
+            let direct_kb_owned = !self.remote_kb
+                && s.mode == InputMode::Virtual
                 && s.keyboard.device_key != 0
                 && prev.is_some_and(|p| {
                     p.mode == InputMode::Virtual && p.keyboard.device_key == s.keyboard.device_key
@@ -452,4 +471,60 @@ pub(super) fn block_path_tagged(dir: &Path, tag: &str) -> std::path::PathBuf {
         "peerparty-input-{tag}-{}.bin",
         token_from_bytes(&peerparty_base::random_array::<8>())
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use peerparty_protocol::input_shm::{MOUSE_LEFT, VirtualKeyboard, VirtualMouse};
+
+    #[test]
+    fn remote_kbm_publishes_full_fast_blocks_even_under_direct_routing() {
+        let dir = std::env::temp_dir().join(format!(
+            "pp-shm-remote-kbm-{}",
+            peerparty_base::random_array::<4>()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let mut block = InputBlock::create_file(&dir, 42).expect("create block");
+        block.set_direct_mouse(true);
+
+        let mut base = InputSnapshot {
+            mode: InputMode::Virtual,
+            mouse: VirtualMouse {
+                active: true,
+                device_key: 0xDEAD_BEEF,
+                ..Default::default()
+            },
+            keyboard: VirtualKeyboard {
+                active: true,
+                device_key: 0xCAFE_BABE,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(block.publish(&base));
+
+        // Simulate Companion Screen remote mouse + keyboard arriving on a pinned KBM pane.
+        block.set_remote_kbm(true, true);
+        base.mouse.delta_x = 123;
+        base.mouse.buttons = MOUSE_LEFT;
+        base.keyboard.keys[2] = 1 << (0x57 % 32);
+        assert!(block.publish(&base));
+
+        let mapping = block.mapping();
+        let fm = mapping.fast_mouse().expect("fast_mouse");
+        let fk = mapping.fast_keyboard().expect("fast_keyboard");
+        let m_read = fm.read().expect("read fast_mouse");
+        let k_read = fk.read().expect("read fast_keyboard");
+        assert_eq!(m_read.delta_x, 123);
+        assert_eq!(m_read.buttons, MOUSE_LEFT);
+        assert_eq!(k_read.keys[2], 1 << (0x57 % 32));
+
+        drop(mapping);
+        drop(block);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

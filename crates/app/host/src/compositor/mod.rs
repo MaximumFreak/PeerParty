@@ -292,6 +292,10 @@ impl CompositorWindow {
 
     /// Extracts the live [`peerparty_companion::CompanionSource`] for `pane` when it is
     /// hosted on the Companion Screen display.
+    ///
+    /// Companion always owns the ring for panes on the virtual display — even while Monitor 0
+    /// shows a Live Stage mirror (`preview = true`), because preview mirrors explicitly perform
+    /// non-owning peeks without asserting `FLAG_COMPOSITOR_LIVE` or releasing frames.
     pub fn companion_source_for(
         &self,
         pane: usize,
@@ -300,10 +304,7 @@ impl CompositorWindow {
         if self.pane_monitor(pane) != cm {
             return None;
         }
-        let mirrored_on_physical = self.preview_host_for(cm).is_some();
-        self.cached_panes
-            .get(pane)?
-            .companion_source(pane, !mirrored_on_physical)
+        self.cached_panes.get(pane)?.companion_source(pane, true)
     }
 
     /// True if pane `i` is actively showing through DWM thumbnail fallback (either explicit

@@ -65,6 +65,7 @@ pub(super) struct SharedState {
     pub(super) source_rev: u64,
     pub(super) events: Vec<CompanionEvent>,
     pub(super) disconnect_gen: u64,
+    pub(super) active_sock: Option<TcpStream>,
     pub(super) failed_auth_count: u32,
     pub(super) auth_blocked_until: Option<Instant>,
     pub(super) logger: Option<LogFn>,
@@ -125,17 +126,20 @@ impl CompanionServer {
             source_rev: 0,
             events: Vec::new(),
             disconnect_gen: 0,
+            active_sock: None,
             failed_auth_count: 0,
             auth_blocked_until: None,
             logger: None,
         }));
+        let active_session = Arc::new(Mutex::new(()));
 
         let t_stop = Arc::clone(&stop);
         let t_shared = Arc::clone(&shared);
         let t_input = Arc::clone(&input);
+        let t_sess = Arc::clone(&active_session);
         let listener_thread = thread::Builder::new()
             .name("peerparty-companion".into())
-            .spawn(move || accept_loop(listener, identity, t_stop, t_shared, t_input))?;
+            .spawn(move || accept_loop(listener, identity, t_stop, t_shared, t_input, t_sess))?;
 
         Ok(Self {
             stop,
@@ -207,15 +211,21 @@ impl CompanionServer {
     /// Disconnects any currently connected companion client cleanly.
     pub fn disconnect_client(&self) {
         self.input.clear_all();
-        let mut g = self.shared.lock();
-        g.disconnect_gen = g.disconnect_gen.wrapping_add(1);
+        let old_sock = {
+            let mut g = self.shared.lock();
+            g.disconnect_gen = g.disconnect_gen.wrapping_add(1);
+            g.active_sock.take()
+        };
+        if let Some(s) = old_sock {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
     }
 }
 
 impl Drop for CompanionServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        self.input.clear_all();
+        self.disconnect_client();
         if let Some(h) = self.listener_thread.take() {
             let _ = h.join();
         }
@@ -253,6 +263,7 @@ fn accept_loop(
     stop: Arc<AtomicBool>,
     shared: Arc<Mutex<SharedState>>,
     input: Arc<CompanionInputState>,
+    active_session: Arc<Mutex<()>>,
 ) {
     let active_conns = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::Acquire) {
@@ -272,11 +283,12 @@ fn accept_loop(
                 let st = Arc::clone(&stop);
                 let sh = Arc::clone(&shared);
                 let inp = Arc::clone(&input);
+                let sess = Arc::clone(&active_session);
                 if thread::Builder::new()
                     .name("peerparty-companion-conn".into())
                     .spawn(move || {
                         let _slot = guard;
-                        handle_connection(stream, id, st, sh, inp);
+                        handle_connection(stream, id, st, sh, inp, sess);
                     })
                     .is_err()
                 {
@@ -299,6 +311,7 @@ fn handle_connection(
     stop: Arc<AtomicBool>,
     shared: Arc<Mutex<SharedState>>,
     input: Arc<CompanionInputState>,
+    active_session: Arc<Mutex<()>>,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
@@ -336,7 +349,7 @@ fn handle_connection(
         if http::write_ws_upgrade(&mut conn, ws_key).is_err() {
             return;
         }
-        session::run_ws_session(conn, stop, shared, input);
+        session::run_ws_session(conn, stop, shared, input, active_session);
     } else {
         serve_http_asset(&mut conn, &req, &shared);
     }

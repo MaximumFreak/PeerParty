@@ -63,6 +63,23 @@ pub(super) const SLOT_IMFMEDIABUFFER_UNLOCK: usize = 4;
 pub(super) const SLOT_IMFMEDIABUFFER_SET_CURRENT_LENGTH: usize = 6;
 pub(super) const SLOT_IMFEVENTGEN_GET_EVENT: usize = 3;
 pub(super) const SLOT_IMFMEDIAEVENT_GET_TYPE: usize = 33;
+pub(super) const SLOT_IMFSHUTDOWN_SHUTDOWN: usize = 3;
+
+// Media Foundation transform message constants (`mftransform.h`).
+pub(super) const MFT_MESSAGE_NOTIFY_BEGIN_STREAMING: u32 = 0x1000_0000;
+pub(super) const MFT_MESSAGE_NOTIFY_END_STREAMING: u32 = 0x1000_0001;
+pub(super) const MFT_MESSAGE_NOTIFY_END_OF_STREAM: u32 = 0x1000_0002;
+pub(super) const MFT_MESSAGE_NOTIFY_START_OF_STREAM: u32 = 0x1000_0003;
+
+// Rate control modes (`codecapi.h` `eAVEncCommonRateControlMode`).
+pub(super) const RATE_CONTROL_CBR: u32 = 0;
+pub(super) const RATE_CONTROL_LOW_DELAY_VBR: u32 = 4;
+
+// BT.709 limited-range video colorimetry (`mfobjects.h`).
+pub(super) const MF_VIDEO_TRANSFER_MATRIX_BT709: u32 = 1;
+pub(super) const MF_VIDEO_PRIMARIES_BT709: u32 = 2;
+pub(super) const MF_VIDEO_TRANS_FUNC_709: u32 = 5;
+pub(super) const MF_NOMINAL_RANGE_16_235: u32 = 2;
 
 pub(super) const MFT_CATEGORY_VIDEO_ENCODER: Guid = Guid(
     0xf79e_ac7d,
@@ -136,6 +153,30 @@ pub(super) const MF_MT_MPEG2_PROFILE: Guid = Guid(
     0x4e0b,
     [0xb3, 0x75, 0x64, 0xe5, 0x20, 0x13, 0x70, 0x36],
 );
+pub(super) const MF_MT_TRANSFER_FUNCTION: Guid = Guid(
+    0x5fb0_fce9,
+    0xbe5c,
+    0x4935,
+    [0xa8, 0x11, 0xec, 0x83, 0x8f, 0x8e, 0xed, 0x93],
+);
+pub(super) const MF_MT_VIDEO_PRIMARIES: Guid = Guid(
+    0xdbfb_e4d7,
+    0x0740,
+    0x4ee0,
+    [0x81, 0x92, 0x85, 0x0a, 0xb0, 0xe2, 0x19, 0x35],
+);
+pub(super) const MF_MT_YUV_MATRIX: Guid = Guid(
+    0x3e23_d450,
+    0x2c75,
+    0x4d25,
+    [0xa0, 0x0e, 0xb9, 0x16, 0x70, 0xd1, 0x23, 0x27],
+);
+pub(super) const MF_MT_VIDEO_NOMINAL_RANGE: Guid = Guid(
+    0xc21b_8ee5,
+    0xb956,
+    0x4071,
+    [0x8d, 0xaf, 0x32, 0x5e, 0xdf, 0x5c, 0xab, 0x11],
+);
 pub(super) const MF_TRANSFORM_ASYNC: Guid = Guid(
     0xf81a_699a,
     0x649a,
@@ -160,6 +201,12 @@ pub(super) const IID_IMF_MEDIA_EVENT_GENERATOR: Guid = Guid(
     0x4b89,
     [0xb6, 0x2c, 0xea, 0xdc, 0x0c, 0x03, 0x1e, 0x7d],
 );
+pub(super) const IID_IMF_SHUTDOWN: Guid = Guid(
+    0x97ec_2ea4,
+    0x0e42,
+    0x4937,
+    [0x97, 0xac, 0x9d, 0x6d, 0x32, 0x88, 0x24, 0xe1],
+);
 pub(super) const IID_ICODEC_API: Guid = Guid(
     0x901d_b4c7,
     0x31ce,
@@ -172,11 +219,13 @@ pub(super) const CODECAPI_AV_LOW_LATENCY_MODE: Guid = Guid(
     0x40e1,
     [0x88, 0xe8, 0xb2, 0x27, 0x27, 0xa0, 0x24, 0xee],
 );
+// Verified against Windows SDK `codecapi.h`:
+// STATIC_CODECAPI_AVEncCommonRateControlMode = {1c0608e9-370c-4710-8a58-cb6181c42423}
 pub(super) const CODECAPI_AVENC_COMMON_RATE_CONTROL_MODE: Guid = Guid(
     0x1c06_08e9,
     0x370c,
     0x4710,
-    [0x8a, 0x58, 0xcb, 0x61, 0x81, 0xc8, 0x08, 0x27],
+    [0x8a, 0x58, 0xcb, 0x61, 0x81, 0xc4, 0x24, 0x23],
 );
 pub(super) const CODECAPI_AVENC_COMMON_MEAN_BITRATE: Guid = Guid(
     0xf722_2374,
@@ -452,6 +501,18 @@ pub(super) fn activate_first_hw_mft(procs: &MfProcs, subtype: Guid) -> Option<Ra
     // SAFETY: `activates` was allocated by `MFTEnumEx`.
     unsafe { (procs.co_task_mem_free)(activates.cast()) };
     result
+}
+
+pub(super) fn mft_shutdown(mft: &RawCom) {
+    if let Some(sd) = mft.query(&IID_IMF_SHUTDOWN) {
+        type ShutdownFn = unsafe extern "system" fn(*mut c_void) -> i32;
+        // SAFETY: Slot 3 of `IMFShutdown` is `Shutdown`.
+        unsafe {
+            let f: ShutdownFn =
+                std::mem::transmute::<usize, ShutdownFn>(sd.vtable_slot(SLOT_IMFSHUTDOWN_SHUTDOWN));
+            let _ = f(sd.as_ptr());
+        }
+    }
 }
 
 pub(super) fn create_media_type(procs: &MfProcs) -> Option<RawCom> {

@@ -117,7 +117,7 @@ class WebGpuCasRenderer {
     this.pipeExt = mkPipe(WGSL_EXT_CAS_SHADER);
   }
 
-  static async create(canvas) {
+  static async create(canvas, onDeviceLost) {
     if (!navigator.gpu) return null;
     try {
       const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
@@ -127,7 +127,11 @@ class WebGpuCasRenderer {
       if (!ctx) return null;
       const format = navigator.gpu.getPreferredCanvasFormat();
       ctx.configure({ device, format, alphaMode: 'opaque' });
-      return new WebGpuCasRenderer(canvas, device, ctx, format);
+      const renderer = new WebGpuCasRenderer(canvas, device, ctx, format);
+      if (device.lost && typeof onDeviceLost === 'function') {
+        device.lost.then((info) => onDeviceLost(info, renderer)).catch(() => {});
+      }
+      return renderer;
     } catch (_) {
       return null;
     }
@@ -321,8 +325,8 @@ class Canvas2dRenderer {
   }
 }
 
-async function createBestRenderer(canvas) {
-  const gpu = await WebGpuCasRenderer.create(canvas);
+async function createBestRenderer(canvas, onDeviceLost) {
+  const gpu = await WebGpuCasRenderer.create(canvas, onDeviceLost);
   if (gpu) return gpu;
   const gl2 = WebGl2CasRenderer.create(canvas);
   if (gl2) return gl2;

@@ -143,10 +143,14 @@ pub(super) fn set_state(i: usize, pad: u32, v: *mut u8) -> u32 {
                         ch.record_virtual_rumble(0, 0);
                     } else {
                         // SAFETY: Caller passes a readable 4-byte `XINPUT_VIBRATION` struct
-                        // (`wLeftMotorSpeed: u16`, `wRightMotorSpeed: u16`).
+                        // (`wLeftMotorSpeed: u16`, `wRightMotorSpeed: u16`). Read as bytes so
+                        // unaligned game pointers cannot trigger UB.
                         let (left, right) = unsafe {
-                            let words = std::slice::from_raw_parts(v.cast::<u16>(), 2);
-                            (words[0], words[1])
+                            let b = std::slice::from_raw_parts(v, 4);
+                            (
+                                u16::from_le_bytes([b[0], b[1]]),
+                                u16::from_le_bytes([b[2], b[3]]),
+                            )
                         };
                         ch.record_virtual_rumble(left, right);
                     }

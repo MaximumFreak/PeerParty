@@ -71,7 +71,7 @@ impl DesktopState {
         let layout = split_layout_selector(ui, o, &preview_monitors);
         split_layout_preview(ui, o, &preview_monitors, layout);
         #[cfg(unix)]
-        split_gamescope_note(ui, preview_monitors.len(), &self.backend);
+        split_gamescope_note(ui, physical_monitors.len(), &self.backend);
         ui.add_space(4.0);
         let mut companion_on = o.split_companion;
         stacked(
