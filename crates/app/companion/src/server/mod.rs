@@ -10,12 +10,16 @@ mod session;
 
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use peerparty_base::own;
 use peerparty_base::sync::Mutex;
+
+const MAX_CONCURRENT_CONNS: usize = 16;
+/// Callback invoked for diagnostic companion server notes.
+pub type LogFn = Arc<dyn Fn(&str) + Send + Sync>;
 
 use crate::capture::CompanionSource;
 use crate::config::{ActiveCodec, CompanionConfig, CompanionStatus, DEFAULT_PORT, QualityPreset};
@@ -63,6 +67,7 @@ pub(super) struct SharedState {
     pub(super) disconnect_gen: u64,
     pub(super) failed_auth_count: u32,
     pub(super) auth_blocked_until: Option<Instant>,
+    pub(super) logger: Option<LogFn>,
 }
 
 /// Running Companion Screen streaming server owned by `SessionHost`.
@@ -122,6 +127,7 @@ impl CompanionServer {
             disconnect_gen: 0,
             failed_auth_count: 0,
             auth_blocked_until: None,
+            logger: None,
         }));
 
         let t_stop = Arc::clone(&stop);
@@ -187,6 +193,17 @@ impl CompanionServer {
         g.status.input_enabled = enabled;
     }
 
+    /// Registers an optional wakeup callback fired whenever remote Companion input arrives
+    /// so the session host wakes immediately without waiting for the next polling tick.
+    pub fn set_input_wake(&self, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
+        self.input.set_wake(wake);
+    }
+
+    /// Registers an optional diagnostic logger callback for TLS/HTTP handshake errors.
+    pub fn set_logger(&self, logger: Option<LogFn>) {
+        self.shared.lock().logger = logger;
+    }
+
     /// Disconnects any currently connected companion client cleanly.
     pub fn disconnect_client(&self) {
         self.input.clear_all();
@@ -213,6 +230,23 @@ fn bind_listener(requested_port: u16) -> std::io::Result<TcpListener> {
         .or_else(|_| TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)))
 }
 
+struct ConnSlotGuard {
+    active: Arc<AtomicUsize>,
+}
+
+impl Drop for ConnSlotGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn log_shared(shared: &Arc<Mutex<SharedState>>, msg: &str) {
+    let cb = shared.lock().logger.clone();
+    if let Some(f) = cb {
+        f(msg);
+    }
+}
+
 fn accept_loop(
     listener: TcpListener,
     identity: Arc<SelfSignedIdentity>,
@@ -220,18 +254,34 @@ fn accept_loop(
     shared: Arc<Mutex<SharedState>>,
     input: Arc<CompanionInputState>,
 ) {
-    let active_ws = Arc::new(AtomicBool::new(false));
+    let active_conns = Arc::new(AtomicUsize::new(0));
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _addr)) => {
+                // Enforce a strict concurrency cap so a LAN flood cannot exhaust OS threads.
+                let prev = active_conns.fetch_add(1, Ordering::AcqRel);
+                if prev >= MAX_CONCURRENT_CONNS {
+                    active_conns.fetch_sub(1, Ordering::AcqRel);
+                    drop(stream);
+                    continue;
+                }
+                let guard = ConnSlotGuard {
+                    active: Arc::clone(&active_conns),
+                };
                 let id = Arc::clone(&identity);
                 let st = Arc::clone(&stop);
                 let sh = Arc::clone(&shared);
                 let inp = Arc::clone(&input);
-                let aws = Arc::clone(&active_ws);
-                let _ = thread::Builder::new()
+                if thread::Builder::new()
                     .name("peerparty-companion-conn".into())
-                    .spawn(move || handle_connection(stream, id, st, sh, inp, aws));
+                    .spawn(move || {
+                        let _slot = guard;
+                        handle_connection(stream, id, st, sh, inp);
+                    })
+                    .is_err()
+                {
+                    // Guard drops automatically here if spawn fails.
+                }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(20));
@@ -249,7 +299,6 @@ fn handle_connection(
     stop: Arc<AtomicBool>,
     shared: Arc<Mutex<SharedState>>,
     input: Arc<CompanionInputState>,
-    active_ws: Arc<AtomicBool>,
 ) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
@@ -261,16 +310,23 @@ fn handle_connection(
         return;
     }
     let mut conn = if peek[0] == 0x16 {
-        let Ok(tls) = TlsServerStream::accept(stream, &identity) else {
-            return;
-        };
-        MaybeTlsStream::Tls(Box::new(tls))
+        match TlsServerStream::accept(stream, &identity) {
+            Ok(tls) => MaybeTlsStream::Tls(Box::new(tls)),
+            Err(e) => {
+                log_shared(&shared, &format!("companion: TLS handshake failed: {e}"));
+                return;
+            }
+        }
     } else {
         MaybeTlsStream::Plain(stream)
     };
 
-    let Ok(req) = http::read_request(&mut conn) else {
-        return;
+    let req = match http::read_request(&mut conn) {
+        Ok(r) => r,
+        Err(e) => {
+            log_shared(&shared, &format!("companion: HTTP read failed: {e}"));
+            return;
+        }
     };
 
     if req.path == "/ws" && req.is_ws_upgrade() {
@@ -280,7 +336,7 @@ fn handle_connection(
         if http::write_ws_upgrade(&mut conn, ws_key).is_err() {
             return;
         }
-        session::run_ws_session(conn, stop, shared, input, active_ws);
+        session::run_ws_session(conn, stop, shared, input);
     } else {
         serve_http_asset(&mut conn, &req, &shared);
     }

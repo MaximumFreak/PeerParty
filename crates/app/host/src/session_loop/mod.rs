@@ -264,6 +264,10 @@ impl SessionHost {
             self.instances.len(),
         );
         self.sync_direct_routing(front);
+        let remote_ov = self
+            .companion
+            .remote_overlay(self.compositor.as_ref(), &self.instances);
+        self.input.hub.set_remote_overlay(remote_ov);
         self.input.hub.publish_kbm_profiles(
             &mut self.instances,
             &self.input.routing.profiles,
@@ -286,6 +290,10 @@ impl SessionHost {
             self.scratch.open.push(self.pane_blocked_by_ui(i));
         }
         self.fill_pads_held();
+        let remote_ov = self
+            .companion
+            .remote_overlay(self.compositor.as_ref(), &self.instances);
+        self.input.hub.set_remote_overlay(remote_ov);
         self.input.hub.publish_pads_profiles(
             &mut self.instances,
             &self.input.routing.profiles,

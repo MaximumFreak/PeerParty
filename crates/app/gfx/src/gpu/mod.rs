@@ -52,6 +52,21 @@ pub fn system_proc_pub(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
     system_proc(dll, name)
 }
 
+/// Creates a DXGI 1.1 factory (`CreateDXGIFactory1` from System32) for adapter LUID lookup.
+pub fn dxgi_factory_pub()
+-> Option<peerparty_base::com::ComPtr<peerparty_base::com::dxgi::IDXGIFactory1>> {
+    display::factory()
+}
+
+/// Returns the DXGI adapter LUID that owns `surface`'s shared textures, if GPU-backed.
+pub fn shared_surface_luid(surface: &SharedSurface) -> Option<peerparty_base::com::dxgi::Luid> {
+    let h = surface.textures[0];
+    if h.is_null() {
+        return None;
+    }
+    display::luid_of(h)
+}
+
 /// A function of a DLL in System32 (main.rs `only_system_dlls`). Each DLL is loaded once
 /// and stays (the display is looked at every second; loading it each time added a
 /// reference every time).

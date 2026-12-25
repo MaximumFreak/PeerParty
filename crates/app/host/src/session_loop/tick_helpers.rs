@@ -253,6 +253,10 @@ impl SessionHost {
             self.instances.len(),
         );
         self.sync_direct_routing(front);
+        let remote_ov = self
+            .companion
+            .remote_overlay(self.compositor.as_ref(), &self.instances);
+        self.input.hub.set_remote_overlay(remote_ov);
         self.input.hub.publish_session_profiles(
             &mut self.instances,
             &self.input.routing.profiles,
@@ -266,7 +270,7 @@ impl SessionHost {
             &self.scratch.pane_hwnds,
         );
         self.companion
-            .merge_remote_inputs(self.compositor.as_ref(), &mut self.instances);
+            .poll_game_rumble(self.compositor.as_ref(), &mut self.instances);
         if let Some(c) = self.compositor.as_ref() {
             let _ = c.take_cursor_dirty();
         }

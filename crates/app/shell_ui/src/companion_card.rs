@@ -219,7 +219,7 @@ fn draw_pairing_body(ui: &mut egui::Ui, c: &ShellCompanionView, actions: &mut Ve
                 .clicked()
                 {
                     ui.ctx().copy_text(c.qr_url.clone());
-                    actions.push(ShellAction::CopyRoomCode(c.qr_url.clone()));
+                    actions.push(ShellAction::CopyCompanionUrl(c.qr_url.clone()));
                 }
                 let proto_lbl = if c.prefer_https {
                     t!("companion.mode_https")
@@ -258,8 +258,12 @@ fn draw_pane_routing_row(
             } else {
                 Kind::Secondary
             };
-            if widgets::button(ui, None, &label, kind).clicked() && !assigned {
-                actions.push(ShellAction::MovePaneToCompanion(i));
+            if widgets::button(ui, None, &label, kind).clicked() {
+                if assigned {
+                    actions.push(ShellAction::MovePaneFromCompanion(i));
+                } else {
+                    actions.push(ShellAction::MovePaneToCompanion(i));
+                }
             }
         }
     });

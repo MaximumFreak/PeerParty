@@ -17,7 +17,7 @@
 html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--text);
   font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;touch-action:none;overscroll-behavior:none;}
 #stage{position:fixed;inset:0;width:100vw;height:100vh;display:block;background:#000;}
-#mseVideo{position:fixed;width:2px;height:2px;opacity:.001;pointer-events:none;left:-10px;top:-10px;}
+#mseVideo{position:fixed;width:16px;height:16px;opacity:.01;pointer-events:none;left:0;top:0;z-index:-1;}
 
 /* Glassmorphic status pill */
 #pill{position:fixed;top:max(10px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));z-index:40;
@@ -182,7 +182,14 @@ input[type=range]{width:100%;accent-color:var(--accent);}
   <div class="tp-btn tp-bumper" data-bit="256" style="left:max(102px,calc(env(safe-area-inset-left)+84px));top:max(16px,env(safe-area-inset-top));">LB</div>
   <div class="tp-btn tp-bumper" data-bit="512" style="right:max(102px,calc(env(safe-area-inset-right)+84px));top:max(54px,calc(env(safe-area-inset-top)+44px));">RB</div>
   <div class="tp-btn tp-bumper" data-trig="rt" style="right:max(18px,env(safe-area-inset-right));top:max(54px,calc(env(safe-area-inset-top)+44px));">RT</div>
-  <!-- Meta -->
+  <!-- Meta & L3/R3 -->
+  <div class="tp-btn tp-meta" data-bit="64" style="left:max(146px,calc(env(safe-area-inset-left)+146px));bottom:max(22px,env(safe-area-inset-bottom));top:auto;">L3</div>
+  <div class="tp-btn tp-meta" data-bit="128" style="right:max(146px,calc(env(safe-area-inset-right)+146px));bottom:max(22px,env(safe-area-inset-bottom));top:auto;">R3</div>
+  <!-- D-Pad -->
+  <div class="tp-btn" data-bit="1" style="width:40px;height:40px;font-size:13px;left:max(60px,calc(env(safe-area-inset-left)+60px));top:max(72px,calc(env(safe-area-inset-top)+62px));">▲</div>
+  <div class="tp-btn" data-bit="2" style="width:40px;height:40px;font-size:13px;left:max(60px,calc(env(safe-area-inset-left)+60px));top:max(148px,calc(env(safe-area-inset-top)+138px));">▼</div>
+  <div class="tp-btn" data-bit="4" style="width:40px;height:40px;font-size:13px;left:max(22px,calc(env(safe-area-inset-left)+22px));top:max(110px,calc(env(safe-area-inset-top)+100px));">◀</div>
+  <div class="tp-btn" data-bit="8" style="width:40px;height:40px;font-size:13px;left:max(98px,calc(env(safe-area-inset-left)+98px));top:max(110px,calc(env(safe-area-inset-top)+100px));">▶</div>
   <div class="tp-btn tp-meta" data-bit="32" style="left:calc(50% - 66px);">VIEW</div>
   <div class="tp-btn tp-meta" data-bit="16" style="left:calc(50% + 8px);">MENU</div>
 </div>

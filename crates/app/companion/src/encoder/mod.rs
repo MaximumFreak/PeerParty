@@ -44,18 +44,16 @@ pub enum HwCodec {
     Hevc,
 }
 
-/// Returns whether a hardware H.264 or HEVC encoder is available on this machine.
+/// Returns the name of an active hardware video encoder supported by this build, if any.
 pub fn probe_hardware_encoder_name() -> Option<&'static str> {
     #[cfg(windows)]
     {
         mf_win::probe_available_name()
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(not(windows))]
     {
-        vaapi_linux::probe_available_name()
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
+        // Linux VA-API probing (`vaapi_linux::probe_available_name`) is available for diagnostics,
+        // while active non-Windows streaming currently uses the universal Adaptive Tiles encoder.
         None
     }
 }

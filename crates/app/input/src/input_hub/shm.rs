@@ -106,6 +106,8 @@ pub struct InputBlock {
     /// shared mouse), so `publish()` updates only cursor/metadata without overwriting
     /// fresher lock-free motion totals.
     pub(super) direct_mouse: bool,
+    /// Last observed `CursorChannel::rumble_seq` from the copy's hook.
+    pub(super) last_rumble_seq: u32,
 }
 
 /// The size mapped: 32 KiB (`INPUT_SHM_SIZE`), holding the core header, cursor channel,
@@ -236,6 +238,7 @@ impl InputBlock {
             last: None,
             last_pad: None,
             direct_mouse: false,
+            last_rumble_seq: 0,
         };
         b.header().init_mode(initial);
         Some(b)
@@ -284,6 +287,7 @@ impl InputBlock {
             last: None,
             last_pad: None,
             direct_mouse: false,
+            last_rumble_seq: 0,
         };
         b.header().init_mode(initial);
         Some(b)
@@ -313,6 +317,13 @@ impl InputBlock {
     /// Returns the most recently published `InputSnapshot`, if any.
     pub fn last_snapshot(&self) -> Option<InputSnapshot> {
         self.last
+    }
+
+    /// Polls for a newer virtual-pad rumble update written by the copy's `XInputSetState` hook.
+    pub fn poll_virtual_rumble(&mut self) -> Option<(u16, u16)> {
+        self.mapping
+            .cursor_channel()?
+            .read_virtual_rumble(&mut self.last_rumble_seq)
     }
 
     /// Marks whether `peerparty-rawinput` (`DirectRouting`) currently owns lock-free

@@ -23,11 +23,14 @@ pub(super) struct SessionEncoder {
     #[cfg(windows)]
     mf_codec: HwCodec,
     #[cfg(windows)]
+    allow_h264_fallback: bool,
+    #[cfg(windows)]
     want_hw: bool,
     #[cfg(windows)]
     fmp4: Option<Fmp4Muxer>,
     #[cfg(windows)]
     fps: u32,
+    codec_changed: bool,
 }
 
 impl SessionEncoder {
@@ -43,30 +46,67 @@ impl SessionEncoder {
 
         #[cfg(windows)]
         {
-            let (want_hw, mf_codec, codec, fmp4) =
-                if hello.webcodecs_hevc && probe_hardware_encoder_name().is_some() {
+            let (_, init_kbps, _) = preset.bitrate_bounds_kbps();
+            let ew = (w & !1).max(320);
+            let eh = (h & !1).max(240);
+            let hw_avail = probe_hardware_encoder_name().is_some();
+            let (mut want_hw, mut mf_codec, mut codec, mut fmp4) =
+                if hello.webcodecs_hevc && hw_avail {
                     (true, HwCodec::Hevc, ActiveCodec::HevcWebCodecs, None)
-                } else if hello.webcodecs_h264 && probe_hardware_encoder_name().is_some() {
+                } else if hello.webcodecs_h264 && hw_avail {
                     (true, HwCodec::H264, ActiveCodec::H264WebCodecs, None)
-                } else if hello.mse_h264 && probe_hardware_encoder_name().is_some() {
+                } else if hello.mse_h264 && hw_avail {
                     (
                         true,
                         HwCodec::H264,
                         ActiveCodec::H264Mse,
-                        Some(Fmp4Muxer::new(w as u16, h as u16, fps)),
+                        Some(Fmp4Muxer::new(ew as u16, eh as u16, fps)),
                     )
                 } else {
                     (false, HwCodec::H264, ActiveCodec::DeltaTiles, None)
                 };
+            let allow_h264_fallback = hello.webcodecs_h264 || hello.mse_h264;
+            let mut mf = None;
+            let mut mf_dims = (0, 0);
+            if want_hw {
+                mf = crate::encoder::mf_win::MfHardwareEncoder::new(
+                    mf_codec, ew, eh, fps, init_kbps,
+                );
+                if mf.is_none() && mf_codec == HwCodec::Hevc && allow_h264_fallback {
+                    mf_codec = HwCodec::H264;
+                    if hello.webcodecs_h264 {
+                        codec = ActiveCodec::H264WebCodecs;
+                    } else {
+                        codec = ActiveCodec::H264Mse;
+                        fmp4 = Some(Fmp4Muxer::new(ew as u16, eh as u16, fps));
+                    }
+                    mf = crate::encoder::mf_win::MfHardwareEncoder::new(
+                        HwCodec::H264,
+                        ew,
+                        eh,
+                        fps,
+                        init_kbps,
+                    );
+                }
+                if mf.is_some() {
+                    mf_dims = (ew, eh);
+                } else {
+                    want_hw = false;
+                    codec = ActiveCodec::DeltaTiles;
+                    fmp4 = None;
+                }
+            }
             Self {
                 codec,
                 tiles,
-                mf: None,
-                mf_dims: (0, 0),
+                mf,
+                mf_dims,
                 mf_codec,
+                allow_h264_fallback,
                 want_hw,
                 fmp4,
                 fps,
+                codec_changed: false,
             }
         }
         #[cfg(not(windows))]
@@ -75,12 +115,17 @@ impl SessionEncoder {
             Self {
                 codec: ActiveCodec::DeltaTiles,
                 tiles,
+                codec_changed: false,
             }
         }
     }
 
     pub(super) fn active_codec(&self) -> ActiveCodec {
         self.codec
+    }
+
+    pub(super) fn take_codec_changed(&mut self) -> bool {
+        std::mem::take(&mut self.codec_changed)
     }
 
     pub(super) fn backend_name(&self) -> &'static str {
@@ -91,18 +136,20 @@ impl SessionEncoder {
         "Adaptive Tiles"
     }
 
-    #[expect(clippy::too_many_arguments, reason = "session frame encode parameters")]
     pub(super) fn encode(
         &mut self,
-        pixels: &[u8],
-        stride: usize,
-        w: u32,
-        h: u32,
-        is_bgra: bool,
+        frame: &crate::capture::CapturedFrameRef<'_>,
         bitrate_kbps: u32,
         tile_quality: u8,
         force_keyframe: bool,
     ) -> Vec<(u8, u8, Vec<u8>)> {
+        let (pixels, stride, w, h, is_bgra) = (
+            frame.pixels,
+            frame.stride,
+            frame.width,
+            frame.height,
+            frame.is_bgra,
+        );
         #[cfg(windows)]
         if self.want_hw {
             let ew = (w & !1).max(320);
@@ -115,9 +162,14 @@ impl SessionEncoder {
                     self.fps,
                     bitrate_kbps,
                 );
-                if self.mf.is_none() && self.mf_codec == HwCodec::Hevc {
+                if self.mf.is_none() && self.mf_codec == HwCodec::Hevc && self.allow_h264_fallback {
                     self.mf_codec = HwCodec::H264;
-                    self.codec = ActiveCodec::H264WebCodecs;
+                    self.codec = if self.fmp4.is_some() {
+                        ActiveCodec::H264Mse
+                    } else {
+                        ActiveCodec::H264WebCodecs
+                    };
+                    self.codec_changed = true;
                     self.mf = crate::encoder::mf_win::MfHardwareEncoder::new(
                         HwCodec::H264,
                         ew,
@@ -135,6 +187,7 @@ impl SessionEncoder {
                     self.want_hw = false;
                     self.codec = ActiveCodec::DeltaTiles;
                     self.fmp4 = None;
+                    self.codec_changed = true;
                 }
             }
             if let Some(mf) = self.mf.as_mut() {
@@ -169,6 +222,7 @@ impl SessionEncoder {
                         self.want_hw = false;
                         self.codec = ActiveCodec::DeltaTiles;
                         self.fmp4 = None;
+                        self.codec_changed = true;
                         self.tiles.reset_history();
                     }
                 }

@@ -6,6 +6,7 @@
 mod direct;
 #[cfg(any(unix, test))]
 pub mod linux_raw;
+mod overlay;
 mod raw;
 mod routing;
 mod session;
@@ -23,6 +24,8 @@ pub(super) fn session_raw_active() -> bool {
     session::is_active()
 }
 
+pub use overlay::RemoteInputOverlay;
+use overlay::{apply_pad_held, merge_overlay_kbm, merge_overlay_pad, pane_hwnd_for};
 #[cfg(test)]
 pub use routing::route_profile;
 pub use routing::{
@@ -36,9 +39,11 @@ pub use shm::InputMapping;
 
 use std::collections::HashMap;
 
+#[cfg(test)]
+use peerparty_protocol::input_shm::INPUT_FLAG_PAD_HELD;
 use peerparty_protocol::input_shm::{
-    INPUT_FLAG_CLAIM_PRESS, INPUT_FLAG_PAD_HELD, INPUT_FLAG_PAD_STANDBY, InputMode, InputSnapshot,
-    PaneProjection, VirtualKeyboard, VirtualMouse, VirtualPad, VirtualWheel,
+    INPUT_FLAG_CLAIM_PRESS, INPUT_FLAG_PAD_STANDBY, InputMode, InputSnapshot, PaneProjection,
+    VirtualKeyboard, VirtualMouse, VirtualPad, VirtualWheel,
 };
 use peerparty_protocol::session::{ANY_KEYBOARD, InputAssignment};
 
@@ -98,6 +103,8 @@ pub struct InputHub {
     scratch_pinned_mice: Vec<u64>,
     scratch_pinned_bounds: Vec<u64>,
     scratch_unpinned_mice: Vec<u64>,
+    /// Optional remote input overlay merged atomically before publishing SHM snapshots.
+    remote_overlay: Option<RemoteInputOverlay>,
 }
 
 impl Default for InputHub {
@@ -144,7 +151,14 @@ impl InputHub {
             scratch_pinned_mice: Vec::new(),
             scratch_pinned_bounds: Vec::new(),
             scratch_unpinned_mice: Vec::new(),
+            remote_overlay: None,
         }
+    }
+
+    /// Sets or clears the optional remote input overlay (e.g. Companion Screen) merged
+    /// atomically into the target instance's `InputSnapshot` before SHM publish.
+    pub fn set_remote_overlay(&mut self, overlay: Option<RemoteInputOverlay>) {
+        self.remote_overlay = overlay;
     }
 
     /// Builds the initial `InputSnapshot` for split-screen slot `slot` (including
@@ -469,6 +483,11 @@ impl InputHub {
                     }
                 }
             }
+            if let Some(ov) = self.remote_overlay
+                && ov.instance == idx
+            {
+                merge_overlay_kbm(&mut s, &ov);
+            }
             block.publish(&s);
         }
     }
@@ -544,6 +563,11 @@ impl InputHub {
             s = s.with_pads(&pads[..pad_count]);
             s.pad_claim_mask = claim_mask;
             s.wheel = wheel;
+            if let Some(ov) = self.remote_overlay
+                && ov.instance == idx
+            {
+                merge_overlay_pad(&mut s, &ov);
+            }
             block.publish(&s);
         }
     }
@@ -733,6 +757,13 @@ impl InputHub {
                 {
                     snapshot.flags |= INPUT_FLAG_PAD_STANDBY;
                 }
+                if let Some(ov) = self.remote_overlay
+                    && ov.instance == idx
+                    && snapshot.mode == InputMode::Virtual
+                {
+                    merge_overlay_pad(&mut snapshot, &ov);
+                    merge_overlay_kbm(&mut snapshot, &ov);
+                }
                 if is_held(idx) {
                     apply_pad_held(&mut snapshot);
                 }
@@ -892,41 +923,6 @@ impl InputHub {
             }
         }
     }
-}
-
-/// Resolves pane `idx`'s compositor HWND from `pane_hwnds`, falling back to `fallback`
-/// when `pane_hwnds` is empty, shorter than `idx + 1`, or holds `0`.
-fn pane_hwnd_for(pane_hwnds: &[u64], idx: usize, fallback: u64) -> u64 {
-    pane_hwnds
-        .get(idx)
-        .copied()
-        .filter(|&h| h != 0)
-        .unwrap_or(fallback)
-}
-
-/// Holds all controller ports at rest after an overlay close or seat swap while keeping
-/// `connected`, `xinput_slot`, `hid_key`, and `wgi_id` intact for seat tracking.
-fn apply_pad_held(snapshot: &mut InputSnapshot) {
-    if snapshot.mode != InputMode::Virtual {
-        return;
-    }
-    snapshot.flags |= INPUT_FLAG_PAD_HELD;
-    snapshot.flags &= !INPUT_FLAG_CLAIM_PRESS;
-    snapshot.pad_claim_mask = 0;
-    let zero = |p: &mut VirtualPad| {
-        p.buttons = 0;
-        p.left_trigger = 0;
-        p.right_trigger = 0;
-        p.thumb_lx = 0;
-        p.thumb_ly = 0;
-        p.thumb_rx = 0;
-        p.thumb_ry = 0;
-    };
-    zero(&mut snapshot.pad);
-    for p in &mut snapshot.pads {
-        zero(p);
-    }
-    snapshot.wheel = VirtualWheel::default();
 }
 
 #[cfg(any(windows, unix))]

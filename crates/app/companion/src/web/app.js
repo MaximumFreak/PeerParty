@@ -46,11 +46,38 @@
   let videoDecoder = null;
   let decoderCodec = '';
   let waitingForKey = true;
+  const decodeEnqueuedAt = new Map();
 
   // MSE low-latency fMP4 state
   let mediaSource = null;
   let sourceBuffer = null;
+  let lastMseMediaTime = -1;
   const mseQueue = [];
+
+  // Probe actual display refresh rate (60 / 90 / 120 / 144 Hz) over 8 rAF intervals
+  let detectedHz = 60;
+  function probeRefreshHz() {
+    return new Promise((resolve) => {
+      const times = [];
+      const step = (ts) => {
+        times.push(ts);
+        if (times.length >= 9) {
+          const diffs = [];
+          for (let i = 1; i < times.length; i++) diffs.push(times[i] - times[i - 1]);
+          diffs.sort((a, b) => a - b);
+          const med = diffs[Math.floor(diffs.length / 2)] || 16.67;
+          const raw = Math.round(1000 / Math.max(4, med));
+          const snapped = raw >= 132 ? 144 : raw >= 105 ? 120 : raw >= 80 ? 90 : 60;
+          resolve(snapped);
+        } else {
+          requestAnimationFrame(step);
+        }
+      };
+      requestAnimationFrame(step);
+      setTimeout(() => resolve(60), 350);
+    });
+  }
+  detectedHz = await probeRefreshHz();
 
   // Glass-to-glass telemetry history for VR frame-time graph
   const history = [];
@@ -80,7 +107,7 @@
       } catch (_) {}
       try {
         const hevc = await VideoDecoder.isConfigSupported({
-          codec: 'hvc1.1.6.L120.90', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true,
+          codec: 'hev1.1.6.L120.90', hardwareAcceleration: 'prefer-hardware', optimizeForLatency: true,
         });
         caps.webcodecs_hevc = !!hevc.supported;
       } catch (_) {}
@@ -122,21 +149,27 @@
     sendBinary(b);
   }
 
-  const input = new CompanionInput(stage, sendBinary, () => [virtualW, virtualH]);
+  const input = new CompanionInput(stage, sendBinary, () => [virtualW, virtualH], () => fitMode);
 
   function ensureWebCodecs(codecStr) {
     if (videoDecoder && decoderCodec === codecStr && videoDecoder.state === 'configured') return;
     if (videoDecoder) { try { videoDecoder.close(); } catch (_) {} }
+    decodeEnqueuedAt.clear();
     decoderCodec = codecStr;
     waitingForKey = true;
     videoDecoder = new VideoDecoder({
       output: (frame) => {
-        const t0 = performance.now();
+        const tOut = performance.now();
+        const enq = decodeEnqueuedAt.get(frame.timestamp);
+        if (enq !== undefined) {
+          decUs = Math.max(0, (tOut - enq) * 1000);
+          decodeEnqueuedAt.delete(frame.timestamp);
+        }
         virtualW = frame.displayWidth || frame.codedWidth || virtualW;
         virtualH = frame.displayHeight || frame.codedHeight || virtualH;
         renderer.draw(frame, virtualW, virtualH, sharpness, fitMode);
         frame.close();
-        renUs = (performance.now() - t0) * 1000;
+        renUs = (performance.now() - tOut) * 1000;
         noteRenderedFrame();
       },
       error: () => {
@@ -155,6 +188,7 @@
     if (!mediaSource || isInit) {
       if (mediaSource) { try { URL.revokeObjectURL(mseVideo.src); } catch (_) {} }
       mseQueue.length = 0;
+      lastMseMediaTime = -1;
       mediaSource = new MediaSource();
       mseVideo.src = URL.createObjectURL(mediaSource);
       mediaSource.addEventListener('sourceopen', () => {
@@ -172,13 +206,20 @@
   }
 
   function flushMse() {
-    if (!sourceBuffer || sourceBuffer.updating || mseQueue.length === 0) return;
+    if (!sourceBuffer || sourceBuffer.updating) return;
     try {
-      sourceBuffer.appendBuffer(mseQueue.shift());
+      // Evict old buffered ranges so long sessions never hit QuotaExceededError.
       if (mseVideo.buffered.length > 0) {
+        const start = mseVideo.buffered.start(0);
         const end = mseVideo.buffered.end(mseVideo.buffered.length - 1);
+        if (end - start > 2.5 && mseVideo.currentTime > start + 1.0) {
+          sourceBuffer.remove(start, Math.max(start, end - 1.0));
+          return;
+        }
         if (end - mseVideo.currentTime > 0.06) mseVideo.currentTime = Math.max(0, end - 0.015);
       }
+      if (mseQueue.length === 0) return;
+      sourceBuffer.appendBuffer(mseQueue.shift());
     } catch (_) {
       mseQueue.length = 0;
       sendPli();
@@ -342,23 +383,28 @@
       } else if (tag === 0x04) {
         feedMse(payload, (flags & 2) !== 0);
       } else if (tag === 0x01 || tag === 0x02) {
-        const codecStr = tag === 0x02 ? 'hvc1.1.6.L120.90' : 'avc1.4d002a';
+        // Annex-B HEVC requires `hev1.*` (in-band VPS/SPS/PPS); `hvc1.*` requires out-of-band hvcC.
+        const codecStr = tag === 0x02 ? 'hev1.1.6.L120.90' : 'avc1.4d002a';
         ensureWebCodecs(codecStr);
         if (waitingForKey && !isKey) { sendPli(); return; }
         if (videoDecoder.decodeQueueSize > 1 && !isKey) {
           droppedInWindow++;
+          waitingForKey = true;
+          sendPli();
           return;
         }
         waitingForKey = false;
-        const tDec = performance.now();
+        const tsUs = seq * Math.round(1_000_000 / Math.max(30, detectedHz));
+        if (decodeEnqueuedAt.size > 32) decodeEnqueuedAt.clear();
+        decodeEnqueuedAt.set(tsUs, performance.now());
         try {
           videoDecoder.decode(new EncodedVideoChunk({
             type: isKey ? 'key' : 'delta',
-            timestamp: seq * 16667,
+            timestamp: tsUs,
             data: payload,
           }));
-          decUs = (performance.now() - tDec) * 1000;
         } catch (_) {
+          decodeEnqueuedAt.delete(tsUs);
           waitingForKey = true;
           sendPli();
         }
@@ -388,7 +434,7 @@
         width: Math.round(window.innerWidth * dpr),
         height: Math.round(window.innerHeight * dpr),
         dpr,
-        refresh_hz: 60,
+        refresh_hz: detectedHz,
         webcodecs_h264: caps.webcodecs_h264,
         webcodecs_hevc: caps.webcodecs_hevc,
         mse_h264: caps.mse_h264,
@@ -436,6 +482,9 @@
       try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
     }
   }
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && connected) requestWakeLock();
+  });
 
   // MSE render pump + gamepad poll loop
   function frameLoop(now) {
@@ -443,11 +492,13 @@
     if (mediaSource && mseVideo.readyState >= 2 && !mseVideo.paused) {
       const vw = mseVideo.videoWidth || virtualW;
       const vh = mseVideo.videoHeight || virtualH;
-      if (vw > 0 && vh > 0) {
+      if (vw > 0 && vh > 0 && mseVideo.currentTime !== lastMseMediaTime) {
+        lastMseMediaTime = mseVideo.currentTime;
         const t0 = performance.now();
         virtualW = vw; virtualH = vh;
         renderer.draw(mseVideo, vw, vh, sharpness, fitMode);
         renUs = (performance.now() - t0) * 1000;
+        noteRenderedFrame();
       }
     }
     requestAnimationFrame(frameLoop);
@@ -489,7 +540,7 @@
       sendJson(0x17, {
         width: Math.round(window.innerWidth * dpr),
         height: Math.round(window.innerHeight * dpr),
-        refresh_hz: 60,
+        refresh_hz: detectedHz,
         quality: qualityPreset,
       });
     }, 220);
@@ -527,7 +578,7 @@
       sendJson(0x17, {
         width: Math.round(window.innerWidth * dpr),
         height: Math.round(window.innerHeight * dpr),
-        refresh_hz: 60,
+        refresh_hz: detectedHz,
         quality: qualityPreset,
       });
     }

@@ -2,12 +2,15 @@
 //! assigned to the Companion virtual display.
 //!
 //! - On Windows, opens the copy's shared `ID3D11Texture2D` surfaces and GPU fences on a
-//!   dedicated D3D11 device (never touching Monitor 0's compositor thread), waits on the
-//!   content fence, copies into a reusable staging texture, signals the release fence, and
-//!   returns a tightly packed BGRA8/RGBA8 frame (also supports `PixelFrames` directly).
-//! - On Unix/Linux/SteamOS, reads directly from `PixelFrames` (with HDR->SDR tone mapping
-//!   through `peerparty_gfx::tonemap::to_bgra`) and signals `RingHeader::stop_reading` /
-//!   pace cleanly so the game copy never stalls.
+//!   dedicated D3D11 device matching the surface's adapter LUID (never touching Monitor 0's
+//!   compositor thread), waits on the content fence, copies into a reusable staging texture,
+//!   signals the monotonic release fence initialized from `GetCompletedValue()`, and yields
+//!   a borrowed BGRA8/RGBA8 slice (zero per-frame 8 MB allocation/clone).
+//! - On Unix/Linux/SteamOS, reads directly from `PixelFrames` OR linear `DmabufReceiver`
+//!   DMA-BUF fds (negotiating `DRM_FORMAT_MOD_LINEAR` when needed, syncing via
+//!   `DMA_BUF_IOCTL_SYNC` + sync fd `poll`, and tone-mapping HDR->SDR via `tonemap::to_bgra`).
+//! - Implements `Drop` cleanup (`release_active_ring`) so disconnecting a Companion client
+//!   always clears `FLAG_COMPOSITOR_LIVE`, calls `stop_reading()`, and signals pace.
 
 use std::sync::Arc;
 
@@ -28,15 +31,18 @@ pub struct CompanionSource {
     /// Unix CPU shared-memory pixel frames.
     #[cfg(unix)]
     pub pixels: Option<Arc<PixelFrames>>,
+    /// Unix zero-copy Vulkan DMA-BUF receiver (Proton DXVK/VKD3D / native Vulkan games).
+    #[cfg(unix)]
+    pub dmabuf: Option<Arc<peerparty_gfx::dmabuf::DmabufReceiver>>,
     /// True when the companion output is the sole owner of this pane (not mirrored on Monitor 0),
     /// so it should consume `take()` and signal the release fence + pace event.
     pub owns_pane: bool,
 }
 
-/// Captured BGRA8/RGBA8 frame ready for hardware H.264/HEVC or dirty-tile JPEG encoding.
-pub struct CapturedFrame {
+/// Borrowed BGRA8/RGBA8 frame backed by [`FrameTap`]'s reusable scratch buffer (zero clone).
+pub struct CapturedFrameRef<'a> {
     /// Tightly packed 4-bpp pixels (`width * height * 4`).
-    pub pixels: Vec<u8>,
+    pub pixels: &'a [u8],
     /// Row stride in bytes (`width * 4`).
     pub stride: usize,
     /// Width in pixels.
@@ -52,13 +58,27 @@ pub struct FrameTap {
     last_seq: u32,
     last_generation: u32,
     scratch: Vec<u8>,
+    active_ring: Option<Arc<RingBlock>>,
+    active_owns: bool,
     #[cfg(windows)]
     d3d: Option<win_d3d::D3dCapture>,
+    #[cfg(unix)]
+    active_dmabuf: Option<(Arc<peerparty_gfx::dmabuf::DmabufReceiver>, u64)>,
+    #[cfg(unix)]
+    dmabuf_rejected_epoch: u64,
+    #[cfg(unix)]
+    dmabuf_row_scratch: Vec<u8>,
 }
 
 impl Default for FrameTap {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+impl Drop for FrameTap {
+    fn drop(&mut self) {
+        self.release_active_ring();
     }
 }
 
@@ -69,8 +89,34 @@ impl FrameTap {
             last_seq: 0,
             last_generation: 0,
             scratch: Vec::new(),
+            active_ring: None,
+            active_owns: false,
             #[cfg(windows)]
             d3d: None,
+            #[cfg(unix)]
+            active_dmabuf: None,
+            #[cfg(unix)]
+            dmabuf_rejected_epoch: 0,
+            #[cfg(unix)]
+            dmabuf_row_scratch: Vec::new(),
+        }
+    }
+
+    /// Releases `FLAG_COMPOSITOR_LIVE`, clears any latched ring read, wakes the game's
+    /// pace event, and drops any Linux DMA-BUF import reference.
+    pub fn release_active_ring(&mut self) {
+        if let Some(ring) = self.active_ring.take()
+            && self.active_owns
+        {
+            let hdr = ring.header();
+            hdr.set_flag(FLAG_COMPOSITOR_LIVE, false);
+            hdr.stop_reading();
+            ring.signal_pace();
+        }
+        self.active_owns = false;
+        #[cfg(unix)]
+        if let Some((dmabuf, peer_id)) = self.active_dmabuf.take() {
+            dmabuf.release_import(peer_id);
         }
     }
 
@@ -82,16 +128,32 @@ impl FrameTap {
         if let Some(d) = self.d3d.as_mut() {
             d.drop_surface();
         }
+        #[cfg(unix)]
+        {
+            self.dmabuf_rejected_epoch = 0;
+        }
     }
 
-    /// Attempts to grab a newer frame from `source`. Returns `None` if no new frame has been
-    /// published since the previous capture.
-    pub fn grab(&mut self, source: &CompanionSource) -> Option<CapturedFrame> {
+    /// Attempts to grab a newer frame from `source` into the internal scratch buffer without
+    /// cloning the 4-bpp framebuffer. Returns `None` if no newer frame is ready.
+    pub fn grab_ref(&mut self, source: &CompanionSource) -> Option<CapturedFrameRef<'_>> {
         let ring = source.ring.as_ref()?;
         let hdr = ring.header();
         if source.owns_pane {
+            let switched = self
+                .active_ring
+                .as_ref()
+                .is_none_or(|prev| !Arc::ptr_eq(prev, ring))
+                || !self.active_owns;
+            if switched {
+                self.release_active_ring();
+                self.active_ring = Some(Arc::clone(ring));
+                self.active_owns = true;
+            }
             hdr.set_flag(FLAG_COMPOSITOR_LIVE, true);
             hdr.set_flag(FLAG_HIDDEN, false);
+        } else if self.active_owns {
+            self.release_active_ring();
         }
 
         #[cfg(windows)]
@@ -113,13 +175,24 @@ impl FrameTap {
                 hdr.peek_published(surf.generation)?
             };
             if pub_frame.seq == self.last_seq {
+                if source.owns_pane {
+                    hdr.stop_reading();
+                }
                 return None;
             }
             self.last_seq = pub_frame.seq;
-            if self.d3d.is_none() {
-                self.d3d = win_d3d::D3dCapture::new();
+
+            let target_luid = peerparty_gfx::gpu::shared_surface_luid(surf);
+            if self.d3d.as_ref().is_none_or(|d| d.luid != target_luid) {
+                self.d3d = win_d3d::D3dCapture::new_for_luid(target_luid);
             }
-            let d3d = self.d3d.as_mut()?;
+            let Some(d3d) = self.d3d.as_mut() else {
+                if source.owns_pane {
+                    hdr.stop_reading();
+                    ring.signal_pace();
+                }
+                return None;
+            };
             let res = d3d.capture_slot(
                 surf,
                 pub_frame.slot,
@@ -130,12 +203,15 @@ impl FrameTap {
             if source.owns_pane {
                 if let Some((_, _, _, rel_val)) = res {
                     hdr.release(surf.generation, pub_frame.slot, rel_val);
+                    hdr.presented();
+                } else {
+                    hdr.stop_reading();
                 }
-                hdr.presented();
                 ring.signal_pace();
             }
-            res.map(|(w, h, is_bgra, _)| CapturedFrame {
-                pixels: self.scratch.clone(),
+            let (w, h, is_bgra, _) = res?;
+            Some(CapturedFrameRef {
+                pixels: &self.scratch,
                 stride: w as usize * 4,
                 width: w,
                 height: h,
@@ -145,6 +221,11 @@ impl FrameTap {
 
         #[cfg(unix)]
         {
+            if let Some(dmabuf) = source.dmabuf.as_ref()
+                && dmabuf.surface().is_some()
+            {
+                return self.grab_dmabuf(ring, dmabuf, source.owns_pane);
+            }
             let pf = source.pixels.as_ref()?;
             if pf.generation != self.last_generation {
                 self.last_generation = pf.generation;
@@ -165,7 +246,7 @@ impl FrameTap {
         ring: &RingBlock,
         pf: &PixelFrames,
         owns_pane: bool,
-    ) -> Option<CapturedFrame> {
+    ) -> Option<CapturedFrameRef<'_>> {
         let hdr = ring.header();
         let pub_frame = if owns_pane {
             hdr.take(pf.generation)?
@@ -173,12 +254,19 @@ impl FrameTap {
             hdr.peek_published(pf.generation)?
         };
         if pub_frame.seq == self.last_seq {
+            if owns_pane {
+                hdr.stop_reading();
+            }
             return None;
         }
         self.last_seq = pub_frame.seq;
         let w = pf.width as usize;
         let h = pf.height as usize;
         if w == 0 || h == 0 || !tonemap::supported(pf.format) {
+            if owns_pane {
+                hdr.stop_reading();
+                ring.signal_pace();
+            }
             return None;
         }
         let needed = w * h * 4;
@@ -199,13 +287,175 @@ impl FrameTap {
             hdr.presented();
             ring.signal_pace();
         }
-        Some(CapturedFrame {
-            pixels: self.scratch.clone(),
+        Some(CapturedFrameRef {
+            pixels: &self.scratch,
             stride: w * 4,
             width: pf.width,
             height: pf.height,
             is_bgra: true,
         })
+    }
+
+    #[cfg(unix)]
+    fn grab_dmabuf(
+        &mut self,
+        ring: &RingBlock,
+        dmabuf: &Arc<peerparty_gfx::dmabuf::DmabufReceiver>,
+        owns_pane: bool,
+    ) -> Option<CapturedFrameRef<'_>> {
+        use std::os::fd::AsRawFd;
+
+        let set = dmabuf.surface()?;
+        let s = &set.surface;
+        let w = s.width as usize;
+        let h = s.height as usize;
+        if w == 0 || h == 0 || !tonemap::supported(s.dxgi_format) {
+            return None;
+        }
+        // Only linear DMA-BUF buffers (`DRM_FORMAT_MOD_LINEAR == 0`) can be CPU-mapped
+        // cleanly. If tiled and we own the pane, ask the Vulkan capture layer for linear.
+        if s.drm_modifier != 0 {
+            if owns_pane && self.dmabuf_rejected_epoch != set.surface_epoch {
+                self.dmabuf_rejected_epoch = set.surface_epoch;
+                dmabuf.send_surface_reject_for_peer(set.peer_id, s.generation, true);
+            }
+            return None;
+        }
+
+        // Maintain ref-counted `FLAG_DMABUF_ACTIVE` while actively capturing this peer.
+        let need_import = self
+            .active_dmabuf
+            .as_ref()
+            .is_none_or(|(prev, pid)| !Arc::ptr_eq(prev, dmabuf) || *pid != set.peer_id);
+        if need_import {
+            if let Some((prev, pid)) = self.active_dmabuf.take() {
+                prev.release_import(pid);
+            }
+            if owns_pane {
+                dmabuf.acquire_import(set.peer_id);
+                self.active_dmabuf = Some((Arc::clone(dmabuf), set.peer_id));
+            }
+        }
+
+        let (frame, sync_fd) = dmabuf.take_frame_for_epoch(set.surface_epoch)?;
+        if let Some(sfd) = sync_fd {
+            let mut pfd = libc::pollfd {
+                fd: sfd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `pfd` points to a single valid `pollfd` struct.
+            let _ = unsafe { libc::poll(&mut pfd, 1, 8) };
+        }
+
+        let slot = usize::from(frame.slot);
+        let Some(fd) = set.fds.get(slot) else {
+            dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
+            return None;
+        };
+        let plane = s.planes[0];
+        let stride = plane.stride as usize;
+        let offset = plane.offset as usize;
+        let map_len = offset.checked_add(stride.checked_mul(h)?)?;
+        if map_len == 0 || stride < w * 4 {
+            dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
+            return None;
+        }
+
+        let raw_fd = fd.as_raw_fd();
+        #[cfg(target_os = "linux")]
+        dmabuf_sync(raw_fd, true);
+
+        // SAFETY: `raw_fd` is a valid owned DMA-BUF fd; `map_len` bytes are read-only mapped
+        // and unmapped before returning.
+        let mapped = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                map_len,
+                libc::PROT_READ,
+                libc::MAP_SHARED,
+                raw_fd,
+                0,
+            )
+        };
+        if mapped == libc::MAP_FAILED {
+            #[cfg(target_os = "linux")]
+            dmabuf_sync(raw_fd, false);
+            dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
+            return None;
+        }
+
+        let needed = w * h * 4;
+        if self.scratch.len() != needed {
+            self.scratch.resize(needed, 0);
+        }
+        // SAFETY: `mapped` succeeded for `map_len` bytes and `offset + stride * h <= map_len`.
+        let src =
+            unsafe { std::slice::from_raw_parts(mapped.cast::<u8>().add(offset), stride * h) };
+        tonemap::to_bgra(
+            s.dxgi_format,
+            s.color_space,
+            src,
+            stride,
+            w,
+            h,
+            &mut self.scratch,
+        );
+        // SAFETY: `mapped` was returned by `mmap` with length `map_len`.
+        unsafe { libc::munmap(mapped, map_len) };
+        #[cfg(target_os = "linux")]
+        dmabuf_sync(raw_fd, false);
+
+        if s.y_flip && h > 1 {
+            let row_bytes = w * 4;
+            if self.dmabuf_row_scratch.len() != row_bytes {
+                self.dmabuf_row_scratch.resize(row_bytes, 0);
+            }
+            for y in 0..(h / 2) {
+                let top = y * row_bytes;
+                let bot = (h - 1 - y) * row_bytes;
+                self.dmabuf_row_scratch
+                    .copy_from_slice(&self.scratch[top..top + row_bytes]);
+                self.scratch.copy_within(bot..bot + row_bytes, top);
+                self.scratch[bot..bot + row_bytes].copy_from_slice(&self.dmabuf_row_scratch);
+            }
+        }
+
+        dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
+        if owns_pane {
+            ring.header().presented();
+            ring.signal_pace();
+        }
+        Some(CapturedFrameRef {
+            pixels: &self.scratch,
+            stride: w * 4,
+            width: s.width,
+            height: s.height,
+            is_bgra: true,
+        })
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn dmabuf_sync(fd: std::os::fd::RawFd, start: bool) {
+    #[repr(C)]
+    struct DmaBufSync {
+        flags: u64,
+    }
+    // _IOW('b', 0, struct dma_buf_sync) = 0x40086200 on Linux x86_64/aarch64.
+    const DMA_BUF_IOCTL_SYNC: libc::c_ulong = 0x4008_6200;
+    const DMA_BUF_SYNC_READ: u64 = 1 << 0;
+    const DMA_BUF_SYNC_END: u64 = 1 << 2;
+    let mut arg = DmaBufSync {
+        flags: if start {
+            DMA_BUF_SYNC_READ
+        } else {
+            DMA_BUF_SYNC_READ | DMA_BUF_SYNC_END
+        },
+    };
+    // SAFETY: `fd` is a valid DMA-BUF descriptor and `arg` matches Linux `struct dma_buf_sync`.
+    unsafe {
+        let _ = libc::ioctl(fd, DMA_BUF_IOCTL_SYNC as _, &mut arg);
     }
 }
 
@@ -218,7 +468,8 @@ mod win_d3d {
         ID3D11Device, ID3D11Device1, ID3D11Device5, ID3D11Device5Ext, ID3D11DeviceContext,
         ID3D11DeviceContext4, ID3D11Fence, ID3D11Texture2D, Texture2dDesc,
     };
-    use peerparty_gfx::gpu::{SharedSurface, system_proc_pub};
+    use peerparty_base::com::dxgi::{IDXGIFactory4, Luid};
+    use peerparty_gfx::gpu::{SharedSurface, dxgi_factory_pub, system_proc_pub};
     use peerparty_protocol::frame_ring::SLOTS;
 
     struct OpenedSurface {
@@ -234,6 +485,7 @@ mod win_d3d {
     }
 
     pub(super) struct D3dCapture {
+        pub(super) luid: Option<Luid>,
         dev: ComPtr<ID3D11Device>,
         dev1: ComPtr<ID3D11Device1>,
         dev5: ComPtr<ID3D11Device5>,
@@ -247,7 +499,7 @@ mod win_d3d {
     unsafe impl Send for D3dCapture {}
 
     impl D3dCapture {
-        pub(super) fn new() -> Option<Self> {
+        pub(super) fn new_for_luid(luid: Option<Luid>) -> Option<Self> {
             type CreateFn = unsafe extern "system" fn(
                 usize,
                 u32,
@@ -263,13 +515,24 @@ mod win_d3d {
             let sym = system_proc_pub("d3d11.dll", c"D3D11CreateDevice")?;
             // SAFETY: `D3D11CreateDevice` from System32 matches `CreateFn`.
             let create: CreateFn = unsafe { std::mem::transmute::<usize, CreateFn>(sym) };
+
+            let adapter = luid.and_then(|id| {
+                let f = dxgi_factory_pub()?;
+                let f4 = f.query::<IDXGIFactory4>()?;
+                f4.enum_adapter_by_luid(id)
+            });
+            let (adapter_raw, driver_type) = match adapter.as_ref() {
+                Some(a) => (a.as_raw(), 0u32), // D3D_DRIVER_TYPE_UNKNOWN when adapter != NULL
+                None => (0usize, 1u32),        // D3D_DRIVER_TYPE_HARDWARE
+            };
+
             let (mut dev_raw, mut ctx_raw, mut fl) = (0usize, 0usize, 0u32);
-            // DriverType::Hardware = 1, Flags = BGRA_SUPPORT (0x20), SDK_VERSION = 7.
-            // SAFETY: Out-pointers refer to initialized stack locals.
+            // Flags = BGRA_SUPPORT (0x20), SDK_VERSION = 7.
+            // SAFETY: `adapter_raw` is valid (or null with driver_type=1) and out-ptrs are stack locals.
             let hr = unsafe {
                 create(
-                    0,
-                    1,
+                    adapter_raw,
+                    driver_type,
                     0,
                     0x20,
                     ptr::null(),
@@ -291,6 +554,7 @@ mod win_d3d {
             let dev5 = dev.query::<ID3D11Device5>()?;
             let ctx4 = ctx.query::<ID3D11DeviceContext4>()?;
             Some(Self {
+                luid,
                 dev,
                 dev1,
                 dev5,
@@ -327,6 +591,12 @@ mod win_d3d {
                 }
                 let content = self.dev5.open_shared_fence(c_h).ok()?;
                 let release = self.dev5.open_shared_fence(r_h).ok()?;
+                // Seed monotonic release counter from the fence's current completed value so
+                // moving a pane off Monitor 0 never signals a stale/lower value.
+                let completed = release.completed_value();
+                if completed != u64::MAX {
+                    self.release_val = self.release_val.max(completed);
+                }
                 let (w, h) = surf.size;
                 if w == 0 || h == 0 {
                     return None;
@@ -389,6 +659,10 @@ mod win_d3d {
                 );
             }
             let rel_val = if signal_release {
+                let completed = o.release.completed_value();
+                if completed != u64::MAX {
+                    self.release_val = self.release_val.max(completed);
+                }
                 self.release_val = self.release_val.wrapping_add(1);
                 self.ctx4.signal(&o.release, self.release_val);
                 self.release_val
@@ -417,18 +691,12 @@ mod win_d3d {
                 row_pitch: 0,
                 depth_pitch: 0,
             };
-            // SAFETY: Vtable slot 14 of `ID3D11DeviceContext` is `Map`, slot 15 is `Unmap`.
+            // D3D11_MAP_READ = 1
+            // SAFETY: Slot 14 of `ID3D11DeviceContext` is `Map`.
             let hr = unsafe {
                 let vtbl = *(self.ctx.as_raw() as *const *const usize);
                 let map_fn: MapFn = std::mem::transmute::<usize, MapFn>(*vtbl.add(14));
-                map_fn(
-                    self.ctx.as_raw(),
-                    o.staging.as_raw(),
-                    0,
-                    1, // D3D11_MAP_READ
-                    0,
-                    &mut mapped,
-                )
+                map_fn(self.ctx.as_raw(), o.staging.as_raw(), 0, 1, 0, &mut mapped)
             };
             if hr < 0 || mapped.data.is_null() {
                 return None;
@@ -436,26 +704,31 @@ mod win_d3d {
             let w = o.width as usize;
             let h = o.height as usize;
             let pitch = mapped.row_pitch as usize;
-            let out_len = w * h * 4;
-            if dst.len() != out_len {
-                dst.resize(out_len, 0);
+            let needed = w * h * 4;
+            if dst.len() != needed {
+                dst.resize(needed, 0);
             }
-            let src_len = pitch.saturating_mul(h);
-            // SAFETY: `mapped.data` is valid for `pitch * h` bytes until `Unmap`.
-            let src = unsafe { std::slice::from_raw_parts(mapped.data, src_len) };
-            let ok = if peerparty_gfx::tonemap::supported(o.format) {
+            let is_bgra = if peerparty_gfx::tonemap::supported(o.format) {
+                // SAFETY: `mapped.data` is valid for `pitch * h` bytes while mapped.
+                let src = unsafe { std::slice::from_raw_parts(mapped.data, pitch * h) };
                 peerparty_gfx::tonemap::to_bgra(o.format, o.color_space, src, pitch, w, h, dst);
                 true
             } else {
-                false
+                for y in 0..h {
+                    // SAFETY: `y * pitch + w * 4` lies within the mapped staging texture.
+                    let row =
+                        unsafe { std::slice::from_raw_parts(mapped.data.add(y * pitch), w * 4) };
+                    dst[y * w * 4..(y + 1) * w * 4].copy_from_slice(row);
+                }
+                matches!(o.format, 87 | 91)
             };
-            // SAFETY: Balances the successful `Map` call above.
+            // SAFETY: Slot 15 of `ID3D11DeviceContext` is `Unmap`.
             unsafe {
                 let vtbl = *(self.ctx.as_raw() as *const *const usize);
                 let unmap_fn: UnmapFn = std::mem::transmute::<usize, UnmapFn>(*vtbl.add(15));
                 unmap_fn(self.ctx.as_raw(), o.staging.as_raw(), 0);
             }
-            ok.then_some((o.width, o.height, true, rel_val))
+            Some((o.width, o.height, is_bgra, rel_val))
         }
     }
 }

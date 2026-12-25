@@ -91,10 +91,10 @@ fn enumerate_interface_ipv4s() -> Vec<Ipv4Addr> {
 
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     let mut size: u32 = 16 * 1024;
-    let mut buf: Vec<u8> = vec![0u8; size as usize];
+    // Back with `Vec<u64>` so the buffer is 8-byte aligned for `IP_ADAPTER_ADDRESSES_LH` on x64.
+    let mut buf: Vec<u64> = vec![0u64; (size as usize).div_ceil(8)];
     for _ in 0..3 {
-        // SAFETY: `buf` is allocated with `size` bytes and properly aligned for reading
-        // `IP_ADAPTER_ADDRESSES_LH` via `read_unaligned`/pointer traversal.
+        // SAFETY: `buf` is 8-byte aligned and holds at least `size` bytes.
         let rc = unsafe {
             GetAdaptersAddresses(
                 u32::from(AF_INET),
@@ -108,7 +108,7 @@ fn enumerate_interface_ipv4s() -> Vec<Ipv4Addr> {
             break;
         }
         if rc == ERROR_BUFFER_OVERFLOW && size > 0 && size <= 4 * 1024 * 1024 {
-            buf.resize(size as usize, 0);
+            buf.resize((size as usize).div_ceil(8), 0);
             continue;
         }
         return Vec::new();
