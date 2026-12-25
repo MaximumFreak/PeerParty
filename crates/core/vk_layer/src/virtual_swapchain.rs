@@ -206,6 +206,7 @@ impl VirtualSwapchain {
     /// # Safety
     /// `device` must be live, `funcs` must match `device`, `mem_props` must come from
     /// `device`'s physical device, and any non-null pointers inside `orig` must be valid.
+    #[expect(clippy::too_many_arguments, reason = "swapchain init")]
     pub(crate) unsafe fn new(
         device: vk::VkDevice,
         funcs: &CaptureFuncs,

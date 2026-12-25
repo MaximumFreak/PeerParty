@@ -102,6 +102,10 @@ pub(super) fn show_deferred_created_window(hwnd: isize) {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors Win32 CreateWindowEx geometry/style parameters plus forwarding closure"
+)]
 fn create_window_ex_impl<C: Copy + PartialEq + From<u8>>(
     ex_style: u32,
     class_name: *const C,

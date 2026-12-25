@@ -13,6 +13,10 @@ use peerparty_sys::firewall;
 
 impl App {
     /// Runs post-run log analysis off the UI thread after a game session finishes.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "post-run log analysis parameters"
+    )]
     pub(in crate::desktop) fn analyze_run_end(
         &mut self,
         key: String,

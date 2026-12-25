@@ -21,6 +21,7 @@ use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT_HI, GOOD, TEXT, TEXT2, TEXT3, WARN};
 
+#[expect(clippy::too_many_arguments, reason = "egui input stage cards column")]
 pub(super) fn draw_instance_cards_column(
     ui: &mut egui::Ui,
     cards_w: f32,
@@ -119,6 +120,7 @@ pub(super) fn draw_instance_cards_column(
 /// Renders one color-coded Player Instance Card (independent KB slot, independent Mouse
 /// slot, stacked 0..=8 controller ports, Watch Only / Reset toggles, and drop target).
 /// Returns `true` if `profiles` was modified.
+#[expect(clippy::too_many_arguments, reason = "egui player instance card")]
 fn draw_instance_card(
     ui: &mut egui::Ui,
     idx: usize,

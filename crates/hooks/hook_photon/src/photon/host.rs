@@ -162,7 +162,9 @@ impl Drop for Host {
     }
 }
 
-fn bind_udp_sockets(opt: &Options) -> io::Result<(Vec<Option<UdpSocket>>, [[u16; 3]; 2])> {
+type BoundUdpSockets = (Vec<Option<UdpSocket>>, [[u16; 3]; 2]);
+
+fn bind_udp_sockets(opt: &Options) -> io::Result<BoundUdpSockets> {
     let mut sockets: Vec<Option<UdpSocket>> = Vec::new();
     let mut ports = [[0u16; 3]; 2];
     for i in 0..6 {

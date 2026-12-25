@@ -18,6 +18,10 @@ use crate::log;
 use crate::video::capture::{self, Kind};
 
 /// An image of `w x h` in `format` on the memory of the Direct3D 11 texture `handle`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "thin wrapper forwarding Vulkan image import parameters to import_image"
+)]
 pub(super) fn import(
     fx: &Funcs,
     more: &More,
@@ -48,6 +52,10 @@ pub(super) fn import(
 /// Imports a shared Direct3D 11 texture NT `handle` into `dev` as a `VkImage` with the
 /// requested `flags`, `format`, `usage`, `sharing` mode, concurrent `queue_families`, and
 /// optional `view_formats` (`VkImageFormatListCreateInfo`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors VkImageCreateInfo and external memory import parameters"
+)]
 pub(in crate::video) fn import_image(
     fx: &Funcs,
     more: &More,

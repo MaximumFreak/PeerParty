@@ -262,6 +262,10 @@ fn handle_sparkline_scrub(ui: &egui::Ui, resp: &Response, scrub_id: egui::Id, n:
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "sparkline hover tooltip painter receives precomputed chart geometry and sample values"
+)]
 fn paint_sparkline_tooltip(
     ui: &egui::Ui,
     resp: &Response,

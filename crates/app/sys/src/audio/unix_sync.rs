@@ -239,6 +239,7 @@ fn match_stream_slot(
     None
 }
 
+#[expect(clippy::too_many_arguments, reason = "Unix sink-input slot routing")]
 fn apply_slot_stream(
     lock: &Mutex<SharedState>,
     si: &SinkInput,

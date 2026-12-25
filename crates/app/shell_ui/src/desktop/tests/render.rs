@@ -52,7 +52,8 @@ fn window_renders() {
     let mut tex = Textures::default();
     let mut frame = eframe::Frame::_new_kittest();
     let mut t = 0.0;
-    let scenes: [(&str, Box<dyn Fn(&mut App)>); 17] = [
+    type SceneEntry = (&'static str, Box<dyn Fn(&mut App)>);
+    let scenes: [SceneEntry; 17] = [
         ("library", Box::new(|a: &mut App| a.lib.selected = None)),
         (
             "game",

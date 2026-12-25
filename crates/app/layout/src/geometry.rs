@@ -141,6 +141,7 @@ pub(super) fn select_pane_dir(
 /// on `pane`'s monitor when `pane` borders one on that axis (keeping zero gaps between
 /// tiled panes without disturbing other monitors), else adjusts `pane`'s own width/height
 /// directly (for PiP / free-form panes).
+#[expect(clippy::too_many_arguments, reason = "controller pane resize step")]
 pub(super) fn resize_pane_step(
     slots: &mut [PaneSlot],
     pane: usize,

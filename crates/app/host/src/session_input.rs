@@ -39,6 +39,7 @@ impl InputController {
             .seats(me, focus, instances, has_compositor, &mut self.hub)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "direct input routing sync")]
     pub(super) fn sync_direct_routing(
         &mut self,
         front: bool,
@@ -137,6 +138,10 @@ impl InputRoutingState {
     /// Layout Studio owns the cursor (`WH_MOUSE_LL` anchors the system cursor while the
     /// overlay draws its own), while the game hid its cursor (`ShowCursor`), or while the
     /// mouse sits idle with controllers active (or KBM off).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "session pointer confinement update"
+    )]
     pub(super) fn update_pointer(
         &mut self,
         front: bool,
@@ -518,6 +523,7 @@ impl InputRoutingState {
     /// Pushes updated pinned KB/M targets and the active shared-mouse target to the
     /// dedicated high-priority Raw Input thread whenever assignments, focus, target HWNDs,
     /// client sizes, or pause state change.
+    #[expect(clippy::too_many_arguments, reason = "raw input thread routing sync")]
     pub(super) fn sync_direct_routing(
         &mut self,
         front: bool,

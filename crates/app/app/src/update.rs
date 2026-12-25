@@ -371,11 +371,13 @@ fn latest(channel: Channel) -> Result<Option<Release>, UpdateError> {
     Ok(Some(r))
 }
 
+type ParsedRelease = (Release, Option<(String, Option<u64>)>);
+
 /// Picks the highest non-draft SemVer release (including prereleases, excluding `nightly`)
 /// from GitHub's `/releases` list.
-fn pick_beta(v: &serde_json::Value) -> Option<(Release, Option<(String, Option<u64>)>)> {
+fn pick_beta(v: &serde_json::Value) -> Option<ParsedRelease> {
     let arr = v.as_array()?;
-    let mut best: Option<(Release, Option<(String, Option<u64>)>)> = None;
+    let mut best: Option<ParsedRelease> = None;
     for item in arr {
         if item["draft"].as_bool().unwrap_or(false) {
             continue;
@@ -482,10 +484,7 @@ fn nightly_is_newer(
 
 /// The release in GitHub's answer, and when GitHub has no digest for the asset, the
 /// address of a checksum file published beside it and the asset's size.
-fn parse(
-    v: &serde_json::Value,
-    is_nightly: bool,
-) -> Option<(Release, Option<(String, Option<u64>)>)> {
+fn parse(v: &serde_json::Value, is_nightly: bool) -> Option<ParsedRelease> {
     let raw_tag = v["tag_name"].as_str()?;
     let commit = if is_nightly { extract_commit(v) } else { None };
     let version = if is_nightly {

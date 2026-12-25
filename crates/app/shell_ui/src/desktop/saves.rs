@@ -33,10 +33,12 @@ pub enum Op {
 /// The card's state: a stale-while-revalidate view of the players' saves (`seen` stays
 /// populated while `loading` walks their folders off the UI thread so opening the panel
 /// never stalls), plus the transfer's choice.
+type LoadingSaves = (String, std::sync::mpsc::Receiver<(Vec<PlayerSaves>, bool)>);
+
 #[derive(Default)]
 pub struct SavesView {
     seen: Option<(String, Instant, Vec<PlayerSaves>, bool)>,
-    loading: Option<(String, std::sync::mpsc::Receiver<(Vec<PlayerSaves>, bool)>)>,
+    loading: Option<LoadingSaves>,
     /// Whether a later player has saves, by game: refreshed off the UI thread so checking
     /// all player save folders never blocks panel frames.
     later: Option<(String, Instant, bool)>,

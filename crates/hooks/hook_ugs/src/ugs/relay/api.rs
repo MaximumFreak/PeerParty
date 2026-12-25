@@ -5,12 +5,11 @@ pub(crate) struct Running {
     server: Mutex<Server>,
 }
 
+type AnswerMap = Mutex<HashMap<u64, (peerparty_core::PeerId, Answer)>>;
+
 pub(crate) struct RelayState {
     server: OnceLock<Option<&'static Running>>,
-    answers: (
-        Mutex<HashMap<u64, (peerparty_core::PeerId, Answer)>>,
-        peerparty_core::sync::Condvar,
-    ),
+    answers: (AnswerMap, peerparty_core::sync::Condvar),
     allocs: Mutex<HashMap<String, Alloc>>,
 }
 

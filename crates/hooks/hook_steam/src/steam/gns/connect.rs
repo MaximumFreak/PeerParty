@@ -66,6 +66,10 @@ pub(in crate::steam) fn is_local_ip(ip: std::net::Ipv4Addr) -> bool {
 /// Connects a client and a listen socket in the same process (listen-server host joining
 /// itself) using paired local queues, following the normal Connecting -> AcceptConnection
 /// -> Connected -> CloseConnection lifecycle.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "loopback GNS connection setup takes paired client and listen-socket metadata"
+)]
 pub(in crate::steam) fn connect_loopback(
     s: &mut State,
     socket: String,

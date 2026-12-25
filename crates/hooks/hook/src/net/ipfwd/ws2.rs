@@ -119,6 +119,10 @@ pub(super) fn resolve_udp_own_in_detour(s: usize, to: *const u8) -> bool {
 ///
 /// # Safety
 /// `s` must be a valid Winsock socket handle; `to` (when non-null with `len >= 16`) must be readable for `len.min(28)` bytes; `UdpSendKind::Wsa` pointers must be valid for the duration of the call.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared Winsock UDP send detour helper"
+)]
 pub(super) unsafe fn dispatch_udp_send(
     s: usize,
     to: *const u8,
@@ -352,6 +356,10 @@ pub(super) unsafe fn plan_connect_with(
 ///
 /// # Safety
 /// `s` must be a valid Winsock socket handle and `name` (when non-null) must be readable for `len.min(28)` bytes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Winsock connect diagnostic logger"
+)]
 unsafe fn log_connect_diag(
     api: &str,
     s: usize,

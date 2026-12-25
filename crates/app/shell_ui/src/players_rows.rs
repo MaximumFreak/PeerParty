@@ -10,12 +10,11 @@ use super::{
 };
 use peerparty_layout::PLAYER_COLORS;
 use peerparty_rt::t;
-use peerparty_ui_kit::icons::Icon;
-use peerparty_ui_kit::shell_chrome;
 use peerparty_ui_kit::theme::{
     self, ACCENT, ACCENT_HI, BG, CARD, CARD_HI, GOOD, R_MD, SURFACE, TEXT, TEXT2, TEXT3, WARN,
 };
 use peerparty_ui_kit::widgets;
+use peerparty_ui_kit::{icons::Icon, shell_chrome};
 
 struct LocalRowCtx<'a> {
     view: &'a ShellSessionView,
@@ -32,6 +31,7 @@ struct LocalRowCtx<'a> {
     internet_ip: Option<String>,
 }
 
+#[expect(clippy::too_many_arguments, reason = "egui player row renderers")]
 impl ShellUi {
     pub(super) fn draw_local_player_row(
         &mut self,

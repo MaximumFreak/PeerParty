@@ -68,6 +68,10 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "software pixel blender takes explicit buffer, dimensions, coords, and RGBA"
+)]
 fn blend_xrgb(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, r: u8, g: u8, b: u8, a: f32) {
     if x < 0 || y < 0 || x as usize >= w || y as usize >= h || a <= 0.0 {
         return;
@@ -87,6 +91,10 @@ fn blend_xrgb(buf: &mut [u8], w: usize, h: usize, x: i32, y: i32, r: u8, g: u8, 
     buf[off + 3] = 0xff;
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "bitmap text helper takes explicit buffer, dimensions, layout, and RGB color"
+)]
 fn draw_centered_text(
     buf: &mut [u8],
     w: usize,

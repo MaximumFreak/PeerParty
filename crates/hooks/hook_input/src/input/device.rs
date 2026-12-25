@@ -298,15 +298,18 @@ impl WinexinputHandles {
     }
 }
 
+type RawDeviceCache = Mutex<Vec<(isize, Option<Hid>, Option<Option<u8>>)>>;
+type DevicePathCache = Mutex<Vec<(Vec<u16>, Option<Hid>, Option<bool>)>>;
+
 /// Consolidated process-global state for HID/Raw Input device identification, standby
 /// carrier anchoring, opened-handle tracking, and the lock-free KB/M handle cache.
 struct DeviceState {
     hid_fns: OnceLock<Option<HidFns>>,
     thread_desc_fns: OnceLock<Option<ThreadDescFns>>,
     /// Devices already asked, by Raw Input device handle: `(hDevice, Hid, xinput_ig_index)`.
-    raw: Mutex<Vec<(isize, Option<Hid>, Option<Option<u8>>)>>,
+    raw: RawDeviceCache,
     /// Paths already judged, with what they are and whether the last open was refused.
-    paths: Mutex<Vec<(Vec<u16>, Option<Hid>, Option<bool>)>>,
+    paths: DevicePathCache,
     /// Single cloaked `&IG_` XInput HID device exposed while unseated with
     /// `INPUT_FLAG_PAD_STANDBY` or seated with a pure-virtual SHM pad.
     standby_anchor: Mutex<Option<Hid>>,

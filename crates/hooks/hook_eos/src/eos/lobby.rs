@@ -53,6 +53,8 @@ struct ModObj {
     member_remove: Vec<String>,
 }
 
+type PendingDelivery = (String, bool, Vec<(usize, usize)>);
+
 #[derive(Default)]
 struct Handles {
     details: HashMap<usize, Box<Lobby>>,
@@ -66,7 +68,7 @@ struct Handles {
     /// them and prevent a stale timer from firing SUCCESS or draining a newer join's
     /// held events.
     next_delivery: u64,
-    delivering: HashMap<u64, (String, bool, Vec<(usize, usize)>)>,
+    delivering: HashMap<u64, PendingDelivery>,
     /// Lobby id -> its notifications (updates, member changes) held back while its join
     /// is in flight or its answer waits out JOIN_LATENCY: a game hears of the lobby
     /// only once its join has been answered, as from Epic.

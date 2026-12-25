@@ -347,6 +347,7 @@ impl SwapchainCapture {
     /// # Safety
     /// `device` must be live, `funcs` must match `device`, and `mem_props` must come from
     /// `device`'s physical device.
+    #[expect(clippy::too_many_arguments, reason = "Vulkan capture init")]
     pub(crate) unsafe fn new(
         device: vk::VkDevice,
         funcs: &CaptureFuncs,
@@ -594,6 +595,7 @@ impl SwapchainCapture {
     /// `device` must be live, `funcs` must match `device`, `target.0` must be a valid swapchain
     /// image on `device`, and `present_info.p_wait_semaphores` must remain valid if
     /// `wait_semaphore_count > 0`.
+    #[expect(clippy::too_many_arguments, reason = "Vulkan present capture")]
     pub(crate) unsafe fn on_present(
         &mut self,
         device: vk::VkDevice,

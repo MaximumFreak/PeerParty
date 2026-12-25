@@ -69,6 +69,10 @@ pub(crate) fn check_gl_skip_swap(val: Option<&str>) -> bool {
 /// the game spin uncapped), matching dimensions since the last real swap (forcing a real
 /// swap on the first frame and on resize so DRI3/Wayland reallocates the backbuffer), and
 /// fewer than `KEEPALIVE_SWAP_INTERVAL - 1` consecutive skipped swaps.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure decision predicate keeping all frame-skip inputs explicit at call site"
+)]
 pub(crate) fn should_skip_real_swap(
     skip_enabled: bool,
     captured_this_frame: bool,

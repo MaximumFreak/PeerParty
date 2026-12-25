@@ -185,6 +185,7 @@ impl PerfMonitor {
         push_history(&mut self.sys_cpu_history, self.sys_cpu_pct);
     }
 
+    #[expect(clippy::too_many_arguments, reason = "per-copy performance sampler")]
     fn sample_copy(
         &mut self,
         i: usize,
@@ -268,6 +269,10 @@ impl PerfMonitor {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "per-copy rate calculation helper"
+    )]
     fn compute_rates(
         &self,
         i: usize,
@@ -310,6 +315,7 @@ impl PerfMonitor {
         (fps, cpu_pct, short_dt)
     }
 
+    #[expect(clippy::too_many_arguments, reason = "per-copy history update helper")]
     fn update_copy_history(
         &mut self,
         i: usize,

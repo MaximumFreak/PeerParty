@@ -107,7 +107,9 @@ pub unsafe fn pbuffer_set_bytes(ptr: *mut u8, offset: u32, src: *const u8, size:
 
 pub const WSAEINVAL: i32 = 10022;
 
-static XNET_ADDRS: LazyLock<traced::Mutex<HashMap<u32, ([u8; 36], [u8; 8])>>> =
+type XnetAddrMap = HashMap<u32, ([u8; 36], [u8; 8])>;
+
+static XNET_ADDRS: LazyLock<traced::Mutex<XnetAddrMap>> =
     LazyLock::new(|| traced::Mutex::new("gfwl.state.xnet_addrs", Default::default()));
 static XNET_QOS: LazyLock<traced::Mutex<HashMap<usize, Vec<u8>>>> =
     LazyLock::new(|| traced::Mutex::new("gfwl.state.xnet_qos", Default::default()));

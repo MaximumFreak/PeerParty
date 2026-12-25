@@ -15,6 +15,7 @@ impl OverlayController {
     /// Opening hotkeys and buttons while the game is in front, for each overlay that's
     /// closed: the keyboard's hotkeys open the focused copy's, a controller's Home or
     /// chord the overlay of the copy it plays.
+    #[expect(clippy::too_many_arguments, reason = "overlay open-trigger collector")]
     pub(in super::super) fn collect_open_triggers(
         &mut self,
         focus: usize,
@@ -133,6 +134,7 @@ impl OverlayController {
 
     /// Opens pane `i`'s overlay state after verifying geometry, returning `true` if
     /// capture state must be refreshed by the host.
+    #[expect(clippy::too_many_arguments, reason = "overlay pane opener")]
     pub(in super::super) fn show_pane(
         &mut self,
         i: usize,

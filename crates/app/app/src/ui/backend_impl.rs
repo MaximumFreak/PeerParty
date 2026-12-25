@@ -819,21 +819,21 @@ impl AppBackend for AppBackendImpl {
         Blocklist::open(Blocklist::default_path()).len()
     }
 
-    fn blocklist_clear(&self) -> Result<Vec<(String, String)>, ()> {
+    fn blocklist_clear(&self) -> Result<Vec<(String, String)>, BackendError> {
         use peerparty_core::inet::public::Blocklist;
         Blocklist::open(Blocklist::default_path())
             .clear()
-            .map_err(|_| ())
+            .map_err(|e| BackendError::Failed(e.to_string()))
     }
 
     fn blocklist_add_many(
         &self,
         entries: &[(String, String)],
-    ) -> Result<Vec<(String, String)>, ()> {
+    ) -> Result<Vec<(String, String)>, BackendError> {
         use peerparty_core::inet::public::Blocklist;
         Blocklist::open(Blocklist::default_path())
             .add_many(entries)
-            .map_err(|_| ())
+            .map_err(|e| BackendError::Failed(e.to_string()))
     }
 
     fn loose_game(&self, exe: &Path, source: GameSource) -> GameEntry {

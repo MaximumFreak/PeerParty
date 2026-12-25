@@ -106,6 +106,10 @@ impl Default for InputHub {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public hot-path publish API keeping per-frame inputs explicit"
+)]
 impl InputHub {
     /// Fires a subtle UI haptic pulse on the active controller when supported.
     pub fn rumble(&mut self, haptic: pad::Haptic) {

@@ -35,6 +35,10 @@ pub struct InjectError(pub String);
 /// - If `tree` is `Some`, its job handle must be open and valid.
 /// - On `Ok`, the caller owns the returned `PROCESS_INFORMATION` handles and any
 ///   returned loaded-event `HANDLE`, and must close them when done.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Windows CreateProcessW injection helper"
+)]
 pub(super) unsafe fn start_injected(
     exe: &Path,
     cmdline: &OsStr,

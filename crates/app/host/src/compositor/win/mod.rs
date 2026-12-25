@@ -284,6 +284,8 @@ struct Shown {
     style: (u32, u32),
 }
 
+type PaneSurfaceEntry = (Option<Arc<RingBlock>>, Option<Arc<SharedSurface>>, bool);
+
 /// Win32 compositor output window owning pane containment, DWM thumbnails, and GPU presentation.
 pub struct HostWindow {
     /// Native Win32 handle for this compositor output window.
@@ -306,7 +308,7 @@ pub struct HostWindow {
     /// Per copy: `SharedSurface::duplicate` failed so DWM fallback is allowed.
     surface_failed: Vec<bool>,
     /// Per copy: its ring block and textures, once its hook reported them.
-    surfaces: Vec<(Option<Arc<RingBlock>>, Option<Arc<SharedSurface>>, bool)>,
+    surfaces: Vec<PaneSurfaceEntry>,
     /// Per copy: shared input mapping for GPU multi-mouse virtual cursor rendering.
     pane_inputs: Vec<Option<Arc<crate::input_hub::InputMapping>>>,
     /// Per copy: corner toast bitmap drawn inside its pane in Layer 1.

@@ -560,6 +560,7 @@ impl HostWindow {
     /// provided; None: lets it go), and updates the hardware pointer over the focused
     /// pane's drawn frames (hiding when `overlay_owns`, `game_hide`, or idle; never
     /// force-hiding just because `ClipCursor` is active). Returns whether confinement changed.
+    #[expect(clippy::too_many_arguments, reason = "compositor pointer update")]
     pub fn update_pointer(
         &mut self,
         focus: usize,

@@ -321,6 +321,10 @@ impl D3d11Egui {
 
     /// Draws one tessellated `EguiLayer` into the currently bound D3D11 render target.
     #[cfg(test)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "low-level D3D11 egui draw helper takes explicit pipeline state COM pointers"
+    )]
     pub fn draw(
         &mut self,
         dev: usize,
@@ -356,6 +360,10 @@ impl D3d11Egui {
     /// Draws one tessellated `EguiLayer` into the currently bound D3D11 render target.
     /// When `layer_rev != 0` matches the cached revision & `target_size`, skips all CPU
     /// vertex rebuilding and GPU VB/IB uploads (zero allocations on static UI frames).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "low-level D3D11 egui draw helper takes explicit pipeline state COM pointers"
+    )]
     pub fn draw_rev(
         &mut self,
         dev: usize,

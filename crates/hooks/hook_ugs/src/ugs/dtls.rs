@@ -245,9 +245,11 @@ pub fn records(d: &[u8]) -> Vec<(u8, [u8; 2], u64, &[u8])> {
     out
 }
 
+pub type HandshakeMsg<'a> = (u8, u16, &'a [u8], &'a [u8]);
+
 /// Handshake messages in a record: (type, message_seq, body, whole message), or None
 /// if one is fragmented or cut short.
-pub fn handshake_msgs(frag: &[u8]) -> Option<Vec<(u8, u16, &[u8], &[u8])>> {
+pub fn handshake_msgs(frag: &[u8]) -> Option<Vec<HandshakeMsg<'_>>> {
     let mut out = vec![];
     let mut at = 0;
     while at < frag.len() {
@@ -476,6 +478,10 @@ impl Session {
     }
 
     /// One handshake message. Returns true when the session ended.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal DTLS handshake state-machine dispatch carries wire framing and output state"
+    )]
     fn handshake(
         &mut self,
         kind: u8,

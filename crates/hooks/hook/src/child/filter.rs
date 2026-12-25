@@ -249,6 +249,10 @@ pub(super) fn follow_verdict(image: &str, cmdline: &str) -> Result<Follow, &'sta
     )
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "child-process follow verdict inputs"
+)]
 pub(super) fn verdict(
     path: &str,
     cmdline: &str,

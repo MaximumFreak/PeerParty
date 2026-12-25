@@ -88,8 +88,10 @@ fn fallback_kbm_name(kind: KbmKind, ordinal: usize) -> String {
 /// Caches `(resolved_hid_name, badge)` by Raw Input device interface path so refreshes
 /// never re-issue synchronous `CreateFileW` / `HidD_Get*String` USB control transfers
 /// for already-probed keyboards and mice.
-fn hid_name_cache() -> &'static Mutex<HashMap<String, (Option<String>, String)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (Option<String>, String)>>> = OnceLock::new();
+type HidNameCache = Mutex<HashMap<String, (Option<String>, String)>>;
+
+fn hid_name_cache() -> &'static HidNameCache {
+    static CACHE: OnceLock<HidNameCache> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 

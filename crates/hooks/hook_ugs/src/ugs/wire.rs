@@ -39,9 +39,11 @@ pub(crate) enum Out {
     Text(String),
 }
 
+type ChannelSubs = HashMap<String, Vec<(u64, Sender<Out>)>>;
+
 pub(crate) struct WireState {
     /// Who listens on each channel: (connection id, its outbox).
-    subs: Mutex<HashMap<String, Vec<(u64, Sender<Out>)>>>,
+    subs: Mutex<ChannelSubs>,
     /// Each channel's publication offset.
     offsets: Mutex<HashMap<String, u64>>,
     next_conn: AtomicU64,

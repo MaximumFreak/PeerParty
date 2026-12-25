@@ -102,6 +102,10 @@ pub(in crate::gpu) fn sync_shared_want(
     *dirty = true;
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "render loop sync operates on split-borrowed UI layer and texture cache state"
+)]
 pub(in crate::gpu) fn sync_shared_ui(
     shared: &Shared,
     gpu: Option<&mut Renderer>,

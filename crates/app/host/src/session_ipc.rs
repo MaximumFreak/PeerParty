@@ -21,6 +21,7 @@ pub(super) struct IpcEffects {
 }
 
 /// Processes a single message from copy `i`'s hook using narrow explicit borrows.
+#[expect(clippy::too_many_arguments, reason = "hook IPC message dispatcher")]
 pub(super) fn handle_message(
     i: usize,
     msg: HookMsg,
@@ -151,6 +152,7 @@ pub(super) fn handle_message(
 
 /// Processes copy `i`'s state snapshot: updates its overlay state and queues notifications
 /// for newly-arrived invites, peers, and unreachable LAN peers.
+#[expect(clippy::too_many_arguments, reason = "hook IPC state snapshot handler")]
 fn handle_state(
     i: usize,
     state: &peerparty_protocol::Json,
@@ -328,6 +330,10 @@ fn handle_state(
 /// log says why (another window in front, a console window such as a mod loader's
 /// among them, or Game Bar over the game), so a player's "it didn't open" has an
 /// answer.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "overlay open-blocked diagnostic logger"
+)]
 pub(super) fn why_not_open(
     overlay: &mut OverlayController,
     front: bool,
