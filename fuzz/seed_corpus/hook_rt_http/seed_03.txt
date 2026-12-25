@@ -1,0 +1,5 @@
+POST /v1/auth HTTP/1.1
+Host: localhost
+Content-Type: application/x-www-form-urlencoded
+
+username=player1&ids=1&ids=2
