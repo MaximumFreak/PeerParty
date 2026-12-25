@@ -162,6 +162,8 @@ Boolean values are parsed forgivingly (`1`/`on`/`yes`/`true` vs `0`/`off`/`no`/`
 | `GITHUB_CLIENT_ID` | `PEERPARTY_GITHUB_CLIENT_ID` | Custom GitHub OAuth client ID for Device Flow log uploads. |
 | `LIBRARY` | `PEERPARTY_LIBRARY` | Alternate Steam-shaped library folder for screenshots/recordings. |
 | `SESSION_HIDDEN` | `PEERPARTY_SESSION_HIDDEN` | `1`: create split-screen window hidden (automated smoke tests). |
+| `COMPANION` | `PEERPARTY_COMPANION` | `1`/`0`: enable or disable Companion Screen virtual Display 2 streaming for split-screen sessions. |
+| `COMPANION_PORT` | `PEERPARTY_COMPANION_PORT` | Optional TCP port override for the Companion Screen HTTP/HTTPS + WebSocket server. |
 | `HOOKS` | `PEERPARTY_HOOKS` | Build-time hook mode (`x64` or `none`; unset builds x64 + x86). |
 | `HOOK64` | `PEERPARTY_HOOK64` | Build-time path to embedded 64-bit hook DLL. |
 | `HOOK32` | `PEERPARTY_HOOK32` | Build-time path to embedded 32-bit hook DLL. |

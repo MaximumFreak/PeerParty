@@ -702,6 +702,14 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
                     c.set_stage_monitor_on(host_mon, (m != host_mon).then_some(m), &host.instances);
                 }
             }
+            ShellAction::ToggleCompanion(_)
+            | ShellAction::SetCompanionHttps(_)
+            | ShellAction::SetCompanionQuality(_)
+            | ShellAction::SetCompanionInputEnabled(_)
+            | ShellAction::DisconnectCompanion
+            | ShellAction::MovePaneToCompanion(_) => {
+                session_companion::apply_shell_action(host, act);
+            }
             ShellAction::Haptic(h) => {
                 host.input.hub.rumble(h);
             }

@@ -81,6 +81,7 @@ impl SessionHost {
                 packaged,
             ),
             lifecycle: SessionLifecycle::new(title, total_count, panes_stale),
+            companion: session_companion::CompanionHostState::default(),
             scratch: TickScratch::default(),
         };
         if let Some(slot) = crate::session_handoff::take_handoff_slot() {
@@ -105,6 +106,7 @@ impl SessionHost {
             .wrapping_add(self.firewall.view_rev())
             .wrapping_add(self.input.view_rev())
             .wrapping_add(self.perf.view_rev())
+            .wrapping_add(self.companion.view_rev())
             .wrapping_add(self.instances.len() as u64);
         for inst in &self.instances {
             rev = rev.wrapping_add(inst.view_rev());

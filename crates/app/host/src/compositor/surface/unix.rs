@@ -30,6 +30,25 @@ impl CachedPane {
         self.frames = None;
     }
 
+    pub fn has_frame(&self) -> bool {
+        self.ring.is_some() && (self.frames.is_some() || self.dmabuf.is_some())
+    }
+
+    pub fn companion_source(
+        &self,
+        pane_index: usize,
+        owns_pane: bool,
+    ) -> Option<peerparty_companion::CompanionSource> {
+        let ring = self.ring.clone()?;
+        let pixels = self.frames.clone()?;
+        Some(peerparty_companion::CompanionSource {
+            pane_index,
+            ring: Some(ring),
+            pixels: Some(pixels),
+            owns_pane,
+        })
+    }
+
     pub fn set_dmabuf(
         &mut self,
         dmabuf: Option<Arc<DmabufReceiver>>,

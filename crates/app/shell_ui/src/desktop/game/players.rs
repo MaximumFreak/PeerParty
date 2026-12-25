@@ -52,11 +52,42 @@ impl DesktopState {
     }
 
     fn split_screen_section(&mut self, ui: &mut egui::Ui, key: &str, o: &mut GameOptions) {
-        let monitors = monitors(ui.ctx(), &self.backend);
+        let mut monitors = monitors(ui.ctx(), &self.backend);
+        if o.split_companion {
+            monitors.push(peerparty_rt::display::MonitorInfo {
+                bounds: peerparty_rt::display::MonitorBounds {
+                    x: 32_768,
+                    y: 0,
+                    width: 1920,
+                    height: 1080,
+                    dpi: 96,
+                },
+                name: t!("companion.title").to_string(),
+                refresh_hz: 60,
+                primary: false,
+            });
+        }
         let layout = split_layout_selector(ui, o, &monitors);
         split_layout_preview(ui, o, &monitors, layout);
         #[cfg(unix)]
         split_gamescope_note(ui, monitors.len(), &self.backend);
+        ui.add_space(4.0);
+        let mut companion_on = o.split_companion;
+        stacked(
+            ui,
+            t!("game.companion_screen"),
+            t!("game.companion_screen_sub"),
+            |ui| {
+                if widgets::switch(ui, &mut companion_on).changed() {
+                    o.split_companion = companion_on;
+                    if companion_on && o.split_layout.is_empty() {
+                        o.split_layout = "monitors".into();
+                    } else if !companion_on && o.split_layout == "monitors" && monitors.len() <= 2 {
+                        o.split_layout.clear();
+                    }
+                }
+            },
+        );
         if monitors.len() >= 2 || o.split_monitor >= 2 {
             self.split_monitor_picker(ui, o, &monitors);
         }

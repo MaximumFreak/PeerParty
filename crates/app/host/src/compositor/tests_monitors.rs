@@ -496,3 +496,101 @@ fn sync_instances_keeps_pane_owner_none_when_output_missing() {
     c.sync_instances(&mut instances);
     assert_eq!(c.pane_owner, vec![None, None]);
 }
+
+#[test]
+fn companion_monitor_attaches_updates_survives_hotplug_and_rescues_panes_on_detach() {
+    let primary = MonitorBounds {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+        dpi: 96,
+    };
+    let tv = MonitorBounds {
+        x: 1920,
+        y: 0,
+        width: 3840,
+        height: 2160,
+        dpi: 144,
+    };
+    let tablet_landscape = MonitorBounds {
+        x: 0,
+        y: 0,
+        width: 1280,
+        height: 800,
+        dpi: 96,
+    };
+    let tablet_rotated = MonitorBounds {
+        x: 0,
+        y: 0,
+        width: 1440,
+        height: 900,
+        dpi: 96,
+    };
+
+    let mut c = CompositorWindow::new_multi(LayoutPreset::Horizontal, vec![primary], 2);
+    c.seed_monitor_names(&[MonitorInfo {
+        bounds: primary,
+        name: "eDP-1".into(),
+        refresh_hz: 90,
+        primary: true,
+    }]);
+
+    // Attaching the virtual Companion monitor adds index 1 without opening an OS window.
+    let cm = c.attach_companion_monitor(tablet_landscape, 120);
+    assert_eq!(cm, 1);
+    assert_eq!(c.companion_monitor(), Some(1));
+    assert_eq!(c.monitors().len(), 2);
+    assert_eq!(c.monitor_refresh_hz(1), 120);
+    assert!(c.outputs[1].is_none());
+
+    // Place P1 on Monitor 0 and P2 on the Companion virtual display.
+    let mut s0 = PaneSlot::new(peerparty_protocol::session::NormRect::FULL);
+    s0.monitor = 0;
+    let mut s1 = PaneSlot::new(peerparty_protocol::session::NormRect::FULL);
+    s1.monitor = 1;
+    c.set_layout(LayoutPreset::Slots(vec![s0, s1]));
+    assert_eq!(c.companion_panes(), vec![1]);
+
+    // Dynamic tablet resize/rotation updates virtual monitor geometry and Hz in place.
+    assert!(c.update_companion_monitor(tablet_rotated, 60));
+    assert!(!c.update_companion_monitor(tablet_rotated, 60));
+    assert_eq!(c.monitors()[1], tablet_rotated);
+    assert_eq!(c.monitor_refresh_hz(1), 60);
+    assert!(c.take_refresh_hz_changed());
+
+    // Hotplugging a physical TV preserves the virtual Companion display at the end
+    // and remaps P2 cleanly along with it.
+    assert!(c.reconcile_monitors_info(vec![
+        MonitorInfo {
+            bounds: primary,
+            name: "eDP-1".into(),
+            refresh_hz: 90,
+            primary: true,
+        },
+        MonitorInfo {
+            bounds: tv,
+            name: "HDMI-A-1".into(),
+            refresh_hz: 60,
+            primary: false,
+        },
+    ]));
+    assert_eq!(c.monitors(), &[primary, tv, tablet_rotated]);
+    assert_eq!(c.companion_monitor(), Some(2));
+    assert_eq!(c.pane_monitor(0), 0);
+    assert_eq!(c.pane_monitor(1), 2);
+    assert_eq!(c.companion_panes(), vec![1]);
+
+    // Detaching the Companion display removes the virtual monitor and rescues P2 back
+    // onto Monitor 0 tiled side by side with P1.
+    assert!(c.detach_companion_monitor());
+    assert_eq!(c.companion_monitor(), None);
+    assert_eq!(c.monitors(), &[primary, tv]);
+    assert_eq!(c.pane_monitor(0), 0);
+    assert_eq!(c.pane_monitor(1), 0);
+    assert_ne!(
+        c.slots()[0].rect,
+        c.slots()[1].rect,
+        "rescued companion pane must re-tile cleanly on Monitor 0"
+    );
+}

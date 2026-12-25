@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#090b10">
+<link rel="manifest" href="/manifest.webmanifest">
+<title>PeerParty Companion Screen</title>
+<style>
+:root{
+  --bg:#090b10;--panel:rgba(15,19,28,.82);--border:rgba(255,255,255,.11);
+  --text:#eef2ff;--muted:#9aa4bd;--accent:#6366f1;--accent2:#34d399;--warn:#f59e0b;--danger:#ef4444;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none;}
+html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:var(--bg);color:var(--text);
+  font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;touch-action:none;overscroll-behavior:none;}
+#stage{position:fixed;inset:0;width:100vw;height:100vh;display:block;background:#000;}
+#mseVideo{position:fixed;width:2px;height:2px;opacity:.001;pointer-events:none;left:-10px;top:-10px;}
+
+/* Glassmorphic status pill */
+#pill{position:fixed;top:max(10px,env(safe-area-inset-top));right:max(12px,env(safe-area-inset-right));z-index:40;
+  display:flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;
+  background:var(--panel);border:1px solid var(--border);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);
+  font-size:12px;font-weight:600;letter-spacing:.01em;cursor:pointer;transition:opacity .3s,transform .2s;}
+#pill.quiet{opacity:.32;}
+#pill:hover,#pill.open{opacity:1;}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--warn);box-shadow:0 0 10px currentColor;}
+.dot.live{background:var(--accent2);color:var(--accent2);}
+.dot.err{background:var(--danger);color:var(--danger);}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}
+
+/* Control drawer */
+#drawer{position:fixed;top:max(52px,calc(env(safe-area-inset-top) + 44px));right:max(12px,env(safe-area-inset-right));
+  width:min(340px,calc(100vw - 24px));max-height:calc(100vh - 76px);overflow-y:auto;z-index:45;
+  padding:14px;border-radius:16px;background:rgba(13,17,26,.92);border:1px solid var(--border);
+  backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px);box-shadow:0 20px 60px rgba(0,0,0,.6);
+  display:none;flex-direction:column;gap:12px;}
+#drawer.open{display:flex;}
+.row{display:flex;align-items:center;justify-content:space-between;gap:8px;}
+.title{font-size:13px;font-weight:700;color:var(--text);}
+.sub{font-size:11px;color:var(--muted);}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;background:rgba(255,255,255,.05);padding:3px;border-radius:10px;}
+.seg button,.btn{appearance:none;border:1px solid transparent;border-radius:8px;padding:7px 9px;
+  background:rgba(255,255,255,.06);color:var(--text);font-size:12px;font-weight:600;cursor:pointer;transition:.15s;}
+.seg button{background:transparent;color:var(--muted);padding:6px 4px;}
+.seg button.active{background:var(--accent);color:#fff;}
+.btn:hover{background:rgba(255,255,255,.12);border-color:var(--border);}
+.btn.primary{background:linear-gradient(135deg,#6366f1,#4f46e5);color:#fff;}
+.btn.good{background:rgba(52,211,153,.16);border-color:rgba(52,211,153,.4);color:#6ee7b7;}
+.btn-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;}
+input[type=range]{width:100%;accent-color:var(--accent);}
+#graph{width:100%;height:56px;border-radius:8px;background:rgba(0,0,0,.4);border:1px solid rgba(255,255,255,.07);}
+.legend{display:flex;gap:10px;font-size:10.5px;color:var(--muted);flex-wrap:wrap;}
+.legend span::before{content:"";display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:4px;vertical-align:middle;}
+.l-enc::before{background:#6366f1;}.l-net::before{background:#38bdf8;}.l-dec::before{background:#34d399;}.l-ren::before{background:#f59e0b;}
+#httpsBanner{display:none;padding:9px 10px;border-radius:10px;background:rgba(99,102,241,.16);
+  border:1px solid rgba(99,102,241,.4);flex-direction:column;gap:6px;}
+
+/* Pairing / Waiting overlay */
+#overlay{position:fixed;inset:0;z-index:30;display:flex;align-items:center;justify-content:center;
+  background:radial-gradient(circle at 50% 25%,rgba(99,102,241,.18),rgba(9,11,16,.96) 65%);padding:20px;}
+#overlay.hidden{display:none;}
+.card{width:min(380px,100%);padding:24px;border-radius:20px;background:rgba(16,20,30,.92);
+  border:1px solid var(--border);box-shadow:0 24px 80px rgba(0,0,0,.6);text-align:center;display:flex;flex-direction:column;gap:14px;}
+.brand{font-size:20px;font-weight:800;letter-spacing:-.02em;background:linear-gradient(135deg,#fff,#a5b4fc);
+  -webkit-background-clip:text;color:transparent;}
+#pinInput{width:100%;padding:12px 14px;border-radius:12px;border:1px solid var(--border);background:rgba(0,0,0,.45);
+  color:#fff;font-size:22px;font-weight:700;letter-spacing:.28em;text-align:center;text-transform:uppercase;outline:none;}
+#pinInput:focus{border-color:var(--accent);}
+.caps{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;}
+.chip{font-size:11px;padding:4px 8px;border-radius:999px;background:rgba(255,255,255,.07);border:1px solid var(--border);color:var(--muted);}
+.chip.ok{color:#6ee7b7;border-color:rgba(52,211,153,.35);background:rgba(52,211,153,.1);}
+
+/* Multi-touch virtual gamepad overlay */
+#touchPad{position:fixed;inset:0;z-index:25;pointer-events:none;display:none;}
+#touchPad.visible{display:block;}
+.tp-zone,.tp-btn{pointer-events:auto;position:fixed;border:1.5px solid rgba(255,255,255,.26);
+  background:rgba(15,20,32,.36);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);color:rgba(255,255,255,.88);
+  display:flex;align-items:center;justify-content:center;font-weight:700;touch-action:none;}
+.tp-stick{width:136px;height:136px;border-radius:50%;bottom:max(22px,env(safe-area-inset-bottom));}
+#stickL{left:max(24px,env(safe-area-inset-left));}
+#stickR{right:max(142px,calc(env(safe-area-inset-right) + 128px));width:112px;height:112px;bottom:max(20px,env(safe-area-inset-bottom));}
+.tp-nub{width:54px;height:54px;border-radius:50%;background:rgba(255,255,255,.28);border:1.5px solid rgba(255,255,255,.55);pointer-events:none;transition:transform .02s linear;}
+.tp-btn{border-radius:50%;width:52px;height:52px;font-size:15px;}
+.tp-btn.pressed{background:rgba(99,102,241,.68);border-color:#c7d2fe;transform:scale(.94);}
+.tp-bumper{width:76px;height:36px;border-radius:12px;font-size:12px;}
+.tp-meta{width:58px;height:28px;border-radius:999px;font-size:11px;top:max(14px,env(safe-area-inset-top));}
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<video id="mseVideo" playsinline muted autoplay></video>
+
+<div id="pill" title="Companion Screen Controls (F9)">
+  <span class="dot" id="pillDot"></span>
+  <span class="mono" id="pillText">Connecting…</span>
+</div>
+
+<div id="drawer">
+  <div class="row">
+    <div>
+      <div class="title" id="gameTitle">PeerParty Companion Screen</div>
+      <div class="sub mono" id="pipelineInfo">Detecting GPU…</div>
+    </div>
+    <button class="btn" id="closeDrawerBtn">✕</button>
+  </div>
+
+  <div id="httpsBanner">
+    <div class="sub" style="color:#c7d2fe;">Plain HTTP mode: WebGPU, WebCodecs &amp; Gamepad API are locked by the browser.</div>
+    <button class="btn primary" id="upgradeHttpsBtn">⚡ Switch to HTTPS Ultra Mode</button>
+  </div>
+
+  <div>
+    <div class="row" style="margin-bottom:4px;">
+      <span class="sub">Glass-to-Glass Frame Pipeline</span>
+      <span class="mono" style="font-size:11.5px;color:#6ee7b7;" id="totalLatency">-- ms</span>
+    </div>
+    <canvas id="graph" width="312" height="56"></canvas>
+    <div class="legend" style="margin-top:4px;">
+      <span class="l-enc" id="legEnc">Enc --</span>
+      <span class="l-net" id="legNet">Net --</span>
+      <span class="l-dec" id="legDec">Dec --</span>
+      <span class="l-ren" id="legRen">Ren --</span>
+    </div>
+  </div>
+
+  <div>
+    <div class="row"><span class="sub">FidelityFX CAS Sharpness</span><span class="mono sub" id="casVal">55%</span></div>
+    <input type="range" id="casSlider" min="0" max="100" value="55">
+  </div>
+
+  <div>
+    <div class="sub" style="margin-bottom:4px;">Latency / Quality Preset</div>
+    <div class="seg" id="presetSeg">
+      <button data-val="ultra_low_latency">Ultra-Low</button>
+      <button data-val="balanced" class="active">Balanced</button>
+      <button data-val="crisp">Crisp</button>
+    </div>
+  </div>
+
+  <div>
+    <div class="sub" style="margin-bottom:4px;">Display Fit</div>
+    <div class="seg" id="fitSeg">
+      <button data-val="fit" class="active">Fit</button>
+      <button data-val="fill">Fill</button>
+      <button data-val="stretch">Stretch</button>
+    </div>
+  </div>
+
+  <div class="btn-grid">
+    <button class="btn" id="fsBtn">⛶ Fullscreen</button>
+    <button class="btn" id="touchBtn">🎮 Touch Pad</button>
+    <button class="btn" id="ptrLockBtn">🖱 FPS Mouse</button>
+    <button class="btn" id="pliBtn">↻ Refresh Frame</button>
+  </div>
+</div>
+
+<div id="overlay">
+  <div class="card">
+    <div class="brand">PeerParty Companion Screen</div>
+    <div class="sub" id="statusMsg">Connecting to host display…</div>
+    <div id="pinBox" style="display:none;flex-direction:column;gap:10px;">
+      <input id="pinInput" maxlength="6" placeholder="6-CHAR PIN" autocomplete="off">
+      <button class="btn primary" id="pinConnectBtn">Connect Display</button>
+    </div>
+    <div class="caps" id="capChips"></div>
+  </div>
+</div>
+
+<div id="touchPad">
+  <div class="tp-zone tp-stick" id="stickL"><div class="tp-nub" id="nubL"></div></div>
+  <div class="tp-zone tp-stick" id="stickR"><div class="tp-nub" id="nubR"></div></div>
+  <!-- Face buttons -->
+  <div class="tp-btn" data-bit="4096" style="right:max(54px,calc(env(safe-area-inset-right)+54px));bottom:max(22px,env(safe-area-inset-bottom));">A</div>
+  <div class="tp-btn" data-bit="8192" style="right:max(10px,env(safe-area-inset-right));bottom:max(66px,calc(env(safe-area-inset-bottom)+44px));">B</div>
+  <div class="tp-btn" data-bit="16384" style="right:max(98px,calc(env(safe-area-inset-right)+98px));bottom:max(66px,calc(env(safe-area-inset-bottom)+44px));">X</div>
+  <div class="tp-btn" data-bit="32768" style="right:max(54px,calc(env(safe-area-inset-right)+54px));bottom:max(110px,calc(env(safe-area-inset-bottom)+88px));">Y</div>
+  <!-- Bumpers & triggers -->
+  <div class="tp-btn tp-bumper" data-trig="lt" style="left:max(18px,env(safe-area-inset-left));top:max(16px,env(safe-area-inset-top));">LT</div>
+  <div class="tp-btn tp-bumper" data-bit="256" style="left:max(102px,calc(env(safe-area-inset-left)+84px));top:max(16px,env(safe-area-inset-top));">LB</div>
+  <div class="tp-btn tp-bumper" data-bit="512" style="right:max(102px,calc(env(safe-area-inset-right)+84px));top:max(54px,calc(env(safe-area-inset-top)+44px));">RB</div>
+  <div class="tp-btn tp-bumper" data-trig="rt" style="right:max(18px,env(safe-area-inset-right));top:max(54px,calc(env(safe-area-inset-top)+44px));">RT</div>
+  <!-- Meta -->
+  <div class="tp-btn tp-meta" data-bit="32" style="left:calc(50% - 66px);">VIEW</div>
+  <div class="tp-btn tp-meta" data-bit="16" style="left:calc(50% + 8px);">MENU</div>
+</div>
+
+<script>
+/*__SHADERS_JS__*/
+/*__GAMEPAD_JS__*/
+/*__APP_JS__*/
+</script>
+</body>
+</html>

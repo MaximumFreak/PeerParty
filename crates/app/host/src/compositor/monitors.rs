@@ -61,6 +61,10 @@ impl CompositorWindow {
         }
         let mut bounds_changed = false;
         for m in 0..n_mon {
+            // The virtual Companion Screen display never opens a native OS window.
+            if self.companion_monitor == Some(m) {
+                continue;
+            }
             if needed[m] && self.outputs[m].is_none() {
                 let out_name = self.last_enumerated_names.get(m).and_then(|n| n.as_deref());
                 let cfg = OutputOpenConfig {
@@ -186,6 +190,15 @@ impl CompositorWindow {
     ) -> bool {
         if fresh.is_empty() {
             return false;
+        }
+        // Preserve an attached virtual Companion Screen display across physical hotplugs.
+        let virtual_companion = self.companion_monitor.and_then(|cm| {
+            let b = self.monitors.get(cm).copied()?;
+            let hz = self.monitor_refresh_hz.get(cm).copied().unwrap_or(60);
+            Some((b, Some("Companion Screen".to_string()), Some(hz)))
+        });
+        if let Some(vc) = virtual_companion {
+            fresh.push(vc);
         }
         // Keep the session's anchor monitor at index 0 if it is still connected: match by
         // stable connector/device name first (disambiguating duplicate model names), then
@@ -314,6 +327,7 @@ impl CompositorWindow {
             }
         }
         let remap_mon = |m: usize| remap.get(m).copied().flatten().filter(|&nm| nm < new_len);
+        self.companion_monitor = self.companion_monitor.and_then(remap_mon);
         self.shell_host_monitor = self.shell_host_monitor.and_then(remap_mon);
         let prev_stage_host = self.stage_host_monitor;
         let prev_stage_mon = self.stage_monitor;
@@ -429,5 +443,116 @@ impl CompositorWindow {
     /// Quick Access Menu 90 Hz -> 40 Hz or Windows Display Settings refresh rate switch).
     pub fn take_refresh_hz_changed(&mut self) -> bool {
         std::mem::take(&mut self.refresh_hz_changed)
+    }
+
+    /// Attaches a virtual Companion Screen display as an extra monitor slot (no OS window
+    /// created) and returns its 0-based monitor index.
+    pub fn attach_companion_monitor(&mut self, bounds: MonitorBounds, refresh_hz: u32) -> usize {
+        if let Some(idx) = self.companion_monitor {
+            self.update_companion_monitor(bounds, refresh_hz);
+            return idx;
+        }
+        let idx = self.monitors.len();
+        self.monitors.push(bounds);
+        self.last_enumerated_monitors.push(bounds);
+        self.last_enumerated_names
+            .push(Some("Companion Screen".to_string()));
+        self.monitor_refresh_hz.push(refresh_hz.clamp(30, 240));
+        self.outputs.push(None);
+        self.platform.resize_monitors(self.monitors.len());
+        self.companion_monitor = Some(idx);
+        self.recompute();
+        idx
+    }
+
+    /// Updates the virtual Companion Screen display's dimensions and refresh rate when a
+    /// tablet, phone, or laptop connects or rotates. Returns `true` if geometry/Hz changed.
+    pub fn update_companion_monitor(&mut self, bounds: MonitorBounds, refresh_hz: u32) -> bool {
+        let Some(idx) = self.companion_monitor else {
+            return false;
+        };
+        let hz = refresh_hz.clamp(30, 240);
+        let geom_changed = self.monitors.get(idx).copied() != Some(bounds);
+        let hz_changed = self.monitor_refresh_hz.get(idx).copied() != Some(hz);
+        if !geom_changed && !hz_changed {
+            return false;
+        }
+        if let Some(m) = self.monitors.get_mut(idx) {
+            *m = bounds;
+        }
+        if let Some(m) = self.last_enumerated_monitors.get_mut(idx) {
+            *m = bounds;
+        }
+        if let Some(r) = self.monitor_refresh_hz.get_mut(idx) {
+            *r = hz;
+        }
+        if hz_changed {
+            self.refresh_hz_changed = true;
+        }
+        if geom_changed {
+            self.recompute();
+        }
+        true
+    }
+
+    /// Removes the virtual Companion Screen display and rescues any panes hosted on it
+    /// cleanly back onto Monitor 0 with automatic re-tiling.
+    pub fn detach_companion_monitor(&mut self) -> bool {
+        let Some(cm) = self.companion_monitor.take() else {
+            return false;
+        };
+        if cm < self.monitors.len() {
+            self.monitors.remove(cm);
+        }
+        if cm < self.last_enumerated_monitors.len() {
+            self.last_enumerated_monitors.remove(cm);
+        }
+        if cm < self.last_enumerated_names.len() {
+            self.last_enumerated_names.remove(cm);
+        }
+        if cm < self.monitor_refresh_hz.len() {
+            self.monitor_refresh_hz.remove(cm);
+        }
+        if cm < self.outputs.len() {
+            self.outputs.remove(cm);
+        }
+        let new_len = self.monitors.len().max(1);
+        self.platform.truncate_monitors(new_len);
+        if self.stage_monitor == Some(cm) {
+            self.stage_monitor = None;
+            self.stage_host_monitor = None;
+        }
+        if let LayoutPreset::Slots(ref mut slots) = self.layout {
+            let mut rescued = false;
+            for s in slots.iter_mut() {
+                let m = usize::from(s.monitor);
+                if m == cm {
+                    s.monitor = 0;
+                    rescued = true;
+                } else if m > cm {
+                    s.monitor = (m - 1) as u8;
+                }
+            }
+            if rescued {
+                let on_zero: Vec<usize> = slots
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| (s.monitor == 0).then_some(i))
+                    .collect();
+                let preset = match on_zero.len() {
+                    0 | 1 => LayoutPreset::Single,
+                    2 => LayoutPreset::Horizontal,
+                    _ => LayoutPreset::Grid2x2,
+                };
+                let tiled = preset.to_slots_for(on_zero.len(), 1);
+                for (idx, tile) in on_zero.into_iter().zip(tiled) {
+                    slots[idx].rect = tile.rect;
+                    slots[idx].z = tile.z;
+                }
+            }
+        }
+        self.recompute();
+        self.sync_outputs();
+        true
     }
 }

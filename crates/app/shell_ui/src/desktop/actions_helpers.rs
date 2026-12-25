@@ -68,7 +68,8 @@ pub(super) fn strip_split_flags(args: &[String]) -> Vec<String> {
             | "--no-upscale"
             | "--no-vram-budget"
             | "--no-cpu-balance"
-            | "--audio-per-display" => i += 1,
+            | "--audio-per-display"
+            | "--companion" => i += 1,
             "--instances" | "--layout" | "--inputs" | "--names" | "--stagger"
             | "--render-scale" | "--fps" | "--monitor" | "--audio-outputs" => i += 2,
             _ => break,

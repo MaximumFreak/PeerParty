@@ -30,6 +30,25 @@ impl CachedPane {
         self.surface = None;
     }
 
+    pub fn has_frame(&self) -> bool {
+        self.ring.is_some() && self.surface.is_some()
+    }
+
+    pub fn companion_source(
+        &self,
+        pane_index: usize,
+        owns_pane: bool,
+    ) -> Option<peerparty_companion::CompanionSource> {
+        let ring = self.ring.clone()?;
+        let surface = self.surface.clone()?;
+        Some(peerparty_companion::CompanionSource {
+            pane_index,
+            ring: Some(ring),
+            surface: Some(surface),
+            owns_pane,
+        })
+    }
+
     pub fn set_toast(&mut self, toast: Option<Arc<PaneToast>>) -> bool {
         let same = match (&self.toast, &toast) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),

@@ -78,6 +78,9 @@ impl App {
                 args.push("--audio-outputs".into());
                 args.push(outputs);
             }
+            if o.split_companion {
+                args.push("--companion".into());
+            }
         } else if o.players >= 2 && g.source != GameSource::Xbox {
             args.push("--multi-instance".into());
         } else if o.play_as >= 2 && g.source != GameSource::Xbox {

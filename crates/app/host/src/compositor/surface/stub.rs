@@ -16,6 +16,18 @@ impl CachedPane {
     pub fn set_frame(&mut self, _ring: Option<Arc<RingBlock>>, _handle: Option<FrameHandle>) {}
 
     pub fn clear_frame(&mut self) {}
+
+    pub fn has_frame(&self) -> bool {
+        false
+    }
+
+    pub fn companion_source(
+        &self,
+        _pane_index: usize,
+        _owns_pane: bool,
+    ) -> Option<peerparty_companion::CompanionSource> {
+        None
+    }
 }
 
 pub struct PlatformState;

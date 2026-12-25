@@ -1,0 +1,430 @@
+//! Multithreaded single-port HTTP/HTTPS + WebSocket Companion Screen streaming server.
+//!
+//! - Auto-multiplexes plain HTTP/WS and RFC 8446 TLS 1.3 HTTPS/WSS on one TCP port by
+//!   peeking byte 0 (`0x16` = TLS ClientHello).
+//! - Registers its `TcpListener` with `peerparty_base::own::tcp` so PeerParty's typed-IP
+//!   forwarder never treats our Companion server socket as a game socket.
+
+mod encoder;
+mod session;
+
+use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use peerparty_base::own;
+use peerparty_base::sync::Mutex;
+
+use crate::capture::CompanionSource;
+use crate::config::{ActiveCodec, CompanionConfig, CompanionStatus, DEFAULT_PORT, QualityPreset};
+use crate::encoder::probe_hardware_encoder_name;
+use crate::http::{self, HttpRequest};
+use crate::input::CompanionInputState;
+use crate::net::{discover_lan_ipv4s, primary_lan_ipv4};
+use crate::tls::{MaybeTlsStream, SelfSignedIdentity, TlsServerStream};
+use crate::web;
+
+/// Events emitted by the Companion Screen server back to `SessionHost` so the virtual
+/// monitor bounds, refresh rate, and UI refresh immediately.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CompanionEvent {
+    /// A companion device paired and reported its viewport dimensions & refresh rate.
+    Connected {
+        /// Friendly device name.
+        device: String,
+        /// Clamped virtual display width.
+        width: u32,
+        /// Clamped virtual display height.
+        height: u32,
+        /// Negotiated refresh rate in Hz.
+        refresh_hz: u32,
+    },
+    /// The connected companion rotated or resized its viewport.
+    Resized {
+        /// New virtual display width.
+        width: u32,
+        /// New virtual display height.
+        height: u32,
+        /// Updated refresh rate in Hz.
+        refresh_hz: u32,
+    },
+    /// The companion device disconnected.
+    Disconnected,
+}
+
+pub(super) struct SharedState {
+    pub(super) config: CompanionConfig,
+    pub(super) status: CompanionStatus,
+    pub(super) source: Option<CompanionSource>,
+    pub(super) source_rev: u64,
+    pub(super) events: Vec<CompanionEvent>,
+    pub(super) disconnect_gen: u64,
+    pub(super) failed_auth_count: u32,
+    pub(super) auth_blocked_until: Option<Instant>,
+}
+
+/// Running Companion Screen streaming server owned by `SessionHost`.
+pub struct CompanionServer {
+    stop: Arc<AtomicBool>,
+    shared: Arc<Mutex<SharedState>>,
+    input: Arc<CompanionInputState>,
+    listener_thread: Option<JoinHandle<()>>,
+    _own_tcp: Option<own::Held>,
+}
+
+impl CompanionServer {
+    /// Starts the Companion Screen server on `config.port` (or `DEFAULT_PORT`, falling back
+    /// to an OS-assigned ephemeral port if occupied).
+    pub fn start(config: CompanionConfig) -> std::io::Result<Self> {
+        let listener = bind_listener(config.port)?;
+        let port = listener.local_addr()?.port();
+        let own_tcp = own::tcp(port);
+        listener.set_nonblocking(true)?;
+
+        let lan_ips = discover_lan_ipv4s();
+        let primary_ip = lan_ips.first().copied().unwrap_or_else(primary_lan_ipv4);
+        let identity = Arc::new(SelfSignedIdentity::generate(&lan_ips));
+
+        let http_url = format!("http://{primary_ip}:{port}/#t={}", config.token);
+        let https_url = format!("https://{primary_ip}:{port}/#t={}", config.token);
+        let hw_probe = probe_hardware_encoder_name().unwrap_or("Adaptive Tiles");
+
+        let status = CompanionStatus {
+            active: true,
+            port,
+            http_url,
+            https_url,
+            prefer_https: config.prefer_https,
+            pin: config.pin.clone(),
+            preset: config.preset,
+            input_enabled: config.input_enabled,
+            connected: false,
+            device_name: String::new(),
+            viewport: config.default_size,
+            refresh_hz: config.default_refresh_hz,
+            codec: ActiveCodec::Idle,
+            encoder_name: hw_probe.to_string(),
+            client_renderer: String::new(),
+            has_remote_gamepad: false,
+            telemetry: Default::default(),
+        };
+
+        let input = Arc::new(CompanionInputState::new(config.input_enabled));
+        let stop = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(Mutex::new(SharedState {
+            config,
+            status,
+            source: None,
+            source_rev: 0,
+            events: Vec::new(),
+            disconnect_gen: 0,
+            failed_auth_count: 0,
+            auth_blocked_until: None,
+        }));
+
+        let t_stop = Arc::clone(&stop);
+        let t_shared = Arc::clone(&shared);
+        let t_input = Arc::clone(&input);
+        let listener_thread = thread::Builder::new()
+            .name("peerparty-companion".into())
+            .spawn(move || accept_loop(listener, identity, t_stop, t_shared, t_input))?;
+
+        Ok(Self {
+            stop,
+            shared,
+            input,
+            listener_thread: Some(listener_thread),
+            _own_tcp: Some(own_tcp),
+        })
+    }
+
+    /// Returns a live snapshot of the server's pairing URLs, device status, and telemetry.
+    pub fn status(&self) -> CompanionStatus {
+        let mut st = self.shared.lock().status.clone();
+        st.has_remote_gamepad = self.input.has_remote_gamepad();
+        st
+    }
+
+    /// Returns a handle to the thread-safe remote input bridge for `SessionHost`.
+    pub fn input_state(&self) -> Arc<CompanionInputState> {
+        Arc::clone(&self.input)
+    }
+
+    /// Drains all pending [`CompanionEvent`]s since the previous tick.
+    pub fn drain_events(&self) -> Vec<CompanionEvent> {
+        let mut g = self.shared.lock();
+        std::mem::take(&mut g.events)
+    }
+
+    /// Updates the game frame source streamed to the Companion Screen.
+    pub fn set_source(&self, source: Option<CompanionSource>) {
+        let mut g = self.shared.lock();
+        g.source = source;
+        g.source_rev = g.source_rev.wrapping_add(1);
+    }
+
+    /// Toggles whether the QR code displays `https://` (WebGPU/WebCodecs/Gamepad) or `http://`.
+    pub fn set_prefer_https(&self, prefer_https: bool) {
+        let mut g = self.shared.lock();
+        g.config.prefer_https = prefer_https;
+        g.status.prefer_https = prefer_https;
+    }
+
+    /// Updates the streaming latency/quality preset live.
+    pub fn set_preset(&self, preset: QualityPreset) {
+        let mut g = self.shared.lock();
+        g.config.preset = preset;
+        g.status.preset = preset;
+    }
+
+    /// Enables or disables remote companion input forwarding into `InputHub`.
+    pub fn set_input_enabled(&self, enabled: bool) {
+        self.input.set_enabled(enabled);
+        let mut g = self.shared.lock();
+        g.config.input_enabled = enabled;
+        g.status.input_enabled = enabled;
+    }
+
+    /// Disconnects any currently connected companion client cleanly.
+    pub fn disconnect_client(&self) {
+        self.input.clear_all();
+        let mut g = self.shared.lock();
+        g.disconnect_gen = g.disconnect_gen.wrapping_add(1);
+    }
+}
+
+impl Drop for CompanionServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        self.input.clear_all();
+        if let Some(h) = self.listener_thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn bind_listener(requested_port: u16) -> std::io::Result<TcpListener> {
+    if requested_port != 0 {
+        return TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, requested_port));
+    }
+    TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, DEFAULT_PORT))
+        .or_else(|_| TcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)))
+}
+
+fn accept_loop(
+    listener: TcpListener,
+    identity: Arc<SelfSignedIdentity>,
+    stop: Arc<AtomicBool>,
+    shared: Arc<Mutex<SharedState>>,
+    input: Arc<CompanionInputState>,
+) {
+    let active_ws = Arc::new(AtomicBool::new(false));
+    while !stop.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((stream, _addr)) => {
+                let id = Arc::clone(&identity);
+                let st = Arc::clone(&stop);
+                let sh = Arc::clone(&shared);
+                let inp = Arc::clone(&input);
+                let aws = Arc::clone(&active_ws);
+                let _ = thread::Builder::new()
+                    .name("peerparty-companion-conn".into())
+                    .spawn(move || handle_connection(stream, id, st, sh, inp, aws));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => {
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+}
+
+fn handle_connection(
+    stream: TcpStream,
+    identity: Arc<SelfSignedIdentity>,
+    stop: Arc<AtomicBool>,
+    shared: Arc<Mutex<SharedState>>,
+    input: Arc<CompanionInputState>,
+    active_ws: Arc<AtomicBool>,
+) {
+    let _ = stream.set_nonblocking(false);
+    let _ = stream.set_nodelay(true);
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+
+    let mut peek = [0u8; 1];
+    if stream.peek(&mut peek).ok() != Some(1) {
+        return;
+    }
+    let mut conn = if peek[0] == 0x16 {
+        let Ok(tls) = TlsServerStream::accept(stream, &identity) else {
+            return;
+        };
+        MaybeTlsStream::Tls(Box::new(tls))
+    } else {
+        MaybeTlsStream::Plain(stream)
+    };
+
+    let Ok(req) = http::read_request(&mut conn) else {
+        return;
+    };
+
+    if req.path == "/ws" && req.is_ws_upgrade() {
+        let Some(ws_key) = req.header("sec-websocket-key") else {
+            return;
+        };
+        if http::write_ws_upgrade(&mut conn, ws_key).is_err() {
+            return;
+        }
+        session::run_ws_session(conn, stop, shared, input, active_ws);
+    } else {
+        serve_http_asset(&mut conn, &req, &shared);
+    }
+}
+
+fn serve_http_asset(
+    conn: &mut MaybeTlsStream<TcpStream>,
+    req: &HttpRequest,
+    shared: &Arc<Mutex<SharedState>>,
+) {
+    match req.path.as_str() {
+        "/" | "/index.html" => {
+            let (body, is_gz) = web::index_html(req.accepts_gzip());
+            let _ = http::write_response(conn, "200 OK", "text/html; charset=utf-8", body, is_gz);
+        }
+        "/manifest.webmanifest" => {
+            let _ = http::write_response(
+                conn,
+                "200 OK",
+                "application/manifest+json; charset=utf-8",
+                web::MANIFEST_JSON.as_bytes(),
+                false,
+            );
+        }
+        "/api/info" => {
+            let g = shared.lock();
+            let info = serde_json::json!({
+                "name": "PeerParty Companion Screen",
+                "game_title": g.config.game_title,
+                "connected": g.status.connected,
+                "tls": conn.is_tls(),
+            });
+            let body = serde_json::to_vec(&info).unwrap_or_default();
+            let _ = http::write_response(
+                conn,
+                "200 OK",
+                "application/json; charset=utf-8",
+                &body,
+                false,
+            );
+        }
+        _ => {
+            let _ = http::write_response(
+                conn,
+                "404 Not Found",
+                "text/plain; charset=utf-8",
+                b"Not Found",
+                false,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn serves_embedded_web_client_over_http_and_pairs_over_ws() {
+        let cfg = CompanionConfig {
+            port: 0,
+            game_title: "Test Co-op".into(),
+            ..Default::default()
+        };
+        let token = cfg.token.clone();
+        let srv = CompanionServer::start(cfg).expect("start server");
+        let port = srv.status().port;
+        assert!(port > 0);
+
+        let mut s = TcpStream::connect(("127.0.0.1", port)).expect("connect http");
+        s.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .expect("write get");
+        let mut resp = Vec::new();
+        s.read_to_end(&mut resp).expect("read http");
+        let text = String::from_utf8_lossy(&resp);
+        assert!(text.starts_with("HTTP/1.1 200 OK"));
+        assert!(text.contains("PeerParty Companion Screen"));
+
+        let mut ws_sock = TcpStream::connect(("127.0.0.1", port)).expect("connect ws");
+        ws_sock
+            .write_all(
+                b"GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+            )
+            .expect("write upgrade");
+        let mut hdr_buf = [0u8; 256];
+        let n = ws_sock.read(&mut hdr_buf).expect("read 101");
+        assert!(String::from_utf8_lossy(&hdr_buf[..n]).contains("101 Switching Protocols"));
+
+        let hello = serde_json::json!({
+            "token": token,
+            "device": "UnitTest iPad",
+            "width": 1920,
+            "height": 1080,
+            "refresh_hz": 60,
+            "renderer": "WebGPU + CAS"
+        });
+        let mut payload = vec![crate::protocol::MSG_HELLO];
+        payload.extend_from_slice(&serde_json::to_vec(&hello).expect("json"));
+        write_masked_client_ws(&mut ws_sock, &payload);
+
+        let mut pad = vec![crate::protocol::MSG_INPUT_PAD];
+        pad.extend_from_slice(&0x1000u32.to_le_bytes());
+        pad.extend_from_slice(&[200, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        write_masked_client_ws(&mut ws_sock, &pad);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if srv.status().connected && srv.input_state().snapshot().pad.buttons == 0x1000 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        let st = srv.status();
+        assert!(st.connected);
+        assert_eq!(st.device_name, "UnitTest iPad");
+        assert_eq!(st.viewport, (1920, 1080));
+        assert_eq!(srv.input_state().snapshot().pad.buttons, 0x1000);
+        let events = srv.drain_events();
+        assert!(events.iter().any(|e| matches!(
+            e,
+            CompanionEvent::Connected {
+                width: 1920,
+                height: 1080,
+                ..
+            }
+        )));
+    }
+
+    fn write_masked_client_ws(s: &mut TcpStream, payload: &[u8]) {
+        let mask = [0x12u8, 0x34, 0x56, 0x78];
+        let mut frame = Vec::with_capacity(payload.len() + 14);
+        frame.push(0x82);
+        if payload.len() <= 125 {
+            frame.push(0x80 | payload.len() as u8);
+        } else {
+            frame.push(0x80 | 126);
+            frame.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+        }
+        frame.extend_from_slice(&mask);
+        for (i, &b) in payload.iter().enumerate() {
+            frame.push(b ^ mask[i & 3]);
+        }
+        s.write_all(&frame).expect("write ws");
+        s.flush().expect("flush ws");
+    }
+}
