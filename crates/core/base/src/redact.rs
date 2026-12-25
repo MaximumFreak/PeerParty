@@ -64,6 +64,80 @@ impl std::fmt::Debug for RedactedAddr {
     }
 }
 
+/// Zero-cost wrapper around our own public [`SocketAddr`] whose [`std::fmt::Display`]
+/// and [`std::fmt::Debug`] implementations always format through [`own`], hiding the IP
+/// while keeping the port for NAT diagnostics unless `debug()` is enabled.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct RedactedOwnAddr(SocketAddr);
+
+impl RedactedOwnAddr {
+    /// Wraps `addr` so any `Display` or `Debug` formatting goes through [`own`].
+    pub const fn new(addr: SocketAddr) -> Self {
+        Self(addr)
+    }
+
+    /// Returns the underlying socket address for networking operations.
+    pub const fn get(self) -> SocketAddr {
+        self.0
+    }
+}
+
+impl From<SocketAddr> for RedactedOwnAddr {
+    fn from(addr: SocketAddr) -> Self {
+        Self(addr)
+    }
+}
+
+impl std::fmt::Display for RedactedOwnAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&own(self.0))
+    }
+}
+
+impl std::fmt::Debug for RedactedOwnAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&own(self.0))
+    }
+}
+
+/// Zero-cost wrapper around a LAN-facing [`SocketAddr`] whose [`std::fmt::Display`] and
+/// [`std::fmt::Debug`] implementations always format through [`lan`], showing local
+/// addresses verbatim and tagging external addresses.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct RedactedLanAddr(SocketAddr);
+
+impl RedactedLanAddr {
+    /// Wraps `addr` so any `Display` or `Debug` formatting goes through [`lan`].
+    pub const fn new(addr: SocketAddr) -> Self {
+        Self(addr)
+    }
+
+    /// Returns the underlying socket address for networking operations.
+    pub const fn get(self) -> SocketAddr {
+        self.0
+    }
+}
+
+impl From<SocketAddr> for RedactedLanAddr {
+    fn from(addr: SocketAddr) -> Self {
+        Self(addr)
+    }
+}
+
+impl std::fmt::Display for RedactedLanAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&lan(self.0))
+    }
+}
+
+impl std::fmt::Debug for RedactedLanAddr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&lan(self.0))
+    }
+}
+
 /// An internet address as logs show it: a tag, or the address with `debug()`.
 pub fn addr(a: SocketAddr) -> String {
     if debug() {

@@ -1,7 +1,7 @@
 use eframe::egui::{self, Color32, CornerRadius, Rect, Stroke, Vec2, pos2, vec2};
 use peerparty_protocol::session::{NormRect, PaneFit, VirtualAspect};
 
-use crate::controls::{paint_specular_top, pill_button, pill_button_icon};
+use crate::controls::{PillButton, paint_specular_top, pill_button, pill_button_ex};
 use crate::geometry::{move_pane_to_monitor, norm_to_egui, slot_monitor};
 use crate::studio::FixedResEntry;
 use crate::{
@@ -12,27 +12,68 @@ use peerparty_ui_kit::fx;
 use peerparty_ui_kit::icons::{Glyph, Icon};
 use peerparty_ui_kit::theme::{TEXT2, WARN};
 
+pub(super) struct PanePillsArgs<'a> {
+    pub(super) screen: Vec2,
+    pub(super) canvas_size: Vec2,
+    pub(super) origin: Vec2,
+    pub(super) bar_rect: Rect,
+    pub(super) info: &'a StudioInfo,
+    pub(super) order: &'a [usize],
+    pub(super) shown: &'a [NormRect],
+    pub(super) pictures: &'a [Option<NormRect>],
+    pub(super) fixed_res: &'a [FixedResEntry],
+    pub(super) mon_count: usize,
+    pub(super) style: pad::Style,
+    pub(super) pad_browse: bool,
+    pub(super) embedded: bool,
+}
+
+struct PillHeaderArgs<'a> {
+    i: usize,
+    p_info: Option<&'a PlayerInfo>,
+    info: &'a StudioInfo,
+    fixed_res: &'a [FixedResEntry],
+    color: Color32,
+    compact: bool,
+    max_pill_w: f32,
+}
+
+struct PillActionsArgs {
+    i: usize,
+    pr: Rect,
+    picture: Option<NormRect>,
+    zoomed: Option<usize>,
+    muted: bool,
+    mon_count: usize,
+    style: pad::Style,
+    show_pad: bool,
+    compact: bool,
+    embedded: bool,
+}
+
 impl LayoutStudio {
-    #[expect(clippy::too_many_arguments, reason = "egui pane pills draw helper")]
     pub(super) fn draw_pane_pills(
         &mut self,
         ui: &mut egui::Ui,
-        screen: Vec2,
-        canvas_size: Vec2,
-        origin: Vec2,
-        bar_rect: Rect,
-        info: &StudioInfo,
-        order: &[usize],
-        shown: &[NormRect],
-        pictures: &[Option<NormRect>],
-        fixed_res: &[FixedResEntry],
-        mon_count: usize,
-        style: pad::Style,
-        pad_browse: bool,
-        embedded: bool,
+        args: PanePillsArgs<'_>,
         ui_blocked: &mut Vec<Rect>,
         actions: &mut Vec<StudioAction>,
     ) {
+        let PanePillsArgs {
+            screen,
+            canvas_size,
+            origin,
+            bar_rect,
+            info,
+            order,
+            shown,
+            pictures,
+            fixed_res,
+            mon_count,
+            style,
+            pad_browse,
+            embedded,
+        } = args;
         let to_canvas = |n: NormRect| norm_to_egui(n, canvas_size).translate(origin);
         for &i in order {
             let pr = to_canvas(shown[i]);
@@ -76,20 +117,31 @@ impl LayoutStudio {
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = vec2(5.0, 4.0);
                                 self.draw_pane_pill_header(
-                                    ui, i, p_info, info, fixed_res, color, compact, max_pill_w,
+                                    ui,
+                                    PillHeaderArgs {
+                                        i,
+                                        p_info,
+                                        info,
+                                        fixed_res,
+                                        color,
+                                        compact,
+                                        max_pill_w,
+                                    },
                                 );
                                 self.draw_pane_pill_actions(
                                     ui,
-                                    i,
-                                    pr,
-                                    pictures[i],
-                                    info.zoomed,
-                                    muted,
-                                    mon_count,
-                                    style,
-                                    show_pad,
-                                    compact,
-                                    embedded,
+                                    PillActionsArgs {
+                                        i,
+                                        pr,
+                                        picture: pictures[i],
+                                        zoomed: info.zoomed,
+                                        muted,
+                                        mon_count,
+                                        style,
+                                        show_pad,
+                                        compact,
+                                        embedded,
+                                    },
                                     actions,
                                 );
                             });
@@ -120,18 +172,16 @@ impl LayoutStudio {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "egui pill header draw helper")]
-    fn draw_pane_pill_header(
-        &self,
-        ui: &mut egui::Ui,
-        i: usize,
-        p_info: Option<&PlayerInfo>,
-        info: &StudioInfo,
-        fixed_res: &[FixedResEntry],
-        color: Color32,
-        compact: bool,
-        max_pill_w: f32,
-    ) {
+    fn draw_pane_pill_header(&self, ui: &mut egui::Ui, args: PillHeaderArgs<'_>) {
+        let PillHeaderArgs {
+            i,
+            p_info,
+            info,
+            fixed_res,
+            color,
+            compact,
+            max_pill_w,
+        } = args;
         let pname = p_info
             .map(|p| p.name.as_str())
             .filter(|s| !s.is_empty())
@@ -203,22 +253,24 @@ impl LayoutStudio {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "egui pill actions draw helper")]
     fn draw_pane_pill_actions(
         &mut self,
         ui: &mut egui::Ui,
-        i: usize,
-        pr: Rect,
-        picture: Option<NormRect>,
-        zoomed: Option<usize>,
-        muted: bool,
-        mon_count: usize,
-        style: pad::Style,
-        show_pad: bool,
-        compact: bool,
-        embedded: bool,
+        args: PillActionsArgs,
         actions: &mut Vec<StudioAction>,
     ) {
+        let PillActionsArgs {
+            i,
+            pr,
+            picture,
+            zoomed,
+            muted,
+            mon_count,
+            style,
+            show_pad,
+            compact,
+            embedded,
+        } = args;
         if show_pad
             && pill_button(
                 ui,
@@ -300,15 +352,15 @@ impl LayoutStudio {
         let rot_deg = self.slots[i].rotation_degrees();
         let rot_lbl = format!("{rot_deg}°");
         let rot_glyph = (show_pad && !(embedded && mon_count > 1)).then_some(Glyph::Back);
-        if pill_button_icon(
+        if pill_button_ex(
             ui,
-            Icon::Refresh,
-            &rot_lbl,
-            rot_deg != 0,
-            false,
-            rot_glyph,
-            style,
-            Some(t!("studio.tip_rotate")),
+            PillButton {
+                icon: Some(Icon::Refresh),
+                active: rot_deg != 0,
+                glyph: rot_glyph,
+                tip: Some(t!("studio.tip_rotate")),
+                ..PillButton::new(&rot_lbl, style)
+            },
         ) {
             self.slots[i].rotate_cw();
             self.selected = i;

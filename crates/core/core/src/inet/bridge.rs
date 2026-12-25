@@ -428,7 +428,7 @@ impl Bridge {
 
 /// Connects a confirmed session directly to our mesh in-process (no loopback sockets).
 pub(super) fn start_bridge(sh: &Arc<Shared>, addr: SocketAddr, epoch: u64, id: PeerId) {
-    let tag = redact::addr(addr);
+    let tag = redact::RedactedAddr::new(addr);
     let Some(slot) = sh.sessions.read().get(&addr).cloned() else {
         return;
     };

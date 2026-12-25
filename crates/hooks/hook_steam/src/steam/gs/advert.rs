@@ -330,9 +330,13 @@ pub(super) fn check_pending_join() {
         }
     };
     if let Some(p) = expired {
-        let target = p
-            .ip
-            .map(|ip| peerparty_core::inet::redact::lan(std::net::SocketAddr::from((ip, p.port))))
+        let target =
+            p.ip.map(|ip| {
+                peerparty_core::inet::redact::RedactedLanAddr::new(std::net::SocketAddr::from((
+                    ip, p.port,
+                )))
+                .to_string()
+            })
             .unwrap_or_else(|| format!("port {}", p.port));
         log!(
             "steam-lan join: the game ignored the rich presence join (+connect to {target}) for {}s: telling the player to join from the game's server list",

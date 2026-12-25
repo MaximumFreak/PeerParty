@@ -4,6 +4,16 @@ use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2, vec2};
 
 use super::*;
 
+struct FrameInput<'a> {
+    screen: Vec2,
+    time: f64,
+    events: Vec<egui::Event>,
+    info: &'a StudioInfo,
+    pressed_now: bool,
+    released_now: bool,
+    want_pointer: bool,
+}
+
 impl LayoutStudio {
     pub(super) fn tick_inner(
         &mut self,
@@ -77,22 +87,7 @@ impl LayoutStudio {
         }
 
         self.last_frame = Instant::now();
-        if gpu_mode {
-            let layer = self.render_gpu_layer(
-                screen,
-                time,
-                events,
-                info,
-                pressed_now,
-                released_now,
-                want_pointer,
-                &mut actions,
-            );
-            return (actions, Some(layer));
-        }
-
-        self.render_software_layer(
-            bounds,
+        let frame = FrameInput {
             screen,
             time,
             events,
@@ -100,8 +95,13 @@ impl LayoutStudio {
             pressed_now,
             released_now,
             want_pointer,
-            &mut actions,
-        );
+        };
+        if gpu_mode {
+            let layer = self.render_gpu_layer(frame, &mut actions);
+            return (actions, Some(layer));
+        }
+
+        self.render_software_layer(bounds, frame, &mut actions);
         (actions, None)
     }
 
@@ -230,18 +230,20 @@ impl LayoutStudio {
         (events, moved, pressed_now, released_now, close_asked)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "egui frame render helper")]
     fn render_gpu_layer(
         &mut self,
-        screen: Vec2,
-        time: f64,
-        events: Vec<egui::Event>,
-        info: &StudioInfo,
-        pressed_now: bool,
-        released_now: bool,
-        want_pointer: bool,
+        frame: FrameInput<'_>,
         actions: &mut Vec<StudioAction>,
     ) -> (peerparty_gfx::gpu_egui::EguiLayer, egui::TexturesDelta) {
+        let FrameInput {
+            screen,
+            time,
+            events,
+            info,
+            pressed_now,
+            released_now,
+            want_pointer,
+        } = frame;
         // In GPU Layer 2 mode, re-tessellate on any UI or pointer movement and draw a
         // crisp vector arrow cursor directly in `egui` on top of all studio widgets.
         self.dirty = false;
@@ -301,19 +303,21 @@ impl LayoutStudio {
         (layer, out.textures_delta)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "egui frame render helper")]
     fn render_software_layer(
         &mut self,
         bounds: ScreenRect,
-        screen: Vec2,
-        time: f64,
-        events: Vec<egui::Event>,
-        info: &StudioInfo,
-        pressed_now: bool,
-        released_now: bool,
-        want_pointer: bool,
+        frame: FrameInput<'_>,
         actions: &mut Vec<StudioAction>,
     ) {
+        let FrameInput {
+            screen,
+            time,
+            events,
+            info,
+            pressed_now,
+            released_now,
+            want_pointer,
+        } = frame;
         let mut rects: Vec<[i32; 4]> = Vec::new();
         self.render.pointer_off(&mut rects);
 

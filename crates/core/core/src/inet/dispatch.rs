@@ -135,7 +135,7 @@ pub(super) fn recv_loop(sh: &Arc<Shared>) {
                             sh.log(&format!(
                                 "stun: {} sees us as {}",
                                 redact::RedactedAddr::new(server),
-                                redact::own(mapped)
+                                redact::RedactedOwnAddr::new(mapped)
                             ));
                             let all: Vec<SocketAddr> = disc.stun_mapped.values().copied().collect();
                             sh.nat_stride

@@ -35,6 +35,22 @@ struct SidebarDevice<'a> {
     dev: &'a StageDevice,
 }
 
+struct KbmSidebarArgs<'a> {
+    kind: KbmKind,
+    devs: &'a [&'a KbmDeviceInfo],
+    count: usize,
+    profiles: &'a [InstanceInputs],
+    ptr: SidebarPointer,
+}
+
+struct QuickAssignPillArgs<'a> {
+    id: egui::Id,
+    tok: &'a str,
+    item: &'a SidebarDevice<'a>,
+    pills: &'a QuickAssignLayout,
+    ptr: SidebarPointer,
+}
+
 #[derive(Clone, Copy)]
 struct SidebarPointer {
     cursor: Pos2,
@@ -106,11 +122,31 @@ impl ShellUi {
 
         ui.add_space(10.0);
 
-        self.draw_kbm_sidebar_section(ui, KbmKind::Keyboard, &kbs, count, &profiles, ptr, actions);
+        self.draw_kbm_sidebar_section(
+            ui,
+            KbmSidebarArgs {
+                kind: KbmKind::Keyboard,
+                devs: &kbs,
+                count,
+                profiles: &profiles,
+                ptr,
+            },
+            actions,
+        );
 
         ui.add_space(8.0);
 
-        self.draw_kbm_sidebar_section(ui, KbmKind::Mouse, &mice, count, &profiles, ptr, actions);
+        self.draw_kbm_sidebar_section(
+            ui,
+            KbmSidebarArgs {
+                kind: KbmKind::Mouse,
+                devs: &mice,
+                count,
+                profiles: &profiles,
+                ptr,
+            },
+            actions,
+        );
 
         ui.add_space(8.0);
 
@@ -267,17 +303,19 @@ impl ShellUi {
         });
     }
 
-    #[expect(clippy::too_many_arguments, reason = "egui kbm sidebar section")]
     fn draw_kbm_sidebar_section(
         &mut self,
         ui: &mut egui::Ui,
-        kind: KbmKind,
-        devs: &[&KbmDeviceInfo],
-        count: usize,
-        profiles: &[InstanceInputs],
-        ptr: SidebarPointer,
+        args: KbmSidebarArgs<'_>,
         actions: &mut Vec<ShellAction>,
     ) {
+        let KbmSidebarArgs {
+            kind,
+            devs,
+            count,
+            profiles,
+            ptr,
+        } = args;
         let (icon, title) = kbm_section_meta(kind);
         draw_device_section_header(ui, Some(icon), title, Some(devs.len()));
         if devs.is_empty() {
@@ -366,8 +404,17 @@ impl ShellUi {
             hot,
         );
 
-        let pill_hit =
-            self.draw_sidebar_quick_assign_pills(ui, id, &tok, item, &pills, ptr, actions);
+        let pill_hit = self.draw_sidebar_quick_assign_pills(
+            ui,
+            QuickAssignPillArgs {
+                id,
+                tok: &tok,
+                item,
+                pills: &pills,
+                ptr,
+            },
+            actions,
+        );
 
         let state = SidebarCardState {
             selected,
@@ -388,17 +435,19 @@ impl ShellUi {
         ui.add_space(5.0);
     }
 
-    #[expect(clippy::too_many_arguments, reason = "egui quick-assign pill renderer")]
     fn draw_sidebar_quick_assign_pills(
         &mut self,
         ui: &mut egui::Ui,
-        id: egui::Id,
-        tok: &str,
-        item: &SidebarDevice<'_>,
-        pills: &QuickAssignLayout,
-        ptr: SidebarPointer,
+        args: QuickAssignPillArgs<'_>,
         actions: &mut Vec<ShellAction>,
     ) -> bool {
+        let QuickAssignPillArgs {
+            id,
+            tok,
+            item,
+            pills,
+            ptr,
+        } = args;
         // P1..PN mini-buttons are strictly mouse-only (`Sense::hover()`, never focusable)
         // so D-pad / Left Stick / keyboard navigation steps cleanly from device card to device card.
         let mut pill_hit = false;

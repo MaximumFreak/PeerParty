@@ -1,15 +1,14 @@
 //! Process-wide capture session state.
 //!
-//! Leaf module: sibling modules (`link`, `pace`, `ring`) depend downward on
+//! Leaf module: sibling modules (`cloak`, `link`, `pace`, `ring`) depend downward on
 //! `super::state::STATE` rather than upward on `super::STATE`.
 
-use peerparty_base::sync::traced::Mutex;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64};
 
+use peerparty_base::sync::traced::Mutex;
 use peerparty_protocol::ipc::SurfaceMsg;
-
-use super::{cloak, link, pace, ring};
+use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 
 /// Lock-free hot-path flags and counters for the active capture session.
 pub(super) struct CaptureAtomics {
@@ -41,21 +40,128 @@ impl CaptureAtomics {
     }
 }
 
+/// The session's ring block, frame event, and optional pace event, mapped and opened.
+pub(super) struct Link {
+    pub(super) map: HANDLE,
+    pub(super) view: *mut u8,
+    pub(super) event: HANDLE,
+    /// Auto-reset event signalled by the compositor right after `Present(1, 0)`.
+    pub(super) pace: HANDLE,
+    /// A ring in a file (`ShmBacking::FileMmap`): its directory, as the session names it
+    /// (where pixel files go).
+    pub(super) dir: Option<String>,
+}
+
+// SAFETY: `Link` owns valid Win32 handles and a mapped view synchronized via `STATE.link`.
+unsafe impl Send for Link {}
+// SAFETY: Shared access to `RingHeader` uses atomic operations only.
+unsafe impl Sync for Link {}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
+        // SAFETY: `self` owns `view`, `map`, and any non-null `event`/`pace` handles.
+        unsafe {
+            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.view.cast(),
+            });
+            CloseHandle(self.map);
+            if !self.event.is_null() {
+                CloseHandle(self.event);
+            }
+            if !self.pace.is_null() {
+                CloseHandle(self.pace);
+            }
+        }
+    }
+}
+
+/// Process-local rolling frame-interval window (120 frames ≈ 2 s at 60 FPS) used to
+/// compute true 1% Low FPS, worst frame spike, and pacing jitter with ~10 ns per-frame
+/// overhead and a single relaxed atomic write to `RingHeader::perf_summary` every 250 ms.
+pub(super) struct FrameTimeWindow {
+    samples: [u32; 120],
+    len: usize,
+    cursor: usize,
+    last_us: u64,
+    last_flush_us: u64,
+}
+
+impl FrameTimeWindow {
+    pub(super) const fn new() -> Self {
+        Self {
+            samples: [0; 120],
+            len: 0,
+            cursor: 0,
+            last_us: 0,
+            last_flush_us: 0,
+        }
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.len = 0;
+        self.cursor = 0;
+        self.last_us = 0;
+        self.last_flush_us = 0;
+    }
+
+    /// Records one frame present at monotonic timestamp `now_us` and returns
+    /// `Some((avg_us, p99_us, max_us, jitter_us))` once every ~250 ms.
+    pub(super) fn record(&mut self, now_us: u64) -> Option<(u32, u32, u32, u32)> {
+        let prev = self.last_us;
+        self.last_us = now_us;
+        if prev == 0 || now_us <= prev {
+            return None;
+        }
+        let dt = now_us - prev;
+        // Ignore multi-second stalls (loading screen / alt-tab) from polluting steady pacing.
+        if !(100..=1_000_000).contains(&dt) {
+            return None;
+        }
+        self.samples[self.cursor] = dt as u32;
+        self.cursor = (self.cursor + 1) % self.samples.len();
+        if self.len < self.samples.len() {
+            self.len += 1;
+        }
+        if self.len < 4 || now_us.saturating_sub(self.last_flush_us) < 250_000 {
+            return None;
+        }
+        self.last_flush_us = now_us;
+        let n = self.len;
+        let mut sorted = [0u32; 120];
+        sorted[..n].copy_from_slice(&self.samples[..n]);
+        sorted[..n].sort_unstable();
+        let sum: u64 = sorted[..n].iter().map(|&v| u64::from(v)).sum();
+        let avg = (sum / n as u64) as u32;
+        // True 1% low = average of worst 1% (at least 1 frame) or 99th percentile.
+        let p99_idx = ((n * 99) / 100).min(n - 1);
+        let p99 = sorted[p99_idx];
+        let max = sorted[n - 1];
+        // Mean absolute deviation from average (fast, overflow-free, correlates directly with stutter).
+        let mad_sum: u64 = sorted[..n]
+            .iter()
+            .map(|&v| u64::from(v.abs_diff(avg)))
+            .sum();
+        let jitter = (mad_sum / n as u64) as u32;
+        Some((avg, p99, max, jitter))
+    }
+}
+
 /// Active shared-memory ring link paired with its rolling frame-time statistics window.
 pub(super) struct LinkState {
-    pub(super) link: Option<Arc<link::Link>>,
-    pub(super) frame_window: ring::FrameTimeWindow,
+    pub(super) link: Option<Arc<Link>>,
+    pub(super) frame_window: FrameTimeWindow,
 }
 
 impl LinkState {
     const fn new() -> Self {
         Self {
             link: None,
-            frame_window: ring::FrameTimeWindow::new(),
+            frame_window: FrameTimeWindow::new(),
         }
     }
 
-    pub(super) fn replace(&mut self, link: Option<Arc<link::Link>>) {
+    pub(super) fn replace(&mut self, link: Option<Arc<Link>>) {
         self.link = link;
         self.frame_window.reset();
     }
@@ -88,36 +194,6 @@ impl CaptureState {
             reported: Mutex::new("video.capture.reported", Vec::new()),
             retired: Mutex::new("video.capture.retired", Vec::new()),
         }
-    }
-
-    /// Installs a new ring link (or `None` to disable), resetting pacing, frame-time
-    /// stats, and reported surfaces. Returns `(was_enabled, new_epoch)`.
-    pub(super) fn apply_link(&self, link: Option<Arc<link::Link>>, pixels: bool) -> (bool, u64) {
-        let ok = link.is_some();
-        self.atomics.pixels.store(pixels, Ordering::Release);
-        crate::sys::lock(&self.link).replace(link);
-        pace::PACE.reset();
-        // A new setup gets new sets: none of the old ones is drawn or reported again.
-        self.atomics.current.store(0, Ordering::Release);
-        self.atomics.current_at.store(0, Ordering::Release);
-        crate::sys::lock(&self.reported).clear();
-        let epoch = self.atomics.epoch.fetch_add(1, Ordering::AcqRel) + 1;
-        let was = self.atomics.enabled.swap(ok, Ordering::AcqRel);
-        if !ok {
-            cloak::sync_cloak(0);
-        }
-        (was, epoch)
-    }
-
-    /// Resets all session-scoped capture state (link, frame-time window, pacing,
-    /// reported surfaces, active flags, and DWM cloaking) for teardown or test
-    /// isolation. Monotonic `generation` and `epoch` counters are preserved (with
-    /// `epoch` incremented) so in-flight capture objects detect the reset.
-    #[cfg(test)]
-    pub(super) fn reset(&self) {
-        self.apply_link(None, false);
-        cloak::CLOAK.reset();
-        super::super::reset_higher_layer();
     }
 }
 

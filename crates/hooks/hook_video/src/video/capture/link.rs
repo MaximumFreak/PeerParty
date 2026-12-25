@@ -6,44 +6,8 @@ use std::sync::atomic::Ordering;
 use peerparty_protocol::frame_ring::{FLAG_COMPOSITOR_LIVE, RingHeader};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 
-use super::state::STATE;
+use super::state::{Link, STATE};
 use super::{enabled, pixels, wide};
-
-/// The session's ring block, frame event, and optional pace event, mapped and opened.
-pub(super) struct Link {
-    pub(super) map: HANDLE,
-    pub(super) view: *mut u8,
-    pub(super) event: HANDLE,
-    /// Auto-reset event signalled by the compositor right after `Present(1, 0)`.
-    pub(super) pace: HANDLE,
-    /// A ring in a file (`ShmBacking::FileMmap`): its directory, as the session names it
-    /// (where pixel files go).
-    pub(super) dir: Option<String>,
-}
-
-// SAFETY: `Link` owns valid Win32 handles and a mapped view synchronized via `STATE.link`.
-unsafe impl Send for Link {}
-// SAFETY: Shared access to `RingHeader` uses atomic operations only.
-unsafe impl Sync for Link {}
-
-impl Drop for Link {
-    fn drop(&mut self) {
-        use windows_sys::Win32::System::Memory::{MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile};
-        // SAFETY: `self` owns `view`, `map`, and any non-null `event`/`pace` handles.
-        unsafe {
-            UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
-                Value: self.view.cast(),
-            });
-            CloseHandle(self.map);
-            if !self.event.is_null() {
-                CloseHandle(self.event);
-            }
-            if !self.pace.is_null() {
-                CloseHandle(self.pace);
-            }
-        }
-    }
-}
 
 /// The ring's mapping: a named one (a plain name or `ShmBacking::WinMapping`), or one of
 /// the file `ShmBacking::FileMmap` names (a Linux path under Wine).

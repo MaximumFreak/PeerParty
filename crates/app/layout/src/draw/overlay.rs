@@ -15,36 +15,73 @@ use peerparty_ui_kit::fx;
 use peerparty_ui_kit::icons::Glyph;
 use peerparty_ui_kit::theme::{ACCENT, ACCENT_HI, GOOD, TEXT, TEXT2, WARN};
 
+pub(super) struct CanvasOverlayArgs<'a> {
+    pub(super) screen: Vec2,
+    pub(super) canvas: Rect,
+    pub(super) canvas_size: Vec2,
+    pub(super) origin: Vec2,
+    pub(super) info: &'a StudioInfo,
+    pub(super) order: &'a [usize],
+    pub(super) shown: &'a [NormRect],
+    pub(super) pictures: &'a [Option<NormRect>],
+    pub(super) dividers: &'a [SharedDivider],
+    pub(super) hovered_divider: Option<usize>,
+    pub(super) active_mon: usize,
+    pub(super) mon_count: usize,
+    pub(super) snap_on: bool,
+    pub(super) style: pad::Style,
+    pub(super) pad_adjust: bool,
+}
+
+struct PaneFramesArgs<'a> {
+    screen: Vec2,
+    canvas_size: Vec2,
+    origin: Vec2,
+    order: &'a [usize],
+    shown: &'a [NormRect],
+    pictures: &'a [Option<NormRect>],
+    pad_adjust: bool,
+}
+
+struct AdjustCardArgs<'a> {
+    screen: Vec2,
+    canvas_size: Vec2,
+    origin: Vec2,
+    info: &'a StudioInfo,
+    mon_count: usize,
+    style: pad::Style,
+}
+
 impl LayoutStudio {
-    #[expect(clippy::too_many_arguments, reason = "egui overlay paint helper")]
-    pub(super) fn paint_canvas_overlay(
-        &self,
-        ui: &mut egui::Ui,
-        screen: Vec2,
-        canvas: Rect,
-        canvas_size: Vec2,
-        origin: Vec2,
-        info: &StudioInfo,
-        order: &[usize],
-        shown: &[NormRect],
-        pictures: &[Option<NormRect>],
-        dividers: &[SharedDivider],
-        hovered_divider: Option<usize>,
-        active_mon: usize,
-        mon_count: usize,
-        snap_on: bool,
-        style: pad::Style,
-        pad_adjust: bool,
-    ) {
-        self.paint_pane_frames(
-            ui.painter(),
+    pub(super) fn paint_canvas_overlay(&self, ui: &mut egui::Ui, args: CanvasOverlayArgs<'_>) {
+        let CanvasOverlayArgs {
             screen,
+            canvas,
             canvas_size,
             origin,
+            info,
             order,
             shown,
             pictures,
+            dividers,
+            hovered_divider,
+            active_mon,
+            mon_count,
+            snap_on,
+            style,
             pad_adjust,
+        } = args;
+        self.paint_pane_frames(
+            ui.painter(),
+            PaneFramesArgs {
+                screen,
+                canvas_size,
+                origin,
+                order,
+                shown,
+                pictures,
+                pad_adjust,
+            },
         );
 
         // Magnetic snap alignment guides during active drag (when snap is engaged).
@@ -61,7 +98,17 @@ impl LayoutStudio {
 
         // Controller Adjust Mode card centered on the selected pane.
         if pad_adjust && self.selected < self.slots.len() {
-            self.paint_adjust_card(ui, screen, canvas_size, origin, info, mon_count, style);
+            self.paint_adjust_card(
+                ui,
+                AdjustCardArgs {
+                    screen,
+                    canvas_size,
+                    origin,
+                    info,
+                    mon_count,
+                    style,
+                },
+            );
         }
 
         // Shared divider bars + centered grip capsule + live percentage split readout.
@@ -75,18 +122,16 @@ impl LayoutStudio {
         );
     }
 
-    #[expect(clippy::too_many_arguments, reason = "egui pane frame paint helper")]
-    fn paint_pane_frames(
-        &self,
-        p: &egui::Painter,
-        screen: Vec2,
-        canvas_size: Vec2,
-        origin: Vec2,
-        order: &[usize],
-        shown: &[NormRect],
-        pictures: &[Option<NormRect>],
-        pad_adjust: bool,
-    ) {
+    fn paint_pane_frames(&self, p: &egui::Painter, args: PaneFramesArgs<'_>) {
+        let PaneFramesArgs {
+            screen,
+            canvas_size,
+            origin,
+            order,
+            shown,
+            pictures,
+            pad_adjust,
+        } = args;
         let to_canvas = |n: NormRect| norm_to_egui(n, canvas_size).translate(origin);
         let swap_target = match &self.drag {
             Some(DragMode::Move {
@@ -175,17 +220,15 @@ impl LayoutStudio {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "egui adjust card paint helper")]
-    fn paint_adjust_card(
-        &self,
-        ui: &mut egui::Ui,
-        screen: Vec2,
-        canvas_size: Vec2,
-        origin: Vec2,
-        info: &StudioInfo,
-        mon_count: usize,
-        style: pad::Style,
-    ) {
+    fn paint_adjust_card(&self, ui: &mut egui::Ui, args: AdjustCardArgs<'_>) {
+        let AdjustCardArgs {
+            screen,
+            canvas_size,
+            origin,
+            info,
+            mon_count,
+            style,
+        } = args;
         let i = self.selected;
         let pr = norm_to_egui(self.slots[i].rect, canvas_size).translate(origin);
         let phys = self.slots[i]

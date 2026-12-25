@@ -181,14 +181,7 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
     for name in stun_servers {
         let m = got.get(name).copied();
         p.lines.push(match m {
-            Some(m) => format!(
-                "stun {name}: we are {}",
-                if redact::debug() {
-                    m.to_string()
-                } else {
-                    redact::own(m)
-                }
-            ),
+            Some(m) => format!("stun {name}: we are {}", redact::RedactedOwnAddr::new(m)),
             None => format!("stun {name}: no answer"),
         });
         p.stun.push((name.clone(), m));
@@ -267,11 +260,7 @@ pub fn probe(stun_servers: &[String], bootstrap: &[String]) -> io::Result<Probe>
         da.replies,
         da.good_nodes().len(),
         da.external
-            .map(|e| if redact::debug() {
-                e.to_string()
-            } else {
-                redact::own(e)
-            })
+            .map(|e| redact::RedactedOwnAddr::new(e).to_string())
             .unwrap_or("unknown".into()),
         p.announced_to
     ));
