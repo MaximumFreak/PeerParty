@@ -416,7 +416,7 @@ python3 tests/linux_runtime_probe.py \
 To run Linux-testable workspace crates without building Windows hooks:
 
 ```sh
-PEERPARTY_HOOKS=none cargo test --locked $(python3 tools/workspace_graph.py linux-test-pkgs | xargs -n1 printf ' -p %s')
+PEERPARTY_HOOKS=none cargo test --locked $(python3 tools/workspace_graph.py linux-test-pkgs --cargo-args)
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [AGENTS.md](AGENTS.md) for contributor

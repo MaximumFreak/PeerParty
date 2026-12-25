@@ -5,7 +5,7 @@
 
 ## Context
 
-PeerParty ships both a desktop/compositor binary (`peerparty`) and an injected hook DLL (`peerparty_hook`, compiled for x64 and x86 on Windows), plus a native Linux Vulkan capture layer (`peerparty_vk_layer`). As the repository grew to 53 crates covering dozens of multiplayer SDK stand-ins, ad-hoc dependencies threatened compile times, `unsafe` auditing, and platform isolation (e.g., pulling Windows hook code into Linux builds or UI code into the LAN core).
+PeerParty ships both a desktop/compositor binary (`peerparty`) and an injected hook DLL (`peerparty_hook`, compiled for x64 and x86 on Windows), plus a native Linux Vulkan capture layer (`peerparty_vk_layer`). As the repository grew to 54 crates covering dozens of multiplayer SDK stand-ins, ad-hoc dependencies threatened compile times, `unsafe` auditing, and platform isolation (e.g., pulling Windows hook code into Linux builds or UI code into the LAN core).
 
 ## Decision
 
@@ -13,7 +13,7 @@ Partition the workspace into four strict dependency tiers (`0 -> 1 -> 2a/2b -> 3
 
 - **Tier 0 — Foundations:** `crates/core/base`, `crates/core/protocol`, `crates/core/vk_proto`.
 - **Tier 1 — Shared Core & Runtime:** `crates/core/core`, `crates/app/rt`, `crates/hooks/hook_rt`, `crates/core/vk_layer`.
-- **Tier 2a — App Subsystems:** `display`, `gfx`, `input`, `layout`, `overlay`, `perf`, `scan`, `shell_ui`, `steamos`, `sys`, `ui_kit`.
+- **Tier 2a — App Subsystems:** `companion`, `display`, `gfx`, `input`, `layout`, `overlay`, `perf`, `scan`, `shell_ui`, `steamos`, `sys`, `ui_kit`.
 - **Tier 2b — Extracted Hook Layers:** per-SDK/service BaaS stand-ins (`hook_*`) and interception subsystems (`hook_input`, `hook_saves`, `hook_video`, `hook_voice`, `hook_window`).
 - **Tier 3 — Composition Roots:** `crates/app/host`, `crates/hooks/hook`, `crates/app/app`.
 

@@ -27,7 +27,7 @@ Guide to PeerParty's user guides, architecture notes, reference specs, and schem
     - [front-ends/](design/front-ends/) — Per-SDK front-end documentation split by family:
       - [stores-and-platforms.md](design/front-ends/stores-and-platforms.md) — Steamworks, EOS, GOG Galaxy, Discord, Xbox Live.
       - [cloud-multiplayer.md](design/front-ends/cloud-multiplayer.md) — PlayFab, Photon, Unity Gaming Services (Vivox), RallyHere.
-      - [publisher-and-legacy.md](design/front-ends/publisher-and-legacy.md) — Demonware, EA Blaze / DirtySDK, Ubisoft Connect / Quazal / Storm, GameSpy, Gearbox SHiFT, WB Games Hydra, Bethesda.net.
+      - [publisher-and-legacy.md](design/front-ends/publisher-and-legacy.md) — Demonware, EA Blaze / DirtySDK, Ubisoft Connect / Quazal / Storm, GameSpy, Gearbox SHiFT, WB Games Hydra, Bethesda.net, Games for Windows Live (GFWL).
       - [baas-services.md](design/front-ends/baas-services.md) — Nakama, AccelByte, PROS, coherence, LootLocker, Beamable, Normcore, Colyseus, Pragma Engine, brainCloud.
     - [networking-and-trust.md](design/networking-and-trust.md) — Networking, HTTPS trust, and official servers.
     - [overlay-and-splitscreen.md](design/overlay-and-splitscreen.md) — In-game overlay and split-screen compositor.

@@ -72,7 +72,6 @@ workspace = true
     lib_rs = f"""//! {display} local LAN stand-in.
 
 #![forbid(unsafe_code)]
-#![deny(missing_docs)]
 
 peerparty_hook_rt::baas_hook_prelude!(log, sys, util);
 
@@ -393,8 +392,8 @@ Wiring checklist for `peerparty_hook_{slug}` ({display}):
      - Add `Sdk::{pascal}` variant, `label`, and `identify` export match.
   7. crates/app/scan/src/compat.rs & crates/core/protocol/src/detect.rs:
      - Add `DetectedSdk::{pascal}` filename/marker detection and unit test.
-  8. docs/design.md:
-     - Add `### {display} (`hook_{slug}/`)` heading under `## Front ends` (required by catalog-sync hygiene check).
+  8. docs/design/front-ends/*.md:
+     - Add `### {display} (`hook_{slug}/`)` heading to the matching front-end family file (required by catalog-sync hygiene check).
   9. docs/env-vars.md:
      - Document `MODE_{upper}` (`PEERPARTY_MODE_{upper}`) (required by env-vars-doc hygiene check).
   10. AGENTS.md:
@@ -438,8 +437,8 @@ def format_remaining_checklist(slug: str, display: str, wired: list[str]) -> str
             f"     - Add `DetectedSdk::{pascal}` filename/marker detection and unit test."
         ),
         (
-            "docs/design.md:\n"
-            f"     - Add `### {display} (`hook_{slug}/`)` heading under `## Front ends` (required by catalog-sync hygiene check)."
+            "docs/design/front-ends/*.md:\n"
+            f"     - Add `### {display} (`hook_{slug}/`)` heading to the matching front-end family file (required by catalog-sync hygiene check)."
         ),
     ]
     if "docs/env-vars.md" not in wired_set:

@@ -138,3 +138,18 @@ Back to [PeerParty design](../../design.md#front-ends).
   RFC 6455 notification WebSockets (`/notification/v1/system`).
 - Commerce, entitlement, fulfillment, and wallet endpoints return `503` (`LEGAL.md`).
 - `PEERPARTY_SKIP=bethesda` or `PEERPARTY_MODE_BETHESDA=official` turns it off.
+
+### Games for Windows Live / GFWL (`crates/hooks/hook_gfwl/src/gfwl/`)
+
+- In-memory stand-in for `xlive.dll` when a 32-bit game statically imports `xlive.dll`
+  and no real `xlive.dll` is present on disk. Allocates a synthetic module handle page
+  (`0x5A4D`), patches `xlive.dll` IAT ordinal imports directly, and intercepts
+  `GetModuleHandle*`, `LoadLibrary*`, and `GetProcAddress` for `xlive.dll` so nothing
+  needs to be placed on disk.
+- Dispatches ordinal-mapped Win32/XLive entry points for local identity, XNet session
+  addressing (`XNADDR` / `XNKID`), session creation and enumeration, presence
+  enumeration, listener-area notifications, QoS lookups, user contexts/properties, and
+  protected buffers (`pbuffer`).
+- Marketplace, purchase, DLC, and license checks (such as `XLiveVerifyArcadeLicense`)
+  stay offline/denied (`LEGAL.md`).
+- `PEERPARTY_SKIP=gfwl` turns it off.

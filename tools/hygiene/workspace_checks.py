@@ -417,8 +417,9 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
         if missing_labels:
             errors.append(f"hook/src/watch/sdk.rs: label() missing {', '.join(missing_labels)}")
 
-    # Verify every SDK layer in protocol/src/catalog.rs has a heading in docs/design.md
-    # or its split docs/design/front-ends/*.md files.
+    # Verify every SDK layer in protocol/src/catalog.rs — and any LAYERS entry backed by
+    # a dedicated `crates/hooks/hook_<id>/` crate (e.g. `hook_gfwl`) — has a heading in
+    # docs/design.md or its split docs/design/front-ends/*.md files.
     design_path = root / "docs" / "design.md"
     front_ends_dir = root / "docs" / "design" / "front-ends"
     front_end_files = (
@@ -426,6 +427,11 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
         if front_ends_dir.is_dir()
         else []
     )
+    hook_crate_layers = {
+        lid
+        for lid in layer_set
+        if (root / "crates" / "hooks" / f"hook_{lid}").is_dir()
+    }
     if not design_path.is_file():
         errors.append("catalog sync: missing required file docs/design.md")
     else:
@@ -437,7 +443,7 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
         headings = re.findall(r"(?m)^###\s+(.+)$", "\n".join(section_parts))
         headings_lower = "\n".join(headings).lower()
         target_desc = "docs/design/front-ends/" if front_end_files else "docs/design.md"
-        for slayer in sorted(sdk_layers):
+        for slayer in sorted(sdk_layers | hook_crate_layers):
             if not re.search(rf"\b{re.escape(slayer)}\b|hook_{re.escape(slayer)}\b", headings_lower):
                 errors.append(
                     f"{target_desc}: Front ends section missing documentation heading for SDK layer `{slayer}`"
