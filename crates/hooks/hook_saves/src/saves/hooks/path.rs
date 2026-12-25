@@ -1,8 +1,83 @@
 //! Path-width abstraction, intent classification, and error helpers for `saves::hooks`.
 
+use crate::saves::state::BUSY;
+use crate::saves::touch::{ansi, touch, touch_a};
 use crate::saves::vfs::{self, Intent, Route};
-use crate::saves::{BUSY, ansi, touch, touch_a};
+use crate::sys::detour::DetourSlot;
+use crate::sys::pe::Export;
 use crate::sys::read;
+
+/// Rebinds `$name` to the routed path, kept alive in `$keep`; `Done` returns `$done`.
+macro_rules! own {
+    ($f:expr, $name:ident, $intent:expr, $keep:ident, $done:expr) => {
+        let $keep = ($f)($name, $intent);
+        let $name = match &$keep {
+            Own::Same => $name,
+            Own::To(v) => v.as_ptr(),
+            Own::Done => return $done,
+        };
+    };
+}
+pub(super) use own;
+
+/// Hooks `name` from kernelbase's exports, else kernel32's own (an export kernel32
+/// forwards to kernelbase is kernelbase's).
+pub(super) fn arm<T>(
+    kb: &[Export],
+    k32: &[Export],
+    name: &str,
+    slot: &DetourSlot<T>,
+    detour: T,
+) -> usize
+where
+    T: retour::Function + Copy + Send + Sync + 'static,
+{
+    if slot.is_armed() {
+        return 0;
+    }
+    let Some(e) = kb.iter().chain(k32).find(|e| e.name == name) else {
+        return 0;
+    };
+    // `arm_now` hooks these while the game runs (its threads may be in them): the
+    // others are paused while each prologue is written (not at the hook's own start,
+    // before the game has threads: `sys::hook::frozen`).
+    // SAFETY: `e.addr` is a code export resolved from `kernelbase.dll` or `kernel32.dll` matching signature `T`.
+    let target: T = unsafe { T::from_ptr(e.addr) };
+    usize::from(
+        slot.try_arm(target, detour, "saves", name, true) == crate::sys::detour::Armed::Hooked,
+    )
+}
+
+pub(super) fn one_path_impl<C: PathChar, R>(
+    name: *const C,
+    touch_first: bool,
+    intent: Intent,
+    on_done: impl FnOnce() -> R,
+    call: impl FnOnce(*const C) -> R,
+) -> R {
+    if touch_first {
+        C::touch(name);
+    }
+    own!(C::own, name, intent, keep, on_done());
+    call(name)
+}
+
+pub(super) fn two_path_impl<C: PathChar, R>(
+    first: *const C,
+    second: *const C,
+    touch_path: Option<*const C>,
+    first_intent: Intent,
+    second_intent: Intent,
+    on_done: impl FnOnce() -> R,
+    call: impl FnOnce(*const C, *const C) -> R,
+) -> R {
+    if let Some(p) = touch_path {
+        C::touch(p);
+    }
+    own!(C::own, first, first_intent, keep_1, on_done());
+    own!(C::own, second, second_intent, keep_2, on_done());
+    call(first, second)
+}
 
 /// A path the game passed, as the call should get it: None to pass the game's own, else
 /// the new path (NUL-terminated), or `Done` to answer the call without making it.

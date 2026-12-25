@@ -8,9 +8,8 @@ use super::abi::{
     IID_DEVICE_V4, IID_READING_V0, IID_READING_V4, KEYBOARD, MOUSE, add_ref, identity, query,
 };
 use super::callbacks;
-use super::held_kind;
-use super::hooks::hook_rumble;
-use super::state::{STATE, SeenDevice};
+use super::rumble::hook_rumble;
+use super::state::{STATE, SeenDevice, held_kind};
 use crate::log;
 
 /// Consecutive mismatched readings before a learnt GameInput device is forgotten and

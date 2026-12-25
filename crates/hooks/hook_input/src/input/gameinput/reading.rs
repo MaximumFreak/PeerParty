@@ -8,8 +8,7 @@ use super::device::{
     all_own_known, any_own_known, any_own_pad_active, is_own_device, own_kbm_device,
     own_kbm_reading, own_reading,
 };
-use super::state::{DETOURS, Relay, STATE};
-use super::{filtered, filtered_kbm, note_reached, should_hold};
+use super::state::{DETOURS, Relay, STATE, filtered, filtered_kbm, note_reached, should_hold};
 
 /// How far back or on a split-screen copy looks for its own device's reading.
 const WALK: usize = 64;

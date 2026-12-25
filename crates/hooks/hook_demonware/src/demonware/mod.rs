@@ -40,10 +40,14 @@ pub mod schannel {
 pub mod state;
 pub mod storage;
 pub mod stun;
+pub mod wire;
 
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
 
 pub use state::{DemonwareState, state};
+pub(crate) use wire::hex;
+#[cfg(any(windows, test))]
+pub(crate) use wire::lock_sdk;
 
 use crate::log;
 
@@ -61,13 +65,6 @@ pub fn is_host(host: &str) -> bool {
         .trim_end_matches('.')
         .to_ascii_lowercase();
     h.ends_with(HOST_SUFFIX)
-}
-
-pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
-    m: &'a L,
-    name: &'static str,
-) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
-    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
 }
 
 /// Whether the stand-in is on for this game (see the module comment).
@@ -180,11 +177,6 @@ pub fn lan_address() -> Ipv4Addr {
             })
         },
     )
-}
-
-/// Bytes as hex, for the log.
-pub(crate) fn hex(data: &[u8]) -> String {
-    data.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 #[cfg(test)]

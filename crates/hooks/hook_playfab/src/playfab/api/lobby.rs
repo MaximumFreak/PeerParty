@@ -8,7 +8,7 @@ use crate::log;
 use crate::net::{self, Front};
 use crate::util::json::Json;
 
-use super::{ENTITY_TYPE, entity_id, error, ok};
+use super::state::{ENTITY_TYPE, entity_id, error, ok};
 
 const SEARCH_WAIT: Duration = Duration::from_secs(2);
 

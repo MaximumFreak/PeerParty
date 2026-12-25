@@ -10,23 +10,10 @@ use crate::util::json::Json;
 use crate::util::time::{iso, millis};
 
 use super::lobby::lan_lobbies;
-use super::{ENTITY_TYPE, MATCHING, NS, STATE, entity_id, error, ok};
+use super::state::{ENTITY_TYPE, MATCHING, NS, STATE, Ticket, entity_id, error, ok};
 
 /// How long a matched ticket stays visible so the other side can adopt the match.
 const MATCH_LINGER: Duration = Duration::from_secs(30);
-
-pub(super) struct Ticket {
-    pub(super) queue: String,
-    /// Who the ticket is for: us, under whichever entity id the game signed in with.
-    pub(super) entity: String,
-    pub(super) data: String,
-    pub(super) created: SystemTime,
-    pub(super) started: Instant,
-    pub(super) give_up: f64,
-    pub(super) canceled: Option<&'static str>,
-    pub(super) matched: Option<(String, Instant)>,
-    pub(super) cleaned: bool,
-}
 
 #[derive(Clone)]
 pub(super) struct View {

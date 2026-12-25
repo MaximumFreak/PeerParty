@@ -3,11 +3,13 @@
 //! Leaf module: sibling modules (`adopt`, `copy`, `vfs`) depend downward on
 //! `super::state::STATE` rather than upward on `super::STATE`.
 
-use peerparty_core::sync::RwLock;
-use peerparty_core::sync::traced::Mutex;
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+
+use peerparty_core::sync::RwLock;
+use peerparty_core::sync::traced::Mutex;
 
 /// One id as it appears in paths, and where its save starts from.
 #[derive(Clone, Debug, PartialEq)]
@@ -82,3 +84,112 @@ impl SavesState {
 }
 
 pub(super) static STATE: SavesState = SavesState::new();
+
+/// A larger save than this (a folder of replays, say) isn't copied: copying runs inside
+/// the game's own file call.
+pub(super) const MAX_COPY: u64 = 1 << 30;
+
+thread_local! {
+    /// Set while PeerParty itself is copying, so its own file calls pass straight through.
+    pub(crate) static BUSY: Cell<bool> = const { Cell::new(false) };
+}
+
+/// RAII guard marking this thread's file calls as PeerParty's own so hooks pass through,
+/// guaranteeing `BUSY` is restored even if a panic unwinds.
+pub(crate) struct Busy(bool);
+
+impl Busy {
+    pub(crate) fn enter() -> Self {
+        Self(BUSY.with(|b| b.replace(true)))
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        let was = self.0;
+        BUSY.with(|b| b.set(was));
+    }
+}
+
+pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
+    m: &'a L,
+    name: &'static str,
+) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
+    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// `--copy-saves` for a test on this thread, over the process's settings.
+    pub(super) static TEST_COPY_SAVES: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// `--copy-saves`, or a later player starting from player 1's saves (`SAVE_SEED`).
+pub fn enabled() -> bool {
+    #[cfg(test)]
+    if let Some(on) = TEST_COPY_SAVES.with(Cell::get) {
+        return on;
+    }
+    let c = crate::config::HookConfig::global();
+    c.saves.copy_saves || c.saves.save_seed
+}
+
+/// Whether a game given a SteamID of its own starts from the saves under steam_api's
+/// (`PEERPARTY_STEAM_SAVES`, on unless 0).
+pub fn adopt_on() -> bool {
+    crate::config::HookConfig::global().saves.steam_saves != Some(false)
+}
+
+/// Whether this copy's saves are its own (a later player's), known already.
+pub fn own_saves() -> bool {
+    STATE.own_slot.load(Ordering::Relaxed) != 0
+}
+
+/// The player this copy's saves are (0 for player 1, or while not kept apart).
+pub fn save_slot() -> u32 {
+    STATE.own_slot.load(Ordering::Relaxed)
+}
+
+pub(super) fn add(ours: &str, from: &str, once: bool) -> bool {
+    add_pair(ours, from, once, false)
+}
+
+pub(super) fn add_pair(ours: &str, from: &str, once: bool, fallback: bool) -> bool {
+    if ours.is_empty()
+        || (from.is_empty() && !(once && fallback))
+        || ours.eq_ignore_ascii_case(from)
+    {
+        return false;
+    }
+    let mut p = STATE.pairs.write();
+    if p.iter()
+        .any(|q| q.ours.eq_ignore_ascii_case(ours) && q.from.eq_ignore_ascii_case(from))
+    {
+        return false;
+    }
+    p.push(Pair {
+        ours: ours.to_string(),
+        ours_lower: ours.to_ascii_lowercase(),
+        from: from.to_string(),
+        once,
+        fallback,
+    });
+    STATE.active.store(true, Ordering::Release);
+    true
+}
+
+/// `--copy-saves`: paths containing `lan` get `main`'s copy first. Several mains for one
+/// LAN id are tried in the order learned, the first that exists winning.
+pub fn learn(lan: &str, main: &str) {
+    // `--copy-saves` replaces the copy's save each run; starting from player 1's
+    // (`SAVE_SEED`) copies only while it has none.
+    if enabled()
+        && add(
+            lan,
+            main,
+            !crate::config::HookConfig::global().saves.copy_saves,
+        )
+    {
+        crate::log!("saves: paths with {lan} start from {main}'s copy");
+    }
+}

@@ -1,8 +1,8 @@
-use super::adopt::{
-    earlier_candidates, gfwl_candidates, id_of_key_file, pick_newest, should_guess_earlier,
-    steam_names,
-};
+use std::cell::Cell;
+
+use super::adopt::{id_of_key_file, should_guess_earlier, steam_names};
 use super::copy::{copy_fresh, copy_newer, remove_any, replace, size_of_tree, worth_copying};
+use super::guess::{earlier_candidates, gfwl_candidates, pick_newest};
 use super::*;
 
 /// A whole write replaces the file and leaves nothing beside it; one that can't

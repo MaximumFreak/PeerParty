@@ -26,17 +26,21 @@
 //! the first time a game's folder is used here with none of its own yet, such a folder
 //! is copied in, so that progress carries over.
 
-use peerparty_core::sync::{RwLock, traced};
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, LazyLock};
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-use peerparty_protocol::saves::{self as layout, CompiledRoots, Discovered, Roots, Zone};
+use peerparty_protocol::saves::{self as layout, CompiledRoots, Roots, Zone};
 
+use super::copy::{copy_fresh, write_whole};
+use super::state::{Busy, STATE, lock_sdk};
 use crate::log;
 
+mod state;
 mod watch;
+pub use state::{Intent, Route, State, full_path, state};
+use state::{VFS, with_full_path_raw};
 #[cfg(test)]
 use watch::real_root;
 use watch::{first_use, watch};
@@ -45,137 +49,6 @@ pub use watch::{listing_gap, load_noted, note, noted_registry, written_by_first}
 #[cfg(test)]
 pub(crate) mod tests;
 
-/// What the game is doing with a path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Intent {
-    /// Reading or looking: opening to read, attributes, a listing.
-    Read,
-    /// Writing what's there, or creating it if missing (`OPEN_ALWAYS`, `CREATE_NEW`,
-    /// `WritePrivateProfileString`): in the game's folder, an existing file is copied in first.
-    Write,
-    /// Modifying an existing file without creating one (`OPEN_EXISTING` with write access,
-    /// `TRUNCATE_EXISTING`, `SetFileAttributes`): in the game's folder, an existing file is
-    /// copied in first, while a whiteouted or missing file stays absent.
-    WriteExisting,
-    /// Making it anew (created, truncated, a copy's or move's destination).
-    Create,
-    /// Making a folder.
-    Mkdir,
-    /// Deleting a file.
-    Delete,
-    /// Removing a folder.
-    RemoveDir,
-    /// The source of a move: written (copied in first), then gone (`gone`).
-    MoveFrom,
-}
-
-impl Intent {
-    fn writes(self) -> bool {
-        !matches!(self, Intent::Read)
-    }
-}
-
-/// Where the game's call goes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Route {
-    /// The path as the game gave it.
-    Same,
-    /// This path instead (full).
-    To(String),
-    /// Nothing to do, and the call is answered done (a delete of a file in the game's
-    /// folder the player never had: it's gone for the player, player 1 keeps it).
-    Done,
-}
-
-/// A copy's place: which player, and its folders.
-pub struct State {
-    /// 0: player 1 (watching only); 1 and up: a later player's own.
-    pub slot: u32,
-    /// Save root directories configured for this game.
-    pub roots: Roots,
-    /// Precompiled matchers derived from `roots`.
-    pub compiled: CompiledRoots,
-    /// Game identifier used to scope discovered save paths.
-    pub game: String,
-    /// `player-N`, and its `fs`.
-    pub player: PathBuf,
-    /// Redirected filesystem directory backing this player's saves.
-    pub fs: PathBuf,
-    /// Player 1's folder (`discovered.txt`).
-    pub first: PathBuf,
-    /// Whether player 1's saves should be copied into this player's folder on first access.
-    pub seed: bool,
-}
-
-fn init_seeded() -> traced::Mutex<HashSet<String>> {
-    traced::Mutex::new("saves.vfs.seeded", HashSet::new())
-}
-
-fn init_noted() -> traced::Mutex<HashSet<Discovered>> {
-    traced::Mutex::new("saves.vfs.noted", HashSet::new())
-}
-
-fn init_noted_registry() -> traced::Mutex<HashSet<String>> {
-    traced::Mutex::new("saves.vfs.noted_registry", HashSet::new())
-}
-
-/// Process-global save VFS routing, copy-up, whiteout, and discovery state.
-///
-/// # Lock ordering
-/// Lock-free `Acquire`/`Release` fast-path flags (`vfs_active`, `own_any`, `whiteouts_any`,
-/// `noted_game_dir_any`) gate `RwLock` reads on hooked Win32 file/registry paths so empty
-/// sets never contend on a lock or risk loader-lock recursion:
-/// 1. `super::STATE.copying` -> `seeded` / `own` / `whiteouts` (in `first_use` and
-///    `game_dir_route`, serializing initial seeding and copy-up).
-/// 2. `noted_game_dir` (write) -> `noted_registry` (only in `load_noted`).
-/// 3. `state`, `own`, `whiteouts`, `noted` — independent locks, never nested with each
-///    other. Write guards update their paired `*_any` / `vfs_active` atomic with `Release`
-///    before releasing the write lock.
-///
-/// Never hold any VFS lock across Win32 file/registry I/O that could re-enter hooks.
-struct VfsState {
-    state: RwLock<Option<Arc<State>>>,
-    vfs_active: AtomicBool,
-    /// Seed roots handled this run (lowercase `zone\rel`).
-    seeded: LazyLock<traced::Mutex<HashSet<String>>>,
-    /// Paths in the game's folder (lowercase rel) the player has a file or folder of its own
-    /// for, and the ones it deleted.
-    own: LazyLock<RwLock<HashSet<String>>>,
-    own_any: AtomicBool,
-    whiteouts: LazyLock<RwLock<HashSet<String>>>,
-    whiteouts_any: AtomicBool,
-    /// Player 1's lines noted this run (`discovered.txt` holds them all).
-    noted: LazyLock<traced::Mutex<HashSet<Discovered>>>,
-    listing_gap: AtomicBool,
-    /// Folders in the game's folder player 1 wrote saves into (from `discovered.txt`): a
-    /// later player doesn't read through to them.
-    noted_game_dir: LazyLock<RwLock<HashSet<String>>>,
-    noted_game_dir_any: AtomicBool,
-    /// Registry keys player 1's game was seen writing (`Software\<vendor>\<product>`,
-    /// lowercase): a later player never reads them through (registry.rs).
-    noted_registry: LazyLock<traced::Mutex<HashSet<String>>>,
-}
-
-impl VfsState {
-    const fn new() -> Self {
-        Self {
-            state: RwLock::new(None),
-            vfs_active: AtomicBool::new(false),
-            seeded: LazyLock::new(init_seeded),
-            own: LazyLock::new(RwLock::default),
-            own_any: AtomicBool::new(false),
-            whiteouts: LazyLock::new(RwLock::default),
-            whiteouts_any: AtomicBool::new(false),
-            noted: LazyLock::new(init_noted),
-            listing_gap: AtomicBool::new(false),
-            noted_game_dir: LazyLock::new(RwLock::default),
-            noted_game_dir_any: AtomicBool::new(false),
-            noted_registry: LazyLock::new(init_noted_registry),
-        }
-    }
-}
-
-static VFS: VfsState = VfsState::new();
 /// A file in the game's folder bigger than this isn't copied in on a write (a game
 /// opening its archives for writing): the player shares the game's.
 const COPY_UP_MAX: u64 = 256 << 20;
@@ -183,11 +56,6 @@ const COPY_UP_MAX: u64 = 256 << 20;
 /// Fast lock-free check for whether `start` has populated `STATE`.
 pub fn active() -> bool {
     VFS.vfs_active.load(Ordering::Acquire)
-}
-
-/// The copy's state, once `start` ran.
-pub fn state() -> Option<Arc<State>> {
-    VFS.state.read().clone()
 }
 
 /// This game's id for its saves: the launcher's, else one from the exe's path.
@@ -312,14 +180,14 @@ pub fn start(slot: u32) {
         game,
         seed: c.saves.save_seed || c.saves.copy_saves,
     };
-    crate::saves::lock_sdk(&VFS.seeded, "saves.vfs.seeded").clear();
-    crate::saves::lock_sdk(&VFS.noted, "saves.vfs.noted").clear();
+    lock_sdk(&VFS.seeded, "saves.vfs.seeded").clear();
+    lock_sdk(&VFS.noted, "saves.vfs.noted").clear();
     {
         let mut g = VFS.noted_game_dir.write();
         g.clear();
         VFS.noted_game_dir_any.store(false, Ordering::Release);
     }
-    crate::saves::lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry").clear();
+    lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry").clear();
     let show = |o: &Option<String>| o.clone().unwrap_or_else(|| "unknown".into());
     if slot == 0 {
         {
@@ -422,74 +290,11 @@ fn save_whiteouts(st: &State) {
         v.into_iter().map(|l| format!("{l}\r\n")).collect()
     };
     let path = st.player.join(layout::WHITEOUTS);
-    if let Err(e) = std::fs::create_dir_all(&st.player)
-        .and_then(|()| super::write_whole(&path, text.as_bytes()))
+    if let Err(e) =
+        std::fs::create_dir_all(&st.player).and_then(|()| write_whole(&path, text.as_bytes()))
     {
         log!("saves: {} couldn't be written ({e})", path.display());
     }
-}
-
-/// Resolves a NUL-terminated wide path via `GetFullPathNameW` and passes the UTF-8 path
-/// to `f`, using stack buffers on the common ASCII path (< 1024 code units) to avoid any
-/// heap allocation.
-///
-/// # Safety
-/// `w` must be a valid pointer to a NUL-terminated UTF-16 string readable for the duration
-/// of this call.
-unsafe fn with_full_path_raw<R>(w: *const u16, f: impl FnOnce(&str) -> R) -> Option<R> {
-    use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
-    let mut stack = [0u16; 1024];
-    // SAFETY: `w` is valid per caller contract and `stack` is writable for `stack.len()` UTF-16 code units.
-    let n = unsafe {
-        GetFullPathNameW(
-            w,
-            stack.len() as u32,
-            stack.as_mut_ptr(),
-            std::ptr::null_mut(),
-        )
-    } as usize;
-    if n == 0 {
-        return None;
-    }
-    if n < stack.len() {
-        let slice = &stack[..n];
-        if slice.iter().all(|c| *c <= 0x7f) {
-            let mut ascii = [0u8; 1024];
-            for (dst, src) in ascii.iter_mut().zip(slice) {
-                *dst = *src as u8;
-            }
-            if let Ok(s) = std::str::from_utf8(&ascii[..n]) {
-                return Some(f(s));
-            }
-        }
-        let s = String::from_utf16_lossy(slice);
-        return Some(f(&s));
-    }
-    if n > 1 << 16 {
-        return None;
-    }
-    let mut buf = vec![0u16; n + 1];
-    loop {
-        // SAFETY: `w` is valid per caller contract and `buf` is writable for `buf.len()` UTF-16 code units.
-        let m = unsafe {
-            GetFullPathNameW(w, buf.len() as u32, buf.as_mut_ptr(), std::ptr::null_mut())
-        } as usize;
-        if m == 0 || m > 1 << 16 {
-            return None;
-        }
-        if m < buf.len() {
-            let s = String::from_utf16_lossy(&buf[..m]);
-            return Some(f(&s));
-        }
-        buf.resize(m + 1, 0);
-    }
-}
-
-/// The full path of `path` (relative to the current folder, `..` resolved), any length.
-pub fn full_path(path: &str) -> Option<String> {
-    let w: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
-    // SAFETY: `w` is a live NUL-terminated UTF-16 buffer for the duration of this call.
-    unsafe { with_full_path_raw(w.as_ptr(), str::to_owned) }
 }
 
 /// A sandbox path as the game gets it: long ones with the Win32 long-path prefix, so a
@@ -511,8 +316,6 @@ fn ensure_parent(p: &Path) {
         log!("saves: {} couldn't be made ({e})", parent.display());
     }
 }
-
-use super::Busy;
 
 /// Where the game's call with `path` goes (module comment). The file calls made here
 /// pass straight through (`Busy`).
@@ -683,7 +486,7 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                 mine(st);
                 return to();
             }
-            let _copying = crate::sys::lock(&super::state::STATE.copying);
+            let _copying = crate::sys::lock(&STATE.copying);
             let own_now = VFS.own_any.load(Ordering::Acquire) && VFS.own.read().contains(&key);
             let deleted_now =
                 VFS.whiteouts_any.load(Ordering::Acquire) && VFS.whiteouts.read().contains(&key);
@@ -722,7 +525,7 @@ fn game_dir_route(st: &State, rel: &str, real: &str, intent: Intent) -> Route {
                 }
                 Ok(_) => {
                     ensure_parent(&sandbox);
-                    match super::copy_fresh(Path::new(real), &sandbox) {
+                    match copy_fresh(Path::new(real), &sandbox) {
                         Ok(_) => {
                             log!(
                                 "saves: player {} writes {real}: copied into its own folder first ({})",

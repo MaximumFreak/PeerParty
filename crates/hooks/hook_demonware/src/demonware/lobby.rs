@@ -31,7 +31,8 @@ use crate::log;
 
 use super::auth::SERVER_TICKET_MARK;
 use super::crypto::{self, Keys};
-use super::hex;
+pub use super::wire::typed;
+use super::wire::{Reader, hex, lock_sdk};
 
 /// Per-instance lobby session-key and transaction-id state.
 pub(crate) struct LobbyState {
@@ -50,11 +51,11 @@ impl LobbyState {
     }
 
     pub(crate) fn remember_session_key(&self, key: [u8; 24]) {
-        *super::lock_sdk(&self.last_key, "demonware.lobby.last_key") = Some(key);
+        *lock_sdk(&self.last_key, "demonware.lobby.last_key") = Some(key);
     }
 
     pub(crate) fn last_session_key(&self) -> Option<[u8; 24]> {
-        *super::lock_sdk(&self.last_key, "demonware.lobby.last_key")
+        *lock_sdk(&self.last_key, "demonware.lobby.last_key")
     }
 
     pub(crate) fn next_transaction(&self) -> u64 {
@@ -150,57 +151,6 @@ fn service_name(id: u8) -> &'static str {
     }
 }
 
-/// Demonware's typed encoding (byte_buffer with data types): a type byte, then the value.
-pub mod typed {
-    /// Type tag for a boolean byte.
-    pub const BOOL: u8 = 1;
-    /// Type tag for an unsigned 8-bit integer.
-    pub const UBYTE: u8 = 3;
-    /// Type tag for a little-endian unsigned 16-bit integer.
-    pub const UINT16: u8 = 6;
-    /// Type tag for a little-endian unsigned 32-bit integer.
-    pub const UINT32: u8 = 8;
-    /// Type tag for a little-endian unsigned 64-bit integer.
-    pub const UINT64: u8 = 10;
-    /// Type tag for a little-endian 32-bit float.
-    pub const FLOAT32: u8 = 13;
-
-    /// Appends a typed unsigned byte to `out`.
-    pub fn u8(out: &mut Vec<u8>, v: u8) {
-        out.extend_from_slice(&[UBYTE, v]);
-    }
-    /// Appends a typed little-endian `u16` to `out`.
-    pub fn u16(out: &mut Vec<u8>, v: u16) {
-        out.push(UINT16);
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    /// Appends a typed little-endian `u32` to `out`.
-    pub fn u32(out: &mut Vec<u8>, v: u32) {
-        out.push(UINT32);
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    /// Appends a typed little-endian `u64` to `out`.
-    pub fn u64(out: &mut Vec<u8>, v: u64) {
-        out.push(UINT64);
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    /// Appends a typed little-endian `f32` to `out`.
-    pub fn f32(out: &mut Vec<u8>, v: f32) {
-        out.push(FLOAT32);
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    /// Appends a typed boolean byte to `out`.
-    pub fn bool(out: &mut Vec<u8>, v: bool) {
-        out.extend_from_slice(&[BOOL, v as u8]);
-    }
-    /// A string: its bytes and a NUL, no length.
-    pub fn string(out: &mut Vec<u8>, v: &[u8]) {
-        out.push(super::super::mm::STRING);
-        out.extend_from_slice(v);
-        out.push(0);
-    }
-}
-
 /// The most DDL checksums one verify call is answered for.
 const MAX_DDL_FILES: u32 = 256;
 
@@ -284,7 +234,7 @@ fn dispatch(service: u8, task: u8, args: &[u8]) -> Dispatch {
         },
         // bdPublisherVariables retrievePublisherVariables (1): empty variable set.
         (95, 1) => {
-            let mut r = super::mm::Reader::new(args);
+            let mut r = Reader::new(args);
             let group = r
                 .string()
                 .map(|s| String::from_utf8_lossy(s).into_owned())
@@ -304,7 +254,7 @@ fn dispatch(service: u8, task: u8, args: &[u8]) -> Dispatch {
         // (a bdDDLChecksumResult: the checksum, then true): the server holds no other
         // copy of the game's data layouts to compare with.
         (96, 1) => {
-            let mut r = super::mm::Reader::new(args);
+            let mut r = Reader::new(args);
             let Some(n) = r.u32().map(|n| n.min(MAX_DDL_FILES)) else {
                 return Dispatch::Empty;
             };

@@ -17,89 +17,8 @@ use std::collections::BTreeMap;
 
 use crate::log;
 
-use super::hex;
-use super::lobby::typed;
-
-/// A typed-encoding reader (lobby.rs `typed`): each value after its type byte.
-pub struct Reader<'a> {
-    b: &'a [u8],
-    /// Current byte offset into the input slice.
-    pub at: usize,
-}
-
-/// Type tag for a NUL-terminated string.
-pub const STRING: u8 = 0x10;
-/// Type tag for a length-prefixed byte blob.
-pub const BLOB: u8 = 0x13;
-
-impl<'a> Reader<'a> {
-    /// Creates a new reader positioned at the start of `b`.
-    pub fn new(b: &'a [u8]) -> Self {
-        Reader { b, at: 0 }
-    }
-
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let s = self.b.get(self.at..self.at.checked_add(n)?)?;
-        self.at += n;
-        Some(s)
-    }
-
-    fn tag(&mut self, t: u8) -> Option<()> {
-        (self.take(1)?[0] == t).then_some(())
-    }
-
-    /// Reads a typed boolean value.
-    pub fn bool(&mut self) -> Option<bool> {
-        self.tag(typed::BOOL)?;
-        Some(self.take(1)?[0] != 0)
-    }
-
-    /// Reads a typed little-endian `u16` value.
-    pub fn u16(&mut self) -> Option<u16> {
-        self.tag(typed::UINT16)?;
-        Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
-    }
-
-    /// Reads a typed little-endian `u32` value.
-    pub fn u32(&mut self) -> Option<u32> {
-        self.tag(typed::UINT32)?;
-        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
-    }
-
-    /// Reads a typed little-endian `u64` value.
-    pub fn u64(&mut self) -> Option<u64> {
-        self.tag(typed::UINT64)?;
-        Some(u64::from_le_bytes(self.take(8)?.try_into().ok()?))
-    }
-
-    /// Reads a typed length-prefixed byte blob.
-    pub fn blob(&mut self) -> Option<&'a [u8]> {
-        self.tag(BLOB)?;
-        let n = self.u32()? as usize;
-        self.take(n)
-    }
-
-    /// Reads a typed NUL-terminated string.
-    pub fn string(&mut self) -> Option<&'a [u8]> {
-        self.tag(STRING)?;
-        let rest = self.b.get(self.at..)?;
-        let n = rest.iter().position(|c| *c == 0)?;
-        self.at += n + 1;
-        Some(&rest[..n])
-    }
-
-    /// Returns the remaining unread bytes.
-    pub fn rest(&self) -> &'a [u8] {
-        self.b.get(self.at..).unwrap_or_default()
-    }
-}
-
-/// Appends a typed length-prefixed byte blob to `out`.
-pub fn blob(out: &mut Vec<u8>, v: &[u8]) {
-    out.push(BLOB);
-    typed::u32(out, v.len() as u32);
-    out.extend_from_slice(v);
-}
+pub use super::wire::{BLOB, Reader, STRING, blob};
+use super::wire::{hex, lock_sdk, typed};
 
 /// A session: its id and info (see the module comment).
 #[derive(Clone, Debug, PartialEq)]
@@ -216,7 +135,7 @@ impl MmState {
             return;
         }
         let prefix = Self::key_prefix(title);
-        let kv: Vec<(String, String)> = super::lock_sdk(&self.mine, "demonware.mm.mine")
+        let kv: Vec<(String, String)> = lock_sdk(&self.mine, "demonware.mm.mine")
             .values()
             .map(|s| (format!("{prefix}{}", hex(&s.id)), s.encode()))
             .collect();
@@ -225,7 +144,7 @@ impl MmState {
 
     /// Every session of this title on the LAN, this copy's first.
     fn all_sessions(&self, title: u32) -> Vec<Session> {
-        let mut out: Vec<Session> = super::lock_sdk(&self.mine, "demonware.mm.mine")
+        let mut out: Vec<Session> = lock_sdk(&self.mine, "demonware.mm.mine")
             .values()
             .cloned()
             .collect();
@@ -275,7 +194,7 @@ impl MmState {
                     hex(&s.addr),
                     s.ids()
                 );
-                super::lock_sdk(&self.mine, "demonware.mm.mine").insert(id, s);
+                lock_sdk(&self.mine, "demonware.mm.mine").insert(id, s);
                 self.publish(title);
                 let mut out = Vec::new();
                 blob(&mut out, &id);
@@ -287,7 +206,7 @@ impl MmState {
                 if task == 12 {
                     r.u32()?;
                 }
-                let mut mine = super::lock_sdk(&self.mine, "demonware.mm.mine");
+                let mut mine = lock_sdk(&self.mine, "demonware.mm.mine");
                 if let std::collections::btree_map::Entry::Occupied(mut e) = mine.entry(id)
                     && let Some(s) = Session::from_info(id, r.rest())
                 {
@@ -300,7 +219,7 @@ impl MmState {
             // deleteSession(id).
             3 => {
                 let id: [u8; 8] = r.blob()?.try_into().ok()?;
-                if super::lock_sdk(&self.mine, "demonware.mm.mine")
+                if lock_sdk(&self.mine, "demonware.mm.mine")
                     .remove(&id)
                     .is_some()
                 {

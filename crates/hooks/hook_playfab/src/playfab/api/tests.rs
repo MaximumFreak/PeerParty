@@ -6,7 +6,8 @@ use crate::util::json::Json;
 use super::empty::{NOT_NEEDED, deletes_account, empty_result, script_result};
 use super::lobby::{access_name, address_in, changes, lobby_result, migration_name};
 use super::matchmaking::{View, compatible, find_match};
-use super::{entity_id, handle, saved_path, store_call};
+use super::state::saved_path;
+use super::{entity_id, handle, store_call};
 
 #[test]
 fn a_lobby_advertises_the_address_for_its_game_port() {

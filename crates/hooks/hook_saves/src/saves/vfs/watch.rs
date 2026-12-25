@@ -5,8 +5,10 @@ use std::sync::atomic::Ordering;
 
 use peerparty_protocol::saves::{self as layout, Discovered, Roots, Zone};
 
-use super::{Busy, State, VFS, full_path};
+use super::state::{State, VFS, full_path, state};
 use crate::log;
+use crate::saves::copy::{copy_fresh, size_of_tree, write_whole};
+use crate::saves::state::{Busy, MAX_COPY, STATE, lock_sdk};
 
 /// The first time a game's folder (`seed_root`) is used this run: an older PeerParty's
 /// twin of it is copied in, or (`seed`) player 1's, if the player has none of its own.
@@ -15,11 +17,11 @@ pub(super) fn first_use(st: &State, zone: Zone, rel: &str, full: &str) {
         return;
     };
     let key = format!("{}\\{}", zone.dir_name(), seed).to_lowercase();
-    if crate::saves::lock_sdk(&VFS.seeded, "saves.vfs.seeded").contains(&key) {
+    if lock_sdk(&VFS.seeded, "saves.vfs.seeded").contains(&key) {
         return;
     }
-    let _copying = crate::sys::lock(&crate::saves::STATE.copying);
-    if !crate::saves::lock_sdk(&VFS.seeded, "saves.vfs.seeded").insert(key) {
+    let _copying = crate::sys::lock(&STATE.copying);
+    if !lock_sdk(&VFS.seeded, "saves.vfs.seeded").insert(key) {
         return;
     }
     let real_root = real_root(&st.roots, zone, &layout::normalize_cow(full), rel, &seed);
@@ -35,7 +37,7 @@ pub(super) fn first_use(st: &State, zone: Zone, rel: &str, full: &str) {
     }
     let Some(real_root) = real_root else { return };
     if let Some(old) = legacy_twin(&real_root, st.slot) {
-        match crate::saves::copy_fresh(&old, &mine) {
+        match copy_fresh(&old, &mine) {
             Ok(n) => log!(
                 "saves: player {}: an older PeerParty's {} is now its own ({n} files copied to {})",
                 st.slot + 1,
@@ -66,16 +68,16 @@ pub(super) fn first_use(st: &State, zone: Zone, rel: &str, full: &str) {
         );
         return;
     }
-    if crate::saves::size_of_tree(&from, crate::saves::MAX_COPY) > crate::saves::MAX_COPY {
+    if size_of_tree(&from, MAX_COPY) > MAX_COPY {
         log!(
             "saves: player {}: player 1's {real_root} is over {} MB; player {} starts without it",
             st.slot + 1,
-            crate::saves::MAX_COPY >> 20,
+            MAX_COPY >> 20,
             st.slot + 1
         );
         return;
     }
-    match crate::saves::copy_fresh(&from, &mine) {
+    match copy_fresh(&from, &mine) {
         Ok(n) => log!(
             "saves: player {}: {real_root} starts as a copy of player 1's ({n} files copied to {})",
             st.slot + 1,
@@ -157,7 +159,7 @@ pub(super) fn watch(st: &State, path: &str) {
 pub fn note(st: &State, line: Discovered) {
     let _busy = Busy::enter();
     {
-        let mut n = crate::saves::lock_sdk(&VFS.noted, "saves.vfs.noted");
+        let mut n = lock_sdk(&VFS.noted, "saves.vfs.noted");
         if n.contains(&line) || n.len() >= layout::MAX_DISCOVERED {
             return;
         }
@@ -174,9 +176,7 @@ pub fn note(st: &State, line: Discovered) {
     }
     all.push(line.clone());
     let out: String = all.iter().map(|d| d.to_line() + "\r\n").collect();
-    match std::fs::create_dir_all(&st.first)
-        .and_then(|()| crate::saves::write_whole(&path, out.as_bytes()))
-    {
+    match std::fs::create_dir_all(&st.first).and_then(|()| write_whole(&path, out.as_bytes())) {
         Ok(()) => log!(
             "saves: player 1's saves seen at {}",
             line.to_line().replace('\t', " ")
@@ -189,10 +189,10 @@ pub fn note(st: &State, line: Discovered) {
 /// game writes aren't read through).
 pub fn load_noted() {
     let _busy = Busy::enter();
-    let Some(st) = super::state() else { return };
+    let Some(st) = state() else { return };
     let text = std::fs::read_to_string(st.first.join(layout::DISCOVERED)).unwrap_or_default();
     let mut g = VFS.noted_game_dir.write();
-    let mut r = crate::saves::lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry");
+    let mut r = lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry");
     for d in Discovered::parse_all(&text) {
         match d {
             Discovered::Files {
@@ -214,7 +214,7 @@ pub fn load_noted() {
 
 /// The registry keys player 1's game was seen writing (`software\<vendor>\<product>`).
 pub fn noted_registry() -> Vec<String> {
-    crate::saves::lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry")
+    lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry")
         .iter()
         .cloned()
         .collect()
@@ -224,7 +224,7 @@ pub fn noted_registry() -> Vec<String> {
 /// above or below it.
 pub fn written_by_first(path: &str) -> bool {
     let p = path.trim_matches('\\').to_lowercase();
-    crate::saves::lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry")
+    lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry")
         .iter()
         .any(|k| p == *k || p.starts_with(&format!("{k}\\")) || k.starts_with(&format!("{p}\\")))
 }

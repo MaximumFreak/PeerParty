@@ -3,7 +3,8 @@
 
 use peerparty_core::sync::traced::Mutex;
 
-use super::types::{CODE_PREFIX, JOIN_REQUEST, current_lobby};
+use super::delivery::current_lobby;
+use super::types::{CODE_PREFIX, JOIN_REQUEST};
 use crate::log;
 use crate::net;
 
