@@ -1,5 +1,5 @@
 //! Pure-Rust PE (`.exe`) icon extractor for Linux/Unix: reads `RT_GROUP_ICON` and
-//! `RT_ICON` resources directly from Windows PE32 / PE32+ executables using seeked I/O
+//! `RT_ICON` resources directly from Windows PE32 / PE32+ executables using seek-based I/O
 //! (so multi-hundred-megabyte game binaries are never loaded into memory), decodes
 //! embedded PNG or DIB (1/4/8/24/32-bpp + AND mask) icons, and returns RGBA pixels.
 

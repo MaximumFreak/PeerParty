@@ -223,10 +223,12 @@ network, and in your room or public sessions if you use them. A game's panel can
 2–16 players on one PC in a split-screen window (or two in separate windows), copy
 the first player's saves for the others, and turn single layers off.
 
-Updates: once a day the window asks GitHub whether a newer PeerParty is out (Settings >
-About, where it can be turned off). **Download** opens it in your browser; PeerParty
-checks the file has the SHA-256 GitHub publishes for the release before it replaces
-itself, and never while a game runs. A copy that came with another app's add-on is updated through that add-on.
+Updates: once a day (and on startup) the window asks GitHub whether a newer PeerParty is
+out (Settings > About, where it can be turned off). **Update and restart** downloads the
+release directly over HTTPS inside the app (never opening a web browser), verifies its
+SHA-256 and size against what GitHub publishes for the release before replacing itself,
+and never replaces itself while a game runs. A copy that came with another app's add-on
+is updated through that add-on.
 
 Windows Firewall may ask to let the game accept connections the first time: allow it on
 private networks. If it's blocked (a cancelled prompt leaves a Block rule), the game's

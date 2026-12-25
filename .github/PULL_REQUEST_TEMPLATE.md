@@ -9,7 +9,7 @@
 
 ## Testing
 
-- [ ] `cargo test --workspace --locked` passes with no new compiler warnings
+- [ ] `python3 tools/verify.py` (or `just unit`) passes with no new compiler warnings
 - [ ] Manual verification (if applicable — note SDK, version, and setup such as two PCs, two local copies, or internet; game names are fine here for review but must stay out of code/comments/tests/docs)
 
 ## Checklist
