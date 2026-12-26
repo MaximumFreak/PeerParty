@@ -1,7 +1,7 @@
 //! Normcore Matcher WebSocket gateway (`wss://<host>/...`) and background
 //! `Front::Normcore` LAN event/packet pump.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -32,7 +32,7 @@ const MAX_SOCKETS: usize = 32;
 
 #[derive(Default)]
 struct WsState {
-    sockets: HashMap<u64, Sender<Arc<str>>>,
+    sockets: BTreeMap<u64, Sender<Arc<str>>>,
 }
 
 fn state() -> &'static Mutex<WsState> {
@@ -188,10 +188,8 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<
     let (tx, rx) = mpsc::channel::<Arc<str>>();
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-        if st.sockets.len() >= MAX_SOCKETS
-            && let Some(oldest) = st.sockets.keys().next().copied()
-        {
-            st.sockets.remove(&oldest);
+        if st.sockets.len() >= MAX_SOCKETS {
+            st.sockets.pop_first();
         }
         st.sockets.insert(conn_id, tx);
     }

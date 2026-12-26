@@ -25,6 +25,7 @@ use peerparty_core::{Event, Lan, Lobby};
 use crate::https::Request;
 use crate::net::Front;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::baas::SearchHub;
 use crate::util::json::Json;
 use crate::util::ws::{
     OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, frame, handshake_response, parse_frame,
@@ -37,7 +38,6 @@ const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(25);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(20);
 const MAX_SOCKETS: usize = 32;
-const MAX_PENDING_SEARCHES: usize = 64;
 const MAX_FRAME_BYTES: usize = 1 << 20;
 
 /// Fixed Hydra Realtime server identification frame sent upon handshake.
@@ -48,7 +48,11 @@ const KEEPALIVE_PING: &[u8] = &[0x0C];
 #[derive(Default)]
 struct WsState {
     sockets: HashMap<u64, Sender<Vec<u8>>>,
-    search_waiters: HashMap<u64, Sender<Vec<Lobby>>>,
+}
+
+fn searches() -> &'static SearchHub {
+    static HUB: OnceLock<SearchHub> = OnceLock::new();
+    HUB.get_or_init(|| SearchHub::new("hydra.ws.search"))
 }
 
 fn state() -> &'static Mutex<WsState> {
@@ -87,26 +91,9 @@ pub fn push_notification(val: &Json) {
 /// Runs a bounded LAN lobby search on `Front::Hydra` and waits up to `timeout` for results.
 pub fn search_lobbies(lan: &Lan, query: peerparty_core::Query, timeout: Duration) -> Vec<Lobby> {
     ensure_pump_started();
-    {
-        let st = lock_ordered(state(), LockLevel::SdkState, "hydra.ws");
-        if st.search_waiters.len() >= MAX_PENDING_SEARCHES {
-            return Vec::new();
-        }
-    }
-    let (tx, rx) = mpsc::channel();
     let ticket = lan.search(query);
-    {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.ws");
-        if st.search_waiters.len() >= MAX_PENDING_SEARCHES {
-            return Vec::new();
-        }
-        st.search_waiters.insert(ticket, tx);
-    }
-    let found = rx.recv_timeout(timeout).unwrap_or_default();
-    lock_ordered(state(), LockLevel::SdkState, "hydra.ws")
-        .search_waiters
-        .remove(&ticket);
-    found
+    let waiter = searches().register(ticket);
+    waiter.recv_timeout(timeout).unwrap_or_default()
 }
 
 /// Starts the background `Front::Hydra` LAN event pump once.
@@ -150,12 +137,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             }
         }
         Event::SearchDone { search, results } => {
-            let waiter = lock_ordered(state(), LockLevel::SdkState, "hydra.ws")
-                .search_waiters
-                .remove(&search);
-            if let Some(tx) = waiter {
-                let _ = tx.send(results);
-            }
+            searches().complete(search, results);
         }
         Event::LobbyUpdated { lobby: lobby_id } => {
             if let Some(l) = lan.lobby(&lobby_id) {

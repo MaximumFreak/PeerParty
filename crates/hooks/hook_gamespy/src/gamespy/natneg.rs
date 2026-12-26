@@ -182,9 +182,15 @@ impl NatNegServer {
             map.retain(|_, e| now.duration_since(e.updated) < COOKIE_TTL);
             if map.len() >= MAX_PENDING_COOKIES
                 && !map.contains_key(&cookie)
-                && let Some(oldest_key) = map.iter().min_by_key(|(_, e)| e.updated).map(|(k, _)| *k)
+                && let Some(evict_key) = map
+                    .iter()
+                    .min_by_key(|(_, e)| {
+                        let complete = e.peers[0].is_some() && e.peers[1].is_some();
+                        (!complete, e.updated)
+                    })
+                    .map(|(k, _)| *k)
             {
-                map.remove(&oldest_key);
+                map.remove(&evict_key);
             }
             let entry = map.entry(cookie).or_insert_with(|| CookieEntry {
                 peers: [None, None],
@@ -303,4 +309,47 @@ pub(crate) fn ensure_udp_server(ip: Ipv4Addr) -> Option<u16> {
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn init_pkt(cookie: u32, client_index: u8) -> Vec<u8> {
+        let mut p = Vec::with_capacity(21);
+        p.extend_from_slice(&NN_MAGIC);
+        p.push(3); // version
+        p.push(NN_INIT);
+        p.extend_from_slice(&cookie.to_be_bytes());
+        p.push(0); // port_type
+        p.push(client_index);
+        p.extend_from_slice(&[127, 0, 0, 1]);
+        p.extend_from_slice(&27901u16.to_be_bytes());
+        p
+    }
+
+    #[test]
+    fn evicts_complete_cookie_before_older_partial_cookie() {
+        let server = NatNegServer::new();
+        let peer_a = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 40001));
+        let peer_b = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 40002));
+        // Cookie 1: partial (oldest).
+        server.handle_datagram(&init_pkt(1, 0), peer_a);
+        // Cookie 2: complete (newer than cookie 1).
+        server.handle_datagram(&init_pkt(2, 0), peer_a);
+        server.handle_datagram(&init_pkt(2, 1), peer_b);
+        // Fill remaining slots with partial cookies.
+        for c in 3..=(MAX_PENDING_COOKIES as u32) {
+            server.handle_datagram(&init_pkt(c, 0), peer_a);
+        }
+        // Trigger eviction with one more cookie.
+        server.handle_datagram(&init_pkt(MAX_PENDING_COOKIES as u32 + 1, 0), peer_a);
+        let map = server.cookies.lock();
+        assert_eq!(map.len(), MAX_PENDING_COOKIES);
+        assert!(map.contains_key(&1), "older partial cookie must survive");
+        assert!(
+            !map.contains_key(&2),
+            "complete cookie must be evicted first"
+        );
+    }
 }
