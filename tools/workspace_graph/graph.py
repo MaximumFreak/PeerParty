@@ -43,17 +43,9 @@ APP_MEMBERS = frozenset({
 # core/hook CI jobs, though still tested in Linux CI and `cargo test --workspace`).
 LINUX_ONLY_MEMBERS = frozenset({"vk_layer"})
 
-# Crates whose rustdoc and doctests run in `linux-ci` (and are skipped on Windows
-# when `linux_ci` is true). Derived from shared/linux-only/app-library buckets plus
-# `hook_rt` so new Tier 2a crates are included automatically without drifting.
-DOC_CRATES_LINUX = frozenset({
-    "peerparty_base",
-    "peerparty_core",
-    "peerparty_protocol",
-    "peerparty_vk_proto",
-    "peerparty_vk_layer",
-    "peerparty_hook_rt",
-    *(f"peerparty_{m}" for m in APP_MEMBERS if m != "app"),
+# Crates excluded from rustdoc/doctests in `linux-ci` (binary crate).
+DOCTEST_EXCLUDE = frozenset({
+    "peerparty",
 })
 
 # Hook crates (plus `hook_rt`) whose unit tests compile and pass natively on Linux.
@@ -319,3 +311,19 @@ def compute_hook_hash(graph: WorkspaceGraph) -> tuple[str, list[str]]:
         h.update(f"{len(data)}\0".encode("ascii"))
         h.update(data)
     return h.hexdigest(), files
+
+
+def linux_doc_crates(graph: WorkspaceGraph) -> frozenset[str]:
+    """Derive Linux rustdoc/doctest package names dynamically from the workspace graph."""
+    members: list[str] = [
+        *graph.shared_members,
+        *graph.linux_only_members,
+        *graph.app_members,
+    ]
+    hook_rt = graph.find_member("hook_rt")
+    if hook_rt is not None:
+        members.append(hook_rt)
+    return frozenset(p for p in graph.pkgs_for(members) if p not in DOCTEST_EXCLUDE)
+
+
+DOC_CRATES_LINUX: frozenset[str] = linux_doc_crates(load_workspace(ROOT_DEFAULT))

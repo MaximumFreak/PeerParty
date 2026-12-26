@@ -31,6 +31,7 @@ from .ci_plan import (
 from .cli import main
 from .graph import (
     APP_MEMBERS,
+    DOCTEST_EXCLUDE,
     DOC_CRATES_LINUX,
     HOOK_ROOT_FILES,
     LINUX_HOOK_TEST_MEMBERS,
@@ -39,6 +40,7 @@ from .graph import (
     WorkspaceGraph,
     compute_hook_hash,
     hook_hash_files,
+    linux_doc_crates,
     load_workspace,
     member_name,
 )
@@ -48,6 +50,7 @@ __all__ = [
     "APP_MEMBERS",
     "ARCHITECTURE_MAP_REL",
     "CROSS_CRATE_WATCH_DIRS",
+    "DOCTEST_EXCLUDE",
     "DOC_CRATES_LINUX",
     "FULL_TRIGGER_DIRS",
     "FULL_TRIGGER_FILES",
@@ -68,6 +71,7 @@ __all__ = [
     "compute_hook_hash",
     "detect_unsafe_policy",
     "hook_hash_files",
+    "linux_doc_crates",
     "load_toml",
     "load_workspace",
     "main",

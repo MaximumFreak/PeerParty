@@ -32,14 +32,14 @@ from .common import (
 
 def check_bare_ffi(
     root: pathlib.Path,
-    hook_src_dirs: list[str],
+    src_dirs: list[str],
     *,
     ffi_allowlist: frozenset[tuple[str, str]] = FFI_ALLOWLIST,
 ) -> list[str]:
     """Find production extern FFI entry points outside ffi_fn! (including below #[cfg(test)])."""
     bare_ffi: list[str] = []
     pat = r'(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
-    for src_rel in hook_src_dirs:
+    for src_rel in src_dirs:
         src_dir = root / src_rel
         if not src_dir.is_dir():
             continue
