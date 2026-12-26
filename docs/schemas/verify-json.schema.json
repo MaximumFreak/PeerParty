@@ -131,13 +131,35 @@
     },
     "DryRunPlan": {
       "type": "object",
-      "required": ["platform", "run_all", "base", "strict", "fix", "changed_files", "warnings", "plan", "steps"],
+      "required": [
+        "platform",
+        "run_all",
+        "base",
+        "no_cargo",
+        "no_x86",
+        "skip_deny",
+        "skip_machete",
+        "skip_tests",
+        "strict",
+        "fix",
+        "keep_going",
+        "changed_files",
+        "warnings",
+        "plan",
+        "steps"
+      ],
       "properties": {
         "platform": { "type": "string" },
         "run_all": { "type": "boolean" },
         "base": { "type": "string" },
+        "no_cargo": { "type": "boolean" },
+        "no_x86": { "type": "boolean" },
+        "skip_deny": { "type": "boolean" },
+        "skip_machete": { "type": "boolean" },
+        "skip_tests": { "type": "boolean" },
         "strict": { "type": "boolean" },
         "fix": { "type": "boolean" },
+        "keep_going": { "type": "boolean" },
         "changed_files": {
           "type": ["array", "null"],
           "items": { "type": "string" }

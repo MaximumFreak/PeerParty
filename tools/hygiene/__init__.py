@@ -137,6 +137,7 @@ __all__ = [
     "UNSAFE_BLOCK_RE",
     "UNSAFE_SAFETY_BASELINE_REL",
     "UNTRACED_MUTEX_RE",
+    "_make_violation",
     "check_agents_guide_sync",
     "check_architecture_map",
     "check_bare_ffi",
