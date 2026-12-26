@@ -1,7 +1,7 @@
 //! ODIN Voice 1.x C ABI stand-in (`odin_startup` / `odin_v1.h`, 44 exports).
 
 use std::collections::VecDeque;
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -39,10 +39,7 @@ pub use types::*;
 static STATE: LazyLock<Mutex<V1State>> =
     LazyLock::new(|| Mutex::new("voice.odin.v1.state", V1State::default()));
 
-fn to_cstring(s: &str) -> CString {
-    let clean: String = s.chars().filter(|&c| c != '\0').collect();
-    CString::new(clean).unwrap_or_default()
-}
+use super::x64::to_cstring;
 
 fn dispatch_events(pending: Vec<(OdinRoomHandle, CallbackSlot, OwnedEvent)>) {
     for (handle, cb, ev) in pending {

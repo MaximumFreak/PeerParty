@@ -36,6 +36,64 @@ fn insert_effect(
     OdinError::Success
 }
 
+fn get_effect_config<T: Copy>(
+    pipeline: *const OdinPipeline,
+    effect_id: u32,
+    out_config: *mut T,
+    expected: &'static str,
+    extract: impl FnOnce(&EffectKind) -> Option<T>,
+) -> OdinError {
+    if pipeline.is_null() || out_config.is_null() {
+        return err(OdinError::ArgumentNull, "pipeline or out_config is null");
+    }
+    // SAFETY: `pipeline` was checked non-null and points to a valid `OdinPipeline` handle.
+    let pid = unsafe { (*pipeline).id };
+    let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+    let Some(pipe) = s.pipelines.get(&pid) else {
+        return err(OdinError::ArgumentInvalidHandle, "invalid pipeline handle");
+    };
+    let Some(eff) = pipe.effects.iter().find(|e| e.id == effect_id) else {
+        return err(OdinError::ArgumentInvalidId, "unknown effect id");
+    };
+    match extract(&eff.kind) {
+        Some(cfg) => {
+            // SAFETY: `out_config` was checked non-null and is caller-allocated for `T`.
+            unsafe { out_config.write(cfg) };
+            OdinError::Success
+        }
+        None => err(OdinError::InvalidEffect, expected),
+    }
+}
+
+fn set_effect_config<T: Copy>(
+    pipeline: *const OdinPipeline,
+    effect_id: u32,
+    config: *const T,
+    expected: &'static str,
+    extract_mut: impl FnOnce(&mut EffectKind) -> Option<&mut T>,
+) -> OdinError {
+    if pipeline.is_null() || config.is_null() {
+        return err(OdinError::ArgumentNull, "pipeline or config is null");
+    }
+    // SAFETY: `pipeline` was checked non-null and points to a valid `OdinPipeline` handle.
+    let pid = unsafe { (*pipeline).id };
+    let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
+    let Some(pipe) = s.pipelines.get_mut(&pid) else {
+        return err(OdinError::ArgumentInvalidHandle, "invalid pipeline handle");
+    };
+    let Some(eff) = pipe.effects.iter_mut().find(|e| e.id == effect_id) else {
+        return err(OdinError::ArgumentInvalidId, "unknown effect id");
+    };
+    match extract_mut(&mut eff.kind) {
+        Some(cfg) => {
+            // SAFETY: `config` was checked non-null and points to a valid `T`.
+            *cfg = unsafe { *config };
+            OdinError::Success
+        }
+        None => err(OdinError::InvalidEffect, expected),
+    }
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn odin_pipeline_insert_vad_effect(
         pipeline: *const OdinPipeline,
@@ -60,26 +118,10 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_pipeline_get_vad_config, unsafe extern "C" fn(*const OdinPipeline, u32, *mut OdinVadConfig) -> OdinError, pipeline, effect_id, out_config);
             return OdinError::InitializationFailed;
         }
-        if pipeline.is_null() || out_config.is_null() {
-            return err(OdinError::ArgumentNull, "pipeline or out_config is null");
-        }
-        // SAFETY: `pipeline` was checked non-null and points to a valid `OdinPipeline` handle.
-        let pid = unsafe { (*pipeline).id };
-        let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
-        let Some(pipe) = s.pipelines.get(&pid) else {
-            return err(OdinError::ArgumentInvalidHandle, "invalid pipeline handle");
-        };
-        let Some(eff) = pipe.effects.iter().find(|e| e.id == effect_id) else {
-            return err(OdinError::ArgumentInvalidId, "unknown effect id");
-        };
-        match eff.kind {
-            EffectKind::Vad(cfg) => {
-                // SAFETY: `out_config` was checked non-null and is caller-allocated for `OdinVadConfig`.
-                unsafe { out_config.write(cfg) };
-                OdinError::Success
-            }
-            _ => err(OdinError::InvalidEffect, "effect is not VAD"),
-        }
+        get_effect_config(pipeline, effect_id, out_config, "effect is not VAD", |k| match *k {
+            EffectKind::Vad(cfg) => Some(cfg),
+            _ => None,
+        })
     }
 }
 
@@ -93,26 +135,10 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_pipeline_set_vad_config, unsafe extern "C" fn(*const OdinPipeline, u32, *const OdinVadConfig) -> OdinError, pipeline, effect_id, config);
             return OdinError::InitializationFailed;
         }
-        if pipeline.is_null() || config.is_null() {
-            return err(OdinError::ArgumentNull, "pipeline or config is null");
-        }
-        // SAFETY: `pipeline` was checked non-null and points to a valid `OdinPipeline` handle.
-        let pid = unsafe { (*pipeline).id };
-        let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
-        let Some(pipe) = s.pipelines.get_mut(&pid) else {
-            return err(OdinError::ArgumentInvalidHandle, "invalid pipeline handle");
-        };
-        let Some(eff) = pipe.effects.iter_mut().find(|e| e.id == effect_id) else {
-            return err(OdinError::ArgumentInvalidId, "unknown effect id");
-        };
-        match &mut eff.kind {
-            EffectKind::Vad(cfg) => {
-                // SAFETY: `config` was checked non-null and points to a valid `OdinVadConfig`.
-                *cfg = unsafe { *config };
-                OdinError::Success
-            }
-            _ => err(OdinError::InvalidEffect, "effect is not VAD"),
-        }
+        set_effect_config(pipeline, effect_id, config, "effect is not VAD", |k| match k {
+            EffectKind::Vad(cfg) => Some(cfg),
+            _ => None,
+        })
     }
 }
 
@@ -143,26 +169,10 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_pipeline_get_apm_config, unsafe extern "C" fn(*const OdinPipeline, u32, *mut OdinApmConfig) -> OdinError, pipeline, effect_id, out_config);
             return OdinError::InitializationFailed;
         }
-        if pipeline.is_null() || out_config.is_null() {
-            return err(OdinError::ArgumentNull, "pipeline or out_config is null");
-        }
-        // SAFETY: `pipeline` was checked non-null and points to a valid `OdinPipeline` handle.
-        let pid = unsafe { (*pipeline).id };
-        let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
-        let Some(pipe) = s.pipelines.get(&pid) else {
-            return err(OdinError::ArgumentInvalidHandle, "invalid pipeline handle");
-        };
-        let Some(eff) = pipe.effects.iter().find(|e| e.id == effect_id) else {
-            return err(OdinError::ArgumentInvalidId, "unknown effect id");
-        };
-        match eff.kind {
-            EffectKind::Apm(cfg) => {
-                // SAFETY: `out_config` was checked non-null and is caller-allocated for `OdinApmConfig`.
-                unsafe { out_config.write(cfg) };
-                OdinError::Success
-            }
-            _ => err(OdinError::InvalidEffect, "effect is not APM"),
-        }
+        get_effect_config(pipeline, effect_id, out_config, "effect is not APM", |k| match *k {
+            EffectKind::Apm(cfg) => Some(cfg),
+            _ => None,
+        })
     }
 }
 
@@ -176,26 +186,10 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_pipeline_set_apm_config, unsafe extern "C" fn(*const OdinPipeline, u32, *const OdinApmConfig) -> OdinError, pipeline, effect_id, config);
             return OdinError::InitializationFailed;
         }
-        if pipeline.is_null() || config.is_null() {
-            return err(OdinError::ArgumentNull, "pipeline or config is null");
-        }
-        // SAFETY: `pipeline` was checked non-null and points to a valid `OdinPipeline` handle.
-        let pid = unsafe { (*pipeline).id };
-        let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
-        let Some(pipe) = s.pipelines.get_mut(&pid) else {
-            return err(OdinError::ArgumentInvalidHandle, "invalid pipeline handle");
-        };
-        let Some(eff) = pipe.effects.iter_mut().find(|e| e.id == effect_id) else {
-            return err(OdinError::ArgumentInvalidId, "unknown effect id");
-        };
-        match &mut eff.kind {
-            EffectKind::Apm(cfg) => {
-                // SAFETY: `config` was checked non-null and points to a valid `OdinApmConfig`.
-                *cfg = unsafe { *config };
-                OdinError::Success
-            }
-            _ => err(OdinError::InvalidEffect, "effect is not APM"),
-        }
+        set_effect_config(pipeline, effect_id, config, "effect is not APM", |k| match k {
+            EffectKind::Apm(cfg) => Some(cfg),
+            _ => None,
+        })
     }
 }
 
@@ -255,26 +249,10 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_pipeline_get_vi_config, unsafe extern "C" fn(*const OdinPipeline, u32, *mut OdinViConfig) -> OdinError, pipeline, effect_id, out_config);
             return OdinError::InitializationFailed;
         }
-        if pipeline.is_null() || out_config.is_null() {
-            return err(OdinError::ArgumentNull, "pipeline or out_config is null");
-        }
-        // SAFETY: `pipeline` was checked non-null and points to a valid `OdinPipeline` handle.
-        let pid = unsafe { (*pipeline).id };
-        let s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
-        let Some(pipe) = s.pipelines.get(&pid) else {
-            return err(OdinError::ArgumentInvalidHandle, "invalid pipeline handle");
-        };
-        let Some(eff) = pipe.effects.iter().find(|e| e.id == effect_id) else {
-            return err(OdinError::ArgumentInvalidId, "unknown effect id");
-        };
-        match eff.kind {
-            EffectKind::Vi(cfg) => {
-                // SAFETY: `out_config` was checked non-null and is caller-allocated for `OdinViConfig`.
-                unsafe { out_config.write(cfg) };
-                OdinError::Success
-            }
-            _ => err(OdinError::InvalidEffect, "effect is not VI"),
-        }
+        get_effect_config(pipeline, effect_id, out_config, "effect is not VI", |k| match *k {
+            EffectKind::Vi(cfg) => Some(cfg),
+            _ => None,
+        })
     }
 }
 
@@ -288,26 +266,10 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_pipeline_set_vi_config, unsafe extern "C" fn(*const OdinPipeline, u32, *const OdinViConfig) -> OdinError, pipeline, effect_id, config);
             return OdinError::InitializationFailed;
         }
-        if pipeline.is_null() || config.is_null() {
-            return err(OdinError::ArgumentNull, "pipeline or config is null");
-        }
-        // SAFETY: `pipeline` was checked non-null and points to a valid `OdinPipeline` handle.
-        let pid = unsafe { (*pipeline).id };
-        let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
-        let Some(pipe) = s.pipelines.get_mut(&pid) else {
-            return err(OdinError::ArgumentInvalidHandle, "invalid pipeline handle");
-        };
-        let Some(eff) = pipe.effects.iter_mut().find(|e| e.id == effect_id) else {
-            return err(OdinError::ArgumentInvalidId, "unknown effect id");
-        };
-        match &mut eff.kind {
-            EffectKind::Vi(cfg) => {
-                // SAFETY: `config` was checked non-null and points to a valid `OdinViConfig`.
-                *cfg = unsafe { *config };
-                OdinError::Success
-            }
-            _ => err(OdinError::InvalidEffect, "effect is not VI"),
-        }
+        set_effect_config(pipeline, effect_id, config, "effect is not VI", |k| match k {
+            EffectKind::Vi(cfg) => Some(cfg),
+            _ => None,
+        })
     }
 }
 

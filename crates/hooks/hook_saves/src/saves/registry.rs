@@ -108,6 +108,29 @@ trait RegChar: Copy + std::panic::RefUnwindSafe {
     fn key_exists(key: isize, sub: *const Self) -> bool;
 }
 
+fn key_exists_with(open: impl FnOnce(&mut isize) -> i32) -> bool {
+    const ERROR_FILE_NOT_FOUND: i32 = 2;
+    const ERROR_PATH_NOT_FOUND: i32 = 3;
+    let _err = LastErrorGuard::new();
+    let mut h: isize = 0;
+    let rc = open(&mut h);
+    if rc == 0 {
+        if let Some(close) = CLOSE.get() {
+            // SAFETY: `h` was just opened above and is closed once here.
+            unsafe { close.call(h) };
+        } else {
+            // SAFETY: `h` was just opened above and is closed once here.
+            unsafe {
+                windows_sys::Win32::System::Registry::RegCloseKey(
+                    h as windows_sys::Win32::System::Registry::HKEY,
+                );
+            }
+        }
+        return true;
+    }
+    !matches!(rc, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+}
+
 impl RegChar for u16 {
     fn read(p: *const Self) -> Option<String> {
         if p.is_null() {
@@ -121,36 +144,20 @@ impl RegChar for u16 {
     }
     fn key_exists(key: isize, sub: *const Self) -> bool {
         const KEY_QUERY_VALUE: u32 = 0x0001;
-        const ERROR_FILE_NOT_FOUND: i32 = 2;
-        const ERROR_PATH_NOT_FOUND: i32 = 3;
-        let _err = LastErrorGuard::new();
-        let mut h: isize = 0;
-        let rc = if let Some(real) = OPEN_EX_W.get() {
-            // SAFETY: Trampoline is armed for `RegOpenKeyExW`; `sub` and `&mut h` are valid.
-            unsafe { real.call(key, sub, 0, KEY_QUERY_VALUE, &mut h) }
-        } else {
-            use windows_sys::Win32::System::Registry::{HKEY, RegOpenKeyExW};
-            let mut hk: HKEY = std::ptr::null_mut();
-            // SAFETY: `sub` is the caller's NUL-terminated UTF-16 subkey and `hk` is writable.
-            let rc = unsafe { RegOpenKeyExW(key as HKEY, sub, 0, KEY_QUERY_VALUE, &mut hk) } as i32;
-            h = hk as isize;
-            rc
-        };
-        if rc == 0 {
-            if let Some(close) = CLOSE.get() {
-                // SAFETY: `h` was just opened above and is closed once here.
-                unsafe { close.call(h) };
+        key_exists_with(|h| {
+            if let Some(real) = OPEN_EX_W.get() {
+                // SAFETY: Trampoline is armed for `RegOpenKeyExW`; `sub` and `h` are valid.
+                unsafe { real.call(key, sub, 0, KEY_QUERY_VALUE, h) }
             } else {
-                // SAFETY: `h` was just opened above and is closed once here.
-                unsafe {
-                    windows_sys::Win32::System::Registry::RegCloseKey(
-                        h as windows_sys::Win32::System::Registry::HKEY,
-                    );
-                }
+                use windows_sys::Win32::System::Registry::{HKEY, RegOpenKeyExW};
+                let mut hk: HKEY = std::ptr::null_mut();
+                // SAFETY: `sub` is the caller's NUL-terminated UTF-16 subkey and `hk` is writable.
+                let rc =
+                    unsafe { RegOpenKeyExW(key as HKEY, sub, 0, KEY_QUERY_VALUE, &mut hk) } as i32;
+                *h = hk as isize;
+                rc
             }
-            return true;
-        }
-        !matches!(rc, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+        })
     }
 }
 
@@ -159,89 +166,24 @@ impl RegChar for u8 {
         if p.is_null() { None } else { super::ansi(p) }
     }
     fn encode(s: &str) -> Option<Vec<Self>> {
-        use windows_sys::Win32::Globalization::{
-            CP_SYMBOL, CP_UTF7, CP_UTF8, GetACP, WideCharToMultiByte,
-        };
-        const CP_GB18030: u32 = 54936;
-        let w: Vec<u16> = s.encode_utf16().collect();
-        if w.is_empty() {
-            return Some(vec![0]);
-        }
-        // SAFETY: `GetACP` takes no pointers and has no preconditions.
-        let acp = unsafe { GetACP() };
-        let mut used_default = 0i32;
-        let used_ptr = if matches!(acp, CP_UTF7 | CP_UTF8 | CP_SYMBOL | CP_GB18030) {
-            std::ptr::null_mut()
-        } else {
-            &mut used_default
-        };
-        // SAFETY: Sizing query only; `w` is a live UTF-16 slice and output buffer is null with size 0.
-        let n = unsafe {
-            WideCharToMultiByte(
-                acp,
-                0,
-                w.as_ptr(),
-                w.len() as i32,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null(),
-                used_ptr,
-            )
-        };
-        if n <= 0 || used_default != 0 {
-            return None;
-        }
-        let mut out = vec![0u8; n as usize + 1];
-        // SAFETY: `w` is a live UTF-16 slice and `out` has capacity for `n` bytes plus NUL.
-        let written = unsafe {
-            WideCharToMultiByte(
-                acp,
-                0,
-                w.as_ptr(),
-                w.len() as i32,
-                out.as_mut_ptr(),
-                n,
-                std::ptr::null(),
-                used_ptr,
-            )
-        };
-        if written <= 0 || used_default != 0 {
-            return None;
-        }
-        Some(out)
+        super::hooks::encode_ansi(s, true)
     }
     fn key_exists(key: isize, sub: *const Self) -> bool {
         const KEY_QUERY_VALUE: u32 = 0x0001;
-        const ERROR_FILE_NOT_FOUND: i32 = 2;
-        const ERROR_PATH_NOT_FOUND: i32 = 3;
-        let _err = LastErrorGuard::new();
-        let mut h: isize = 0;
-        let rc = if let Some(real) = OPEN_EX_A.get() {
-            // SAFETY: Trampoline is armed for `RegOpenKeyExA`; `sub` and `&mut h` are valid.
-            unsafe { real.call(key, sub, 0, KEY_QUERY_VALUE, &mut h) }
-        } else {
-            use windows_sys::Win32::System::Registry::{HKEY, RegOpenKeyExA};
-            let mut hk: HKEY = std::ptr::null_mut();
-            // SAFETY: `sub` is the caller's NUL-terminated ANSI subkey and `hk` is writable.
-            let rc = unsafe { RegOpenKeyExA(key as HKEY, sub, 0, KEY_QUERY_VALUE, &mut hk) } as i32;
-            h = hk as isize;
-            rc
-        };
-        if rc == 0 {
-            if let Some(close) = CLOSE.get() {
-                // SAFETY: `h` was just opened above and is closed once here.
-                unsafe { close.call(h) };
+        key_exists_with(|h| {
+            if let Some(real) = OPEN_EX_A.get() {
+                // SAFETY: Trampoline is armed for `RegOpenKeyExA`; `sub` and `h` are valid.
+                unsafe { real.call(key, sub, 0, KEY_QUERY_VALUE, h) }
             } else {
-                // SAFETY: `h` was just opened above and is closed once here.
-                unsafe {
-                    windows_sys::Win32::System::Registry::RegCloseKey(
-                        h as windows_sys::Win32::System::Registry::HKEY,
-                    );
-                }
+                use windows_sys::Win32::System::Registry::{HKEY, RegOpenKeyExA};
+                let mut hk: HKEY = std::ptr::null_mut();
+                // SAFETY: `sub` is the caller's NUL-terminated ANSI subkey and `hk` is writable.
+                let rc =
+                    unsafe { RegOpenKeyExA(key as HKEY, sub, 0, KEY_QUERY_VALUE, &mut hk) } as i32;
+                *h = hk as isize;
+                rc
             }
-            return true;
-        }
-        !matches!(rc, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND)
+        })
     }
 }
 

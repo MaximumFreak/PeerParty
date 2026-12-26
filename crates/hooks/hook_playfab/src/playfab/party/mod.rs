@@ -679,17 +679,7 @@ fn descriptor_for(guid: &str) -> Descriptor {
     }
 }
 
-fn new_guid() -> String {
-    let h = PeerId::random().hex();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    )
-}
+pub(super) use crate::playfab::new_guid;
 
 fn uid_of(peer: PeerId) -> u16 {
     u16::from_le_bytes([peer.0[0], peer.0[1]]) | 1

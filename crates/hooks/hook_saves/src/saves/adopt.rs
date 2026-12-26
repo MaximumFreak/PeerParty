@@ -151,23 +151,22 @@ pub fn adopt_earlier_ids(lan: &peerparty_core::Lan) {
     }
 }
 
-/// SteamIDs that are never the first copy's earlier one: every slot's now (from their
-/// keys), and the other slots' earlier ones (second copies' saves).
-fn other_slot_steam_ids() -> Vec<u64> {
+fn for_each_slot_id(skip_slot_zero_keys: bool, mut f: impl FnMut(peerparty_core::PeerId)) {
     let dir = peerparty_core::Identity::default_dir();
-    let mut out = Vec::new();
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().to_ascii_lowercase();
         let Some(rest) = name.strip_prefix("slot-") else {
             continue;
         };
-        if rest.ends_with(".ed25519") {
+        if let Some(stem) = rest.strip_suffix(".ed25519") {
+            if skip_slot_zero_keys && stem.parse::<u32>().ok().is_none_or(|n| n == 0) {
+                continue;
+            }
             if let Some(id) = std::fs::read_to_string(e.path())
                 .ok()
                 .and_then(|t| id_of_key_file(&t))
             {
-                out.push(crate::steam::ids::lan_steam_id(id));
-                out.push(crate::steam::ids::legacy_lan_steam_id(id));
+                f(id);
             }
         } else if let Some(slot) = rest
             .strip_suffix(".previous")
@@ -175,47 +174,29 @@ fn other_slot_steam_ids() -> Vec<u64> {
             .filter(|n| *n != 0)
         {
             for id in peerparty_core::Identity::previous_ids(&dir, slot) {
-                out.push(crate::steam::ids::lan_steam_id(id));
-                out.push(crate::steam::ids::legacy_lan_steam_id(id));
+                f(id);
             }
         }
     }
+}
+
+/// SteamIDs that are never the first copy's earlier one: every slot's now (from their
+/// keys), and the other slots' earlier ones (second copies' saves).
+fn other_slot_steam_ids() -> Vec<u64> {
+    let mut out = Vec::new();
+    for_each_slot_id(false, |id| {
+        out.push(crate::steam::ids::lan_steam_id(id));
+        out.push(crate::steam::ids::legacy_lan_steam_id(id));
+    });
     out
 }
 
 /// GFWL XUIDs of other slots on this PC (never taken as player 1's existing save).
 fn other_slot_gfwl_xuids() -> Vec<u64> {
-    let dir = peerparty_core::Identity::default_dir();
     let mut out = Vec::new();
-    for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
-        let Some(rest) = name.strip_prefix("slot-") else {
-            continue;
-        };
-        if let Some(slot) = rest
-            .strip_suffix(".ed25519")
-            .and_then(|n| n.parse::<u32>().ok())
-            .filter(|n| *n != 0)
-        {
-            let _ = slot;
-            if let Some(id) = std::fs::read_to_string(e.path())
-                .ok()
-                .and_then(|t| id_of_key_file(&t))
-            {
-                out.push(crate::gfwl::state::peer_xuid(id));
-            }
-        } else if let Some(slot) = rest
-            .strip_suffix(".previous")
-            .and_then(|n| n.parse::<u32>().ok())
-            .filter(|n| *n != 0)
-        {
-            out.extend(
-                peerparty_core::Identity::previous_ids(&dir, slot)
-                    .into_iter()
-                    .map(crate::gfwl::state::peer_xuid),
-            );
-        }
-    }
+    for_each_slot_id(true, |id| {
+        out.push(crate::gfwl::state::peer_xuid(id));
+    });
     out
 }
 

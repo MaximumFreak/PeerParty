@@ -41,6 +41,13 @@ mod x64 {
     static ACTIVE: OnceLock<bool> = OnceLock::new();
     static IMPORTS_DONE: AtomicBool = AtomicBool::new(false);
 
+    use std::ffi::CString;
+
+    pub(super) fn to_cstring(s: &str) -> CString {
+        let clean: String = s.chars().filter(|&c| c != '\0').collect();
+        CString::new(clean).unwrap_or_default()
+    }
+
     pub(super) fn real(name: &str) -> usize {
         REAL.get().and_then(|m| m.get(name).copied()).unwrap_or(0)
     }

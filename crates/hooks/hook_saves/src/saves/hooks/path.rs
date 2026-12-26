@@ -93,12 +93,15 @@ fn route_str(path: Option<String>, intent: Intent) -> Route {
 
 /// Encodes `p` as NUL-terminated ANSI (`CP_ACP`); when `reject_lossy` is true, returns
 /// `None` if any character cannot be represented in the active code page.
-fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
+pub(crate) fn encode_ansi(p: &str, reject_lossy: bool) -> Option<Vec<u8>> {
     use windows_sys::Win32::Globalization::{
         CP_SYMBOL, CP_UTF7, CP_UTF8, GetACP, WideCharToMultiByte,
     };
     const CP_GB18030: u32 = 54936;
     let w: Vec<u16> = p.encode_utf16().collect();
+    if w.is_empty() {
+        return Some(vec![0]);
+    }
     // SAFETY: `GetACP` takes no pointers and has no preconditions.
     let acp = unsafe { GetACP() };
     // SAFETY: Sizing query only; `w` is a live UTF-16 slice and output buffer is null with size 0.

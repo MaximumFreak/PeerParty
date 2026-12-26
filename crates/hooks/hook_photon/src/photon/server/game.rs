@@ -240,8 +240,6 @@ impl Game {
         table_get(&self.custom, k).cloned()
     }
 
-    /// Luxon `Game::expect_game_props`: every expected value must match (a missing
-    /// property matches null).
     /// A lobby property by name, for SQL filters.
     pub(super) fn sql_prop(&self, name: &str) -> Option<Value> {
         self.custom
@@ -250,6 +248,8 @@ impl Game {
             .map(|(_, v)| v.clone())
     }
 
+    /// Luxon `Game::expect_game_props`: every expected value must match (a missing
+    /// property matches null).
     pub(super) fn matches(&self, expected: &Table) -> bool {
         expected.iter().all(|(k, v)| match self.prop(k) {
             Some(have) => same(&have, v),

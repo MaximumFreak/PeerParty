@@ -228,18 +228,6 @@ fn route_standby_transitions_and_ig_anchor_selection() {
 }
 
 #[test]
-fn wgi_installs_with_a_pad() {
-    load("Windows.Gaming.Input.dll");
-    wgi::install();
-    // Its hooks go in on another thread: up to 1.5 s for both, no longer than needed.
-    let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
-    while wgi::hooked() < 2 && std::time::Instant::now() < until {
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    eprintln!("Windows.Gaming.Input: {} hooked", wgi::hooked());
-}
-
-#[test]
 fn overlay_hotkey_mask_suppresses_claimed_shift_chords_only() {
     let _turn = crate::overlay::test_turn();
     set_overlay_hotkeys(&[0x09, 0x72]); // VK_TAB, VK_F3

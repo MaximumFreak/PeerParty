@@ -22,7 +22,7 @@
 
 use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashSet, VecDeque};
-use std::ffi::{CString, c_char, c_void};
+use std::ffi::{CString, c_char};
 
 use crate::log;
 use crate::sys::pe::Export;
@@ -671,7 +671,6 @@ crate::sys::ffi::ffi_fn! {
         }
         // SAFETY: Checked non-null; caller guarantees `out` is valid for writes.
         unsafe { *out = if error == OK { c"Success".as_ptr() } else { c"peerparty: the call failed".as_ptr() } };
-        let _: *const c_void = std::ptr::null();
         OK
     }
 }

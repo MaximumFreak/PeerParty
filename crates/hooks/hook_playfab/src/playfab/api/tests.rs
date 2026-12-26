@@ -6,8 +6,7 @@ use crate::util::json::Json;
 use super::empty::{NOT_NEEDED, deletes_account, empty_result, script_result};
 use super::lobby::{access_name, address_in, changes, lobby_result, migration_name};
 use super::matchmaking::{View, compatible, find_match};
-use super::state::saved_path;
-use super::{entity_id, handle, store_call};
+use super::{handle, store_call};
 
 #[test]
 fn a_lobby_advertises_the_address_for_its_game_port() {
@@ -251,12 +250,6 @@ fn a_named_match_must_be_one_we_would_make() {
         members.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(),
         ["b", "c"]
     );
-}
-
-#[test]
-fn saved_path_is_none_without_entity_id() {
-    assert!(entity_id().is_empty());
-    assert!(saved_path().is_none());
 }
 
 #[test]

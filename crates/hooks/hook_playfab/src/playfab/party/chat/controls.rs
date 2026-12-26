@@ -28,14 +28,8 @@ macro_rules! try_party {
 
 /// # Safety
 /// If `count` or `out` is non-null, it must be valid for writing.
-unsafe fn give_list(
-    s: &mut State,
-    kind: &'static str,
-    items: Vec<usize>,
-    count: *mut u32,
-    out: *mut usize,
-) -> u32 {
-    let (n, p) = s.list(kind, items);
+unsafe fn give_list(s: &mut State, items: Vec<usize>, count: *mut u32, out: *mut usize) -> u32 {
+    let (n, p) = s.list(items);
     // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
     unsafe {
         put(count, n);
@@ -77,7 +71,7 @@ crate::sys::ffi::ffi_fn! {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let all: Vec<usize> = s.chat_order.iter().copied().filter(|h| s.chats.contains_key(h) && !s.forgotten(*h)).collect();
         // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
-        unsafe { give_list(&mut s, "chat controls", all, count, out) }
+        unsafe { give_list(&mut s, all, count, out) }
     }
 }
 
@@ -99,7 +93,7 @@ crate::sys::ffi::ffi_fn! {
             })
             .collect();
         // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
-        unsafe { give_list(&mut s, "device chat controls", mine, count, out) }
+        unsafe { give_list(&mut s, mine, count, out) }
     }
 }
 
@@ -114,7 +108,7 @@ crate::sys::ffi::ffi_fn! {
         let mut all = n.local_chats.clone();
         all.extend(n.chats.iter().copied());
         // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
-        unsafe { give_list(&mut s, "network chat controls", all, count, out) }
+        unsafe { give_list(&mut s, all, count, out) }
     }
 }
 
@@ -893,6 +887,6 @@ crate::sys::ffi::ffi_fn! {
         };
         let nets = c.networks.clone();
         // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
-        unsafe { give_list(&mut s, "chat networks", nets, count, out) }
+        unsafe { give_list(&mut s, nets, count, out) }
     }
 }

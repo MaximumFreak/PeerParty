@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
-use peerparty_core::{Attr, Lobby, PeerId, Value};
+use peerparty_core::{Attr, Lobby, Value};
 
 use crate::log;
 use crate::net::{self, Front};
@@ -24,17 +24,7 @@ pub(super) struct View {
     pub(super) matched: String,
 }
 
-fn new_ticket_id() -> String {
-    let h = PeerId::random().hex();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    )
-}
+use crate::playfab::new_guid as new_ticket_id;
 
 pub(super) fn create_ticket(body: &Json) -> (u16, String) {
     let attrs = body.get("Creator").get("Attributes");

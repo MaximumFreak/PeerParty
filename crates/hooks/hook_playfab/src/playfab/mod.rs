@@ -34,6 +34,19 @@ pub(crate) mod api;
 pub(crate) mod mp;
 pub(crate) mod party;
 
+/// Generates a random lowercase UUID string from a fresh `PeerId`.
+pub(crate) fn new_guid() -> String {
+    let h = peerparty_core::PeerId::random().hex();
+    format!(
+        "{}-{}-{}-{}-{}",
+        &h[0..8],
+        &h[8..12],
+        &h[12..16],
+        &h[16..20],
+        &h[20..32]
+    )
+}
+
 /// Generates `resolve(name: &str) -> Option<usize>` for PlayFab export tables.
 macro_rules! pf_exports {
     (

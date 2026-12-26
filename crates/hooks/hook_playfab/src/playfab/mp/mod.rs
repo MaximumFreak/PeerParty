@@ -289,17 +289,7 @@ fn attr_text(attrs: &[Attr], key: &str) -> Option<String> {
     peerparty_core::find_attr(attrs, key).map(|a| a.value.text())
 }
 
-fn new_guid() -> String {
-    let h = PeerId::random().hex();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    )
-}
+pub(super) use crate::playfab::new_guid;
 
 /// Text kept alive with a queued state change, plus a pointer array over it.
 #[derive(Default)]

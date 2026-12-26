@@ -62,24 +62,23 @@ pub struct IrisRtcCEventParam {
 
 pub type IrisEventCallback = unsafe extern "C" fn(*const IrisRtcCEventParam);
 
-/// Deterministic non-zero 32-bit Agora UID derived from a 16-byte `PeerId`.
-pub fn peer_uid(peer: PeerId) -> u32 {
+fn fnv1a_uid(bytes: impl IntoIterator<Item = u8>) -> u32 {
     let mut h: u32 = 0x811c_9dc5;
-    for b in peer.0 {
+    for b in bytes {
         h ^= u32::from(b);
         h = h.wrapping_mul(0x0100_0193);
     }
     if h == 0 { 1 } else { h }
 }
 
+/// Deterministic non-zero 32-bit Agora UID derived from a 16-byte `PeerId`.
+pub fn peer_uid(peer: PeerId) -> u32 {
+    fnv1a_uid(peer.0)
+}
+
 /// Deterministic non-zero 32-bit Agora UID derived from a string user account.
 pub fn account_uid(account: &str) -> u32 {
-    let mut h: u32 = 0x811c_9dc5;
-    for b in account.bytes() {
-        h ^= u32::from(b);
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    if h == 0 { 1 } else { h }
+    fnv1a_uid(account.bytes())
 }
 
 pub fn voice_room_name(channel_id: &str) -> String {
@@ -465,6 +464,7 @@ pub fn ensure_pump_started() {
             .name("peerparty-agora".into())
             .spawn(move || pump_loop(generation))
         {
+            PUMP_RUNNING.store(false, Ordering::Release);
             crate::log!("agora: failed to spawn peerparty-agora thread: {err}");
         }
     }

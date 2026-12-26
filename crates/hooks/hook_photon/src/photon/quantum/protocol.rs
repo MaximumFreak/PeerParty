@@ -240,7 +240,8 @@ impl Plugin {
             self.v3_config = Some(cfg);
             self.runtime_config = Some(runtime_cfg.unwrap_or_default());
             self.send_sim_start_v3(sender, 0.0, false, out);
-        } else if let Some(start_ms) = self.sim_start_ms {
+        } else {
+            let start_ms = self.sim_start_ms.unwrap_or(now);
             let elapsed = now.saturating_sub(start_ms).max(0) as f64 / 1000.0;
             let snapshot_source = self
                 .peers
