@@ -296,7 +296,8 @@ jobs:
           cargo +nightly-2026-12-01 llvm-cov --no-report --locked \
             -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core
           cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib \
-            -p peerparty_layout -p peerparty_scan -p peerparty_steamos -p peerparty_ui_kit
+            -p peerparty_display -p peerparty_gfx -p peerparty_input -p peerparty_layout \
+            -p peerparty_rt -p peerparty_scan -p peerparty_steamos -p peerparty_sys -p peerparty_ui_kit
           cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib \
             -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
           HOOK_PKGS="$(python3 - << 'EOF'
