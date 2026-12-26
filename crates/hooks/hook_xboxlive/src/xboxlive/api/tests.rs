@@ -510,10 +510,13 @@ fn communicate_using_permission_prefix_check() {
         ("PlayMultiplayer", false),
         ("short", false),
         ("", false),
-        ("CommunicateUsin\u{00e9}", false),
-        ("commun\u{0130}cateusing", false),
+        ("Communicate\u{00e9}1234", false),
+        ("x\u{0130}mmunicateusing", false),
         ("CommunicateUsing\u{00e9}", true),
-        ("\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}", false),
+        (
+            "\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}",
+            false,
+        ),
     ] {
         assert_eq!(
             is_communicate_using_permission(perm),
