@@ -47,16 +47,18 @@ runs:
         $hook64 = (Resolve-Path $hook64Path).Path
         $hook32 = (Resolve-Path $hook32Path).Path
 
-        foreach ($file in @($exe, $hook64, $hook32)) {
+        $exeBytes = [IO.File]::ReadAllBytes($exe)
+        $exeLatin = [Text.Encoding]::GetEncoding(28591).GetString($exeBytes)
+        if ($exeLatin -match "vcruntime140\.dll") {
+          throw "$exe imports vcruntime140.dll; static CRT flag did not apply"
+        }
+        foreach ($file in @($hook64, $hook32)) {
           $b = [IO.File]::ReadAllBytes($file)
           $latin = [Text.Encoding]::GetEncoding(28591).GetString($b)
           if ($latin -match "vcruntime140\.dll") {
             throw "$file imports vcruntime140.dll; static CRT flag did not apply"
           }
         }
-
-        $exeBytes = [IO.File]::ReadAllBytes($exe)
-        $exeLatin = [Text.Encoding]::GetEncoding(28591).GetString($exeBytes)
         foreach ($entry in @(@("PPHK64", $hook64, "64-bit"), @("PPHK32", $hook32, "32-bit"))) {
           $want = (Get-Item $entry[1]).Length
           if ($want -le 0) { throw "$($entry[2]) hook DLL is empty" }

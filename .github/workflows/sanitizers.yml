@@ -59,7 +59,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          fetch-depth: 2
 
       - name: Check whether ASan/TSan/coverage targets changed
         id: filter
@@ -72,8 +72,12 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "pull_request" ]; then
-            git fetch --no-tags origin "$BASE_REF"
-            CHANGED="$(git diff --name-only "origin/${BASE_REF}...HEAD")"
+            if git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+              CHANGED="$(git diff --name-only HEAD^1 HEAD^2)"
+            else
+              git fetch --no-tags --depth=1 origin "$BASE_REF"
+              CHANGED="$(git diff --name-only "origin/${BASE_REF}" HEAD)"
+            fi
           elif [ "$EVENT_NAME" = "push" ]; then
             if [ -z "${BEFORE_SHA:-}" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
               echo "sanitizers=true" >> "$GITHUB_OUTPUT"
@@ -109,20 +113,20 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Cache pinned nightly toolchain
+      - name: Cache pinned nightly toolchain (with rust-src)
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-asan-${{ runner.os }}-nightly-2026-12-01
+          key: rustup-sanitizers-${{ runner.os }}-nightly-2026-12-01-rust-src
 
-      - name: Install pinned nightly toolchain
+      - name: Install pinned nightly toolchain with rust-src
         run: |
-          toolchains="$(rustup toolchain list 2>/dev/null || true)"
-          case "$toolchains" in
-            *nightly-2026-12-01*) ;;
+          installed="$(rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null || true)"
+          case "$installed" in
+            *rust-src*) ;;
             *)
               attempt=1
-              until rustup toolchain install nightly-2026-12-01 --profile minimal; do
+              until rustup toolchain install nightly-2026-12-01 --component rust-src --profile minimal; do
                 if [ "$attempt" -ge 3 ]; then
                   echo "rustup toolchain install failed after $attempt attempts" >&2
                   exit 1
@@ -168,7 +172,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-tsan-${{ runner.os }}-nightly-2026-12-01
+          key: rustup-sanitizers-${{ runner.os }}-nightly-2026-12-01-rust-src
 
       - name: Install pinned nightly toolchain with rust-src
         run: |
@@ -255,7 +259,15 @@ jobs:
           shared-key: sanitizers-cov-v2
           save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
+      - name: Cache cargo-llvm-cov
+        id: llvm_cov_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /usr/local/cargo/bin/cargo-llvm-cov
+          key: tool-cargo-llvm-cov-v1-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install cargo-llvm-cov
+        if: steps.llvm_cov_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-llvm-cov

@@ -91,28 +91,6 @@ permissions:
   contents: read
 
 jobs:
-  discover:
-    name: Discover fuzz targets
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      targets: ${{ steps.list.outputs.targets }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - id: list
-        name: Enumerate fuzz/fuzz_targets/*.rs
-        run: |
-          python3 - << 'EOF'
-          import json, os, pathlib
-
-          targets = sorted(p.stem for p in pathlib.Path("fuzz/fuzz_targets").glob("*.rs"))
-          if not targets:
-              raise SystemExit("No fuzz targets found in fuzz/fuzz_targets/*.rs")
-          print(f"Discovered {len(targets)} fuzz targets: {', '.join(targets)}")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"targets={json.dumps(targets)}\n")
-          EOF
-
   clippy:
     name: Clippy (fuzz)
     runs-on: ubuntu-latest
@@ -149,7 +127,6 @@ jobs:
 
   fuzz:
     name: Fuzz (shard ${{ matrix.shard }}/4)
-    needs: discover
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -161,18 +138,19 @@ jobs:
       - name: Select targets for shard ${{ matrix.shard }}
         id: shard
         env:
-          ALL_TARGETS_JSON: ${{ needs.discover.outputs.targets }}
           SHARD_INDEX: ${{ matrix.shard }}
           SHARD_COUNT: 4
         run: |
           python3 - << 'EOF'
-          import json, os
+          import os, pathlib
 
-          all_targets = sorted(json.loads(os.environ["ALL_TARGETS_JSON"]))
+          all_targets = sorted(p.stem for p in pathlib.Path("fuzz/fuzz_targets").glob("*.rs"))
+          if not all_targets:
+              raise SystemExit("No fuzz targets found in fuzz/fuzz_targets/*.rs")
           shard_idx = int(os.environ["SHARD_INDEX"])
           shard_count = int(os.environ["SHARD_COUNT"])
           selected = [t for i, t in enumerate(all_targets) if i % shard_count == shard_idx]
-          print(f"Shard {shard_idx}/{shard_count} assigned {len(selected)} targets: {', '.join(selected)}")
+          print(f"Shard {shard_idx}/{shard_count} assigned {len(selected)}/{len(all_targets)} targets: {', '.join(selected)}")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"targets={' '.join(selected)}\n")
           EOF
@@ -208,7 +186,15 @@ jobs:
           key: fuzz-corpus-shard-${{ matrix.shard }}-${{ github.run_id }}
           restore-keys: |
             fuzz-corpus-shard-${{ matrix.shard }}-
-      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+      - name: Cache cargo-fuzz
+        id: fuzz_tool_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: tool-cargo-fuzz-v1-${{ runner.os }}-${{ runner.arch }}
+      - name: Install cargo-fuzz
+        if: steps.fuzz_tool_cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-fuzz
       - name: Replay committed seed corpus (shard ${{ matrix.shard }})
