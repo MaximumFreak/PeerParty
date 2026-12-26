@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2, vec2};
+use egui::{self, Color32, Pos2, Rect, Stroke, Vec2, vec2};
 
 use super::*;
 

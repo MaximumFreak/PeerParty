@@ -1,6 +1,6 @@
 use super::pick::pick_in_list;
 use super::*;
-use eframe::egui::{pos2, vec2};
+use egui::{pos2, vec2};
 
 fn make_node(id: &str, x: f32, y: f32, w: f32, h: f32, scope: &str, order: u32) -> NavNode {
     NavNode {

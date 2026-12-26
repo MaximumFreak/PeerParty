@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use crate::geometry::*;
 use crate::*;
-use eframe::egui::{self, pos2};
+use egui::{self, pos2};
 use peerparty_protocol::session::NormRect;
 
 #[cfg(unix)]

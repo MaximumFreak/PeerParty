@@ -460,7 +460,7 @@ fn atomic_underlay_with_size_override_clears_hold_and_updates_size() {
             shapes: Vec::new(),
             pixels_per_point: 1.25,
         }),
-        eframe::egui::TexturesDelta::default(),
+        egui::TexturesDelta::default(),
         Some((3440, 1440)),
     );
     assert!(!shared.hold_frame.load(Ordering::Acquire));

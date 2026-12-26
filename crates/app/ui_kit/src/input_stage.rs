@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
+use egui::{self, Align2, Color32, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 use peerparty_input::input_hub::{KbmDeviceInfo, KbmKind};
 use peerparty_input::pad::{self, DevicePin};
 use peerparty_input::stage::StageDevice;

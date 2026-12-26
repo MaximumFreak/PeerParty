@@ -1,6 +1,4 @@
-use eframe::egui::{
-    self, Color32, CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, pos2, vec2,
-};
+use egui::{self, Color32, CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::fx;
 use crate::icons::{self, Glyph, Icon};

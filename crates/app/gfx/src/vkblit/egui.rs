@@ -8,8 +8,6 @@
 use std::collections::HashMap;
 use std::ffi::c_void;
 
-use eframe::egui;
-
 use peerparty_vk_proto::vk_ffi::{
     VK_BUFFER_USAGE_INDEX_BUFFER_BIT as VK_BUFFER_USAGE_INDEX_BUFFER,
     VK_BUFFER_USAGE_TRANSFER_SRC_BIT as VK_BUFFER_USAGE_TRANSFER_SRC,
