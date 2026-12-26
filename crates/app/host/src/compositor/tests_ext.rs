@@ -512,31 +512,31 @@ fn shared_click_focus_respects_monitor_permissions_and_live_state() {
 
     // Clicking P2 on Monitor 1 switches focus from P1 when mouse forwarding and click-focus allow it.
     assert_eq!(
-        c.try_click_focus(1, 500, 500, 0, true, &[true, true], &instances),
+        c.try_click_focus(1, (500, 500), 0, true, &[true, true], &instances),
         Some(1)
     );
     // Clicking already-focused pane is a no-op.
     assert_eq!(
-        c.try_click_focus(0, 500, 500, 0, true, &[true, true], &instances),
+        c.try_click_focus(0, (500, 500), 0, true, &[true, true], &instances),
         None
     );
     // Disabled mouse forwarding or disallowed click-focus blocks the switch.
     assert_eq!(
-        c.try_click_focus(1, 500, 500, 0, false, &[true, true], &instances),
+        c.try_click_focus(1, (500, 500), 0, false, &[true, true], &instances),
         None
     );
     assert_eq!(
-        c.try_click_focus(1, 500, 500, 0, true, &[true, false], &instances),
+        c.try_click_focus(1, (500, 500), 0, true, &[true, false], &instances),
         None
     );
     // Out-of-bounds monitor or dead instance never takes focus.
     assert_eq!(
-        c.try_click_focus(2, 500, 500, 0, true, &[true, true], &instances),
+        c.try_click_focus(2, (500, 500), 0, true, &[true, true], &instances),
         None
     );
     instances[1].mark_gone();
     assert_eq!(
-        c.try_click_focus(1, 500, 500, 0, true, &[true, true], &instances),
+        c.try_click_focus(1, (500, 500), 0, true, &[true, true], &instances),
         None
     );
 }

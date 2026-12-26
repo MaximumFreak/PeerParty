@@ -293,17 +293,16 @@ pub(crate) fn gpu_wake_raw(_compositor: Option<&CompositorWindow>, _i: usize) ->
     0
 }
 
-#[expect(clippy::too_many_arguments, reason = "mouse target")]
 pub(crate) fn make_direct_mouse_target(
     _compositor: Option<&CompositorWindow>,
     _i: usize,
     block: &InputBlock,
     hwnd: isize,
-    client_w: u32,
-    client_h: u32,
+    size: (u32, u32),
     virtual_cursor: bool,
     active: bool,
 ) -> input_hub::DirectMouseTarget {
+    let (client_w, client_h) = size;
     input_hub::DirectMouseTarget {
         mapping: block.mapping(),
         hwnd,
@@ -707,41 +706,26 @@ pub(crate) fn frame_compositor_toasts_pre(host: &mut SessionHost, scale: f32, ti
             }
             continue;
         }
-        if use_gpu_egui {
-            render_unix_monitor_toasts_gpu(
-                host,
-                mon,
-                mon_b.width,
-                mon_b.height,
-                scale,
-                time,
-                &hud_panes,
-                perf_snap.as_deref(),
-                global_cap,
-                sync,
-                hud_mode,
-                show_graph,
-                upscale,
-                &active_panes,
-            );
-            continue;
-        }
-        render_unix_monitor_toasts_cpu(
-            host,
+        let args = UnixToastRenderArgs {
             mon,
-            mon_b.width,
-            mon_b.height,
+            mon_w: mon_b.width,
+            mon_h: mon_b.height,
             scale,
             time,
-            &hud_panes,
-            perf_snap.as_deref(),
+            hud_panes: &hud_panes,
+            perf_snap: perf_snap.as_deref(),
             global_cap,
             sync,
             hud_mode,
             show_graph,
             upscale,
-            &active_panes,
-        );
+            active_panes: &active_panes,
+        };
+        if use_gpu_egui {
+            render_unix_monitor_toasts_gpu(host, args);
+            continue;
+        }
+        render_unix_monitor_toasts_cpu(host, args);
     }
 }
 
@@ -843,53 +827,58 @@ fn collect_unix_monitor_toast_panes(
     (active_panes, hud_panes)
 }
 
-#[expect(clippy::too_many_arguments, reason = "GPU toast render")]
-fn render_unix_monitor_toasts_gpu(
-    host: &mut SessionHost,
+struct UnixToastRenderArgs<'a> {
     mon: usize,
     mon_w: u32,
     mon_h: u32,
     scale: f32,
     time: f64,
-    hud_panes: &[HudPane],
-    perf_snap: Option<&perf::PerfSnapshot>,
+    hud_panes: &'a [HudPane],
+    perf_snap: Option<&'a perf::PerfSnapshot>,
     global_cap: u16,
     sync: StudioSync,
     hud_mode: perf::PerfHudMode,
     show_graph: bool,
     upscale: bool,
-    active_panes: &[ToastPane],
-) {
+    active_panes: &'a [ToastPane],
+}
+
+fn render_unix_monitor_toasts_gpu(host: &mut SessionHost, args: UnixToastRenderArgs<'_>) {
     let need_snapshot = host
         .compositor
         .as_ref()
-        .is_none_or(|c| c.needs_unix_toast_gpu_snapshot(mon));
-    let toast_rects: Vec<(usize, peerparty_protocol::session::PaneRect)> =
-        active_panes.iter().map(|&(i, pr, _)| (i, pr)).collect();
+        .is_none_or(|c| c.needs_unix_toast_gpu_snapshot(args.mon));
+    let toast_rects: Vec<(usize, peerparty_protocol::session::PaneRect)> = args
+        .active_panes
+        .iter()
+        .map(|&(i, pr, _)| (i, pr))
+        .collect();
     let panes = &mut host.overlay.panes;
     let (layer, mut out_delta, raw_delta_non_empty) =
         host.perf.platform_hud.unix_toast_gpu.render_monitor(
-            mon_w,
-            mon_h,
-            scale,
-            time,
-            hud_panes,
-            perf_snap,
-            &host.perf.pane_fps_caps,
-            global_cap,
-            sync,
-            hud_mode,
-            show_graph,
-            upscale,
-            &toast_rects,
+            unix_toast_hud::ToastMonitorFrame {
+                mon_w: args.mon_w,
+                mon_h: args.mon_h,
+                scale: args.scale,
+                time: args.time,
+                hud_panes: args.hud_panes,
+                perf_snap: args.perf_snap,
+                pane_fps_caps: &host.perf.pane_fps_caps,
+                global_cap: args.global_cap,
+                sync: args.sync,
+                hud_mode: args.hud_mode,
+                show_graph: args.show_graph,
+                upscale: args.upscale,
+                toast_panes: &toast_rects,
+                need_snapshot,
+            },
             |i, ui| panes[i].overlay.toasts_frame(ui),
-            need_snapshot,
         );
     if let Some(c) = host.compositor.as_mut() {
-        c.set_toast_ui(mon, layer, out_delta);
-        c.mark_unix_toast_gpu_seeded(mon, true);
+        c.set_toast_ui(args.mon, layer, out_delta);
+        c.mark_unix_toast_gpu_seeded(args.mon, true);
         if raw_delta_non_empty {
-            c.invalidate_other_unix_toast_gpu_seeds(mon);
+            c.invalidate_other_unix_toast_gpu_seeds(args.mon);
         }
     } else {
         out_delta.clear();
@@ -897,31 +886,15 @@ fn render_unix_monitor_toasts_gpu(
 }
 
 /// CPU OverlayPixels fallback strictly when the Vulkan swap chain lacks native GPU egui.
-#[expect(clippy::too_many_arguments, reason = "CPU toast render")]
-fn render_unix_monitor_toasts_cpu(
-    host: &mut SessionHost,
-    mon: usize,
-    mon_w: u32,
-    mon_h: u32,
-    scale: f32,
-    time: f64,
-    hud_panes: &[HudPane],
-    perf_snap: Option<&perf::PerfSnapshot>,
-    global_cap: u16,
-    sync: StudioSync,
-    hud_mode: perf::PerfHudMode,
-    show_graph: bool,
-    upscale: bool,
-    active_panes: &[ToastPane],
-) {
+fn render_unix_monitor_toasts_cpu(host: &mut SessionHost, args: UnixToastRenderArgs<'_>) {
     if let Some(c) = host.compositor.as_mut() {
-        c.mark_unix_toast_gpu_seeded(mon, false);
+        c.mark_unix_toast_gpu_seeded(args.mon, false);
     }
-    let (mw, mh) = (mon_w as usize, mon_h as usize);
+    let (mw, mh) = (args.mon_w as usize, args.mon_h as usize);
     let mut rgba = vec![0u8; mw * mh * 4];
     let mut any_drawn = false;
-    if let Some(snap) = perf_snap {
-        for &(i, pr) in hud_panes {
+    if let Some(snap) = args.perf_snap {
+        for &(i, pr) in args.hud_panes {
             let Some(copy) = snap.copies.get(i) else {
                 continue;
             };
@@ -931,12 +904,12 @@ fn render_unix_monitor_toasts_cpu(
                 .get(i)
                 .copied()
                 .flatten()
-                .unwrap_or(global_cap);
+                .unwrap_or(args.global_cap);
             let tfps = if cap > 0 {
                 f32::from(cap)
             } else {
                 let hz = copy.monitor_hz.max(30) as f32;
-                match sync {
+                match args.sync {
                     StudioSync::Half => hz * 0.5,
                     StudioSync::Third => hz / 3.0,
                     _ => hz,
@@ -948,13 +921,13 @@ fn render_unix_monitor_toasts_cpu(
                     .rasterize_pane(peerparty_perf::hud::HudRenderArgs {
                         pane_w: pr.width,
                         pane_h: pr.height,
-                        scale,
-                        time,
+                        scale: args.scale,
+                        time: args.time,
                         copy,
                         target_fps: tfps,
-                        mode: hud_mode,
-                        show_graph,
-                        upscale,
+                        mode: args.hud_mode,
+                        show_graph: args.show_graph,
+                        upscale: args.upscale,
                     })
             {
                 unix_toast_hud::blend_canvas_into_monitor_rgba(
@@ -969,12 +942,15 @@ fn render_unix_monitor_toasts_cpu(
             }
         }
     }
-    for &(i, pr, _) in active_panes {
+    for &(i, pr, _) in args.active_panes {
         let p = &mut host.overlay.panes[i];
-        if let Some((ox, oy, canvas)) =
-            p.render
-                .rasterize_toast_for_pane(&mut p.overlay, pr.width, pr.height, scale, time)
-        {
+        if let Some((ox, oy, canvas)) = p.render.rasterize_toast_for_pane(
+            &mut p.overlay,
+            pr.width,
+            pr.height,
+            args.scale,
+            args.time,
+        ) {
             unix_toast_hud::blend_canvas_into_monitor_rgba(
                 &mut rgba,
                 mw,
@@ -988,12 +964,12 @@ fn render_unix_monitor_toasts_cpu(
     }
     let ov = any_drawn.then(|| {
         Arc::new(crate_exports::vkblit::OverlayPixels {
-            width: mon_w,
-            height: mon_h,
+            width: args.mon_w,
+            height: args.mon_h,
             rgba,
         })
     });
     if let Some(c) = host.compositor.as_ref() {
-        c.set_toast_pixels(mon, ov);
+        c.set_toast_pixels(args.mon, ov);
     }
 }

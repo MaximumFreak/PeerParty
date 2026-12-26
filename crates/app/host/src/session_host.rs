@@ -343,12 +343,14 @@ impl SessionHost {
             .map(|i| self.pane_blocked_by_ui(i))
             .collect();
         self.input.sync_direct_routing(
-            front,
-            focus,
-            shell_on,
-            shell_mon,
-            &mut self.instances,
-            self.compositor.as_ref(),
+            crate::session_input::DirectRoutingArgs {
+                front,
+                focus,
+                shell_on,
+                shell_mon,
+                instances: &mut self.instances,
+                compositor: self.compositor.as_ref(),
+            },
             |i| blocked.get(i).copied().unwrap_or(false),
         );
     }
@@ -427,15 +429,17 @@ impl SessionHost {
     pub(crate) fn update_pointer(&mut self, front: bool) {
         let focus = *self.focus;
         let focus_blocked = self.pane_blocked_by_ui(focus);
-        self.input.routing.update_pointer(
-            front,
-            focus,
-            focus_blocked,
-            &self.instances,
-            &mut self.compositor,
-            &self.overlay,
-            &self.shell,
-        );
+        self.input
+            .routing
+            .update_pointer(crate::session_input::PointerUpdateArgs {
+                front,
+                focus,
+                focus_blocked,
+                instances: &self.instances,
+                compositor: &mut self.compositor,
+                overlay: &self.overlay,
+                shell: &self.shell,
+            });
     }
 
     pub(crate) fn update_capture(&mut self) {

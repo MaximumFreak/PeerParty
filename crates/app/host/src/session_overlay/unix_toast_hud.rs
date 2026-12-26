@@ -108,26 +108,45 @@ pub(in super::super) struct UnixToastHudRenderer {
     tex_cache: gpu_egui::EguiTextureCache,
 }
 
+pub(in super::super) struct ToastMonitorFrame<'a> {
+    pub(in super::super) mon_w: u32,
+    pub(in super::super) mon_h: u32,
+    pub(in super::super) scale: f32,
+    pub(in super::super) time: f64,
+    pub(in super::super) hud_panes: &'a [(usize, peerparty_protocol::session::PaneRect)],
+    pub(in super::super) perf_snap: Option<&'a perf::PerfSnapshot>,
+    pub(in super::super) pane_fps_caps: &'a [Option<u16>],
+    pub(in super::super) global_cap: u16,
+    pub(in super::super) sync: StudioSync,
+    pub(in super::super) hud_mode: perf::PerfHudMode,
+    pub(in super::super) show_graph: bool,
+    pub(in super::super) upscale: bool,
+    pub(in super::super) toast_panes: &'a [(usize, peerparty_protocol::session::PaneRect)],
+    pub(in super::super) need_snapshot: bool,
+}
+
 impl UnixToastHudRenderer {
-    #[expect(clippy::too_many_arguments, reason = "unix toast/HUD monitor renderer")]
     pub(in super::super) fn render_monitor(
         &mut self,
-        mon_w: u32,
-        mon_h: u32,
-        scale: f32,
-        time: f64,
-        hud_panes: &[(usize, peerparty_protocol::session::PaneRect)],
-        perf_snap: Option<&perf::PerfSnapshot>,
-        pane_fps_caps: &[Option<u16>],
-        global_cap: u16,
-        sync: StudioSync,
-        hud_mode: perf::PerfHudMode,
-        show_graph: bool,
-        upscale: bool,
-        toast_panes: &[(usize, peerparty_protocol::session::PaneRect)],
+        frame: ToastMonitorFrame<'_>,
         mut paint_toast: impl FnMut(usize, &mut egui::Ui) -> Option<egui::Rect>,
-        need_snapshot: bool,
     ) -> (Option<gpu_egui::EguiLayer>, egui::TexturesDelta, bool) {
+        let ToastMonitorFrame {
+            mon_w,
+            mon_h,
+            scale,
+            time,
+            hud_panes,
+            perf_snap,
+            pane_fps_caps,
+            global_cap,
+            sync,
+            hud_mode,
+            show_graph,
+            upscale,
+            toast_panes,
+            need_snapshot,
+        } = frame;
         if mon_w == 0 || mon_h == 0 || (hud_panes.is_empty() && toast_panes.is_empty()) {
             return (None, egui::TexturesDelta::default(), false);
         }

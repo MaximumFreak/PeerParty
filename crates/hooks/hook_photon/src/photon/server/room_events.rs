@@ -71,15 +71,17 @@ impl Server {
         };
         if apply_event_cache(
             g,
-            cache_op,
-            code,
-            me,
-            group,
-            receivers,
-            channel,
-            &req.params,
-            &targets,
-            &data,
+            EventCacheArgs {
+                cache_op,
+                code,
+                me,
+                group,
+                receivers,
+                channel,
+                params: &req.params,
+                targets: &targets,
+                data: &data,
+            },
         ) {
             return;
         }
@@ -281,23 +283,31 @@ fn strip_plugin_target(targets: &mut Option<Vec<i32>>) -> bool {
     false
 }
 
-/// Applies Photon event-cache operations. Returns `true` when the caller should skip broadcast.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "extracted event cache helper from on_raise_event"
-)]
-fn apply_event_cache(
-    g: &mut Game,
+struct EventCacheArgs<'a> {
     cache_op: u8,
     code: u8,
     me: i32,
     group: u8,
     receivers: u8,
     channel: u8,
-    params: &Params,
-    targets: &Option<Vec<i32>>,
-    data: &Option<Value>,
-) -> bool {
+    params: &'a Params,
+    targets: &'a Option<Vec<i32>>,
+    data: &'a Option<Value>,
+}
+
+/// Applies Photon event-cache operations. Returns `true` when the caller should skip broadcast.
+fn apply_event_cache(g: &mut Game, args: EventCacheArgs<'_>) -> bool {
+    let EventCacheArgs {
+        cache_op,
+        code,
+        me,
+        group,
+        receivers,
+        channel,
+        params,
+        targets,
+        data,
+    } = args;
     match cache_op {
         1 if targets.is_none() && receivers != 2 => {
             // Legacy PUN Classic MergeCache: merge into existing (code, sender == me)

@@ -537,19 +537,23 @@ fn inputs_tab_single_esc_cancels_drag_or_selection_without_closing_shell() {
     let mut close_reason = None;
     shell.handle_esc_dismiss(
         &mut esc_handled,
-        false,
-        false,
-        false,
-        true,
+        crate::lifecycle::EscDismissFlags {
+            modal_open: false,
+            popup_open: false,
+            wants_kb: false,
+            push_release: true,
+        },
         &mut events,
         &mut close_reason,
     );
     shell.handle_esc_dismiss(
         &mut esc_handled,
-        false,
-        false,
-        false,
-        false,
+        crate::lifecycle::EscDismissFlags {
+            modal_open: false,
+            popup_open: false,
+            wants_kb: false,
+            push_release: false,
+        },
         &mut events,
         &mut close_reason,
     );
@@ -568,19 +572,23 @@ fn inputs_tab_single_esc_cancels_drag_or_selection_without_closing_shell() {
     esc_handled = false;
     shell.handle_esc_dismiss(
         &mut esc_handled,
-        false,
-        false,
-        false,
-        true,
+        crate::lifecycle::EscDismissFlags {
+            modal_open: false,
+            popup_open: false,
+            wants_kb: false,
+            push_release: true,
+        },
         &mut events,
         &mut close_reason,
     );
     shell.handle_esc_dismiss(
         &mut esc_handled,
-        false,
-        false,
-        false,
-        false,
+        crate::lifecycle::EscDismissFlags {
+            modal_open: false,
+            popup_open: false,
+            wants_kb: false,
+            push_release: false,
+        },
         &mut events,
         &mut close_reason,
     );

@@ -16,6 +16,13 @@ use peerparty_rt::t;
 use peerparty_ui_kit::theme::ACCENT_HI;
 use peerparty_ui_kit::widgets;
 
+pub(super) struct EscDismissFlags {
+    pub(super) modal_open: bool,
+    pub(super) popup_open: bool,
+    pub(super) wants_kb: bool,
+    pub(super) push_release: bool,
+}
+
 impl ShellUi {
     /// Opens the unified shell immediately in framed `Players` launch mode (`stage_t = 1.0`,
     /// zero jump from the desktop launching bridge) and arms automatic zoom-in once the
@@ -485,17 +492,19 @@ impl ShellUi {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "shell Escape dismiss handler")]
     pub(super) fn handle_esc_dismiss(
         &mut self,
         esc_handled: &mut bool,
-        modal_open: bool,
-        popup_open: bool,
-        wants_kb: bool,
-        push_release: bool,
+        flags: EscDismissFlags,
         events: &mut Vec<egui::Event>,
         close_reason: &mut Option<&'static str>,
     ) {
+        let EscDismissFlags {
+            modal_open,
+            popup_open,
+            wants_kb,
+            push_release,
+        } = flags;
         if *esc_handled {
             return;
         }

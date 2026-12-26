@@ -5,9 +5,7 @@ use eframe::egui::{
 };
 
 use super::chrome::take_panel_focus;
-use super::{
-    PaneVisualState, ShellAction, ShellPlayerRow, ShellSessionView, ShellUi, TOAST_SHOW_SECS,
-};
+use super::{PaneVisualState, ShellAction, ShellUi, TOAST_SHOW_SECS};
 use peerparty_layout::PLAYER_COLORS;
 use peerparty_rt::t;
 use peerparty_ui_kit::theme::{
@@ -16,34 +14,23 @@ use peerparty_ui_kit::theme::{
 use peerparty_ui_kit::widgets;
 use peerparty_ui_kit::{icons::Icon, shell_chrome};
 
-struct LocalRowCtx<'a> {
-    view: &'a ShellSessionView,
-    active_copy: usize,
-    active_game: &'a peerparty_rt::game_state::GameState,
-    pl: &'a ShellPlayerRow,
-    col: Color32,
-    is_active: bool,
-    is_starting: bool,
-    matched_peer: Option<&'a peerparty_rt::game_state::Peer>,
-    expanded: bool,
-    has_own_ip: bool,
-    local_ip: Option<String>,
-    internet_ip: Option<String>,
-}
+use super::players::{LocalPlayerRowArgs, LocalRowCtx, PeerRowArgs};
 
 impl ShellUi {
-    #[expect(clippy::too_many_arguments, reason = "egui player row renderer")]
     pub(super) fn draw_local_player_row(
         &mut self,
         ui: &mut egui::Ui,
-        view: &ShellSessionView,
-        active_copy: usize,
-        active_game: &peerparty_rt::game_state::GameState,
-        pl: &ShellPlayerRow,
-        matched_peer: Option<&peerparty_rt::game_state::Peer>,
+        args: LocalPlayerRowArgs<'_>,
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) {
+        let LocalPlayerRowArgs {
+            view,
+            active_copy,
+            active_game,
+            pl,
+            matched_peer,
+        } = args;
         let col = PLAYER_COLORS[pl.index % PLAYER_COLORS.len()];
         let is_active = pl.index == active_copy;
         let is_starting = matches!(
@@ -474,17 +461,19 @@ impl ShellUi {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "egui player row renderer")]
     pub(super) fn draw_peer_row(
         &mut self,
         ui: &mut egui::Ui,
-        active_copy: usize,
-        total_players: usize,
-        game: &peerparty_rt::game_state::GameState,
-        peer: &peerparty_rt::game_state::Peer,
+        args: PeerRowArgs<'_>,
         actions: &mut Vec<ShellAction>,
         ask_close_shell: &mut bool,
     ) {
+        let PeerRowArgs {
+            active_copy,
+            total_players,
+            game,
+            peer,
+        } = args;
         let expanded = self.players_tab.expanded_peer.as_deref() == Some(peer.id.as_str());
         let connect_ip = peer_connect_ip(game, peer);
         let detail = peer_detail(game, peer, false);
