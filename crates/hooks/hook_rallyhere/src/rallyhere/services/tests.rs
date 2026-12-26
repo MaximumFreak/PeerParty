@@ -598,26 +598,21 @@ fn recently_played_dedups_case_insensitively_preserves_casing_and_caps() {
         .unwrap_or_default();
     assert_eq!(ids, ["alpha-id", "BETA-id", "Gamma-Id"]);
 
-    // Verify 200-entry cap with mixed-case duplicates exceeding the cap.
+    // Verify 200-entry cap with mixed-case duplicates exceeding the cap across matches.
     let mut cap_st = State::new(None);
-    let mut players_json: Vec<String> = Vec::with_capacity(441);
-    players_json.push(r#"{"player_uuid":"self-id"}"#.to_string());
-    for i in 0..220 {
-        let upper = format!("{{\"player_uuid\":\"Peer-{i:04}-AbCd\"}}");
-        let lower = format!("{{\"player_uuid\":\"peer-{i:04}-abcd\"}}");
-        players_json.push(upper);
-        players_json.push(lower);
+    for batch in (0..11).rev() {
+        let mut players_json: Vec<String> = Vec::with_capacity(41);
+        players_json.push(r#"{"player_uuid":"self-id"}"#.to_string());
+        for j in 0..20 {
+            let i = batch * 20 + j;
+            players_json.push(format!("{{\"player_uuid\":\"peer-{i:04}-abcd\"}}"));
+            players_json.push(format!("{{\"player_uuid\":\"Peer-{i:04}-AbCd\"}}"));
+        }
+        let body = format!("{{\"players\":[{}]}}", players_json.join(","));
+        let path = format!("/match/v1/match/m-cap-{batch}");
+        let (s, _) = call(&world, &mut cap_st, "PATCH", &path, None, &body);
+        assert_eq!(s, 200);
     }
-    let body = format!("{{\"players\":[{}]}}", players_json.join(","));
-    let (s, _) = call(
-        &world,
-        &mut cap_st,
-        "PATCH",
-        "/match/v1/match/m-cap",
-        None,
-        &body,
-    );
-    assert_eq!(s, 200);
     let (s, b) = call(
         &world,
         &mut cap_st,
