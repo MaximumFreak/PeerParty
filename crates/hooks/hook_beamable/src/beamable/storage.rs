@@ -727,13 +727,15 @@ mod tests {
     #[test]
     fn blob_path_for_handles_flat_nested_percent_special_and_empty_keys() {
         let name = |key: &str| {
-            blob_path_for(key)
-                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            blob_path_for(key).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         };
 
         // Flat keys and leading slashes / whitespace.
         assert_eq!(name("save1.dat").as_deref(), Some("save1.dat.bin"));
-        assert_eq!(name("  /save-1_a.dat ").as_deref(), Some("save-1_a.dat.bin"));
+        assert_eq!(
+            name("  /save-1_a.dat ").as_deref(),
+            Some("save-1_a.dat.bin")
+        );
 
         // Nested slashes encoded as %2F.
         assert_eq!(
