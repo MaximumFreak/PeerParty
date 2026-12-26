@@ -209,154 +209,158 @@ fn extract_user_dir_prefix(path: &str) -> Option<(String, String, String)> {
 }
 
 pub(super) fn is_non_personal_user_dir(seg: &str) -> bool {
-    matches!(
-        seg.to_ascii_lowercase().as_str(),
-        "public" | "default" | "default user" | "all users" | "defaultapppool"
-    )
+    const NAMES: &[&str] = &[
+        "public",
+        "default",
+        "default user",
+        "all users",
+        "defaultapppool",
+    ];
+    NAMES.iter().any(|k| seg.eq_ignore_ascii_case(k))
 }
 
-fn is_generic_username(u: &str) -> bool {
-    matches!(
-        u.to_ascii_lowercase().as_str(),
-        "user"
-            | "users"
-            | "admin"
-            | "administrator"
-            | "root"
-            | "guest"
-            | "public"
-            | "default"
-            | "system"
-            | "local"
-            | "home"
-            | "temp"
-            | "tmp"
-            | "test"
-            | "runner"
-            | "runneradmin"
-            | "steamuser"
-            | "deck"
-            | "player"
-            | "host"
-            | "client"
-            | "game"
-            | "server"
-            | "steam"
-            | "peer"
-            | "lan"
-            | "log"
-            | "logs"
-            | "window"
-            | "screen"
-            | "save"
-            | "saves"
-            | "input"
-            | "video"
-            | "audio"
-            | "voice"
-            | "main"
-            | "init"
-            | "none"
-            | "null"
-            | "true"
-            | "false"
-            | "auto"
-            | "open"
-            | "close"
-            | "start"
-            | "stop"
-            | "error"
-            | "warn"
-            | "info"
-            | "debug"
-            | "hook"
-            | "shell"
-            | "pipe"
-            | "port"
-            | "addr"
-            | "name"
-            | "file"
-            | "path"
-            | "dir"
-            | "data"
-            | "app"
-            | "bin"
-            | "lib"
-            | "dll"
-            | "exe"
-            | "win"
-            | "linux"
-            | "wine"
-            | "proton"
-            | "vulkan"
-            | "dxgi"
-            | "d3d"
-            | "gpu"
-            | "cpu"
-            | "fps"
-            | "pad"
-            | "mouse"
-            | "key"
-            | "keys"
-            | "mode"
-            | "slot"
-            | "copy"
-            | "pane"
-            | "session"
-            | "lobby"
-            | "room"
-            | "chat"
-            | "mesh"
-            | "inet"
-            | "stun"
-            | "dht"
-            | "udp"
-            | "tcp"
-            | "http"
-            | "https"
-            | "dns"
-            | "tls"
-            | "ssl"
-            | "ipc"
-            | "shm"
-            | "vfs"
-            | "ini"
-            | "reg"
-            | "xuid"
-            | "eos"
-            | "ugs"
-            | "gfwl"
-            | "xbox"
-            | "playfab"
-            | "photon"
-            | "galaxy"
-            | "discord"
-            | "vivox"
-            | "fusion"
-            | "unity"
-            | "unreal"
-            | "email"
-            | "sid"
-    )
+pub(super) fn is_generic_username(u: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "user",
+        "users",
+        "admin",
+        "administrator",
+        "root",
+        "guest",
+        "public",
+        "default",
+        "system",
+        "local",
+        "home",
+        "temp",
+        "tmp",
+        "test",
+        "runner",
+        "runneradmin",
+        "steamuser",
+        "deck",
+        "player",
+        "host",
+        "client",
+        "game",
+        "server",
+        "steam",
+        "peer",
+        "lan",
+        "log",
+        "logs",
+        "window",
+        "screen",
+        "save",
+        "saves",
+        "input",
+        "video",
+        "audio",
+        "voice",
+        "main",
+        "init",
+        "none",
+        "null",
+        "true",
+        "false",
+        "auto",
+        "open",
+        "close",
+        "start",
+        "stop",
+        "error",
+        "warn",
+        "info",
+        "debug",
+        "hook",
+        "shell",
+        "pipe",
+        "port",
+        "addr",
+        "name",
+        "file",
+        "path",
+        "dir",
+        "data",
+        "app",
+        "bin",
+        "lib",
+        "dll",
+        "exe",
+        "win",
+        "linux",
+        "wine",
+        "proton",
+        "vulkan",
+        "dxgi",
+        "d3d",
+        "gpu",
+        "cpu",
+        "fps",
+        "pad",
+        "mouse",
+        "key",
+        "keys",
+        "mode",
+        "slot",
+        "copy",
+        "pane",
+        "session",
+        "lobby",
+        "room",
+        "chat",
+        "mesh",
+        "inet",
+        "stun",
+        "dht",
+        "udp",
+        "tcp",
+        "http",
+        "https",
+        "dns",
+        "tls",
+        "ssl",
+        "ipc",
+        "shm",
+        "vfs",
+        "ini",
+        "reg",
+        "xuid",
+        "eos",
+        "ugs",
+        "gfwl",
+        "xbox",
+        "playfab",
+        "photon",
+        "galaxy",
+        "discord",
+        "vivox",
+        "fusion",
+        "unity",
+        "unreal",
+        "email",
+        "sid",
+    ];
+    NAMES.iter().any(|k| u.eq_ignore_ascii_case(k))
 }
 
 fn is_generic_hostname(h: &str) -> bool {
-    matches!(
-        h.to_ascii_lowercase().as_str(),
-        "localhost"
-            | "local"
-            | "host"
-            | "pc"
-            | "linux"
-            | "ubuntu"
-            | "windows"
-            | "steamdeck"
-            | "archlinux"
-            | "fedora"
-            | "debian"
-            | "runner"
-            | "github"
-    )
+    const NAMES: &[&str] = &[
+        "localhost",
+        "local",
+        "host",
+        "pc",
+        "linux",
+        "ubuntu",
+        "windows",
+        "steamdeck",
+        "archlinux",
+        "fedora",
+        "debian",
+        "runner",
+        "github",
+    ];
+    NAMES.iter().any(|k| h.eq_ignore_ascii_case(k))
 }
 
 pub(super) fn redact_log_line_with<'a>(s: &'a str, pii: &LogPii) -> Cow<'a, str> {
