@@ -26,6 +26,7 @@ fn front_ends_are_the_catalogs() {
             Front::Steam,
             Front::PfLobby,
             Front::Galaxy,
+            Front::Ubisoft,
             Front::Discord
         ]
     );

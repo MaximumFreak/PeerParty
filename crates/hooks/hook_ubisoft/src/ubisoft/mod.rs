@@ -16,6 +16,7 @@
 
 pub(crate) mod agora;
 mod gameconnect;
+pub mod invites;
 mod packet_trace;
 pub mod prudp;
 pub mod quazal;

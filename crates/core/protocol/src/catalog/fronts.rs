@@ -182,7 +182,7 @@ pub const FRONTS: &[FrontEntry] = &[
         name: "Ubisoft",
         label: "Ubisoft Connect",
         layer: "ubisoft",
-        invite_carrier: false,
+        invite_carrier: true,
     },
     FrontEntry {
         name: "GameSpy",

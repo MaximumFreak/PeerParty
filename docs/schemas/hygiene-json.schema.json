@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://peerparty.local/schemas/hygiene-json.schema.json",
+  "title": "PeerParty tools/hygiene_check.py --json Output",
+  "description": "Structured JSON output emitted by `python3 tools/hygiene_check.py --json`.",
+  "type": "object",
+  "required": ["ok", "violations"],
+  "properties": {
+    "ok": { "type": "boolean" },
+    "violations": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/Violation" }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Violation": {
+      "type": "object",
+      "required": ["rule", "file", "line", "message", "fix_cmd"],
+      "properties": {
+        "rule": { "type": "string" },
+        "file": { "type": "string" },
+        "line": { "type": ["integer", "null"] },
+        "message": { "type": "string" },
+        "fix_cmd": { "type": "string" }
+      },
+      "additionalProperties": false
+    }
+  }
+}

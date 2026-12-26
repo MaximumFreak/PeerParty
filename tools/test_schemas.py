@@ -9,6 +9,7 @@ import json
 import pathlib
 import re
 import sys
+import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -16,8 +17,10 @@ TOOLS_DIR = str(ROOT / "tools")
 if TOOLS_DIR not in sys.path:
     sys.path.insert(0, TOOLS_DIR)
 
+import hygiene  # noqa: E402
+import hygiene_check  # noqa: E402
 import verify  # noqa: E402
-from hygiene.common import _make_violation  # noqa: E402
+from hygiene import _make_violation  # noqa: E402
 
 VALID_SCHEMA_TYPES = frozenset({"object", "array", "string", "integer", "number", "boolean", "null"})
 SUPPORTED_DRAFT = "https://json-schema.org/draft/2020-12/schema"
@@ -255,6 +258,7 @@ class SchemaValidationTests(unittest.TestCase):
         self.assertEqual(
             [p.name for p in schemas],
             [
+                "hygiene-json.schema.json",
                 "ipc.schema.json",
                 "libcurl-pattern.schema.json",
                 "rallyhere-config.schema.json",
@@ -269,6 +273,81 @@ class SchemaValidationTests(unittest.TestCase):
             self.assertTrue(isinstance(data.get("title"), str) and data["title"], path.name)
             self.assertEqual(_audit_schema_node(data, data), [], path.name)
 
+    def test_hygiene_json_output_conforms_to_schema(self) -> None:
+        self.assertIn("_make_violation", hygiene.__all__)
+        schema = json.loads(
+            (ROOT / "docs" / "schemas" / "hygiene-json.schema.json").read_text(encoding="utf-8")
+        )
+
+        # Real hygiene_check.check_repo(..., as_json=True) output against an empty dir
+        # exercises the non-location fallback branch of _make_violation() quickly.
+        with tempfile.TemporaryDirectory() as tmp:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                violations = hygiene_check.check_repo(
+                    pathlib.Path(tmp),
+                    check_git_tracked=False,
+                    as_json=True,
+                )
+        self.assertTrue(violations)
+        real_out = json.loads(buf.getvalue())
+        self.assertEqual(validate_json_schema(real_out, schema), [])
+        self.assertIs(real_out["ok"], False)
+        self.assertTrue(any(v["rule"] == "required-files" and v["file"] == "" and v["line"] is None for v in real_out["violations"]))
+        self.assertEqual(validate_json_schema({"ok": True, "violations": []}, schema), [])
+
+        # Positive tests for BOTH branches of _make_violation().
+        loc_v = _make_violation("doc-paths", "README.md:12: broken path", "Fix it")
+        self.assertEqual(
+            loc_v,
+            {
+                "rule": "doc-paths",
+                "file": "README.md",
+                "line": 12,
+                "message": "broken path",
+                "fix_cmd": "Fix it",
+            },
+        )
+        fallback_v = _make_violation("required-files", "LICENSE", "Restore it")
+        self.assertEqual(
+            fallback_v,
+            {
+                "rule": "required-files",
+                "file": "",
+                "line": None,
+                "message": "LICENSE",
+                "fix_cmd": "Restore it",
+            },
+        )
+        with_violations = {"ok": False, "violations": [loc_v, fallback_v]}
+        self.assertEqual(validate_json_schema(with_violations, schema), [])
+
+        # Negative tests.
+        for key in ("ok", "violations"):
+            missing = json.loads(json.dumps(with_violations))
+            del missing[key]
+            self.assertTrue(validate_json_schema(missing, schema), key)
+
+        extra_top = json.loads(json.dumps(with_violations))
+        extra_top["extra"] = 1
+        self.assertTrue(validate_json_schema(extra_top, schema))
+
+        bad_ok = json.loads(json.dumps(with_violations))
+        bad_ok["ok"] = "false"
+        self.assertTrue(validate_json_schema(bad_ok, schema))
+
+        missing_v_field = json.loads(json.dumps(with_violations))
+        del missing_v_field["violations"][0]["fix_cmd"]
+        self.assertTrue(validate_json_schema(missing_v_field, schema))
+
+        extra_v_field = json.loads(json.dumps(with_violations))
+        extra_v_field["violations"][1]["severity"] = "error"
+        self.assertTrue(validate_json_schema(extra_v_field, schema))
+
+        bad_line = json.loads(json.dumps(with_violations))
+        bad_line["violations"][0]["line"] = "12"
+        self.assertTrue(validate_json_schema(bad_line, schema))
+
     def test_verify_json_output_conforms_to_schema(self) -> None:
         schema = json.loads(
             (ROOT / "docs" / "schemas" / "verify-json.schema.json").read_text(encoding="utf-8")
@@ -282,18 +361,45 @@ class SchemaValidationTests(unittest.TestCase):
         dry_run = json.loads(buf.getvalue())
         self.assertEqual(validate_json_schema(dry_run, schema), [])
         self.assertEqual(dry_run["base"], "origin/main")
+        self.assertIs(dry_run["no_cargo"], True)
+        self.assertIs(dry_run["no_x86"], False)
+        self.assertIs(dry_run["skip_deny"], False)
+        self.assertIs(dry_run["skip_machete"], False)
+        self.assertIs(dry_run["skip_tests"], False)
         self.assertIs(dry_run["strict"], False)
         self.assertIs(dry_run["fix"], False)
+        self.assertIs(dry_run["keep_going"], False)
 
-        # DryRunPlan must require base, strict, and fix.
-        for key in ("base", "strict", "fix"):
+        # DryRunPlan must require base and all effective boolean CLI flags.
+        required_flags = (
+            "base",
+            "no_cargo",
+            "no_x86",
+            "skip_deny",
+            "skip_machete",
+            "skip_tests",
+            "strict",
+            "fix",
+            "keep_going",
+        )
+        for key in required_flags:
             missing_flag = json.loads(json.dumps(dry_run))
             del missing_flag[key]
             self.assertTrue(validate_json_schema(missing_flag, schema), key)
 
-        bad_flag_type = json.loads(json.dumps(dry_run))
-        bad_flag_type["strict"] = "yes"
-        self.assertTrue(validate_json_schema(bad_flag_type, schema))
+        for key in (
+            "no_cargo",
+            "no_x86",
+            "skip_deny",
+            "skip_machete",
+            "skip_tests",
+            "strict",
+            "fix",
+            "keep_going",
+        ):
+            bad_flag_type = json.loads(json.dumps(dry_run))
+            bad_flag_type[key] = "yes"
+            self.assertTrue(validate_json_schema(bad_flag_type, schema), key)
 
         # DryRunPlan.plan must match the strict CiPlan schema.
         missing_plan_key = json.loads(json.dumps(dry_run))
