@@ -58,11 +58,11 @@ fn sbox() -> &'static ([u8; 256], [u8; 256]) {
     })
 }
 
-fn xtime(x: u8) -> u8 {
+const fn xtime(x: u8) -> u8 {
     (x << 1) ^ if x & 0x80 != 0 { 0x1B } else { 0 }
 }
 
-fn gmul(mut a: u8, mut b: u8) -> u8 {
+const fn gmul_const(mut a: u8, mut b: u8) -> u8 {
     let mut p = 0;
     while b != 0 {
         if b & 1 != 0 {
@@ -73,6 +73,21 @@ fn gmul(mut a: u8, mut b: u8) -> u8 {
     }
     p
 }
+
+const fn mul_table(k: u8) -> [u8; 256] {
+    let mut t = [0u8; 256];
+    let mut i = 0;
+    while i < 256 {
+        t[i] = gmul_const(i as u8, k);
+        i += 1;
+    }
+    t
+}
+
+const MUL9: [u8; 256] = mul_table(9);
+const MUL11: [u8; 256] = mul_table(11);
+const MUL13: [u8; 256] = mul_table(13);
+const MUL14: [u8; 256] = mul_table(14);
 
 /// AES with a 128-, 192- or 256-bit key.
 pub struct Aes {
@@ -157,13 +172,15 @@ impl Aes {
             xor16(b, &self.rk[round]);
             if round != 0 {
                 for c in 0..4 {
-                    let col = [b[c * 4], b[c * 4 + 1], b[c * 4 + 2], b[c * 4 + 3]];
-                    for r in 0..4 {
-                        b[c * 4 + r] = gmul(col[r], 14)
-                            ^ gmul(col[(r + 1) % 4], 11)
-                            ^ gmul(col[(r + 2) % 4], 13)
-                            ^ gmul(col[(r + 3) % 4], 9);
-                    }
+                    let i = c * 4;
+                    let c0 = b[i] as usize;
+                    let c1 = b[i + 1] as usize;
+                    let c2 = b[i + 2] as usize;
+                    let c3 = b[i + 3] as usize;
+                    b[i] = MUL14[c0] ^ MUL11[c1] ^ MUL13[c2] ^ MUL9[c3];
+                    b[i + 1] = MUL9[c0] ^ MUL14[c1] ^ MUL11[c2] ^ MUL13[c3];
+                    b[i + 2] = MUL13[c0] ^ MUL9[c1] ^ MUL14[c2] ^ MUL11[c3];
+                    b[i + 3] = MUL11[c0] ^ MUL13[c1] ^ MUL9[c2] ^ MUL14[c3];
                 }
             }
         }
@@ -259,17 +276,17 @@ impl Aes {
     fn gcm_tag(&self, nonce: &[u8; 12], aad: &[u8], ct: &[u8]) -> [u8; 16] {
         let mut h = [0u8; 16];
         self.encrypt_block(&mut h);
-        let h = u128::from_be_bytes(h);
+        let shoup = gf128_shoup_table(u128::from_be_bytes(h));
         let mut y = 0u128;
         for part in [aad, ct] {
             for chunk in part.chunks(16) {
                 let mut b = [0u8; 16];
                 b[..chunk.len()].copy_from_slice(chunk);
-                y = gf128_mul(y ^ u128::from_be_bytes(b), h);
+                y = gf128_mul_shoup(y ^ u128::from_be_bytes(b), &shoup);
             }
         }
         let lens = ((aad.len() as u128 * 8) << 64) | (ct.len() as u128 * 8);
-        y = gf128_mul(y ^ lens, h);
+        y = gf128_mul_shoup(y ^ lens, &shoup);
         let mut j0 = [0u8; 16];
         j0[..12].copy_from_slice(nonce);
         j0[15] = 1;
@@ -278,7 +295,64 @@ impl Aes {
     }
 }
 
+const fn gf128_r4_table() -> [u16; 16] {
+    let mut r = [0u16; 16];
+    let mut i = 0u16;
+    while i < 16 {
+        let mut v = i as u128;
+        let mut bit = 0;
+        while bit < 4 {
+            let lsb = v & 1;
+            v >>= 1;
+            if lsb != 0 {
+                v ^= 0xE1u128 << 120;
+            }
+            bit += 1;
+        }
+        r[i as usize] = (v >> 112) as u16;
+        i += 1;
+    }
+    r
+}
+
+const R4: [u16; 16] = gf128_r4_table();
+
+/// Builds the 4-bit Shoup table for `h` in GCM's GF(2^128) (SP 800-38D; bit 0 is the MSB).
+fn gf128_shoup_table(h: u128) -> [u128; 16] {
+    let mut table = [0u128; 16];
+    table[8] = h;
+    let mut i = 4usize;
+    while i > 0 {
+        let prev = table[i * 2];
+        table[i] = (prev >> 1) ^ if prev & 1 != 0 { 0xE1u128 << 120 } else { 0 };
+        i /= 2;
+    }
+    let mut i = 2usize;
+    while i < 16 {
+        let mut j = 1usize;
+        while j < i {
+            table[i + j] = table[i] ^ table[j];
+            j += 1;
+        }
+        i *= 2;
+    }
+    table
+}
+
+/// Multiplies `x` by the precomputed 4-bit Shoup table in GCM's GF(2^128) (32 nibble steps).
+fn gf128_mul_shoup(x: u128, table: &[u128; 16]) -> u128 {
+    let mut z = 0u128;
+    for i in 0..32 {
+        let rem = (z & 0xF) as usize;
+        z = (z >> 4) ^ ((R4[rem] as u128) << 112);
+        let nib = ((x >> (i * 4)) & 0xF) as usize;
+        z ^= table[nib];
+    }
+    z
+}
+
 /// Multiplication in GCM's GF(2^128) (SP 800-38D, algorithm 1; bit 0 is the MSB).
+#[cfg(test)]
 fn gf128_mul(x: u128, y: u128) -> u128 {
     let mut z = 0u128;
     let mut v = y;
@@ -343,54 +417,75 @@ pub use peerparty_core::sha1::sha1;
 
 // ---------------------------------------------------------------- MD5
 
+const MD5_S: [u32; 64] = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9,
+    14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15,
+    21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+];
+
+const K_MD5: [u32; 64] = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+];
+
+fn md5_compress(state: &mut [u32; 4], block: &[u8; 64]) {
+    let mut m = [0u32; 16];
+    let (words, _) = block.as_chunks::<4>();
+    for (dst, w) in m.iter_mut().zip(words) {
+        *dst = u32::from_le_bytes(*w);
+    }
+    let (mut a, mut b, mut c, mut d) = (state[0], state[1], state[2], state[3]);
+    for i in 0..64 {
+        let (f, g) = match i / 16 {
+            0 => ((b & c) | (!b & d), i),
+            1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
+            2 => (b ^ c ^ d, (3 * i + 5) % 16),
+            _ => (c ^ (b | !d), (7 * i) % 16),
+        };
+        let f = f.wrapping_add(a).wrapping_add(K_MD5[i]).wrapping_add(m[g]);
+        a = d;
+        d = c;
+        c = b;
+        b = b.wrapping_add(f.rotate_left(MD5_S[i]));
+    }
+    state[0] = state[0].wrapping_add(a);
+    state[1] = state[1].wrapping_add(b);
+    state[2] = state[2].wrapping_add(c);
+    state[3] = state[3].wrapping_add(d);
+}
+
 /// MD5, hex (the metadata's MD5Hash).
 pub fn md5_hex(data: &[u8]) -> String {
-    const S: [u32; 64] = [
-        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
-        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
-        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
-    ];
-    let k: Vec<u32> = (0..64)
-        .map(|i| ((i as f64 + 1.0).sin().abs() * 4294967296.0) as u32)
-        .collect();
-    let (mut a0, mut b0, mut c0, mut d0) =
-        (0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32);
-    let mut msg = data.to_vec();
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut state = [0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32];
+    let (chunks, rem) = data.as_chunks::<64>();
+    for chunk in chunks {
+        md5_compress(&mut state, chunk);
+    }
+    let mut tail = [0u8; 128];
+    tail[..rem.len()].copy_from_slice(rem);
+    tail[rem.len()] = 0x80;
+    let total_len = if rem.len() < 56 { 64 } else { 128 };
     let bits = (data.len() as u64).wrapping_mul(8);
-    msg.push(0x80);
-    while msg.len() % 64 != 56 {
-        msg.push(0);
+    tail[total_len - 8..total_len].copy_from_slice(&bits.to_le_bytes());
+    let (tail_chunks, _) = tail[..total_len].as_chunks::<64>();
+    for chunk in tail_chunks {
+        md5_compress(&mut state, chunk);
     }
-    msg.extend_from_slice(&bits.to_le_bytes());
-    for block in msg.chunks(64) {
-        let m: Vec<u32> = block
-            .chunks(4)
-            .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
-            .collect();
-        let (mut a, mut b, mut c, mut d) = (a0, b0, c0, d0);
-        for i in 0..64 {
-            let (f, g) = match i / 16 {
-                0 => ((b & c) | (!b & d), i),
-                1 => ((d & b) | (!d & c), (5 * i + 1) % 16),
-                2 => (b ^ c ^ d, (3 * i + 5) % 16),
-                _ => (c ^ (b | !d), (7 * i) % 16),
-            };
-            let f = f.wrapping_add(a).wrapping_add(k[i]).wrapping_add(m[g]);
-            a = d;
-            d = c;
-            c = b;
-            b = b.wrapping_add(f.rotate_left(S[i]));
+    let mut out = String::with_capacity(32);
+    for word in state {
+        for byte in word.to_le_bytes() {
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0xF) as usize] as char);
         }
-        a0 = a0.wrapping_add(a);
-        b0 = b0.wrapping_add(b);
-        c0 = c0.wrapping_add(c);
-        d0 = d0.wrapping_add(d);
     }
-    [a0, b0, c0, d0]
-        .iter()
-        .flat_map(|v| v.to_le_bytes())
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    out
 }
 
 #[cfg(test)]
@@ -586,8 +681,149 @@ mod tests {
     #[test]
     fn md5_matches_rfc_1321() {
         assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(md5_hex(b"a"), "0cc175b9c0f1b6a831c399e269772661");
         assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
+        assert_eq!(
+            md5_hex(b"message digest"),
+            "f96b697d7cb7938d525a2f31aaf161d0"
+        );
+        assert_eq!(
+            md5_hex(b"abcdefghijklmnopqrstuvwxyz"),
+            "c3fcd3d76192e4007dfb496cca67e13b"
+        );
+        assert_eq!(
+            md5_hex(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"),
+            "d174ab98d277d9f5a5611c2c9f419d9f"
+        );
+        assert_eq!(
+            md5_hex(
+                b"12345678901234567890123456789012345678901234567890123456789012345678901234567890"
+            ),
+            "57edf4a22be3c955ac49da2e2107b67a"
+        );
         assert_eq!(md5_hex(&[b'a'; 1000]), "cabe45dcc9ae5b66ba86600cca6b8ba8");
+    }
+
+    #[test]
+    fn md5_boundary_lengths_and_64kb_match_reference() {
+        fn md5_ref(data: &[u8]) -> String {
+            let mut msg = data.to_vec();
+            let bits = (data.len() as u64).wrapping_mul(8);
+            msg.push(0x80);
+            while msg.len() % 64 != 56 {
+                msg.push(0);
+            }
+            msg.extend_from_slice(&bits.to_le_bytes());
+            let mut state = [0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32];
+            for block in msg.chunks(64) {
+                let mut arr = [0u8; 64];
+                arr.copy_from_slice(block);
+                md5_compress(&mut state, &arr);
+            }
+            state
+                .iter()
+                .flat_map(|v| v.to_le_bytes())
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        }
+        for len in [0usize, 1, 55, 56, 63, 64, 65, 119, 120, 128, 65_536] {
+            let buf: Vec<u8> = (0..len).map(|i| (i * 37 + 13) as u8).collect();
+            assert_eq!(md5_hex(&buf), md5_ref(&buf), "len={len}");
+        }
+    }
+
+    #[test]
+    fn aes_mul_tables_match_gmul_for_all_bytes() {
+        fn gmul_ref(mut a: u8, mut b: u8) -> u8 {
+            let mut p = 0u8;
+            while b != 0 {
+                if b & 1 != 0 {
+                    p ^= a;
+                }
+                a = (a << 1) ^ if a & 0x80 != 0 { 0x1B } else { 0 };
+                b >>= 1;
+            }
+            p
+        }
+        for i in 0..=u8::MAX {
+            let idx = i as usize;
+            assert_eq!(MUL9[idx], gmul_ref(i, 9), "MUL9[{i}]");
+            assert_eq!(MUL11[idx], gmul_ref(i, 11), "MUL11[{i}]");
+            assert_eq!(MUL13[idx], gmul_ref(i, 13), "MUL13[{i}]");
+            assert_eq!(MUL14[idx], gmul_ref(i, 14), "MUL14[{i}]");
+        }
+    }
+
+    #[test]
+    fn aes_round_trips_all_key_sizes_and_lengths() {
+        let keys: [&[u8]; 3] = [&[0x11u8; 16], &[0x22u8; 24], &[0x33u8; 32]];
+        let iv = [0x44u8; 16];
+        for key in keys {
+            let aes = Aes::new(key);
+            let mut blk = [0xA5u8; 16];
+            let orig = blk;
+            aes.encrypt_block(&mut blk);
+            aes.decrypt_block(&mut blk);
+            assert_eq!(blk, orig);
+            for len in [0usize, 16, 23, 65_536] {
+                let data: Vec<u8> = (0..len).map(|i| (i * 29 + 7) as u8).collect();
+                let ct = aes.encrypt_cbc_iv(&iv, &data);
+                let Some(pt) = aes.decrypt_cbc_iv(&iv, &ct) else {
+                    panic!("cbc decrypt failed for key_len={} len={len}", key.len());
+                };
+                assert_eq!(pt, data);
+            }
+        }
+    }
+
+    #[test]
+    fn gf128_shoup_matches_bit_by_bit_reference() {
+        let xs = [
+            0u128,
+            1,
+            1u128 << 127,
+            u128::MAX,
+            0x0123_4567_89ab_cdef_fedc_ba98_7654_3210,
+            0x8000_0000_0000_0000_0000_0000_0000_0001,
+            0xaaaa_5555_aaaa_5555_5555_aaaa_5555_aaaa,
+        ];
+        let hs = [
+            0u128,
+            1,
+            1u128 << 127,
+            u128::MAX,
+            0x66e9_4bd4_ef8a_2c3b_884c_fa59_ca34_2b2e,
+            0xb83b_5337_08bf_535d_0aa6_e529_80d5_3b78,
+        ];
+        for h in hs {
+            let table = gf128_shoup_table(h);
+            for x in xs {
+                assert_eq!(
+                    gf128_mul_shoup(x, &table),
+                    gf128_mul(x, h),
+                    "x={x:#x} h={h:#x}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn gcm_multi_kb_and_non_aligned_round_trip() {
+        let aes = Aes::new(&[0x5Au8; 32]);
+        let iv = [0x01u8; 12];
+        for (aad_len, pt_len) in [(0usize, 0usize), (13, 17), (16, 4096), (37, 8193)] {
+            let aad: Vec<u8> = (0..aad_len).map(|i| (i * 11) as u8).collect();
+            let pt: Vec<u8> = (0..pt_len).map(|i| (i * 17 + 3) as u8).collect();
+            let sealed = aes.gcm_seal(&iv, &aad, &pt);
+            let Some(opened) = aes.gcm_open(&iv, &aad, &sealed) else {
+                panic!("gcm open failed for aad={aad_len} pt={pt_len}");
+            };
+            assert_eq!(opened, pt);
+            let mut tampered = sealed.clone();
+            let last = tampered.len() - 1;
+            tampered[last] ^= 0x80;
+            assert!(aes.gcm_open(&iv, &aad, &tampered).is_none());
+        }
     }
 
     #[test]
