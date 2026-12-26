@@ -12,7 +12,7 @@
 //! The answer to the last is Demonware's ticket, encrypted with the game's key, and another
 //! the game gives back to the lobby (lobby.rs).
 
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::TcpStream;
 use std::sync::OnceLock;
 
@@ -36,8 +36,9 @@ const OCTETS: u8 = 0x04;
 const TEXT: u8 = 0x16;
 const SEQUENCE: u8 = 0x30;
 
-pub(super) fn serve(mut conn: TcpStream) {
-    while let Some((kind, body)) = read(&mut conn) {
+pub(super) fn serve(conn: TcpStream) {
+    let mut reader = BufReader::new(&conn);
+    while let Some((kind, body)) = read(&mut reader) {
         let Some((kind, body)) = answer(kind, &body) else {
             crate::log!("ubisoft agora auth: a message it cannot answer (type {kind})");
             return;
@@ -45,7 +46,7 @@ pub(super) fn serve(mut conn: TcpStream) {
         let mut out = ((body.len() + 2) as u16).to_le_bytes().to_vec();
         out.extend([0, kind]);
         out.extend(body);
-        if conn.write_all(&out).is_err() {
+        if (&conn).write_all(&out).is_err() {
             return;
         }
         if super::traced() {
@@ -54,7 +55,7 @@ pub(super) fn serve(mut conn: TcpStream) {
     }
 }
 
-fn read(conn: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+fn read(conn: &mut impl Read) -> Option<(u8, Vec<u8>)> {
     let mut len = [0; 2];
     conn.read_exact(&mut len).ok()?;
     let len = usize::from(u16::from_le_bytes(len));
@@ -254,4 +255,88 @@ fn mask(seed: &[u8], len: usize) -> Vec<u8> {
     }
     out.truncate(len);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct OneByteReader {
+        data: Vec<u8>,
+        pos: usize,
+    }
+
+    impl Read for OneByteReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let Some(&b) = self.data.get(self.pos) else {
+                return Ok(0);
+            };
+            let Some(slot) = buf.first_mut() else {
+                return Ok(0);
+            };
+            *slot = b;
+            self.pos += 1;
+            Ok(1)
+        }
+    }
+
+    fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = ((payload.len() + 2) as u16).to_le_bytes().to_vec();
+        out.extend([0, kind]);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    #[test]
+    fn read_back_to_back_messages_through_bufreader() {
+        let mut wire = frame(3, &[1, 2, 3]);
+        wire.extend(frame(5, &[]));
+        wire.extend(frame(7, &[9, 8, 7, 6]));
+
+        let mut reader = BufReader::new(wire.as_slice());
+        assert_eq!(read(&mut reader), Some((3, vec![1, 2, 3])));
+        assert_eq!(read(&mut reader), Some((5, Vec::new())));
+        assert_eq!(read(&mut reader), Some((7, vec![9, 8, 7, 6])));
+        assert_eq!(read(&mut reader), None);
+    }
+
+    #[test]
+    fn read_one_byte_chunked_stream() {
+        let mut data = frame(3, &[10, 20, 30, 40, 50]);
+        data.extend(frame(5, &[60, 70]));
+        let mut reader = BufReader::new(OneByteReader { data, pos: 0 });
+        assert_eq!(read(&mut reader), Some((3, vec![10, 20, 30, 40, 50])));
+        assert_eq!(read(&mut reader), Some((5, vec![60, 70])));
+        assert_eq!(read(&mut reader), None);
+    }
+
+    #[test]
+    fn read_rejects_zero_and_short_length_and_oversized_truncated() {
+        let zero = 0u16.to_le_bytes();
+        let mut reader = BufReader::new(zero.as_slice());
+        assert_eq!(read(&mut reader), None);
+
+        let mut one = 1u16.to_le_bytes().to_vec();
+        one.push(0);
+        let mut reader = BufReader::new(one.as_slice());
+        assert_eq!(read(&mut reader), None);
+
+        let oversized = u16::MAX.to_le_bytes();
+        let mut reader = BufReader::new(oversized.as_slice());
+        assert_eq!(read(&mut reader), None);
+    }
+
+    #[test]
+    fn read_handles_clean_and_truncated_eof() {
+        let mut empty = BufReader::new([].as_slice());
+        assert_eq!(read(&mut empty), None);
+
+        let mut short_len = BufReader::new([1].as_slice());
+        assert_eq!(read(&mut short_len), None);
+
+        let mut short_body = frame(3, &[1, 2, 3]);
+        short_body.pop();
+        let mut reader = BufReader::new(short_body.as_slice());
+        assert_eq!(read(&mut reader), None);
+    }
 }
