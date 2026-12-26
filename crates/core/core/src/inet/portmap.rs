@@ -790,16 +790,19 @@ fn describe(location: &str) -> Result<Vec<Control>, PortMapError> {
             });
         }
     }
-    out.sort_by_key(|c| {
-        (
-            !c.service.contains("WANIPConnection"),
-            std::cmp::Reverse(c.service.clone()),
-        )
-    });
+    sort_controls(&mut out);
     if out.is_empty() {
         return Err(PortMapError::NoPortMappingService);
     }
     Ok(out)
+}
+
+fn sort_controls(controls: &mut [Control]) {
+    controls.sort_by(|a, b| {
+        (!a.service.contains("WANIPConnection"))
+            .cmp(&!b.service.contains("WANIPConnection"))
+            .then_with(|| b.service.cmp(&a.service))
+    });
 }
 
 #[derive(Debug, thiserror::Error)]
