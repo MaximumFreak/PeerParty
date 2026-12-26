@@ -348,7 +348,9 @@ pub(in crate::steam) fn choose_listener(c: &[Listener]) -> Option<PeerId> {
 }
 
 pub(in crate::steam) fn lists_port(ports: &str, port: u16) -> bool {
-    ports.split(',').any(|x| x == port.to_string() || x == "0")
+    ports
+        .split(',')
+        .any(|x| x == "0" || x.parse::<u16>().ok() == Some(port))
 }
 
 /// The game server SteamID behind `peer`'s IP listen port `port`, if a game server of

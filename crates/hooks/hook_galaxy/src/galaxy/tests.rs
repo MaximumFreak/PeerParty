@@ -719,3 +719,22 @@ fn pump_drains_queued_callbacks_without_lan() {
     assert_eq!(ran.load(Ordering::Relaxed), 1);
     assert!(crate::galaxy::lock_sdk(&S, "galaxy.s").queue.is_empty());
 }
+
+#[test]
+fn get_lobby_message_returns_length_for_null_or_zero_buffer() {
+    let lobby = 0x1234_5678_u64;
+    let sender = 0xDEAD_BEEF_u64;
+    let payload = b"hello galaxy".to_vec();
+    let msg = crate::galaxy::lock_sdk(&S, "galaxy.s")
+        .messages
+        .push(lobby, (sender, payload.clone()));
+    let mut got_sender = 0u64;
+    let len_null = read_lobby_message(lobby, msg, &mut got_sender, std::ptr::null_mut(), 0);
+    assert_eq!(len_null, payload.len() as u32);
+    assert_eq!(got_sender, sender);
+    let mut small = [0i8; 4];
+    let len_zero = read_lobby_message(lobby, msg, std::ptr::null_mut(), small.as_mut_ptr(), 0);
+    assert_eq!(len_zero, payload.len() as u32);
+    // Clean up test entry.
+    crate::galaxy::lock_sdk(&S, "galaxy.s").messages = Default::default();
+}

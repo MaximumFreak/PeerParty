@@ -683,10 +683,11 @@ pub(super) fn item_of(l: &Lobby) -> ServerItem {
 
 /// Steam reports a version string "1.2.3.4" as the number 1234.
 pub(super) fn version_number(v: &str) -> i32 {
-    v.chars()
-        .filter(char::is_ascii_digit)
-        .collect::<String>()
-        .parse()
+    v.bytes()
+        .filter(u8::is_ascii_digit)
+        .try_fold(0i32, |acc, b| {
+            acc.checked_mul(10)?.checked_add(i32::from(b - b'0'))
+        })
         .unwrap_or(0)
 }
 

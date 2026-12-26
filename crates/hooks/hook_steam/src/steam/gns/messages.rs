@@ -65,6 +65,16 @@ pub(super) fn hand_out(m: OutgoingMessage) -> *mut Message {
     Box::into_raw(o) as *mut Message
 }
 
+/// # Safety
+/// Caller must ensure `out` is non-null with capacity greater than `*n`.
+unsafe fn emit_message(out: *mut *mut Message, n: &mut i32, m: OutgoingMessage) {
+    // SAFETY: Caller guarantees `out.add(*n)` is in bounds and writable.
+    unsafe {
+        *out.add(*n as usize) = hand_out(m);
+    }
+    *n += 1;
+}
+
 /// Single-connection fast path for `ReceiveMessagesOnConnection`: avoids `Vec`, `HashMap`,
 /// and scanning `s.conns`, and drains LAN packets in one lock via `receive_batch_where_channel`.
 pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
@@ -85,18 +95,21 @@ pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
             let (num, user, from) = (c.received, c.user_data, remote_of(c));
             // SAFETY: Caller guarantees non-null `out` has capacity for at least `max` pointers, and `n < max`.
             unsafe {
-                *out.add(n as usize) = hand_out(OutgoingMessage {
-                    data,
-                    conn: h,
-                    peer: from,
-                    channel: 0,
-                    number: num,
-                    user,
-                    lane,
-                    flags,
-                });
+                emit_message(
+                    out,
+                    &mut n,
+                    OutgoingMessage {
+                        data,
+                        conn: h,
+                        peer: from,
+                        channel: 0,
+                        number: num,
+                        user,
+                        lane,
+                        flags,
+                    },
+                );
             }
-            n += 1;
         }
         if n >= max || c.peer.is_none() {
             return n;
@@ -133,18 +146,21 @@ pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
         let flags = if p.ordered { SEND_RELIABLE } else { 0 };
         // SAFETY: `pkts.len() <= limit == (max - n)`, so `n < max` and `out.add(n)` is in bounds.
         unsafe {
-            *out.add(n as usize) = hand_out(OutgoingMessage {
-                data: p.data,
-                conn: h,
-                peer: from,
-                channel: 0,
-                number: num,
-                user,
-                lane,
-                flags,
-            });
+            emit_message(
+                out,
+                &mut n,
+                OutgoingMessage {
+                    data: p.data,
+                    conn: h,
+                    peer: from,
+                    channel: 0,
+                    number: num,
+                    user,
+                    lane,
+                    flags,
+                },
+            );
         }
-        n += 1;
     }
     n
 }
@@ -178,18 +194,21 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
                     let (num, user, from) = (c.received, c.user_data, remote_of(c));
                     // SAFETY: Caller guarantees non-null `out` has capacity for at least `max` pointers, and `n < max`.
                     unsafe {
-                        *out.add(n as usize) = hand_out(OutgoingMessage {
-                            data,
-                            conn: h,
-                            peer: from,
-                            channel: 0,
-                            number: num,
-                            user,
-                            lane,
-                            flags,
-                        });
+                        emit_message(
+                            out,
+                            &mut n,
+                            OutgoingMessage {
+                                data,
+                                conn: h,
+                                peer: from,
+                                channel: 0,
+                                number: num,
+                                user,
+                                lane,
+                                flags,
+                            },
+                        );
                     }
-                    n += 1;
                 }
             }
         }
@@ -253,18 +272,21 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
         let flags = if p.ordered { SEND_RELIABLE } else { 0 };
         // SAFETY: `pkts.len() <= limit == (max - n)`, so `n < max` and `out.add(n)` is in bounds.
         unsafe {
-            *out.add(n as usize) = hand_out(OutgoingMessage {
-                data: p.data,
-                conn: h,
-                peer: from,
-                channel: 0,
-                number: num,
-                user,
-                lane,
-                flags,
-            });
+            emit_message(
+                out,
+                &mut n,
+                OutgoingMessage {
+                    data: p.data,
+                    conn: h,
+                    peer: from,
+                    channel: 0,
+                    number: num,
+                    user,
+                    lane,
+                    flags,
+                },
+            );
         }
-        n += 1;
     }
     n
 }

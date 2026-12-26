@@ -444,8 +444,11 @@ fn late_join_skips_nonzero_group_cache_and_voice_event_202_uses_groups() {
     assert!(decode_msgs(srv.conns.get_mut(&2).unwrap()).is_empty());
 }
 
+/// Verifies the `!g.has_active_actors()` early-return branch of `remove_actor`:
+/// `keep_until` is set to `now + empty_ttl` and no spurious fusion/quantum leave
+/// events are queued when neither plugin has tracked peers.
 #[test]
-fn remove_actor_flushes_fusion_leave_output_when_last_active_actor_leaves() {
+fn remove_actor_sets_empty_ttl_when_only_inactive_actor_remains() {
     let mut srv = test_server();
     let game_sock = socket_index(Role::Game, false);
     let app = ("fusion-leave".into(), "1.0".into());
@@ -481,4 +484,5 @@ fn remove_actor_flushes_fusion_leave_output_when_last_active_actor_leaves() {
 
     assert!(srv.games.get(&gk).is_some_and(|g| !g.has_active_actors()));
     assert_eq!(srv.games[&gk].keep_until, 50 + 10_000);
+    assert!(decode_msgs(srv.conns.get_mut(&2).unwrap()).is_empty());
 }

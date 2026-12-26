@@ -423,10 +423,11 @@ vmethod! {
             return u64::MAX;
         }
         let mut s = crate::steam::lock_sdk(&STATE.streams, "steam.remote.streams");
-        if s.len() >= 16
-            && let Some(old) = s.keys().min().copied()
-        {
-            s.remove(&old);
+        if s.len() >= 16 {
+            crate::log_throttled!(2, |_| log!(
+                "steam-remote: write stream cap (16) reached; refusing new stream"
+            ));
+            return u64::MAX;
         }
         let h = STATE.next_stream.fetch_add(1, Ordering::Relaxed);
         s.insert(h, (name, Vec::new()));
@@ -720,6 +721,27 @@ mod tests {
         assert!(unsafe { v_delete(0, c"big.bin".as_ptr()) } != 0);
         // SAFETY: `c"big.bin"` is a valid NUL-terminated string literal.
         assert!(unsafe { v_exists(0, c"big.bin".as_ptr()) } == 0);
+        // Cap 16: opening a 17th stream returns u64::MAX without evicting active stream 0.
+        let mut handles = Vec::new();
+        for i in 0..16 {
+            let name = std::ffi::CString::new(format!("s{i}.bin")).unwrap();
+            // SAFETY: `name` is a valid NUL-terminated CString.
+            let h = unsafe { v_stream_open(0, name.as_ptr()) };
+            assert_ne!(h, u64::MAX, "stream {i} should open");
+            handles.push(h);
+        }
+        assert_eq!(
+            // SAFETY: `c"overflow.bin"` is a valid NUL-terminated string literal.
+            unsafe { v_stream_open(0, c"overflow.bin".as_ptr()) },
+            u64::MAX
+        );
+        // SAFETY: `handles[0]` is a valid open handle and `b"ok"` is readable.
+        assert!(unsafe { v_stream_chunk(0, handles[0], b"ok".as_ptr(), 2) } != 0);
+        for h in handles {
+            // SAFETY: Closing all handles opened above.
+            assert!(unsafe { v_stream_close(0, h) } != 0);
+        }
+        assert_eq!(read_file(&d, "s0.bin").as_deref(), Some(&b"ok"[..]));
         crate::saves::set_test_vfs(None);
         let _ = std::fs::remove_dir_all(&base);
     }
