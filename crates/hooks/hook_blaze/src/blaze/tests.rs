@@ -509,5 +509,8 @@ fn demangler_rejects_malformed_query_params() {
     };
     let resp = qos::handle_http(&req, Ipv4Addr::new(127, 80, 0, 1), 42128, 17502);
     assert_eq!(resp.status, 200);
+    let body = String::from_utf8_lossy(&resp.body);
+    assert!(!body.contains("<evil/>"), "raw XML injected: {body}");
+    assert!(!body.contains("notaport"), "malformed port echoed: {body}");
     assert!(qos::udp_port_or_default() > 0);
 }

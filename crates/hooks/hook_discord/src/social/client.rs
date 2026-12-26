@@ -140,7 +140,7 @@ ffi_fn! {
     pub unsafe extern "C" fn Discord_SetFreeThreaded() {
         let was = FREE_THREADED.swap(true, Ordering::AcqRel);
         if !was {
-            let _ = std::thread::Builder::new()
+            let res = std::thread::Builder::new()
                 .name("peerparty-dsoc".into())
                 .spawn(|| {
                     while FREE_THREADED.load(Ordering::Acquire) {
@@ -150,6 +150,10 @@ ffi_fn! {
                         std::thread::sleep(std::time::Duration::from_millis(16));
                     }
                 });
+            if let Err(e) = res {
+                FREE_THREADED.store(false, Ordering::Release);
+                crate::log!("discord social: failed to spawn callback pump: {e}");
+            }
         }
     }
 }

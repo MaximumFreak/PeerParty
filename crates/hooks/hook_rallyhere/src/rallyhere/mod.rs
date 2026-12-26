@@ -477,25 +477,11 @@ pub fn now_iso() -> String {
 
 /// `%xx` (and `+` as a space, when `plus`) decoded; a bad escape stays as it is.
 fn url_decode(s: &str, plus: bool) -> String {
-    let b = s.as_bytes();
-    let hex = |c: u8| (c as char).to_digit(16);
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%'
-            && let (Some(h), Some(l)) = (
-                b.get(i + 1).and_then(|c| hex(*c)),
-                b.get(i + 2).and_then(|c| hex(*c)),
-            )
-        {
-            out.push((h * 16 + l) as u8);
-            i += 3;
-            continue;
-        }
-        out.push(if plus && b[i] == b'+' { b' ' } else { b[i] });
-        i += 1;
+    if plus {
+        crate::util::http::url_decode(s)
+    } else {
+        crate::util::http::percent_decode(s)
     }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The decoded query of a request path.

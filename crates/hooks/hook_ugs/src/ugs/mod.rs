@@ -252,8 +252,10 @@ pub fn start_pump() {
                         Event::SearchDone { search, results } => {
                             let (m, cv) = &state().waits;
                             let mut w = m.lock();
-                            if w.searches.len() >= 64 {
-                                w.searches.clear();
+                            if w.searches.len() >= 64
+                                && let Some(oldest) = w.searches.keys().next().copied()
+                            {
+                                w.searches.remove(&oldest);
                             }
                             w.searches.insert(search, results);
                             cv.notify_all();
@@ -261,8 +263,10 @@ pub fn start_pump() {
                         Event::JoinDone { lobby, result } => {
                             let (m, cv) = &state().waits;
                             let mut w = m.lock();
-                            if w.joins.len() >= 64 {
-                                w.joins.clear();
+                            if w.joins.len() >= 64
+                                && let Some(oldest) = w.joins.keys().next().cloned()
+                            {
+                                w.joins.remove(&oldest);
                             }
                             w.joins.insert(lobby.clone(), result);
                             cv.notify_all();

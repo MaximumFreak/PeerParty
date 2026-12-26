@@ -226,8 +226,10 @@ pub fn on_events(lan: &Lan, events: &[Event]) -> Vec<String> {
             Event::SearchDone { search, results } => {
                 let (m, cv) = &*WAITS;
                 let mut w = crate::sys::lock(m);
-                if w.searches.len() >= MAX_WAITS {
-                    w.searches.clear();
+                if w.searches.len() >= MAX_WAITS
+                    && let Some(oldest) = w.searches.keys().next().copied()
+                {
+                    w.searches.remove(&oldest);
                 }
                 w.searches.insert((lan.me(), *search), results.clone());
                 cv.notify_all();
@@ -235,8 +237,10 @@ pub fn on_events(lan: &Lan, events: &[Event]) -> Vec<String> {
             Event::JoinDone { lobby, result } => {
                 let (m, cv) = &*WAITS;
                 let mut w = crate::sys::lock(m);
-                if w.joins.len() >= MAX_WAITS {
-                    w.joins.clear();
+                if w.joins.len() >= MAX_WAITS
+                    && let Some(oldest) = w.joins.keys().next().cloned()
+                {
+                    w.joins.remove(&oldest);
                 }
                 w.joins.insert((lan.me(), lobby.clone()), *result);
                 cv.notify_all();

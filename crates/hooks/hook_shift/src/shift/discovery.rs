@@ -694,11 +694,12 @@ pub fn build_spark_tms_cfg(req: &Request, path: &str) -> Vec<u8> {
         "[ContentTMS]\r\n",
         "EndpointUrl=\"https://cdn-qa.services.gearboxsoftware.com/%ENV%\"\r\n",
         "ProductionEndpointUrl=\"https://cdn.services.gearboxsoftware.com\"\r\n",
-    );
+    )
+    .replace("%ENV%", &env_name);
 
     let mut raw = Vec::new();
     push_ue_fstring(&mut raw, &ini_path);
-    push_ue_fstring(&mut raw, ini_body);
+    push_ue_fstring(&mut raw, &ini_body);
 
     let compressed = zlib_stored(&raw);
     let uncomp_u32 = raw.len() as u32;
@@ -842,6 +843,12 @@ mod tests {
         assert_eq!(tag, 0x9E2A_83C1);
         assert!(uncomp > 100);
         assert_eq!(&bytes[56..58], &[0x78, 0x01]);
+        // Stored zlib block begins at byte 56 + 2 (zlib header) + 5 (stored block header).
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(!text.contains("%ENV%"), "unsubstituted %ENV% in Spark.ini");
+        assert!(text.contains("discovery-prod.services.gearboxsoftware.com"));
+        assert!(text.contains("account-prod.services.gearboxsoftware.com"));
+        assert!(text.contains("cdn-qa.services.gearboxsoftware.com/prod"));
     }
 
     #[test]

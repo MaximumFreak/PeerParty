@@ -392,7 +392,12 @@ pub(crate) fn handle_lobby_message(text: &str) -> Option<String> {
     let id = fields.get("id").map(String::as_str).unwrap_or("");
 
     match msg_type {
-        "heartbeat" | "signalingP2PNotif" => handle_chat_or_signal(msg_type, id, &fields),
+        "heartbeat" => Some(encode_lobby_message(&[
+            ("type", "heartbeat"),
+            ("id", id),
+            ("code", "0"),
+        ])),
+        "signalingP2PNotif" => handle_chat_or_signal(msg_type, id, &fields),
         "offlineNotificationRequest"
         | "listOfFriendsRequest"
         | "listIncomingFriendsRequest"
