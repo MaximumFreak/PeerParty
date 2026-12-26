@@ -733,8 +733,8 @@ impl State {
                 });
             }
         }
-        self.relationships = rels.clone();
-        self.filtered_relationships = rels;
+        self.filtered_relationships.clone_from(&rels);
+        self.relationships = rels;
     }
 
     pub fn storage_dir(&self) -> Option<PathBuf> {

@@ -810,6 +810,24 @@ ffi_fn! {
     }
 }
 
+unsafe fn write_achievement_out(
+    achievement_id: DiscordSnowflake,
+    pct: u8,
+    unlocked_at: &str,
+    out: *mut DiscordUserAchievement,
+) -> i32 {
+    let mut a = DiscordUserAchievement {
+        user_id: my_user_id(),
+        achievement_id,
+        percent_complete: pct,
+        ..Default::default()
+    };
+    write_fixed_cstr(&mut a.unlocked_at, unlocked_at);
+    // SAFETY: Caller verified `out` is non-null and valid for writes.
+    unsafe { *out = a };
+    DISCORD_RESULT_OK
+}
+
 ffi_fn! {
     unsafe extern "C" fn ach_get(
         mgr: *mut IDiscordAchievementManager,
@@ -827,16 +845,8 @@ ffi_fn! {
         let Some((pct, unlocked_at)) = st.achievements.get(&achievement_id) else {
             return DISCORD_RESULT_NOT_FOUND;
         };
-        let mut a = DiscordUserAchievement {
-            user_id: my_user_id(),
-            achievement_id,
-            percent_complete: *pct,
-            ..Default::default()
-        };
-        write_fixed_cstr(&mut a.unlocked_at, unlocked_at);
-        // SAFETY: Non-null `out` is the out-parameter provided by the caller.
-        unsafe { *out = a };
-        DISCORD_RESULT_OK
+        // SAFETY: `out` was verified non-null above.
+        unsafe { write_achievement_out(achievement_id, *pct, unlocked_at, out) }
     }
 }
 
@@ -857,15 +867,7 @@ ffi_fn! {
         let Some((aid, (pct, unlocked_at))) = st.achievements.iter().nth(index as usize) else {
             return DISCORD_RESULT_NOT_FOUND;
         };
-        let mut a = DiscordUserAchievement {
-            user_id: my_user_id(),
-            achievement_id: *aid,
-            percent_complete: *pct,
-            ..Default::default()
-        };
-        write_fixed_cstr(&mut a.unlocked_at, unlocked_at);
-        // SAFETY: Non-null `out` is the out-parameter provided by the caller.
-        unsafe { *out = a };
-        DISCORD_RESULT_OK
+        // SAFETY: `out` was verified non-null above.
+        unsafe { write_achievement_out(*aid, *pct, unlocked_at, out) }
     }
 }

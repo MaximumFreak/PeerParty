@@ -339,13 +339,36 @@ ffi_fn! {
             .values()
             .min_by_key(|l| l.id)
             .map(|l| l.lan_id.clone());
-        if let Some(peer) = st.peer_of_user(user_id)
-            && let Some(lan_ref) = lan()
-        {
-            let lan_lobby = lan_lobby_id.as_deref().and_then(|id| lan_ref.lobby(id));
-            let _ = lan_ref.invite(Some(peer), &secret, lan_lobby.as_ref());
-        }
         let boxed = CallbackBox::new(cb, free, ud);
+        if secret.is_empty() {
+            st.push_cb(move || {
+                call_result_cb(
+                    boxed,
+                    ClientResultData::err(ERROR_TYPE_CLIENT_NOT_READY, 400, "no activity secret"),
+                )
+            });
+            return;
+        }
+        let Some(peer) = st.peer_of_user(user_id) else {
+            st.push_cb(move || {
+                call_result_cb(
+                    boxed,
+                    ClientResultData::err(ERROR_TYPE_CLIENT_NOT_READY, 404, "peer not found"),
+                )
+            });
+            return;
+        };
+        let Some(lan_ref) = lan() else {
+            st.push_cb(move || {
+                call_result_cb(
+                    boxed,
+                    ClientResultData::err(ERROR_TYPE_CLIENT_NOT_READY, 503, "lan unavailable"),
+                )
+            });
+            return;
+        };
+        let lan_lobby = lan_lobby_id.as_deref().and_then(|id| lan_ref.lobby(id));
+        let _ = lan_ref.invite(Some(peer), &secret, lan_lobby.as_ref());
         st.push_cb(move || call_result_cb(boxed, ClientResultData::ok()));
     }
 }

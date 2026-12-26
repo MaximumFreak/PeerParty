@@ -37,45 +37,14 @@ pub(super) fn upsert_handle_in_list(list: &mut Vec<Json>, handle_json: &Json) {
     list.push(handle_json.clone());
 }
 
-fn attach_handle_to_lobby(lobby_id: &str, handle_json: &Json) {
+fn update_handle_list(lobby_id: &str, mut f: impl FnMut(&mut Vec<Json>) -> bool) {
     let Some(lan) = net::lan() else { return };
     let Some(mut lobby) = lan.lobby(lobby_id) else {
         return;
     };
     if lobby.owner == lan.me() {
         let mut list = jattr(&lobby.attrs, "handles").as_arr().to_vec();
-        upsert_handle_in_list(&mut list, handle_json);
-        set_attr(
-            &mut lobby.attrs,
-            attr_json("handles", &Json::Arr(list), true),
-        );
-        let _ = lan.update(lobby_id, Some(&lobby), &[], &[]);
-    } else if let Some(me) = lobby.member(lan.me()) {
-        let mut list = jattr(&me.attrs, "h").as_arr().to_vec();
-        upsert_handle_in_list(&mut list, handle_json);
-        let _ = lan.update(
-            lobby_id,
-            None,
-            &[attr_json("h", &Json::Arr(list), true)],
-            &[],
-        );
-    }
-}
-
-pub(super) fn detach_handle_from_lobby(lobby_id: &str, handle_id: &str) {
-    let Some(lan) = net::lan() else { return };
-    let Some(mut lobby) = lan.lobby(lobby_id) else {
-        return;
-    };
-    if lobby.owner == lan.me() {
-        let mut list = jattr(&lobby.attrs, "handles").as_arr().to_vec();
-        let before = list.len();
-        list.retain(|h| {
-            !h.get("id")
-                .as_str()
-                .is_some_and(|id| id.eq_ignore_ascii_case(handle_id))
-        });
-        if list.len() != before {
+        if f(&mut list) {
             set_attr(
                 &mut lobby.attrs,
                 attr_json("handles", &Json::Arr(list), true),
@@ -85,13 +54,7 @@ pub(super) fn detach_handle_from_lobby(lobby_id: &str, handle_id: &str) {
     }
     if let Some(me) = lobby.member(lan.me()) {
         let mut list = jattr(&me.attrs, "h").as_arr().to_vec();
-        let before = list.len();
-        list.retain(|h| {
-            !h.get("id")
-                .as_str()
-                .is_some_and(|id| id.eq_ignore_ascii_case(handle_id))
-        });
-        if list.len() != before {
+        if f(&mut list) {
             let _ = lan.update(
                 lobby_id,
                 None,
@@ -100,6 +63,25 @@ pub(super) fn detach_handle_from_lobby(lobby_id: &str, handle_id: &str) {
             );
         }
     }
+}
+
+fn attach_handle_to_lobby(lobby_id: &str, handle_json: &Json) {
+    update_handle_list(lobby_id, |list| {
+        upsert_handle_in_list(list, handle_json);
+        true
+    });
+}
+
+pub(super) fn detach_handle_from_lobby(lobby_id: &str, handle_id: &str) {
+    update_handle_list(lobby_id, |list| {
+        let before = list.len();
+        list.retain(|h| {
+            !h.get("id")
+                .as_str()
+                .is_some_and(|id| id.eq_ignore_ascii_case(handle_id))
+        });
+        list.len() != before
+    });
 }
 
 pub(super) fn post_handle(body: &Json) -> (u16, String) {

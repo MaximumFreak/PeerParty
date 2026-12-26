@@ -587,6 +587,7 @@ struct MatchMem {
 struct TicketObj {
     id: String,
     id_c: CString,
+    queue: String,
     ctx: usize,
     status: u32,
     /// Set by the ticket's watcher thread; the next batch tells the game.

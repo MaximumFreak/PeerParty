@@ -224,10 +224,9 @@ pub(super) fn get_ticket(body: &Json) -> (u16, String) {
 /// Matches a waiting ticket if its pair is on the LAN, or cancels it once it has waited
 /// too long. False if there's no such ticket.
 fn advance(lan: &peerparty_core::Lan, id: &str) -> bool {
-    let id = id.to_string();
     let read = || {
         let s = crate::playfab::lock_sdk(&STATE, "playfab.api.state");
-        let t = s.tickets.get(&id)?;
+        let t = s.tickets.get(id)?;
         let open = t.canceled.is_none() && t.matched.is_none();
         Some(open.then(|| {
             (
@@ -268,7 +267,7 @@ fn advance(lan: &peerparty_core::Lan, id: &str) -> bool {
         cancel(|tid, _| tid == id, "Timeout");
     } else {
         let me = View {
-            id: id.clone(),
+            id: id.to_string(),
             entity,
             data,
             created: millis(created),
@@ -277,7 +276,7 @@ fn advance(lan: &peerparty_core::Lan, id: &str) -> bool {
         if let Some((match_id, members)) = find_match(&me, &all) {
             let committed = {
                 let mut s = crate::playfab::lock_sdk(&STATE, "playfab.api.state");
-                match s.tickets.get_mut(&id) {
+                match s.tickets.get_mut(id) {
                     Some(t) if t.canceled.is_none() && t.matched.is_none() => {
                         t.matched = Some((match_id.clone(), Instant::now()));
                         s.matches.insert(
@@ -291,11 +290,11 @@ fn advance(lan: &peerparty_core::Lan, id: &str) -> bool {
             };
             if committed {
                 log!("playfab ticket {id} matched: {match_id}");
-                if let Some(mut l) = lan.lobby(&id) {
+                if let Some(mut l) = lan.lobby(id) {
                     if let Some(a) = l.attrs.iter_mut().find(|a| a.key == "match") {
                         a.value = Value::Str(match_id.clone());
                     }
-                    let _ = lan.update(&id, Some(&l), &[], &[]);
+                    let _ = lan.update(id, Some(&l), &[], &[]);
                 }
             }
         }

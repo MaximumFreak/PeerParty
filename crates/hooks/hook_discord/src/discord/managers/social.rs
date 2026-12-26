@@ -350,23 +350,44 @@ ffi_fn! {
     }
 }
 
+fn validate_meta_key(key: *const c_char) -> Option<String> {
+    if key.is_null() {
+        return None;
+    }
+    let k = read_cstr(key);
+    (!k.is_empty() && !k.starts_with(HIDDEN_PREFIX)).then_some(k)
+}
+
+fn push_meta_set(ops: &mut Vec<MetaOp>, key: *const c_char, value: *const c_char) -> i32 {
+    if value.is_null() {
+        return DISCORD_RESULT_INVALID_PAYLOAD;
+    }
+    let Some(k) = validate_meta_key(key) else {
+        return DISCORD_RESULT_INVALID_PAYLOAD;
+    };
+    ops.push(MetaOp::Set(k, read_cstr(value)));
+    DISCORD_RESULT_OK
+}
+
+fn push_meta_delete(ops: &mut Vec<MetaOp>, key: *const c_char) -> i32 {
+    let Some(k) = validate_meta_key(key) else {
+        return DISCORD_RESULT_INVALID_PAYLOAD;
+    };
+    ops.push(MetaOp::Delete(k));
+    DISCORD_RESULT_OK
+}
+
 ffi_fn! {
     unsafe extern "C" fn ltxn_set_metadata(
         txn: *mut IDiscordLobbyTransaction,
         key: *const c_char,
         value: *const c_char,
     ) -> i32 {
-        if txn.is_null() || key.is_null() || value.is_null() {
+        if txn.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
-        let k = read_cstr(key);
-        if k.is_empty() || k.starts_with(HIDDEN_PREFIX) {
-            return DISCORD_RESULT_INVALID_PAYLOAD;
-        }
-        let v = read_cstr(value);
         // SAFETY: Non-null `txn` points to a live `LobbyTransactionObj` created by this module.
-        unsafe { (*txn.cast::<LobbyTransactionObj>()).meta_ops.push(MetaOp::Set(k, v)) };
-        DISCORD_RESULT_OK
+        push_meta_set(&mut unsafe { &mut *txn.cast::<LobbyTransactionObj>() }.meta_ops, key, value)
     }
 }
 
@@ -375,16 +396,11 @@ ffi_fn! {
         txn: *mut IDiscordLobbyTransaction,
         key: *const c_char,
     ) -> i32 {
-        if txn.is_null() || key.is_null() {
-            return DISCORD_RESULT_INVALID_PAYLOAD;
-        }
-        let k = read_cstr(key);
-        if k.is_empty() || k.starts_with(HIDDEN_PREFIX) {
+        if txn.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
         // SAFETY: Non-null `txn` points to a live `LobbyTransactionObj` created by this module.
-        unsafe { (*txn.cast::<LobbyTransactionObj>()).meta_ops.push(MetaOp::Delete(k)) };
-        DISCORD_RESULT_OK
+        push_meta_delete(&mut unsafe { &mut *txn.cast::<LobbyTransactionObj>() }.meta_ops, key)
     }
 }
 
@@ -412,17 +428,11 @@ ffi_fn! {
         key: *const c_char,
         value: *const c_char,
     ) -> i32 {
-        if txn.is_null() || key.is_null() || value.is_null() {
+        if txn.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
-        let k = read_cstr(key);
-        if k.is_empty() || k.starts_with(HIDDEN_PREFIX) {
-            return DISCORD_RESULT_INVALID_PAYLOAD;
-        }
-        let v = read_cstr(value);
         // SAFETY: Non-null `txn` points to a live `LobbyMemberTransactionObj` created by this module.
-        unsafe { (*txn.cast::<LobbyMemberTransactionObj>()).meta_ops.push(MetaOp::Set(k, v)) };
-        DISCORD_RESULT_OK
+        push_meta_set(&mut unsafe { &mut *txn.cast::<LobbyMemberTransactionObj>() }.meta_ops, key, value)
     }
 }
 
@@ -431,16 +441,11 @@ ffi_fn! {
         txn: *mut IDiscordLobbyMemberTransaction,
         key: *const c_char,
     ) -> i32 {
-        if txn.is_null() || key.is_null() {
-            return DISCORD_RESULT_INVALID_PAYLOAD;
-        }
-        let k = read_cstr(key);
-        if k.is_empty() || k.starts_with(HIDDEN_PREFIX) {
+        if txn.is_null() {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         }
         // SAFETY: Non-null `txn` points to a live `LobbyMemberTransactionObj` created by this module.
-        unsafe { (*txn.cast::<LobbyMemberTransactionObj>()).meta_ops.push(MetaOp::Delete(k)) };
-        DISCORD_RESULT_OK
+        push_meta_delete(&mut unsafe { &mut *txn.cast::<LobbyMemberTransactionObj>() }.meta_ops, key)
     }
 }
 
