@@ -8,7 +8,7 @@ type ShellUi = crate::ShellUi;
 
 #[test]
 fn prepare_tick_gates_idle_view_construction_until_dirty() {
-    let mut shell = ShellUi::new(false);
+    let mut shell = ShellUi::new();
     let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
     shell.open(
         ShellTab::Players,
@@ -641,7 +641,7 @@ fn idle_top_and_bottom_bars_render_cleanly_in_desktop_and_pad_modes() {
 #[test]
 fn embedded_desktop_slot_and_command_routes_through_shell() {
     use std::sync::Arc;
-    let mut shell = crate::ShellUi::new(true);
+    let mut shell = crate::ShellUi::new();
     let desktop = crate::desktop::DesktopState::new_embedded(
         egui::Context::default(),
         Arc::new(crate::backend::NoopAppBackend),
@@ -688,7 +688,7 @@ fn idle_osk_helpers_honor_explicit_steamos_flag() {
 #[test]
 fn losing_accept_input_releases_pointer_and_cancels_active_drag() {
     let _input_guard = input::TEST_LOCK.lock();
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let (slots, info, view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
@@ -800,7 +800,7 @@ fn losing_accept_input_releases_primary_and_secondary_without_clicking() {
         }
     };
 
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let (slots, info, view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
@@ -900,7 +900,7 @@ fn losing_accept_input_releases_primary_and_secondary_without_clicking() {
 
 #[test]
 fn one_copy_session_has_no_layout_tab() {
-    let mut shell = ShellUi::new(false);
+    let mut shell = ShellUi::new();
     assert!(shell.tabs().contains(&ShellTab::Layout));
     shell.set_single_copy(true);
     assert_eq!(shell.tabs(), &ShellTab::SINGLE_COPY);

@@ -371,7 +371,10 @@ fn viewport_surface_and_prefer_ingame_reach_their_copy() {
         )),
     );
     assert!(host.instances[0].prefer_ingame && !host.instances[0].ingame);
-    assert!(host.use_ingame(), "the focused copy's hook would rather");
+    assert!(
+        session_overlay::use_ingame_for(&host.instances[*host.focus], &host.prefs),
+        "the focused copy's hook would rather"
+    );
     host.message(
         0,
         HookMsg::State(state(
@@ -379,7 +382,10 @@ fn viewport_surface_and_prefer_ingame_reach_their_copy() {
         )),
     );
     assert!(!host.instances[0].prefer_ingame && host.instances[0].ingame);
-    assert!(host.use_ingame(), "it draws there already");
+    assert!(
+        session_overlay::use_ingame_for(&host.instances[*host.focus], &host.prefs),
+        "it draws there already"
+    );
 }
 
 /// Each copy's overlay shows that copy's state, whichever has the focus, and a copy
@@ -509,13 +515,34 @@ fn each_player_works_their_own_overlay() {
         (host.pane_pad(0), host.pane_pad(1)),
         (pad::SOUTH, pad::NORTH | pad::WEST)
     );
-    assert_eq!(host.pane_for_pad(Some(2)), 2);
     assert_eq!(
-        host.pane_for_pad(Some(3)),
+        host.input.routing.pane_for_pad(
+            Some(2),
+            *host.focus,
+            &host.instances,
+            host.compositor.as_ref()
+        ),
+        2
+    );
+    assert_eq!(
+        host.input.routing.pane_for_pad(
+            Some(3),
+            *host.focus,
+            &host.instances,
+            host.compositor.as_ref()
+        ),
         1,
         "a spare controller's press is the focused copy's"
     );
-    assert_eq!(host.pane_for_pad(None), 1);
+    assert_eq!(
+        host.input.routing.pane_for_pad(
+            None,
+            *host.focus,
+            &host.instances,
+            host.compositor.as_ref()
+        ),
+        1
+    );
     // A copy alone reads them all.
     let mut solo = session(1);
     solo.input.pads = PadFrame {
@@ -525,7 +552,15 @@ fn each_player_works_their_own_overlay() {
         homes: vec![],
     };
     assert_eq!(solo.pane_pad(0), pad::SOUTH | pad::EAST);
-    assert_eq!(solo.pane_for_pad(Some(1)), 0);
+    assert_eq!(
+        solo.input.routing.pane_for_pad(
+            Some(1),
+            *solo.focus,
+            &solo.instances,
+            solo.compositor.as_ref()
+        ),
+        0
+    );
 }
 
 /// Which seats take a controller: none for a keyboard player or a copy that ended;
@@ -565,7 +600,11 @@ fn seats_open_by_what_players_play_with() {
     host.input.routing.kbm_player[0] = true;
     host.instances[3].mark_gone();
     assert_eq!(
-        host.seat_open(),
+        host.input.routing.seat_open(
+            *host.lifecycle.stagger.total_count,
+            &host.instances,
+            host.compositor.is_some()
+        ),
         Some(vec![
             pad::Open::Later,
             pad::Open::No,
@@ -573,8 +612,13 @@ fn seats_open_by_what_players_play_with() {
             pad::Open::No
         ])
     );
+    let solo = session(1);
     assert_eq!(
-        session(1).seat_open(),
+        solo.input.routing.seat_open(
+            *solo.lifecycle.stagger.total_count,
+            &solo.instances,
+            solo.compositor.is_some()
+        ),
         None,
         "a copy alone hands seats out as controllers come"
     );
@@ -594,10 +638,16 @@ fn seats_open_by_what_players_play_with() {
     );
     // With an explicit KBM player, clicking an explicit Controller pane doesn't pull
     // KBM focus onto it; Auto panes and KBM panes still allow click-focus.
-    assert!(host.click_can_focus(0), "Auto pane accepts click focus");
-    assert!(host.click_can_focus(1), "KBM pane accepts click focus");
     assert!(
-        !host.click_can_focus(2),
+        host.input.routing.click_can_focus(0),
+        "Auto pane accepts click focus"
+    );
+    assert!(
+        host.input.routing.click_can_focus(1),
+        "KBM pane accepts click focus"
+    );
+    assert!(
+        !host.input.routing.click_can_focus(2),
         "Controller pane resists click focus when a KBM player exists"
     );
     // Without an explicit KBM player, any pane can be click-focused.
@@ -606,12 +656,20 @@ fn seats_open_by_what_players_play_with() {
         SlotInput::Controller,
         SlotInput::Controller,
     ]);
-    assert!(host.click_can_focus(0) && host.click_can_focus(1) && host.click_can_focus(2));
+    assert!(
+        host.input.routing.click_can_focus(0)
+            && host.input.routing.click_can_focus(1)
+            && host.input.routing.click_can_focus(2)
+    );
     // Pinned devices behave like explicit controller players: open seat, resist click focus with KBM.
     let pin = pad::DevicePin::XInput(0);
     host.set_inputs(vec![SlotInput::KeyboardMouse, SlotInput::Device(pin)]);
     assert_eq!(
-        host.seat_open(),
+        host.input.routing.seat_open(
+            *host.lifecycle.stagger.total_count,
+            &host.instances,
+            host.compositor.is_some()
+        ),
         Some(vec![
             pad::Open::No,
             pad::Open::Yes,
@@ -619,7 +677,7 @@ fn seats_open_by_what_players_play_with() {
             pad::Open::No
         ])
     );
-    assert!(host.click_can_focus(0) && !host.click_can_focus(1));
+    assert!(host.input.routing.click_can_focus(0) && !host.input.routing.click_can_focus(1));
 }
 
 /// One non-modifier keyboard press marks an Auto player as playing with KB&M (a
@@ -797,12 +855,19 @@ fn one_copy_with_several_ports_opens_its_seats() {
         h.set_inputs(vec![SlotInput::named(inputs).unwrap()]);
         h
     };
+    let seat_open = |h: SessionHost| {
+        h.input.routing.seat_open(
+            *h.lifecycle.stagger.total_count,
+            &h.instances,
+            h.compositor.is_some(),
+        )
+    };
     assert_eq!(
-        host(1, "kbm+auto+auto+auto+auto").seat_open(),
+        seat_open(host(1, "kbm+auto+auto+auto+auto")),
         Some(vec![pad::Open::Yes; 4])
     );
-    assert_eq!(host(1, "auto").seat_open(), None);
-    assert_eq!(host(2, "auto").seat_open(), Some(vec![pad::Open::Yes; 2]));
+    assert_eq!(seat_open(host(1, "auto")), None);
+    assert_eq!(seat_open(host(2, "auto")), Some(vec![pad::Open::Yes; 2]));
 }
 
 #[test]

@@ -63,9 +63,9 @@ pub use ticket::{
     APPLIANCE_SUPPRESSED_UNITS, APPLIANCE_TARGET_WANTS, CURTAIN_DISMISS_FILENAME, ConnectorTarget,
     HANDOFF_EXEC_FILENAME, HandoffExec, HandoffTicket, STEAM_AUTOSTART_UNIT,
     STEAM_SESSION_PID_FILENAME, autostart_path, companion_suppresses_handoff,
-    consume_handoff_files, extra_suppressed_units, game_requires_steam_client,
-    layout_targets_multiple_monitors, needs_gamescope_handoff, parse_running_sentinel_pid,
-    signal_curtain_dismiss, ticket_path, write_handoff_exec, write_handoff_files,
+    consume_handoff_files, game_requires_steam_client, layout_targets_multiple_monitors,
+    needs_gamescope_handoff, parse_running_sentinel_pid, signal_curtain_dismiss, ticket_path,
+    write_handoff_exec, write_handoff_files,
 };
 #[cfg(test)]
 pub use ticket::{
@@ -157,10 +157,9 @@ pub fn initiate_handoff(
         // Desktop Steam loads shortcuts.vdf so steam://rungameid/ engages Gamepad mode.
         let _ = crate::ensure_peerparty_gamepad_shortcut();
     }
-    let extra_sup = extra_suppressed_units(requires_steam_client);
     let rt_dir = runtime_dir();
     if let Some(rt) = rt_dir.as_deref() {
-        match install_appliance_runtime(rt, &exe, extra_sup) {
+        match install_appliance_runtime(rt, &exe, &[]) {
             Ok(paths) => {
                 // Remove the XDG autostart `.desktop` entry when `peerparty-handoff.service`
                 // is installed so KDE autostart cannot spawn a duplicate `--resume-handoff`
@@ -194,7 +193,7 @@ pub fn initiate_handoff(
         let _ = fs::remove_file(&a_path);
         let _ = fs::remove_file(&t_path);
         if let Some(rt) = rt_dir.as_deref() {
-            cleanup_appliance_runtime(rt, extra_sup);
+            cleanup_appliance_runtime(rt, &[]);
         }
         reload_systemd_user("initiate-rollback");
         return Err(e);

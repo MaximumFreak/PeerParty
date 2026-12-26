@@ -8,7 +8,7 @@ use super::sample_inputs_view;
 #[test]
 fn inputs_tab_renders_categorized_devices_and_dimmed_live_panes() {
     let _input_guard = input::TEST_LOCK.lock();
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let (slots, info, view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
@@ -62,7 +62,7 @@ fn inputs_tab_renders_categorized_devices_and_dimmed_live_panes() {
 #[test]
 fn inputs_tab_drag_drop_assigns_to_pane_and_snaps_back_on_miss() {
     let _input_guard = input::TEST_LOCK.lock();
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let (slots, info, view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
@@ -186,7 +186,7 @@ fn inputs_tab_drag_drop_assigns_to_pane_and_snaps_back_on_miss() {
 #[test]
 fn inputs_tab_controller_pick_step_assign_and_cancel_flow() {
     let _input_guard = input::TEST_LOCK.lock();
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let (slots, info, view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
@@ -382,7 +382,7 @@ fn inputs_tab_controller_pick_step_assign_and_cancel_flow() {
 #[test]
 fn inputs_tab_quick_assign_pills_toggle_assign_and_unassign() {
     let _input_guard = input::TEST_LOCK.lock();
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let (slots, info, mut view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
@@ -508,7 +508,7 @@ fn inputs_tab_quick_assign_pills_toggle_assign_and_unassign() {
 
 #[test]
 fn inputs_tab_single_esc_cancels_drag_or_selection_without_closing_shell() {
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let (slots, _, _) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
@@ -613,7 +613,7 @@ fn inputs_tab_single_esc_cancels_drag_or_selection_without_closing_shell() {
 #[test]
 fn inputs_tab_keyboard_pane_targeting_arrows_and_enter() {
     let _input_guard = input::TEST_LOCK.lock();
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let (slots, info, view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
@@ -696,7 +696,7 @@ fn step_target_pane_stays_on_single_visible_pane() {
 #[test]
 fn inputs_tab_controller_nav_skips_player_mini_pills() {
     let _input_guard = input::TEST_LOCK.lock();
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let (slots, info, view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,

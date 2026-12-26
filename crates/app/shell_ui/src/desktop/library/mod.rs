@@ -273,12 +273,7 @@ impl App {
                 }
             });
         let r = out.response.rect;
-        let top_hi = Rect::from_min_size(
-            r.min + vec2(12.0, 1.0),
-            vec2((r.width() - 24.0).max(0.0), 1.0),
-        );
-        ui.painter()
-            .rect_filled(top_hi, 0.5, Color32::from_white_alpha(24));
+        fx::paint_top_hairline(ui.painter(), r, 12.0, 24);
         if accept {
             self.start_steamos_install();
         } else if not_now {

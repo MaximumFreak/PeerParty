@@ -80,14 +80,7 @@ fn off_monitor_esc_does_not_dismiss_layout_studio() {
     };
     let mut info = test_info(2);
     info.monitor_count = 2;
-    studio.open(
-        slots,
-        1,
-        StudioSync::Full,
-        bounds,
-        1.0,
-        StudioPad::default(),
-    );
+    studio.open(slots, 1, bounds, 1.0, StudioPad::default());
     studio.last_frame = Instant::now() - FRAME_GAP - Duration::from_millis(1);
 
     // Esc on unblocked Monitor 0 sets KEYS_DOWN[0x1B] but must not close Monitor 1's LayoutStudio.
@@ -154,14 +147,7 @@ fn off_monitor_alt_does_not_leak_into_layout_studio() {
     };
     let mut info = test_info(2);
     info.monitor_count = 2;
-    studio.open(
-        slots,
-        1,
-        StudioSync::Full,
-        bounds,
-        1.0,
-        StudioPad::default(),
-    );
+    studio.open(slots, 1, bounds, 1.0, StudioPad::default());
     assert!(
         !studio.kbm.alt_down,
         "Monitor 0 Alt must not leak into LayoutStudio::open()"
@@ -217,14 +203,7 @@ fn pane_interior_hover_uses_move_cursor_icon() {
         bottom: 720,
     };
     let info = test_info(2);
-    studio.open(
-        slots,
-        0,
-        StudioSync::Full,
-        bounds,
-        1.0,
-        StudioPad::default(),
-    );
+    studio.open(slots, 0, bounds, 1.0, StudioPad::default());
     let ctx = egui::Context::default();
     let screen = egui::vec2(1280.0, 720.0);
     let stage_rect = egui::Rect::from_min_max(egui::pos2(0.0, 62.0), egui::pos2(1280.0, 680.0));
@@ -273,14 +252,7 @@ fn adjust_mode_lb_moves_previous_monitor_on_three_monitors() {
     };
     let mut info = test_info(2);
     info.monitor_count = 3;
-    studio.open(
-        slots,
-        0,
-        StudioSync::Full,
-        bounds,
-        1.0,
-        StudioPad::default(),
-    );
+    studio.open(slots, 0, bounds, 1.0, StudioPad::default());
     studio.pad.using_pad = true;
     studio.pad.mode = PadMode::Adjust;
 
@@ -363,14 +335,7 @@ fn pad_takeover_during_mouse_drag_commits_and_completes_swap() {
         bottom: 1080,
     };
     let info = test_info(2);
-    studio.open(
-        slots,
-        0,
-        StudioSync::Full,
-        bounds,
-        1.0,
-        StudioPad::default(),
-    );
+    studio.open(slots, 0, bounds, 1.0, StudioPad::default());
     studio.pad.using_pad = false;
     studio.slots[0].rect = NormRect::clamped(4000, 0, 5000, 10_000);
     studio.drag = Some(DragMode::Move {

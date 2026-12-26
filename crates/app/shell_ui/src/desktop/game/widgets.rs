@@ -183,14 +183,11 @@ pub(super) fn fold(
         0.35 * press,
     );
     p.rect_filled(rect, 12.0, fill);
-    let top_hi = Rect::from_min_size(
-        rect.min + vec2(12.0, 1.0),
-        vec2((rect.width() - 24.0).max(0.0), 1.0),
-    );
-    p.rect_filled(
-        top_hi,
-        0.5,
-        Color32::from_white_alpha((16.0 + 12.0 * hot.max(open * 0.5)) as u8),
+    peerparty_ui_kit::fx::paint_top_hairline(
+        p,
+        rect,
+        12.0,
+        (16.0 + 12.0 * hot.max(open * 0.5)) as u8,
     );
     p.rect_stroke(
         rect,

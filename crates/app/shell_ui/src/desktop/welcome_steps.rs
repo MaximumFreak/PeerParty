@@ -67,11 +67,7 @@ fn choice(
     let p = ui.painter();
     if fixed.is_some() {
         p.rect_filled(rect, 14.0, theme::SURFACE);
-        let top_hi = egui::Rect::from_min_size(
-            rect.min + vec2(14.0, 1.0),
-            vec2((rect.width() - 28.0).max(0.0), 1.0),
-        );
-        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(14));
+        peerparty_ui_kit::fx::paint_top_hairline(p, rect, 14.0, 14);
         p.rect_stroke(
             rect,
             14.0,
@@ -105,15 +101,7 @@ fn choice(
                 Color32::from_white_alpha((14.0 * hot) as u8),
             );
         }
-        let top_hi = egui::Rect::from_min_size(
-            rect.min + vec2(14.0, 1.0),
-            vec2((rect.width() - 28.0).max(0.0), 1.0),
-        );
-        p.rect_filled(
-            top_hi,
-            0.5,
-            Color32::from_white_alpha((16.0 + 16.0 * t.max(hot)) as u8),
-        );
+        peerparty_ui_kit::fx::paint_top_hairline(p, rect, 14.0, (16.0 + 16.0 * t.max(hot)) as u8);
         p.rect_stroke(
             rect,
             14.0,
@@ -193,12 +181,7 @@ fn choice(
 }
 
 impl App {
-    pub(super) fn welcome_hello(
-        &mut self,
-        ui: &mut egui::Ui,
-        w: &mut Welcome,
-        _done: &mut Option<bool>,
-    ) {
+    pub(super) fn welcome_hello(&mut self, ui: &mut egui::Ui, w: &mut Welcome) {
         ui.horizontal(|ui| {
             let (r, _) = ui.allocate_exact_size(vec2(54.0, 54.0), Sense::hover());
             super::brand_mark(ui.painter(), r);

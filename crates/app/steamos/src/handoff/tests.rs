@@ -399,8 +399,6 @@ fn classifies_steam_vs_standalone_and_roundtrips_handoff_exec() {
         &["--split-screen".into(), "/games/local.exe".into()]
     ));
     assert!(APPLIANCE_SUPPRESSED_UNITS.contains(&STEAM_AUTOSTART_UNIT));
-    assert!(extra_suppressed_units(true).is_empty());
-    assert!(extra_suppressed_units(false).is_empty());
 
     // Older tickets without `requires_steam_client` deserialize safely to `true`.
     let legacy = r#"{"version":1,"created_unix":100,"ttl_secs":180,"game_name":"Test","args":["/g.exe"],"connectors":[{"name":"DP-1","width":1920,"height":1080},{"name":"eDP-1","width":1280,"height":800}],"return_to_gaming_mode":true}"#;

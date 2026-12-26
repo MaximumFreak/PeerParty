@@ -78,7 +78,7 @@ impl ShellUi {
     pub fn open(&mut self, tab: ShellTab, args: ShellOpenArgs) {
         let ShellOpenArgs {
             slots,
-            sync,
+            sync: _,
             animations,
             screen_px,
             dpi_scale,
@@ -161,8 +161,7 @@ impl ShellUi {
             buttons: initial_pad,
             ..StudioPad::default()
         };
-        self.studio
-            .open(slots, 0, sync, dummy, overlay_scale, init_pad);
+        self.studio.open(slots, 0, dummy, overlay_scale, init_pad);
         if start_pad {
             self.studio.set_using_pad(true);
         }

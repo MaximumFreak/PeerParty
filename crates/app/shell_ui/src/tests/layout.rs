@@ -8,7 +8,7 @@ type ShellUi = crate::ShellUi;
 #[test]
 fn open_launching_warmup_passes_produce_deltas_and_final_layer() {
     let _input_guard = input::TEST_LOCK.lock();
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let (slots, info, view) = sample_inputs_view();
     shell.open_launching(ShellOpenArgs {
         slots,
@@ -55,7 +55,7 @@ fn open_launching_warmup_passes_produce_deltas_and_final_layer() {
 
 #[test]
 fn tracked_modifier_keys_drive_current_modifiers_for_shift_tab_close() {
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     assert!(!shell.current_modifiers().shift);
     shell.input.mods.shift_down = true;
     assert!(
@@ -73,7 +73,7 @@ fn tracked_modifier_keys_drive_current_modifiers_for_shift_tab_close() {
 #[cfg(unix)]
 #[test]
 fn take_overlay_pixels_returns_none_while_idle_until_marked_dirty() {
-    let mut shell = ShellUi::new(false);
+    let mut shell = ShellUi::new();
     assert!(shell.take_overlay_pixels().is_none());
 
     let mut canvas = peerparty_gfx::raster::Canvas::new(2, 2);
@@ -145,7 +145,7 @@ fn off_monitor_esc_does_not_dismiss_shell_ui() {
     input::capture(true);
     let _ = input::take();
 
-    let mut shell = ShellUi::new(false);
+    let mut shell = ShellUi::new();
     let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
     shell.open(
         ShellTab::Players,
@@ -285,7 +285,7 @@ fn off_monitor_modifiers_and_tab_do_not_leak_into_shell_ui() {
     assert!(!input::push_key_on(0, 0xA4, true));
     assert!(!input::push_key_on(0, 0x09, true));
 
-    let mut shell = ShellUi::new(false);
+    let mut shell = ShellUi::new();
     let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
     shell.open(
         ShellTab::Layout,
@@ -386,7 +386,7 @@ fn off_monitor_modifiers_and_tab_do_not_leak_into_shell_ui() {
 fn shift_from_os_self_heals_while_hook_shift_persists() {
     let _lock = input::TEST_LOCK.lock();
     let _ = input::take();
-    let mut shell = ShellUi::new(false);
+    let mut shell = ShellUi::new();
     let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
     let info = StudioInfo {
         screen: (1920, 1080),
@@ -491,7 +491,7 @@ fn wheel_scroll_stays_vertical_after_reopen_and_arms_fast_anim() {
     }
     let _lock = CleanupGuard(input::TEST_LOCK.lock());
     let _ = input::take();
-    let mut shell = ShellUi::new(false);
+    let mut shell = ShellUi::new();
     let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
     let info = StudioInfo {
         screen: (1920, 1080),
@@ -629,7 +629,7 @@ fn shell_pad_mode_starts_active_on_steamos_and_ignores_synthetic_pointer_jitter(
     }
     let _lock = CleanupGuard(input::TEST_LOCK.lock());
     let _ = input::take();
-    let mut shell = ShellUi::new(false);
+    let mut shell = ShellUi::new();
     shell.on_steamos = true;
     let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
     let info = StudioInfo {

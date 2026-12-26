@@ -370,11 +370,7 @@ impl App {
         } = *frame;
         if hot > 0.01 || sel > 0.01 {
             let hi_a = (26.0 * hot.max(sel)) as u8;
-            let top_hi = Rect::from_min_size(
-                rect.min + vec2(r, 1.0),
-                vec2((rect.width() - 2.0 * r).max(0.0), 1.0),
-            );
-            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(hi_a));
+            fx::paint_top_hairline(p, rect, r, hi_a);
         }
         if let Some(at) = hover_in(ui, rect).filter(|_| self.modals.welcome.is_none()) {
             fx::spotlight(

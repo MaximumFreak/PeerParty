@@ -42,7 +42,7 @@ fn unique_temp_path(path: &Path) -> PathBuf {
 #[cfg(unix)]
 pub(super) fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
     use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::OpenOptionsExt;
 
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -56,7 +56,6 @@ pub(super) fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
             .open(&tmp)?;
         f.write_all(token.trim().as_bytes())?;
         f.sync_all()?;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
         Ok(())
     })();
     if let Err(e) = write_res {

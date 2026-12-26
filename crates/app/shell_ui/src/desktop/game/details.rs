@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use eframe::egui::{self, Color32, CornerRadius, Rect, Sense, Vec2, pos2, vec2};
+use eframe::egui::{self, Color32, CornerRadius, Sense, Vec2, pos2, vec2};
 
 use super::advanced::advanced_changed;
 use super::details_join::{network_switch, official_card};
@@ -258,11 +258,7 @@ impl App {
                     (0.28, Color32::TRANSPARENT),
                 ],
             );
-            let top_hi = Rect::from_min_size(
-                rect.min + vec2(10.0, 1.0),
-                vec2((rect.width() - 20.0).max(0.0), 1.0),
-            );
-            p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(38));
+            peerparty_ui_kit::fx::paint_top_hairline(p, rect, 10.0, 38);
             p.rect_stroke(
                 rect,
                 10.0,

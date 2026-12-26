@@ -618,10 +618,10 @@ fn stage_monitor_on_transitions_across_multiple_monitors() {
     c.set_stage_monitor_on(2, Some(2), &instances);
     assert_eq!((c.stage_host_monitor, c.stage_monitor), (None, None));
 
-    // Legacy wrapper routes through monitor 0 and clears on `None`.
-    c.set_stage_monitor(Some(2), &instances);
+    // Monitor 0 previewing monitor 2 routes cleanly and clears on `None`.
+    c.set_stage_monitor_on(0, Some(2), &instances);
     assert_eq!((c.stage_host_monitor, c.stage_monitor), (Some(0), Some(2)));
-    c.set_stage_monitor(None, &instances);
+    c.set_stage_monitor_on(0, None, &instances);
     assert_eq!((c.stage_host_monitor, c.stage_monitor), (None, None));
 }
 

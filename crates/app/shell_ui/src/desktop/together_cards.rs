@@ -490,12 +490,7 @@ impl App {
                             });
                         });
                     let cr = conf_out.response.rect;
-                    let top_hi = egui::Rect::from_min_size(
-                        cr.min + egui::vec2(10.0, 1.0),
-                        egui::vec2((cr.width() - 20.0).max(0.0), 1.0),
-                    );
-                    ui.painter()
-                        .rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+                    peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), cr, 10.0, 20);
                 }
             }
         });

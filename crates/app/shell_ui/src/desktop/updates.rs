@@ -74,7 +74,7 @@ impl App {
         }
         match self.backend.update_status() {
             Some(Status::Available(r)) => {
-                r.installable()
+                r.installable
                     && self.checks.update_modal_dismissed.as_deref() != Some(r.version.as_str())
             }
             Some(Status::Downloading(r, ..) | Status::Ready(r, _)) => {
@@ -151,7 +151,7 @@ impl App {
             self.checks.update_told = Some(r.version.clone());
             self.checks.update_modal_focused = false;
             if self.backend.update_in_addon()
-                || !r.installable()
+                || !r.installable
                 || self.shell.embedded_live_session
                 || !self.sessions.sessions.is_empty()
             {
@@ -495,11 +495,7 @@ fn paint_update_modal_chrome(ui: &mut egui::Ui, shell: egui::layers::ShapeIdx, r
         r.width() * 0.6,
         ACCENT.gamma_multiply(0.12),
     );
-    let top_hi = egui::Rect::from_min_size(
-        r.min + vec2(18.0, 1.0),
-        vec2((r.width() - 36.0).max(0.0), 1.0),
-    );
-    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(28));
+    fx::paint_top_hairline(p, r, 18.0, 28);
 }
 
 fn updates_channel_row(ui: &mut egui::Ui, channel: &mut Channel, restarting: bool) -> bool {
@@ -590,7 +586,7 @@ fn updates_status_section(
             );
             if addon {
                 note(ui, t!("update.addon"));
-            } else if !r.installable() {
+            } else if !r.installable {
                 note(
                     ui,
                     (!r.notes.is_empty())
@@ -603,7 +599,7 @@ fn updates_status_section(
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 if !addon
-                    && r.installable()
+                    && r.installable
                     && widgets::button(
                         ui,
                         Some(Icon::Refresh),

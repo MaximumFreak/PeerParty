@@ -204,10 +204,13 @@ fn live_shell_kbm_and_layout_actions_refresh_capture() {
         key: 42,
         label: "KB 2".into(),
     };
-    host.apply_shell_actions(vec![ShellAction::AssignInputDevice {
-        target: 1,
-        device: kb.clone(),
-    }]);
+    session_actions::apply_shell_actions(
+        &mut host,
+        vec![ShellAction::AssignInputDevice {
+            target: 1,
+            device: kb.clone(),
+        }],
+    );
     assert!(host.input.routing.profiles[1].has_pinned_kbm());
     #[cfg(windows)]
     assert_eq!(
@@ -219,10 +222,13 @@ fn live_shell_kbm_and_layout_actions_refresh_capture() {
     assert!(input::is_captured_on(0) && !input::is_captured_on(1));
 
     // 2. Live unpin keyboard from Player 2 -> restores global hook capture on Windows.
-    host.apply_shell_actions(vec![ShellAction::UnassignInputDevice {
-        target: 1,
-        device: kb,
-    }]);
+    session_actions::apply_shell_actions(
+        &mut host,
+        vec![ShellAction::UnassignInputDevice {
+            target: 1,
+            device: kb,
+        }],
+    );
     assert!(!host.input.routing.profiles[1].has_pinned_kbm());
     #[cfg(windows)]
     assert_eq!(
@@ -234,10 +240,13 @@ fn live_shell_kbm_and_layout_actions_refresh_capture() {
     // 3. Live profile edit pinning a mouse on Player 2 -> arms local fallback again.
     let mut pinned_mouse = InstanceInputs::auto();
     pinned_mouse.mouse = KbmDeviceBinding::Pinned(99);
-    host.apply_shell_actions(vec![ShellAction::SetLiveProfile {
-        target: 1,
-        profile: pinned_mouse,
-    }]);
+    session_actions::apply_shell_actions(
+        &mut host,
+        vec![ShellAction::SetLiveProfile {
+            target: 1,
+            profile: pinned_mouse,
+        }],
+    );
     assert!(host.input.routing.profiles[1].has_pinned_kbm());
     #[cfg(windows)]
     assert_eq!(
@@ -247,11 +256,13 @@ fn live_shell_kbm_and_layout_actions_refresh_capture() {
     );
 
     // 4. Applying an auto preset clears pinned KB/M -> disarms local fallback.
-    host.apply_shell_actions(vec![ShellAction::ApplyLivePreset(vec![
-        InstanceInputs::auto(
-        );
-        3
-    ])]);
+    session_actions::apply_shell_actions(
+        &mut host,
+        vec![ShellAction::ApplyLivePreset(vec![
+            InstanceInputs::auto();
+            3
+        ])],
+    );
     assert!(!host.input.routing.profiles[1].has_pinned_kbm());
     #[cfg(windows)]
     assert_eq!(
@@ -264,11 +275,14 @@ fn live_shell_kbm_and_layout_actions_refresh_capture() {
     // committing a layout that moves that pane onto shell_monitor (Monitor 0) disarms it.
     let mut pinned_kb = InstanceInputs::auto();
     pinned_kb.keyboard = KbmDeviceBinding::Pinned(77);
-    host.apply_shell_actions(vec![ShellAction::ApplyLivePreset(vec![
-        InstanceInputs::auto(),
-        pinned_kb,
-        InstanceInputs::auto(),
-    ])]);
+    session_actions::apply_shell_actions(
+        &mut host,
+        vec![ShellAction::ApplyLivePreset(vec![
+            InstanceInputs::auto(),
+            pinned_kb,
+            InstanceInputs::auto(),
+        ])],
+    );
     #[cfg(windows)]
     assert_eq!(
         input::local_fallback_monitor(),
@@ -292,9 +306,10 @@ fn live_shell_kbm_and_layout_actions_refresh_capture() {
     s1.monitor = 0;
     let mut s2 = PaneSlot::new(NormRect::FULL);
     s2.monitor = 1;
-    host.apply_shell_actions(vec![ShellAction::Studio(StudioAction::Commit(vec![
-        s0, s1, s2,
-    ]))]);
+    session_actions::apply_shell_actions(
+        &mut host,
+        vec![ShellAction::Studio(StudioAction::Commit(vec![s0, s1, s2]))],
+    );
     #[cfg(windows)]
     assert_eq!(
         input::local_fallback_monitor(),

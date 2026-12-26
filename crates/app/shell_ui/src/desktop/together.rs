@@ -197,12 +197,7 @@ pub(super) fn public_switch(ui: &mut egui::Ui, p: &mut Prefs, st: &mut State) ->
                 });
             });
         let cr = conf_out.response.rect;
-        let top_hi = egui::Rect::from_min_size(
-            cr.min + egui::vec2(10.0, 1.0),
-            egui::vec2((cr.width() - 20.0).max(0.0), 1.0),
-        );
-        ui.painter()
-            .rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+        peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), cr, 10.0, 20);
     }
     switch_resp
 }
@@ -376,14 +371,11 @@ impl App {
                                             );
                                         });
                                     let wr = warn_out.response.rect;
-                                    let top_hi = egui::Rect::from_min_size(
-                                        wr.min + egui::vec2(12.0, 1.0),
-                                        egui::vec2((wr.width() - 24.0).max(0.0), 1.0),
-                                    );
-                                    ui.painter().rect_filled(
-                                        top_hi,
-                                        0.5,
-                                        Color32::from_white_alpha(20),
+                                    peerparty_ui_kit::fx::paint_top_hairline(
+                                        ui.painter(),
+                                        wr,
+                                        12.0,
+                                        20,
                                     );
                                     ui.add_space(12.0);
                                 }
@@ -500,12 +492,7 @@ impl App {
                         );
                     });
                 let wr = warn_out.response.rect;
-                let top_hi = egui::Rect::from_min_size(
-                    wr.min + egui::vec2(12.0, 1.0),
-                    egui::vec2((wr.width() - 24.0).max(0.0), 1.0),
-                );
-                ui.painter()
-                    .rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+                peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), wr, 12.0, 20);
                 ui.add_space(10.0);
             }
         });

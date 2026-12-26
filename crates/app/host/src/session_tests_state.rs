@@ -11,13 +11,22 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
     // Baseline idle compositor wait: 16 ms when XInput polling is active (Windows),
     // relaxed to 66 ms on event-driven Unix/Linux.
     if host.input.hub.uses_xinput_polling() {
-        assert_eq!(host.tick_wait_at(false, now, true), 16);
+        assert_eq!(
+            session_loop::pacing::tick_wait_at(&host, false, now, true),
+            16
+        );
     } else {
-        assert_eq!(host.tick_wait_at(false, now, true), 66);
+        assert_eq!(
+            session_loop::pacing::tick_wait_at(&host, false, now, true),
+            66
+        );
     }
 
     // Open overlay always keeps 60 Hz (16 ms).
-    assert_eq!(host.tick_wait_at(true, now, true), 16);
+    assert_eq!(
+        session_loop::pacing::tick_wait_at(&host, true, now, true),
+        16
+    );
 
     // Active chord hold clamps the idle deadline accurately.
     let chord_hold = if is_couch_session() {
@@ -28,12 +37,20 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
     host.overlay.panes[0].nav.chord = ChordState::Holding {
         since: now - (chord_hold - Duration::from_millis(20)),
     };
-    let d = host
-        .idle_compositor_deadline(now)
-        .expect("chord hold deadline");
+    let d = session_loop::pacing::idle_compositor_deadline(
+        &host.overlay,
+        &host.lifecycle,
+        &host.perf,
+        &host.prefs,
+        now,
+    )
+    .expect("chord hold deadline");
     assert_eq!(d.saturating_duration_since(now), Duration::from_millis(20));
     if !host.input.hub.uses_xinput_polling() {
-        assert_eq!(host.tick_wait_at(false, now, true), 20);
+        assert_eq!(
+            session_loop::pacing::tick_wait_at(&host, false, now, true),
+            20
+        );
     }
     host.overlay.panes[0].nav.chord = ChordState::Idle;
 
@@ -42,25 +59,43 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
         since: now - (CLOSE_WAIT - Duration::from_millis(15)),
     });
     assert_eq!(
-        host.idle_compositor_deadline(now)
-            .expect("close wait deadline")
-            .saturating_duration_since(now),
+        session_loop::pacing::idle_compositor_deadline(
+            &host.overlay,
+            &host.lifecycle,
+            &host.perf,
+            &host.prefs,
+            now
+        )
+        .expect("close wait deadline")
+        .saturating_duration_since(now),
         Duration::from_millis(15)
     );
     if !host.input.hub.uses_xinput_polling() {
-        assert_eq!(host.tick_wait_at(false, now, true), 15);
+        assert_eq!(
+            session_loop::pacing::tick_wait_at(&host, false, now, true),
+            15
+        );
     }
     host.lifecycle.close.set(ClosePhase::Escalated {
         at: now - (FORCE_CLOSE_WAIT - Duration::from_millis(10)),
     });
     assert_eq!(
-        host.idle_compositor_deadline(now)
-            .expect("force close deadline")
-            .saturating_duration_since(now),
+        session_loop::pacing::idle_compositor_deadline(
+            &host.overlay,
+            &host.lifecycle,
+            &host.perf,
+            &host.prefs,
+            now
+        )
+        .expect("force close deadline")
+        .saturating_duration_since(now),
         Duration::from_millis(10)
     );
     if !host.input.hub.uses_xinput_polling() {
-        assert_eq!(host.tick_wait_at(false, now, true), 10);
+        assert_eq!(
+            session_loop::pacing::tick_wait_at(&host, false, now, true),
+            10
+        );
     }
     host.lifecycle.close.set(ClosePhase::Idle);
 
@@ -73,13 +108,22 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
     host.lifecycle.stagger.ready_at =
         Some(now - (SMART_STAGGER_WINDOW_SETTLE - Duration::from_millis(25)));
     assert_eq!(
-        host.idle_compositor_deadline(now)
-            .expect("stagger settle deadline")
-            .saturating_duration_since(now),
+        session_loop::pacing::idle_compositor_deadline(
+            &host.overlay,
+            &host.lifecycle,
+            &host.perf,
+            &host.prefs,
+            now
+        )
+        .expect("stagger settle deadline")
+        .saturating_duration_since(now),
         Duration::from_millis(25)
     );
     if !host.input.hub.uses_xinput_polling() {
-        assert_eq!(host.tick_wait_at(false, now, true), 25);
+        assert_eq!(
+            session_loop::pacing::tick_wait_at(&host, false, now, true),
+            25
+        );
     }
     host.lifecycle.stagger.pending_spawns.clear();
     host.lifecycle.stagger.spawner = None;
@@ -87,15 +131,30 @@ fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {
 
     // Active perf HUD (never sampled yet) clamps to `now` (1 ms floor).
     host.prefs.get_mut().perf_hud = "minimal".into();
-    assert_eq!(host.idle_compositor_deadline(now), Some(now));
+    assert_eq!(
+        session_loop::pacing::idle_compositor_deadline(
+            &host.overlay,
+            &host.lifecycle,
+            &host.perf,
+            &host.prefs,
+            now
+        ),
+        Some(now)
+    );
     if !host.input.hub.uses_xinput_polling() {
-        assert_eq!(host.tick_wait_at(false, now, true), 1);
+        assert_eq!(
+            session_loop::pacing::tick_wait_at(&host, false, now, true),
+            1
+        );
     }
     host.prefs.get_mut().perf_hud = "off".into();
 
     // Active toasts always keep 60 Hz (16 ms).
     host.overlay.panes[0].overlay.toast("Toast", "Detail");
-    assert_eq!(host.tick_wait_at(false, now, true), 16);
+    assert_eq!(
+        session_loop::pacing::tick_wait_at(&host, false, now, true),
+        16
+    );
 }
 
 #[test]
@@ -198,7 +257,7 @@ fn shell_view_gen_no_bump_on_reads_or_noop_writes() {
 
     // Read-only queries and Deref reads must never bump view_gen.
     let _ = host.view_gen();
-    let _ = host.build_studio_info();
+    let _ = session_shell::build_studio_info(&host);
     let _ = host.studio_sync();
     let _ = host.effective_fps_cap_for(0);
     let _ = host.diag_context();
@@ -236,7 +295,8 @@ fn shell_view_gen_no_bump_on_reads_or_noop_writes() {
         }),
     );
     host.set_focus_inner(1, false);
-    host.rebuild_seat_map();
+    host.input
+        .rebuild_seat_map(*host.lifecycle.stagger.total_count, host.instances.len());
     host.clear_auto_fps_cap("already-none");
     assert!(!host.focus.set(1));
     assert!(!host.perf.priority_boost.set(*host.perf.priority_boost));
@@ -411,7 +471,7 @@ fn platform_boundary_shell_zoom_out_clears_shell_state_and_overlay_owner() {
     );
     assert!(host.shell.ui.is_visible());
 
-    host.finish_shell_close("unit-test");
+    session_shell::finish_shell_close(&mut host, "unit-test");
     assert!(!host.shell.ui.is_visible());
     assert_eq!(host.shell.monitor, None);
     assert_eq!(host.shell.last_gpu_mon, None);
@@ -429,12 +489,12 @@ fn platform_boundary_close_phase_transitions_via_shell_action() {
     assert!(!host.lifecycle.close.is_closing());
 
     // First CloseSession moves Idle -> Waiting.
-    host.apply_shell_actions(vec![shell_ui::ShellAction::CloseSession]);
+    session_actions::apply_shell_actions(&mut host, vec![shell_ui::ShellAction::CloseSession]);
     assert!(matches!(*host.lifecycle.close, ClosePhase::Waiting { .. }));
     assert!(host.lifecycle.close.is_closing());
 
     // Second CloseSession escalates Waiting -> Escalated.
-    host.apply_shell_actions(vec![shell_ui::ShellAction::CloseSession]);
+    session_actions::apply_shell_actions(&mut host, vec![shell_ui::ShellAction::CloseSession]);
     assert!(matches!(
         *host.lifecycle.close,
         ClosePhase::Escalated { .. }
@@ -442,10 +502,13 @@ fn platform_boundary_close_phase_transitions_via_shell_action() {
     assert!(host.lifecycle.close.is_closing());
 
     // Platform-neutral HUD shell actions dispatch cleanly on every OS.
-    host.apply_shell_actions(vec![
-        shell_ui::ShellAction::SetPerfHudMode(perf::PerfHudMode::Minimal),
-        shell_ui::ShellAction::SetPerfHudGraph(true),
-    ]);
+    session_actions::apply_shell_actions(
+        &mut host,
+        vec![
+            shell_ui::ShellAction::SetPerfHudMode(perf::PerfHudMode::Minimal),
+            shell_ui::ShellAction::SetPerfHudGraph(true),
+        ],
+    );
     assert_eq!(host.prefs.perf_hud, "minimal");
     assert!(host.prefs.ui.perf_hud_graph);
 }
@@ -511,15 +574,18 @@ fn switch_game_defers_spawn_until_session_finish_in_non_unified_mode() {
     let mut host = multi_monitor_session();
     peerparty_rt::shell_state::set_unified_shell_mode(false);
     let args = vec!["--split-screen".into(), "next.exe".into()];
-    host.apply_shell_actions(vec![shell_ui::ShellAction::SwitchGame(
-        shell_ui::SwitchGameRequest {
-            key: "next".into(),
-            name: "Next".into(),
-            args: args.clone(),
-            split_players: 2,
-            solo_slot: None,
-        },
-    )]);
+    session_actions::apply_shell_actions(
+        &mut host,
+        vec![shell_ui::ShellAction::SwitchGame(
+            shell_ui::SwitchGameRequest {
+                key: "next".into(),
+                name: "Next".into(),
+                args: args.clone(),
+                split_players: 2,
+                solo_slot: None,
+            },
+        )],
+    );
     assert_eq!(host.lifecycle.pending_switch_args.as_ref(), Some(&args));
     assert!(matches!(*host.lifecycle.close, ClosePhase::Waiting { .. }));
 }
@@ -528,17 +594,20 @@ fn switch_game_defers_spawn_until_session_finish_in_non_unified_mode() {
 fn close_session_cancels_pending_switch_game_args() {
     let mut host = multi_monitor_session();
     peerparty_rt::shell_state::set_unified_shell_mode(false);
-    host.apply_shell_actions(vec![shell_ui::ShellAction::SwitchGame(
-        shell_ui::SwitchGameRequest {
-            key: "next".into(),
-            name: "Next".into(),
-            args: vec!["--split-screen".into(), "next.exe".into()],
-            split_players: 2,
-            solo_slot: None,
-        },
-    )]);
+    session_actions::apply_shell_actions(
+        &mut host,
+        vec![shell_ui::ShellAction::SwitchGame(
+            shell_ui::SwitchGameRequest {
+                key: "next".into(),
+                name: "Next".into(),
+                args: vec!["--split-screen".into(), "next.exe".into()],
+                split_players: 2,
+                solo_slot: None,
+            },
+        )],
+    );
     assert!(host.lifecycle.pending_switch_args.is_some());
 
-    host.apply_shell_actions(vec![shell_ui::ShellAction::CloseSession]);
+    session_actions::apply_shell_actions(&mut host, vec![shell_ui::ShellAction::CloseSession]);
     assert!(host.lifecycle.pending_switch_args.is_none());
 }

@@ -348,21 +348,13 @@ fn controller_browse_and_adjust_modes_work_end_to_end() {
     };
     // Opened from the keyboard or a click (no controller button down): the pointer's
     // hints, though a controller is connected.
-    s.open(
-        LayoutPreset::Horizontal.to_slots(2),
-        0,
-        StudioSync::Full,
-        bounds,
-        1.0,
-        idle,
-    );
+    s.open(LayoutPreset::Horizontal.to_slots(2), 0, bounds, 1.0, idle);
     assert!(!s.pad.using_pad);
     s.active = false;
     // Opened with a controller (the press that opened it still down).
     s.open(
         LayoutPreset::Horizontal.to_slots(2),
         0,
-        StudioSync::Full,
         bounds,
         1.0,
         StudioPad {
@@ -630,14 +622,7 @@ fn studio_renders_to_software_canvas_in_mouse_and_controller_modes() {
             style,
             ..Default::default()
         };
-        s.open(
-            LayoutPreset::TopTwo.to_slots(3),
-            0,
-            StudioSync::Full,
-            bounds,
-            1.0,
-            pad,
-        );
+        s.open(LayoutPreset::TopTwo.to_slots(3), 0, bounds, 1.0, pad);
         s.pad.using_pad = using_pad;
         s.pad.mode = pad_mode;
         s.ensure_fonts();

@@ -8,7 +8,7 @@ fn performance_tab_renders_live_stage_osd_and_per_player_controls() {
         CaptureKind, CopyPerf, IssueKind, IssueSeverity, PerfFix, PerfHudMode, PerfIssue,
         SystemPerf,
     };
-    let mut shell = ShellUi::new(false);
+    let mut shell = ShellUi::new();
     let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
     shell.open(
         ShellTab::Performance,
@@ -196,7 +196,7 @@ fn performance_notices_appearing_do_not_steal_or_shift_dpad_focus() {
     use peerparty_perf::{
         CaptureKind, CopyPerf, IssueKind, IssueSeverity, PerfFix, PerfIssue, SystemPerf,
     };
-    let mut shell = ShellUi::new(false);
+    let mut shell = ShellUi::new();
     let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
     shell.open(
         ShellTab::Performance,
@@ -429,7 +429,7 @@ fn local_player_with_this_pc_false_matches_by_me_id_without_duplicating_in_your_
 #[test]
 fn players_panel_traps_dpad_up_and_keeps_focus_when_alerts_appear() {
     let _input_guard = input::TEST_LOCK.lock();
-    let mut shell = ShellUi::new(false);
+    let mut shell = ShellUi::new();
     let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
     shell.open(
         ShellTab::Players,
@@ -682,7 +682,7 @@ fn players_panel_traps_dpad_up_and_keeps_focus_when_alerts_appear() {
 #[test]
 fn launching_focuses_stage_pane_and_enters_on_confirm() {
     let _input_guard = input::TEST_LOCK.lock();
-    let mut shell = ShellUi::new(false);
+    let mut shell = ShellUi::new();
     let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
     shell.open_launching(ShellOpenArgs {
         slots,
