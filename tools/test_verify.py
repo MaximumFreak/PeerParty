@@ -170,6 +170,14 @@ class VerifyPlanTests(unittest.TestCase):
                 "clippy-linux",
                 "doc-check",
                 "bin-check",
+                "feature-check-no-default-peerparty_base",
+                "feature-check-all-peerparty_base",
+                "feature-check-no-default-peerparty_protocol",
+                "feature-check-all-peerparty_protocol",
+                "feature-check-no-default-peerparty_vk_proto",
+                "feature-check-all-peerparty_vk_proto",
+                "feature-check-no-default-peerparty_core",
+                "feature-check-all-peerparty_core",
                 "tests",
                 "doctests",
             ],
@@ -333,9 +341,18 @@ class VerifyPlanTests(unittest.TestCase):
                     "tools-tests",
                     "rustfmt",
                     "rustfmt-fuzz",
+                    "check-notices",
                     "clippy-linux",
                     "doc-check",
                     "bin-check",
+                    "feature-check-no-default-peerparty_base",
+                    "feature-check-all-peerparty_base",
+                    "feature-check-no-default-peerparty_protocol",
+                    "feature-check-all-peerparty_protocol",
+                    "feature-check-no-default-peerparty_vk_proto",
+                    "feature-check-all-peerparty_vk_proto",
+                    "feature-check-no-default-peerparty_core",
+                    "feature-check-all-peerparty_core",
                     "tests",
                     "doctests",
                 ],
@@ -382,7 +399,16 @@ class VerifyPlanTests(unittest.TestCase):
         )
         self.assertEqual(
             [s.name for s in steps_present],
-            ["hygiene", "tools-tests", "rustfmt", "rustfmt-fuzz", "cargo-deny", "cargo-machete"],
+            [
+                "hygiene",
+                "tools-tests",
+                "rustfmt",
+                "rustfmt-fuzz",
+                "cargo-deny",
+                "cargo-deny-fuzz",
+                "check-notices",
+                "cargo-machete",
+            ],
         )
         self.assertEqual(warnings_present, [])
         by_name = {s.name: s for s in steps_present}
@@ -390,6 +416,22 @@ class VerifyPlanTests(unittest.TestCase):
             by_name["cargo-deny"].cmd,
             ("cargo", "deny", "check", "licenses", "bans", "sources", "advisories", "--locked"),
         )
+        self.assertEqual(
+            by_name["cargo-deny-fuzz"].cmd,
+            (
+                "cargo",
+                "deny",
+                "check",
+                "advisories",
+                "sources",
+                "--config",
+                "deny.toml",
+                "--locked",
+                "--manifest-path",
+                "fuzz/Cargo.toml",
+            ),
+        )
+        self.assertEqual(by_name["check-notices"].cmd, ("python3", "tools/check_notices.py"))
         self.assertEqual(by_name["cargo-machete"].cmd, ("cargo", "machete"))
 
         _, steps_missing, warnings_missing = verify.build_plan(
@@ -406,7 +448,10 @@ class VerifyPlanTests(unittest.TestCase):
             python_exe="python3",
             gate_by_paths=False,
         )
-        self.assertEqual([s.name for s in steps_missing], ["hygiene", "tools-tests", "rustfmt", "rustfmt-fuzz"])
+        self.assertEqual(
+            [s.name for s in steps_missing],
+            ["hygiene", "tools-tests", "rustfmt", "rustfmt-fuzz", "check-notices"],
+        )
         self.assertEqual(len(warnings_missing), 2)
 
         _, steps_gated, warnings_gated = verify.build_plan(
@@ -739,6 +784,9 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("--strict has no effect with --no-cargo", err_buf.getvalue())
         data = json.loads(out_buf.getvalue())
+        self.assertTrue(
+            any("--strict has no effect with --no-cargo" in w for w in data["warnings"])
+        )
         self.assertEqual(data["base"], "origin/main")
         self.assertIs(data["no_cargo"], True)
         self.assertIs(data["no_x86"], False)

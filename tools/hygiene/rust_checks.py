@@ -29,6 +29,7 @@ from .common import (
     UNTRACED_MUTEX_RE,
     _iter_prod_lines_with_delims,
     _mask_rust_literals,
+    _strip_rust_line_comments,
     is_test_file,
     iter_prod_lines,
     read_cached_lines,
@@ -146,7 +147,7 @@ def check_cross_crate_reaches(root: pathlib.Path, members: list[str]) -> list[st
         for f in rs_files:
             rel = f.relative_to(root_resolved).as_posix()
             for ln, line in enumerate(read_cached_lines(f), 1):
-                code = line.split("//", 1)[0]
+                code = _strip_rust_line_comments(line)
                 for m in CROSS_CRATE_REACH_RE.finditer(code):
                     target = m.group(1) or m.group(2)
                     if ".." not in target:

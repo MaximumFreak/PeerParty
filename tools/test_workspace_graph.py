@@ -69,6 +69,15 @@ class LiveWorkspaceTests(unittest.TestCase):
         ) | {"peerparty_hook_rt"}
         self.assertEqual(wg.DOC_CRATES_LINUX, frozenset(expected_doc_linux))
 
+        import contextlib
+        import io
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = wg.main(["doc-crates-linux"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(buf.getvalue().strip().split(), sorted(expected_doc_linux))
+
         digest1, files1 = wg.compute_hook_hash(g)
         digest2, files2 = wg.compute_hook_hash(g)
         self.assertEqual(digest1, digest2)

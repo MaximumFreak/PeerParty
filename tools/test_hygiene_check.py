@@ -187,13 +187,15 @@ class HygieneCheckTests(unittest.TestCase):
                 '#[path = "../sibling.rs"]\n'
                 "mod sibling;\n"
                 'const OK: &str = include_str!("../../../docs/examples/sample.json");\n'
-                'const BAD: &str = include_str!("../../../beta/src/shared.rs");\n',
+                'const BAD: &str = include_str!("../../../beta/src/shared.rs");\n'
+                'const COMMENTED: &str = "http://example.com"; // include_str!("../../../beta/src/shared.rs")\n',
                 encoding="utf-8",
             )
             errs = hc.check_cross_crate_reaches(root, ["alpha", "beta"])
             self.assertEqual(len(errs), 2, errs)
             self.assertTrue(any("alpha/build.rs:1" in e and "`beta`" in e for e in errs), errs)
             self.assertTrue(any("alpha/src/sub/mod.rs:4" in e and "`beta`" in e for e in errs), errs)
+            self.assertIn("CONTRIBUTING.md", hc.REQUIRED_FILES)
 
     def test_check_file_sizes_ratchet(self) -> None:
         import json

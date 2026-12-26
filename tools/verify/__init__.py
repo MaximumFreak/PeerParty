@@ -22,7 +22,6 @@ import workspace_graph as wg  # noqa: E402
 
 from .common import (  # noqa: E402, F401
     DOCTEST_EXCLUDE,
-    DOC_CRATES_LINUX,
     ROOT_DEFAULT,
     Step,
     _cargo_env,
@@ -148,10 +147,9 @@ def main(argv: list[str] | None = None) -> int:
         as_json=args.as_json,
     )
     if args.strict and args.no_cargo:
-        print(
-            "WARN: --strict has no effect with --no-cargo (optional Cargo tool checks skipped)",
-            file=sys.stderr,
-        )
+        msg = "--strict has no effect with --no-cargo (optional Cargo tool checks skipped)"
+        warnings.append(msg)
+        print(f"WARN: {msg}", file=sys.stderr)
     elif args.strict and not args.no_cargo:
         strict_errors = [w for w in warnings if "(--strict)" in w]
         if strict_errors:
@@ -204,6 +202,12 @@ def main(argv: list[str] | None = None) -> int:
         as_json=args.as_json,
         keep_going=args.keep_going,
     )
+
+
+def __getattr__(name: str) -> object:
+    if name == "DOC_CRATES_LINUX":
+        return wg.DOC_CRATES_LINUX
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = [

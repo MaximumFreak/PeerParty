@@ -122,12 +122,13 @@ def compute_ci_plan(
 
     run_all = event_name != "pull_request" or changed_files is None
     files = changed_files or []
+    norm_files = [normalize_path(f) for f in files]
     changed_members: set[str] = set()
     core_tests_only = False
     win_dll_check = False
 
     if not run_all:
-        for f in files:
+        for f in norm_files:
             if FULL_TRIGGER_RE.match(f):
                 run_all = True
                 break
@@ -195,7 +196,7 @@ def compute_ci_plan(
             in app_members_set
             and owner is not None
             and f.startswith(owner + "/src/")
-            for f in files
+            for f in norm_files
         )
         if app_affected and rt_member and app_src_changed:
             app_affected.add(rt_member)
@@ -208,7 +209,6 @@ def compute_ci_plan(
         win_full_build = ("build-exe" in pr_labels) or win_dll_check
         linux_full_build = "build-exe" in pr_labels
 
-        norm_files = [normalize_path(f) for f in files]
         has_rs = any(p.endswith(".rs") for p in norm_files)
         run_fmt = has_rs or any(p in RUSTFMT_WORKSPACE_FILES for p in norm_files)
         run_fmt_fuzz = any(p.startswith("fuzz/") or p in RUSTFMT_FUZZ_FILES for p in norm_files)

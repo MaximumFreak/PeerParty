@@ -20,7 +20,11 @@ import re
 import sys
 import tomllib
 
-ROOT_DEFAULT = pathlib.Path(__file__).resolve().parent.parent
+_TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+from workspace_graph import ROOT_DEFAULT  # noqa: E402
 
 SECTION_HEADER = "## Rust crates linked into the program"
 COUNT_LINE_RE = re.compile(r"^(\d+)\s+crates:\s")

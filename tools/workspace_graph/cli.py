@@ -11,7 +11,7 @@ import sys
 
 from .arch_map import ARCHITECTURE_MAP_REL, render_architecture_map
 from .ci_plan import compute_ci_plan
-from .graph import ROOT_DEFAULT, compute_hook_hash, load_workspace
+from .graph import ROOT_DEFAULT, compute_hook_hash, linux_doc_crates, load_workspace
 
 
 def _write_github_outputs(pairs: dict[str, str]) -> None:
@@ -66,6 +66,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_win = sub.add_parser("windows-test-pkgs", help="List Windows-testable workspace package names")
     p_win.add_argument("--cargo-args", action="store_true", help="Format as `-p <pkg>` arguments")
+
+    sub.add_parser("doc-crates-linux", help="List Linux rustdoc/doctest workspace package names")
 
     p_plan = sub.add_parser("ci-plan", help="Compute CI change plan and hook cache hash")
     p_plan.add_argument("--github-output", action="store_true", help="Write outputs to $GITHUB_OUTPUT")
@@ -128,6 +130,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "windows-test-pkgs":
         print(_format_pkgs(graph.pkgs_for(graph.windows_test_members), args.cargo_args))
+        return 0
+
+    if args.cmd == "doc-crates-linux":
+        print(" ".join(sorted(linux_doc_crates(graph))))
         return 0
 
     if args.cmd == "summary":

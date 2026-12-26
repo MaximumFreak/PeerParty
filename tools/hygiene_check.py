@@ -20,6 +20,7 @@ _TOOLS_DIR = pathlib.Path(__file__).resolve().parent
 if str(_TOOLS_DIR) not in sys.path:
     sys.path.insert(0, str(_TOOLS_DIR))
 
+import workspace_graph as _wg  # noqa: E402
 from hygiene import (  # noqa: E402, F401
     ARG_RAW_ADDR_RE,
     BANNED_EXTENSIONS,
@@ -431,8 +432,6 @@ def check_repo(
                 check_agents_guide_sync(root),
                 "Update root AGENTS.md scoped-guide list to match all crates/*/*/AGENTS.md files",
             )
-            import workspace_graph as _wg
-
             try:
                 _graph = _wg.load_workspace(root)
                 _tier_errors = _wg.check_tier_direction(_graph)
