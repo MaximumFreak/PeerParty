@@ -620,6 +620,11 @@ crate::sys::ffi::ffi_fn! {
 
         // SAFETY: `room` was verified non-null above and created by `odin_room_create`.
         let id = unsafe { (*room).id };
+        // Hold DISPATCH_LOCK across cipher access so `odin_room_free` / `odin_shutdown`
+        // cannot free `cipher_ptr` concurrently. Acquired before `STATE` to preserve
+        // lock ordering.
+        let _dispatch = (!IN_DISPATCH.get())
+            .then(|| crate::voice::lock_sdk(&DISPATCH_LOCK, "voice.odin.v2.dispatch"));
         let (vr, ssrc_id, cipher_ptr) = {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v2.state");
             let Some(r) = s.rooms.get_mut(&id) else {

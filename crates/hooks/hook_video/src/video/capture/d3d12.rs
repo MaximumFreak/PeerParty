@@ -264,9 +264,8 @@ impl D3d12Capture {
         queue.execute_command_list(&entry.list);
         let next = self.value.wrapping_add(1);
         if queue.signal(content, next) < 0 {
-            // The command list was already submitted to the GPU without a fence signal:
-            // retire this entry from reuse so its allocator is never reset while in flight.
-            entry.value = u64::MAX;
+            // Leave the entry reusable instead of permanently exhausting `self.lists`.
+            entry.value = 0;
             return None;
         }
         self.value = next;

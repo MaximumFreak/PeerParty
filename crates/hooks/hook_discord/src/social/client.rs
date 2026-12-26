@@ -251,7 +251,13 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
                 });
                 let is_lobby = pkt.socket.as_ref() == SOCK_SOCIAL_LOBBY_MSG;
                 let lobby = if is_lobby {
-                    st.lobbies.get(&chan_or_lobby).cloned()
+                    let Some(l) = st.lobbies.get(&chan_or_lobby) else {
+                        continue;
+                    };
+                    if !l.members.iter().any(|m| m.id == sender_id) {
+                        continue;
+                    }
+                    Some(l.clone())
                 } else {
                     None
                 };

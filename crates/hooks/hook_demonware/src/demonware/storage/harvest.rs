@@ -165,8 +165,14 @@ pub fn note_lpc_write(path: &str, finalized: bool) {
         && std::thread::Builder::new()
             .name("peerparty-dw-harvest".into())
             .spawn(move || {
+                struct SweepGuard;
+                impl Drop for SweepGuard {
+                    fn drop(&mut self) {
+                        super::super::state().storage.finish_sweep();
+                    }
+                }
+                let _guard = SweepGuard;
                 std::thread::sleep(Duration::from_millis(600));
-                super::super::state().storage.finish_sweep();
                 let _ = harvest_lpc_dir(&lpc_dir);
             })
             .is_err()

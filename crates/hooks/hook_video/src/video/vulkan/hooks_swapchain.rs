@@ -530,21 +530,23 @@ pub(in crate::video::vulkan) fn forget_swapchain(dev: usize, swap: u64) -> bool 
         )
     };
     let mut done_cap_fences = Vec::new();
+    let mut all_fences_done = true;
     let start = std::time::Instant::now();
     if let Some(wait_fences) = wait_fences_fn {
         for fence in cap_fences {
             let rem_ns = 1_000_000_000u64.saturating_sub(start.elapsed().as_nanos() as u64);
             // SAFETY: `wait_fences` and `fence` were snapshotted from live `dev` before releasing `STATE.world`.
             let r = unsafe { wait_fences(dev, 1, &fence, 1, rem_ns) };
-            if r <= 0 {
+            if r == 0 {
                 done_cap_fences.push(fence);
             } else {
+                all_fences_done = false;
                 break;
             }
         }
         if !pool_fences.is_empty() {
             // SAFETY: `wait_fences` is valid for `dev` and `pool_fences` is a valid slice.
-            unsafe {
+            let r = unsafe {
                 wait_fences(
                     dev,
                     pool_fences.len() as u32,
@@ -553,10 +555,14 @@ pub(in crate::video::vulkan) fn forget_swapchain(dev: usize, swap: u64) -> bool 
                     1_000_000_000,
                 )
             };
+            if r != 0 {
+                all_fences_done = false;
+            }
         }
     }
     while cap_busy.iter().any(|b| b.load(Ordering::Acquire)) {
         if start.elapsed().as_millis() >= 1000 {
+            all_fences_done = false;
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
@@ -569,6 +575,13 @@ pub(in crate::video::vulkan) fn forget_swapchain(dev: usize, swap: u64) -> bool 
             c.mark_idle_completed(&done_cap_fences);
         }
         if let Some(fx) = d.funcs.as_ref() {
+            if !all_fences_done {
+                log!(
+                    "vulkan: swapchain teardown fence wait did not finish; calling vkDeviceWaitIdle"
+                );
+                // SAFETY: `dev` is the live `VkDevice` whose swapchain is being torn down.
+                unsafe { (fx.device_wait_idle)(dev) };
+            }
             if let Some(s) = s {
                 destroy_targets(fx, dev, s.targets);
             }
