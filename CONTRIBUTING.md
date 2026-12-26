@@ -26,20 +26,24 @@ Run the CI-parity verifier before opening a PR:
 python3 tools/verify.py
 ```
 
-Useful flags:
+Flags (run `python3 tools/verify.py --help` for argparse details):
 
 - `--changed`: verify only affected crates (default).
 - `--all`: verify the entire workspace instead of only affected crates.
-- `--dry-run`: preview the planned steps without running them.
-- `--linux` (or `--platform {auto,win32,linux}`): run the Linux CI-parity plan.
-- `--fix`: format code and regenerate `docs/architecture-map.md`.
-- `--no-cargo`: run only non-Cargo hygiene checks and Python tool unit tests.
+- `--base <ref>`: git base ref for `--changed` (default: `origin/main`).
+- `--linux`: target the Linux CI-parity plan (dispatches via WSL on Windows when not `--dry-run`).
+- `--platform {auto,win32,linux}`: target platform for planning or verification (default: `auto`; mutually exclusive with `--linux`).
+- `--no-x86`: skip `i686-pc-windows-msvc` clippy.
+- `--no-cargo`: run only non-Cargo hygiene checks, Python tool unit tests, and fixes without invoking Cargo.
+- `--skip-deny`: skip the optional `cargo-deny` check.
+- `--skip-machete`: skip the optional `cargo-machete` check.
 - `--skip-tests`: skip Rust test execution.
+- `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`) are missing (no effect with `--no-cargo`).
+- `--fix`: auto-format code and regenerate `docs/architecture-map.md` before checks.
 - `--keep-going`: run all remaining verification steps even after a failure.
-- `--json`: emit a machine-readable JSON summary of planned or executed steps.
-- `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`) are missing.
-
-Run `python3 tools/verify.py --help` for the full flag list (including `--base`, `--no-x86`, `--skip-deny`, `--skip-machete`, and `--root`).
+- `--dry-run`: preview the planned steps without running them.
+- `--json`: emit a machine-readable JSON summary for both `--dry-run` and real runs.
+- `--root <path>`: workspace root directory to inspect (default: repository root).
 
 If you use `just`, common task-runner shortcuts wrap these commands:
 
