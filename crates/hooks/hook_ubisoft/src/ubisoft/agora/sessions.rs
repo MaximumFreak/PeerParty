@@ -5,7 +5,7 @@
 //! This copy's public ones are shared through PeerParty's presence, without the host's
 //! addresses: each reader puts the address it reaches that player at. Presence goes to every
 //! player, strangers of a public session too, so a private match, whose key lets one in, is
-//! kept out of it.
+//! kept out of it: only the players its host invites get it, with the invite (`invited.rs`).
 
 use std::collections::BTreeMap;
 
@@ -163,7 +163,9 @@ pub(super) fn by_id(args: &[Value]) -> Vec<Vec<Value>> {
         return Vec::new();
     };
     let mine = MINE.lock().get(&id).cloned();
-    let found = mine.or_else(|| others().into_iter().find(|s| s.id == id));
+    let found = mine
+        .or_else(|| others().into_iter().find(|s| s.id == id))
+        .or_else(|| invited::by_id(id));
     found.iter().map(Session::result).collect()
 }
 
@@ -187,6 +189,8 @@ fn others() -> Vec<Session> {
         Some(Session::decode(text)?.at(ip.octets()))
     })
 }
+
+pub(in crate::ubisoft) mod invited;
 
 /// Reads another player's match as it comes from its presence (for fuzz testing).
 pub(crate) fn fuzz_decode(text: &str) {

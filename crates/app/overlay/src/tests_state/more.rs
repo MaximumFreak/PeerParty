@@ -1,7 +1,7 @@
 use super::sample_state;
 use crate::tests_render::{draw, two_seats};
 use crate::*;
-use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
+use egui::{self, Color32, Pos2, Rect, Vec2};
 use peerparty_gfx::raster::{Canvas, Textures};
 use peerparty_protocol::ipc::{HostMsg, Notice, NoticeCode};
 use peerparty_rt::store::Prefs;

@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
+use egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 
 use super::*;
 use peerparty_rt::store::Prefs;

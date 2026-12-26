@@ -19,7 +19,8 @@ use crate::x11::focus::{
     should_ignore_focus_out_mode,
 };
 use crate::x11::gamescope::{
-    demote_gamescope_child_window, raise_compositor_window, should_reclaim_stacking,
+    RaiseCompositorRequest, demote_gamescope_child_window, raise_compositor_window,
+    should_reclaim_stacking,
 };
 use crate::x11::input::{ForwardedInput, keysym_to_vk, push_forwarded};
 use crate::x11::{Shared, lock, update_bounds_origin};
@@ -259,12 +260,14 @@ pub(super) fn pump_events(
                                     xwin.x,
                                     xwin.dpy,
                                     xwin.root_win,
-                                    xwin.win,
-                                    xwin.net_active_window,
-                                    xwin.net_wm_state,
-                                    xwin.above_atom,
-                                    xwin.in_gs,
-                                    true,
+                                    RaiseCompositorRequest {
+                                        win: xwin.win,
+                                        net_active_window: xwin.net_active_window,
+                                        net_wm_state: xwin.net_wm_state,
+                                        above: xwin.above_atom,
+                                        in_gs: xwin.in_gs,
+                                        reclaim_focus: true,
+                                    },
                                 );
                             }
                             track.last_raise = Some(Instant::now());

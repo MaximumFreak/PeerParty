@@ -7,7 +7,9 @@ peerparty_hook_rt::baas_hook_prelude!(log, util);
 
 mod ubisoft;
 pub use ubisoft::agora::is_our_certificate;
-pub use ubisoft::{NS, cert_names, handle, is_host, prudp, quazal, redirect, rmc, storm, wanted};
+pub use ubisoft::{
+    NS, cert_names, handle, invites, is_host, prudp, quazal, redirect, rmc, storm, wanted,
+};
 
 /// Exercises the classic Quazal RC4 + zlib payload unwrap helper (for fuzz testing).
 #[doc(hidden)]

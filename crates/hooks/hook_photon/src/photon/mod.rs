@@ -554,18 +554,39 @@ fn peer_host() -> Option<ChosenHost> {
     pick_host(hosts, crate::net::ipfwd::active())
 }
 
-fn target() -> Option<(IpAddr, String)> {
-    let mut st = lock_sdk(&STATE, "photon.state");
-    let lan = crate::net::lan();
-    if !st.waited {
-        st.waited = true;
-        if lan.is_some() {
-            let until = Instant::now() + DISCOVERY_WAIT;
-            while Instant::now() < until && peer_host().is_none() {
-                std::thread::sleep(Duration::from_millis(100));
-            }
+/// Polls `probe` every 100 ms until it returns `Some` or `timeout` elapses.
+fn wait_for_peer_host(
+    timeout: Duration,
+    mut probe: impl FnMut() -> Option<ChosenHost>,
+) -> Option<ChosenHost> {
+    let until = Instant::now() + timeout;
+    loop {
+        if let Some(chosen) = probe() {
+            return Some(chosen);
         }
+        if Instant::now() >= until {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+fn target() -> Option<(IpAddr, String)> {
+    let lan = crate::net::lan();
+    let should_wait = {
+        let mut st = lock_sdk(&STATE, "photon.state");
+        if !st.waited {
+            st.waited = true;
+            lan.is_some()
+        } else {
+            false
+        }
+    };
+    if should_wait {
+        // Release `STATE` while waiting so concurrent `redirect()` / `STATE` callers aren't blocked.
+        let _ = wait_for_peer_host(DISCOVERY_WAIT, peer_host);
+    }
+    let mut st = lock_sdk(&STATE, "photon.state");
     if let Some(chosen) = peer_host() {
         // A non-public peer with a lower id hosts too (both started at once): its rooms
         // win for new connections, and we clear our `photon=host` presence so other peers
@@ -634,24 +655,22 @@ fn target() -> Option<(IpAddr, String)> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
             // In split-screen, another slot on this PC may have just bound the ports
-            // before its `photon=host` presence reached us. Wait briefly so we route
-            // to its virtual LAN address (`10.240.x.y` -> `ipfwd`) instead of falling
-            // back to `127.0.0.1`.
+            // before its `photon=host` presence reached us. Wait briefly (without holding
+            // `STATE`) so we route to its virtual LAN address (`10.240.x.y` -> `ipfwd`)
+            // instead of falling back to `127.0.0.1`.
             if crate::net::vlan::active() && lan.is_some() {
-                let until = Instant::now() + SPLIT_SCREEN_HOST_WAIT;
-                loop {
-                    if let Some(chosen) = peer_host() {
-                        log!(
-                            "photon: split-screen host {} appeared after AddrInUse; routing via {}",
-                            chosen.name,
-                            chosen.ip
-                        );
-                        return Some((chosen.ip, format!("Photon servers on {}", chosen.name)));
-                    }
-                    if Instant::now() >= until {
-                        break;
-                    }
-                    std::thread::sleep(Duration::from_millis(100));
+                drop(st);
+                if let Some(chosen) = wait_for_peer_host(SPLIT_SCREEN_HOST_WAIT, peer_host) {
+                    log!(
+                        "photon: split-screen host {} appeared after AddrInUse; routing via {}",
+                        chosen.name,
+                        chosen.ip
+                    );
+                    return Some((chosen.ip, format!("Photon servers on {}", chosen.name)));
+                }
+                st = lock_sdk(&STATE, "photon.state");
+                if let Some(found) = local_target(&st.host, own_ip()) {
+                    return Some(found);
                 }
             }
             // Another copy on this PC (or a local Photon server) has the ports.

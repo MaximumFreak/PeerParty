@@ -89,6 +89,7 @@ fn record_incoming_reliable_sets_bit_31_at_distance_32() {
     let (tx, _rx) = mpsc::channel();
     let mut client = RsClient {
         room_uid: 1,
+        is_simulator: false,
         send_freq: DEFAULT_SEND_FREQ,
         next_out_seq: 1,
         last_in_seq: 0,
@@ -171,9 +172,126 @@ fn kick_request_requires_same_room_authenticated_sender() {
     assert_eq!(connected_players_for_room(room_a), 0);
 
     // Cleanup cid_b
-    lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs")
-        .clients
-        .remove(&cid_b);
+    let mut st = lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs");
+    let _ = remove_client(&mut st, cid_b);
+}
+
+#[test]
+fn kick_request_enforces_room_host_authority() {
+    let make_connect = |room_uid: u64, is_simulator: bool| {
+        let mut req = Vec::new();
+        TendHeader {
+            is_reliable: false,
+            packet_id: 0,
+            received_id: 0,
+            receive_mask: 0,
+        }
+        .encode(&mut req);
+        req.push(BRISK_MODE_OOB);
+        req.push(OOB_CONNECT_REQ);
+        req.extend_from_slice(&12u32.to_le_bytes());
+        req.extend_from_slice(&room_uid.to_le_bytes());
+        req.push(0); // schema_id len
+        req.extend_from_slice(&0u16.to_le_bytes()); // auth_token len
+        req.push(0); // room_secret len
+        req.push(u8::from(is_simulator));
+        req.extend_from_slice(&0u32.to_le_bytes()); // scene
+        req.push(0); // rs_version len
+        req.extend_from_slice(&DEFAULT_MTU.to_le_bytes());
+        req.extend_from_slice(&0u16.to_le_bytes()); // custom payload len
+        req
+    };
+    let make_kick = |target_cid: u32| {
+        let mut kick = Vec::new();
+        TendHeader {
+            is_reliable: false,
+            packet_id: 0,
+            received_id: 0,
+            receive_mask: 0,
+        }
+        .encode(&mut kick);
+        kick.push(BRISK_MODE_OOB);
+        kick.push(OOB_KICK_REQUEST);
+        kick.extend_from_slice(&target_cid.to_le_bytes());
+        kick
+    };
+
+    let room = next_room_uid();
+    let (tx_host, _rx_host) = mpsc::channel();
+    let (tx_p1, _rx_p1) = mpsc::channel();
+    let (tx_p2, _rx_p2) = mpsc::channel();
+
+    let cid_host = handle_rs_packet(
+        &make_connect(room, true),
+        ClientSink::Tcp(tx_host.clone()),
+        None,
+        0,
+    )
+    .expect("cid_host");
+    let cid_p1 = handle_rs_packet(
+        &make_connect(room, false),
+        ClientSink::Tcp(tx_p1.clone()),
+        None,
+        0,
+    )
+    .expect("cid_p1");
+    // Late joiner claiming is_simulator=true must not steal host authority.
+    let cid_p2 = handle_rs_packet(
+        &make_connect(room, true),
+        ClientSink::Tcp(tx_p2.clone()),
+        None,
+        0,
+    )
+    .expect("cid_p2");
+    assert_eq!(connected_players_for_room(room), 3);
+
+    // Non-host peer cannot kick the host or another peer.
+    handle_rs_packet(
+        &make_kick(cid_host),
+        ClientSink::Tcp(tx_p1.clone()),
+        Some(cid_p1),
+        room,
+    );
+    assert_eq!(connected_players_for_room(room), 3);
+    handle_rs_packet(
+        &make_kick(cid_p2),
+        ClientSink::Tcp(tx_p1.clone()),
+        Some(cid_p1),
+        room,
+    );
+    assert_eq!(connected_players_for_room(room), 3);
+
+    // Late joiner with spoofed is_simulator=true still cannot kick the real host.
+    handle_rs_packet(
+        &make_kick(cid_host),
+        ClientSink::Tcp(tx_p2.clone()),
+        Some(cid_p2),
+        room,
+    );
+    assert_eq!(connected_players_for_room(room), 3);
+
+    // Non-host peer may kick itself.
+    handle_rs_packet(
+        &make_kick(cid_p1),
+        ClientSink::Tcp(tx_p1),
+        Some(cid_p1),
+        room,
+    );
+    assert_eq!(connected_players_for_room(room), 2);
+
+    // Host may kick another peer in the same room.
+    handle_rs_packet(
+        &make_kick(cid_p2),
+        ClientSink::Tcp(tx_host.clone()),
+        Some(cid_host),
+        room,
+    );
+    assert_eq!(connected_players_for_room(room), 1);
+
+    // Cleanup host and verify room_hosts entry is removed.
+    let mut st = lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs");
+    let _ = remove_client(&mut st, cid_host);
+    assert!(!st.room_hosts.contains_key(&room));
 }
 
 #[test]

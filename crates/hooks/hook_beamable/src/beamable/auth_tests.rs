@@ -43,6 +43,31 @@ fn commerce_and_payment_paths_are_refused() {
 }
 
 #[test]
+fn commerce_path_refusal_blocks_encoding_and_traversal_bypasses() {
+    for bypass in [
+        "/basic/%70ayments/steam",
+        "/basic/%2570ayments/steam",
+        "/api/auth/../payments/foo",
+        "/api/auth/%2e%2e/payments/foo",
+        "/api/auth/%252e%252e/payments/foo",
+        r"/basic\payments/foo",
+        r"/api\store\items",
+        "/basic//payments///steam",
+        "/basic/./payments/steam",
+        "/basic/payments;v=1/steam",
+        "/api/payments/../lobbies",
+        "/basic/payments%00/steam",
+    ] {
+        assert!(
+            is_commerce_or_payment_path(bypass),
+            "expected commerce bypass to be refused: {bypass}"
+        );
+    }
+    assert!(!is_commerce_or_payment_path("/api/auth/../lobbies"));
+    assert!(!is_commerce_or_payment_path("/basic//cloudsaving/./data"));
+}
+
+#[test]
 fn realm_defaults_advertise_beamable_websocket() {
     let (code, body) = handle_realm_defaults("api.beamable.com:443");
     assert_eq!(code, 200);

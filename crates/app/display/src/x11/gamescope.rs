@@ -11,6 +11,9 @@ use super::ffi::{
     window_net_wm_pid,
 };
 use super::focus::{is_peer_xid, is_session_pid};
+pub(super) use super::gamescope_types::{
+    DemoteWindowInfo, PidFocusRequest, RaiseCompositorRequest, SweepRequest,
+};
 use super::lock;
 
 /// Canonical Gamescope `STEAM_GAME` cardinal for Non-Steam shortcuts when no 32-bit
@@ -200,21 +203,18 @@ fn with_default_x11_display(
 /// # Safety
 /// `dpy` must be a valid open X11 `Display` connection returned by `x.open`, and `root_win`
 /// must be its root window.
-#[expect(clippy::too_many_arguments, reason = "Gamescope X11 focus helper")]
 pub(super) unsafe fn set_gamescope_pid_window_focus(
     x: &X,
     dpy: *mut Display,
     root_win: Window,
     gs: &GamescopeAtoms,
     net_active_window: Atom,
-    target_pid: u32,
-    active: bool,
-    app_id: u32,
+    req: PidFocusRequest,
 ) -> usize {
-    if gs.steam_game == 0 || gs.net_wm_pid == 0 || target_pid <= 1 {
+    if gs.steam_game == 0 || gs.net_wm_pid == 0 || req.target_pid <= 1 {
         return 0;
     }
-    let val: c_ulong = if active { app_id as c_ulong } else { 0 };
+    let val: c_ulong = if req.active { req.app_id as c_ulong } else { 0 };
     // SAFETY: Caller guarantees `dpy` and `root_win` are valid for X11 queries and updates.
     let updated = unsafe {
         with_root_children(x, dpy, root_win, |slice| {
@@ -223,7 +223,7 @@ pub(super) unsafe fn set_gamescope_pid_window_focus(
                 if child == 0 || is_peer_xid(child) {
                     continue;
                 }
-                if window_net_wm_pid(x, dpy, child, gs.net_wm_pid) != Some(target_pid) {
+                if window_net_wm_pid(x, dpy, child, gs.net_wm_pid) != Some(req.target_pid) {
                     continue;
                 }
                 let Some(attrs) = viewable_window_attrs(x, dpy, child) else {
@@ -233,7 +233,7 @@ pub(super) unsafe fn set_gamescope_pid_window_focus(
                     continue;
                 }
                 (x.change_property)(dpy, child, gs.steam_game, XA_CARDINAL, 32, 0, (&val as *const c_ulong).cast(), 1);
-                if active {
+                if req.active {
                     if let Some(raise) = x.raise_window {
                         raise(dpy, child);
                     }
@@ -247,8 +247,9 @@ pub(super) unsafe fn set_gamescope_pid_window_focus(
                     lower(dpy, child);
                 }
                 eprintln!(
-                    "peerparty: gamescope: launcher focus {} (pid={target_pid} xid={child:#x} STEAM_GAME={val})",
-                    if active { "restored" } else { "yielded" }
+                    "peerparty: gamescope: launcher focus {} (pid={} xid={child:#x} STEAM_GAME={val})",
+                    if req.active { "restored" } else { "yielded" },
+                    req.target_pid
                 );
                 updated += 1;
             }
@@ -304,9 +305,11 @@ pub fn set_gamescope_app_focus(active: bool) -> usize {
                 root_win,
                 &gs,
                 net_active_window,
-                std::process::id(),
-                active,
-                app_id,
+                PidFocusRequest {
+                    target_pid: std::process::id(),
+                    active,
+                    app_id,
+                },
             )
         }
     })
@@ -721,20 +724,23 @@ fn is_steam_process(pid: u32) -> bool {
 /// `w->appID = 0`. When `force_rewrite` is true (`MAP_NOTIFY`, `pane_live`, `shell_open`),
 /// rewrites `STEAM_GAME = 0` even if it already reads `Some(0)` so `PropertyNotify` is
 /// guaranteed to arrive after `steamcompmgr` has processed `map_win`.
-pub(super) fn should_demote_gamescope_window(
-    (is_peer, is_steam_system, is_steam_pid): (bool, bool, bool),
-    steam_game: Option<u32>,
-    (has_wine_hwnd_style, is_session_child): (bool, bool),
-    (viewable, width, height): (bool, i32, i32),
-    force_rewrite: bool,
-) -> bool {
-    if is_peer || is_steam_system || is_steam_pid || !viewable || width <= 1 || height <= 1 {
+pub(super) fn should_demote_gamescope_window(info: DemoteWindowInfo, force_rewrite: bool) -> bool {
+    if info.is_peer
+        || info.is_steam_system
+        || info.is_steam_pid
+        || !info.viewable
+        || info.width <= 1
+        || info.height <= 1
+    {
         return false;
     }
-    if steam_game == Some(0) && !force_rewrite {
+    if info.steam_game == Some(0) && !force_rewrite {
         return false;
     }
-    has_wine_hwnd_style || is_session_child || steam_game.is_none() || steam_game == Some(0)
+    info.has_wine_hwnd_style
+        || info.is_session_child
+        || info.steam_game.is_none()
+        || info.steam_game == Some(0)
 }
 
 /// Inspects a single X11 top-level window under Gamescope; if it is a viewable child game
@@ -783,10 +789,17 @@ pub(super) unsafe fn demote_gamescope_child_window(
         (0, 0)
     };
     if !should_demote_gamescope_window(
-        (false, is_steam_system, is_steam_pid),
-        steam_game,
-        (has_wine, is_session_child),
-        (viewable, w, h),
+        DemoteWindowInfo {
+            is_peer: false,
+            is_steam_system,
+            is_steam_pid,
+            steam_game,
+            has_wine_hwnd_style: has_wine,
+            is_session_child,
+            viewable,
+            width: w,
+            height: h,
+        },
         force_rewrite,
     ) {
         return false;
@@ -830,16 +843,12 @@ pub(super) unsafe fn demote_gamescope_child_window(
 /// # Safety
 /// `dpy` must be a valid open X11 `Display` connection returned by `x.open`, and `root_win`
 /// must be its root window.
-#[expect(clippy::too_many_arguments, reason = "Gamescope X11 sweep helper")]
 pub(super) unsafe fn sweep_gamescope_windows(
     x: &X,
     dpy: *mut Display,
     root_win: Window,
-    comp_win: Window,
     gs: &GamescopeAtoms,
-    self_pid: u32,
-    force_rewrite: bool,
-    dump_reason: Option<&str>,
+    req: SweepRequest<'_>,
 ) {
     // SAFETY: Caller guarantees `dpy` and `root_win` are valid for X11 tree inspection and updates.
     unsafe {
@@ -850,10 +859,10 @@ pub(super) unsafe fn sweep_gamescope_windows(
                     x,
                     dpy,
                     child,
-                    comp_win,
+                    req.comp_win,
                     gs,
-                    self_pid,
-                    force_rewrite,
+                    req.self_pid,
+                    req.force_rewrite,
                 ) {
                     demoted_any = true;
                 }
@@ -861,7 +870,7 @@ pub(super) unsafe fn sweep_gamescope_windows(
             if demoted_any {
                 (x.flush)(dpy);
             }
-            if let Some(reason) = dump_reason {
+            if let Some(reason) = req.dump_reason {
                 let f_app = read_cardinal_property_raw(x, dpy, root_win, gs.focused_app);
                 let f_gfx = read_cardinal_property_raw(x, dpy, root_win, gs.focused_app_gfx);
                 let f_win = read_cardinal_property_raw(x, dpy, root_win, gs.focused_window);
@@ -891,9 +900,9 @@ pub(super) unsafe fn sweep_gamescope_windows(
                             .is_some();
                     let skip = window_has_atom(x, dpy, child, gs.net_wm_state, gs.skip_taskbar)
                         || window_has_atom(x, dpy, child, gs.net_wm_state, gs.skip_pager);
-                    let tag = if child == comp_win {
+                    let tag = if child == req.comp_win {
                         "comp"
-                    } else if is_peer_xid(child) || pid == Some(self_pid) {
+                    } else if is_peer_xid(child) || pid == Some(req.self_pid) {
                         "peer"
                     } else if wine {
                         "wine"
@@ -944,40 +953,41 @@ pub(crate) fn pane_became_live(prev: &[bool], now: &[bool]) -> bool {
 /// # Safety
 /// `dpy` must be a valid open X11 `Display` connection returned by `x.open`, and `root_win`
 /// must be its root window.
-#[expect(clippy::too_many_arguments, reason = "compositor X11 raise helper")]
 pub(super) unsafe fn raise_compositor_window(
     x: &X,
     dpy: *mut Display,
     root_win: Window,
-    win: Window,
-    net_active_window: Atom,
-    net_wm_state: Atom,
-    above: Atom,
-    in_gs: bool,
-    reclaim_focus: bool,
+    req: RaiseCompositorRequest,
 ) {
-    if in_gs && above != 0 {
+    if req.in_gs && req.above != 0 {
         send_ewmh_client_message(
             x,
             dpy,
             root_win,
-            win,
-            net_wm_state,
-            [1, above as c_long, 0, 1, 0],
+            req.win,
+            req.net_wm_state,
+            [1, req.above as c_long, 0, 1, 0],
         );
     }
     if let Some(raise) = x.raise_window {
-        // SAFETY: Caller guarantees `dpy` is valid and `win` is the compositor window.
-        unsafe { raise(dpy, win) };
+        // SAFETY: Caller guarantees `dpy` is valid and `req.win` is the compositor window.
+        unsafe { raise(dpy, req.win) };
     }
-    if reclaim_focus {
-        if net_active_window != 0 {
-            send_ewmh_client_message(x, dpy, root_win, win, net_active_window, [1, 0, 0, 0, 0]);
+    if req.reclaim_focus {
+        if req.net_active_window != 0 {
+            send_ewmh_client_message(
+                x,
+                dpy,
+                root_win,
+                req.win,
+                req.net_active_window,
+                [1, 0, 0, 0, 0],
+            );
         }
         if let Some(set_focus) = x.set_input_focus {
             // RevertToParent (2), CurrentTime (0).
-            // SAFETY: Caller guarantees `dpy` is valid and `win` is the compositor window.
-            unsafe { set_focus(dpy, win, 2, 0) };
+            // SAFETY: Caller guarantees `dpy` is valid and `req.win` is the compositor window.
+            unsafe { set_focus(dpy, req.win, 2, 0) };
         }
     }
     // SAFETY: Caller guarantees `dpy` is valid.

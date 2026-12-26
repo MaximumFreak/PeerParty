@@ -19,6 +19,25 @@ crate::sdk_shim::https_dns_service! {
     },
 }
 
+/// The invites of the first Quazal games, which only this layer can read.
+pub static INVITES: crate::invite::InviteCarrier = crate::invite::InviteCarrier {
+    front: crate::net::Front::Ubisoft,
+    namespaces: &[],
+    current_lobby: || None,
+    my_connect: || None,
+    in_our_session: |_| false,
+    accept_invite: |connect, _| {
+        if connect.starts_with(peerparty_hook_ubisoft::invites::CONNECT_PREFIX) {
+            // The servers cannot accept one for the player.
+            crate::invite::Claim::InGame
+        } else {
+            crate::invite::Claim::No
+        }
+    },
+    join_requests: None,
+    diagnosis: || None,
+};
+
 /// Where a host of Ubisoft's goes, once the game takes PeerParty's sign-in for it.
 pub(crate) fn redirect(host: &str) -> Option<String> {
     let to = peerparty_hook_ubisoft::redirect(host)?;
@@ -30,6 +49,24 @@ pub(crate) fn redirect(host: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    /// Only the game can accept one, so the overlay has nothing to offer; the layer still gets it.
+    #[test]
+    fn an_invite_is_left_to_the_game() {
+        use crate::net::Front;
+        use peerparty_core::{Event, PeerId};
+        let from = PeerId([0x6B; 16]);
+        let connect = format!("{}19=00", peerparty_hook_ubisoft::invites::CONNECT_PREFIX);
+        crate::invite::arrived(&Event::Invite {
+            from,
+            connect: connect.clone(),
+            lobby: None,
+        });
+        assert!(crate::invite::pending().iter().all(|p| p.from != from));
+        let taker = |fronts: &[Front]| crate::invite::taker(&connect, None, fronts);
+        assert_eq!(taker(&[Front::Steam]), Some(Front::Ubisoft));
+        assert_eq!(taker(&[]), Some(Front::Ubisoft));
+    }
+
     #[test]
     fn schannel_service_is_registered_and_matches_wanted_hosts() {
         let entry = crate::hub::SCHANNEL

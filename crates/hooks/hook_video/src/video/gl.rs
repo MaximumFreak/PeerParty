@@ -332,26 +332,31 @@ fn gl_skip_swap_enabled() -> bool {
 /// compositor to be live, pacing to be safe (either PeerParty's pacer is active or the
 /// game itself has VSync disabled), matching dimensions since the last real swap, and
 /// fewer than `KEEPALIVE_SWAP_INTERVAL - 1` consecutive skipped swaps.
-type SwapSizes = (Option<(u32, u32)>, Option<(u32, u32)>);
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SkipRealSwapParams {
+    pub skip_enabled: bool,
+    pub captured_gpu: bool,
+    pub compositor_live: bool,
+    pub pacing_wanted: bool,
+    pub game_swap_interval: Option<i32>,
+    pub size: Option<(u32, u32)>,
+    pub last_real_swap_size: Option<(u32, u32)>,
+    pub skipped_since_real: u32,
+}
 
-pub(crate) fn should_skip_real_swap(
-    (skip_enabled, captured_gpu, compositor_live): (bool, bool, bool),
-    (pacing_wanted, game_swap_interval): (bool, Option<i32>),
-    (size, last_real_swap_size): SwapSizes,
-    skipped_since_real: u32,
-) -> bool {
-    if !skip_enabled || !captured_gpu || !compositor_live {
+pub(crate) fn should_skip_real_swap(p: SkipRealSwapParams) -> bool {
+    if !p.skip_enabled || !p.captured_gpu || !p.compositor_live {
         return false;
     }
-    let pacing_safe = pacing_wanted || game_swap_interval == Some(0);
+    let pacing_safe = p.pacing_wanted || p.game_swap_interval == Some(0);
     if !pacing_safe {
         return false;
     }
-    let Some((w, h)) = size else { return false };
-    if w == 0 || h == 0 || last_real_swap_size != Some((w, h)) {
+    let Some((w, h)) = p.size else { return false };
+    if w == 0 || h == 0 || p.last_real_swap_size != Some((w, h)) {
         return false;
     }
-    skipped_since_real.saturating_add(1) < KEEPALIVE_SWAP_INTERVAL
+    p.skipped_since_real.saturating_add(1) < KEEPALIVE_SWAP_INTERVAL
 }
 
 fn gl() -> Option<&'static Gl> {
@@ -913,12 +918,16 @@ fn swap_turn(
         } else {
             None
         };
-        let skip = should_skip_real_swap(
-            (skip_enabled, captured_gpu, live),
-            (pacing_wanted, game_interval),
-            (dims, c.last_real_swap_size),
-            c.skipped_since_real,
-        );
+        let skip = should_skip_real_swap(SkipRealSwapParams {
+            skip_enabled,
+            captured_gpu,
+            compositor_live: live,
+            pacing_wanted,
+            game_swap_interval: game_interval,
+            size: dims,
+            last_real_swap_size: c.last_real_swap_size,
+            skipped_since_real: c.skipped_since_real,
+        });
         if skip {
             c.skipped_since_real = c.skipped_since_real.saturating_add(1);
         } else {

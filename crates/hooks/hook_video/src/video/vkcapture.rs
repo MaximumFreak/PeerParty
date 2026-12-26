@@ -59,8 +59,16 @@ use crate::log;
 #[path = "vkcapture_ops.rs"]
 mod vkcapture_ops;
 
-use vkcapture_ops::import;
-pub(super) use vkcapture_ops::{capture, import_fence, import_image, more};
+pub(super) use vkcapture_ops::{ImportImageDesc, capture, import_fence, import_image, more};
+use vkcapture_ops::{SharedImageDesc, import};
+
+pub(super) struct SwapchainTarget {
+    pub swap: u64,
+    pub w: u32,
+    pub h: u32,
+    pub format: u32,
+    pub color_space: u32,
+}
 
 /// What importing a Direct3D 11 texture takes, by name (core from Vulkan 1.1 but the
 /// last; asked for when the device has them, so a 1.0 device works too).
@@ -664,23 +672,16 @@ impl VkCapture {
         true
     }
 
-    /// The ring and its images for frames of `swap` (w x h, Vulkan `format` and
-    /// `color_space`).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "ensures Vulkan capture ring matching swapchain handle, dimensions, format, and color space"
-    )]
-    fn ensure(
-        &mut self,
-        fx: &Funcs,
-        dev: usize,
-        phys: usize,
-        swap: u64,
-        w: u32,
-        h: u32,
-        format: u32,
-        color_space: u32,
-    ) -> bool {
+    /// The ring and its images for frames of `target` (swapchain handle, w x h, Vulkan
+    /// `format` and `color_space`).
+    fn ensure(&mut self, fx: &Funcs, dev: usize, phys: usize, target: SwapchainTarget) -> bool {
+        let SwapchainTarget {
+            swap,
+            w,
+            h,
+            format,
+            color_space,
+        } = target;
         let want = (swap, w, h, format, color_space, capture::epoch());
         if self.made_for == want {
             return self.ring.is_some();
@@ -707,7 +708,18 @@ impl VkCapture {
             return false;
         };
         for slot in 0..SLOTS {
-            match import(fx, more, dev, phys, ring.handle(slot) as usize, w, h, vk) {
+            match import(
+                fx,
+                more,
+                dev,
+                phys,
+                SharedImageDesc {
+                    handle: ring.handle(slot) as usize,
+                    w,
+                    h,
+                    format: vk,
+                },
+            ) {
                 Some(im) => self.images.push(im),
                 None => {
                     log!("video: a shared texture couldn't be imported into the Vulkan device");

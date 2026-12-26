@@ -9,8 +9,6 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Condvar};
 use std::time::Duration;
 
-use eframe::egui;
-
 use peerparty_input::pad::{self, DeviceInfo, Haptic, Style};
 
 /// Tracks kernel suspend/resume cycles on Linux/Steam Deck so Bluetooth controllers are

@@ -2138,7 +2138,7 @@ name = "peerparty_gfx"
 version = "2.0.0-beta.1"
 dependencies = [
  "criterion",
- "eframe",
+ "egui",
  "libc",
  "peerparty_base",
  "peerparty_input",
@@ -2560,7 +2560,7 @@ dependencies = [
 name = "peerparty_layout"
 version = "2.0.0-beta.1"
 dependencies = [
- "eframe",
+ "egui",
  "peerparty_display",
  "peerparty_gfx",
  "peerparty_input",
@@ -2573,7 +2573,7 @@ dependencies = [
 name = "peerparty_overlay"
 version = "2.0.0-beta.1"
 dependencies = [
- "eframe",
+ "egui",
  "image",
  "peerparty_gfx",
  "peerparty_input",
@@ -2588,7 +2588,7 @@ dependencies = [
 name = "peerparty_perf"
 version = "2.0.0-beta.1"
 dependencies = [
- "eframe",
+ "egui",
  "libc",
  "peerparty_gfx",
  "peerparty_layout",
@@ -2686,7 +2686,7 @@ dependencies = [
 name = "peerparty_ui_kit"
 version = "2.0.0-beta.1"
 dependencies = [
- "eframe",
+ "egui",
  "peerparty_base",
  "peerparty_input",
  "peerparty_rt",

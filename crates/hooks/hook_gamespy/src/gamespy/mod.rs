@@ -151,7 +151,36 @@ pub fn redirect(host: &str) -> Option<String> {
     Some(ip.to_string())
 }
 
-fn is_store_or_key_path(path_lc: &str) -> bool {
+/// Iteratively percent-decodes (up to 4 passes), converts `\` to `/`, strips matrix
+/// parameters, collapses `//`, resolves `.`/`..` dot-segments, and lowercases `path`.
+/// Returns `(normalized_path, saw_nul)`.
+fn normalize_refusal_path(path: &str) -> (String, bool) {
+    let without_query = path.split(['?', '#']).next().unwrap_or(path);
+    let mut decoded = without_query.to_string();
+    for _ in 0..4 {
+        let next = peerparty_hook_rt::util::http::percent_decode(&decoded);
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    let has_nul = decoded.contains('\0');
+    let replaced = decoded.replace('\\', "/").to_ascii_lowercase();
+    let mut resolved: Vec<&str> = Vec::new();
+    for raw_seg in replaced.split('/') {
+        let seg = raw_seg.split(';').next().unwrap_or(raw_seg);
+        match seg {
+            "" | "." => {}
+            ".." => {
+                resolved.pop();
+            }
+            other => resolved.push(other),
+        }
+    }
+    (format!("/{}", resolved.join("/")), has_nul)
+}
+
+fn is_store_or_key_path_normalized(path_lc: &str) -> bool {
     path_lc.contains("/store")
         || path_lc.contains("/purchase")
         || path_lc.contains("/checkout")
@@ -165,7 +194,7 @@ fn is_store_or_key_path(path_lc: &str) -> bool {
         || path_lc.contains("/keycheck")
 }
 
-fn is_entitlement_path(path_lc: &str) -> bool {
+fn is_entitlement_path_normalized(path_lc: &str) -> bool {
     path_lc.contains("/entitlement")
         || path_lc.contains("/inventory")
         || path_lc.contains("/ownership")
@@ -173,6 +202,37 @@ fn is_entitlement_path(path_lc: &str) -> bool {
         || path_lc.contains("/unlock")
         || path_lc.contains("/dlc")
         || path_lc.contains("/license")
+}
+
+fn is_store_or_key_path(path: &str) -> bool {
+    let (normalized, has_nul) = normalize_refusal_path(path);
+    if has_nul {
+        return true;
+    }
+    if is_store_or_key_path_normalized(&normalized) {
+        return true;
+    }
+    let raw_lower = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(path)
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    is_store_or_key_path_normalized(&raw_lower)
+}
+
+fn is_entitlement_path(path: &str) -> bool {
+    let (normalized, _has_nul) = normalize_refusal_path(path);
+    if is_entitlement_path_normalized(&normalized) {
+        return true;
+    }
+    let raw_lower = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(path)
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    is_entitlement_path_normalized(&raw_lower)
 }
 
 /// Dispatches HTTP / HTTPS requests routed to the GameSpy stand-in (MOTD & Sake).
@@ -184,13 +244,12 @@ pub fn handle(req: &Request) -> (u16, String) {
         .unwrap_or(Ipv4Addr::LOCALHOST);
     ensure_servers(ip);
 
-    let path_only = req.path.split('?').next().unwrap_or(&req.path);
-    let path_lc = path_only.to_ascii_lowercase();
+    let (path_lc, has_nul) = normalize_refusal_path(&req.path);
 
-    if is_store_or_key_path(&path_lc) {
+    if has_nul || is_store_or_key_path(&req.path) {
         return (403, r#"{"error":"forbidden"}"#.to_string());
     }
-    if is_entitlement_path(&path_lc) {
+    if is_entitlement_path(&req.path) {
         return (200, r#"{"items":[]}"#.to_string());
     }
 

@@ -280,7 +280,10 @@ fn fronts_match_the_hook() {
         .filter(|f| f.invite_carrier)
         .map(|f| f.name)
         .collect();
-    assert_eq!(carriers, ["Eos", "Steam", "PfLobby", "Galaxy", "Discord"]);
+    assert_eq!(
+        carriers,
+        ["Eos", "Steam", "PfLobby", "Galaxy", "Discord", "Ubisoft"]
+    );
     for f in FRONTS {
         assert!(
             layer(f.layer).is_some_and(|l| l.carries_lobbies || !f.invite_carrier),

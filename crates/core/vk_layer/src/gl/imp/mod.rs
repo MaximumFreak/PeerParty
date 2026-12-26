@@ -13,7 +13,7 @@ pub use hooks::{
 };
 
 #[cfg(test)]
-pub(super) use vk_alloc::GlxVkAllocator;
+pub(super) use vk_alloc::{GlxVkAllocator, TestImageFuncs, TestMemoryFuncs, TestSyncRelayFuncs};
 
 use std::sync::OnceLock;
 

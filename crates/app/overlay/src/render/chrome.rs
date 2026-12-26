@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
+use egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 
 use super::{FrameCtx, brand, telemetry_health_color, telemetry_text};
 use crate::{Action, DIM, Icon, LIST_ROOM, Overlay, Page, ROW_SEL, Row, TEXT, tab_icon, tab_name};

@@ -22,6 +22,7 @@ use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::OnceLock;
 
 pub use auth::is_our_certificate;
+pub(in crate::ubisoft) use sessions::invited;
 
 pub(super) const AUTH_PORT: u16 = 3081;
 pub(super) const LOBBY_PORT: u16 = 3105;
