@@ -2,7 +2,7 @@
 //! `/api/presence/query`), Social/Friends (`/basic/social/*`), and ChatV2
 //! (`/object/chatV2/*`) backed by PeerParty LAN.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -73,10 +73,29 @@ impl PartyRec {
                 }
             }
         }
-        for m in &l.members {
-            let pid = gamer_tag_of(m.id).to_string();
-            if !members.iter().any(|x| x == &pid) {
-                members.push(pid);
+        if !l.members.is_empty() {
+            let mut buf = [0u8; 20];
+            if members.len().saturating_add(l.members.len()) <= 16 {
+                for m in &l.members {
+                    let pid = format_i64_stack(gamer_tag_of(m.id), &mut buf);
+                    if !members.iter().any(|x| x == pid) {
+                        members.push(pid.to_string());
+                    }
+                }
+            } else {
+                let seen_existing: HashSet<&str> = members.iter().map(String::as_str).collect();
+                let mut seen_tags: HashSet<i64> = HashSet::with_capacity(l.members.len());
+                let mut added = Vec::new();
+                for m in &l.members {
+                    let tag = gamer_tag_of(m.id);
+                    if seen_tags.insert(tag) {
+                        let pid = format_i64_stack(tag, &mut buf);
+                        if !seen_existing.contains(pid) {
+                            added.push(pid.to_string());
+                        }
+                    }
+                }
+                members.extend(added);
             }
         }
         Some(Self {
@@ -90,6 +109,24 @@ impl PartyRec {
             pending_invites: Vec::new(),
         })
     }
+}
+
+fn format_i64_stack(n: i64, buf: &mut [u8; 20]) -> &str {
+    let mut u = n.unsigned_abs();
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (u % 10) as u8;
+        u /= 10;
+        if u == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    std::str::from_utf8(&buf[pos..]).unwrap_or("")
 }
 
 #[derive(Clone, Debug)]
