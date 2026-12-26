@@ -495,12 +495,7 @@ fn handle_card_drop_and_select(
     saved_names: &mut HashMap<String, String>,
 ) -> bool {
     let mut changed = false;
-    let top_hi = Rect::from_min_size(
-        card_rect.min + vec2(12.0, 1.0),
-        vec2((card_rect.width() - 24.0).max(0.0), 1.0),
-    );
-    ui.painter()
-        .rect_filled(top_hi, 0.5, Color32::from_white_alpha(18));
+    fx::paint_top_hairline(ui.painter(), card_rect, 12.0, 18);
     #[cfg(test)]
     ui.ctx()
         .data_mut(|d| d.insert_temp(egui::Id::unique(("stage-card-rect", idx)), card_rect));
@@ -574,15 +569,7 @@ fn draw_slot_row(
         );
         let p = ui.painter();
         p.rect_filled(r, 7.0, theme::mix(theme::FIELD, theme::CARD_HI, hot));
-        let top_hi = Rect::from_min_size(
-            r.min + vec2(7.0, 1.0),
-            vec2((r.width() - 14.0).max(0.0), 1.0),
-        );
-        p.rect_filled(
-            top_hi,
-            0.5,
-            Color32::from_white_alpha((8.0 + 12.0 * hot) as u8),
-        );
+        fx::paint_top_hairline(p, r, 7.0, (8.0 + 12.0 * hot) as u8);
         p.rect_stroke(
             r,
             7.0,

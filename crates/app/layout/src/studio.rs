@@ -18,7 +18,7 @@ use peerparty_ui_kit::theme;
 use crate::geometry;
 use crate::types::{
     DragMode, FIXED_RES_SETTLE, FIXED_RES_TOL_PX, PadMode, StudioAction, StudioInfo,
-    StudioKbmState, StudioPad, StudioPadState, StudioSync,
+    StudioKbmState, StudioPad, StudioPadState,
 };
 
 /// Interactive compositor Layout Studio overlay state ("Edit Mode").
@@ -160,12 +160,11 @@ impl LayoutStudio {
     }
 
     /// Opens Layout Studio over the live session with `slots`, initial `focus` pane,
-    /// current `sync` mode, and initial controller snapshot `pad`.
+    /// and initial controller snapshot `pad`.
     pub fn open(
         &mut self,
         slots: Vec<PaneSlot>,
         focus: usize,
-        _sync: StudioSync,
         bounds: ScreenRect,
         overlay_scale: f32,
         pad: StudioPad,
@@ -370,10 +369,9 @@ impl LayoutStudio {
         self.overlay_rgba.clone()
     }
 
-    /// Runs one interactive tick of Layout Studio. When `gpu_layer` is `Some`, skips CPU
-    /// software rasterization and returns the tessellated `EguiLayer` + `TexturesDelta`
-    /// for native GPU compositing on the swap chain (Layer 2); when `None`, presents via
-    /// the Win32 layered overlay window fallback.
+    /// Runs one interactive tick of Layout Studio for the Win32 layered overlay window
+    /// fallback (CPU software rasterization). See [`Self::tick_gpu`] for native GPU
+    /// compositing on the swap chain.
     pub fn tick(
         &mut self,
         bounds: ScreenRect,

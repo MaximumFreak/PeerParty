@@ -38,7 +38,7 @@ impl<S> Drop for ShellUi<S> {
 
 impl Default for ShellUi {
     fn default() -> ShellUi {
-        ShellUi::new(true)
+        ShellUi::new()
     }
 }
 
@@ -252,7 +252,7 @@ impl<S> ShellUi<S> {
 
 impl ShellUi {
     /// Creates a new session-mode shell using [`NoopAppBackend`].
-    pub fn new(_has_library: bool) -> ShellUi {
+    pub fn new() -> ShellUi {
         Self::new_with_studio(LayoutStudio::new(), Arc::new(NoopAppBackend))
     }
 

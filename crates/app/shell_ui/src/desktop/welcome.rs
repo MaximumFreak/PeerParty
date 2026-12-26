@@ -356,11 +356,7 @@ fn paint_welcome_chrome(ui: &egui::Ui, shell: egui::layers::ShapeIdx, r: egui::R
         r.width() * 0.6,
         ACCENT.gamma_multiply(0.12),
     );
-    let top_hi = egui::Rect::from_min_size(
-        r.min + vec2(18.0, 1.0),
-        vec2((r.width() - 36.0).max(0.0), 1.0),
-    );
-    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(28));
+    fx::paint_top_hairline(p, r, 18.0, 28);
 }
 
 impl App {
@@ -488,9 +484,7 @@ impl App {
                                             ui.multiply_opacity(step_ease);
                                         }
                                         match w.step {
-                                            WelcomeStep::Hello => {
-                                                self.welcome_hello(ui, &mut w, &mut request_close)
-                                            }
+                                            WelcomeStep::Hello => self.welcome_hello(ui, &mut w),
                                             WelcomeStep::Who => self.welcome_who(ui, &mut w),
                                             WelcomeStep::Done => self.welcome_done(ui, &mut w),
                                         }

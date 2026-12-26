@@ -36,9 +36,9 @@ pub const APPLIANCE_TARGET_WANTS: &[&str] = &[
     "plasma-core.target.wants",
     "plasma-workspace-wayland.target.wants",
 ];
-/// Steam Desktop autostart systemd unit suppressed ONLY for standalone / non-Steam games
-/// so Steam never hijacks `28de:1205` into Desktop Config (Steam-store games keep Steam
-/// running so store DRM/DLC/entitlement checks stay with Steam).
+/// Steam Desktop autostart systemd unit always suppressed in `APPLIANCE_SUPPRESSED_UNITS`
+/// so KDE autostart never opens a visible Steam window in the background; when a game
+/// requires Steam, PeerParty starts `steam -silent -nochatui -nofriendsui` directly instead.
 pub const STEAM_AUTOSTART_UNIT: &str = "app-steam@autostart.service";
 /// Short-lived one-shot payload consumed by `main.rs` when Steam launches PeerParty's
 /// Non-Steam shortcut (`steam://rungameid/<id>`) with no CLI arguments.
@@ -189,14 +189,6 @@ pub fn game_requires_steam_client(
             && (w[1].eq_ignore_ascii_case("steam=official")
                 || w[1].eq_ignore_ascii_case("network=official"))
     })
-}
-
-/// Extra systemd user units suppressed in tmpfs for this handoff tier.
-/// `STEAM_AUTOSTART_UNIT` is always suppressed in `APPLIANCE_SUPPRESSED_UNITS` so KDE
-/// autostart never opens a visible Steam window in the background; when a game requires
-/// Steam, PeerParty starts `steam -silent -nochatui -nofriendsui` directly instead.
-pub fn extra_suppressed_units(_requires_steam_client: bool) -> &'static [&'static str] {
-    &[]
 }
 
 /// Atomically writes a short-lived `HandoffExec` payload for Steam `rungameid` handoff.

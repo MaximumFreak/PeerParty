@@ -235,13 +235,6 @@ pub struct UpdateRelease {
     pub installable: bool,
 }
 
-impl UpdateRelease {
-    /// Returns `true` if this release supports in-place installation.
-    pub fn installable(&self) -> bool {
-        self.installable
-    }
-}
-
 /// Current state of the auto-updater workflow.
 #[derive(Clone, Debug)]
 pub enum UpdateStatus {

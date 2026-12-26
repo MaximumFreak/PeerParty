@@ -247,14 +247,8 @@ pub struct ShellPerfView {
 pub struct ShellCompanionView {
     /// Whether the Companion Screen streaming server is currently running.
     pub active: bool,
-    /// Bound TCP port (both HTTP/WS and TLS 1.3 HTTPS/WSS multiplex on this port).
-    pub port: u16,
     /// Primary pairing URL currently encoded in the QR code.
     pub qr_url: String,
-    /// Plain HTTP pairing URL.
-    pub http_url: String,
-    /// Encrypted HTTPS pairing URL (unlocks WebGPU + WebCodecs + Gamepad API).
-    pub https_url: String,
     /// Whether the QR code currently encodes the HTTPS URL.
     pub prefer_https: bool,
     /// Short 6-character manual pairing PIN.
@@ -279,14 +273,8 @@ pub struct ShellCompanionView {
     pub renderer: String,
     /// Smoothed network RTT in milliseconds.
     pub rtt_ms: f32,
-    /// Smoothed host encode time in milliseconds.
-    pub encode_ms: f32,
-    /// Smoothed client decode time in milliseconds.
-    pub decode_ms: f32,
     /// Achieved streaming frames per second.
     pub fps: f32,
-    /// Current ABR target bitrate in kbps.
-    pub bitrate_kbps: u32,
     /// Measured wire throughput in kbps.
     pub wire_kbps: u32,
     /// Whether a physical or virtual gamepad is currently active on the companion device.

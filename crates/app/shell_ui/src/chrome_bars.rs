@@ -568,12 +568,12 @@ impl ShellUi {
                     .corner_radius(CornerRadius::same(14))
                     .inner_margin(inner_margin)
                     .show(ui, |ui| {
-                        let top_hi = Rect::from_min_size(
-                            panel_rect.min + vec2(14.0, 1.0),
-                            vec2((panel_rect.width() - 28.0).max(0.0), 1.0),
+                        peerparty_ui_kit::fx::paint_top_hairline(
+                            ui.painter(),
+                            panel_rect,
+                            14.0,
+                            26,
                         );
-                        ui.painter()
-                            .rect_filled(top_hi, 0.5, Color32::from_white_alpha(26));
                         out = Some(body(self, ui));
                     });
             });

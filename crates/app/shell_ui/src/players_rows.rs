@@ -102,14 +102,11 @@ impl ShellUi {
                 }
             });
         let rr = row_out.response.rect;
-        let top_hi = Rect::from_min_size(
-            rr.min + vec2(8.0, 1.0),
-            vec2((rr.width() - 16.0).max(0.0), 1.0),
-        );
-        ui.painter().rect_filled(
-            top_hi,
-            0.5,
-            Color32::from_white_alpha(if pl.zoomed { 26 } else { 14 }),
+        peerparty_ui_kit::fx::paint_top_hairline(
+            ui.painter(),
+            rr,
+            8.0,
+            if pl.zoomed { 26 } else { 14 },
         );
         ui.add_space(4.0);
     }
@@ -701,12 +698,7 @@ impl ShellUi {
                 }
             });
         let rr = row_out.response.rect;
-        let top_hi = Rect::from_min_size(
-            rr.min + vec2(8.0, 1.0),
-            vec2((rr.width() - 16.0).max(0.0), 1.0),
-        );
-        ui.painter()
-            .rect_filled(top_hi, 0.5, Color32::from_white_alpha(14));
+        peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), rr, 8.0, 14);
         ui.add_space(4.0);
     }
 }
@@ -742,12 +734,7 @@ pub(super) fn draw_warn_card(
             }
         });
     let r = out.response.rect;
-    let top_hi = Rect::from_min_size(
-        r.min + vec2(R_MD as f32, 1.0),
-        vec2((r.width() - 2.0 * R_MD as f32).max(0.0), 1.0),
-    );
-    ui.painter()
-        .rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+    peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), r, R_MD as f32, 20);
 }
 
 fn ping_of(
@@ -871,15 +858,7 @@ pub(super) fn ip_copy_pill(
         p.rect_filled(cap_rect, cap_rad, cap_fill);
 
         // Specular top hairline + crisp vertical divider between IP and Copy cap.
-        let top_hi = Rect::from_min_size(
-            rect.min + vec2(4.0, 1.0),
-            vec2((rect.width() - 8.0).max(0.0), 1.0),
-        );
-        p.rect_filled(
-            top_hi,
-            0.5,
-            Color32::from_white_alpha((12.0 + 10.0 * hot) as u8),
-        );
+        peerparty_ui_kit::fx::paint_top_hairline(p, rect, 4.0, (12.0 + 10.0 * hot) as u8);
         let div_col = theme::mix(theme::line(), theme::line_strong(), hot);
         p.line_segment(
             [

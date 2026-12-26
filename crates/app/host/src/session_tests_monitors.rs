@@ -273,15 +273,31 @@ fn overlay_owns_mask_tracks_independent_monitors_and_hw_cursor() {
     host.overlay.panes[1].visible = true;
 
     // Software cursor mode (Linux / fallback): both Monitor 0 (ShellUi) and Monitor 1 (Pane 1) hide native cursor.
-    assert_eq!(host.overlay_owns_mask(true, false), 0b11);
+    assert_eq!(
+        host.overlay
+            .overlay_owns_mask(&host.shell, host.compositor.as_ref(), true, false),
+        0b11
+    );
     // Hardware shell cursor active with visible pointer: Monitor 0 uses OS cursor, Monitor 1 still hides it.
     host.shell.ui.set_hardware_cursor(true, (0, 0));
     assert!(host.shell.ui.pointer_visible());
-    assert_eq!(host.overlay_owns_mask(true, true), 0b10);
+    assert_eq!(
+        host.overlay
+            .overlay_owns_mask(&host.shell, host.compositor.as_ref(), true, true),
+        0b10
+    );
     // Unfocused or under Game Bar: native cursor is never hidden.
-    assert_eq!(host.overlay_owns_mask(false, false), 0);
+    assert_eq!(
+        host.overlay
+            .overlay_owns_mask(&host.shell, host.compositor.as_ref(), false, false),
+        0
+    );
     host.overlay.under_gamebar = true;
-    assert_eq!(host.overlay_owns_mask(true, false), 0);
+    assert_eq!(
+        host.overlay
+            .overlay_owns_mask(&host.shell, host.compositor.as_ref(), true, false),
+        0
+    );
     host.overlay.under_gamebar = false;
 
     // Standalone Layout Studio on Monitor 1 hides native cursor on Monitor 1 only.
@@ -290,7 +306,11 @@ fn overlay_owns_mask_tracks_independent_monitors_and_hw_cursor() {
     host.overlay.panes[1].visible = false;
     host.shell.studio.active = true;
     host.shell.studio.active_monitor = 1;
-    assert_eq!(host.overlay_owns_mask(true, false), 0b10);
+    assert_eq!(
+        host.overlay
+            .overlay_owns_mask(&host.shell, host.compositor.as_ref(), true, false),
+        0b10
+    );
 }
 
 /// Moving a pane with an open Compact Overlay across monitors clears the old monitor's
@@ -529,15 +549,25 @@ fn unix_shell_dpi_scale_clamps_global_dpi_on_small_docked_display() {
         dpi: 288,
     };
 
-    assert!((SessionHost::unix_shell_dpi_scale(tv_4k, false, None) - 2.0).abs() < 1e-4);
-    assert!((SessionHost::unix_shell_dpi_scale(deck_docked, false, None) - 1.25).abs() < 1e-4);
-    // Couch / SteamOS Game Mode matches `couch_target_ppp` 1:1 and ignores inflated EDID DPI.
-    assert!((SessionHost::unix_shell_dpi_scale(deck_handheld, true, None) - 1.0).abs() < 1e-4);
-    assert!((SessionHost::unix_shell_dpi_scale(deck_docked, true, None) - 1.0).abs() < 1e-4);
-    assert!((SessionHost::unix_shell_dpi_scale(tv_1080_bogus_dpi, true, None) - 1.2).abs() < 1e-4);
-    assert!((SessionHost::unix_shell_dpi_scale(tv_4k, true, None) - 2.0).abs() < 1e-4);
+    assert!((SessionHost::unix_shell_dpi_scale_ex(tv_4k, false, false, None) - 2.0).abs() < 1e-4);
     assert!(
-        (SessionHost::unix_shell_dpi_scale(deck_docked, false, Some("1.5")) - 1.5).abs() < 1e-4
+        (SessionHost::unix_shell_dpi_scale_ex(deck_docked, false, false, None) - 1.25).abs() < 1e-4
+    );
+    // Couch / SteamOS Game Mode matches `couch_target_ppp` 1:1 and ignores inflated EDID DPI.
+    assert!(
+        (SessionHost::unix_shell_dpi_scale_ex(deck_handheld, false, true, None) - 1.0).abs() < 1e-4
+    );
+    assert!(
+        (SessionHost::unix_shell_dpi_scale_ex(deck_docked, false, true, None) - 1.0).abs() < 1e-4
+    );
+    assert!(
+        (SessionHost::unix_shell_dpi_scale_ex(tv_1080_bogus_dpi, false, true, None) - 1.2).abs()
+            < 1e-4
+    );
+    assert!((SessionHost::unix_shell_dpi_scale_ex(tv_4k, false, true, None) - 2.0).abs() < 1e-4);
+    assert!(
+        (SessionHost::unix_shell_dpi_scale_ex(deck_docked, false, false, Some("1.5")) - 1.5).abs()
+            < 1e-4
     );
 
     // Verified per-output fractional DPI (Wayland wp_fractional_scale_v1 / zxdg_output_v1 /

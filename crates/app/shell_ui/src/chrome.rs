@@ -458,14 +458,11 @@ impl ShellUi {
             };
             mon_painter.rect_filled(mr, 6.0, fill);
             if active_m || hot > 0.05 {
-                let top_hi = Rect::from_min_size(
-                    mr.min + vec2(6.0, 1.0),
-                    vec2((mr.width() - 12.0).max(0.0), 1.0),
-                );
-                mon_painter.rect_filled(
-                    top_hi,
-                    0.5,
-                    Color32::from_white_alpha(if active_m { 44 } else { (24.0 * hot) as u8 }),
+                peerparty_ui_kit::fx::paint_top_hairline(
+                    &mon_painter,
+                    mr,
+                    6.0,
+                    if active_m { 44 } else { (24.0 * hot) as u8 },
                 );
             }
             mon_painter.rect_stroke(
@@ -619,11 +616,7 @@ impl ShellUi {
             );
             peerparty_ui_kit::fx::shadow(bg_painter, pr, 10.0, 18, 6, (110.0 * a) as u8);
             bg_painter.rect_filled(pr, 10.0, pill_bg);
-            let top_hi = Rect::from_min_size(
-                pr.min + vec2(10.0, 1.0),
-                vec2((pr.width() - 20.0).max(0.0), 1.0),
-            );
-            bg_painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha((28.0 * a) as u8));
+            peerparty_ui_kit::fx::paint_top_hairline(bg_painter, pr, 10.0, (28.0 * a) as u8);
             let stroke_col = if stage_focused { ACCENT_HI } else { ACCENT };
             bg_painter.rect_stroke(
                 pr,
@@ -751,11 +744,7 @@ pub fn paint_stage_status_pill(
     );
     peerparty_ui_kit::fx::shadow(painter, pr, 10.0, 18, 6, (110.0 * ease) as u8);
     painter.rect_filled(pr, 10.0, pill_bg);
-    let top_hi = Rect::from_min_size(
-        pr.min + vec2(10.0, 1.0),
-        vec2((pr.width() - 20.0).max(0.0), 1.0),
-    );
-    painter.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * ease) as u8));
+    peerparty_ui_kit::fx::paint_top_hairline(painter, pr, 10.0, (26.0 * ease) as u8);
     painter.rect_stroke(
         pr,
         10.0,

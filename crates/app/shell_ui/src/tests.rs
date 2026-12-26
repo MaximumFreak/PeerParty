@@ -48,7 +48,7 @@ fn stage_rect_lerps_cleanly_between_fullscreen_and_framed_modes() {
 #[test]
 fn shell_ui_renders_all_six_unified_tabs_and_animates_open_close() {
     let _input_guard = input::TEST_LOCK.lock();
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
     shell.open(
         ShellTab::Performance,
@@ -130,7 +130,7 @@ fn shell_ui_renders_all_six_unified_tabs_and_animates_open_close() {
 fn players_tab_renders_live_session_overlay_features_and_room_settings() {
     let _input_guard = input::TEST_LOCK.lock();
     peerparty_rt::i18n::set("en");
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let slots = vec![
         PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(
             0.0, 0.0, 0.5, 1.0,
@@ -264,7 +264,7 @@ fn players_tab_renders_live_session_overlay_features_and_room_settings() {
 fn players_tab_command_centre_deduplicates_local_peers_and_tracks_multi_copy_alerts() {
     let _input_guard = input::TEST_LOCK.lock();
     peerparty_rt::i18n::set("en");
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let slots = vec![
         PaneSlot::new(peerparty_protocol::session::NormRect::from_f32(
             0.0, 0.0, 0.5, 1.0,
@@ -388,7 +388,7 @@ fn players_tab_command_centre_deduplicates_local_peers_and_tracks_multi_copy_ale
 #[test]
 fn launch_mode_starts_framed_on_players_tab_and_cancels_auto_zoom_on_tab_switch() {
     let _input_guard = input::TEST_LOCK.lock();
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
     shell.open_launching(ShellOpenArgs {
         slots,
@@ -459,7 +459,7 @@ fn launch_mode_starts_framed_on_players_tab_and_cancels_auto_zoom_on_tab_switch(
 #[test]
 fn unfocused_shell_ignores_input_and_syncs_cursor_on_return() {
     let _input_guard = input::TEST_LOCK.lock();
-    let mut shell = ShellUi::new(true);
+    let mut shell = ShellUi::new();
     let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
     shell.open_launching(ShellOpenArgs {
         slots,

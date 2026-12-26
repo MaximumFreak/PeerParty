@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, CornerRadius, Rect, RichText, Sense, Stroke, vec2};
+use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, vec2};
 
 use super::chrome::take_panel_focus;
 use super::players_rows::{draw_warn_card, peer_detail};
@@ -579,12 +579,7 @@ impl ShellUi {
                 );
             });
         let rr = row_out.response.rect;
-        let top_hi = Rect::from_min_size(
-            rr.min + vec2(8.0, 1.0),
-            vec2((rr.width() - 16.0).max(0.0), 1.0),
-        );
-        ui.painter()
-            .rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+        peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), rr, 8.0, 20);
         if let Some(code) = copy_code {
             ui.ctx().copy_text(code.clone());
             self.show_toast(t!("shell.room_copied", code = code), GOOD);
@@ -694,12 +689,7 @@ impl ShellUi {
                 );
             });
         let rr = row_out.response.rect;
-        let top_hi = Rect::from_min_size(
-            rr.min + vec2(8.0, 1.0),
-            vec2((rr.width() - 16.0).max(0.0), 1.0),
-        );
-        ui.painter()
-            .rect_filled(top_hi, 0.5, Color32::from_white_alpha(20));
+        peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), rr, 8.0, 20);
         ui.add_space(4.0);
     }
 

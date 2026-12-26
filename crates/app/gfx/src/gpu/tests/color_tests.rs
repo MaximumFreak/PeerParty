@@ -423,15 +423,13 @@ fn typed_srgb_shared_textures_render_without_double_decode() {
 /// relative to plain bilinear (CAS OFF) while staying strictly bounded in [min, max].
 #[test]
 fn cas_upscaling_sharpens_edges_and_can_be_disabled() {
-    use peerparty_protocol::frame_ring::{pixels_size, slot_bytes};
+    use peerparty_protocol::frame_ring::pixels_size;
     use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_POPUP};
     let dir = std::env::temp_dir().join(format!("peerparty-gpu-cas-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (sw, sh) = (8u32, 8u32);
     let stride = sw * 4;
     let mut bytes = vec![0u8; pixels_size(stride, sh).unwrap()];
-    let s0 = slot_bytes(stride, sh).unwrap();
-    let _ = s0;
     // Left half dark grey (40), right half light grey (215): bilinear blends across the
     // middle columns when scaled 4x to 32x32, while CAS steepens that edge cleanly.
     for y in 0..sh {

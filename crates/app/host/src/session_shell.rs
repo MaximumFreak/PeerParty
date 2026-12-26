@@ -131,12 +131,6 @@ impl ShellState {
         ((mon.dpi.max(96) as f32) / 96.0).min(max_for_height)
     }
 
-    /// Global-DPI fallback wrapper retained for unit tests and legacy callers.
-    #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
-    pub(super) fn unix_dpi_scale(mon: MonitorBounds, couch: bool, env_scale: Option<&str>) -> f32 {
-        Self::unix_dpi_scale_ex(mon, false, couch, env_scale)
-    }
-
     /// Computes monitor DPI scale for `mon_idx` matching `shell_win.rs` (`dpi / 96.0`) so
     /// launching, retargeting across monitors, and closing a session have zero UI scale jump.
     pub(super) fn dpi_scale(

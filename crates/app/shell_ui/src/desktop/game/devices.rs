@@ -372,15 +372,7 @@ impl App {
             let hot = theme::anim(ui.ctx(), id.with("hot"), hot_bool);
             let p = ui.painter();
             p.rect_filled(rect, 9.0, theme::mix(theme::FIELD, theme::CARD_HI, hot));
-            let top_hi = Rect::from_min_size(
-                rect.min + vec2(9.0, 1.0),
-                vec2((rect.width() - 18.0).max(0.0), 1.0),
-            );
-            p.rect_filled(
-                top_hi,
-                0.5,
-                Color32::from_white_alpha((10.0 + 12.0 * hot) as u8),
-            );
+            peerparty_ui_kit::fx::paint_top_hairline(p, rect, 9.0, (10.0 + 12.0 * hot) as u8);
             let border = if info.is_offline {
                 theme::WARN.gamma_multiply(0.45 + 0.25 * hot)
             } else {
@@ -490,15 +482,7 @@ impl App {
             );
             let dp = ui.painter();
             dp.rect_filled(dr, 9.0, theme::mix(theme::FIELD, theme::CARD_HI, dhot));
-            let top_hi = Rect::from_min_size(
-                dr.min + vec2(9.0, 1.0),
-                vec2((dr.width() - 18.0).max(0.0), 1.0),
-            );
-            dp.rect_filled(
-                top_hi,
-                0.5,
-                Color32::from_white_alpha((10.0 + 12.0 * dhot) as u8),
-            );
+            peerparty_ui_kit::fx::paint_top_hairline(dp, dr, 9.0, (10.0 + 12.0 * dhot) as u8);
             dp.rect_stroke(
                 dr,
                 9.0,
@@ -853,11 +837,7 @@ fn device_menu_row(
             7.0,
             ACCENT.gamma_multiply((0.18 + 0.08 * hot + 0.06 * press) * sel),
         );
-        let top_hi = Rect::from_min_size(
-            rect.min + vec2(7.0, 1.0),
-            vec2((rect.width() - 14.0).max(0.0), 1.0),
-        );
-        p.rect_filled(top_hi, 0.5, Color32::from_white_alpha((26.0 * sel) as u8));
+        peerparty_ui_kit::fx::paint_top_hairline(p, rect, 7.0, (26.0 * sel) as u8);
         p.rect_stroke(
             rect,
             7.0,

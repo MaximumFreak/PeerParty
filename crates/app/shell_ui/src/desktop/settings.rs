@@ -410,12 +410,7 @@ impl App {
                         );
                     });
                 let rr = row_out.response.rect;
-                let top_hi = egui::Rect::from_min_size(
-                    rr.min + egui::vec2(8.0, 1.0),
-                    egui::vec2((rr.width() - 16.0).max(0.0), 1.0),
-                );
-                ui.painter()
-                    .rect_filled(top_hi, 0.5, egui::Color32::from_white_alpha(14));
+                peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), rr, 8.0, 14);
                 ui.add_space(4.0);
             }
             if self.settings.folders.is_empty() {

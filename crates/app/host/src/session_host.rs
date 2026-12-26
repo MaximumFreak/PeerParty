@@ -255,15 +255,6 @@ impl SessionHost {
         ShellState::unix_dpi_scale_ex(mon, per_output_dpi, couch, env_scale)
     }
 
-    #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
-    pub(crate) fn unix_shell_dpi_scale(
-        mon: MonitorBounds,
-        couch: bool,
-        env_scale: Option<&str>,
-    ) -> f32 {
-        ShellState::unix_dpi_scale(mon, couch, env_scale)
-    }
-
     pub(crate) fn refresh_hints(&mut self) {
         self.overlay
             .refresh_hints(&self.prefs, *self.focus, self.compositor.is_some());

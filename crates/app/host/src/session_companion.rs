@@ -470,10 +470,7 @@ impl CompanionHostState {
         let st = srv.status();
         ShellCompanionView {
             active: st.active,
-            port: st.port,
             qr_url: st.qr_url().to_string(),
-            http_url: st.http_url,
-            https_url: st.https_url,
             prefer_https: st.prefer_https,
             pin: st.pin,
             preset: st.preset.as_str().to_string(),
@@ -486,10 +483,7 @@ impl CompanionHostState {
             encoder: st.encoder_name,
             renderer: st.client_renderer,
             rtt_ms: st.telemetry.rtt_ms,
-            encode_ms: st.telemetry.encode_ms,
-            decode_ms: st.telemetry.decode_ms,
             fps: st.telemetry.fps,
-            bitrate_kbps: st.telemetry.bitrate_kbps,
             wire_kbps: st.telemetry.wire_kbps,
             has_remote_gamepad: st.has_remote_gamepad,
             monitor_index: compositor.and_then(CompositorWindow::companion_monitor),

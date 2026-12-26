@@ -268,15 +268,7 @@ impl App {
             p.rect_filled(rect, 10.0, theme::mix(base, theme::CARD, 0.35 * press));
         }
         if hot > 0.01 || sel > 0.01 {
-            let top_hi = Rect::from_min_size(
-                rect.min + vec2(10.0, 1.0),
-                vec2((rect.width() - 20.0).max(0.0), 1.0),
-            );
-            p.rect_filled(
-                top_hi,
-                0.5,
-                Color32::from_white_alpha((24.0 * hot.max(sel)) as u8),
-            );
+            fx::paint_top_hairline(p, rect, 10.0, (24.0 * hot.max(sel)) as u8);
         }
         if let Some(at) = hover_in(ui, rect).filter(|_| self.modals.welcome.is_none()) {
             fx::spotlight(

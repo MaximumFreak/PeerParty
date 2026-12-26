@@ -16,6 +16,88 @@ pub(super) struct InputShellActionOutcome {
     pub toast_other_monitors: Option<(&'static str, &'static str)>,
 }
 
+/// Flattened per-port seat metadata derived from per-instance input profiles.
+pub(super) struct FlattenedSeats {
+    pub(super) seat_map: Vec<Vec<usize>>,
+    pub(super) pins: Vec<Option<pad::DevicePin>>,
+    pub(super) explicit: Vec<bool>,
+    pub(super) open: Vec<pad::Open>,
+}
+
+/// Flattens per-instance input profiles into sequential seat indices, pins, explicit
+/// flags, and initial open states. When every instance has <= 1 pad port, flat seat
+/// index equals instance index (matching classic 1-pad seating and tests).
+pub(super) fn flatten_instance_inputs(profiles: &[InstanceInputs]) -> FlattenedSeats {
+    let any_multi = profiles.iter().any(|p| p.pads.len() > 1);
+    let mut seat_map: Vec<Vec<usize>> = Vec::with_capacity(profiles.len());
+    let mut pins: Vec<Option<pad::DevicePin>> = Vec::new();
+    let mut explicit: Vec<bool> = Vec::new();
+    let mut open: Vec<pad::Open> = Vec::new();
+    let push_binding = |binding: PadPortBinding,
+                        is_watch: bool,
+                        pins: &mut Vec<Option<pad::DevicePin>>,
+                        explicit: &mut Vec<bool>,
+                        open: &mut Vec<pad::Open>| {
+        match binding {
+            PadPortBinding::Auto => {
+                pins.push(None);
+                explicit.push(false);
+            }
+            PadPortBinding::AnyPad => {
+                pins.push(None);
+                explicit.push(true);
+            }
+            PadPortBinding::Pinned(pin) => {
+                pins.push(Some(pin));
+                explicit.push(true);
+            }
+        }
+        open.push(if is_watch {
+            pad::Open::No
+        } else {
+            pad::Open::Yes
+        });
+    };
+    if !any_multi {
+        for prof in profiles {
+            let is_watch = prof.mode == InstanceInputMode::WatchOnly;
+            let idx = pins.len();
+            match prof.pads.first().copied() {
+                Some(binding) => {
+                    seat_map.push(vec![idx]);
+                    push_binding(binding, is_watch, &mut pins, &mut explicit, &mut open);
+                }
+                None => {
+                    seat_map.push(Vec::new());
+                    pins.push(None);
+                    explicit.push(false);
+                    open.push(pad::Open::No);
+                }
+            }
+        }
+    } else {
+        for prof in profiles {
+            let is_watch = prof.mode == InstanceInputMode::WatchOnly;
+            let mut ports = Vec::with_capacity(prof.pads.len());
+            for &binding in prof
+                .pads
+                .iter()
+                .take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE)
+            {
+                ports.push(pins.len());
+                push_binding(binding, is_watch, &mut pins, &mut explicit, &mut open);
+            }
+            seat_map.push(ports);
+        }
+    }
+    FlattenedSeats {
+        seat_map,
+        pins,
+        explicit,
+        open,
+    }
+}
+
 impl InputController {
     pub(super) fn pane_pad(
         &self,
@@ -329,65 +411,13 @@ impl InputRoutingState {
         });
         let prev_seat_map = self.seat_map.clone();
         let profiles: Vec<InstanceInputs> = self.inputs.iter().map(SlotInput::to_profile).collect();
+        let FlattenedSeats {
+            seat_map,
+            pins,
+            explicit,
+            ..
+        } = flatten_instance_inputs(&profiles);
         self.profiles.set(profiles);
-        let any_multi = self.profiles.iter().any(|p| p.pads.len() > 1);
-        let mut seat_map: Vec<Vec<usize>> = Vec::with_capacity(total);
-        let mut pins: Vec<Option<pad::DevicePin>> = Vec::new();
-        let mut explicit: Vec<bool> = Vec::new();
-        if !any_multi {
-            for prof in self.profiles.iter() {
-                let idx = pins.len();
-                match prof.pads.first().copied() {
-                    Some(PadPortBinding::Auto) => {
-                        seat_map.push(vec![idx]);
-                        pins.push(None);
-                        explicit.push(false);
-                    }
-                    Some(PadPortBinding::AnyPad) => {
-                        seat_map.push(vec![idx]);
-                        pins.push(None);
-                        explicit.push(true);
-                    }
-                    Some(PadPortBinding::Pinned(pin)) => {
-                        seat_map.push(vec![idx]);
-                        pins.push(Some(pin));
-                        explicit.push(true);
-                    }
-                    None => {
-                        seat_map.push(Vec::new());
-                        pins.push(None);
-                        explicit.push(false);
-                    }
-                }
-            }
-        } else {
-            for prof in self.profiles.iter() {
-                let mut ports = Vec::with_capacity(prof.pads.len());
-                for binding in prof
-                    .pads
-                    .iter()
-                    .take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE)
-                {
-                    let flat = pins.len();
-                    ports.push(flat);
-                    match *binding {
-                        PadPortBinding::Auto => {
-                            pins.push(None);
-                            explicit.push(false);
-                        }
-                        PadPortBinding::AnyPad => {
-                            pins.push(None);
-                            explicit.push(true);
-                        }
-                        PadPortBinding::Pinned(pin) => {
-                            pins.push(Some(pin));
-                            explicit.push(true);
-                        }
-                    }
-                }
-                seat_map.push(ports);
-            }
-        }
         let new_len = pins.len();
         if !prev_seat_map.is_empty() && prev_seat_map != seat_map {
             let mut old_to_new: Vec<(usize, usize)> = Vec::new();

@@ -175,14 +175,6 @@ impl CompositorWindow {
         }
     }
 
-    /// Switches which monitor's live panes are previewed inside monitor 0's zoomed-out
-    /// Live Stage (`None` or `Some(0)` restores monitor 0's own panes; `Some(m)` with
-    /// `m > 0` mirrors monitor `m`'s live GPU/pixel panes onto monitor 0 for single-screen
-    /// multi-monitor editing).
-    pub fn set_stage_monitor(&mut self, preview_mon: Option<usize>, instances: &[InstanceConn]) {
-        self.set_stage_monitor_on(0, preview_mon, instances);
-    }
-
     /// Current DXGI `Present()` sequence number for monitor `m`.
     pub fn present_seq(&self, m: usize) -> u64 {
         self.outputs

@@ -40,98 +40,12 @@ impl PrewarmedInput {
     /// Scans connected controllers and prepares the initial seat layout for all slots.
     pub fn prepare(all_inputs: &[SlotInput]) -> PrewarmedInput {
         let profiles: Vec<InstanceInputs> = all_inputs.iter().map(SlotInput::to_profile).collect();
-        let any_multi = profiles.iter().any(|p| p.pads.len() > 1);
-        let mut seat_map: Vec<Vec<usize>> = Vec::with_capacity(profiles.len());
-        let mut pins: Vec<Option<pad::DevicePin>> = Vec::new();
-        let mut explicit: Vec<bool> = Vec::new();
-        let mut open: Vec<pad::Open> = Vec::new();
-        if !any_multi {
-            for prof in &profiles {
-                let idx = pins.len();
-                let is_watch = prof.mode == InstanceInputMode::WatchOnly;
-                match prof.pads.first().copied() {
-                    Some(PadPortBinding::Auto) => {
-                        seat_map.push(vec![idx]);
-                        pins.push(None);
-                        explicit.push(false);
-                        open.push(if is_watch {
-                            pad::Open::No
-                        } else {
-                            pad::Open::Yes
-                        });
-                    }
-                    Some(PadPortBinding::AnyPad) => {
-                        seat_map.push(vec![idx]);
-                        pins.push(None);
-                        explicit.push(true);
-                        open.push(if is_watch {
-                            pad::Open::No
-                        } else {
-                            pad::Open::Yes
-                        });
-                    }
-                    Some(PadPortBinding::Pinned(pin)) => {
-                        seat_map.push(vec![idx]);
-                        pins.push(Some(pin));
-                        explicit.push(true);
-                        open.push(if is_watch {
-                            pad::Open::No
-                        } else {
-                            pad::Open::Yes
-                        });
-                    }
-                    None => {
-                        seat_map.push(Vec::new());
-                        pins.push(None);
-                        explicit.push(false);
-                        open.push(pad::Open::No);
-                    }
-                }
-            }
-        } else {
-            for prof in &profiles {
-                let is_watch = prof.mode == InstanceInputMode::WatchOnly;
-                let mut ports = Vec::with_capacity(prof.pads.len());
-                for binding in prof
-                    .pads
-                    .iter()
-                    .take(peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE)
-                {
-                    let flat = pins.len();
-                    ports.push(flat);
-                    match *binding {
-                        PadPortBinding::Auto => {
-                            pins.push(None);
-                            explicit.push(false);
-                            open.push(if is_watch {
-                                pad::Open::No
-                            } else {
-                                pad::Open::Yes
-                            });
-                        }
-                        PadPortBinding::AnyPad => {
-                            pins.push(None);
-                            explicit.push(true);
-                            open.push(if is_watch {
-                                pad::Open::No
-                            } else {
-                                pad::Open::Yes
-                            });
-                        }
-                        PadPortBinding::Pinned(pin) => {
-                            pins.push(Some(pin));
-                            explicit.push(true);
-                            open.push(if is_watch {
-                                pad::Open::No
-                            } else {
-                                pad::Open::Yes
-                            });
-                        }
-                    }
-                }
-                seat_map.push(ports);
-            }
-        }
+        let crate::session_input::FlattenedSeats {
+            seat_map,
+            pins,
+            explicit,
+            open,
+        } = crate::session_input::flatten_instance_inputs(&profiles);
         let mut input = InputHub::new();
         {
             let pads = input.pads();

@@ -422,7 +422,7 @@ fn correlate_xinput_hid_keeps_identical_pads_tentative_and_swaps_cleanly() {
 
     let ig_xb1 = add_ig(0x045e, 0x0b12, Some(0), 0x1111);
     let ig_360 = add_ig(0x045e, 0x02a1, Some(0), 0x2222);
-    let ig_dup_a = add_ig(0x2dc8, 0x310a, Some(8), 0xaaaa);
+    add_ig(0x2dc8, 0x310a, Some(8), 0xaaaa);
     let ig_dup_b = add_ig(0x2dc8, 0x310a, Some(9), 0xbbbb);
 
     pads.connected = [true, true, true, true];
@@ -466,7 +466,6 @@ fn correlate_xinput_hid_keeps_identical_pads_tentative_and_swaps_cleanly() {
     assert!(pads.x_hid_locked[3]);
     pads.x_state[1].buttons = 0;
     ig_dup_b.lock().buttons = 0;
-    let _ = ig_dup_a;
 
     // Live input on both slot 0 (already locked to 0x1111) and slot 2 (0x2222) at once:
     // slot 2 skips slot 0's locked key and locks cleanly to 0x2222 without colliding.

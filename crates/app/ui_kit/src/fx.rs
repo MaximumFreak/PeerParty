@@ -466,6 +466,16 @@ pub fn electric_edge(p: &Painter, rect: Rect, r: f32, t: f32, seed: u64, color: 
     }
 }
 
+/// Paints a subtle 1 px specular hairline along the inside top edge of `rect`,
+/// inset horizontally by `inset_x` on both sides.
+pub fn paint_top_hairline(p: &Painter, rect: Rect, inset_x: f32, alpha: u8) {
+    let top_hi = Rect::from_min_size(
+        rect.min + vec2(inset_x, 1.0),
+        vec2((rect.width() - inset_x * 2.0).max(0.0), 1.0),
+    );
+    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(alpha));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

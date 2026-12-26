@@ -1,7 +1,6 @@
 use eframe::egui::{self, Pos2, Rect, pos2, vec2};
 use peerparty_shell_ui::desktop::{couch_physical_size, couch_physical_width, icons};
 
-use super::store::Settings;
 use super::*;
 
 #[test]
@@ -134,14 +133,4 @@ fn handheld_zoom_and_steam_osk_rules() {
     assert!((sw - 1280.0).abs() < 0.01 && (sh - 800.0).abs() < 0.01);
     assert!(couch_physical_width(200.0, 1.0).is_none());
     assert!(couch_physical_width(f32::NAN, 1.0).is_none());
-}
-
-#[test]
-fn backend_provides_version_and_idle_shell_constructs() {
-    let b = backend();
-    assert!(!b.version_tag().is_empty());
-    assert!(!b.current_version().is_empty());
-    let mut shell =
-        IdleShellUi::new_desktop_with_scan(egui::Context::default(), Settings::default(), false, b);
-    shell.desktop_mut().say_public("ready", true);
 }
