@@ -6,7 +6,7 @@ impl State {
     /// PartyStartProcessingStateChanges (an earlier array stays valid when a later call
     /// of the same kind returns a different one). One with the same items is reused, so
     /// a game polling between batches doesn't pile up copies.
-    pub(super) fn list(&mut self, _kind: &'static str, items: Vec<usize>) -> (u32, usize) {
+    pub(super) fn list(&mut self, items: Vec<usize>) -> (u32, usize) {
         let n = items.len() as u32;
         if items.is_empty() {
             return (0, 0);

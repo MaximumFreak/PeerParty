@@ -302,7 +302,7 @@ fn unsequenced_groups_wrap() {
 
 #[test]
 fn silent_client_times_out_and_disconnect_is_seen() {
-    let (mut client, mut server) = pair();
+    let (_client, mut server) = pair();
     let mut t = 10;
     while server.state == State::Connected && t < 60_000 {
         server.flush(t);
@@ -317,7 +317,6 @@ fn silent_client_times_out_and_disconnect_is_seen() {
         client2.handle(&h, cmds, 6);
     }
     assert_eq!(client2.state, State::Disconnected);
-    let _ = &mut client;
 }
 
 #[test]

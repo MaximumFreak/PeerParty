@@ -157,10 +157,10 @@ fn the_oldest_batch_goes_past_max_batches() {
 #[test]
 fn lists_stay_valid_until_the_next_batch() {
     let mut s = State::default();
-    assert_eq!(s.list("a", Vec::new()), (0, 0));
-    let (n1, p1) = s.list("a", vec![1, 2]);
-    let (n2, p2) = s.list("a", vec![3]);
-    let (_, p3) = s.list("b", vec![1, 2]);
+    assert_eq!(s.list(Vec::new()), (0, 0));
+    let (n1, p1) = s.list(vec![1, 2]);
+    let (n2, p2) = s.list(vec![3]);
+    let (_, p3) = s.list(vec![1, 2]);
     assert_ne!(p1, p2);
     // The same items again reuse the array.
     assert_eq!(p3, p1);

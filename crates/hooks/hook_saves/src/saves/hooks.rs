@@ -25,6 +25,7 @@ use super::vfs::Intent;
 
 #[cfg(test)]
 use extra::rename_target;
+pub(crate) use path::encode_ansi;
 pub use path::open_intent;
 #[cfg(test)]
 use path::{

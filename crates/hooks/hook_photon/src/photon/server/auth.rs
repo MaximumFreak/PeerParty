@@ -134,9 +134,9 @@ impl Server {
                             // Answer in the clear, then switch the key on.
                             if let Ok(b) = p.encode(&Msg::InternalResponse(r), None) {
                                 c.enet.send(0, &b, true, false);
+                                c.aes = Some(Aes256::new(&key));
+                                self.log(&format!("photon: encryption established with {addr}"));
                             }
-                            c.aes = Some(Aes256::new(&key));
-                            self.log(&format!("photon: encryption established with {addr}"));
                             return;
                         }
                     }
@@ -453,37 +453,27 @@ impl Server {
                 t
             }
         };
-        let Some(p) = self.tokens.get_mut(&token) else {
+        let Some(p) = self.tokens.get(&token) else {
             return;
         };
-        p.refs += 1;
         let (app, user_id, encryption, invite) = (
             p.app.clone(),
             p.user_id.clone(),
             p.encryption,
             p.invite.clone(),
         );
-        let Some(c) = self.conns.get_mut(&id) else {
-            return;
-        };
-        c.token = Some(token.clone());
-        c.user_id = user_id.clone();
-        c.app = Some(app.clone());
-        if role != Role::Name
-            && let Some(Encryption::Payload(s)) = encryption
-        {
-            // AuthOnce: payload encryption with the secret the name server handed
-            // out (Photon Cloud behaviour; Luxon leaves this out).
-            c.aes = Some(Aes256::new(&s));
-        }
         let mut params = vec![];
+        let mut game_key = None;
         match role {
             Role::Name => {
+                let Some(c) = self.conns.get(&id) else {
+                    return;
+                };
                 let expected = param(&req.params, key::EXPECTED_PROTOCOL).and_then(Value::as_u8);
-                let master = self.address_for(&self.conns[&id], Role::Master, expected);
+                let master = self.address_for(c, Role::Master, expected);
                 params.push((key::USER_ID, Value::Str(user_id.clone())));
                 params.push((key::ADDRESS, Value::Str(master)));
-                params.push((key::TOKEN, Value::Str(token)));
+                params.push((key::TOKEN, Value::Str(token.clone())));
                 if let Some(enc) = encryption {
                     let data = match enc {
                         Encryption::Payload(s) => vec![
@@ -521,17 +511,13 @@ impl Server {
             }
             Role::Master => {
                 params.push((key::POSITION, Value::Int(0)));
-                params.push((key::TOKEN, Value::Str(token)));
+                params.push((key::TOKEN, Value::Str(token.clone())));
                 params.push((key::USER_ID, Value::Str(user_id.clone())));
             }
             Role::Game => {
                 params.push((key::POSITION, Value::Int(0)));
                 match invite.filter(|k| self.games.contains_key(k)) {
-                    Some(k) => {
-                        if let Some(c) = self.conns.get_mut(&id) {
-                            c.game = Some(k);
-                        }
-                    }
+                    Some(k) => game_key = Some(k),
                     None => {
                         self.log(&format!(
                             "photon: game server client {addr} isn't invited to a room"
@@ -562,6 +548,26 @@ impl Server {
                 encrypted,
                 now,
             );
+        }
+        let Some(p) = self.tokens.get_mut(&token) else {
+            return;
+        };
+        let Some(c) = self.conns.get_mut(&id) else {
+            return;
+        };
+        p.refs += 1;
+        c.token = Some(token);
+        c.user_id = user_id.clone();
+        c.app = Some(app.clone());
+        if let Some(k) = game_key {
+            c.game = Some(k);
+        }
+        if role != Role::Name
+            && let Some(Encryption::Payload(s)) = encryption
+        {
+            // AuthOnce: payload encryption with the secret the name server handed
+            // out (Photon Cloud behaviour; Luxon leaves this out).
+            c.aes = Some(Aes256::new(&s));
         }
         self.log(&format!(
             "photon: {} {addr} signed in as '{user_id}' (app '{}' version '{}'){}",

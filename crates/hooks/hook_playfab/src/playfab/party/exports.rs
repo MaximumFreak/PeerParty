@@ -239,7 +239,7 @@ pf_getter! {
     pub(super) party_get_local_users(_0: usize, count: *mut u32, out: *mut usize) -> u32 => {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let users: Vec<usize> = s.users.keys().copied().filter(|u| !s.forgotten(*u)).collect();
-        let (n, p) = s.list("users", users);
+        let (n, p) = s.list(users);
         // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
         unsafe { put(count, n); put(out, p); }
         OK
@@ -267,7 +267,7 @@ pf_getter! {
     pub(super) party_get_networks(_0: usize, count: *mut u32, out: *mut usize) -> u32 => {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
         let nets: Vec<usize> = s.networks.keys().copied().filter(|n| !s.forgotten(*n)).collect();
-        let (n, p) = s.list("networks", nets);
+        let (n, p) = s.list(nets);
         // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
         unsafe { put(count, n); put(out, p); }
         OK

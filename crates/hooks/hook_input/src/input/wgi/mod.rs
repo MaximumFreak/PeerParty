@@ -28,6 +28,3 @@ pub use hooks::install;
 pub(super) use hooks::{hook_factory, status};
 pub use state::hidden;
 pub(super) use state::{devices_changed, take_reads};
-
-#[cfg(test)]
-pub use hooks::hooked;

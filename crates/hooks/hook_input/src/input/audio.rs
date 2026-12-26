@@ -108,13 +108,6 @@ impl AudioState {
             cache: Mutex::new("input.audio.cache", None),
         }
     }
-
-    #[cfg(test)]
-    #[expect(dead_code, reason = "test-only reset helper")]
-    fn reset(&self) {
-        lock_state(&self.filtered, "input.audio.filtered").clear();
-        *lock_state(&self.cache, "input.audio.cache") = None;
-    }
 }
 
 static STATE: AudioState = AudioState::new();

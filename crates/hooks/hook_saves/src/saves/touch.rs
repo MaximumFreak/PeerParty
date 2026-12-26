@@ -206,7 +206,11 @@ fn seen(path: &str) {
     }
 }
 
-fn contains_ascii_ci_u16(hay: &[u16], needle_lower: &[u8]) -> bool {
+fn contains_ascii_ci<T: Copy>(
+    hay: &[T],
+    needle_lower: &[u8],
+    to_ascii_lower: impl Fn(T) -> Option<u8>,
+) -> bool {
     if needle_lower.is_empty() || !needle_lower.is_ascii() {
         return true;
     }
@@ -215,16 +219,14 @@ fn contains_ascii_ci_u16(hay: &[u16], needle_lower: &[u8]) -> bool {
         return false;
     }
     let first = needle_lower[0];
-    let first_upper = first.to_ascii_uppercase();
     for i in 0..=hay.len() - n {
-        let c = hay[i];
-        if c != first as u16 && c != first_upper as u16 {
+        if to_ascii_lower(hay[i]) != Some(first) {
             continue;
         }
         if hay[i + 1..i + n]
             .iter()
             .zip(&needle_lower[1..])
-            .all(|(&h, &b)| h <= 0x7f && (h as u8).to_ascii_lowercase() == b)
+            .all(|(&h, &b)| to_ascii_lower(h) == Some(b))
         {
             return true;
         }
@@ -232,30 +234,14 @@ fn contains_ascii_ci_u16(hay: &[u16], needle_lower: &[u8]) -> bool {
     false
 }
 
+fn contains_ascii_ci_u16(hay: &[u16], needle_lower: &[u8]) -> bool {
+    contains_ascii_ci(hay, needle_lower, |h| {
+        (h <= 0x7f).then(|| (h as u8).to_ascii_lowercase())
+    })
+}
+
 fn contains_ascii_ci_u8(hay: &[u8], needle_lower: &[u8]) -> bool {
-    if needle_lower.is_empty() || !needle_lower.is_ascii() {
-        return true;
-    }
-    let n = needle_lower.len();
-    if hay.len() < n {
-        return false;
-    }
-    let first = needle_lower[0];
-    let first_upper = first.to_ascii_uppercase();
-    for i in 0..=hay.len() - n {
-        let c = hay[i];
-        if c != first && c != first_upper {
-            continue;
-        }
-        if hay[i + 1..i + n]
-            .iter()
-            .zip(&needle_lower[1..])
-            .all(|(&h, &b)| h.to_ascii_lowercase() == b)
-        {
-            return true;
-        }
-    }
-    false
+    contains_ascii_ci(hay, needle_lower, |h| Some(h.to_ascii_lowercase()))
 }
 
 fn is_abs_win_u16(s: &[u16]) -> bool {

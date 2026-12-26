@@ -474,8 +474,9 @@ impl Plugin {
             }
         } else {
             p.wants_host_info = true;
-            if let Some(h) = self.topology.host() {
-                let hv = self.peers[&h].version;
+            if let Some(h) = self.topology.host()
+                && let Some(hv) = self.peers.get(&h).map(|p| p.version)
+            {
                 out.push((h, encode(&Message::new(hv, info))));
             }
             self.send_host_info(sender, out);

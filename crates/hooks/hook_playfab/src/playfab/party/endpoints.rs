@@ -355,7 +355,7 @@ crate::sys::ffi::ffi_fn! {
         };
         let mut eps: Vec<usize> = n.local_endpoint.filter(|_| n.held_endpoint.is_none()).into_iter().collect();
         eps.extend(n.remote.iter().copied());
-        let (c, p) = s.list("endpoints", eps);
+        let (c, p) = s.list(eps);
         // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
         unsafe {
             put(count, c);
@@ -427,7 +427,7 @@ crate::sys::ffi::ffi_fn! {
         };
         let user = n.user;
         let users: Vec<usize> = (user != 0 && !s.forgotten(user)).then_some(user).into_iter().collect();
-        let (c, p) = s.list("network users", users);
+        let (c, p) = s.list(users);
         // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
         unsafe {
             put(count, c);
@@ -447,7 +447,7 @@ crate::sys::ffi::ffi_fn! {
         };
         let mut devices = vec![s.local_device];
         devices.extend(n.devices.iter().map(|d| d.0));
-        let (c, p) = s.list("devices", devices);
+        let (c, p) = s.list(devices);
         // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
         unsafe {
             put(count, c);
@@ -466,7 +466,7 @@ crate::sys::ffi::ffi_fn! {
             return E_BAD_HANDLE;
         };
         let invites = n.invitations.clone();
-        let (c, p) = s.list("invitations", invites);
+        let (c, p) = s.list(invites);
         // SAFETY: Caller guarantees `count` and `out` are valid for writes if non-null.
         unsafe {
             put(count, c);
@@ -885,7 +885,6 @@ crate::sys::ffi::ffi_fn! {
         let Some(i) = s.invitations.get(&inv) else {
             return E_BAD_HANDLE;
         };
-        let _ = i.network;
         // SAFETY: Caller guarantees `out` is valid for writes if non-null.
         unsafe { put(out, &*i.config as *const InvitationConfig as usize) };
         OK

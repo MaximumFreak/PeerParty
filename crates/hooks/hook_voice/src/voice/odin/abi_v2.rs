@@ -71,10 +71,7 @@ fn free_v2_resources(cipher_ptr: usize, sockets: Vec<usize>, room_ptr: usize) {
     }
 }
 
-fn to_cstring(s: &str) -> CString {
-    let clean: String = s.chars().filter(|&c| c != '\0').collect();
-    CString::new(clean).unwrap_or_default()
-}
+use super::x64::to_cstring;
 
 fn dispatch_calls(calls: Vec<PendingV2Call>) {
     if calls.is_empty() {
