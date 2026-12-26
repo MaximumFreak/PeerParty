@@ -98,7 +98,12 @@
         "test_app",
         "linux_ci",
         "win_full_build",
-        "linux_full_build"
+        "linux_full_build",
+        "run_fmt",
+        "run_fmt_fuzz",
+        "run_deny",
+        "run_machete",
+        "run_tools_tests"
       ],
       "properties": {
         "run_all": { "type": "boolean" },
@@ -115,7 +120,12 @@
         "test_app": { "type": "boolean" },
         "linux_ci": { "type": "boolean" },
         "win_full_build": { "type": "boolean" },
-        "linux_full_build": { "type": "boolean" }
+        "linux_full_build": { "type": "boolean" },
+        "run_fmt": { "type": "boolean" },
+        "run_fmt_fuzz": { "type": "boolean" },
+        "run_deny": { "type": "boolean" },
+        "run_machete": { "type": "boolean" },
+        "run_tools_tests": { "type": "boolean" }
       },
       "additionalProperties": false
     },
