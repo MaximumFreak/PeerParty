@@ -3,8 +3,9 @@
 //! properties the game numbers for itself, which are kept as they came.
 //!
 //! This copy's are shared through PeerParty's presence, without the host's addresses: each
-//! reader puts the address it reaches that player at. A search gets every match of its kind:
-//! with so few players any is wanted, and PeerParty already chooses whom the game is shown to.
+//! reader puts the address it reaches that player at. A search gets every match of its kind that
+//! has what it asks about, whatever the value: with so few players any is wanted, and PeerParty
+//! already chooses whom the game is shown to.
 
 use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
@@ -288,6 +289,15 @@ fn read_urls(r: &mut DdlReader<'_>) -> Option<Vec<String>> {
     Some(urls)
 }
 
+impl Match {
+    /// Whether a search about these properties can mean this match. One that has none of them is
+    /// something else of the same kind, such as a party: a game that takes it for a match finds
+    /// no map in it, and crashes.
+    fn has_any(&self, asked: &BTreeMap<u32, u32>) -> bool {
+        asked.is_empty() || asked.keys().any(|k| self.properties.contains_key(k))
+    }
+}
+
 /// Other players' matches of a kind, never this copy's own.
 fn search(r: &mut DdlReader<'_>) -> Option<Vec<Match>> {
     let (kind, _query, asked) = (r.read_u32()?, r.read_u32()?, read_properties(r)?);
@@ -295,7 +305,7 @@ fn search(r: &mut DdlReader<'_>) -> Option<Vec<Match>> {
     let total = all.len();
     let found: Vec<Match> = all
         .into_iter()
-        .filter(|m| m.kind == kind)
+        .filter(|m| m.kind == kind && m.has_any(&asked))
         .take(MAX_FOUND)
         .collect();
     crate::log!(

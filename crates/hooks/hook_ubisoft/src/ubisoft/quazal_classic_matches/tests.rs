@@ -105,6 +105,19 @@ fn a_shared_match_hides_its_address_and_gets_the_readers() {
     }
 }
 
+/// A party beside the matches is not one of them.
+#[test]
+fn a_search_leaves_out_what_has_nothing_it_asks_about() {
+    let of = |properties: &[(u32, u32)]| Match {
+        properties: properties.iter().copied().collect(),
+        ..Match::default()
+    };
+    let (party, game) = (of(&[(3, 0), (113, 1)]), of(&[(3, 4), (109, 0), (110, 2)]));
+    let asked = BTreeMap::from([(109, 0), (110, 3)]);
+    assert!(game.has_any(&asked) && !party.has_any(&asked));
+    assert!(party.has_any(&BTreeMap::new()), "no condition");
+}
+
 /// A player in a party and in its match gives two, each ending in the players asked for: read
 /// without them, the second one is garbage and the game's network thread crashes.
 #[test]
