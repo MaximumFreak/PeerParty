@@ -39,6 +39,7 @@ enum ClientSink {
 
 struct RsClient {
     room_uid: u64,
+    is_simulator: bool,
     send_freq: u8,
     next_out_seq: u16,
     last_in_seq: u16,
@@ -96,8 +97,30 @@ impl RsClient {
 #[derive(Default)]
 struct RsState {
     clients: HashMap<u32, RsClient>,
+    room_hosts: HashMap<u64, u32>,
     udp_by_addr: HashMap<SocketAddr, u32>,
     udp_socket: Option<UdpSocket>,
+}
+
+fn remove_client(st: &mut RsState, cid: u32) -> Option<RsClient> {
+    let removed = st.clients.remove(&cid)?;
+    if let ClientSink::Udp(a) = removed.sink {
+        st.udp_by_addr.remove(&a);
+    }
+    if st.room_hosts.get(&removed.room_uid) == Some(&cid) {
+        let next_host = st
+            .clients
+            .iter()
+            .filter(|(_, c)| c.room_uid == removed.room_uid && c.is_simulator)
+            .map(|(k, _)| *k)
+            .min();
+        if let Some(new_host) = next_host {
+            st.room_hosts.insert(removed.room_uid, new_host);
+        } else {
+            st.room_hosts.remove(&removed.room_uid);
+        }
+    }
+    Some(removed)
 }
 
 fn rs_state() -> &'static Mutex<RsState> {
@@ -206,10 +229,13 @@ fn handle_oob(
                     .iter()
                     .min_by_key(|(_, c)| c.last_seen)
                     .map(|(k, _)| *k)
-                && let Some(removed) = st.clients.remove(&oldest)
-                && let ClientSink::Udp(a) = removed.sink
             {
-                st.udp_by_addr.remove(&a);
+                let _ = remove_client(&mut st, oldest);
+            }
+            if let Some(prev) = st.clients.get(&cid)
+                && prev.room_uid != room_uid
+            {
+                let _ = remove_client(&mut st, cid);
             }
             if let ClientSink::Udp(addr) = sink {
                 st.udp_by_addr.insert(addr, cid);
@@ -218,6 +244,7 @@ fn handle_oob(
                 cid,
                 RsClient {
                     room_uid,
+                    is_simulator: info.is_simulator,
                     send_freq: DEFAULT_SEND_FREQ,
                     next_out_seq: 1,
                     last_in_seq: 0,
@@ -227,6 +254,7 @@ fn handle_oob(
                     sink: sink.clone(),
                 },
             );
+            st.room_hosts.entry(room_uid).or_insert(cid);
             send_to_sink(st.udp_socket.as_ref(), &sink, &resp);
             Some(cid)
         }
@@ -307,11 +335,7 @@ fn handle_oob(
         OOB_DISCONNECT_REQ => {
             if let Some(cid) = existing_client_id {
                 let mut st = lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs");
-                if let Some(removed) = st.clients.remove(&cid)
-                    && let ClientSink::Udp(a) = removed.sink
-                {
-                    st.udp_by_addr.remove(&a);
-                }
+                let _ = remove_client(&mut st, cid);
             }
             None
         }
@@ -322,16 +346,17 @@ fn handle_oob(
                 let target_cid =
                     u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
                 let mut st = lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs");
-                let same_room = st
+                let room_uid = st
                     .clients
                     .get(&sender_cid)
                     .zip(st.clients.get(&target_cid))
-                    .is_some_and(|(s, t)| s.room_uid == t.room_uid);
-                if same_room
-                    && let Some(removed) = st.clients.remove(&target_cid)
-                    && let ClientSink::Udp(a) = removed.sink
-                {
-                    st.udp_by_addr.remove(&a);
+                    .and_then(|(s, t)| (s.room_uid == t.room_uid).then_some(s.room_uid));
+                if let Some(room_uid) = room_uid {
+                    let is_self = sender_cid == target_cid;
+                    let is_host = st.room_hosts.get(&room_uid) == Some(&sender_cid);
+                    if is_self || is_host {
+                        let _ = remove_client(&mut st, target_cid);
+                    }
                 }
             }
             existing_client_id
@@ -637,9 +662,8 @@ fn serve_tcp_rs_client(mut stream: TcpStream) {
     }
 
     if let Some(cid) = client_id {
-        lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs")
-            .clients
-            .remove(&cid);
+        let mut st = lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs");
+        let _ = remove_client(&mut st, cid);
     }
 }
 
