@@ -171,6 +171,42 @@ fn needs_typed_format(format: u32, typed_format: u32) -> bool {
     format == DXGI_FORMAT_UNKNOWN || format == typeless_backbuffer_format(typed_format)
 }
 
+/// Shared implementation for D3D11 SRV/UAV/RTV creation detours on typeless virtual
+/// swap-chain back buffers.
+///
+/// # Safety
+/// `desc`, when non-null, must point to a valid caller-provided descriptor of type `D`.
+unsafe fn create_view_with_typed_format<D: Copy>(
+    resource: usize,
+    desc: *const D,
+    allow_msaa: bool,
+    format_mut: impl FnOnce(&mut D) -> &mut u32,
+    default_desc: impl FnOnce(BackbufferMeta) -> D,
+    call_hook: impl FnOnce(*const D) -> i32,
+) -> i32 {
+    let mut effective = desc;
+    let storage;
+    if resource != 0
+        && let Some(meta) = lookup(resource)
+        && (allow_msaa || !meta.is_msaa)
+    {
+        if desc.is_null() {
+            storage = default_desc(meta);
+            effective = &storage;
+        } else {
+            // SAFETY: `desc` is checked non-null and points to a caller-provided `D`.
+            let mut copy = unsafe { *desc };
+            let fmt = format_mut(&mut copy);
+            if needs_typed_format(*fmt, meta.typed_format) {
+                *fmt = meta.typed_format;
+                storage = copy;
+                effective = &storage;
+            }
+        }
+    }
+    call_hook(effective)
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_create_srv(
         this: usize,
@@ -178,13 +214,14 @@ crate::sys::ffi::ffi_fn! {
         desc: *const SrvDesc,
         out: *mut usize,
     ) -> i32 {
-        let mut effective = desc;
-        let storage;
-        if resource != 0
-            && let Some(meta) = lookup(resource)
-        {
-            if desc.is_null() {
-                storage = SrvDesc {
+        // SAFETY: Forwarding caller-provided ABI arguments to the shared helper.
+        unsafe {
+            create_view_with_typed_format(
+                resource,
+                desc,
+                true,
+                |d| &mut d.format,
+                |meta| SrvDesc {
                     format: meta.typed_format,
                     dimension: if meta.is_msaa {
                         D3D11_DIMENSION_TEXTURE2DMS
@@ -194,23 +231,16 @@ crate::sys::ffi::ffi_fn! {
                     most_detailed_mip: 0,
                     mip_levels: if meta.is_msaa { 0 } else { 1 },
                     pad: [0; 2],
-                };
-                effective = &storage;
-            } else {
-                // SAFETY: `desc` is checked non-null and points to a caller-provided `SrvDesc`.
-                let mut copy = unsafe { *desc };
-                if needs_typed_format(copy.format, meta.typed_format) {
-                    copy.format = meta.typed_format;
-                    storage = copy;
-                    effective = &storage;
-                }
-            }
+                },
+                |effective| {
+                    SRV_HOOK.call_or(E_FAIL, |hook| {
+                        // Forwarding to the original `CreateShaderResourceView` with
+                        // either the caller's `desc` or our stack-local `storage`.
+                        hook.call(this, resource, effective, out)
+                    })
+                },
+            )
         }
-        SRV_HOOK.call_or(E_FAIL, |hook| {
-            // SAFETY: Forwarding to the original `CreateShaderResourceView` with either the
-            // caller's `desc` or our stack-local `storage` valid for the duration of the call.
-            unsafe { hook.call(this, resource, effective, out) }
-        })
     }
 }
 
@@ -221,35 +251,28 @@ crate::sys::ffi::ffi_fn! {
         desc: *const UavDesc,
         out: *mut usize,
     ) -> i32 {
-        let mut effective = desc;
-        let storage;
-        if resource != 0
-            && let Some(meta) = lookup(resource)
-            && !meta.is_msaa
-        {
-            if desc.is_null() {
-                storage = UavDesc {
+        // SAFETY: Forwarding caller-provided ABI arguments to the shared helper.
+        unsafe {
+            create_view_with_typed_format(
+                resource,
+                desc,
+                false,
+                |d| &mut d.format,
+                |meta| UavDesc {
                     format: meta.typed_format,
                     dimension: D3D11_DIMENSION_TEXTURE2D,
                     mip_slice: 0,
                     pad: [0; 2],
-                };
-                effective = &storage;
-            } else {
-                // SAFETY: `desc` is checked non-null and points to a caller-provided `UavDesc`.
-                let mut copy = unsafe { *desc };
-                if needs_typed_format(copy.format, meta.typed_format) {
-                    copy.format = meta.typed_format;
-                    storage = copy;
-                    effective = &storage;
-                }
-            }
+                },
+                |effective| {
+                    UAV_HOOK.call_or(E_FAIL, |hook| {
+                        // Forwarding to the original `CreateUnorderedAccessView` with
+                        // either the caller's `desc` or our stack-local `storage`.
+                        hook.call(this, resource, effective, out)
+                    })
+                },
+            )
         }
-        UAV_HOOK.call_or(E_FAIL, |hook| {
-            // SAFETY: Forwarding to the original `CreateUnorderedAccessView` with either the
-            // caller's `desc` or our stack-local `storage` valid for the duration of the call.
-            unsafe { hook.call(this, resource, effective, out) }
-        })
     }
 }
 
@@ -260,13 +283,14 @@ crate::sys::ffi::ffi_fn! {
         desc: *const RtvDesc,
         out: *mut usize,
     ) -> i32 {
-        let mut effective = desc;
-        let storage;
-        if resource != 0
-            && let Some(meta) = lookup(resource)
-        {
-            if desc.is_null() {
-                storage = RtvDesc {
+        // SAFETY: Forwarding caller-provided ABI arguments to the shared helper.
+        unsafe {
+            create_view_with_typed_format(
+                resource,
+                desc,
+                true,
+                |d| &mut d.format,
+                |meta| RtvDesc {
                     format: meta.typed_format,
                     dimension: if meta.is_msaa {
                         D3D11_DIMENSION_TEXTURE2DMS
@@ -275,22 +299,15 @@ crate::sys::ffi::ffi_fn! {
                     },
                     mip_slice: 0,
                     pad: [0; 2],
-                };
-                effective = &storage;
-            } else {
-                // SAFETY: `desc` is checked non-null and points to a caller-provided `RtvDesc`.
-                let mut copy = unsafe { *desc };
-                if needs_typed_format(copy.format, meta.typed_format) {
-                    copy.format = meta.typed_format;
-                    storage = copy;
-                    effective = &storage;
-                }
-            }
+                },
+                |effective| {
+                    RTV_HOOK.call_or(E_FAIL, |hook| {
+                        // Forwarding to the original `CreateRenderTargetView` with
+                        // either the caller's `desc` or our stack-local `storage`.
+                        hook.call(this, resource, effective, out)
+                    })
+                },
+            )
         }
-        RTV_HOOK.call_or(E_FAIL, |hook| {
-            // SAFETY: Forwarding to the original `CreateRenderTargetView` with either the
-            // caller's `desc` or our stack-local `storage` valid for the duration of the call.
-            unsafe { hook.call(this, resource, effective, out) }
-        })
     }
 }
