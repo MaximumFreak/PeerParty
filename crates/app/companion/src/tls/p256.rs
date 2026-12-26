@@ -161,7 +161,83 @@ impl U256 {
         if borrow { diff.add_raw(m).0 } else { diff }
     }
 
+    fn mul_wide(self, other: Self) -> [u64; 8] {
+        let mut out = [0u64; 8];
+        for (i, &a_limb) in self.0.iter().enumerate() {
+            let mut carry = 0u128;
+            let a = u128::from(a_limb);
+            for (j, &b_limb) in other.0.iter().enumerate() {
+                let idx = i + j;
+                let prod = a * u128::from(b_limb) + u128::from(out[idx]) + carry;
+                out[idx] = prod as u64;
+                carry = prod >> 64;
+            }
+            out[i + 4] = carry as u64;
+        }
+        out
+    }
+
+    /// FIPS 186-4 section D.2.3 NIST P-256 Solinas reduction modulo `P`.
+    fn reduce_p256(t: [u64; 8]) -> Self {
+        let mut c = [0i64; 16];
+        for (i, &w) in t.iter().enumerate() {
+            c[i * 2] = (w & 0xFFFF_FFFF) as i64;
+            c[i * 2 + 1] = (w >> 32) as i64;
+        }
+
+        // Combined s1 + 2*s2 + 2*s3 + s4 + s5 - s6 - s7 - s8 - s9 in base 2^32.
+        // Each limb sums at most 7 positive and 4 negative u32 values (fits easily in i64).
+        let acc = [
+            c[0] + c[8] + c[9] - c[11] - c[12] - c[13] - c[14],
+            c[1] + c[9] + c[10] - c[12] - c[13] - c[14] - c[15],
+            c[2] + c[10] + c[11] - c[13] - c[14] - c[15],
+            c[3] + 2 * c[11] + 2 * c[12] + c[13] - c[8] - c[9] - c[15],
+            c[4] + 2 * c[12] + 2 * c[13] + c[14] - c[9] - c[10],
+            c[5] + 2 * c[13] + 2 * c[14] + c[15] - c[10] - c[11],
+            c[6] + c[13] + 3 * c[14] + 2 * c[15] - c[8] - c[9],
+            c[7] + c[8] + 3 * c[15] - c[10] - c[11] - c[12] - c[13],
+        ];
+
+        let mut carry = 0i64;
+        let mut out32 = [0u32; 8];
+        for i in 0..8 {
+            let v = acc[i] + carry;
+            out32[i] = (v & 0xFFFF_FFFF) as u32;
+            carry = v >> 32;
+        }
+
+        let mut res = Self([
+            u64::from(out32[0]) | (u64::from(out32[1]) << 32),
+            u64::from(out32[2]) | (u64::from(out32[3]) << 32),
+            u64::from(out32[4]) | (u64::from(out32[5]) << 32),
+            u64::from(out32[6]) | (u64::from(out32[7]) << 32),
+        ]);
+
+        // Fold signed top carry (res + carry * 2^256) back into [0, P).
+        while carry > 0 {
+            let (next, borrow) = res.sub_raw(P);
+            res = next;
+            if borrow {
+                carry -= 1;
+            }
+        }
+        while carry < 0 {
+            let (next, overflow) = res.add_raw(P);
+            res = next;
+            if overflow {
+                carry += 1;
+            }
+        }
+        while res.cmp_ge(P) {
+            res = res.sub_raw(P).0;
+        }
+        res
+    }
+
     fn mul_mod(self, other: Self, m: Self) -> Self {
+        if m == P {
+            return Self::reduce_p256(self.mul_wide(other));
+        }
         let mut acc = ZERO;
         for i in (0..256).rev() {
             acc = acc.add_mod(acc, m);
@@ -550,5 +626,69 @@ mod tests {
             r,
             s
         ));
+    }
+
+    fn mul_mod_ref(a: U256, b: U256, m: U256) -> U256 {
+        let mut acc = ZERO;
+        for i in (0..256).rev() {
+            acc = acc.add_mod(acc, m);
+            if b.bit(i) {
+                acc = acc.add_mod(a, m);
+            }
+        }
+        acc
+    }
+
+    fn xorshift64(state: &mut u64) -> u64 {
+        let mut x = *state;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        *state = x;
+        x
+    }
+
+    fn next_u256(state: &mut u64) -> U256 {
+        U256([
+            xorshift64(state),
+            xorshift64(state),
+            xorshift64(state),
+            xorshift64(state),
+        ])
+    }
+
+    #[test]
+    fn mul_mod_p_edge_cases_match_reference() {
+        let two = U256([2, 0, 0, 0]);
+        let p_minus_1 = P.sub_raw(ONE).0;
+        let max_u256 = U256([u64::MAX; 4]);
+
+        assert_eq!(ZERO.mul_mod(GX, P), ZERO);
+        assert_eq!(GX.mul_mod(ZERO, P), ZERO);
+        assert_eq!(ONE.mul_mod(GX, P), GX);
+        assert_eq!(GY.mul_mod(ONE, P), GY);
+        assert_eq!(p_minus_1.mul_mod(p_minus_1, P), ONE);
+        assert_eq!(p_minus_1.mul_mod(two, P), P.sub_raw(two).0);
+        let max_red = max_u256.sub_raw(P).0;
+        assert_eq!(
+            max_u256.mul_mod(max_u256, P),
+            mul_mod_ref(max_red, max_red, P)
+        );
+        assert_eq!(GX.mul_mod(GY, P), mul_mod_ref(GX, GY, P));
+    }
+
+    #[test]
+    fn mul_mod_p_deterministic_random_matches_reference() {
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..256 {
+            let a = next_u256(&mut seed);
+            let b = next_u256(&mut seed);
+            let a_red = if a.cmp_ge(P) { a.sub_raw(P).0 } else { a };
+            let b_red = if b.cmp_ge(P) { b.sub_raw(P).0 } else { b };
+            let got = a_red.mul_mod(b_red, P);
+            let want = mul_mod_ref(a_red, b_red, P);
+            assert_eq!(got, want);
+            assert!(!got.cmp_ge(P));
+        }
     }
 }
