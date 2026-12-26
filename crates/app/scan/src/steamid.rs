@@ -296,7 +296,14 @@ mod tests {
         assert!(!ends_ci(b"game.exe.bak", b".exe"));
 
         // Short and empty names must never underflow or panic.
-        for short in [b"".as_slice(), b"a", b".so", b".acf", b"appmanifest_", b"exe"] {
+        for short in [
+            b"".as_slice(),
+            b"a",
+            b".so",
+            b".acf",
+            b"appmanifest_",
+            b"exe",
+        ] {
             assert!(!is_steam_api_dll(short));
             assert!(!is_manifest_name(short));
             assert!(!ends_ci(short, b".exe"));
