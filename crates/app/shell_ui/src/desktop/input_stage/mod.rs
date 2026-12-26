@@ -152,13 +152,15 @@ pub fn show_modal(
                         draw_modal_header_and_presets(
                             ui,
                             stage,
-                            o,
-                            count,
-                            kbm,
-                            &mut profiles,
-                            &mut changed,
-                            &mut closed,
-                            &mut wizard_ui_acted,
+                            state::ModalHeaderArgs {
+                                opts: o,
+                                count,
+                                kbm,
+                                profiles: &mut profiles,
+                                changed: &mut changed,
+                                closed: &mut closed,
+                                wizard_ui_acted: &mut wizard_ui_acted,
+                            },
                         );
                         wizard_banner_hovered = draw_wizard_or_selection_banner(
                             ui,
@@ -263,21 +265,20 @@ pub fn show_modal(
     (closed, changed)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "egui input stage header renderer"
-)]
 fn draw_modal_header_and_presets(
     ui: &mut egui::Ui,
     stage: &mut InputStage,
-    o: &mut GameOptions,
-    count: usize,
-    kbm: &[KbmDeviceInfo],
-    profiles: &mut Vec<InstanceInputs>,
-    changed: &mut bool,
-    closed: &mut bool,
-    wizard_ui_acted: &mut bool,
+    args: state::ModalHeaderArgs<'_>,
 ) {
+    let state::ModalHeaderArgs {
+        opts: o,
+        count,
+        kbm,
+        profiles,
+        changed,
+        closed,
+        wizard_ui_acted,
+    } = args;
     let full_title = format!("{} — {}", t!("input_stage.title"), stage.game_name);
     let spacing_x = ui.spacing().item_spacing.x;
     let right_btns_w = button_width(ui, true, t!("input_stage.done"))

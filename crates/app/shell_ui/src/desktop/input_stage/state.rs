@@ -20,6 +20,16 @@ use peerparty_ui_kit::input_stage::kbm_label;
 use peerparty_ui_kit::input_stage::{owner_of_kbm, owner_of_pad};
 use peerparty_ui_kit::theme::{ACCENT_HI, GOOD, TEXT2, TEXT3, WARN};
 
+pub(super) struct ModalHeaderArgs<'a> {
+    pub(super) opts: &'a mut GameOptions,
+    pub(super) count: usize,
+    pub(super) kbm: &'a [KbmDeviceInfo],
+    pub(super) profiles: &'a mut Vec<InstanceInputs>,
+    pub(super) changed: &'a mut bool,
+    pub(super) closed: &'a mut bool,
+    pub(super) wizard_ui_acted: &'a mut bool,
+}
+
 /// Guided "Press to Assign All" walkthrough state.
 #[derive(Clone, Debug, Default)]
 pub(super) struct WizardState {

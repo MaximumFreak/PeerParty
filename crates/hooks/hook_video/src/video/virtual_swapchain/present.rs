@@ -29,20 +29,41 @@ struct D3d11PresentResult {
     ring_info: Option<(u32, u64)>,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "virtual swapchain present helper operates on split-borrowed ring and overlay fields"
-)]
-fn present_d3d12(
-    queue: &Option<ComPtr<ID3D12CommandQueue>>,
-    ring: &mut Option<SharedD3d12Ring>,
-    overlay: &mut Option<Option<d3d12::Renderer>>,
+#[derive(Clone, Copy)]
+struct PresentFrame {
     cur: usize,
     device_raw: usize,
     w: u32,
     h: u32,
     hdr10: bool,
+    swap_effect: u32,
+    buf_count: usize,
+}
+
+struct D3d11PresentState<'a> {
+    ring: &'a mut Option<SharedD3d11Ring>,
+    overlay: &'a mut Option<Option<d3d11::Renderer>>,
+    last_returned_slot: &'a mut usize,
+    has_returned_buffer: bool,
+    get_buffer_called_since_present: &'a mut bool,
+    cached_rtv: &'a mut bool,
+    copy_slot: &'a mut usize,
+}
+
+fn present_d3d12(
+    queue: &Option<ComPtr<ID3D12CommandQueue>>,
+    ring: &mut Option<SharedD3d12Ring>,
+    overlay: &mut Option<Option<d3d12::Renderer>>,
+    frame_info: PresentFrame,
 ) -> Result<Option<(u32, u64)>, i32> {
+    let PresentFrame {
+        cur,
+        device_raw,
+        w,
+        h,
+        hdr10,
+        ..
+    } = frame_info;
     if let Some(f) = frame()
         && let Some(ring) = ring.as_ref()
         && cur < SLOTS
@@ -85,26 +106,28 @@ fn present_d3d12(
     Ok(None)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "virtual swapchain present helper operates on split-borrowed ring, overlay, and swapchain fields"
-)]
 fn present_d3d11(
-    ring: &mut Option<SharedD3d11Ring>,
-    overlay: &mut Option<Option<d3d11::Renderer>>,
-    last_returned_slot: &mut usize,
-    has_returned_buffer: bool,
-    get_buffer_called_since_present: &mut bool,
-    cached_rtv: &mut bool,
-    copy_slot: &mut usize,
-    cur: usize,
-    swap_effect: u32,
-    buf_count: usize,
-    device_raw: usize,
-    w: u32,
-    h: u32,
-    hdr10: bool,
+    state: D3d11PresentState<'_>,
+    frame_info: PresentFrame,
 ) -> Result<D3d11PresentResult, i32> {
+    let D3d11PresentState {
+        ring,
+        overlay,
+        last_returned_slot,
+        has_returned_buffer,
+        get_buffer_called_since_present,
+        cached_rtv,
+        copy_slot,
+    } = state;
+    let PresentFrame {
+        cur,
+        device_raw,
+        w,
+        h,
+        hdr10,
+        swap_effect,
+        buf_count,
+    } = frame_info;
     let is_msaa = ring.as_ref().is_some_and(|r| r.msaa_backbuffer.is_some());
     if !is_msaa && has_returned_buffer && !*get_buffer_called_since_present && ring.is_some() {
         *cached_rtv = true;
@@ -267,12 +290,21 @@ pub(super) fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
         let preserve_backbuffer =
             !inner.backend.is_d3d12() && swap_effect == DXGI_SWAP_EFFECT_SEQUENTIAL;
 
+        let frame = PresentFrame {
+            cur,
+            device_raw,
+            w,
+            h,
+            hdr10,
+            swap_effect,
+            buf_count,
+        };
         let res = match &mut inner.backend {
             Backend::D3d12 {
                 queue,
                 ring,
                 overlay,
-            } => match present_d3d12(queue, ring, overlay, cur, device_raw, w, h, hdr10) {
+            } => match present_d3d12(queue, ring, overlay, frame) {
                 Ok(ring_info) => D3d11PresentResult {
                     pub_slot: cur,
                     slot_pool: buf_count,
@@ -291,20 +323,16 @@ pub(super) fn present_impl(this: usize, sync_interval: u32, flags: u32) -> i32 {
                 cached_rtv,
                 copy_slot,
             } => match present_d3d11(
-                ring,
-                overlay,
-                last_returned_slot,
-                *has_returned_buffer,
-                get_buffer_called_since_present,
-                cached_rtv,
-                copy_slot,
-                cur,
-                swap_effect,
-                buf_count,
-                device_raw,
-                w,
-                h,
-                hdr10,
+                D3d11PresentState {
+                    ring,
+                    overlay,
+                    last_returned_slot,
+                    has_returned_buffer: *has_returned_buffer,
+                    get_buffer_called_since_present,
+                    cached_rtv,
+                    copy_slot,
+                },
+                frame,
             ) {
                 Ok(r) => r,
                 Err(hr) => return hr,

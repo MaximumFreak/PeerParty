@@ -419,10 +419,12 @@ impl ShellUi {
             if vk == 0x1B {
                 self.handle_esc_dismiss(
                     esc_handled,
-                    ui_state.modal_open,
-                    ui_state.popup_open,
-                    ui_state.wants_kb,
-                    false,
+                    super::lifecycle::EscDismissFlags {
+                        modal_open: ui_state.modal_open,
+                        popup_open: ui_state.popup_open,
+                        wants_kb: ui_state.wants_kb,
+                        push_release: false,
+                    },
                     out.events,
                     out.close_reason,
                 );

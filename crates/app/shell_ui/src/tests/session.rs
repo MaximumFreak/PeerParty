@@ -388,10 +388,12 @@ fn unified_snack_and_error_toast_lifecycle() {
     let mut close_reason = None;
     shell.handle_esc_dismiss(
         &mut esc_handled,
-        false,
-        false,
-        false,
-        false,
+        crate::lifecycle::EscDismissFlags {
+            modal_open: false,
+            popup_open: false,
+            wants_kb: false,
+            push_release: false,
+        },
         &mut events,
         &mut close_reason,
     );
@@ -408,10 +410,12 @@ fn unified_snack_and_error_toast_lifecycle() {
     esc_handled = false;
     shell.handle_esc_dismiss(
         &mut esc_handled,
-        false,
-        false,
-        false,
-        false,
+        crate::lifecycle::EscDismissFlags {
+            modal_open: false,
+            popup_open: false,
+            wants_kb: false,
+            push_release: false,
+        },
         &mut events,
         &mut close_reason,
     );

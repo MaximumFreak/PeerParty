@@ -337,10 +337,12 @@ impl ShellUi {
         if accept_input && self.input.esc_prev.update(esc_now) {
             self.handle_esc_dismiss(
                 &mut esc_handled,
-                ui_state.modal_open,
-                ui_state.popup_open,
-                ui_state.wants_kb,
-                true,
+                super::lifecycle::EscDismissFlags {
+                    modal_open: ui_state.modal_open,
+                    popup_open: ui_state.popup_open,
+                    wants_kb: ui_state.wants_kb,
+                    push_release: true,
+                },
                 &mut events,
                 &mut close_reason,
             );

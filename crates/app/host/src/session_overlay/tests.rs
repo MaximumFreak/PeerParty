@@ -155,21 +155,23 @@ fn unix_toast_hud_renderer_tessellates_hud_and_toasts_with_cached_textures() {
 
     // First render emits tessellated HUD + toast shapes and uploads the initial font atlas.
     let (layer1, mut delta1, raw_non_empty1) = renderer.render_monitor(
-        1920,
-        1080,
-        1.0,
-        1.0,
-        &[(0, pane0)],
-        Some(&snap),
-        &[None],
-        0,
-        StudioSync::Full,
-        perf::PerfHudMode::Full,
-        true,
-        true,
-        &[(1, pane1)],
+        super::unix_toast_hud::ToastMonitorFrame {
+            mon_w: 1920,
+            mon_h: 1080,
+            scale: 1.0,
+            time: 1.0,
+            hud_panes: &[(0, pane0)],
+            perf_snap: Some(&snap),
+            pane_fps_caps: &[None],
+            global_cap: 0,
+            sync: StudioSync::Full,
+            hud_mode: perf::PerfHudMode::Full,
+            show_graph: true,
+            upscale: true,
+            toast_panes: &[(1, pane1)],
+            need_snapshot: true,
+        },
         |_, ui| ov.toasts_frame(ui),
-        true,
     );
     let d1_non_empty = !delta1.is_empty();
     delta1.clear();
@@ -185,40 +187,44 @@ fn unix_toast_hud_renderer_tessellates_hud_and_toasts_with_cached_textures() {
     // Second pass lets egui's deferred `set_fonts` atlas settle; subsequent steady-state
     // ticks on an already-seeded monitor must emit zero texture uploads.
     let (_, mut settle_delta, _) = renderer.render_monitor(
-        1920,
-        1080,
-        1.0,
-        1.25,
-        &[(0, pane0)],
-        Some(&snap),
-        &[None],
-        0,
-        StudioSync::Full,
-        perf::PerfHudMode::Full,
-        true,
-        true,
-        &[(1, pane1)],
+        super::unix_toast_hud::ToastMonitorFrame {
+            mon_w: 1920,
+            mon_h: 1080,
+            scale: 1.0,
+            time: 1.25,
+            hud_panes: &[(0, pane0)],
+            perf_snap: Some(&snap),
+            pane_fps_caps: &[None],
+            global_cap: 0,
+            sync: StudioSync::Full,
+            hud_mode: perf::PerfHudMode::Full,
+            show_graph: true,
+            upscale: true,
+            toast_panes: &[(1, pane1)],
+            need_snapshot: false,
+        },
         |_, ui| ov.toasts_frame(ui),
-        false,
     );
     settle_delta.clear();
 
     let (layer2, mut delta2, raw_non_empty2) = renderer.render_monitor(
-        1920,
-        1080,
-        1.0,
-        1.5,
-        &[(0, pane0)],
-        Some(&snap),
-        &[None],
-        0,
-        StudioSync::Full,
-        perf::PerfHudMode::Full,
-        true,
-        true,
-        &[(1, pane1)],
+        super::unix_toast_hud::ToastMonitorFrame {
+            mon_w: 1920,
+            mon_h: 1080,
+            scale: 1.0,
+            time: 1.5,
+            hud_panes: &[(0, pane0)],
+            perf_snap: Some(&snap),
+            pane_fps_caps: &[None],
+            global_cap: 0,
+            sync: StudioSync::Full,
+            hud_mode: perf::PerfHudMode::Full,
+            show_graph: true,
+            upscale: true,
+            toast_panes: &[(1, pane1)],
+            need_snapshot: false,
+        },
         |_, ui| ov.toasts_frame(ui),
-        false,
     );
     let d2_empty = delta2.is_empty();
     delta2.clear();
@@ -230,21 +236,23 @@ fn unix_toast_hud_renderer_tessellates_hud_and_toasts_with_cached_textures() {
 
     // Requesting a snapshot (new/recreated monitor) re-emits the cached font atlas cleanly.
     let (layer3, mut delta3, _) = renderer.render_monitor(
-        1920,
-        1080,
-        1.0,
-        2.0,
-        &[(0, pane0)],
-        Some(&snap),
-        &[None],
-        0,
-        StudioSync::Full,
-        perf::PerfHudMode::Compact,
-        false,
-        true,
-        &[],
+        super::unix_toast_hud::ToastMonitorFrame {
+            mon_w: 1920,
+            mon_h: 1080,
+            scale: 1.0,
+            time: 2.0,
+            hud_panes: &[(0, pane0)],
+            perf_snap: Some(&snap),
+            pane_fps_caps: &[None],
+            global_cap: 0,
+            sync: StudioSync::Full,
+            hud_mode: perf::PerfHudMode::Compact,
+            show_graph: false,
+            upscale: true,
+            toast_panes: &[],
+            need_snapshot: true,
+        },
         |_, _| None,
-        true,
     );
     let d3_non_empty = !delta3.is_empty();
     delta3.clear();
@@ -256,21 +264,23 @@ fn unix_toast_hud_renderer_tessellates_hud_and_toasts_with_cached_textures() {
 
     // Empty HUD + no active toasts produces None cleanly.
     let (empty_layer, mut empty_delta, _) = renderer.render_monitor(
-        1920,
-        1080,
-        1.0,
-        2.5,
-        &[],
-        None,
-        &[],
-        0,
-        StudioSync::Full,
-        perf::PerfHudMode::Off,
-        false,
-        true,
-        &[],
+        super::unix_toast_hud::ToastMonitorFrame {
+            mon_w: 1920,
+            mon_h: 1080,
+            scale: 1.0,
+            time: 2.5,
+            hud_panes: &[],
+            perf_snap: None,
+            pane_fps_caps: &[],
+            global_cap: 0,
+            sync: StudioSync::Full,
+            hud_mode: perf::PerfHudMode::Off,
+            show_graph: false,
+            upscale: true,
+            toast_panes: &[],
+            need_snapshot: false,
+        },
         |_, _| None,
-        false,
     );
     assert!(empty_layer.is_none());
     assert!(empty_delta.is_empty());

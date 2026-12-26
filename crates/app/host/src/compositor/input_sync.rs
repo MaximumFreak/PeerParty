@@ -8,6 +8,14 @@ use super::win;
 use super::{CompositorWindow, HIDDEN};
 use crate::instance::InstanceConn;
 
+#[cfg(unix)]
+struct UnixMouseButton {
+    monitor: usize,
+    pos: (i32, i32),
+    bit: u32,
+    down: bool,
+}
+
 impl CompositorWindow {
     /// Where the player last clicked across any output: `(monitor_idx, client_x, client_y)`.
     pub fn take_click_with_monitor(&mut self) -> Option<(usize, i32, i32)> {
@@ -69,17 +77,16 @@ impl CompositorWindow {
 
     /// Resolves whether a mouse button-down at `(cx, cy)` on `monitor` should switch focus
     /// from `cur_focus` to a different live, click-focusable pane.
-    #[expect(clippy::too_many_arguments, reason = "compositor click-focus hit test")]
     pub(super) fn try_click_focus(
         &self,
         monitor: usize,
-        cx: i32,
-        cy: i32,
+        pos: (i32, i32),
         cur_focus: usize,
         forward_mouse: bool,
         can_click_focus: &[bool],
         instances: &[InstanceConn],
     ) -> Option<usize> {
+        let (cx, cy) = pos;
         if !forward_mouse {
             return None;
         }
@@ -489,8 +496,7 @@ impl CompositorWindow {
         } = ev
             && let Some(hit) = self.try_click_focus(
                 monitor,
-                cx,
-                cy,
+                (cx, cy),
                 *cur_focus,
                 ctx.forward_mouse,
                 ctx.can_click_focus,
@@ -620,10 +626,12 @@ impl CompositorWindow {
                     bit,
                     down,
                 } => self.forward_unix_mouse_button(
-                    monitor,
-                    (cx, cy),
-                    bit,
-                    down,
+                    UnixMouseButton {
+                        monitor,
+                        pos: (cx, cy),
+                        bit,
+                        down,
+                    },
                     &mut cur_focus,
                     &mut switched,
                     &ctx,
@@ -740,17 +748,19 @@ impl CompositorWindow {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "Unix mouse button forwarding")]
     fn forward_unix_mouse_button(
         &mut self,
-        monitor: usize,
-        (cx, cy): (i32, i32),
-        bit: u32,
-        down: bool,
+        btn: UnixMouseButton,
         cur_focus: &mut usize,
         switched: &mut Option<usize>,
         ctx: &UnixForwardCtx<'_>,
     ) {
+        let UnixMouseButton {
+            monitor,
+            pos: (cx, cy),
+            bit,
+            down,
+        } = btn;
         use crate::input_hub::linux_raw;
         use peerparty_protocol::input_shm::MOUSE_LEFT;
         use peerparty_protocol::ipc::{HostMsg, WinInput};
@@ -763,8 +773,7 @@ impl CompositorWindow {
             && bit == MOUSE_LEFT
             && let Some(hit) = self.try_click_focus(
                 monitor,
-                cx,
-                cy,
+                (cx, cy),
                 *cur_focus,
                 ctx.forward_mouse,
                 ctx.can_click_focus,

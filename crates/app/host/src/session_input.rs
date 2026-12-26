@@ -39,27 +39,13 @@ impl InputController {
             .seats(me, focus, instances, has_compositor, &mut self.hub)
     }
 
-    #[expect(clippy::too_many_arguments, reason = "direct input routing sync")]
     pub(super) fn sync_direct_routing(
         &mut self,
-        front: bool,
-        focus: usize,
-        shell_on: bool,
-        shell_mon: usize,
-        instances: &mut [InstanceConn],
-        compositor: Option<&CompositorWindow>,
+        args: DirectRoutingArgs<'_>,
         pane_blocked: impl Fn(usize) -> bool,
     ) {
-        self.routing.sync_direct_routing(
-            front,
-            focus,
-            shell_on,
-            shell_mon,
-            instances,
-            compositor,
-            &mut self.hub,
-            pane_blocked,
-        );
+        self.routing
+            .sync_direct_routing(args, &mut self.hub, pane_blocked);
     }
 
     pub(super) fn set_inputs(
@@ -139,20 +125,16 @@ impl InputRoutingState {
     /// Layout Studio owns the cursor (`WH_MOUSE_LL` anchors the system cursor while the
     /// overlay draws its own), while the game hid its cursor (`ShowCursor`), or while the
     /// mouse sits idle with controllers active (or KBM off).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "session pointer confinement update"
-    )]
-    pub(super) fn update_pointer(
-        &mut self,
-        front: bool,
-        focus: usize,
-        focus_blocked: bool,
-        instances: &[InstanceConn],
-        compositor: &mut Option<CompositorWindow>,
-        overlay: &OverlayController,
-        shell: &ShellState,
-    ) {
+    pub(super) fn update_pointer(&mut self, args: PointerUpdateArgs<'_>) {
+        let PointerUpdateArgs {
+            front,
+            focus,
+            focus_blocked,
+            instances,
+            compositor,
+            overlay,
+            shell,
+        } = args;
         let f = focus;
         // The mouse went to another player: a pointer left over another pane would hold
         // the game's cursor at its pane's edge until it crossed over. Not while an overlay
@@ -520,22 +502,45 @@ impl InputRoutingState {
                 && p.has_pinned_kbm()
         })
     }
+}
 
+pub(super) struct DirectRoutingArgs<'a> {
+    pub(super) front: bool,
+    pub(super) focus: usize,
+    pub(super) shell_on: bool,
+    pub(super) shell_mon: usize,
+    pub(super) instances: &'a mut [InstanceConn],
+    pub(super) compositor: Option<&'a CompositorWindow>,
+}
+
+pub(super) struct PointerUpdateArgs<'a> {
+    pub(super) front: bool,
+    pub(super) focus: usize,
+    pub(super) focus_blocked: bool,
+    pub(super) instances: &'a [InstanceConn],
+    pub(super) compositor: &'a mut Option<CompositorWindow>,
+    pub(super) overlay: &'a OverlayController,
+    pub(super) shell: &'a ShellState,
+}
+
+impl InputRoutingState {
     /// Pushes updated pinned KB/M targets and the active shared-mouse target to the
     /// dedicated high-priority Raw Input thread whenever assignments, focus, target HWNDs,
     /// client sizes, or pause state change.
-    #[expect(clippy::too_many_arguments, reason = "raw input thread routing sync")]
     pub(super) fn sync_direct_routing(
         &mut self,
-        front: bool,
-        focus: usize,
-        shell_on: bool,
-        shell_mon: usize,
-        instances: &mut [InstanceConn],
-        compositor: Option<&CompositorWindow>,
+        args: DirectRoutingArgs<'_>,
         input: &mut InputHub,
         is_blocked: impl Fn(usize) -> bool,
     ) {
+        let DirectRoutingArgs {
+            front,
+            focus,
+            shell_on,
+            shell_mon,
+            instances,
+            compositor,
+        } = args;
         // Per-instance `active` already blocks only instances blocked by an open UI layer
         // (`pane_blocked_by_ui`) or WatchOnly; global `paused` applies only when the session
         // leaves foreground or KB/M is off so unblocked monitors stay live while `ShellUi` is open.
@@ -636,7 +641,13 @@ impl InputRoutingState {
                 routing.mice.insert(
                     ms_key,
                     platform::make_direct_mouse_target(
-                        compositor, i, block, hwnd, cw, ch, pinned_vc, active,
+                        compositor,
+                        i,
+                        block,
+                        hwnd,
+                        (cw, ch),
+                        pinned_vc,
+                        active,
                     ),
                 );
                 true
@@ -646,8 +657,7 @@ impl InputRoutingState {
                     i,
                     block,
                     hwnd,
-                    cw,
-                    ch,
+                    (cw, ch),
                     multi_mouse,
                     active,
                 ));

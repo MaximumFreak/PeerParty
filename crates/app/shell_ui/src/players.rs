@@ -26,6 +26,36 @@ struct PeerBucket<'a> {
     peers: &'a [&'a peerparty_rt::game_state::Peer],
 }
 
+pub(super) struct LocalRowCtx<'a> {
+    pub(super) view: &'a ShellSessionView,
+    pub(super) active_copy: usize,
+    pub(super) active_game: &'a peerparty_rt::game_state::GameState,
+    pub(super) pl: &'a super::ShellPlayerRow,
+    pub(super) col: Color32,
+    pub(super) is_active: bool,
+    pub(super) is_starting: bool,
+    pub(super) matched_peer: Option<&'a peerparty_rt::game_state::Peer>,
+    pub(super) expanded: bool,
+    pub(super) has_own_ip: bool,
+    pub(super) local_ip: Option<String>,
+    pub(super) internet_ip: Option<String>,
+}
+
+pub(super) struct LocalPlayerRowArgs<'a> {
+    pub(super) view: &'a ShellSessionView,
+    pub(super) active_copy: usize,
+    pub(super) active_game: &'a peerparty_rt::game_state::GameState,
+    pub(super) pl: &'a super::ShellPlayerRow,
+    pub(super) matched_peer: Option<&'a peerparty_rt::game_state::Peer>,
+}
+
+pub(super) struct PeerRowArgs<'a> {
+    pub(super) active_copy: usize,
+    pub(super) total_players: usize,
+    pub(super) game: &'a peerparty_rt::game_state::GameState,
+    pub(super) peer: &'a peerparty_rt::game_state::Peer,
+}
+
 impl ShellUi {
     pub(super) fn draw_players_panel(
         &mut self,
@@ -739,11 +769,13 @@ impl ShellUi {
                     ui.push_id(("local-player", pl.index), |ui| {
                         self.draw_local_player_row(
                             ui,
-                            view,
-                            active_copy,
-                            game,
-                            pl,
-                            *matched_peer,
+                            LocalPlayerRowArgs {
+                                view,
+                                active_copy,
+                                active_game: game,
+                                pl,
+                                matched_peer: *matched_peer,
+                            },
                             actions,
                             ask_close_shell,
                         );
@@ -764,10 +796,12 @@ impl ShellUi {
                         ui.push_id(("local-peer", &peer.id), |ui| {
                             self.draw_peer_row(
                                 ui,
-                                active_copy,
-                                view.session.total_players,
-                                game,
-                                peer,
+                                PeerRowArgs {
+                                    active_copy,
+                                    total_players: view.session.total_players,
+                                    game,
+                                    peer,
+                                },
                                 actions,
                                 ask_close_shell,
                             );
@@ -795,10 +829,12 @@ impl ShellUi {
                 ui.push_id((bucket.id_prefix, &peer.id), |ui| {
                     self.draw_peer_row(
                         ui,
-                        pctx.active_copy,
-                        pctx.view.session.total_players,
-                        pctx.game,
-                        peer,
+                        PeerRowArgs {
+                            active_copy: pctx.active_copy,
+                            total_players: pctx.view.session.total_players,
+                            game: pctx.game,
+                            peer,
+                        },
                         actions,
                         ask_close_shell,
                     );
