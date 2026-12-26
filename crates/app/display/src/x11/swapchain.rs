@@ -110,7 +110,6 @@ pub(super) const VK_PRESENT_MODE_IMMEDIATE_KHR: u32 = 0;
 pub const VK_PRESENT_MODE_MAILBOX_KHR: u32 = 1;
 pub(super) const VK_PRESENT_MODE_FIFO_KHR: u32 = 2;
 
-/// Picks the best supported `VkPresentModeKHR` for `sync_interval`:
 /// Human-readable Vulkan swapchain present mode name for diagnostic logs.
 pub fn present_mode_name(mode: u32) -> &'static str {
     match mode {

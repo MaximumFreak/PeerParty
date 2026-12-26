@@ -66,8 +66,7 @@ fn extract_from_reader<R: Read + Seek>(r: &mut R, target_size: u32) -> Option<Rg
     let group_nodes = read_dir_entries(r, file_len, &sections, rsrc_rva, group_dir)?;
     let icon_nodes = read_dir_entries(r, file_len, &sections, rsrc_rva, icon_dir)?;
 
-    for &(group_name_or_id, group_off) in group_nodes.iter().take(8) {
-        let _ = group_name_or_id;
+    for &(_, group_off) in group_nodes.iter().take(8) {
         let Some(group_data) = first_leaf_data(r, file_len, &sections, rsrc_rva, group_off) else {
             continue;
         };

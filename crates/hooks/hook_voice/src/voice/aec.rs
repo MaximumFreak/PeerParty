@@ -159,7 +159,7 @@ crate::sys::ffi::ffi_fn! {
         }
         // SAFETY: `iid` was verified non-null above and COM callers pass a valid `REFIID`.
         let iid = unsafe { &*iid };
-        if iid.same(&IID_MEDIA_BUFFER) || iid.same(&IID_UNKNOWN) {
+        if iid == &IID_MEDIA_BUFFER || iid == &IID_UNKNOWN {
             // SAFETY: `this` and `out` were verified non-null above and `this` points to a live `Buffer`.
             unsafe {
                 (*this).refs.fetch_add(1, Ordering::AcqRel);

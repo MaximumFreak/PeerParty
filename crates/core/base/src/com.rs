@@ -26,12 +26,6 @@ pub mod dxgi;
 pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
 
 impl Guid {
-    /// Returns whether two GUIDs are equal.
-    #[inline]
-    pub fn same(&self, o: &Guid) -> bool {
-        self == o
-    }
-
     /// Returns the little-endian 16-byte Windows `GUID` representation.
     #[inline]
     pub const fn to_bytes(self) -> [u8; 16] {
