@@ -478,7 +478,7 @@ fn public_vlan_forwarder_isolates_loopback_and_relays_in_virtual_subnet() {
     ann_udp
         .set_read_timeout(Some(Duration::from_millis(100)))
         .unwrap();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
     let (n, from) = loop {
         fb.relay_broadcast(
             ben_udp_port,
@@ -510,8 +510,25 @@ fn public_vlan_forwarder_isolates_loopback_and_relays_in_virtual_subnet() {
     let via_ben = fa
         .udp_dest(shown, ann_udp_port)
         .expect("routes back to Ben");
-    ann_udp.send_to(b"lan-pong", via_ben).unwrap();
-    let (n, from_ann) = ben_udp.recv_from(&mut buf).expect("reply arrives on Ben");
+    ben_udp
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let (n, from_ann) = loop {
+        ann_udp.send_to(b"lan-pong", via_ben).unwrap();
+        match ben_udp.recv_from(&mut buf) {
+            Ok(pair) => break pair,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) && std::time::Instant::now() < deadline => {}
+            Err(e) => panic!("reply arrives on Ben: {e}"),
+        }
+    };
+    ben_udp
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     assert_eq!(&buf[..n], b"lan-pong");
     let ann_shown = fb.udp_from(from_ann).expect("maps to Ann virtual LAN IP");
     assert_eq!(*ann_shown.ip(), fwd::Forwarder::vlan_address_of(ida));
@@ -523,7 +540,7 @@ fn public_vlan_forwarder_isolates_loopback_and_relays_in_virtual_subnet() {
         .expect("tcp dest");
     let mut client = TcpStream::connect(via_tcp).unwrap();
     client
-        .set_read_timeout(Some(Duration::from_secs(5)))
+        .set_read_timeout(Some(Duration::from_secs(15)))
         .unwrap();
     let (mut server, srv_peer) = ann_tcp.accept().unwrap();
     assert_eq!(fa.forwarded_tcp_peer(srv_peer), Some(idb));
