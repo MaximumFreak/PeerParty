@@ -119,7 +119,7 @@ fn pump_loop() {
                 handle_lan_packet(pkt.peer, &pkt.socket, &pkt.data);
             }
         }
-        std::thread::sleep(PUMP_POLL);
+        crate::net::wait_events(Front::Coherence, PUMP_POLL);
     }
 }
 

@@ -295,30 +295,34 @@ pub fn ensure_pump() {
 fn pump_loop() {
     crate::net::subscribe(Front::Blaze);
     loop {
-        std::thread::sleep(PUMP_POLL);
-        let Some(lan) = crate::net::lan_if_started() else {
-            continue;
-        };
-        for ev in crate::net::take(Front::Blaze) {
-            handle_lan_event(lan, ev);
-        }
-        while let Some(pkt) = lan.receive_where(None, |s| s == MSG_SOCK) {
-            let text = String::from_utf8_lossy(&pkt.data).into_owned();
-            let from_uid = blaze_id(pkt.peer);
-            let msg_id = NEXT_MSG_ID.fetch_add(1, Ordering::Relaxed) as i64;
-            {
-                let mut q = hub().messages.lock();
-                if q.len() >= MAX_CACHED_MESSAGES {
-                    q.pop_front();
-                }
-                q.push_back((msg_id, from_uid, text.clone()));
+        let mut had_work = false;
+        if let Some(lan) = crate::net::lan_if_started() {
+            for ev in crate::net::take(Front::Blaze) {
+                had_work = true;
+                handle_lan_event(lan, ev);
             }
-            let payload = build_notify_message(msg_id, from_uid, blaze_id(lan.me()), &text);
-            hub().broadcast(FireFrame::notify(
-                COMP_MESSAGING,
-                NOTIFY_MSG_MESSAGE,
-                payload,
-            ));
+            while let Some(pkt) = lan.receive_where(None, |s| s == MSG_SOCK) {
+                had_work = true;
+                let text = String::from_utf8_lossy(&pkt.data).into_owned();
+                let from_uid = blaze_id(pkt.peer);
+                let msg_id = NEXT_MSG_ID.fetch_add(1, Ordering::Relaxed) as i64;
+                {
+                    let mut q = hub().messages.lock();
+                    if q.len() >= MAX_CACHED_MESSAGES {
+                        q.pop_front();
+                    }
+                    q.push_back((msg_id, from_uid, text.clone()));
+                }
+                let payload = build_notify_message(msg_id, from_uid, blaze_id(lan.me()), &text);
+                hub().broadcast(FireFrame::notify(
+                    COMP_MESSAGING,
+                    NOTIFY_MSG_MESSAGE,
+                    payload,
+                ));
+            }
+        }
+        if !had_work {
+            crate::net::wait_events(Front::Blaze, PUMP_POLL);
         }
     }
 }
