@@ -226,6 +226,17 @@ pub(super) fn read_ws(
     {
         return;
     }
+    read_ws_from(sock, from, io::BufReader::new(s), hs.proto, &tx, start);
+}
+
+fn read_ws_from(
+    sock: usize,
+    from: SocketAddr,
+    mut s: impl Read,
+    proto: super::super::message::Proto,
+    tx: &mpsc::Sender<Input>,
+    start: Instant,
+) {
     let mut msg: Vec<u8> = Vec::new();
     let mut fragmented = false;
     while let Ok((fin, op, payload)) = ws::read_frame(&mut s) {
@@ -269,7 +280,7 @@ pub(super) fn read_ws(
         }
         fragmented = false;
         let whole = std::mem::take(&mut msg);
-        let out = match ws::sort(whole, hs.proto, start.elapsed().as_millis() as i32) {
+        let out = match ws::sort(whole, proto, start.elapsed().as_millis() as i32) {
             ws::Message::ToServer(m) => Input::TcpFrame(sock, from, 0, true, m),
             ws::Message::Ping(answer) => {
                 Input::Write(sock, from, ws::frame(ws::OP_BINARY, &answer))
@@ -530,5 +541,146 @@ mod tests {
         let events: Vec<Input> = rx.into_iter().collect();
         assert_eq!(events.len(), 1);
         assert!(matches!(&events[0], Input::TcpClosed(5, _)));
+    }
+
+    fn encode_masked_ws_frame(fin: bool, op: u8, mask: [u8; 4], payload: &[u8]) -> Vec<u8> {
+        assert!(payload.len() <= 125);
+        let mut out = Vec::with_capacity(6 + payload.len());
+        out.push(if fin { 0x80 | op } else { op });
+        out.push(0x80 | payload.len() as u8);
+        out.extend_from_slice(&mask);
+        for (i, &b) in payload.iter().enumerate() {
+            out.push(b ^ mask[i % 4]);
+        }
+        out
+    }
+
+    #[test]
+    fn read_ws_from_handles_back_to_back_masked_frames() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&encode_masked_ws_frame(
+            true,
+            ws::OP_BINARY,
+            [0x12, 0x34, 0x56, 0x78],
+            b"first",
+        ));
+        bytes.extend_from_slice(&encode_masked_ws_frame(
+            true,
+            ws::OP_PING,
+            [0xAB, 0xCD, 0xEF, 0x01],
+            b"hi",
+        ));
+        bytes.extend_from_slice(&encode_masked_ws_frame(
+            true,
+            ws::OP_PONG,
+            [0x01, 0x02, 0x03, 0x04],
+            b"ok",
+        ));
+        bytes.extend_from_slice(&encode_masked_ws_frame(
+            true,
+            ws::OP_BINARY,
+            [0x9A, 0xBC, 0xDE, 0xF0],
+            b"second",
+        ));
+        bytes.extend_from_slice(&encode_masked_ws_frame(
+            true,
+            ws::OP_CLOSE,
+            [0x11, 0x22, 0x33, 0x44],
+            &[0x03, 0xE8],
+        ));
+
+        let (tx, rx) = mpsc::channel();
+        let proto = super::super::message::Proto::V18;
+        let reader = io::BufReader::new(bytes.as_slice());
+        read_ws_from(11, test_addr(), reader, proto, &tx, Instant::now());
+        drop(tx);
+        let events: Vec<Input> = rx.into_iter().collect();
+        assert_eq!(events.len(), 5);
+        assert!(matches!(
+            &events[0],
+            Input::TcpFrame(11, _, 0, true, msg) if msg == b"first"
+        ));
+        assert!(matches!(
+            &events[1],
+            Input::Write(11, _, data) if data == &ws::frame(ws::OP_PONG, b"hi")
+        ));
+        assert!(matches!(
+            &events[2],
+            Input::TcpFrame(11, _, 0, true, msg) if msg == b"second"
+        ));
+        assert!(matches!(
+            &events[3],
+            Input::Write(11, _, data) if data == &ws::frame(ws::OP_CLOSE, &[0x03, 0xE8])
+        ));
+        assert!(matches!(&events[4], Input::TcpClosed(11, _)));
+    }
+
+    #[test]
+    fn read_ws_from_handles_split_chunked_reads() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&encode_masked_ws_frame(
+            false,
+            ws::OP_BINARY,
+            [0x31, 0x41, 0x59, 0x26],
+            b"chunked-",
+        ));
+        bytes.extend_from_slice(&encode_masked_ws_frame(
+            true,
+            0,
+            [0x53, 0x58, 0x97, 0x93],
+            b"payload",
+        ));
+        bytes.extend_from_slice(&encode_masked_ws_frame(
+            true,
+            ws::OP_BINARY,
+            [0x23, 0x84, 0x62, 0x64],
+            b"tail",
+        ));
+
+        let reader = ChunkedReader {
+            data: &bytes,
+            pos: 0,
+            chunk: 1,
+        };
+        let (tx, rx) = mpsc::channel();
+        let proto = super::super::message::Proto::V18;
+        read_ws_from(
+            13,
+            test_addr(),
+            io::BufReader::new(reader),
+            proto,
+            &tx,
+            Instant::now(),
+        );
+        drop(tx);
+        let events: Vec<Input> = rx.into_iter().collect();
+        assert_eq!(events.len(), 3);
+        assert!(matches!(
+            &events[0],
+            Input::TcpFrame(13, _, 0, true, msg) if msg == b"chunked-payload"
+        ));
+        assert!(matches!(
+            &events[1],
+            Input::TcpFrame(13, _, 0, true, msg) if msg == b"tail"
+        ));
+        assert!(matches!(&events[2], Input::TcpClosed(13, _)));
+    }
+
+    #[test]
+    fn read_ws_from_handles_clean_eof() {
+        let (tx, rx) = mpsc::channel();
+        let proto = super::super::message::Proto::V18;
+        read_ws_from(
+            15,
+            test_addr(),
+            io::BufReader::new(&[][..]),
+            proto,
+            &tx,
+            Instant::now(),
+        );
+        drop(tx);
+        let events: Vec<Input> = rx.into_iter().collect();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], Input::TcpClosed(15, _)));
     }
 }
