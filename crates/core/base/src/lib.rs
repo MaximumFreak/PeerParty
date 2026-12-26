@@ -3,6 +3,7 @@
 //! - [`sync`]: non-poisoning `Mutex`, `RwLock`, `Condvar`, and [`sync::traced::Mutex`]
 //! - [`seqlock`]: lightweight lock-free-reader [`seqlock::SeqLock`] over `AtomicU32` or `AtomicU64`
 //! - [`hash`]: FNV-1a 32-bit and 64-bit hashing
+//! - [`sha1`]: zero-allocation SHA-1 (FIPS 180-4)
 //! - [`hex`] / [`unhex`]: lowercase hex encoding and fixed-size decoding
 //! - [`own`]: tracking PeerParty's own listening TCP/UDP ports
 //! - [`redact`]: keeping peer IP addresses and personal paths/details out of logs and game data
@@ -25,6 +26,7 @@ pub mod own;
 mod peer_id;
 pub mod redact;
 pub mod seqlock;
+pub mod sha1;
 pub mod sync;
 
 pub use hex::{hex, unhex};
