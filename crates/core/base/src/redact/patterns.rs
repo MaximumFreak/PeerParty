@@ -11,6 +11,10 @@ pub(super) fn scrub_room_codes(s: &str) -> Option<String> {
         let b = s.as_bytes();
         let mut i = from;
         while i + 4 < b.len() {
+            if b[i] != b'p' && b[i] != b'P' {
+                i += 1;
+                continue;
+            }
             if (i == 0 || !b[i - 1].is_ascii_alphanumeric()) && starts_ci(b, i, b"pp1-") {
                 let mut end = i + 4;
                 let mut alnum = 0usize;
@@ -45,6 +49,10 @@ pub(super) fn scrub_github_tokens(s: &str) -> Option<String> {
         let b = s.as_bytes();
         let mut i = from;
         while i + 14 <= b.len() {
+            if b[i] != b'g' {
+                i += 1;
+                continue;
+            }
             if (i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_'))
                 && let Some(p) = PREFIXES.iter().find(|p| b[i..].starts_with(p))
             {
@@ -74,6 +82,10 @@ pub(super) fn scrub_bearer_tokens(s: &str) -> Option<String> {
         let b = s.as_bytes();
         let mut i = from;
         while i + 15 <= b.len() {
+            if b[i] != b'b' && b[i] != b'B' {
+                i += 1;
+                continue;
+            }
             if (i == 0 || !b[i - 1].is_ascii_alphanumeric()) && starts_ci(b, i, b"bearer") {
                 let mut tok_start = i + 6;
                 if tok_start < b.len() && matches!(b[tok_start], b' ' | b'\t') {
@@ -109,6 +121,10 @@ pub(super) fn scrub_ipc_tokens(s: &str) -> Option<String> {
         let b = s.as_bytes();
         let mut i = from;
         while i + 15 <= b.len() {
+            if b[i] != b't' && b[i] != b'T' {
+                i += 1;
+                continue;
+            }
             if starts_ci(b, i, b"tcp://") {
                 let mut hash = i + 6;
                 while hash < b.len()
@@ -402,6 +418,10 @@ pub(super) fn scrub_sids(s: &str) -> Option<String> {
         let b = s.as_bytes();
         let mut i = from;
         while i < b.len() {
+            if b[i] != b's' && b[i] != b'S' {
+                i += 1;
+                continue;
+            }
             if let Some(prefix) = PREFIXES.iter().find(|p| starts_ci(b, i, p))
                 && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
             {

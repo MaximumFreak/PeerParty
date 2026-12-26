@@ -736,3 +736,116 @@ fn replace_path_prefix_edge_cases_and_unicode_boundaries() {
         Some(r"file=\\?\<home>\a.sav")
     );
 }
+
+#[test]
+fn first_byte_gated_scrubbers_cover_boundaries_case_and_utf8() {
+    use super::patterns::{
+        scrub_bearer_tokens, scrub_github_tokens, scrub_ipc_tokens, scrub_room_codes, scrub_sids,
+    };
+
+    // Room codes: start, middle, end, mixed case, near-misses, empty, UTF-8.
+    assert_eq!(
+        scrub_room_codes("PP1-ABCD-1234").as_deref(),
+        Some("<room-code>")
+    );
+    assert_eq!(
+        scrub_room_codes("join Pp1-12ab-34cd now").as_deref(),
+        Some("join <room-code> now")
+    );
+    assert_eq!(
+        scrub_room_codes("end=pp1-9876").as_deref(),
+        Some("end=<room-code>")
+    );
+    assert_eq!(
+        scrub_room_codes("é pp1-ab12-cd34 — ok").as_deref(),
+        Some("é <room-code> — ok")
+    );
+    for miss in ["", "PP1-", "xp1-1234-5678", "fooPP1-1234", "qp1-abcd-efgh"] {
+        assert_eq!(scrub_room_codes(miss), None, "room miss: {miss}");
+    }
+
+    // GitHub tokens: all 6 prefixes, start/middle/end, case-sensitive near-miss, empty, UTF-8.
+    for prefix in ["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"] {
+        let tok = format!("{prefix}0123456789");
+        assert_eq!(scrub_github_tokens(&tok).as_deref(), Some("<token>"));
+        let mid = format!("é {tok} —");
+        assert_eq!(scrub_github_tokens(&mid).as_deref(), Some("é <token> —"));
+        let end = format!("k={tok}");
+        assert_eq!(scrub_github_tokens(&end).as_deref(), Some("k=<token>"));
+    }
+    for miss in [
+        "",
+        "GHP_0123456789",
+        "Ghp_0123456789",
+        "ghx_0123456789",
+        "xghp_0123456789",
+        "ghp_012345678",
+    ] {
+        assert_eq!(scrub_github_tokens(miss), None, "gh miss: {miss}");
+    }
+
+    // Bearer tokens: start, middle, end, mixed case, near-misses, empty, UTF-8.
+    assert_eq!(
+        scrub_bearer_tokens("Bearer abcdefgh").as_deref(),
+        Some("Bearer <token>")
+    );
+    assert_eq!(
+        scrub_bearer_tokens("auth bEaReR\t12345678 ok").as_deref(),
+        Some("auth bEaReR\t<token> ok")
+    );
+    assert_eq!(
+        scrub_bearer_tokens("é bearer tok_12345").as_deref(),
+        Some("é bearer <token>")
+    );
+    for miss in [
+        "",
+        "Bearer 1234567",
+        "aearer abcdefgh",
+        "xBearer abcdefgh",
+        "no b token here at all",
+    ] {
+        assert_eq!(scrub_bearer_tokens(miss), None, "bearer miss: {miss}");
+    }
+
+    // IPC tokens: start, middle, end, mixed case, near-misses, empty, UTF-8.
+    assert_eq!(
+        scrub_ipc_tokens("tcp://127.0.0.1:9#0123abcd").as_deref(),
+        Some("tcp://127.0.0.1:9#<token>")
+    );
+    assert_eq!(
+        scrub_ipc_tokens("é TcP://[::1]:1234#deadbeef ok").as_deref(),
+        Some("é TcP://[::1]:1234#<token> ok")
+    );
+    assert_eq!(
+        scrub_ipc_tokens("u=TCP://a:1#abcdef01").as_deref(),
+        Some("u=TCP://a:1#<token>")
+    );
+    for miss in [
+        "",
+        "ucp://127.0.0.1:9#0123abcd",
+        "tcp://127.0.0.1:9#0123abc",
+        "http://127.0.0.1:9#0123abcd",
+    ] {
+        assert_eq!(scrub_ipc_tokens(miss), None, "ipc miss: {miss}");
+    }
+
+    // SIDs: both prefixes, start/middle/end, mixed case, near-misses, empty, UTF-8.
+    assert_eq!(scrub_sids("S-1-5-21-1-2-3").as_deref(), Some("<sid>"));
+    assert_eq!(
+        scrub_sids("é s-1-12-1-10-20-30 ok").as_deref(),
+        Some("é <sid> ok")
+    );
+    assert_eq!(
+        scrub_sids("id=s-1-5-21-100-200-300").as_deref(),
+        Some("id=<sid>")
+    );
+    for miss in [
+        "",
+        "S-1-5-21-1-2",
+        "R-1-5-21-1-2-3",
+        "xS-1-5-21-1-2-3",
+        "S-1-5-22-1-2-3",
+    ] {
+        assert_eq!(scrub_sids(miss), None, "sid miss: {miss}");
+    }
+}
