@@ -39,7 +39,7 @@ use peerparty_base::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use retour::GenericDetour;
 
@@ -231,6 +231,9 @@ struct Dev {
     families: Vec<u32>,
     /// First `flags == 0` queue family requested in `vkCreateDevice` (safe for `vkGetDeviceQueue`).
     default_queue_family: Option<u32>,
+    /// Serializes out-of-lock `vkWaitForFences` calls with `vkDestroyFence` / `destroy_ring`
+    /// on submit failure. Always acquired BEFORE `STATE.world`.
+    fence_wait_lock: Arc<Mutex<()>>,
 }
 
 // SAFETY: `Dev` is stored inside `STATE.world` behind a mutex and only accessed while locked.
@@ -246,6 +249,7 @@ impl Dev {
             capture,
             families: Vec::new(),
             default_queue_family: None,
+            fence_wait_lock: Arc::new(Mutex::new("video.vk.fence_wait", ())),
         }
     }
 
@@ -329,9 +333,10 @@ fn init_world() -> Mutex<World> {
 /// Matches the Vulkan module hierarchy documented in `hooks.rs`:
 /// 1. `STATE.loading` (`video.vk.loading`, cold hook-installation serialization)
 /// 2. `HOOK_LOCK` (`sys::hook::with_lock`) -> `HOOKS.patched`
-/// 3. `STATE.world` (`video.vk.world`, devices/queues/swapchains) -> `HOOKS.windows.windows`
-/// 4. `HOOKS.queue_devs` / `HOOKS.dispatch` internal overflow locks (cold-path mutations only)
-/// 5. `virtual_swapchain` per-queue submit locks (never held while acquiring `STATE.world`)
+/// 3. `Dev::fence_wait_lock` (`video.vk.fence_wait`, per-device fence wait/destroy gate)
+/// 4. `STATE.world` (`video.vk.world`, devices/queues/swapchains) -> `HOOKS.windows.windows`
+/// 5. `HOOKS.queue_devs` / `HOOKS.dispatch` internal overflow locks (cold-path mutations only)
+/// 6. `virtual_swapchain` per-queue submit locks (never held while acquiring `STATE.world`)
 ///
 /// `exports_patched` is a lock-free `AtomicBool`.
 struct VulkanState {
@@ -353,6 +358,13 @@ impl VulkanState {
 }
 
 static STATE: VulkanState = VulkanState::new();
+
+pub(in crate::video::vulkan) fn fence_wait_lock(dev: usize) -> Option<Arc<Mutex<()>>> {
+    crate::sys::lock(&STATE.world)
+        .devices
+        .get(&dev)
+        .map(|d| Arc::clone(&d.fence_wait_lock))
+}
 
 pub fn install() -> bool {
     // The real work happened at load (`loaded`); this only says whether it did.
