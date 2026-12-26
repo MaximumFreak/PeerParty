@@ -559,7 +559,11 @@ fn bypass_readback_for_dmabuf(queue: usize) {
         let mut w = crate::sys::lock(&STATE.world);
         if let Some(c) = w.devices.get_mut(&dev).and_then(|d| d.capture.as_mut()) {
             c.mark_idle_completed(&done_fences);
-            if all_idle {
+            let still_idle = all_idle
+                && c.entries
+                    .iter()
+                    .all(|e| !e.gpu_pending && !e.busy.load(Ordering::Acquire));
+            if still_idle {
                 c.readback.take().map(|r| r.buffers)
             } else {
                 None
