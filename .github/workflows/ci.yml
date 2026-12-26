@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   changes:
-    name: Hygiene & Change Plan
+    name: Change Plan
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -59,13 +59,6 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 tools/workspace_graph.py ci-plan --github-output
 
-      - name: Repository hygiene checks
-        run: python3 tools/hygiene_check.py
-
-      - name: Tools unit tests
-        if: steps.plan.outputs.run_tools_tests == 'true'
-        run: python3 -m unittest discover -s tools -p 'test_*.py' -v
-
       - name: Check hook DLL cache
         id: hook_cache
         if: steps.plan.outputs.win_full_build == 'true'
@@ -76,34 +69,88 @@ jobs:
           lookup-only: true
           enableCrossOsArchive: true
 
-  fmt:
-    name: Format Check (rustfmt)
+  lint:
+    name: Lint, Format & Supply Chain
     needs: changes
-    if: needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Cache rustfmt toolchain
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.rustup/toolchains
-          key: rustfmt-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
+          fetch-depth: 2
 
-      - name: Check formatting (rustfmt)
+      - name: Detect lintable file changes & Rust channel
+        id: scope
+        shell: bash
         env:
-          RUN_FMT: ${{ needs.changes.outputs.run_fmt }}
-          RUN_FMT_FUZZ: ${{ needs.changes.outputs.run_fmt_fuzz }}
+          EVENT_NAME: ${{ github.event_name }}
         run: |
           set -euo pipefail
-          CHANNEL="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
-          if [ -z "$CHANNEL" ]; then
+          channel="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
+          if [ -z "$channel" ]; then
             echo "Failed to read channel from rust-toolchain.toml" >&2
             exit 1
           fi
+          echo "rust_channel=$channel" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT_NAME" != "pull_request" ] || ! git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+            {
+              echo "run_actionlint=true"
+              echo "run_shellcheck=true"
+              echo "run_ruff=true"
+              echo "run_typos=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! changed="$(git diff --name-only HEAD^1 HEAD^2)"; then
+            echo "git diff failed; running all script linters."
+            {
+              echo "run_actionlint=true"
+              echo "run_shellcheck=true"
+              echo "run_ruff=true"
+              echo "run_typos=true"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if grep -qE '^\.github/' <<< "$changed"; then
+            echo "run_actionlint=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_actionlint=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '(^\.githooks/|\.sh$|^\.github/workflows/ci\.yml$)' <<< "$changed"; then
+            echo "run_shellcheck=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_shellcheck=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '(\.py$|^tools/|^tests/|^\.github/workflows/ci\.yml$)' <<< "$changed"; then
+            echo "run_ruff=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_ruff=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '^(\.github/|\.githooks/|crates/|docs/|fuzz/|tests/|tools/|README\.md$|AGENTS\.md$|CONTRIBUTING\.md$|LEGAL\.md$|SECURITY\.md$|CHANGELOG\.md$|(\.|_)?typos\.toml$)' <<< "$changed"; then
+            echo "run_typos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run_typos=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore rustfmt toolchain
+        id: rustfmt_cache
+        if: needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/${{ steps.scope.outputs.rust_channel }}*
+          key: rustfmt-v2-${{ runner.os }}-${{ steps.scope.outputs.rust_channel }}
+
+      - name: Install rustfmt toolchain
+        if: needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true'
+        env:
+          CHANNEL: ${{ steps.scope.outputs.rust_channel }}
+        run: |
+          set -euo pipefail
+          # Keep minimal profile so parallel cargo-deny/cargo-machete/rustfmt invocations
+          # never race trying to auto-install default-profile components (clippy/rust-docs).
+          rustup set profile minimal
           if ! RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --version >/dev/null 2>&1; then
             for i in 1 2 3; do
               if rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt --no-self-update; then
@@ -116,43 +163,41 @@ jobs:
               sleep $((i * 5))
             done
           fi
-          if [ "$RUN_FMT" = "true" ]; then
-            RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --all -- --check
-          fi
-          if [ "$RUN_FMT_FUZZ" = "true" ]; then
-            RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --manifest-path fuzz/Cargo.toml -- --check
-          fi
 
-  deny:
-    name: Supply Chain (cargo-deny)
-    needs: changes
-    if: needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Run cargo-deny
-        if: needs.changes.outputs.run_deny == 'true'
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+      - name: Save rustfmt toolchain
+        if: github.ref == 'refs/heads/main' && (needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true') && steps.rustfmt_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          command: check licenses bans sources advisories
-          arguments: --locked
+          path: ~/.rustup/toolchains/${{ steps.scope.outputs.rust_channel }}*
+          key: rustfmt-v2-${{ runner.os }}-${{ steps.scope.outputs.rust_channel }}
 
-      - name: Run cargo-deny (fuzz)
+      - name: Restore cargo-deny
+        id: deny_cache
         if: needs.changes.outputs.run_deny == 'true'
-        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          command: check advisories sources
-          arguments: --config deny.toml --locked
-          manifest-path: fuzz/Cargo.toml
+          path: ~/.cargo/bin/cargo-deny
+          key: tool-cargo-deny-v1-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Cache cargo-machete
+      - name: Install cargo-deny
+        if: needs.changes.outputs.run_deny == 'true' && steps.deny_cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: cargo-deny
+
+      - name: Save cargo-deny
+        if: github.ref == 'refs/heads/main' && needs.changes.outputs.run_deny == 'true' && steps.deny_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-deny
+          key: tool-cargo-deny-v1-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Restore cargo-machete
         id: machete_cache
         if: needs.changes.outputs.run_machete == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-machete
           key: tool-cargo-machete-v1-${{ runner.os }}-${{ runner.arch }}
@@ -163,13 +208,168 @@ jobs:
         with:
           tool: cargo-machete
 
-      - name: Run cargo-machete (unused dependencies)
-        if: needs.changes.outputs.run_machete == 'true'
-        run: cargo machete
+      - name: Save cargo-machete
+        if: github.ref == 'refs/heads/main' && needs.changes.outputs.run_machete == 'true' && steps.machete_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-machete
+          key: tool-cargo-machete-v1-${{ runner.os }}-${{ runner.arch }}
 
-      - name: Verify THIRD-PARTY-NOTICES.md freshness
-        if: needs.changes.outputs.run_deny == 'true'
-        run: python3 tools/check_notices.py
+      - name: Restore ruff
+        id: ruff_cache
+        if: steps.scope.outputs.run_ruff == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/ruff
+          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install ruff
+        if: steps.scope.outputs.run_ruff == 'true' && steps.ruff_cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: ruff@0.17.8
+
+      - name: Save ruff
+        if: github.ref == 'refs/heads/main' && steps.scope.outputs.run_ruff == 'true' && steps.ruff_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/ruff
+          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Restore typos
+        id: typos_cache
+        if: steps.scope.outputs.run_typos == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/typos
+          key: tool-typos-v1-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install typos
+        if: steps.scope.outputs.run_typos == 'true' && steps.typos_cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: typos
+
+      - name: Save typos
+        if: github.ref == 'refs/heads/main' && steps.scope.outputs.run_typos == 'true' && steps.typos_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/typos
+          key: tool-typos-v1-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Restore actionlint
+        id: actionlint_cache
+        if: steps.scope.outputs.run_actionlint == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/bin/actionlint
+          key: tool-actionlint-1.7.12-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install actionlint
+        if: steps.scope.outputs.run_actionlint == 'true' && steps.actionlint_cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.local/bin"
+          url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+          sha="8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+          curl -fsSL --retry 4 --retry-all-errors -o /tmp/actionlint.tar.gz "$url"
+          printf "%s  /tmp/actionlint.tar.gz\n" "$sha" | sha256sum -c -
+          tar -xzf /tmp/actionlint.tar.gz -C "$HOME/.local/bin" actionlint
+          rm -f /tmp/actionlint.tar.gz
+          chmod 755 "$HOME/.local/bin/actionlint"
+
+      - name: Save actionlint
+        if: github.ref == 'refs/heads/main' && steps.scope.outputs.run_actionlint == 'true' && steps.actionlint_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/bin/actionlint
+          key: tool-actionlint-1.7.12-${{ runner.os }}-${{ runner.arch }}
+
+      # All checks below are read-only against the checkout and write no shared state,
+      # so running them concurrently cuts wall-clock time to the slowest single check.
+      - name: Run hygiene, format, lint & supply chain checks in parallel
+        shell: bash
+        env:
+          RUST_CHANNEL: ${{ steps.scope.outputs.rust_channel }}
+          RUN_TOOLS_TESTS: ${{ needs.changes.outputs.run_tools_tests }}
+          RUN_FMT: ${{ needs.changes.outputs.run_fmt }}
+          RUN_FMT_FUZZ: ${{ needs.changes.outputs.run_fmt_fuzz }}
+          RUN_DENY: ${{ needs.changes.outputs.run_deny }}
+          RUN_MACHETE: ${{ needs.changes.outputs.run_machete }}
+          RUN_ACTIONLINT: ${{ steps.scope.outputs.run_actionlint }}
+          RUN_SHELLCHECK: ${{ steps.scope.outputs.run_shellcheck }}
+          RUN_RUFF: ${{ steps.scope.outputs.run_ruff }}
+          RUN_TYPOS: ${{ steps.scope.outputs.run_typos }}
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+          export RUSTUP_TOOLCHAIN="$RUST_CHANNEL"
+          log_dir="$(mktemp -d)"
+          pids=()
+          titles=()
+
+          start() {
+            titles+=("$1")
+            shift
+            "$@" > "$log_dir/${#pids[@]}" 2>&1 &
+            pids+=($!)
+          }
+
+          start "Repository hygiene checks" python3 tools/hygiene_check.py
+
+          if [ "$RUN_TOOLS_TESTS" = "true" ]; then
+            start "Tools unit tests" python3 -m unittest discover -s tools -p 'test_*.py' -v
+          fi
+          if [ "$RUN_FMT" = "true" ]; then
+            start "Format check (rustfmt)" env RUSTUP_TOOLCHAIN="$RUST_CHANNEL" cargo fmt --all -- --check
+          fi
+          if [ "$RUN_FMT_FUZZ" = "true" ]; then
+            start "Format check (fuzz rustfmt)" env RUSTUP_TOOLCHAIN="$RUST_CHANNEL" cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+          fi
+          if [ "$RUN_DENY" = "true" ]; then
+            start "Supply chain (cargo-deny)" cargo-deny --log-level warn --manifest-path ./Cargo.toml --locked check licenses bans sources advisories
+            start "Supply chain (cargo-deny fuzz)" cargo-deny --log-level warn --manifest-path fuzz/Cargo.toml --config deny.toml --locked check advisories sources
+            start "THIRD-PARTY-NOTICES.md freshness" python3 tools/check_notices.py
+          fi
+          if [ "$RUN_MACHETE" = "true" ]; then
+            start "Unused dependencies (cargo-machete)" cargo machete
+          fi
+          if [ "$RUN_ACTIONLINT" = "true" ]; then
+            start "Workflow lint (actionlint)" actionlint
+          fi
+          if [ "$RUN_SHELLCHECK" = "true" ]; then
+            mapfile -t sh_files < <(git ls-files '.githooks/*' '*.sh')
+            if [ "${#sh_files[@]}" -gt 0 ]; then
+              start "Shell lint (shellcheck)" shellcheck "${sh_files[@]}"
+            fi
+          fi
+          if [ "$RUN_RUFF" = "true" ]; then
+            start "Python lint (ruff)" ruff check --select E9,F63,F7,F82 tools tests
+          fi
+          if [ "$RUN_TYPOS" = "true" ]; then
+            start "Typo check (typos)" typos \
+              .github/ .githooks/ crates/ docs/ fuzz/ tests/ tools/ \
+              README.md AGENTS.md CONTRIBUTING.md LEGAL.md SECURITY.md CHANGELOG.md
+          fi
+
+          failed=0
+          for i in "${!pids[@]}"; do
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "::group::${titles[$i]} (exit $status)"
+            cat "$log_dir/$i"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::${titles[$i]} failed with exit code $status"
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   win-core:
     name: Windows Checks & Tests (core)
@@ -845,132 +1045,11 @@ jobs:
           cargo build --locked --release -p peerparty --bin peerparty
           if ($LASTEXITCODE -ne 0) { throw "win release build check failed" }
 
-  lint-scripts:
-    name: Workflow, Shell & Typo Linting
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      checks: write
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-
-      - name: Detect lintable file changes
-        id: scope
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" != "pull_request" ] || ! git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
-            {
-              echo "run_actionlint=true"
-              echo "run_shellcheck=true"
-              echo "run_ruff=true"
-              echo "run_typos=true"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if ! changed="$(git diff --name-only HEAD^1 HEAD^2)"; then
-            echo "git diff failed; running all script linters."
-            {
-              echo "run_actionlint=true"
-              echo "run_shellcheck=true"
-              echo "run_ruff=true"
-              echo "run_typos=true"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if grep -qE '^\.github/' <<< "$changed"; then
-            echo "run_actionlint=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No .github/ files changed; skipping actionlint."
-            echo "run_actionlint=false" >> "$GITHUB_OUTPUT"
-          fi
-          if grep -qE '(^\.githooks/|\.sh$|^\.github/workflows/ci\.yml$)' <<< "$changed"; then
-            echo "run_shellcheck=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No shell/hook files changed; skipping shellcheck."
-            echo "run_shellcheck=false" >> "$GITHUB_OUTPUT"
-          fi
-          if grep -qE '(\.py$|^tools/|^tests/|^\.github/workflows/ci\.yml$)' <<< "$changed"; then
-            echo "run_ruff=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No Python/tools/tests files changed; skipping ruff."
-            echo "run_ruff=false" >> "$GITHUB_OUTPUT"
-          fi
-          if grep -qE '^(\.github/|\.githooks/|crates/|docs/|fuzz/|tests/|tools/|README\.md$|AGENTS\.md$|CONTRIBUTING\.md$|LEGAL\.md$|SECURITY\.md$|CHANGELOG\.md$|(\.|_)?typos\.toml$)' <<< "$changed"; then
-            echo "run_typos=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "No typo-checked files changed; skipping typos."
-            echo "run_typos=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Run actionlint
-        if: steps.scope.outputs.run_actionlint == 'true'
-        uses: reviewdog/action-actionlint@d45c560fb3782db3d1dfa463ee1922f9ece3efa5 # v1.85.3
-        with:
-          reporter: github-check
-          fail_level: error
-          filter_mode: nofilter
-
-      - name: Run shellcheck
-        if: steps.scope.outputs.run_shellcheck == 'true'
-        run: |
-          set -euo pipefail
-          mapfile -t sh_files < <(git ls-files '.githooks/*' '*.sh')
-          if [ "${#sh_files[@]}" -gt 0 ]; then
-            shellcheck "${sh_files[@]}"
-          fi
-
-      - name: Cache ruff
-        id: ruff_cache
-        if: steps.scope.outputs.run_ruff == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cargo/bin/ruff
-          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}
-
-      - name: Install ruff
-        if: steps.scope.outputs.run_ruff == 'true' && steps.ruff_cache.outputs.cache-hit != 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
-        with:
-          tool: ruff@0.17.8
-
-      - name: Run ruff (Python lint)
-        if: steps.scope.outputs.run_ruff == 'true'
-        run: ruff check --select E9,F63,F7,F82 tools tests
-
-      - name: Run typos
-        if: steps.scope.outputs.run_typos == 'true'
-        uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
-        with:
-          files: |
-            .github/
-            .githooks/
-            crates/
-            docs/
-            fuzz/
-            tests/
-            tools/
-            README.md
-            AGENTS.md
-            CONTRIBUTING.md
-            LEGAL.md
-            SECURITY.md
-            CHANGELOG.md
-
   check:
     name: Build & Test
     needs:
       - changes
-      - fmt
-      - deny
-      - lint-scripts
+      - lint
       - win-core
       - win-hook
       - win-app
@@ -993,7 +1072,7 @@ jobs:
           for name, info in needs.items():
               res = info.get("result", "unknown")
               print(f"  {name}: {res}")
-              if name in ("changes", "lint-scripts") and res != "success":
+              if name in ("changes", "lint") and res != "success":
                   bad.append((name, res))
               elif res not in ("success", "skipped"):
                   bad.append((name, res))
