@@ -26,10 +26,7 @@ pub fn pixel_frames(compositor: Option<&str>) -> bool {
 
 /// A random suffix for the names nothing should guess.
 fn token() -> String {
-    peerparty_base::random_array::<8>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    peerparty_base::hex(&peerparty_base::random_array::<8>())
 }
 
 /// What keeps the block mapped (and its file, removed with it).

@@ -38,7 +38,7 @@ fn dump(key: &RegKey, depth: usize, count: &mut usize) -> serde_json::Value {
     let mut keys = serde_json::Map::new();
     *count += 1;
     for (name, kind, data) in key.enum_values() {
-        let hex: String = data.iter().map(|b| format!("{b:02x}")).collect();
+        let hex = peerparty_core::hex(&data);
         values.push(serde_json::json!({"name": name, "type": kind, "data": hex}));
     }
     if depth < MAX_DEPTH {
