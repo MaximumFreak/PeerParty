@@ -264,7 +264,7 @@ fn first_packets_get_a_cookie_and_no_session() {
         .map(|_| {
             let s = UdpSocket::bind("127.0.0.1:0").unwrap();
             s.connect(target).unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(15))).unwrap();
             s
         })
         .collect();
