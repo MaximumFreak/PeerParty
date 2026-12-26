@@ -41,6 +41,8 @@ struct Conn {
     /// Our next sequence number, unreliable and reliable packets apart.
     next_seq: [u16; 2],
     partial: Vec<u8>,
+    /// True after a fragmented message exceeds `MAX_RMC_SIZE` until the trailing fragment (`0`).
+    frag_dropping: bool,
     /// The answers to the last reliable packets, for one the game sends again.
     answered: VecDeque<(u16, Vec<Vec<u8>>)>,
     /// The last request, which what we send unasked goes the way of.
@@ -93,6 +95,7 @@ impl Classic {
                 pid: 0,
                 next_seq: [1; 2],
                 partial: Vec::new(),
+                frag_dropping: false,
                 answered: VecDeque::new(),
                 last: None,
                 calls: 0,
@@ -208,8 +211,17 @@ impl Conn {
             crate::log!("ubisoft quazal: a request that cannot be read");
             return replies;
         };
-        if self.partial.len() + part.len() > rmc::MAX_RMC_SIZE {
+        if self.frag_dropping {
+            if pkt.fragment_id == 0 {
+                self.frag_dropping = false;
+            }
+            return replies;
+        }
+        if self.partial.len().saturating_add(part.len()) > rmc::MAX_RMC_SIZE {
             self.partial.clear();
+            if pkt.fragment_id != 0 {
+                self.frag_dropping = true;
+            }
             return replies;
         }
         self.partial.extend(part);

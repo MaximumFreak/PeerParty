@@ -102,21 +102,41 @@ pub(crate) fn reachable_lan_ip(fallback: Ipv4Addr) -> Ipv4Addr {
 /// Replaces any process-local `127.80-95.x.y` address embedded in a Quazal/Storm `address=...`
 /// URL with `lan_ip` so remote peers can reach the host.
 pub(crate) fn sanitize_host_url(url: &str, lan_ip: Ipv4Addr) -> String {
-    let Some(idx) = url.find("address=") else {
+    if is_process_loopback(lan_ip) {
         return url.to_string();
-    };
-    let start = idx + "address=".len();
-    let end = url[start..]
-        .find([';', '/', '?', '&'])
-        .map_or(url.len(), |off| start + off);
-    let addr_str = &url[start..end];
-    if let Ok(v4) = addr_str.parse::<Ipv4Addr>()
-        && is_process_loopback(v4)
-        && !is_process_loopback(lan_ip)
-    {
-        return format!("{}{lan_ip}{}", &url[..start], &url[end..]);
     }
-    url.to_string()
+    const NEEDLE: &[u8] = b"address=";
+    let bytes = url.as_bytes();
+    let mut out = String::with_capacity(url.len());
+    let mut pos = 0;
+    let mut changed = false;
+    while pos < bytes.len() {
+        let Some(rel) = bytes[pos..]
+            .windows(NEEDLE.len())
+            .position(|w| w.eq_ignore_ascii_case(NEEDLE))
+        else {
+            out.push_str(&url[pos..]);
+            break;
+        };
+        let key_start = pos + rel;
+        let val_start = key_start + NEEDLE.len();
+        out.push_str(&url[pos..val_start]);
+        let val_end = url[val_start..]
+            .find([';', '/', '?', '&'])
+            .map_or(url.len(), |off| val_start + off);
+        let addr_str = &url[val_start..val_end];
+        if let Ok(v4) = addr_str.parse::<Ipv4Addr>()
+            && is_process_loopback(v4)
+        {
+            use std::fmt::Write;
+            let _ = write!(out, "{lan_ip}");
+            changed = true;
+        } else {
+            out.push_str(addr_str);
+        }
+        pos = val_end;
+    }
+    if changed { out } else { url.to_string() }
 }
 
 /// Whether `host` (with optional `:port`) is an Ubisoft multiplayer / Quazal / Storm host.

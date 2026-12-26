@@ -66,7 +66,7 @@ pub fn my_connect() -> Option<String> {
         .or_else(|| {
             st.lobbies
                 .values()
-                .next()
+                .min_by_key(|l| l.id)
                 .map(|l| l.secret.clone())
                 .filter(|s| !s.is_empty())
         })
@@ -77,7 +77,10 @@ pub fn current_lobby() -> Option<Lobby> {
     let state = active_social()?;
     let lan_id = {
         let st = lock_social(&state, "discord.social.lobby");
-        st.lobbies.values().next().map(|l| l.lan_id.clone())
+        st.lobbies
+            .values()
+            .min_by_key(|l| l.id)
+            .map(|l| l.lan_id.clone())
     }?;
     lan()?.lobby(&lan_id).filter(|l| l.namespace == NS)
 }

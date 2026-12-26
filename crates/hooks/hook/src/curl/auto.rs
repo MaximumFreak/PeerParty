@@ -121,41 +121,66 @@ struct ConnectGuard {
     prev: (bool, usize),
     /// `slot_addr` whose `app_verify_callback` was refcount-cleared for a PeerParty host.
     cleared_app_verify: Option<usize>,
+    /// `slot_addr` held in shared mode for an external `SSL_connect` on a tracked `SSL_CTX`.
+    held_ext_app_verify: Option<usize>,
 }
 
 impl ConnectGuard {
+    #[cfg(test)]
     fn enter(is_peerparty: bool, game_cb: usize, app_verify_slot: Option<(usize, usize)>) -> Self {
+        Self::enter_with_ext(is_peerparty, game_cb, app_verify_slot, None)
+    }
+
+    fn enter_with_ext(
+        is_peerparty: bool,
+        game_cb: usize,
+        app_verify_slot: Option<(usize, usize)>,
+        ext_app_verify_slot: Option<usize>,
+    ) -> Self {
         let prev = CONNECT_CTX.replace((is_peerparty, game_cb));
-        let cleared_app_verify = if is_peerparty
-            && let Some((slot_addr, expected_cb)) = app_verify_slot
-            && expected_cb != 0
-            && slot_addr.is_multiple_of(std::mem::align_of::<usize>())
-            && crate::sys::read::readable(slot_addr, std::mem::size_of::<usize>())
-            && crate::sys::win::writable(slot_addr, std::mem::size_of::<usize>())
-        {
-            let mut t = crate::sys::lock(&OSSL.tracked);
-            if let Some((_, count)) = t.app_verify_active.get_mut(&slot_addr) {
-                *count += 1;
-                Some(slot_addr)
-            } else {
-                // SAFETY: `slot_addr` is aligned and verified readable and writable for
-                // `size_of::<usize>()` bytes, and points to an `SSL_CTX` callback pointer slot.
-                let slot = unsafe { AtomicUsize::from_ptr(slot_addr as *mut usize) };
-                let cur = slot.load(Ordering::Acquire);
-                if cur == expected_cb {
-                    slot.store(0, Ordering::Release);
-                    t.app_verify_active.insert(slot_addr, (cur, 1));
-                    Some(slot_addr)
+        let mut cleared_app_verify = None;
+        let mut held_ext_app_verify = None;
+        if is_peerparty {
+            if let Some((slot_addr, expected_cb)) = app_verify_slot
+                && expected_cb != 0
+                && slot_addr.is_multiple_of(std::mem::align_of::<usize>())
+                && crate::sys::read::readable(slot_addr, std::mem::size_of::<usize>())
+                && crate::sys::win::writable(slot_addr, std::mem::size_of::<usize>())
+            {
+                let (lock, cv) = &*OSSL.app_verify_sync;
+                let mut map = lock.lock();
+                while map.get(&slot_addr).is_some_and(|e| e.2 > 0) {
+                    map = map.wait(cv);
+                }
+                if let Some((_, pp, _)) = map.get_mut(&slot_addr) {
+                    *pp += 1;
+                    cleared_app_verify = Some(slot_addr);
                 } else {
-                    None
+                    // SAFETY: `slot_addr` is aligned and verified readable and writable for
+                    // `size_of::<usize>()` bytes, and points to an `SSL_CTX` callback pointer slot.
+                    let slot = unsafe { AtomicUsize::from_ptr(slot_addr as *mut usize) };
+                    let cur = slot.load(Ordering::Acquire);
+                    if cur == expected_cb {
+                        slot.store(0, Ordering::Release);
+                        map.insert(slot_addr, (cur, 1, 0));
+                        cleared_app_verify = Some(slot_addr);
+                    }
                 }
             }
-        } else {
-            None
-        };
+        } else if let Some(slot_addr) = ext_app_verify_slot {
+            let (lock, cv) = &*OSSL.app_verify_sync;
+            let mut map = lock.lock();
+            while map.get(&slot_addr).is_some_and(|e| e.1 > 0) {
+                map = map.wait(cv);
+            }
+            let entry = map.entry(slot_addr).or_insert((0, 0, 0));
+            entry.2 += 1;
+            held_ext_app_verify = Some(slot_addr);
+        }
         Self {
             prev,
             cleared_app_verify,
+            held_ext_app_verify,
         }
     }
 }
@@ -163,27 +188,54 @@ impl ConnectGuard {
 impl Drop for ConnectGuard {
     fn drop(&mut self) {
         if let Some(slot_addr) = self.cleared_app_verify {
-            let mut t = crate::sys::lock(&OSSL.tracked);
-            let restore = if let Some((saved_cb, count)) = t.app_verify_active.get_mut(&slot_addr) {
-                *count -= 1;
-                if *count == 0 {
-                    let saved = *saved_cb;
-                    t.app_verify_active.remove(&slot_addr);
-                    Some(saved)
+            let (lock, cv) = &*OSSL.app_verify_sync;
+            let restore = {
+                let mut map = lock.lock();
+                if let Some((saved_cb, pp, ext)) = map.get_mut(&slot_addr) {
+                    *pp = pp.saturating_sub(1);
+                    if *pp == 0 {
+                        let saved = *saved_cb;
+                        if *ext == 0 {
+                            map.remove(&slot_addr);
+                        } else {
+                            *saved_cb = 0;
+                        }
+                        Some(saved)
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
-            } else {
-                None
             };
-            drop(t);
-            if let Some(saved_cb) = restore
-                && crate::sys::win::writable(slot_addr, std::mem::size_of::<usize>())
-            {
-                // SAFETY: `slot_addr` was validated as aligned and writable, and holds the
-                // saved callback pointer slot we temporarily cleared.
-                let slot = unsafe { AtomicUsize::from_ptr(slot_addr as *mut usize) };
-                slot.store(saved_cb, Ordering::Release);
+            if let Some(saved_cb) = restore {
+                if saved_cb != 0
+                    && crate::sys::win::writable(slot_addr, std::mem::size_of::<usize>())
+                {
+                    // SAFETY: `slot_addr` was validated as aligned and writable, and holds the
+                    // saved callback pointer slot we temporarily cleared.
+                    let slot = unsafe { AtomicUsize::from_ptr(slot_addr as *mut usize) };
+                    slot.store(saved_cb, Ordering::Release);
+                }
+                cv.notify_all();
+            }
+        }
+        if let Some(slot_addr) = self.held_ext_app_verify {
+            let (lock, cv) = &*OSSL.app_verify_sync;
+            let mut map = lock.lock();
+            let mut notify = false;
+            if let Some((_, pp, ext)) = map.get_mut(&slot_addr) {
+                *ext = ext.saturating_sub(1);
+                if *ext == 0 {
+                    if *pp == 0 {
+                        map.remove(&slot_addr);
+                    }
+                    notify = true;
+                }
+            }
+            drop(map);
+            if notify {
+                cv.notify_all();
             }
         }
         CONNECT_CTX.set(self.prev);
@@ -200,8 +252,8 @@ struct Tracked {
     /// `(slot_addr, callback_addr)` for an `app_verify_callback` installed inside
     /// `CURLOPT_SSL_CTX_FUNCTION` (via `SSL_CTX_set_cert_verify_callback`).
     ssl_app_verify: HashMap<usize, (usize, usize)>,
-    /// Refcounted temporarily-cleared `app_verify_callback` slots: `slot_addr -> (saved_cb, active)`.
-    app_verify_active: HashMap<usize, (usize, usize)>,
+    /// `ctx -> slot_addr` for any `SSL_CTX` whose `app_verify_callback` slot was observed.
+    ctx_app_verify: HashMap<usize, usize>,
     ssl_verify_cb: HashMap<usize, usize>,
     peerparty_ssls: HashSet<usize>,
 }
@@ -234,11 +286,20 @@ impl OsslCopy {
     }
 }
 
+type AppVerifySync = (
+    traced::Mutex<HashMap<usize, (usize, usize, usize)>>,
+    peerparty_core::sync::Condvar,
+);
+
 struct OsslState {
     copies: [OsslCopy; OSSL_MAX],
     used: AtomicUsize,
     hooked_bases: traced::Mutex<Vec<usize>>,
     tracked: LazyLock<traced::Mutex<Tracked>>,
+    /// Per-`slot_addr` coordination `(saved_cb, pp_count, ext_count)` so clearing
+    /// `SSL_CTX::app_verify_callback` for PeerParty hosts never strips pinning from
+    /// concurrent external `SSL_connect` calls sharing the same `SSL_CTX`.
+    app_verify_sync: LazyLock<AppVerifySync>,
 }
 
 impl OsslState {
@@ -248,6 +309,12 @@ impl OsslState {
             used: AtomicUsize::new(0),
             hooked_bases: traced::Mutex::new("curl.auto.bases", Vec::new()),
             tracked: LazyLock::new(|| traced::Mutex::new("curl.auto.tracked", Tracked::default())),
+            app_verify_sync: LazyLock::new(|| {
+                (
+                    traced::Mutex::new("curl.auto.app_verify_sync", HashMap::new()),
+                    peerparty_core::sync::Condvar::new(),
+                )
+            }),
         }
     }
 }
@@ -412,6 +479,10 @@ fn handle_ssl_new(index: usize, ctx: usize) -> usize {
                 t.ssl_app_verify.clear();
             }
             t.ssl_app_verify.insert(ssl, app_cb);
+            if t.ctx_app_verify.len() >= MAX_TRACKED && !t.ctx_app_verify.contains_key(&ctx) {
+                t.ctx_app_verify.clear();
+            }
+            t.ctx_app_verify.insert(ctx, app_cb.0);
         } else {
             t.ssl_app_verify.remove(&ssl);
         }
@@ -439,15 +510,22 @@ fn handle_ssl_connect(index: usize, ssl: usize) -> i32 {
     let Some(orig) = OSSL.copies[index].ssl_connect.get() else {
         return -1;
     };
-    let (is_peerparty, game_cb, app_verify) = {
+    let (is_peerparty, game_cb, app_verify, ext_app_verify) = {
         let t = crate::sys::lock(&OSSL.tracked);
+        let app = t.ssl_app_verify.get(&ssl).copied();
+        let ext = app.map(|a| a.0).or_else(|| {
+            t.ssl_to_ctx
+                .get(&ssl)
+                .and_then(|ctx| t.ctx_app_verify.get(ctx).copied())
+        });
         (
             t.peerparty_ssls.contains(&ssl),
             t.ssl_verify_cb.get(&ssl).copied().unwrap_or(0),
-            t.ssl_app_verify.get(&ssl).copied(),
+            app,
+            ext,
         )
     };
-    let _guard = ConnectGuard::enter(is_peerparty, game_cb, app_verify);
+    let _guard = ConnectGuard::enter_with_ext(is_peerparty, game_cb, app_verify, ext_app_verify);
     // SAFETY: Forwarding `ssl` to the original `SSL_connect`.
     let rc = unsafe { orig.call(ssl) };
     if rc == 1 {

@@ -285,17 +285,27 @@ impl Drop for RetiredFile {
     }
 }
 
+/// Either a uniquely owned retired file handle or an `Arc` still shared with a worker.
+#[expect(
+    dead_code,
+    reason = "held solely to keep retired pixel file handles alive"
+)]
+enum Retired {
+    File(RetiredFile),
+    Pending(Arc<PixelFile>),
+}
+
 /// The files of the two generations before the current one, kept so the session can
 /// still map them if its `surface` came late.
-static RETIRED: Mutex<Vec<RetiredFile>> = Mutex::new("video.pixels.retired", Vec::new());
+static RETIRED: Mutex<Vec<Retired>> = Mutex::new("video.pixels.retired", Vec::new());
 
 fn retire(f: Arc<PixelFile>) {
-    let Ok(f) = Arc::try_unwrap(f) else {
-        // A worker thread still holds a reference; its Drop closes the handle once done.
-        return;
+    let entry = match Arc::try_unwrap(f) {
+        Ok(f) => Retired::File(f.into_file()),
+        Err(f) => Retired::Pending(f),
     };
     let mut r = crate::sys::lock(&RETIRED);
-    r.push(f.into_file());
+    r.push(entry);
     while r.len() > 2 {
         r.remove(0);
     }

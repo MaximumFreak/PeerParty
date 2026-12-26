@@ -165,7 +165,7 @@ vtable_group! {
         "GetAchievement" fn get_achievement(_this: usize, name: *const c_char, unlocked: *mut bool, time: *mut u32, user: Gid) {
             ours();
             let n = s(name);
-            let t = if is_me(user) { with_stats(|st| *st.achievements.entry(n).or_insert(0)) } else { 0 };
+            let t = if is_me(user) { with_stats(|st| st.achievements.get(&n).copied().unwrap_or(0)) } else { 0 };
             // SAFETY: caller provides writable `unlocked` and `time` out-pointers when non-null.
             unsafe {
                 if !unlocked.is_null() {

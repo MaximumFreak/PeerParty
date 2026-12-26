@@ -733,8 +733,127 @@ unsafe fn mp_join_ticket_from_id_impl(
         unsafe { text(*attributes as *const c_char) }
     };
     log!("pfmp-lan join ticket {tid} queue={queue} as {}", entity.0);
-    // SAFETY: Caller guarantees `out` is null or writable storage for `usize`.
-    unsafe { open_and_watch_ticket(&entity, &queue, &data, 120.0, ctx, out) }
+    // Reuse an existing local ticket with the requested id when present so polling tracks `tid`
+    // rather than silently minting an unrelated ticket.
+    let known_local = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+        .tickets
+        .values()
+        .any(|t| t.id == tid);
+    if known_local {
+        let h = handle();
+        crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+            .tickets
+            .insert(
+                h,
+                TicketObj {
+                    id_c: cstring(&tid),
+                    id: tid.clone(),
+                    ctx,
+                    status: TICKET_CREATING,
+                    outcome: None,
+                    done: false,
+                    details: None,
+                },
+            );
+        watch_ticket(h, tid);
+        // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.
+        unsafe { put(out, h) };
+        return S_OK;
+    }
+    let Some(lan) = net::lan() else {
+        return E_FAIL;
+    };
+    let Some(lobby) = lan.lobby(&tid) else {
+        log!("pfmp-lan join ticket {tid}: not found on LAN");
+        return E_FAIL;
+    };
+    let h = handle();
+    crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+        .tickets
+        .insert(
+            h,
+            TicketObj {
+                id_c: cstring(&tid),
+                id: tid.clone(),
+                ctx,
+                status: TICKET_CREATING,
+                outcome: None,
+                done: false,
+                details: None,
+            },
+        );
+    let my_entity = entity.0;
+    let peer_entity = lobby
+        .attr("entity")
+        .map(|a| a.value.text())
+        .unwrap_or_default();
+    let peer_data = lobby
+        .attr("data")
+        .map(|a| a.value.text())
+        .unwrap_or_default();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(750));
+            let active = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+                .tickets
+                .get(&h)
+                .is_some_and(|t| !t.done && t.outcome.is_none());
+            if !active {
+                return;
+            }
+            let Some(lan) = net::lan() else {
+                if let Some(t) = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+                    .tickets
+                    .get_mut(&h)
+                    && t.outcome.is_none()
+                {
+                    t.outcome = Some(Poll::Ended("Lost"));
+                }
+                return;
+            };
+            if let Some(l) = lan.lobby(&tid) {
+                let mid = l.attr("match").map(|a| a.value.text()).unwrap_or_default();
+                if !mid.is_empty() {
+                    let members = if peer_entity.is_empty() {
+                        vec![(my_entity, data)]
+                    } else {
+                        vec![(peer_entity, peer_data), (my_entity, data)]
+                    };
+                    if let Some(t) = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+                        .tickets
+                        .get_mut(&h)
+                        && t.outcome.is_none()
+                    {
+                        t.outcome = Some(Poll::Matched(mid, members));
+                    }
+                    return;
+                }
+            } else {
+                if let Some(t) = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+                    .tickets
+                    .get_mut(&h)
+                    && t.outcome.is_none()
+                {
+                    t.outcome = Some(Poll::Ended("Lost"));
+                }
+                return;
+            }
+            if std::time::Instant::now() >= deadline {
+                if let Some(t) = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+                    .tickets
+                    .get_mut(&h)
+                    && t.outcome.is_none()
+                {
+                    t.outcome = Some(Poll::Ended("Timeout"));
+                }
+                return;
+            }
+        }
+    });
+    // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.
+    unsafe { put(out, h) };
+    S_OK
 }
 
 crate::sys::ffi::ffi_fn! {

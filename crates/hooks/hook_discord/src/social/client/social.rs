@@ -329,12 +329,16 @@ ffi_fn! {
             .or_else(|| {
                 st.lobbies
                     .values()
-                    .next()
+                    .min_by_key(|l| l.id)
                     .map(|l| l.secret.clone())
                     .filter(|s| !s.is_empty())
             })
             .unwrap_or_default();
-        let lan_lobby_id = st.lobbies.values().next().map(|l| l.lan_id.clone());
+        let lan_lobby_id = st
+            .lobbies
+            .values()
+            .min_by_key(|l| l.id)
+            .map(|l| l.lan_id.clone());
         if let Some(peer) = st.peer_of_user(user_id)
             && let Some(lan_ref) = lan()
         {

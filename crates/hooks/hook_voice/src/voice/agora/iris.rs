@@ -73,7 +73,10 @@ pub(super) fn write_result_buf(dst: *mut c_char, text: &str) {
         return;
     }
     let bytes = text.as_bytes();
-    let n = bytes.len().min(IRIS_RESULT_BUF_CAP - 1);
+    let mut n = bytes.len().min(IRIS_RESULT_BUF_CAP - 1);
+    while n > 0 && !text.is_char_boundary(n) {
+        n -= 1;
+    }
     if !crate::sys::win::writable(dst as usize, n + 1) {
         return;
     }

@@ -559,7 +559,6 @@ impl Pins {
             if !st.add(id, *key) || self.path.is_none() || st.in_file >= MAX_PINS {
                 return;
             }
-            st.in_file += 1;
             format!("{} {}", id.hex(), hex(key))
         };
         let Some(p) = &self.path else { return };
@@ -569,8 +568,9 @@ impl Pins {
             .create(true)
             .append(true)
             .open(p)
+            && writeln!(f, "{line}").is_ok()
         {
-            let _ = writeln!(f, "{line}");
+            self.st.lock().in_file += 1;
         }
     }
 }
