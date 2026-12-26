@@ -1,0 +1,16 @@
+name: Ensure Headless Vulkan ICD (Lavapipe) and Xvfb
+description: Installs mesa-vulkan-drivers, vulkan-tools, and xvfb if Lavapipe ICD or xvfb-run is missing.
+
+runs:
+  using: composite
+  steps:
+    - name: Ensure headless Vulkan ICD (Lavapipe) and xvfb
+      shell: bash
+      env:
+        DEBIAN_FRONTEND: noninteractive
+      run: |
+        set -euo pipefail
+        if ! command -v xvfb-run >/dev/null 2>&1 || [ ! -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
+          apt-get update -qq -o Acquire::Retries=3
+          apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools xvfb
+        fi

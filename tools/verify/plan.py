@@ -15,42 +15,6 @@ from .common import (
 )
 
 
-def _needs_tools_tests(changed_files: list[str]) -> bool:
-    """Return True if any changed file can affect `tools/` unit tests."""
-    for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if p.startswith(wg.TOOLS_TEST_PREFIXES) or p in wg.TOOLS_TEST_FILES:
-            return True
-    return False
-
-
-def _needs_rustfmt_fuzz(changed_files: list[str]) -> bool:
-    """Return True if any changed file can affect `fuzz/` formatting."""
-    for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if p.startswith("fuzz/") or p in wg.RUSTFMT_FUZZ_FILES:
-            return True
-    return False
-
-
-def _needs_supply_chain(changed_files: list[str]) -> bool:
-    """Return True if any changed file can affect `cargo-deny` or `cargo-machete`."""
-    for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if p.endswith(("/Cargo.toml", "/Cargo.lock")) or p in wg.SUPPLY_CHAIN_FILES:
-            return True
-    return False
-
-
-def _needs_rustfmt_workspace(changed_files: list[str]) -> bool:
-    """Return True if any changed file can affect workspace `cargo fmt --check`."""
-    for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if p.endswith(".rs") or p in wg.RUSTFMT_WORKSPACE_FILES:
-            return True
-    return False
-
-
 def build_plan(
     graph: wg.WorkspaceGraph,
     *,
@@ -75,9 +39,9 @@ def build_plan(
 
     When ``gate_by_paths=True`` (default) and ``run_all=False`` with a non-empty
     ``changed_files`` list, unrelated checks (``tools-tests``, ``rustfmt``,
-    ``rustfmt-fuzz``, ``cargo-deny``, ``cargo-machete``) are skipped based on
-    normalized POSIX paths. Pass ``run_all=True`` or ``gate_by_paths=False`` to
-    run all checks regardless of changed paths.
+    ``rustfmt-fuzz``, ``cargo-deny``, ``cargo-machete``) are skipped using the
+    flags computed by ``workspace_graph.compute_ci_plan()``. Pass ``run_all=True``
+    or ``gate_by_paths=False`` to run all checks regardless of changed paths.
     """
     event_name = "push" if run_all else "pull_request"
     plan = wg.compute_ci_plan(
@@ -93,13 +57,11 @@ def build_plan(
     linux_pkgs: list[str] = list(plan["linux_pkgs"])  # type: ignore[arg-type]
 
     gate_steps = gate_by_paths and not run_all and bool(changed_files)
-    norm_changed = [wg.normalize_path(p) for p in changed_files] if gate_steps and changed_files else []
-    run_tools_tests = True if not gate_steps else _needs_tools_tests(norm_changed)
-    run_rustfmt = True if not gate_steps else _needs_rustfmt_workspace(norm_changed)
-    run_rustfmt_fuzz = True if not gate_steps else _needs_rustfmt_fuzz(norm_changed)
-    run_supply_chain = True if not gate_steps else _needs_supply_chain(norm_changed)
-    has_rs = True if not gate_steps else any(p.endswith(".rs") for p in norm_changed)
-    run_machete = True if not gate_steps else (run_supply_chain or has_rs)
+    run_tools_tests = bool(plan["run_tools_tests"]) if gate_steps else True
+    run_rustfmt = bool(plan["run_fmt"]) if gate_steps else True
+    run_rustfmt_fuzz = bool(plan["run_fmt_fuzz"]) if gate_steps else True
+    run_supply_chain = bool(plan["run_deny"]) if gate_steps else True
+    run_machete = bool(plan["run_machete"]) if gate_steps else True
 
     cargo_env = _cargo_env()
     hygiene_cmd = (
