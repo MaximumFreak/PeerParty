@@ -41,6 +41,7 @@ on:
       - 'crates/app/rt/**'
       - 'crates/app/input/**'
       - 'crates/app/ui_kit/**'
+      - 'tools/fuzz_plan.py'
       - '.github/workflows/fuzz.yml'
   push:
     branches: [main]
@@ -82,6 +83,7 @@ on:
       - 'crates/app/rt/**'
       - 'crates/app/input/**'
       - 'crates/app/ui_kit/**'
+      - 'tools/fuzz_plan.py'
       - '.github/workflows/fuzz.yml'
   schedule:
     - cron: '0 4 * * *'
@@ -99,17 +101,40 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
+  plan:
+    name: Plan Fuzz Targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run_fuzz: ${{ steps.plan.outputs.run_fuzz }}
+      targets: ${{ steps.plan.outputs.targets }}
+      shard_count: ${{ steps.plan.outputs.shard_count }}
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compute affected fuzz targets
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 tools/fuzz_plan.py --github-output
+
   clippy:
     name: Clippy (fuzz)
+    needs: plan
+    if: needs.plan.outputs.run_fuzz == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Cache nightly toolchain with clippy
+      - name: Restore nightly toolchain with clippy
         id: nightly_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
           key: rustup-fuzz-clippy-${{ runner.os }}-nightly-2026-12-01
@@ -127,6 +152,13 @@ jobs:
             sleep "$delay"
             attempt=$((attempt + 1))
           done
+      - name: Save nightly toolchain with clippy
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.nightly_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/nightly-2026-12-01*
+          key: rustup-fuzz-clippy-${{ runner.os }}-nightly-2026-12-01
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz -> target
@@ -136,27 +168,30 @@ jobs:
         run: cargo +nightly-2026-12-01 clippy --manifest-path fuzz/Cargo.toml --locked --all-targets -- -D warnings
 
   fuzz:
-    name: Fuzz (shard ${{ matrix.shard }}/4)
+    name: Fuzz (shard ${{ matrix.shard }}/${{ needs.plan.outputs.shard_count }})
+    needs: plan
+    if: needs.plan.outputs.run_fuzz == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Select targets for shard ${{ matrix.shard }}
         id: shard
         env:
+          ALL_TARGETS: ${{ needs.plan.outputs.targets }}
           SHARD_INDEX: ${{ matrix.shard }}
-          SHARD_COUNT: 4
+          SHARD_COUNT: ${{ needs.plan.outputs.shard_count }}
         run: |
           python3 - << 'EOF'
-          import os, pathlib
+          import os
 
-          all_targets = sorted(p.stem for p in pathlib.Path("fuzz/fuzz_targets").glob("*.rs"))
+          all_targets = [t for t in os.environ.get("ALL_TARGETS", "").split() if t]
           if not all_targets:
-              raise SystemExit("No fuzz targets found in fuzz/fuzz_targets/*.rs")
+              raise SystemExit("No fuzz targets provided by plan job")
           shard_idx = int(os.environ["SHARD_INDEX"])
           shard_count = int(os.environ["SHARD_COUNT"])
           selected = [t for i, t in enumerate(all_targets) if i % shard_count == shard_idx]
@@ -164,12 +199,12 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"targets={' '.join(selected)}\n")
           EOF
-      - name: Cache nightly toolchain
+      - name: Restore nightly toolchain
         id: nightly_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.rustup/toolchains
-          key: rustup-nightly-2026-12-01-${{ runner.os }}
+          path: ~/.rustup/toolchains/nightly-2026-12-01*
+          key: rustup-fuzz-nightly-2026-12-01-${{ runner.os }}
       - name: Install nightly toolchain
         if: steps.nightly_cache.outputs.cache-hit != 'true'
         run: |
@@ -184,6 +219,13 @@ jobs:
             sleep "$delay"
             attempt=$((attempt + 1))
           done
+      - name: Save nightly toolchain
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && matrix.shard == 0 && steps.nightly_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/nightly-2026-12-01*
+          key: rustup-fuzz-nightly-2026-12-01-${{ runner.os }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz -> target
@@ -196,9 +238,9 @@ jobs:
           key: fuzz-corpus-shard-${{ matrix.shard }}-${{ github.run_id }}
           restore-keys: |
             fuzz-corpus-shard-${{ matrix.shard }}-
-      - name: Cache cargo-fuzz
+      - name: Restore cargo-fuzz
         id: fuzz_tool_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-fuzz
           key: tool-cargo-fuzz-v1-${{ runner.os }}-${{ runner.arch }}
@@ -207,6 +249,13 @@ jobs:
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-fuzz
+      - name: Save cargo-fuzz
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && matrix.shard == 0 && steps.fuzz_tool_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-fuzz
+          key: tool-cargo-fuzz-v1-${{ runner.os }}-${{ runner.arch }}
       - name: Replay committed seed corpus (shard ${{ matrix.shard }})
         env:
           SHARD_TARGETS: ${{ steps.shard.outputs.targets }}
