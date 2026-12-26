@@ -119,7 +119,14 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Cache nightly toolchain with clippy
+        id: nightly_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/nightly-2026-12-01*
+          key: rustup-fuzz-clippy-${{ runner.os }}-nightly-2026-12-01
       - name: Install nightly toolchain with clippy
+        if: steps.nightly_cache.outputs.cache-hit != 'true'
         run: |
           attempt=1
           until rustup toolchain install nightly-2026-12-01 --component clippy --profile minimal; do
@@ -136,6 +143,7 @@ jobs:
         with:
           workspaces: fuzz -> target
           key: fuzz-clippy-v1
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
       - name: Run cargo clippy on fuzz targets
         run: cargo +nightly-2026-12-01 clippy --manifest-path fuzz/Cargo.toml --locked --all-targets -- -D warnings
 
@@ -191,7 +199,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz -> target
-          key: fuzz-shard-${{ matrix.shard }}-v1
+          shared-key: fuzz-shard-linux-v1
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
       - name: Restore fuzz corpus (shard ${{ matrix.shard }})
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
