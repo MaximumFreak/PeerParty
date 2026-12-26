@@ -48,12 +48,19 @@ fn main() {
         .to_path_buf();
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
 
-    build_support::workspace::emit_hook_rerun_directives(&root);
+    println!("cargo:rerun-if-env-changed=PEERPARTY_HOOKS");
+    println!("cargo:rerun-if-env-changed=PEERPARTY_HOOK_DIR");
+    let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    let hook_dir_set = env::var_os("PEERPARTY_HOOK_DIR").is_some_and(|d| !d.is_empty());
+    let hooks_disabled = env::var("PEERPARTY_HOOKS").ok().as_deref() == Some("none");
+    if windows && !hooks_disabled && !hook_dir_set {
+        build_support::workspace::emit_hook_rerun_directives(&root);
+    }
     build_support::hooks::prepare_hooks(&root, &out);
     build_support::version::emit_build_sha(&root);
-    build_support::icon::emit_icon_png();
+    build_support::icon::emit_icon_png(&root);
     build_support::version::emit_version_resource(&root, &out);
-    build_support::icon::emit_linux_icon(&out);
+    build_support::icon::emit_linux_icon(&root, &out);
     emit_msvc_linker_flags();
 }
 

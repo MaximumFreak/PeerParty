@@ -65,8 +65,10 @@ pub fn emit_version_resource(root: &Path, out: &Path) {
         format!("{major}.{minor}.{patch}.{build} ({describe})")
     };
     let ico = out.join("peerparty.ico");
-    std::fs::write(&ico, icon::ico_file(&[16, 20, 24, 32, 40, 48, 64, 256]))
-        .expect("writing peerparty.ico");
+    if !icon::is_up_to_date(root, &ico) {
+        std::fs::write(&ico, icon::ico_file(&[16, 20, 24, 32, 40, 48, 64, 256]))
+            .expect("writing peerparty.ico");
+    }
     let manifest = out.join("peerparty.manifest");
     std::fs::write(&manifest, MANIFEST).expect("writing peerparty.manifest");
     // rc.exe strings: backslashes doubled.
