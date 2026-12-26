@@ -13,6 +13,7 @@ local play. Free, open source, one portable binary for Windows and Linux / Steam
 <p align="center">
   <a href="../../releases/latest"><b>Download peerparty.exe</b></a> ·
   <a href="docs/usage.md">How to use it</a> ·
+  <a href="https://maximumfreak.github.io/peerparty-games/">Compatible games</a> ·
   <a href="https://www.youtube.com/watch?v=EozvfkHUrTE">Watch the trailer</a>
 </p>
 
@@ -138,6 +139,8 @@ what is covered and what can't be.
 ## FAQ
 
 ### How do I know my game will work?
+
+Start with the searchable **[Compatible games list](https://maximumfreak.github.io/peerparty-games/)**; you can also submit compatibility reports on [peerparty-games](https://github.com/MaximumFreak/peerparty-games).
 
 Running several copies of a game side by side in split screen works with most games, as
 long as your PC can handle that many copies at once.
