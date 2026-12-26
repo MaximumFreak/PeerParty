@@ -346,10 +346,10 @@ impl PartialEq for PaneDraw {
 struct UiLayers {
     rev: u64,
     underlay: Option<Arc<super::gpu_egui::EguiLayer>>,
-    underlay_deltas: Vec<eframe::egui::TexturesDelta>,
+    underlay_deltas: Vec<egui::TexturesDelta>,
     evict_underlay: bool,
     overlay: Option<Arc<super::gpu_egui::EguiLayer>>,
-    overlay_deltas: Vec<eframe::egui::TexturesDelta>,
+    overlay_deltas: Vec<egui::TexturesDelta>,
     evict_overlay: bool,
 }
 
@@ -569,7 +569,7 @@ impl Gpu {
 
     /// Queues an `egui` underlay texture delta in-order without waking the render thread
     /// (used by offscreen warm-up passes prior to submitting the first `set_underlay`).
-    pub fn queue_underlay_delta(&self, delta: eframe::egui::TexturesDelta) {
+    pub fn queue_underlay_delta(&self, delta: egui::TexturesDelta) {
         if delta.is_empty() {
             return;
         }
@@ -579,7 +579,7 @@ impl Gpu {
 
     /// Queues an `egui` overlay texture delta in-order without waking the render thread
     /// (used by offscreen warm-up passes prior to `swap_underlay_to_overlay` or `set_overlay`).
-    pub fn queue_overlay_delta(&self, delta: eframe::egui::TexturesDelta) {
+    pub fn queue_overlay_delta(&self, delta: egui::TexturesDelta) {
         if delta.is_empty() {
             return;
         }
@@ -598,7 +598,7 @@ impl Gpu {
     pub fn set_underlay(
         &self,
         layer: Option<super::gpu_egui::EguiLayer>,
-        delta: eframe::egui::TexturesDelta,
+        delta: egui::TexturesDelta,
     ) {
         let layer = layer.map(Arc::new);
         let mut ui = self.shared.ui.lock();
@@ -619,7 +619,7 @@ impl Gpu {
     pub fn set_underlay_with_size_override(
         &self,
         layer: Option<super::gpu_egui::EguiLayer>,
-        delta: eframe::egui::TexturesDelta,
+        delta: egui::TexturesDelta,
         size_override: Option<(u32, u32)>,
     ) {
         let layer = layer.map(Arc::new);
@@ -644,7 +644,7 @@ impl Gpu {
     pub fn set_overlay(
         &self,
         layer: Option<super::gpu_egui::EguiLayer>,
-        delta: eframe::egui::TexturesDelta,
+        delta: egui::TexturesDelta,
     ) {
         let layer = layer.map(Arc::new);
         let mut ui = self.shared.ui.lock();
@@ -665,7 +665,7 @@ impl Gpu {
     pub fn swap_underlay_to_overlay(
         &self,
         layer: Option<super::gpu_egui::EguiLayer>,
-        delta: eframe::egui::TexturesDelta,
+        delta: egui::TexturesDelta,
         stage: Option<StageTransform>,
     ) {
         let layer = layer.map(Arc::new);

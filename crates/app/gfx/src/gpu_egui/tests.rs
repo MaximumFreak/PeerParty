@@ -1,6 +1,6 @@
 use super::*;
-use eframe::egui::epaint::{ClippedPrimitive, ImageDelta, Mesh, Primitive, Vertex};
-use eframe::egui::{Color32, ColorImage, ImageData, Pos2, Rect, TextureId, TextureOptions};
+use egui::epaint::{ClippedPrimitive, ImageDelta, Mesh, Primitive, Vertex};
+use egui::{Color32, ColorImage, ImageData, Pos2, Rect, TextureId, TextureOptions};
 
 fn make_quad(x0: f32, y0: f32, x1: f32, y1: f32, tex: TextureId, c: Color32) -> Mesh {
     let mut m = Mesh::with_texture(tex);

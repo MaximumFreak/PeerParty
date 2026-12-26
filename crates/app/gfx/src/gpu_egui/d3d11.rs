@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 
-use eframe::egui;
 use peerparty_base::com::d3d11::{
     ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11Device, ID3D11DeviceContext,
     ID3D11InputLayout, ID3D11PixelShader, ID3D11RasterizerState, ID3D11SamplerState,

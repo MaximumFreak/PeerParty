@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Color32, Pos2};
+use egui::{Color32, Pos2};
 use peerparty_input::pad;
 use peerparty_protocol::session::{LayoutPreset, NORM_SCALE, NormRect, PaneSlot};
 

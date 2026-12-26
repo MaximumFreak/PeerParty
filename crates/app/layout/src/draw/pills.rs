@@ -1,4 +1,4 @@
-use eframe::egui::{self, Color32, CornerRadius, Rect, Stroke, Vec2, pos2, vec2};
+use egui::{self, Color32, CornerRadius, Rect, Stroke, Vec2, pos2, vec2};
 use peerparty_protocol::session::{NormRect, PaneFit, VirtualAspect};
 
 use crate::controls::{PillButton, paint_specular_top, pill_button, pill_button_ex};

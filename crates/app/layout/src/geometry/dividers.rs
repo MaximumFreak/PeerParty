@@ -1,4 +1,4 @@
-use eframe::egui::{Pos2, Rect, Vec2};
+use egui::{Pos2, Rect, Vec2};
 use peerparty_protocol::session::{NORM_MIN, NORM_SCALE, NormRect, PaneSlot};
 
 use super::{norm_to_egui, slot_monitor};
