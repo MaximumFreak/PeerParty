@@ -140,18 +140,10 @@ jobs:
           key: rustup-fuzz-clippy-${{ runner.os }}-nightly-2026-12-01
       - name: Install nightly toolchain with clippy
         if: steps.nightly_cache.outputs.cache-hit != 'true'
-        run: |
-          attempt=1
-          until rustup toolchain install nightly-2026-12-01 --component clippy --profile minimal; do
-            if [ "$attempt" -ge 3 ]; then
-              echo "rustup toolchain install failed after $attempt attempts" >&2
-              exit 1
-            fi
-            delay=$((attempt * 10))
-            echo "rustup toolchain install failed (attempt $attempt/3); retrying in ${delay}s..." >&2
-            sleep "$delay"
-            attempt=$((attempt + 1))
-          done
+        uses: ./.github/actions/install-rustup-nightly
+        with:
+          toolchain: nightly-2026-12-01
+          component: clippy
       - name: Save nightly toolchain with clippy
         if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.nightly_cache.outputs.cache-hit != 'true'
         continue-on-error: true
@@ -207,18 +199,9 @@ jobs:
           key: rustup-fuzz-nightly-2026-12-01-${{ runner.os }}
       - name: Install nightly toolchain
         if: steps.nightly_cache.outputs.cache-hit != 'true'
-        run: |
-          attempt=1
-          until rustup toolchain install nightly-2026-12-01 --profile minimal; do
-            if [ "$attempt" -ge 3 ]; then
-              echo "rustup toolchain install failed after $attempt attempts" >&2
-              exit 1
-            fi
-            delay=$((attempt * 10))
-            echo "rustup toolchain install failed (attempt $attempt/3); retrying in ${delay}s..." >&2
-            sleep "$delay"
-            attempt=$((attempt + 1))
-          done
+        uses: ./.github/actions/install-rustup-nightly
+        with:
+          toolchain: nightly-2026-12-01
       - name: Save nightly toolchain
         if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && matrix.shard == 0 && steps.nightly_cache.outputs.cache-hit != 'true'
         continue-on-error: true

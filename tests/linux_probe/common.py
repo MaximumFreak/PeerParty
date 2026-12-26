@@ -5,11 +5,12 @@ from __future__ import annotations
 import pathlib
 import subprocess
 import sys
+from typing import NoReturn
 
 WORKER_SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "linux_runtime_probe.py"
 
 
-def fail(msg: str) -> None:
+def fail(msg: str) -> NoReturn:
     print(f"FAIL: {msg}", file=sys.stderr)
     raise SystemExit(1)
 
@@ -35,7 +36,6 @@ def run_cmd(
         )
     except subprocess.TimeoutExpired as exc:
         fail(f"command timed out after {timeout}s: {' '.join(cmd)} ({exc})")
-        raise
 
 
 def parse_stage_spec(spec: str) -> tuple[int, int, int]:

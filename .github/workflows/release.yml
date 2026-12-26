@@ -314,15 +314,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
 
       - name: Ensure headless Vulkan ICD (Lavapipe) and xvfb
-        shell: bash
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          set -euo pipefail
-          if ! command -v xvfb-run >/dev/null 2>&1 || [ ! -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
-            apt-get update -qq -o Acquire::Retries=3
-            apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools xvfb
-          fi
+        uses: ./.github/actions/install-lavapipe
 
       - name: Run Linux workspace tests
         shell: bash
@@ -370,15 +362,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
 
       - name: Ensure headless Vulkan ICD (Lavapipe) and xvfb
-        shell: bash
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          set -euo pipefail
-          if ! command -v xvfb-run >/dev/null 2>&1 || [ ! -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
-            apt-get update -qq -o Acquire::Retries=3
-            apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools xvfb
-          fi
+        uses: ./.github/actions/install-lavapipe
 
       - name: Build and verify shipping Linux / SteamOS binary and Vulkan capture layers
         uses: ./.github/actions/build-linux-app
