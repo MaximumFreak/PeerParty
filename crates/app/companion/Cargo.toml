@@ -13,7 +13,6 @@ hkdf = { workspace = true }
 hmac = { workspace = true }
 miniz_oxide = { workspace = true }
 peerparty_base = { path = "../../core/base" }
-peerparty_core = { path = "../../core/core" }
 peerparty_gfx = { path = "../gfx" }
 peerparty_protocol = { path = "../../core/protocol" }
 serde = { workspace = true }

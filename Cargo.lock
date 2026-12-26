@@ -2089,7 +2089,6 @@ dependencies = [
  "libc",
  "miniz_oxide 0.9.1",
  "peerparty_base",
- "peerparty_core",
  "peerparty_gfx",
  "peerparty_protocol",
  "serde",

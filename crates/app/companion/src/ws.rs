@@ -1,6 +1,6 @@
 //! Minimal, hardened RFC 6455 WebSocket framing for Companion Screen streaming.
 //!
-//! Computes `Sec-WebSocket-Accept` with `peerparty_core::sha1`, enforces strict client
+//! Computes `Sec-WebSocket-Accept` with `peerparty_base::sha1`, enforces strict client
 //! masking and payload bounds, and sends unmasked server binary frames in a single write
 //! syscall (preventing TCP segment splits when paired with `TCP_NODELAY`).
 
@@ -33,7 +33,7 @@ pub fn accept_key(client_key: &str) -> String {
     let mut input = Vec::with_capacity(client_key.len() + WS_GUID.len());
     input.extend_from_slice(client_key.trim().as_bytes());
     input.extend_from_slice(WS_GUID);
-    let hash = peerparty_core::sha1::sha1(&input);
+    let hash = peerparty_base::sha1::sha1(&input);
     base64_encode(&hash)
 }
 

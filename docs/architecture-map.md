@@ -21,7 +21,7 @@ Engine, app runtime, hook runtime, and Linux capture layer.
 
 | Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
 | --- | --- | --- | --- | ---: | --- |
-| `crates/core/core` | `peerparty_core` | `documented` | `crates/core/base`, `crates/core/protocol` | 33 | `crates/core/core/AGENTS.md` |
+| `crates/core/core` | `peerparty_core` | `documented` | `crates/core/base`, `crates/core/protocol` | 32 | `crates/core/core/AGENTS.md` |
 | `crates/app/rt` | `peerparty_rt` | `documented` | `crates/core/base`, `crates/core/protocol` | 13 | `crates/app/rt/AGENTS.md` |
 | `crates/hooks/hook_rt` | `peerparty_hook_rt` | `documented` | `crates/core/core`, `crates/core/protocol` | 33 | `crates/hooks/hook_rt/AGENTS.md` |
 | `crates/core/vk_layer` | `peerparty_vk_layer` | `documented` | `crates/core/protocol`, `crates/core/vk_proto` | 0 | `crates/core/vk_layer/AGENTS.md` |
@@ -32,7 +32,7 @@ Modularized desktop, compositor, scan, input, layout, and UI crates.
 
 | Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
 | --- | --- | --- | --- | ---: | --- |
-| `crates/app/companion` | `peerparty_companion` | `documented` | `crates/app/gfx`, `crates/core/base`, `crates/core/core`, `crates/core/protocol` | 1 | `crates/app/companion/AGENTS.md` |
+| `crates/app/companion` | `peerparty_companion` | `documented` | `crates/app/gfx`, `crates/core/base`, `crates/core/protocol` | 1 | `crates/app/companion/AGENTS.md` |
 | `crates/app/input` | `peerparty_input` | `documented` | `crates/app/rt`, `crates/core/base`, `crates/core/protocol` | 8 | `crates/app/input/AGENTS.md` |
 | `crates/app/gfx` | `peerparty_gfx` | `documented` | `crates/app/input`, `crates/app/rt`, `crates/core/base`, `crates/core/protocol`, `crates/core/vk_proto` | 8 | `crates/app/gfx/AGENTS.md` |
 | `crates/app/sys` | `peerparty_sys` | `documented` | `crates/app/rt`, `crates/core/base`, `crates/core/protocol` | 7 | `crates/app/sys/AGENTS.md` |
