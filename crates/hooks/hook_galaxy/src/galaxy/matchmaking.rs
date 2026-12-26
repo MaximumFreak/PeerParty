@@ -768,11 +768,7 @@ vmethod! {
                 CHAT,
                 0,
                 &packet,
-                peerparty_core::SendOpts {
-                    reliable: true,
-                    allow_delayed: true,
-                    auto_accept: true,
-                },
+                peerparty_core::SendOpts::RELIABLE,
             );
         }
         // The sender hears its own message too.

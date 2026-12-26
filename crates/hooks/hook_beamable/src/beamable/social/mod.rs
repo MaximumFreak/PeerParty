@@ -447,11 +447,7 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                     INVITE_SOCK,
                     0,
                     wire.as_bytes(),
-                    peerparty_core::SendOpts {
-                        reliable: true,
-                        allow_delayed: true,
-                        auto_accept: true,
-                    },
+                    peerparty_core::SendOpts::RELIABLE,
                 );
             }
             emit_party_event("PlayerInvited", id);
@@ -906,11 +902,7 @@ pub fn handle_chat(method: &str, path: &str, body: &str) -> (u16, String) {
                             CHAT_SOCK,
                             0,
                             msg_str.as_bytes(),
-                            peerparty_core::SendOpts {
-                                reliable: true,
-                                allow_delayed: true,
-                                auto_accept: true,
-                            },
+                            peerparty_core::SendOpts::RELIABLE,
                         );
                     }
                 }

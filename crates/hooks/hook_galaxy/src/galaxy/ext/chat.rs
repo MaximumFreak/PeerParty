@@ -94,11 +94,7 @@ vtable_group! {
                         IM,
                         0,
                         &packet,
-                        peerparty_core::SendOpts {
-                            reliable: true,
-                            allow_delayed: true,
-                            auto_accept: true,
-                        },
+                        peerparty_core::SendOpts::RELIABLE,
                     );
                     crate::log_throttled!(4, |n| log!("galaxy chat message n={n} to {} -> {r:?}", to.unwrap_or(0)));
                     !matches!(r, peerparty_core::SendResult::Dropped | peerparty_core::SendResult::NoChannel)

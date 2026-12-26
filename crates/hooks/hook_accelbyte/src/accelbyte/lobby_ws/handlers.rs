@@ -179,11 +179,7 @@ fn handle_chat_or_signal(
                         CHAT_SOCK,
                         0,
                         pkt.as_bytes(),
-                        peerparty_core::SendOpts {
-                            reliable: true,
-                            allow_delayed: true,
-                            auto_accept: true,
-                        },
+                        peerparty_core::SendOpts::RELIABLE,
                     );
                 }
             }
@@ -210,11 +206,7 @@ fn handle_chat_or_signal(
                     CHAT_SOCK,
                     0,
                     pkt.as_bytes(),
-                    peerparty_core::SendOpts {
-                        reliable: true,
-                        allow_delayed: true,
-                        auto_accept: true,
-                    },
+                    peerparty_core::SendOpts::RELIABLE,
                 );
             }
             Some(encode_lobby_message(&[
@@ -239,11 +231,7 @@ fn handle_chat_or_signal(
                         CHAT_SOCK,
                         0,
                         pkt.as_bytes(),
-                        peerparty_core::SendOpts {
-                            reliable: true,
-                            allow_delayed: true,
-                            auto_accept: true,
-                        },
+                        peerparty_core::SendOpts::RELIABLE,
                     );
                 }
             }
@@ -269,11 +257,7 @@ fn handle_chat_or_signal(
                     SIG_SOCK,
                     0,
                     pkt.as_bytes(),
-                    peerparty_core::SendOpts {
-                        reliable: true,
-                        allow_delayed: true,
-                        auto_accept: true,
-                    },
+                    peerparty_core::SendOpts::RELIABLE,
                 );
             }
             None

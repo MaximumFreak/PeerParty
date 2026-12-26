@@ -285,11 +285,7 @@ fn a_stranger_is_in_a_room_only_while_vouched_for() {
         &sock,
         CH_CTRL,
         &[HERE],
-        peerparty_core::SendOpts {
-            reliable: true,
-            allow_delayed: true,
-            auto_accept: true,
-        },
+        peerparty_core::SendOpts::RELIABLE,
     );
     wait("the stranger to be a member", &mut got, &mut turn, &|_| {
         members(&room) == [them.me()]

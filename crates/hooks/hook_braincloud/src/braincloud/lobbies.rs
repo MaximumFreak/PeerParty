@@ -747,11 +747,7 @@ fn handle_send_signal(data: &Json) -> Json {
                     SIGNAL_SOCK,
                     0,
                     raw.as_bytes(),
-                    peerparty_core::SendOpts {
-                        reliable: true,
-                        allow_delayed: true,
-                        auto_accept: true,
-                    },
+                    peerparty_core::SendOpts::RELIABLE,
                 );
             }
         }

@@ -269,11 +269,7 @@ vtable_group! {
                     &chat_socket(lobby),
                     0,
                     &crate::steam::lan::ids_out(m.id, &data),
-                    peerparty_core::SendOpts {
-                        reliable: true,
-                        allow_delayed: true,
-                        auto_accept: true,
-                    },
+                    peerparty_core::SendOpts::RELIABLE,
                 );
             }
             add_chat(lobby, crate::steam::lan::my_steam_id(), data);

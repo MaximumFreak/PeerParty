@@ -553,11 +553,7 @@ fn start_lan_pair(tag: &str) -> (Lan, Lan, Arc<Forwarder>, Arc<Forwarder>) {
         UDP_SOCKET,
         CONTROL,
         &[0],
-        crate::SendOpts {
-            reliable: false,
-            allow_delayed: true,
-            auto_accept: true,
-        },
+        crate::SendOpts::UNRELIABLE,
     );
     let mut opened = false;
     assert!(

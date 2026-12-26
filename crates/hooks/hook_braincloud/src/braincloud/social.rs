@@ -526,11 +526,7 @@ fn handle_chat(op: &str, data: &Json) -> Json {
                             CHAT_SOCK,
                             0,
                             raw.as_bytes(),
-                            peerparty_core::SendOpts {
-                                reliable: true,
-                                allow_delayed: true,
-                                auto_accept: true,
-                            },
+                            peerparty_core::SendOpts::RELIABLE,
                         );
                     }
                 }

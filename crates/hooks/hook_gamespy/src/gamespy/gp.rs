@@ -506,11 +506,7 @@ impl GpcmSession {
                     super::BUDDY_SOCK,
                     0,
                     body.as_bytes(),
-                    peerparty_core::SendOpts {
-                        reliable: true,
-                        allow_delayed: true,
-                        auto_accept: true,
-                    },
+                    peerparty_core::SendOpts::RELIABLE,
                 );
                 break;
             }

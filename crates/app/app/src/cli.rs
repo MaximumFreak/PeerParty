@@ -91,6 +91,7 @@ pub(crate) const KNOWN_FLAGS: &[(&str, bool)] = &[
     ("--pads", true),
     ("--attach", false),
     ("--resume-handoff", false),
+    ("--report", false),
 ];
 
 /// A parsed command-line invocation.

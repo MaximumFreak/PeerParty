@@ -55,11 +55,7 @@ pub(super) fn send_lobby_message_impl(
                     SOCK_SOCIAL_LOBBY_MSG,
                     0,
                     &payload,
-                    peerparty_core::SendOpts {
-                        reliable: true,
-                        allow_delayed: true,
-                        auto_accept: true,
-                    },
+                    peerparty_core::SendOpts::RELIABLE,
                 );
             }
         }
@@ -123,11 +119,7 @@ pub(super) fn send_user_message_impl(
             SOCK_SOCIAL_DM,
             0,
             &payload,
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         );
     }
     let recipient = st.find_user(recipient_id);

@@ -217,11 +217,7 @@ pub fn handle_messaging(method: &str, body: &[u8]) -> Vec<u8> {
                             CHAT_SOCK,
                             0,
                             &wire,
-                            peerparty_core::SendOpts {
-                                reliable: true,
-                                allow_delayed: true,
-                                auto_accept: true,
-                            },
+                            peerparty_core::SendOpts::RELIABLE,
                         );
                     }
                 }

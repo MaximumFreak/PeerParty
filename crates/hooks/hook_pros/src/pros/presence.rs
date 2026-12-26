@@ -475,11 +475,7 @@ fn handle_party_send_invite(body: &[u8]) -> Vec<u8> {
             INVITE_SOCK,
             0,
             id.as_bytes(),
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         );
     }
     Vec::new()

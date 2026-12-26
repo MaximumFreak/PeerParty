@@ -523,11 +523,7 @@ pub fn invite_session(ns: &str, session_id: &str, is_party: bool, req: &Request)
             NOTIF_SOCK,
             0,
             notif.as_bytes(),
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         );
     }
     (204, String::new())
