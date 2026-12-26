@@ -197,18 +197,52 @@ impl LayoutPreset {
             LayoutPreset::TopTwo => two_rows_slots(2, count),
             LayoutPreset::BottomTwo => two_rows_slots(1, count),
             LayoutPreset::MultiMonitor => Self::per_monitor_slots(count, monitors),
-            LayoutPreset::Slots(slots) => (0..count)
-                .map(|i| {
-                    let mut s = slots
-                        .get(i)
-                        .copied()
-                        .unwrap_or_else(|| PaneSlot::new(NormRect::FULL));
-                    if s.monitor >= max_mon {
-                        s.monitor = 0;
+            LayoutPreset::Slots(slots) => {
+                let mut clamped = false;
+                let mut out: Vec<PaneSlot> = (0..count)
+                    .map(|i| {
+                        let mut s = slots
+                            .get(i)
+                            .copied()
+                            .unwrap_or_else(|| PaneSlot::new(NormRect::FULL));
+                        if s.monitor >= max_mon {
+                            s.monitor = 0;
+                            clamped = true;
+                        }
+                        s
+                    })
+                    .collect();
+                // If clamping out-of-range monitor indices onto Monitor 0 caused multiple
+                // panes to share Monitor 0 (e.g., saved multi-monitor or Companion slots
+                // launched with fewer displays), re-tile Monitor 0 so full-screen panes
+                // never stack invisibly on top of each other.
+                if clamped {
+                    let on_zero: Vec<usize> = out
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, s)| (s.monitor == 0).then_some(i))
+                        .collect();
+                    if on_zero.len() >= 2 {
+                        let tiled = match on_zero.len() {
+                            2 => grid_slots(2, 1, 2),
+                            g => {
+                                let cols = if g <= 4 {
+                                    2
+                                } else {
+                                    (1..).find(|c: &u32| c * c >= g as u32).unwrap_or(1)
+                                };
+                                let rows = if g <= 4 { 2 } else { (g as u32).div_ceil(cols) };
+                                grid_slots(cols, rows, g)
+                            }
+                        };
+                        for (idx, tile) in on_zero.into_iter().zip(tiled) {
+                            out[idx].rect = tile.rect;
+                            out[idx].z = tile.z;
+                        }
                     }
-                    s
-                })
-                .collect(),
+                }
+                out
+            }
             LayoutPreset::Custom(_) => vec![PaneSlot::new(NormRect::FULL); count],
         }
     }
