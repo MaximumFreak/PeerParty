@@ -489,7 +489,7 @@ fn swapchain_fit_ignores_transient_resize_and_cancels_cleanly() {
 
     // A non-pane request arms pending without resizing immediately.
     assert_eq!(
-        fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0),
+        fit.request(hwnd, chain, (alt, pane, pane, None), "DXGI", t0),
         SwapchainAction::Ignore
     );
     assert!(fit.has_pending());
@@ -498,10 +498,7 @@ fn swapchain_fit_ignores_transient_resize_and_cancels_cleanly() {
         fit.on_present(
             hwnd,
             chain,
-            alt,
-            pane,
-            pane,
-            None,
+            (alt, pane, pane, None),
             t0 + Duration::from_millis(13)
         ),
         None
@@ -512,10 +509,7 @@ fn swapchain_fit_ignores_transient_resize_and_cancels_cleanly() {
         fit.request(
             hwnd,
             chain,
-            pane,
-            pane,
-            pane,
-            None,
+            (pane, pane, pane, None),
             "DXGI",
             t0 + Duration::from_millis(14)
         ),
@@ -528,10 +522,7 @@ fn swapchain_fit_ignores_transient_resize_and_cancels_cleanly() {
         fit.request(
             hwnd,
             chain,
-            alt,
-            pane,
-            pane,
-            None,
+            (alt, pane, pane, None),
             "DXGI",
             t0 + Duration::from_millis(100)
         ),
@@ -542,10 +533,7 @@ fn swapchain_fit_ignores_transient_resize_and_cancels_cleanly() {
         fit.on_present(
             hwnd,
             chain,
-            pane,
-            pane,
-            pane,
-            None,
+            (pane, pane, pane, None),
             t0 + Duration::from_millis(113)
         ),
         None
@@ -557,10 +545,7 @@ fn swapchain_fit_ignores_transient_resize_and_cancels_cleanly() {
         fit.request(
             hwnd,
             chain,
-            alt,
-            pane,
-            pane,
-            None,
+            (alt, pane, pane, None),
             "DXGI",
             t0 + Duration::from_millis(200)
         ),
@@ -582,7 +567,7 @@ fn swapchain_fit_single_slow_frame_does_not_settle() {
     let mut fit = SwapchainFit::new();
 
     assert_eq!(
-        fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0),
+        fit.request(hwnd, chain, (alt, pane, pane, None), "DXGI", t0),
         SwapchainAction::Ignore
     );
     // Even if frame 1 hitched past RESIZE_SETTLE, 1 present must NOT confirm.
@@ -590,10 +575,7 @@ fn swapchain_fit_single_slow_frame_does_not_settle() {
         fit.on_present(
             hwnd,
             chain,
-            alt,
-            pane,
-            pane,
-            None,
+            (alt, pane, pane, None),
             t0 + Duration::from_millis(500)
         ),
         None
@@ -604,10 +586,7 @@ fn swapchain_fit_single_slow_frame_does_not_settle() {
         fit.on_present(
             hwnd,
             chain,
-            alt,
-            pane,
-            pane,
-            None,
+            (alt, pane, pane, None),
             t0 + Duration::from_millis(516)
         ),
         None
@@ -617,10 +596,7 @@ fn swapchain_fit_single_slow_frame_does_not_settle() {
         fit.on_present(
             hwnd,
             chain,
-            pane,
-            pane,
-            pane,
-            None,
+            (pane, pane, pane, None),
             t0 + Duration::from_millis(532)
         ),
         None
@@ -638,7 +614,7 @@ fn swapchain_fit_confirms_persistent_size_and_releases_immediately() {
     let mut fit = SwapchainFit::new();
 
     assert_eq!(
-        fit.request(hwnd, chain, alt, pane, pane, None, "DXGI", t0),
+        fit.request(hwnd, chain, (alt, pane, pane, None), "DXGI", t0),
         SwapchainAction::Ignore
     );
     // Redundant identical request keeps the original pending timer.
@@ -646,10 +622,7 @@ fn swapchain_fit_confirms_persistent_size_and_releases_immediately() {
         fit.request(
             hwnd,
             chain,
-            alt,
-            pane,
-            pane,
-            None,
+            (alt, pane, pane, None),
             "DXGI",
             t0 + Duration::from_millis(10)
         ),
@@ -660,10 +633,7 @@ fn swapchain_fit_confirms_persistent_size_and_releases_immediately() {
         fit.on_present(
             hwnd,
             chain,
-            alt,
-            pane,
-            pane,
-            None,
+            (alt, pane, pane, None),
             t0 + Duration::from_millis(16)
         ),
         None
@@ -672,10 +642,7 @@ fn swapchain_fit_confirms_persistent_size_and_releases_immediately() {
         fit.on_present(
             hwnd,
             chain,
-            alt,
-            pane,
-            pane,
-            None,
+            (alt, pane, pane, None),
             t0 + Duration::from_millis(32)
         ),
         None
@@ -684,17 +651,14 @@ fn swapchain_fit_confirms_persistent_size_and_releases_immediately() {
         fit.on_present(
             hwnd,
             chain,
-            alt,
-            pane,
-            pane,
-            None,
+            (alt, pane, pane, None),
             t0 + Duration::from_millis(48)
         ),
         None
     );
     // Once both RESIZE_SETTLE and RESIZE_SETTLE_FRAMES are met, confirms and applies.
     assert_eq!(
-        fit.on_present(hwnd, chain, alt, pane, pane, None, t0 + RESIZE_SETTLE),
+        fit.on_present(hwnd, chain, (alt, pane, pane, None), t0 + RESIZE_SETTLE),
         Some(("DXGI", SwapchainAction::Apply(Some(alt))))
     );
     assert!(!fit.has_pending());
@@ -703,10 +667,7 @@ fn swapchain_fit_confirms_persistent_size_and_releases_immediately() {
         fit.request(
             hwnd,
             chain,
-            pane,
-            alt,
-            pane,
-            Some(alt),
+            (pane, alt, pane, Some(alt)),
             "DXGI",
             t0 + Duration::from_secs(1)
         ),
@@ -726,7 +687,13 @@ fn swapchain_fit_respects_pane_resize_grace_window() {
 
     // Pending resize is cancelled when a live pane resize happens.
     assert_eq!(
-        fit.request(hwnd, chain, old_pane, new_pane, new_pane, None, "DXGI", t0),
+        fit.request(
+            hwnd,
+            chain,
+            (old_pane, new_pane, new_pane, None),
+            "DXGI",
+            t0
+        ),
         SwapchainAction::Ignore
     );
     assert!(fit.has_pending());
@@ -741,10 +708,7 @@ fn swapchain_fit_respects_pane_resize_grace_window() {
         fit.request(
             hwnd,
             chain,
-            mid_pane,
-            new_pane,
-            new_pane,
-            None,
+            (mid_pane, new_pane, new_pane, None),
             "DXGI",
             t0 + Duration::from_millis(50)
         ),
@@ -757,10 +721,7 @@ fn swapchain_fit_respects_pane_resize_grace_window() {
         fit.request(
             hwnd,
             chain,
-            new_pane,
-            old_pane,
-            new_pane,
-            Some(old_pane),
+            (new_pane, old_pane, new_pane, Some(old_pane)),
             "DXGI",
             t0 + Duration::from_millis(100)
         ),
@@ -773,10 +734,7 @@ fn swapchain_fit_respects_pane_resize_grace_window() {
         fit.request(
             hwnd,
             chain,
-            (1280, 720),
-            new_pane,
-            new_pane,
-            None,
+            ((1280, 720), new_pane, new_pane, None),
             "DXGI",
             t_after
         ),
@@ -796,7 +754,7 @@ fn swapchain_fit_multi_swapchain_and_forget_window() {
     let mut fit = SwapchainFit::new();
 
     assert_eq!(
-        fit.request(hwnd, chain_a, alt, pane, pane, None, "DXGI", t0),
+        fit.request(hwnd, chain_a, (alt, pane, pane, None), "DXGI", t0),
         SwapchainAction::Ignore
     );
     // Presents on another swap chain at the same size do not count toward chain_a's settle.
@@ -805,10 +763,7 @@ fn swapchain_fit_multi_swapchain_and_forget_window() {
             fit.on_present(
                 hwnd,
                 chain_b,
-                alt,
-                pane,
-                pane,
-                None,
+                (alt, pane, pane, None),
                 t0 + Duration::from_millis(i * 100)
             ),
             None
@@ -820,10 +775,7 @@ fn swapchain_fit_multi_swapchain_and_forget_window() {
         fit.on_present(
             hwnd,
             chain_b,
-            pane,
-            pane,
-            pane,
-            None,
+            (pane, pane, pane, None),
             t0 + Duration::from_millis(600)
         ),
         None
@@ -835,10 +787,7 @@ fn swapchain_fit_multi_swapchain_and_forget_window() {
         fit.request(
             hwnd,
             chain_a,
-            alt,
-            pane,
-            pane,
-            None,
+            (alt, pane, pane, None),
             "Direct3D 9",
             t0 + Duration::from_secs(1)
         ),

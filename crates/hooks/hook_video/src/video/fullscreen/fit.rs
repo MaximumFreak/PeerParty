@@ -38,6 +38,8 @@ pub(crate) enum Stretch {
     Release,
 }
 
+type FitSizes = ((u32, u32), (u32, u32), (u32, u32), Option<(u32, u32)>);
+
 /// Pure helper: a windowed swap chain's `frames` presented to the game's window of client
 /// size `client` in a pane of size `pane`, with the window held at `held` (None: the
 /// pane). Frames too small to be the game's (a throwaway, a splash) say nothing.
@@ -212,18 +214,11 @@ impl SwapchainFit {
     /// Returns to `pane` size act immediately; any non-pane size arms a pending
     /// confirmation settled by `on_present` (unless within the pane-resize grace window,
     /// where `frame_fit` handles any genuinely persistent mismatch after `STRETCH_SETTLE`).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "pure resize state-machine helper takes full frame/client/pane geometry snapshot"
-    )]
     pub(crate) fn request(
         &mut self,
         hwnd: usize,
         chain: usize,
-        frames: (u32, u32),
-        client: (u32, u32),
-        pane: (u32, u32),
-        held: Option<(u32, u32)>,
+        (frames, client, pane, held): FitSizes,
         api: &'static str,
         now: Instant,
     ) -> SwapchainAction {
@@ -272,18 +267,11 @@ impl SwapchainFit {
     /// `chain`. Confirms once the requested size has persisted for `RESIZE_SETTLE` and
     /// been presented at least `RESIZE_SETTLE_FRAMES` times on that chain, then feeds the
     /// transition through `step` so oscillation backoff still applies.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "pure resize confirmation helper takes full frame/client/pane geometry snapshot"
-    )]
     pub(crate) fn on_present(
         &mut self,
         hwnd: usize,
         chain: usize,
-        frames: (u32, u32),
-        client: (u32, u32),
-        pane: (u32, u32),
-        held: Option<(u32, u32)>,
+        (frames, client, pane, held): FitSizes,
         now: Instant,
     ) -> Option<(&'static str, SwapchainAction)> {
         if self.hwnd != hwnd || self.is_suppressed() || self.in_pane_resize_grace(now) {
@@ -460,10 +448,7 @@ pub(in crate::video) fn note_swapchain_present(chain: usize, w: u32, h: u32, hwn
         let res = fit.on_present(
             hwnd,
             chain,
-            (w, h),
-            client,
-            pane,
-            stretched_size(),
+            ((w, h), client, pane, stretched_size()),
             Instant::now(),
         );
         STATE
@@ -579,7 +564,7 @@ pub(crate) fn note_requested(chain: usize, w: u32, h: u32, hwnd: usize, api: &'s
         let prev = fit.pending.map(|p| (p.chain, p.size));
         let in_grace = fit.in_pane_resize_grace(now);
         let held = stretched_size();
-        let action = fit.request(hwnd, chain, (w, h), client, pane, held, api, now);
+        let action = fit.request(hwnd, chain, ((w, h), client, pane, held), api, now);
         let next = fit.pending.map(|p| (p.chain, p.size));
         STATE
             .atomics

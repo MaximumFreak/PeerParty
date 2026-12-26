@@ -351,23 +351,40 @@ impl GlxVkAllocator {
     }
 
     #[cfg(test)]
-    #[expect(clippy::too_many_arguments, reason = "test fn table")]
     pub(in crate::gl) fn new_for_test(
-        queue_submit: vk::PfnVkQueueSubmit,
-        create_semaphore: vk::PfnVkCreateSemaphore,
-        destroy_semaphore: vk::PfnVkDestroySemaphore,
-        get_semaphore_fd: vk::PfnVkGetSemaphoreFdKHR,
-        device_wait_idle: vk::PfnVkDeviceWaitIdle,
-        destroy_instance: vk::PfnVkDestroyInstance,
-        destroy_device: vk::PfnVkDestroyDevice,
-        create_image: vk::PfnVkCreateImage,
-        destroy_image: vk::PfnVkDestroyImage,
-        get_image_memory_requirements: vk::PfnVkGetImageMemoryRequirements,
-        get_image_subresource_layout: vk::PfnVkGetImageSubresourceLayout,
-        allocate_memory: vk::PfnVkAllocateMemory,
-        free_memory: vk::PfnVkFreeMemory,
-        bind_image_memory: vk::PfnVkBindImageMemory,
-        get_memory_fd: vk::PfnVkGetMemoryFdKHR,
+        (queue_submit, create_semaphore, destroy_semaphore, get_semaphore_fd, device_wait_idle): (
+            vk::PfnVkQueueSubmit,
+            vk::PfnVkCreateSemaphore,
+            vk::PfnVkDestroySemaphore,
+            vk::PfnVkGetSemaphoreFdKHR,
+            vk::PfnVkDeviceWaitIdle,
+        ),
+        (
+            destroy_instance,
+            destroy_device,
+            create_image,
+            destroy_image,
+            get_image_memory_requirements,
+        ): (
+            vk::PfnVkDestroyInstance,
+            vk::PfnVkDestroyDevice,
+            vk::PfnVkCreateImage,
+            vk::PfnVkDestroyImage,
+            vk::PfnVkGetImageMemoryRequirements,
+        ),
+        (
+            get_image_subresource_layout,
+            allocate_memory,
+            free_memory,
+            bind_image_memory,
+            get_memory_fd,
+        ): (
+            vk::PfnVkGetImageSubresourceLayout,
+            vk::PfnVkAllocateMemory,
+            vk::PfnVkFreeMemory,
+            vk::PfnVkBindImageMemory,
+            vk::PfnVkGetMemoryFdKHR,
+        ),
     ) -> Self {
         Self {
             _lib: ptr::null_mut(),

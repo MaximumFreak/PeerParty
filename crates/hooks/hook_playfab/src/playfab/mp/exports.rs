@@ -398,16 +398,10 @@ pub(super) fn member_attrs(
 }
 
 /// A new LAN lobby holding a PlayFab lobby's settings, with us as its only member.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "PlayFab lobby creation parameters"
-)]
 pub(super) fn new_lobby(
     id: &str,
     lan: &Lan,
-    max: u32,
-    migration: u32,
-    access: u32,
+    (max, migration, access): (u32, u32, u32),
     search: &[(String, Option<String>)],
     props: &[(String, Option<String>)],
     mine: Vec<Attr>,
@@ -473,16 +467,13 @@ pub(super) fn insert_joining(
 }
 
 /// Starts joining a lobby by id; JoinDone finishes it.
-#[expect(clippy::too_many_arguments, reason = "PlayFab lobby join parameters")]
 pub(super) fn begin_join(
     s: &mut State,
     lan: &Lan,
     id: &str,
     entity: &(String, String),
     mine: Vec<Attr>,
-    kind: JoinKind,
-    ctx: usize,
-    create: Option<Lobby>,
+    (kind, ctx, create): (JoinKind, usize, Option<Lobby>),
 ) -> usize {
     let h = insert_joining(s, id, entity, mine, kind, ctx, create);
     match lan.join_by_id(NS, id) {

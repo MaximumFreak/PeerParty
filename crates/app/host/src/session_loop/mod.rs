@@ -300,11 +300,8 @@ impl SessionHost {
         self.input.hub.publish_kbm_profiles(
             &mut self.instances,
             &self.input.routing.profiles,
-            focus,
             multi_mouse,
-            focus_cursor,
-            focus_pane,
-            &self.scratch.pane_hwnds,
+            (focus, focus_cursor, focus_pane, &self.scratch.pane_hwnds),
         );
         if let Some(c) = self.compositor.as_ref() {
             let _ = c.take_cursor_dirty();

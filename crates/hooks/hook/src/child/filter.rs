@@ -234,28 +234,18 @@ pub(super) fn follow_verdict(image: &str, cmdline: &str) -> Result<Follow, &'sta
         cmdline,
         self_path.as_deref(),
         follow_all(),
-        packages,
-        root,
-        STATE.temp_roots(),
-        sdk_seen,
-        colocated_sdk,
+        (packages, root, STATE.temp_roots()),
+        (sdk_seen, colocated_sdk),
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "child-process follow verdict inputs"
-)]
 pub(super) fn verdict(
     path: &str,
     cmdline: &str,
     self_path: Option<&str>,
     all: bool,
-    packages: &[String],
-    root: Option<&str>,
-    temps: &[String],
-    sdk_seen: bool,
-    colocated_sdk: bool,
+    (packages, root, temps): (&[String], Option<&str>, &[String]),
+    (sdk_seen, colocated_sdk): (bool, bool),
 ) -> Result<Follow, &'static str> {
     if let Some(why) = never_followed(path) {
         return Err(why);

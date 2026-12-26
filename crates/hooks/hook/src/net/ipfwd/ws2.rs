@@ -356,19 +356,12 @@ pub(super) unsafe fn plan_connect_with(
 ///
 /// # Safety
 /// `s` must be a valid Winsock socket handle and `name` (when non-null) must be readable for `len.min(28)` bytes.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Winsock connect diagnostic logger"
-)]
 unsafe fn log_connect_diag(
     api: &str,
-    s: usize,
-    name: *const u8,
-    len: i32,
+    (s, name, len): (usize, *const u8, i32),
     own: bool,
     plan: &str,
-    rc: i32,
-    err: i32,
+    (rc, err): (i32, i32),
 ) {
     let failed = rc != 0 && err != 10035 && err != WSA_IO_PENDING;
     // SAFETY: Caller guarantees `name` is readable for `len.min(28)` bytes when non-null.
@@ -500,7 +493,7 @@ crate::sys::ffi::ffi_fn! {
             ConnectPlan::Refuse(err) => ("refuse", -1, err),
         };
         // SAFETY: `s`, `name`, and `len` are the caller's `connect` arguments.
-        unsafe { log_connect_diag("connect", s, name, len, own, plan_tag, rc, err) };
+        unsafe { log_connect_diag("connect", (s, name, len), own, plan_tag, (rc, err)) };
         rc
     }
 }
@@ -560,7 +553,7 @@ crate::sys::ffi::ffi_fn! {
             ConnectPlan::Refuse(err) => ("refuse", -1, err),
         };
         // SAFETY: `s`, `name`, and `len` are the caller's `connect` arguments.
-        unsafe { log_connect_diag("connect", s, name, len, own, plan_tag, rc, err) };
+        unsafe { log_connect_diag("connect", (s, name, len), own, plan_tag, (rc, err)) };
         rc
     }
 }
@@ -616,7 +609,7 @@ crate::sys::ffi::ffi_fn! {
             ConnectPlan::Refuse(err) => ("refuse", -1, err),
         };
         // SAFETY: `s`, `name`, and `len` are the caller's `WSAConnect` arguments.
-        unsafe { log_connect_diag("WSAConnect", s, name, len, own, plan_tag, rc, err) };
+        unsafe { log_connect_diag("WSAConnect", (s, name, len), own, plan_tag, (rc, err)) };
         rc
     }
 }
@@ -684,7 +677,7 @@ crate::sys::ffi::ffi_fn! {
             ConnectPlan::Refuse(err) => ("refuse", -1, err),
         };
         // SAFETY: `s`, `name`, and `len` are the caller's `WSAConnect` arguments.
-        unsafe { log_connect_diag("WSAConnect", s, name, len, own, plan_tag, rc, err) };
+        unsafe { log_connect_diag("WSAConnect", (s, name, len), own, plan_tag, (rc, err)) };
         rc
     }
 }

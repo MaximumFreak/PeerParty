@@ -144,12 +144,8 @@ fn the_hub_publishes_each_copys_block() {
     let no_held = [false; 4];
     hub.publish_session(
         &mut instances,
-        &[false, false, true, false],
-        &no_held,
-        None,
-        None,
-        PaneProjection::default(),
-        &[],
+        (&[false, false, true, false], &no_held),
+        (None, None, PaneProjection::default(), &[]),
     );
     let modes: Vec<_> = instances[..3]
         .iter()
@@ -165,12 +161,8 @@ fn the_hub_publishes_each_copys_block() {
     );
     hub.publish_session(
         &mut instances,
-        &[true, false, false, false],
-        &no_held,
-        None,
-        None,
-        PaneProjection::default(),
-        &[],
+        (&[true, false, false, false], &no_held),
+        (None, None, PaneProjection::default(), &[]),
     );
     let modes: Vec<_> = instances[..3]
         .iter()
@@ -289,12 +281,8 @@ fn claim_press_and_pad_held_flags_propagate_cleanly() {
     let mut instances = vec![inst];
     hub.publish_session(
         &mut instances,
-        &[false],
-        &[true],
-        None,
-        None,
-        PaneProjection::default(),
-        &[],
+        (&[false], &[true]),
+        (None, None, PaneProjection::default(), &[]),
     );
     let got = instances[0]
         .input

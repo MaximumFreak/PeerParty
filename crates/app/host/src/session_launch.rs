@@ -440,13 +440,9 @@ pub fn run_session(
         &mut host.instances,
         &host.input.routing.profiles,
         &host.input.routing.seat_map,
-        &open,
-        &pads_held,
-        None,
+        (&open, &pads_held),
         virtual_cursors,
-        None,
-        focus_pane,
-        &pane_hwnds,
+        (None, None, focus_pane, &pane_hwnds),
     );
     if should_open_launching_shell(
         peerparty_rt::shell_state::is_unified_shell_mode(),

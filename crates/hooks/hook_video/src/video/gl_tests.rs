@@ -125,91 +125,88 @@ fn should_skip_real_swap_enforces_capture_compositor_pacing_resize_and_keepalive
     let dims = Some((1280, 720));
     // Steady-state captured frame with live compositor and PeerParty pacing -> skip.
     assert!(should_skip_real_swap(
-        true, true, true, true, None, dims, dims, 0
+        (true, true, true),
+        (true, None),
+        (dims, dims),
+        0
     ));
     // Opt-out env var -> do not skip.
     assert!(!should_skip_real_swap(
-        false, true, true, true, None, dims, dims, 0
+        (false, true, true),
+        (true, None),
+        (dims, dims),
+        0
     ));
     // Capture did not succeed this frame (busy slot / readback / Zink) -> do not skip.
     assert!(!should_skip_real_swap(
-        true, false, true, true, None, dims, dims, 0
+        (true, false, true),
+        (true, None),
+        (dims, dims),
+        0
     ));
     // Compositor not live -> do not skip.
     assert!(!should_skip_real_swap(
-        true, true, false, true, None, dims, dims, 0
+        (true, true, false),
+        (true, None),
+        (dims, dims),
+        0
     ));
     // Pacing off and game VSync on or unknown -> do not skip (prevents 5000 FPS spin).
     assert!(!should_skip_real_swap(
-        true,
-        true,
-        true,
-        false,
-        Some(1),
-        dims,
-        dims,
+        (true, true, true),
+        (false, Some(1)),
+        (dims, dims),
         0
     ));
     assert!(!should_skip_real_swap(
-        true, true, true, false, None, dims, dims, 0
+        (true, true, true),
+        (false, None),
+        (dims, dims),
+        0
     ));
     // Pacing off but game explicitly has VSync off (0) -> safe to skip.
     assert!(should_skip_real_swap(
-        true,
-        true,
-        true,
-        false,
-        Some(0),
-        dims,
-        dims,
+        (true, true, true),
+        (false, Some(0)),
+        (dims, dims),
         0
     ));
     // First frame (no prior real swap) or resize -> force real swap so ICD reallocates.
     assert!(!should_skip_real_swap(
-        true, true, true, true, None, dims, None, 0
-    ));
-    assert!(!should_skip_real_swap(
-        true,
-        true,
-        true,
-        true,
-        None,
-        Some((1920, 1080)),
-        dims,
+        (true, true, true),
+        (true, None),
+        (dims, None),
         0
     ));
     assert!(!should_skip_real_swap(
-        true,
-        true,
-        true,
-        true,
-        None,
-        Some((0, 720)),
-        Some((0, 720)),
+        (true, true, true),
+        (true, None),
+        (Some((1920, 1080)), dims),
         0
     ));
     assert!(!should_skip_real_swap(
-        true, true, true, true, None, None, dims, 0
+        (true, true, true),
+        (true, None),
+        (Some((0, 720)), Some((0, 720))),
+        0
+    ));
+    assert!(!should_skip_real_swap(
+        (true, true, true),
+        (true, None),
+        (None, dims),
+        0
     ));
     // Periodic keepalive: allow skipping frames 1..59, force real swap on 60th.
     assert!(should_skip_real_swap(
-        true,
-        true,
-        true,
-        true,
-        None,
-        dims,
-        dims,
+        (true, true, true),
+        (true, None),
+        (dims, dims),
         KEEPALIVE_SWAP_INTERVAL - 2
     ));
     assert!(!should_skip_real_swap(
-        true,
-        true,
-        true,
-        true,
-        None,
-        dims,
-        dims,
+        (true, true, true),
+        (true, None),
+        (dims, dims),
         KEEPALIVE_SWAP_INTERVAL - 1
     ));
 }

@@ -445,7 +445,7 @@ impl Session {
                         continue;
                     };
                     for (t, ms, b, whole) in msgs {
-                        if self.handshake(t, ms, epoch, b, whole, psk_for, &mut r, &mut resend) {
+                        if self.handshake((t, ms, epoch, b, whole), psk_for, &mut r, &mut resend) {
                             return r;
                         }
                     }
@@ -478,17 +478,9 @@ impl Session {
     }
 
     /// One handshake message. Returns true when the session ended.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal DTLS handshake state-machine dispatch carries wire framing and output state"
-    )]
     fn handshake(
         &mut self,
-        kind: u8,
-        msg_seq: u16,
-        epoch: u16,
-        body: &[u8],
-        whole: &[u8],
+        (kind, msg_seq, epoch, body, whole): (u8, u16, u16, &[u8], &[u8]),
         psk_for: &dyn Fn(&[u8]) -> Option<Vec<u8>>,
         r: &mut Received,
         resend: &mut bool,

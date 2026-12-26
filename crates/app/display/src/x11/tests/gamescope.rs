@@ -240,58 +240,42 @@ fn reclaim_stacking_and_newly_live_pane_rules() {
 fn gamescope_child_demotion_rules_and_xwa_layout() {
     // Never demote PeerParty's own windows, Steam/Gamescope system UI, unmapped windows, or 1x1 helpers.
     assert!(!should_demote_gamescope_window(
-        true,
-        false,
-        false,
+        (true, false, false),
         Some(769),
-        false,
-        true,
-        true,
-        1280,
-        800,
+        (false, true),
+        (true, 1280, 800),
         true
     ));
     assert!(!should_demote_gamescope_window(
-        false,
-        true,
-        false,
+        (false, true, false),
         Some(769),
-        false,
-        false,
-        true,
-        1280,
-        800,
+        (false, false),
+        (true, 1280, 800),
         true
     ));
     assert!(!should_demote_gamescope_window(
-        false, false, true, None, false, false, true, 1280, 800, true
+        (false, false, true),
+        None,
+        (false, false),
+        (true, 1280, 800),
+        true
     ));
     assert!(
         !should_demote_gamescope_window(
-            false,
-            false,
-            false,
+            (false, false, false),
             Some(769),
-            true,
-            false,
-            false,
-            640,
-            800,
+            (true, false),
+            (false, 640, 800),
             true
         ),
         "unmapped Wine windows must wait until mapped so PropertyNotify runs after Gamescope map_win"
     );
     assert!(
         !should_demote_gamescope_window(
-            false,
-            false,
-            false,
+            (false, false, false),
             Some(480),
-            true,
-            false,
-            true,
-            1,
-            1,
+            (true, false),
+            (true, 1, 1),
             true
         ),
         "1x1 Wine helper windows are ignored"
@@ -300,86 +284,68 @@ fn gamescope_child_demotion_rules_and_xwa_layout() {
     // Already-zeroed viewable windows are skipped on passive sweeps, but rewritten on
     // force_rewrite (MAP_NOTIFY / pane_live / shell_open) so PropertyNotify fires post-map.
     assert!(!should_demote_gamescope_window(
-        false,
-        false,
-        false,
+        (false, false, false),
         Some(0),
-        true,
-        true,
-        true,
-        640,
-        800,
+        (true, true),
+        (true, 640, 800),
         false
     ));
     assert!(should_demote_gamescope_window(
-        false,
-        false,
-        false,
+        (false, false, false),
         Some(0),
-        true,
-        true,
-        true,
-        640,
-        800,
+        (true, true),
+        (true, 640, 800),
         true
     ));
     assert!(should_demote_gamescope_window(
-        false,
-        false,
-        false,
+        (false, false, false),
         Some(0),
-        false,
-        false,
-        true,
-        640,
-        800,
+        (false, false),
+        (true, 640, 800),
         true
     ));
 
     // Demote viewable (>1x1) Wine/Proton windows, session child windows, or unlabelled non-Steam windows.
     assert!(should_demote_gamescope_window(
-        false, false, false, None, true, false, true, 640, 800, false
-    ));
-    assert!(should_demote_gamescope_window(
-        false,
-        false,
-        false,
-        Some(480),
-        true,
-        false,
-        true,
-        640,
-        800,
+        (false, false, false),
+        None,
+        (true, false),
+        (true, 640, 800),
         false
     ));
     assert!(should_demote_gamescope_window(
-        false,
-        false,
-        false,
+        (false, false, false),
         Some(480),
-        false,
-        true,
-        true,
-        640,
-        800,
+        (true, false),
+        (true, 640, 800),
         false
     ));
     assert!(should_demote_gamescope_window(
-        false, false, false, None, false, false, true, 640, 800, false
+        (false, false, false),
+        Some(480),
+        (false, true),
+        (true, 640, 800),
+        false
+    ));
+    assert!(should_demote_gamescope_window(
+        (false, false, false),
+        None,
+        (false, false),
+        (true, 640, 800),
+        false
     ));
     assert!(!should_demote_gamescope_window(
-        false, false, false, None, false, false, true, 1, 1, false
+        (false, false, false),
+        None,
+        (false, false),
+        (true, 1, 1),
+        false
     ));
     assert!(!should_demote_gamescope_window(
-        false,
-        false,
-        false,
+        (false, false, false),
         Some(769),
-        false,
-        false,
-        true,
-        1280,
-        800,
+        (false, false),
+        (true, 1280, 800),
         false
     ));
 
