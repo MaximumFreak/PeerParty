@@ -7,7 +7,7 @@ use peerparty_protocol::input_shm::PaneProjection;
 use peerparty_protocol::ipc::{HookMsg, HostMsg, InviteBlock, Notice, SurfaceMsg, WinInput};
 use peerparty_protocol::json::Json;
 
-const CASES: usize = 1_500;
+const CASES: usize = if cfg!(miri) { 64 } else { 1_500 };
 
 /// Minimal deterministic SplitMix64 PRNG (zero external dependencies).
 #[derive(Clone, Copy)]

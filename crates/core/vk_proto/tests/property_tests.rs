@@ -7,7 +7,7 @@ use peerparty_vk_proto::dmabuf::{
     MAX_MODIFIERS_PER_FORMAT, MAX_MSG_BYTES, MAX_PLANES, RAW_VK_FORMATS, VERSION,
 };
 
-const CASES: usize = 1_500;
+const CASES: usize = if cfg!(miri) { 64 } else { 1_500 };
 
 /// Minimal deterministic SplitMix64 PRNG (zero external dependencies).
 #[derive(Clone, Copy)]

@@ -106,14 +106,14 @@ jobs:
       - name: Miri test peerparty_protocol (skip OS transport and large payloads)
         if: matrix.shard == 'protocol'
         run: >
-          cargo +nightly-2026-12-01 miri test --locked -p peerparty_protocol --lib --
+          cargo +nightly-2026-12-01 miri test --locked -p peerparty_protocol --
           --skip transport::
           --skip json::tests::parses_large_payloads_and_mixed_escapes
 
       - name: Miri test peerparty_vk_proto (skip OS swapchain lifecycle)
         if: matrix.shard == 'vk_proto'
         run: >
-          cargo +nightly-2026-12-01 miri test --locked -p peerparty_vk_proto --lib --
+          cargo +nightly-2026-12-01 miri test --locked -p peerparty_vk_proto --
           --skip swapchain_lifecycle::
 
       - name: Miri test peerparty_hook_rt (pure modules)
