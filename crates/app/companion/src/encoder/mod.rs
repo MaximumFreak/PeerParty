@@ -50,8 +50,7 @@ pub fn probe_hardware_encoder_name() -> Option<&'static str> {
     }
     #[cfg(not(windows))]
     {
-        // Linux VA-API probing (`vaapi_linux::probe_available_name`) is available for diagnostics,
-        // while active non-Windows streaming currently uses the universal Adaptive Tiles encoder.
+        // Active non-Windows streaming currently uses the universal Adaptive Tiles encoder.
         None
     }
 }
