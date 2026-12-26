@@ -411,9 +411,23 @@ pub(super) fn answer(req: &RmcRequest) -> Option<Vec<u8>> {
         25 => {
             let n = r.read_list_len()?;
             let mut found = Vec::new();
+            let mut remote: Option<Vec<Match>> = None;
+            let mut seen = Vec::new();
             for _ in 0..n {
                 let (_kind, id) = (r.read_u32()?, r.read_u32()?);
-                found.extend(by_id(id));
+                if found.len() >= MAX_FOUND || seen.contains(&id) {
+                    continue;
+                }
+                seen.push(id);
+                let mine = MINE.lock().find(id).cloned();
+                let found_one = mine.or_else(|| {
+                    remote
+                        .get_or_insert_with(others)
+                        .iter()
+                        .find(|m| m.id == id)
+                        .cloned()
+                });
+                found.extend(found_one);
             }
             w.write_u32(found.len() as u32);
             for m in &found {

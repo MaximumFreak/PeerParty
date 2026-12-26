@@ -298,7 +298,7 @@ fn what_was_published_is_an_empty_list() {
 /// A number of a game's own is refused, never answered as what another game calls so: here a
 /// ladder's 0x6B, the common handlers' data store.
 #[test]
-fn a_games_own_protocol_is_not_taken_for_anothers() {
+fn a_games_own_protocol_is_not_taken_for_another() {
     let mut secure = Game::new(false);
     secure.connect(PLAYER, [1; 4], Vec::new());
     let conn = secure.classic.conns.values_mut().next().expect("signed in");
