@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
@@ -34,7 +34,7 @@ const EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct WsState {
-    sockets: HashMap<u64, Sender<String>>,
+    sockets: HashMap<u64, Sender<Arc<str>>>,
     search_waiters: HashMap<u64, Sender<Vec<Lobby>>>,
     early_searches: HashMap<u64, (Instant, Vec<Lobby>)>,
 }
@@ -51,12 +51,16 @@ fn next_conn_id() -> u64 {
 
 /// Broadcasts a text frame to all active Normcore Matcher WebSocket connections.
 pub fn broadcast(text: &str) {
-    let senders: Vec<Sender<String>> = {
+    let senders: Vec<Sender<Arc<str>>> = {
         let st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
         st.sockets.values().cloned().collect()
     };
+    if senders.is_empty() {
+        return;
+    }
+    let payload: Arc<str> = Arc::from(text);
     for tx in senders {
-        let _ = tx.send(text.to_string());
+        let _ = tx.send(Arc::clone(&payload));
     }
 }
 
@@ -190,7 +194,7 @@ fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
     }
 }
 
-fn drain_outgoing<S: Write>(stream: &mut S, rx: &Receiver<String>) -> bool {
+fn drain_outgoing<S: Write>(stream: &mut S, rx: &Receiver<Arc<str>>) -> bool {
     loop {
         match rx.try_recv() {
             Ok(msg) => {
@@ -256,7 +260,7 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<
     crate::log!("normcore ws: upgraded ({host}{})", req.path);
 
     let conn_id = next_conn_id();
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::channel::<Arc<str>>();
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
         if st.sockets.len() >= MAX_SOCKETS
@@ -463,5 +467,131 @@ mod tests {
         let text = String::from_utf8_lossy(&payload);
         assert!(text.contains("\"requestGUID\":\"frag-1\""));
         assert!(text.contains("\"responseType\":\"RegionsList\""));
+    }
+
+    fn broadcast_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static TEST_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+        TEST_LOCK
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[test]
+    fn broadcast_with_no_sockets_is_a_noop() {
+        let _guard = broadcast_test_lock();
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
+            st.sockets.clear();
+        }
+        let payload = "x".repeat(4096);
+        broadcast(&payload);
+        broadcast("");
+    }
+
+    #[test]
+    fn broadcast_delivers_large_bursts_to_max_sockets_via_shared_arc() {
+        let _guard = broadcast_test_lock();
+        let mut ids = Vec::with_capacity(MAX_SOCKETS);
+        let mut rxs = Vec::with_capacity(MAX_SOCKETS);
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
+            st.sockets.clear();
+            for _ in 0..MAX_SOCKETS {
+                let id = next_conn_id();
+                let (tx, rx) = mpsc::channel();
+                st.sockets.insert(id, tx);
+                ids.push(id);
+                rxs.push(rx);
+            }
+        }
+
+        let room_msg = Json::obj(vec![
+            ("event", Json::str("RoomUpdated")),
+            ("lanId", Json::str("room-max-32")),
+        ])
+        .to_string();
+        let payloads = [
+            format!("{{\"sig\":\"{}\"}}", "a".repeat(4096)),
+            format!("{{\"sig\":\"{}\"}}", "b".repeat(65_536)),
+            room_msg,
+        ];
+
+        for _ in 0..8 {
+            for payload in &payloads {
+                broadcast(payload);
+                let mut first: Option<Arc<str>> = None;
+                for rx in &rxs {
+                    let msg = rx.try_recv().expect("expected broadcast message");
+                    assert_eq!(&*msg, payload.as_str());
+                    if let Some(f) = &first {
+                        assert!(Arc::ptr_eq(f, &msg));
+                    } else {
+                        first = Some(msg);
+                    }
+                }
+            }
+        }
+
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
+        for id in ids {
+            st.sockets.remove(&id);
+        }
+    }
+
+    #[test]
+    fn broadcast_handles_dropped_clients_without_affecting_active_sockets() {
+        let _guard = broadcast_test_lock();
+        let total = 8usize;
+        let mut ids = Vec::with_capacity(total);
+        let mut active_rxs = Vec::with_capacity(total / 2);
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
+            st.sockets.clear();
+            for idx in 0..total {
+                let id = next_conn_id();
+                let (tx, rx) = mpsc::channel();
+                st.sockets.insert(id, tx);
+                ids.push(id);
+                if idx % 2 == 0 {
+                    active_rxs.push(rx);
+                } else {
+                    drop(rx);
+                }
+            }
+        }
+
+        let payloads = ["c".repeat(4096), "d".repeat(65_536)];
+        for payload in &payloads {
+            broadcast(payload);
+            let mut delivered = Vec::with_capacity(active_rxs.len());
+            for rx in &active_rxs {
+                let msg = rx.try_recv().expect("active socket should receive msg");
+                assert_eq!(&*msg, payload.as_str());
+                delivered.push(msg);
+            }
+            // Only the active receivers hold references; dropped receivers released theirs.
+            if let Some(first) = delivered.first() {
+                assert_eq!(Arc::strong_count(first), active_rxs.len());
+            }
+        }
+
+        // Verify drain_outgoing frames shared Arc<str> payloads verbatim.
+        let (tx, rx) = mpsc::channel::<Arc<str>>();
+        let expected = "e".repeat(4096);
+        tx.send(Arc::from(expected.as_str()))
+            .expect("send to local rx");
+        let mut stream = MockStream::new(Vec::new());
+        assert!(drain_outgoing(&mut stream, &rx));
+        let (fin, op, frame_payload, _) =
+            parse_frame(&stream.written).expect("expected text ws frame");
+        assert!(fin);
+        assert_eq!(op, OP_TEXT);
+        assert_eq!(frame_payload, expected.as_bytes());
+
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
+        for id in ids {
+            st.sockets.remove(&id);
+        }
     }
 }
