@@ -73,6 +73,11 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertNotIn("rustfmt-fuzz", names)
         self.assertNotIn("tools-tests", names)
 
+    def test_nested_cargo_lock_includes_supply_chain(self) -> None:
+        names, _ = self._plan(["fuzz/Cargo.lock"])
+        self.assertIn("cargo-deny", names)
+        self.assertIn("cargo-machete", names)
+
     def test_root_cargo_toml_includes_all_gated_checks(self) -> None:
         names, _ = self._plan(["Cargo.toml"])
         self.assertIn("tools-tests", names)

@@ -126,25 +126,46 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "run_deny=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "run_deny=true"
+              echo "run_machete=true"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
             echo "No PR merge parent HEAD^2 found; running full supply-chain checks."
-            echo "run_deny=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "run_deny=true"
+              echo "run_machete=true"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! changed="$(git diff --name-only HEAD^1 HEAD^2)"; then
             echo "git diff failed; running full supply-chain checks."
-            echo "run_deny=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "run_deny=true"
+              echo "run_machete=true"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if grep -qE '(^|/)Cargo\.(toml|lock)$|^deny\.toml$|^THIRD-PARTY-NOTICES\.md$|^tools/check_notices\.py$|^\.github/workflows/ci\.yml$|^rust-toolchain\.toml$' <<< "$changed"; then
-            echo "Supply-chain-relevant files changed; running checks."
-            echo "run_deny=true" >> "$GITHUB_OUTPUT"
+            echo "Supply-chain-relevant files changed; running cargo-deny, cargo-machete, and notices check."
+            {
+              echo "run_deny=true"
+              echo "run_machete=true"
+            } >> "$GITHUB_OUTPUT"
+          elif grep -qE '\.rs$' <<< "$changed"; then
+            echo "Rust source files changed without manifest/lockfile changes; running cargo-machete only."
+            {
+              echo "run_deny=false"
+              echo "run_machete=true"
+            } >> "$GITHUB_OUTPUT"
           else
-            echo "No supply-chain, dependency, notice, or CI workflow files changed; skipping cargo-deny, cargo-machete, and notices check."
-            echo "run_deny=false" >> "$GITHUB_OUTPUT"
+            echo "No supply-chain, dependency, notice, Rust source, or CI workflow files changed; skipping cargo-deny, cargo-machete, and notices check."
+            {
+              echo "run_deny=false"
+              echo "run_machete=false"
+            } >> "$GITHUB_OUTPUT"
           fi
 
       - name: Run cargo-deny
@@ -163,13 +184,13 @@ jobs:
           manifest-path: fuzz/Cargo.toml
 
       - name: Install cargo-machete
-        if: steps.scope.outputs.run_deny == 'true'
+        if: steps.scope.outputs.run_machete == 'true'
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-machete
 
       - name: Run cargo-machete (unused dependencies)
-        if: steps.scope.outputs.run_deny == 'true'
+        if: steps.scope.outputs.run_machete == 'true'
         run: cargo machete
 
       - name: Verify THIRD-PARTY-NOTICES.md freshness
