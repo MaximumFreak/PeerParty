@@ -111,12 +111,7 @@ impl Drop for Busy {
     }
 }
 
-pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
-    m: &'a L,
-    name: &'static str,
-) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
-    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
-}
+pub(crate) use crate::sys::lock_order::lock_sdk;
 
 #[cfg(test)]
 thread_local! {

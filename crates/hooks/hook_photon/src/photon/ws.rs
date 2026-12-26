@@ -274,35 +274,18 @@ mod tests {
     use super::super::value::Request;
     use super::*;
 
-    struct Duplex {
-        input: io::Cursor<Vec<u8>>,
-        output: Vec<u8>,
-    }
-    impl Read for Duplex {
-        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
-            self.input.read(b)
-        }
-    }
-    impl Write for Duplex {
-        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
-            self.output.extend_from_slice(b);
-            Ok(b.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
+    use crate::util::ws::DuplexMock;
 
     #[test]
     fn handshake_answers_with_the_rfc_example_key_and_makes_the_init() {
         let req = "GET /?libversion=4.1.6.10&sid=10&app=myapp HTTP/1.1\r\nHost: ns\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
                    Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: GpBinaryV16\r\nSec-WebSocket-Version: 13\r\n\r\n";
-        let mut d = Duplex {
-            input: io::Cursor::new(req.as_bytes().to_vec()),
-            output: Vec::new(),
+        let mut d = DuplexMock {
+            read_buf: io::Cursor::new(req.as_bytes().to_vec()),
+            written: Vec::new(),
         };
         let h = accept(&mut d).unwrap();
-        let reply = String::from_utf8(d.output).unwrap();
+        let reply = String::from_utf8(d.written).unwrap();
         assert!(
             reply.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"),
             "{reply}"
@@ -315,9 +298,9 @@ mod tests {
         assert!(hello.token.is_none());
         // With a token the client sends its own Init.
         let req = req.replace("app=myapp", "app=myapp&xInit=");
-        let mut d = Duplex {
-            input: io::Cursor::new(req.into_bytes()),
-            output: Vec::new(),
+        let mut d = DuplexMock {
+            read_buf: io::Cursor::new(req.into_bytes()),
+            written: Vec::new(),
         };
         assert!(accept(&mut d).unwrap().init.is_none());
     }
@@ -329,12 +312,12 @@ mod tests {
                    Sec-WebSocket-Protocol: GpBinaryV18\r\n\
                    Sec-WebSocket-Protocol: GpBinaryV16\r\n\
                    Sec-WebSocket-Version: 13\r\n\r\n";
-        let mut d = Duplex {
-            input: io::Cursor::new(req.as_bytes().to_vec()),
-            output: Vec::new(),
+        let mut d = DuplexMock {
+            read_buf: io::Cursor::new(req.as_bytes().to_vec()),
+            written: Vec::new(),
         };
         let h = accept(&mut d).unwrap();
-        let reply = String::from_utf8(d.output).unwrap();
+        let reply = String::from_utf8(d.written).unwrap();
         assert!(
             reply.contains("Sec-WebSocket-Protocol: GpBinaryV18\r\n"),
             "{reply}"

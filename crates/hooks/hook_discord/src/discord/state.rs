@@ -81,12 +81,7 @@ pub fn lan() -> Option<&'static Lan> {
     net::lan()
 }
 
-pub fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
-    m: &'a L,
-    name: &'static str,
-) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
-    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
-}
+pub use crate::sys::lock_order::lock_sdk;
 
 pub fn read_cstr(ptr: *const c_char) -> String {
     crate::sys::read::cstr(ptr as usize).unwrap_or_default()

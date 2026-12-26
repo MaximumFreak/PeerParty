@@ -362,27 +362,7 @@ mod tests {
         );
     }
 
-    struct Duplex {
-        rx: std::io::Cursor<Vec<u8>>,
-        tx: Vec<u8>,
-    }
-
-    impl Read for Duplex {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            self.rx.read(buf)
-        }
-    }
-
-    impl Write for Duplex {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.tx.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
+    use crate::util::ws::DuplexMock;
 
     #[test]
     fn serve_rejects_orphan_continuation_with_1002() {
@@ -395,15 +375,15 @@ mod tests {
             )],
             body: Vec::new(),
         };
-        let mut sock = Duplex {
-            rx: std::io::Cursor::new(Vec::new()),
-            tx: Vec::new(),
+        let mut sock = DuplexMock {
+            read_buf: std::io::Cursor::new(Vec::new()),
+            written: Vec::new(),
         };
         let orphan = crate::util::ws::frame(0, b"stray");
         serve(&mut sock, &req, orphan);
-        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
+        let head_end = crate::util::http::find(&sock.written, b"\r\n\r\n").expect("http head") + 4;
         let (fin, op, payload, _) =
-            crate::util::ws::parse_frame(&sock.tx[head_end..]).expect("close");
+            crate::util::ws::parse_frame(&sock.written[head_end..]).expect("close");
         assert!(fin);
         assert_eq!(op, crate::util::ws::OP_CLOSE);
         assert_eq!(payload, 1002u16.to_be_bytes());
@@ -424,14 +404,14 @@ mod tests {
         pending.extend_from_slice(b"[2, ");
         pending.extend_from_slice(&[0x80, 5]); // FIN=1, OP_CONT
         pending.extend_from_slice(b"7, 1]");
-        let mut sock = Duplex {
-            rx: std::io::Cursor::new(Vec::new()),
-            tx: Vec::new(),
+        let mut sock = DuplexMock {
+            read_buf: std::io::Cursor::new(Vec::new()),
+            written: Vec::new(),
         };
         serve(&mut sock, &req, pending);
-        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
+        let head_end = crate::util::http::find(&sock.written, b"\r\n\r\n").expect("http head") + 4;
         let (fin, op, payload, _) =
-            crate::util::ws::parse_frame(&sock.tx[head_end..]).expect("unsub reply");
+            crate::util::ws::parse_frame(&sock.written[head_end..]).expect("unsub reply");
         assert!(fin);
         assert_eq!(op, crate::util::ws::OP_TEXT);
         let j = Json::parse(std::str::from_utf8(&payload).unwrap()).unwrap();

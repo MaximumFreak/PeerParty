@@ -47,12 +47,7 @@ static DETOUR_LLEXA: DetourSlot<LoadLibraryExAFn> = DetourSlot::new();
 static DETOUR_LLEXW: DetourSlot<LoadLibraryExWFn> = DetourSlot::new();
 static DETOUR_GPA: DetourSlot<GetProcAddressFn> = DetourSlot::new();
 
-pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
-    m: &'a L,
-    name: &'static str,
-) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
-    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
-}
+pub(crate) use crate::sys::lock_order::lock_sdk;
 
 /// Returns whether the synthetic GFWL (`xlive.dll`) shim is enabled.
 pub fn wanted() -> bool {
