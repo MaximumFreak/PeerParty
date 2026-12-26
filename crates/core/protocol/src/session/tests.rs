@@ -331,6 +331,25 @@ fn multi_monitor_slots_and_wire_format_round_trip() {
     let clamped = LayoutPreset::Slots(vec![s1, s2]).to_slots_for(2, 2);
     assert_eq!((clamped[0].monitor, clamped[1].monitor), (1, 0));
 
+    // Clamping saved multi-monitor / Companion full-screen slots onto a single monitor
+    // must re-tile Monitor 0 instead of stacking full-screen panes on top of each other.
+    let p0 = PaneSlot::new(NormRect::FULL);
+    let p1 = PaneSlot::on_monitor(NormRect::FULL, 1);
+    let rescued2 = LayoutPreset::Slots(vec![p0, p1]).to_slots_for(2, 1);
+    assert_eq!((rescued2[0].monitor, rescued2[1].monitor), (0, 0));
+    assert_ne!(
+        rescued2[0].rect, rescued2[1].rect,
+        "clamped 2P slots must re-tile side-by-side instead of stacking full-screen"
+    );
+    assert_eq!(rescued2[0].rect.w, 5_000);
+    assert_eq!(rescued2[1].rect.x, 5_000);
+
+    let p2 = PaneSlot::on_monitor(NormRect::FULL, 1);
+    let rescued3 = LayoutPreset::Slots(vec![p0, p0, p2]).to_slots_for(3, 1);
+    assert!(rescued3.iter().all(|s| s.monitor == 0));
+    assert_eq!(rescued3[0].rect.w, 5_000);
+    assert_eq!(rescued3[2].rect.y, 5_000);
+
     // 16-player PiP produces distinct non-colliding inset positions.
     let pip16 = LayoutPreset::pip_slots(16);
     assert_eq!(pip16.len(), 16);

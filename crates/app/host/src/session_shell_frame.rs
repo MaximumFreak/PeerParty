@@ -52,17 +52,15 @@ pub(super) fn close_layout_studio(host: &mut SessionHost) {
     });
 }
 
-/// Saves the chosen split-screen layout for this game in `ui.json` (using a clean
-/// preset name when it matches a built-in preset, else `"custom"` + `slots:...`).
-pub(super) fn save_custom_layout(
+/// Matches `slots` against built-in layout presets (accounting for single-pane Companion
+/// enforcement so 4P+ `Across screens` still recognizes `"monitors"` instead of `"custom"`).
+pub(crate) fn match_named_layout_preset(
     slots: &[PaneSlot],
-    prefs_key: &str,
-    compositor: Option<&CompositorWindow>,
-    cur: &InstanceConn,
-) {
+    monitors: usize,
+    companion_mon: Option<usize>,
+) -> Option<&'static str> {
     let count = slots.len();
-    let monitors = compositor.map_or(1, |c| c.monitors().len());
-    let named = [
+    [
         (
             "monitors",
             LayoutPreset::MultiMonitor,
@@ -75,14 +73,45 @@ pub(super) fn save_custom_layout(
         ("bottom2", LayoutPreset::BottomTwo, count == 3),
     ]
     .into_iter()
-    .find(|(_, p, ok)| *ok && p.to_slots_for(count, monitors) == slots)
-    .map(|(name, _, _)| name.to_string());
+    .find(|(_, p, ok)| {
+        if !*ok {
+            return false;
+        }
+        let mut expected = p.to_slots_for(count, monitors);
+        if let Some(cm) = companion_mon {
+            CompositorWindow::enforce_single_companion_pane(&mut expected, cm, monitors);
+        }
+        expected == slots
+    })
+    .map(|(name, _, _)| name)
+}
+
+/// Saves the chosen split-screen layout for this game in `ui.json` (using a clean
+/// preset name when it matches a built-in preset, else `"custom"` + `slots:...`).
+pub(super) fn save_custom_layout(
+    slots: &[PaneSlot],
+    prefs_key: &str,
+    compositor: Option<&CompositorWindow>,
+    cur: &InstanceConn,
+) {
+    let monitors = compositor.map_or(1, |c| c.monitors().len());
+    let companion_mon = compositor.and_then(CompositorWindow::companion_monitor);
+    let named = match_named_layout_preset(slots, monitors, companion_mon).map(str::to_string);
     let encoded = LayoutPreset::format_slots(slots);
     let key = prefs_key.to_string();
-    let what = named.clone().unwrap_or_else(|| "custom".into());
+    let uses_companion =
+        companion_mon.is_some_and(|cm| slots.iter().any(|s| usize::from(s.monitor) == cm));
+    let mut skipped_transient = false;
     peerparty_rt::store::Settings::update(|s| {
         let o = s.games.entry(key).or_default();
-        match named {
+        // When Companion Screen was enabled only transiently mid-session (`split_companion == false`
+        // in `ui.json`), avoid overwriting the game's saved desktop layout with virtual Companion
+        // monitor assignments.
+        if uses_companion && !o.split_companion {
+            skipped_transient = true;
+            return;
+        }
+        match named.clone() {
             Some(preset) => o.split_layout = preset,
             None => {
                 o.split_custom_layout = encoded;
@@ -90,9 +119,17 @@ pub(super) fn save_custom_layout(
             }
         }
     });
-    cur.send(&HostMsg::Note {
-        text: format!("session: saved {what} split-screen layout for this game"),
-    });
+    if skipped_transient {
+        cur.send(&HostMsg::Note {
+            text: "session: skipped saving transient Companion Screen layout to game options"
+                .into(),
+        });
+    } else {
+        let what = named.unwrap_or_else(|| "custom".into());
+        cur.send(&HostMsg::Note {
+            text: format!("session: saved {what} split-screen layout for this game"),
+        });
+    }
 }
 
 /// Runs one tick of Layout Studio while it is open.

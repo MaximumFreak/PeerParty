@@ -911,5 +911,13 @@ mod tests {
         // Clean shutdown of test server.
         apply_shell_action(&mut host, ShellAction::ToggleCompanion(false));
         assert!(host.shell.ui.studio.save_actions(&studio_info).is_empty());
+
+        // 4. 4P MultiMonitor enforced with Companion still recognizes the built-in "monitors" preset.
+        let mut c4 = CompositorWindow::new(LayoutPreset::MultiMonitor, mon_1080(), 4);
+        let cm4 = c4.attach_companion_monitor(companion_virtual_bounds(1920, 1080), 60);
+        assert_eq!(
+            crate::session_shell_frame::match_named_layout_preset(c4.slots(), 2, Some(cm4)),
+            Some("monitors")
+        );
     }
 }
