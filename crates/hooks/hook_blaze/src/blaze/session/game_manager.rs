@@ -547,9 +547,9 @@ fn join_existing_lan_game(want_gid: Option<i64>) -> Option<LocalGame> {
     if target.owner != lan.me() {
         hub().join_results.lock().remove(&target.id);
         let _ = lan.join(&target);
-        let joined = match hub().wait_join_result(&target.id, JOIN_WAIT, || {
-            lan.lobby(&target.id).is_some()
-        }) {
+        let joined = match hub()
+            .wait_join_result(&target.id, JOIN_WAIT, || lan.lobby(&target.id).is_some())
+        {
             Some(res) => matches!(res, JoinResult::Ok),
             None => lan.lobby(&target.id).is_some(),
         };
