@@ -438,15 +438,17 @@ fn get_swapchain_images_follows_vulkan_count_array_and_incomplete_semantics() {
     // SAFETY: Using consistent mock Vulkan dispatch table and valid local structs.
     let mut vsc = unsafe {
         VirtualSwapchain::new(
-            dev,
-            &funcs,
-            &mem_props,
-            &info,
-            1,
-            false,
-            true,
-            None,
-            false,
+            VirtualSwapchainCreate {
+                device: dev,
+                funcs: &funcs,
+                mem_props: &mem_props,
+                orig: &info,
+                generation: 1,
+                has_drm_modifier: false,
+                has_external_fence_fd: true,
+                local_mods: None,
+                force_linear: false,
+            },
             &mut client,
         )
     }
@@ -512,15 +514,17 @@ fn acquire_rotation_host_busy_release_and_surface_reject_out_of_date() {
     // SAFETY: Using consistent mock Vulkan dispatch table and valid local structs.
     let mut vsc = unsafe {
         VirtualSwapchain::new(
-            dev,
-            &funcs,
-            &mem_props,
-            &info,
-            7,
-            false,
-            true,
-            None,
-            false,
+            VirtualSwapchainCreate {
+                device: dev,
+                funcs: &funcs,
+                mem_props: &mem_props,
+                orig: &info,
+                generation: 7,
+                has_drm_modifier: false,
+                has_external_fence_fd: true,
+                local_mods: None,
+                force_linear: false,
+            },
             &mut client,
         )
     }
@@ -611,15 +615,17 @@ fn late_host_caps_marks_linear_virtual_swapchain_suboptimal() {
     // SAFETY: Using consistent mock Vulkan dispatch table and valid local structs.
     let mut vsc = unsafe {
         VirtualSwapchain::new(
-            dev,
-            &funcs,
-            &mem_props,
-            &info,
-            9,
-            true,
-            true,
-            Some(&local),
-            false,
+            VirtualSwapchainCreate {
+                device: dev,
+                funcs: &funcs,
+                mem_props: &mem_props,
+                orig: &info,
+                generation: 9,
+                has_drm_modifier: true,
+                has_external_fence_fd: true,
+                local_mods: Some(&local),
+                force_linear: false,
+            },
             &mut client,
         )
     }
@@ -671,15 +677,17 @@ fn concurrent_sharing_mode_uses_queue_family_ignored_in_release_barrier() {
     // SAFETY: Using consistent mock Vulkan dispatch table and valid local structs.
     let mut vsc = unsafe {
         VirtualSwapchain::new(
-            dev,
-            &funcs,
-            &mem_props,
-            &info,
-            11,
-            false,
-            true,
-            None,
-            false,
+            VirtualSwapchainCreate {
+                device: dev,
+                funcs: &funcs,
+                mem_props: &mem_props,
+                orig: &info,
+                generation: 11,
+                has_drm_modifier: false,
+                has_external_fence_fd: true,
+                local_mods: None,
+                force_linear: false,
+            },
             &mut client,
         )
     }
@@ -716,15 +724,17 @@ fn surface_reject_without_force_linear_marks_swapchain_out_of_date() {
     // SAFETY: Using consistent mock Vulkan dispatch table and valid local structs.
     let mut vsc = unsafe {
         VirtualSwapchain::new(
-            dev,
-            &funcs,
-            &mem_props,
-            &info,
-            12,
-            false,
-            true,
-            None,
-            false,
+            VirtualSwapchainCreate {
+                device: dev,
+                funcs: &funcs,
+                mem_props: &mem_props,
+                orig: &info,
+                generation: 12,
+                has_drm_modifier: false,
+                has_external_fence_fd: true,
+                local_mods: None,
+                force_linear: false,
+            },
             &mut client,
         )
     }
@@ -763,15 +773,17 @@ fn prepare_present_defers_retired_cmd_pool_on_queue_family_switch() {
     // SAFETY: Using consistent mock Vulkan dispatch table and valid local structs.
     let mut vsc = unsafe {
         VirtualSwapchain::new(
-            dev,
-            &funcs,
-            &mem_props,
-            &info,
-            13,
-            false,
-            true,
-            None,
-            false,
+            VirtualSwapchainCreate {
+                device: dev,
+                funcs: &funcs,
+                mem_props: &mem_props,
+                orig: &info,
+                generation: 13,
+                has_drm_modifier: false,
+                has_external_fence_fd: true,
+                local_mods: None,
+                force_linear: false,
+            },
             &mut client,
         )
     }

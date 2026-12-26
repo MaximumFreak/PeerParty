@@ -19,7 +19,9 @@ use crate::capture::{CaptureFuncs, LocalModifierSupport, SwapchainMeta};
 use crate::ffi::ffi_fn;
 use crate::ipc::DmabufClient;
 use crate::pace::PaceRing;
-use crate::virtual_swapchain::{DrainOutcome, VirtualSwapchain, is_virtual_swapchain_eligible};
+use crate::virtual_swapchain::{
+    DrainOutcome, VirtualSwapchain, VirtualSwapchainCreate, is_virtual_swapchain_eligible,
+};
 use crate::vk;
 
 use super::{
@@ -266,15 +268,17 @@ ffi_fn! {
                         } else {
                             let generation = next_swapchain_generation(next_generation);
                             let vsc = VirtualSwapchain::new(
-                                device,
-                                funcs,
-                                &state.mem_props,
-                                &orig,
-                                generation,
-                                state.has_drm_modifier,
-                                state.has_external_fence_fd,
-                                state.local_mods.as_ref(),
-                                inherited_force_linear,
+                                VirtualSwapchainCreate {
+                                    device,
+                                    funcs,
+                                    mem_props: &state.mem_props,
+                                    orig: &orig,
+                                    generation,
+                                    has_drm_modifier: state.has_drm_modifier,
+                                    has_external_fence_fd: state.has_external_fence_fd,
+                                    local_mods: state.local_mods.as_ref(),
+                                    force_linear: inherited_force_linear,
+                                },
                                 client,
                             );
                             socket_dead = client.is_dead();

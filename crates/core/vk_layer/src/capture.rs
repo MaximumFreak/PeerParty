@@ -337,6 +337,30 @@ unsafe fn create_capture_cmd_pool(
     Some((cmd_pool, cmds))
 }
 
+/// Parameters for initializing a [`SwapchainCapture`].
+pub(crate) struct CaptureInit<'a> {
+    pub(crate) device: vk::VkDevice,
+    pub(crate) funcs: &'a CaptureFuncs,
+    pub(crate) mem_props: &'a vk::VkPhysicalDeviceMemoryProperties,
+    pub(crate) meta: &'a SwapchainMeta,
+    pub(crate) queue_family: u32,
+    pub(crate) generation: u32,
+    pub(crate) has_drm_modifier: bool,
+    pub(crate) has_external_fence_fd: bool,
+    pub(crate) local_mods: Option<&'a LocalModifierSupport>,
+    pub(crate) force_linear: bool,
+}
+
+/// Parameters for capturing a real swapchain image during `vkQueuePresentKHR`.
+pub(crate) struct PresentCaptureParams<'a> {
+    pub(crate) device: vk::VkDevice,
+    pub(crate) funcs: &'a CaptureFuncs,
+    pub(crate) swapchain_image: vk::VkImage,
+    pub(crate) queue_family: u32,
+    pub(crate) present_info: &'a vk::VkPresentInfoKHR,
+    pub(crate) local_mods: Option<&'a LocalModifierSupport>,
+}
+
 impl SwapchainCapture {
     /// Allocates `SLOTS` DMA-BUF-exportable images and announces them to the host
     /// compositor via `DmabufMsg::Surface`. Prefers mutually negotiated tiled/compressed
@@ -345,22 +369,21 @@ impl SwapchainCapture {
     /// Returns `None` on any unsupported format or Vulkan/IPC error (fail-open).
     ///
     /// # Safety
-    /// `device` must be live, `funcs` must match `device`, and `mem_props` must come from
-    /// `device`'s physical device.
-    #[expect(clippy::too_many_arguments, reason = "Vulkan capture init")]
-    pub(crate) unsafe fn new(
-        device: vk::VkDevice,
-        funcs: &CaptureFuncs,
-        mem_props: &vk::VkPhysicalDeviceMemoryProperties,
-        meta: &SwapchainMeta,
-        queue_family: u32,
-        generation: u32,
-        has_drm_modifier: bool,
-        has_external_fence_fd: bool,
-        local_mods: Option<&LocalModifierSupport>,
-        force_linear: bool,
-        client: &mut DmabufClient,
-    ) -> Option<Self> {
+    /// `init.device` must be live, `init.funcs` must match `init.device`, and
+    /// `init.mem_props` must come from `init.device`'s physical device.
+    pub(crate) unsafe fn new(init: CaptureInit<'_>, client: &mut DmabufClient) -> Option<Self> {
+        let CaptureInit {
+            device,
+            funcs,
+            mem_props,
+            meta,
+            queue_family,
+            generation,
+            has_drm_modifier,
+            has_external_fence_fd,
+            local_mods,
+            force_linear,
+        } = init;
         let dxgi_format = vk_format_to_dxgi(meta.vk_format)?;
         let capture_vk_format = vk_format_raw_unorm(meta.vk_format)?;
         if generation == 0
@@ -584,25 +607,20 @@ impl SwapchainCapture {
         })
     }
 
-    /// Records and submits a GPU-only copy of `target.0` (`swapchain_image`) into the next
-    /// free slot on `target.1` (`queue_family`).
+    /// Records and submits a GPU-only copy of `params.swapchain_image` into the next
+    /// free slot on `params.queue_family`.
     ///
     /// Caller must drain the shared device-level `DmabufClient` before calling so
     /// `on_release`/`on_surface_reject` and `client.host_caps()` are up to date without
     /// dropping messages belonging to sibling swapchains.
     ///
     /// # Safety
-    /// `device` must be live, `funcs` must match `device`, `target.0` must be a valid swapchain
-    /// image on `device`, and `present_info.p_wait_semaphores` must remain valid if
-    /// `wait_semaphore_count > 0`.
-    #[expect(clippy::too_many_arguments, reason = "Vulkan present capture")]
+    /// `params.device` must be live, `params.funcs` must match `params.device`,
+    /// `params.swapchain_image` must be a valid swapchain image on `params.device`, and
+    /// `params.present_info.p_wait_semaphores` must remain valid if `wait_semaphore_count > 0`.
     pub(crate) unsafe fn on_present(
         &mut self,
-        device: vk::VkDevice,
-        funcs: &CaptureFuncs,
-        target: (vk::VkImage, u32),
-        present_info: &vk::VkPresentInfoKHR,
-        local_mods: Option<&LocalModifierSupport>,
+        params: PresentCaptureParams<'_>,
         client: &mut DmabufClient,
         submit_queue: impl FnOnce(&vk::VkSubmitInfo, vk::VkFence) -> vk::VkResult,
     ) -> (
@@ -610,7 +628,14 @@ impl SwapchainCapture {
         PresentAction,
         Option<vk::VkCommandPool>,
     ) {
-        let (swapchain_image, queue_family) = target;
+        let PresentCaptureParams {
+            device,
+            funcs,
+            swapchain_image,
+            queue_family,
+            present_info,
+            local_mods,
+        } = params;
         if client.is_dead() {
             return (None, PresentAction::Keep, None);
         }
