@@ -212,3 +212,66 @@ fn encode_lobby_message_handles_clean_dirty_utf8_and_empty() {
         ),
     );
 }
+
+#[test]
+fn bracketed_helpers_match_join_for_empty_single_and_multiple() {
+    assert_eq!(handlers::join_bracketed(&[]), "[]");
+    let single = vec!["u1".to_string()];
+    let single_out = handlers::join_bracketed(&single);
+    assert_eq!(single_out, "[u1]");
+    assert_eq!(single_out.capacity(), single_out.len());
+    let multi = vec!["u1".to_string(), "u2".to_string(), "u3".to_string()];
+    let joined = handlers::join_bracketed(&multi);
+    assert_eq!(joined, "[u1,u2,u3]");
+    assert_eq!(joined.capacity(), joined.len());
+
+    assert_eq!(handlers::repeat_bracketed("online", 0), "[]");
+    assert_eq!(handlers::repeat_bracketed("", 0), "[]");
+    let one_online = handlers::repeat_bracketed("online", 1);
+    assert_eq!(one_online, "[online]");
+    assert_eq!(one_online.capacity(), one_online.len());
+    let many_online = handlers::repeat_bracketed("online", 3);
+    assert_eq!(many_online, "[online,online,online]");
+    assert_eq!(many_online.capacity(), many_online.len());
+    let one_empty = handlers::repeat_bracketed("", 1);
+    assert_eq!(one_empty, "[]");
+    assert_eq!(one_empty.capacity(), one_empty.len());
+    let many_empty = handlers::repeat_bracketed("", 3);
+    assert_eq!(many_empty, "[,,]");
+    assert_eq!(many_empty.capacity(), many_empty.len());
+}
+
+#[test]
+fn friends_list_and_status_requests_return_bracketed_fields() {
+    let Some(list_reply) = handle_lobby_message("type: listOfFriendsRequest\nid: fl-1\n") else {
+        panic!("expected listOfFriendsResponse");
+    };
+    let lp = parse_lobby_message(&list_reply);
+    assert_eq!(
+        lp.get("type").map(String::as_str),
+        Some("listOfFriendsResponse")
+    );
+    assert_eq!(lp.get("id").map(String::as_str), Some("fl-1"));
+    assert_eq!(lp.get("code").map(String::as_str), Some("0"));
+    let Some(list_ids) = lp.get("friendsId") else {
+        panic!("missing friendsId field");
+    };
+    assert!(list_ids.starts_with('[') && list_ids.ends_with(']'));
+
+    let Some(status_reply) = handle_lobby_message("type: friendsStatusRequest\nid: fs-1\n") else {
+        panic!("expected friendsStatusResponse");
+    };
+    let sp = parse_lobby_message(&status_reply);
+    assert_eq!(
+        sp.get("type").map(String::as_str),
+        Some("friendsStatusResponse")
+    );
+    assert_eq!(sp.get("id").map(String::as_str), Some("fs-1"));
+    assert_eq!(sp.get("code").map(String::as_str), Some("0"));
+    for field in ["friendsId", "availability", "activity", "lastSeenAt"] {
+        let Some(val) = sp.get(field) else {
+            panic!("missing {field} field");
+        };
+        assert!(val.starts_with('[') && val.ends_with(']'));
+    }
+}
