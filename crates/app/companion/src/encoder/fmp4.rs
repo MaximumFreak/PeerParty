@@ -7,35 +7,36 @@
 /// Extracts individual NAL unit slices from an H.264 Annex-B byte stream (`00 00 01` / `00 00 00 01`).
 pub fn split_annex_b_nals(data: &[u8]) -> Vec<&[u8]> {
     let mut nals = Vec::new();
+    let len = data.len();
     let mut i = 0;
     let mut cur_start: Option<usize> = None;
-    while i + 2 < data.len() {
-        let sc_len = if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
-            3
-        } else if i + 3 < data.len()
-            && data[i] == 0
-            && data[i + 1] == 0
-            && data[i + 2] == 0
-            && data[i + 3] == 1
-        {
-            4
-        } else {
-            0
-        };
-        if sc_len > 0 {
-            if let Some(s) = cur_start
-                && i > s
-            {
-                nals.push(&data[s..i]);
+    while i + 2 < len {
+        let b2 = data[i + 2];
+        if b2 > 1 {
+            i += 3;
+        } else if b2 == 1 {
+            if data[i] == 0 && data[i + 1] == 0 {
+                let sc_start = if i > 0 && data[i - 1] == 0 && cur_start.is_none_or(|s| i > s) {
+                    i - 1
+                } else {
+                    i
+                };
+                if let Some(s) = cur_start
+                    && sc_start > s
+                {
+                    nals.push(&data[s..sc_start]);
+                }
+                cur_start = Some(i + 3);
             }
-            cur_start = Some(i + sc_len);
-            i += sc_len;
+            i += 3;
+        } else if data[i + 1] > 0 {
+            i += 2;
         } else {
             i += 1;
         }
     }
     if let Some(s) = cur_start
-        && data.len() > s
+        && len > s
     {
         nals.push(&data[s..]);
     }
@@ -341,6 +342,52 @@ fn build_media_fragment(
 mod tests {
     use super::*;
 
+    /// Original byte-by-byte reference scanner for parity verification.
+    fn split_annex_b_nals_ref(data: &[u8]) -> Vec<&[u8]> {
+        let mut nals = Vec::new();
+        let mut i = 0;
+        let mut cur_start: Option<usize> = None;
+        while i + 2 < data.len() {
+            let sc_len = if data[i] == 0 && data[i + 1] == 0 && data[i + 2] == 1 {
+                3
+            } else if i + 3 < data.len()
+                && data[i] == 0
+                && data[i + 1] == 0
+                && data[i + 2] == 0
+                && data[i + 3] == 1
+            {
+                4
+            } else {
+                0
+            };
+            if sc_len > 0 {
+                if let Some(s) = cur_start
+                    && i > s
+                {
+                    nals.push(&data[s..i]);
+                }
+                cur_start = Some(i + sc_len);
+                i += sc_len;
+            } else {
+                i += 1;
+            }
+        }
+        if let Some(s) = cur_start
+            && data.len() > s
+        {
+            nals.push(&data[s..]);
+        }
+        nals
+    }
+
+    fn assert_parity(data: &[u8]) {
+        assert_eq!(
+            split_annex_b_nals(data),
+            split_annex_b_nals_ref(data),
+            "mismatch for input {data:?}"
+        );
+    }
+
     #[test]
     fn splits_annex_b_and_emits_init_plus_moof() {
         let mut au = Vec::new();
@@ -356,5 +403,80 @@ mod tests {
         assert!(init.windows(4).any(|w| w == b"avcC"));
         assert_eq!(&frag[4..8], b"moof");
         assert!(frag.windows(4).any(|w| w == b"mdat"));
+    }
+
+    #[test]
+    fn split_annex_b_nals_edge_cases_match_reference() {
+        let cases: &[&[u8]] = &[
+            // Empty, 1-3 byte inputs, no start codes
+            &[],
+            &[0],
+            &[1],
+            &[0, 0],
+            &[0, 1],
+            &[0, 0, 0],
+            &[0, 0, 2],
+            &[1, 2, 3, 4, 5],
+            &[0, 0, 1],
+            &[0, 0, 0, 1],
+            // Leading garbage before first start code
+            &[0xAA, 0xBB, 0xCC, 0, 0, 1, 0x65, 0x01],
+            &[0xAA, 0xBB, 0, 0, 0, 1, 0x65, 0x01],
+            &[0xAA, 0, 0, 0, 1, 0x65, 0x01],
+            // 3-byte and 4-byte start codes mixed
+            &[0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xCE, 0, 0, 1, 0x65],
+            &[0, 0, 0, 1, 0x67, 0, 0, 1, 0x68, 0, 0, 0, 1, 0x65, 0x88],
+            // Consecutive / empty NALs
+            &[0, 0, 1, 0, 0, 1],
+            &[0, 0, 1, 0, 0, 1, 0x65],
+            &[0, 0, 0, 1, 0, 0, 0, 1],
+            &[0, 0, 0, 1, 0, 0, 0, 1, 0x65],
+            &[0, 0, 1, 0, 0, 0, 1, 0x65],
+            &[0, 0, 0, 1, 0, 0, 1, 0x65],
+            &[0, 0, 1, 1],
+            &[0, 0, 0, 1, 1],
+            // Runs of 4, 5, 6 zeros before 01
+            &[0, 0, 0, 0, 1, 0x65],
+            &[0, 0, 0, 0, 0, 1, 0x65],
+            &[0, 0, 0, 0, 0, 0, 1, 0x65],
+            &[0, 0, 1, 0x67, 0, 0, 0, 0, 1, 0x68],
+            &[0, 0, 1, 0x67, 0, 0, 0, 0, 0, 1, 0x68],
+            &[0, 0, 1, 0x67, 0, 0, 0, 0, 0, 0, 1, 0x68],
+            // Trailing zeros and trailing start code at EOF
+            &[0, 0, 1, 0x65, 0],
+            &[0, 0, 1, 0x65, 0, 0],
+            &[0, 0, 1, 0x65, 0, 0, 0],
+            &[0, 0, 1, 0x65, 0, 0, 1],
+            &[0, 0, 1, 0x65, 0, 0, 0, 1],
+            &[0, 0, 0, 1, 0x65, 0, 0, 0],
+            // H.264 00 00 03 escape bytes and near-start-code payloads
+            &[0, 0, 1, 0x65, 0, 0, 2, 0xFF, 0, 0, 3, 0x01, 0, 0, 3, 0x00],
+            &[0, 0, 1, 0x65, 1, 0, 0, 1, 0x66],
+            &[0, 0, 1, 0x65, 0, 1, 0, 0, 1, 0x66],
+            &[0, 0, 1, 0x65, 0, 0, 2, 0, 0, 1, 0x66],
+            &[0, 0, 1, 0x65, 0, 0, 3, 0, 0, 0, 1, 0x66],
+        ];
+        for case in cases {
+            assert_parity(case);
+        }
+        assert_eq!(
+            split_annex_b_nals(&[0, 0, 1, 0x67, 0x42, 0, 0, 0, 1, 0x68, 0xCE, 0, 0, 1, 0x65]),
+            vec![&[0x67u8, 0x42][..], &[0x68u8, 0xCE][..], &[0x65u8][..]]
+        );
+    }
+
+    #[test]
+    fn split_annex_b_nals_exhaustive_ternary_sweep_len_0_to_8() {
+        let mut buf = [0u8; 8];
+        for len in 0..=8 {
+            let total = 3usize.pow(len as u32);
+            for mut code in 0..total {
+                for slot in &mut buf[..len] {
+                    *slot = (code % 3) as u8;
+                    code /= 3;
+                }
+                assert_parity(&buf[..len]);
+            }
+        }
     }
 }
