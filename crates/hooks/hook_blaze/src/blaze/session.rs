@@ -8,9 +8,9 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpStream};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use peerparty_core::sync::traced::Mutex;
@@ -232,7 +232,7 @@ pub(super) struct LocalGame {
 }
 
 pub(super) struct BlazeHub {
-    pub(super) clients: Mutex<HashMap<u64, Sender<FireFrame>>>,
+    pub(super) clients: Mutex<HashMap<u64, Sender<Arc<FireFrame>>>>,
     pub(super) games: Mutex<HashMap<i64, LocalGame>>,
     pub(super) user_settings: Mutex<BTreeMap<String, String>>,
     pub(super) net_info: Mutex<NetInfo>,
@@ -242,7 +242,7 @@ pub(super) struct BlazeHub {
 }
 
 impl BlazeHub {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             clients: Mutex::new("blaze.clients", HashMap::new()),
             games: Mutex::new("blaze.games", HashMap::new()),
@@ -254,13 +254,23 @@ impl BlazeHub {
         }
     }
 
-    fn broadcast(&self, frame: FireFrame) {
-        let senders: Vec<Sender<FireFrame>> = {
+    pub(super) fn broadcast(&self, frame: FireFrame) {
+        let senders: Vec<(u64, Sender<Arc<FireFrame>>)> = {
             let clients = self.clients.lock();
-            clients.values().cloned().collect()
+            clients.iter().map(|(&id, tx)| (id, tx.clone())).collect()
         };
-        for tx in senders {
-            let _ = tx.send(frame.clone());
+        let shared = Arc::new(frame);
+        let mut dead = Vec::new();
+        for (id, tx) in senders {
+            if tx.send(Arc::clone(&shared)).is_err() {
+                dead.push(id);
+            }
+        }
+        if !dead.is_empty() {
+            let mut clients = self.clients.lock();
+            for id in dead {
+                clients.remove(&id);
+            }
         }
     }
 }
@@ -460,7 +470,7 @@ pub fn serve_stream<S: Read + Write + SetReadTimeout>(
     main_port: u16,
 ) {
     let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
-    let (tx, rx): (Sender<FireFrame>, Receiver<FireFrame>) = mpsc::channel();
+    let (tx, rx): (Sender<Arc<FireFrame>>, Receiver<Arc<FireFrame>>) = mpsc::channel();
     if !is_redirector {
         hub().clients.lock().insert(conn_id, tx.clone());
     }
