@@ -91,7 +91,12 @@ def check_raw_com_refcount(
             rel = f.relative_to(root).as_posix()
             if rel in allowlist or is_test_file(f, rel):
                 continue
+            raw_text = read_cached_text(f)
+            if "AddRef" not in raw_text and "Release" not in raw_text:
+                continue
             for line_no, line, code in iter_prod_lines(f):
+                if "AddRef" not in code and "Release" not in code:
+                    continue
                 if RAW_COM_REFCOUNT_RE.search(_mask_rust_literals(code)):
                     hits.append(f"{rel}:{line_no} {line.strip()}")
     return hits
@@ -120,7 +125,11 @@ def check_last_error_guard(
             rel = f.relative_to(root).as_posix()
             if is_test_file(f, rel):
                 continue
+            if "LastErrorGuard" not in read_cached_text(f):
+                continue
             for line_no, line, code in iter_prod_lines(f):
+                if "LastErrorGuard" not in code:
+                    continue
                 masked = _mask_rust_literals(code).strip()
                 if _DROPPED_LAST_ERROR_GUARD_RE.search(masked):
                     hits.append(
@@ -145,6 +154,8 @@ def check_cross_crate_reaches(root: pathlib.Path, members: list[str]) -> list[st
             if sub_dir.is_dir():
                 rs_files.extend(sorted(sub_dir.rglob("*.rs")))
         for f in rs_files:
+            if ".." not in read_cached_text(f):
+                continue
             rel = f.relative_to(root_resolved).as_posix()
             for ln, line in enumerate(read_cached_lines(f), 1):
                 code = _strip_rust_line_comments(line)
@@ -368,6 +379,8 @@ def count_undocumented_unsafe(path: pathlib.Path, *, rel: str | None = None) -> 
     rel_posix = rel if rel is not None else path.as_posix()
     if is_test_file(path, rel_posix):
         return 0
+    if "unsafe" not in read_cached_text(path):
+        return 0
     lines = read_cached_lines(path)
     count = 0
     for line_no, _raw, code in iter_prod_lines(path):
@@ -441,6 +454,8 @@ def scan_long_fns(
     """Return `{rel::fn_name: max_line_span}` for production functions exceeding `max_lines`."""
     rel_posix = rel if rel is not None else path.as_posix()
     if is_test_file(path, rel_posix):
+        return {}
+    if len(read_cached_lines(path)) <= max_lines:
         return {}
     fn_scopes, _ = iter_fn_scopes(path)
     results: dict[str, int] = {}
@@ -535,8 +550,10 @@ def check_brittle_unwraps(root: pathlib.Path, src_dirs: list[str]) -> list[str]:
             rel = f.relative_to(root).as_posix()
             if is_test_file(f, rel):
                 continue
+            if ".unwrap" not in read_cached_text(f):
+                continue
             for i, line, code in iter_prod_lines(f):
-                if BRITTLE_UNWRAP_RE.search(code):
+                if ".unwrap" in code and BRITTLE_UNWRAP_RE.search(code):
                     hits.append(f"{rel}:{i} {line.strip()}")
     return hits
 
@@ -558,6 +575,9 @@ def check_raw_detours(
         for f in sorted(src_dir.rglob("*.rs")):
             rel = f.relative_to(root).as_posix()
             if is_test_file(f, rel):
+                continue
+            raw_text = read_cached_text(f)
+            if "Detour" not in raw_text and "static_detour" not in raw_text:
                 continue
             for i, line, code in iter_prod_lines(f):
                 if RAW_DETOUR_RE.search(code):
@@ -582,6 +602,8 @@ def check_untraced_mutexes(
         for f in sorted(src_dir.rglob("*.rs")):
             rel = f.relative_to(root).as_posix()
             if is_test_file(f, rel):
+                continue
+            if "Mutex" not in read_cached_text(f):
                 continue
             buf_start = None
             buf_parts: list[str] = []
@@ -624,7 +646,9 @@ def check_raw_env_literals(
             rel = f.relative_to(root).as_posix()
             if rel in allowlist or is_test_file(f, rel):
                 continue
+            if "PEERPARTY_" not in read_cached_text(f):
+                continue
             for i, line, code in iter_prod_lines(f):
-                if ENV_LIT_RE.search(code):
+                if "PEERPARTY_" in code and ENV_LIT_RE.search(code):
                     hits.append(f"{rel}:{i} {line.strip()}")
     return hits
