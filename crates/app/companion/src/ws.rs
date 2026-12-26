@@ -624,4 +624,100 @@ mod tests {
             "expected WriteZero for empty payload, got {err_empty:?}"
         );
     }
+
+    fn encode_masked_client_frame(opcode: u8, mask: [u8; 4], payload: &[u8]) -> Vec<u8> {
+        let len = payload.len();
+        let mut wire = Vec::with_capacity(14 + len);
+        wire.push(0x80 | (opcode & 0x0F));
+        if len <= 125 {
+            wire.push(0x80 | (len as u8));
+        } else if len <= u16::MAX as usize {
+            wire.push(0x80 | 126);
+            wire.extend_from_slice(&(len as u16).to_be_bytes());
+        } else {
+            wire.push(0x80 | 127);
+            wire.extend_from_slice(&(len as u64).to_be_bytes());
+        }
+        wire.extend_from_slice(&mask);
+        for (i, &b) in payload.iter().enumerate() {
+            wire.push(b ^ mask[i & 3]);
+        }
+        wire
+    }
+
+    struct ScriptedReader {
+        steps: std::collections::VecDeque<io::Result<Vec<u8>>>,
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some(step) = self.steps.pop_front() else {
+                return Ok(0);
+            };
+            let chunk = step?;
+            if chunk.len() <= buf.len() {
+                buf[..chunk.len()].copy_from_slice(&chunk);
+                Ok(chunk.len())
+            } else {
+                let (head, tail) = chunk.split_at(buf.len());
+                buf.copy_from_slice(head);
+                self.steps.push_front(Ok(tail.to_vec()));
+                Ok(buf.len())
+            }
+        }
+    }
+
+    #[test]
+    fn read_frame_over_bufreader_chained_leftover_handles_frames_wouldblock_and_eof() {
+        let p1 = b"first";
+        let p2: Vec<u8> = (0..180u8).map(|i| i.wrapping_mul(13)).collect();
+        let p3 = b"after-timeout";
+
+        let f1 = encode_masked_client_frame(OP_BINARY, [0x12, 0x34, 0x56, 0x78], p1);
+        let f2 = encode_masked_client_frame(OP_BINARY, [0xAA, 0xBB, 0xCC, 0xDD], &p2);
+        let f3 = encode_masked_client_frame(OP_TEXT, [0x01, 0x02, 0x03, 0x04], p3);
+
+        // Split the first frame right across the `leftover` / reader boundary.
+        let (leftover, f1_rest) = f1.split_at(3);
+        let mut rest = Vec::with_capacity(f1_rest.len() + f2.len());
+        rest.extend_from_slice(f1_rest);
+        rest.extend_from_slice(&f2);
+
+        let reader = ScriptedReader {
+            steps: std::collections::VecDeque::from([
+                Ok(rest),
+                Err(io::Error::new(io::ErrorKind::WouldBlock, "poll stop")),
+                Ok(f3),
+            ]),
+        };
+        let mut buffered = io::BufReader::new(Cursor::new(leftover.to_vec()).chain(reader));
+
+        let Ok(Some(got1)) = read_frame(&mut buffered, 1024) else {
+            panic!("expected first frame split across leftover boundary");
+        };
+        assert_eq!(got1.opcode, OP_BINARY);
+        assert_eq!(got1.payload, p1);
+
+        let Ok(Some(got2)) = read_frame(&mut buffered, 1024) else {
+            panic!("expected back-to-back extended-length masked frame");
+        };
+        assert_eq!(got2.opcode, OP_BINARY);
+        assert_eq!(got2.payload, p2);
+
+        let Ok(None) = read_frame(&mut buffered, 1024) else {
+            panic!("expected Ok(None) on WouldBlock between frames");
+        };
+
+        let Ok(Some(got3)) = read_frame(&mut buffered, 1024) else {
+            panic!("expected frame after WouldBlock");
+        };
+        assert_eq!(got3.opcode, OP_TEXT);
+        assert_eq!(got3.payload, p3);
+
+        let eof = read_frame(&mut buffered, 1024);
+        assert!(
+            matches!(&eof, Err(e) if e.kind() == io::ErrorKind::UnexpectedEof),
+            "expected UnexpectedEof on clean stream end, got {eof:?}"
+        );
+    }
 }
