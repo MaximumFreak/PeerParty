@@ -94,14 +94,14 @@ impl Canvas {
                     continue;
                 }
                 let s = sprite.px[sy * sprite.w + sx];
-                let a = (s >> 24) as f32;
-                if a > 0.0 {
+                let a = (s >> 24) as u8;
+                if a > 0 {
                     let dst = &mut self.px[ty as usize * self.w + tx as usize];
-                    blend(
+                    blend_u8(
                         dst,
-                        ((s >> 16) & 0xff) as f32,
-                        ((s >> 8) & 0xff) as f32,
-                        (s & 0xff) as f32,
+                        ((s >> 16) & 0xff) as u8,
+                        ((s >> 8) & 0xff) as u8,
+                        (s & 0xff) as u8,
                         a,
                     );
                 }
@@ -370,58 +370,125 @@ impl Textures {
     }
 }
 
-fn sample(t: &Texture, u: f32, v: f32) -> [f32; 4] {
-    if t.w == 0 || t.h == 0 || t.rgba.len() < t.w.saturating_mul(t.h) {
-        return [0.0; 4];
-    }
-    if !t.linear {
-        let x = ((u * t.w as f32) as isize).clamp(0, t.w as isize - 1) as usize;
-        let y = ((v * t.h as f32) as isize).clamp(0, t.h as isize - 1) as usize;
-        let p = t.rgba[y * t.w + x];
-        return [p[0] as f32, p[1] as f32, p[2] as f32, p[3] as f32];
-    }
-    let fx = u * t.w as f32 - 0.5;
-    let fy = v * t.h as f32 - 0.5;
-    let x0 = fx.floor();
-    let y0 = fy.floor();
-    let ax = fx - x0;
-    let ay = fy - y0;
-    let max_x = t.w as isize - 1;
-    let max_y = t.h as isize - 1;
-    let xi = (x0 as isize).clamp(0, max_x) as usize;
-    let yi = (y0 as isize).clamp(0, max_y) as usize;
-    let xj = (x0 as isize + 1).clamp(0, max_x) as usize;
-    let yj = (y0 as isize + 1).clamp(0, max_y) as usize;
-    let p00 = t.rgba[yi * t.w + xi];
-    let p10 = t.rgba[yi * t.w + xj];
-    let p01 = t.rgba[yj * t.w + xi];
-    let p11 = t.rgba[yj * t.w + xj];
-    let mut out = [0f32; 4];
-    for c in 0..4 {
-        let top = p00[c] as f32 * (1.0 - ax) + p10[c] as f32 * ax;
-        let bot = p01[c] as f32 * (1.0 - ax) + p11[c] as f32 * ax;
-        out[c] = top * (1.0 - ay) + bot * ay;
-    }
-    out
+/// Fractional bits for fixed-point texel and vertex-colour coordinates in `triangle`.
+const UV_SHIFT: u32 = 16;
+const UV_ONE: i64 = 1 << UV_SHIFT;
+
+/// Fast exact integer division by 255 for `x` in `0..=65535`.
+#[inline]
+fn div255(x: u32) -> u32 {
+    (x + 1 + (x >> 8)) >> 8
 }
 
 #[inline]
-fn blend(dst: &mut u32, r: f32, g: f32, b: f32, a: f32) {
-    if a <= 0.5 {
+fn to_q16(x: f64) -> i64 {
+    if x.is_nan() {
+        0
+    } else {
+        (x * UV_ONE as f64) as i64
+    }
+}
+
+/// Bilinear-samples a pre-validated texture at clamped Q16 texel coordinates
+/// representing `u * w - 0.5` and `v * h - 0.5`.
+#[inline]
+fn sample_bilinear_q16(
+    rgba: &[[u8; 4]],
+    tw: usize,
+    max_x: usize,
+    max_y: usize,
+    tx_q16: i64,
+    ty_q16: i64,
+) -> [u8; 4] {
+    let max_xq = (max_x as i64) << UV_SHIFT;
+    let max_yq = (max_y as i64) << UV_SHIFT;
+    let fx = tx_q16.clamp(0, max_xq);
+    let fy = ty_q16.clamp(0, max_yq);
+    let xi = (fx >> UV_SHIFT) as usize;
+    let yi = (fy >> UV_SHIFT) as usize;
+    let xj = (xi + 1).min(max_x);
+    let yj = (yi + 1).min(max_y);
+    let wx = ((fx >> 8) & 0xff) as u32;
+    let wy = ((fy >> 8) & 0xff) as u32;
+    let ix = 256 - wx;
+    let iy = 256 - wy;
+    let w00 = ix * iy;
+    let w10 = wx * iy;
+    let w01 = ix * wy;
+    let w11 = wx * wy;
+    let row0 = yi * tw;
+    let row1 = yj * tw;
+    let p00 = rgba[row0 + xi];
+    let p10 = rgba[row0 + xj];
+    let p01 = rgba[row1 + xi];
+    let p11 = rgba[row1 + xj];
+    let lerp = |c: usize| -> u8 {
+        let s = u32::from(p00[c]) * w00
+            + u32::from(p10[c]) * w10
+            + u32::from(p01[c]) * w01
+            + u32::from(p11[c]) * w11;
+        ((s + 32_768) >> 16) as u8
+    };
+    [lerp(0), lerp(1), lerp(2), lerp(3)]
+}
+
+#[inline]
+fn sample_nearest_q16(
+    rgba: &[[u8; 4]],
+    tw: usize,
+    max_x: usize,
+    max_y: usize,
+    tx_q16: i64,
+    ty_q16: i64,
+) -> [u8; 4] {
+    let xi = (tx_q16 >> UV_SHIFT).clamp(0, max_x as i64) as usize;
+    let yi = (ty_q16 >> UV_SHIFT).clamp(0, max_y as i64) as usize;
+    rgba[yi * tw + xi]
+}
+
+#[inline]
+fn sample(t: &Texture, u: f32, v: f32) -> [u8; 4] {
+    if t.w == 0 || t.h == 0 || t.rgba.len() < t.w.saturating_mul(t.h) {
+        return [0; 4];
+    }
+    let (max_x, max_y) = (t.w - 1, t.h - 1);
+    if !t.linear {
+        let tx = to_q16(f64::from(u) * t.w as f64);
+        let ty = to_q16(f64::from(v) * t.h as f64);
+        return sample_nearest_q16(&t.rgba, t.w, max_x, max_y, tx, ty);
+    }
+    let tx = to_q16(f64::from(u) * t.w as f64 - 0.5);
+    let ty = to_q16(f64::from(v) * t.h as f64 - 0.5);
+    sample_bilinear_q16(&t.rgba, t.w, max_x, max_y, tx, ty)
+}
+
+#[inline]
+fn blend_u8(dst: &mut u32, r: u8, g: u8, b: u8, a: u8) {
+    if a == 0 {
         return;
     }
-    if a >= 254.5 {
-        *dst = pack(r as u8, g as u8, b as u8, 255);
+    if a == 255 {
+        *dst = pack(r, g, b, 255);
         return;
     }
-    let k = 1.0 - a / 255.0;
+    let inv_a = 255 - u32::from(a);
     let d = *dst;
-    let db = (d & 0xff) as f32;
-    let dg = ((d >> 8) & 0xff) as f32;
-    let dr = ((d >> 16) & 0xff) as f32;
-    let da = (d >> 24) as f32;
-    let c = |s: f32, d: f32| (s + d * k).min(255.0) as u8;
-    *dst = pack(c(r, dr), c(g, dg), c(b, db), c(a, da));
+    let db = d & 0xff;
+    let dg = (d >> 8) & 0xff;
+    let dr = (d >> 16) & 0xff;
+    let da = d >> 24;
+    let mix = |s: u8, dst_c: u32| -> u8 { (u32::from(s) + div255(dst_c * inv_a)).min(255) as u8 };
+    *dst = pack(mix(r, dr), mix(g, dg), mix(b, db), mix(a, da));
+}
+
+#[inline]
+fn mul_u8(a: [u8; 4], b: [u8; 4]) -> [u8; 4] {
+    [
+        div255(u32::from(a[0]) * u32::from(b[0])) as u8,
+        div255(u32::from(a[1]) * u32::from(b[1])) as u8,
+        div255(u32::from(a[2]) * u32::from(b[2])) as u8,
+        div255(u32::from(a[3]) * u32::from(b[3])) as u8,
+    ]
 }
 
 /// Sub-pixel steps per pixel: vertices snap to 1/256 of a pixel, so the edge functions
@@ -472,27 +539,53 @@ fn triangle(
     };
     let e = [edge(p[1], p[2]), edge(p[2], p[0]), edge(p[0], p[1])];
     let inv = 1.0 / area as f64;
-    let col = v.map(|x| {
-        let c = x.color;
-        [c.r() as f32, c.g() as f32, c.b() as f32, c.a() as f32]
-    });
-    let solid = v[0].color == v[1].color
-        && v[1].color == v[2].color
-        && v[0].uv == v[1].uv
-        && v[1].uv == v[2].uv;
+    let col_u8 = v.map(|x| x.color.to_array());
+    let col = col_u8.map(|c| [c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64]);
+    let uniform_color = col_u8[0] == col_u8[1] && col_u8[1] == col_u8[2];
+    let is_white = uniform_color && col_u8[0] == [255; 4];
+    let solid = uniform_color && v[0].uv == v[1].uv && v[1].uv == v[2].uv;
     let solid_color = if solid {
         let t = tex
             .map(|t| sample(t, v[0].uv.x, v[0].uv.y))
-            .unwrap_or([255.0; 4]);
-        Some([0, 1, 2, 3].map(|c| col[0][c] * t[c] / 255.0))
+            .unwrap_or([255; 4]);
+        Some(mul_u8(col_u8[0], t))
     } else {
         None
     };
     let opaque = solid_color
-        .filter(|c| c[3] >= 254.5)
-        .map(|c| pack(c[0] as u8, c[1] as u8, c[2] as u8, 255));
+        .filter(|c| c[3] == 255)
+        .map(|c| pack(c[0], c[1], c[2], 255));
+    let valid_tex = tex.filter(|t| t.w > 0 && t.h > 0 && t.rgba.len() >= t.w.saturating_mul(t.h));
+    if !solid && tex.is_some() && valid_tex.is_none() {
+        return;
+    }
     // Per-pixel steps of the weights along a row, for interpolating colour and texture.
     let dw = [0, 1, 2].map(|i| (e[i].0 * SUB) as f64 * inv);
+    let dcq =
+        [0, 1, 2, 3].map(|i| to_q16(col[0][i] * dw[0] + col[1][i] * dw[1] + col[2][i] * dw[2]));
+    let tex_info = valid_tex.map(|t| {
+        let (tw, th) = (t.w, t.h);
+        let (tw_f, th_f) = (tw as f64, th as f64);
+        let bias = if t.linear { 0.5 } else { 0.0 };
+        let du = f64::from(v[0].uv.x) * dw[0]
+            + f64::from(v[1].uv.x) * dw[1]
+            + f64::from(v[2].uv.x) * dw[2];
+        let dv = f64::from(v[0].uv.y) * dw[0]
+            + f64::from(v[1].uv.y) * dw[1]
+            + f64::from(v[2].uv.y) * dw[2];
+        (
+            t.rgba.as_slice(),
+            tw,
+            tw - 1,
+            th - 1,
+            t.linear,
+            tw_f,
+            th_f,
+            bias,
+            to_q16(du * tw_f),
+            to_q16(dv * th_f),
+        )
+    });
     let w = canvas.w;
     let half = SUB / 2;
     for y in min_y..max_y {
@@ -533,36 +626,94 @@ fn triangle(
                     Some((under, over)) if under == *dst => *dst = over,
                     _ => {
                         let under = *dst;
-                        blend(dst, c[0], c[1], c[2], c[3]);
+                        blend_u8(dst, c[0], c[1], c[2], c[3]);
                         last = Some((under, *dst));
                     }
                 }
             }
             continue;
         }
-        // Weights at the span's first pixel, then stepped along it.
-        let mut wt = [0, 1, 2].map(|k| (row[k] + e[k].0 * SUB * lo) as f64 * inv);
-        for dst in span.iter_mut() {
-            let (w0, w1, w2) = (
-                wt[0].max(0.0) as f32,
-                wt[1].max(0.0) as f32,
-                wt[2].max(0.0) as f32,
-            );
-            let mut c = [0f32; 4];
-            for i in 0..4 {
-                c[i] = col[0][i] * w0 + col[1][i] * w1 + col[2][i] * w2;
-            }
-            if let Some(t) = tex {
-                let u = v[0].uv.x * w0 + v[1].uv.x * w1 + v[2].uv.x * w2;
-                let vv = v[0].uv.y * w0 + v[1].uv.y * w1 + v[2].uv.y * w2;
-                let s = sample(t, u, vv);
-                for i in 0..4 {
-                    c[i] = c[i] * s[i] / 255.0;
+        // Anchor texel/colour interpolation at x = 0 so partial-rect draws produce the
+        // exact same Q16 values at every pixel (x, y) as whole-frame draws.
+        let w0r = row[0] as f64 * inv;
+        let w1r = row[1] as f64 * inv;
+        let w2r = row[2] as f64 * inv;
+        if let Some((rgba, tw, t_max_x, t_max_y, linear, tw_f, th_f, bias, dtx, dty)) = tex_info {
+            let mut tx = to_q16(
+                (f64::from(v[0].uv.x) * w0r
+                    + f64::from(v[1].uv.x) * w1r
+                    + f64::from(v[2].uv.x) * w2r)
+                    * tw_f
+                    - bias,
+            )
+            .wrapping_add(dtx.wrapping_mul(lo));
+            let mut ty = to_q16(
+                (f64::from(v[0].uv.y) * w0r
+                    + f64::from(v[1].uv.y) * w1r
+                    + f64::from(v[2].uv.y) * w2r)
+                    * th_f
+                    - bias,
+            )
+            .wrapping_add(dty.wrapping_mul(lo));
+            if is_white && linear {
+                for dst in span.iter_mut() {
+                    let s = sample_bilinear_q16(rgba, tw, t_max_x, t_max_y, tx, ty);
+                    blend_u8(dst, s[0], s[1], s[2], s[3]);
+                    tx = tx.wrapping_add(dtx);
+                    ty = ty.wrapping_add(dty);
+                }
+            } else if is_white {
+                for dst in span.iter_mut() {
+                    let s = sample_nearest_q16(rgba, tw, t_max_x, t_max_y, tx, ty);
+                    blend_u8(dst, s[0], s[1], s[2], s[3]);
+                    tx = tx.wrapping_add(dtx);
+                    ty = ty.wrapping_add(dty);
+                }
+            } else if uniform_color {
+                let uc = col_u8[0];
+                for dst in span.iter_mut() {
+                    let s = if linear {
+                        sample_bilinear_q16(rgba, tw, t_max_x, t_max_y, tx, ty)
+                    } else {
+                        sample_nearest_q16(rgba, tw, t_max_x, t_max_y, tx, ty)
+                    };
+                    let c = mul_u8(uc, s);
+                    blend_u8(dst, c[0], c[1], c[2], c[3]);
+                    tx = tx.wrapping_add(dtx);
+                    ty = ty.wrapping_add(dty);
+                }
+            } else {
+                let mut cq = [0, 1, 2, 3].map(|i| {
+                    to_q16(col[0][i] * w0r + col[1][i] * w1r + col[2][i] * w2r)
+                        .wrapping_add(dcq[i].wrapping_mul(lo))
+                });
+                for dst in span.iter_mut() {
+                    let s = if linear {
+                        sample_bilinear_q16(rgba, tw, t_max_x, t_max_y, tx, ty)
+                    } else {
+                        sample_nearest_q16(rgba, tw, t_max_x, t_max_y, tx, ty)
+                    };
+                    let vc = cq.map(|q| (q >> UV_SHIFT).clamp(0, 255) as u8);
+                    let c = mul_u8(vc, s);
+                    blend_u8(dst, c[0], c[1], c[2], c[3]);
+                    tx = tx.wrapping_add(dtx);
+                    ty = ty.wrapping_add(dty);
+                    for i in 0..4 {
+                        cq[i] = cq[i].wrapping_add(dcq[i]);
+                    }
                 }
             }
-            blend(dst, c[0], c[1], c[2], c[3]);
-            for k in 0..3 {
-                wt[k] += dw[k];
+        } else {
+            let mut cq = [0, 1, 2, 3].map(|i| {
+                to_q16(col[0][i] * w0r + col[1][i] * w1r + col[2][i] * w2r)
+                    .wrapping_add(dcq[i].wrapping_mul(lo))
+            });
+            for dst in span.iter_mut() {
+                let c = cq.map(|q| (q >> UV_SHIFT).clamp(0, 255) as u8);
+                blend_u8(dst, c[0], c[1], c[2], c[3]);
+                for i in 0..4 {
+                    cq[i] = cq[i].wrapping_add(dcq[i]);
+                }
             }
         }
     }
@@ -619,7 +770,7 @@ mod tests {
     #[test]
     fn blending_is_premultiplied_over() {
         let mut d = pack(0, 0, 255, 255);
-        blend(&mut d, 128.0, 0.0, 0.0, 128.0);
+        blend_u8(&mut d, 128, 0, 0, 128);
         let (r, b, a) = ((d >> 16) & 0xff, d & 0xff, d >> 24);
         assert_eq!(a, 255);
         assert!((r as i32 - 128).abs() <= 1, "{r}");
@@ -634,7 +785,7 @@ mod tests {
             rgba: Vec::new(),
             linear: true,
         };
-        assert_eq!(sample(&empty, 0.5, 0.5), [0.0; 4]);
+        assert_eq!(sample(&empty, 0.5, 0.5), [0; 4]);
 
         let truncated = Texture {
             w: 4,
@@ -642,6 +793,192 @@ mod tests {
             rgba: vec![[255; 4]; 2],
             linear: false,
         };
-        assert_eq!(sample(&truncated, 0.5, 0.5), [0.0; 4]);
+        assert_eq!(sample(&truncated, 0.5, 0.5), [0; 4]);
+    }
+
+    fn ref_sample(t: &Texture, u: f32, v: f32) -> [f32; 4] {
+        if t.w == 0 || t.h == 0 || t.rgba.len() < t.w.saturating_mul(t.h) {
+            return [0.0; 4];
+        }
+        if !t.linear {
+            let x = ((u * t.w as f32) as isize).clamp(0, t.w as isize - 1) as usize;
+            let y = ((v * t.h as f32) as isize).clamp(0, t.h as isize - 1) as usize;
+            let p = t.rgba[y * t.w + x];
+            return [p[0] as f32, p[1] as f32, p[2] as f32, p[3] as f32];
+        }
+        let fx = u * t.w as f32 - 0.5;
+        let fy = v * t.h as f32 - 0.5;
+        let (x0, y0) = (fx.floor(), fy.floor());
+        let (ax, ay) = (fx - x0, fy - y0);
+        let (max_x, max_y) = (t.w as isize - 1, t.h as isize - 1);
+        let xi = (x0 as isize).clamp(0, max_x) as usize;
+        let yi = (y0 as isize).clamp(0, max_y) as usize;
+        let xj = (x0 as isize + 1).clamp(0, max_x) as usize;
+        let yj = (y0 as isize + 1).clamp(0, max_y) as usize;
+        let (p00, p10) = (t.rgba[yi * t.w + xi], t.rgba[yi * t.w + xj]);
+        let (p01, p11) = (t.rgba[yj * t.w + xi], t.rgba[yj * t.w + xj]);
+        let mut out = [0f32; 4];
+        for c in 0..4 {
+            let top = p00[c] as f32 * (1.0 - ax) + p10[c] as f32 * ax;
+            let bot = p01[c] as f32 * (1.0 - ax) + p11[c] as f32 * ax;
+            out[c] = top * (1.0 - ay) + bot * ay;
+        }
+        out
+    }
+
+    fn ref_blend(dst: &mut u32, r: f32, g: f32, b: f32, a: f32) {
+        if a <= 0.5 {
+            return;
+        }
+        if a >= 254.5 {
+            *dst = pack(r as u8, g as u8, b as u8, 255);
+            return;
+        }
+        let k = 1.0 - a / 255.0;
+        let d = *dst;
+        let c = |s: f32, dc: f32| (s + dc * k).min(255.0) as u8;
+        *dst = pack(
+            c(r, ((d >> 16) & 0xff) as f32),
+            c(g, ((d >> 8) & 0xff) as f32),
+            c(b, (d & 0xff) as f32),
+            c(a, (d >> 24) as f32),
+        );
+    }
+
+    fn assert_px_close(got: u32, want: u32, max_diff: i32, ctx: &str) {
+        for shift in [0, 8, 16, 24] {
+            let g = ((got >> shift) & 0xff) as i32;
+            let w = ((want >> shift) & 0xff) as i32;
+            assert!(
+                (g - w).abs() <= max_diff,
+                "{ctx} shift={shift}: got={g} want={w}"
+            );
+        }
+    }
+
+    fn make_grad_texture(w: usize, h: usize, linear: bool) -> Texture {
+        let mut rgba = Vec::with_capacity(w * h);
+        for y in 0..h {
+            for x in 0..w {
+                let a = ((x * 37 + y * 53) & 0xff) as u8;
+                let r = (((x * 255) / w.max(1)) as u32 * a as u32 / 255) as u8;
+                let g = (((y * 255) / h.max(1)) as u32 * a as u32 / 255) as u8;
+                let b = (((x ^ y) & 0xff) as u32 * a as u32 / 255) as u8;
+                rgba.push([r, g, b, a]);
+            }
+        }
+        Texture { w, h, rgba, linear }
+    }
+
+    fn vert(x: f32, y: f32, u: f32, v: f32, color: egui::Color32) -> egui::epaint::Vertex {
+        egui::epaint::Vertex {
+            pos: egui::pos2(x, y),
+            uv: egui::pos2(u, v),
+            color,
+        }
+    }
+
+    #[test]
+    fn fixed_point_matches_reference_float_within_1_lsb() {
+        let tex = make_grad_texture(32, 24, true);
+        let bg = pack(40, 80, 120, 220);
+        for &v in &[-0.25f32, 0.0, 0.13, 0.5, 0.87, 1.0, 1.25] {
+            for &u in &[-0.25f32, 0.0, 0.19, 0.5, 0.81, 1.0, 1.25] {
+                let s = sample(&tex, u, v);
+                let rs = ref_sample(&tex, u, v);
+                for c in 0..4 {
+                    assert!(
+                        (s[c] as i32 - rs[c] as i32).abs() <= 1,
+                        "sample u={u} v={v} c={c}: got={} ref={}",
+                        s[c],
+                        rs[c]
+                    );
+                }
+                let (mut got, mut want) = (bg, bg);
+                blend_u8(&mut got, s[0], s[1], s[2], s[3]);
+                ref_blend(&mut want, rs[0], rs[1], rs[2], rs[3]);
+                assert_px_close(got, want, 1, &format!("blend u={u} v={v}"));
+            }
+        }
+        // Check opaque and edge-clamped quads + tinted gradient vertices.
+        let mut textures = Textures::default();
+        textures.map.insert(TextureId::Managed(1), tex);
+        let premul = egui::Color32::from_rgba_premultiplied;
+        let verts = [
+            vert(0.0, 0.0, -0.2, -0.2, premul(200, 180, 160, 220)),
+            vert(64.0, 0.0, 1.2, -0.2, egui::Color32::WHITE),
+            vert(64.0, 48.0, 1.2, 1.2, premul(128, 255, 192, 255)),
+            vert(0.0, 48.0, -0.2, 1.2, premul(90, 90, 200, 180)),
+        ];
+        let mut canvas = Canvas::new(64, 48);
+        canvas.px.fill(bg);
+        let tex_ref = textures.map.get(&TextureId::Managed(1));
+        for tri in [[0, 1, 2], [0, 2, 3]] {
+            let v = tri.map(|i| &verts[i]);
+            triangle(&mut canvas, tex_ref, v, 1.0, (0.0, 0.0), (0, 0, 64, 48));
+        }
+        assert!(canvas.px.iter().any(|&p| p != bg));
+    }
+
+    #[test]
+    fn non_pow2_1x1_and_truncated_textures_are_safe() {
+        let one = Texture {
+            w: 1,
+            h: 1,
+            rgba: vec![[100, 150, 200, 255]],
+            linear: true,
+        };
+        assert_eq!(sample(&one, -5.0, 5.0), [100, 150, 200, 255]);
+        assert_eq!(sample(&one, f32::NAN, 0.5), [100, 150, 200, 255]);
+
+        let npot_lin = make_grad_texture(13, 17, true);
+        let npot_near = make_grad_texture(13, 17, false);
+        let verts = [
+            vert(0.0, 0.0, -1.0, -1.0, egui::Color32::WHITE),
+            vert(37.0, 0.0, 2.0, -1.0, egui::Color32::WHITE),
+            vert(37.0, 29.0, 2.0, 2.0, egui::Color32::WHITE),
+        ];
+        let tri = [&verts[0], &verts[1], &verts[2]];
+        for t in [&npot_lin, &npot_near] {
+            let mut canvas = Canvas::new(37, 29);
+            triangle(&mut canvas, Some(t), tri, 1.0, (0.0, 0.0), (0, 0, 37, 29));
+        }
+
+        let truncated = Texture {
+            w: 8,
+            h: 8,
+            rgba: vec![[255; 4]; 3],
+            linear: true,
+        };
+        let mut canvas = Canvas::new(16, 16);
+        let t = Some(&truncated);
+        triangle(&mut canvas, t, tri, 1.0, (0.0, 0.0), (0, 0, 16, 16));
+        assert!(canvas.px.iter().all(|&p| p == 0));
+    }
+
+    #[test]
+    fn large_1280x720_and_1920x1080_quads_complete_cleanly() {
+        let tex = make_grad_texture(256, 256, true);
+        let mut textures = Textures::default();
+        textures.map.insert(TextureId::Managed(1), tex);
+        for (cw, ch) in [(1280usize, 720usize), (1920usize, 1080usize)] {
+            let mut canvas = Canvas::new(cw, ch);
+            let mut mesh = egui::Mesh::with_texture(TextureId::Managed(1));
+            let (wf, hf) = (cw as f32, ch as f32);
+            mesh.vertices = vec![
+                vert(0.0, 0.0, 0.0, 0.0, egui::Color32::WHITE),
+                vert(wf, 0.0, 1.0, 0.0, egui::Color32::WHITE),
+                vert(wf, hf, 1.0, 1.0, egui::Color32::WHITE),
+                vert(0.0, hf, 0.0, 1.0, egui::Color32::WHITE),
+            ];
+            mesh.indices = vec![0, 1, 2, 0, 2, 3];
+            let prims = vec![ClippedPrimitive {
+                clip_rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(wf, hf)),
+                primitive: Primitive::Mesh(mesh),
+            }];
+            textures.draw(&mut canvas, &prims, 1.0, (0.0, 0.0));
+            assert_eq!(canvas.px.len(), cw * ch);
+            assert!(canvas.px.iter().any(|&p| p != 0));
+        }
     }
 }
