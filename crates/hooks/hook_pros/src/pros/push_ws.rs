@@ -12,9 +12,9 @@
 //!    `FriendsUpdate`, and `MessagingUserUpdate` frames as LAN lobbies/peers change.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -27,7 +27,7 @@ use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::encoding::random_text;
 use crate::util::ws::{
-    OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
+    FrameAction, OP_BINARY, OP_CLOSE, OP_TEXT, frame, handshake_response, serve_frames,
 };
 
 use super::auth::{local_identity, peer_from_user_id};
@@ -508,26 +508,18 @@ fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
     }
 }
 
-fn drain_outgoing<S: Write>(stream: &mut S, rx: &Receiver<Out>) -> bool {
-    loop {
-        match rx.try_recv() {
-            Ok(Out::Single(bytes)) => {
-                if stream.write_all(&frame(OP_BINARY, &bytes)).is_err() || stream.flush().is_err() {
+fn write_out<S: Write>(stream: &mut S, msg: Out) -> bool {
+    match msg {
+        Out::Single(bytes) => {
+            stream.write_all(&frame(OP_BINARY, &bytes)).is_ok() && stream.flush().is_ok()
+        }
+        Out::Batch(frames) => {
+            for bytes in frames {
+                if stream.write_all(&frame(OP_BINARY, &bytes)).is_err() {
                     return false;
                 }
             }
-            Ok(Out::Batch(frames)) => {
-                for bytes in frames {
-                    if stream.write_all(&frame(OP_BINARY, &bytes)).is_err() {
-                        return false;
-                    }
-                }
-                if stream.flush().is_err() {
-                    return false;
-                }
-            }
-            Err(TryRecvError::Empty) => return true,
-            Err(TryRecvError::Disconnected) => return false,
+            stream.flush().is_ok()
         }
     }
 }
@@ -541,16 +533,9 @@ pub fn serve_stream<S: Read + Write>(
 ) {
     ensure_pump();
 
-    let Some(key) = req.header("sec-websocket-key") else {
+    let Some(handshake) = handshake_response(req, false) else {
         return;
     };
-    let accept = accept_key(key);
-    let handshake = format!(
-        "HTTP/1.1 101 Switching Protocols\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Accept: {accept}\r\n\r\n"
-    );
     if stream.write_all(handshake.as_bytes()).is_err() || stream.flush().is_err() {
         return;
     }
@@ -569,83 +554,27 @@ pub fn serve_stream<S: Read + Write>(
     };
     if !registered {
         let _ = stream.write_all(&frame(OP_CLOSE, &1013u16.to_be_bytes()));
+        let _ = stream.flush();
         return;
     }
     crate::log!("pros push websocket connected id={conn_id}");
 
     set_timeout(&stream, Some(POLL));
 
-    let mut read_buf = initial;
-    let mut frag_op: u8 = 0;
-    let mut frag_buf: Vec<u8> = Vec::new();
-    let mut tmp = [0u8; 4096];
     let mut authed = false;
-
-    'conn: loop {
-        if !drain_outgoing(&mut stream, &rx) {
-            break 'conn;
-        }
-
-        while let Some((fin, op, payload, consumed)) = parse_frame(&read_buf) {
-            read_buf.drain(..consumed);
-
-            if op == OP_PING {
-                if stream.write_all(&frame(OP_PONG, &payload)).is_err() || stream.flush().is_err() {
-                    break 'conn;
-                }
-                continue;
+    serve_frames(
+        &mut stream,
+        initial,
+        &rx,
+        MESSAGE_MAX,
+        write_out,
+        |_s, op, payload| {
+            if op == OP_BINARY || op == OP_TEXT {
+                handle_client_binary(payload, &tx, &mut authed);
             }
-            if op == OP_PONG {
-                continue;
-            }
-            if op == OP_CLOSE {
-                let _ = stream.write_all(&frame(OP_CLOSE, &[]));
-                let _ = stream.flush();
-                break 'conn;
-            }
-
-            let effective_op = if op == 0 { frag_op } else { op };
-            if op != 0 {
-                frag_op = op;
-                frag_buf.clear();
-            }
-            if frag_buf.len().saturating_add(payload.len()) > MESSAGE_MAX {
-                let _ = stream.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-                break 'conn;
-            }
-            frag_buf.extend_from_slice(&payload);
-
-            if fin {
-                if effective_op == OP_BINARY || effective_op == OP_TEXT {
-                    handle_client_binary(&frag_buf, &tx, &mut authed);
-                }
-                frag_buf.clear();
-                frag_op = 0;
-            }
-        }
-
-        // Flush any replies queued by `handle_client_binary` immediately before
-        // blocking on `stream.read`.
-        if !drain_outgoing(&mut stream, &rx) {
-            break 'conn;
-        }
-
-        match stream.read(&mut tmp) {
-            Ok(0) => break,
-            Ok(n) => {
-                if read_buf.len().saturating_add(n) > MESSAGE_MAX {
-                    break;
-                }
-                read_buf.extend_from_slice(&tmp[..n]);
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                ) => {}
-            Err(_) => break,
-        }
-    }
+            FrameAction::Continue
+        },
+    );
 
     lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
         .sockets
@@ -803,5 +732,77 @@ mod tests {
         for id in ids {
             st.sockets.remove(&id);
         }
+    }
+
+    struct Duplex {
+        rx: std::io::Cursor<Vec<u8>>,
+        tx: Vec<u8>,
+    }
+
+    impl Read for Duplex {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.rx.read(buf)
+        }
+    }
+
+    impl Write for Duplex {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.tx.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn serve_stream_rejects_orphan_continuation_with_1002() {
+        let req = Request {
+            method: "GET".into(),
+            path: "/push".into(),
+            headers: vec![(
+                "Sec-WebSocket-Key".into(),
+                "dGhlIHNhbXBsZSBub25jZQ==".into(),
+            )],
+            body: Vec::new(),
+        };
+        let mut sock = Duplex {
+            rx: std::io::Cursor::new(Vec::new()),
+            tx: Vec::new(),
+        };
+        let orphan = frame(0, b"stray");
+        serve_stream(&mut sock, &req, orphan, |_, _| {});
+        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
+        let (fin, op, payload, _) =
+            crate::util::ws::parse_frame(&sock.tx[head_end..]).expect("close");
+        assert!(fin);
+        assert_eq!(op, OP_CLOSE);
+        assert_eq!(payload, 1002u16.to_be_bytes());
+    }
+
+    #[test]
+    fn serve_stream_reassembles_fragmented_handshake() {
+        let req = Request {
+            method: "GET".into(),
+            path: "/push".into(),
+            headers: vec![(
+                "Sec-WebSocket-Key".into(),
+                "dGhlIHNhbXBsZSBub25jZQ==".into(),
+            )],
+            body: Vec::new(),
+        };
+        let mut pending = vec![0x02, 1, 0x08]; // FIN=0, OP_BINARY
+        pending.extend_from_slice(&[0x80, 1, 0x01]); // FIN=1, OP_CONT
+        let mut sock = Duplex {
+            rx: std::io::Cursor::new(Vec::new()),
+            tx: Vec::new(),
+        };
+        serve_stream(&mut sock, &req, pending, |_, _| {});
+        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
+        let (fin, op, _, _) =
+            crate::util::ws::parse_frame(&sock.tx[head_end..]).expect("token frame");
+        assert!(fin);
+        assert_eq!(op, OP_BINARY);
     }
 }

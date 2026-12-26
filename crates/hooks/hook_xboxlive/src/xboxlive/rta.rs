@@ -19,17 +19,15 @@
 
 use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use crate::https::server::Request;
 use crate::log;
 use crate::util::json::Json;
-use crate::util::ws::{
-    OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
-};
+use crate::util::ws::{FrameAction, accept_key, serve_frames, write_text_frame};
 
 /// Poll interval for RTA WebSocket event checks.
 pub const POLL: Duration = Duration::from_millis(50);
@@ -232,24 +230,13 @@ pub(crate) fn handle_message(
     }
 }
 
-fn too_big(message: usize, pending: usize) -> bool {
-    message > MESSAGE_MAX || pending > MESSAGE_MAX + 14
-}
-
-fn append_frame(message: &mut Vec<u8>, payload: &[u8]) -> bool {
-    if message.len().saturating_add(payload.len()) > MESSAGE_MAX {
-        return false;
-    }
-    message.extend_from_slice(payload);
-    true
-}
-
 /// Runs one RTA WebSocket on an upgraded HTTPS connection until it closes.
-pub fn serve<S: Read + Write>(mut tls: S, req: &Request, mut pending: Vec<u8>) {
+pub fn serve<S: Read + Write>(mut tls: S, req: &Request, pending: Vec<u8>) {
     let Some(key) = req.header("Sec-WebSocket-Key").map(str::to_string) else {
         let _ = tls.write_all(
             b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         );
+        let _ = tls.flush();
         return;
     };
     super::start_pump();
@@ -257,78 +244,38 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, mut pending: Vec<u8>) {
         .map(|p| format!("Sec-WebSocket-Protocol: {p}\r\n"))
         .unwrap_or_default();
     let head = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n{proto_hdr}\r\n",
+        "HTTP/1.1 101 Switching Protocols\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Accept: {}\r\n\
+         {proto_hdr}\r\n",
         accept_key(&key)
     );
-    if tls.write_all(head.as_bytes()).is_err() {
+    if tls.write_all(head.as_bytes()).is_err() || tls.flush().is_err() {
         return;
     }
     let rta = &super::state().rta;
     let conn = rta.next_conn();
     log!("xboxlive rta: socket {conn} open");
     let (tx, rx): (Sender<Out>, Receiver<Out>) = mpsc::channel();
-    let mut message: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 16384];
-    let result: io::Result<()> = (|| loop {
-        loop {
-            match rx.try_recv() {
-                Ok(Out::Text(t)) => tls.write_all(&frame(OP_TEXT, t.as_bytes()))?,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return Ok(()),
+    serve_frames(
+        &mut tls,
+        pending,
+        &rx,
+        MESSAGE_MAX,
+        |s, Out::Text(t)| write_text_frame(s, &t),
+        |s, _op, payload| {
+            let text = String::from_utf8_lossy(payload);
+            if let Some(reply) = handle_message(rta, &text, conn, &tx)
+                && !write_text_frame(s, &reply)
+            {
+                return FrameAction::Stop;
             }
-        }
-        while let Some((fin, opcode, payload, used)) = parse_frame(&pending) {
-            pending.drain(..used);
-            match opcode {
-                0 | OP_TEXT | OP_BINARY => {
-                    if !append_frame(&mut message, &payload) {
-                        let _ = tls.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            format!("a message over {MESSAGE_MAX} bytes"),
-                        ));
-                    }
-                    if fin {
-                        let text = String::from_utf8_lossy(&message).to_string();
-                        message.clear();
-                        if let Some(reply) = handle_message(rta, &text, conn, &tx) {
-                            tls.write_all(&frame(OP_TEXT, reply.as_bytes()))?;
-                        }
-                    }
-                }
-                OP_CLOSE => {
-                    let _ = tls.write_all(&frame(OP_CLOSE, &payload[..payload.len().min(2)]));
-                    return Ok(());
-                }
-                OP_PING => tls.write_all(&frame(OP_PONG, &payload))?,
-                _ => {}
-            }
-        }
-        if too_big(message.len(), pending.len()) {
-            let _ = tls.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("a message over {MESSAGE_MAX} bytes"),
-            ));
-        }
-        match tls.read(&mut chunk) {
-            Ok(0) => return Ok(()),
-            Ok(n) => pending.extend_from_slice(&chunk[..n]),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(e) => return Err(e),
-        }
-    })();
+            FrameAction::Continue
+        },
+    );
     rta.disconnect(conn);
-    match result {
-        Ok(()) => log!("xboxlive rta: socket {conn} closed"),
-        Err(e) => log!("xboxlive rta: socket {conn} ended: {e}"),
-    }
+    log!("xboxlive rta: socket {conn} closed");
 }
 
 #[cfg(test)]
@@ -413,5 +360,83 @@ mod tests {
             negotiate_subprotocol(&req).as_deref(),
             Some("rta.xboxlive.com.V2")
         );
+    }
+
+    struct Duplex {
+        rx: std::io::Cursor<Vec<u8>>,
+        tx: Vec<u8>,
+    }
+
+    impl Read for Duplex {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.rx.read(buf)
+        }
+    }
+
+    impl Write for Duplex {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.tx.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn serve_rejects_orphan_continuation_with_1002() {
+        let req = Request {
+            method: "GET".into(),
+            path: "/connect".into(),
+            headers: vec![(
+                "Sec-WebSocket-Key".into(),
+                "dGhlIHNhbXBsZSBub25jZQ==".into(),
+            )],
+            body: Vec::new(),
+        };
+        let mut sock = Duplex {
+            rx: std::io::Cursor::new(Vec::new()),
+            tx: Vec::new(),
+        };
+        let orphan = crate::util::ws::frame(0, b"stray");
+        serve(&mut sock, &req, orphan);
+        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
+        let (fin, op, payload, _) =
+            crate::util::ws::parse_frame(&sock.tx[head_end..]).expect("close");
+        assert!(fin);
+        assert_eq!(op, crate::util::ws::OP_CLOSE);
+        assert_eq!(payload, 1002u16.to_be_bytes());
+    }
+
+    #[test]
+    fn serve_reassembles_fragmented_unsubscribe() {
+        let req = Request {
+            method: "GET".into(),
+            path: "/connect".into(),
+            headers: vec![(
+                "Sec-WebSocket-Key".into(),
+                "dGhlIHNhbXBsZSBub25jZQ==".into(),
+            )],
+            body: Vec::new(),
+        };
+        let mut pending = vec![0x01, 4]; // FIN=0, OP_TEXT
+        pending.extend_from_slice(b"[2, ");
+        pending.extend_from_slice(&[0x80, 5]); // FIN=1, OP_CONT
+        pending.extend_from_slice(b"7, 1]");
+        let mut sock = Duplex {
+            rx: std::io::Cursor::new(Vec::new()),
+            tx: Vec::new(),
+        };
+        serve(&mut sock, &req, pending);
+        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
+        let (fin, op, payload, _) =
+            crate::util::ws::parse_frame(&sock.tx[head_end..]).expect("unsub reply");
+        assert!(fin);
+        assert_eq!(op, crate::util::ws::OP_TEXT);
+        let j = Json::parse(std::str::from_utf8(&payload).unwrap()).unwrap();
+        assert_eq!(j.as_arr()[0].as_u64(), Some(MSG_UNSUBSCRIBE));
+        assert_eq!(j.as_arr()[1].as_u64(), Some(7));
+        assert_eq!(j.as_arr()[2].as_u64(), Some(ERR_OK));
     }
 }
