@@ -100,6 +100,17 @@ ffi_fn! {
     }
 }
 
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let nb = needle.as_bytes();
+    if nb.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(nb.len())
+        .any(|w| w.eq_ignore_ascii_case(nb))
+}
+
 ffi_fn! {
     pub unsafe extern "C" fn Discord_Client_SearchFriendsByUsername(
         client: *mut Discord_Client,
@@ -114,16 +125,15 @@ ffi_fn! {
             unsafe { *out = Discord_UserHandleSpan::default() };
             return;
         };
-        let needle = read_string(search_str).to_ascii_lowercase();
+        let needle = read_string(search_str);
         let mut st = lock_social(&state, "discord.social.search");
         st.refresh_relationships();
         let handles: Vec<Discord_UserHandle> = st
             .relationships
             .iter()
             .filter(|u| {
-                needle.is_empty()
-                    || u.username.to_ascii_lowercase().contains(&needle)
-                    || u.display_name.to_ascii_lowercase().contains(&needle)
+                contains_ascii_ci(&u.username, &needle)
+                    || contains_ascii_ci(&u.display_name, &needle)
             })
             .map(|u| Discord_UserHandle {
                 opaque: box_opaque(u.clone()),
@@ -480,3 +490,48 @@ impl_client_cb_setters!(
         on_activity_join_with_app
     ),
 );
+
+#[cfg(test)]
+mod tests {
+    use super::contains_ascii_ci;
+
+    fn matches_user(username: &str, display_name: &str, needle: &str) -> bool {
+        contains_ascii_ci(username, needle) || contains_ascii_ci(display_name, needle)
+    }
+
+    #[test]
+    fn empty_needle_matches_all() {
+        assert!(contains_ascii_ci("alice", ""));
+        assert!(contains_ascii_ci("", ""));
+        assert!(matches_user("alice", "Alice", ""));
+    }
+
+    #[test]
+    fn mixed_case_substring_matches_username_and_display_name() {
+        assert!(matches_user("CoolUser42", "Plain Name", "oolu"));
+        assert!(matches_user("CoolUser42", "Plain Name", "USER4"));
+        assert!(matches_user("other_id", "Alpha Bravo", "lpha b"));
+        assert!(matches_user("other_id", "Alpha Bravo", "BRAVO"));
+    }
+
+    #[test]
+    fn non_match_returns_false() {
+        assert!(!contains_ascii_ci("CoolUser42", "xyz"));
+        assert!(!matches_user("alice", "Wonder", "bob"));
+    }
+
+    #[test]
+    fn needle_longer_than_haystack_returns_false() {
+        assert!(!contains_ascii_ci("ab", "abc"));
+        assert!(!contains_ascii_ci("", "a"));
+    }
+
+    #[test]
+    fn non_ascii_utf8_matches_ascii_ci_and_exact_non_ascii() {
+        assert!(contains_ascii_ci("café_User", "CAFé_u"));
+        assert!(contains_ascii_ci("日本語_Name", "日本語_name"));
+        assert!(!contains_ascii_ci("café_User", "cafe_user"));
+        assert!(!contains_ascii_ci("café", "CAFÉ"));
+        assert!(matches_user("plain", "ÜberPlayer", "ÜBERp"));
+    }
+}
