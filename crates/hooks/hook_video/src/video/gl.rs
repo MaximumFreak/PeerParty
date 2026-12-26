@@ -579,16 +579,17 @@ fn retire(g: &Gl, mut c: Ctx) {
     }
 }
 
-/// The contexts of windows that are gone go.
-fn evict_gone(g: &Gl, all: &mut CtxTable<Ctx>) {
-    for c in all.remove_where(|c| c.hwnd != 0 && !is_window(c.hwnd)) {
+/// Removes the contexts of windows that are gone so the caller can retire them outside `STATE.ctx`.
+fn take_evicted_gone(all: &mut CtxTable<Ctx>) -> Vec<Ctx> {
+    let gone = all.remove_where(|c| c.hwnd != 0 && !is_window(c.hwnd));
+    for c in &gone {
         log!(
             "video: an OpenGL window (0x{:x}) is gone; PeerParty's context on it goes too",
             c.hwnd
         );
-        retire(g, c);
     }
     STATE.has_ctx.store(!all.is_empty(), Ordering::Release);
+    gone
 }
 
 /// Drops any OpenGL overlay/capture state previously bound to `hwnd` when a higher-level
@@ -790,16 +791,28 @@ fn swap_turn(
         (false, false)
     };
     let key = CtxKey::of(dc, hwnd);
+    let mut evicted = Vec::new();
     let mut all = crate::sys::lock(&STATE.ctx);
     let ctx_miss = !all.contains(key);
     if !all.is_empty() {
         let tick = STATE.evict_counter.fetch_add(1, Ordering::Relaxed);
         if should_evict_gone(ctx_miss, tick) {
-            evict_gone(g, &mut all);
+            evicted = take_evicted_gone(&mut all);
         }
     }
     if f.is_none() && !cap && !all.any(|c| c.readback.is_some()) {
+        drop(all);
+        for c in evicted {
+            retire(g, c);
+        }
         return false;
+    }
+    if !evicted.is_empty() {
+        drop(all);
+        for c in evicted {
+            retire(g, c);
+        }
+        all = crate::sys::lock(&STATE.ctx);
     }
     // SAFETY: `wglGetCurrentDC` / `wglGetCurrentContext` have no preconditions.
     let (old_dc, old_ctx) = unsafe { ((g.get_dc)(), (g.get_context)()) };

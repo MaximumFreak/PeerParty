@@ -135,20 +135,44 @@ fn eligibility_checks_flip_model_d3d12_descriptors() {
 #[test]
 fn slot_rotation_respects_compositor_busy_state() {
     // Compositor not live -> unconditional round-robin.
-    assert_eq!(pick_next_slot(0, 3, false, |_| true), Some(1));
-    assert_eq!(pick_next_slot(2, 3, false, |_| true), Some(0));
-    assert_eq!(pick_next_slot(0, 2, false, |_| true), Some(1));
-    assert_eq!(pick_next_slot(1, 2, false, |_| true), Some(0));
+    assert_eq!(
+        pick_next_slot_excluding(0, 3, None, false, |_| true),
+        Some(1)
+    );
+    assert_eq!(
+        pick_next_slot_excluding(2, 3, None, false, |_| true),
+        Some(0)
+    );
+    assert_eq!(
+        pick_next_slot_excluding(0, 2, None, false, |_| true),
+        Some(1)
+    );
+    assert_eq!(
+        pick_next_slot_excluding(1, 2, None, false, |_| true),
+        Some(0)
+    );
 
     // 3-buffer swapchain with compositor live: skips busy slot and picks free 3rd slot.
-    assert_eq!(pick_next_slot(0, 3, true, |s| s == 1), Some(2));
-    assert_eq!(pick_next_slot(1, 3, true, |s| s == 2), Some(0));
-    assert_eq!(pick_next_slot(0, 3, true, |_| false), Some(1));
-    assert_eq!(pick_next_slot(0, 3, true, |_| true), None);
+    assert_eq!(
+        pick_next_slot_excluding(0, 3, None, true, |s| s == 1),
+        Some(2)
+    );
+    assert_eq!(
+        pick_next_slot_excluding(1, 3, None, true, |s| s == 2),
+        Some(0)
+    );
+    assert_eq!(
+        pick_next_slot_excluding(0, 3, None, true, |_| false),
+        Some(1)
+    );
+    assert_eq!(pick_next_slot_excluding(0, 3, None, true, |_| true), None);
 
     // 2-buffer swapchain with compositor live: returns None if the other slot is busy.
-    assert_eq!(pick_next_slot(0, 2, true, |s| s == 1), None);
-    assert_eq!(pick_next_slot(0, 2, true, |s| s == 0), Some(1));
+    assert_eq!(pick_next_slot_excluding(0, 2, None, true, |s| s == 1), None);
+    assert_eq!(
+        pick_next_slot_excluding(0, 2, None, true, |s| s == 0),
+        Some(1)
+    );
 }
 
 #[test]
@@ -604,13 +628,13 @@ fn d3d12_virtual_swapchain_zero_copy_present_resize_and_waitable() {
 fn eligibility_checks_d3d11_formats_bitblt_and_cached_slot_rotation() {
     for fmt in [10, 24, 28, 29, 87, 91] {
         assert!(
-            is_supported_d3d11_format(fmt),
+            is_supported_format(fmt),
             "D3D11 format {fmt} should be eligible"
         );
     }
     for fmt in [0, 2] {
         assert!(
-            !is_supported_d3d11_format(fmt),
+            !is_supported_format(fmt),
             "D3D11 format {fmt} should fall back"
         );
     }

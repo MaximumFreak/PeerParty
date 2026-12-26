@@ -545,6 +545,7 @@ pub(in crate::video::vulkan) fn forget_swapchain(dev: usize, swap: u64) -> bool 
             }
         }
         if !pool_fences.is_empty() {
+            let rem_ns = 1_000_000_000u64.saturating_sub(start.elapsed().as_nanos() as u64);
             // SAFETY: `wait_fences` is valid for `dev` and `pool_fences` is a valid slice.
             let r = unsafe {
                 wait_fences(
@@ -552,7 +553,7 @@ pub(in crate::video::vulkan) fn forget_swapchain(dev: usize, swap: u64) -> bool 
                     pool_fences.len() as u32,
                     pool_fences.as_ptr(),
                     1,
-                    1_000_000_000,
+                    rem_ns,
                 )
             };
             if r != 0 {

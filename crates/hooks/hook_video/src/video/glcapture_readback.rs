@@ -266,12 +266,10 @@ impl GlReadback {
         } else {
             [0, 1]
         };
-        let busy = order.map(|i| buffers[i].1 != 0);
-        let order = order
-            .into_iter()
-            .zip(busy)
-            .filter_map(|(i, b)| b.then_some(i));
         for i in order {
+            if buffers[i].1 == 0 {
+                continue;
+            }
             let (name, sync, _) = buffers[i];
             // SAFETY: `sync` is a live GLsync object owned by `buffers[i]` on the current context.
             let r = unsafe { (pbo.client_wait)(sync, 0, 0) };

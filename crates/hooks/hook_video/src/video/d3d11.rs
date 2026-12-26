@@ -418,20 +418,13 @@ impl Renderer {
         if !self.ensure_pixel_shader(target) {
             return;
         }
-        let shader = match target {
-            Target::Plain => &self.ps,
-            Target::Srgb => match self.ps_srgb.as_ref() {
-                Some(s) => s,
-                None => return,
-            },
-            Target::ScRgb => match self.ps_scrgb.as_ref() {
-                Some(s) => s,
-                None => return,
-            },
-            Target::Pq => match self.ps_pq.as_ref() {
-                Some(s) => s,
-                None => return,
-            },
+        let Some(shader) = (match target {
+            Target::Plain => Some(&self.ps),
+            Target::Srgb => self.ps_srgb.as_ref(),
+            Target::ScRgb => self.ps_scrgb.as_ref(),
+            Target::Pq => self.ps_pq.as_ref(),
+        }) else {
+            return;
         };
         let _guard = StateGuard::save(&self.ctx, self.uav_slots);
 

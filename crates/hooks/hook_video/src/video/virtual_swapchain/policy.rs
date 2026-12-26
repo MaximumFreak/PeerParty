@@ -75,15 +75,9 @@ pub(in crate::video) fn should_try() -> bool {
 }
 
 /// Returns `true` when `format` is a standard swapchain format supported directly by the
-/// Windows compositor (`gfx::gpu`).
+/// Windows compositor (`gfx::gpu`), including typed `_SRGB` formats `29` / `91`.
 pub(crate) fn is_supported_format(format: u32) -> bool {
     matches!(format, 10 | 24 | 28 | 29 | 87 | 91)
-}
-
-/// Returns `true` when `format` is supported for a D3D11 virtual swapchain (including
-/// typed `_SRGB` formats `29` / `91`, which the compositor opens with an `_SRGB` SRV).
-pub(crate) fn is_supported_d3d11_format(format: u32) -> bool {
-    is_supported_format(format)
 }
 
 /// Returns `true` for legacy BitBlt swap effects (`DISCARD` / `SEQUENTIAL`).
@@ -146,7 +140,7 @@ pub(crate) fn is_eligible_desc_for(
         if !(min_buffers..=SLOTS as u32).contains(&desc.buffer_count) {
             return false;
         }
-        is_supported_d3d11_format(desc.format)
+        is_supported_format(desc.format)
     }
 }
 
@@ -256,18 +250,6 @@ pub(crate) fn pick_cached_copy_slot(
                 (exclude + 1) % SLOTS
             }
         })
-}
-
-/// Picks the next backbuffer index in `0..buffer_count` after publishing `current`.
-/// Returns `None` only when the compositor is live and every other slot is currently busy.
-#[cfg(test)]
-pub(crate) fn pick_next_slot(
-    current: usize,
-    buffer_count: usize,
-    compositor_live: bool,
-    is_busy: impl Fn(usize) -> bool,
-) -> Option<usize> {
-    pick_next_slot_excluding(current, buffer_count, None, compositor_live, is_busy)
 }
 
 #[cfg(test)]

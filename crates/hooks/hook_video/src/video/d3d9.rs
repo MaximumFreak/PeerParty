@@ -166,7 +166,7 @@ impl D3d9State {
         );
         if !devs.contains(&dev) {
             if devs.len() >= MAX_IMPLICIT_DEVICES {
-                devs.clear();
+                devs.remove(0);
             }
             devs.push(dev);
         }

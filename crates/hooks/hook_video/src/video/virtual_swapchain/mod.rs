@@ -17,15 +17,14 @@ mod policy;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+pub(crate) use policy::is_virtual_swapchain_enabled_val;
 pub(super) use policy::should_try;
 pub(crate) use policy::{
     d3d11_get_buffer_slot, d3d11_needs_copy_out, d3d11_zero_copy_pool, is_bitblt_swap_effect,
-    is_eligible_d3d11_desc, is_eligible_desc, is_flip_swap_effect, is_supported_d3d11_format,
-    is_supported_format, pick_cached_copy_slot, pick_next_slot_excluding,
-    virtual_swapchain_allowed_val,
+    is_eligible_d3d11_desc, is_eligible_desc, is_flip_swap_effect, is_supported_format,
+    pick_cached_copy_slot, pick_next_slot_excluding, virtual_swapchain_allowed_val,
 };
-#[cfg(test)]
-pub(crate) use policy::{is_virtual_swapchain_enabled_val, pick_next_slot};
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
