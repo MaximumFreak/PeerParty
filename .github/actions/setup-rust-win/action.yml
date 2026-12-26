@@ -21,24 +21,61 @@ runs:
         $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
         Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $cargoHome, $rustupHome, $env:RUNNER_TEMP -ErrorAction SilentlyContinue
 
-    - name: Install pinned Rust toolchain
+    - name: Resolve pinned Rust toolchain and cache metadata
+      id: rust
       shell: pwsh
       env:
         EXTRA_TARGET: ${{ inputs.target }}
         EXTRA_COMPONENT: ${{ inputs.component }}
       run: |
         $ErrorActionPreference = "Stop"
-        $channel = (Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+        $match = Select-String -Path rust-toolchain.toml -Pattern '^channel\s*=\s*"([^"]+)"' | Select-Object -First 1
+        if (-not $match) { throw "Failed to read channel from rust-toolchain.toml" }
+        $channel = $match.Matches[0].Groups[1].Value
+        $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
+        $toolchainsPath = (Join-Path $rustupHome "toolchains\$channel*").Replace('\', '/')
+        $rawTarget = ([string]$env:EXTRA_TARGET).Trim()
+        $rawComponent = ([string]$env:EXTRA_COMPONENT).Trim()
+        $targetKey = if ($rawTarget) { $rawTarget -replace '[\s,]+', '-' } else { "default" }
+        $componentKey = if ($rawComponent) { $rawComponent -replace '[\s,]+', '-' } else { "none" }
+        "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        "toolchains_path=$toolchainsPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        "target_key=$targetKey" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        "component_key=$componentKey" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+    - name: Cache pinned Rust toolchain
+      id: toolchain_cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.rust.outputs.toolchains_path }}
+        key: rustup-win-${{ steps.rust.outputs.channel }}-${{ steps.rust.outputs.target_key }}-${{ steps.rust.outputs.component_key }}
+
+    - name: Install pinned Rust toolchain
+      if: steps.toolchain_cache.outputs.cache-hit != 'true'
+      shell: pwsh
+      env:
+        CHANNEL: ${{ steps.rust.outputs.channel }}
+        EXTRA_TARGET: ${{ inputs.target }}
+        EXTRA_COMPONENT: ${{ inputs.component }}
+      run: |
+        $ErrorActionPreference = "Stop"
         $extra = @()
         if ($env:EXTRA_TARGET) { $extra += @("--target", $env:EXTRA_TARGET) }
         if ($env:EXTRA_COMPONENT) { $extra += @("--component", $env:EXTRA_COMPONENT) }
         for ($i = 1; $i -le 3; $i++) {
-          rustup toolchain install $channel --profile minimal @extra --no-self-update
+          rustup toolchain install $env:CHANNEL --profile minimal @extra --no-self-update
           if ($LASTEXITCODE -eq 0) { break }
           if ($i -eq 3) { throw "rustup toolchain install failed" }
           Start-Sleep -Seconds ($i * 5)
         }
-        "RUSTUP_TOOLCHAIN=$channel" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+    - name: Configure RUSTUP_TOOLCHAIN and lld-link
+      shell: pwsh
+      env:
+        CHANNEL: ${{ steps.rust.outputs.channel }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        "RUSTUP_TOOLCHAIN=$env:CHANNEL" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
         $lld = Get-Command lld-link -ErrorAction SilentlyContinue
         if (-not $lld -and (Test-Path "C:\Program Files\LLVM\bin\lld-link.exe")) {
