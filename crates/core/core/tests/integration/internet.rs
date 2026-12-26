@@ -131,7 +131,7 @@ fn two_copies_meet_over_the_tunnel_lobby_and_talk() {
     let big: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
     for chunk in big.chunks(60_000) {
         assert_eq!(
-            b.send(a.me(), "game", 2, chunk, peerparty_core::SendOpts::RELIABLE,),
+            b.send(a.me(), "game", 2, chunk, peerparty_core::SendOpts::RELIABLE),
             SendResult::Sent
         );
     }
@@ -160,11 +160,7 @@ fn two_copies_meet_over_the_tunnel_lobby_and_talk() {
                 "game",
                 0,
                 &[b'u', i],
-                peerparty_core::SendOpts {
-                    reliable: false,
-                    allow_delayed: false,
-                    auto_accept: true,
-                },
+                peerparty_core::SendOpts::UNRELIABLE_NO_DELAY,
             ),
             SendResult::Sent
         );
@@ -236,7 +232,7 @@ fn a_direct_ipv6_path_is_preferred() {
     let big: Vec<u8> = (0..200_000u32).map(|i| (i % 239) as u8).collect();
     for chunk in big.chunks(50_000) {
         assert_eq!(
-            b.send(a.me(), "game", 2, chunk, peerparty_core::SendOpts::RELIABLE,),
+            b.send(a.me(), "game", 2, chunk, peerparty_core::SendOpts::RELIABLE),
             SendResult::Sent
         );
     }
@@ -359,7 +355,7 @@ fn a_lossy_path_still_carries_everything() {
     let big: Vec<u8> = (0..200_000u32).map(|i| (i % 241) as u8).collect();
     for chunk in big.chunks(20_000) {
         assert_eq!(
-            b.send(a.me(), "game", 2, chunk, peerparty_core::SendOpts::RELIABLE,),
+            b.send(a.me(), "game", 2, chunk, peerparty_core::SendOpts::RELIABLE),
             SendResult::Sent
         );
     }
@@ -585,11 +581,7 @@ fn direct_bridge_delivers_unreliable_sequenced_datagrams_and_clean_eof() {
                 "game",
                 2,
                 &payload,
-                peerparty_core::SendOpts {
-                    reliable: false,
-                    allow_delayed: false,
-                    auto_accept: false,
-                },
+                peerparty_core::SendOpts::UNRELIABLE_NO_DELAY.with_auto_accept(false),
             ),
             SendResult::Sent
         );
@@ -603,11 +595,7 @@ fn direct_bridge_delivers_unreliable_sequenced_datagrams_and_clean_eof() {
                 "game",
                 2,
                 &reply,
-                peerparty_core::SendOpts {
-                    reliable: false,
-                    allow_delayed: false,
-                    auto_accept: false,
-                },
+                peerparty_core::SendOpts::UNRELIABLE_NO_DELAY.with_auto_accept(false),
             ),
             SendResult::Sent
         );

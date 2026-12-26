@@ -438,11 +438,8 @@ fn handle_normal_mode(tend: TendHeader, normal_payload: &[u8], sender_cid: Optio
                     RS_SOCK,
                     0,
                     &wire,
-                    peerparty_core::SendOpts {
-                        reliable: tend.is_reliable,
-                        allow_delayed: tend.is_reliable,
-                        auto_accept: true,
-                    },
+                    peerparty_core::SendOpts::reliable(tend.is_reliable)
+                        .with_allow_delayed(tend.is_reliable),
                 );
             }
         }

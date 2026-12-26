@@ -243,11 +243,7 @@ fn handle_match_envelope(
                     MATCH_SOCK,
                     0,
                     &pkt,
-                    peerparty_core::SendOpts {
-                        reliable,
-                        allow_delayed: true,
-                        auto_accept: true,
-                    },
+                    peerparty_core::SendOpts::reliable(reliable),
                 );
             }
         }

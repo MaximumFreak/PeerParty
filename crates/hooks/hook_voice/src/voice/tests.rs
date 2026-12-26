@@ -253,11 +253,7 @@ fn a_stranger_is_in_a_room_only_while_vouched_for() {
             &sock,
             ch,
             &msg,
-            peerparty_core::SendOpts {
-                reliable,
-                allow_delayed: reliable,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::reliable(reliable).with_allow_delayed(reliable),
         );
     }
     wait_quiet(Duration::from_millis(1500), &mut got, &mut turn);
@@ -328,11 +324,7 @@ fn a_stranger_is_in_a_room_only_while_vouched_for() {
         &sock,
         CH_AUDIO,
         &audio,
-        peerparty_core::SendOpts {
-            reliable: false,
-            allow_delayed: false,
-            auto_accept: true,
-        },
+        peerparty_core::SendOpts::UNRELIABLE_NO_DELAY,
     );
     wait_quiet(Duration::from_millis(1000), &mut got, &mut turn);
     assert!(

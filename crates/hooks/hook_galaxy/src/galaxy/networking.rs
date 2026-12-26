@@ -126,11 +126,7 @@ vmethod! {
             P2P,
             channel,
             body,
-            peerparty_core::SendOpts {
-                reliable,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::reliable(reliable),
         );
         crate::log_throttled!(4, |n| log!("galaxy SendP2PPacket n={n} to {id} {size} bytes ch={channel} -> {r:?}"));
         !matches!(r, peerparty_core::SendResult::Dropped | peerparty_core::SendResult::NoChannel)
