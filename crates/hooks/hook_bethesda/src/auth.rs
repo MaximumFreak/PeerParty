@@ -73,9 +73,11 @@ pub(crate) fn strip_beam_prefix(clean: &str) -> &str {
 
 /// Returns `true` when an already-normalized, prefix-stripped path touches refused routes.
 pub(crate) fn is_refused_clean_path(clean: &str) -> bool {
-    REFUSED_PREFIXES
-        .iter()
-        .any(|p| clean == *p || clean.starts_with(&format!("{p}/")))
+    REFUSED_PREFIXES.iter().any(|p| {
+        clean
+            .strip_prefix(p)
+            .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+    })
 }
 
 /// Returns `true` when a path touches entitlements, fulfillment, wallet, or DLC checks.
@@ -262,5 +264,40 @@ pub fn handle_legal_documents(clean_path: &str) -> Option<(u16, Json)> {
         )),
         "/legal_documents/accept" => Some((200, Json::obj(vec![("accepted", Json::Bool(true))]))),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_refused_clean_path;
+
+    #[test]
+    fn refused_clean_path_exact_matches() {
+        assert!(is_refused_clean_path("/entitlements"));
+        assert!(is_refused_clean_path("/fulfillment"));
+        assert!(is_refused_clean_path("/ugc-content/refresh-entitlement"));
+        assert!(is_refused_clean_path("/vccs"));
+        assert!(is_refused_clean_path("/wallet/user_wallets"));
+    }
+
+    #[test]
+    fn refused_clean_path_nested_matches() {
+        assert!(is_refused_clean_path("/entitlements/items/123"));
+        assert!(is_refused_clean_path("/fulfillment/claim"));
+        assert!(is_refused_clean_path(
+            "/ugc-content/refresh-entitlement/all"
+        ));
+        assert!(is_refused_clean_path("/vccs/balance"));
+        assert!(is_refused_clean_path("/wallet/user_wallets/balance"));
+    }
+
+    #[test]
+    fn refused_clean_path_near_misses_and_allowed() {
+        assert!(!is_refused_clean_path("/entitlements_extra"));
+        assert!(!is_refused_clean_path("/vccs2"));
+        assert!(!is_refused_clean_path("/wallet/other"));
+        assert!(!is_refused_clean_path("/wallet/user_wallets_backup"));
+        assert!(!is_refused_clean_path("/accounts/me/profile"));
+        assert!(!is_refused_clean_path("/"));
     }
 }
