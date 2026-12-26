@@ -440,6 +440,7 @@ impl<'de> serde::Deserialize<'de> for FpsCap {
                     .map_or(FpsCap::Display, |n| FpsCap::Fixed(n as u16)))
             }
             fn visit_str<E>(self, s: &str) -> Result<FpsCap, E> {
+                // Intentional legacy config tolerance: unrecognized FPS strings fall back to Display.
                 Ok(FpsCap::parse(s).unwrap_or(FpsCap::Display))
             }
             fn visit_none<E>(self) -> Result<FpsCap, E> {

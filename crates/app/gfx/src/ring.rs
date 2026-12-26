@@ -59,16 +59,11 @@ unsafe impl Send for RingBlock {}
 unsafe impl Sync for RingBlock {}
 
 #[cfg(windows)]
-fn wide(s: &str) -> Vec<u16> {
-    peerparty_base::wide_str(s)
-}
-
-#[cfg(windows)]
 fn create_pace_event(pid: u32) -> Option<(String, windows_sys::Win32::Foundation::HANDLE)> {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
     use windows_sys::Win32::System::Threading::CreateEventW;
     let name = format!(r"Local\peerparty-pace-{pid}-{}", token());
-    let wide_name = wide(&name);
+    let wide_name = peerparty_base::wide_str(&name);
     // SAFETY: `wide_name` is NUL-terminated for the duration of `CreateEventW`.
     let h = unsafe { CreateEventW(std::ptr::null(), 0, 0, wide_name.as_ptr()) };
     if h.is_null() {
@@ -92,7 +87,7 @@ impl RingBlock {
             CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
         };
         let name = format!(r"Local\peerparty-ring-{pid}-{}", token());
-        let wide_name = wide(&name);
+        let wide_name = peerparty_base::wide_str(&name);
         // SAFETY: `wide_name` is NUL-terminated and 4096 bytes fits in the low size dword.
         let map = unsafe {
             CreateFileMappingW(

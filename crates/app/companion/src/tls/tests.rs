@@ -79,14 +79,14 @@ fn tls13_full_handshake_and_split_appdata_roundtrip() {
     let early = hkdf_extract(&zero32, &zero32);
     let empty_hash: [u8; 32] = Sha256::digest([]).into();
     let mut derived = [0u8; 32];
-    hkdf_expand_label(&early, b"derived", &empty_hash, &mut derived);
+    hkdf_expand_label(&early, b"derived", &empty_hash, &mut derived).expect("hkdf derived");
     let hs_secret = hkdf_extract(&derived, shared.as_bytes());
     let mut c_hs = [0u8; 32];
     let mut s_hs = [0u8; 32];
-    hkdf_expand_label(&hs_secret, b"c hs traffic", &sh_hash, &mut c_hs);
-    hkdf_expand_label(&hs_secret, b"s hs traffic", &sh_hash, &mut s_hs);
-    let mut s_hs_dec = TrafficCipher::from_secret(&s_hs);
-    let mut c_hs_enc = TrafficCipher::from_secret(&c_hs);
+    hkdf_expand_label(&hs_secret, b"c hs traffic", &sh_hash, &mut c_hs).expect("hkdf c_hs");
+    hkdf_expand_label(&hs_secret, b"s hs traffic", &sh_hash, &mut s_hs).expect("hkdf s_hs");
+    let mut s_hs_dec = TrafficCipher::from_secret(&s_hs).expect("s_hs cipher");
+    let mut c_hs_enc = TrafficCipher::from_secret(&c_hs).expect("c_hs cipher");
 
     let mut hs_plain = Vec::new();
     let mut saw_p256_cv = false;
@@ -142,14 +142,14 @@ fn tls13_full_handshake_and_split_appdata_roundtrip() {
         .expect("enc cfin");
     client_sock.write_all(&out).expect("send cfin");
 
-    hkdf_expand_label(&hs_secret, b"derived", &empty_hash, &mut derived);
+    hkdf_expand_label(&hs_secret, b"derived", &empty_hash, &mut derived).expect("hkdf derived2");
     let master = hkdf_extract(&derived, &zero32);
     let mut c_ap = [0u8; 32];
     let mut s_ap = [0u8; 32];
-    hkdf_expand_label(&master, b"c ap traffic", &sfin_hash, &mut c_ap);
-    hkdf_expand_label(&master, b"s ap traffic", &sfin_hash, &mut s_ap);
-    let mut c_ap_enc = TrafficCipher::from_secret(&c_ap);
-    let mut s_ap_dec = TrafficCipher::from_secret(&s_ap);
+    hkdf_expand_label(&master, b"c ap traffic", &sfin_hash, &mut c_ap).expect("hkdf c_ap");
+    hkdf_expand_label(&master, b"s ap traffic", &sfin_hash, &mut s_ap).expect("hkdf s_ap");
+    let mut c_ap_enc = TrafficCipher::from_secret(&c_ap).expect("c_ap cipher");
+    let mut s_ap_dec = TrafficCipher::from_secret(&s_ap).expect("s_ap cipher");
 
     c_ap_enc
         .encrypt_record(REC_APP_DATA, b"hello companion", &mut out)
@@ -174,7 +174,7 @@ fn tls13_full_handshake_and_split_appdata_roundtrip() {
         .encrypt_record(REC_HANDSHAKE, &ku, &mut out)
         .expect("enc ku");
     client_sock.write_all(&out).expect("send ku");
-    c_ap_enc.advance_key_update();
+    c_ap_enc.advance_key_update().expect("client ku");
     c_ap_enc
         .encrypt_record(REC_APP_DATA, b"after key update", &mut out)
         .expect("enc app2");
@@ -191,7 +191,7 @@ fn tls13_full_handshake_and_split_appdata_roundtrip() {
         .expect("decrypt ku");
     assert_eq!(itype, REC_HANDSHAKE);
     assert_eq!(&ku_body[..plen], &[HS_KEY_UPDATE, 0, 0, 1, 0]);
-    s_ap_dec.advance_key_update();
+    s_ap_dec.advance_key_update().expect("server ku");
 
     // Server's application data must decrypt cleanly under the rotated key.
     client_sock.read_exact(&mut hdr).expect("read reply2 hdr");

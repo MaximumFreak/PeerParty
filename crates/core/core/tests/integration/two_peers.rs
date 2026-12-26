@@ -671,4 +671,7 @@ fn a_join_sent_to_an_owner_that_handed_the_lobby_on_reaches_the_new_one() {
     let l = c.lobby(&hosted.id).unwrap();
     assert_eq!(l.owner, b.me());
     assert!(l.member(c.me()).is_some() && l.member(a.me()).is_none());
+    a.shutdown();
+    b.shutdown();
+    c.shutdown();
 }

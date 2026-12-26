@@ -94,6 +94,16 @@ pub fn export(paths: &[String], strip: &str, file: &Path) -> Result<usize, SaveE
     Ok(count)
 }
 
+#[cfg(any(windows, test))]
+fn decode_hex(hex: &str) -> Option<Vec<u8>> {
+    if !hex.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..hex.len() / 2)
+        .map(|i| u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok())
+        .collect()
+}
+
 #[cfg(windows)]
 fn load(key: &RegKey, tree: &serde_json::Value, depth: usize) -> usize {
     let mut n = 1;
@@ -103,9 +113,9 @@ fn load(key: &RegKey, tree: &serde_json::Value, depth: usize) -> usize {
         else {
             continue;
         };
-        let data: Vec<u8> = (0..hex.len() / 2)
-            .filter_map(|i| u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok())
-            .collect();
+        let Some(data) = decode_hex(hex) else {
+            continue;
+        };
         key.set_value(name, kind as u32, &data);
     }
     if depth < MAX_DEPTH {
@@ -229,4 +239,18 @@ pub fn steam_path() -> Option<PathBuf> {
     }
     #[cfg(not(windows))]
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_hex;
+
+    #[test]
+    fn decode_hex_rejects_malformed_or_odd_input() {
+        assert_eq!(decode_hex("00ff0a"), Some(vec![0x00, 0xff, 0x0a]));
+        assert_eq!(decode_hex(""), Some(vec![]));
+        assert_eq!(decode_hex("0"), None);
+        assert_eq!(decode_hex("00zz"), None);
+        assert_eq!(decode_hex("0g11"), None);
+    }
 }

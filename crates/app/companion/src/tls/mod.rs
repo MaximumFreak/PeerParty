@@ -94,35 +94,36 @@ impl Drop for TrafficCipher {
 }
 
 impl TrafficCipher {
-    fn from_secret(secret: &[u8; 32]) -> Self {
+    fn from_secret(secret: &[u8; 32]) -> io::Result<Self> {
         let mut key = [0u8; 32];
         let mut iv = [0u8; 12];
-        hkdf_expand_label(secret, b"key", b"", &mut key);
-        hkdf_expand_label(secret, b"iv", b"", &mut iv);
+        hkdf_expand_label(secret, b"key", b"", &mut key)?;
+        hkdf_expand_label(secret, b"iv", b"", &mut iv)?;
         let cipher = ChaCha20Poly1305::new((&key).into());
         key.zeroize();
-        Self {
+        Ok(Self {
             secret: *secret,
             cipher,
             iv,
             seq: 0,
-        }
+        })
     }
 
     /// Advances traffic keys per RFC 8446 §7.2 on a peer `KeyUpdate` message.
-    fn advance_key_update(&mut self) {
+    fn advance_key_update(&mut self) -> io::Result<()> {
         let mut next = [0u8; 32];
-        hkdf_expand_label(&self.secret, b"traffic upd", b"", &mut next);
+        hkdf_expand_label(&self.secret, b"traffic upd", b"", &mut next)?;
         let mut key = [0u8; 32];
         let mut iv = [0u8; 12];
-        hkdf_expand_label(&next, b"key", b"", &mut key);
-        hkdf_expand_label(&next, b"iv", b"", &mut iv);
+        hkdf_expand_label(&next, b"key", b"", &mut key)?;
+        hkdf_expand_label(&next, b"iv", b"", &mut iv)?;
         self.secret = next;
         self.cipher = ChaCha20Poly1305::new((&key).into());
         self.iv = iv;
         self.seq = 0;
         next.zeroize();
         key.zeroize();
+        Ok(())
     }
 
     fn next_nonce(&mut self) -> io::Result<[u8; 12]> {
@@ -273,7 +274,7 @@ fn fill_tls_read_buf<R: Read>(
                             "invalid tls13 KeyUpdate message",
                         ));
                     }
-                    cipher.advance_key_update();
+                    cipher.advance_key_update()?;
                     if payload[4] == 1 {
                         key_update_requested.store(true, Ordering::Release);
                     }
@@ -306,7 +307,7 @@ fn maybe_send_reciprocal_key_update<W: Write>(
         let ku = [HS_KEY_UPDATE, 0x00, 0x00, 0x01, 0x00];
         write_cipher.encrypt_record(REC_HANDSHAKE, &ku, write_scratch)?;
         inner.write_all(write_scratch)?;
-        write_cipher.advance_key_update();
+        write_cipher.advance_key_update()?;
     }
     Ok(())
 }
@@ -427,7 +428,7 @@ impl<S: Read + Write> TlsServerStream<S> {
         let early_secret = hkdf_extract(&zero32, &zero32);
         let empty_hash: [u8; 32] = Sha256::digest([]).into();
         let mut derived = [0u8; 32];
-        hkdf_expand_label(&early_secret, b"derived", &empty_hash, &mut derived);
+        hkdf_expand_label(&early_secret, b"derived", &empty_hash, &mut derived)?;
         let handshake_secret = hkdf_extract(&derived, &shared_bytes);
         shared_bytes.zeroize();
 
@@ -438,16 +439,16 @@ impl<S: Read + Write> TlsServerStream<S> {
             b"c hs traffic",
             &sh_hash,
             &mut c_hs_secret,
-        );
+        )?;
         hkdf_expand_label(
             &handshake_secret,
             b"s hs traffic",
             &sh_hash,
             &mut s_hs_secret,
-        );
+        )?;
 
-        let mut s_hs_cipher = TrafficCipher::from_secret(&s_hs_secret);
-        let mut c_hs_cipher = TrafficCipher::from_secret(&c_hs_secret);
+        let mut s_hs_cipher = TrafficCipher::from_secret(&s_hs_secret)?;
+        let mut c_hs_cipher = TrafficCipher::from_secret(&c_hs_secret)?;
 
         // Build EncryptedExtensions, Certificate, CertificateVerify (ECDSA P-256), Finished.
         let ee_msg = build_encrypted_extensions();
@@ -463,7 +464,7 @@ impl<S: Read + Write> TlsServerStream<S> {
         let server_fin_hash: [u8; 32] = transcript.clone().finalize().into();
 
         // Derive application traffic secrets.
-        hkdf_expand_label(&handshake_secret, b"derived", &empty_hash, &mut derived);
+        hkdf_expand_label(&handshake_secret, b"derived", &empty_hash, &mut derived)?;
         let master_secret = hkdf_extract(&derived, &zero32);
         let mut c_ap_secret = [0u8; 32];
         let mut s_ap_secret = [0u8; 32];
@@ -472,13 +473,13 @@ impl<S: Read + Write> TlsServerStream<S> {
             b"c ap traffic",
             &server_fin_hash,
             &mut c_ap_secret,
-        );
+        )?;
         hkdf_expand_label(
             &master_secret,
             b"s ap traffic",
             &server_fin_hash,
             &mut s_ap_secret,
-        );
+        )?;
 
         // Flush ServerHello + middlebox CCS + encrypted handshake flight in one buffer.
         let mut flight = Vec::with_capacity(sh_msg.len() + cert_msg.len() + 256);
@@ -513,8 +514,8 @@ impl<S: Read + Write> TlsServerStream<S> {
             ));
         }
 
-        let read_cipher = TrafficCipher::from_secret(&c_ap_secret);
-        let write_cipher = TrafficCipher::from_secret(&s_ap_secret);
+        let read_cipher = TrafficCipher::from_secret(&c_ap_secret)?;
+        let write_cipher = TrafficCipher::from_secret(&s_ap_secret)?;
         c_hs_secret.zeroize();
         s_hs_secret.zeroize();
         c_ap_secret.zeroize();

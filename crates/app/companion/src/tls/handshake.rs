@@ -380,7 +380,7 @@ pub(super) fn compute_finished_verify_data(
     transcript_hash: &[u8; 32],
 ) -> io::Result<[u8; 32]> {
     let mut fin_key = [0u8; 32];
-    hkdf_expand_label(base_key, b"finished", b"", &mut fin_key);
+    hkdf_expand_label(base_key, b"finished", b"", &mut fin_key)?;
     type HmacSha256 = Hmac<Sha256>;
     let mut mac = <HmacSha256 as Mac>::new_from_slice(&fin_key)
         .map_err(|_| io::Error::other("hmac init failed"))?;
@@ -395,7 +395,12 @@ pub(super) fn hkdf_extract(salt: &[u8], ikm: &[u8]) -> [u8; 32] {
     prk.into()
 }
 
-pub(super) fn hkdf_expand_label(secret: &[u8; 32], label: &[u8], context: &[u8], out: &mut [u8]) {
+pub(super) fn hkdf_expand_label(
+    secret: &[u8; 32],
+    label: &[u8],
+    context: &[u8],
+    out: &mut [u8],
+) -> io::Result<()> {
     let full_label_len = 6 + label.len();
     let mut info = Vec::with_capacity(2 + 1 + full_label_len + 1 + context.len());
     info.extend_from_slice(&(out.len() as u16).to_be_bytes());
@@ -404,7 +409,7 @@ pub(super) fn hkdf_expand_label(secret: &[u8; 32], label: &[u8], context: &[u8],
     info.extend_from_slice(label);
     info.push(context.len() as u8);
     info.extend_from_slice(context);
-    if let Ok(hk) = Hkdf::<Sha256>::from_prk(secret) {
-        let _ = hk.expand(&info, out);
-    }
+    let hk = Hkdf::<Sha256>::from_prk(secret).map_err(|_| io::Error::other("hkdf invalid prk"))?;
+    hk.expand(&info, out)
+        .map_err(|_| io::Error::other("hkdf expand failed"))
 }

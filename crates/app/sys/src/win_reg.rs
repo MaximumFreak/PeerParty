@@ -227,8 +227,12 @@ pub fn reg_string(hive: Hive, key: &str, value: &str) -> Option<String> {
     if rc != 0 {
         return None;
     }
-    let n = (len as usize / 2).saturating_sub(1);
-    Some(String::from_utf16_lossy(&buf[..n]))
+    let units = &buf[..(len as usize / 2).min(buf.len())];
+    Some(String::from_utf16_lossy(strip_trailing_nul(units)))
+}
+
+fn strip_trailing_nul(units: &[u16]) -> &[u16] {
+    units.strip_suffix(&[0]).unwrap_or(units)
 }
 
 /// Lists the names of a key's direct subkeys. Machine keys are read from the 32-bit view.
@@ -256,5 +260,20 @@ pub fn delete_hkcu_tree(path: &str) {
     unsafe {
         RegDeleteTreeW(HKEY_CURRENT_USER, k.as_ptr());
         RegDeleteKeyW(HKEY_CURRENT_USER, k.as_ptr());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_trailing_nul;
+
+    #[test]
+    fn strip_trailing_nul_only_removes_nul_suffix() {
+        assert_eq!(strip_trailing_nul(&[b'a' as u16, 0]), &[b'a' as u16]);
+        assert_eq!(
+            strip_trailing_nul(&[b'a' as u16, b'b' as u16]),
+            &[b'a' as u16, b'b' as u16]
+        );
+        assert_eq!(strip_trailing_nul(&[]), &[] as &[u16]);
     }
 }
