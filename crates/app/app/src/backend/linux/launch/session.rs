@@ -680,7 +680,7 @@ pub fn start_session(
 
     let monitors = host::initial_session_monitors(split.monitor);
     let monitor_info = host::MonitorBounds::all_info();
-    let monitor_names: Vec<Option<String>> = monitors
+    let mut monitor_names: Vec<Option<String>> = monitors
         .iter()
         .map(|b| {
             monitor_info
@@ -699,11 +699,21 @@ pub fn start_session(
     let compositor = base_env
         .get(penv::COMPOSITOR)
         .map(|v| v.to_string_lossy().into_owned());
-    let slots = split.layout.to_slots_for(count as usize, monitors.len());
+    let want_companion = split.companion || penv::env_bool(penv::COMPANION).unwrap_or(false);
+    let (spawn_monitors, slots) = host::resolve_initial_launch_layout(
+        &split.layout,
+        &monitors,
+        count as usize,
+        want_companion,
+    );
+    while monitor_names.len() < spawn_monitors.len() {
+        monitor_names.push(None);
+    }
     let panes: Vec<(host::MonitorBounds, peerparty_protocol::session::PaneRect)> = slots
         .iter()
         .map(|sl| {
-            let b = monitors[usize::from(sl.monitor).min(monitors.len().saturating_sub(1))];
+            let b =
+                spawn_monitors[usize::from(sl.monitor).min(spawn_monitors.len().saturating_sub(1))];
             (b, sl.rect.to_pane_rect(b.width, b.height))
         })
         .collect();
@@ -765,7 +775,7 @@ pub fn start_session(
         game_exe: t.exe.clone(),
         split: split.clone(),
         compositor: compositor.clone(),
-        monitors: monitors.clone(),
+        monitors: spawn_monitors,
         monitor_names,
         slots: slots.clone(),
         count,

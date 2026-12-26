@@ -461,6 +461,17 @@ impl CompositorWindow {
         self.outputs.push(None);
         self.platform.resize_monitors(self.monitors.len());
         self.companion_monitor = Some(idx);
+        // Remap any saved custom slots that targeted an out-of-range monitor index
+        // (e.g., Companion saved at `connected_drm = 2` on a docked Steam Deck while
+        // Gamescope only exposes 1 physical display, placing Companion at `idx = 1`)
+        // onto `idx` before `recompute()` clamps out-of-range indices to Monitor 0.
+        if let LayoutPreset::Slots(ref mut raw_slots) = self.layout {
+            for s in raw_slots.iter_mut() {
+                if usize::from(s.monitor) >= idx {
+                    s.monitor = idx as u8;
+                }
+            }
+        }
         self.recompute();
         idx
     }

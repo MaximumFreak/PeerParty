@@ -8,7 +8,7 @@ use peerparty_companion::{
     CompanionConfig, CompanionEvent, CompanionServer, CompanionStatus, QualityPreset, RumbleCommand,
 };
 use peerparty_input::input_hub::RemoteInputOverlay;
-use peerparty_protocol::session::LayoutPreset;
+use peerparty_protocol::session::{LayoutPreset, PaneSlot};
 use peerparty_rt::display::MonitorBounds;
 
 use crate::compositor::CompositorWindow;
@@ -82,11 +82,7 @@ impl CompanionHostState {
         if let Some(srv) = self.server.as_ref() {
             return Ok(srv.status());
         }
-        let default_size = if peerparty_rt::steamos::is_steamos() {
-            (1280, 720)
-        } else {
-            (1920, 1080)
-        };
+        let default_size = companion_default_size();
         let cfg = CompanionConfig {
             game_title: game_title.to_string(),
             default_size,
@@ -98,7 +94,7 @@ impl CompanionHostState {
         srv.set_logger(Some(Arc::new(peerparty_rt::logging::shell_note)));
         let status = srv.status();
         if let Some(c) = compositor {
-            let bounds = virtual_bounds(default_size.0, default_size.1);
+            let bounds = companion_virtual_bounds(default_size.0, default_size.1);
             let cm = c.attach_companion_monitor(bounds, status.refresh_hz);
             if auto_place_p2 && c.panes().len() >= 2 && c.companion_panes().is_empty() {
                 let mut slots = c.slots().to_vec();
@@ -175,7 +171,9 @@ impl CompanionHostState {
         }
     }
 
-    /// Moves player pane `pane` directly onto the Companion Screen virtual display.
+    /// Moves player pane `pane` directly onto the Companion Screen virtual display,
+    /// swapping any existing Companion pane back onto `pane`'s previous monitor (or Monitor 0)
+    /// so the single-stream Companion display never hides panes or empties a physical display.
     pub(crate) fn move_pane_to_companion(
         &mut self,
         pane: usize,
@@ -187,7 +185,15 @@ impl CompanionHostState {
         let Some(cm) = c.companion_monitor() else {
             return false;
         };
-        if pane >= c.slots().len() {
+        let mon_count = c.monitors().len();
+        if pane >= c.slots().len() || mon_count < 2 {
+            return false;
+        }
+        let old_mon = c.pane_monitor(pane);
+        let existing_on_cm: Vec<usize> = (0..c.slots().len())
+            .filter(|&i| i != pane && c.pane_monitor(i) == cm)
+            .collect();
+        if old_mon == cm && existing_on_cm.is_empty() {
             return false;
         }
         if self.last_pane.is_some()
@@ -200,7 +206,13 @@ impl CompanionHostState {
             self.last_owns_pane = false;
         }
         let mut slots = c.slots().to_vec();
-        peerparty_layout::move_pane_to_monitor(&mut slots, pane, cm, c.monitors().len());
+        if old_mon != cm {
+            peerparty_layout::move_pane_to_monitor(&mut slots, pane, cm, mon_count);
+        }
+        let evict_dest = if old_mon != cm { old_mon } else { 0 };
+        for other in existing_on_cm {
+            peerparty_layout::move_pane_to_monitor(&mut slots, other, evict_dest, mon_count);
+        }
         c.set_zoomed(false);
         c.set_layout(LayoutPreset::Slots(slots));
         self.status_rev = self.status_rev.wrapping_add(1);
@@ -259,7 +271,10 @@ impl CompanionHostState {
                         "companion: device '{device}' connected ({width}x{height} @{refresh_hz}Hz)"
                     ));
                     if let Some(c) = compositor.as_deref_mut()
-                        && c.update_companion_monitor(virtual_bounds(width, height), refresh_hz)
+                        && c.update_companion_monitor(
+                            companion_virtual_bounds(width, height),
+                            refresh_hz,
+                        )
                     {
                         panes_stale = true;
                     }
@@ -270,7 +285,10 @@ impl CompanionHostState {
                     refresh_hz,
                 } => {
                     if let Some(c) = compositor.as_deref_mut()
-                        && c.update_companion_monitor(virtual_bounds(width, height), refresh_hz)
+                        && c.update_companion_monitor(
+                            companion_virtual_bounds(width, height),
+                            refresh_hz,
+                        )
                     {
                         panes_stale = true;
                     }
@@ -599,7 +617,17 @@ pub(crate) fn apply_shell_action(host: &mut crate::SessionHost, act: crate::shel
     }
 }
 
-fn virtual_bounds(width: u32, height: u32) -> MonitorBounds {
+/// Default virtual Companion Screen resolution (`1280×720` on SteamOS, `1920×1080` elsewhere).
+pub fn companion_default_size() -> (u32, u32) {
+    if peerparty_rt::steamos::is_steamos() {
+        (1280, 720)
+    } else {
+        (1920, 1080)
+    }
+}
+
+/// Default virtual Companion Screen bounds (kept well within signed 16-bit Win32 coordinates).
+pub fn companion_virtual_bounds(width: u32, height: u32) -> MonitorBounds {
     // Keep virtual X well within signed 16-bit Win32 coordinates (`i16::MAX = 32_767`).
     MonitorBounds {
         x: 16_384,
@@ -607,5 +635,164 @@ fn virtual_bounds(width: u32, height: u32) -> MonitorBounds {
         width: width.max(320),
         height: height.max(240),
         dpi: 96,
+    }
+}
+
+/// Computes the effective `(monitors, slots)` used to size initial split-screen game
+/// processes before `SessionHost` opens. When `companion` is enabled and `count >= 2`,
+/// appends the virtual Companion Screen display, remaps any out-of-range custom slots onto
+/// it, enforces single-pane Companion ownership, and applies `auto_place_p2` so initial
+/// `PEERPARTY_INSTANCE` dimensions match the live post-attach layout 1:1.
+pub fn resolve_initial_launch_layout(
+    layout: &LayoutPreset,
+    physical_monitors: &[MonitorBounds],
+    count: usize,
+    companion: bool,
+) -> (Vec<MonitorBounds>, Vec<PaneSlot>) {
+    let mut monitors = if physical_monitors.is_empty() {
+        vec![MonitorBounds::primary()]
+    } else {
+        physical_monitors.to_vec()
+    };
+    if !companion || count < 2 {
+        let slots = layout.to_slots_for(count, monitors.len());
+        return (monitors, slots);
+    }
+    let cm = monitors.len();
+    let (dw, dh) = companion_default_size();
+    monitors.push(companion_virtual_bounds(dw, dh));
+    let eff_layout = match layout {
+        LayoutPreset::Slots(raw) => {
+            let remapped = raw
+                .iter()
+                .map(|s| {
+                    let mut s = *s;
+                    if usize::from(s.monitor) >= cm {
+                        s.monitor = cm as u8;
+                    }
+                    s
+                })
+                .collect();
+            LayoutPreset::Slots(remapped)
+        }
+        other => other.clone(),
+    };
+    let mut slots = eff_layout.to_slots_for(count, monitors.len());
+    CompositorWindow::enforce_single_companion_pane(&mut slots, cm, monitors.len());
+    if !slots.iter().any(|s| usize::from(s.monitor) == cm) {
+        peerparty_layout::move_pane_to_monitor(&mut slots, 1, cm, monitors.len());
+    }
+    (monitors, slots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use peerparty_protocol::session::NormRect;
+
+    fn mon_1080() -> MonitorBounds {
+        MonitorBounds {
+            x: 0,
+            y: 0,
+            width: 1920,
+            height: 1080,
+            dpi: 96,
+        }
+    }
+
+    #[test]
+    fn move_pane_to_companion_swaps_existing_pane_to_keep_monitor_0_populated() {
+        let mut c = CompositorWindow::new(LayoutPreset::MultiMonitor, mon_1080(), 2);
+        let cm = c.attach_companion_monitor(companion_virtual_bounds(1920, 1080), 60);
+        assert_eq!(cm, 1);
+        assert_eq!(c.pane_monitor(0), 0);
+        assert_eq!(c.pane_monitor(1), 1);
+
+        // Switching Companion from P2 -> P1 swaps P2 onto Monitor 0 and keeps both full-screen.
+        let mut state = CompanionHostState::default();
+        assert!(state.move_pane_to_companion(0, Some(&mut c)));
+        assert_eq!(c.pane_monitor(0), 1);
+        assert_eq!(c.pane_monitor(1), 0);
+        assert_eq!(c.companion_panes(), vec![0]);
+        assert_eq!(c.slots()[0].rect, NormRect::FULL);
+        assert_eq!(c.slots()[1].rect, NormRect::FULL);
+
+        // Moving the pane already alone on Companion is a no-op.
+        assert!(!state.move_pane_to_companion(0, Some(&mut c)));
+    }
+
+    #[test]
+    fn multimonitor_4p_with_companion_caps_companion_to_one_pane() {
+        let mut c = CompositorWindow::new(LayoutPreset::MultiMonitor, mon_1080(), 4);
+        let cm = c.attach_companion_monitor(companion_virtual_bounds(1920, 1080), 60);
+        assert_eq!(cm, 1);
+        let on_cm = c.companion_panes();
+        assert_eq!(on_cm.len(), 1, "Companion must host at most 1 pane");
+        assert_eq!(c.slots()[on_cm[0]].rect, NormRect::FULL);
+        let on_phys = (0..4).filter(|&i| c.pane_monitor(i) == 0).count();
+        assert_eq!(on_phys, 3, "remaining 3 panes stay visible on Monitor 0");
+    }
+
+    #[test]
+    fn attach_companion_remaps_docked_custom_slots_preserving_player_and_geometry() {
+        // 3P docked Deck layout: P1+P2 on Deck (0), P3 on Companion (saved at m=2).
+        let custom_rect = NormRect::clamped(500, 500, 9000, 9000);
+        let s0 = PaneSlot::new(NormRect::clamped(0, 0, 5000, 10_000));
+        let s1 = PaneSlot::new(NormRect::clamped(5000, 0, 5000, 10_000));
+        let mut s2 = PaneSlot::new(custom_rect);
+        s2.monitor = 2;
+        let mut c = CompositorWindow::new(LayoutPreset::Slots(vec![s0, s1, s2]), mon_1080(), 3);
+        let cm = c.attach_companion_monitor(companion_virtual_bounds(1280, 720), 60);
+        assert_eq!(cm, 1);
+        assert_eq!(c.pane_monitor(0), 0);
+        assert_eq!(c.pane_monitor(1), 0);
+        assert_eq!(c.pane_monitor(2), cm);
+        assert_eq!(c.companion_panes(), vec![2]);
+        assert_eq!(c.slots()[2].rect, custom_rect);
+
+        // 2P docked Deck layout with P1 on Companion (m=2) and P2 on Deck (m=0).
+        let mut p1 = PaneSlot::new(custom_rect);
+        p1.monitor = 2;
+        let p2 = PaneSlot::new(NormRect::FULL);
+        let mut c2 = CompositorWindow::new(LayoutPreset::Slots(vec![p1, p2]), mon_1080(), 2);
+        let cm2 = c2.attach_companion_monitor(companion_virtual_bounds(1280, 720), 60);
+        assert_eq!(c2.pane_monitor(0), cm2);
+        assert_eq!(c2.pane_monitor(1), 0);
+        assert_eq!(c2.slots()[0].rect, custom_rect);
+    }
+
+    #[test]
+    fn resolve_initial_launch_layout_avoids_half_screen_spawn_under_companion() {
+        let phys = [mon_1080()];
+        let (mons, slots) =
+            resolve_initial_launch_layout(&LayoutPreset::MultiMonitor, &phys, 2, true);
+        assert_eq!(mons.len(), 2);
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0].monitor, 0);
+        assert_eq!(slots[0].rect, NormRect::FULL);
+        assert_eq!(slots[1].monitor, 1);
+        assert_eq!(slots[1].rect, NormRect::FULL);
+
+        // 4P MultiMonitor + Companion caps Companion to 1 pane at spawn too.
+        let (_, slots4) =
+            resolve_initial_launch_layout(&LayoutPreset::MultiMonitor, &phys, 4, true);
+        assert_eq!(slots4.iter().filter(|s| s.monitor == 1).count(), 1);
+        assert_eq!(slots4.iter().filter(|s| s.monitor == 0).count(), 3);
+
+        // Horizontal + Companion auto-places P2 on Companion so Copy 0 spawns full-screen.
+        let (_, slots_h) = resolve_initial_launch_layout(&LayoutPreset::Horizontal, &phys, 2, true);
+        assert_eq!(slots_h[0].monitor, 0);
+        assert_eq!(slots_h[0].rect, NormRect::FULL);
+        assert_eq!(slots_h[1].monitor, 1);
+        assert_eq!(slots_h[1].rect, NormRect::FULL);
+
+        // Docked custom P1@2, P2@0 remaps P1 to cm=1 without auto_place_p2 overwriting it.
+        let mut p1 = PaneSlot::new(NormRect::FULL);
+        p1.monitor = 2;
+        let p2 = PaneSlot::new(NormRect::FULL);
+        let (_, slots_c) =
+            resolve_initial_launch_layout(&LayoutPreset::Slots(vec![p1, p2]), &phys, 2, true);
+        assert_eq!(slots_c[0].monitor, 1);
+        assert_eq!(slots_c[1].monitor, 0);
     }
 }

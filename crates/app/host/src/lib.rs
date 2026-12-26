@@ -201,6 +201,9 @@ pub(crate) use session_util::{
 pub use session_util::{COUCH_DEFAULT_CHORD, is_couch_session, print_pads};
 use session_util::{down, draws_inside, firewall_row, game_title, pads_let_go};
 
+pub use session_companion::{
+    companion_default_size, companion_virtual_bounds, resolve_initial_launch_layout,
+};
 use session_launch::usable_hotkeys;
 pub use session_launch::{
     PendingSpawner, PrewarmedInput, SessionLaunch, SessionLook, SessionPerf,
