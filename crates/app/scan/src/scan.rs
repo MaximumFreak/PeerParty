@@ -4,6 +4,7 @@
 //! player's game folders (`platform::default_games_dir` to begin with), whose program is
 //! picked by mainexe.rs. Nothing here is specific to one PC.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -140,17 +141,29 @@ fn shown_library() -> Option<PathBuf> {
 
 /// Strips `(v1.2)` and `[GOG]` style tags from a folder name.
 pub fn clean_name(folder: &str) -> String {
-    let mut out = String::new();
-    let mut depth = 0;
+    let mut out = String::with_capacity(folder.len());
+    let mut depth: usize = 0;
+    let mut pending_space = false;
     for c in folder.chars() {
         match c {
             '(' | '[' => depth += 1,
             ')' | ']' if depth > 0 => depth -= 1,
-            c if depth == 0 => out.push(c),
+            c if depth == 0 => {
+                if c.is_whitespace() {
+                    if !out.is_empty() {
+                        pending_space = true;
+                    }
+                } else {
+                    if pending_space {
+                        out.push(' ');
+                        pending_space = false;
+                    }
+                    out.push(c);
+                }
+            }
             _ => {}
         }
     }
-    let out = out.split_whitespace().collect::<Vec<_>>().join(" ");
     if out.is_empty() {
         folder.to_string()
     } else {
@@ -165,53 +178,110 @@ pub fn steam_dir() -> Option<PathBuf> {
     crate::steam_dir()
 }
 
-/// Parses a `"key" "value"` pair from one VDF/ACF line, unescaping `\"` and `\\`.
-fn parse_vdf_kv_line(line: &str) -> Option<(String, String)> {
-    let trimmed = line.trim();
-    if trimmed.starts_with("//") {
-        return None;
-    }
-    let mut parts = Vec::with_capacity(2);
-    let mut chars = trimmed.chars();
-    while let Some(c) = chars.next() {
-        if c == '"' {
-            let mut s = String::new();
-            let mut closed = false;
-            while let Some(ch) = chars.next() {
-                if ch == '\\' {
-                    match chars.next() {
-                        Some('"') => s.push('"'),
-                        Some('\\') => s.push('\\'),
-                        Some(other) => {
-                            s.push('\\');
-                            s.push(other);
-                        }
-                        None => break,
-                    }
-                } else if ch == '"' {
-                    closed = true;
-                    break;
-                } else {
-                    s.push(ch);
-                }
-            }
-            if !closed {
-                return None;
-            }
-            parts.push(s);
-            if parts.len() == 2 {
-                return Some((parts.remove(0), parts.remove(0)));
-            }
+/// Extracts the next double-quoted VDF token from `s`, borrowing when it contains no `\`.
+fn take_vdf_quoted(s: &str) -> Option<(Cow<'_, str>, &str)> {
+    let start = s.find('"')?;
+    let rest = &s[start + 1..];
+    let bytes = rest.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => return Some((Cow::Borrowed(&rest[..i]), &rest[i + 1..])),
+            b'\\' => return take_vdf_quoted_escaped(rest, i),
+            _ => i += 1,
         }
     }
     None
 }
 
+/// Unescapes `\"` and `\\` starting at byte index `first_bs` inside a quoted VDF token.
+fn take_vdf_quoted_escaped(rest: &str, first_bs: usize) -> Option<(Cow<'_, str>, &str)> {
+    let mut out = String::with_capacity(rest.len());
+    out.push_str(&rest[..first_bs]);
+    let mut chars = rest[first_bs..].chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\\' {
+            match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => return None,
+            }
+        } else if ch == '"' {
+            return Some((Cow::Owned(out), chars.as_str()));
+        } else {
+            out.push(ch);
+        }
+    }
+    None
+}
+
+/// Core metadata extracted in one pass from a Steam `appmanifest_*.acf` file.
+#[derive(Default)]
+struct AcfFields<'a> {
+    appid: Option<Cow<'a, str>>,
+    name: Option<Cow<'a, str>>,
+    installdir: Option<Cow<'a, str>>,
+    state_flags: Option<Cow<'a, str>>,
+}
+
+/// Extracts `appid`, `name`, `installdir`, and `StateFlags` in a single pass with
+/// first-match semantics (non-empty value, case-insensitive key) and early exit.
+fn extract_acf_fields(text: &str) -> AcfFields<'_> {
+    let mut fields = AcfFields::default();
+    let mut found = 0u8;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        let Some((key, rest)) = take_vdf_quoted(trimmed) else {
+            continue;
+        };
+        let slot = if key.eq_ignore_ascii_case("appid") {
+            &mut fields.appid
+        } else if key.eq_ignore_ascii_case("name") {
+            &mut fields.name
+        } else if key.eq_ignore_ascii_case("installdir") {
+            &mut fields.installdir
+        } else if key.eq_ignore_ascii_case("StateFlags") {
+            &mut fields.state_flags
+        } else {
+            continue;
+        };
+        if slot.is_some() {
+            continue;
+        }
+        let Some((val, _)) = take_vdf_quoted(rest) else {
+            continue;
+        };
+        if !val.is_empty() {
+            *slot = Some(val);
+            found += 1;
+            if found == 4 {
+                break;
+            }
+        }
+    }
+    fields
+}
+
 /// A top-level `"key"  "value"` from a Steam .acf / .vdf (KeyValues) file.
 pub fn acf_value(text: &str, key: &str) -> Option<String> {
     text.lines().find_map(|line| {
-        let (k, v) = parse_vdf_kv_line(line)?;
-        (k.eq_ignore_ascii_case(key) && !v.is_empty()).then_some(v)
+        let trimmed = line.trim();
+        if trimmed.starts_with("//") {
+            return None;
+        }
+        let (k, rest) = take_vdf_quoted(trimmed)?;
+        if !k.eq_ignore_ascii_case(key) {
+            return None;
+        }
+        let (v, _) = take_vdf_quoted(rest)?;
+        (!v.is_empty()).then(|| v.into_owned())
     })
 }
 
@@ -295,11 +365,10 @@ pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
             let Ok(text) = fs::read_to_string(e.path()) else {
                 continue;
             };
-            let (Some(id), Some(name), Some(installdir)) = (
-                acf_value(&text, "appid"),
-                acf_value(&text, "name"),
-                acf_value(&text, "installdir"),
-            ) else {
+            let fields = extract_acf_fields(&text);
+            let (Some(id), Some(name), Some(installdir)) =
+                (fields.appid, fields.name, fields.installdir)
+            else {
                 continue;
             };
             if id == STEAMWORKS_SAMPLE || STEAM_TOOLS.iter().any(|t| name.starts_with(t)) {
@@ -308,14 +377,15 @@ pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
             // Skip manifests that explicitly mark the app as not fully installed (e.g.
             // queued/paused initial download) or currently uninstalling. Synthetic
             // manifests that omit `StateFlags` are still accepted.
-            if let Some(flags) = acf_value(&text, "StateFlags").and_then(|v| v.parse::<u32>().ok())
+            if let Some(flags) = fields.state_flags.and_then(|v| v.parse::<u32>().ok())
                 && ((flags & 4) == 0 || (flags & 2048) != 0)
             {
                 continue;
             }
+            let name = name.into_owned();
             // A full path stays as it is (`join` replaces): a recording's library
             // (PEERPARTY_LIBRARY) lists a game installed in the real one that way.
-            let dir = lib.join("common").join(&installdir);
+            let dir = lib.join("common").join(installdir.as_ref());
             let Some(exe) = mainexe::find(&dir) else {
                 continue;
             };
@@ -446,6 +516,22 @@ mod tests {
     }
 
     #[test]
+    fn clean_name_collapses_whitespace_tags_and_unicode() {
+        assert_eq!(clean_name(""), "");
+        assert_eq!(clean_name("   \t\n\u{00A0}  "), "   \t\n\u{00A0}  ");
+        assert_eq!(
+            clean_name("  (tag)  Alpha\t\n  Beta\u{3000}\u{00A0}Gamma  [v2] "),
+            "Alpha Beta Gamma"
+        );
+        assert_eq!(clean_name("Game® (2024) [DLC]™"), "Game® ™");
+        assert_eq!(clean_name("Café   du   Monde (FR)"), "Café du Monde");
+        assert_eq!(clean_name("Nested ((a [b]) c) Title"), "Nested Title");
+        assert_eq!(clean_name("foo(bar)baz"), "foobaz");
+        assert_eq!(clean_name("foo (bar)baz"), "foo baz");
+        assert_eq!(clean_name(")Unmatched] Title"), ")Unmatched] Title");
+    }
+
+    #[test]
     fn reads_acf_values() {
         let acf = "\"AppState\"\n{\n\t\"appid\"\t\t\"1234570\"\n\t\"name\"\t\t\"Some Game's Sequel 3\"\n\t\"installdir\"\t\t\"Some Game 3\"\n}";
         assert_eq!(acf_value(acf, "appid").as_deref(), Some("1234570"));
@@ -466,6 +552,54 @@ mod tests {
         );
         assert_eq!(acf_value(escaped, "path").as_deref(), Some(r"D:\Games\"));
         assert_eq!(acf_value(escaped, "empty"), None);
+    }
+
+    #[test]
+    fn extract_acf_fields_matches_acf_value_and_handles_edge_cases() {
+        let acf = concat!(
+            "\"AppState\"\n{\n",
+            "\t// \"appid\" \"999999\"\n",
+            "\t\"name\" \"\"\n",
+            "\t\"appid\"\t\t\"424242\"\n",
+            "\t\"STATEFLAGS\"\t\t\"4\"\n",
+            "\t\"name\"\t\t\"Title \\\"Quoted\\\" \\\\ Path\"\n",
+            "\t\"installdir\"\t\t\"D:\\\\Games\\\\Sample\"\n",
+            "\t\"appid\"\t\t\"111111\"\n",
+            "\t\"InstalledDepots\"\n\t{\n\t\t\"424243\"\n\t\t{\n",
+            "\t\t\t\"manifest\"\t\t\"1234567890\"\n\t\t}\n\t}\n",
+            "\t\"MountedDepots\"\n\t{\n\t\t\"424243\"\t\t\"1234567890\"\n\t}\n",
+            "}\n",
+        );
+        let fields = extract_acf_fields(acf);
+        assert!(matches!(fields.appid, Some(Cow::Borrowed("424242"))));
+        assert!(matches!(fields.state_flags, Some(Cow::Borrowed("4"))));
+        assert!(matches!(fields.name, Some(Cow::Owned(_))));
+        assert!(matches!(fields.installdir, Some(Cow::Owned(_))));
+        assert_eq!(fields.appid.as_deref(), acf_value(acf, "appid").as_deref());
+        assert_eq!(fields.name.as_deref(), acf_value(acf, "name").as_deref());
+        assert_eq!(
+            fields.installdir.as_deref(),
+            acf_value(acf, "installdir").as_deref()
+        );
+        assert_eq!(
+            fields.state_flags.as_deref(),
+            acf_value(acf, "StateFlags").as_deref()
+        );
+
+        let partial = concat!(
+            "\"appid\" \"unterminated\n",
+            "\"name\" \"trailing_bs\\\n",
+            "\"installdir\"\n",
+            "\"appid\" \"77\"\n",
+            "\"unknown_esc\" \"\\x\"\n",
+        );
+        let p = extract_acf_fields(partial);
+        assert_eq!(p.appid.as_deref(), Some("77"));
+        assert_eq!(p.name, None);
+        assert_eq!(p.installdir, None);
+        assert_eq!(p.state_flags, None);
+        assert_eq!(acf_value(partial, "unknown_esc").as_deref(), Some("\\x"));
+        assert_eq!(extract_acf_fields("").appid, None);
     }
 
     #[test]
