@@ -608,7 +608,11 @@ fn replace_word_ci_edge_cases_and_unicode_boundaries() {
     // Word-boundary rejections (ASCII alphanumeric).
     for rejected in ["xalice", "alice2", "0alice", "aliceZ", "abab"] {
         let needle = if rejected == "abab" { "aba" } else { "alice" };
-        assert_eq!(replace_word_ci(rejected, needle, "<user>"), None, "{rejected}");
+        assert_eq!(
+            replace_word_ci(rejected, needle, "<user>"),
+            None,
+            "{rejected}"
+        );
     }
 
     // Word-boundary acceptances (punctuation, slash, underscore is non-alphanumeric).
@@ -723,8 +727,12 @@ fn replace_path_prefix_edge_cases_and_unicode_boundaries() {
 
     // Non-ASCII needle fallback path.
     assert_eq!(
-        replace_path_prefix(r"file=\\?\D:\Profiles\José\a.sav", r"D:\Profiles\José", "<home>")
-            .as_deref(),
+        replace_path_prefix(
+            r"file=\\?\D:\Profiles\José\a.sav",
+            r"D:\Profiles\José",
+            "<home>"
+        )
+        .as_deref(),
         Some(r"file=\\?\<home>\a.sav")
     );
 }
