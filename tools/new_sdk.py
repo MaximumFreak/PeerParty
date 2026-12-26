@@ -23,7 +23,9 @@ _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
+import workspace_graph as wg  # noqa: E402
 from workspace_graph import ROOT_DEFAULT  # noqa: E402
+
 SLUG_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 
@@ -724,11 +726,6 @@ def _insert_env_vars_doc(text: str, slug: str, display: str) -> str | None:
 
 def _update_architecture_map(root: pathlib.Path, *, dry_run: bool) -> bool:
     """Regenerate `docs/architecture-map.md` using `tools/workspace_graph` if valid."""
-    tools_dir = str(pathlib.Path(__file__).resolve().parent)
-    if tools_dir not in sys.path:
-        sys.path.insert(0, tools_dir)
-    import workspace_graph as wg
-
     map_path = root / wg.ARCHITECTURE_MAP_REL
     if not (root / "Cargo.toml").is_file():
         return False
@@ -960,11 +957,6 @@ def _docs_already_in_sync(root: pathlib.Path, slug: str, *, dry_run: bool) -> se
             if m and int(m.group(1)) == actual_count:
                 in_sync.add("docs/design.md")
     if not dry_run:
-        tools_dir = str(pathlib.Path(__file__).resolve().parent)
-        if tools_dir not in sys.path:
-            sys.path.insert(0, tools_dir)
-        import workspace_graph as wg
-
         map_path = root / wg.ARCHITECTURE_MAP_REL
         if cargo_path.is_file() and map_path.is_file():
             try:

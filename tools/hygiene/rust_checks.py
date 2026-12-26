@@ -7,7 +7,13 @@ import pathlib
 import re
 import sys
 
-from .common import (
+_TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent.parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+import workspace_graph as wg  # noqa: E402
+
+from .common import (  # noqa: E402
     BRITTLE_UNWRAP_RE,
     CROSS_CRATE_REACH_RE,
     DEFAULT_MAX_FILE_LINES,
@@ -29,7 +35,7 @@ from .common import (
     UNTRACED_MUTEX_RE,
     _iter_prod_lines_with_delims,
     _mask_rust_literals,
-    _strip_rust_line_comments,
+    _scan_rust_line,
     is_test_file,
     iter_prod_lines,
     read_cached_lines,
@@ -157,8 +163,12 @@ def check_cross_crate_reaches(root: pathlib.Path, members: list[str]) -> list[st
             if ".." not in read_cached_text(f):
                 continue
             rel = f.relative_to(root_resolved).as_posix()
+            block_depth = 0
+            raw_hashes: int | None = None
             for ln, line in enumerate(read_cached_lines(f), 1):
-                code = _strip_rust_line_comments(line)
+                code, _, _, _, block_depth, raw_hashes = _scan_rust_line(
+                    line, block_depth, raw_hashes
+                )
                 for m in CROSS_CRATE_REACH_RE.finditer(code):
                     target = m.group(1) or m.group(2)
                     if ".." not in target:
@@ -527,11 +537,6 @@ def tighten_fn_size_baseline(
 
 def check_unsafe_policy(root: pathlib.Path, members: list[str]) -> list[str]:
     """Verify every workspace crate root declares an explicit unsafe-code policy (no `confined`)."""
-    tools_dir = str(pathlib.Path(__file__).resolve().parent.parent)
-    if tools_dir not in sys.path:
-        sys.path.insert(0, tools_dir)
-    import workspace_graph as wg
-
     errors: list[str] = []
     for member in sorted(members):
         if wg.detect_unsafe_policy(root, member) == "confined":

@@ -67,7 +67,8 @@ Scoped subsystem guides (54 crates; enforced by `agents-sync` in `tools/hygiene_
 
 ## Build and check
 
-- Fast local CI-parity check: `python3 tools/verify.py` checks only affected crates (hygiene,
+- Fast local CI-parity check (requires **Python 3.11+** for stdlib `tomllib`; CI
+  `workspace_graph.py` planners retain a minimal Python 3.10 fallback): `python3 tools/verify.py` checks only affected crates (hygiene,
   `tools` unit tests, `rustfmt`, `clippy`, non-test `peerparty` binary check, and tests);
   pass `--all` for the full workspace, `--dry-run` to preview the plan, `--linux` (or
   `--platform {auto,win32,linux}`) to target the Linux CI-parity plan (dispatches via WSL

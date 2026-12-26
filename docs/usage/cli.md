@@ -26,7 +26,7 @@ The PeerParty window's settings (`%LOCALAPPDATA%\peerparty\ui.json`: global ones
 each game's own) apply however the game is started: from the window, a shortcut or
 Steam. `--set` changes one for a single run: `name=Alex`, `other_name=Sam`, `auto_accept=on`, `overlay=off`,
 `toasts=off`, `voice=off`, `draw=window|ingame`,
-`mode.<service>=lan|official|auto`, `room=CODE` (empty: off), `public=on`, `internet=off`,
+`mode.<service>=lan|official|auto`, `room=CODE` (empty: off), `public=on`, `relay=HOST:PORT`, `internet=off`,
 `language=de` (empty: the system's), `effects=off`, `solo_compositor=on|off` (the game's
 [borderless window](splitscreen.md#borderless-window-for-a-game-played-alone)). A variable already set in the environment wins over
 both.

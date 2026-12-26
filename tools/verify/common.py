@@ -58,7 +58,13 @@ def _format_cmd(cmd: tuple[str, ...]) -> str:
     return " ".join(parts)
 
 
-def _emit_error(msg: str, *, platform_name: str, as_json: bool) -> int:
+def _emit_error(
+    msg: str,
+    *,
+    platform_name: str,
+    as_json: bool,
+    warnings: list[str] | None = None,
+) -> int:
     if as_json:
         print(
             json.dumps(
@@ -66,7 +72,7 @@ def _emit_error(msg: str, *, platform_name: str, as_json: bool) -> int:
                     "ok": False,
                     "platform": platform_name,
                     "total_s": 0.0,
-                    "warnings": [],
+                    "warnings": list(warnings or []),
                     "steps": [],
                     "error": msg,
                 },
@@ -74,6 +80,8 @@ def _emit_error(msg: str, *, platform_name: str, as_json: bool) -> int:
             )
         )
     else:
+        for w in warnings or ():
+            print(f"WARN: {w}", file=sys.stderr)
         print(f"ERROR: {msg}", file=sys.stderr)
     return 1
 
@@ -130,6 +138,22 @@ def detect_cargo_deny() -> bool:
 
 def detect_cargo_machete() -> bool:
     return shutil.which("cargo-machete") is not None
+
+
+def detect_actionlint() -> bool:
+    return shutil.which("actionlint") is not None
+
+
+def detect_shellcheck() -> bool:
+    return shutil.which("shellcheck") is not None
+
+
+def detect_ruff() -> bool:
+    return shutil.which("ruff") is not None
+
+
+def detect_typos() -> bool:
+    return shutil.which("typos") is not None
 
 
 def resolve_target_platform(

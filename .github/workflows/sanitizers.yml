@@ -124,56 +124,7 @@ jobs:
           fi
           echo "Changed files:"
           echo "$CHANGED"
-          CHANGED="$CHANGED" EVENT_NAME="$EVENT_NAME" python3 - << 'EOF'
-          import os, re, sys
-          sys.path.insert(0, "tools")
-          from workspace_graph import NON_CODE_RE, load_workspace
-
-          ALL_CORE = ["peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"]
-          CORE_MAP = {
-              "crates/core/base": "peerparty_base",
-              "crates/core/protocol": "peerparty_protocol",
-              "crates/core/vk_proto": "peerparty_vk_proto",
-              "crates/core/core": "peerparty_core",
-          }
-          FULL_RE = re.compile(
-              r"^(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|vendor/|\.github/workflows/sanitizers\.yml)$"
-          )
-          COV_RE = re.compile(
-              r"^(?:crates/core/(?:base|protocol|vk_proto|core)/|"
-              r"crates/app/(?:companion|display|gfx|input|layout|overlay|perf|rt|scan|shell_ui|steamos|sys|ui_kit)/|"
-              r"crates/hooks/|tools/workspace_graph/|vendor/|"
-              r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/sanitizers\.yml)$)"
-          )
-
-          files = [l.strip() for l in os.environ.get("CHANGED", "").splitlines() if l.strip()]
-          coverage = any(COV_RE.match(f) for f in files)
-          full = any(FULL_RE.match(f) for f in files)
-          if full:
-              core_pkgs = list(ALL_CORE)
-              hook_rt = True
-          else:
-              graph = load_workspace()
-              members_by_len = sorted(graph.members, key=len, reverse=True)
-              changed_members = set()
-              for f in files:
-                  if NON_CODE_RE.match(f):
-                      continue
-                  owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)
-                  if owner is not None:
-                      changed_members.add(owner)
-              affected = graph.affected_members(changed_members)
-              core_pkgs = [pkg for m, pkg in CORE_MAP.items() if m in affected]
-              hook_rt = "crates/hooks/hook_rt" in affected
-
-          sanitizers = bool(core_pkgs or hook_rt)
-          print(f"Sanitizers plan: sanitizers={sanitizers} core={core_pkgs} hook_rt={hook_rt} coverage={coverage}")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
-              fh.write(f"sanitizers={'true' if sanitizers else 'false'}\n")
-              fh.write(f"sanitizer_core_pkgs={' '.join(core_pkgs)}\n")
-              fh.write(f"sanitizer_hook_rt={'true' if hook_rt else 'false'}\n")
-              fh.write(f"coverage={'true' if coverage else 'false'}\n")
-          EOF
+          CHANGED="$CHANGED" EVENT_NAME="$EVENT_NAME" python3 tools/workspace_graph.py sanitizer-plan --github-output
 
   asan:
     name: ASan (base, protocol, vk_proto, core, hook_rt)

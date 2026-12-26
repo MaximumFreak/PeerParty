@@ -1,5 +1,12 @@
 """Modular repository hygiene checks for PeerParty."""
 
+import pathlib
+import sys
+
+_TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent.parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
 from .common import (
     ARG_RAW_ADDR_RE,
     BANNED_EXTENSIONS,

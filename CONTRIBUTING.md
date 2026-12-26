@@ -18,7 +18,11 @@ workspace layout, hook invariants, and full contributor rules.
 
 ## Development & Verification
 
-The pinned Rust toolchain is specified in `rust-toolchain.toml`.
+The pinned Rust toolchain is specified in `rust-toolchain.toml`. Full local Python
+tooling (`tools/verify.py`, `tools/hygiene_check.py`, `tools/check_notices.py`)
+requires **Python 3.11+** (stdlib `tomllib`). The `tools/workspace_graph.py` CI
+planners (`ci-plan`, `sanitizer-plan`, `miri-plan`) keep a minimal stdlib-only
+fallback for Python 3.10 runners (e.g., Ubuntu 22.04).
 
 Run the CI-parity verifier before opening a PR:
 

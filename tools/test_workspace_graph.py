@@ -57,6 +57,8 @@ class LiveWorkspaceTests(unittest.TestCase):
                 self.assertIn(m, g.linux_test_members)
 
         self.assertEqual(g.windows_test_members, g.members)
+        self.assertIn("peerparty", wg.DOCTEST_EXCLUDE)
+        self.assertIn("peerparty_hook", wg.DOCTEST_EXCLUDE)
 
         expected_doc_linux = set(
             g.pkgs_for(
@@ -909,6 +911,104 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             self.assertEqual(len(errs), 2, errs)
             self.assertTrue(any("crates/core/base" in e and "crates/app/app" in e for e in errs), errs)
             self.assertTrue(any("crates/app/input" in e and "crates/hooks/hook_demo" in e for e in errs), errs)
+
+
+class SanitizerAndMiriPlanTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.graph = wg.load_workspace()
+
+    def test_sanitizer_plan_scoped_and_full(self) -> None:
+        plan_docs = wg.compute_sanitizer_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["README.md"],
+        )
+        self.assertFalse(plan_docs["sanitizers"])
+        self.assertEqual(plan_docs["sanitizer_core_pkgs"], [])
+        self.assertFalse(plan_docs["sanitizer_hook_rt"])
+        self.assertFalse(plan_docs["coverage"])
+
+        plan_proto = wg.compute_sanitizer_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["crates/core/vk_proto/src/lib.rs"],
+        )
+        self.assertTrue(plan_proto["sanitizers"])
+        self.assertIn("peerparty_vk_proto", plan_proto["sanitizer_core_pkgs"])
+        self.assertTrue(plan_proto["coverage"])
+
+        plan_full = wg.compute_sanitizer_plan(
+            self.graph,
+            event_name="push",
+            changed_files=None,
+        )
+        self.assertTrue(plan_full["sanitizers"])
+        self.assertEqual(
+            plan_full["sanitizer_core_pkgs"],
+            ["peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"],
+        )
+        self.assertTrue(plan_full["sanitizer_hook_rt"])
+        self.assertTrue(plan_full["coverage"])
+
+    def test_miri_plan_scoped_and_full(self) -> None:
+        plan_docs = wg.compute_miri_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["docs/usage/cli.md"],
+        )
+        self.assertFalse(plan_docs["run_all"])
+        self.assertFalse(plan_docs["run_miri"])
+        self.assertEqual(plan_docs["shards"], [])
+        self.assertEqual(plan_docs["first_shard"], "")
+
+        plan_core = wg.compute_miri_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["crates/core/core/src/lib.rs"],
+        )
+        self.assertFalse(plan_core["run_all"])
+        self.assertTrue(plan_core["run_miri"])
+        self.assertEqual(plan_core["shards"], ["hook_rt", "core-wire", "core-crypto", "core-net"])
+        self.assertEqual(plan_core["first_shard"], "hook_rt")
+
+        plan_full = wg.compute_miri_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["Cargo.toml"],
+        )
+        self.assertTrue(plan_full["run_all"])
+        self.assertEqual(plan_full["shards"], list(wg.MIRI_ALL_SHARDS))
+        self.assertEqual(plan_full["first_shard"], "base")
+
+    def test_cli_sanitizer_and_miri_dry_run(self) -> None:
+        import contextlib
+        import io
+        import json
+
+        buf_san = io.StringIO()
+        with contextlib.redirect_stdout(buf_san):
+            rc = wg.main(
+                ["sanitizer-plan", "--event", "pull_request", "--file", "README.md", "--dry-run"]
+            )
+        self.assertEqual(rc, 0)
+        self.assertFalse(json.loads(buf_san.getvalue())["sanitizers"])
+
+        buf_miri = io.StringIO()
+        with contextlib.redirect_stdout(buf_miri):
+            rc = wg.main(
+                [
+                    "miri-plan",
+                    "--event",
+                    "pull_request",
+                    "--file",
+                    "crates/core/vk_proto/src/lib.rs",
+                    "--dry-run",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        data = json.loads(buf_miri.getvalue())
+        self.assertTrue(data["run_miri"])
+        self.assertIn("vk_proto", data["shards"])
 
 
 if __name__ == "__main__":
