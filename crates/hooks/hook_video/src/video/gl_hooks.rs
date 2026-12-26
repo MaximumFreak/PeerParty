@@ -8,10 +8,6 @@ use super::{
     is_window, on_swap,
 };
 
-pub(crate) fn should_bypass_dwm_flush(pacing_wanted: bool, gl_active: bool) -> bool {
-    pacing_wanted && gl_active
-}
-
 /// Draws the overlay `f` over the back buffer (`w x h`), our context current.
 pub(super) fn draw(g: &Gl, c: &mut Ctx, f: &super::super::Frame, w: u32, h: u32) {
     let (Ok(fw), Ok(fh), Ok(vw), Ok(vh)) = (
@@ -494,10 +490,7 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn dwm_flush_hook() -> i32 {
-        if should_bypass_dwm_flush(
-            super::super::capture::pacing_wanted(),
-            STATE.gl_active.load(Ordering::Acquire),
-        ) {
+        if super::super::capture::pacing_wanted() && STATE.gl_active.load(Ordering::Acquire) {
             return 0;
         }
         HOOKS.dwm_flush.get().map_or(0, |d| {

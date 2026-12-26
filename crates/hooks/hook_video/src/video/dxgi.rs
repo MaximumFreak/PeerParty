@@ -75,7 +75,7 @@ com::com_interfaces! {
     );
 }
 
-const E_FAIL: i32 = 0x8000_4005u32 as i32;
+use super::E_FAIL;
 
 static HOOKS: DxgiHooks = DxgiHooks::new();
 static STATE: DxgiState = DxgiState::new();

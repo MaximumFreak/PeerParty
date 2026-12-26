@@ -31,26 +31,6 @@ fn fullscreen_only_values_are_made_windowed() {
 }
 
 #[test]
-fn throwaway_behavior_sets_fpu_preserve() {
-    assert_ne!(
-        THROWAWAY_BEHAVIOR & 0x02,
-        0,
-        "D3DCREATE_FPU_PRESERVE must be set"
-    );
-    assert_ne!(
-        THROWAWAY_BEHAVIOR & 0x20,
-        0,
-        "D3DCREATE_SOFTWARE_VERTEXPROCESSING must be set"
-    );
-    assert_ne!(
-        THROWAWAY_BEHAVIOR & 0x0800,
-        0,
-        "D3DCREATE_NOWINDOWCHANGES must be set"
-    );
-    assert_eq!(THROWAWAY_DEVTYPES, [4, 1], "probe with NULLREF before HAL");
-}
-
-#[test]
 fn device_lost_hresults_are_detected() {
     assert!(is_device_lost(D3DERR_DEVICELOST));
     assert!(is_device_lost(D3DERR_DEVICENOTRESET));

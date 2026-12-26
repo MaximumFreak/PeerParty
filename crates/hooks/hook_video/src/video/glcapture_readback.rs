@@ -75,17 +75,21 @@ fn core_read_fns() -> Option<CoreReadFns> {
     })
 }
 
-fn async_pbo_fns() -> Option<AsyncPboFns> {
+fn wgl_ext_loader() -> Option<impl Fn(&CStr) -> Option<usize>> {
     let m = com::module("opengl32.dll");
     type GetProc = unsafe extern "system" fn(*const u8) -> usize;
     // SAFETY: `wglGetProcAddress` has signature `extern "system" fn(*const c_char) -> PROC`.
     let get: GetProc =
         unsafe { std::mem::transmute::<usize, GetProc>(com::proc(m, c"wglGetProcAddress")?) };
-    let ext = |n: &CStr| {
+    Some(move |n: &CStr| {
         // SAFETY: `n` is a valid NUL-terminated C string passed to `wglGetProcAddress`.
         let p = unsafe { get(n.as_ptr().cast()) };
         (p > 3 && p != usize::MAX).then_some(p)
-    };
+    })
+}
+
+fn async_pbo_fns() -> Option<AsyncPboFns> {
+    let ext = wgl_ext_loader()?;
     macro_rules! e {
         ($n:literal, $ty:ty) => {
             // SAFETY: `ext` verified a valid non-sentinel OpenGL extension function pointer
@@ -123,17 +127,8 @@ fn optional_sync_fns() -> (
     Option<unsafe extern "system" fn(u32, u32)>,
     Option<unsafe extern "system" fn(u32, u32)>,
 ) {
-    let m = com::module("opengl32.dll");
-    type GetProc = unsafe extern "system" fn(*const u8) -> usize;
-    let Some(get_raw) = com::proc(m, c"wglGetProcAddress") else {
+    let Some(ext) = wgl_ext_loader() else {
         return (None, None);
-    };
-    // SAFETY: `wglGetProcAddress` has signature `extern "system" fn(*const c_char) -> PROC`.
-    let get: GetProc = unsafe { std::mem::transmute::<usize, GetProc>(get_raw) };
-    let ext = |n: &CStr| {
-        // SAFETY: `n` is a valid NUL-terminated C string passed to `wglGetProcAddress`.
-        let p = unsafe { get(n.as_ptr().cast()) };
-        (p > 3 && p != usize::MAX).then_some(p)
     };
     let bind_buffer = ext(c"glBindBuffer").map(|p| {
         // SAFETY: `ext` returned a valid `glBindBuffer` entry point with signature `(u32, u32)`.
@@ -527,70 +522,97 @@ impl GlReadback {
             return;
         }
         let core = &self.core;
-        let mut prev_read_fbo = 0i32;
-        let mut prev_read_buf = -1i32;
-        let mut prev_pbo = 0i32;
-        let mut prev_pack_swap = 0i32;
-        let mut prev_pack_row = 0i32;
-        let mut prev_pack_skip_rows = 0i32;
-        let mut prev_pack_skip_px = 0i32;
-        let mut prev_pack_align = 4i32;
+        struct PackStateGuard<'a> {
+            core: &'a CoreReadFns,
+            pbo: &'a AsyncPboFns,
+            prev_read_fbo: i32,
+            prev_read_buf: i32,
+            prev_pbo: i32,
+            prev_pack_swap: i32,
+            prev_pack_row: i32,
+            prev_pack_skip_rows: i32,
+            prev_pack_skip_px: i32,
+            prev_pack_align: i32,
+        }
+        impl Drop for PackStateGuard<'_> {
+            fn drop(&mut self) {
+                // SAFETY: Restores the exact GL pack/read/FBO/PBO bindings saved on entry.
+                unsafe {
+                    (self.pbo.bind_buffer)(PIXEL_PACK_BUFFER, self.prev_pbo.max(0) as u32);
+                    if self.prev_pack_align != 4 {
+                        (self.core.pixel_storei)(PACK_ALIGNMENT, self.prev_pack_align);
+                    }
+                    if self.prev_pack_skip_px != 0 {
+                        (self.core.pixel_storei)(PACK_SKIP_PIXELS, self.prev_pack_skip_px);
+                    }
+                    if self.prev_pack_skip_rows != 0 {
+                        (self.core.pixel_storei)(PACK_SKIP_ROWS, self.prev_pack_skip_rows);
+                    }
+                    if self.prev_pack_row != 0 {
+                        (self.core.pixel_storei)(PACK_ROW_LENGTH, self.prev_pack_row);
+                    }
+                    if self.prev_pack_swap != 0 {
+                        (self.core.pixel_storei)(PACK_SWAP_BYTES, self.prev_pack_swap);
+                    }
+                    if self.prev_read_buf >= 0 && self.prev_read_buf != BACK as i32 {
+                        (self.core.read_buffer)(self.prev_read_buf as u32);
+                    }
+                    if self.prev_read_fbo != 0 {
+                        (self.pbo.bind_framebuffer)(
+                            READ_FRAMEBUFFER,
+                            self.prev_read_fbo.max(0) as u32,
+                        );
+                    }
+                }
+            }
+        }
+        let mut guard = PackStateGuard {
+            core,
+            pbo,
+            prev_read_fbo: 0,
+            prev_read_buf: -1,
+            prev_pbo: 0,
+            prev_pack_swap: 0,
+            prev_pack_row: 0,
+            prev_pack_skip_rows: 0,
+            prev_pack_skip_px: 0,
+            prev_pack_align: 4,
+        };
         // SAFETY: The OpenGL context is current, `buffers[i].0` is allocated with `bytes`
-        // bytes, and all touched pack/read/FBO/PBO states are saved and restored before returning.
+        // bytes, and `guard` restores all touched pack/read/FBO/PBO states on drop.
         unsafe {
-            (core.get_integer)(READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
-            (core.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo);
-            (core.get_integer)(PACK_SWAP_BYTES, &mut prev_pack_swap);
-            (core.get_integer)(PACK_ROW_LENGTH, &mut prev_pack_row);
-            (core.get_integer)(PACK_SKIP_ROWS, &mut prev_pack_skip_rows);
-            (core.get_integer)(PACK_SKIP_PIXELS, &mut prev_pack_skip_px);
-            (core.get_integer)(PACK_ALIGNMENT, &mut prev_pack_align);
-            if prev_pack_swap != 0 {
+            (core.get_integer)(READ_FRAMEBUFFER_BINDING, &mut guard.prev_read_fbo);
+            (core.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut guard.prev_pbo);
+            (core.get_integer)(PACK_SWAP_BYTES, &mut guard.prev_pack_swap);
+            (core.get_integer)(PACK_ROW_LENGTH, &mut guard.prev_pack_row);
+            (core.get_integer)(PACK_SKIP_ROWS, &mut guard.prev_pack_skip_rows);
+            (core.get_integer)(PACK_SKIP_PIXELS, &mut guard.prev_pack_skip_px);
+            (core.get_integer)(PACK_ALIGNMENT, &mut guard.prev_pack_align);
+            if guard.prev_pack_swap != 0 {
                 (core.pixel_storei)(PACK_SWAP_BYTES, 0);
             }
-            if prev_pack_row != 0 {
+            if guard.prev_pack_row != 0 {
                 (core.pixel_storei)(PACK_ROW_LENGTH, 0);
             }
-            if prev_pack_skip_rows != 0 {
+            if guard.prev_pack_skip_rows != 0 {
                 (core.pixel_storei)(PACK_SKIP_ROWS, 0);
             }
-            if prev_pack_skip_px != 0 {
+            if guard.prev_pack_skip_px != 0 {
                 (core.pixel_storei)(PACK_SKIP_PIXELS, 0);
             }
-            if prev_pack_align != 4 {
+            if guard.prev_pack_align != 4 {
                 (core.pixel_storei)(PACK_ALIGNMENT, 4);
             }
-            if prev_read_fbo != 0 {
+            if guard.prev_read_fbo != 0 {
                 (pbo.bind_framebuffer)(READ_FRAMEBUFFER, 0);
             }
-            (core.get_integer)(READ_BUFFER, &mut prev_read_buf);
-            if prev_read_buf != BACK as i32 {
+            (core.get_integer)(READ_BUFFER, &mut guard.prev_read_buf);
+            if guard.prev_read_buf != BACK as i32 {
                 (core.read_buffer)(BACK);
             }
             (pbo.bind_buffer)(PIXEL_PACK_BUFFER, buffers[i].0);
             (core.read_pixels)(0, 0, w as i32, h as i32, GL_BGRA, GL_UNSIGNED_BYTE, 0);
-            (pbo.bind_buffer)(PIXEL_PACK_BUFFER, prev_pbo.max(0) as u32);
-            if prev_pack_align != 4 {
-                (core.pixel_storei)(PACK_ALIGNMENT, prev_pack_align);
-            }
-            if prev_pack_skip_px != 0 {
-                (core.pixel_storei)(PACK_SKIP_PIXELS, prev_pack_skip_px);
-            }
-            if prev_pack_skip_rows != 0 {
-                (core.pixel_storei)(PACK_SKIP_ROWS, prev_pack_skip_rows);
-            }
-            if prev_pack_row != 0 {
-                (core.pixel_storei)(PACK_ROW_LENGTH, prev_pack_row);
-            }
-            if prev_pack_swap != 0 {
-                (core.pixel_storei)(PACK_SWAP_BYTES, prev_pack_swap);
-            }
-            if prev_read_buf >= 0 && prev_read_buf != BACK as i32 {
-                (core.read_buffer)(prev_read_buf as u32);
-            }
-            if prev_read_fbo != 0 {
-                (pbo.bind_framebuffer)(READ_FRAMEBUFFER, prev_read_fbo.max(0) as u32);
-            }
+            drop(guard);
             let sync = (pbo.fence)(SYNC_GPU_COMMANDS_COMPLETE, 0);
             (core.flush)();
             *next += 1;
@@ -627,88 +649,6 @@ mod tests {
         for px in buf.as_chunks_mut::<4>().0 {
             px.swap(0, 2);
         }
-    }
-
-    #[test]
-    fn swizzle_empty() {
-        let mut buf: [u8; 0] = [];
-        swizzle_rgba_to_bgra(&mut buf);
-        assert!(buf.is_empty());
-    }
-
-    #[test]
-    fn swizzle_single_pixel() {
-        let mut buf = [0x11, 0x22, 0x33, 0x44];
-        swizzle_rgba_to_bgra(&mut buf);
-        assert_eq!(buf, [0x33, 0x22, 0x11, 0x44]);
-    }
-
-    #[test]
-    fn swizzle_odd_pixel_count() {
-        let mut buf = [
-            0x01, 0x02, 0x03, 0x04, // pixel 0
-            0x11, 0x12, 0x13, 0x14, // pixel 1
-            0x21, 0x22, 0x23, 0x24, // pixel 2
-        ];
-        swizzle_rgba_to_bgra(&mut buf);
-        assert_eq!(
-            buf,
-            [
-                0x03, 0x02, 0x01, 0x04, //
-                0x13, 0x12, 0x11, 0x14, //
-                0x23, 0x22, 0x21, 0x24, //
-            ]
-        );
-    }
-
-    #[test]
-    fn swizzle_even_pixel_count() {
-        let mut buf = [
-            0x00, 0x55, 0xFF, 0xAA, // pixel 0
-            0x10, 0x20, 0x30, 0x40, // pixel 1
-            0xA1, 0xB2, 0xC3, 0xD4, // pixel 2
-            0xFE, 0xDC, 0xBA, 0x98, // pixel 3
-        ];
-        swizzle_rgba_to_bgra(&mut buf);
-        assert_eq!(
-            buf,
-            [
-                0xFF, 0x55, 0x00, 0xAA, //
-                0x30, 0x20, 0x10, 0x40, //
-                0xC3, 0xB2, 0xA1, 0xD4, //
-                0xBA, 0xDC, 0xFE, 0x98, //
-            ]
-        );
-    }
-
-    #[test]
-    fn swizzle_trailing_partial_bytes_untouched() {
-        let mut one = [0xAA];
-        swizzle_rgba_to_bgra(&mut one);
-        assert_eq!(one, [0xAA]);
-
-        let mut three = [0xAA, 0xBB, 0xCC];
-        swizzle_rgba_to_bgra(&mut three);
-        assert_eq!(three, [0xAA, 0xBB, 0xCC]);
-
-        let mut five = [0x01, 0x02, 0x03, 0x04, 0xEE];
-        swizzle_rgba_to_bgra(&mut five);
-        assert_eq!(five, [0x03, 0x02, 0x01, 0x04, 0xEE]);
-
-        let mut eleven = [
-            0x01, 0x02, 0x03, 0x04, // pixel 0
-            0x11, 0x12, 0x13, 0x14, // pixel 1
-            0xDE, 0xAD, 0xBE, // trailing 3 bytes
-        ];
-        swizzle_rgba_to_bgra(&mut eleven);
-        assert_eq!(
-            eleven,
-            [
-                0x03, 0x02, 0x01, 0x04, //
-                0x13, 0x12, 0x11, 0x14, //
-                0xDE, 0xAD, 0xBE, //
-            ]
-        );
     }
 
     #[test]

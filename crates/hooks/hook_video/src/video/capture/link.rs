@@ -15,8 +15,9 @@ pub(super) fn open_ring(ring: &str) -> Option<(HANDLE, Option<String>)> {
     use windows_sys::Win32::System::Memory::{
         FILE_MAP_ALL_ACCESS, OpenFileMappingW, PAGE_READWRITE,
     };
-    let Some(ShmBacking::FileMmap { path }) = ShmBacking::parse(ring) else {
-        let name = match ShmBacking::parse(ring) {
+    let parsed = ShmBacking::parse(ring);
+    let Some(ShmBacking::FileMmap { path }) = parsed else {
+        let name = match parsed {
             Some(ShmBacking::WinMapping { name }) => name,
             _ => ring.to_string(),
         };
