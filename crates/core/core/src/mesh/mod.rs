@@ -152,15 +152,17 @@ fn wanted(id: PeerId, cfg: &Config, sink: &Arc<dyn Sink>, upgrades: &Upgrades) -
     }
     let now = Instant::now();
     let mut last = upgrades.last.lock();
-    if last
-        .get(&id)
-        .is_some_and(|t| now.duration_since(*t) < cfg.lan_upgrade_every)
-    {
-        return false;
+    if let Some(t) = last.get(&id).copied() {
+        if now.duration_since(t) < cfg.lan_upgrade_every {
+            return false;
+        }
+        last.remove(&id);
     }
-    last.retain(|_, t| now.duration_since(*t) < cfg.lan_upgrade_every);
     if last.len() >= 4096 {
-        return false;
+        last.retain(|_, t| now.duration_since(*t) < cfg.lan_upgrade_every);
+        if last.len() >= 4096 {
+            return false;
+        }
     }
     last.insert(id, now);
     let n = upgrades.tries.fetch_add(1, Ordering::Relaxed) + 1;
