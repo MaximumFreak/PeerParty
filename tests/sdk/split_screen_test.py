@@ -28,7 +28,7 @@ idle, polls XInput and the keyboard as a game does: no copy sees a controller pa
 own (XInput users 1-3 never connect, whatever is plugged in), the keyboard reaches one
 copy at most, and each copy's log says its hook answered XInput from the session's
 input block rather than passing it through. Needs no controller attached."""
-import ctypes, glob, json, os, subprocess, sys, time, winreg
+import ctypes, glob, json, os, shutil, subprocess, sys, time, winreg
 
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
@@ -229,7 +229,6 @@ def own_keys():
     return found
 
 def clean():
-    import shutil
     shutil.rmtree(os.path.dirname(SAVE_DIR), ignore_errors=True)
     shutil.rmtree(os.path.dirname(os.path.dirname(GAME_FILE)), ignore_errors=True)
     for path in [rf"Software\PeerPartyTest{TAG}\Game", rf"Software\PeerPartyTest{TAG}"]:
@@ -253,7 +252,6 @@ logs = os.path.join(DIR, "logs")
 env["PEERPARTY_LOG_DIR"] = logs
 # The games run a copy of this script in the work folder: this one may be in Documents,
 # which is a save folder, player 2's own (its copy wouldn't find the script there).
-import shutil
 GAME = os.path.join(DIR, "split_screen_game.py")
 shutil.copyfile(HERE, GAME)
 args = [pp, "--split-screen", "--instances", "2", "--set", "overlay=off", "--set", "toasts=off", "--set", "voice=off",

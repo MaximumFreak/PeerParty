@@ -265,6 +265,17 @@ class WebGl2CasRenderer {
         this.ok = true;
       }
     }
+    if (vs) gl.deleteShader(vs);
+    if (fs) gl.deleteShader(fs);
+    if (!this.ok) {
+      if (prog) gl.deleteProgram(prog);
+      this.prog = null;
+      this.uUvRect = null;
+      this.uTexel = null;
+      this.uSharp = null;
+      this.tex = null;
+      return;
+    }
     this.prog = prog;
     this.uUvRect = gl.getUniformLocation(prog, 'uUvRect');
     this.uTexel = gl.getUniformLocation(prog, 'uTexel');

@@ -58,6 +58,18 @@ def _format_pkgs(pkgs: list[str], cargo_args: bool) -> str:
     return " ".join(pkgs)
 
 
+def _resolve_event_and_labels(args: argparse.Namespace) -> tuple[str, set[str]]:
+    event = args.event if args.event is not None else os.environ.get("EVENT_NAME", "push")
+    if getattr(args, "labels", None) is not None:
+        labels = set(args.labels)
+    else:
+        try:
+            labels = set(json.loads(os.environ.get("PR_LABELS") or "[]"))
+        except Exception:
+            labels = set()
+    return event, labels
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="PeerParty workspace graph & CI helper")
     parser.add_argument("--root", type=pathlib.Path, default=ROOT_DEFAULT, help="Workspace root directory")
@@ -191,14 +203,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "ci-plan":
-        event = args.event if args.event is not None else os.environ.get("EVENT_NAME", "push")
-        if args.labels is not None:
-            labels = set(args.labels)
-        else:
-            try:
-                labels = set(json.loads(os.environ.get("PR_LABELS") or "[]"))
-            except Exception:
-                labels = set()
+        event, labels = _resolve_event_and_labels(args)
 
         changed_files: list[str] | None
         if args.files is not None:
@@ -268,11 +273,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "sanitizer-plan":
-        event = args.event if args.event is not None else os.environ.get("EVENT_NAME", "push")
-        try:
-            labels = set(json.loads(os.environ.get("PR_LABELS") or "[]"))
-        except Exception:
-            labels = set()
+        event, labels = _resolve_event_and_labels(args)
         if args.files is not None:
             changed_files: list[str] | None = list(args.files)
         else:
