@@ -12,15 +12,17 @@ fn performance_tab_renders_live_stage_osd_and_per_player_controls() {
     let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
     shell.open(
         ShellTab::Performance,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        None,
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     shell.perf_tab.selected_pane = Some(0);
     let info = StudioInfo {
@@ -112,19 +114,19 @@ fn performance_tab_renders_live_stage_osd_and_per_player_controls() {
     for frametime_graph in [false, true] {
         shell.perf_tab.graph_frametime = frametime_graph;
         shell.mark_dirty();
-        let (_, layer, stage_px) = shell.tick(
-            (1920, 1080),
-            1.0,
-            1.0,
-            2.0 + f64::from(u8::from(frametime_graph)),
-            StudioPad::default(),
-            &info,
-            &view,
-            &perf,
-            true,
-            0,
-            true,
-        );
+        let (_, layer, stage_px) = shell.tick(ShellTickArgs {
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            time: 2.0 + f64::from(u8::from(frametime_graph)),
+            pad: StudioPad::default(),
+            studio_info: &info,
+            view: &view,
+            perf: &perf,
+            gpu_mode: true,
+            hwnd: 0,
+            accept_input: true,
+        });
         assert!(layer.is_some(), "Performance tab should emit a GPU layer");
         assert!(
             stage_px.is_some(),
@@ -141,19 +143,19 @@ fn performance_tab_renders_live_stage_osd_and_per_player_controls() {
         applied: Vec::new(),
     });
     shell.mark_dirty();
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        4.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 4.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -163,19 +165,19 @@ fn performance_tab_renders_live_stage_osd_and_per_player_controls() {
         buttons: peerparty_input::pad::EAST,
         ..Default::default()
     };
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        4.1,
-        pad_b,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 4.1,
+        pad: pad_b,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -198,15 +200,17 @@ fn performance_notices_appearing_do_not_steal_or_shift_dpad_focus() {
     let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
     shell.open(
         ShellTab::Performance,
-        slots,
-        StudioSync::Full,
-        false,
-        (1280, 800),
-        1.0,
-        1.0,
-        None,
-        0,
-        false,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1280, 800),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: false,
+        },
     );
     let info = StudioInfo {
         screen: (1280, 800),
@@ -270,35 +274,35 @@ fn performance_notices_appearing_do_not_steal_or_shift_dpad_focus() {
         buttons: peerparty_input::pad::DOWN,
         ..Default::default()
     };
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        1.0,
-        pad_down,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: pad_down,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        1.05,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.05,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -340,19 +344,19 @@ fn performance_notices_appearing_do_not_steal_or_shift_dpad_focus() {
         },
     ];
     shell.mark_dirty();
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        1.5,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.5,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -429,15 +433,17 @@ fn players_panel_traps_dpad_up_and_keeps_focus_when_alerts_appear() {
     let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
     shell.open(
         ShellTab::Players,
-        slots,
-        StudioSync::Full,
-        false,
-        (1280, 800),
-        1.0,
-        1.0,
-        None,
-        0,
-        false,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1280, 800),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: false,
+        },
     );
     let info = StudioInfo {
         screen: (1280, 800),
@@ -486,19 +492,19 @@ fn players_panel_traps_dpad_up_and_keeps_focus_when_alerts_appear() {
 
     // Land initial panel-first focus inside Players panel (P1's Zoom button in Local Players).
     for _ in 0..2 {
-        let (_, layer, _) = shell.tick(
-            (1280, 800),
-            1.0,
-            1.0,
-            t,
-            StudioPad::default(),
-            &info,
-            &view,
-            &perf,
-            true,
-            0,
-            true,
-        );
+        let (_, layer, _) = shell.tick(ShellTickArgs {
+            screen_px: (1280, 800),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            time: t,
+            pad: StudioPad::default(),
+            studio_info: &info,
+            view: &view,
+            perf: &perf,
+            gpu_mode: true,
+            hwnd: 0,
+            accept_input: true,
+        });
         if let Some((_, mut td)) = layer {
             td.clear();
         }
@@ -518,36 +524,36 @@ fn players_panel_traps_dpad_up_and_keeps_focus_when_alerts_appear() {
         ..StudioPad::default()
     };
     for _ in 0..4 {
-        let (_, layer, _) = shell.tick(
-            (1280, 800),
-            1.0,
-            1.0,
-            t,
-            up,
-            &info,
-            &view,
-            &perf,
-            true,
-            0,
-            true,
-        );
+        let (_, layer, _) = shell.tick(ShellTickArgs {
+            screen_px: (1280, 800),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            time: t,
+            pad: up,
+            studio_info: &info,
+            view: &view,
+            perf: &perf,
+            gpu_mode: true,
+            hwnd: 0,
+            accept_input: true,
+        });
         if let Some((_, mut td)) = layer {
             td.clear();
         }
         t += 0.05;
-        let (_, layer, _) = shell.tick(
-            (1280, 800),
-            1.0,
-            1.0,
-            t,
-            StudioPad::default(),
-            &info,
-            &view,
-            &perf,
-            true,
-            0,
-            true,
-        );
+        let (_, layer, _) = shell.tick(ShellTickArgs {
+            screen_px: (1280, 800),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            time: t,
+            pad: StudioPad::default(),
+            studio_info: &info,
+            view: &view,
+            perf: &perf,
+            gpu_mode: true,
+            hwnd: 0,
+            accept_input: true,
+        });
         if let Some((_, mut td)) = layer {
             td.clear();
         }
@@ -558,36 +564,36 @@ fn players_panel_traps_dpad_up_and_keeps_focus_when_alerts_appear() {
         top_btn.is_some() && top_btn != below_alerts,
         "Up should reach header controls at top of Players panel"
     );
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        t,
-        up,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: t,
+        pad: up,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
     t += 0.05;
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        t,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: t,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -604,36 +610,36 @@ fn players_panel_traps_dpad_up_and_keeps_focus_when_alerts_appear() {
         buttons: peerparty_input::pad::DOWN,
         ..StudioPad::default()
     };
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        t,
-        down,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: t,
+        pad: down,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
     t += 0.05;
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        t,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: t,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -650,19 +656,19 @@ fn players_panel_traps_dpad_up_and_keeps_focus_when_alerts_appear() {
         detail: "Allow PeerParty".into(),
     });
     shell.mark_dirty();
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        t,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: t,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -678,17 +684,17 @@ fn launching_focuses_stage_pane_and_enters_on_confirm() {
     let _input_guard = input::TEST_LOCK.lock();
     let mut shell = ShellUi::new(false);
     let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
-    shell.open_launching(
+    shell.open_launching(ShellOpenArgs {
         slots,
-        StudioSync::Full,
-        false,
-        (1280, 800),
-        1.0,
-        1.0,
-        None,
-        0,
-        false,
-    );
+        sync: StudioSync::Full,
+        animations: false,
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        cursor_rel_px: None,
+        initial_pad: 0,
+        show_pointer: false,
+    });
     let info = StudioInfo {
         screen: (1280, 800),
         monitor_count: 1,
@@ -736,19 +742,19 @@ fn launching_focuses_stage_pane_and_enters_on_confirm() {
 
     // Initial focus during split-screen launch lands on the stage pane window.
     for _ in 0..2 {
-        let (_, layer, _) = shell.tick(
-            (1280, 800),
-            1.0,
-            1.0,
-            t,
-            StudioPad::default(),
-            &info,
-            &view,
-            &perf,
-            true,
-            0,
-            true,
-        );
+        let (_, layer, _) = shell.tick(ShellTickArgs {
+            screen_px: (1280, 800),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            time: t,
+            pad: StudioPad::default(),
+            studio_info: &info,
+            view: &view,
+            perf: &perf,
+            gpu_mode: true,
+            hwnd: 0,
+            accept_input: true,
+        });
         if let Some((_, mut td)) = layer {
             td.clear();
         }
@@ -766,36 +772,36 @@ fn launching_focuses_stage_pane_and_enters_on_confirm() {
         buttons: peerparty_input::pad::RIGHT,
         ..StudioPad::default()
     };
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        t,
-        right,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: t,
+        pad: right,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
     t += 0.05;
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        t,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: t,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -811,36 +817,36 @@ fn launching_focuses_stage_pane_and_enters_on_confirm() {
         buttons: peerparty_input::pad::LEFT,
         ..StudioPad::default()
     };
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        t,
-        left,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: t,
+        pad: left,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
     t += 0.05;
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        t,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: t,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -857,19 +863,19 @@ fn launching_focuses_stage_pane_and_enters_on_confirm() {
         buttons: peerparty_input::pad::SOUTH,
         ..StudioPad::default()
     };
-    let (actions, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        t,
-        south,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (actions, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: t,
+        pad: south,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }

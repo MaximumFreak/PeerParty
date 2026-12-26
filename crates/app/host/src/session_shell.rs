@@ -443,17 +443,17 @@ pub(super) fn open_shell_launching(host: &mut SessionHost) {
     let init_pad = host.shell_pad(0).buttons;
     let dpi_scale = ShellState::dpi_scale(host.compositor.as_ref(), 0, mon0);
     let show_pointer = !is_couch_session();
-    host.shell.ui.open_launching(
+    host.shell.ui.open_launching(shell_ui::ShellOpenArgs {
         slots,
-        host.perf.studio_sync(),
-        host.prefs.ui.effects,
-        (mon0.width, mon0.height),
+        sync: host.perf.studio_sync(),
+        animations: host.prefs.ui.effects,
+        screen_px: (mon0.width, mon0.height),
         dpi_scale,
-        host.prefs.overlay_scale,
-        cursor_rel,
-        init_pad,
+        overlay_scale: host.prefs.overlay_scale,
+        cursor_rel_px: cursor_rel,
+        initial_pad: init_pad,
         show_pointer,
-    );
+    });
     host.shell.unfocused = !desktop::in_front(std::process::id());
     let handoff_start = Instant::now();
     // 2-pass offscreen warm-up (mirroring `shell_win.rs` on close) so `right_to_left`
@@ -603,15 +603,17 @@ pub(super) fn open_shell_on(
     let show_pointer = !from_guide && !is_couch_session() && !why.ends_with(" held");
     host.shell.ui.open(
         tab,
-        slots,
-        host.perf.studio_sync(),
-        animations,
-        (mon_bounds.width, mon_bounds.height),
-        dpi_scale,
-        host.prefs.overlay_scale,
-        cursor_rel,
-        init_pad,
-        show_pointer,
+        shell_ui::ShellOpenArgs {
+            slots,
+            sync: host.perf.studio_sync(),
+            animations,
+            screen_px: (mon_bounds.width, mon_bounds.height),
+            dpi_scale,
+            overlay_scale: host.prefs.overlay_scale,
+            cursor_rel_px: cursor_rel,
+            initial_pad: init_pad,
+            show_pointer,
+        },
     );
     host.shell.ui.studio.active_monitor = studio_mon;
     if let Some(inv) = invoker {

@@ -15,25 +15,35 @@ use super::{
     EguiDrawBatch, EguiLayer, EguiTextureCache, EguiVertex, build_egui_batches, egui_mesh_cache_hit,
 };
 
-#[cfg(test)]
+/// D3D11 device, context, and texture namespace identifiers for drawing an egui layer.
 pub struct D3d11DrawContext {
+    /// Raw `ID3D11Device` pointer.
     pub dev: usize,
+    /// Raw `ID3D11DeviceContext` pointer.
     pub ctx: usize,
+    /// Texture cache namespace distinguishing underlay/overlay layers.
     pub ns: usize,
 }
 
-#[cfg(test)]
+/// Render target dimensions and color-space parameters for drawing an egui layer.
 pub struct D3d11DrawTarget {
+    /// Target viewport size in physical pixels `(width, height)`.
     pub target_size: (u32, u32),
+    /// Whether the target swapchain uses HDR10/scRGB output.
     pub hdr: bool,
+    /// SDR reference white level in nits when `hdr` is enabled.
     pub sdr_white: f32,
 }
 
-#[cfg(test)]
+/// Borrowed D3D11 pipeline state objects bound when drawing an egui layer.
 pub struct D3d11PipelineState {
+    /// Raw `ID3D11BlendState` pointer.
     pub blend: usize,
+    /// Raw `ID3D11RasterizerState` pointer with scissor enabled.
     pub raster_scissor: usize,
+    /// Raw `ID3D11DepthStencilState` pointer.
     pub depth: usize,
+    /// Raw `ID3D11SamplerState` pointer.
     pub sampler: usize,
 }
 
@@ -350,46 +360,33 @@ impl D3d11Egui {
         target: D3d11DrawTarget,
         state: D3d11PipelineState,
     ) {
-        self.draw_rev(
-            dc.dev,
-            dc.ctx,
-            dc.ns,
-            cache,
-            layer,
-            0,
-            target.target_size,
-            target.hdr,
-            target.sdr_white,
-            state.blend,
-            state.raster_scissor,
-            state.depth,
-            state.sampler,
-        );
+        self.draw_rev(dc, cache, layer, 0, target, state);
     }
 
     /// Draws one tessellated `EguiLayer` into the currently bound D3D11 render target.
     /// When `layer_rev != 0` matches the cached revision & `target_size`, skips all CPU
     /// vertex rebuilding and GPU VB/IB uploads (zero allocations on static UI frames).
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "low-level D3D11 egui draw helper takes explicit pipeline state COM pointers"
-    )]
     pub fn draw_rev(
         &mut self,
-        dev: usize,
-        ctx: usize,
-        ns: usize,
+        dc: D3d11DrawContext,
         cache: &EguiTextureCache,
         layer: &EguiLayer,
         layer_rev: u64,
-        target_size: (u32, u32),
-        hdr: bool,
-        sdr_white: f32,
-        blend: usize,
-        raster_scissor: usize,
-        depth: usize,
-        sampler: usize,
+        target: D3d11DrawTarget,
+        state: D3d11PipelineState,
     ) {
+        let D3d11DrawContext { dev, ctx, ns } = dc;
+        let D3d11DrawTarget {
+            target_size,
+            hdr,
+            sdr_white,
+        } = target;
+        let D3d11PipelineState {
+            blend,
+            raster_scissor,
+            depth,
+            sampler,
+        } = state;
         if target_size.0 == 0 || target_size.1 == 0 || layer.shapes.is_empty() {
             return;
         }

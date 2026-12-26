@@ -10,34 +10,34 @@ fn open_launching_warmup_passes_produce_deltas_and_final_layer() {
     let _input_guard = input::TEST_LOCK.lock();
     let mut shell = ShellUi::new(true);
     let (slots, info, view) = sample_inputs_view();
-    shell.open_launching(
+    shell.open_launching(ShellOpenArgs {
         slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        None,
-        0,
-        true,
-    );
+        sync: StudioSync::Full,
+        animations: false,
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        cursor_rel_px: None,
+        initial_pad: 0,
+        show_pointer: true,
+    });
     let perf = PerfSnapshot::default();
     let mut saw_font_delta = false;
     for pass in 0..3 {
         shell.mark_dirty();
-        let (actions, frame, stage_px) = shell.tick(
-            (1920, 1080),
-            1.0,
-            1.0,
-            1.0 + pass as f64 * 0.016,
-            StudioPad::default(),
-            &info,
-            &view,
-            &perf,
-            true,
-            0,
-            pass == 2,
-        );
+        let (actions, frame, stage_px) = shell.tick(ShellTickArgs {
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            time: 1.0 + pass as f64 * 0.016,
+            pad: StudioPad::default(),
+            studio_info: &info,
+            view: &view,
+            perf: &perf,
+            gpu_mode: true,
+            hwnd: 0,
+            accept_input: pass == 2,
+        });
         assert!(actions.is_empty());
         assert!(stage_px.is_some());
         let (layer, mut delta) = frame.expect("marked-dirty launching pass must emit a GPU layer");
@@ -149,15 +149,17 @@ fn off_monitor_esc_does_not_dismiss_shell_ui() {
     let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
     shell.open(
         ShellTab::Players,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        None,
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     let info = StudioInfo {
         screen: (1920, 1080),
@@ -183,19 +185,19 @@ fn off_monitor_esc_does_not_dismiss_shell_ui() {
     let perf = PerfSnapshot::default();
 
     // Warm up initial frame so ShellUi is rendered and idle.
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -205,19 +207,19 @@ fn off_monitor_esc_does_not_dismiss_shell_ui() {
     assert!(!input::push_key_on(0, 0x1B, true));
     assert!(peerparty_display::desktop::key_down(0x1B));
     assert!(!input::global_esc_down());
-    let (actions, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.05,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (actions, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.05,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -231,19 +233,19 @@ fn off_monitor_esc_does_not_dismiss_shell_ui() {
 
     // Esc pressed on captured Monitor 1 enters QUEUE and dismisses ShellUi.
     assert!(input::push_key_on(1, 0x1B, true));
-    let (actions, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.10,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (actions, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.10,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -287,15 +289,17 @@ fn off_monitor_modifiers_and_tab_do_not_leak_into_shell_ui() {
     let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
     shell.open(
         ShellTab::Layout,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        None,
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     assert!(
         !shell.input.mods.shift_down && !shell.input.mods.ctrl_down && !shell.input.mods.alt_down
@@ -332,19 +336,19 @@ fn off_monitor_modifiers_and_tab_do_not_leak_into_shell_ui() {
         ..Default::default()
     };
     let perf = PerfSnapshot::default();
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -355,19 +359,19 @@ fn off_monitor_modifiers_and_tab_do_not_leak_into_shell_ui() {
 
     // Monitor 1 pressing Alt still toggles ShellUi alt_down cleanly.
     assert!(input::push_key_on(1, 0xA4, true));
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.05,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.05,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -408,33 +412,35 @@ fn shift_from_os_self_heals_while_hook_shift_persists() {
     let perf = PerfSnapshot::default();
     shell.open(
         ShellTab::Players,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        Some((1500, 400)),
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: Some((1500, 400)),
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     // Simulate Shift held when Shift+Tab opened the shell, whose OS release was missed.
     shell.input.mods.shift_down = true;
     shell.input.mods.shift_from_os = true;
     shell.mark_dirty();
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -448,19 +454,19 @@ fn shift_from_os_self_heals_while_hook_shift_persists() {
     shell.input.mods.shift_down = true;
     shell.input.mods.shift_from_os = false;
     shell.mark_dirty();
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.05,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.05,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -510,30 +516,30 @@ fn wheel_scroll_stays_vertical_after_reopen_and_arms_fast_anim() {
     };
     let perf = PerfSnapshot::default();
     // Open (launch), close + evict (zoom into game), then reopen (Shift+Tab).
-    shell.open_launching(
-        slots.clone(),
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        Some((1500, 400)),
-        0,
-        true,
-    );
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    shell.open_launching(ShellOpenArgs {
+        slots: slots.clone(),
+        sync: StudioSync::Full,
+        animations: false,
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        cursor_rel_px: Some((1500, 400)),
+        initial_pad: 0,
+        show_pointer: true,
+    });
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -543,15 +549,17 @@ fn wheel_scroll_stays_vertical_after_reopen_and_arms_fast_anim() {
     }
     shell.open(
         ShellTab::Players,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        Some((1500, 400)),
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: Some((1500, 400)),
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     // Even with Shift held (e.g. immediately after Shift+Tab), wheel must scroll vertically.
     shell.input.mods.shift_down = true;
@@ -563,19 +571,19 @@ fn wheel_scroll_stays_vertical_after_reopen_and_arms_fast_anim() {
         input::capture(true);
         input::push_wheel(-1.0);
     }
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        2.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 2.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -649,15 +657,17 @@ fn shell_pad_mode_starts_active_on_steamos_and_ignores_synthetic_pointer_jitter(
     // Even with show_pointer=true (e.g. SteamOS Desktop Mode), on_steamos starts in pad mode.
     shell.open(
         ShellTab::Layout,
-        slots,
-        StudioSync::Full,
-        false,
-        (1280, 800),
-        1.0,
-        1.0,
-        None,
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1280, 800),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     assert!(
         shell.input.last_nav_was_pad,
@@ -676,19 +686,19 @@ fn shell_pad_mode_starts_active_on_steamos_and_ignores_synthetic_pointer_jitter(
         input::capture(true);
         input::push_pos(640, 400);
     }
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        1.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -702,19 +712,19 @@ fn shell_pad_mode_starts_active_on_steamos_and_ignores_synthetic_pointer_jitter(
     input::push_local(input::Input::Move { dx: 2, dy: 1 });
     #[cfg(unix)]
     input::push_move(2, 1);
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        1.1,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.1,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -728,19 +738,19 @@ fn shell_pad_mode_starts_active_on_steamos_and_ignores_synthetic_pointer_jitter(
     input::push_local(input::Input::Pos { x: 680, y: 400 });
     #[cfg(unix)]
     input::push_pos(680, 400);
-    let (_, layer, _) = shell.tick(
-        (1280, 800),
-        1.0,
-        1.0,
-        1.2,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1280, 800),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.2,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }

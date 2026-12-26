@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use eframe::egui;
 use peerparty_shell_ui::backend::{
@@ -571,14 +571,17 @@ impl AppBackend for AppBackendImpl {
 
     fn analyze_run_logs(
         &self,
-        exe: &Path,
-        started: SystemTime,
-        dur: Duration,
-        code: Option<i32>,
-        stderr: &str,
-        official_servers: bool,
-        user_closed: bool,
+        req: peerparty_shell_ui::backend::RunLogAnalysisRequest<'_>,
     ) -> Option<RunDiagnosis> {
+        let peerparty_shell_ui::backend::RunLogAnalysisRequest {
+            exe,
+            started,
+            dur,
+            code,
+            stderr,
+            official_servers,
+            user_closed,
+        } = req;
         let log_dir = crate::platform::logs_dir();
         let logs = peerparty_sys::diagnostics::find_run_logs(&log_dir, exe, started);
         Some(peerparty_sys::diagnostics::analyze_logs(
@@ -725,17 +728,20 @@ impl AppBackend for AppBackendImpl {
 
     fn linux_check_and_run_handoff(
         &self,
-        game_name: &str,
-        source: GameSource,
-        official_servers: bool,
-        exe: &Path,
-        args: &[String],
-        split_layout: &str,
-        split_custom_layout: &str,
-        split_monitor: u8,
-        split_companion: bool,
-        players: u8,
+        req: peerparty_shell_ui::backend::LinuxHandoffRequest<'_>,
     ) -> Result<bool, BackendError> {
+        let peerparty_shell_ui::backend::LinuxHandoffRequest {
+            game_name,
+            source,
+            official_servers,
+            exe,
+            args,
+            split_layout,
+            split_custom_layout,
+            split_monitor,
+            split_companion,
+            players,
+        } = req;
         #[cfg(unix)]
         {
             let in_gs = crate::backend::linux::display::in_gamescope();

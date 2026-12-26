@@ -12,32 +12,34 @@ fn inputs_tab_renders_categorized_devices_and_dimmed_live_panes() {
     let (slots, info, view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
-        slots,
-        StudioSync::Full,
-        true,
-        (1920, 1080),
-        1.0,
-        1.0,
-        Some((200, 200)),
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: true,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: Some((200, 200)),
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     shell.stage_t = 1.0;
 
     let perf = PerfSnapshot::default();
-    let (acts, layer, stage_px) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (acts, layer, stage_px) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     assert!(acts.is_empty());
     assert!(layer.is_some());
     assert!(stage_px.is_some());
@@ -64,32 +66,34 @@ fn inputs_tab_drag_drop_assigns_to_pane_and_snaps_back_on_miss() {
     let (slots, info, view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
-        slots,
-        StudioSync::Full,
-        true,
-        (1920, 1080),
-        1.0,
-        1.0,
-        Some((1500, 300)),
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: true,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: Some((1500, 300)),
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     shell.stage_t = 1.0;
     let perf = PerfSnapshot::default();
     // Initial frame populates `pane_rects`.
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -186,31 +190,33 @@ fn inputs_tab_controller_pick_step_assign_and_cancel_flow() {
     let (slots, info, view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        None,
-        0,
-        false,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: false,
+        },
     );
     let perf = PerfSnapshot::default();
     // Frame 1: focus lands on first device card (Mechanical Keyboard).
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -220,19 +226,19 @@ fn inputs_tab_controller_pick_step_assign_and_cancel_flow() {
         connected: true,
         ..StudioPad::default()
     };
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.1,
-        pad_a,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.1,
+        pad: pad_a,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -251,19 +257,19 @@ fn inputs_tab_controller_pick_step_assign_and_cancel_flow() {
         connected: true,
         ..StudioPad::default()
     };
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.2,
-        pad_idle,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.2,
+        pad: pad_idle,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -272,19 +278,19 @@ fn inputs_tab_controller_pick_step_assign_and_cancel_flow() {
         connected: true,
         ..StudioPad::default()
     };
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.3,
-        pad_right,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.3,
+        pad: pad_right,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -300,19 +306,19 @@ fn inputs_tab_controller_pick_step_assign_and_cancel_flow() {
         connected: true,
         ..StudioPad::default()
     };
-    let (acts, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.4,
-        pad_b,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (acts, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.4,
+        pad: pad_b,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -331,35 +337,35 @@ fn inputs_tab_controller_pick_step_assign_and_cancel_flow() {
     };
     shell.inputs_tab.selected_device = Some(kb.clone());
     shell.inputs_tab.pad_target_pane = Some(1);
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.5,
-        pad_idle,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.5,
+        pad: pad_idle,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
-    let (acts, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.6,
-        pad_a,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (acts, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.6,
+        pad: pad_a,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -380,15 +386,17 @@ fn inputs_tab_quick_assign_pills_toggle_assign_and_unassign() {
     let (slots, info, mut view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        Some((200, 200)),
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: Some((200, 200)),
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     let perf = PerfSnapshot::default();
     let kb = StageDevice::Keyboard {
@@ -400,19 +408,19 @@ fn inputs_tab_quick_assign_pills_toggle_assign_and_unassign() {
     // Render twice so egui ScrollArea / Area layout settles before reading P1 pill rect.
     for t in [1.0, 1.05] {
         shell.cache.dirty = true;
-        let (_, layer, _) = shell.tick(
-            (1920, 1080),
-            1.0,
-            1.0,
-            t,
-            StudioPad::default(),
-            &info,
-            &view,
-            &perf,
-            true,
-            0,
-            true,
-        );
+        let (_, layer, _) = shell.tick(ShellTickArgs {
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            time: t,
+            pad: StudioPad::default(),
+            studio_info: &info,
+            view: &view,
+            perf: &perf,
+            gpu_mode: true,
+            hwnd: 0,
+            accept_input: true,
+        });
         if let Some((_, mut td)) = layer {
             td.clear();
         }
@@ -504,15 +512,17 @@ fn inputs_tab_single_esc_cancels_drag_or_selection_without_closing_shell() {
     let (slots, _, _) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        Some((200, 200)),
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: Some((200, 200)),
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     let kb = StageDevice::Keyboard {
         key: 0x1111,
@@ -607,30 +617,32 @@ fn inputs_tab_keyboard_pane_targeting_arrows_and_enter() {
     let (slots, info, view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        None,
-        0,
-        false,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: false,
+        },
     );
     let perf = PerfSnapshot::default();
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -688,33 +700,35 @@ fn inputs_tab_controller_nav_skips_player_mini_pills() {
     let (slots, info, view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        None,
-        0,
-        false,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: false,
+        },
     );
     let perf = PerfSnapshot::default();
     let mut t = 1.0;
     // Frame 1 & 2: panel-first focus lands on the first device card (Mechanical Keyboard).
     for _ in 0..2 {
-        let (_, layer, _) = shell.tick(
-            (1920, 1080),
-            1.0,
-            1.0,
-            t,
-            StudioPad::default(),
-            &info,
-            &view,
-            &perf,
-            true,
-            0,
-            true,
-        );
+        let (_, layer, _) = shell.tick(ShellTickArgs {
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            time: t,
+            pad: StudioPad::default(),
+            studio_info: &info,
+            view: &view,
+            perf: &perf,
+            gpu_mode: true,
+            hwnd: 0,
+            accept_input: true,
+        });
         if let Some((_, mut td)) = layer {
             td.clear();
         }
@@ -740,36 +754,36 @@ fn inputs_tab_controller_nav_skips_player_mini_pills() {
         buttons: peerparty_input::pad::DOWN,
         ..StudioPad::default()
     };
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        t,
-        down,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: t,
+        pad: down,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
     t += 0.05;
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        t,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: t,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }

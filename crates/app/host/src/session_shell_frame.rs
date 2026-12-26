@@ -682,26 +682,27 @@ pub(super) fn frame_shell_inner(
         .set_hardware_cursor(hw_cursor, (mon_bounds.x, mon_bounds.y));
     let prev_cursor_vis = host.shell.ui.pointer_visible();
     let prev_cursor_icon = host.shell.ui.cursor_icon();
-    let (actions, frame, stage_px) = if let Some(prepared) = host.shell.ui.prepare_tick(
-        (mon_bounds.width, mon_bounds.height),
-        dpi_scale,
-        host.prefs.overlay_scale,
-        pad,
-        view_gen,
-        perf_gen,
-        accept_input,
-    ) {
+    let (actions, frame, stage_px) = if let Some(prepared) =
+        host.shell.ui.prepare_tick(shell_ui::ShellPrepareTickArgs {
+            screen_px: (mon_bounds.width, mon_bounds.height),
+            dpi_scale,
+            overlay_scale: host.prefs.overlay_scale,
+            pad,
+            view_gen,
+            perf_gen,
+            accept_input,
+        }) {
         let studio_info = build_studio_info(host);
         let view = build_shell_session_view(host, mon_count);
-        host.shell.ui.finish_tick(
+        host.shell.ui.finish_tick(shell_ui::ShellFinishTickArgs {
             prepared,
-            host.lifecycle.started.elapsed().as_secs_f64(),
-            &studio_info,
-            &view,
-            &perf_snap,
-            use_gpu,
-            comp_hwnd,
-        )
+            time: host.lifecycle.started.elapsed().as_secs_f64(),
+            studio_info: &studio_info,
+            view: &view,
+            perf: &perf_snap,
+            gpu_mode: use_gpu,
+            hwnd: comp_hwnd,
+        })
     } else {
         (Vec::new(), None, host.shell.ui.last_stage_px())
     };

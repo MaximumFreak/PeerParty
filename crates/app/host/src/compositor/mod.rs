@@ -59,6 +59,7 @@ pub use geometry::effective_source_size;
 pub use geometry::map_point_to_source_uv_rotated;
 #[cfg(test)]
 pub use geometry::{compute_fit, fit_aspect, map_point_to_source, map_point_to_source_uv};
+pub use input_sync::PointerUpdate;
 pub use peerparty_rt::display::{MonitorBounds, MonitorInfo};
 
 use geometry::{CYCLE, CYCLE_3, CYCLE_3_MULTI, CYCLE_MULTI, HIDDEN};

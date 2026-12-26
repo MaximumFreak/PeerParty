@@ -356,7 +356,7 @@ fn image_delta_rgba(img: &egui::ImageData) -> (usize, usize, Vec<u8>) {
 #[cfg(windows)]
 mod d3d11;
 #[cfg(windows)]
-pub use d3d11::D3d11Egui;
+pub use d3d11::{D3d11DrawContext, D3d11DrawTarget, D3d11Egui, D3d11PipelineState};
 
 #[cfg(test)]
 mod tests;

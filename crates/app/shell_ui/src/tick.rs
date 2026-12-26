@@ -83,30 +83,82 @@ pub struct PreparedTick {
     perf_gen: Option<u64>,
 }
 
+/// Parameters for [`ShellUi::prepare_tick`].
+pub struct ShellPrepareTickArgs {
+    /// Host monitor client size in physical pixels.
+    pub screen_px: (u32, u32),
+    /// Host monitor DPI scaling factor.
+    pub dpi_scale: f32,
+    /// User overlay scaling multiplier.
+    pub overlay_scale: f32,
+    /// Current controller state.
+    pub pad: StudioPad,
+    /// Monotonic view generation counter.
+    pub view_gen: u64,
+    /// Monotonic performance snapshot generation counter.
+    pub perf_gen: u64,
+    /// Whether the shell currently owns input.
+    pub accept_input: bool,
+}
+
+/// Parameters for [`ShellUi::tick`].
+pub struct ShellTickArgs<'a> {
+    /// Host monitor client size in physical pixels.
+    pub screen_px: (u32, u32),
+    /// Host monitor DPI scaling factor.
+    pub dpi_scale: f32,
+    /// User overlay scaling multiplier.
+    pub overlay_scale: f32,
+    /// Elapsed session time in seconds.
+    pub time: f64,
+    /// Current controller state.
+    pub pad: StudioPad,
+    /// Layout Studio display/session metadata.
+    pub studio_info: &'a StudioInfo,
+    /// Current shell session view snapshot.
+    pub view: &'a ShellSessionView,
+    /// Current performance telemetry snapshot.
+    pub perf: &'a PerfSnapshot,
+    /// Whether to return GPU tessellated layers instead of software raster output.
+    pub gpu_mode: bool,
+    /// Native compositor window handle for clipboard operations.
+    pub hwnd: usize,
+    /// Whether the shell currently owns input.
+    pub accept_input: bool,
+}
+
+/// Parameters for [`ShellUi::finish_tick`].
+pub struct ShellFinishTickArgs<'a> {
+    /// Prepared frame state returned by [`ShellUi::prepare_tick`].
+    pub prepared: PreparedTick,
+    /// Elapsed session time in seconds.
+    pub time: f64,
+    /// Layout Studio display/session metadata.
+    pub studio_info: &'a StudioInfo,
+    /// Current shell session view snapshot.
+    pub view: &'a ShellSessionView,
+    /// Current performance telemetry snapshot.
+    pub perf: &'a PerfSnapshot,
+    /// Whether to return GPU tessellated layers instead of software raster output.
+    pub gpu_mode: bool,
+    /// Native compositor window handle for clipboard operations.
+    pub hwnd: usize,
+}
+
 impl ShellUi {
     /// Checks whether the Unified Zoom-Out Shell needs a frame update given lightweight
     /// input/display state and monotonic `(view_gen, perf_gen)` counters.
     ///
     /// Returns `None` on idle ticks when nothing changed since the last rendered frame,
     /// allowing the host to skip building and deep-cloning `StudioInfo` and `ShellSessionView`.
-    #[expect(clippy::too_many_arguments, reason = "shell frame tick preparation")]
-    pub fn prepare_tick(
-        &mut self,
-        screen_px: (u32, u32),
-        dpi_scale: f32,
-        overlay_scale: f32,
-        pad: StudioPad,
-        view_gen: u64,
-        perf_gen: u64,
-        accept_input: bool,
-    ) -> Option<PreparedTick> {
+    pub fn prepare_tick(&mut self, args: ShellPrepareTickArgs) -> Option<PreparedTick> {
         self.prepare_tick_inner(
-            screen_px,
-            dpi_scale,
-            overlay_scale,
-            pad,
-            Some((view_gen, perf_gen)),
-            accept_input,
+            args.screen_px,
+            args.dpi_scale,
+            args.overlay_scale,
+            args.pad,
+            Some((args.view_gen, args.perf_gen)),
+            args.accept_input,
         )
     }
 
@@ -250,41 +302,39 @@ impl ShellUi {
     /// Returns `(actions, gpu_layer_and_delta, stage_rect_px)`. On Windows (`gpu_mode == true`),
     /// returns the tessellated `(EguiLayer, TexturesDelta)` for zero-copy HDR/SDR D3D11 Layer 2;
     /// on Linux (`gpu_mode == false`), renders into `self.render.canvas` for `take_overlay_pixels()`.
-    #[expect(clippy::too_many_arguments, reason = "shell frame tick entry point")]
-    pub fn tick(
-        &mut self,
-        screen_px: (u32, u32),
-        dpi_scale: f32,
-        overlay_scale: f32,
-        time: f64,
-        pad: StudioPad,
-        studio_info: &StudioInfo,
-        view: &ShellSessionView,
-        perf: &PerfSnapshot,
-        gpu_mode: bool,
-        hwnd: usize,
-        accept_input: bool,
-    ) -> ShellTickOutput {
-        let Some(prepared) =
-            self.prepare_tick_inner(screen_px, dpi_scale, overlay_scale, pad, None, accept_input)
-        else {
+    pub fn tick(&mut self, args: ShellTickArgs<'_>) -> ShellTickOutput {
+        let Some(prepared) = self.prepare_tick_inner(
+            args.screen_px,
+            args.dpi_scale,
+            args.overlay_scale,
+            args.pad,
+            None,
+            args.accept_input,
+        ) else {
             return (Vec::new(), None, None);
         };
-        self.finish_tick(prepared, time, studio_info, view, perf, gpu_mode, hwnd)
+        self.finish_tick(ShellFinishTickArgs {
+            prepared,
+            time: args.time,
+            studio_info: args.studio_info,
+            view: args.view,
+            perf: args.perf,
+            gpu_mode: args.gpu_mode,
+            hwnd: args.hwnd,
+        })
     }
 
     /// Completes a frame previously gated by [`Self::prepare_tick`].
-    #[expect(clippy::too_many_arguments, reason = "shell frame tick completion")]
-    pub fn finish_tick(
-        &mut self,
-        prepared: PreparedTick,
-        time: f64,
-        studio_info: &StudioInfo,
-        view: &ShellSessionView,
-        perf: &PerfSnapshot,
-        gpu_mode: bool,
-        hwnd: usize,
-    ) -> ShellTickOutput {
+    pub fn finish_tick(&mut self, args: ShellFinishTickArgs<'_>) -> ShellTickOutput {
+        let ShellFinishTickArgs {
+            prepared,
+            time,
+            studio_info,
+            view,
+            perf,
+            gpu_mode,
+            hwnd,
+        } = args;
         let accept_input = prepared.flags & PREP_ACCEPT_INPUT != 0;
         let global_poll = prepared.flags & PREP_GLOBAL_POLL != 0;
         let alt_now = prepared.flags & PREP_ALT_NOW != 0;

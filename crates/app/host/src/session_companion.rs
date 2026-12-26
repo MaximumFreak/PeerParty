@@ -842,15 +842,17 @@ mod tests {
         let init_slots = host.compositor.as_ref().unwrap().slots().to_vec();
         host.shell.ui.open(
             ShellTab::Players,
-            init_slots,
-            StudioSync::Full,
-            false,
-            (1920, 1080),
-            1.0,
-            1.0,
-            None,
-            0,
-            true,
+            crate::shell_ui::ShellOpenArgs {
+                slots: init_slots,
+                sync: StudioSync::Full,
+                animations: false,
+                screen_px: (1920, 1080),
+                dpi_scale: 1.0,
+                overlay_scale: 1.0,
+                cursor_rel_px: None,
+                initial_pad: 0,
+                show_pointer: true,
+            },
         );
 
         // 1. Toggling Companion ON and moving P1 in the Players tab must NOT arm StudioAction::Save.

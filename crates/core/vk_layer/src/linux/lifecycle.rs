@@ -439,8 +439,7 @@ ffi_fn! {
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "device state init")]
-unsafe fn build_device_state(
+struct DeviceStateInit {
     dev: vk::VkDevice,
     key: usize,
     next_gdpa: vk::PfnVkGetDeviceProcAddr,
@@ -450,7 +449,20 @@ unsafe fn build_device_state(
     has_external_fence_fd: bool,
     capture_funcs: Option<crate::capture::CaptureFuncs>,
     capture_enabled: bool,
-) -> Arc<DeviceState> {
+}
+
+unsafe fn build_device_state(init: DeviceStateInit) -> Arc<DeviceState> {
+    let DeviceStateInit {
+        dev,
+        key,
+        next_gdpa,
+        mem_props,
+        local_mods,
+        has_drm_modifier,
+        has_external_fence_fd,
+        capture_funcs,
+        capture_enabled,
+    } = init;
     // SAFETY: `dev` is a live `VkDevice` and `next_gdpa` is its chained `vkGetDeviceProcAddr`.
     unsafe {
         Arc::new(DeviceState {
@@ -690,7 +702,7 @@ ffi_fn! {
                 } else {
                     None
                 };
-                let state = build_device_state(
+                let state = build_device_state(DeviceStateInit {
                     dev,
                     key,
                     next_gdpa,
@@ -700,7 +712,7 @@ ffi_fn! {
                     has_external_fence_fd,
                     capture_funcs,
                     capture_enabled,
-                );
+                });
                 devices().write().insert(key, state);
             }
             res

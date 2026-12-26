@@ -41,15 +41,15 @@ impl App {
         let ctx = self.ctx.clone();
         let backend = Arc::clone(&self.backend);
         std::thread::spawn(move || {
-            let diag = backend.analyze_run_logs(
-                &exe,
-                started_wall,
-                run_duration,
-                exit_code,
-                &stderr,
+            let diag = backend.analyze_run_logs(crate::backend::RunLogAnalysisRequest {
+                exe: &exe,
+                started: started_wall,
+                dur: run_duration,
+                code: exit_code,
+                stderr: &stderr,
                 official_servers,
                 user_closed,
-            );
+            });
             let _ = tx.send(diag);
             ctx.request_repaint();
         });

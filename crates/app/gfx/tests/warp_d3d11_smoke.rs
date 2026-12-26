@@ -545,19 +545,25 @@ fn warp_d3d11_egui_draw_rev_cache_hit_and_slot_eviction() {
         0
     );
     egui_gpu.draw_rev(
-        warp.dev.raw(),
-        warp.ctx.raw(),
-        0,
+        peerparty_gfx::gpu_egui::D3d11DrawContext {
+            dev: warp.dev.raw(),
+            ctx: warp.ctx.raw(),
+            ns: 0,
+        },
         &cache,
         &layer,
         1,
-        (w, h),
-        false,
-        1.0,
-        states.blend.raw(),
-        states.raster_scissor.raw(),
-        states.depth.raw(),
-        states.sampler.raw(),
+        peerparty_gfx::gpu_egui::D3d11DrawTarget {
+            target_size: (w, h),
+            hdr: false,
+            sdr_white: 1.0,
+        },
+        peerparty_gfx::gpu_egui::D3d11PipelineState {
+            blend: states.blend.raw(),
+            raster_scissor: states.raster_scissor.raw(),
+            depth: states.depth.raw(),
+            sampler: states.sampler.raw(),
+        },
     );
     let pass1 = warp.read_rgba8(&rt_tex, w, h);
     let inside1 = pass1[(48 * w + 48) as usize];
@@ -592,19 +598,25 @@ fn warp_d3d11_egui_draw_rev_cache_hit_and_slot_eviction() {
         0
     );
     egui_gpu.draw_rev(
-        warp.dev.raw(),
-        warp.ctx.raw(),
-        0,
+        peerparty_gfx::gpu_egui::D3d11DrawContext {
+            dev: warp.dev.raw(),
+            ctx: warp.ctx.raw(),
+            ns: 0,
+        },
         &cache,
         &layer,
         1,
-        (w, h),
-        false,
-        1.0,
-        states.blend.raw(),
-        states.raster_scissor.raw(),
-        states.depth.raw(),
-        states.sampler.raw(),
+        peerparty_gfx::gpu_egui::D3d11DrawTarget {
+            target_size: (w, h),
+            hdr: false,
+            sdr_white: 1.0,
+        },
+        peerparty_gfx::gpu_egui::D3d11PipelineState {
+            blend: states.blend.raw(),
+            raster_scissor: states.raster_scissor.raw(),
+            depth: states.depth.raw(),
+            sampler: states.sampler.raw(),
+        },
     );
     let pass2 = warp.read_rgba8(&rt_tex, w, h);
     assert_eq!(
@@ -631,19 +643,25 @@ fn warp_d3d11_egui_draw_rev_cache_hit_and_slot_eviction() {
         0
     );
     egui_gpu.draw_rev(
-        warp.dev.raw(),
-        warp.ctx.raw(),
-        0,
+        peerparty_gfx::gpu_egui::D3d11DrawContext {
+            dev: warp.dev.raw(),
+            ctx: warp.ctx.raw(),
+            ns: 0,
+        },
         &cache,
         &layer,
         2,
-        (w, h),
-        false,
-        1.0,
-        states.blend.raw(),
-        states.raster_scissor.raw(),
-        states.depth.raw(),
-        states.sampler.raw(),
+        peerparty_gfx::gpu_egui::D3d11DrawTarget {
+            target_size: (w, h),
+            hdr: false,
+            sdr_white: 1.0,
+        },
+        peerparty_gfx::gpu_egui::D3d11PipelineState {
+            blend: states.blend.raw(),
+            raster_scissor: states.raster_scissor.raw(),
+            depth: states.depth.raw(),
+            sampler: states.sampler.raw(),
+        },
     );
     let pass3 = warp.read_rgba8(&rt_tex, w, h);
     assert_eq!(
@@ -697,34 +715,46 @@ fn warp_d3d11_egui_scissor_clip_and_multi_namespace_overlay() {
         0
     );
     egui_gpu.draw_rev(
-        warp.dev.raw(),
-        warp.ctx.raw(),
-        0,
+        peerparty_gfx::gpu_egui::D3d11DrawContext {
+            dev: warp.dev.raw(),
+            ctx: warp.ctx.raw(),
+            ns: 0,
+        },
         &underlay_cache,
         &underlay,
         1,
-        (w, h),
-        false,
-        1.0,
-        states.blend.raw(),
-        states.raster_scissor.raw(),
-        states.depth.raw(),
-        states.sampler.raw(),
+        peerparty_gfx::gpu_egui::D3d11DrawTarget {
+            target_size: (w, h),
+            hdr: false,
+            sdr_white: 1.0,
+        },
+        peerparty_gfx::gpu_egui::D3d11PipelineState {
+            blend: states.blend.raw(),
+            raster_scissor: states.raster_scissor.raw(),
+            depth: states.depth.raw(),
+            sampler: states.sampler.raw(),
+        },
     );
     egui_gpu.draw_rev(
-        warp.dev.raw(),
-        warp.ctx.raw(),
-        1,
+        peerparty_gfx::gpu_egui::D3d11DrawContext {
+            dev: warp.dev.raw(),
+            ctx: warp.ctx.raw(),
+            ns: 1,
+        },
         &overlay_cache,
         &overlay,
         1,
-        (w, h),
-        false,
-        1.0,
-        states.blend.raw(),
-        states.raster_scissor.raw(),
-        states.depth.raw(),
-        states.sampler.raw(),
+        peerparty_gfx::gpu_egui::D3d11DrawTarget {
+            target_size: (w, h),
+            hdr: false,
+            sdr_white: 1.0,
+        },
+        peerparty_gfx::gpu_egui::D3d11PipelineState {
+            blend: states.blend.raw(),
+            raster_scissor: states.raster_scissor.raw(),
+            depth: states.depth.raw(),
+            sampler: states.sampler.raw(),
+        },
     );
 
     let pixels = warp.read_rgba8(&rt_tex, w, h);

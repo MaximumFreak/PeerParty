@@ -71,20 +71,34 @@ unsafe fn collapse_single_bo_fds(fds: &[c_int], plane_count: usize) -> Option<Ra
     Some(fds[0])
 }
 
-#[expect(clippy::too_many_arguments, reason = "EGL slot export helper")]
-unsafe fn create_egl_slot(
-    gl: &GlFuncs,
+struct EglSlotExportCtx<'a> {
+    gl: &'a GlFuncs,
     egl_dpy: *mut c_void,
     egl_ctx: *mut c_void,
     gl_width: i32,
     gl_height: i32,
-    img_attribs: &[c_int; 3],
+    img_attribs: &'a [c_int; 3],
     create_image: PfnEglCreateImageKHR,
     destroy_image: PfnEglDestroyImageKHR,
     export_query: PfnEglExportDMABUFImageQueryMESA,
     export_image: PfnEglExportDMABUFImageMESA,
     host_supports_modifiers: bool,
-) -> Option<EglSlotExport> {
+}
+
+unsafe fn create_egl_slot(ctx: &EglSlotExportCtx<'_>) -> Option<EglSlotExport> {
+    let &EglSlotExportCtx {
+        gl,
+        egl_dpy,
+        egl_ctx,
+        gl_width,
+        gl_height,
+        img_attribs,
+        create_image,
+        destroy_image,
+        export_query,
+        export_image,
+        host_supports_modifiers,
+    } = ctx;
     let mut tex = 0u32;
     let mut fbo = 0u32;
     // SAFETY: Caller guarantees a current EGL/GL context and valid dimensions.
@@ -303,23 +317,22 @@ pub(super) unsafe fn create_egl_capture(
     let mut failed = false;
 
     let img_attribs = [EGL_IMAGE_PRESERVED_KHR, EGL_TRUE as c_int, EGL_NONE];
+    let egl_slot_ctx = EglSlotExportCtx {
+        gl,
+        egl_dpy,
+        egl_ctx,
+        gl_width,
+        gl_height,
+        img_attribs: &img_attribs,
+        create_image,
+        destroy_image,
+        export_query,
+        export_image,
+        host_supports_modifiers,
+    };
     for _ in 0..SLOTS {
         // SAFETY: Caller guarantees active EGL/GL context and valid display/context pointers.
-        let Some(exported) = (unsafe {
-            create_egl_slot(
-                gl,
-                egl_dpy,
-                egl_ctx,
-                gl_width,
-                gl_height,
-                &img_attribs,
-                create_image,
-                destroy_image,
-                export_query,
-                export_image,
-                host_supports_modifiers,
-            )
-        }) else {
+        let Some(exported) = (unsafe { create_egl_slot(&egl_slot_ctx) }) else {
             failed = true;
             break;
         };
@@ -416,10 +429,10 @@ type VkMemSlotBuild = (
     [DmabufPlane; MAX_PLANES],
 );
 
-#[expect(clippy::too_many_arguments, reason = "VK mem slot builder")]
-unsafe fn build_vk_mem_slots(
-    gl: &GlFuncs,
-    alloc: &GlxVkAllocator,
+#[derive(Clone, Copy)]
+struct VkMemSlotBuildCtx<'a> {
+    gl: &'a GlFuncs,
+    alloc: &'a GlxVkAllocator,
     create_mem_objs: PfnGlCreateMemoryObjectsExt,
     delete_mem_objs: PfnGlDeleteMemoryObjectsExt,
     mem_obj_param: PfnGlMemoryObjectParameterivExt,
@@ -428,8 +441,23 @@ unsafe fn build_vk_mem_slots(
     width: u32,
     height: u32,
     want_sync_relay: bool,
-    negotiated_modifiers: &[(u64, u32)],
-) -> Option<VkMemSlotBuild> {
+    negotiated_modifiers: &'a [(u64, u32)],
+}
+
+unsafe fn build_vk_mem_slots(ctx: &VkMemSlotBuildCtx<'_>) -> Option<VkMemSlotBuild> {
+    let &VkMemSlotBuildCtx {
+        gl,
+        alloc,
+        create_mem_objs,
+        delete_mem_objs,
+        mem_obj_param,
+        import_mem_fd,
+        tex_storage_mem,
+        width,
+        height,
+        want_sync_relay,
+        negotiated_modifiers,
+    } = ctx;
     let gl_width = i32::try_from(width).ok()?;
     let gl_height = i32::try_from(height).ok()?;
     let mut slots = Vec::with_capacity(SLOTS);
@@ -698,58 +726,32 @@ pub(super) unsafe fn create_vk_mem_capture(
 
     // Try negotiated DRM format modifiers (`GL_OPTIMAL_TILING_EXT`) first when both host
     // and headless Vulkan device support them, falling back cleanly to linear.
+    let linear_ctx = VkMemSlotBuildCtx {
+        gl,
+        alloc,
+        create_mem_objs,
+        delete_mem_objs,
+        mem_obj_param,
+        import_mem_fd,
+        tex_storage_mem,
+        width,
+        height,
+        want_sync_relay,
+        negotiated_modifiers: &[],
+    };
     let built = if !negotiated.is_empty() {
+        let mod_ctx = VkMemSlotBuildCtx {
+            negotiated_modifiers: &negotiated,
+            ..linear_ctx
+        };
         // SAFETY: Active GL context and live Vulkan allocator.
-        unsafe {
-            build_vk_mem_slots(
-                gl,
-                alloc,
-                create_mem_objs,
-                delete_mem_objs,
-                mem_obj_param,
-                import_mem_fd,
-                tex_storage_mem,
-                width,
-                height,
-                want_sync_relay,
-                &negotiated,
-            )
-        }
-        .or_else(|| {
+        unsafe { build_vk_mem_slots(&mod_ctx) }.or_else(|| {
             // SAFETY: Linear fallback with active GL context and live Vulkan allocator.
-            unsafe {
-                build_vk_mem_slots(
-                    gl,
-                    alloc,
-                    create_mem_objs,
-                    delete_mem_objs,
-                    mem_obj_param,
-                    import_mem_fd,
-                    tex_storage_mem,
-                    width,
-                    height,
-                    want_sync_relay,
-                    &[],
-                )
-            }
+            unsafe { build_vk_mem_slots(&linear_ctx) }
         })
     } else {
         // SAFETY: Active GL context and live Vulkan allocator.
-        unsafe {
-            build_vk_mem_slots(
-                gl,
-                alloc,
-                create_mem_objs,
-                delete_mem_objs,
-                mem_obj_param,
-                import_mem_fd,
-                tex_storage_mem,
-                width,
-                height,
-                want_sync_relay,
-                &[],
-            )
-        }
+        unsafe { build_vk_mem_slots(&linear_ctx) }
     };
 
     // SAFETY: Restoring prior GL bindings.

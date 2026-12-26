@@ -707,15 +707,17 @@ fn open_shell_on_retargets_layout_monitor_when_already_open() {
     host.shell.monitor = Some(0);
     host.shell.ui.open(
         shell_ui::ShellTab::Players,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        None,
-        0,
-        true,
+        shell_ui::ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     host.shell.ui.studio.active_monitor = 0;
     host.shell.ui.studio.selected = 0;
@@ -799,15 +801,17 @@ fn apply_monitor_remap_tracks_surviving_monitor_and_closes_vanished_shell() {
     host.set_monitor_overlay_owner(2, Some(OverlayOwner::Shell));
     host.shell.ui.open(
         shell_ui::ShellTab::Layout,
-        slots.clone(),
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        None,
-        2,
-        true,
+        shell_ui::ShellOpenArgs {
+            slots: slots.clone(),
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 2,
+            show_pointer: true,
+        },
     );
     host.shell.ui.studio.active_monitor = 2;
 
@@ -908,15 +912,17 @@ fn toggle_companion_off_resets_active_monitor_to_shell_host_on_multi_monitor() {
     let init_slots = host.compositor.as_ref().unwrap().slots().to_vec();
     host.shell.ui.open(
         shell_ui::ShellTab::Layout,
-        init_slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        None,
-        0,
-        true,
+        shell_ui::ShellOpenArgs {
+            slots: init_slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
 
     session_companion::apply_shell_action(&mut host, shell_ui::ShellAction::ToggleCompanion(true));
