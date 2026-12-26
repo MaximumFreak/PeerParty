@@ -214,3 +214,53 @@ fn ensure_queue_family_preserves_existing_state_on_alloc_failure() {
         assert_eq!(slot.cmd, (0x1000 + i) as vk::VkCommandBuffer);
     }
 }
+
+#[test]
+fn poll_retry_eintr_retries_transient_interrupts() {
+    let mut calls = 0;
+    let signaled = poll_retry_eintr(|| {
+        calls += 1;
+        if calls <= 2 {
+            (-1, libc::EINTR)
+        } else {
+            (0, 0)
+        }
+    });
+    assert!(!signaled);
+    assert_eq!(calls, 3);
+
+    let mut err_calls = 0;
+    let failed = poll_retry_eintr(|| {
+        err_calls += 1;
+        (-1, libc::EBADF)
+    });
+    assert!(failed);
+    assert_eq!(err_calls, 1);
+
+    let mut ready_calls = 0;
+    let ready = poll_retry_eintr(|| {
+        ready_calls += 1;
+        if ready_calls == 1 {
+            (-1, libc::EINTR)
+        } else {
+            (1, 0)
+        }
+    });
+    assert!(ready);
+    assert_eq!(ready_calls, 2);
+}
+
+#[test]
+fn poll_sync_fd_signaled_tracks_pipe_readiness() {
+    let mut fds = [-1 as c_int; 2];
+    // SAFETY: `fds` is a valid two-element buffer for `pipe`.
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    let r = fds[0];
+    let w = fds[1];
+    assert!(!poll_sync_fd_signaled(r));
+    let byte = 1u8;
+    // SAFETY: `w` is an open pipe write end and `byte` is valid for 1 byte.
+    assert_eq!(unsafe { libc::write(w, (&byte as *const u8).cast(), 1) }, 1);
+    assert!(poll_sync_fd_signaled(r));
+    close_fds(&[r, w]);
+}

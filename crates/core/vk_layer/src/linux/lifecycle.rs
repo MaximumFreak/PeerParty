@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use peerparty_vk_proto::dmabuf::{DRM_FORMAT_MOD_INVALID, MAX_PLANES, RAW_VK_FORMATS};
 
-use crate::capture::LocalModifierSupport;
+use crate::capture::{CaptureFuncs, LocalModifierSupport};
 use crate::ffi::{bounded_cstr, ffi_fn};
 use crate::pace::FramePacer;
 use crate::sync::Mutex;
@@ -17,7 +17,7 @@ use crate::{is_layer_enabled, vk};
 
 use super::{
     DeviceInner, DeviceState, InstanceData, SwapchainEntry, clear_fast_queues_for_device, devices,
-    dispatch_key, instances, load_capture_funcs, load_device_proc, load_instance_proc,
+    dispatch_key, instances, load_device_proc, load_instance_proc,
 };
 
 const EXT_EXTERNAL_MEMORY: &CStr = c"VK_KHR_external_memory";
@@ -692,7 +692,7 @@ ffi_fn! {
                 let dev = *p_device;
                 let key = dispatch_key(dev);
                 let capture_funcs = if has_dmabuf_export {
-                    load_capture_funcs(next_gdpa, dev)
+                    CaptureFuncs::load(next_gdpa, dev)
                 } else {
                     None
                 };

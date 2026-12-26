@@ -334,6 +334,49 @@ fn sort_controls_prioritizes_wanip_descending_and_is_stable() {
     );
 }
 
+#[test]
+fn complete_handles_chunked_extensions_and_trailers() {
+    let hdr = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+
+    // Basic chunked body complete vs truncated.
+    let mut full = hdr.to_vec();
+    full.extend_from_slice(b"5\r\nhello\r\n0\r\n\r\n");
+    assert!(complete(&full));
+    assert!(!complete(&full[..full.len() - 1]));
+
+    // Empty chunked body (no preceding CRLF before 0).
+    let mut empty = hdr.to_vec();
+    empty.extend_from_slice(b"0\r\n\r\n");
+    assert!(complete(&empty));
+
+    // Chunk extensions on both data chunk and terminator.
+    let mut ext = hdr.to_vec();
+    ext.extend_from_slice(b"5;ext=1\r\nhello\r\n0;done=true\r\n\r\n");
+    assert!(complete(&ext));
+
+    // Trailer headers after zero-length chunk.
+    let mut trailers = hdr.to_vec();
+    trailers.extend_from_slice(b"5\r\nhello\r\n0\r\nX-Trailer: ok\r\n\r\n");
+    assert!(complete(&trailers));
+    let mut partial_trailers = hdr.to_vec();
+    partial_trailers.extend_from_slice(b"5\r\nhello\r\n0\r\nX-Trailer: ok\r\n");
+    assert!(!complete(&partial_trailers));
+
+    // Terminator bytes embedded inside a declared chunk payload must not end early.
+    let mut embedded = hdr.to_vec();
+    embedded.extend_from_slice(b"10\r\nabc\r\n0\r\n\r\n");
+    assert!(!complete(&embedded));
+    embedded.extend_from_slice(b"xyz123\r\n0\r\n\r\n");
+    assert!(complete(&embedded));
+
+    // Content-Length near usize::MAX must never wrap to complete.
+    let huge = format!(
+        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\nabc",
+        usize::MAX
+    );
+    assert!(!complete(huge.as_bytes()));
+}
+
 /// The real router: `cargo test -p peerparty_core portmap -- --ignored --nocapture`.
 /// Maps a UDP port, renews and deletes it; prints which way worked, no addresses.
 #[test]

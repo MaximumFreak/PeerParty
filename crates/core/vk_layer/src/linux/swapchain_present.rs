@@ -300,8 +300,11 @@ unsafe fn submit_refused_present_sync(
         unsafe { (funcs.queue_submit)(queue, 1, &submit, fence) == vk::VK_SUCCESS }
     } else {
         // SAFETY: Caller holds the queue lock and guarantees `fence` is valid.
-        unsafe {
-            let _ = (funcs.queue_submit)(queue, 0, ptr::null(), fence);
+        let res = unsafe { (funcs.queue_submit)(queue, 0, ptr::null(), fence) };
+        if res != vk::VK_SUCCESS {
+            eprintln!(
+                "peerparty_vk_layer: empty vkQueueSubmit for refused present fence failed (VkResult={res})"
+            );
         }
         false
     }
