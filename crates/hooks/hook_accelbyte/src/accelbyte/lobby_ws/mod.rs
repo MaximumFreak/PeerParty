@@ -20,9 +20,7 @@ use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::encoding::{base64, random_text, uuid};
 use crate::util::json::Json;
 use crate::util::time::now_iso;
-use crate::util::ws::{
-    OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
-};
+use crate::util::ws::{OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, frame, parse_frame};
 
 use super::auth::{active_namespace, peer_user_id};
 use super::{CHAT_SOCK, GAME_SESSION_NS, MM_NS, NOTIF_SOCK, PARTY_NS, SIG_SOCK};
@@ -722,30 +720,11 @@ fn handle_lan_packet(peer: PeerId, sock: &str, data: &[u8]) {
     }
 }
 
-fn handshake_response(req: &Request) -> Option<String> {
-    let key = req.header("sec-websocket-key")?;
-    let accept = accept_key(key);
-    let proto_hdr = req
-        .header("sec-websocket-protocol")
-        .and_then(|v| v.split(',').next())
-        .map(str::trim)
-        .filter(|p| !p.is_empty() && !p.contains(['\r', '\n']))
-        .map(|p| format!("Sec-WebSocket-Protocol: {p}\r\n"))
-        .unwrap_or_default();
-    Some(format!(
-        "HTTP/1.1 101 Switching Protocols\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Accept: {accept}\r\n\
-         {proto_hdr}\r\n"
-    ))
-}
-
 /// Serves an upgraded WebSocket stream on `/lobby/` or `/lobby`.
 pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>) {
     ensure_pump();
 
-    let Some(handshake) = handshake_response(req) else {
+    let Some(handshake) = crate::util::ws::handshake_response(req, true) else {
         return;
     };
     if tls.write_all(handshake.as_bytes()).is_err() || tls.flush().is_err() {

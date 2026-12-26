@@ -327,7 +327,6 @@ static class Program
             ChatPump(() => ann.Private.Contains("bob:hi ann"), "ann gets bob's private message");
             chatA.AddFriends(new[] { "bob" });
             ChatPump(() => ann.FriendStatus == ChatUserStatus.Online, "ann sees bob online");
-            Check(true, "Photon Chat: channel, private message and friend status over peerparty");
             foreach (var x in chats) x.Disconnect();
 #else
             Console.WriteLine("no PhotonChat.dll: Chat left out");

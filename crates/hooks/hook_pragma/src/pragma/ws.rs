@@ -64,17 +64,11 @@ pub fn extract_ws_token(req: &Request) -> Option<String> {
     {
         return Some(rest.trim().to_string());
     }
-    if let Some((_, query)) = req.path.split_once('?') {
-        for pair in query.split('&') {
-            if let Some((k, v)) = pair.split_once('=')
-                && k.eq_ignore_ascii_case("token")
-                && !v.trim().is_empty()
-            {
-                return Some(v.trim().to_string());
-            }
-        }
-    }
-    None
+    let (_, query) = crate::util::http::split_path_query(&req.path);
+    crate::util::http::query_one_ignore_case(&query, "token")
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string)
 }
 
 /// Broadcasts a Pragma JSON-RPC notification to all connected local WebSocket clients.

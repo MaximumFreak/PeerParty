@@ -64,15 +64,7 @@ pub fn account_id_of(peer: PeerId) -> String {
 
 /// Recovers a PeerParty [`PeerId`] from a 32-character hex Hydra account ID.
 pub fn peer_from_account_id(id: &str) -> Option<PeerId> {
-    let hex_only: String = id.trim().chars().filter(|c| *c != '-').collect();
-    if hex_only.len() != 32 || !hex_only.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut bytes = [0u8; 16];
-    for (i, slot) in bytes.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&hex_only[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(PeerId(bytes))
+    crate::util::encoding::peer_from_hex(id)
 }
 
 /// Derives a deterministic Hydra `public_id` (e.g. `pp-a1b2c3d4`) from a [`PeerId`].

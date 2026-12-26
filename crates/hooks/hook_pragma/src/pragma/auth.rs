@@ -210,28 +210,11 @@ pub fn local_identity() -> (PeerId, String, String, String) {
 fn percent_decode_path(raw: &str) -> String {
     let mut current = raw.to_string();
     for _ in 0..3 {
-        let bytes = current.as_bytes();
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        let mut changed = false;
-        while i < bytes.len() {
-            if bytes[i] == b'%'
-                && i + 2 < bytes.len()
-                && let Ok(s) = std::str::from_utf8(&bytes[i + 1..i + 3])
-                && let Ok(v) = u8::from_str_radix(s, 16)
-            {
-                out.push(v);
-                i += 3;
-                changed = true;
-                continue;
-            }
-            out.push(bytes[i]);
-            i += 1;
-        }
-        current = String::from_utf8_lossy(&out).into_owned();
-        if !changed {
+        let decoded = crate::util::http::percent_decode(&current);
+        if decoded == current {
             break;
         }
+        current = decoded;
     }
     current
 }

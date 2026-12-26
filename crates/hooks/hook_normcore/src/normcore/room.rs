@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Attr, Lobby, PeerId, Permission, Query, Value};
@@ -42,10 +42,7 @@ pub const CANONICAL_REGIONS: &[(&str, &str)] = &[
 
 /// Current Unix epoch timestamp in seconds.
 pub fn unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    crate::util::time::unix_now().max(0) as u64
 }
 
 /// Deterministic positive client ID derived from a PeerParty `PeerId`.

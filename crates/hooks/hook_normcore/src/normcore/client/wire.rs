@@ -11,6 +11,20 @@ pub(super) const MSG_SYNC_DONE: u8 = 5;
 
 pub(super) const MAX_MSG_BYTES: usize = 2 * 1024 * 1024;
 
+fn encode_frame(msg_type: u8, fixed: &[u8], room_name: &str, payload: &[u8]) -> Vec<u8> {
+    let rb = room_name.as_bytes();
+    let rlen = rb.len().min(u16::MAX as usize) as u16;
+    let mut out = Vec::with_capacity(5 + fixed.len() + usize::from(rlen) + payload.len());
+    out.push(WIRE_MAGIC);
+    out.push(WIRE_VERSION);
+    out.push(msg_type);
+    out.extend_from_slice(fixed);
+    out.extend_from_slice(&rlen.to_le_bytes());
+    out.extend_from_slice(&rb[..usize::from(rlen)]);
+    out.extend_from_slice(payload);
+    out
+}
+
 pub(super) fn encode_data_msg(
     msg_type: u8,
     sender_cid: i32,
@@ -18,58 +32,26 @@ pub(super) fn encode_data_msg(
     room_name: &str,
     payload: &[u8],
 ) -> Vec<u8> {
-    let rb = room_name.as_bytes();
-    let rlen = rb.len().min(u16::MAX as usize) as u16;
-    let mut out = Vec::with_capacity(10 + usize::from(rlen) + payload.len());
-    out.push(WIRE_MAGIC);
-    out.push(WIRE_VERSION);
-    out.push(msg_type);
-    out.extend_from_slice(&sender_cid.to_le_bytes());
-    out.push(u8::from(reliable));
-    out.extend_from_slice(&rlen.to_le_bytes());
-    out.extend_from_slice(&rb[..usize::from(rlen)]);
-    out.extend_from_slice(payload);
-    out
+    let cid = sender_cid.to_le_bytes();
+    let fixed = [cid[0], cid[1], cid[2], cid[3], u8::from(reliable)];
+    encode_frame(msg_type, &fixed, room_name, payload)
 }
 
 pub(super) fn encode_sync_req(requester_cid: i32, room_name: &str) -> Vec<u8> {
-    let rb = room_name.as_bytes();
-    let rlen = rb.len().min(u16::MAX as usize) as u16;
-    let mut out = Vec::with_capacity(9 + usize::from(rlen));
-    out.push(WIRE_MAGIC);
-    out.push(WIRE_VERSION);
-    out.push(MSG_SYNC_REQ);
-    out.extend_from_slice(&requester_cid.to_le_bytes());
-    out.extend_from_slice(&rlen.to_le_bytes());
-    out.extend_from_slice(&rb[..usize::from(rlen)]);
-    out
+    encode_frame(MSG_SYNC_REQ, &requester_cid.to_le_bytes(), room_name, &[])
 }
 
 pub(super) fn encode_sync_history(orig_cid: i32, room_name: &str, payload: &[u8]) -> Vec<u8> {
-    let rb = room_name.as_bytes();
-    let rlen = rb.len().min(u16::MAX as usize) as u16;
-    let mut out = Vec::with_capacity(9 + usize::from(rlen) + payload.len());
-    out.push(WIRE_MAGIC);
-    out.push(WIRE_VERSION);
-    out.push(MSG_SYNC_HISTORY);
-    out.extend_from_slice(&orig_cid.to_le_bytes());
-    out.extend_from_slice(&rlen.to_le_bytes());
-    out.extend_from_slice(&rb[..usize::from(rlen)]);
-    out.extend_from_slice(payload);
-    out
+    encode_frame(
+        MSG_SYNC_HISTORY,
+        &orig_cid.to_le_bytes(),
+        room_name,
+        payload,
+    )
 }
 
 pub(super) fn encode_sync_done(room_time_ms: u64, room_name: &str) -> Vec<u8> {
-    let rb = room_name.as_bytes();
-    let rlen = rb.len().min(u16::MAX as usize) as u16;
-    let mut out = Vec::with_capacity(13 + usize::from(rlen));
-    out.push(WIRE_MAGIC);
-    out.push(WIRE_VERSION);
-    out.push(MSG_SYNC_DONE);
-    out.extend_from_slice(&room_time_ms.to_le_bytes());
-    out.extend_from_slice(&rlen.to_le_bytes());
-    out.extend_from_slice(&rb[..usize::from(rlen)]);
-    out
+    encode_frame(MSG_SYNC_DONE, &room_time_ms.to_le_bytes(), room_name, &[])
 }
 
 pub(super) enum WireKind<'a> {
