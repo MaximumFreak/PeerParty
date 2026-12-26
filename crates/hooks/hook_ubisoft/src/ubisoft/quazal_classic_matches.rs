@@ -51,6 +51,9 @@ struct Mine {
     urls: Vec<String>,
     /// Oldest first.
     matches: Vec<Match>,
+    /// The one the game gave up last. It is no longer found, but the game may still split its
+    /// next one from it: it does with its party on the way to a match it was invited to.
+    abandoned: Option<Match>,
 }
 
 impl Mine {
@@ -64,6 +67,7 @@ static MINE: Mutex<Mine> = Mutex::new(
     Mine {
         urls: Vec::new(),
         matches: Vec::new(),
+        abandoned: None,
     },
 );
 
@@ -244,17 +248,26 @@ fn change(id: u32, f: impl FnOnce(&mut Match)) {
     }
 }
 
-fn close(id: u32) {
-    let gone = {
+fn close(id: u32) -> Option<Match> {
+    let closed = {
         let mut mine = MINE.lock();
-        let before = mine.matches.len();
-        mine.matches.retain(|m| m.id != id);
-        mine.matches.len() < before
+        let at = mine.matches.iter().position(|m| m.id == id)?;
+        mine.matches.remove(at)
     };
-    if gone {
-        crate::log!("ubisoft: match {id} closed");
-        publish();
+    crate::log!("ubisoft: match {id} closed");
+    publish();
+    Some(closed)
+}
+
+fn abandon(id: u32) {
+    if let Some(m) = close(id) {
+        MINE.lock().abandoned = Some(m);
     }
+}
+
+/// The abandoned match, once, if it is this one.
+fn take_abandoned(id: u32) -> Option<Match> {
+    MINE.lock().abandoned.take_if(|m| m.id == id)
 }
 
 /// The player signs in anew: the matches of the last time are over.
@@ -316,7 +329,9 @@ fn search(r: &mut DdlReader<'_>) -> Option<Vec<Match>> {
     Some(found)
 }
 
-/// The matches some of the players asked for are in, each followed by those of them it has.
+/// The matches some of the players asked for are in, each followed by those of them it has. A
+/// host in a match has its party beside it, and both are given: the game tells them apart, and
+/// a party is locked while its match is on.
 fn write_with_players(w: &mut DdlWriter, all: &[Match], wanted: &[u32]) {
     let found: Vec<(&Match, Vec<u32>)> = all
         .iter()
@@ -428,12 +443,25 @@ fn about_one(method: u32, r: &mut DdlReader<'_>) -> Option<Vec<u8>> {
                 }
             });
         }
-        // DeleteSession, LeaveSession, AbandonSession: without its host a match is over.
-        3 | 5 | 23 => close(id),
+        // DeleteSession, LeaveSession: without its host a match is over.
+        3 | 5 => {
+            close(id);
+        }
+        // AbandonSession.
+        23 => abandon(id),
         // MigrateSession: this player hosts it from now on, under a new number.
         4 => {
             let old = by_id(id)?;
             close(id);
+            let new = open(kind, old.properties);
+            publish();
+            w.write_u32(kind);
+            w.write_u32(new);
+        }
+        // SplitSession: this player goes on alone, in a match like that one, which stays the
+        // others'. A game asks for it right after it abandoned its own.
+        28 => {
+            let old = by_id(id).or_else(|| take_abandoned(id))?;
             let new = open(kind, old.properties);
             publish();
             w.write_u32(kind);

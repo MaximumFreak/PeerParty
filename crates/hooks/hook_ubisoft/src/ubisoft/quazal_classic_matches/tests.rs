@@ -46,6 +46,16 @@ fn a_match_is_opened_changed_and_closed() {
 
     let moved = ask(PROTO_MATCHES, 4, &[7, id]).expect("a new key")[1];
     assert!(by_id(id).is_none() && by_id(moved).is_some());
+
+    // Given up, then split: a game does both to its party before it joins a match.
+    assert_eq!(ask(PROTO_MATCHES, 23, &[7, moved]), Some(vec![]));
+    assert!(by_id(moved).is_none(), "not found meanwhile");
+    assert_eq!(ask(PROTO_MATCHES, 28, &[7, id]), None, "another one");
+    let old = moved;
+    let moved = ask(PROTO_MATCHES, 28, &[7, old]).expect("a new key")[1];
+    let kept = by_id(moved).expect("the match");
+    assert_eq!(kept.properties, BTreeMap::from([(100, 5), (101, 9)]));
+    assert_eq!(ask(PROTO_MATCHES, 28, &[7, old]), None, "once");
     assert_eq!(ask(PROTO_MATCHES, 3, &[7, moved]), Some(vec![]));
     assert_eq!(ask(PROTO_MATCHES, 22, &[7, moved]), None, "gone");
     assert_eq!(ask(PROTO_MATCHES, 1, &[7]), None, "cut short");
