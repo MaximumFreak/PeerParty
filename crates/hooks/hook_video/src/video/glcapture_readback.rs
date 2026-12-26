@@ -147,7 +147,15 @@ fn optional_sync_fns() -> (
 }
 
 fn swizzle_rgba_to_bgra(buf: &mut [u8]) {
-    for px in buf.as_chunks_mut::<4>().0 {
+    let (chunks, rem) = buf.as_chunks_mut::<8>();
+    for pair in chunks {
+        let v = u64::from_le_bytes(*pair);
+        let swapped = (v & 0xFF00_FF00_FF00_FF00)
+            | ((v & 0x00FF_0000_00FF_0000) >> 16)
+            | ((v & 0x0000_00FF_0000_00FF) << 16);
+        *pair = swapped.to_le_bytes();
+    }
+    for px in rem.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
 }
@@ -607,6 +615,114 @@ impl Drop for GlReadback {
                     (pbo.delete_buffers)(1, &b.0);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::swizzle_rgba_to_bgra;
+
+    fn naive_swizzle(buf: &mut [u8]) {
+        for px in buf.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
+        }
+    }
+
+    #[test]
+    fn swizzle_empty() {
+        let mut buf: [u8; 0] = [];
+        swizzle_rgba_to_bgra(&mut buf);
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn swizzle_single_pixel() {
+        let mut buf = [0x11, 0x22, 0x33, 0x44];
+        swizzle_rgba_to_bgra(&mut buf);
+        assert_eq!(buf, [0x33, 0x22, 0x11, 0x44]);
+    }
+
+    #[test]
+    fn swizzle_odd_pixel_count() {
+        let mut buf = [
+            0x01, 0x02, 0x03, 0x04, // pixel 0
+            0x11, 0x12, 0x13, 0x14, // pixel 1
+            0x21, 0x22, 0x23, 0x24, // pixel 2
+        ];
+        swizzle_rgba_to_bgra(&mut buf);
+        assert_eq!(
+            buf,
+            [
+                0x03, 0x02, 0x01, 0x04, //
+                0x13, 0x12, 0x11, 0x14, //
+                0x23, 0x22, 0x21, 0x24, //
+            ]
+        );
+    }
+
+    #[test]
+    fn swizzle_even_pixel_count() {
+        let mut buf = [
+            0x00, 0x55, 0xFF, 0xAA, // pixel 0
+            0x10, 0x20, 0x30, 0x40, // pixel 1
+            0xA1, 0xB2, 0xC3, 0xD4, // pixel 2
+            0xFE, 0xDC, 0xBA, 0x98, // pixel 3
+        ];
+        swizzle_rgba_to_bgra(&mut buf);
+        assert_eq!(
+            buf,
+            [
+                0xFF, 0x55, 0x00, 0xAA, //
+                0x30, 0x20, 0x10, 0x40, //
+                0xC3, 0xB2, 0xA1, 0xD4, //
+                0xBA, 0xDC, 0xFE, 0x98, //
+            ]
+        );
+    }
+
+    #[test]
+    fn swizzle_trailing_partial_bytes_untouched() {
+        let mut one = [0xAA];
+        swizzle_rgba_to_bgra(&mut one);
+        assert_eq!(one, [0xAA]);
+
+        let mut three = [0xAA, 0xBB, 0xCC];
+        swizzle_rgba_to_bgra(&mut three);
+        assert_eq!(three, [0xAA, 0xBB, 0xCC]);
+
+        let mut five = [0x01, 0x02, 0x03, 0x04, 0xEE];
+        swizzle_rgba_to_bgra(&mut five);
+        assert_eq!(five, [0x03, 0x02, 0x01, 0x04, 0xEE]);
+
+        let mut eleven = [
+            0x01, 0x02, 0x03, 0x04, // pixel 0
+            0x11, 0x12, 0x13, 0x14, // pixel 1
+            0xDE, 0xAD, 0xBE, // trailing 3 bytes
+        ];
+        swizzle_rgba_to_bgra(&mut eleven);
+        assert_eq!(
+            eleven,
+            [
+                0x03, 0x02, 0x01, 0x04, //
+                0x13, 0x12, 0x11, 0x14, //
+                0xDE, 0xAD, 0xBE, //
+            ]
+        );
+    }
+
+    #[test]
+    fn swizzle_matches_naive_across_pattern_and_lengths() {
+        let mut base: Vec<u8> = (0u8..=u8::MAX).chain([0x00, 0xFF, 0x7F]).collect();
+        // Ensure explicit 0x00 and 0xFF corners in pixel channels.
+        base[0..8].copy_from_slice(&[0x00, 0xFF, 0xFF, 0x00, 0xFF, 0x00, 0x00, 0xFF]);
+
+        for len in 0..=base.len() {
+            let mut got = base[..len].to_vec();
+            let mut expected = base[..len].to_vec();
+            swizzle_rgba_to_bgra(&mut got);
+            naive_swizzle(&mut expected);
+            assert_eq!(got, expected, "mismatch at len={len}");
         }
     }
 }
