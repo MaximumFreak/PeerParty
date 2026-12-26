@@ -403,15 +403,8 @@ fn persist_to_dir(st: &StoreState, dir: &Path, player_ulid: &str) {
     if doc.len() > MAX_STORE_FILE_BYTES {
         return;
     }
-    let tmp = unique_tmp_path(&path);
-    if let Err(e) = std::fs::write(&tmp, doc.as_bytes()) {
-        peerparty_hook_rt::log!("lootlocker storage: write store tmp failed: {e}");
-        let _ = std::fs::remove_file(&tmp);
-        return;
-    }
-    if let Err(e) = std::fs::rename(&tmp, &path) {
-        peerparty_hook_rt::log!("lootlocker storage: rename store failed: {e}");
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = crate::util::local_store::write_atomic(&path, doc.as_bytes()) {
+        peerparty_hook_rt::log!("lootlocker storage: write store failed: {e}");
     }
 }
 

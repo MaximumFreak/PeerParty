@@ -403,19 +403,6 @@ pub fn handle_worlds() -> (u16, String) {
     (200, Json::Arr(worlds).to_string())
 }
 
-fn parse_query_params(raw_path: &str) -> HashMap<String, String> {
-    let mut out = HashMap::new();
-    let Some((_, qs)) = raw_path.split_once('?') else {
-        return out;
-    };
-    for pair in qs.split('&') {
-        if let Some((k, v)) = pair.split_once('=') {
-            out.insert(k.to_ascii_lowercase(), v.to_string());
-        }
-    }
-    out
-}
-
 fn room_matches_filters(
     room: &RoomRecord,
     region: Option<&str>,
@@ -450,11 +437,10 @@ pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
 
     match (method, segs.as_slice()) {
         ("GET", ["rooms"]) => {
-            let q = parse_query_params(raw_path);
-            let region = q.get("region").map(String::as_str);
-            let sim_slug = q.get("sim_slug").map(String::as_str);
-            let tags: Vec<String> = q
-                .get("tags")
+            let (_, q) = crate::util::http::split_path_query(raw_path);
+            let region = crate::util::http::query_one_ignore_case(&q, "region");
+            let sim_slug = crate::util::http::query_one_ignore_case(&q, "sim_slug");
+            let tags: Vec<String> = crate::util::http::query_one_ignore_case(&q, "tags")
                 .map(|t| {
                     t.split(',')
                         .filter(|s| !s.is_empty())

@@ -5,6 +5,14 @@ from __future__ import annotations
 import sys
 
 import workspace_graph as wg
+from workspace_graph.ci_plan import (
+    _RUSTFMT_FUZZ_FILES,
+    _RUSTFMT_WORKSPACE_FILES,
+    _SUPPLY_CHAIN_FILES,
+    _TOOLS_TEST_FILES,
+    _TOOLS_TEST_PREFIXES,
+    _normalize_path,
+)
 
 from .common import (
     DOCTEST_EXCLUDE,
@@ -13,37 +21,6 @@ from .common import (
     _pkg_args,
     linux_doc_crates,
 )
-
-
-_TOOLS_TEST_PREFIXES = ("tools/", ".github/", "docs/")
-_TOOLS_TEST_FILES = frozenset(
-    {
-        "Cargo.toml",
-        "AGENTS.md",
-        "rust-toolchain.toml",
-        "THIRD-PARTY-NOTICES.md",
-    }
-)
-_RUSTFMT_FUZZ_FILES = frozenset({"rustfmt.toml", "rust-toolchain.toml"})
-_SUPPLY_CHAIN_FILES = frozenset(
-    {
-        "Cargo.toml",
-        "Cargo.lock",
-        "deny.toml",
-        "THIRD-PARTY-NOTICES.md",
-        "tools/check_notices.py",
-        "rust-toolchain.toml",
-    }
-)
-_RUSTFMT_WORKSPACE_FILES = frozenset({"rustfmt.toml", "rust-toolchain.toml", "Cargo.toml"})
-
-
-def _normalize_path(path: str) -> str:
-    """Normalize a repository-relative path to POSIX form without leading `./`."""
-    norm = path.replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
-    return norm
 
 
 def _needs_tools_tests(changed_files: list[str]) -> bool:

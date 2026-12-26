@@ -237,8 +237,7 @@ pub(super) struct BlazeHub {
     pub(super) games: Mutex<HashMap<i64, LocalGame>>,
     pub(super) user_settings: Mutex<BTreeMap<String, String>>,
     pub(super) net_info: Mutex<NetInfo>,
-    pub(super) search_results: Mutex<HashMap<u64, (Instant, Vec<Lobby>)>>,
-    search_cv: Condvar,
+    pub(super) searches: peerparty_hook_rt::util::baas::SearchHub,
     pub(super) join_results: Mutex<HashMap<String, (Instant, JoinResult)>>,
     join_cv: Condvar,
     join_epoch: AtomicU64,
@@ -271,8 +270,12 @@ impl BlazeHub {
             games: Mutex::new("blaze.games", HashMap::new()),
             user_settings: Mutex::new("blaze.user_settings", BTreeMap::new()),
             net_info: Mutex::new("blaze.net_info", NetInfo::default()),
-            search_results: Mutex::new("blaze.search_results", HashMap::new()),
-            search_cv: Condvar::new(),
+            searches: peerparty_hook_rt::util::baas::SearchHub::with_limits(
+                "blaze.search_results",
+                MAX_PENDING_RESULTS,
+                MAX_PENDING_RESULTS,
+                STALE_RESULT_AGE,
+            ),
             join_results: Mutex::new("blaze.join_results", HashMap::new()),
             join_cv: Condvar::new(),
             join_epoch: AtomicU64::new(0),
@@ -281,10 +284,7 @@ impl BlazeHub {
     }
 
     pub(super) fn complete_search(&self, search_id: u64, results: Vec<Lobby>) {
-        let now = Instant::now();
-        let mut map = self.search_results.lock();
-        insert_bounded(&mut map, search_id, results, now);
-        self.search_cv.notify_all();
+        self.searches.complete(search_id, results);
     }
 
     pub(super) fn wait_search_result(
@@ -292,18 +292,7 @@ impl BlazeHub {
         search_id: u64,
         timeout: Duration,
     ) -> Option<Vec<Lobby>> {
-        let deadline = Instant::now() + timeout;
-        let mut map = self.search_results.lock();
-        loop {
-            if let Some((_, found)) = map.remove(&search_id) {
-                return Some(found);
-            }
-            let remaining = deadline.checked_duration_since(Instant::now())?;
-            if remaining.is_zero() {
-                return None;
-            }
-            map = map.wait_timeout(&self.search_cv, remaining);
-        }
+        self.searches.wait_timeout(search_id, timeout)
     }
 
     pub(super) fn complete_join(&self, lobby: String, result: JoinResult) {

@@ -272,7 +272,7 @@ fn state() -> &'static Mutex<LobbyState> {
     STATE.get_or_init(|| Mutex::new("beamable.lobbies", LobbyState::default()))
 }
 
-fn pub_attr(key: &str, value: &str) -> Attr {
+pub(super) fn pub_attr(key: &str, value: &str) -> Attr {
     Attr {
         key: key.to_string(),
         value: Value::Str(value.to_string()),
@@ -280,7 +280,7 @@ fn pub_attr(key: &str, value: &str) -> Attr {
     }
 }
 
-fn attr_str(l: &Lobby, key: &str) -> Option<String> {
+pub(super) fn attr_str(l: &Lobby, key: &str) -> Option<String> {
     l.attrs
         .iter()
         .find(|a| a.key == key)
@@ -392,18 +392,6 @@ fn parse_tags(arr: &[Json]) -> BTreeMap<String, String> {
         }
     }
     tags
-}
-
-fn parse_query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
-    let q = query?;
-    for pair in q.split('&') {
-        if let Some((k, v)) = pair.split_once('=')
-            && k.eq_ignore_ascii_case(key)
-        {
-            return Some(v);
-        }
-    }
-    None
 }
 
 fn join_lobby_by_rec(

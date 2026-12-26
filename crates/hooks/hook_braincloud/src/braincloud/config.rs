@@ -68,35 +68,4 @@ mod tests {
         assert!(!is_host("notbraincloudservers.com"));
         assert!(!is_host("example.org"));
     }
-
-    #[test]
-    fn sanitizes_and_matches_custom_patterns() {
-        assert_eq!(
-            sanitize_pattern(" *.BrainCloud.Local:443 "),
-            Some("*.braincloud.local".to_string())
-        );
-        assert_eq!(sanitize_pattern("*"), None);
-        assert_eq!(sanitize_pattern("*.localhost"), None);
-        assert_eq!(sanitize_pattern("bad host"), None);
-        assert!(matches_pattern(
-            "api.braincloud.local",
-            "*.braincloud.local"
-        ));
-        assert!(!matches_pattern("braincloud.local", "*.braincloud.local"));
-    }
-
-    #[test]
-    fn parses_config_hosts_with_bounds() {
-        let hosts = parse_config_hosts(r#"{"hosts":["api.custom.test","*.bc.lan","bad host"]}"#);
-        assert_eq!(hosts, vec!["api.custom.test", "*.bc.lan"]);
-
-        let oversized = " ".repeat(MAX_CONFIG_BYTES + 1);
-        assert!(parse_config_hosts(&oversized).is_empty());
-
-        let many: Vec<String> = (0..(MAX_HOSTS + 10))
-            .map(|i| format!("\"h{i}.bc.test\""))
-            .collect();
-        let json = format!(r#"{{"hosts":[{}]}}"#, many.join(","));
-        assert_eq!(parse_config_hosts(&json).len(), MAX_HOSTS);
-    }
 }

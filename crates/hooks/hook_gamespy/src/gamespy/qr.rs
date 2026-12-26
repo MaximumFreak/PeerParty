@@ -7,8 +7,9 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
-use peerparty_core::sync::{Condvar, traced::Mutex};
+use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Attr, Event, Lan, Lobby, Member, Permission, Query, Value};
+use peerparty_hook_rt::util::baas::SearchHub;
 
 use crate::net::Front;
 
@@ -69,8 +70,6 @@ struct RegistryInner {
     local: HashMap<(u32, u16), GameServer>,
     /// Verified challenge instance keys.
     challenged: HashMap<(u32, u16), Instant>,
-    /// Pending LAN search results populated by `pump_loop`.
-    search_results: HashMap<u64, (Instant, Vec<Lobby>)>,
 }
 
 impl RegistryInner {
@@ -78,7 +77,6 @@ impl RegistryInner {
         Self {
             local: HashMap::new(),
             challenged: HashMap::new(),
-            search_results: HashMap::new(),
         }
     }
 }
@@ -86,14 +84,12 @@ impl RegistryInner {
 /// Shared GameSpy server registry (local QR2/QR1 + PeerParty LAN discovery).
 pub struct ServerRegistry {
     inner: Mutex<RegistryInner>,
-    search_cv: Condvar,
 }
 
 impl ServerRegistry {
     fn new() -> Self {
         Self {
             inner: Mutex::new("gamespy.qr.registry", RegistryInner::new()),
-            search_cv: Condvar::new(),
         }
     }
 
@@ -516,35 +512,29 @@ fn server_from_lobby(lobby: &Lobby) -> Option<GameServer> {
     })
 }
 
+fn searches() -> &'static SearchHub {
+    static SEARCHES: OnceLock<SearchHub> = OnceLock::new();
+    SEARCHES.get_or_init(|| {
+        SearchHub::with_limits(
+            "gamespy.qr.searches",
+            MAX_PENDING_SEARCHES,
+            MAX_PENDING_SEARCHES,
+            STALE_SEARCH_AGE,
+        )
+    })
+}
+
 fn search_lan_lobbies(lan: &Lan) -> Vec<Lobby> {
     let search_id = lan.search(Query::new(NS));
-    let reg = registry();
-    let deadline = Instant::now() + SEARCH_WAIT;
-    let mut inner = reg.inner.lock();
-    loop {
-        if let Some((_, found)) = inner.search_results.remove(&search_id) {
-            return found;
-        }
-        let left = deadline.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            drop(inner);
-            return lan.my_lobbies(NS);
-        }
-        inner = inner.wait_timeout(&reg.search_cv, left);
-    }
+    searches()
+        .wait_timeout(search_id, SEARCH_WAIT)
+        .unwrap_or_else(|| lan.my_lobbies(NS))
 }
 
 /// Returns the global GameSpy `ServerRegistry`.
 pub fn registry() -> &'static ServerRegistry {
     static REG: OnceLock<ServerRegistry> = OnceLock::new();
     REG.get_or_init(ServerRegistry::new)
-}
-
-/// Returns the bound QR2/QR1 UDP port.
-#[cfg(test)]
-#[expect(dead_code, reason = "test-only port helper")]
-pub(crate) fn qr_port() -> u16 {
-    QR_PORT.load(Ordering::Relaxed)
 }
 
 /// Starts the local GameSpy QR2/QR1/Availability UDP server on `ip:27900`.
@@ -608,16 +598,7 @@ fn pump_loop() {
         for ev in crate::net::take(Front::GameSpy) {
             match ev {
                 Event::SearchDone { search, results } => {
-                    let now = Instant::now();
-                    let reg = registry();
-                    let mut inner = reg.inner.lock();
-                    inner
-                        .search_results
-                        .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < STALE_SEARCH_AGE);
-                    if inner.search_results.len() < MAX_PENDING_SEARCHES {
-                        inner.search_results.insert(search, (now, results));
-                        reg.search_cv.notify_all();
-                    }
+                    searches().complete(search, results);
                 }
                 Event::PeerJoined(peer) => {
                     let name = crate::net::lan_if_started()

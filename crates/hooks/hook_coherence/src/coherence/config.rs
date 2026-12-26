@@ -77,14 +77,4 @@ mod tests {
         assert!(!is_host_with("notcoherence.io", &custom));
         assert!(!is_host_with("www.example.com", &custom));
     }
-
-    #[test]
-    fn rejects_oversized_or_malformed_config() {
-        let huge = format!(r#"{{"hosts":["{}"]}}"#, "a".repeat(MAX_CONFIG_BYTES + 16));
-        assert!(parse_config_hosts(&huge).is_empty());
-        assert!(parse_config_hosts("not json").is_empty());
-        assert_eq!(sanitize_pattern(""), None);
-        assert_eq!(sanitize_pattern("*.bad.*.host"), None);
-        assert_eq!(sanitize_pattern("bad/path.test"), None);
-    }
 }

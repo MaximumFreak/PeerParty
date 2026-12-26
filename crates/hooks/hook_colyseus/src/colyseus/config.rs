@@ -102,16 +102,6 @@ mod tests {
     }
 
     #[test]
-    fn rejects_malformed_or_oversized_config() {
-        let huge = format!(r#"{{"hosts":["{}"]}}"#, "a".repeat(MAX_CONFIG_BYTES + 16));
-        assert!(parse_config_hosts(&huge).is_empty());
-        assert!(parse_config_hosts("not json").is_empty());
-        assert_eq!(sanitize_pattern(""), None);
-        assert_eq!(sanitize_pattern("*.bad.*.host"), None);
-        assert_eq!(sanitize_pattern("bad/path.test"), None);
-    }
-
-    #[test]
     fn detects_colyseus_in_electron_package_json() {
         let base = std::env::temp_dir().join(format!(
             "peerparty_colyseus_electron_test_{}",

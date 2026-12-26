@@ -339,6 +339,37 @@ impl SearchHub {
         let _ = waiter.send(results);
     }
 
+    /// Registers a bounded one-shot waiter, waits up to `timeout` for `Event::SearchDone`,
+    /// and cleans up the waiter on return (works on non-`'static` hubs).
+    pub fn wait_timeout(&self, search_id: u64, timeout: Duration) -> Option<Vec<Lobby>> {
+        let (tx, rx) = mpsc::channel();
+        let early = {
+            let mut st = lock_ordered(&self.inner, LockLevel::SdkState, self.name);
+            let now = Instant::now();
+            st.early
+                .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < self.early_ttl);
+            if let Some((_, results)) = st.early.remove(&search_id) {
+                Some(results)
+            } else {
+                if st.waiters.len() >= self.max_pending
+                    && let Some(first) = st.waiters.keys().next().copied()
+                {
+                    st.waiters.remove(&first);
+                }
+                st.waiters.insert(search_id, tx);
+                None
+            }
+        };
+        if let Some(results) = early {
+            return Some(results);
+        }
+        let res = rx.recv_timeout(timeout).ok();
+        if res.is_none() {
+            self.remove_waiter(search_id);
+        }
+        res
+    }
+
     /// Removes any pending waiter for `search_id` and returns whether one was present.
     pub fn remove_waiter(&self, search_id: u64) -> bool {
         lock_ordered(&self.inner, LockLevel::SdkState, self.name)

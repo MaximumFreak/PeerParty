@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Attr, Lobby, Permission, Query, Value};
+use peerparty_core::{Lobby, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::uuid;
@@ -16,6 +16,7 @@ use crate::util::json::Json;
 use super::auth::{
     error_json, gamer_tag_of, iso_utc, local_identity, peer_from_gamer_tag, unix_ms, unix_secs,
 };
+use super::lobbies::{attr_str, pub_attr};
 use super::{CHAT_SOCK, INVITE_SOCK, PARTY_NS, ws};
 
 const MAX_PARTIES: usize = 64;
@@ -146,26 +147,6 @@ struct SocialState {
 fn state() -> &'static Mutex<SocialState> {
     static STATE: OnceLock<Mutex<SocialState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("beamable.social", SocialState::default()))
-}
-
-fn pub_attr(key: &str, value: &str) -> Attr {
-    Attr {
-        key: key.to_string(),
-        value: Value::Str(value.to_string()),
-        public: true,
-    }
-}
-
-fn attr_str(l: &Lobby, key: &str) -> Option<String> {
-    l.attrs
-        .iter()
-        .find(|a| a.key == key)
-        .map(|a| match &a.value {
-            Value::Str(s) => s.clone(),
-            Value::Int(n) => n.to_string(),
-            Value::Double(d) => d.to_string(),
-            Value::Bool(b) => b.to_string(),
-        })
 }
 
 fn publish_party_to_lan(rec: &mut PartyRec) {

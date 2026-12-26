@@ -214,33 +214,19 @@ fn clamp_str(s: &str) -> String {
     s.trim().chars().take(MAX_FIELD_LEN).collect()
 }
 
-fn parse_query_params(raw_path: &str) -> Vec<(String, String)> {
-    let Some((_, query)) = raw_path.split_once('?') else {
-        return Vec::new();
-    };
-    query
-        .split('&')
-        .filter(|part| !part.is_empty())
-        .map(|part| match part.split_once('=') {
-            Some((k, v)) => (percent_decode(k), percent_decode(v)),
-            None => (percent_decode(part), String::new()),
-        })
-        .collect()
-}
-
 /// Returns the first value matching query parameter `key` (case-insensitive).
 pub fn query_param(raw_path: &str, key: &str) -> Option<String> {
-    parse_query_params(raw_path)
-        .into_iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(key))
-        .map(|(_, v)| v)
+    let (_, params) = crate::util::http::split_path_query(raw_path);
+    crate::util::http::query_one_ignore_case(&params, key).map(str::to_string)
 }
 
 /// Returns all comma-separated or repeated values for query parameter `key` (or `key[]`).
 pub fn query_params_all(raw_path: &str, key: &str) -> Vec<String> {
-    parse_query_params(raw_path)
+    let (_, params) = crate::util::http::split_path_query(raw_path);
+    let array_key = format!("{key}[]");
+    params
         .into_iter()
-        .filter(|(k, _)| k.eq_ignore_ascii_case(key) || k.eq_ignore_ascii_case(&format!("{key}[]")))
+        .filter(|(k, _)| k.eq_ignore_ascii_case(key) || k.eq_ignore_ascii_case(&array_key))
         .flat_map(|(_, v)| {
             v.split(',')
                 .map(|s| s.trim().to_string())

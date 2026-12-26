@@ -133,10 +133,7 @@ fn persist(st: &StorageState, player_id: &str) {
     if doc.len() > MAX_STORE_FILE_BYTES {
         return;
     }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, doc.as_bytes()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    let _ = crate::util::local_store::write_atomic(&path, doc.as_bytes());
 }
 
 /// Returns the player's current legacy KV store pairs as a JSON array of

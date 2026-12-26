@@ -18,15 +18,14 @@ from .common import (
     SENSITIVE_ADDR_VAR_NAMES,
     _extract_balanced_call,
     _is_bare_string_literal,
-    _iter_prod_lines_with_delims,
     _mask_rust_literals,
     _split_top_level_args,
-    FN_START_RE,
     is_test_file,
     iter_prod_lines,
     read_cached_lines,
     read_cached_text,
 )
+from .rust_checks import iter_fn_scopes
 
 
 def _scan_own_socket_scopes(
@@ -38,53 +37,10 @@ def _scan_own_socket_scopes(
     one socket and count as a single bind site. Binds outside any detected `fn` body are grouped
     under `"<module>"`.
     """
-    depth = 0
-    pending: list[object] | None = None  # [name, paren_depth]
-    active: list[list[object]] = []  # [name, outer_depth, lines_list]
-    scopes: list[tuple[str, list[tuple[int, str]]]] = []
-    module_lines: list[tuple[int, str]] = []
-
-    for line_no, _raw, code, delims in _iter_prod_lines_with_delims(path):
-        masked = _mask_rust_literals(code)
-        if pending is None:
-            m = FN_START_RE.match(code)
-            if m:
-                pending = [m.group(1), 0]
-        target_lines = active[-1][2] if active else module_lines  # type: ignore[assignment]
-        opened_fn_lines: list[tuple[int, str]] | None = None
-        for ch in delims:
-            if pending is not None:
-                pdepth = int(pending[1])  # type: ignore[arg-type]
-                if ch in "([":
-                    pending[1] = pdepth + 1
-                elif ch in ")]":
-                    pending[1] = max(0, pdepth - 1)
-                elif pdepth == 0 and ch == "{":
-                    fn_lines_new: list[tuple[int, str]] = []
-                    active.append([pending[0], depth, fn_lines_new])
-                    if opened_fn_lines is None:
-                        opened_fn_lines = fn_lines_new
-                    pending = None
-                    depth += 1
-                    continue
-                elif pdepth == 0 and ch == ";":
-                    pending = None
-                    continue
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                while active and depth <= int(active[-1][1]):  # type: ignore[arg-type]
-                    name, _, fn_lines = active.pop()
-                    scopes.append((str(name), fn_lines))  # type: ignore[arg-type]
-        if opened_fn_lines is not None:
-            opened_fn_lines.append((line_no, masked))
-        else:
-            target_lines.append((line_no, masked))
-
-    while active:
-        name, _, fn_lines = active.pop()
-        scopes.append((str(name), fn_lines))  # type: ignore[arg-type]
+    fn_scopes, module_lines = iter_fn_scopes(path, mask_literals=True)
+    scopes: list[tuple[str, list[tuple[int, str]]]] = [
+        (name, fn_lines) for name, _, _, fn_lines in fn_scopes
+    ]
     if module_lines:
         scopes.append(("<module>", module_lines))
 
