@@ -492,6 +492,22 @@ fn resolve_user(
 
 // ---- Component 0x000F: Messaging ----
 
+fn extract_message_body(fields: &[(TdfTag, TdfValue)]) -> String {
+    let Some(map) = find_field(fields, "ATTR").map(TdfValue::as_string_map) else {
+        return String::new();
+    };
+    if let Some(body) = map.get("body") {
+        return body.clone();
+    }
+    if let Some((_, body)) = map.iter().find(|(k, _)| k.eq_ignore_ascii_case("body")) {
+        return body.clone();
+    }
+    if map.len() == 1 {
+        return map.values().next().cloned().unwrap_or_default();
+    }
+    String::new()
+}
+
 pub(super) fn handle_messaging(
     req: &FireFrame,
     fields: &[(TdfTag, TdfValue)],
@@ -504,10 +520,7 @@ pub(super) fn handle_messaging(
         CMD_MSG_SEND_MESSAGE => {
             let msg_id = NEXT_MSG_ID.fetch_add(1, Ordering::Relaxed) as i64;
             w.int("MGID", msg_id);
-            let body = find_field(fields, "ATTR")
-                .map(TdfValue::as_string_map)
-                .and_then(|m| m.values().next().cloned())
-                .unwrap_or_default();
+            let body = extract_message_body(fields);
             let target_uid = find_field(fields, "TARG")
                 .and_then(|v| match v {
                     TdfValue::ObjectId(oid) => Some(oid.entity_id),
@@ -638,4 +651,32 @@ pub(super) fn handle_association(req: &FireFrame) -> (FireFrame, Vec<FireFrame>)
     }
 
     (FireFrame::response(req, w.into_bytes()), Vec::new())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attr_fields(pairs: &[(&str, &str)]) -> Vec<(TdfTag, TdfValue)> {
+        let mut map = BTreeMap::new();
+        for (k, v) in pairs {
+            map.insert((*k).to_string(), (*v).to_string());
+        }
+        vec![(TdfTag::from_str_lossy("ATTR"), TdfValue::string_map(&map))]
+    }
+
+    #[test]
+    fn extract_message_body_prefers_body_key() {
+        let exact = attr_fields(&[("aaa", "meta"), ("body", "hello"), ("zzz", "extra")]);
+        assert_eq!(extract_message_body(&exact), "hello");
+
+        let ci = attr_fields(&[("aaa", "meta"), ("BODY", "hi")]);
+        assert_eq!(extract_message_body(&ci), "hi");
+
+        let single = attr_fields(&[("text", "only")]);
+        assert_eq!(extract_message_body(&single), "only");
+
+        let multi_no_body = attr_fields(&[("aaa", "first"), ("zzz", "second")]);
+        assert_eq!(extract_message_body(&multi_no_body), "");
+    }
 }

@@ -1,4 +1,4 @@
-use super::routes::{MAX_WAITS, WAITS, pruned};
+use super::routes::{WAITS, pruned};
 use super::*;
 use crate::net;
 use crate::rallyhere::notify;
@@ -226,23 +226,13 @@ pub fn on_events(lan: &Lan, events: &[Event]) -> Vec<String> {
             Event::SearchDone { search, results } => {
                 let (m, cv) = &*WAITS;
                 let mut w = crate::sys::lock(m);
-                if w.searches.len() >= MAX_WAITS
-                    && let Some(oldest) = w.searches.keys().next().copied()
-                {
-                    w.searches.remove(&oldest);
-                }
-                w.searches.insert((lan.me(), *search), results.clone());
+                w.record_search((lan.me(), *search), results.clone());
                 cv.notify_all();
             }
             Event::JoinDone { lobby, result } => {
                 let (m, cv) = &*WAITS;
                 let mut w = crate::sys::lock(m);
-                if w.joins.len() >= MAX_WAITS
-                    && let Some(oldest) = w.joins.keys().next().cloned()
-                {
-                    w.joins.remove(&oldest);
-                }
-                w.joins.insert((lan.me(), lobby.clone()), *result);
+                w.record_join((lan.me(), lobby.clone()), *result);
                 cv.notify_all();
             }
             _ => {}
@@ -290,4 +280,35 @@ pub fn on_events(lan: &Lan, events: &[Event]) -> Vec<String> {
         let _ = told(lan, id, Why::Other, || Ok::<(), ()>(()));
     }
     touched
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::routes::{MAX_WAITS, Waits};
+    use super::*;
+
+    #[test]
+    fn waits_evicts_oldest_not_arbitrary() {
+        let me = PeerId([1; 16]);
+        let mut w = Waits::default();
+        for i in 0..MAX_WAITS as u64 {
+            w.record_search((me, i), Vec::new());
+            w.record_join((me, format!("s-{i}")), JoinResult::Ok);
+        }
+        // Refresh key 0 so key 1 is evicted next.
+        w.record_search((me, 0), Vec::new());
+        w.record_join((me, "s-0".into()), JoinResult::Ok);
+        w.record_search((me, MAX_WAITS as u64), Vec::new());
+        w.record_join((me, format!("s-{MAX_WAITS}")), JoinResult::Ok);
+
+        assert_eq!(w.searches.len(), MAX_WAITS);
+        assert!(w.searches.contains_key(&(me, 0)));
+        assert!(!w.searches.contains_key(&(me, 1)));
+        assert!(w.searches.contains_key(&(me, MAX_WAITS as u64)));
+
+        assert_eq!(w.joins.len(), MAX_WAITS);
+        assert!(w.joins.contains_key(&(me, "s-0".into())));
+        assert!(!w.joins.contains_key(&(me, "s-1".into())));
+        assert!(w.joins.contains_key(&(me, format!("s-{MAX_WAITS}"))));
+    }
 }

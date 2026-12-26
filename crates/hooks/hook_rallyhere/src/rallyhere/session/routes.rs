@@ -451,7 +451,53 @@ pub(super) fn group_by_type(sessions: Vec<(String, String)>) -> Vec<(String, Jso
 #[derive(Default)]
 pub(super) struct Waits {
     pub(super) searches: HashMap<(PeerId, u64), Vec<Lobby>>,
+    pub(super) search_order: std::collections::VecDeque<(PeerId, u64)>,
     pub(super) joins: HashMap<(PeerId, String), JoinResult>,
+    pub(super) join_order: std::collections::VecDeque<(PeerId, String)>,
+}
+
+impl Waits {
+    pub(super) fn record_search(&mut self, key: (PeerId, u64), results: Vec<Lobby>) {
+        if self.searches.contains_key(&key) {
+            self.search_order.retain(|k| *k != key);
+        } else {
+            while self.searches.len() >= MAX_WAITS {
+                let Some(oldest) = self.search_order.pop_front() else {
+                    break;
+                };
+                self.searches.remove(&oldest);
+            }
+        }
+        self.searches.insert(key, results);
+        self.search_order.push_back(key);
+    }
+
+    pub(super) fn take_search(&mut self, key: &(PeerId, u64)) -> Option<Vec<Lobby>> {
+        let val = self.searches.remove(key)?;
+        self.search_order.retain(|k| k != key);
+        Some(val)
+    }
+
+    pub(super) fn record_join(&mut self, key: (PeerId, String), result: JoinResult) {
+        if self.joins.contains_key(&key) {
+            self.join_order.retain(|k| k != &key);
+        } else {
+            while self.joins.len() >= MAX_WAITS {
+                let Some(oldest) = self.join_order.pop_front() else {
+                    break;
+                };
+                self.joins.remove(&oldest);
+            }
+        }
+        self.join_order.push_back(key.clone());
+        self.joins.insert(key, result);
+    }
+
+    pub(super) fn take_join(&mut self, key: &(PeerId, String)) -> Option<JoinResult> {
+        let val = self.joins.remove(key)?;
+        self.join_order.retain(|k| k != key);
+        Some(val)
+    }
 }
 
 /// More results than requests can be waiting for: older ones are dropped.
@@ -484,7 +530,7 @@ pub(crate) fn search(lan: &Lan, query: Query, deadline: Instant) -> Vec<Lobby> {
     let (m, cv) = &*WAITS;
     let mut w = crate::sys::lock(m);
     loop {
-        if let Some(r) = w.searches.remove(&key) {
+        if let Some(r) = w.take_search(&key) {
             return r;
         }
         let left = deadline.saturating_duration_since(Instant::now());
@@ -501,7 +547,7 @@ pub(super) fn wait_join(lan: &Lan, lobby: &str, deadline: Instant) -> JoinResult
     let (m, cv) = &*WAITS;
     let mut w = crate::sys::lock(m);
     loop {
-        if let Some(r) = w.joins.remove(&key) {
+        if let Some(r) = w.take_join(&key) {
             return r;
         }
         let left = deadline.saturating_duration_since(Instant::now());
@@ -610,7 +656,7 @@ pub fn join(world: &World, state: &Mutex<State>, id: &str, body: &Json) -> Reply
     // By id the LAN asks everyone; by short code a search finds the lobby first.
     let lobby_id = if is_uuid(id) {
         let lid = id.to_ascii_lowercase();
-        crate::sys::lock(&WAITS.0).joins.remove(&(me, lid.clone()));
+        crate::sys::lock(&WAITS.0).take_join(&(me, lid.clone()));
         match lan.join_by_id_with(NS, &lid, &secret) {
             Ok(()) => lid,
             Err(LobbyError::AlreadyIn) => {
@@ -631,9 +677,7 @@ pub fn join(world: &World, state: &Mutex<State>, id: &str, body: &Json) -> Reply
         let Some(found) = find_by_code(lan, &code, deadline) else {
             return not_found();
         };
-        crate::sys::lock(&WAITS.0)
-            .joins
-            .remove(&(me, found.id.clone()));
+        crate::sys::lock(&WAITS.0).take_join(&(me, found.id.clone()));
         match lan.join_with(&found, &secret) {
             Ok(()) => found.id,
             Err(LobbyError::AlreadyIn) => {

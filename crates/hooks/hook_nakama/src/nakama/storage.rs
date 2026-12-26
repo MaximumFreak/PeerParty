@@ -207,7 +207,7 @@ fn write_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String)
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        if std::fs::write(&path, rec.to_json().to_string()).is_err() {
+        if local_store::write_atomic(&path, rec.to_json().to_string().as_bytes()).is_err() {
             return (
                 500,
                 r#"{"code":13,"message":"failed to persist storage object"}"#.to_string(),

@@ -428,11 +428,60 @@ pub fn handle(req: &Request) -> HttpResponse {
 
 // ---- LAN event pump for MPSD ----
 
+/// Maximum number of completed searches or joins retained in `Waits`.
+const MAX_WAITS: usize = 64;
+
 /// Results of LAN searches and joins, handed from the pump to waiting MPSD requests.
 #[derive(Default)]
 pub(crate) struct Waits {
     searches: std::collections::HashMap<u64, Vec<Lobby>>,
+    search_order: std::collections::VecDeque<u64>,
     joins: std::collections::HashMap<String, JoinResult>,
+    join_order: std::collections::VecDeque<String>,
+}
+
+impl Waits {
+    fn record_search(&mut self, search: u64, results: Vec<Lobby>) {
+        if self.searches.contains_key(&search) {
+            self.search_order.retain(|k| *k != search);
+        } else {
+            while self.searches.len() >= MAX_WAITS {
+                let Some(oldest) = self.search_order.pop_front() else {
+                    break;
+                };
+                self.searches.remove(&oldest);
+            }
+        }
+        self.searches.insert(search, results);
+        self.search_order.push_back(search);
+    }
+
+    fn take_search(&mut self, search: u64) -> Option<Vec<Lobby>> {
+        let val = self.searches.remove(&search)?;
+        self.search_order.retain(|k| *k != search);
+        Some(val)
+    }
+
+    fn record_join(&mut self, lobby: String, result: JoinResult) {
+        if self.joins.contains_key(&lobby) {
+            self.join_order.retain(|k| k != &lobby);
+        } else {
+            while self.joins.len() >= MAX_WAITS {
+                let Some(oldest) = self.join_order.pop_front() else {
+                    break;
+                };
+                self.joins.remove(&oldest);
+            }
+        }
+        self.join_order.push_back(lobby.clone());
+        self.joins.insert(lobby, result);
+    }
+
+    fn take_join(&mut self, lobby: &str) -> Option<JoinResult> {
+        let val = self.joins.remove(lobby)?;
+        self.join_order.retain(|k| k != lobby);
+        Some(val)
+    }
 }
 
 /// Starts (once) the thread that drains LAN events for Xbox Live MPSD and pushes RTA
@@ -449,19 +498,13 @@ pub(crate) fn start_pump() {
                         Event::SearchDone { search, results } => {
                             let (m, cv) = &state().waits;
                             let mut w = m.lock();
-                            if w.searches.len() >= 64 {
-                                w.searches.clear();
-                            }
-                            w.searches.insert(search, results);
+                            w.record_search(search, results);
                             cv.notify_all();
                         }
                         Event::JoinDone { lobby, result } => {
                             let (m, cv) = &state().waits;
                             let mut w = m.lock();
-                            if w.joins.len() >= 64 {
-                                w.joins.clear();
-                            }
-                            w.joins.insert(lobby.clone(), result);
+                            w.record_join(lobby.clone(), result);
                             cv.notify_all();
                             touched.push(lobby);
                         }
@@ -496,7 +539,7 @@ pub(crate) fn search(query: peerparty_core::Query, wait: Duration) -> Vec<Lobby>
     let deadline = Instant::now() + wait;
     let mut w = m.lock();
     loop {
-        if let Some(r) = w.searches.remove(&id) {
+        if let Some(r) = w.take_search(id) {
             return r;
         }
         let left = deadline.saturating_duration_since(Instant::now());
@@ -514,7 +557,7 @@ pub(crate) fn wait_join(lobby: &str, wait: Duration) -> JoinResult {
     let deadline = Instant::now() + wait;
     let mut w = m.lock();
     loop {
-        if let Some(r) = w.joins.remove(lobby) {
+        if let Some(r) = w.take_join(lobby) {
             return r;
         }
         let left = deadline.saturating_duration_since(Instant::now());
@@ -527,7 +570,7 @@ pub(crate) fn wait_join(lobby: &str, wait: Duration) -> JoinResult {
 
 /// Forgets a stale join result before starting a new join.
 pub(crate) fn clear_join(lobby: &str) {
-    crate::sys::lock(&state().waits.0).joins.remove(lobby);
+    crate::sys::lock(&state().waits.0).take_join(lobby);
 }
 
 #[cfg(test)]
@@ -682,5 +725,28 @@ mod tests {
             shape("/users/xuid(2533274812345678)/people?view=All"),
             "/users/xuid(#)/people"
         );
+    }
+
+    #[test]
+    fn waits_evicts_oldest_not_all() {
+        let mut w = Waits::default();
+        for i in 0..MAX_WAITS as u64 {
+            w.record_search(i, Vec::new());
+            w.record_join(format!("l-{i}"), JoinResult::Ok);
+        }
+        w.record_search(0, Vec::new());
+        w.record_join("l-0".into(), JoinResult::Ok);
+        w.record_search(MAX_WAITS as u64, Vec::new());
+        w.record_join(format!("l-{MAX_WAITS}"), JoinResult::Ok);
+
+        assert_eq!(w.searches.len(), MAX_WAITS);
+        assert!(w.searches.contains_key(&0));
+        assert!(!w.searches.contains_key(&1));
+        assert!(w.searches.contains_key(&(MAX_WAITS as u64)));
+
+        assert_eq!(w.joins.len(), MAX_WAITS);
+        assert!(w.joins.contains_key("l-0"));
+        assert!(!w.joins.contains_key("l-1"));
+        assert!(w.joins.contains_key(&format!("l-{MAX_WAITS}")));
     }
 }
