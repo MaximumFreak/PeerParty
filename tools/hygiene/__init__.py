@@ -138,6 +138,8 @@ __all__ = [
     "UNSAFE_SAFETY_BASELINE_REL",
     "UNTRACED_MUTEX_RE",
     "_make_violation",
+    "_scan_code_line",
+    "_scan_fn_delims",
     "check_agents_guide_sync",
     "check_architecture_map",
     "check_bare_ffi",

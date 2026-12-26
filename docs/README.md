@@ -40,5 +40,10 @@ Guide to PeerParty's user guides, architecture notes, reference specs, and schem
 - [env-vars.md](env-vars.md) — Environment variable reference (kept in sync with `crates/core/protocol/src/env.rs`).
 - [glossary.md](glossary.md) — Project terminology and definitions.
 - [ipc-and-logging.md](ipc-and-logging.md) — IPC transport and log file layout.
-- [schemas/](schemas/) — JSON schemas for IPC, libcurl patterns, RallyHere config, hygiene output, and verification output.
+- [schemas/](schemas/) — JSON schemas:
+  - [hygiene-json.schema.json](schemas/hygiene-json.schema.json) — Structured JSON output from `python3 tools/hygiene_check.py --json`.
+  - [ipc.schema.json](schemas/ipc.schema.json) — Newline-delimited JSON messages between host/launcher and hook.
+  - [libcurl-pattern.schema.json](schemas/libcurl-pattern.schema.json) — Pattern hooks file format.
+  - [rallyhere-config.schema.json](schemas/rallyhere-config.schema.json) — RallyHere `config.json` and optional title-data files.
+  - [verify-json.schema.json](schemas/verify-json.schema.json) — Structured JSON output from `python3 tools/verify.py --json`.
 - [examples/](examples/) — Example configuration files for patterns and RallyHere.
