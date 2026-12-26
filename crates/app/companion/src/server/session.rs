@@ -259,7 +259,7 @@ pub(super) fn run_ws_session(
     let rx_closed = Arc::new(AtomicBool::new(false));
     let mailbox = Arc::new(Mutex::new(ReaderMailbox::default()));
     let Some(rx_thread) = spawn_reader_thread(
-        io::Cursor::new(leftover).chain(reader),
+        io::BufReader::new(io::Cursor::new(leftover).chain(reader)),
         Arc::clone(&stop),
         Arc::clone(&rx_closed),
         Arc::clone(&input),
