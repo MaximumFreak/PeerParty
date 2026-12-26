@@ -35,6 +35,8 @@ fn a_match_is_opened_changed_and_closed() {
     );
     assert_eq!(ask(PROTO_MATCHES, 10, &[7, id]), Some(vec![2]));
     assert_eq!(ask(PROTO_MATCHES, 9, &[7, id, 1, 1234]), Some(vec![]));
+    let repeated = ask(PROTO_MATCHES, 25, &[2, 7, id, 7, id]).expect("sessions");
+    assert_eq!(repeated[0], 1, "repeated id is returned once");
     let kept = by_id(id).expect("the match");
     assert_eq!(kept.urls, [URL]);
     assert_eq!(kept.properties, BTreeMap::from([(100, 5), (101, 9)]));
