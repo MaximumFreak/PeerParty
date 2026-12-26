@@ -3,6 +3,7 @@ use super::super::enet;
 use super::super::message::parse_hello;
 use super::*;
 use crate::util::crypto::Aes256;
+use peerparty_core::redact::RedactedLanAddr;
 
 impl Server {
     // ------------------------------------------------------------ messages
@@ -18,7 +19,10 @@ impl Server {
         let (msg, encrypted) = match proto.decode(&d.payload, c.aes.as_ref()) {
             Ok(m) => m,
             Err(e) => {
-                let s = format!("photon: unreadable message from {}: {e}", c.addr);
+                let s = format!(
+                    "photon: unreadable message from {}: {e}",
+                    RedactedLanAddr::new(c.addr)
+                );
                 return self.log(&s);
             }
         };
@@ -30,7 +34,7 @@ impl Server {
     }
 
     pub(super) fn on_hello(&mut self, id: u64, d: &enet::Delivery, now: i64) {
-        let Some(addr) = self.conns.get(&id).map(|c| c.addr) else {
+        let Some(addr) = self.conns.get(&id).map(|c| RedactedLanAddr::new(c.addr)) else {
             return;
         };
         let hello = match parse_hello(&d.payload) {
@@ -130,7 +134,7 @@ impl Server {
                             };
                             let Some(p) = c.proto else { return };
                             let r = resp(0, 0, None, vec![(1, Value::Bytes(dh.public.clone()))]);
-                            let addr = c.addr;
+                            let addr = RedactedLanAddr::new(c.addr);
                             // Answer in the clear, then switch the key on.
                             if let Ok(b) = p.encode(&Msg::InternalResponse(r), None) {
                                 c.enet.send(0, &b, true, false);
@@ -173,7 +177,7 @@ impl Server {
         let role = c.role();
         if trace() && req.code != op::RAISE_EVENT {
             let keys: Vec<String> = req.params.iter().map(|(k, _)| k.to_string()).collect();
-            let addr = c.addr;
+            let addr = RedactedLanAddr::new(c.addr);
             self.log(&format!(
                 "photon-trace {} {addr} op {} channel {channel} keys [{}]",
                 role.label(),
@@ -253,7 +257,7 @@ impl Server {
                 vec![],
             )
         } else {
-            let addr = self.conns[&id].addr;
+            let addr = RedactedLanAddr::new(self.conns[&id].addr);
             self.log(&format!(
                 "photon: {} {addr} sent unsupported operation {}",
                 role.label(),
@@ -276,7 +280,7 @@ impl Server {
             self.send(to, &Msg::Event(e), 0, true, false);
         }
         if ret == err::OPERATION_INVALID {
-            let addr = self.conns[&id].addr;
+            let addr = RedactedLanAddr::new(self.conns[&id].addr);
             self.log(&format!(
                 "photon: chat client {addr} sent unsupported operation {}",
                 req.code
@@ -288,7 +292,7 @@ impl Server {
     }
 
     pub(super) fn on_web_rpc(&mut self, id: u64, req: &Request) {
-        let Some(addr) = self.conns.get(&id).map(|c| c.addr) else {
+        let Some(addr) = self.conns.get(&id).map(|c| RedactedLanAddr::new(c.addr)) else {
             return;
         };
         let uri = param(&req.params, key::URI_PATH)
@@ -372,8 +376,9 @@ impl Server {
             Some(Value::Str(t)) if self.tokens.contains_key(t) => t.clone(),
             Some(Value::Str(_)) => {
                 self.log(&format!(
-                    "photon: {} {addr} used an unknown or expired token",
-                    role.label()
+                    "photon: {} {} used an unknown or expired token",
+                    role.label(),
+                    RedactedLanAddr::new(addr)
                 ));
                 return self.refuse(
                     id,
@@ -534,7 +539,8 @@ impl Server {
                     }
                     None => {
                         self.log(&format!(
-                            "photon: game server client {addr} isn't invited to a room"
+                            "photon: game server client {} isn't invited to a room",
+                            RedactedLanAddr::new(addr)
                         ));
                         return self.refuse(
                             id,
@@ -553,7 +559,10 @@ impl Server {
                 .chat
                 .signed_in(id, &app.0, &user_id, (self.cfg.player)(addr))
         {
-            self.log(&format!("photon: chat front end {addr} asked to sign in as '{user_id}', another player's chat id"));
+            self.log(&format!(
+                "photon: chat front end {} asked to sign in as '{user_id}', another player's chat id",
+                RedactedLanAddr::new(addr)
+            ));
             return self.refuse(
                 id,
                 code,
@@ -564,8 +573,9 @@ impl Server {
             );
         }
         self.log(&format!(
-            "photon: {} {addr} signed in as '{user_id}' (app '{}' version '{}'){}",
+            "photon: {} {} signed in as '{user_id}' (app '{}' version '{}'){}",
             if chat { "chat front end" } else { role.label() },
+            RedactedLanAddr::new(addr),
             app.0,
             app.1,
             if chat { ", Photon Chat" } else { "" }
