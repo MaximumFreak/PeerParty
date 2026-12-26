@@ -6,7 +6,7 @@
 //! TCP, bridged onto PeerParty's LAN engine (`NS = "blaze.game"`, `MSG_SOCK = "blaze:msg"`).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -537,13 +537,48 @@ pub fn serve_auto(conn: TcpStream, is_redirector: bool, server_ip: Ipv4Addr, mai
     }
 }
 
+struct BufReadWrite<S>(BufReader<S>);
+
+impl<S: Read> BufReadWrite<S> {
+    fn new(inner: S) -> Self {
+        Self(BufReader::new(inner))
+    }
+}
+
+impl<S: Read> Read for BufReadWrite<S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl<S: Write> Write for BufReadWrite<S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.get_mut().write(buf)
+    }
+
+    fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        self.0.get_mut().write_vectored(bufs)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.get_mut().flush()
+    }
+}
+
+impl<S: SetReadTimeout> SetReadTimeout for BufReadWrite<S> {
+    fn set_read_timeout_opt(&self, dur: Option<Duration>) -> io::Result<()> {
+        self.0.get_ref().set_read_timeout_opt(dur)
+    }
+}
+
 /// Serves a single Blaze Fire2 connection (redirector or main server) over any `Read + Write` stream.
 pub fn serve_stream<S: Read + Write + SetReadTimeout>(
-    mut stream: S,
+    stream: S,
     is_redirector: bool,
     server_ip: Ipv4Addr,
     main_port: u16,
 ) {
+    let mut stream = BufReadWrite::new(stream);
     let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
     let (tx, rx): (Sender<Arc<FireFrame>>, Receiver<Arc<FireFrame>>) = mpsc::channel();
     if !is_redirector {
@@ -855,5 +890,99 @@ mod tests {
             map.contains_key(&newest_key),
             "newest entry must be inserted"
         );
+    }
+
+    enum ReadStep {
+        Data(VecDeque<u8>),
+        WouldBlock,
+    }
+
+    struct ScriptedReader {
+        steps: VecDeque<ReadStep>,
+        max_chunk: usize,
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some(front) = self.steps.front_mut() else {
+                return Ok(0);
+            };
+            match front {
+                ReadStep::WouldBlock => {
+                    self.steps.pop_front();
+                    Err(io::Error::from(io::ErrorKind::WouldBlock))
+                }
+                ReadStep::Data(bytes) => {
+                    let take = buf.len().min(self.max_chunk).min(bytes.len());
+                    for slot in buf.iter_mut().take(take) {
+                        if let Some(b) = bytes.pop_front() {
+                            *slot = b;
+                        }
+                    }
+                    if bytes.is_empty() {
+                        self.steps.pop_front();
+                    }
+                    Ok(take)
+                }
+            }
+        }
+    }
+
+    fn test_frame(seq: u16, payload: Vec<u8>) -> FireFrame {
+        FireFrame {
+            component: COMP_UTIL,
+            command: CMD_UTIL_PING,
+            error: 0,
+            msg_type: MsgType::Request,
+            seq,
+            payload,
+        }
+    }
+
+    #[test]
+    fn buf_read_write_handles_back_to_back_and_jumbo_frames_to_eof() {
+        let f1 = test_frame(1, b"hello".to_vec());
+        let f2 = test_frame(2, vec![0xAB; u16::MAX as usize + 17]);
+        let mut wire = f1.encode();
+        wire.extend_from_slice(&f2.encode());
+        let mut reader = BufReadWrite::new(ScriptedReader {
+            steps: VecDeque::from([ReadStep::Data(wire.into())]),
+            max_chunk: usize::MAX,
+        });
+
+        let got1 = FireFrame::read_from(&mut reader);
+        let got2 = FireFrame::read_from(&mut reader);
+        let eof = FireFrame::read_from(&mut reader);
+
+        assert!(matches!(got1, Ok(Some(ref f)) if f == &f1));
+        assert!(matches!(got2, Ok(Some(ref f)) if f == &f2));
+        assert!(matches!(eof, Ok(None)));
+    }
+
+    #[test]
+    fn buf_read_write_handles_one_byte_chunks_and_would_block_between_frames() {
+        let f1 = test_frame(10, b"first".to_vec());
+        let f2 = test_frame(11, b"second".to_vec());
+        let mut reader = BufReadWrite::new(ScriptedReader {
+            steps: VecDeque::from([
+                ReadStep::Data(f1.encode().into()),
+                ReadStep::WouldBlock,
+                ReadStep::Data(f2.encode().into()),
+            ]),
+            max_chunk: 1,
+        });
+
+        let got1 = FireFrame::read_from(&mut reader);
+        let blocked = FireFrame::read_from(&mut reader);
+        let got2 = FireFrame::read_from(&mut reader);
+        let eof = FireFrame::read_from(&mut reader);
+
+        assert!(matches!(got1, Ok(Some(ref f)) if f == &f1));
+        assert!(matches!(
+            blocked,
+            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock
+        ));
+        assert!(matches!(got2, Ok(Some(ref f)) if f == &f2));
+        assert!(matches!(eof, Ok(None)));
     }
 }
