@@ -1030,15 +1030,7 @@ jobs:
         if: >-
           contains(needs.changes.outputs.linux_app_pkgs, 'peerparty_gfx') ||
           contains(needs.changes.outputs.linux_app_pkgs, 'peerparty_vk_layer')
-        shell: bash
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          set -euo pipefail
-          if ! command -v xvfb-run >/dev/null 2>&1 || [ ! -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
-            apt-get update -qq -o Acquire::Retries=3
-            apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools xvfb
-          fi
+        uses: ./.github/actions/install-lavapipe
 
       - name: Run Linux app & vk_layer Clippy, docs, and tests
         shell: bash
@@ -1173,16 +1165,13 @@ jobs:
                   fh.write(text)
           EOF
 
+      - name: Ensure headless Vulkan ICD (Lavapipe) and xvfb
+        uses: ./.github/actions/install-lavapipe
+
       - name: Run headless Linux runtime and Vulkan layer probes
         shell: bash
-        env:
-          DEBIAN_FRONTEND: noninteractive
         run: |
           set -euo pipefail
-          if ! command -v xvfb-run >/dev/null 2>&1 || [ ! -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
-            apt-get update -qq -o Acquire::Retries=3
-            apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools xvfb
-          fi
           python3 tests/linux_runtime_probe.py \
             --peerparty target/testexe/peerparty \
             --vk-layer target/release/libpeerparty_vk_layer.so

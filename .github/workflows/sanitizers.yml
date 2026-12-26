@@ -134,24 +134,11 @@ jobs:
           key: rustup-sanitizers-${{ runner.os }}-nightly-2026-12-01-rust-src
 
       - name: Install pinned nightly toolchain with rust-src
-        run: |
-          installed="$(rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null || true)"
-          case "$installed" in
-            *rust-src*) ;;
-            *)
-              attempt=1
-              until rustup toolchain install nightly-2026-12-01 --component rust-src --profile minimal; do
-                if [ "$attempt" -ge 3 ]; then
-                  echo "rustup toolchain install failed after $attempt attempts" >&2
-                  exit 1
-                fi
-                delay=$((attempt * 10))
-                echo "rustup toolchain install failed (attempt $attempt/3); retrying in ${delay}s..." >&2
-                sleep "$delay"
-                attempt=$((attempt + 1))
-              done
-              ;;
-          esac
+        uses: ./.github/actions/install-rustup-nightly
+        with:
+          toolchain: nightly-2026-12-01
+          component: rust-src
+          check-component: rust-src
 
       - name: Save pinned nightly toolchain (with rust-src)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.toolchain_cache.outputs.cache-hit != 'true'
@@ -208,24 +195,11 @@ jobs:
           key: rustup-sanitizers-${{ runner.os }}-nightly-2026-12-01-rust-src
 
       - name: Install pinned nightly toolchain with rust-src
-        run: |
-          installed="$(rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null || true)"
-          case "$installed" in
-            *rust-src*) ;;
-            *)
-              attempt=1
-              until rustup toolchain install nightly-2026-12-01 --component rust-src --profile minimal; do
-                if [ "$attempt" -ge 3 ]; then
-                  echo "rustup toolchain install failed after $attempt attempts" >&2
-                  exit 1
-                fi
-                delay=$((attempt * 10))
-                echo "rustup toolchain install failed (attempt $attempt/3); retrying in ${delay}s..." >&2
-                sleep "$delay"
-                attempt=$((attempt + 1))
-              done
-              ;;
-          esac
+        uses: ./.github/actions/install-rustup-nightly
+        with:
+          toolchain: nightly-2026-12-01
+          component: rust-src
+          check-component: rust-src
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -278,24 +252,11 @@ jobs:
           key: rustup-cov-${{ runner.os }}-nightly-2026-12-01
 
       - name: Install pinned nightly toolchain with llvm-tools
-        run: |
-          installed="$(rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null || true)"
-          case "$installed" in
-            *llvm-tools*) ;;
-            *)
-              attempt=1
-              until rustup toolchain install nightly-2026-12-01 --component llvm-tools-preview --profile minimal; do
-                if [ "$attempt" -ge 3 ]; then
-                  echo "rustup toolchain install failed after $attempt attempts" >&2
-                  exit 1
-                fi
-                delay=$((attempt * 10))
-                echo "rustup toolchain install failed (attempt $attempt/3); retrying in ${delay}s..." >&2
-                sleep "$delay"
-                attempt=$((attempt + 1))
-              done
-              ;;
-          esac
+        uses: ./.github/actions/install-rustup-nightly
+        with:
+          toolchain: nightly-2026-12-01
+          component: llvm-tools-preview
+          check-component: llvm-tools
 
       - name: Save pinned nightly toolchain (with llvm-tools)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.cov_toolchain_cache.outputs.cache-hit != 'true'

@@ -12,4 +12,4 @@ if ($Kind -eq 'photon' -or $Kind -eq 'photon_v5') {
     exit $LASTEXITCODE
 }
 & (Join-Path $PSScriptRoot 'run_pair.ps1') -Test $Test -Env @($PairEnv) -RoleEnv @($RoleEnv) -Roles @($Roles) -PeerParty $PeerParty -Game $Game -Work $Work -Direct:([bool]$Direct)
-exit 0
+exit $LASTEXITCODE
