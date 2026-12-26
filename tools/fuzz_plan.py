@@ -34,7 +34,7 @@ _FULL_TRIGGER_RE = re.compile(
     r"^(?:Cargo\.(?:toml|lock)|\.cargo/|rust-toolchain\.toml|"
     r"vendor/|fuzz/Cargo\.(?:toml|lock)|\.github/actions/install-rustup-nightly/|"
     r"\.github/workflows/fuzz\.yml|"
-    r"tools/fuzz_plan\.py|tools/workspace_graph/)"
+    r"tools/fuzz_plan\.py|tools/workspace_graph(?:\.py|/))"
 )
 
 

@@ -91,6 +91,7 @@ class FuzzPlanTests(unittest.TestCase):
             ("pull_request", [".github/actions/install-rustup-nightly/action.yml"]),
             ("pull_request", [".github/workflows/fuzz.yml"]),
             ("pull_request", ["fuzz/Cargo.toml"]),
+            ("pull_request", ["tools/workspace_graph.py"]),
         ]:
             plan = fp.compute_fuzz_plan(self.graph, event_name=event, changed_files=files)
             self.assertTrue(plan["run_all"], f"{event} {files}")

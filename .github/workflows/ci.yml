@@ -395,9 +395,9 @@ jobs:
           shared-key: ci-win-dev-core
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Cache cargo-nextest
+      - name: Restore cargo-nextest
         id: nextest_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-nextest.exe
           key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
@@ -407,6 +407,14 @@ jobs:
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: nextest@0.9.154
+
+      - name: Save cargo-nextest
+        if: github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest.exe
+          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
 
       - name: Run core & shared Clippy and tests
         shell: pwsh
@@ -567,6 +575,14 @@ jobs:
         with:
           tool: nextest@0.9.154
 
+      - name: Save cargo-nextest
+        if: github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest.exe
+          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+
       - name: Run 32-bit (i686) hook Clippy and unit tests
         shell: pwsh
         env:
@@ -607,9 +623,9 @@ jobs:
           shared-key: ci-win-dev-app
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Cache cargo-nextest
+      - name: Restore cargo-nextest
         id: nextest_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-nextest.exe
           key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
@@ -619,6 +635,14 @@ jobs:
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: nextest@0.9.154
+
+      - name: Save cargo-nextest
+        if: github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest.exe
+          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
 
       - name: Run app Clippy, non-test warning check, and tests
         shell: pwsh
@@ -1143,7 +1167,7 @@ jobs:
           set -euo pipefail
           python3 tests/linux_runtime_probe.py \
             --peerparty target/testexe/peerparty \
-            --vk-layer target/release/libpeerparty_vk_layer.so
+            --vk-layer linux-out/vk-layer/libpeerparty_vk_layer.so
 
       - name: Upload Linux app build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

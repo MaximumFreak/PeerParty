@@ -788,6 +788,7 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             self.assertFalse(p_dll["linux_full_build"])
 
             for rel in (
+                "tools/workspace_graph.py",
                 "tools/workspace_graph/__init__.py",
                 "tools/workspace_graph/ci_plan.py",
                 "tools/workspace_graph/cli.py",
@@ -1009,6 +1010,7 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
             ".cargo/other.toml",
             ".github/actions/install-rustup-nightly/action.yml",
             "vendor/retour/src/lib.rs",
+            "tools/workspace_graph.py",
             "tools/workspace_graph/ci_plan.py",
             "unrecognized/path/foo.txt",
         ):

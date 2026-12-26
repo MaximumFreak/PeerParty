@@ -44,6 +44,7 @@ FULL_TRIGGER_FILES = (
     "crates/app/app/build.rs",
     "crates/hooks/hook/build.rs",
     ".github/workflows/ci.yml",
+    "tools/workspace_graph.py",
     "tools/workspace_graph/__init__.py",
     "tools/workspace_graph/ci_plan.py",
     "tools/workspace_graph/cli.py",
@@ -106,7 +107,7 @@ FULL_TRIGGER_RE = re.compile(
     r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|clippy\.toml$|\.config/nextest\.toml$|\.cargo/|"
     r"crates/(?:app/app|hooks/hook)/build\.rs$|crates/app/app/build_support/|"
     r"\.github/(actions/|workflows/ci\.yml$)|"
-    r"tools/workspace_graph/(?:__init__|ci_plan|cli|graph|toml_fallback)\.py$|vendor/)"
+    r"tools/workspace_graph(?:\.py$|/(?:__init__|ci_plan|cli|graph|toml_fallback)\.py$)|vendor/)"
 )
 
 
@@ -266,13 +267,13 @@ SANITIZER_CORE_MAP = (
     ("crates/core/core", "peerparty_core"),
 )
 SANITIZER_FULL_RE = re.compile(
-    r"^(?:vendor/|tools/workspace_graph/|\.cargo/|\.github/actions/install-rustup-nightly/|"
+    r"^(?:vendor/|tools/workspace_graph(?:\.py|/)|\.cargo/|\.github/actions/install-rustup-nightly/|"
     r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml)$)"
 )
 SANITIZER_COV_RE = re.compile(
     r"^(?:crates/core/(?:base|protocol|vk_proto|core)/|"
     r"crates/app/(?:companion|display|gfx|input|layout|overlay|perf|rt|scan|shell_ui|steamos|sys|ui_kit)/|"
-    r"crates/hooks/|tools/workspace_graph/|vendor/|\.cargo/|\.github/actions/install-rustup-nightly/|"
+    r"crates/hooks/|tools/workspace_graph(?:\.py|/)|vendor/|\.cargo/|\.github/actions/install-rustup-nightly/|"
     r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml)$)"
 )
 MIRI_ALL_SHARDS = (
@@ -285,7 +286,7 @@ MIRI_ALL_SHARDS = (
     "core-net",
 )
 MIRI_FULL_RE = re.compile(
-    r"^(?:vendor/|tools/workspace_graph/|\.cargo/|\.github/actions/install-rustup-nightly/|"
+    r"^(?:vendor/|tools/workspace_graph(?:\.py|/)|\.cargo/|\.github/actions/install-rustup-nightly/|"
     r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|"
     r"\.github/workflows/miri\.yml)$)"
 )

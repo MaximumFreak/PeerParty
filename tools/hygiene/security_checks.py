@@ -266,7 +266,7 @@ def check_ip_redaction(
                         # Skip `{var}` only when a top-level argument binds it to `redact::...`.
                         if any(
                             re.match(rf"^\s*{re.escape(var)}\s*=\s*redact::", arg)
-                            for arg in top_args[1:]
+                            for arg in top_args
                         ):
                             continue
                         flagged_var = var
