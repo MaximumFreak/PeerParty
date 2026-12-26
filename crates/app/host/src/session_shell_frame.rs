@@ -20,56 +20,7 @@ pub(super) fn open_layout_studio(host: &mut SessionHost) {
             true,
             false,
         );
-        return;
     }
-    if host.shell.studio.active {
-        return;
-    }
-    let Some(bounds) = host
-        .compositor
-        .as_ref()
-        .filter(|c| c.hwnd() != 0)
-        .map(|c| c.pane_bounds(*host.focus))
-    else {
-        return;
-    };
-    let slots = host
-        .compositor
-        .as_ref()
-        .map(|c| c.slots().to_vec())
-        .unwrap_or_default();
-    if slots.is_empty() {
-        return;
-    }
-    let (w, h) = (
-        i32::try_from(bounds.width).unwrap_or(i32::MAX),
-        i32::try_from(bounds.height).unwrap_or(i32::MAX),
-    );
-    let rect = Rect {
-        left: bounds.x,
-        top: bounds.y,
-        right: bounds.x.saturating_add(w),
-        bottom: bounds.y.saturating_add(h),
-    };
-    let pad = session_shell::studio_pad(&host.prefs, &host.input.pads, &mut host.input.hub);
-    host.shell.studio.open(
-        slots,
-        *host.focus,
-        host.perf.studio_sync(),
-        rect,
-        host.prefs.overlay_scale,
-        pad,
-    );
-    host.shell.studio_platform.reset();
-    for i in 0..host.overlay.panes.len() {
-        if host.overlay.panes[i].visible {
-            host.hide(i);
-        }
-    }
-    host.update_capture();
-    host.cur().send(&HostMsg::Note {
-        text: "session: Layout Studio opened (drag dividers/corners to resize, drag panes to move or swap, Esc/B to finish)".into(),
-    });
 }
 
 /// Closes Layout Studio / Unified Shell and restores normal session input.

@@ -607,6 +607,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires local C:\\XboxGames"]
     fn finds_installed_xbox_games() {
         // Only where the Xbox app has installed games (by default C:\XboxGames).
         let Ok(dir) = std::fs::read_dir(r"C:\XboxGames") else {

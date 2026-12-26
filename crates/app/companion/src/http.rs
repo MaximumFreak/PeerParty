@@ -47,17 +47,17 @@ impl HttpRequest {
 /// Reads and parses a single HTTP/1.1 request header block from `stream`.
 pub fn read_request<R: Read>(stream: &mut R) -> io::Result<HttpRequest> {
     let mut raw = Vec::with_capacity(1024);
-    let mut buf = [0u8; 512];
+    let mut byte = [0u8; 1];
     loop {
-        let n = stream.read(&mut buf)?;
+        let n = stream.read(&mut byte)?;
         if n == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "connection closed before HTTP headers",
             ));
         }
-        raw.extend_from_slice(&buf[..n]);
-        if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+        raw.push(byte[0]);
+        if raw.ends_with(b"\r\n\r\n") {
             break;
         }
         if raw.len() > MAX_HTTP_HEADER_BYTES {
@@ -67,10 +67,7 @@ pub fn read_request<R: Read>(stream: &mut R) -> io::Result<HttpRequest> {
             ));
         }
     }
-    let header_end = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .unwrap_or(raw.len());
+    let header_end = raw.len().saturating_sub(4);
     let text = std::str::from_utf8(&raw[..header_end])
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF8 HTTP header"))?;
     let mut lines = text.split("\r\n");

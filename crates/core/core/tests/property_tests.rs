@@ -156,9 +156,9 @@ fn room_code_parse_display_round_trip() {
             canonical.replacen("PP1-", "", 1)
         };
         if rng.next_bool()
-            && let Some(rest) = variant.strip_prefix("PP1")
+            && let Some(rest) = variant.strip_prefix("PP1-")
         {
-            variant = format!("LB1{rest}");
+            variant = format!("LB1-{rest}");
         }
         if rng.next_bool() {
             variant = variant.to_ascii_lowercase();

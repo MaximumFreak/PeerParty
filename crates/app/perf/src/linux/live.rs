@@ -141,7 +141,7 @@ impl PlatformGpuSampler {
 
             for (&launch_pid, (_, _, _, member_pids)) in groups {
                 let (fd_vram, fd_engine_ns) = query_group_drm_fdinfo(member_pids);
-                let mut vram_mib = if fd_vram > 0 {
+                let mut vram_mib = if fd_vram >= 1024 * 1024 {
                     Some((fd_vram / (1024 * 1024)) as u32)
                 } else {
                     None

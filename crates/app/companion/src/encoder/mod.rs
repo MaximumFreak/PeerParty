@@ -17,8 +17,6 @@ pub mod fmp4;
 pub mod jpeg_tiles;
 #[cfg(windows)]
 pub mod mf_win;
-#[cfg(target_os = "linux")]
-pub mod vaapi_linux;
 
 /// Encoded output chunk produced by a video encoder for a single frame.
 #[derive(Clone, Debug)]

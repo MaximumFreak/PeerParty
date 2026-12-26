@@ -131,7 +131,9 @@ fn covered(r: RECT, names: &mut HashMap<u32, bool>) -> bool {
 }
 
 fn is_gamebar_exe(name: &str) -> bool {
-    name.eq_ignore_ascii_case("gamebar.exe") || name.eq_ignore_ascii_case("xboxgamebarwidgets.exe")
+    name.eq_ignore_ascii_case("gamebar.exe")
+        || name.eq_ignore_ascii_case("xboxgamebarwidgets.exe")
+        || name.eq_ignore_ascii_case("gamebarftserver.exe")
 }
 
 /// A process's exe file name.
@@ -148,7 +150,7 @@ mod tests {
     fn gamebar_processes() {
         assert!(is_gamebar_exe("GameBar.exe"));
         assert!(is_gamebar_exe("XboxGameBarWidgets.exe"));
-        assert!(!is_gamebar_exe("GameBarFTServer.exe"));
+        assert!(is_gamebar_exe("GameBarFTServer.exe"));
         assert!(!is_gamebar_exe("explorer.exe"));
     }
 

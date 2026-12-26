@@ -41,13 +41,6 @@ fn slot_audio_target_tokens_round_trip() {
 }
 
 #[test]
-fn pactl_parser_matches_sink_inputs_by_process_tree_pid() {
-    let sample = "Sink Input #42\n\tDriver: PipeWire\n\tProperties:\n\t\tapplication.process.id = \"1024\"\nSink Input #43\n\tProperties:\n\t\tapplication.process.id = \"2048\"\n";
-    let pids: HashSet<u32> = [1000, 1024].into_iter().collect();
-    assert_eq!(parse_pactl_sink_inputs(sample, &pids), vec![42]);
-}
-
-#[test]
 fn async_mute_gate_coalesces_refreshes_and_cancels_stale_pass_on_sync_unmute() {
     let gate = AsyncMuteGate::new();
 

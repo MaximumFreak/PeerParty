@@ -395,8 +395,7 @@ pub(super) fn hkdf_expand_label(secret: &[u8; 32], label: &[u8], context: &[u8],
     info.extend_from_slice(label);
     info.push(context.len() as u8);
     info.extend_from_slice(context);
-    let hk = Hkdf::<Sha256>::from_prk(secret);
-    if let Ok(hk) = hk {
+    if let Ok(hk) = Hkdf::<Sha256>::from_prk(secret) {
         let _ = hk.expand(&info, out);
     }
 }
