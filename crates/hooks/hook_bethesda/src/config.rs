@@ -182,18 +182,33 @@ mod tests {
     #[test]
     fn peer_from_account_id_rejects_invalid_inputs() {
         // 31-char short
-        assert_eq!(peer_from_account_id("0123456789abcdef0123456789abcde"), None);
+        assert_eq!(
+            peer_from_account_id("0123456789abcdef0123456789abcde"),
+            None
+        );
         // 33-char long
-        assert_eq!(peer_from_account_id("0123456789abcdef0123456789abcdef0"), None);
+        assert_eq!(
+            peer_from_account_id("0123456789abcdef0123456789abcdef0"),
+            None
+        );
         // Non-hex
-        assert_eq!(peer_from_account_id("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"), None);
+        assert_eq!(
+            peer_from_account_id("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"),
+            None
+        );
         // Sign-prefixed
-        assert_eq!(peer_from_account_id("+f23456789abcdef0123456789abcdef"), None);
+        assert_eq!(
+            peer_from_account_id("+f23456789abcdef0123456789abcdef"),
+            None
+        );
         // Empty string and whitespace
         assert_eq!(peer_from_account_id(""), None);
         assert_eq!(peer_from_account_id("   \n"), None);
         // Hyphens only
         assert_eq!(peer_from_account_id("----"), None);
-        assert_eq!(peer_from_account_id("--------------------------------"), None);
+        assert_eq!(
+            peer_from_account_id("--------------------------------"),
+            None
+        );
     }
 }
