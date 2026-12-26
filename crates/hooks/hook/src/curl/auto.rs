@@ -189,34 +189,32 @@ impl Drop for ConnectGuard {
     fn drop(&mut self) {
         if let Some(slot_addr) = self.cleared_app_verify {
             let (lock, cv) = &*OSSL.app_verify_sync;
-            let restore = {
-                let mut map = lock.lock();
-                if let Some((saved_cb, pp, ext)) = map.get_mut(&slot_addr) {
-                    *pp = pp.saturating_sub(1);
-                    if *pp == 0 {
-                        let saved = *saved_cb;
-                        if *ext == 0 {
-                            map.remove(&slot_addr);
-                        } else {
-                            *saved_cb = 0;
-                        }
-                        Some(saved)
-                    } else {
-                        None
+            let mut map = lock.lock();
+            let mut notify = false;
+            if let Some((saved_cb, pp, ext)) = map.get_mut(&slot_addr) {
+                *pp = pp.saturating_sub(1);
+                if *pp == 0 {
+                    let saved = *saved_cb;
+                    if saved != 0
+                        && crate::sys::win::writable(slot_addr, std::mem::size_of::<usize>())
+                    {
+                        // Restore while holding `map` so neither external nor subsequent
+                        // PeerParty `SSL_connect` calls can observe a stale zeroed slot.
+                        // SAFETY: `slot_addr` was validated as aligned and writable, and holds the
+                        // saved callback pointer slot we temporarily cleared.
+                        let slot = unsafe { AtomicUsize::from_ptr(slot_addr as *mut usize) };
+                        slot.store(saved, Ordering::Release);
                     }
-                } else {
-                    None
+                    if *ext == 0 {
+                        map.remove(&slot_addr);
+                    } else {
+                        *saved_cb = 0;
+                    }
+                    notify = true;
                 }
-            };
-            if let Some(saved_cb) = restore {
-                if saved_cb != 0
-                    && crate::sys::win::writable(slot_addr, std::mem::size_of::<usize>())
-                {
-                    // SAFETY: `slot_addr` was validated as aligned and writable, and holds the
-                    // saved callback pointer slot we temporarily cleared.
-                    let slot = unsafe { AtomicUsize::from_ptr(slot_addr as *mut usize) };
-                    slot.store(saved_cb, Ordering::Release);
-                }
+            }
+            drop(map);
+            if notify {
                 cv.notify_all();
             }
         }

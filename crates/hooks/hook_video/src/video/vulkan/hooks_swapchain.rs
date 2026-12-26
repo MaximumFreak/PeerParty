@@ -567,6 +567,20 @@ pub(in crate::video::vulkan) fn forget_swapchain(dev: usize, swap: u64) -> bool 
         }
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
+    if !all_fences_done {
+        let wait_idle_fn = {
+            let w = crate::sys::lock(&STATE.world);
+            w.devices
+                .get(&dev)
+                .and_then(|d| d.funcs.as_ref().map(|fx| fx.device_wait_idle))
+        };
+        if let Some(device_wait_idle) = wait_idle_fn {
+            log!("vulkan: swapchain teardown fence wait did not finish; calling vkDeviceWaitIdle");
+            // SAFETY: `dev` is the live `VkDevice` whose swapchain is being torn down,
+            // and `STATE.world` is not held so queue submissions/presents cannot deadlock.
+            unsafe { device_wait_idle(dev) };
+        }
+    }
     let mut w = crate::sys::lock(&STATE.world);
     if let Some(d) = w.devices.get_mut(&dev) {
         if let Some(c) = d.capture.as_mut()
@@ -575,13 +589,6 @@ pub(in crate::video::vulkan) fn forget_swapchain(dev: usize, swap: u64) -> bool 
             c.mark_idle_completed(&done_cap_fences);
         }
         if let Some(fx) = d.funcs.as_ref() {
-            if !all_fences_done {
-                log!(
-                    "vulkan: swapchain teardown fence wait did not finish; calling vkDeviceWaitIdle"
-                );
-                // SAFETY: `dev` is the live `VkDevice` whose swapchain is being torn down.
-                unsafe { (fx.device_wait_idle)(dev) };
-            }
             if let Some(s) = s {
                 destroy_targets(fx, dev, s.targets);
             }
