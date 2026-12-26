@@ -460,7 +460,7 @@ fn pump_loop() {
                 }
             }
         }
-        std::thread::sleep(PUMP_POLL);
+        crate::net::wait_events(Front::AccelByte, PUMP_POLL);
     }
 }
 
