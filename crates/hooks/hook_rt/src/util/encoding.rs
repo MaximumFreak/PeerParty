@@ -9,20 +9,40 @@ const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// Base64 (RFC 4648 section 4), padded.
 pub fn base64(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let n = (chunk[0] as u32) << 16
-            | (*chunk.get(1).unwrap_or(&0) as u32) << 8
-            | *chunk.get(2).unwrap_or(&0) as u32;
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(B64[(n >> (18 - 6 * i)) as usize & 63] as char);
-            } else {
-                out.push('=');
-            }
-        }
+    let (chunks, rem) = data.as_chunks::<3>();
+    let cap = (chunks.len() + usize::from(!rem.is_empty())) * 4;
+    let mut out = Vec::with_capacity(cap);
+    for &[a, b, c] in chunks {
+        let n = (u32::from(a) << 16) | (u32::from(b) << 8) | u32::from(c);
+        out.extend_from_slice(&[
+            B64[(n >> 18) as usize & 63],
+            B64[(n >> 12) as usize & 63],
+            B64[(n >> 6) as usize & 63],
+            B64[n as usize & 63],
+        ]);
     }
-    out
+    match *rem {
+        [a] => {
+            let n = u32::from(a) << 16;
+            out.extend_from_slice(&[
+                B64[(n >> 18) as usize & 63],
+                B64[(n >> 12) as usize & 63],
+                b'=',
+                b'=',
+            ]);
+        }
+        [a, b] => {
+            let n = (u32::from(a) << 16) | (u32::from(b) << 8);
+            out.extend_from_slice(&[
+                B64[(n >> 18) as usize & 63],
+                B64[(n >> 12) as usize & 63],
+                B64[(n >> 6) as usize & 63],
+                b'=',
+            ]);
+        }
+        _ => {}
+    }
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// Base64url without padding (RFC 4648 section 5), as JWTs use.
@@ -170,6 +190,55 @@ mod tests {
         assert_eq!(base64url(&[0xfb, 0xff]), "-_8");
         assert_eq!(base64_decode("-_8").unwrap(), vec![0xfb, 0xff]);
         assert_eq!(base64_decode("Zm9v!"), None);
+    }
+
+    #[test]
+    fn base64_matches_legacy_for_all_padding_and_binary_inputs() {
+        let legacy = |data: &[u8]| {
+            let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+            for chunk in data.chunks(3) {
+                let n = (chunk[0] as u32) << 16
+                    | (*chunk.get(1).unwrap_or(&0) as u32) << 8
+                    | *chunk.get(2).unwrap_or(&0) as u32;
+                for i in 0..4 {
+                    if i <= chunk.len() {
+                        out.push(B64[(n >> (18 - 6 * i)) as usize & 63] as char);
+                    } else {
+                        out.push('=');
+                    }
+                }
+            }
+            out
+        };
+        let cases: &[&[u8]] = &[
+            &[],
+            &[0x00],
+            &[0xfb],
+            &[0xff],
+            &[0xfb, 0xff],
+            &[0xfb, 0xef, 0xff],
+            &[0x00, 0x01, 0x02, 0x03],
+            b"f",
+            b"fo",
+            b"foo",
+            b"foob",
+            b"fooba",
+            b"foobar",
+        ];
+        for &input in cases {
+            let got = base64(input);
+            assert_eq!(got, legacy(input), "mismatch for {input:02x?}");
+            assert_eq!(got.len() % 4, 0);
+            assert_eq!(base64_decode(&got), Some(input.to_vec()));
+        }
+        let full: Vec<u8> = (0u8..=255).collect();
+        let got_full = base64(&full);
+        assert_eq!(got_full, legacy(&full));
+        assert_eq!(base64_decode(&got_full), Some(full));
+        let buf: Vec<u8> = (0..4096).map(|i| (i * 37 + 13) as u8).collect();
+        let got = base64(&buf);
+        assert_eq!(got, legacy(&buf));
+        assert_eq!(base64_decode(&got), Some(buf));
     }
 
     #[test]
