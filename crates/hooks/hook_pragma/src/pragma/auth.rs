@@ -9,7 +9,7 @@ use peerparty_core::PeerId;
 use peerparty_core::sync::traced::Mutex;
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::encoding::{base64url, guid, random_text};
+use crate::util::encoding::{guid, random_text};
 use crate::util::json::Json;
 use crate::util::time::unix_now;
 
@@ -175,15 +175,7 @@ pub fn player_id_of(peer: PeerId) -> String {
 
 /// Reverses `social_id_of` / `player_id_of` (accepts hyphenated UUID or 32-char hex).
 pub fn peer_from_pragma_id(raw: &str) -> Option<PeerId> {
-    let hex_only: String = raw.trim().chars().filter(|c| *c != '-').collect();
-    if hex_only.len() != 32 || !hex_only.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut bytes = [0u8; 16];
-    for (i, slot) in bytes.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&hex_only[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(PeerId(bytes))
+    crate::util::encoding::peer_from_hex(raw)
 }
 
 /// Deterministic 4-digit discriminator (`"0001"`..`"9999"`) derived from a `PeerId`.
@@ -313,7 +305,6 @@ pub fn make_jwt(
     token_kind: &str,
 ) -> String {
     let now = unix_now();
-    let header = Json::obj(vec![("alg", Json::str("HS256")), ("typ", Json::str("JWT"))]);
     let payload = Json::obj(vec![
         ("sub", Json::str(social_id)),
         ("pragmaSocialId", Json::str(social_id)),
@@ -325,15 +316,8 @@ pub fn make_jwt(
         ("iat", Json::int(now)),
         ("exp", Json::int(now + TOKEN_TTL_SECS)),
     ]);
-    let h = base64url(header.to_string().as_bytes());
-    let p = base64url(payload.to_string().as_bytes());
     let signing_key = format!("peerparty.pragma.{token_kind}");
-    let sig_input = format!("{h}.{p}");
-    let sig = base64url(&crate::util::crypto::hmac_sha256(
-        signing_key.as_bytes(),
-        sig_input.as_bytes(),
-    ));
-    format!("{h}.{p}.{sig}")
+    crate::util::crypto::sign_hs256_jwt(&payload, signing_key.as_bytes())
 }
 
 #[derive(Default)]

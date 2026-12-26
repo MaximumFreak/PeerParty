@@ -48,7 +48,6 @@ mod voip;
 
 use peerparty_core::sync::traced::Mutex;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, OnceLock};
 
 use config::Config;
@@ -389,29 +388,9 @@ impl State {
     }
 }
 
-/// Writes `text` to `path` via a unique sibling temporary file and atomic rename, falling
-/// back to a copy if another split-screen process holds `path` open on Windows.
+/// Writes `text` to `path` via [`crate::util::local_store::write_atomic`].
 pub(super) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()));
-    if let Err(err) = std::fs::write(&tmp, text) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    if let Err(err) = std::fs::rename(&tmp, path) {
-        if std::fs::copy(&tmp, path).is_ok() {
-            let _ = std::fs::remove_file(&tmp);
-            return Ok(());
-        }
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err);
-    }
-    Ok(())
+    crate::util::local_store::write_atomic(path, text.as_bytes())
 }
 
 static STATE: LazyLock<Mutex<State>> =

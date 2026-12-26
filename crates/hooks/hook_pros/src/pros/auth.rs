@@ -69,15 +69,7 @@ pub fn peer_user_id(peer: PeerId) -> String {
 
 /// Reverses `peer_user_id` (also accepts hyphenated UUIDs).
 pub fn peer_from_user_id(raw: &str) -> Option<PeerId> {
-    let hex_only: String = raw.chars().filter(|c| *c != '-').collect();
-    if hex_only.len() != 32 || !hex_only.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut bytes = [0u8; 16];
-    for (i, slot) in bytes.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&hex_only[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(PeerId(bytes))
+    crate::util::encoding::peer_from_hex(raw)
 }
 
 /// Returns `(user_id, display_name)` for the local PeerParty player.

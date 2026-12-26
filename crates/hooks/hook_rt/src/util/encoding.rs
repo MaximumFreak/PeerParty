@@ -80,6 +80,20 @@ pub fn uuid() -> String {
     guid(&std::array::from_fn(|i| bytes[i]))
 }
 
+/// Parses a 32-hex-digit id (with optional `-` separators and surrounding whitespace)
+/// into a [`peerparty_core::PeerId`]. Rejects signed prefixes like `+1` or non-hex input.
+pub fn peer_from_hex(raw: &str) -> Option<peerparty_core::PeerId> {
+    let clean: String = raw.trim().chars().filter(|&c| c != '-').collect();
+    if clean.len() != 32 || !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut b = [0u8; 16];
+    for (i, slot) in b.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&clean[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(peerparty_core::PeerId(b))
+}
+
 /// Random text from `alphabet`.
 pub fn random_text(len: usize, alphabet: &[u8]) -> String {
     let mut out = String::with_capacity(len);
@@ -132,5 +146,15 @@ mod tests {
             [8, 4, 4, 4, 12]
         );
         assert_ne!(u, uuid());
+    }
+
+    #[test]
+    fn peer_from_hex_parses_uuids_and_rejects_bad_input() {
+        let p = peer_from_hex("  01020304-0506-0708-090a-0b0c0d0e0f10 \n").unwrap();
+        assert_eq!(p.0, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
+        assert_eq!(peer_from_hex("0102030405060708090A0B0C0D0E0F10"), Some(p));
+        assert_eq!(peer_from_hex("+102030405060708090a0b0c0d0e0f10"), None);
+        assert_eq!(peer_from_hex("01020304"), None);
+        assert_eq!(peer_from_hex("zz02030405060708090a0b0c0d0e0f10"), None);
     }
 }

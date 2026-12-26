@@ -9,7 +9,7 @@ use peerparty_core::sync::traced::Mutex;
 
 use crate::https::Request;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::encoding::{base64url, hex};
+use crate::util::encoding::hex;
 use crate::util::json::Json;
 use crate::util::time::{now_iso, unix_now};
 
@@ -54,15 +54,7 @@ pub fn peer_user_id(peer: PeerId) -> String {
 
 /// Reverses `peer_user_id` (also accepts hyphenated UUIDs).
 pub fn peer_from_user_id(raw: &str) -> Option<PeerId> {
-    let hex_only: String = raw.chars().filter(|c| *c != '-').collect();
-    if hex_only.len() != 32 || !hex_only.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let mut bytes = [0u8; 16];
-    for (i, slot) in bytes.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&hex_only[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(PeerId(bytes))
+    crate::util::encoding::peer_from_hex(raw)
 }
 
 /// Returns `(user_id, display_name)` for the local PeerParty player.
@@ -120,10 +112,9 @@ fn req_field(req: &Request, form: &[(String, String)], key: &str) -> Option<Stri
     None
 }
 
-/// Builds a structurally valid local JWT (`header.payload.signature`).
+/// Builds a structurally valid local HS256 JWT (`header.payload.signature`).
 pub fn make_jwt(user_id: &str, display_name: &str, namespace: &str, ttl: i64) -> String {
     let now = unix_now();
-    let header = Json::obj(vec![("alg", Json::str("HS256")), ("typ", Json::str("JWT"))]);
     let payload = Json::obj(vec![
         ("sub", Json::str(user_id)),
         ("display_name", Json::str(display_name)),
@@ -137,11 +128,7 @@ pub fn make_jwt(user_id: &str, display_name: &str, namespace: &str, ttl: i64) ->
         ("iat", Json::int(now)),
         ("exp", Json::int(now + ttl)),
     ]);
-    let h = base64url(header.to_string().as_bytes());
-    let p = base64url(payload.to_string().as_bytes());
-    let sig_input = format!("peerparty.accelbyte.{h}.{p}");
-    let sig = base64url(&crate::util::crypto::sha256(sig_input.as_bytes()));
-    format!("{h}.{p}.{sig}")
+    crate::util::crypto::sign_hs256_jwt(&payload, b"peerparty.accelbyte")
 }
 
 /// Strict 403 Forbidden refusal for all store, entitlement, IAP, wallet, order, and

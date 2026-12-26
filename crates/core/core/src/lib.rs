@@ -51,7 +51,9 @@ pub use mesh::DISCOVERY_PORT;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub use peerparty_base::force_loopback_for_test;
-pub use peerparty_base::{com, hash, hex, loopback_only, own, redact, sync, unhex, wide_str};
+pub use peerparty_base::{
+    com, hash, hex, hmac_sha256, loopback_only, own, redact, sync, unhex, wide_str,
+};
 pub use sys::{PollInterest, PollReady, poll_tcp_pair};
 pub use wire::JoinResult;
 

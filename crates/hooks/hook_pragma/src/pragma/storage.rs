@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use peerparty_core::sync::traced::Mutex;
 
@@ -41,29 +40,13 @@ fn slot_file_path() -> PathBuf {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
     if bytes.len() > MAX_PERSIST_BYTES {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
             "player data exceeds MAX_PERSIST_BYTES",
         ));
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
-    let mut tmp_name = path.as_os_str().to_os_string();
-    tmp_name.push(format!(".{}.{seq}.tmp", std::process::id()));
-    let tmp = PathBuf::from(tmp_name);
-    if let Err(e) = std::fs::write(&tmp, bytes) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
+    crate::util::local_store::write_atomic(path, bytes)
 }
 
 fn sanitize_key(raw: &str) -> Option<String> {

@@ -55,15 +55,7 @@ pub fn peer_uuid(peer: PeerId) -> String {
 
 /// Parses a UUID produced by `peer_uuid` back into its `PeerId`.
 pub fn peer_from_uuid(uuid: &str) -> Option<PeerId> {
-    let hex_only: String = uuid.chars().filter(|c| *c != '-').collect();
-    if hex_only.len() != 32 {
-        return None;
-    }
-    let mut bytes = [0u8; 16];
-    for (i, slot) in bytes.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&hex_only[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(PeerId(bytes))
+    crate::util::encoding::peer_from_hex(uuid)
 }
 
 /// Whether the Nakama stand-in should activate for this game.
