@@ -16,7 +16,7 @@ pub(crate) mod presence;
 pub mod push_ws;
 pub(crate) mod storage;
 
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::net::Ipv4Addr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -73,23 +73,15 @@ pub fn wanted() -> bool {
 /// auto-detecting TLS vs plain HTTP and registered with `peerparty_core::own::tcp`.
 fn ensure_eds_port(ip: Ipv4Addr) {
     static BOUND: OnceLock<()> = OnceLock::new();
-    BOUND.get_or_init(
-        || match TcpListener::bind(SocketAddrV4::new(ip, EDS_PORT)) {
-            Ok(listener) => {
-                if crate::https::spawn_auto_listener(
-                    listener,
-                    "peerparty-pros-eds-accept",
-                    "peerparty-pros-eds-conn",
-                ) {
-                    peerparty_core::own::tcp(EDS_PORT).forever();
-                    crate::log!("pros eds service on {ip}:{EDS_PORT} (HTTPS/HTTP)");
-                }
-            }
-            Err(e) => {
-                crate::log!("pros eds service could not listen on {ip}:{EDS_PORT}: {e}");
-            }
-        },
-    );
+    BOUND.get_or_init(|| {
+        crate::util::baas::bind_auto_listener(
+            ip,
+            EDS_PORT,
+            "pros eds",
+            "peerparty-pros-eds-accept",
+            "peerparty-pros-eds-conn",
+        );
+    });
 }
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);

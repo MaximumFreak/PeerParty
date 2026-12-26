@@ -833,27 +833,6 @@ fn serve_gstats_conn(mut stream: TcpStream) {
     }
 }
 
-/// Returns the bound GPCM TCP port.
-#[cfg(test)]
-#[expect(dead_code, reason = "test-only port helper")]
-pub(crate) fn gpcm_port() -> u16 {
-    GPCM_PORT.load(Ordering::Relaxed)
-}
-
-/// Returns the bound GPSP TCP port.
-#[cfg(test)]
-#[expect(dead_code, reason = "test-only port helper")]
-pub(crate) fn gpsp_port() -> u16 {
-    GPSP_PORT.load(Ordering::Relaxed)
-}
-
-/// Returns the bound GameStats TCP port.
-#[cfg(test)]
-#[expect(dead_code, reason = "test-only port helper")]
-pub(crate) fn gstats_port() -> u16 {
-    GSTATS_PORT.load(Ordering::Relaxed)
-}
-
 /// Starts GPCM (29900), GPSP (29901), and GameStats (29920) TCP servers on `ip`.
 pub(crate) fn ensure_tcp_servers(ip: Ipv4Addr) {
     static STARTED: OnceLock<()> = OnceLock::new();

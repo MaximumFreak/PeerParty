@@ -406,9 +406,44 @@ pub fn xml_escape(s: &str) -> String {
 }
 
 fn xml_unescape(s: &str) -> String {
-    s.replace("&quot;", "\"")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp..];
+        let replacement = [
+            ("&quot;", "\""),
+            ("&apos;", "'"),
+            ("&lt;", "<"),
+            ("&gt;", ">"),
+            ("&amp;", "&"),
+        ]
+        .into_iter()
+        .find(|(entity, _)| after.starts_with(entity));
+        if let Some((entity, ch)) = replacement {
+            out.push_str(ch);
+            rest = &after[entity.len()..];
+        } else {
+            out.push('&');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::xml_unescape;
+
+    #[test]
+    fn xml_unescape_is_single_pass() {
+        assert_eq!(xml_unescape("&amp;lt;"), "&lt;");
+        assert_eq!(xml_unescape("&amp;amp;quot;"), "&amp;quot;");
+        assert_eq!(
+            xml_unescape("&lt;a attr=&quot;1&amp;2&quot;&gt;&apos;x&apos;&lt;/a&gt;"),
+            "<a attr=\"1&2\">'x'</a>"
+        );
+        assert_eq!(xml_unescape("plain & unknown;"), "plain & unknown;");
+    }
 }

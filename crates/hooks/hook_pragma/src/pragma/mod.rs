@@ -16,7 +16,7 @@ pub(crate) mod social;
 pub(crate) mod storage;
 pub mod ws;
 
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::net::Ipv4Addr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -95,17 +95,13 @@ fn ensure_gateway_ports(ip: Ipv4Addr) {
                 "peerparty-pragma-partner-conn",
             ),
         ] {
-            match TcpListener::bind(SocketAddrV4::new(ip, port)) {
-                Ok(listener) => {
-                    if crate::https::spawn_auto_listener(listener, accept_name, conn_name) {
-                        peerparty_core::own::tcp(port).forever();
-                        crate::log!("pragma gateway on {ip}:{port} (HTTPS/HTTP)");
-                    }
-                }
-                Err(e) => {
-                    crate::log!("pragma gateway could not listen on {ip}:{port}: {e}");
-                }
-            }
+            crate::util::baas::bind_auto_listener(
+                ip,
+                port,
+                "pragma gateway",
+                accept_name,
+                conn_name,
+            );
         }
     });
 }

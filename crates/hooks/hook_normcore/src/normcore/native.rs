@@ -619,149 +619,154 @@ pub fn attach_native(dll_name: &str, exports: &[Export]) -> usize {
         return 0;
     }
     let mut n = 0;
-    n += arm_export(
-        exports,
+    macro_rules! arm {
+        ($name:expr, $slot:expr, $detour:expr, $ty:ty) => {
+            n += arm_export(exports, $name, $slot, $detour as $ty);
+        };
+    }
+    arm!(
         "MatcherCreate",
         &MATCHER_CREATE,
-        detour_matcher_create as MatcherCreateFn,
+        detour_matcher_create,
+        MatcherCreateFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientSetUpNetworkStack",
         &CLIENT_SETUP_STACK,
-        detour_client_setup_stack as ClientBoolNoArgFn,
+        detour_client_setup_stack,
+        ClientBoolNoArgFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientTearDownNetworkStack",
         &CLIENT_TEARDOWN_STACK,
-        detour_client_teardown_stack as ClientBoolNoArgFn,
+        detour_client_teardown_stack,
+        ClientBoolNoArgFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientCreate",
         &CLIENT_CREATE,
-        detour_client_create as ClientCreateFn,
+        detour_client_create,
+        ClientCreateFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientDelete",
         &CLIENT_DELETE,
-        detour_client_delete as ClientVoidFn,
+        detour_client_delete,
+        ClientVoidFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientStartConnection",
         &CLIENT_START_CONN,
-        detour_client_start_conn as ClientStartConnFn,
+        detour_client_start_conn,
+        ClientStartConnFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientConnect",
         &CLIENT_CONNECT,
-        detour_client_connect as ClientConnectFn,
+        detour_client_connect,
+        ClientConnectFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientDisconnect",
         &CLIENT_DISCONNECT,
-        detour_client_disconnect as ClientVoidFn,
+        detour_client_disconnect,
+        ClientVoidFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientSetAutoDisconnectEnabled",
         &CLIENT_SET_AUTO_DISC,
-        detour_client_set_auto_disc as ClientSetBoolFn,
+        detour_client_set_auto_disc,
+        ClientSetBoolFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientBumpAutoDisconnectTime",
         &CLIENT_BUMP_AUTO_DISC,
-        detour_client_bump_auto_disc as ClientVoidFn,
+        detour_client_bump_auto_disc,
+        ClientVoidFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientGetStateEvent",
         &CLIENT_GET_STATE,
-        detour_client_get_state as ClientGetStateEventFn,
+        detour_client_get_state,
+        ClientGetStateEventFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientGetClientID",
         &CLIENT_GET_ID,
-        detour_client_get_id as ClientGetClientIdFn,
+        detour_client_get_id,
+        ClientGetClientIdFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientGetRoomTime",
         &CLIENT_GET_TIME,
-        detour_client_get_time as ClientGetRoomTimeFn,
+        detour_client_get_time,
+        ClientGetRoomTimeFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientGetPing",
         &CLIENT_GET_PING,
-        detour_client_get_ping as ClientGetPingFn,
+        detour_client_get_ping,
+        ClientGetPingFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientGetConnectionStatistics",
         &CLIENT_GET_STATS,
-        detour_client_get_stats as ClientGetStatsFn,
+        detour_client_get_stats,
+        ClientGetStatsFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientSendPersistenceMessage",
         &CLIENT_SEND_PERSIST,
-        detour_client_send_persist as ClientSendMsgFn,
+        detour_client_send_persist,
+        ClientSendMsgFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientReceiveIncomingPersistenceMessage",
         &CLIENT_RECV_PERSIST,
-        detour_client_recv_persist as ClientRecvPersistenceFn,
+        detour_client_recv_persist,
+        ClientRecvPersistenceFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientReceiveIncomingPersistenceMessageData",
         &CLIENT_RECV_PERSIST_DATA,
-        detour_client_recv_persist_data as ClientRecvDataFn,
+        detour_client_recv_persist_data,
+        ClientRecvDataFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientSendRPCMessage",
         &CLIENT_SEND_RPC,
-        detour_client_send_rpc as ClientSendMsgFn,
+        detour_client_send_rpc,
+        ClientSendMsgFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientReceiveIncomingRPCMessage",
         &CLIENT_RECV_RPC,
-        detour_client_recv_rpc as ClientRecvRpcFn,
+        detour_client_recv_rpc,
+        ClientRecvRpcFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientReceiveIncomingRPCMessageData",
         &CLIENT_RECV_RPC_DATA,
-        detour_client_recv_rpc_data as ClientRecvDataFn,
+        detour_client_recv_rpc_data,
+        ClientRecvDataFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientReceiveIncomingAudioStreamEvent",
         &CLIENT_RECV_AUDIO,
-        detour_client_recv_audio as ClientRecvOutPtrFn,
+        detour_client_recv_audio,
+        ClientRecvOutPtrFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientSetProfilingEnabled",
         &CLIENT_SET_PROFILING,
-        detour_client_set_profiling as ClientSetBoolRetFn,
+        detour_client_set_profiling,
+        ClientSetBoolRetFn
     );
-    n += arm_export(
-        exports,
+    arm!(
         "ClientTryGetProfilingSample",
         &CLIENT_GET_PROFILING,
-        detour_client_get_profiling as ClientRecvOutPtrFn,
+        detour_client_get_profiling,
+        ClientRecvOutPtrFn
     );
     if n > 0 {
         crate::log!("normcore: hooked {n} native exports in {dll_name}");
