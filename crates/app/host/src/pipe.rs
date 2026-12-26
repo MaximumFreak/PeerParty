@@ -23,7 +23,7 @@
 //! server is the launcher the name says (its pid). The TCP transport listens on loopback
 //! only and keeps a connection only once it has sent the run's token (transport.rs).
 
-use std::io::{BufReader, Read, Write};
+use std::io::{self, BufReader, IoSlice, Read, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -274,6 +274,31 @@ pub(crate) fn reader(stream: impl Read, tx: Sender<HookMsg>) {
     }
 }
 
+fn write_line_vectored(out: &mut impl Write, line: &[u8]) -> io::Result<()> {
+    let mut written = 0usize;
+    let total = line.len() + 1;
+    while written < total {
+        let res = if written < line.len() {
+            let bufs = [IoSlice::new(&line[written..]), IoSlice::new(b"\n")];
+            out.write_vectored(&bufs)
+        } else {
+            out.write(b"\n")
+        };
+        match res {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write whole line",
+                ));
+            }
+            Ok(n) => written += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    out.flush()
+}
+
 fn writer(rx: Receiver<WriterCmd>, connected_id: Arc<AtomicU64>) {
     let mut current: Option<(u64, Box<dyn Write + Send>)> = None;
     for cmd in rx {
@@ -283,11 +308,7 @@ fn writer(rx: Receiver<WriterCmd>, connected_id: Arc<AtomicU64>) {
             }
             WriterCmd::Send(msg) => {
                 if let Some((id, out)) = current.as_mut()
-                    && out
-                        .write_all(msg.as_bytes())
-                        .and_then(|_| out.write_all(b"\n"))
-                        .and_then(|_| out.flush())
-                        .is_err()
+                    && write_line_vectored(out, msg.as_bytes()).is_err()
                 {
                     let failed_id = *id;
                     current = None;
@@ -479,5 +500,177 @@ pub(crate) mod tests {
         drop(pw);
         drop(tx);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn write_line_vectored_single_shot() {
+        struct CaptureWriter {
+            buf: Vec<u8>,
+            vectored_calls: usize,
+            write_calls: usize,
+            flushes: usize,
+        }
+        impl Write for CaptureWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.write_calls += 1;
+                self.buf.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+                self.vectored_calls += 1;
+                let mut total = 0;
+                for b in bufs {
+                    self.buf.extend_from_slice(b);
+                    total += b.len();
+                }
+                Ok(total)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushes += 1;
+                Ok(())
+            }
+        }
+
+        let mut w = CaptureWriter {
+            buf: Vec::new(),
+            vectored_calls: 0,
+            write_calls: 0,
+            flushes: 0,
+        };
+        let res = write_line_vectored(&mut w, br#"{"t":"ping"}"#);
+        assert!(res.is_ok());
+        assert_eq!(w.buf, b"{\"t\":\"ping\"}\n");
+        assert_eq!(w.vectored_calls, 1);
+        assert_eq!(w.write_calls, 0);
+        assert_eq!(w.flushes, 1);
+    }
+
+    #[test]
+    fn write_line_vectored_partial_writes_across_boundary() {
+        struct ChunkedWriter {
+            buf: Vec<u8>,
+            max_chunk: usize,
+            flushes: usize,
+        }
+        impl Write for ChunkedWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let n = buf.len().min(self.max_chunk);
+                self.buf.extend_from_slice(&buf[..n]);
+                Ok(n)
+            }
+            fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+                let mut rem = self.max_chunk;
+                let mut total = 0;
+                for b in bufs {
+                    if rem == 0 {
+                        break;
+                    }
+                    let n = b.len().min(rem);
+                    self.buf.extend_from_slice(&b[..n]);
+                    total += n;
+                    rem -= n;
+                }
+                Ok(total)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushes += 1;
+                Ok(())
+            }
+        }
+
+        let mut w = ChunkedWriter {
+            buf: Vec::new(),
+            max_chunk: 3,
+            flushes: 0,
+        };
+        let res = write_line_vectored(&mut w, b"abcdefgh");
+        assert!(res.is_ok());
+        assert_eq!(w.buf, b"abcdefgh\n");
+        assert_eq!(w.flushes, 1);
+
+        // Exact line boundary (line.len() written first, newline on second call).
+        let mut w2 = ChunkedWriter {
+            buf: Vec::new(),
+            max_chunk: 5,
+            flushes: 0,
+        };
+        let res2 = write_line_vectored(&mut w2, b"12345");
+        assert!(res2.is_ok());
+        assert_eq!(w2.buf, b"12345\n");
+        assert_eq!(w2.flushes, 1);
+    }
+
+    #[test]
+    fn write_line_vectored_retries_interrupted() {
+        struct InterruptedOnceWriter {
+            buf: Vec<u8>,
+            calls: usize,
+            flushes: usize,
+        }
+        impl Write for InterruptedOnceWriter {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                self.calls += 1;
+                if self.calls == 1 {
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
+                }
+                self.buf.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+                self.calls += 1;
+                if self.calls == 1 {
+                    return Err(io::Error::from(io::ErrorKind::Interrupted));
+                }
+                let mut total = 0;
+                for b in bufs {
+                    self.buf.extend_from_slice(b);
+                    total += b.len();
+                }
+                Ok(total)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushes += 1;
+                Ok(())
+            }
+        }
+
+        let mut w = InterruptedOnceWriter {
+            buf: Vec::new(),
+            calls: 0,
+            flushes: 0,
+        };
+        let res = write_line_vectored(&mut w, b"hello");
+        assert!(res.is_ok());
+        assert_eq!(w.calls, 2);
+        assert_eq!(w.buf, b"hello\n");
+        assert_eq!(w.flushes, 1);
+    }
+
+    #[test]
+    fn write_line_vectored_write_zero_error() {
+        struct ZeroWriter;
+        impl Write for ZeroWriter {
+            fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+                Ok(0)
+            }
+            fn write_vectored(&mut self, _bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+                Ok(0)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut w = ZeroWriter;
+        let err = write_line_vectored(&mut w, b"hello");
+        assert!(matches!(err, Err(e) if e.kind() == io::ErrorKind::WriteZero));
+    }
+
+    #[test]
+    fn write_line_vectored_empty_line() {
+        let mut buf = Vec::new();
+        let res = write_line_vectored(&mut buf, b"");
+        assert!(res.is_ok());
+        assert_eq!(buf, b"\n");
     }
 }
