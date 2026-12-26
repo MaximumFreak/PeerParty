@@ -1,0 +1,56 @@
+name: Install Nightly Rust Toolchain
+description: Installs a pinned nightly Rust toolchain (with optional component) using a 3-attempt retry loop.
+
+inputs:
+  toolchain:
+    description: Nightly toolchain name (e.g. nightly-2026-12-01)
+    required: true
+  component:
+    description: Optional rustup component to install (e.g. clippy, miri, rust-src, llvm-tools-preview)
+    required: false
+    default: ""
+  check-component:
+    description: Optional substring to check in `rustup component list --installed` to skip installation
+    required: false
+    default: ""
+  add-rust-src:
+    description: When 'true', runs `rustup +<toolchain> component add rust-src` after install
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Install ${{ inputs.toolchain }}
+      shell: bash
+      env:
+        TOOLCHAIN: ${{ inputs.toolchain }}
+        COMPONENT: ${{ inputs.component }}
+        CHECK_COMPONENT: ${{ inputs.check-component }}
+        ADD_RUST_SRC: ${{ inputs.add-rust-src }}
+      run: |
+        set -euo pipefail
+        if [ -n "$CHECK_COMPONENT" ]; then
+          installed="$(rustup component list --toolchain "$TOOLCHAIN" --installed 2>/dev/null || true)"
+          case "$installed" in
+            *"$CHECK_COMPONENT"*) exit 0 ;;
+          esac
+        fi
+        args=(toolchain install "$TOOLCHAIN" --profile minimal)
+        if [ -n "$COMPONENT" ]; then
+          args+=(--component "$COMPONENT")
+        fi
+        attempt=1
+        until rustup "${args[@]}"; do
+          if [ "$attempt" -ge 3 ]; then
+            echo "rustup toolchain install failed after $attempt attempts" >&2
+            exit 1
+          fi
+          delay=$((attempt * 10))
+          echo "rustup toolchain install failed (attempt $attempt/3); retrying in ${delay}s..." >&2
+          sleep "$delay"
+          attempt=$((attempt + 1))
+        done
+        if [ "$ADD_RUST_SRC" = "true" ]; then
+          rustup "+$TOOLCHAIN" component add rust-src
+        fi

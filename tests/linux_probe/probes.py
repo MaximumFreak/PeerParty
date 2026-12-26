@@ -66,7 +66,6 @@ def _extract_worker_report(res: subprocess.CompletedProcess[str], label: str) ->
         if line.startswith("WORKER_REPORT:"):
             return json.loads(line[len("WORKER_REPORT:") :])
     fail(f"{label} did not emit WORKER_REPORT:\nstdout:\n{res.stdout[-1500:]}\nstderr:\n{res.stderr[-1500:]}")
-    raise AssertionError("unreachable")
 
 
 def _verify_host_capture(

@@ -136,6 +136,7 @@ def build_plan(
 
     gate_steps = gate_by_paths and not run_all and bool(changed_files)
     norm_changed = [wg.normalize_path(p) for p in changed_files] if gate_steps and changed_files else []
+    # Gate checks by exact path rather than compute_ci_plan() flags, since FULL_TRIGGER_RE turns them all on for CI.
     run_tools_tests = True if not gate_steps else _needs_tools_tests(norm_changed)
     run_rustfmt = True if not gate_steps else _needs_rustfmt_workspace(norm_changed)
     run_rustfmt_fuzz = True if not gate_steps else _needs_rustfmt_fuzz(norm_changed)
