@@ -678,14 +678,13 @@ mod tests {
 
     #[test]
     fn broadcast_push_shares_arc_across_max_sockets_and_skips_dropped() {
-        let mut sockets = HashMap::with_capacity(MAX_SOCKETS);
+        let mut txs = Vec::with_capacity(MAX_SOCKETS);
         let mut rxs = Vec::with_capacity(MAX_SOCKETS);
-        for i in 0..MAX_SOCKETS {
+        for _ in 0..MAX_SOCKETS {
             let (tx, rx) = mpsc::channel();
-            sockets.insert(i as u64, tx);
+            txs.push(tx);
             rxs.push(rx);
         }
-        let txs: Vec<Sender<Out>> = sockets.values().cloned().collect();
 
         let body = vec![0x42u8; 4096];
         broadcast_to_sockets(&txs, PUSH_MSG_SIGNALING, Some(&body));
