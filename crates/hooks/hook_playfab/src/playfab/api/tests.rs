@@ -4,7 +4,9 @@ use crate::https::server::Request;
 use crate::util::json::Json;
 
 use super::empty::{NOT_NEEDED, deletes_account, empty_result, script_result};
-use super::lobby::{access_name, address_in, changes, lobby_result, migration_name};
+use super::lobby::{
+    access_name, address_in, changes, lobby_result, migration_name, wait_after_miss, wait_next,
+};
 use super::matchmaking::{View, compatible, find_match};
 use super::{handle, store_call};
 
@@ -270,4 +272,59 @@ fn access_and_migration_names_cover_all_policies() {
     assert_eq!(migration_name(1), "Manual");
     assert_eq!(migration_name(2), "None");
     assert_eq!(migration_name(3), "Server");
+}
+
+#[test]
+fn wait_next_returns_none_when_deadline_reached() {
+    use std::time::{Duration, Instant};
+
+    let _g = peerparty_hook_rt::host::without_test_host();
+    let now = Instant::now();
+    assert!(wait_next(now).is_none());
+    assert!(wait_next(now - Duration::from_millis(10)).is_none());
+    assert!(wait_after_miss(now, Some(Duration::ZERO)).is_none());
+    assert!(now.elapsed() < Duration::from_millis(50));
+}
+
+#[test]
+fn wait_next_caps_wait_to_remaining_deadline_and_max_slice() {
+    use std::time::{Duration, Instant};
+
+    let _g = peerparty_hook_rt::host::without_test_host();
+
+    let start = Instant::now();
+    let short_deadline = start + Duration::from_millis(5);
+    assert!(wait_next(short_deadline).is_some());
+    assert!(
+        start.elapsed() < Duration::from_millis(200),
+        "wait_next exceeded short deadline (slept {:?})",
+        start.elapsed()
+    );
+    assert!(wait_next(short_deadline).is_none());
+
+    // Long deadline must still cap each wait_events slice to 20ms so lan.tick/poll aren't starved.
+    let slice_start = Instant::now();
+    let long_deadline = slice_start + Duration::from_secs(2);
+    assert!(wait_next(long_deadline).is_some());
+    let slice_elapsed = slice_start.elapsed();
+    assert!(
+        slice_elapsed < Duration::from_millis(250),
+        "wait_next failed to cap long deadline to 20ms slice (slept {slice_elapsed:?})"
+    );
+}
+
+#[test]
+fn wait_after_miss_handles_final_deadline_check_and_sub_ms_backoff() {
+    use std::time::{Duration, Instant};
+
+    let _g = peerparty_hook_rt::host::without_test_host();
+    let start = Instant::now();
+    let deadline = start + Duration::from_millis(5);
+    // Simulates a spurious sub-1ms wakeup where the caller found no matching event.
+    let res = wait_after_miss(deadline, Some(Duration::from_micros(100)));
+    assert!(start.elapsed() >= Duration::from_millis(4));
+    assert!(start.elapsed() < Duration::from_millis(200));
+    if res.is_some() {
+        assert!(wait_next(deadline).is_none());
+    }
 }
