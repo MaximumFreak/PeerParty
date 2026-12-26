@@ -517,9 +517,15 @@ mod tests {
         assert!(same_file_name(Path::new("App.exe"), Path::new("App.exe")));
         assert!(same_file_name(Path::new("App.exe"), Path::new("app.EXE")));
         // Different directories, same file name (case-insensitive).
-        assert!(same_file_name(Path::new("/dir_a/App.exe"), Path::new("/dir_b/app.exe")));
+        assert!(same_file_name(
+            Path::new("/dir_a/App.exe"),
+            Path::new("/dir_b/app.exe")
+        ));
         // Different names.
-        assert!(!same_file_name(Path::new("/dir_a/alpha.exe"), Path::new("/dir_a/beta.exe")));
+        assert!(!same_file_name(
+            Path::new("/dir_a/alpha.exe"),
+            Path::new("/dir_a/beta.exe")
+        ));
         assert!(!same_file_name(Path::new("app.exe"), Path::new("app.ex")));
         // Empty, root, and parent paths.
         assert!(same_file_name(Path::new(""), Path::new("")));
@@ -527,12 +533,27 @@ mod tests {
         assert!(!same_file_name(Path::new(""), Path::new("/")));
         assert!(!same_file_name(Path::new("/"), Path::new("/app.exe")));
         assert!(!same_file_name(Path::new(""), Path::new("app.exe")));
-        assert!(!same_file_name(Path::new("/dir/.."), Path::new("/dir/app.exe")));
+        assert!(!same_file_name(
+            Path::new("/dir/.."),
+            Path::new("/dir/app.exe")
+        ));
         // Non-ASCII Unicode case folding.
-        assert!(same_file_name(Path::new("/a/Café.exe"), Path::new("/b/café.exe")));
-        assert!(same_file_name(Path::new("/a/Über.exe"), Path::new("/b/über.exe")));
-        assert!(same_file_name(Path::new("/a/Αβγ.exe"), Path::new("/b/αβγ.exe")));
-        assert!(!same_file_name(Path::new("/a/café.exe"), Path::new("/b/cafe.exe")));
+        assert!(same_file_name(
+            Path::new("/a/Café.exe"),
+            Path::new("/b/café.exe")
+        ));
+        assert!(same_file_name(
+            Path::new("/a/Über.exe"),
+            Path::new("/b/über.exe")
+        ));
+        assert!(same_file_name(
+            Path::new("/a/Αβγ.exe"),
+            Path::new("/b/αβγ.exe")
+        ));
+        assert!(!same_file_name(
+            Path::new("/a/café.exe"),
+            Path::new("/b/cafe.exe")
+        ));
     }
 
     #[cfg(unix)]
