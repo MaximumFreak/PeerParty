@@ -165,11 +165,9 @@ def compute_ci_plan(
         hook_members_sel = list(graph.hook_members)
         hook_x86_members_sel = [m for m in graph.members if m in hook_closure_set]
         app_members_sel = list(graph.app_members)
-        linux_other_members_sel = (
-            list(graph.app_members)
-            + list(graph.linux_only_members)
-            + list(graph.linux_hook_test_members)
-        )
+        linux_app_members_sel = list(graph.app_members) + list(graph.linux_only_members)
+        linux_hook_members_sel = list(graph.linux_hook_test_members)
+        linux_other_members_sel = linux_app_members_sel + linux_hook_members_sel
         win_full_build = True
         linux_full_build = True
         run_fmt = True
@@ -201,11 +199,9 @@ def compute_ci_plan(
         if app_affected and rt_member and app_src_changed:
             app_affected.add(rt_member)
         app_members_sel = [m for m in graph.app_members if m in app_affected]
-        linux_other_members_sel = (
-            app_members_sel
-            + [m for m in graph.linux_only_members if m in affected]
-            + [m for m in graph.linux_hook_test_members if m in affected]
-        )
+        linux_app_members_sel = app_members_sel + [m for m in graph.linux_only_members if m in affected]
+        linux_hook_members_sel = [m for m in graph.linux_hook_test_members if m in affected]
+        linux_other_members_sel = linux_app_members_sel + linux_hook_members_sel
         win_full_build = ("build-exe" in pr_labels) or win_dll_check
         linux_full_build = "build-exe" in pr_labels
 
@@ -226,6 +222,8 @@ def compute_ci_plan(
     hook_pkgs = graph.pkgs_for(hook_members_sel)
     hook_x86_pkgs = graph.pkgs_for(hook_x86_members_sel)
     app_pkgs = graph.pkgs_for(app_members_sel)
+    linux_app_pkgs = graph.pkgs_for(linux_app_members_sel)
+    linux_hook_pkgs = graph.pkgs_for(linux_hook_members_sel)
     linux_pkgs = graph.pkgs_for(linux_other_members_sel)
 
     test_core = bool(core_pkgs)
@@ -242,6 +240,8 @@ def compute_ci_plan(
         "hook_pkgs": hook_pkgs,
         "hook_x86_pkgs": hook_x86_pkgs,
         "app_pkgs": app_pkgs,
+        "linux_app_pkgs": linux_app_pkgs,
+        "linux_hook_pkgs": linux_hook_pkgs,
         "linux_pkgs": linux_pkgs,
         "test_core": test_core,
         "test_hook": test_hook,
