@@ -68,7 +68,10 @@ fn glob_match_edge_cases_and_backtracking() {
     assert!(glob_match("aBcDeF", "AbCdEf"));
 
     // Non-matching first byte (immediate short-circuit).
-    assert!(!glob_match("pub*_file_???.bin", "config_manifest_alpha_v2.json"));
+    assert!(!glob_match(
+        "pub*_file_???.bin",
+        "config_manifest_alpha_v2.json"
+    ));
     assert!(!glob_match("a*", "b"));
     assert!(!glob_match("a*z", "bzzz"));
 
