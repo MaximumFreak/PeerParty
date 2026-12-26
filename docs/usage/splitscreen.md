@@ -35,7 +35,7 @@ where clicking a player tile moves them to the next monitor, and a primary monit
 from a prompt:
 
 ```
-peerparty --split-screen [--instances 1..16] [--layout L] [--monitor N] [--inputs auto|kbm|pad,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|1/2|1/3|15..240] [--render-scale 50..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--names A,B,...] <game.exe> [args...]
+peerparty --split-screen [--instances 1..16] [--layout L] [--monitor N] [--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|display|1/2|1/3|15..240] [--render-scale auto|33..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--audio-per-display] [--audio-outputs AUTO|SINK,...] [--companion] [--names A,B,...] <game.exe> [args...]
 ```
 
 - `--instances N`: how many copies (1–16, default 2).
@@ -55,11 +55,11 @@ peerparty --split-screen [--instances 1..16] [--layout L] [--monitor N] [--input
   or panes moved in the preview or Layout Studio), each used monitor gets its own
   borderless output window and independent GPU compositor thread matching that monitor's
   resolution, DPI, refresh rate and HDR mode.
-- `--inputs auto|kbm|pad,...`: what each player plays with, in player order. `kbm` the
-  keyboard and mouse and never a controller (the session starts with that pane
-  focused), `pad` a controller, `auto` (the default) a controller, passing over a player
-  who has already been playing with the keyboard and mouse while another player has
-  none.
+- `--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...`: what each player plays with, in
+  player order. `kbm` the keyboard and mouse and never a controller (the session starts
+  with that pane focused), `pad` a controller, `auto` (the default) a controller, passing
+  over a player who has already been playing with the keyboard and mouse while another
+  player has none, or a specific device pin (`xinput:N`, `wgi:ID`, or `hid:ID`).
 - `--no-kbm`: controllers only (the panel's "Keyboard and mouse in games" off). The
   keyboard and mouse never reach the games; the overlay and the keys below still work.
 - `--stagger smart|0..60`: how the copies after player 1 start. `smart` (the default,
@@ -70,13 +70,14 @@ peerparty --split-screen [--instances 1..16] [--layout L] [--monitor N] [--input
 - `--no-sync`: turns off **Sync games to screen** (the panel's Advanced > Split screen),
   which is on by default and keeps each copy from drawing frames faster than the
   session's window shows them.
-- `--fps 0|1/2|1/3|15..240`: caps each copy's frame rate (`0` matches the display
-  refresh; `1/2` / `half` and `1/3` / `third` use hardware fractional VSync on the
-  compositor for judder-free pacing on fixed-refresh displays; `15..240` sets a fixed FPS
-  cap). Useful on high-refresh or non-VRR monitors so multiple copies pace evenly
-  instead of fighting for full refresh rate.
-- `--render-scale 50..100`: renders each copy below its pane's pixel size (`100`, the
-  default, renders native) to cut GPU load and render-target VRAM, then scales it up in
+- `--fps 0|display|1/2|1/3|15..240 (or half|third)`: caps each copy's frame rate (`0` /
+  `display` matches the display refresh; `1/2` / `half` and `1/3` / `third` use hardware
+  fractional VSync on the compositor for judder-free pacing on fixed-refresh displays;
+  `15..240` sets a fixed FPS cap). Useful on high-refresh or non-VRR monitors so multiple
+  copies pace evenly instead of fighting for full refresh rate.
+- `--render-scale auto|33..100`: renders each copy below its pane's pixel size (`100`,
+  the default, renders native; `auto` picks a balanced scale; `33%` gives exact 1/3
+  scaling, e.g. 4K → 720p) to cut GPU load and render-target VRAM, then scales it up in
   the compositor.
 - `--no-upscale`: turns off **Sharp upscaling** (single-pass contrast-adaptive
   sharpening when a pane is scaled up), using plain bilinear scaling instead.
@@ -86,6 +87,11 @@ peerparty --split-screen [--instances 1..16] [--layout L] [--monitor N] [--input
 - `--no-cpu-balance`: turns off **Balance CPU cores** (`PEERPARTY_CPU_CORES` and
   Windows CPU Sets), which by default assigns preferred CPU cores per copy and trims
   reported worker core counts to reduce thread contention.
+- `--audio-per-display`: routes each player's audio to the output associated with the
+  monitor their pane sits on (Linux / PipeWire).
+- `--audio-outputs AUTO|SINK,...`: sets per-player audio output sinks, in player order
+  (`AUTO` keeps the default output for that player).
+- `--companion`: starts the companion experience alongside the split-screen session.
 - `--names A,B,...`: names of their own, in player order (a blank one keeps the usual:
   player 1 `PEERPARTY_NAME`, player 2 `PEERPARTY_OTHER_NAME`, then "name (3)").
 - `--player N` is for one copy: it plays alone as player N (1–16), with that player's

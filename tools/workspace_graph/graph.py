@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import pathlib
+import re
 from typing import Iterable
 
 from .toml_fallback import load_toml
@@ -312,6 +313,23 @@ def compute_hook_hash(graph: WorkspaceGraph) -> tuple[str, list[str]]:
         h.update(f"{len(data)}\0".encode("ascii"))
         h.update(data)
     return h.hexdigest(), files
+
+
+_DOCTEST_FENCE_RE = re.compile(r"(?m)^\s*(?:///|//!)\s*```")
+
+
+def filter_doctest_crates(graph: WorkspaceGraph, pkgs: Iterable[str]) -> list[str]:
+    """Filter candidate package names to those containing Rust doc-code blocks."""
+    rev = {v: k for k, v in graph.pkg_name.items()}
+    return [
+        p
+        for p in pkgs
+        if p in rev
+        and any(
+            _DOCTEST_FENCE_RE.search(f.read_text(encoding="utf-8", errors="ignore"))
+            for f in (graph.root / rev[p] / "src").rglob("*.rs")
+        )
+    ]
 
 
 def linux_doc_crates(graph: WorkspaceGraph) -> frozenset[str]:

@@ -6,16 +6,21 @@ import argparse
 import json
 import os
 import pathlib
-import re
 import subprocess
 import sys
 
 from .arch_map import ARCHITECTURE_MAP_REL, render_architecture_map
 from .ci_plan import compute_ci_plan, compute_miri_plan, compute_sanitizer_plan
-from .graph import ROOT_DEFAULT, compute_hook_hash, linux_doc_crates, load_workspace
+from .graph import (
+    ROOT_DEFAULT,
+    compute_hook_hash,
+    filter_doctest_crates,
+    linux_doc_crates,
+    load_workspace,
+)
 
 
-def _write_github_outputs(pairs: dict[str, str]) -> None:
+def write_github_outputs(pairs: dict[str, str]) -> None:
     out_path = os.environ.get("GITHUB_OUTPUT")
     if not out_path:
         sys.exit("--github-output requires GITHUB_OUTPUT environment variable")
@@ -24,7 +29,7 @@ def _write_github_outputs(pairs: dict[str, str]) -> None:
             fh.write(f"{k}={v}\n")
 
 
-def _fetch_pr_files(repo: str, pr_num: str) -> list[str] | None:
+def fetch_pr_files(repo: str, pr_num: str) -> list[str] | None:
     res = subprocess.run(
         [
             "gh",
@@ -139,7 +144,7 @@ def main(argv: list[str] | None = None) -> int:
             for rel in files:
                 print(rel, file=sys.stderr)
         if args.github_output:
-            _write_github_outputs({"hook_hash": digest})
+            write_github_outputs({"hook_hash": digest})
         print(digest)
         return 0
 
@@ -156,18 +161,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "doctest-crates":
-        rev = {v: k for k, v in graph.pkg_name.items()}
-        pat = re.compile(r"(?m)^\s*(?:///|//!)\s*```")
-        matched = [
-            p
-            for p in args.pkgs
-            if p in rev
-            and any(
-                pat.search(f.read_text(encoding="utf-8", errors="ignore"))
-                for f in (graph.root / rev[p] / "src").rglob("*.rs")
-            )
-        ]
-        print(" ".join(matched))
+        print(" ".join(filter_doctest_crates(graph, args.pkgs)))
         return 0
 
     if args.cmd == "summary":
@@ -212,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
         elif event == "pull_request":
             pr_num = os.environ.get("PR_NUMBER", "")
             repo = os.environ.get("REPO", "")
-            changed_files = _fetch_pr_files(repo, pr_num) if (pr_num and repo) else None
+            changed_files = fetch_pr_files(repo, pr_num) if (pr_num and repo) else None
         else:
             changed_files = None
 
@@ -228,7 +222,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.github_output:
-            _write_github_outputs(
+            write_github_outputs(
                 {
                     "core_pkgs": " ".join(plan["core_pkgs"]),
                     "hook_pkgs": " ".join(plan["hook_pkgs"]),
@@ -293,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(plan, indent=2))
             return 0
         if args.github_output:
-            _write_github_outputs(
+            write_github_outputs(
                 {
                     "sanitizers": "true" if plan["sanitizers"] else "false",
                     "sanitizer_core_pkgs": " ".join(plan["sanitizer_core_pkgs"]),
@@ -315,7 +309,7 @@ def main(argv: list[str] | None = None) -> int:
         elif event == "pull_request":
             pr_num = os.environ.get("PR_NUMBER", "")
             repo = os.environ.get("REPO", "")
-            changed_files = _fetch_pr_files(repo, pr_num) if (pr_num and repo) else None
+            changed_files = fetch_pr_files(repo, pr_num) if (pr_num and repo) else None
         else:
             changed_files = None
         plan = compute_miri_plan(
@@ -327,7 +321,7 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(plan, indent=2))
             return 0
         if args.github_output:
-            _write_github_outputs(
+            write_github_outputs(
                 {
                     "run_miri": "true" if plan["run_miri"] else "false",
                     "shards": json.dumps(plan["shards"]),

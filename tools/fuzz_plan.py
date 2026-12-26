@@ -27,7 +27,7 @@ from workspace_graph import (  # noqa: E402
     load_workspace,
     normalize_path,
 )
-from workspace_graph.cli import _fetch_pr_files, _write_github_outputs  # noqa: E402
+from workspace_graph.cli import fetch_pr_files, write_github_outputs  # noqa: E402
 
 _CRATE_REF_RE = re.compile(r"\b(peerparty_[a-z0-9_]+)\b")
 _FULL_TRIGGER_RE = re.compile(
@@ -151,7 +151,7 @@ def main(argv: list[str] | None = None) -> int:
     elif event == "pull_request":
         pr_num = os.environ.get("PR_NUMBER", "")
         repo = os.environ.get("REPO", "")
-        changed_files = _fetch_pr_files(repo, pr_num) if (pr_num and repo) else None
+        changed_files = fetch_pr_files(repo, pr_num) if (pr_num and repo) else None
     else:
         changed_files = None
 
@@ -161,7 +161,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.github_output:
-        _write_github_outputs(
+        write_github_outputs(
             {
                 "run_fuzz": "true" if plan["run_fuzz"] else "false",
                 "targets": " ".join(plan["targets"]),

@@ -477,7 +477,10 @@ def build_plan(
                         cargo_env,
                     )
                 )
-            doctest_pkgs = [p for p in test_pkgs if p not in DOCTEST_EXCLUDE]
+            doctest_pkgs = wg.filter_doctest_crates(
+                graph,
+                [p for p in test_pkgs if p not in DOCTEST_EXCLUDE],
+            )
             if doctest_pkgs:
                 steps.append(
                     Step(
@@ -568,7 +571,10 @@ def build_plan(
                     cargo_env,
                 )
             )
-            doctest_pkgs = [p for p in pkgs if p in doc_crates_linux]
+            doctest_pkgs = wg.filter_doctest_crates(
+                graph,
+                [p for p in pkgs if p in doc_crates_linux],
+            )
             if doctest_pkgs:
                 steps.append(
                     Step(

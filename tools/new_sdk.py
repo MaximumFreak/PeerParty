@@ -15,6 +15,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import pathlib
 import re
 import sys
@@ -971,8 +972,6 @@ def _docs_already_in_sync(root: pathlib.Path, slug: str, *, dry_run: bool) -> se
 
 
 def main(argv: list[str] | None = None) -> int:
-    import json
-
     args = build_parser().parse_args(argv)
     try:
         slug = validate_slug(args.name)

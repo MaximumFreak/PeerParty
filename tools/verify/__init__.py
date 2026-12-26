@@ -96,7 +96,8 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help=(
             "Fail instead of warning when optional tools "
-            "(cargo-deny, cargo-machete, actionlint, shellcheck, ruff, typos) are missing"
+            "(cargo-deny, cargo-machete, actionlint, shellcheck, ruff, typos) are missing "
+            "(no effect with --no-cargo)"
         ),
     )
     parser.add_argument("--fix", action="store_true", help="Auto-format and regenerate architecture map before checks")
