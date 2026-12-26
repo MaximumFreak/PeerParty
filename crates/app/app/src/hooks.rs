@@ -58,7 +58,7 @@ pub fn extract(x86: bool) -> Result<PathBuf, ExtractError> {
         return Ok(path);
     }
     let bytes = &blob[HEADER..];
-    if bytes.len() as u64 != len || fnv1a(bytes) != hash {
+    if bytes.len() as u64 != len || peerparty_core::hash::fnv1a64(bytes) != hash {
         return Err(ExtractError::Damaged(name));
     }
     fs::create_dir_all(&dir).map_err(|err| ExtractError::Io {
@@ -126,15 +126,6 @@ pub fn clean_up() {
     });
 }
 
-/// The same hash as build.rs's, which names each hook's folder.
-#[cfg_attr(
-    all(not(windows), not(test)),
-    expect(dead_code, reason = "used only on Windows targets")
-)]
-fn fnv1a(bytes: &[u8]) -> u64 {
-    peerparty_core::hash::fnv1a64(bytes)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,7 +140,7 @@ mod tests {
             let (len, hash) = header(blob);
             let dll = &blob[HEADER..];
             assert_eq!(dll.len() as u64, len);
-            assert_eq!(fnv1a(dll), hash);
+            assert_eq!(peerparty_core::hash::fnv1a64(dll), hash);
             assert!(dll.is_empty() || dll.starts_with(b"MZ"));
         }
     }

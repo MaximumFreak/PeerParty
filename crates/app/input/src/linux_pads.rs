@@ -652,11 +652,6 @@ pub fn is_event_node_name(name: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Stable 64-bit FNV-1a hash for `EVIOCGUNIQ` / `EVIOCGPHYS` device pinning keys.
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    peerparty_base::hash::fnv1a64(bytes)
-}
-
 /// Outcome of a single non-blocking `evdev` `read()` call.
 #[cfg(any(unix, test))]
 #[derive(Debug, PartialEq, Eq)]

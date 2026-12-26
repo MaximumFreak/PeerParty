@@ -165,10 +165,6 @@ pub(crate) fn write_clipboard_text(hwnd: HWND, text: &str) {
     }
 }
 
-pub(crate) fn open_url(url: &str) {
-    crate::platform::open_url(url);
-}
-
 pub(super) fn win32_cursor(icon: CursorIcon) -> *const u16 {
     match icon {
         CursorIcon::PointingHand => IDC_HAND,

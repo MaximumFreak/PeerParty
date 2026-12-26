@@ -41,11 +41,6 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), shell_win::ShellError>
 #[cfg(any(not(windows), test))]
 pub(crate) use peerparty_shell_ui::desktop::{couch_target_ppp, couch_zoom_for_native};
 
-#[cfg(test)]
-pub(crate) fn handheld_zoom_for(couch: bool, physical_w: f32, env_override: Option<&str>) -> f32 {
-    peerparty_rt::shell_state::couch_target_ppp(couch, physical_w, physical_w * 0.625, env_override)
-}
-
 #[cfg(not(windows))]
 pub(crate) fn want_couch_fullscreen() -> bool {
     peerparty_rt::shell_state::want_couch_fullscreen()

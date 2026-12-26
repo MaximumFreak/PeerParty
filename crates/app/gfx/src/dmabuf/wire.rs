@@ -12,6 +12,37 @@ pub(super) const MAX_WIRE_FDS: usize = 16;
 /// (accommodates `MAX_WIRE_FDS + 4` file descriptors without heap allocation).
 const CMSG_CAP_WORDS: usize = 32;
 
+fn pack_scm_rights_cmsg(
+    msg: &mut libc::msghdr,
+    ctrl: &mut [u64; CMSG_CAP_WORDS],
+    fds: &[RawFd],
+) -> io::Result<()> {
+    let fds_bytes = std::mem::size_of_val(fds);
+    // SAFETY: `CMSG_SPACE` is a pure size calculation for `fds_bytes` (bounded by `MAX_WIRE_FDS`).
+    let cmsg_space = unsafe { libc::CMSG_SPACE(fds_bytes as u32) as usize };
+    if cmsg_space > std::mem::size_of_val(ctrl) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "dmabuf cmsg overflow",
+        ));
+    }
+    msg.msg_control = ctrl.as_mut_ptr().cast();
+    msg.msg_controllen = cmsg_space as _;
+    // SAFETY: `msg.msg_control` points to `cmsg_space` bytes of aligned `ctrl` storage.
+    let cmsg = unsafe { libc::CMSG_FIRSTHDR(msg) };
+    if cmsg.is_null() {
+        return Err(io::Error::other("CMSG_FIRSTHDR returned null"));
+    }
+    // SAFETY: `cmsg` is valid and `ctrl` was sized with `CMSG_SPACE(fds_bytes)` above.
+    unsafe {
+        (*cmsg).cmsg_level = libc::SOL_SOCKET;
+        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+        (*cmsg).cmsg_len = libc::CMSG_LEN(fds_bytes as u32) as _;
+        std::ptr::copy_nonoverlapping(fds.as_ptr().cast::<u8>(), libc::CMSG_DATA(cmsg), fds_bytes);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 fn send_msg_with_fds_flags(
     fd: RawFd,
@@ -27,21 +58,7 @@ fn send_msg_with_fds_flags(
     }
     let len_bytes = (payload.len() as u32).to_le_bytes();
     let total = 4 + payload.len();
-
-    let fds_bytes = std::mem::size_of_val(fds);
-    let cmsg_space = if fds.is_empty() {
-        0
-    } else {
-        // SAFETY: `CMSG_SPACE` is a pure size calculation for `fds_bytes` (bounded by `MAX_WIRE_FDS`).
-        unsafe { libc::CMSG_SPACE(fds_bytes as u32) as usize }
-    };
     let mut ctrl = [0u64; CMSG_CAP_WORDS];
-    if cmsg_space > std::mem::size_of_val(&ctrl) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "dmabuf cmsg overflow",
-        ));
-    }
 
     let mut sent = 0usize;
     while sent < total {
@@ -79,24 +96,7 @@ fn send_msg_with_fds_flags(
         msg.msg_iovlen = iovlen;
 
         if sent == 0 && !fds.is_empty() {
-            msg.msg_control = ctrl.as_mut_ptr().cast();
-            msg.msg_controllen = cmsg_space as _;
-            // SAFETY: `msg.msg_control` points to `cmsg_space` bytes of aligned `ctrl` storage.
-            let cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
-            if cmsg.is_null() {
-                return Err(io::Error::other("CMSG_FIRSTHDR returned null"));
-            }
-            // SAFETY: `cmsg` is valid and `ctrl` was sized with `CMSG_SPACE(fds_bytes)` above.
-            unsafe {
-                (*cmsg).cmsg_level = libc::SOL_SOCKET;
-                (*cmsg).cmsg_type = libc::SCM_RIGHTS;
-                (*cmsg).cmsg_len = libc::CMSG_LEN(fds_bytes as u32) as _;
-                std::ptr::copy_nonoverlapping(
-                    fds.as_ptr().cast::<u8>(),
-                    libc::CMSG_DATA(cmsg),
-                    fds_bytes,
-                );
-            }
+            pack_scm_rights_cmsg(&mut msg, &mut ctrl, fds)?;
         }
 
         // SAFETY: `msg` and its referenced `iovs`/`ctrl` buffers live for the duration of `sendmsg`.
@@ -143,33 +143,7 @@ fn send_raw_nonblocking(fd: RawFd, buf: &[u8], fds: &[RawFd]) -> io::Result<usiz
 
     let mut ctrl = [0u64; CMSG_CAP_WORDS];
     if !fds.is_empty() {
-        let fds_bytes = std::mem::size_of_val(fds);
-        // SAFETY: `CMSG_SPACE` is a pure size calculation for `fds_bytes` (bounded by `MAX_WIRE_FDS`).
-        let cmsg_space = unsafe { libc::CMSG_SPACE(fds_bytes as u32) as usize };
-        if cmsg_space > std::mem::size_of_val(&ctrl) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "dmabuf cmsg overflow",
-            ));
-        }
-        msg.msg_control = ctrl.as_mut_ptr().cast();
-        msg.msg_controllen = cmsg_space as _;
-        // SAFETY: `msg.msg_control` points to `cmsg_space` bytes of aligned `ctrl` storage.
-        let cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
-        if cmsg.is_null() {
-            return Err(io::Error::other("CMSG_FIRSTHDR returned null"));
-        }
-        // SAFETY: `cmsg` is valid and `ctrl` was sized with `CMSG_SPACE(fds_bytes)` above.
-        unsafe {
-            (*cmsg).cmsg_level = libc::SOL_SOCKET;
-            (*cmsg).cmsg_type = libc::SCM_RIGHTS;
-            (*cmsg).cmsg_len = libc::CMSG_LEN(fds_bytes as u32) as _;
-            std::ptr::copy_nonoverlapping(
-                fds.as_ptr().cast::<u8>(),
-                libc::CMSG_DATA(cmsg),
-                fds_bytes,
-            );
-        }
+        pack_scm_rights_cmsg(&mut msg, &mut ctrl, fds)?;
     }
 
     loop {

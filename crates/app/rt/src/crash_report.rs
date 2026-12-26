@@ -290,28 +290,21 @@ fn parse_char_entity(entity: &str) -> Option<char> {
     char::from_u32(cp)
 }
 
-fn parse_hex_u32(s: &str) -> Option<u32> {
+fn strip_hex_prefix(s: &str) -> Option<&str> {
     let trimmed = s.trim();
     let hex = trimmed
         .strip_prefix("0x")
         .or_else(|| trimmed.strip_prefix("0X"))
         .unwrap_or(trimmed);
-    if hex.is_empty() {
-        return None;
-    }
-    u32::from_str_radix(hex, 16).ok()
+    (!hex.is_empty()).then_some(hex)
+}
+
+fn parse_hex_u32(s: &str) -> Option<u32> {
+    u32::from_str_radix(strip_hex_prefix(s)?, 16).ok()
 }
 
 fn parse_hex_u64(s: &str) -> Option<u64> {
-    let trimmed = s.trim();
-    let hex = trimmed
-        .strip_prefix("0x")
-        .or_else(|| trimmed.strip_prefix("0X"))
-        .unwrap_or(trimmed);
-    if hex.is_empty() {
-        return None;
-    }
-    u64::from_str_radix(hex, 16).ok()
+    u64::from_str_radix(strip_hex_prefix(s)?, 16).ok()
 }
 
 #[cfg(windows)]

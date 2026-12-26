@@ -146,9 +146,6 @@ impl ShellPhase {
     }
 }
 
-/// Interactive Unified Zoom-Out Shell state driving Layer 2 GPU rendering + zoom animation
-/// + the full embedded PeerParty `App` (Library, Play Together, Settings).
-///
 /// Pointer cursor, visibility, and hardware-cursor tracking for the shell.
 pub(crate) struct PointerState {
     pub(crate) cursor: Pos2,

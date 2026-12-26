@@ -47,7 +47,7 @@ mod tests;
 mod wnd_proc;
 
 use dwm::*;
-pub(crate) use dwm::{open_url, read_clipboard_text, write_clipboard_text};
+pub(crate) use dwm::{read_clipboard_text, write_clipboard_text};
 use morph::*;
 pub(crate) use morph::{MorphParams, RestoreParams, launch_elapsed_ms};
 pub(crate) use peerparty_shell_ui::vk_to_key as vk_to_egui_key;
@@ -599,7 +599,7 @@ fn apply_platform_and_viewport_outputs(
     for cmd in &out.platform_output.commands {
         match cmd {
             OutputCommand::CopyText(s) if !s.is_empty() => write_clipboard_text(hwnd, s),
-            OutputCommand::OpenUrl(u) => open_url(&u.url),
+            OutputCommand::OpenUrl(u) => crate::platform::open_url(&u.url),
             _ => {}
         }
     }

@@ -40,9 +40,7 @@ use cursor::{
 };
 use dwm::dwm;
 use input::proc;
-use state::{
-    CONFINED_POINTER, FORCE_HIDE_POINTER, HIDE_POINTER, NO_CLICK, compositor_hwnds, extract_icon,
-};
+use state::{CONFINED_POINTER, HIDE_POINTER, NO_CLICK, compositor_hwnds, extract_icon};
 
 impl HostWindow {
     /// Borrows the main thread's persistent `shell_win` window and its live `Gpu` for
@@ -484,7 +482,6 @@ impl Drop for HostWindow {
         if last_output {
             HIDE_POINTER.store(false, Ordering::Relaxed);
             CONFINED_POINTER.store(false, Ordering::Relaxed);
-            FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
             if let Some(old) = take_game_cursor(0, 0, None) {
                 if self.borrowed || has_borrowed_window() {
                     defer_drop_game_cursor(old);

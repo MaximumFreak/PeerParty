@@ -314,7 +314,7 @@ fn unified_launch_cancel_consumes_close_asked() {
     assert!(is_unified_launch_canceled());
     // Subsequent launch must not see a stale cancel from the prior session.
     assert!(!is_unified_launch_canceled());
-    assert!(!shell_state::is_close_asked());
+    assert!(!shell_state::close_asked());
 
     shell_state::set_unified_shell_mode(false);
     shell_state::reset_close_asked();

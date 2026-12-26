@@ -17,7 +17,7 @@ pub(crate) enum IconSlot {
     Missing,
 }
 
-/// program's), and the colour its picture glows with.
+/// Background request to load a game's icon and its artwork's glow colour.
 pub(crate) struct IconJob {
     pub(crate) key: String,
     pub(crate) exe: PathBuf,

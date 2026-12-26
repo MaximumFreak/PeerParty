@@ -169,8 +169,6 @@ pub(super) fn input_queue() -> &'static Mutex<Vec<ForwardedInput>> {
 pub(super) static HIDE_POINTER: AtomicBool = AtomicBool::new(false);
 /// The real mouse is currently confined (`ClipCursor`) to the focused pane.
 pub(super) static CONFINED_POINTER: AtomicBool = AtomicBool::new(false);
-/// The game itself hid the cursor (or the overlay owns it), so moving the mouse doesn't unhide it.
-pub(super) static FORCE_HIDE_POINTER: AtomicBool = AtomicBool::new(false);
 /// When the mouse last moved or clicked over any session window (`mono_ms`; 0: never).
 pub(super) static LAST_MOUSE_MS: AtomicU64 = AtomicU64::new(0);
 /// How long the mouse sits still before auto-hiding in controller/idle mode.

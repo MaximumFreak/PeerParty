@@ -11,7 +11,7 @@ use eframe::egui;
 use crate::backend::{AppBackend, BackendError, SteamIdLook, SteamosInstallReport};
 use peerparty_sys::firewall;
 
-/// never blocks the UI thread.
+/// Async Steam app-ID check state so scanning never blocks the UI thread.
 pub(crate) enum SteamIdState {
     Checking(Receiver<(SteamIdLook, bool)>),
     Ready {
