@@ -200,6 +200,8 @@ def main(argv: list[str] | None = None) -> int:
                     "hook_pkgs": " ".join(plan["hook_pkgs"]),
                     "hook_x86_pkgs": " ".join(plan["hook_x86_pkgs"]),
                     "app_pkgs": " ".join(plan["app_pkgs"]),
+                    "linux_app_pkgs": " ".join(plan["linux_app_pkgs"]),
+                    "linux_hook_pkgs": " ".join(plan["linux_hook_pkgs"]),
                     "linux_pkgs": " ".join(plan["linux_pkgs"]),
                     "hook_hash": str(plan["hook_hash"]),
                     "test_core": "true" if plan["test_core"] else "false",
@@ -222,6 +224,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"hook_pkgs ({len(plan['hook_pkgs'])}): {plan['hook_pkgs']}")
         print(f"hook_x86_pkgs ({len(plan['hook_x86_pkgs'])}): {plan['hook_x86_pkgs']}")
         print(f"app_pkgs ({len(plan['app_pkgs'])}): {plan['app_pkgs']}")
+        print(f"linux_app_pkgs ({len(plan['linux_app_pkgs'])}): {plan['linux_app_pkgs']}")
+        print(f"linux_hook_pkgs ({len(plan['linux_hook_pkgs'])}): {plan['linux_hook_pkgs']}")
         print(f"linux_pkgs ({len(plan['linux_pkgs'])}): {plan['linux_pkgs']}")
         print(
             f"Flags: test_core={plan['test_core']} test_hook={plan['test_hook']} "

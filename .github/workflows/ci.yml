@@ -41,6 +41,8 @@ jobs:
       hook_pkgs: ${{ steps.plan.outputs.hook_pkgs }}
       hook_x86_pkgs: ${{ steps.plan.outputs.hook_x86_pkgs }}
       app_pkgs: ${{ steps.plan.outputs.app_pkgs }}
+      linux_app_pkgs: ${{ steps.plan.outputs.linux_app_pkgs }}
+      linux_hook_pkgs: ${{ steps.plan.outputs.linux_hook_pkgs }}
       linux_pkgs: ${{ steps.plan.outputs.linux_pkgs }}
       hook_hash: ${{ steps.plan.outputs.hook_hash }}
       hooks_cached: ${{ steps.hook_cache.outputs.cache-hit == 'true' }}
@@ -775,10 +777,187 @@ jobs:
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 14 }}
           if-no-files-found: error
 
-  linux-ci:
-    name: Linux Checks & Tests
+  linux-core-hooks:
+    name: Linux Checks & Tests (core & hooks)
     needs: changes
-    if: needs.changes.outputs.linux_ci == 'true'
+    if: >-
+      needs.changes.outputs.linux_ci == 'true' &&
+      (needs.changes.outputs.core_pkgs != '' || needs.changes.outputs.linux_hook_pkgs != '')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve pinned Rust channel
+        id: rust
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
+          if [ -z "$channel" ]; then
+            echo "Failed to read channel from rust-toolchain.toml" >&2
+            exit 1
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      - name: Restore pinned Rust toolchain (clippy)
+        id: toolchain_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/${{ steps.rust.outputs.channel }}*
+          key: rustup-linux-clippy-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
+
+      - name: Install pinned Rust toolchain (clippy)
+        if: steps.toolchain_cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          CHANNEL: ${{ steps.rust.outputs.channel }}
+        run: |
+          set -euo pipefail
+          for i in 1 2 3; do
+            if rustup toolchain install "$CHANNEL" --profile minimal --component clippy --no-self-update; then
+              break
+            fi
+            if [ "$i" -eq 3 ]; then
+              echo "rustup toolchain install failed" >&2
+              exit 1
+            fi
+            sleep $((i * 5))
+          done
+
+      - name: Save pinned Rust toolchain (clippy)
+        if: github.ref == 'refs/heads/main' && steps.toolchain_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/${{ steps.rust.outputs.channel }}*
+          key: rustup-linux-clippy-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: ci-linux-dev-core-hooks-v1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Restore cargo-nextest
+        id: nextest_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest
+          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-nextest
+        if: steps.nextest_cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: nextest@0.9.154
+
+      - name: Save cargo-nextest
+        if: github.ref == 'refs/heads/main' && steps.nextest_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest
+          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Run Linux core & pure hook Clippy, docs, and tests
+        shell: bash
+        env:
+          PEERPARTY_HOOKS: none
+          PEERPARTY_LOOPBACK: "1"
+          PEERPARTY_NO_BUILD_SHA: "1"
+          PEERPARTY_TEST_TURNS: "10"
+          CORE_PKGS: ${{ needs.changes.outputs.core_pkgs }}
+          LINUX_HOOK_PKGS: ${{ needs.changes.outputs.linux_hook_pkgs }}
+        run: |
+          set -euo pipefail
+          if command -v ld.lld >/dev/null 2>&1; then
+            export RUSTFLAGS="-C link-arg=-fuse-ld=lld"
+          fi
+          CORE_ARGS=()
+          for pkg in $CORE_PKGS; do
+            CORE_ARGS+=(-p "$pkg")
+          done
+          HOOK_ARGS=()
+          for pkg in $LINUX_HOOK_PKGS; do
+            HOOK_ARGS+=(-p "$pkg")
+          done
+          PKGS=("${CORE_ARGS[@]}" "${HOOK_ARGS[@]}")
+          if [ "${#PKGS[@]}" -eq 0 ]; then
+            echo "linux-core-hooks ran with no selected packages" >&2
+            exit 1
+          fi
+          cargo clippy --locked --no-deps --all-targets "${PKGS[@]}" -- -D warnings -D dead_code -D unused_imports
+          LINUX_DOC_PKGS="$(python3 tools/workspace_graph.py doc-crates-linux)"
+          if [ -z "$LINUX_DOC_PKGS" ]; then
+            echo "Failed to load DOC_CRATES_LINUX from tools/workspace_graph" >&2
+            exit 1
+          fi
+          DOC_ARGS=()
+          DOC_CANDIDATES=()
+          for pkg in $CORE_PKGS $LINUX_HOOK_PKGS; do
+            case " $LINUX_DOC_PKGS " in
+              *" $pkg "*)
+                DOC_ARGS+=(-p "$pkg")
+                DOC_CANDIDATES+=("$pkg")
+                ;;
+            esac
+          done
+          if [ "${#DOC_ARGS[@]}" -gt 0 ]; then
+            RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps "${DOC_ARGS[@]}"
+          fi
+          if [ "${#CORE_ARGS[@]}" -gt 0 ]; then
+            cargo nextest run --profile ci --test-threads 6 --locked "${CORE_ARGS[@]}"
+          fi
+          if [ "${#DOC_CANDIDATES[@]}" -gt 0 ]; then
+            DOCTEST_PKGS="$(CANDIDATES="${DOC_CANDIDATES[*]}" python3 - << 'EOF'
+          import os, re, sys
+          sys.path.insert(0, "tools")
+          import workspace_graph as wg
+          g = wg.load_workspace()
+          rev = {v: k for k, v in g.pkg_name.items()}
+          pat = re.compile(r"(?m)^\s*(?:///|//!)\s*```")
+          print(" ".join(
+              p for p in os.environ["CANDIDATES"].split()
+              if p in rev and any(
+                  pat.search(f.read_text(encoding="utf-8", errors="ignore"))
+                  for f in (g.root / rev[p] / "src").rglob("*.rs")
+              )
+          ))
+          EOF
+          )"
+            DOCTEST_ARGS=()
+            for pkg in $DOCTEST_PKGS; do
+              DOCTEST_ARGS+=(-p "$pkg")
+            done
+            if [ "${#DOCTEST_ARGS[@]}" -gt 0 ]; then
+              cargo test --doc --locked "${DOCTEST_ARGS[@]}"
+            fi
+          fi
+          if [ "${#HOOK_ARGS[@]}" -gt 0 ]; then
+            cargo nextest run --profile ci --locked "${HOOK_ARGS[@]}"
+          fi
+
+      - name: Check Tier 0/1 feature matrix
+        if: needs.changes.outputs.core_pkgs != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v ld.lld >/dev/null 2>&1; then
+            export RUSTFLAGS="-C link-arg=-fuse-ld=lld"
+          fi
+          for crate in peerparty_base peerparty_protocol peerparty_vk_proto peerparty_core; do
+            cargo check --locked -p "$crate" --no-default-features
+            cargo check --locked -p "$crate" --all-features
+          done
+
+  linux-app:
+    name: Linux Checks & Tests (app & vk_layer)
+    needs: changes
+    if: needs.changes.outputs.linux_ci == 'true' && needs.changes.outputs.linux_app_pkgs != ''
     runs-on: ubuntu-latest
     # Prebaked Ubuntu 22.04 image with GUI deps, pinned Rust (rust-toolchain.toml), clippy, lld, and cargo-nextest.
     container:
@@ -795,13 +974,13 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-linux-dev-v3
+          shared-key: ci-linux-dev-app-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install headless Vulkan ICD (Lavapipe)
         if: >-
-          contains(needs.changes.outputs.linux_pkgs, 'peerparty_gfx') ||
-          contains(needs.changes.outputs.linux_pkgs, 'peerparty_vk_layer')
+          contains(needs.changes.outputs.linux_app_pkgs, 'peerparty_gfx') ||
+          contains(needs.changes.outputs.linux_app_pkgs, 'peerparty_vk_layer')
         shell: bash
         env:
           DEBIAN_FRONTEND: noninteractive
@@ -812,76 +991,75 @@ jobs:
             apt-get install -y -qq --no-install-recommends -o Acquire::Retries=3 mesa-vulkan-drivers vulkan-tools xvfb
           fi
 
-      - name: Run Linux Clippy and tests
+      - name: Run Linux app & vk_layer Clippy, docs, and tests
         shell: bash
         env:
           PEERPARTY_HOOKS: none
           PEERPARTY_LOOPBACK: "1"
           PEERPARTY_NO_BUILD_SHA: "1"
-          PEERPARTY_TEST_TURNS: "10"
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
-          CORE_PKGS: ${{ needs.changes.outputs.core_pkgs }}
-          LINUX_PKGS: ${{ needs.changes.outputs.linux_pkgs }}
+          LINUX_APP_PKGS: ${{ needs.changes.outputs.linux_app_pkgs }}
         run: |
           set -euo pipefail
           if [ -f /usr/share/vulkan/icd.d/lvp_icd.x86_64.json ]; then
             export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
           fi
-          CORE_ARGS=()
-          for pkg in $CORE_PKGS; do
-            CORE_ARGS+=(-p "$pkg")
+          APP_ARGS=()
+          for pkg in $LINUX_APP_PKGS; do
+            APP_ARGS+=(-p "$pkg")
           done
-          LINUX_ARGS=()
-          for pkg in $LINUX_PKGS; do
-            LINUX_ARGS+=(-p "$pkg")
-          done
-
-          PKGS=("${CORE_ARGS[@]}" "${LINUX_ARGS[@]}")
-          if [ "${#PKGS[@]}" -eq 0 ]; then
-            echo "linux-ci ran with no selected packages" >&2
+          if [ "${#APP_ARGS[@]}" -eq 0 ]; then
+            echo "linux-app ran with no selected packages" >&2
             exit 1
           fi
-          cargo clippy --locked --no-deps --all-targets "${PKGS[@]}" -- -D warnings -D dead_code -D unused_imports
+          cargo clippy --locked --no-deps --all-targets "${APP_ARGS[@]}" -- -D warnings -D dead_code -D unused_imports
           LINUX_DOC_PKGS="$(python3 tools/workspace_graph.py doc-crates-linux)"
           if [ -z "$LINUX_DOC_PKGS" ]; then
             echo "Failed to load DOC_CRATES_LINUX from tools/workspace_graph" >&2
             exit 1
           fi
           DOC_ARGS=()
-          for pkg in $CORE_PKGS $LINUX_PKGS; do
+          DOC_CANDIDATES=()
+          for pkg in $LINUX_APP_PKGS; do
             case " $LINUX_DOC_PKGS " in
               *" $pkg "*)
                 DOC_ARGS+=(-p "$pkg")
+                DOC_CANDIDATES+=("$pkg")
                 ;;
             esac
           done
           if [ "${#DOC_ARGS[@]}" -gt 0 ]; then
             RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps "${DOC_ARGS[@]}"
           fi
-          if [ "${#CORE_ARGS[@]}" -gt 0 ]; then
-            cargo nextest run --profile ci --test-threads 6 --locked "${CORE_ARGS[@]}"
+          if [ "${#DOC_CANDIDATES[@]}" -gt 0 ]; then
+            DOCTEST_PKGS="$(CANDIDATES="${DOC_CANDIDATES[*]}" python3 - << 'EOF'
+          import os, re, sys
+          sys.path.insert(0, "tools")
+          import workspace_graph as wg
+          g = wg.load_workspace()
+          rev = {v: k for k, v in g.pkg_name.items()}
+          pat = re.compile(r"(?m)^\s*(?:///|//!)\s*```")
+          print(" ".join(
+              p for p in os.environ["CANDIDATES"].split()
+              if p in rev and any(
+                  pat.search(f.read_text(encoding="utf-8", errors="ignore"))
+                  for f in (g.root / rev[p] / "src").rglob("*.rs")
+              )
+          ))
+          EOF
+          )"
+            DOCTEST_ARGS=()
+            for pkg in $DOCTEST_PKGS; do
+              DOCTEST_ARGS+=(-p "$pkg")
+            done
+            if [ "${#DOCTEST_ARGS[@]}" -gt 0 ]; then
+              cargo test --doc --locked "${DOCTEST_ARGS[@]}"
+            fi
           fi
-          if [ "${#DOC_ARGS[@]}" -gt 0 ]; then
-            cargo test --doc --locked "${DOC_ARGS[@]}"
-          fi
-          if [ "${#LINUX_ARGS[@]}" -gt 0 ]; then
-            cargo nextest run --profile ci --locked "${LINUX_ARGS[@]}"
-          fi
-
-      - name: Check Tier 0/1 feature matrix
-        if: needs.changes.outputs.core_pkgs != ''
-        shell: bash
-        env:
-          RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
-        run: |
-          set -euo pipefail
-          for crate in peerparty_base peerparty_protocol peerparty_vk_proto peerparty_core; do
-            cargo check --locked -p "$crate" --no-default-features
-            cargo check --locked -p "$crate" --all-features
-          done
+          cargo nextest run --profile ci --locked "${APP_ARGS[@]}"
 
       - name: Run headless Linux Vulkan layer probe
-        if: contains(needs.changes.outputs.linux_pkgs, 'peerparty_vk_layer') && needs.changes.outputs.linux_full_build != 'true'
+        if: contains(needs.changes.outputs.linux_app_pkgs, 'peerparty_vk_layer') && needs.changes.outputs.linux_full_build != 'true'
         shell: bash
         env:
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
@@ -1084,7 +1262,8 @@ jobs:
     name: Build & Test (Linux / SteamOS)
     needs:
       - changes
-      - linux-ci
+      - linux-core-hooks
+      - linux-app
       - linux-build
     if: always()
     runs-on: ubuntu-latest

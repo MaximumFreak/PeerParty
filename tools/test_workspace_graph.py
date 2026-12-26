@@ -845,6 +845,22 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 pr_labels=set(),
             )
             self.assertIn("peerparty_rt", p_app_src["app_pkgs"])
+            self.assertEqual(
+                p_app_src["linux_app_pkgs"] + p_app_src["linux_hook_pkgs"],
+                p_app_src["linux_pkgs"],
+            )
+            self.assertTrue(p_app_src["linux_app_pkgs"])
+            self.assertEqual(p_app_src["linux_hook_pkgs"], [])
+
+            p_hook_only = wg.compute_ci_plan(
+                g_live,
+                event_name="pull_request",
+                changed_files=["crates/hooks/hook_photon/src/lib.rs"],
+                pr_labels=set(),
+            )
+            self.assertEqual(p_hook_only["linux_app_pkgs"], [])
+            self.assertEqual(p_hook_only["linux_hook_pkgs"], ["peerparty_hook_photon"])
+            self.assertEqual(p_hook_only["linux_pkgs"], ["peerparty_hook_photon"])
 
             # Non-code doc change skips fmt/deny/tools when outside tools/.github/docs/.
             p_fuzz_only = wg.compute_ci_plan(
