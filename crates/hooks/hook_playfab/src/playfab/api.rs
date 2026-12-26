@@ -47,10 +47,10 @@ mod tests;
 use account::{account_info, info_result_payload, login_result, player_profile, title_id_of};
 use empty::{empty_result, script_result};
 pub use lobby::lobby_address;
-pub(crate) use lobby::{wait_after_miss, waited_for};
 use lobby::{
     create_lobby, create_settings, find_lobbies, get_lobby, lobby_result, member_of, update_lobby,
 };
+pub(crate) use lobby::{wait_after_miss, waited_for};
 pub(crate) use matchmaking::{Poll, cancel_ticket, open_ticket, poll_ticket};
 use matchmaking::{cancel, create_ticket, get_match, get_ticket};
 use state::{
