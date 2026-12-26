@@ -5,7 +5,7 @@
 
 /// Bytes as lowercase hex, for logging and LAN presence encoding.
 pub(crate) fn hex(data: &[u8]) -> String {
-    data.iter().map(|b| format!("{b:02x}")).collect()
+    peerparty_base::hex(data)
 }
 
 pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
@@ -145,4 +145,18 @@ pub fn blob(out: &mut Vec<u8>, v: &[u8]) {
     out.push(BLOB);
     typed::u32(out, v.len() as u32);
     out.extend_from_slice(v);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hex;
+
+    #[test]
+    fn hex_matches_lowercase_edges_and_all_bytes() {
+        assert_eq!(hex(&[]), "");
+        assert_eq!(hex(&[0x00, 0x0f, 0x10, 0xab, 0xff]), "000f10abff");
+        let all_bytes: Vec<u8> = (0u8..=255).collect();
+        let expected: String = all_bytes.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex(&all_bytes), expected);
+    }
 }

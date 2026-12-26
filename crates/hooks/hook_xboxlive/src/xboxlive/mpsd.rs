@@ -271,8 +271,14 @@ pub(crate) fn merge_json(target: &mut Json, patch: &Json) {
 }
 
 fn peer_device_token(peer: PeerId) -> String {
-    let hex = peerparty_core::hex(&peer.0[..8]);
-    format!("{hex}0000000000000000")
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(32);
+    for &b in &peer.0[..8] {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out.push_str("0000000000000000");
+    out
 }
 
 fn permission_from_visibility(constants: &Json) -> Permission {
@@ -765,5 +771,28 @@ pub fn handle(req: &Request, body: &Json) -> HttpResponse {
             HttpResponse::empty(200)
         }
         _ => HttpResponse::empty(404),
+    }
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::peer_device_token;
+    use peerparty_core::PeerId;
+
+    #[test]
+    fn peer_device_token_matches_lowercase_format_and_edges() {
+        let id = PeerId([
+            0x00, 0x0f, 0x10, 0xab, 0xcd, 0xef, 0x79, 0xff, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+            0x77, 0x88,
+        ]);
+        let expected = format!("{}0000000000000000", peerparty_core::hex(&id.0[..8]));
+        assert_eq!(peer_device_token(id), expected);
+        assert_eq!(peer_device_token(id), "000f10abcdef79ff0000000000000000");
+
+        let zeros = PeerId([0x00; 16]);
+        assert_eq!(peer_device_token(zeros), "00000000000000000000000000000000");
+
+        let max = PeerId([0xff; 16]);
+        assert_eq!(peer_device_token(max), "ffffffffffffffff0000000000000000");
     }
 }
