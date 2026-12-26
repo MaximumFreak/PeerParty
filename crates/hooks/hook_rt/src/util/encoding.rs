@@ -281,22 +281,52 @@ mod tests {
         let expected = peerparty_core::PeerId(bytes);
         let zeros = peerparty_core::PeerId([0u8; 16]);
         let ones = peerparty_core::PeerId([0xffu8; 16]);
-        assert_eq!(peer_from_hex("  01020304-0506-0708-090a-0b0c0d0e0f10 \n"), Some(expected));
-        assert_eq!(peer_from_hex("\t01020304-0506-0708-090a-0b0c0d0e0f10\r\n"), Some(expected));
+        assert_eq!(
+            peer_from_hex("  01020304-0506-0708-090a-0b0c0d0e0f10 \n"),
+            Some(expected)
+        );
+        assert_eq!(
+            peer_from_hex("\t01020304-0506-0708-090a-0b0c0d0e0f10\r\n"),
+            Some(expected)
+        );
         assert_eq!(
             peer_from_hex("\u{00a0}01020304-0506-0708-090a-0b0c0d0e0f10\u{00a0}"),
             Some(expected)
         );
-        assert_eq!(peer_from_hex("0102030405060708090a0b0c0d0e0f10"), Some(expected));
-        assert_eq!(peer_from_hex("0102030405060708090A0B0C0D0E0F10"), Some(expected));
-        assert_eq!(peer_from_hex("01020304-0506-0708-090A-0b0C0d0E0f10"), Some(expected));
-        assert_eq!(peer_from_hex("--01020304-0506-0708-090a-0b0c0d0e0f10--"), Some(expected));
-        assert_eq!(peer_from_hex("00000000-0000-0000-0000-000000000000"), Some(zeros));
-        assert_eq!(peer_from_hex("ffffffff-ffff-ffff-ffff-ffffffffffff"), Some(ones));
-        assert_eq!(peer_from_hex("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"), Some(ones));
+        assert_eq!(
+            peer_from_hex("0102030405060708090a0b0c0d0e0f10"),
+            Some(expected)
+        );
+        assert_eq!(
+            peer_from_hex("0102030405060708090A0B0C0D0E0F10"),
+            Some(expected)
+        );
+        assert_eq!(
+            peer_from_hex("01020304-0506-0708-090A-0b0C0d0E0f10"),
+            Some(expected)
+        );
+        assert_eq!(
+            peer_from_hex("--01020304-0506-0708-090a-0b0c0d0e0f10--"),
+            Some(expected)
+        );
+        assert_eq!(
+            peer_from_hex("00000000-0000-0000-0000-000000000000"),
+            Some(zeros)
+        );
+        assert_eq!(
+            peer_from_hex("ffffffff-ffff-ffff-ffff-ffffffffffff"),
+            Some(ones)
+        );
+        assert_eq!(
+            peer_from_hex("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"),
+            Some(ones)
+        );
 
         // Braced UUIDs are rejected because only '-' separators are skipped.
-        assert_eq!(peer_from_hex("{01020304-0506-0708-090a-0b0c0d0e0f10}"), None);
+        assert_eq!(
+            peer_from_hex("{01020304-0506-0708-090a-0b0c0d0e0f10}"),
+            None
+        );
         assert_eq!(peer_from_hex(""), None);
         assert_eq!(peer_from_hex("   "), None);
         assert_eq!(peer_from_hex("--------------------------------"), None);
