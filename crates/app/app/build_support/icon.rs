@@ -1,8 +1,32 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
+/// Returns `true` when `output` already exists as a non-empty file and its mtime is
+/// strictly newer than `icon_art.rs` and `icon.rs`. Falls back to `false` (regenerate)
+/// on any metadata or missing-file error.
+pub fn is_up_to_date(root: &Path, output: &Path) -> bool {
+    let Ok(out_meta) = std::fs::metadata(output) else {
+        return false;
+    };
+    if !out_meta.is_file() || out_meta.len() == 0 {
+        return false;
+    }
+    let Ok(out_mtime) = out_meta.modified() else {
+        return false;
+    };
+    let inputs = [
+        root.join("crates/core/protocol/src/icon_art.rs"),
+        root.join("crates/app/app/build_support/icon.rs"),
+    ];
+    inputs.iter().all(|input| {
+        std::fs::metadata(input)
+            .and_then(|m| m.modified())
+            .is_ok_and(|src_mtime| out_mtime > src_mtime)
+    })
+}
+
 /// Optional build-time 256x256 PNG icon export (used by Linux AppImage packaging in CI).
-pub fn emit_icon_png() {
+pub fn emit_icon_png(root: &Path) {
     println!("cargo:rerun-if-env-changed=PEERPARTY_ICON_OUT");
     let Ok(path) = env::var("PEERPARTY_ICON_OUT") else {
         return;
@@ -11,6 +35,9 @@ pub fn emit_icon_png() {
         return;
     }
     let p = PathBuf::from(path);
+    if is_up_to_date(root, &p) {
+        return;
+    }
     if let Some(parent) = p.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -21,11 +48,15 @@ pub fn emit_icon_png() {
 
 /// The 256-pixel icon PNG for Linux desktop integration (`platform/linux.rs`),
 /// embedded from `OUT_DIR` so the launcher never re-encodes it at startup.
-pub fn emit_linux_icon(out: &Path) {
+pub fn emit_linux_icon(root: &Path, out: &Path) {
     if env::var_os("CARGO_CFG_UNIX").is_none() {
         return;
     }
-    std::fs::write(out.join("peerparty.png"), png_image(256)).expect("writing peerparty.png");
+    let png = out.join("peerparty.png");
+    if is_up_to_date(root, &png) {
+        return;
+    }
+    std::fs::write(&png, png_image(256)).expect("writing peerparty.png");
 }
 
 /// An `.ico` with one 32-bit image per size, drawn by `icon_art`: BMP for the small
