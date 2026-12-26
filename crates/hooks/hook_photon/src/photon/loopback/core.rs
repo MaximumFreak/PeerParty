@@ -434,7 +434,6 @@ fn lobby_updates_room_expiry_cache_removal_and_groups() {
     a.raise(10, Value::Int(1), 4, true);
     a.raise(11, Value::Int(2), 4, true);
     a.raise(10, Value::Null, 6, true);
-    std::thread::sleep(Duration::from_millis(100));
     let mut b = to_game("B", ns, "b", Proto::V18, op::JOIN_GAME, "duo", None);
     let e = b.event(11);
     assert_eq!(param(&e.params, key::DATA), Some(&Value::Int(2)));
@@ -502,18 +501,7 @@ fn lobby_updates_room_expiry_cache_removal_and_groups() {
             (key::DATA, Value::Int(v)),
             (key::GROUP, Value::Byte(g)),
         ];
-        let bytes = a
-            .proto
-            .encode(
-                &Msg::Request(Request {
-                    code: op::RAISE_EVENT,
-                    params: p,
-                }),
-                None,
-            )
-            .unwrap();
-        a.peer.send(0, &bytes, true, false);
-        a.pump();
+        a.raise_params(p, true);
     }
     let e = b.event(20);
     assert_eq!(param(&e.params, key::DATA), Some(&Value::Int(50)));

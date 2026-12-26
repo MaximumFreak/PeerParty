@@ -152,6 +152,20 @@ impl Client {
         self.raise_params(p, reliable);
     }
 
+    /// Pumps until every queued reliable command has been acknowledged by the server
+    /// (guaranteeing the server has already dispatched `on_message` for each of them).
+    fn flush_reliable(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.peer.has_pending_reliable() {
+            assert!(
+                Instant::now() < deadline,
+                "{}: timed out waiting for reliable ACK",
+                self.name
+            );
+            self.pump();
+        }
+    }
+
     fn raise_params(&mut self, params: Params, reliable: bool) {
         let bytes = self
             .proto
@@ -164,7 +178,11 @@ impl Client {
             )
             .unwrap();
         self.peer.send(0, &bytes, reliable, false);
-        self.pump();
+        if reliable {
+            self.flush_reliable();
+        } else {
+            self.pump();
+        }
     }
 
     /// RaiseEvent to chosen actors only (RaiseEventOptions.TargetActors).
@@ -185,7 +203,11 @@ impl Client {
             )
             .unwrap();
         self.peer.send(0, &bytes, reliable, false);
-        self.pump();
+        if reliable {
+            self.flush_reliable();
+        } else {
+            self.pump();
+        }
     }
 
     fn leave(mut self) {

@@ -257,6 +257,11 @@ impl Peer {
         self.datagram_crypto.is_some()
     }
 
+    #[cfg(test)]
+    pub fn has_pending_reliable(&self) -> bool {
+        !self.sent.is_empty() || self.channels.values().any(|ch| !ch.out_reliable.is_empty())
+    }
+
     /// Activates Photon ENet datagram encryption (mode 10 or 11).
     ///
     /// When `randomize_seq` is true (mode 11), resets every channel's reliable sequence
