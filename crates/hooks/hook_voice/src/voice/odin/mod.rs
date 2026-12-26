@@ -21,7 +21,7 @@ mod x64 {
     use std::collections::{HashMap, HashSet};
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use crate::log;
     use crate::net;
@@ -46,6 +46,17 @@ mod x64 {
     pub(super) fn to_cstring(s: &str) -> CString {
         let clean: String = s.chars().filter(|&c| c != '\0').collect();
         CString::new(clean).unwrap_or_default()
+    }
+
+    /// # Safety
+    ///
+    /// `ptr` must be null or point to a valid NUL-terminated UTF-8 C string readable for up to
+    /// `state::MAX_USER_DATA` bytes.
+    pub(super) unsafe fn read_cstr(ptr: *const std::ffi::c_char) -> Option<String> {
+        if ptr.is_null() {
+            return None;
+        }
+        crate::sys::read::utf8(ptr as usize, super::state::MAX_USER_DATA)
     }
 
     pub(super) fn real(name: &str) -> usize {
@@ -119,21 +130,8 @@ mod x64 {
 
     /// Rewrites cached imports after the game looks up ODIN exports.
     pub fn looked_up(_module: usize) {
-        if IMPORTS_DONE.load(Ordering::Relaxed) || SDK_BASE.load(Ordering::Relaxed) == 0 {
-            return;
-        }
         static LAST: Mutex<Option<Instant>> = Mutex::new("voice.odin.x64.last", None);
-        {
-            let mut last = crate::sys::lock(&LAST);
-            if last.is_some_and(|t| t.elapsed() < Duration::from_millis(50)) {
-                return;
-            }
-            *last = Some(Instant::now());
-        }
-        crate::swap::patch_imports();
-        if crate::swap::importers_patched(SDK_BASE.load(Ordering::Relaxed)) > 0 {
-            IMPORTS_DONE.store(true, Ordering::Relaxed);
-        }
+        crate::voice::debounced_patch_imports(&IMPORTS_DONE, &SDK_BASE, &LAST);
     }
 }
 

@@ -173,14 +173,6 @@ impl PendingTable {
     }
 }
 
-fn init_pending_table() -> Mutex<PendingTable> {
-    Mutex::new("net.ipfwd.pending", PendingTable::new())
-}
-
-fn init_routines() -> Mutex<HashMap<usize, Completion>> {
-    Mutex::new("net.ipfwd.routines", HashMap::new())
-}
-
 /// Consolidated state for in-flight overlapped receives, their O(1) wait-hook fast-path
 /// atomics, and wrapped completion routines.
 ///
@@ -210,8 +202,8 @@ impl PendingState {
             any_pending: AtomicBool::new(false),
             event_pending: AtomicUsize::new(0),
             event_mask: AtomicU64::new(0),
-            table: LazyLock::new(init_pending_table),
-            routines: LazyLock::new(init_routines),
+            table: LazyLock::new(|| Mutex::new("net.ipfwd.pending", PendingTable::new())),
+            routines: LazyLock::new(|| Mutex::new("net.ipfwd.routines", HashMap::new())),
         }
     }
 

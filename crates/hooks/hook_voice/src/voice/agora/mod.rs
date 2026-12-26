@@ -30,7 +30,7 @@ mod x64 {
     use std::collections::{HashMap, HashSet};
     use std::sync::OnceLock;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use crate::log;
     use crate::net;
@@ -79,21 +79,8 @@ mod x64 {
 
     /// Rewrites cached imports after the game looks up Agora exports.
     pub fn looked_up(_module: usize) {
-        if IMPORTS_DONE.load(Ordering::Relaxed) || SDK_BASE.load(Ordering::Relaxed) == 0 {
-            return;
-        }
         static LAST: Mutex<Option<Instant>> = Mutex::new("voice.agora.x64.last", None);
-        {
-            let mut last = crate::sys::lock(&LAST);
-            if last.is_some_and(|t| t.elapsed() < Duration::from_millis(50)) {
-                return;
-            }
-            *last = Some(Instant::now());
-        }
-        crate::swap::patch_imports();
-        if crate::swap::importers_patched(SDK_BASE.load(Ordering::Relaxed)) > 0 {
-            IMPORTS_DONE.store(true, Ordering::Relaxed);
-        }
+        crate::voice::debounced_patch_imports(&IMPORTS_DONE, &SDK_BASE, &LAST);
     }
 }
 

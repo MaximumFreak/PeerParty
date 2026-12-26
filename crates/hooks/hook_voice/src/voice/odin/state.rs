@@ -39,12 +39,7 @@ pub struct ParsedAuth {
 
 /// Deterministic, non-zero 32-bit peer identifier derived from PeerParty's 16-byte `PeerId`.
 pub fn peer_id_u32(peer: PeerId) -> u32 {
-    let mut h: u32 = 0x811c_9dc5;
-    for b in peer.0 {
-        h ^= u32::from(b);
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    if h == 0 { 1 } else { h }
+    crate::voice::fnv1a_u32(peer.0)
 }
 
 /// Deterministic, non-zero 64-bit peer identifier (widening `peer_id_u32`).

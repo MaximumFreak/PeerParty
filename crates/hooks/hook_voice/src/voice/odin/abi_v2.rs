@@ -16,6 +16,7 @@ use super::state::{
     MAX_MSG_LEN, MAX_USER_DATA, decode_hello, decode_position, decode_v2_datagram,
     decode_v2_socket_data, decode_v2_socket_reset, encode_hello, peer_id_u32, wire, write_c_string,
 };
+use super::x64::read_cstr;
 
 // ---- Forwarders for inactive mode ----
 
@@ -513,16 +514,6 @@ fn pump_once(lan: &Lan) {
         voice::send_data_to(lan, &voice_room, &[peer], &msg);
     }
     dispatch_calls(calls);
-}
-
-/// # Safety
-///
-/// `ptr` must be null or point to a valid NUL-terminated UTF-8 C string readable for up to `MAX_USER_DATA` bytes.
-unsafe fn read_cstr(ptr: *const c_char) -> Option<String> {
-    if ptr.is_null() {
-        return None;
-    }
-    crate::sys::read::utf8(ptr as usize, MAX_USER_DATA)
 }
 
 fn write_u32_c_string(text: &str, out: *mut c_char, out_len: *mut u32) -> OdinError {

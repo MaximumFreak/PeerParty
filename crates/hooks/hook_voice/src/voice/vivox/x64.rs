@@ -208,22 +208,9 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
 /// A GetProcAddress from the game: VivoxNative is loaded and bound by then, so its
 /// imports of the SDK can be pointed here.
 pub fn looked_up(module: usize) {
-    if IMPORTS_DONE.load(Ordering::Relaxed) || SDK_BASE.load(Ordering::Relaxed) == 0 {
-        return;
-    }
-    static LAST: Mutex<Option<Instant>> = Mutex::new("voice.vivox.x64.last", None);
-    {
-        let mut last = crate::sys::lock(&LAST);
-        if last.is_some_and(|t| t.elapsed() < Duration::from_millis(50)) {
-            return;
-        }
-        *last = Some(Instant::now());
-    }
     let _ = module;
-    crate::swap::patch_imports();
-    if crate::swap::importers_patched(SDK_BASE.load(Ordering::Relaxed)) > 0 {
-        IMPORTS_DONE.store(true, Ordering::Relaxed);
-    }
+    static LAST: Mutex<Option<Instant>> = Mutex::new("voice.vivox.x64.last", None);
+    crate::voice::debounced_patch_imports(&IMPORTS_DONE, &SDK_BASE, &LAST);
 }
 
 // ---- the exports ----

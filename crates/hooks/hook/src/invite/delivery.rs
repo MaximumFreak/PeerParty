@@ -110,11 +110,6 @@ pub(super) fn my_connect() -> String {
 /// lobby it's in may leave and rejoin it, which drops a connection
 /// that was working. Everyone (`to` None) means the players on this network only: a
 /// room's friends and public players get an invite only when picked by name.
-pub(super) fn deliver(to: Option<PeerId>, connect: &str, lobby: Option<Lobby>) -> usize {
-    deliver_to(to, connect, lobby).len()
-}
-
-/// `deliver`, saying who it reached.
 pub(super) fn deliver_to(to: Option<PeerId>, connect: &str, lobby: Option<Lobby>) -> Vec<PeerId> {
     let Some(lan) = net::lan() else {
         return Vec::new();

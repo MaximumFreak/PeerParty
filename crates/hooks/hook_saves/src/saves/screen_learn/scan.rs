@@ -82,11 +82,18 @@ pub(crate) fn pair_of(a: &str, b: &str) -> bool {
         let mut from = 0;
         while let Some(off) = a[from..].find(w) {
             let i = from + off;
-            if format!("{}{}{}", &a[..i], h, &a[i + w.len()..]) == b {
-                let rest = format!("{}{}", &a[..i], &a[i + w.len()..]);
-                if !need_context || ["res", "size", "dim"].iter().any(|c| rest.contains(c)) {
-                    return true;
-                }
+            let prefix = &a[..i];
+            let suffix = &a[i + w.len()..];
+            if b.len() == prefix.len() + h.len() + suffix.len()
+                && b.starts_with(prefix)
+                && b[prefix.len()..].starts_with(h)
+                && b.ends_with(suffix)
+                && (!need_context
+                    || ["res", "size", "dim"]
+                        .iter()
+                        .any(|c| contains_split(prefix, suffix, c)))
+            {
+                return true;
             }
             from = i + w.len();
         }
@@ -94,6 +101,24 @@ pub(crate) fn pair_of(a: &str, b: &str) -> bool {
     // Source's `setting.defaultres` / `setting.defaultresheight`.
     b.strip_suffix("height")
         .is_some_and(|base| base == a && a.contains("res"))
+}
+
+fn contains_split(prefix: &str, suffix: &str, needle: &str) -> bool {
+    if prefix.contains(needle) || suffix.contains(needle) {
+        return true;
+    }
+    let nb = needle.as_bytes();
+    let max_left = nb.len().saturating_sub(1).min(prefix.len());
+    for left in 1..=max_left {
+        let right = nb.len() - left;
+        if right <= suffix.len()
+            && prefix.as_bytes().ends_with(&nb[..left])
+            && suffix.as_bytes().starts_with(&nb[left..])
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// A number in the text, the key before it, and the number joined to it in one value.

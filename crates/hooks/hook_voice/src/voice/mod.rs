@@ -69,6 +69,39 @@ pub use endpoints::{
 #[cfg(target_arch = "x86_64")]
 pub use endpoints::{Side, chosen};
 
+/// Deterministic, non-zero 32-bit FNV-1a hash used to map PeerIds and account strings to SDK UIDs.
+pub(super) fn fnv1a_u32(bytes: impl IntoIterator<Item = u8>) -> u32 {
+    let mut h: u32 = 0x811c_9dc5;
+    for b in bytes {
+        h ^= u32::from(b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    if h == 0 { 1 } else { h }
+}
+
+/// Shared 50ms-debounced `patch_imports()` helper for x64 voice SDK `looked_up()` hooks.
+#[cfg(target_arch = "x86_64")]
+pub(super) fn debounced_patch_imports(
+    done: &AtomicBool,
+    sdk_base: &std::sync::atomic::AtomicUsize,
+    last: &Mutex<Option<Instant>>,
+) {
+    if done.load(Ordering::Relaxed) || sdk_base.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    {
+        let mut guard = crate::sys::lock(last);
+        if guard.is_some_and(|t| t.elapsed() < Duration::from_millis(50)) {
+            return;
+        }
+        *guard = Some(Instant::now());
+    }
+    crate::swap::patch_imports();
+    if crate::swap::importers_patched(sdk_base.load(Ordering::Relaxed)) > 0 {
+        done.store(true, Ordering::Relaxed);
+    }
+}
+
 /// Socket name prefix for voice room mesh channels.
 pub const SOCKET_PREFIX: &str = "rtc:";
 pub(super) const CH_CTRL: u8 = 0;

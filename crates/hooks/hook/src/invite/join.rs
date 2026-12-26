@@ -6,7 +6,7 @@ use std::time::Instant;
 use peerparty_core::PeerId;
 use peerparty_protocol::ipc::{InviteBlock, Notice};
 
-use super::delivery::{beep, carriers, current_lobby, deliver, here, my_connect, name_of};
+use super::delivery::{beep, carriers, current_lobby, here, my_connect, name_of};
 use super::state::STATE;
 use super::types::{JOIN_NOWHERE, JOIN_REQUEST, JOIN_TOGETHER, JOIN_WAIT};
 use crate::log;
@@ -107,7 +107,7 @@ pub fn join_requested(from: PeerId) {
                 answer(JOIN_NOWHERE);
                 return;
             }
-            deliver(Some(from), &connect, lobby);
+            let _ = super::delivery::deliver_to(Some(from), &connect, lobby);
         })
     {
         log!("join: failed to spawn worker for {from}: {err}");
