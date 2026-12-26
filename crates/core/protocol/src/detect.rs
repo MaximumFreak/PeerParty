@@ -328,10 +328,7 @@ pub fn classify_sdk_filename(name: &str) -> Option<DetectedSdk> {
     {
         return Some(DetectedSdk::BrainCloud);
     }
-    if is_dll
-        && (starts_ci(b, b"hydrasdk")
-            || starts_ci(b, b"wbhydra")
-            || starts_ci(b, b"wbgames"))
+    if is_dll && (starts_ci(b, b"hydrasdk") || starts_ci(b, b"wbhydra") || starts_ci(b, b"wbgames"))
     {
         return Some(DetectedSdk::Hydra);
     }
