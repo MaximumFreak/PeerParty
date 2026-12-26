@@ -328,7 +328,9 @@ fn sort_controls_prioritizes_wanip_descending_and_is_stable() {
     let paths: Vec<&str> = controls.iter().map(|c| c.path.as_str()).collect();
     assert_eq!(
         paths,
-        vec!["/ip2-a", "/ip1-a", "/ip1-b", "/ppp2-a", "/ppp1-a", "/ppp1-b"]
+        vec![
+            "/ip2-a", "/ip1-a", "/ip1-b", "/ppp2-a", "/ppp1-a", "/ppp1-b"
+        ]
     );
 }
 
