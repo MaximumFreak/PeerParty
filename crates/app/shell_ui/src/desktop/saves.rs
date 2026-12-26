@@ -116,12 +116,13 @@ const LATER_AGAIN: Duration = Duration::from_secs(4);
 
 /// The game's saves, for its key as the launch knows it (the exe Play starts).
 pub fn save_target(
+    backend: &dyn crate::AppBackend,
     g: &GameEntry,
     o: &GameOptions,
     folders: &[PathBuf],
 ) -> (String, PathBuf, Option<PathBuf>) {
     let exe = o.exe.clone().unwrap_or_else(|| g.exe.clone());
-    let root = peerparty_sys::gameroot::find(&exe, folders).map(|(r, _)| r);
+    let root = backend.find_game_root(&exe, folders).map(|(r, _)| r);
     let listed = std::path::absolute(&exe).unwrap_or(exe.clone());
     (store::key_of(&listed), exe, root)
 }
@@ -194,7 +195,7 @@ impl App {
             let ctx = ctx.clone();
             let backend = Arc::clone(&self.backend);
             std::thread::spawn(move || {
-                let (save_key, exe, root) = save_target(&g, &o, &folders);
+                let (save_key, exe, root) = save_target(&*backend, &g, &o, &folders);
                 let (list, known) = backend.inspect_saves(&save_key, &exe, root.as_deref());
                 let _ = tx.send((list, known));
                 ctx.request_repaint();
@@ -582,12 +583,12 @@ impl App {
     }
 
     /// Does what the Saves card asked.
-    pub(super) fn saves_op(&mut self, _ctx: &egui::Context, key: &str, op: Op) {
+    pub(super) fn saves_op(&mut self, key: &str, op: Op) {
         let Some(g) = self.lib.game(key).cloned() else {
             return;
         };
         let o = self.settings.options(key);
-        let (save_key, exe, root) = save_target(&g, &o, &self.settings.folders);
+        let (save_key, exe, root) = save_target(&*self.backend, &g, &o, &self.settings.folders);
         self.saves_view.seen = None;
         self.saves_view.loading = None;
         self.saves_view.later = None;
@@ -640,6 +641,9 @@ impl App {
     }
 
     pub(super) fn play_solo(&mut self, key: &str, slot: u32) {
+        let Some(play_as) = slot.checked_add(1).and_then(|s| u8::try_from(s).ok()) else {
+            return;
+        };
         let Some(g) = self.lib.game(key).cloned() else {
             return;
         };
@@ -647,7 +651,7 @@ impl App {
         let solo = GameOptions {
             players: 1,
             split_screen: false,
-            play_as: (slot + 1) as u8,
+            play_as,
             ..o
         };
         let args = self.command(&g, &solo);
@@ -661,7 +665,7 @@ impl App {
             });
             return;
         }
-        if self.spawn(key, &g.name, args, (slot + 1) as u8, 0) {
+        if self.spawn(key, &g.name, args, play_as, 0) {
             self.say(t!("snack.started", game = g.name), true);
             self.minimize_after_start();
             #[cfg(unix)]

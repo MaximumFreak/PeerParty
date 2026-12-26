@@ -263,10 +263,19 @@ pub fn generate_token() -> String {
 /// (`0`, `O`, `1`, `I`, `L`).
 pub fn generate_pin() -> String {
     const ALPHABET: &[u8] = b"23456789ABCDEFGHJKMNPQRSTUVWXYZ";
-    let raw = peerparty_base::random_array::<6>();
-    raw.iter()
-        .map(|&b| ALPHABET[(b as usize) % ALPHABET.len()] as char)
-        .collect()
+    const LIMIT: u8 = (256 / ALPHABET.len()) as u8 * ALPHABET.len() as u8;
+    let mut out = String::with_capacity(6);
+    while out.len() < 6 {
+        for b in peerparty_base::random_array::<16>() {
+            if b < LIMIT {
+                out.push(ALPHABET[(b as usize) % ALPHABET.len()] as char);
+                if out.len() == 6 {
+                    break;
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Clamps and aligns a companion-requested viewport `(w, h)` to even dimensions within

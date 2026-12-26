@@ -325,8 +325,7 @@ impl App {
                 Action::MakeBat(k) => self.make_bat(&k),
                 Action::FixFirewall(exe, public) => self.fix_firewall(exe, public),
                 Action::Saves(k, op) => {
-                    let ctx = self.ctx.clone();
-                    self.saves_op(&ctx, &k, op);
+                    self.saves_op(&k, op);
                 }
                 Action::UploadLogs => {
                     let c = self.ctx.clone();

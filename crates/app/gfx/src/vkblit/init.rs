@@ -210,19 +210,45 @@ impl Blitter {
         can_present: &impl Fn(&Vk, usize, usize, u32, u64) -> bool,
     ) -> Option<(usize, u32)> {
         let (physs, families) = enumerate_physical_devices(vk, instance)?;
-        physs.into_iter().find_map(|p| {
-            let mut fc = 0u32;
-            // SAFETY: `p` is a valid physical device and a null output buffer queries the queue family count.
-            unsafe { families(p, &mut fc, std::ptr::null_mut()) };
-            let mut props = vec![[0u32; 6]; fc as usize];
-            // SAFETY: `props` has length `fc` matching the queried queue family count.
-            unsafe { families(p, &mut fc, props.as_mut_ptr()) };
-            (0..fc)
-                .find(|&f| {
+        let get_props = vkfn!(
+            vk.instance_fn(instance, c"vkGetPhysicalDeviceProperties"),
+            unsafe extern "system" fn(usize, *mut u8)
+        );
+        physs
+            .into_iter()
+            .filter_map(|p| {
+                let mut fc = 0u32;
+                // SAFETY: `p` is a valid physical device and a null output buffer queries the queue family count.
+                unsafe { families(p, &mut fc, std::ptr::null_mut()) };
+                let mut props = vec![[0u32; 6]; fc as usize];
+                // SAFETY: `props` has length `fc` matching the queried queue family count.
+                unsafe { families(p, &mut fc, props.as_mut_ptr()) };
+                let family = (0..fc).find(|&f| {
                     props[f as usize][0] & 1 != 0 && can_present(vk, instance, p, f, surface)
-                })
-                .map(|f| (p, f))
-        })
+                })?;
+                let score = if let Some(gp) = get_props {
+                    // `VkPhysicalDeviceProperties` is ~824 bytes; `deviceType` is a `u32` at offset 16.
+                    #[repr(align(8))]
+                    struct AlignedProps([u8; 1024]);
+                    let mut raw = AlignedProps([0u8; 1024]);
+                    // SAFETY: `p` is a valid physical device and `raw` is 8-byte aligned and large enough for `VkPhysicalDeviceProperties`.
+                    unsafe { gp(p, raw.0.as_mut_ptr()) };
+                    let device_type =
+                        u32::from_ne_bytes([raw.0[16], raw.0[17], raw.0[18], raw.0[19]]);
+                    match device_type {
+                        2 => 4, // VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+                        1 => 3, // VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+                        3 => 2, // VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU
+                        4 => 1, // VK_PHYSICAL_DEVICE_TYPE_CPU
+                        _ => 0,
+                    }
+                } else {
+                    0
+                };
+                Some((score, p, family))
+            })
+            .max_by_key(|&(score, _, _)| score)
+            .map(|(_, p, f)| (p, f))
     }
 
     pub(super) fn create_device_with_fallback(

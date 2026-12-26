@@ -460,6 +460,10 @@ impl Blitter {
                 } == 0
                 {
                     type_bits &= u64::from(fd_props.memory_type_bits);
+                } else {
+                    // SAFETY: `image` was just created and is not bound to any command buffer.
+                    unsafe { (self.fx.destroy_image)(self.dev, image, 0) };
+                    return None;
                 }
             }
             let Some(type_index) = self

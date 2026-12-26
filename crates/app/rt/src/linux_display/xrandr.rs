@@ -635,13 +635,13 @@ pub fn enumerate() -> Option<Vec<MonitorInfo>> {
         unsafe { (xrr.free_res)(res) };
         let out_list = super::filter_phantom_monitors(out_list);
         let mut out_list = super::dedupe_mirrored_monitors(out_list);
-        if out_list.is_empty() {
-            return None;
+        if !out_list.is_empty() {
+            if !out_list.iter().any(|m| m.primary) {
+                out_list[0].primary = true;
+            }
+            out_list.sort_by_key(|m| (!m.primary, m.bounds.x, m.bounds.y));
         }
-        if !out_list.iter().any(|m| m.primary) {
-            out_list[0].primary = true;
-        }
-        out_list.sort_by_key(|m| (!m.primary, m.bounds.x, m.bounds.y));
         Some(out_list)
     })
+    .filter(|list| !list.is_empty())
 }

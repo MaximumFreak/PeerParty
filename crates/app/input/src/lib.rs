@@ -20,3 +20,38 @@ pub mod wgi_pads;
 
 #[cfg(windows)]
 pub use wake::WakeHandle;
+
+/// Input event captured while the overlay or shell UI is active.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Input {
+    /// Keyboard press or release with virtual-key code `vk`.
+    Key {
+        /// Windows virtual-key code (`VK_*`).
+        vk: u32,
+        /// `true` for key down, `false` for key up.
+        down: bool,
+    },
+    /// Relative mouse movement delta in pixels.
+    Move {
+        /// Horizontal delta in pixels.
+        dx: i32,
+        /// Vertical delta in pixels.
+        dy: i32,
+    },
+    /// Absolute screen cursor position in pixels.
+    Pos {
+        /// Horizontal coordinate in pixels.
+        x: i32,
+        /// Vertical coordinate in pixels.
+        y: i32,
+    },
+    /// Primary or secondary mouse button transition.
+    Button {
+        /// `true` for left button, `false` for right button.
+        left: bool,
+        /// `true` for button down, `false` for button up.
+        down: bool,
+    },
+    /// Mouse wheel scroll delta in notches.
+    Wheel(f32),
+}

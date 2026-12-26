@@ -560,6 +560,12 @@ impl MsgReader {
                 at_boundary,
             );
             match res {
+                Ok(None) if !at_boundary => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "dmabuf stream truncated mid-frame",
+                    ));
+                }
                 Ok(None) => return Ok(None),
                 Ok(Some(n)) => self.len += n,
                 Err(e)

@@ -5,10 +5,10 @@
 //! - **Tier A (Windows):** D3D11 + Media Foundation Hardware H.264 / HEVC MFT
 //!   (NVENC / AMD AMF / Intel QuickSync) with `CODECAPI_AVLowLatencyMode` and zero-copy
 //!   GPU BGRA/HDR -> NV12 conversion via `ID3D11VideoProcessor`.
-//! - **Tier B (Linux / SteamOS):** VA-API (`libva.so.2`) hardware H.264 probe/encoder.
-//! - **Tier C (Universal Fallback):** Zero-dependency pure-Rust 64×64 dirty-tile baseline
+//! - **Tier B (Universal Fallback):** Zero-dependency pure-Rust 64×64 dirty-tile baseline
 //!   JPEG encoder with VR-style rolling intra-refresh (`jpeg_tiles.rs`) — works on every
 //!   GPU, VM, headless CI, and browser with zero codec licensing or HTTPS requirements.
+//!   Active non-Windows builds currently use this tier.
 //!
 //! Hardware H.264 bitstreams can also be wrapped into single-frame fMP4 (`fmp4.rs`) so
 //! plain-HTTP browsers without WebCodecs still get hardware H.264 decoding via MSE.

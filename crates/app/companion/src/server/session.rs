@@ -558,6 +558,9 @@ fn drain_mailbox(
             st.last_preset = p;
             st.abr.set_preset(p);
         }
+        if r.width == 0 || r.height == 0 {
+            continue;
+        }
         let (nw, nh) = clamp_companion_viewport(r.width, r.height, g.config.preset);
         let nhz = if r.refresh_hz >= 30 {
             r.refresh_hz.clamp(30, 144)

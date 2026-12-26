@@ -9,7 +9,6 @@ mod dock;
 mod state;
 
 use std::collections::HashMap;
-use std::time::Duration;
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Sense, Stroke, pos2, vec2};
 
@@ -50,9 +49,6 @@ pub fn show_modal(
     let mut profiles: Vec<InstanceInputs> = (0..count).map(|i| o.split_profile(i)).collect();
     let mut changed = false;
     let mut closed = false;
-
-    // Poll smoothly while modal is open so Touch-to-Identify activity glows in real time.
-    ctx.request_repaint_after(Duration::from_millis(50));
 
     let closing = stage.is_closing();
     let esc_pressed = !closing && ctx.input(|i| i.key_pressed(egui::Key::Escape));
@@ -98,7 +94,7 @@ pub fn show_modal(
 
     let screen = ctx.content_rect();
     // Dimmed backdrop covering the launcher window.
-    let backdrop = egui::Area::new(egui::Id::unique("input-stage-backdrop"))
+    egui::Area::new(egui::Id::unique("input-stage-backdrop"))
         .order(egui::Order::Middle)
         .interactable(!closing)
         .fixed_pos(screen.min)
@@ -110,7 +106,6 @@ pub fn show_modal(
                 closed = true;
             }
         });
-    let _ = backdrop;
 
     let modal_w = (screen.width() - 32.0).clamp(320.0, 1080.0);
     let modal_h = (screen.height() - 32.0).clamp(320.0, 720.0);

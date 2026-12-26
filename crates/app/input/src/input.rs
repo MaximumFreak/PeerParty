@@ -29,40 +29,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-/// Input event captured while the overlay is active.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Input {
-    /// Keyboard press or release with virtual-key code `vk`.
-    Key {
-        /// Windows virtual-key code.
-        vk: u32,
-        /// `true` for key down, `false` for key up.
-        down: bool,
-    },
-    /// Relative mouse movement delta.
-    Move {
-        /// Horizontal delta in pixels.
-        dx: i32,
-        /// Vertical delta in pixels.
-        dy: i32,
-    },
-    /// Absolute screen cursor position (hardware-cursor mode).
-    Pos {
-        /// Screen X coordinate in pixels.
-        x: i32,
-        /// Screen Y coordinate in pixels.
-        y: i32,
-    },
-    /// Primary or secondary mouse button transition.
-    Button {
-        /// `true` for left button, `false` for right button.
-        left: bool,
-        /// `true` for button down, `false` for button up.
-        down: bool,
-    },
-    /// Mouse wheel scroll delta in notches.
-    Wheel(f32),
-}
+pub use crate::Input;
 
 /// Serializes tests that mutate process-global input hook state across crates.
 pub static TEST_LOCK: Mutex<()> = Mutex::new(());
