@@ -135,14 +135,27 @@ impl Value {
     }
 }
 
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    if !s.is_ascii() || !s.len().is_multiple_of(2) {
+    let bytes = s.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
         return None;
     }
-    (0..s.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok())
-        .collect()
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for chunk in bytes.chunks_exact(2) {
+        let hi = hex_nibble(chunk[0])?;
+        let lo = hex_nibble(chunk[1])?;
+        out.push((hi << 4) | lo);
+    }
+    Some(out)
 }
 
 pub struct Reader<'a> {
@@ -224,5 +237,22 @@ impl<'a> Reader<'a> {
 
     pub fn values(&mut self) -> Vec<Value> {
         std::iter::from_fn(|| self.value()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unhex;
+
+    #[test]
+    fn unhex_decodes_valid_hex_and_rejects_invalid_inputs() {
+        let hex64 = "000102030405060708090a0B0c0D0e0F101112131415161718191a1B1c1D1e1F";
+        let expected: Vec<u8> = (0u8..32).collect();
+        assert_eq!(unhex(hex64), Some(expected));
+        assert_eq!(unhex(""), Some(Vec::new()));
+        assert_eq!(unhex("abc"), None);
+        assert_eq!(unhex("+f"), None);
+        assert_eq!(unhex("zz"), None);
+        assert_eq!(unhex("é"), None);
     }
 }
