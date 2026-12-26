@@ -85,6 +85,15 @@ impl Fnv1a64 {
         self.0 = h;
     }
 
+    fn write_ascii_lower(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for &b in bytes {
+            h ^= u64::from(b.to_ascii_lowercase());
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self.0 = h;
+    }
+
     const fn finish_nonzero(&self) -> u64 {
         if self.0 == 0 { 1 } else { self.0 }
     }
@@ -160,18 +169,17 @@ pub fn kbm_device_key(path: &str) -> u64 {
     if trimmed.is_empty() {
         return 0;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    let rest = lower
+    let rest = trimmed
         .strip_prefix(r"\\?\")
-        .or_else(|| lower.strip_prefix(r"\\.\"))
-        .unwrap_or(&lower);
+        .or_else(|| trimmed.strip_prefix(r"\\.\"))
+        .unwrap_or(trimmed);
     let core = match rest.rfind("#{") {
         Some(at) => &rest[..at],
         None => rest,
     };
     let mut h = Fnv1a64::new();
     h.write(b"kbm:");
-    h.write(core.as_bytes());
+    h.write_ascii_lower(core.as_bytes());
     h.finish_nonzero()
 }
 
