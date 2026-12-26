@@ -411,22 +411,8 @@ impl LibraryState {
                 out.push(self.backend.loose_game(&r.exe, Source::Added));
             }
         }
-        out.sort_by_key(|g| g.name.to_lowercase());
-        let mut recent: HashMap<String, u64> = HashMap::new();
-        for r in launches {
-            let key = store::key_of(&r.exe);
-            let game = if out.iter().any(|g| store::key_of(&g.exe) == key) {
-                Some(key.clone())
-            } else {
-                None
-            };
-            let game = game
-                .or_else(|| picked.get(&key).cloned())
-                .or_else(|| owner(&out, &key))
-                .unwrap_or(key);
-            let when = recent.entry(game).or_insert(r.when);
-            *when = (*when).max(r.when);
-        }
+        out.sort_by_cached_key(|g| g.name.to_lowercase());
+        let recent = resolve_recent_launches(&out, &picked, launches);
         self.recent = recent;
         self.entries = out;
         self.entries_gen = self.entries_gen.wrapping_add(1);
@@ -589,6 +575,57 @@ pub(crate) fn owner(games: &[Game], exe_key: &str) -> Option<String> {
         .filter(|g| exe.starts_with(store::key_of(&g.dir)))
         .max_by_key(|g| g.dir.components().count())
         .map(|g| store::key_of(&g.exe))
+}
+
+fn build_owner_index(games: &[Game]) -> (HashSet<String>, HashMap<PathBuf, Vec<String>>) {
+    let mut keys = HashSet::with_capacity(games.len());
+    let mut by_dir: HashMap<PathBuf, Vec<String>> = HashMap::new();
+    for g in games {
+        let exe_key = store::key_of(&g.exe);
+        if g.source != Source::Added && !g.dir.as_os_str().is_empty() {
+            by_dir
+                .entry(PathBuf::from(store::key_of(&g.dir)))
+                .or_default()
+                .push(exe_key.clone());
+        }
+        keys.insert(exe_key);
+    }
+    (keys, by_dir)
+}
+
+fn owner_from_index(by_dir: &HashMap<PathBuf, Vec<String>>, exe_key: &str) -> Option<String> {
+    Path::new(exe_key).ancestors().find_map(|dir| {
+        by_dir
+            .get(dir)?
+            .iter()
+            .rev()
+            .find(|k| k.as_str() != exe_key)
+            .cloned()
+    })
+}
+
+fn resolve_recent_launches(
+    out: &[Game],
+    picked: &HashMap<String, String>,
+    launches: Vec<store::Recent>,
+) -> HashMap<String, u64> {
+    let (out_keys, owner_dirs) = build_owner_index(out);
+    let mut recent: HashMap<String, u64> = HashMap::new();
+    for r in launches {
+        let key = store::key_of(&r.exe);
+        let game = if out_keys.contains(&key) {
+            key.clone()
+        } else {
+            picked
+                .get(&key)
+                .cloned()
+                .or_else(|| owner_from_index(&owner_dirs, &key))
+                .unwrap_or(key)
+        };
+        let when = recent.entry(game).or_insert(r.when);
+        *when = (*when).max(r.when);
+    }
+    recent
 }
 
 /// Options and Hide kept under a program an earlier scan took for a game (a tool in its
@@ -893,5 +930,69 @@ mod tests {
         entries[1].name = "b-renamed".into();
         let sig_after = entries_sig(7, &entries);
         assert_ne!(sig_before, sig_after);
+    }
+
+    #[test]
+    fn resolve_recent_launches_matches_exact_picked_owner_and_ties() {
+        let games = vec![
+            test_game("Outer", "/Games", "/Games/Outer.exe", Source::Folder),
+            test_game("SubA", "/Games/Sub", "/Games/Sub/A.exe", Source::Steam),
+            test_game("SubB", "/Games/Sub", "/Games/Sub/B.exe", Source::Gog),
+            test_game("Added", "/Games/Sub/X", "/Games/Sub/X/U.exe", Source::Added),
+        ];
+        let (_, by_dir) = build_owner_index(&games);
+        for probe in [
+            "/games/sub/b.exe",
+            "/games/sub/x/tool.exe",
+            "/games/sub/other.exe",
+            "/other/app.exe",
+        ] {
+            assert_eq!(owner_from_index(&by_dir, probe), owner(&games, probe));
+        }
+
+        let mut picked = HashMap::new();
+        let picked_exe = store::key_of(Path::new("/Games/Sub/Picked.exe"));
+        let outer_key = store::key_of(Path::new("/Games/Outer.exe"));
+        let sub_b_key = store::key_of(Path::new("/Games/Sub/B.exe"));
+        picked.insert(picked_exe, outer_key.clone());
+
+        let launches = vec![
+            store::Recent {
+                when: 10,
+                exe: PathBuf::from("/GAMES/OUTER.EXE"),
+            },
+            store::Recent {
+                when: 25,
+                exe: PathBuf::from("/games/sub/picked.exe"),
+            },
+            store::Recent {
+                when: 40,
+                exe: PathBuf::from("/games/sub/x/tool.exe"),
+            },
+            store::Recent {
+                when: 15,
+                exe: PathBuf::from("/standalone/app.exe"),
+            },
+        ];
+        let got = resolve_recent_launches(&games, &picked, launches);
+        assert_eq!(got.get(&outer_key), Some(&25));
+        assert_eq!(got.get(&sub_b_key), Some(&40));
+        assert_eq!(got.get("/standalone/app.exe"), Some(&15));
+    }
+
+    #[test]
+    fn cached_sort_matches_sort_by_key_for_case_and_ties() {
+        let mut by_key = vec![
+            test_game("beta", "/g/1", "/g/1/a.exe", Source::Steam),
+            test_game("Alpha", "/g/2", "/g/2/a.exe", Source::Steam),
+            test_game("alpha", "/g/3", "/g/3/a.exe", Source::Gog),
+            test_game("Gamma", "/g/4", "/g/4/a.exe", Source::Folder),
+        ];
+        let mut by_cached = by_key.clone();
+        by_key.sort_by_key(|g| g.name.to_lowercase());
+        by_cached.sort_by_cached_key(|g| g.name.to_lowercase());
+        let by_key_names: Vec<&str> = by_key.iter().map(|g| g.name.as_str()).collect();
+        let by_cached_names: Vec<&str> = by_cached.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(by_cached_names, by_key_names);
     }
 }
