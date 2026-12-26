@@ -58,9 +58,8 @@ publish = false
 
 [dependencies]
 peerparty_base = {{ path = "../../core/base" }}
-peerparty_core = {{ path = "../../core/core" }}
 peerparty_hook_rt = {{ path = "../hook_rt" }}
-peerparty_protocol = {{ path = "../../core/protocol" }}
+# Add peerparty_core or peerparty_protocol when needed.
 
 [dev-dependencies]
 peerparty_hook_rt = {{ path = "../hook_rt", features = ["test-util"] }}
@@ -402,6 +401,7 @@ Wiring checklist for `peerparty_hook_{slug}` ({display}):
   11. docs/architecture-map.md:
      - Run `python3 tools/workspace_graph.py map --write` to update `docs/architecture-map.md`.
   12. Verify:
+     - python3 tools/verify.py  # or `just verify`
      - python3 tools/hygiene_check.py
      - python3 -m unittest discover -s tools -p 'test_*.py' -v
      - cargo clippy --locked --no-deps --all-targets -p peerparty_hook_{slug} -- -D warnings
@@ -616,6 +616,22 @@ def _insert_catalog_entries(text: str, slug: str, display: str) -> str | None:
     return new_text if changed else None
 
 
+def _sync_agents_crate_count(text: str, crate_count: int) -> str:
+    """Set workspace crate counts in root `AGENTS.md` to `crate_count`."""
+    updated = re.sub(
+        r"(The workspace has )(\d+)( crates\b)",
+        lambda cm: f"{cm.group(1)}{crate_count}{cm.group(3)}",
+        text,
+        count=1,
+    )
+    return re.sub(
+        r"(Scoped subsystem guides \()(\d+)( crates;)",
+        lambda cm: f"{cm.group(1)}{crate_count}{cm.group(3)}",
+        updated,
+        count=1,
+    )
+
+
 def _insert_agents_guide(
     text: str,
     slug: str,
@@ -625,7 +641,10 @@ def _insert_agents_guide(
     """Insert `crates/hooks/hook_<slug>/AGENTS.md` into root `AGENTS.md` Tier 2b list."""
     entry = f"crates/hooks/hook_{slug}/AGENTS.md"
     if f"`{entry}`" in text:
-        return None
+        if crate_count is None:
+            return None
+        updated = _sync_agents_crate_count(text, crate_count)
+        return updated if updated != text else None
     m = re.search(r"(?ms)^(- Tier 2b: )(.+?)(?=^- Tier 3:|\Z)", text)
     if not m:
         _warn_missing_anchor("AGENTS.md", "- Tier 2b: ... - Tier 3:")
@@ -652,31 +671,19 @@ def _insert_agents_guide(
     updated = text[: m.start()] + new_block + text[m.end() :]
     # Set crate counts from Cargo.toml when available, falling back to +1 for standalone calls.
     if crate_count is not None:
-        updated = re.sub(
-            r"(The workspace has )(\d+)( crates\b)",
-            lambda cm: f"{cm.group(1)}{crate_count}{cm.group(3)}",
-            updated,
-            count=1,
-        )
-        updated = re.sub(
-            r"(Scoped subsystem guides \()(\d+)( crates;)",
-            lambda cm: f"{cm.group(1)}{crate_count}{cm.group(3)}",
-            updated,
-            count=1,
-        )
-    else:
-        updated = re.sub(
-            r"(The workspace has )(\d+)( crates\b)",
-            lambda cm: f"{cm.group(1)}{int(cm.group(2)) + 1}{cm.group(3)}",
-            updated,
-            count=1,
-        )
-        updated = re.sub(
-            r"(Scoped subsystem guides \()(\d+)( crates;)",
-            lambda cm: f"{cm.group(1)}{int(cm.group(2)) + 1}{cm.group(3)}",
-            updated,
-            count=1,
-        )
+        return _sync_agents_crate_count(updated, crate_count)
+    updated = re.sub(
+        r"(The workspace has )(\d+)( crates\b)",
+        lambda cm: f"{cm.group(1)}{int(cm.group(2)) + 1}{cm.group(3)}",
+        updated,
+        count=1,
+    )
+    updated = re.sub(
+        r"(Scoped subsystem guides \()(\d+)( crates;)",
+        lambda cm: f"{cm.group(1)}{int(cm.group(2)) + 1}{cm.group(3)}",
+        updated,
+        count=1,
+    )
     return updated
 
 
@@ -919,20 +926,29 @@ def _docs_already_in_sync(root: pathlib.Path, slug: str, *, dry_run: bool) -> se
         and f"`MODE_{slug.upper()}`" in env_doc_path.read_text(encoding="utf-8")
     ):
         in_sync.add("docs/env-vars.md")
-    agents_path = root / "AGENTS.md"
-    if (
-        agents_path.is_file()
-        and f"`crates/hooks/hook_{slug}/AGENTS.md`" in agents_path.read_text(encoding="utf-8")
-    ):
-        in_sync.add("AGENTS.md")
     cargo_path = root / "Cargo.toml"
+    cargo_text = cargo_path.read_text(encoding="utf-8") if cargo_path.is_file() else None
+    if cargo_text is not None and dry_run:
+        projected = _insert_sorted_hook_member(cargo_text, f"crates/hooks/hook_{slug}")
+        if projected is not None:
+            cargo_text = projected
+    agents_path = root / "AGENTS.md"
+    if agents_path.is_file():
+        agents_text = agents_path.read_text(encoding="utf-8")
+        if f"`crates/hooks/hook_{slug}/AGENTS.md`" in agents_text:
+            agents_synced = True
+            ws_count = _count_workspace_crates(cargo_text) if cargo_text is not None else None
+            if ws_count is not None:
+                m_ws = re.search(r"The workspace has (\d+) crates\b", agents_text)
+                m_sc = re.search(r"Scoped subsystem guides \((\d+) crates;", agents_text)
+                if (m_ws and int(m_ws.group(1)) != ws_count) or (
+                    m_sc and int(m_sc.group(1)) != ws_count
+                ):
+                    agents_synced = False
+            if agents_synced:
+                in_sync.add("AGENTS.md")
     design_path = root / "docs" / "design.md"
-    if cargo_path.is_file() and design_path.is_file():
-        cargo_text = cargo_path.read_text(encoding="utf-8")
-        if dry_run:
-            projected = _insert_sorted_hook_member(cargo_text, f"crates/hooks/hook_{slug}")
-            if projected is not None:
-                cargo_text = projected
+    if cargo_text is not None and design_path.is_file():
         actual_count = _count_tier2b_crates(cargo_text)
         if actual_count is not None:
             design_text = design_path.read_text(encoding="utf-8")

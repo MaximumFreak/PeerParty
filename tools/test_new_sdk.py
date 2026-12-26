@@ -66,6 +66,7 @@ class NewSdkTests(unittest.TestCase):
                 "docs/design.md",
                 "## Layout",
                 "docs/architecture-map.md",
+                "python3 tools/verify.py  # or `just verify`",
             ]:
                 self.assertIn(item, out)
 
@@ -109,6 +110,9 @@ class NewSdkTests(unittest.TestCase):
             cargo = (crate / "Cargo.toml").read_text(encoding="utf-8")
             self.assertIn('name = "peerparty_hook_acme_cloud"', cargo)
             self.assertIn('peerparty_base = { path = "../../core/base" }', cargo)
+            self.assertNotIn("peerparty_core =", cargo)
+            self.assertNotIn("peerparty_protocol =", cargo)
+            self.assertIn("# Add peerparty_core or peerparty_protocol when needed.", cargo)
             self.assertIn("rust-version.workspace = true", cargo)
             self.assertIn("[lints]\nworkspace = true", cargo)
             self.assertIn('features = ["test-util"]', cargo)
@@ -392,6 +396,26 @@ class NewSdkTests(unittest.TestCase):
                 ["docs/design.md"],
             )
             self.assertIn("3 Tier 2b crates total", design_path.read_text(encoding="utf-8"))
+
+            # Even when AGENTS.md already lists the guide, stale workspace crate counts
+            # are detected by _docs_already_in_sync and self-healed on re-run.
+            agents_path = root / "AGENTS.md"
+            agents_path.write_text(
+                agents_path.read_text(encoding="utf-8")
+                .replace("The workspace has 4 crates", "The workspace has 99 crates")
+                .replace("Scoped subsystem guides (4 crates;", "Scoped subsystem guides (99 crates;"),
+                encoding="utf-8",
+            )
+            self.assertNotIn(
+                "AGENTS.md",
+                new_sdk._docs_already_in_sync(root, "beta", dry_run=False),
+            )
+            self.assertEqual(
+                new_sdk.wire_workspace(root, "beta", "Beta SDK"),
+                ["AGENTS.md"],
+            )
+            self.assertIn("The workspace has 4 crates", agents_path.read_text(encoding="utf-8"))
+            self.assertIn("Scoped subsystem guides (4 crates;", agents_path.read_text(encoding="utf-8"))
 
             # Re-running main --wire --force when docs/design.md is already in sync
             # suppresses the false-positive manual checklist item.

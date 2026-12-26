@@ -11,6 +11,7 @@ on:
       - "crates/hooks/hook_rt/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".github/workflows/miri.yml"
   push:
     branches: [main]
@@ -22,6 +23,7 @@ on:
       - "crates/hooks/hook_rt/**"
       - "Cargo.toml"
       - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".github/workflows/miri.yml"
   schedule:
     - cron: "0 6 * * 1"
@@ -39,22 +41,30 @@ env:
 
 jobs:
   miri:
-    name: Miri (base, protocol, vk_proto, core)
+    name: Miri (${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - base-protocol-vk
+          - hook_rt
+          - core-crypto
+          - core-net
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Cache Miri sysroot and target
+      - name: Cache Miri sysroot and target (${{ matrix.shard }})
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/miri
             target/miri
-          key: miri-${{ runner.os }}-nightly-2026-12-01-${{ hashFiles('Cargo.lock') }}
+          key: miri-${{ runner.os }}-nightly-2026-12-01-${{ matrix.shard }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: |
-            miri-${{ runner.os }}-nightly-2026-12-01-
+            miri-${{ runner.os }}-nightly-2026-12-01-${{ matrix.shard }}-
 
       - name: Install nightly Rust with Miri
         run: |
@@ -73,29 +83,39 @@ jobs:
           cargo +nightly-2026-12-01 miri setup
 
       - name: Miri test peerparty_base (pure modules)
+        if: matrix.shard == 'base-protocol-vk'
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_base --
           seqlock:: hash:: hex:: own:: redact:: sync::tests
 
       - name: Miri test peerparty_protocol (skip OS transport)
+        if: matrix.shard == 'base-protocol-vk'
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_protocol --
           --skip transport::
 
       - name: Miri test peerparty_vk_proto (skip OS swapchain lifecycle)
+        if: matrix.shard == 'base-protocol-vk'
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_vk_proto --
           --skip swapchain_lifecycle::
 
       - name: Miri test peerparty_hook_rt (pure modules)
+        if: matrix.shard == 'hook_rt'
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_hook_rt --lib --
           sys::pe::tests util::ws::tests util::http::tests
 
-      - name: Miri test peerparty_core (pure logic modules)
+      - name: Miri test peerparty_core (wire, sha1, crypto)
+        if: matrix.shard == 'core-crypto'
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_core --lib --
           wire::tests sha1::tests crypto::tests
+
+      - name: Miri test peerparty_core (mesh, lan)
+        if: matrix.shard == 'core-net'
+        run: >
+          cargo +nightly-2026-12-01 miri test --locked -p peerparty_core --lib --
           mesh::tests::
           lan::tests::inbox::
           lan::tests::lobby_keys::
