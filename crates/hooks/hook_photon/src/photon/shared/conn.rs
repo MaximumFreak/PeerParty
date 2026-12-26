@@ -27,21 +27,27 @@ impl Ema {
     }
 }
 
+/// Clock parameters for computing incoming packet timing offsets.
+pub(super) struct PacketClock {
+    pub(super) started_ms: i64,
+    pub(super) tick_ms: f64,
+    pub(super) now: i64,
+}
+
 /// Updates input-offset and packet-interval EMAs from incoming client tick(s).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared across Fusion v1/v2/v21 connection types"
-)]
 pub(super) fn record_packet_timing(
     input_tick: &mut i32,
     input_offset: &mut Ema,
     packet_interval: &mut Ema,
     last_packet_ms: &mut Option<i64>,
     ticks: impl IntoIterator<Item = i32>,
-    started_ms: i64,
-    tick_ms: f64,
-    now: i64,
+    clock: PacketClock,
 ) {
+    let PacketClock {
+        started_ms,
+        tick_ms,
+        now,
+    } = clock;
     for t in ticks {
         if t > *input_tick || input_tick.saturating_sub(t) > 8 {
             *input_tick = t;
