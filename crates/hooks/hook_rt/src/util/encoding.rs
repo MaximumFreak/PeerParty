@@ -4,6 +4,8 @@
 use crate::util::crypto::random_bytes;
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const HEX: &[u8; 16] = b"0123456789abcdef";
 
 /// Base64 (RFC 4648 section 4), padded.
 pub fn base64(data: &[u8]) -> String {
@@ -25,10 +27,42 @@ pub fn base64(data: &[u8]) -> String {
 
 /// Base64url without padding (RFC 4648 section 5), as JWTs use.
 pub fn base64url(data: &[u8]) -> String {
-    base64(data)
-        .trim_end_matches('=')
-        .replace('+', "-")
-        .replace('/', "_")
+    let (chunks, rem) = data.as_chunks::<3>();
+    let cap = chunks.len() * 4
+        + match rem.len() {
+            0 => 0,
+            1 => 2,
+            _ => 3,
+        };
+    let mut out = Vec::with_capacity(cap);
+    for &[a, b, c] in chunks {
+        let n = (u32::from(a) << 16) | (u32::from(b) << 8) | u32::from(c);
+        out.extend_from_slice(&[
+            B64URL[(n >> 18) as usize & 63],
+            B64URL[(n >> 12) as usize & 63],
+            B64URL[(n >> 6) as usize & 63],
+            B64URL[n as usize & 63],
+        ]);
+    }
+    match *rem {
+        [a] => {
+            let n = u32::from(a) << 16;
+            out.extend_from_slice(&[
+                B64URL[(n >> 18) as usize & 63],
+                B64URL[(n >> 12) as usize & 63],
+            ]);
+        }
+        [a, b] => {
+            let n = (u32::from(a) << 16) | (u32::from(b) << 8);
+            out.extend_from_slice(&[
+                B64URL[(n >> 18) as usize & 63],
+                B64URL[(n >> 12) as usize & 63],
+                B64URL[(n >> 6) as usize & 63],
+            ]);
+        }
+        _ => {}
+    }
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// Either alphabet, padded or not, line breaks skipped. None for any other character.
@@ -58,20 +92,28 @@ pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
 
 /// Lowercase hex.
 pub fn hex(data: &[u8]) -> String {
-    data.iter().map(|b| format!("{b:02x}")).collect()
+    let mut out = Vec::with_capacity(data.len() * 2);
+    for &b in data {
+        out.push(HEX[(b >> 4) as usize]);
+        out.push(HEX[(b & 0x0f) as usize]);
+    }
+    String::from_utf8(out).unwrap_or_default()
 }
 
 /// 16 bytes as a GUID's text (`8-4-4-4-12` lowercase hex digits).
 pub fn guid(id: &[u8; 16]) -> String {
-    let h = hex(id);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..]
-    )
+    let mut buf = [0u8; 36];
+    let mut pos = 0;
+    for (i, &b) in id.iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            buf[pos] = b'-';
+            pos += 1;
+        }
+        buf[pos] = HEX[(b >> 4) as usize];
+        buf[pos + 1] = HEX[(b & 0x0f) as usize];
+        pos += 2;
+    }
+    std::str::from_utf8(&buf).unwrap_or_default().to_owned()
 }
 
 /// A random GUID-shaped id.
@@ -156,5 +198,92 @@ mod tests {
         assert_eq!(peer_from_hex("+102030405060708090a0b0c0d0e0f10"), None);
         assert_eq!(peer_from_hex("01020304"), None);
         assert_eq!(peer_from_hex("zz02030405060708090a0b0c0d0e0f10"), None);
+    }
+
+    #[test]
+    fn base64url_matches_legacy_for_all_padding_and_binary_inputs() {
+        let legacy = |d: &[u8]| {
+            base64(d)
+                .trim_end_matches('=')
+                .replace('+', "-")
+                .replace('/', "_")
+        };
+        let cases: &[&[u8]] = &[
+            &[],
+            &[0x00],
+            &[0xfb],
+            &[0xff],
+            &[0xfb, 0xff],
+            &[0xfb, 0xef, 0xff],
+            &[0x00, 0x01, 0x02, 0x03],
+            b"f",
+            b"fo",
+            b"foo",
+            b"foob",
+        ];
+        for &input in cases {
+            let got = base64url(input);
+            assert_eq!(got, legacy(input), "mismatch for {input:02x?}");
+            assert!(!got.contains('='));
+            assert!(!got.contains('+'));
+            assert!(!got.contains('/'));
+            assert_eq!(base64_decode(&got), Some(input.to_vec()));
+        }
+        let buf: Vec<u8> = (0..4096).map(|i| (i * 37 + 13) as u8).collect();
+        let got = base64url(&buf);
+        assert_eq!(got, legacy(&buf));
+        assert_eq!(base64_decode(&got), Some(buf));
+    }
+
+    #[test]
+    fn hex_matches_legacy_for_edges_all_bytes_and_large_buffer() {
+        let legacy = |d: &[u8]| -> String { d.iter().map(|b| format!("{b:02x}")).collect() };
+        assert_eq!(hex(&[]), "");
+        assert_eq!(hex(&[0x00, 0x0f, 0x10, 0xff]), "000f10ff");
+        let all_bytes: Vec<u8> = (0u8..=255).collect();
+        assert_eq!(hex(&all_bytes), legacy(&all_bytes));
+        let large: Vec<u8> = (0..65536).map(|i| (i * 73 + 5) as u8).collect();
+        assert_eq!(hex(&large), legacy(&large));
+    }
+
+    #[test]
+    fn guid_matches_legacy_format_and_edges() {
+        let legacy = |id: &[u8; 16]| {
+            let h = hex(id);
+            format!(
+                "{}-{}-{}-{}-{}",
+                &h[..8],
+                &h[8..12],
+                &h[12..16],
+                &h[16..20],
+                &h[20..]
+            )
+        };
+        let samples: &[[u8; 16]] = &[
+            [0x00; 16],
+            [0xff; 16],
+            [
+                0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+                0xee, 0xff,
+            ],
+            [
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+                0x0f, 0x10,
+            ],
+        ];
+        for id in samples {
+            let got = guid(id);
+            assert_eq!(got.len(), 36);
+            assert_eq!(got, legacy(id));
+        }
+        assert_eq!(guid(&[0x00; 16]), "00000000-0000-0000-0000-000000000000");
+        assert_eq!(guid(&[0xff; 16]), "ffffffff-ffff-ffff-ffff-ffffffffffff");
+        assert_eq!(
+            guid(&[
+                0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+                0x0f, 0x10,
+            ]),
+            "01020304-0506-0708-090a-0b0c0d0e0f10"
+        );
     }
 }
