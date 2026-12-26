@@ -12,10 +12,11 @@ pub(crate) mod dns;
 pub(crate) mod ipfwd;
 pub(crate) mod vlan;
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_core::sync::{Condvar, traced::Mutex};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, OnceLock};
+use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, Lan};
 use peerparty_protocol::catalog;
@@ -42,6 +43,7 @@ struct NetState {
     /// callers never drain/deliver LAN events out of order or block on SDK locks.
     polling: AtomicBool,
     queues: LazyLock<Mutex<HashMap<Front, VecDeque<Event>>>>,
+    wake: Condvar,
     /// Each front end's part of our LAN presence ("steam", "eos").
     presence: Mutex<BTreeMap<&'static str, Vec<(String, String)>>>,
     dedicated: OnceLock<bool>,
@@ -57,6 +59,7 @@ impl NetState {
             lan: OnceLock::new(),
             polling: AtomicBool::new(false),
             queues: LazyLock::new(init_queues),
+            wake: Condvar::new(),
             presence: Mutex::new("net.presence", BTreeMap::new()),
             dedicated: OnceLock::new(),
             skip_logged: std::sync::Once::new(),
@@ -716,6 +719,23 @@ pub fn take(front: Front) -> Vec<Event> {
         .unwrap_or_default()
 }
 
+/// Waits up to `timeout` for at least one event to be queued for `front`, returning
+/// immediately if its queue is already non-empty.
+pub fn wait_events(front: Front, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    let mut q = crate::sys::lock(&STATE.queues);
+    loop {
+        if q.get(&front).is_some_and(|v| !v.is_empty()) {
+            return;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return;
+        }
+        q = q.wait_timeout(&STATE.wake, left);
+    }
+}
+
 /// Ticks the engine and takes from `front`'s queue the first event `want` picks,
 /// leaving the rest in place for whoever waits on them. For a queue several waiters
 /// share, each on its own thread (PlayFab's web API serves each request on one), where
@@ -809,10 +829,13 @@ fn poll_and_distribute(lan: &Lan) {
     if routed.is_empty() {
         return;
     }
-    let mut q = crate::sys::lock(&STATE.queues);
-    for (target, ev) in routed {
-        enqueue(&mut q, target, ev);
+    {
+        let mut q = crate::sys::lock(&STATE.queues);
+        for (target, ev) in routed {
+            enqueue(&mut q, target, ev);
+        }
     }
+    STATE.wake.notify_all();
 }
 
 /// Ticks the LAN engine and processes side-effecting events (`ipfwd`, version logging,
@@ -908,8 +931,11 @@ pub fn redeliver(ev: Event) {
     } else {
         Target::All
     };
-    let mut q = crate::sys::lock(&STATE.queues);
-    enqueue(&mut q, target, ev);
+    {
+        let mut q = crate::sys::lock(&STATE.queues);
+        enqueue(&mut q, target, ev);
+    }
+    STATE.wake.notify_all();
 }
 
 /// An invite to a lobby we're already in, or to the place our own rich presence

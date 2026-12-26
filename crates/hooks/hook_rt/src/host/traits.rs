@@ -177,6 +177,12 @@ pub trait NetHost: NetIpfwdHost + NetVlanHost + Send + Sync {
         want: &dyn Fn(&Event) -> bool,
         others: &dyn Fn(&Event) -> bool,
     ) -> Option<Event>;
+    /// Waits up to `timeout` for at least one event to be queued for `front`,
+    /// returning immediately if its queue is already non-empty.
+    fn wait_events(&self, front: Front, timeout: Duration) {
+        let _ = front;
+        std::thread::sleep(timeout);
+    }
 }
 
 /// In-game overlay UI capability.

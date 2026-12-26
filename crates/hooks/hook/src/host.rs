@@ -298,6 +298,10 @@ impl NetHost for HookHost {
     ) -> Option<Event> {
         net::take_one(front, want, others)
     }
+
+    fn wait_events(&self, front: net::Front, timeout: std::time::Duration) {
+        net::wait_events(front, timeout);
+    }
 }
 
 impl OverlayHost for HookHost {

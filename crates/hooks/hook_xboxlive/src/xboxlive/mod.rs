@@ -479,7 +479,7 @@ pub(crate) fn start_pump() {
                 for id in touched {
                     mpsd::on_lobby_change(&id);
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                net::wait_events(Front::XboxLive, Duration::from_millis(50));
             }
         });
     });
