@@ -106,7 +106,7 @@ class HygieneCheckTests(unittest.TestCase):
                 'pub extern "C" fn sneaky() {}\n',
                 encoding="utf-8",
             )
-            hits = hc.check_bare_ffi(root, ["hook/src"], [], ffi_allowlist=frozenset())
+            hits = hc.check_bare_ffi(root, ["hook/src"], ffi_allowlist=frozenset())
             self.assertEqual(hits, ["hook/src/lib.rs:5 sneaky"])
 
     def test_bare_ffi_catches_indented_and_skips_ffi_fn_and_tests_dir(self) -> None:
@@ -127,7 +127,7 @@ class HygieneCheckTests(unittest.TestCase):
                 '    unsafe extern "system" fn test_cb() -> i32 { 0 }\n',
                 encoding="utf-8",
             )
-            hits = hc.check_bare_ffi(root, ["hook/src"], [], ffi_allowlist=frozenset())
+            hits = hc.check_bare_ffi(root, ["hook/src"], ffi_allowlist=frozenset())
             self.assertEqual(hits, ["hook/src/nested.rs:5 bare_nested"])
 
     def test_check_doc_paths(self) -> None:

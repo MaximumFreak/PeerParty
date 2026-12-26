@@ -43,6 +43,19 @@ APP_MEMBERS = frozenset({
 # core/hook CI jobs, though still tested in Linux CI and `cargo test --workspace`).
 LINUX_ONLY_MEMBERS = frozenset({"vk_layer"})
 
+# Crates whose rustdoc and doctests run in `linux-ci` (and are skipped on Windows
+# when `linux_ci` is true). Derived from shared/linux-only/app-library buckets plus
+# `hook_rt` so new Tier 2a crates are included automatically without drifting.
+DOC_CRATES_LINUX = frozenset({
+    "peerparty_base",
+    "peerparty_core",
+    "peerparty_protocol",
+    "peerparty_vk_proto",
+    "peerparty_vk_layer",
+    "peerparty_hook_rt",
+    *(f"peerparty_{m}" for m in APP_MEMBERS if m != "app"),
+})
+
 # Hook crates (plus `hook_rt`) whose unit tests compile and pass natively on Linux.
 LINUX_HOOK_TEST_MEMBERS = frozenset({
     "hook_rt",

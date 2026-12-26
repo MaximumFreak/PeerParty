@@ -58,6 +58,17 @@ class LiveWorkspaceTests(unittest.TestCase):
 
         self.assertEqual(g.windows_test_members, g.members)
 
+        expected_doc_linux = set(
+            g.pkgs_for(
+                [
+                    *g.shared_members,
+                    *g.linux_only_members,
+                    *(m for m in g.app_members if wg.member_name(m) != "app"),
+                ]
+            )
+        ) | {"peerparty_hook_rt"}
+        self.assertEqual(wg.DOC_CRATES_LINUX, frozenset(expected_doc_linux))
+
         digest1, files1 = wg.compute_hook_hash(g)
         digest2, files2 = wg.compute_hook_hash(g)
         self.assertEqual(digest1, digest2)

@@ -26,7 +26,7 @@ edge:
   hygiene checks (`hygiene_check.py`), third-party notices checker (`check_notices.py`),
   SDK scaffolder (`new_sdk.py`), vtable/EOS table generators (`*_vtables.py`, `eos_table.py`),
   Vulkan shader compiler (`vk_shaders.py`), and `dll-search-check.ps1`.
-- `docs`: `design.md`, `architecture-map.md`, `ipc-and-logging.md`, `env-vars.md`,
+- `docs`: `README.md`, `design.md`, `architecture-map.md`, `ipc-and-logging.md`, `env-vars.md`,
   `glossary.md`, `examples/`, `adr/`, `schemas/`, `usage.md`, `internet-dht.md`,
   `public-sessions.md`, `testing.md`.
 - `justfile`: task runner wrapping `tools/verify.py` and `tools/new_sdk.py` (`verify`, `verify-all`, `fix`,

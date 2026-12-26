@@ -38,6 +38,8 @@ on:
       - 'crates/hooks/hook_rt/**'
       - 'crates/app/scan/**'
       - 'crates/app/sys/**'
+      - 'crates/app/rt/**'
+      - 'crates/app/ui_kit/**'
       - '.github/workflows/fuzz.yml'
   push:
     branches: [main]
@@ -76,6 +78,8 @@ on:
       - 'crates/hooks/hook_rt/**'
       - 'crates/app/scan/**'
       - 'crates/app/sys/**'
+      - 'crates/app/rt/**'
+      - 'crates/app/ui_kit/**'
       - '.github/workflows/fuzz.yml'
   schedule:
     - cron: '0 4 * * *'
