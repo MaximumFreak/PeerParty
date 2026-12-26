@@ -386,6 +386,16 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+#[inline]
+fn with_submit_lock(queue: usize, call_real: impl FnOnce() -> i32) -> i32 {
+    if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire)
+        && !virtual_swapchain::in_internal_submit()
+    {
+        return virtual_swapchain::with_queue_submit_lock(queue, call_real);
+    }
+    call_real()
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(in crate::video::vulkan) unsafe extern "system" fn queue_submit(queue: usize, count: u32, submits: *const SubmitInfo, fence: u64) -> i32 {
         let dev = device_for_queue(queue);
@@ -393,7 +403,7 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        let call_real = || {
+        with_submit_lock(queue, || {
             if let Some(detour) = HOOKS.detours.queue_submit.detour_for(pfn) {
                 // SAFETY: Calling the saved `vkQueueSubmit` export detour trampoline.
                 unsafe { detour.call(queue, count, submits, fence) }
@@ -403,11 +413,7 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: Forwarding original Vulkan arguments unchanged.
                 unsafe { real(queue, count, submits, fence) }
             }
-        };
-        if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            return virtual_swapchain::with_queue_submit_lock(queue, call_real);
-        }
-        call_real()
+        })
     }
 }
 
@@ -416,12 +422,8 @@ crate::sys::ffi::ffi_fn! {
         let Some(detour) = HOOKS.detours.queue_submit.get() else {
             return VK_ERROR_INITIALIZATION_FAILED;
         };
-        if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            // SAFETY: Calling the saved `vkQueueSubmit` export detour trampoline.
-            return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { detour.call(queue, count, submits, fence) });
-        }
         // SAFETY: Calling the saved `vkQueueSubmit` export detour trampoline.
-        unsafe { detour.call(queue, count, submits, fence) }
+        with_submit_lock(queue, || unsafe { detour.call(queue, count, submits, fence) })
     }
 }
 
@@ -432,7 +434,7 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        let call_real = || {
+        with_submit_lock(queue, || {
             if let Some(detour) = HOOKS.detours.queue_submit2.detour_for(pfn) {
                 // SAFETY: Calling the saved `vkQueueSubmit2` export detour trampoline.
                 unsafe { detour.call(queue, count, submits, fence) }
@@ -442,11 +444,7 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: Forwarding original Vulkan arguments unchanged.
                 unsafe { real(queue, count, submits, fence) }
             }
-        };
-        if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            return virtual_swapchain::with_queue_submit_lock(queue, call_real);
-        }
-        call_real()
+        })
     }
 }
 
@@ -457,7 +455,7 @@ crate::sys::ffi::ffi_fn! {
         if pfn == 0 {
             return VK_ERROR_INITIALIZATION_FAILED;
         }
-        let call_real = || {
+        with_submit_lock(queue, || {
             if let Some(detour) = HOOKS.detours.queue_submit2.detour_for(pfn) {
                 // SAFETY: Calling the saved `vkQueueSubmit2` export detour trampoline.
                 unsafe { detour.call(queue, count, submits, fence) }
@@ -467,11 +465,7 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: Forwarding original Vulkan arguments unchanged.
                 unsafe { real(queue, count, submits, fence) }
             }
-        };
-        if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            return virtual_swapchain::with_queue_submit_lock(queue, call_real);
-        }
-        call_real()
+        })
     }
 }
 
@@ -480,12 +474,8 @@ crate::sys::ffi::ffi_fn! {
         let Some(detour) = HOOKS.detours.queue_submit2.get() else {
             return VK_ERROR_INITIALIZATION_FAILED;
         };
-        if virtual_swapchain::HAS_VIRTUAL_SWAPCHAIN.load(Ordering::Acquire) && !virtual_swapchain::in_internal_submit() {
-            // SAFETY: Calling the saved `vkQueueSubmit2` export detour trampoline.
-            return virtual_swapchain::with_queue_submit_lock(queue, || unsafe { detour.call(queue, count, submits, fence) });
-        }
         // SAFETY: Calling the saved `vkQueueSubmit2` export detour trampoline.
-        unsafe { detour.call(queue, count, submits, fence) }
+        with_submit_lock(queue, || unsafe { detour.call(queue, count, submits, fence) })
     }
 }
 

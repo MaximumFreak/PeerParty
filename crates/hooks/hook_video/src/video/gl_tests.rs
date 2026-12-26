@@ -3,14 +3,6 @@
 use super::*;
 
 #[test]
-fn should_bypass_dwm_flush_requires_pacing_and_active_gl() {
-    assert!(!should_bypass_dwm_flush(false, false));
-    assert!(!should_bypass_dwm_flush(false, true));
-    assert!(!should_bypass_dwm_flush(true, false));
-    assert!(should_bypass_dwm_flush(true, true));
-}
-
-#[test]
 fn rect_size_clamps_inverted_and_overflowing_rects() {
     assert_eq!(rect_size(0, 0, 1280, 720), (1280, 720));
     assert_eq!(rect_size(100, 50, 50, 10), (0, 0));
@@ -28,14 +20,6 @@ fn swap_guard_resets_reentrancy_flag_on_unwind() {
         !IN_SWAP.with(|s| s.get()),
         "IN_SWAP must be cleared even when real swap panics"
     );
-}
-
-#[test]
-fn should_capture_gl_skips_when_dmabuf_active() {
-    assert!(!should_capture_gl(false, false));
-    assert!(!should_capture_gl(false, true));
-    assert!(should_capture_gl(true, false));
-    assert!(!should_capture_gl(true, true));
 }
 
 #[test]

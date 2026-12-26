@@ -20,7 +20,7 @@ use super::state::{
 };
 use super::{S_OK, arm};
 
-const E_FAIL: i32 = 0x8000_4005_u32 as i32;
+use crate::video::E_FAIL;
 pub(super) const DXGI_ERROR_UNSUPPORTED: i32 = 0x887A_0004_u32 as i32;
 
 type SetFullscreen = unsafe extern "system" fn(usize, i32, usize) -> i32;

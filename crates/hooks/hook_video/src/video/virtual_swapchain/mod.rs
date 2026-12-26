@@ -22,6 +22,7 @@ pub(crate) use policy::{
     d3d11_get_buffer_slot, d3d11_needs_copy_out, d3d11_zero_copy_pool, is_bitblt_swap_effect,
     is_eligible_d3d11_desc, is_eligible_desc, is_flip_swap_effect, is_supported_d3d11_format,
     is_supported_format, pick_cached_copy_slot, pick_next_slot_excluding,
+    virtual_swapchain_allowed_val,
 };
 #[cfg(test)]
 pub(crate) use policy::{is_virtual_swapchain_enabled_val, pick_next_slot};
@@ -57,7 +58,7 @@ use crate::log;
 const S_OK: i32 = 0;
 const E_NOINTERFACE: i32 = 0x8000_4002u32 as i32;
 const E_INVALIDARG: i32 = 0x8007_0057u32 as i32;
-const E_FAIL: i32 = 0x8000_4005u32 as i32;
+use crate::video::E_FAIL;
 const DXGI_ERROR_INVALID_CALL: i32 = 0x887A_0001u32 as i32;
 const DXGI_ERROR_NOT_FOUND: i32 = 0x887A_0002u32 as i32;
 const DXGI_ERROR_MORE_DATA: i32 = 0x887A_0003u32 as i32;

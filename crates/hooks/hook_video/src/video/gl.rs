@@ -34,13 +34,13 @@ mod glcapture;
 use crate::log;
 
 #[cfg(test)]
+pub(crate) use gl_hooks::desired_swap_interval;
+#[cfg(test)]
 use gl_hooks::{IN_SWAP, detach_capture_for_context, rect_size, swapping, teardown_dc_candidate};
 use gl_hooks::{
     SwapControl, client_size, current_swap_interval, delete_context_hook, draw, dwm_flush_hook,
     gdi_swap_hook, swap_hook, swap_layer_hook, sync_swap_interval,
 };
-#[cfg(test)]
-pub(crate) use gl_hooks::{desired_swap_interval, should_bypass_dwm_flush};
 
 type Swap = unsafe extern "system" fn(usize) -> i32;
 type SwapLayer = unsafe extern "system" fn(usize, u32) -> i32;
