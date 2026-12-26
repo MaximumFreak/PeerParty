@@ -134,7 +134,24 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         ):
             self.assertIn(expected, names)
 
-    def test_default_gate_by_paths_false_preserves_legacy_behavior(self) -> None:
+    def test_default_gates_by_paths_without_explicit_kwarg(self) -> None:
+        _, steps, warnings = vp.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["README.md"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=True,
+            has_i686_target=False,
+            has_cargo_deny=True,
+            has_cargo_machete=True,
+            python_exe="python3",
+        )
+        self.assertEqual([s.name for s in steps], ["hygiene"])
+        self.assertEqual(warnings, [])
+
+    def test_explicit_gate_by_paths_false_preserves_legacy_behavior(self) -> None:
         names, _ = self._plan(["README.md"], gate_by_paths=False)
         for expected in (
             "hygiene",

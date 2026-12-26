@@ -22,11 +22,13 @@ pub mod com;
 pub mod hash;
 mod hex;
 pub mod own;
+mod peer_id;
 pub mod redact;
 pub mod seqlock;
 pub mod sync;
 
 pub use hex::{hex, unhex};
+pub use peer_id::PeerId;
 
 /// Fills `buf` from the OS's secure random source.
 pub fn random(buf: &mut [u8]) {

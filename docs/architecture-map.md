@@ -11,7 +11,7 @@ Zero-layer wire types, primitives, and shared constants.
 
 | Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
 | --- | --- | --- | --- | ---: | --- |
-| `crates/core/base` | `peerparty_base` | `documented` | `crates/core/protocol` | 13 | `crates/core/base/AGENTS.md` |
+| `crates/core/base` | `peerparty_base` | `documented` | `crates/core/protocol` | 14 | `crates/core/base/AGENTS.md` |
 | `crates/core/protocol` | `peerparty_protocol` | `documented` | — | 39 | `crates/core/protocol/AGENTS.md` |
 | `crates/core/vk_proto` | `peerparty_vk_proto` | `documented` | `crates/core/protocol` | 3 | `crates/core/vk_proto/AGENTS.md` |
 
@@ -21,7 +21,7 @@ Engine, app runtime, hook runtime, and Linux capture layer.
 
 | Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |
 | --- | --- | --- | --- | ---: | --- |
-| `crates/core/core` | `peerparty_core` | `documented` | `crates/core/base`, `crates/core/protocol` | 35 | `crates/core/core/AGENTS.md` |
+| `crates/core/core` | `peerparty_core` | `documented` | `crates/core/base`, `crates/core/protocol` | 33 | `crates/core/core/AGENTS.md` |
 | `crates/app/rt` | `peerparty_rt` | `documented` | `crates/core/base`, `crates/core/protocol` | 13 | `crates/app/rt/AGENTS.md` |
 | `crates/hooks/hook_rt` | `peerparty_hook_rt` | `documented` | `crates/core/core`, `crates/core/protocol` | 33 | `crates/hooks/hook_rt/AGENTS.md` |
 | `crates/core/vk_layer` | `peerparty_vk_layer` | `documented` | `crates/core/protocol`, `crates/core/vk_proto` | 0 | `crates/core/vk_layer/AGENTS.md` |
@@ -53,7 +53,7 @@ SDK, service, video, input, voice, window, and save hook crates.
 | --- | --- | --- | --- | ---: | --- |
 | `crates/hooks/hook_accelbyte` | `peerparty_hook_accelbyte` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_accelbyte/AGENTS.md` |
 | `crates/hooks/hook_beamable` | `peerparty_hook_beamable` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_beamable/AGENTS.md` |
-| `crates/hooks/hook_bethesda` | `peerparty_hook_bethesda` | `forbid` | `crates/core/base`, `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_bethesda/AGENTS.md` |
+| `crates/hooks/hook_bethesda` | `peerparty_hook_bethesda` | `forbid` | `crates/core/base`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_bethesda/AGENTS.md` |
 | `crates/hooks/hook_blaze` | `peerparty_hook_blaze` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_blaze/AGENTS.md` |
 | `crates/hooks/hook_braincloud` | `peerparty_hook_braincloud` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_braincloud/AGENTS.md` |
 | `crates/hooks/hook_coherence` | `peerparty_hook_coherence` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_coherence/AGENTS.md` |
@@ -66,7 +66,7 @@ SDK, service, video, input, voice, window, and save hook crates.
 | `crates/hooks/hook_gfwl` | `peerparty_hook_gfwl` | `documented` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_gfwl/AGENTS.md` |
 | `crates/hooks/hook_hydra` | `peerparty_hook_hydra` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_hydra/AGENTS.md` |
 | `crates/hooks/hook_input` | `peerparty_hook_input` | `documented` | `crates/core/base`, `crates/core/protocol`, `crates/hooks/hook_rt` | 5 | `crates/hooks/hook_input/AGENTS.md` |
-| `crates/hooks/hook_lootlocker` | `peerparty_hook_lootlocker` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_lootlocker/AGENTS.md` |
+| `crates/hooks/hook_lootlocker` | `peerparty_hook_lootlocker` | `forbid` | `crates/core/base`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_lootlocker/AGENTS.md` |
 | `crates/hooks/hook_nakama` | `peerparty_hook_nakama` | `forbid` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_nakama/AGENTS.md` |
 | `crates/hooks/hook_normcore` | `peerparty_hook_normcore` | `documented` | `crates/core/core`, `crates/core/protocol`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_normcore/AGENTS.md` |
 | `crates/hooks/hook_photon` | `peerparty_hook_photon` | `forbid` | `crates/core/core`, `crates/hooks/hook_rt` | 1 | `crates/hooks/hook_photon/AGENTS.md` |

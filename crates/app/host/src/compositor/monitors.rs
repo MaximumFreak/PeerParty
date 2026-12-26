@@ -501,6 +501,23 @@ impl CompositorWindow {
         let Some(cm) = self.companion_monitor.take() else {
             return false;
         };
+        // If a physical monitor was showing a Live Stage preview of the Companion display,
+        // clear its preview frames and reset `pane_owner` BEFORE removing `cm` so `sync_instances`
+        // cleanly re-attaches all live surfaces on that host monitor instead of leaving it black.
+        if self.stage_monitor == Some(cm) {
+            self.stage_monitor = None;
+            if let Some(prev_hm) = self.stage_host_monitor.take() {
+                let clear_count = self.cached_panes.len().max(self.count);
+                if let Some(w) = self.outputs.get_mut(prev_hm).and_then(Option::as_mut) {
+                    w.clear_stage_preview_frames(clear_count);
+                }
+                for owner in &mut self.pane_owner {
+                    if *owner == Some(prev_hm) {
+                        *owner = None;
+                    }
+                }
+            }
+        }
         if cm < self.monitors.len() {
             self.monitors.remove(cm);
         }
@@ -518,10 +535,6 @@ impl CompositorWindow {
         }
         let new_len = self.monitors.len().max(1);
         self.platform.truncate_monitors(new_len);
-        if self.stage_monitor == Some(cm) {
-            self.stage_monitor = None;
-            self.stage_host_monitor = None;
-        }
         if let LayoutPreset::Slots(ref mut slots) = self.layout {
             let mut rescued = false;
             for s in slots.iter_mut() {

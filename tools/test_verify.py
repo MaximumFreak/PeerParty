@@ -38,7 +38,7 @@ class VerifyPlanTests(unittest.TestCase):
             skip_machete=True,
             python_exe="python",
         )
-        self.assertEqual([s.name for s in steps], ["hygiene", "tools-tests", "rustfmt", "rustfmt-fuzz"])
+        self.assertEqual([s.name for s in steps], ["hygiene"])
         self.assertEqual(warnings, [])
 
     def test_windows_hook_change_plans_x64_x86_and_nextest(self) -> None:
@@ -60,9 +60,7 @@ class VerifyPlanTests(unittest.TestCase):
             names,
             [
                 "hygiene",
-                "tools-tests",
                 "rustfmt",
-                "rustfmt-fuzz",
                 "clippy-x64",
                 "clippy-lib",
                 "doc-check",
@@ -367,6 +365,7 @@ class VerifyPlanTests(unittest.TestCase):
             has_cargo_deny=True,
             has_cargo_machete=True,
             python_exe="python3",
+            gate_by_paths=False,
         )
         self.assertEqual(
             [s.name for s in steps_present],
@@ -392,9 +391,26 @@ class VerifyPlanTests(unittest.TestCase):
             has_cargo_deny=False,
             has_cargo_machete=False,
             python_exe="python3",
+            gate_by_paths=False,
         )
         self.assertEqual([s.name for s in steps_missing], ["hygiene", "tools-tests", "rustfmt", "rustfmt-fuzz"])
         self.assertEqual(len(warnings_missing), 2)
+
+        _, steps_gated, warnings_gated = verify.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["README.md"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            has_cargo_deny=True,
+            has_cargo_machete=True,
+            python_exe="python3",
+        )
+        self.assertEqual([s.name for s in steps_gated], ["hygiene"])
+        self.assertEqual(warnings_gated, [])
 
     def test_doc_crates_linux_includes_hook_rt(self) -> None:
         self.assertIn("peerparty_hook_rt", verify.DOC_CRATES_LINUX)

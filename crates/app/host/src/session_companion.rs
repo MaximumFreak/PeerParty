@@ -190,11 +190,19 @@ impl CompanionHostState {
         if pane >= c.slots().len() {
             return false;
         }
+        if self.last_pane.is_some()
+            && self.last_pane != Some(pane)
+            && let Some(srv) = self.server.as_ref()
+        {
+            srv.set_source(None);
+            self.last_pane = None;
+            self.last_surface_gen = 0;
+            self.last_owns_pane = false;
+        }
         let mut slots = c.slots().to_vec();
         peerparty_layout::move_pane_to_monitor(&mut slots, pane, cm, c.monitors().len());
         c.set_zoomed(false);
         c.set_layout(LayoutPreset::Slots(slots));
-        self.last_pane = None;
         self.status_rev = self.status_rev.wrapping_add(1);
         true
     }
@@ -220,6 +228,8 @@ impl CompanionHostState {
         c.set_zoomed(false);
         c.set_layout(LayoutPreset::Slots(slots));
         self.last_pane = None;
+        self.last_surface_gen = 0;
+        self.last_owns_pane = false;
         self.status_rev = self.status_rev.wrapping_add(1);
         true
     }

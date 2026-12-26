@@ -10,8 +10,6 @@ on:
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: "0"
-  SCCACHE_GHA_ENABLED: "true"
-  SCCACHE_GHA_RW_MODE: ${{ github.ref == 'refs/heads/main' && 'READ_WRITE' || 'READ_ONLY' }}
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -219,9 +217,6 @@ jobs:
           shared-key: ci-win-dev-core
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-
       - name: Install cargo-nextest
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
@@ -233,7 +228,6 @@ jobs:
           PEERPARTY_LOOPBACK: "1"
           PEERPARTY_TEST_TURNS: "10"
           CORE_PKGS: ${{ needs.changes.outputs.core_pkgs }}
-          RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
           $coreArgs = @()
@@ -245,11 +239,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "core/shared nextest failed" }
           cargo test --doc --locked @coreArgs
           if ($LASTEXITCODE -ne 0) { throw "core/shared doctests failed" }
-
-      - name: Show sccache stats
-        if: always()
-        shell: pwsh
-        run: sccache --show-stats
 
   win-hook:
     name: Windows Tests (hook)
@@ -271,9 +260,6 @@ jobs:
           shared-key: ci-win-dev-hook-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-
       - name: Install cargo-nextest
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
@@ -284,7 +270,6 @@ jobs:
         env:
           PEERPARTY_LOOPBACK: "1"
           HOOK_PKGS: ${{ needs.changes.outputs.hook_pkgs }}
-          RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
           $hookArgs = @()
@@ -302,11 +287,6 @@ jobs:
             cargo test --doc --locked @hookDocArgs
             if ($LASTEXITCODE -ne 0) { throw "hook doctests failed" }
           }
-
-      - name: Show sccache stats
-        if: always()
-        shell: pwsh
-        run: sccache --show-stats
 
   win-clippy:
     name: Windows Clippy (x64 & x86)
@@ -331,16 +311,12 @@ jobs:
           shared-key: ci-win-clippy
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-
       - name: Run Clippy (core & hook x64/x86)
         shell: pwsh
         env:
           CORE_PKGS: ${{ needs.changes.outputs.core_pkgs }}
           HOOK_PKGS: ${{ needs.changes.outputs.hook_pkgs }}
           HOOK_X86_PKGS: ${{ needs.changes.outputs.hook_x86_pkgs }}
-          RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
           $pkgs = @()
@@ -385,7 +361,6 @@ jobs:
           PEERPARTY_HOOKS: none
           PEERPARTY_LOOPBACK: "1"
           HOOK_X86_PKGS: ${{ needs.changes.outputs.hook_x86_pkgs }}
-          RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
           $x86Args = @()
@@ -396,11 +371,6 @@ jobs:
             cargo nextest run --profile ci --locked --lib @x86Args --target i686-pc-windows-msvc
             if ($LASTEXITCODE -ne 0) { throw "x86 unit tests failed" }
           }
-
-      - name: Show sccache stats
-        if: always()
-        shell: pwsh
-        run: sccache --show-stats
 
   win-app:
     name: Windows Checks & Tests (app)
@@ -424,9 +394,6 @@ jobs:
           shared-key: ci-win-dev-app
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-
       - name: Install cargo-nextest
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
@@ -439,7 +406,6 @@ jobs:
           PEERPARTY_LOOPBACK: "1"
           PEERPARTY_NO_BUILD_SHA: "1"
           APP_PKGS: ${{ needs.changes.outputs.app_pkgs }}
-          RUSTC_WRAPPER: sccache
         run: |
           $ErrorActionPreference = "Stop"
           $appArgs = @()
@@ -470,11 +436,6 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "app doctests failed" }
           }
 
-      - name: Show sccache stats
-        if: always()
-        shell: pwsh
-        run: sccache --show-stats
-
   win-build-hook-x64:
     name: Windows Hook Build (x64)
     needs: changes
@@ -495,20 +456,11 @@ jobs:
           shared-key: ci-win-testexe-hook-x64-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-
       - name: Build and verify x64 hook DLL
         uses: ./.github/actions/build-win-hook
         with:
           arch: x64
           profile: testexe
-          use-sccache: "true"
-
-      - name: Show sccache stats
-        if: always()
-        shell: pwsh
-        run: sccache --show-stats
 
       - name: Upload x64 hook DLL
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -540,20 +492,11 @@ jobs:
           shared-key: ci-win-testexe-hook-x86-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-
       - name: Build and verify x86 hook DLL
         uses: ./.github/actions/build-win-hook
         with:
           arch: x86
           profile: testexe
-          use-sccache: "true"
-
-      - name: Show sccache stats
-        if: always()
-        shell: pwsh
-        run: sccache --show-stats
 
       - name: Upload x86 hook DLL
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -637,9 +580,6 @@ jobs:
           shared-key: ci-win-testexe-app-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-
       - name: Build app (with non-test warning check)
         uses: ./.github/actions/build-win-app
         with:
@@ -647,12 +587,6 @@ jobs:
           channel: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
           no-build-sha: ${{ github.event_name == 'pull_request' && '1' || '' }}
           strict-warnings: "true"
-          use-sccache: "true"
-
-      - name: Show sccache stats
-        if: always()
-        shell: pwsh
-        run: sccache --show-stats
 
       - name: Verify embedded hooks, static CRT, and DLL search safety
         uses: ./.github/actions/verify-win-exe
@@ -718,9 +652,6 @@ jobs:
           shared-key: ci-linux-dev-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-
       - name: Install headless Vulkan ICD (Lavapipe)
         if: >-
           contains(needs.changes.outputs.linux_pkgs, 'peerparty_gfx') ||
@@ -743,7 +674,6 @@ jobs:
           PEERPARTY_NO_BUILD_SHA: "1"
           PEERPARTY_TEST_TURNS: "10"
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
-          RUSTC_WRAPPER: sccache
           CORE_PKGS: ${{ needs.changes.outputs.core_pkgs }}
           LINUX_PKGS: ${{ needs.changes.outputs.linux_pkgs }}
         run: |
@@ -792,7 +722,6 @@ jobs:
         shell: bash
         env:
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
-          RUSTC_WRAPPER: sccache
         run: |
           set -euo pipefail
           for crate in peerparty_base peerparty_protocol peerparty_vk_proto peerparty_core; do
@@ -805,16 +734,10 @@ jobs:
         shell: bash
         env:
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
-          RUSTC_WRAPPER: sccache
         run: |
           set -euo pipefail
           cargo build --locked -p peerparty_vk_layer
           python3 tests/linux_runtime_probe.py --vk-layer target/debug/libpeerparty_vk_layer.so
-
-      - name: Show sccache stats
-        if: always()
-        shell: bash
-        run: sccache --show-stats
 
   linux-build:
     name: Linux Build (SteamOS / x86_64)
@@ -838,9 +761,6 @@ jobs:
           shared-key: ci-linux-testexe-app-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Setup sccache
-        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
-
       - name: Build Linux / SteamOS app and Vulkan capture layers (with non-test warning check)
         uses: ./.github/actions/build-linux-app
         with:
@@ -848,14 +768,8 @@ jobs:
           channel: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'nightly' || '' }}
           no-build-sha: ${{ github.event_name == 'pull_request' && '1' || '' }}
           strict-warnings: "true"
-          use-sccache: "true"
           icon-out: linux-out/peerparty.png
           vk-layer-out-dir: linux-out/vk-layer
-
-      - name: Show sccache stats
-        if: always()
-        shell: bash
-        run: sccache --show-stats
 
       - name: Summarize Linux binary sizes
         run: |
