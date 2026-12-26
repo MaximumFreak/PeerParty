@@ -1,4 +1,4 @@
-use eframe::egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, Vec2, vec2};
+use egui::{Color32, CornerRadius, Painter, Pos2, Rect, Stroke, Vec2, vec2};
 
 use super::Icon;
 
@@ -63,11 +63,7 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
                 c + vec2(s * 0.95, 0.0),
                 c + vec2(-s * 0.65, s * 0.92),
             ];
-            p.add(eframe::egui::Shape::convex_polygon(
-                pts,
-                color,
-                Stroke::NONE,
-            ));
+            p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
         }
         Icon::Check => {
             let pts = vec![
@@ -75,7 +71,7 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
                 c + vec2(-s * 0.25, s * 0.72),
                 c + vec2(s * 0.95, -s * 0.68),
             ];
-            p.add(eframe::egui::Shape::line(pts, st));
+            p.add(egui::Shape::line(pts, st));
         }
         Icon::ChevronRight => {
             let pts = vec![
@@ -83,7 +79,7 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
                 c + vec2(s * 0.48, 0.0),
                 c + vec2(-s * 0.35, s * 0.85),
             ];
-            p.add(eframe::egui::Shape::line(pts, st));
+            p.add(egui::Shape::line(pts, st));
         }
         Icon::Back => {
             p.line_segment([c + vec2(-s * 0.85, 0.0), c + vec2(s * 0.9, 0.0)], st);
@@ -92,7 +88,7 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
                 c + vec2(-s * 0.88, 0.0),
                 c + vec2(-s * 0.2, s * 0.68),
             ];
-            p.add(eframe::egui::Shape::line(head, st));
+            p.add(egui::Shape::line(head, st));
         }
         Icon::Warning => {
             let pts = vec![
@@ -101,7 +97,7 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
                 c + vec2(-s, s * 0.85),
                 c + vec2(0.0, -s * 0.95),
             ];
-            p.add(eframe::egui::Shape::line(pts, st));
+            p.add(egui::Shape::line(pts, st));
             p.line_segment([c + vec2(0.0, -s * 0.25), c + vec2(0.0, s * 0.28)], st);
             p.circle_filled(c + vec2(0.0, s * 0.56), (sw * 0.62).max(1.0), color);
         }
@@ -111,7 +107,7 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
                 r,
                 CornerRadius::same((s * 0.65).max(3.0) as u8),
                 st,
-                eframe::egui::StrokeKind::Middle,
+                egui::StrokeKind::Middle,
             );
             p.line_segment([c + vec2(0.0, -s * 0.65), c + vec2(0.0, -s * 0.1)], st);
         }
@@ -121,7 +117,7 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
             let h = s * 1.65;
             for ox in [-s * 0.68, 0.0] {
                 let r = Rect::from_center_size(c + vec2(ox, 0.0), vec2(w, h));
-                p.rect_stroke(r, 1.5, thin, eframe::egui::StrokeKind::Middle);
+                p.rect_stroke(r, 1.5, thin, egui::StrokeKind::Middle);
             }
             p.line_segment(
                 [c + vec2(s * 0.48, -s * 0.78), c + vec2(s * 0.88, s * 0.82)],
@@ -138,14 +134,14 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
                 c + vec2(s * 0.2, s * 0.3),
                 c + vec2(s * 0.36, s * 0.82),
             ];
-            p.add(eframe::egui::Shape::line(arc1, thin));
+            p.add(egui::Shape::line(arc1, thin));
             p.circle_stroke(c + vec2(s * 0.46, -s * 0.32), s * 0.26, thin);
             let arc2 = vec![
                 c + vec2(s * 0.42, s * 0.22),
                 c + vec2(s * 0.8, s * 0.34),
                 c + vec2(s * 0.94, s * 0.76),
             ];
-            p.add(eframe::egui::Shape::line(arc2, thin));
+            p.add(egui::Shape::line(arc2, thin));
         }
         Icon::Person => {
             p.circle_stroke(c + vec2(0.0, -s * 0.42), s * 0.4, st);
@@ -156,7 +152,7 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
                 c + vec2(s * 0.56, s * 0.32),
                 c + vec2(s * 0.78, s * 0.84),
             ];
-            p.add(eframe::egui::Shape::line(arc, st));
+            p.add(egui::Shape::line(arc, st));
         }
         Icon::Globe => {
             let rad = s * 0.92;
@@ -171,8 +167,8 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
                 left_m.push(c + vec2(-a.cos() * rx, a.sin() * rad));
                 right_m.push(c + vec2(a.cos() * rx, a.sin() * rad));
             }
-            p.add(eframe::egui::Shape::line(left_m, thin));
-            p.add(eframe::egui::Shape::line(right_m, thin));
+            p.add(egui::Shape::line(left_m, thin));
+            p.add(egui::Shape::line(right_m, thin));
         }
         Icon::Home => {
             let roof = vec![
@@ -180,14 +176,14 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
                 c + vec2(0.0, -s * 0.92),
                 c + vec2(s * 0.96, -s * 0.05),
             ];
-            p.add(eframe::egui::Shape::line(roof, st));
+            p.add(egui::Shape::line(roof, st));
             let body = vec![
                 c + vec2(-s * 0.68, -s * 0.12),
                 c + vec2(-s * 0.68, s * 0.85),
                 c + vec2(s * 0.68, s * 0.85),
                 c + vec2(s * 0.68, -s * 0.12),
             ];
-            p.add(eframe::egui::Shape::line(body, st));
+            p.add(egui::Shape::line(body, st));
         }
         Icon::Settings => {
             p.circle_stroke(c, s * 0.34, thin);
@@ -214,7 +210,7 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
                     Rect::from_center_size(c + vec2(ox, oy), Vec2::splat(cell)),
                     1.5,
                     thin,
-                    eframe::egui::StrokeKind::Middle,
+                    egui::StrokeKind::Middle,
                 );
             }
         }
@@ -231,7 +227,7 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
                 let a = -0.35 + (std::f32::consts::TAU * 0.78) * (i as f32 / 12.0);
                 arc.push(c + vec2(a.cos() * rad, a.sin() * rad));
             }
-            p.add(eframe::egui::Shape::line(arc, st));
+            p.add(egui::Shape::line(arc, st));
             let tip = c + vec2((-0.35f32).cos() * rad, (-0.35f32).sin() * rad);
             p.line_segment([tip, tip + vec2(-s * 0.45, -s * 0.12)], st);
             p.line_segment([tip, tip + vec2(s * 0.08, -s * 0.48)], st);
@@ -246,7 +242,7 @@ fn paint_vector_basic(icon: Icon, ctx: VectorIconCtx<'_>) -> bool {
                 c + vec2(-s * 0.94, s * 0.74),
                 c + vec2(-s * 0.94, -s * 0.68),
             ];
-            p.add(eframe::egui::Shape::line(pts, st));
+            p.add(egui::Shape::line(pts, st));
         }
         _ => return false,
     }
@@ -274,7 +270,7 @@ fn paint_vector_extra(icon: Icon, ctx: VectorIconCtx<'_>) {
                 c + vec2(-s * 0.82, -s * 0.58),
                 c + vec2(0.0, -s * 0.96),
             ];
-            p.add(eframe::egui::Shape::line(pts, st));
+            p.add(egui::Shape::line(pts, st));
         }
         Icon::Gamepad => {
             let body = Rect::from_center_size(c, vec2(s * 2.05, s * 1.28));
@@ -282,7 +278,7 @@ fn paint_vector_extra(icon: Icon, ctx: VectorIconCtx<'_>) {
                 body,
                 CornerRadius::same((s * 0.58).max(3.0) as u8),
                 st,
-                eframe::egui::StrokeKind::Middle,
+                egui::StrokeKind::Middle,
             );
             // Left d-pad plus.
             let dp = c + vec2(-s * 0.48, 0.0);
@@ -299,7 +295,7 @@ fn paint_vector_extra(icon: Icon, ctx: VectorIconCtx<'_>) {
                 cap,
                 CornerRadius::same((s * 0.36).max(2.0) as u8),
                 st,
-                eframe::egui::StrokeKind::Middle,
+                egui::StrokeKind::Middle,
             );
             let cradle = vec![
                 c + vec2(-s * 0.66, -s * 0.05),
@@ -308,7 +304,7 @@ fn paint_vector_extra(icon: Icon, ctx: VectorIconCtx<'_>) {
                 c + vec2(s * 0.52, s * 0.44),
                 c + vec2(s * 0.66, -s * 0.05),
             ];
-            p.add(eframe::egui::Shape::line(cradle, thin));
+            p.add(egui::Shape::line(cradle, thin));
             p.line_segment([c + vec2(0.0, s * 0.56), c + vec2(0.0, s * 0.94)], st);
             p.line_segment(
                 [c + vec2(-s * 0.36, s * 0.94), c + vec2(s * 0.36, s * 0.94)],
@@ -322,7 +318,7 @@ fn paint_vector_extra(icon: Icon, ctx: VectorIconCtx<'_>) {
         }
         Icon::Lock => {
             let body = Rect::from_center_size(c + vec2(0.0, s * 0.28), vec2(s * 1.44, s * 1.1));
-            p.rect_stroke(body, 2.0, st, eframe::egui::StrokeKind::Middle);
+            p.rect_stroke(body, 2.0, st, egui::StrokeKind::Middle);
             let shackle = vec![
                 c + vec2(-s * 0.42, -s * 0.27),
                 c + vec2(-s * 0.42, -s * 0.68),
@@ -330,12 +326,12 @@ fn paint_vector_extra(icon: Icon, ctx: VectorIconCtx<'_>) {
                 c + vec2(s * 0.42, -s * 0.68),
                 c + vec2(s * 0.42, -s * 0.27),
             ];
-            p.add(eframe::egui::Shape::line(shackle, st));
+            p.add(egui::Shape::line(shackle, st));
         }
         Icon::Copy => {
             let front =
                 Rect::from_center_size(c + vec2(s * 0.18, s * 0.18), vec2(s * 1.15, s * 1.32));
-            p.rect_stroke(front, 2.0, thin, eframe::egui::StrokeKind::Middle);
+            p.rect_stroke(front, 2.0, thin, egui::StrokeKind::Middle);
             let back = vec![
                 c + vec2(-s * 0.38, s * 0.48),
                 c + vec2(-s * 0.78, s * 0.48),
@@ -343,7 +339,7 @@ fn paint_vector_extra(icon: Icon, ctx: VectorIconCtx<'_>) {
                 c + vec2(s * 0.34, -s * 0.84),
                 c + vec2(s * 0.34, -s * 0.48),
             ];
-            p.add(eframe::egui::Shape::line(back, thin));
+            p.add(egui::Shape::line(back, thin));
         }
         Icon::Link => {
             let left = Rect::from_center_size(c + vec2(-s * 0.42, 0.0), vec2(s * 0.95, s * 0.64));
@@ -353,13 +349,13 @@ fn paint_vector_extra(icon: Icon, ctx: VectorIconCtx<'_>) {
                 left,
                 CornerRadius::same(rad),
                 thin,
-                eframe::egui::StrokeKind::Middle,
+                egui::StrokeKind::Middle,
             );
             p.rect_stroke(
                 right,
                 CornerRadius::same(rad),
                 thin,
-                eframe::egui::StrokeKind::Middle,
+                egui::StrokeKind::Middle,
             );
             p.line_segment([c + vec2(-s * 0.22, 0.0), c + vec2(s * 0.22, 0.0)], st);
         }
@@ -374,8 +370,8 @@ fn paint_vector_extra(icon: Icon, ctx: VectorIconCtx<'_>) {
                 c + vec2(0.0, s * 0.66),
                 c + vec2(s * 0.95, 0.0),
             ];
-            p.add(eframe::egui::Shape::line(top, thin));
-            p.add(eframe::egui::Shape::line(bot, thin));
+            p.add(egui::Shape::line(top, thin));
+            p.add(egui::Shape::line(bot, thin));
             p.circle_stroke(c, s * 0.28, thin);
             p.line_segment(
                 [c + vec2(-s * 0.85, s * 0.85), c + vec2(s * 0.85, -s * 0.85)],
@@ -392,7 +388,7 @@ fn paint_vector_extra(icon: Icon, ctx: VectorIconCtx<'_>) {
                 c + vec2(0.0, -s * 0.08),
                 c + vec2(s * 0.16, -s * 0.96),
             ];
-            p.add(eframe::egui::Shape::line(pts, st));
+            p.add(egui::Shape::line(pts, st));
         }
         other => paint_vector_tail(other, ctx),
     }
@@ -411,7 +407,7 @@ fn paint_vector_tail(icon: Icon, ctx: VectorIconCtx<'_>) {
     match icon {
         Icon::Keyboard => {
             let r = Rect::from_center_size(c, vec2(s * 2.0, s * 1.24));
-            p.rect_stroke(r, 2.0, st, eframe::egui::StrokeKind::Middle);
+            p.rect_stroke(r, 2.0, st, egui::StrokeKind::Middle);
             for ox in [-s * 0.56, -s * 0.18, s * 0.18, s * 0.56] {
                 p.circle_filled(c + vec2(ox, -s * 0.2), (sw * 0.55).max(0.9), color);
             }
@@ -432,7 +428,7 @@ fn paint_vector_tail(icon: Icon, ctx: VectorIconCtx<'_>) {
                 c + vec2(-s * 0.28, s * 0.58),
                 c + vec2(-s * 0.12, s * 0.12),
             ];
-            p.add(eframe::egui::Shape::line(tip, thin));
+            p.add(egui::Shape::line(tip, thin));
         }
         Icon::Sliders => {
             for (oy, kx) in [(-s * 0.6, -s * 0.28), (0.0, s * 0.34), (s * 0.6, -s * 0.1)] {
@@ -449,7 +445,7 @@ fn paint_vector_tail(icon: Icon, ctx: VectorIconCtx<'_>) {
                 c + vec2(s * 0.74, s * 0.48),
                 c + vec2(-s * 0.74, s * 0.48),
             ];
-            p.add(eframe::egui::Shape::line(dome, st));
+            p.add(egui::Shape::line(dome, st));
             p.circle_filled(c + vec2(0.0, s * 0.8), (sw * 0.8).max(1.2), color);
         }
         Icon::Wifi => {
@@ -462,14 +458,14 @@ fn paint_vector_tail(icon: Icon, ctx: VectorIconCtx<'_>) {
                         + (std::f32::consts::FRAC_PI_2) * (i as f32 / 8.0);
                     arc.push(base + vec2(a.cos() * rad, a.sin() * rad));
                 }
-                p.add(eframe::egui::Shape::line(arc, thin));
+                p.add(egui::Shape::line(arc, thin));
             }
         }
         Icon::Paste => {
             let board = Rect::from_center_size(c + vec2(0.0, s * 0.14), vec2(s * 1.38, s * 1.56));
-            p.rect_stroke(board, 2.0, thin, eframe::egui::StrokeKind::Middle);
+            p.rect_stroke(board, 2.0, thin, egui::StrokeKind::Middle);
             let clip = Rect::from_center_size(c + vec2(0.0, -s * 0.68), vec2(s * 0.72, s * 0.38));
-            p.rect_stroke(clip, 1.5, thin, eframe::egui::StrokeKind::Middle);
+            p.rect_stroke(clip, 1.5, thin, egui::StrokeKind::Middle);
         }
         Icon::Leave => {
             let door = vec![
@@ -478,14 +474,14 @@ fn paint_vector_tail(icon: Icon, ctx: VectorIconCtx<'_>) {
                 c + vec2(-s * 0.82, s * 0.84),
                 c + vec2(s * 0.12, s * 0.84),
             ];
-            p.add(eframe::egui::Shape::line(door, st));
+            p.add(egui::Shape::line(door, st));
             p.line_segment([c + vec2(-s * 0.18, 0.0), c + vec2(s * 0.9, 0.0)], st);
             let head = vec![
                 c + vec2(s * 0.42, -s * 0.44),
                 c + vec2(s * 0.9, 0.0),
                 c + vec2(s * 0.42, s * 0.44),
             ];
-            p.add(eframe::egui::Shape::line(head, st));
+            p.add(egui::Shape::line(head, st));
         }
         Icon::Help => {
             p.circle_stroke(c, s * 0.92, thin);
@@ -497,7 +493,7 @@ fn paint_vector_tail(icon: Icon, ctx: VectorIconCtx<'_>) {
                 c + vec2(0.0, s * 0.12),
                 c + vec2(0.0, s * 0.26),
             ];
-            p.add(eframe::egui::Shape::line(q, thin));
+            p.add(egui::Shape::line(q, thin));
             p.circle_filled(c + vec2(0.0, s * 0.54), (sw * 0.65).max(1.0), color);
         }
         Icon::Code => {
@@ -511,8 +507,8 @@ fn paint_vector_tail(icon: Icon, ctx: VectorIconCtx<'_>) {
                 c + vec2(s * 0.94, 0.0),
                 c + vec2(s * 0.34, s * 0.62),
             ];
-            p.add(eframe::egui::Shape::line(left, st));
-            p.add(eframe::egui::Shape::line(right, st));
+            p.add(egui::Shape::line(left, st));
+            p.add(egui::Shape::line(right, st));
             p.line_segment(
                 [c + vec2(s * 0.14, -s * 0.72), c + vec2(-s * 0.14, s * 0.72)],
                 thin,
@@ -526,7 +522,7 @@ fn paint_vector_tail(icon: Icon, ctx: VectorIconCtx<'_>) {
                 c + vec2(s * 0.76, s * 0.84),
                 c + vec2(s * 0.76, -s * 0.08),
             ];
-            p.add(eframe::egui::Shape::line(box_pts, thin));
+            p.add(egui::Shape::line(box_pts, thin));
             p.line_segment(
                 [c + vec2(-s * 0.05, s * 0.05), c + vec2(s * 0.88, -s * 0.88)],
                 st,
@@ -536,7 +532,7 @@ fn paint_vector_tail(icon: Icon, ctx: VectorIconCtx<'_>) {
                 c + vec2(s * 0.88, -s * 0.88),
                 c + vec2(s * 0.88, -s * 0.32),
             ];
-            p.add(eframe::egui::Shape::line(head, st));
+            p.add(egui::Shape::line(head, st));
         }
         _ => {}
     }

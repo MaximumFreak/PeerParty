@@ -63,25 +63,33 @@ pub(in crate::steam) fn is_local_ip(ip: std::net::Ipv4Addr) -> bool {
     )
 }
 
+pub(in crate::steam) struct LoopbackConnectParams {
+    pub socket: String,
+    pub client_opts: CreateOpts,
+    pub addr: IpAddr,
+    pub client_server: bool,
+    pub remote_id: u64,
+    pub listen_h: u32,
+    pub listen_cb: usize,
+    pub listen_user_data: Option<i64>,
+    pub listen_server: bool,
+}
+
 /// Connects a client and a listen socket in the same process (listen-server host joining
 /// itself) using paired local queues, following the normal Connecting -> AcceptConnection
 /// -> Connected -> CloseConnection lifecycle.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "loopback GNS connection setup takes paired client and listen-socket metadata"
-)]
-pub(in crate::steam) fn connect_loopback(
-    s: &mut State,
-    socket: String,
-    client_opts: CreateOpts,
-    addr: IpAddr,
-    client_server: bool,
-    remote_id: u64,
-    listen_h: u32,
-    listen_cb: usize,
-    listen_user_data: Option<i64>,
-    listen_server: bool,
-) -> u32 {
+pub(in crate::steam) fn connect_loopback(s: &mut State, params: LoopbackConnectParams) -> u32 {
+    let LoopbackConnectParams {
+        socket,
+        client_opts,
+        addr,
+        client_server,
+        remote_id,
+        listen_h,
+        listen_cb,
+        listen_user_data,
+        listen_server,
+    } = params;
     let global = s.global.get(&CB_STATUS).copied().unwrap_or(0);
     let hc = new_handle(s);
     let hs = new_handle(s);

@@ -1,4 +1,4 @@
-use eframe::egui::Pos2;
+use egui::Pos2;
 
 use super::{NavDir, NavNode};
 

@@ -1,8 +1,8 @@
 use crate::x11::ffi::XWindowAttributes;
 use crate::x11::focus::{parse_proc_ppid, pid_in_session_tree};
 use crate::x11::gamescope::{
-    GAMESCOPE_NON_STEAM_GAME_ID, gamescope_app_steam_game_cardinal, gamescope_steam_game_id,
-    gamescope_steam_overlay_state, pane_became_live, parse_host_pid,
+    DemoteWindowInfo, GAMESCOPE_NON_STEAM_GAME_ID, gamescope_app_steam_game_cardinal,
+    gamescope_steam_game_id, gamescope_steam_overlay_state, pane_became_live, parse_host_pid,
     resolve_gamescope_steam_game_id, should_demote_gamescope_window, should_reclaim_stacking,
 };
 
@@ -238,44 +238,66 @@ fn reclaim_stacking_and_newly_live_pane_rules() {
 
 #[test]
 fn gamescope_child_demotion_rules_and_xwa_layout() {
+    let base = DemoteWindowInfo {
+        is_peer: false,
+        is_steam_system: false,
+        is_steam_pid: false,
+        steam_game: None,
+        has_wine_hwnd_style: false,
+        is_session_child: false,
+        viewable: true,
+        width: 640,
+        height: 800,
+    };
     // Never demote PeerParty's own windows, Steam/Gamescope system UI, unmapped windows, or 1x1 helpers.
     assert!(!should_demote_gamescope_window(
-        (true, false, false),
-        Some(769),
-        (false, true),
-        (true, 1280, 800),
+        DemoteWindowInfo {
+            is_peer: true,
+            steam_game: Some(769),
+            is_session_child: true,
+            width: 1280,
+            ..base
+        },
         true
     ));
     assert!(!should_demote_gamescope_window(
-        (false, true, false),
-        Some(769),
-        (false, false),
-        (true, 1280, 800),
+        DemoteWindowInfo {
+            is_steam_system: true,
+            steam_game: Some(769),
+            width: 1280,
+            ..base
+        },
         true
     ));
     assert!(!should_demote_gamescope_window(
-        (false, false, true),
-        None,
-        (false, false),
-        (true, 1280, 800),
+        DemoteWindowInfo {
+            is_steam_pid: true,
+            width: 1280,
+            ..base
+        },
         true
     ));
     assert!(
         !should_demote_gamescope_window(
-            (false, false, false),
-            Some(769),
-            (true, false),
-            (false, 640, 800),
+            DemoteWindowInfo {
+                steam_game: Some(769),
+                has_wine_hwnd_style: true,
+                viewable: false,
+                ..base
+            },
             true
         ),
         "unmapped Wine windows must wait until mapped so PropertyNotify runs after Gamescope map_win"
     );
     assert!(
         !should_demote_gamescope_window(
-            (false, false, false),
-            Some(480),
-            (true, false),
-            (true, 1, 1),
+            DemoteWindowInfo {
+                steam_game: Some(480),
+                has_wine_hwnd_style: true,
+                width: 1,
+                height: 1,
+                ..base
+            },
             true
         ),
         "1x1 Wine helper windows are ignored"
@@ -284,68 +306,70 @@ fn gamescope_child_demotion_rules_and_xwa_layout() {
     // Already-zeroed viewable windows are skipped on passive sweeps, but rewritten on
     // force_rewrite (MAP_NOTIFY / pane_live / shell_open) so PropertyNotify fires post-map.
     assert!(!should_demote_gamescope_window(
-        (false, false, false),
-        Some(0),
-        (true, true),
-        (true, 640, 800),
+        DemoteWindowInfo {
+            steam_game: Some(0),
+            has_wine_hwnd_style: true,
+            is_session_child: true,
+            ..base
+        },
         false
     ));
     assert!(should_demote_gamescope_window(
-        (false, false, false),
-        Some(0),
-        (true, true),
-        (true, 640, 800),
+        DemoteWindowInfo {
+            steam_game: Some(0),
+            has_wine_hwnd_style: true,
+            is_session_child: true,
+            ..base
+        },
         true
     ));
     assert!(should_demote_gamescope_window(
-        (false, false, false),
-        Some(0),
-        (false, false),
-        (true, 640, 800),
+        DemoteWindowInfo {
+            steam_game: Some(0),
+            ..base
+        },
         true
     ));
 
     // Demote viewable (>1x1) Wine/Proton windows, session child windows, or unlabelled non-Steam windows.
     assert!(should_demote_gamescope_window(
-        (false, false, false),
-        None,
-        (true, false),
-        (true, 640, 800),
+        DemoteWindowInfo {
+            has_wine_hwnd_style: true,
+            ..base
+        },
         false
     ));
     assert!(should_demote_gamescope_window(
-        (false, false, false),
-        Some(480),
-        (true, false),
-        (true, 640, 800),
+        DemoteWindowInfo {
+            steam_game: Some(480),
+            has_wine_hwnd_style: true,
+            ..base
+        },
         false
     ));
     assert!(should_demote_gamescope_window(
-        (false, false, false),
-        Some(480),
-        (false, true),
-        (true, 640, 800),
+        DemoteWindowInfo {
+            steam_game: Some(480),
+            is_session_child: true,
+            ..base
+        },
         false
     ));
-    assert!(should_demote_gamescope_window(
-        (false, false, false),
-        None,
-        (false, false),
-        (true, 640, 800),
+    assert!(should_demote_gamescope_window(base, false));
+    assert!(!should_demote_gamescope_window(
+        DemoteWindowInfo {
+            width: 1,
+            height: 1,
+            ..base
+        },
         false
     ));
     assert!(!should_demote_gamescope_window(
-        (false, false, false),
-        None,
-        (false, false),
-        (true, 1, 1),
-        false
-    ));
-    assert!(!should_demote_gamescope_window(
-        (false, false, false),
-        Some(769),
-        (false, false),
-        (true, 1280, 800),
+        DemoteWindowInfo {
+            steam_game: Some(769),
+            width: 1280,
+            ..base
+        },
         false
     ));
 

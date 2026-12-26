@@ -2,7 +2,7 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, Pos2, Vec2, pos2, vec2};
+use egui::{self, Pos2, Vec2, pos2, vec2};
 use peerparty_display::desktop::{self, Rect as ScreenRect};
 #[cfg(unix)]
 use peerparty_display::unix::{input, window};

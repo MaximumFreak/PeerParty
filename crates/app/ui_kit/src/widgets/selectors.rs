@@ -1,4 +1,4 @@
-use eframe::egui::{
+use egui::{
     self, Align2, Color32, EventFilter, Key, Margin, Pos2, Rect, Response, Sense, Stroke,
     StrokeKind, Ui, pos2, vec2,
 };

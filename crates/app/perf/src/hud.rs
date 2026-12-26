@@ -6,7 +6,7 @@
 //! bitmaps composited directly by PeerParty's own swap chain — never injecting into or
 //! stalling any game's render pipeline.
 
-use eframe::egui::{self, Color32, FontFamily, FontId, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
+use egui::{self, Color32, FontFamily, FontId, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
 use crate::{CopyPerf, PerfHudMode, SystemPerf};
 use peerparty_gfx::raster;

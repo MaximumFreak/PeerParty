@@ -1,7 +1,7 @@
 //! Unified Shell Chrome shared between out-of-game (idle) and in-game (zoom-out overlay)
 //! modes so PeerParty feels like one continuous, cohesive interface.
 
-use eframe::egui::{
+use egui::{
     self, Color32, CornerRadius, Margin, Rect, Response, RichText, Sense, Stroke, StrokeKind, pos2,
     vec2,
 };

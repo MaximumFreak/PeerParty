@@ -40,6 +40,7 @@ pub fn attach(base: usize, name: &str, exports: &[Export]) -> Vec<usize> {
         set_real_allocator(alloc_addr, free_addr);
     }
     swap::register(base, name, resolve);
+    crate::events::register(crate::events::Consumer::Social);
     net::subscribe(Front::Discord);
     let hooked: Vec<usize> = exports
         .iter()

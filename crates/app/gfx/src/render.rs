@@ -6,8 +6,8 @@
 //! A typical frame (the selection moving, a value changing) redraws two rows; the
 //! pointer moving over nothing that reacts to it redraws only the pointer.
 
-use eframe::egui::{self, Color32, Pos2, Rect, Shape, Stroke, Vec2, vec2};
 use egui::epaint::ClippedShape;
+use egui::{self, Color32, Pos2, Rect, Shape, Stroke, Vec2, vec2};
 
 use crate::raster::{self, Canvas, Textures};
 

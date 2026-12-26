@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, Pos2, Stroke};
+use egui::{self, Color32, Pos2, Stroke};
 use peerparty_protocol::ipc::HostMsg;
 use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;

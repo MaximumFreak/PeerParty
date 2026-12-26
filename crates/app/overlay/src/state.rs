@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Color32, Rect};
+use egui::{Color32, Rect};
 use peerparty_input::pad::Style;
 use peerparty_protocol::ipc::Notice;
 use peerparty_rt::game_state::{Firewall, GameState, notice_text};

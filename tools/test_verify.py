@@ -767,6 +767,7 @@ class VerifyPlanTests(unittest.TestCase):
             )
         self.assertEqual(rc, 0)
         data = json.loads(buf.getvalue())
+        self.assertEqual(data["base"], "origin/main")
         self.assertIs(data["no_cargo"], False)
         self.assertIs(data["no_x86"], True)
         self.assertIs(data["skip_deny"], True)

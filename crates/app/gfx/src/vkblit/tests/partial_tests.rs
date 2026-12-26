@@ -2,8 +2,8 @@ use super::super::*;
 
 #[test]
 fn vulkan_egui_build_batches_clips_and_coalesces_meshes() {
-    use eframe::egui::epaint::{ClippedPrimitive, Mesh, Primitive, Vertex};
-    use eframe::egui::{Color32, Pos2, Rect, TextureId};
+    use ::egui::epaint::{ClippedPrimitive, Mesh, Primitive, Vertex};
+    use ::egui::{Color32, Pos2, Rect, TextureId};
 
     let make_quad = |x0: f32, y0: f32, x1: f32, y1: f32, tex: TextureId, c: Color32| {
         let mut m = Mesh::with_texture(tex);
@@ -92,8 +92,8 @@ fn vulkan_egui_build_batches_clips_and_coalesces_meshes() {
 /// and live `TexturesDelta` texture updates + retirement.
 #[test]
 fn vulkan_egui_renders_meshes_scissors_and_texture_updates() {
-    use eframe::egui::epaint::{ClippedPrimitive, ImageDelta, Mesh, Primitive, Vertex};
-    use eframe::egui::{
+    use ::egui::epaint::{ClippedPrimitive, ImageDelta, Mesh, Primitive, Vertex};
+    use ::egui::{
         Color32, ColorImage, ImageData, Pos2, Rect, TextureId, TextureOptions, TexturesDelta,
     };
 

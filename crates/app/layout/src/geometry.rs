@@ -2,7 +2,7 @@ mod dividers;
 
 pub(super) use dividers::*;
 
-use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2, pos2};
+use egui::{self, Color32, Pos2, Rect, Stroke, Vec2, pos2};
 use peerparty_protocol::session::{
     LayoutPreset, NORM_MIN, NORM_SCALE, NormRect, PaneRect, PaneSlot,
 };
