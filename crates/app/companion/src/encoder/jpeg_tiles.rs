@@ -269,16 +269,21 @@ impl DirtyTileEncoder {
     }
 }
 
-/// Fast non-zero FNV-1a tile hash sampling 4-byte pixels across the tile.
+/// Fast non-zero FNV-1a tile hash sampling 8-byte pixel pairs (plus trailing 4-byte pixel).
 fn hash_tile(pixels: &[u8], stride: usize, x0: usize, y0: usize, tw: usize, th: usize) -> u64 {
+    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
     let mut h = 0xcbf2_9ce4_8422_2325u64;
     for dy in 0..th {
         let row_start = (y0 + dy) * stride + x0 * 4;
         let row = &pixels[row_start..row_start + tw * 4];
-        for px in row.as_chunks::<4>().0 {
-            let v = u32::from_ne_bytes([px[0], px[1], px[2], px[3]]);
-            h ^= u64::from(v);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        let (pairs, rem) = row.as_chunks::<8>();
+        for chunk in pairs {
+            h ^= u64::from_ne_bytes(*chunk);
+            h = h.wrapping_mul(FNV_PRIME);
+        }
+        if let Ok(tail) = <[u8; 4]>::try_from(rem) {
+            h ^= u64::from(u32::from_ne_bytes(tail));
+            h = h.wrapping_mul(FNV_PRIME);
         }
     }
     if h == 0 { 1 } else { h }
@@ -798,5 +803,90 @@ mod tests {
         let jpg95 = &p95[14..14 + len95];
         assert_eq!(&jpg95[..2], &[0xFF, 0xD8]);
         assert_eq!(&jpg95[jpg95.len() - 2..], &[0xFF, 0xD9]);
+    }
+
+    #[test]
+    fn hash_tile_detects_single_byte_mutations_across_odd_and_even_widths() {
+        let widths = [1usize, 2, 3, 5, 63, 64];
+        let height = 4usize;
+
+        for &tw in &widths {
+            let stride = (tw + 3) * 4;
+            let mut pixels = vec![0x3cu8; stride * height];
+            for y in 0..height {
+                for x in 0..tw {
+                    let o = y * stride + x * 4;
+                    pixels[o] = (x.wrapping_mul(17) ^ y.wrapping_mul(31)) as u8;
+                    pixels[o + 1] = (x.wrapping_mul(7) + y.wrapping_mul(13)) as u8;
+                    pixels[o + 2] = (x.wrapping_add(y.wrapping_mul(53))) as u8;
+                    pixels[o + 3] = 0xff;
+                }
+            }
+
+            let base = hash_tile(&pixels, stride, 0, 0, tw, height);
+            assert_ne!(base, 0, "hash_tile must never return 0 for width {tw}");
+
+            // Determinism across repeated calls.
+            for _ in 0..3 {
+                assert_eq!(
+                    hash_tile(&pixels, stride, 0, 0, tw, height),
+                    base,
+                    "hash_tile must be deterministic for width {tw}"
+                );
+            }
+
+            // Mutate every byte of the first, middle, and last pixel (including trailing 4-byte
+            // column on odd widths) across R, G, B, and A channels.
+            let sample_coords = [
+                (0usize, 0usize),
+                (tw / 2, height / 2),
+                (tw - 1, height - 1),
+                (tw - 1, 0),
+            ];
+            for &(x, y) in &sample_coords {
+                for ch in 0..4usize {
+                    let off = y * stride + x * 4 + ch;
+                    let orig = pixels[off];
+                    pixels[off] = orig ^ 0x01;
+                    let mutated = hash_tile(&pixels, stride, 0, 0, tw, height);
+                    pixels[off] = orig;
+                    assert_ne!(
+                        mutated, base,
+                        "hash missed mutation at width={tw} ({x},{y}) ch={ch}"
+                    );
+                }
+            }
+
+            // Bytes outside the tile (padding past tw) must not change the tile hash.
+            let pad_off = tw * 4;
+            pixels[pad_off] ^= 0xff;
+            assert_eq!(
+                hash_tile(&pixels, stride, 0, 0, tw, height),
+                base,
+                "padding byte outside width {tw} must not affect tile hash"
+            );
+        }
+    }
+
+    #[test]
+    fn hash_tile_detects_trailing_column_mutation_with_offset() {
+        let (full_w, full_h) = (67usize, 65usize); // edge tile is 3x1
+        let stride = full_w * 4;
+        let mut frame = vec![0x55u8; stride * full_h];
+        let (x0, y0, tw, th) = (TILE_SIZE, TILE_SIZE, full_w - TILE_SIZE, full_h - TILE_SIZE);
+        assert_eq!((tw, th), (3, 1));
+
+        let base = hash_tile(&frame, stride, x0, y0, tw, th);
+        assert_ne!(base, 0);
+        assert_eq!(hash_tile(&frame, stride, x0, y0, tw, th), base);
+
+        // Mutate the very last pixel (trailing 4-byte odd column) across all 4 channels.
+        let last_px = y0 * stride + (full_w - 1) * 4;
+        for ch in 0..4usize {
+            frame[last_px + ch] ^= 0x80;
+            let mutated = hash_tile(&frame, stride, x0, y0, tw, th);
+            frame[last_px + ch] ^= 0x80;
+            assert_ne!(mutated, base, "missed trailing odd-column mutation ch={ch}");
+        }
     }
 }
