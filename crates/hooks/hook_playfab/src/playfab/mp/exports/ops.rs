@@ -618,6 +618,7 @@ unsafe fn open_and_watch_ticket(
             TicketObj {
                 id_c: cstring(&id),
                 id: id.clone(),
+                queue: queue.to_string(),
                 ctx,
                 status: TICKET_CREATING,
                 outcome: None,
@@ -749,13 +750,14 @@ unsafe fn mp_join_ticket_from_id_impl(
     // rather than silently minting an unrelated ticket. Check and insert under a single lock.
     let existing_handle = {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
-        if s.tickets.values().any(|t| t.id == tid) {
+        if s.tickets.values().any(|t| t.id == tid && t.queue == queue) {
             let h = handle();
             s.tickets.insert(
                 h,
                 TicketObj {
                     id_c: cstring(&tid),
                     id: tid.clone(),
+                    queue: queue.clone(),
                     ctx,
                     status: TICKET_CREATING,
                     outcome: None,
@@ -789,6 +791,7 @@ unsafe fn mp_join_ticket_from_id_impl(
             TicketObj {
                 id_c: cstring(&tid),
                 id: tid.clone(),
+                queue,
                 ctx,
                 status: TICKET_CREATING,
                 outcome: None,
@@ -805,6 +808,15 @@ unsafe fn mp_join_ticket_from_id_impl(
         .attr("data")
         .map(|a| a.value.text())
         .unwrap_or_default();
+    let set_outcome = move |outcome: Poll| {
+        if let Some(t) = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+            .tickets
+            .get_mut(&h)
+            && t.outcome.is_none()
+        {
+            t.outcome = Some(outcome);
+        }
+    };
     std::thread::spawn(move || {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
         loop {
@@ -817,13 +829,7 @@ unsafe fn mp_join_ticket_from_id_impl(
                 return;
             }
             let Some(lan) = net::lan() else {
-                if let Some(t) = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
-                    .tickets
-                    .get_mut(&h)
-                    && t.outcome.is_none()
-                {
-                    t.outcome = Some(Poll::Ended("Lost"));
-                }
+                set_outcome(Poll::Ended("Lost"));
                 return;
             };
             if let Some(l) = lan.lobby(&tid) {
@@ -834,33 +840,15 @@ unsafe fn mp_join_ticket_from_id_impl(
                     } else {
                         vec![(peer_entity, peer_data), (my_entity, data)]
                     };
-                    if let Some(t) = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
-                        .tickets
-                        .get_mut(&h)
-                        && t.outcome.is_none()
-                    {
-                        t.outcome = Some(Poll::Matched(mid, members));
-                    }
+                    set_outcome(Poll::Matched(mid, members));
                     return;
                 }
             } else {
-                if let Some(t) = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
-                    .tickets
-                    .get_mut(&h)
-                    && t.outcome.is_none()
-                {
-                    t.outcome = Some(Poll::Ended("Lost"));
-                }
+                set_outcome(Poll::Ended("Lost"));
                 return;
             }
             if std::time::Instant::now() >= deadline {
-                if let Some(t) = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
-                    .tickets
-                    .get_mut(&h)
-                    && t.outcome.is_none()
-                {
-                    t.outcome = Some(Poll::Ended("Timeout"));
-                }
+                set_outcome(Poll::Ended("Timeout"));
                 return;
             }
         }
@@ -918,5 +906,41 @@ crate::sys::ffi::ffi_fn! {
         let Some(entity) = crate::playfab::resolve_entity_handle(first) else { return E_INVALIDARG };
         // SAFETY: Caller guarantees remaining pointers satisfy `mp_join_ticket_from_id_impl`.
         unsafe { mp_join_ticket_from_id_impl(entity, attributes, ticket_id, queue_name, ctx, out) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ticket_reuse_requires_matching_queue_name() {
+        let tid = format!("tid-queue-test-{}", handle());
+        let h = handle();
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        s.tickets.insert(
+            h,
+            TicketObj {
+                id_c: cstring(&tid),
+                id: tid.clone(),
+                queue: "queue-a".into(),
+                ctx: 0,
+                status: TICKET_CREATING,
+                outcome: None,
+                done: false,
+                details: None,
+            },
+        );
+        assert!(
+            s.tickets
+                .values()
+                .any(|t| t.id == tid && t.queue == "queue-a")
+        );
+        assert!(
+            !s.tickets
+                .values()
+                .any(|t| t.id == tid && t.queue == "queue-b")
+        );
+        s.tickets.remove(&h);
     }
 }

@@ -152,12 +152,7 @@ impl LocalLobby {
 }
 
 fn value_to_string(v: &Value) -> String {
-    match v {
-        Value::Str(s) => s.clone(),
-        Value::Int(i) => i.to_string(),
-        Value::Double(f) => f.to_string(),
-        Value::Bool(b) => b.to_string(),
-    }
+    v.text()
 }
 
 pub fn parse_activity_secret(s: &str) -> Option<(DiscordLobbyId, &str)> {

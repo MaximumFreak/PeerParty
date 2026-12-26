@@ -10,7 +10,7 @@
 //! Nothing a request does is changed.
 
 use peerparty_core::sync::traced::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use crate::sys::detour::DetourSlot;
 use crate::sys::win::LastErrorGuard;
@@ -46,6 +46,8 @@ const KEEP: usize = 4096;
 struct Handles {
     /// Connection -> host, for Xbox Live hosts only.
     hosts: HashMap<usize, String>,
+    /// FIFO insertion order for `hosts` eviction at `KEEP`.
+    hosts_order: VecDeque<usize>,
     /// Request -> "VERB https://host/path".
     requests: HashMap<usize, String>,
 }
@@ -65,12 +67,20 @@ impl WinHttpState {
     pub(crate) fn note_host(&self, conn: usize, host: Option<String>) {
         let mut s = super::lock_sdk(&self.handles, "xboxlive.winhttp.h");
         if let Some(host) = host {
-            if s.hosts.len() >= KEEP {
-                s.hosts.clear();
+            if s.hosts.contains_key(&conn) {
+                s.hosts_order.retain(|&k| k != conn);
+            } else {
+                while s.hosts.len() >= KEEP {
+                    let Some(oldest) = s.hosts_order.pop_front() else {
+                        break;
+                    };
+                    s.hosts.remove(&oldest);
+                }
             }
             s.hosts.insert(conn, host);
-        } else {
-            s.hosts.remove(&conn);
+            s.hosts_order.push_back(conn);
+        } else if s.hosts.remove(&conn).is_some() {
+            s.hosts_order.retain(|&k| k != conn);
         }
     }
 
@@ -284,5 +294,39 @@ crate::sys::ffi::ffi_fn! {
         WRITE.call_or(0, |orig| unsafe {
             orig.call(request, data, len, written)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn note_host_evicts_oldest_fifo_instead_of_clearing() {
+        let state = WinHttpState::new();
+        for i in 0..KEEP {
+            state.note_host(i + 1, Some(format!("h{i}.xboxlive.com")));
+        }
+        assert_eq!(state.host_for(1).as_deref(), Some("h0.xboxlive.com"));
+        // Inserting one more evicts only handle 1, keeping handle 2..=KEEP.
+        state.note_host(KEEP + 1, Some("new.xboxlive.com".into()));
+        assert_eq!(state.host_for(1), None);
+        assert_eq!(state.host_for(2).as_deref(), Some("h1.xboxlive.com"));
+        assert_eq!(
+            state.host_for(KEEP + 1).as_deref(),
+            Some("new.xboxlive.com")
+        );
+    }
+
+    #[test]
+    fn note_host_refresh_moves_handle_to_back() {
+        let state = WinHttpState::new();
+        for i in 0..KEEP {
+            state.note_host(i + 1, Some(format!("h{i}.xboxlive.com")));
+        }
+        state.note_host(1, Some("refreshed.xboxlive.com".into()));
+        state.note_host(KEEP + 1, Some("new.xboxlive.com".into()));
+        assert_eq!(state.host_for(1).as_deref(), Some("refreshed.xboxlive.com"));
+        assert_eq!(state.host_for(2), None);
     }
 }

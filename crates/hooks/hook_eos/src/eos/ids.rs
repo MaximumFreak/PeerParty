@@ -127,21 +127,21 @@ unsafe fn write_cstr(text: &str, buf: *mut c_char) {
     }
 }
 
-/// Writes `text` plus a NUL terminator into `buf` using an `i32` byte-count in/out parameter.
+/// Shared implementation for [`copy_cstr_i32`] and [`copy_cstr_u32`].
 ///
 /// # Safety
-/// If `len` is non-null, it must be valid for reads and writes of `i32`. If `buf` is non-null
-/// and `*len >= text.len() + 1`, `buf` must be valid for writes of `text.len() + 1` bytes.
-pub(crate) unsafe fn copy_cstr_i32(text: &str, buf: *mut c_char, len: *mut i32) -> i32 {
+/// If `len` is non-null, it must be valid for reads and writes of `usize` capacity via the
+/// caller's integer pointer contract; if `buf` is non-null and capacity fits `text.len() + 1`,
+/// `buf` must be valid for writes of `text.len() + 1` bytes.
+unsafe fn copy_cstr_len<T>(text: &str, buf: *mut c_char, len: *mut T) -> i32
+where
+    T: Copy + TryFrom<usize> + Ord,
+{
     use super::abi::result::*;
     if len.is_null() {
         return INVALID_PARAMETERS;
     }
-    let Some(need) = text
-        .len()
-        .checked_add(1)
-        .and_then(|n| i32::try_from(n).ok())
-    else {
+    let Some(need) = text.len().checked_add(1).and_then(|n| T::try_from(n).ok()) else {
         return LIMIT_EXCEEDED;
     };
     // SAFETY: Caller guarantees `len` is valid for reads/writes and `buf` has at least `need`
@@ -157,34 +157,24 @@ pub(crate) unsafe fn copy_cstr_i32(text: &str, buf: *mut c_char, len: *mut i32) 
     SUCCESS
 }
 
+/// Writes `text` plus a NUL terminator into `buf` using an `i32` byte-count in/out parameter.
+///
+/// # Safety
+/// If `len` is non-null, it must be valid for reads and writes of `i32`. If `buf` is non-null
+/// and `*len >= text.len() + 1`, `buf` must be valid for writes of `text.len() + 1` bytes.
+pub(crate) unsafe fn copy_cstr_i32(text: &str, buf: *mut c_char, len: *mut i32) -> i32 {
+    // SAFETY: Forwarding identical contract to `copy_cstr_len`.
+    unsafe { copy_cstr_len(text, buf, len) }
+}
+
 /// Writes `text` plus a NUL terminator into `buf` using a `u32` byte-count in/out parameter.
 ///
 /// # Safety
 /// If `len` is non-null, it must be valid for reads and writes of `u32`. If `buf` is non-null
 /// and `*len >= text.len() + 1`, `buf` must be valid for writes of `text.len() + 1` bytes.
 pub(crate) unsafe fn copy_cstr_u32(text: &str, buf: *mut c_char, len: *mut u32) -> i32 {
-    use super::abi::result::*;
-    if len.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let Some(need) = text
-        .len()
-        .checked_add(1)
-        .and_then(|n| u32::try_from(n).ok())
-    else {
-        return LIMIT_EXCEEDED;
-    };
-    // SAFETY: Caller guarantees `len` is valid for reads/writes and `buf` has at least `need`
-    // writable bytes when non-null and `*len >= need`.
-    unsafe {
-        if buf.is_null() || *len < need {
-            *len = need;
-            return LIMIT_EXCEEDED;
-        }
-        write_cstr(text, buf);
-        *len = need;
-    }
-    SUCCESS
+    // SAFETY: Forwarding identical contract to `copy_cstr_len`.
+    unsafe { copy_cstr_len(text, buf, len) }
 }
 
 /// Writes `text` plus a NUL terminator into `out` when caller-supplied `capacity` fits,

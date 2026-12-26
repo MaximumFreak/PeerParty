@@ -13,7 +13,7 @@ use super::abi::{CompletionId, CompletionTwoIds};
 use super::ids;
 use super::{Kind, add_listener, call, for_each_listener, later, remove_listener};
 
-/// EOS_NotConfigured (31 is EOS_Invalid_Sandbox).
+/// EOS_NotConfigured.
 const NOT_CONFIGURED: i32 = 14;
 /// EOS_UI_ENotificationLocation::EOS_UNL_TopRight.
 const NOTIFY_TOP_RIGHT: i32 = 1;

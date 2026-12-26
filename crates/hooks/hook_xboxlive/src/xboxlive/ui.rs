@@ -154,51 +154,23 @@ static ACTIVITY: DetourSlot<ActivityInvite> = DetourSlot::new();
 static ACTIVITY_RESULT: DetourSlot<InviteResult> = DetourSlot::new();
 static VERIFY: DetourSlot<VerifyCert> = DetourSlot::new();
 
-/// FIFO-bounded set for `XNetworkingQuerySecurityInformationForUrl*` async blocks.
-#[derive(Default)]
-struct SecInfoTracker {
-    set: HashSet<usize>,
+/// FIFO-bounded map for async block tracking.
+struct FifoMap<V> {
+    map: HashMap<usize, V>,
     order: VecDeque<usize>,
 }
 
-impl SecInfoTracker {
-    fn insert(&mut self, async_block: usize) {
-        if self.set.contains(&async_block) {
-            self.order.retain(|k| *k != async_block);
-        } else {
-            while self.set.len() >= SEC_INFO_KEEP {
-                let Some(oldest) = self.order.pop_front() else {
-                    break;
-                };
-                self.set.remove(&oldest);
-            }
-            self.set.insert(async_block);
+impl<V> Default for FifoMap<V> {
+    fn default() -> Self {
+        Self {
+            map: HashMap::new(),
+            order: VecDeque::new(),
         }
-        self.order.push_back(async_block);
-    }
-
-    fn contains(&self, async_block: usize) -> bool {
-        self.set.contains(&async_block)
-    }
-
-    fn remove(&mut self, async_block: usize) -> bool {
-        let removed = self.set.remove(&async_block);
-        if removed {
-            self.order.retain(|k| *k != async_block);
-        }
-        removed
     }
 }
 
-/// FIFO-bounded map for `XUserGetTokenAndSignature*` async blocks.
-#[derive(Default)]
-struct TokenSigTracker {
-    map: HashMap<usize, bool>,
-    order: VecDeque<usize>,
-}
-
-impl TokenSigTracker {
-    fn insert(&mut self, async_block: usize, utf16: bool) {
+impl<V> FifoMap<V> {
+    fn insert(&mut self, async_block: usize, val: V) {
         if self.map.contains_key(&async_block) {
             self.order.retain(|k| *k != async_block);
         } else {
@@ -209,15 +181,19 @@ impl TokenSigTracker {
                 self.map.remove(&oldest);
             }
         }
-        self.map.insert(async_block, utf16);
+        self.map.insert(async_block, val);
         self.order.push_back(async_block);
     }
 
-    fn get(&self, async_block: usize) -> Option<bool> {
-        self.map.get(&async_block).copied()
+    fn contains(&self, async_block: usize) -> bool {
+        self.map.contains_key(&async_block)
     }
 
-    fn remove(&mut self, async_block: usize) -> Option<bool> {
+    fn get(&self, async_block: usize) -> Option<&V> {
+        self.map.get(&async_block)
+    }
+
+    fn remove(&mut self, async_block: usize) -> Option<V> {
         let val = self.map.remove(&async_block)?;
         self.order.retain(|k| *k != async_block);
         Some(val)
@@ -231,9 +207,9 @@ pub(crate) struct UiState {
     /// The async blocks PeerParty finished, until the game asks for their result.
     ours: Mutex<HashSet<usize>>,
     /// Async blocks for `XNetworkingQuerySecurityInformationForUrl*` answered by PeerParty.
-    sec_info: Mutex<SecInfoTracker>,
+    sec_info: Mutex<FifoMap<()>>,
     /// Async blocks for `XUserGetTokenAndSignature*` answered by PeerParty (`true` = UTF-16).
-    token_sig: Mutex<TokenSigTracker>,
+    token_sig: Mutex<FifoMap<bool>>,
     /// Boxed `XNetworkingRegisterConnectivityHintChanged` wrappers keyed by registration token.
     /// `Some(ptr)` when unique; `None` if a runtime reused the same token across registrations
     /// (kept alive until process exit to avoid freeing a still-active callback).
@@ -245,8 +221,8 @@ impl UiState {
         Self {
             module: OnceLock::new(),
             ours: Mutex::new("xboxlive.ui.ours", HashSet::new()),
-            sec_info: Mutex::new("xboxlive.ui.sec_info", SecInfoTracker::default()),
-            token_sig: Mutex::new("xboxlive.ui.token_sig", TokenSigTracker::default()),
+            sec_info: Mutex::new("xboxlive.ui.sec_info", FifoMap::default()),
+            token_sig: Mutex::new("xboxlive.ui.token_sig", FifoMap::default()),
             hint_regs: Mutex::new("xboxlive.ui.hint_regs", HashMap::new()),
         }
     }
@@ -272,7 +248,7 @@ impl UiState {
     }
 
     pub(crate) fn mark_sec_info(&self, async_block: usize) {
-        super::lock_sdk(&self.sec_info, "xboxlive.ui.sec_info").insert(async_block);
+        super::lock_sdk(&self.sec_info, "xboxlive.ui.sec_info").insert(async_block, ());
     }
 
     pub(crate) fn is_sec_info(&self, async_block: usize) -> bool {
@@ -280,7 +256,9 @@ impl UiState {
     }
 
     pub(crate) fn take_sec_info(&self, async_block: usize) -> bool {
-        super::lock_sdk(&self.sec_info, "xboxlive.ui.sec_info").remove(async_block)
+        super::lock_sdk(&self.sec_info, "xboxlive.ui.sec_info")
+            .remove(async_block)
+            .is_some()
     }
 
     pub(crate) fn mark_token_sig(&self, async_block: usize, utf16: bool) {
@@ -288,7 +266,9 @@ impl UiState {
     }
 
     pub(crate) fn token_sig_utf16(&self, async_block: usize) -> Option<bool> {
-        super::lock_sdk(&self.token_sig, "xboxlive.ui.token_sig").get(async_block)
+        super::lock_sdk(&self.token_sig, "xboxlive.ui.token_sig")
+            .get(async_block)
+            .copied()
     }
 
     pub(crate) fn take_token_sig(&self, async_block: usize) -> Option<bool> {
