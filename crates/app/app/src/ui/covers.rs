@@ -84,7 +84,7 @@ fn decode(uri: &str) -> Result<ColorImage, DecodeError> {
     let bytes = std::fs::read(&path)?;
     let mut img = image::load_from_memory(&bytes)?;
     if img.width().max(img.height()) > MAX_SIDE {
-        img = img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle);
+        img = img.thumbnail(MAX_SIDE, MAX_SIDE);
     }
     let rgba = img.to_rgba8();
     Ok(ColorImage::from_rgba_unmultiplied(
@@ -221,6 +221,67 @@ mod tests {
         assert_eq!(img.size[1], 1024);
         assert!((682..=683).contains(&img.size[0]), "{:?}", img.size);
         assert_eq!(img.pixels[0], egui::Color32::from_rgb(10, 20, 30));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A 2400x3600 RGBA picture scales to `MAX_SIDE`, preserving aspect ratio and alpha.
+    #[test]
+    fn very_large_rgba_picture_preserves_aspect_and_alpha() {
+        let dir = std::env::temp_dir().join(format!("pp-covers-xl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("xl.png");
+        image::RgbaImage::from_pixel(2400, 3600, image::Rgba([80, 120, 160, 128]))
+            .save(&file)
+            .unwrap();
+        let uri = format!("file:///{}", file.display().to_string().replace('\\', "/"));
+        let img = decode(&uri).unwrap();
+        assert_eq!(img.size[1], MAX_SIDE as usize);
+        assert!((682..=683).contains(&img.size[0]), "{:?}", img.size);
+        assert!(img.pixels[0].a() > 0, "alpha should be preserved");
+        assert_eq!(img.pixels[0].a(), 128);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Pictures already within `MAX_SIDE` are returned unchanged.
+    #[test]
+    fn small_picture_is_not_resized_and_keeps_pixels() {
+        let dir = std::env::temp_dir().join(format!("pp-covers-small-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("small.png");
+        let mut src = image::RgbaImage::from_pixel(400, 600, image::Rgba([12, 34, 56, 255]));
+        src.put_pixel(10, 20, image::Rgba([200, 100, 50, 255]));
+        src.save(&file).unwrap();
+        let uri = format!("file:///{}", file.display().to_string().replace('\\', "/"));
+        let img = decode(&uri).unwrap();
+        assert_eq!(img.size, [400, 600]);
+        assert_eq!(img.pixels[0], egui::Color32::from_rgb(12, 34, 56));
+        assert_eq!(
+            img.pixels[20 * 400 + 10],
+            egui::Color32::from_rgb(200, 100, 50)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Corrupt and truncated image bytes fail cleanly without panicking.
+    #[test]
+    fn corrupt_and_truncated_bytes_return_err() {
+        let dir = std::env::temp_dir().join(format!("pp-covers-bad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let corrupt = dir.join("corrupt.png");
+        std::fs::write(&corrupt, b"not a valid png file at all").unwrap();
+        let uri = format!(
+            "file:///{}",
+            corrupt.display().to_string().replace('\\', "/")
+        );
+        assert!(matches!(decode(&uri), Err(DecodeError::Image(_))));
+
+        let truncated = dir.join("truncated.png");
+        std::fs::write(&truncated, b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").unwrap();
+        let uri = format!(
+            "file:///{}",
+            truncated.display().to_string().replace('\\', "/")
+        );
+        assert!(matches!(decode(&uri), Err(DecodeError::Image(_))));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
