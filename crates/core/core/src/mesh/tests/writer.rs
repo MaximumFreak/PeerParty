@@ -134,24 +134,24 @@ fn writer_reports_write_errors_and_accounts_for_pending() {
     assert!(queued.load(Ordering::Relaxed) < 70 * 1000);
 }
 
-#[test]
-fn writer_drains_cleanly_on_bye_and_retire() {
-    // Bye: queued messages + Msg::Bye are all delivered before stream shutdown.
-    let (a, mut b) = tcp_pair();
-    let mut writer = a.try_clone().unwrap();
-    let (tx, rx) = mpsc::channel::<WireFrame>();
-    let queued = Arc::new(AtomicUsize::new(0));
-    let ending = Arc::new(AtomicBool::new(false));
-    let conn = Arc::new(Conn {
-        peer: PeerId::random(),
-        initiator: PeerId::random(),
-        addr: a.peer_addr().unwrap(),
+fn test_conn(
+    peer: PeerId,
+    stream: TcpStream,
+    data: Arc<UdpSocket>,
+    tx: mpsc::Sender<WireFrame>,
+    queued: Arc<AtomicUsize>,
+    ending: Arc<AtomicBool>,
+) -> Conn {
+    Conn {
+        peer,
+        initiator: peer,
+        addr: stream.peer_addr().unwrap(),
         key: [0; 32],
         nonces: ([0; 16], [0; 16]),
         tx: Mutex::new(Some(tx)),
-        stream: TransportHandle::Tcp(a),
+        stream: TransportHandle::Tcp(stream),
         local: PeerId::random(),
-        data: Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
+        data,
         dgram_tx: None,
         udp: Mutex::new(None),
         udp_v4: AtomicU64::new(0),
@@ -165,12 +165,30 @@ fn writer_drains_cleanly_on_bye_and_retire() {
         seq_in: Mutex::new(PeerSeq::default()),
         peer_seq: AtomicBool::new(false),
         dgram_drops: AtomicU64::new(0),
-        queued: queued.clone(),
+        queued,
         overflowed: AtomicBool::new(false),
-        ending: ending.clone(),
+        ending,
         scrub: std::sync::OnceLock::new(),
         is_public: AtomicBool::new(false),
-    });
+    }
+}
+
+#[test]
+fn writer_drains_cleanly_on_bye_and_retire() {
+    // Bye: queued messages + Msg::Bye are all delivered before stream shutdown.
+    let (a, mut b) = tcp_pair();
+    let mut writer = a.try_clone().unwrap();
+    let (tx, rx) = mpsc::channel::<WireFrame>();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let ending = Arc::new(AtomicBool::new(false));
+    let conn = Arc::new(test_conn(
+        PeerId::random(),
+        a,
+        Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
+        tx,
+        queued.clone(),
+        ending.clone(),
+    ));
     assert!(conn.send_numbered(1, &Msg::Leave { lobby: "l1".into() }));
     assert!(conn.send_numbered(2, &Msg::Leave { lobby: "l2".into() }));
     conn.bye();
@@ -209,35 +227,14 @@ fn writer_drains_cleanly_on_bye_and_retire() {
     let (tx2, rx2) = mpsc::channel::<WireFrame>();
     let queued2 = Arc::new(AtomicUsize::new(0));
     let ending2 = Arc::new(AtomicBool::new(false));
-    let conn2 = Arc::new(Conn {
-        peer: PeerId::random(),
-        initiator: PeerId::random(),
-        addr: a2.peer_addr().unwrap(),
-        key: [0; 32],
-        nonces: ([0; 16], [0; 16]),
-        tx: Mutex::new(Some(tx2)),
-        stream: TransportHandle::Tcp(a2),
-        local: PeerId::random(),
-        data: Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
-        dgram_tx: None,
-        udp: Mutex::new(None),
-        udp_v4: AtomicU64::new(0),
-        udp_said: None,
-        udp_ok: AtomicBool::new(false),
-        pings: AtomicU32::new(0),
-        retired: AtomicBool::new(false),
-        since: Instant::now(),
-        epoch: 1,
-        seq: AtomicU32::new(0),
-        seq_in: Mutex::new(PeerSeq::default()),
-        peer_seq: AtomicBool::new(false),
-        dgram_drops: AtomicU64::new(0),
-        queued: queued2.clone(),
-        overflowed: AtomicBool::new(false),
-        ending: ending2.clone(),
-        scrub: std::sync::OnceLock::new(),
-        is_public: AtomicBool::new(false),
-    });
+    let conn2 = Arc::new(test_conn(
+        PeerId::random(),
+        a2,
+        Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
+        tx2,
+        queued2.clone(),
+        ending2.clone(),
+    ));
     assert!(conn2.send(&Msg::Moved));
     conn2.retire();
     assert!(run_writer(&mut writer2, rx2, &queued2));
@@ -287,35 +284,14 @@ fn handle_datagram_uses_borrowed_chan_data_fast_path() {
     let (tx, _rx) = mpsc::channel::<WireFrame>();
     let peer = PeerId::random();
     let data_sock = Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap());
-    let conn = Arc::new(Conn {
+    let conn = Arc::new(test_conn(
         peer,
-        initiator: peer,
-        addr: a.peer_addr().unwrap(),
-        key: [0; 32],
-        nonces: ([0; 16], [0; 16]),
-        tx: Mutex::new(Some(tx)),
-        stream: TransportHandle::Tcp(a),
-        local: PeerId::random(),
-        data: data_sock.clone(),
-        dgram_tx: None,
-        udp: Mutex::new(None),
-        udp_v4: AtomicU64::new(0),
-        udp_said: None,
-        udp_ok: AtomicBool::new(false),
-        pings: AtomicU32::new(0),
-        retired: AtomicBool::new(false),
-        since: Instant::now(),
-        epoch: 1,
-        seq: AtomicU32::new(0),
-        seq_in: Mutex::new(PeerSeq::default()),
-        peer_seq: AtomicBool::new(false),
-        dgram_drops: AtomicU64::new(0),
-        queued: Arc::new(AtomicUsize::new(0)),
-        overflowed: AtomicBool::new(false),
-        ending: Arc::new(AtomicBool::new(false)),
-        scrub: std::sync::OnceLock::new(),
-        is_public: AtomicBool::new(false),
-    });
+        a,
+        data_sock.clone(),
+        tx,
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    ));
     conn.seq_in.lock().set_epoch(77);
     let sink_impl = Arc::new(CaptureSink {
         got: Mutex::new(Vec::new()),
@@ -395,35 +371,14 @@ fn udp_v4_atomic_pack_unpack_and_fallback() {
     let (a, _b) = tcp_pair();
     let (tx, _rx) = mpsc::channel::<WireFrame>();
     let peer = PeerId::random();
-    let conn = Conn {
+    let conn = test_conn(
         peer,
-        initiator: peer,
-        addr: a.peer_addr().unwrap(),
-        key: [0; 32],
-        nonces: ([0; 16], [0; 16]),
-        tx: Mutex::new(Some(tx)),
-        stream: TransportHandle::Tcp(a),
-        local: PeerId::random(),
-        data: Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
-        dgram_tx: None,
-        udp: Mutex::new(None),
-        udp_v4: AtomicU64::new(0),
-        udp_said: None,
-        udp_ok: AtomicBool::new(false),
-        pings: AtomicU32::new(0),
-        retired: AtomicBool::new(false),
-        since: Instant::now(),
-        epoch: 1,
-        seq: AtomicU32::new(0),
-        seq_in: Mutex::new(PeerSeq::default()),
-        peer_seq: AtomicBool::new(false),
-        dgram_drops: AtomicU64::new(0),
-        queued: Arc::new(AtomicUsize::new(0)),
-        overflowed: AtomicBool::new(false),
-        ending: Arc::new(AtomicBool::new(false)),
-        scrub: std::sync::OnceLock::new(),
-        is_public: AtomicBool::new(false),
-    };
+        a,
+        Arc::new(UdpSocket::bind("127.0.0.1:0").unwrap()),
+        tx,
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
 
     assert_eq!(conn.udp_addr(), None);
     assert_eq!(conn.udp_v4.load(Ordering::Acquire), 0);
@@ -499,35 +454,22 @@ fn pump_udp_once_drains_burst_in_order_and_rejects_foreign() {
     let peer_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
     let foreign_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
 
-    let conn = Arc::new(Conn {
+    let mut conn = test_conn(
         peer,
-        initiator: peer,
-        addr: a.peer_addr().unwrap(),
-        key: [0; 32],
-        nonces: ([0; 16], [0; 16]),
-        tx: Mutex::new(Some(tx)),
-        stream: TransportHandle::Tcp(a),
-        local: PeerId::random(),
-        data: rx.clone(),
-        dgram_tx: None,
-        udp: Mutex::new(Some(peer_sock.local_addr().unwrap())),
-        udp_v4: AtomicU64::new(pack_udp_v4(Some(peer_sock.local_addr().unwrap()))),
-        udp_said: Some(peer_sock.local_addr().unwrap()),
-        udp_ok: AtomicBool::new(true),
-        pings: AtomicU32::new(0),
-        retired: AtomicBool::new(false),
-        since: Instant::now(),
-        epoch: 7,
-        seq: AtomicU32::new(0),
-        seq_in: Mutex::new(PeerSeq::default()),
-        peer_seq: AtomicBool::new(true),
-        dgram_drops: AtomicU64::new(0),
-        queued: Arc::new(AtomicUsize::new(0)),
-        overflowed: AtomicBool::new(false),
-        ending: Arc::new(AtomicBool::new(false)),
-        scrub: std::sync::OnceLock::new(),
-        is_public: AtomicBool::new(false),
-    });
+        a,
+        rx.clone(),
+        tx,
+        Arc::new(AtomicUsize::new(0)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let peer_addr = peer_sock.local_addr().unwrap();
+    conn.udp = Mutex::new(Some(peer_addr));
+    conn.udp_v4 = AtomicU64::new(pack_udp_v4(Some(peer_addr)));
+    conn.udp_said = Some(peer_addr);
+    conn.udp_ok = AtomicBool::new(true);
+    conn.epoch = 7;
+    conn.peer_seq = AtomicBool::new(true);
+    let conn = Arc::new(conn);
     conn.seq_in.lock().set_epoch(42);
 
     let sink_impl = Arc::new(BurstSink {

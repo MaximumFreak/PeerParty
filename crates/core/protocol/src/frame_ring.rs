@@ -17,16 +17,21 @@
 //! | 4 | version |
 //! | 8 | published: `generation << 32 \| sequence << 8 \| slot` (0: nothing yet) |
 //! | 16 | ready: four content-fence values, one per slot (0: complete when published) |
-//! | 48 | reading: `generation << 32 \| slot` the compositor samples (`NONE`: none) |
-//! | 56 | released: four release-fence values, one per slot |
-//! | 88 | presents: how many frames the compositor has shown |
-//! | 96 | released_gen: four generations, the one each `released` value is of (0: none) |
-//! | 112 | flags: compositor frame-pacing and capture bits (`FLAG_SYNC_WANTED`, `FLAG_COMPOSITOR_LIVE`, `FLAG_HIDDEN`, `FLAG_DMABUF_ACTIVE`) |
-//! | 116 | pace_us: minimum frame interval in microseconds (`0`: uncapped / VBlank only) |
-//! | 120 | sync_divisor: compositor VSync interval (`0` or `1`: full refresh, `2`: 1/2, `3`: 1/3) |
-//! | 124 | pad |
-//! | 128 | slot_frame: four packed `(generation << 32 \| sequence << 8 \| slot)` entries, one per slot |
-//! | 160 | reserved, zero |
+//! | 48 | `_pad_hook0`: padding completing cache line 0 |
+//! | 64 | slot_frame: four packed `(generation << 32 \| sequence << 8 \| slot)` entries, one per slot |
+//! | 96 | perf_summary: packed hook-side frame-time telemetry summary (0.1 ms resolution) |
+//! | 104 | `_pad_hook1`: padding completing cache line 1 |
+//! | 128 | reading: `generation << 32 \| slot` the compositor samples (`NONE`: none) |
+//! | 136 | released: four release-fence values, one per slot |
+//! | 168 | presents: how many frames the compositor has shown |
+//! | 176 | pace_seq: monotonic cross-process futex wake sequence |
+//! | 180 | `_pad_comp0_u32` + `_pad_comp0`: padding completing cache line 2 |
+//! | 192 | released_gen: four generations, the one each `released` value is of (0: none) |
+//! | 208 | flags: compositor frame-pacing and capture bits (`FLAG_SYNC_WANTED`, `FLAG_COMPOSITOR_LIVE`, `FLAG_HIDDEN`, `FLAG_DMABUF_ACTIVE`) |
+//! | 212 | pace_us: minimum frame interval in microseconds (`0`: uncapped / VBlank only) |
+//! | 216 | sync_divisor: compositor VSync interval (`0` or `1`: full refresh, `2`: 1/2, `3`: 1/3) |
+//! | 220 | `_pad`: alignment padding |
+//! | 224 | reserved: four words, zero-initialized |
 //!
 //! A generation is one set of textures (`HookMsg::Surface`): the hook makes a new one when
 //! the game's frames change size or format, and a slot only means something within its
