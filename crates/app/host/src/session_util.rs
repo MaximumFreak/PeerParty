@@ -25,17 +25,19 @@ pub(super) fn draws_inside(
 
 /// A readable name for the game: its folder's, unless that's a generic one.
 pub(super) fn game_title(exe: &Path, stem: &str) -> String {
-    let generic = [
-        "bin", "binaries", "win64", "x64", "game", "content", "wingdk", "shipping",
+    const GENERIC: &[&[u8]] = &[
+        b"bin", b"binaries", b"win64", b"x64", b"game", b"content", b"wingdk", b"shipping",
     ];
     for dir in exe.ancestors().skip(1).take(4) {
-        let n = dir
-            .file_name()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        if !n.is_empty() && !generic.contains(&n.to_ascii_lowercase().as_str()) && !n.ends_with(':')
+        let Some(name) = dir.file_name() else {
+            continue;
+        };
+        let bytes = name.as_encoded_bytes();
+        if !bytes.is_empty()
+            && !GENERIC.iter().any(|g| bytes.eq_ignore_ascii_case(g))
+            && !bytes.ends_with(b":")
         {
-            return n;
+            return name.to_string_lossy().into_owned();
         }
     }
     stem.to_string()
@@ -201,4 +203,50 @@ pub(super) fn firewall_row(v: &firewall::Verdict) -> Option<ui::Firewall> {
 /// long enough.
 pub(super) fn pads_let_go(pad: u32, since: Instant, now: Instant) -> bool {
     pad & PAD_BUTTONS == 0 || now.duration_since(since) >= PADS_HELD_MAX
+}
+
+#[cfg(test)]
+mod tests {
+    use super::game_title;
+    use std::path::Path;
+
+    fn title(path: &str, stem: &str) -> String {
+        game_title(Path::new(path), stem)
+    }
+
+    #[test]
+    fn game_title_skips_mixed_case_generic_folders() {
+        let p1 = "MyCoolGame/Binaries/Win64/Shipping/Game.exe";
+        assert_eq!(title(p1, "Game"), "MyCoolGame");
+        let p2 = "OtherGame/CONTENT/WinGDK/x64/app.exe";
+        assert_eq!(title(p2, "app"), "OtherGame");
+        // All 4 walked ancestors are generic -> falls back to stem.
+        let p3 = "RealName/Game/Bin/Binaries/Shipping/app.exe";
+        assert_eq!(title(p3, "app"), "app");
+    }
+
+    #[test]
+    fn game_title_skips_drive_roots() {
+        assert_eq!(title("C:/Bin/game.exe", "game"), "game");
+        assert_eq!(title("C:/MyGame/Bin/game.exe", "game"), "MyGame");
+        assert_eq!(title("Games/C:/bin/app.exe", "app"), "Games");
+    }
+
+    #[test]
+    fn game_title_handles_empty_filenames() {
+        assert_eq!(title("", "fallback"), "fallback");
+        assert_eq!(title("game.exe", "game"), "game");
+    }
+
+    #[test]
+    fn game_title_returns_normal_folder_name() {
+        assert_eq!(title("CoolGame/game.exe", "game"), "CoolGame");
+        assert_eq!(title("Studio/Awesome Title/app.exe", "app"), "Awesome Title");
+    }
+
+    #[test]
+    fn game_title_preserves_non_ascii_folders() {
+        assert_eq!(title("Café/Bin/game.exe", "game"), "Café");
+        assert_eq!(title("日本語/Win64/app.exe", "app"), "日本語");
+    }
 }
