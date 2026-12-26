@@ -615,11 +615,23 @@ pub fn on_event(lan: &Lan, ev: &Event) {
             });
             // As with lobbies: a LAN join beats any game's "joining" screen otherwise.
             later_after(super::super::lobby::JOIN_LATENCY, move || {
-                let Some((_, waiting)) = super::super::lock_sdk(&H, "eos.sessions.h")
-                    .delivering
-                    .remove(&token)
-                else {
-                    return;
+                let waiting = {
+                    let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
+                    let Some((lobby_id, waiting)) = h.delivering.remove(&token) else {
+                        return;
+                    };
+                    if code == SUCCESS {
+                        for w in waiting.iter().skip(count) {
+                            h.sessions.insert(
+                                w.name.clone(),
+                                Session {
+                                    id: lobby_id.clone(),
+                                    presence: w.presence,
+                                },
+                            );
+                        }
+                    }
+                    waiting
                 };
                 for w in waiting {
                     let info = abi::Completion {
