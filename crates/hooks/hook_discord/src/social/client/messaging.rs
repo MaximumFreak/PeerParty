@@ -537,41 +537,20 @@ ffi_fn! {
     }
 }
 
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetMessageCreatedCallback(
-        client: *mut Discord_Client,
-        cb: U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_message_created.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetMessageDeletedCallback(
-        client: *mut Discord_Client,
-        cb: U64U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_message_deleted.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetMessageUpdatedCallback(
-        client: *mut Discord_Client,
-        cb: U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_message_updated.replace(boxed));
-    }
-}
+impl_client_cb_setters!(
+    (
+        Discord_Client_SetMessageCreatedCallback,
+        U64Cb,
+        on_message_created
+    ),
+    (
+        Discord_Client_SetMessageDeletedCallback,
+        U64U64Cb,
+        on_message_deleted
+    ),
+    (
+        Discord_Client_SetMessageUpdatedCallback,
+        U64Cb,
+        on_message_updated
+    ),
+);

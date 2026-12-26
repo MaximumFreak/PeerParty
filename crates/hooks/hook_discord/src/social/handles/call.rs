@@ -14,20 +14,13 @@ use super::super::abi::{
 use super::super::state::{
     CallHandleData, CallInfoData, VadThresholdData, VoiceStateData, my_social_user_id,
 };
-use super::{box_opaque, drop_opaque, ref_opaque, write_handle};
+use super::{box_opaque, drop_opaque, write_handle};
 
 // ============================================================================
 // Call & CallInfoHandle
 // ============================================================================
 
-fn call_ref<'a>(h: *mut Discord_Call) -> Option<&'a CallHandleData> {
-    if h.is_null() {
-        None
-    } else {
-        // SAFETY: Internal helper called with SDK-owned `Discord_Call` pointers validated non-null.
-        unsafe { ref_opaque::<CallHandleData>((*h).opaque[0]) }
-    }
-}
+impl_opaque_ref!(call_ref, Discord_Call, CallHandleData, [0]);
 
 ffi_fn! {
     pub unsafe extern "C" fn Discord_Call_Drop(h: *mut Discord_Call) {
@@ -255,53 +248,46 @@ ffi_fn! {
     }
 }
 
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Call_SetOnVoiceStateChangedCallback(
-        h: *mut Discord_Call,
-        cb: CallOnVoiceStateChanged,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        let _old = call_ref(h).and_then(|c| c.0.lock().on_voice_state.replace(boxed));
-    }
+macro_rules! impl_call_cb_setters {
+    ($( ($fn:ident, $cb_ty:ty, $field:ident) ),* $(,)?) => {
+        $(
+            ffi_fn! {
+                pub unsafe extern "C" fn $fn(
+                    h: *mut Discord_Call,
+                    cb: $cb_ty,
+                    free: Discord_FreeFn,
+                    ud: *mut c_void,
+                ) {
+                    let boxed = CallbackBox::new(cb, free, ud);
+                    let _old = call_ref(h).and_then(|c| c.0.lock().$field.replace(boxed));
+                }
+            }
+        )*
+    };
 }
 
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Call_SetParticipantChangedCallback(
-        h: *mut Discord_Call,
-        cb: CallOnParticipantChanged,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        let _old = call_ref(h).and_then(|c| c.0.lock().on_participant.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Call_SetSpeakingStatusChangedCallback(
-        h: *mut Discord_Call,
-        cb: CallOnSpeakingStatusChanged,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        let _old = call_ref(h).and_then(|c| c.0.lock().on_speaking.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Call_SetStatusChangedCallback(
-        h: *mut Discord_Call,
-        cb: CallOnStatusChanged,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        let _old = call_ref(h).and_then(|c| c.0.lock().on_status.replace(boxed));
-    }
-}
+impl_call_cb_setters!(
+    (
+        Discord_Call_SetOnVoiceStateChangedCallback,
+        CallOnVoiceStateChanged,
+        on_voice_state
+    ),
+    (
+        Discord_Call_SetParticipantChangedCallback,
+        CallOnParticipantChanged,
+        on_participant
+    ),
+    (
+        Discord_Call_SetSpeakingStatusChangedCallback,
+        CallOnSpeakingStatusChanged,
+        on_speaking
+    ),
+    (
+        Discord_Call_SetStatusChangedCallback,
+        CallOnStatusChanged,
+        on_status
+    ),
+);
 
 impl_lifecycle!(
     Discord_CallInfoHandle,
@@ -310,14 +296,7 @@ impl_lifecycle!(
     clone = Discord_CallInfoHandle_Clone
 );
 
-fn call_info_ref<'a>(h: *mut Discord_CallInfoHandle) -> Option<&'a CallInfoData> {
-    if h.is_null() {
-        None
-    } else {
-        // SAFETY: Internal helper called with SDK-owned `Discord_CallInfoHandle` pointers validated non-null.
-        unsafe { ref_opaque::<CallInfoData>((*h).opaque) }
-    }
-}
+impl_opaque_ref!(call_info_ref, Discord_CallInfoHandle, CallInfoData);
 
 ffi_fn! {
     pub unsafe extern "C" fn Discord_CallInfoHandle_ChannelId(

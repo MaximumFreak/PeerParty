@@ -15,7 +15,7 @@ use super::super::state::{
     ChannelData, GuildChannelData, GuildMinimalData, LinkedChannelData, LinkedLobbyData,
     RelationshipData, UserAppProfileData, UserData,
 };
-use super::{ref_opaque, write_handle};
+use super::write_handle;
 
 // ============================================================================
 // ChannelHandle, GuildMinimal, GuildChannel, LinkedLobby, LinkedChannel
@@ -28,14 +28,7 @@ impl_lifecycle!(
     clone = Discord_ChannelHandle_Clone
 );
 
-fn channel_ref<'a>(h: *mut Discord_ChannelHandle) -> Option<&'a ChannelData> {
-    if h.is_null() {
-        None
-    } else {
-        // SAFETY: Internal helper called with SDK-owned `Discord_ChannelHandle` pointers validated non-null.
-        unsafe { ref_opaque::<ChannelData>((*h).opaque) }
-    }
-}
+impl_opaque_ref!(channel_ref, Discord_ChannelHandle, ChannelData);
 
 ffi_fn! {
     pub unsafe extern "C" fn Discord_ChannelHandle_Id(h: *mut Discord_ChannelHandle) -> u64 {
@@ -245,14 +238,11 @@ impl_lifecycle!(
     clone = Discord_RelationshipHandle_Clone
 );
 
-fn relationship_ref<'a>(h: *mut Discord_RelationshipHandle) -> Option<&'a RelationshipData> {
-    if h.is_null() {
-        None
-    } else {
-        // SAFETY: Internal helper called with SDK-owned `Discord_RelationshipHandle` pointers validated non-null.
-        unsafe { ref_opaque::<RelationshipData>((*h).opaque) }
-    }
-}
+impl_opaque_ref!(
+    relationship_ref,
+    Discord_RelationshipHandle,
+    RelationshipData
+);
 
 ffi_fn! {
     pub unsafe extern "C" fn Discord_RelationshipHandle_DiscordRelationshipType(
@@ -307,16 +297,11 @@ impl_lifecycle!(
     clone = Discord_UserApplicationProfileHandle_Clone
 );
 
-fn user_app_profile_ref<'a>(
-    h: *mut Discord_UserApplicationProfileHandle,
-) -> Option<&'a UserAppProfileData> {
-    if h.is_null() {
-        None
-    } else {
-        // SAFETY: Internal helper called with SDK-owned `Discord_UserApplicationProfileHandle` pointers validated non-null.
-        unsafe { ref_opaque::<UserAppProfileData>((*h).opaque) }
-    }
-}
+impl_opaque_ref!(
+    user_app_profile_ref,
+    Discord_UserApplicationProfileHandle,
+    UserAppProfileData
+);
 
 ffi_fn! {
     pub unsafe extern "C" fn Discord_UserApplicationProfileHandle_AvatarHash(
@@ -388,14 +373,7 @@ impl_lifecycle!(
     clone = Discord_UserHandle_Clone
 );
 
-fn user_ref<'a>(h: *mut Discord_UserHandle) -> Option<&'a UserData> {
-    if h.is_null() {
-        None
-    } else {
-        // SAFETY: Internal helper called with SDK-owned `Discord_UserHandle` pointers validated non-null.
-        unsafe { ref_opaque::<UserData>((*h).opaque) }
-    }
-}
+impl_opaque_ref!(user_ref, Discord_UserHandle, UserData);
 
 ffi_fn! {
     pub unsafe extern "C" fn Discord_UserHandle_Avatar(

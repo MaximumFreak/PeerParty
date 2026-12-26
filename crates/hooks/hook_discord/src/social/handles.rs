@@ -102,6 +102,29 @@ pub unsafe fn write_handle<H, T: 'static>(out: *mut H, val: T, set: fn(&mut H, *
     }
 }
 
+macro_rules! impl_opaque_ref {
+    ($fn:ident, $c_ty:ty, $data:ty) => {
+        fn $fn<'a>(h: *mut $c_ty) -> Option<&'a $data> {
+            if h.is_null() {
+                None
+            } else {
+                // SAFETY: Internal helper called with SDK-owned handle pointers validated non-null.
+                unsafe { crate::social::handles::ref_opaque::<$data>((*h).opaque) }
+            }
+        }
+    };
+    ($fn:ident, $c_ty:ty, $data:ty, [$idx:expr]) => {
+        fn $fn<'a>(h: *mut $c_ty) -> Option<&'a $data> {
+            if h.is_null() {
+                None
+            } else {
+                // SAFETY: Internal helper called with SDK-owned handle pointers validated non-null.
+                unsafe { crate::social::handles::ref_opaque::<$data>((*h).opaque[$idx]) }
+            }
+        }
+    };
+}
+
 macro_rules! impl_lifecycle {
     ($c_ty:ty, $data:ty, init = $init:ident, drop = $drop:ident, clone = $clone:ident) => {
         ffi_fn! {

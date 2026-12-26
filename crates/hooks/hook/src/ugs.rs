@@ -23,6 +23,4 @@ crate::sdk_shim::https_dns_service! {
     ),
 }
 
-pub(crate) fn register_host() {
-    crate::register_host_services();
-}
+pub(crate) use crate::register_host_services as register_host;

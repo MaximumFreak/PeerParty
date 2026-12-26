@@ -20,9 +20,7 @@ pub(crate) fn handle(req: &crate::https::Request) -> (u16, String) {
     peerparty_hook_demonware::auth::handle(req)
 }
 
-pub(crate) fn register_host() {
-    crate::register_host_services();
-}
+pub(crate) use crate::register_host_services as register_host;
 
 #[cfg(test)]
 mod tests {

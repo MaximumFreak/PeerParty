@@ -32,29 +32,47 @@ pub fn attach(sdk: SteamSdk, exports: &[Export]) -> Typed {
         SteamSdk::SteamApi => {
             // A patched prologue stays out of the generic pass. If the detour was
             // never written, the generic pass logs the call instead.
-            try_init(
+            try_typed(
                 &mut out,
                 exports,
                 "SteamAPI_Init",
                 &DETOURS.init,
-                detour_init,
+                detour_init as InitFn,
             );
-            try_init(
+            try_typed(
                 &mut out,
                 exports,
                 "SteamAPI_InitSafe",
                 &DETOURS.init_safe,
-                detour_init_safe,
+                detour_init_safe as InitFn,
             );
-            try_flat(&mut out, exports);
-            try_internal(&mut out, exports);
-            try_next(&mut out, exports);
-            try_result(
+            try_typed(
+                &mut out,
+                exports,
+                "SteamAPI_InitFlat",
+                &DETOURS.init_flat,
+                detour_init_flat as InitFlatFn,
+            );
+            try_typed(
+                &mut out,
+                exports,
+                "SteamInternal_SteamAPI_Init",
+                &DETOURS.internal_init,
+                detour_internal_init as InternalInitFn,
+            );
+            try_typed(
+                &mut out,
+                exports,
+                "SteamAPI_ManualDispatch_GetNextCallback",
+                &DETOURS.next_cb,
+                detour_next as NextCbFn,
+            );
+            try_typed(
                 &mut out,
                 exports,
                 "SteamAPI_ManualDispatch_GetAPICallResult",
                 &DETOURS.manual_result,
-                detour_manual_result,
+                detour_manual_result as ApiResultFn,
             );
             try_typed(
                 &mut out,
@@ -107,13 +125,19 @@ pub fn attach(sdk: SteamSdk, exports: &[Export]) -> Typed {
             );
         }
         SteamSdk::SteamClient => {
-            try_bget(&mut out, exports);
-            try_result(
+            try_typed(
+                &mut out,
+                exports,
+                "Steam_BGetCallback",
+                &DETOURS.bget,
+                detour_bget as BGetFn,
+            );
+            try_typed(
                 &mut out,
                 exports,
                 "Steam_GetAPICallResult",
                 &DETOURS.api_result,
-                detour_api_result,
+                detour_api_result as ApiResultFn,
             );
         }
     }
@@ -194,103 +218,6 @@ where
             hooked: false,
         },
     }
-}
-
-fn try_init(
-    out: &mut Typed,
-    exports: &[Export],
-    name: &'static str,
-    slot: &DetourSlot<InitFn>,
-    detour: InitFn,
-) {
-    let Some(export) = find(out, exports, name) else {
-        return;
-    };
-    // SAFETY: `export.addr` is the resolved entry point for a Steam `InitFn` export.
-    let target: InitFn = unsafe { mem::transmute(export.addr) };
-    remember(out, export.addr, arm(slot, target, detour, name));
-}
-
-fn try_flat(out: &mut Typed, exports: &[Export]) {
-    let Some(export) = find(out, exports, "SteamAPI_InitFlat") else {
-        return;
-    };
-    // SAFETY: `export.addr` is the resolved entry point for `SteamAPI_InitFlat`.
-    let target: InitFlatFn = unsafe { mem::transmute(export.addr) };
-    remember(
-        out,
-        export.addr,
-        arm(
-            &DETOURS.init_flat,
-            target,
-            detour_init_flat,
-            "SteamAPI_InitFlat",
-        ),
-    );
-}
-
-fn try_internal(out: &mut Typed, exports: &[Export]) {
-    let Some(export) = find(out, exports, "SteamInternal_SteamAPI_Init") else {
-        return;
-    };
-    // SAFETY: `export.addr` is the resolved entry point for `SteamInternal_SteamAPI_Init`.
-    let target: InternalInitFn = unsafe { mem::transmute(export.addr) };
-    remember(
-        out,
-        export.addr,
-        arm(
-            &DETOURS.internal_init,
-            target,
-            detour_internal_init,
-            "SteamInternal_SteamAPI_Init",
-        ),
-    );
-}
-
-fn try_bget(out: &mut Typed, exports: &[Export]) {
-    let Some(export) = find(out, exports, "Steam_BGetCallback") else {
-        return;
-    };
-    // SAFETY: `export.addr` is the resolved entry point for `Steam_BGetCallback`.
-    let target: BGetFn = unsafe { mem::transmute(export.addr) };
-    remember(
-        out,
-        export.addr,
-        arm(&DETOURS.bget, target, detour_bget, "Steam_BGetCallback"),
-    );
-}
-
-fn try_next(out: &mut Typed, exports: &[Export]) {
-    let Some(export) = find(out, exports, "SteamAPI_ManualDispatch_GetNextCallback") else {
-        return;
-    };
-    // SAFETY: `export.addr` is the resolved entry point for `SteamAPI_ManualDispatch_GetNextCallback`.
-    let target: NextCbFn = unsafe { mem::transmute(export.addr) };
-    remember(
-        out,
-        export.addr,
-        arm(
-            &DETOURS.next_cb,
-            target,
-            detour_next,
-            "SteamAPI_ManualDispatch_GetNextCallback",
-        ),
-    );
-}
-
-fn try_result(
-    out: &mut Typed,
-    exports: &[Export],
-    name: &'static str,
-    slot: &'static DetourSlot<ApiResultFn>,
-    detour: ApiResultFn,
-) {
-    let Some(export) = find(out, exports, name) else {
-        return;
-    };
-    // SAFETY: `export.addr` is the resolved entry point for a Steam `ApiResultFn` export.
-    let target: ApiResultFn = unsafe { mem::transmute(export.addr) };
-    remember(out, export.addr, arm(slot, target, detour, name));
 }
 
 fn try_typed<T>(

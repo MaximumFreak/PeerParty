@@ -17,8 +17,7 @@ use peerparty_core::{Event, Lan, PeerId};
 use super::abi::result::*;
 use super::ids::{self, text};
 use super::{
-    Kind, add_listener, call, for_each_listener, hand_out, has_listeners, lan, later, owned_str,
-    release, remove_listener, trace,
+    Kind, call, for_each_listener, hand_out, has_listeners, lan, later, owned_str, release, trace,
 };
 
 const PREFIX: &str = "peerparty:eos:";
@@ -568,22 +567,10 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn notify_changed(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-        add_listener(Kind::PresenceChanged, f, cd, None)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn notify_join_accepted(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-        add_listener(Kind::JoinGameAccepted, f, cd, None)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
-        remove_listener(id);
-    }
+super::shared_handles::eos_notify_pair! {
+    remove: remove_notify;
+    notify_changed => Kind::PresenceChanged,
+    notify_join_accepted => Kind::JoinGameAccepted,
 }
 
 fn changed(peer: PeerId) {

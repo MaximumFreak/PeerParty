@@ -201,150 +201,36 @@ ffi_fn! {
     }
 }
 
-ffi_fn! {
-    unsafe extern "C" fn core_get_application_manager(
-        core: *mut IDiscordCore,
-    ) -> *mut IDiscordApplicationManager {
-        if core.is_null() {
-            return std::ptr::null_mut();
-        }
-        let obj = core.cast::<CoreObject>();
-        // SAFETY: Non-null `core` points to a live `CoreObject`.
-        unsafe { std::ptr::addr_of_mut!((*obj).app.vtable) }
-    }
+macro_rules! core_manager_getters {
+    ($( ($fn:ident, $field:ident, $ret:ty) ),* $(,)?) => {
+        $(
+            ffi_fn! {
+                unsafe extern "C" fn $fn(core: *mut IDiscordCore) -> *mut $ret {
+                    if core.is_null() {
+                        return std::ptr::null_mut();
+                    }
+                    let obj = core.cast::<CoreObject>();
+                    // SAFETY: Non-null `core` points to a live `CoreObject`.
+                    unsafe { std::ptr::addr_of_mut!((*obj).$field.vtable) }
+                }
+            }
+        )*
+    };
 }
 
-ffi_fn! {
-    unsafe extern "C" fn core_get_user_manager(core: *mut IDiscordCore) -> *mut IDiscordUserManager {
-        if core.is_null() {
-            return std::ptr::null_mut();
-        }
-        let obj = core.cast::<CoreObject>();
-        // SAFETY: Non-null `core` points to a live `CoreObject`.
-        unsafe { std::ptr::addr_of_mut!((*obj).user.vtable) }
-    }
-}
-
-ffi_fn! {
-    unsafe extern "C" fn core_get_image_manager(core: *mut IDiscordCore) -> *mut IDiscordImageManager {
-        if core.is_null() {
-            return std::ptr::null_mut();
-        }
-        let obj = core.cast::<CoreObject>();
-        // SAFETY: Non-null `core` points to a live `CoreObject`.
-        unsafe { std::ptr::addr_of_mut!((*obj).image.vtable) }
-    }
-}
-
-ffi_fn! {
-    unsafe extern "C" fn core_get_activity_manager(
-        core: *mut IDiscordCore,
-    ) -> *mut IDiscordActivityManager {
-        if core.is_null() {
-            return std::ptr::null_mut();
-        }
-        let obj = core.cast::<CoreObject>();
-        // SAFETY: Non-null `core` points to a live `CoreObject`.
-        unsafe { std::ptr::addr_of_mut!((*obj).activity.vtable) }
-    }
-}
-
-ffi_fn! {
-    unsafe extern "C" fn core_get_relationship_manager(
-        core: *mut IDiscordCore,
-    ) -> *mut IDiscordRelationshipManager {
-        if core.is_null() {
-            return std::ptr::null_mut();
-        }
-        let obj = core.cast::<CoreObject>();
-        // SAFETY: Non-null `core` points to a live `CoreObject`.
-        unsafe { std::ptr::addr_of_mut!((*obj).relationship.vtable) }
-    }
-}
-
-ffi_fn! {
-    unsafe extern "C" fn core_get_lobby_manager(core: *mut IDiscordCore) -> *mut IDiscordLobbyManager {
-        if core.is_null() {
-            return std::ptr::null_mut();
-        }
-        let obj = core.cast::<CoreObject>();
-        // SAFETY: Non-null `core` points to a live `CoreObject`.
-        unsafe { std::ptr::addr_of_mut!((*obj).lobby.vtable) }
-    }
-}
-
-ffi_fn! {
-    unsafe extern "C" fn core_get_network_manager(
-        core: *mut IDiscordCore,
-    ) -> *mut IDiscordNetworkManager {
-        if core.is_null() {
-            return std::ptr::null_mut();
-        }
-        let obj = core.cast::<CoreObject>();
-        // SAFETY: Non-null `core` points to a live `CoreObject`.
-        unsafe { std::ptr::addr_of_mut!((*obj).network.vtable) }
-    }
-}
-
-ffi_fn! {
-    unsafe extern "C" fn core_get_overlay_manager(
-        core: *mut IDiscordCore,
-    ) -> *mut IDiscordOverlayManager {
-        if core.is_null() {
-            return std::ptr::null_mut();
-        }
-        let obj = core.cast::<CoreObject>();
-        // SAFETY: Non-null `core` points to a live `CoreObject`.
-        unsafe { std::ptr::addr_of_mut!((*obj).overlay.vtable) }
-    }
-}
-
-ffi_fn! {
-    unsafe extern "C" fn core_get_storage_manager(
-        core: *mut IDiscordCore,
-    ) -> *mut IDiscordStorageManager {
-        if core.is_null() {
-            return std::ptr::null_mut();
-        }
-        let obj = core.cast::<CoreObject>();
-        // SAFETY: Non-null `core` points to a live `CoreObject`.
-        unsafe { std::ptr::addr_of_mut!((*obj).storage.vtable) }
-    }
-}
-
-ffi_fn! {
-    unsafe extern "C" fn core_get_store_manager(core: *mut IDiscordCore) -> *mut IDiscordStoreManager {
-        if core.is_null() {
-            return std::ptr::null_mut();
-        }
-        let obj = core.cast::<CoreObject>();
-        // SAFETY: Non-null `core` points to a live `CoreObject`.
-        unsafe { std::ptr::addr_of_mut!((*obj).store.vtable) }
-    }
-}
-
-ffi_fn! {
-    unsafe extern "C" fn core_get_voice_manager(core: *mut IDiscordCore) -> *mut IDiscordVoiceManager {
-        if core.is_null() {
-            return std::ptr::null_mut();
-        }
-        let obj = core.cast::<CoreObject>();
-        // SAFETY: Non-null `core` points to a live `CoreObject`.
-        unsafe { std::ptr::addr_of_mut!((*obj).voice.vtable) }
-    }
-}
-
-ffi_fn! {
-    unsafe extern "C" fn core_get_achievement_manager(
-        core: *mut IDiscordCore,
-    ) -> *mut IDiscordAchievementManager {
-        if core.is_null() {
-            return std::ptr::null_mut();
-        }
-        let obj = core.cast::<CoreObject>();
-        // SAFETY: Non-null `core` points to a live `CoreObject`.
-        unsafe { std::ptr::addr_of_mut!((*obj).achievement.vtable) }
-    }
+core_manager_getters! {
+    (core_get_application_manager, app, IDiscordApplicationManager),
+    (core_get_user_manager, user, IDiscordUserManager),
+    (core_get_image_manager, image, IDiscordImageManager),
+    (core_get_activity_manager, activity, IDiscordActivityManager),
+    (core_get_relationship_manager, relationship, IDiscordRelationshipManager),
+    (core_get_lobby_manager, lobby, IDiscordLobbyManager),
+    (core_get_network_manager, network, IDiscordNetworkManager),
+    (core_get_overlay_manager, overlay, IDiscordOverlayManager),
+    (core_get_storage_manager, storage, IDiscordStorageManager),
+    (core_get_store_manager, store, IDiscordStoreManager),
+    (core_get_voice_manager, voice, IDiscordVoiceManager),
+    (core_get_achievement_manager, achievement, IDiscordAchievementManager),
 }
 
 // ============================================================================

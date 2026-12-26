@@ -265,67 +265,83 @@ impl ActivityData {
         if ptr.is_null() {
             return None;
         }
-        if version >= DISCORD_VERSION_3 {
-            // SAFETY: Caller guarantees `ptr` is a valid `DiscordActivityV3` for v3+.
-            let a = unsafe { &*ptr.cast::<DiscordActivityV3>() };
-            Some(Self {
-                r#type: a.r#type,
-                application_id: a.application_id,
-                name: read_fixed_cstr(&a.name),
-                state: read_fixed_cstr(&a.state),
-                details: read_fixed_cstr(&a.details),
-                start: a.timestamps.start,
-                end: a.timestamps.end,
-                large_image: read_fixed_cstr(&a.assets.large_image),
-                large_text: read_fixed_cstr(&a.assets.large_text),
-                small_image: read_fixed_cstr(&a.assets.small_image),
-                small_text: read_fixed_cstr(&a.assets.small_text),
-                party_id: read_fixed_cstr(&a.party.id),
-                party_current: a.party.size.current_size,
-                party_max: a.party.size.max_size,
-                party_privacy: a.party.privacy,
-                secret_match: read_fixed_cstr(&a.secrets.r#match),
-                secret_join: read_fixed_cstr(&a.secrets.join),
-                secret_spectate: read_fixed_cstr(&a.secrets.spectate),
-                instance: a.instance,
-                supported_platforms: a.supported_platforms,
-            })
-        } else {
-            // SAFETY: Caller guarantees `ptr` is a valid `DiscordActivityV2` for v2.
-            let a = unsafe { &*ptr.cast::<DiscordActivityV2>() };
-            Some(Self {
-                r#type: a.r#type,
-                application_id: a.application_id,
-                name: read_fixed_cstr(&a.name),
-                state: read_fixed_cstr(&a.state),
-                details: read_fixed_cstr(&a.details),
-                start: a.timestamps.start,
-                end: a.timestamps.end,
-                large_image: read_fixed_cstr(&a.assets.large_image),
-                large_text: read_fixed_cstr(&a.assets.large_text),
-                small_image: read_fixed_cstr(&a.assets.small_image),
-                small_text: read_fixed_cstr(&a.assets.small_text),
-                party_id: read_fixed_cstr(&a.party.id),
-                party_current: a.party.size.current_size,
-                party_max: a.party.size.max_size,
-                party_privacy: 0,
-                secret_match: read_fixed_cstr(&a.secrets.r#match),
-                secret_join: read_fixed_cstr(&a.secrets.join),
-                secret_spectate: read_fixed_cstr(&a.secrets.spectate),
-                instance: a.instance,
-                supported_platforms: 1,
-            })
+        macro_rules! from_abi {
+            ($ty:ty, $privacy:expr, $platforms:expr) => {{
+                // SAFETY: Caller guarantees `ptr` is a valid `$ty` for this SDK version.
+                let a = unsafe { &*ptr.cast::<$ty>() };
+                Some(Self {
+                    r#type: a.r#type,
+                    application_id: a.application_id,
+                    name: read_fixed_cstr(&a.name),
+                    state: read_fixed_cstr(&a.state),
+                    details: read_fixed_cstr(&a.details),
+                    start: a.timestamps.start,
+                    end: a.timestamps.end,
+                    large_image: read_fixed_cstr(&a.assets.large_image),
+                    large_text: read_fixed_cstr(&a.assets.large_text),
+                    small_image: read_fixed_cstr(&a.assets.small_image),
+                    small_text: read_fixed_cstr(&a.assets.small_text),
+                    party_id: read_fixed_cstr(&a.party.id),
+                    party_current: a.party.size.current_size,
+                    party_max: a.party.size.max_size,
+                    party_privacy: $privacy(a),
+                    secret_match: read_fixed_cstr(&a.secrets.r#match),
+                    secret_join: read_fixed_cstr(&a.secrets.join),
+                    secret_spectate: read_fixed_cstr(&a.secrets.spectate),
+                    instance: a.instance,
+                    supported_platforms: $platforms(a),
+                })
+            }};
         }
+        if version >= DISCORD_VERSION_3 {
+            from_abi!(
+                DiscordActivityV3,
+                |a: &DiscordActivityV3| a.party.privacy,
+                |a: &DiscordActivityV3| a.supported_platforms
+            )
+        } else {
+            from_abi!(
+                DiscordActivityV2,
+                |_: &DiscordActivityV2| 0,
+                |_: &DiscordActivityV2| 1
+            )
+        }
+    }
+
+    fn app_id_or(&self, default_app_id: i64) -> i64 {
+        if self.application_id != 0 {
+            self.application_id
+        } else {
+            default_app_id
+        }
+    }
+
+    fn write_common_fields(
+        &self,
+        name: &mut [c_char],
+        state: &mut [c_char],
+        details: &mut [c_char],
+        assets: &mut DiscordActivityAssets,
+        party_id: &mut [c_char],
+        secrets: &mut DiscordActivitySecrets,
+    ) {
+        write_fixed_cstr(name, &self.name);
+        write_fixed_cstr(state, &self.state);
+        write_fixed_cstr(details, &self.details);
+        write_fixed_cstr(&mut assets.large_image, &self.large_image);
+        write_fixed_cstr(&mut assets.large_text, &self.large_text);
+        write_fixed_cstr(&mut assets.small_image, &self.small_image);
+        write_fixed_cstr(&mut assets.small_text, &self.small_text);
+        write_fixed_cstr(party_id, &self.party_id);
+        write_fixed_cstr(&mut secrets.r#match, &self.secret_match);
+        write_fixed_cstr(&mut secrets.join, &self.secret_join);
+        write_fixed_cstr(&mut secrets.spectate, &self.secret_spectate);
     }
 
     pub fn to_v2(&self, default_app_id: i64) -> DiscordActivityV2 {
         let mut out = DiscordActivityV2 {
             r#type: self.r#type,
-            application_id: if self.application_id != 0 {
-                self.application_id
-            } else {
-                default_app_id
-            },
+            application_id: self.app_id_or(default_app_id),
             timestamps: DiscordActivityTimestamps {
                 start: self.start,
                 end: self.end,
@@ -342,28 +358,21 @@ impl ActivityData {
             instance: self.instance,
             ..Default::default()
         };
-        write_fixed_cstr(&mut out.name, &self.name);
-        write_fixed_cstr(&mut out.state, &self.state);
-        write_fixed_cstr(&mut out.details, &self.details);
-        write_fixed_cstr(&mut out.assets.large_image, &self.large_image);
-        write_fixed_cstr(&mut out.assets.large_text, &self.large_text);
-        write_fixed_cstr(&mut out.assets.small_image, &self.small_image);
-        write_fixed_cstr(&mut out.assets.small_text, &self.small_text);
-        write_fixed_cstr(&mut out.party.id, &self.party_id);
-        write_fixed_cstr(&mut out.secrets.r#match, &self.secret_match);
-        write_fixed_cstr(&mut out.secrets.join, &self.secret_join);
-        write_fixed_cstr(&mut out.secrets.spectate, &self.secret_spectate);
+        self.write_common_fields(
+            &mut out.name,
+            &mut out.state,
+            &mut out.details,
+            &mut out.assets,
+            &mut out.party.id,
+            &mut out.secrets,
+        );
         out
     }
 
     pub fn to_v3(&self, default_app_id: i64) -> DiscordActivityV3 {
         let mut out = DiscordActivityV3 {
             r#type: self.r#type,
-            application_id: if self.application_id != 0 {
-                self.application_id
-            } else {
-                default_app_id
-            },
+            application_id: self.app_id_or(default_app_id),
             timestamps: DiscordActivityTimestamps {
                 start: self.start,
                 end: self.end,
@@ -386,17 +395,14 @@ impl ActivityData {
             },
             ..Default::default()
         };
-        write_fixed_cstr(&mut out.name, &self.name);
-        write_fixed_cstr(&mut out.state, &self.state);
-        write_fixed_cstr(&mut out.details, &self.details);
-        write_fixed_cstr(&mut out.assets.large_image, &self.large_image);
-        write_fixed_cstr(&mut out.assets.large_text, &self.large_text);
-        write_fixed_cstr(&mut out.assets.small_image, &self.small_image);
-        write_fixed_cstr(&mut out.assets.small_text, &self.small_text);
-        write_fixed_cstr(&mut out.party.id, &self.party_id);
-        write_fixed_cstr(&mut out.secrets.r#match, &self.secret_match);
-        write_fixed_cstr(&mut out.secrets.join, &self.secret_join);
-        write_fixed_cstr(&mut out.secrets.spectate, &self.secret_spectate);
+        self.write_common_fields(
+            &mut out.name,
+            &mut out.state,
+            &mut out.details,
+            &mut out.assets,
+            &mut out.party.id,
+            &mut out.secrets,
+        );
         out
     }
 

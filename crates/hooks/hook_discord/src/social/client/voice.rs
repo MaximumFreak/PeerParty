@@ -503,57 +503,28 @@ ffi_fn! {
     }
 }
 
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetDeviceChangeCallback(
-        client: *mut Discord_Client,
-        cb: DeviceChangeCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_device_change.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetNoAudioInputCallback(
-        client: *mut Discord_Client,
-        cb: BoolCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_no_audio_input.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetVoiceParticipantChangedCallback(
-        client: *mut Discord_Client,
-        cb: U64U64BoolCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_voice_participant_changed.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetVoiceSettingsUpdatedCallback(
-        client: *mut Discord_Client,
-        cb: VoiceSettingsUpdatedCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_voice_settings_updated.replace(boxed));
-    }
-}
+impl_client_cb_setters!(
+    (
+        Discord_Client_SetDeviceChangeCallback,
+        DeviceChangeCb,
+        on_device_change
+    ),
+    (
+        Discord_Client_SetNoAudioInputCallback,
+        BoolCb,
+        on_no_audio_input
+    ),
+    (
+        Discord_Client_SetVoiceParticipantChangedCallback,
+        U64U64BoolCb,
+        on_voice_participant_changed
+    ),
+    (
+        Discord_Client_SetVoiceSettingsUpdatedCallback,
+        VoiceSettingsUpdatedCb,
+        on_voice_settings_updated
+    ),
+);
 
 // ============================================================================
 // Discord Client Guild Voice (offline / empty stubs)
@@ -663,106 +634,45 @@ ffi_fn! {
     }
 }
 
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetDiscordClientGuildVoiceChannelErrorCallback(
-        client: *mut Discord_Client,
-        cb: GuildVoiceErrorCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_error.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetDiscordClientGuildVoiceMemberAddedCallback(
-        client: *mut Discord_Client,
-        cb: U64U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_member_added.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetDiscordClientGuildVoiceMemberRemovedCallback(
-        client: *mut Discord_Client,
-        cb: U64U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_member_removed.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetDiscordClientGuildVoiceMemberUpdatedCallback(
-        client: *mut Discord_Client,
-        cb: U64U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_member_updated.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetDiscordClientGuildVoiceSpeakingStartedCallback(
-        client: *mut Discord_Client,
-        cb: U64U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_speaking_started.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetDiscordClientGuildVoiceSpeakingStoppedCallback(
-        client: *mut Discord_Client,
-        cb: U64U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_speaking_stopped.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetDiscordClientVoiceChannelSelectedCallback(
-        client: *mut Discord_Client,
-        cb: U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_channel_selected.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetDiscordClientVoiceConnectionStatusChangedCallback(
-        client: *mut Discord_Client,
-        cb: StringCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_guild_voice_conn_status.replace(boxed));
-    }
-}
+impl_client_cb_setters!(
+    (
+        Discord_Client_SetDiscordClientGuildVoiceChannelErrorCallback,
+        GuildVoiceErrorCb,
+        on_guild_voice_error
+    ),
+    (
+        Discord_Client_SetDiscordClientGuildVoiceMemberAddedCallback,
+        U64U64Cb,
+        on_guild_voice_member_added
+    ),
+    (
+        Discord_Client_SetDiscordClientGuildVoiceMemberRemovedCallback,
+        U64U64Cb,
+        on_guild_voice_member_removed
+    ),
+    (
+        Discord_Client_SetDiscordClientGuildVoiceMemberUpdatedCallback,
+        U64U64Cb,
+        on_guild_voice_member_updated
+    ),
+    (
+        Discord_Client_SetDiscordClientGuildVoiceSpeakingStartedCallback,
+        U64U64Cb,
+        on_guild_voice_speaking_started
+    ),
+    (
+        Discord_Client_SetDiscordClientGuildVoiceSpeakingStoppedCallback,
+        U64U64Cb,
+        on_guild_voice_speaking_stopped
+    ),
+    (
+        Discord_Client_SetDiscordClientVoiceChannelSelectedCallback,
+        U64Cb,
+        on_guild_voice_channel_selected
+    ),
+    (
+        Discord_Client_SetDiscordClientVoiceConnectionStatusChangedCallback,
+        StringCb,
+        on_guild_voice_conn_status
+    ),
+);

@@ -285,80 +285,35 @@ ffi_fn! {
     }
 }
 
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetLobbyCreatedCallback(
-        client: *mut Discord_Client,
-        cb: U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_lobby_created.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetLobbyDeletedCallback(
-        client: *mut Discord_Client,
-        cb: U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_lobby_deleted.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetLobbyUpdatedCallback(
-        client: *mut Discord_Client,
-        cb: U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_lobby_updated.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetLobbyMemberAddedCallback(
-        client: *mut Discord_Client,
-        cb: U64U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_lobby_member_added.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetLobbyMemberRemovedCallback(
-        client: *mut Discord_Client,
-        cb: U64U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_lobby_member_removed.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetLobbyMemberUpdatedCallback(
-        client: *mut Discord_Client,
-        cb: U64U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_lobby_member_updated.replace(boxed));
-    }
-}
+impl_client_cb_setters!(
+    (
+        Discord_Client_SetLobbyCreatedCallback,
+        U64Cb,
+        on_lobby_created
+    ),
+    (
+        Discord_Client_SetLobbyDeletedCallback,
+        U64Cb,
+        on_lobby_deleted
+    ),
+    (
+        Discord_Client_SetLobbyUpdatedCallback,
+        U64Cb,
+        on_lobby_updated
+    ),
+    (
+        Discord_Client_SetLobbyMemberAddedCallback,
+        U64U64Cb,
+        on_lobby_member_added
+    ),
+    (
+        Discord_Client_SetLobbyMemberRemovedCallback,
+        U64U64Cb,
+        on_lobby_member_removed
+    ),
+    (
+        Discord_Client_SetLobbyMemberUpdatedCallback,
+        U64U64Cb,
+        on_lobby_member_updated
+    ),
+);

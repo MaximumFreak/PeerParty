@@ -54,10 +54,7 @@ pub(super) struct HostEnt {
 pub(super) const AF_INET: i16 = 2;
 
 pub(super) const DNS_TYPE_A: u16 = 1;
-#[cfg(test)]
 pub(super) const DNS_TYPE_AAAA: u16 = 28;
-#[cfg(not(test))]
-const DNS_TYPE_AAAA: u16 = 28;
 /// DNS_INFO_NO_RECORDS: the name is there, with no records of that type.
 const DNS_INFO_NO_RECORDS: i32 = 9501;
 pub(super) const CHARSET_UNICODE: u32 = 1;
