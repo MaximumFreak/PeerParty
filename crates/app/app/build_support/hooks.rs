@@ -70,7 +70,7 @@ pub fn prepare_hooks(root: &Path, out: &Path) {
 /// An empty hook for one that isn't embedded.
 fn stub(out: &Path, key: &str) {
     let stub = out.join(format!("{}-stub.dll", key.to_ascii_lowercase()));
-    std::fs::write(&stub, []).expect("writing a hook stub");
+    super::write_if_changed(&stub, &[]).expect("writing a hook stub");
     embed(out, key, &stub);
 }
 

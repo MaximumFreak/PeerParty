@@ -228,9 +228,9 @@ fn junk_first_handshake_packets_get_nowhere() {
             a.poll();
         }
     }
-    // Whatever it made of them, a real player still gets in (after the rate limit for
-    // this address has refilled).
-    std::thread::sleep(Duration::from_secs(3));
+    // Whatever it made of them, a real player still gets in once the per-IP rate limit
+    // (8/s -> 125 ms/token) and cookie bucket (32/s) refill. `raw_connect` retries every
+    // 100 ms, so it connects on the first refill instead of waiting a fixed 3 s.
     let key = public::IdentityKey::generate();
     assert!(
         raw_connect(&a, target, &game, &key, "Real", 15).connected,

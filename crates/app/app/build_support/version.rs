@@ -70,13 +70,13 @@ pub fn emit_version_resource(root: &Path, out: &Path) {
             .expect("writing peerparty.ico");
     }
     let manifest = out.join("peerparty.manifest");
-    std::fs::write(&manifest, MANIFEST).expect("writing peerparty.manifest");
+    super::write_if_changed(&manifest, MANIFEST.as_bytes()).expect("writing peerparty.manifest");
     // rc.exe strings: backslashes doubled.
     let rc_path = |p: &Path| p.display().to_string().replace('\\', "\\\\");
-    let (ico, manifest) = (rc_path(&ico), rc_path(&manifest));
+    let (ico_rc, manifest_rc) = (rc_path(&ico), rc_path(&manifest));
     let rc = format!(
-        r#"1 ICON "{ico}"
-1 24 "{manifest}"
+        r#"1 ICON "{ico_rc}"
+1 24 "{manifest_rc}"
 1 VERSIONINFO
 FILEVERSION {nums}
 PRODUCTVERSION {nums}
@@ -105,8 +105,8 @@ END
 "#
     );
     let path = out.join("version.rc");
-    std::fs::write(&path, rc).expect("writing version.rc");
-    compile_resource(&path);
+    super::write_if_changed(&path, rc.as_bytes()).expect("writing version.rc");
+    compile_resource(out, &path, &[&ico, &manifest, &path]);
 }
 
 /// Commits since the package version's `v<version>` tag (0 without git or the tag),
@@ -216,7 +216,24 @@ fn resolve_git_dirs(root: &Path) -> Option<(PathBuf, PathBuf)> {
 /// rc.exe from the Windows SDK, through winresource: a build dependency only where the
 /// build itself runs on Windows (build.rs is built for the building system).
 #[cfg(windows)]
-fn compile_resource(path: &Path) {
+fn compile_resource(out: &Path, path: &Path, inputs: &[&Path]) {
+    let lib = out.join("resource.lib");
+    let up_to_date = std::fs::metadata(&lib)
+        .ok()
+        .filter(|m| m.is_file() && m.len() > 0)
+        .and_then(|m| m.modified().ok())
+        .is_some_and(|out_mtime| {
+            inputs.iter().all(|p| {
+                std::fs::metadata(p)
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|src_mtime| out_mtime >= src_mtime)
+            })
+        });
+    if up_to_date {
+        println!("cargo:rustc-link-search=native={}", out.display());
+        println!("cargo:rustc-link-lib=static=resource");
+        return;
+    }
     winresource::WindowsResource::new()
         .set_resource_file(path.to_str().expect("version.rc path is UTF-8"))
         .compile()
@@ -225,7 +242,7 @@ fn compile_resource(path: &Path) {
 
 /// Built for Windows elsewhere: no resource compiler here, so no icon or version info.
 #[cfg(not(windows))]
-fn compile_resource(_path: &Path) {
+fn compile_resource(_out: &Path, _path: &Path, _inputs: &[&Path]) {
     println!("cargo:warning=peerparty.exe built off Windows has no icon or version resource");
 }
 
