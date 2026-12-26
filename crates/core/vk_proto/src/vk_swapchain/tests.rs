@@ -22,23 +22,15 @@ fn enabled_val_parses_kill_switch_values() {
         Some("yes"),
         Some("auto"),
         Some("falsehood"),
-        Some("noo"),
+        Some("nope"),
     ] {
-        assert!(is_virtual_swapchain_enabled_val(on), "expected true for {on:?}");
+        assert!(
+            is_virtual_swapchain_enabled_val(on),
+            "expected true for {on:?}"
+        );
     }
     for off in [
-        "0",
-        " 0 ",
-        "false",
-        "FALSE",
-        "FaLsE",
-        "off",
-        "OfF",
-        "\toff\n",
-        "no",
-        " no ",
-        "NO",
-        "No",
+        "0", " 0 ", "false", "FALSE", "FaLsE", "off", "OfF", "\toff\n", "no", " no ", "NO", "No",
     ] {
         assert!(
             !is_virtual_swapchain_enabled_val(Some(off)),
