@@ -9,6 +9,8 @@
 //! - Uses a rolling intra-refresh wave (1 tile row per few frames) to keep bandwidth smooth
 //!   while guaranteeing visual self-healing without full-frame keyframe spikes.
 
+use super::jpeg_bits::BitWriter;
+
 /// Tile edge length in pixels (aligned to 16×16 4:2:0 JPEG MCUs).
 pub const TILE_SIZE: usize = 64;
 
@@ -582,46 +584,6 @@ fn encode_vli(val: i32) -> (u8, u16) {
         ((1u32 << cat) - 1 - abs) as u16
     };
     (cat, bits)
-}
-
-struct BitWriter<'a> {
-    out: &'a mut Vec<u8>,
-    acc: u32,
-    bits: u8,
-}
-
-impl<'a> BitWriter<'a> {
-    fn new(out: &'a mut Vec<u8>) -> Self {
-        Self {
-            out,
-            acc: 0,
-            bits: 0,
-        }
-    }
-
-    #[inline]
-    fn put_bits(&mut self, val: u32, count: u8) {
-        if count == 0 {
-            return;
-        }
-        self.acc = (self.acc << count) | (val & ((1u32 << count) - 1));
-        self.bits += count;
-        while self.bits >= 8 {
-            self.bits -= 8;
-            let byte = ((self.acc >> self.bits) & 0xFF) as u8;
-            self.out.push(byte);
-            if byte == 0xFF {
-                self.out.push(0x00);
-            }
-        }
-    }
-
-    fn finish(mut self) {
-        if self.bits > 0 {
-            let pad = 8 - self.bits;
-            self.put_bits((1u32 << pad) - 1, pad);
-        }
-    }
 }
 
 fn write_dqt(out: &mut Vec<u8>, id: u8, qt: &[u8; 64]) {
