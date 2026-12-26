@@ -255,18 +255,26 @@ pub fn download_to_file(
     // SAFETY: `http.req.0` is a live WinHTTP request handle; `content_len`, `cl_len`, `buf`,
     // and `n` are valid stack/heap allocations for the synchronous query and read calls.
     unsafe {
-        let mut content_len = 0u32;
-        let mut cl_len = 4u32;
+        let mut cl_buf = [0u16; 32];
+        let mut cl_bytes = (cl_buf.len() * std::mem::size_of::<u16>()) as u32;
         let total = (WinHttpQueryHeaders(
             http.req.0,
-            WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+            WINHTTP_QUERY_CONTENT_LENGTH,
             std::ptr::null(),
-            (&mut content_len as *mut u32).cast(),
-            &mut cl_len,
+            cl_buf.as_mut_ptr().cast(),
+            &mut cl_bytes,
             std::ptr::null_mut(),
-        ) != 0
-            && content_len > 0)
-            .then_some(u64::from(content_len));
+        ) != 0)
+            .then(|| {
+                let len = (cl_bytes as usize / std::mem::size_of::<u16>()).min(cl_buf.len());
+                String::from_utf16_lossy(&cl_buf[..len])
+                    .trim_matches(char::from(0))
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|&v| v > 0)
+            })
+            .flatten();
         if total.is_some_and(|t| t > max) {
             return Err(HttpError::DownloadTooLarge);
         }

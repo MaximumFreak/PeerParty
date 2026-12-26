@@ -502,7 +502,6 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), ShellError> {
     }
 
     shutdown_shell_window(hwnd, &state, &mut shell, couch, icon_big, icon_small);
-    let _ = PointCheck(POINT { x: 0, y: 0 });
     Ok(())
 }
 
@@ -685,5 +684,3 @@ fn shutdown_shell_window(
         }
     }
 }
-
-struct PointCheck(#[expect(dead_code, reason = "compile-time field layout check")] POINT);

@@ -136,7 +136,6 @@
   let bytesInSec = 0, curRxKbps = 0, droppedInWindow = 0;
   let pillHideTimer = null;
 
-  const isTouchDevice = ('ontouchstart' in window) || navigator.maxTouchPoints > 0;
   const touchPad = document.getElementById('touchPad');
 
   // Detect browser capabilities (probe Level 5.1 for 1440p120 first, fallback to Level 4.2/4.0)
@@ -726,9 +725,5 @@
     if (e.key === 'Enter') document.getElementById('pinConnectBtn').click();
   });
 
-  if (isTouchDevice) {
-    // Keep touch pad off by default so players holding a host-paired controller get a clean full view;
-    // one tap on "Touch Pad" enables it immediately.
-  }
   connect();
 })();

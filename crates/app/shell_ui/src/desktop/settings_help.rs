@@ -416,26 +416,7 @@ impl App {
 
 /// Paints a crisp QR code with a standard 4-module white quiet zone.
 fn paint_qr(ui: &mut egui::Ui, text: &str, target_size: f32) {
-    let Some(qr) = peerparty_sys::qr::QrCode::encode(text.as_bytes()) else {
-        return;
-    };
-    let n = qr.size();
-    let q = 4usize;
-    let total = n + q * 2;
-    let cell = (target_size / total as f32).floor().max(2.0);
-    let side = cell * total as f32;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(rect, egui::CornerRadius::same(4), egui::Color32::WHITE);
-    for y in 0..n {
-        for x in 0..n {
-            if qr.get(x, y) {
-                let min = rect.min + egui::vec2((x + q) as f32 * cell, (y + q) as f32 * cell);
-                let cell_rect = egui::Rect::from_min_size(min, egui::vec2(cell, cell));
-                p.rect_filled(cell_rect, egui::CornerRadius::ZERO, egui::Color32::BLACK);
-            }
-        }
-    }
+    crate::companion_card::paint_qr_code(ui, text, target_size);
 }
 
 /// Everything about the overlay: whether it shows, its notifications, what opens it

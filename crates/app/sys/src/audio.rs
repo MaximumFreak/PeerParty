@@ -262,56 +262,6 @@ impl Drop for AudioMixer {
     }
 }
 
-/// Parses `pactl list sink-inputs` output and returns every sink-input index whose
-/// `application.process.id` matches any PID in `pids` (and, when `only_needing_mute` is
-/// `Some(want)`, skips streams whose `Mute:` state already matches `want`).
-#[cfg(test)]
-fn parse_pactl_sink_inputs_filtered(
-    output: &str,
-    pids: &HashSet<u32>,
-    only_needing_mute: Option<bool>,
-) -> Vec<u32> {
-    let mut out = Vec::new();
-    let mut cur_id: Option<u32> = None;
-    let mut cur_muted: Option<bool> = None;
-    let mut cur_pid_match = false;
-    let flush =
-        |out: &mut Vec<u32>, cur_id: Option<u32>, cur_muted: Option<bool>, matched: bool| {
-            if let Some(id) = cur_id
-                && matched
-                && only_needing_mute.is_none_or(|want| cur_muted != Some(want))
-                && !out.contains(&id)
-            {
-                out.push(id);
-            }
-        };
-    for line in output.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("Sink Input #") {
-            flush(&mut out, cur_id, cur_muted, cur_pid_match);
-            cur_id = rest.trim().parse::<u32>().ok();
-            cur_muted = None;
-            cur_pid_match = false;
-        } else if cur_id.is_some() {
-            if let Some(rest) = trimmed.strip_prefix("Mute:") {
-                cur_muted = Some(rest.trim().eq_ignore_ascii_case("yes"));
-            } else if let Some(rest) = trimmed.strip_prefix("application.process.id =")
-                && let Ok(p) = rest.trim().trim_matches('"').parse::<u32>()
-                && pids.contains(&p)
-            {
-                cur_pid_match = true;
-            }
-        }
-    }
-    flush(&mut out, cur_id, cur_muted, cur_pid_match);
-    out
-}
-
-#[cfg(test)]
-fn parse_pactl_sink_inputs(output: &str, pids: &HashSet<u32>) -> Vec<u32> {
-    parse_pactl_sink_inputs_filtered(output, pids, None)
-}
-
 /// Serializes Windows WASAPI mute passes so a background `refresh()` pass can never
 /// pile up threads or overwrite a subsequent synchronous unmute / `Drop` cleanup.
 #[cfg(any(windows, test))]

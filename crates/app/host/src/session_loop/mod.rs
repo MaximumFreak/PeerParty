@@ -547,9 +547,7 @@ impl SessionHost {
             }
         }
         if actions.toggle_studio {
-            if self.shell.ui.is_visible() {
-                session_shell::open_layout_studio(self);
-            } else if self.shell.studio.active {
+            if self.shell.studio.active && !self.shell.ui.is_visible() {
                 session_shell::close_layout_studio(self);
             } else {
                 session_shell::open_layout_studio(self);

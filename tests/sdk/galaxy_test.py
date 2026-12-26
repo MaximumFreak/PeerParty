@@ -55,7 +55,7 @@ def file_version(path):
     return (ffi[2] >> 16, ffi[2] & 0xFFFF, ffi[3] >> 16)
 
 
-vt_src = open(os.path.join(HERE, "..", "..", "hook", "src", "galaxy", "vt.rs"), encoding="utf-8").read()
+vt_src = open(os.path.join(HERE, "..", "..", "crates", "hooks", "hook_galaxy", "src", "galaxy", "vt.rs"), encoding="utf-8").read()
 classes = re.findall(r'"(I\w+)"', re.search(r"pub const CLASSES: &\[&str\] = &\[(.*?)\];", vt_src).group(1))
 VERSION = file_version(os.environ["PPTEST_GALAXY_DLL"])
 # As the hook picks: the newest SDK in the table that isn't newer than the DLL.

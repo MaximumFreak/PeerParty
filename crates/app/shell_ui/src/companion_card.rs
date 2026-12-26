@@ -326,12 +326,12 @@ fn pill_badge(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
 }
 
 /// Paints a crisp scannable QR code with a standard 4-module white quiet zone.
-fn paint_qr_code(ui: &mut egui::Ui, text: &str, target_size: f32) {
+pub(crate) fn paint_qr_code(ui: &mut egui::Ui, text: &str, target_size: f32) {
     let Some(qr) = peerparty_sys::qr::QrCode::encode(text.as_bytes()) else {
         return;
     };
     let n = qr.size();
-    let q = 3usize;
+    let q = 4usize;
     let total = n + q * 2;
     let cell = (target_size / total as f32).floor().max(2.0);
     let side = cell * total as f32;
