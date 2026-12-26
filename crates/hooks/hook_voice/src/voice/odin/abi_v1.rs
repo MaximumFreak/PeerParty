@@ -1,7 +1,7 @@
 //! ODIN Voice 1.x C ABI stand-in (`odin_startup` / `odin_v1.h`, 44 exports).
 
 use std::collections::VecDeque;
-use std::ffi::{c_char, c_void};
+use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
@@ -17,6 +17,7 @@ use super::state::{
     MAX_MSG_LEN, MAX_RING_SAMPLES, MAX_USER_DATA, convert_interleaved_f32, decode_hello,
     decode_position, encode_hello, i16_to_f32, in_proximity_2d, peer_id_u64, push_ring, wire,
 };
+use super::x64::read_cstr;
 
 // ---- Forwarders for inactive mode ----
 
@@ -600,13 +601,6 @@ fn pump_once(lan: &Lan) {
         voice::send_data_to(lan, &voice_room, &[peer], &msg);
     }
     dispatch_events(pending);
-}
-
-unsafe fn read_cstr(ptr: *const c_char) -> Option<String> {
-    if ptr.is_null() {
-        return None;
-    }
-    crate::sys::read::utf8(ptr as usize, MAX_USER_DATA)
 }
 
 fn error_text(code: OdinReturnCode) -> &'static str {

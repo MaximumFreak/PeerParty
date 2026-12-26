@@ -714,13 +714,13 @@ fn handle_audio_device(st: &mut AgoraState, api: &str, doc: &Json) -> Option<(i3
         "AudioDeviceManager_setPlaybackDeviceVolume" => {
             if let Some(v) = doc.get("volume").as_i64() {
                 // Agora device volume is 0..=255; map to 0..=100% scale.
-                st.playback_volume = ((v.clamp(0, 255) * 100) / 255) as i32;
+                st.playback_device_volume = ((v.clamp(0, 255) * 100) / 255) as i32;
                 st.sync_all_rooms();
             }
             Some((0, ok_json()))
         }
         "AudioDeviceManager_getPlaybackDeviceVolume" => {
-            let v = ((st.playback_volume.clamp(0, 100) * 255) / 100).clamp(0, 255);
+            let v = ((st.playback_device_volume.clamp(0, 100) * 255) / 100).clamp(0, 255);
             let res = Json::obj(vec![
                 ("result", Json::int(0)),
                 ("volume", Json::int(i64::from(v))),
@@ -730,13 +730,13 @@ fn handle_audio_device(st: &mut AgoraState, api: &str, doc: &Json) -> Option<(i3
         }
         "AudioDeviceManager_setRecordingDeviceVolume" => {
             if let Some(v) = doc.get("volume").as_i64() {
-                st.recording_volume = ((v.clamp(0, 255) * 100) / 255) as i32;
+                st.recording_device_volume = ((v.clamp(0, 255) * 100) / 255) as i32;
                 st.sync_all_rooms();
             }
             Some((0, ok_json()))
         }
         "AudioDeviceManager_getRecordingDeviceVolume" => {
-            let v = ((st.recording_volume.clamp(0, 100) * 255) / 100).clamp(0, 255);
+            let v = ((st.recording_device_volume.clamp(0, 100) * 255) / 100).clamp(0, 255);
             let res = Json::obj(vec![
                 ("result", Json::int(0)),
                 ("volume", Json::int(i64::from(v))),

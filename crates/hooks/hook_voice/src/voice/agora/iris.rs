@@ -87,6 +87,21 @@ pub(super) fn write_result_buf(dst: *mut c_char, text: &str) {
     }
 }
 
+pub(super) fn register_engine(st: &mut super::state::AgoraState, handle: usize) {
+    st.active_engines.insert(handle);
+}
+
+pub(super) fn destroy_engine(st: &mut super::state::AgoraState, engine_ptr: usize) -> bool {
+    if !st.active_engines.remove(&engine_ptr) {
+        return false;
+    }
+    if st.active_engines.is_empty() {
+        st.reset();
+        return true;
+    }
+    false
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn CreateIrisApiEngine(engine: *mut c_void) -> *mut c_void {
         if !active() {
@@ -100,7 +115,10 @@ crate::sys::ffi::ffi_fn! {
             }
             return std::ptr::null_mut();
         }
-        next_handle()
+        let handle = next_handle();
+        let mut st = crate::sys::lock(&STATE);
+        register_engine(&mut st, handle as usize);
+        handle
     }
 }
 
@@ -117,9 +135,13 @@ crate::sys::ffi::ffi_fn! {
             }
             return;
         }
-        let mut st = crate::sys::lock(&STATE);
-        st.reset();
-        super::state::stop_pump();
+        let should_stop = {
+            let mut st = crate::sys::lock(&STATE);
+            destroy_engine(&mut st, engine_ptr as usize)
+        };
+        if should_stop {
+            super::state::stop_pump();
+        }
     }
 }
 

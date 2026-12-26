@@ -232,12 +232,14 @@ pub(crate) fn guessed_for(path: &str) -> Vec<Rule> {
         return Vec::new();
     }
     let id = file_id(path);
-    if let Some(r) = crate::saves::lock_sdk(&STATE.guesses, "saves.screen_learn.guesses").get(&id) {
-        return r.clone();
-    }
-    if crate::saves::lock_sdk(&STATE.guesses, "saves.screen_learn.guesses").len() >= MAX_GUESS_FILES
     {
-        return Vec::new();
+        let guesses = crate::saves::lock_sdk(&STATE.guesses, "saves.screen_learn.guesses");
+        if let Some(r) = guesses.get(&id) {
+            return r.clone();
+        }
+        if guesses.len() >= MAX_GUESS_FILES {
+            return Vec::new();
+        }
     }
     let dropped = {
         let g = crate::saves::lock_sdk(learned(), "saves.screen_learn.learned");
