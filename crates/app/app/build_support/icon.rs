@@ -1,6 +1,23 @@
 use std::env;
 use std::path::{Path, PathBuf};
 
+const ICON_INPUTS: &[&str] = &[
+    "crates/core/protocol/src/icon_art.rs",
+    "crates/app/app/build_support/icon.rs",
+];
+
+/// Emits `cargo:rerun-if-changed` for the icon inputs so icon outputs stay fresh even
+/// when `emit_hook_rerun_directives` is skipped (Linux, `PEERPARTY_HOOKS=none`, or
+/// `PEERPARTY_HOOK_DIR` builds).
+pub fn emit_icon_rerun_directives(root: &Path) {
+    for rel in ICON_INPUTS {
+        let input = root.join(rel);
+        if input.is_file() {
+            println!("cargo:rerun-if-changed={}", input.display());
+        }
+    }
+}
+
 /// Returns `true` when `output` already exists as a non-empty file and its mtime is
 /// strictly newer than `icon_art.rs` and `icon.rs`. Falls back to `false` (regenerate)
 /// on any metadata or missing-file error.
@@ -14,12 +31,8 @@ pub fn is_up_to_date(root: &Path, output: &Path) -> bool {
     let Ok(out_mtime) = out_meta.modified() else {
         return false;
     };
-    let inputs = [
-        root.join("crates/core/protocol/src/icon_art.rs"),
-        root.join("crates/app/app/build_support/icon.rs"),
-    ];
-    inputs.iter().all(|input| {
-        std::fs::metadata(input)
+    ICON_INPUTS.iter().all(|rel| {
+        std::fs::metadata(root.join(rel))
             .and_then(|m| m.modified())
             .is_ok_and(|src_mtime| out_mtime > src_mtime)
     })
