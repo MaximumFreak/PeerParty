@@ -473,24 +473,48 @@ impl Parser<'_> {
             }
             b'"' => {
                 self.i += 1;
-                let mut out = String::new();
+                let mut start = self.i;
+                let mut out: Option<String> = None;
                 loop {
-                    let c = *self.s.get(self.i)?;
-                    self.i += 1;
-                    match c {
-                        b'"' => return Some(Json::Str(out)),
+                    // Scan contiguous unescaped bytes up to `"`, `\`, or a control byte (< 0x20).
+                    // Because all three are ASCII (< 0x80), they cannot appear inside a multi-byte
+                    // UTF-8 sequence, so each run can be validated and copied in one pass.
+                    while self.i < self.s.len() {
+                        let b = self.s[self.i];
+                        if b == b'"' || b == b'\\' || b < 0x20 {
+                            break;
+                        }
+                        self.i += 1;
+                    }
+                    let b = *self.s.get(self.i)?;
+                    let run = std::str::from_utf8(&self.s[start..self.i]).ok()?;
+                    match b {
+                        b'"' => {
+                            self.i += 1;
+                            let s = match out {
+                                Some(mut buf) => {
+                                    buf.push_str(run);
+                                    buf
+                                }
+                                None => run.to_owned(),
+                            };
+                            return Some(Json::Str(s));
+                        }
                         b'\\' => {
+                            let buf = out.get_or_insert_with(String::new);
+                            buf.push_str(run);
+                            self.i += 1;
                             let e = *self.s.get(self.i)?;
                             self.i += 1;
                             match e {
-                                b'"' => out.push('"'),
-                                b'\\' => out.push('\\'),
-                                b'/' => out.push('/'),
-                                b'n' => out.push('\n'),
-                                b'r' => out.push('\r'),
-                                b't' => out.push('\t'),
-                                b'b' => out.push('\u{8}'),
-                                b'f' => out.push('\u{c}'),
+                                b'"' => buf.push('"'),
+                                b'\\' => buf.push('\\'),
+                                b'/' => buf.push('/'),
+                                b'n' => buf.push('\n'),
+                                b'r' => buf.push('\r'),
+                                b't' => buf.push('\t'),
+                                b'b' => buf.push('\u{8}'),
+                                b'f' => buf.push('\u{c}'),
                                 b'u' => {
                                     let mut code = self.hex4()?;
                                     if (0xd800..0xdc00).contains(&code) && self.eat("\\u") {
@@ -504,21 +528,13 @@ impl Parser<'_> {
                                             _ => 0xfffd,
                                         };
                                     }
-                                    out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
+                                    buf.push(char::from_u32(code).unwrap_or('\u{fffd}'));
                                 }
                                 _ => return None,
                             }
+                            start = self.i;
                         }
-                        _ => {
-                            // Copy a whole UTF-8 sequence at once.
-                            let start = self.i - 1;
-                            let mut end = self.i;
-                            while end < self.s.len() && (self.s[end] & 0xc0) == 0x80 {
-                                end += 1;
-                            }
-                            out.push_str(std::str::from_utf8(&self.s[start..end]).ok()?);
-                            self.i = end;
-                        }
+                        _ => return None,
                     }
                 }
             }
@@ -723,5 +739,75 @@ mod tests {
             Json::parse(&text(&["d83d"], "x")),
             Some(Json::str(format!("{lone}x")))
         );
+    }
+
+    #[test]
+    fn parses_large_payloads_and_mixed_escapes() {
+        for size in [16 * 1024, 256 * 1024] {
+            let chunk = r#"abc_é_中_😀_\"\\_\n_end|"#;
+            let body = chunk.repeat((size / chunk.len()) + 1);
+            let long_unescaped = "z".repeat(size);
+            let text = format!(r#"{{"k":"v","u":"{long_unescaped}","m":"{body}","tail":42}}"#);
+            let parsed = Json::parse(&text).expect("large payload parses");
+            assert_eq!(parsed.get_str("k"), Some("v"));
+            assert_eq!(parsed.get_str("u").map(str::len), Some(size));
+            assert_eq!(parsed.get_u64("tail"), Some(42));
+            assert!(parsed.get_str("m").is_some_and(|s| s.contains("😀")));
+        }
+    }
+
+    #[test]
+    fn parses_multibyte_utf8_unescaped_and_interleaved_with_escapes() {
+        let two = "éñ";
+        let three = "中文日本語";
+        let four = "😀🎮🚀";
+        let plain = format!(r#""{two}-{three}-{four}""#);
+        assert_eq!(
+            Json::parse(&plain),
+            Some(Json::str(format!("{two}-{three}-{four}")))
+        );
+
+        let mixed = format!("\"{two}\\\"{three}\\\\{four}\\n{four}\\uD83D\\uDE00{two}\"");
+        let expected = format!("{two}\"{three}\\{four}\n{four}😀{two}");
+        assert_eq!(Json::parse(&mixed), Some(Json::str(expected)));
+    }
+
+    #[test]
+    fn rejects_malformed_strings_control_chars_and_invalid_utf8() {
+        // Unescaped ASCII control characters (< 0x20) are invalid per RFC 8259.
+        for ctrl in 0x00u8..0x20 {
+            let raw = format!("\"a{}b\"", char::from(ctrl));
+            assert_eq!(Json::parse(&raw), None, "ctrl 0x{ctrl:02x}");
+        }
+
+        // Unterminated strings and truncated escapes.
+        for bad in [
+            "\"",
+            "\"unterminated",
+            "\"abc\\",
+            "\"abc\\u",
+            "\"abc\\u12",
+            "\"abc\\u123",
+            "\"abc\\ud83d\\u",
+            "\"abc\\ud83d\\u12",
+            "\"abc\\ud83d\\u123",
+        ] {
+            assert_eq!(Json::parse(bad), None, "bad={bad}");
+        }
+
+        // Invalid UTF-8 bytes mid-run via Parser directly.
+        for raw in [
+            &b"\"ok\xffend\""[..],
+            &b"\"ok\xc3\""[..],
+            &b"\"ok\xe4\xb8\""[..],
+            &b"\"ok\xf0\x9f\x98\\nend\""[..],
+        ] {
+            let mut p = Parser {
+                s: raw,
+                i: 0,
+                depth: 0,
+            };
+            assert_eq!(p.value(), None, "invalid utf8={raw:?}");
+        }
     }
 }
