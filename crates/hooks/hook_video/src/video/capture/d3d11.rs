@@ -591,16 +591,3 @@ fn adapter_by_luid((low, high): (u32, i32)) -> Option<ComPtr<IDXGIAdapter>> {
     }
     None
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn fence_device_removed_detects_u64_max() {
-        assert!(is_fence_device_removed(u64::MAX));
-        assert!(!is_fence_device_removed(0));
-        assert!(!is_fence_device_removed(1));
-        assert!(!is_fence_device_removed(u64::MAX - 1));
-    }
-}

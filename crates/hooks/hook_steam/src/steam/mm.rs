@@ -274,13 +274,6 @@ impl MmState {
             latest: Mutex::new("steam.mm.latest", None),
         }
     }
-
-    #[cfg(test)]
-    #[expect(dead_code, reason = "test-only reset helper")]
-    fn reset(&self) {
-        *crate::steam::lock_sdk(&self.inner, "steam.mm.s") = State::default();
-        *crate::steam::lock_sdk(&self.latest, "steam.mm.latest") = None;
-    }
 }
 
 static STATE: MmState = MmState::new();

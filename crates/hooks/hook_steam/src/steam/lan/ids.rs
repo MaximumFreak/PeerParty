@@ -517,7 +517,6 @@ pub(super) fn plausible_steam_id(id: u64) -> bool {
     (1..=4).contains(&(id >> 56)) && (id >> 52) & 0xF == 1 && id as u32 != 0
 }
 
-/// Whether we're a second copy on this PC (with a LAN SteamID and name).
 /// LAN friends in a stable order.
 pub(super) fn lan_friends() -> Vec<(PeerId, String)> {
     let mut v: Vec<(PeerId, String)> = net::lan()

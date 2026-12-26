@@ -88,15 +88,16 @@ fn request_lifecycle_filename_bounds_and_cancel() {
 #[test]
 fn safe_name_and_null_option_guards_and_delete_cache() {
     let _guard = super::super::test_lock();
+    use crate::util::local_store::file_name;
     use std::sync::atomic::AtomicI32;
 
-    assert!(safe_name("save_01.dat").is_some());
-    assert!(safe_name("").is_none());
-    assert!(safe_name(".").is_none());
-    assert!(safe_name("..").is_none());
-    assert_eq!(safe_name("../escape").as_deref(), Some(".._escape"));
-    assert_eq!(safe_name("sub/file").as_deref(), Some("sub_file"));
-    assert_eq!(safe_name("sub\\file").as_deref(), Some("sub_file"));
+    assert!(file_name("save_01.dat").is_some());
+    assert!(file_name("").is_none());
+    assert!(file_name(".").is_none());
+    assert!(file_name("..").is_none());
+    assert_eq!(file_name("../escape").as_deref(), Some(".._escape"));
+    assert_eq!(file_name("sub/file").as_deref(), Some("sub_file"));
+    assert_eq!(file_name("sub\\file").as_deref(), Some("sub_file"));
 
     let mut out = 0usize;
     assert_eq!(

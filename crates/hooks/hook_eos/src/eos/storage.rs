@@ -91,25 +91,16 @@ fn dir(store: Store) -> Option<PathBuf> {
     } else {
         product
     };
-    let root = crate::util::local_store::sdk_dir("eos-storage")?.join(local_store_name(&product)?);
+    let root = crate::util::local_store::sdk_dir("eos-storage")?
+        .join(crate::util::local_store::file_name(&product)?);
     Some(match store {
         Store::Title => root.join("title"),
         Store::Player => root.join("player").join(lan()?.me().hex()),
     })
 }
 
-/// A file name the game gave, kept to one ordinary file (`local_store::file_name`).
-fn safe_name(name: &str) -> Option<String> {
-    crate::util::local_store::file_name(name)
-}
-
-/// The product id as one folder's name (it's the game's to say).
-fn local_store_name(product: &str) -> Option<String> {
-    crate::util::local_store::file_name(product)
-}
-
 fn path(store: Store, name: &str) -> Option<PathBuf> {
-    Some(dir(store)?.join(safe_name(name)?))
+    Some(dir(store)?.join(crate::util::local_store::file_name(name)?))
 }
 
 /// The store's files, sorted by name.

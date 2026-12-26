@@ -50,7 +50,7 @@ vmethod! {
 // ---- IUser ----
 
 pub(super) fn user() -> Vec<(&'static str, usize)> {
-    let mut v = vec![
+    let v = vec![
         ("SignedIn", signed_in as *const () as usize),
         ("GetGalaxyID", get_galaxy_id as *const () as usize),
         ("IsLoggedOn", signed_in as *const () as usize),
@@ -109,7 +109,6 @@ pub(super) fn user() -> Vec<(&'static str, usize)> {
             get_user_data_by_index_5 as *const () as usize,
         ),
     ];
-    v.dedup();
     v
 }
 

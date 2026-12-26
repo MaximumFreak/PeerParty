@@ -126,16 +126,6 @@ impl P2pState {
             ext_inbox: std::sync::LazyLock::new(init_ext_inbox),
         }
     }
-
-    #[cfg(test)]
-    #[expect(dead_code, reason = "test-only reset helper")]
-    fn reset(&self) {
-        crate::steam::lock_sdk(&self.contacted, "steam.p2p.contacted").clear();
-        crate::steam::lock_sdk(&self.used, "steam.p2p.used").clear();
-        crate::steam::lock_sdk(&self.game_conns, "steam.p2p.game_conns").clear();
-        crate::steam::lock_sdk(&self.last_failure, "steam.p2p.last_failure").clear();
-        *crate::steam::lock_sdk(&self.ext_inbox, "steam.p2p.ext_inbox") = ExtInbox::default();
-    }
 }
 
 static STATE: P2pState = P2pState::new();

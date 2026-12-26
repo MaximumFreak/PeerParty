@@ -261,7 +261,6 @@ fn networking() -> Vec<(&'static str, usize)> {
     crate::steam::p2p::networking()
 }
 
-// A fake ISteamInput006's GetDigitalActionData (C++: the struct through a pointer
 #[test]
 fn the_older_flat_api_is_the_one_without_versioned_accessors() {
     let class = |names: &[&str]| returns_class_flat(names.iter().copied());

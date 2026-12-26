@@ -286,8 +286,20 @@ pub(in crate::steam) fn find_ip_listener(
                 .iter()
                 .find(|(k, _)| k == KEY_IP_PORTS)
                 .map(|(_, v)| v.as_str())?;
-            let exact = ports.split(',').any(|x| x == port.to_string());
-            (exact || lists_port(ports, port)).then(|| Listener {
+            let mut exact = false;
+            let mut wildcard = false;
+            for entry in ports.split(',') {
+                if let Ok(p) = entry.parse::<u16>() {
+                    if p == port {
+                        exact = true;
+                        break;
+                    }
+                    if p == 0 {
+                        wildcard = true;
+                    }
+                }
+            }
+            (exact || wildcard).then(|| Listener {
                 peer: p,
                 exact,
                 at_ip: ip.is_some_and(|ip| lan.peer_has_ip(p, std::net::IpAddr::V4(ip))),

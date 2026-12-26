@@ -267,7 +267,6 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_bget(pipe: i32, msg: *mut CallbackMsg, call: *mut i32) -> bool {
-        let _ = (pipe, call);
         let Some(hook) = DETOURS.bget.get() else {
             return false;
         };
