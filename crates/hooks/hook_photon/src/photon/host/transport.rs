@@ -510,7 +510,12 @@ mod tests {
         oversized.extend_from_slice(&((enet::MAX_MESSAGE + 8) as u32).to_be_bytes());
         oversized.extend_from_slice(&[0, 1]);
         let (tx, rx) = mpsc::channel();
-        read_tcp_from(2, test_addr(), io::BufReader::new(oversized.as_slice()), &tx);
+        read_tcp_from(
+            2,
+            test_addr(),
+            io::BufReader::new(oversized.as_slice()),
+            &tx,
+        );
         drop(tx);
         let events: Vec<Input> = rx.into_iter().collect();
         assert_eq!(events.len(), 1);
