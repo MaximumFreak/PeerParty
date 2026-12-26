@@ -32,39 +32,104 @@ cargo-fuzz = true
 [patch.crates-io]
 retour = { path = "../vendor/retour" }
 
+[features]
+# Default enables all targets so local `cargo fuzz` and `cargo clippy --all-targets`
+# work unchanged, while CI can pass `--no-default-features --features <target>` to
+# compile only the affected crate closure instead of all 27 workspace crates.
+default = ["all"]
+all = [
+    "accelbyte_proto",
+    "beamable_proto",
+    "bethesda_proto",
+    "blaze_tdf",
+    "braincloud_proto",
+    "coherence_proto",
+    "colyseus_proto",
+    "core_wire",
+    "demonware_proto",
+    "gamespy_proto",
+    "hook_rt_http",
+    "hook_rt_pe",
+    "hook_rt_ws",
+    "hydra_proto",
+    "lootlocker_proto",
+    "nakama_proto",
+    "normcore_proto",
+    "photon_proto",
+    "pragma_proto",
+    "pros_proto",
+    "protocol_wire",
+    "rallyhere_proto",
+    "scan_parsers",
+    "shift_xmpp",
+    "ubisoft_proto",
+    "ugs_wire",
+    "vk_dmabuf",
+    "xboxlive_proto",
+]
+accelbyte_proto = ["dep:peerparty_hook_accelbyte"]
+beamable_proto = ["dep:peerparty_hook_beamable"]
+bethesda_proto = ["dep:peerparty_hook_bethesda"]
+blaze_tdf = ["dep:peerparty_hook_blaze"]
+braincloud_proto = ["dep:peerparty_hook_braincloud"]
+coherence_proto = ["dep:peerparty_hook_coherence"]
+colyseus_proto = ["dep:peerparty_hook_colyseus"]
+core_wire = ["dep:peerparty_core"]
+demonware_proto = ["dep:peerparty_hook_demonware"]
+gamespy_proto = ["dep:peerparty_hook_gamespy"]
+hook_rt_http = ["dep:peerparty_hook_rt"]
+hook_rt_pe = ["dep:peerparty_hook_rt"]
+hook_rt_ws = ["dep:peerparty_hook_rt"]
+hydra_proto = ["dep:peerparty_hook_hydra"]
+lootlocker_proto = ["dep:peerparty_hook_lootlocker"]
+nakama_proto = ["dep:peerparty_hook_nakama"]
+normcore_proto = ["dep:peerparty_hook_normcore"]
+photon_proto = ["dep:peerparty_hook_photon"]
+pragma_proto = ["dep:peerparty_hook_pragma"]
+pros_proto = ["dep:peerparty_hook_pros"]
+protocol_wire = ["dep:peerparty_protocol"]
+rallyhere_proto = ["dep:peerparty_hook_rallyhere"]
+scan_parsers = ["dep:peerparty_scan", "dep:peerparty_sys"]
+shift_xmpp = ["dep:peerparty_hook_shift"]
+ubisoft_proto = ["dep:peerparty_hook_ubisoft"]
+ugs_wire = ["dep:peerparty_hook_ugs"]
+vk_dmabuf = ["dep:peerparty_vk_proto"]
+xboxlive_proto = ["dep:peerparty_hook_xboxlive"]
+
 [dependencies]
 libfuzzer-sys = "0.4"
-peerparty_core = { path = "../crates/core/core", features = ["test-util"] }
-peerparty_protocol = { path = "../crates/core/protocol" }
-peerparty_vk_proto = { path = "../crates/core/vk_proto" }
-peerparty_hook_rt = { path = "../crates/hooks/hook_rt" }
-peerparty_hook_accelbyte = { path = "../crates/hooks/hook_accelbyte" }
-peerparty_hook_beamable = { path = "../crates/hooks/hook_beamable" }
-peerparty_hook_bethesda = { path = "../crates/hooks/hook_bethesda" }
-peerparty_hook_blaze = { path = "../crates/hooks/hook_blaze" }
-peerparty_hook_colyseus = { path = "../crates/hooks/hook_colyseus" }
-peerparty_hook_demonware = { path = "../crates/hooks/hook_demonware" }
-peerparty_hook_gamespy = { path = "../crates/hooks/hook_gamespy" }
-peerparty_hook_hydra = { path = "../crates/hooks/hook_hydra" }
-peerparty_hook_lootlocker = { path = "../crates/hooks/hook_lootlocker" }
-peerparty_hook_normcore = { path = "../crates/hooks/hook_normcore" }
-peerparty_hook_photon = { path = "../crates/hooks/hook_photon", features = ["test-util"] }
-peerparty_hook_pragma = { path = "../crates/hooks/hook_pragma" }
-peerparty_hook_ubisoft = { path = "../crates/hooks/hook_ubisoft" }
-peerparty_hook_ugs = { path = "../crates/hooks/hook_ugs" }
-peerparty_hook_pros = { path = "../crates/hooks/hook_pros" }
-peerparty_hook_shift = { path = "../crates/hooks/hook_shift" }
-peerparty_hook_nakama = { path = "../crates/hooks/hook_nakama" }
-peerparty_hook_rallyhere = { path = "../crates/hooks/hook_rallyhere" }
-peerparty_hook_braincloud = { path = "../crates/hooks/hook_braincloud" }
-peerparty_hook_coherence = { path = "../crates/hooks/hook_coherence" }
-peerparty_hook_xboxlive = { path = "../crates/hooks/hook_xboxlive" }
-peerparty_scan = { path = "../crates/app/scan" }
-peerparty_sys = { path = "../crates/app/sys" }
+peerparty_core = { path = "../crates/core/core", features = ["test-util"], optional = true }
+peerparty_protocol = { path = "../crates/core/protocol", optional = true }
+peerparty_vk_proto = { path = "../crates/core/vk_proto", optional = true }
+peerparty_hook_rt = { path = "../crates/hooks/hook_rt", optional = true }
+peerparty_hook_accelbyte = { path = "../crates/hooks/hook_accelbyte", optional = true }
+peerparty_hook_beamable = { path = "../crates/hooks/hook_beamable", optional = true }
+peerparty_hook_bethesda = { path = "../crates/hooks/hook_bethesda", optional = true }
+peerparty_hook_blaze = { path = "../crates/hooks/hook_blaze", optional = true }
+peerparty_hook_colyseus = { path = "../crates/hooks/hook_colyseus", optional = true }
+peerparty_hook_demonware = { path = "../crates/hooks/hook_demonware", optional = true }
+peerparty_hook_gamespy = { path = "../crates/hooks/hook_gamespy", optional = true }
+peerparty_hook_hydra = { path = "../crates/hooks/hook_hydra", optional = true }
+peerparty_hook_lootlocker = { path = "../crates/hooks/hook_lootlocker", optional = true }
+peerparty_hook_normcore = { path = "../crates/hooks/hook_normcore", optional = true }
+peerparty_hook_photon = { path = "../crates/hooks/hook_photon", features = ["test-util"], optional = true }
+peerparty_hook_pragma = { path = "../crates/hooks/hook_pragma", optional = true }
+peerparty_hook_ubisoft = { path = "../crates/hooks/hook_ubisoft", optional = true }
+peerparty_hook_ugs = { path = "../crates/hooks/hook_ugs", optional = true }
+peerparty_hook_pros = { path = "../crates/hooks/hook_pros", optional = true }
+peerparty_hook_shift = { path = "../crates/hooks/hook_shift", optional = true }
+peerparty_hook_nakama = { path = "../crates/hooks/hook_nakama", optional = true }
+peerparty_hook_rallyhere = { path = "../crates/hooks/hook_rallyhere", optional = true }
+peerparty_hook_braincloud = { path = "../crates/hooks/hook_braincloud", optional = true }
+peerparty_hook_coherence = { path = "../crates/hooks/hook_coherence", optional = true }
+peerparty_hook_xboxlive = { path = "../crates/hooks/hook_xboxlive", optional = true }
+peerparty_scan = { path = "../crates/app/scan", optional = true }
+peerparty_sys = { path = "../crates/app/sys", optional = true }
 
 [[bin]]
 name = "core_wire"
 path = "fuzz_targets/core_wire.rs"
+required-features = ["core_wire"]
 test = false
 doc = false
 bench = false
@@ -72,6 +137,7 @@ bench = false
 [[bin]]
 name = "photon_proto"
 path = "fuzz_targets/photon_proto.rs"
+required-features = ["photon_proto"]
 test = false
 doc = false
 bench = false
@@ -79,6 +145,7 @@ bench = false
 [[bin]]
 name = "blaze_tdf"
 path = "fuzz_targets/blaze_tdf.rs"
+required-features = ["blaze_tdf"]
 test = false
 doc = false
 bench = false
@@ -86,6 +153,7 @@ bench = false
 [[bin]]
 name = "vk_dmabuf"
 path = "fuzz_targets/vk_dmabuf.rs"
+required-features = ["vk_dmabuf"]
 test = false
 doc = false
 bench = false
@@ -93,6 +161,7 @@ bench = false
 [[bin]]
 name = "protocol_wire"
 path = "fuzz_targets/protocol_wire.rs"
+required-features = ["protocol_wire"]
 test = false
 doc = false
 bench = false
@@ -100,6 +169,7 @@ bench = false
 [[bin]]
 name = "hook_rt_ws"
 path = "fuzz_targets/hook_rt_ws.rs"
+required-features = ["hook_rt_ws"]
 test = false
 doc = false
 bench = false
@@ -107,6 +177,7 @@ bench = false
 [[bin]]
 name = "hook_rt_pe"
 path = "fuzz_targets/hook_rt_pe.rs"
+required-features = ["hook_rt_pe"]
 test = false
 doc = false
 bench = false
@@ -114,6 +185,7 @@ bench = false
 [[bin]]
 name = "hook_rt_http"
 path = "fuzz_targets/hook_rt_http.rs"
+required-features = ["hook_rt_http"]
 test = false
 doc = false
 bench = false
@@ -121,6 +193,7 @@ bench = false
 [[bin]]
 name = "colyseus_proto"
 path = "fuzz_targets/colyseus_proto.rs"
+required-features = ["colyseus_proto"]
 test = false
 doc = false
 bench = false
@@ -128,6 +201,7 @@ bench = false
 [[bin]]
 name = "gamespy_proto"
 path = "fuzz_targets/gamespy_proto.rs"
+required-features = ["gamespy_proto"]
 test = false
 doc = false
 bench = false
@@ -135,6 +209,7 @@ bench = false
 [[bin]]
 name = "ubisoft_proto"
 path = "fuzz_targets/ubisoft_proto.rs"
+required-features = ["ubisoft_proto"]
 test = false
 doc = false
 bench = false
@@ -142,6 +217,7 @@ bench = false
 [[bin]]
 name = "ugs_wire"
 path = "fuzz_targets/ugs_wire.rs"
+required-features = ["ugs_wire"]
 test = false
 doc = false
 bench = false
@@ -149,6 +225,7 @@ bench = false
 [[bin]]
 name = "pros_proto"
 path = "fuzz_targets/pros_proto.rs"
+required-features = ["pros_proto"]
 test = false
 doc = false
 bench = false
@@ -156,6 +233,7 @@ bench = false
 [[bin]]
 name = "shift_xmpp"
 path = "fuzz_targets/shift_xmpp.rs"
+required-features = ["shift_xmpp"]
 test = false
 doc = false
 bench = false
@@ -163,6 +241,7 @@ bench = false
 [[bin]]
 name = "scan_parsers"
 path = "fuzz_targets/scan_parsers.rs"
+required-features = ["scan_parsers"]
 test = false
 doc = false
 bench = false
@@ -170,6 +249,7 @@ bench = false
 [[bin]]
 name = "nakama_proto"
 path = "fuzz_targets/nakama_proto.rs"
+required-features = ["nakama_proto"]
 test = false
 doc = false
 bench = false
@@ -177,6 +257,7 @@ bench = false
 [[bin]]
 name = "rallyhere_proto"
 path = "fuzz_targets/rallyhere_proto.rs"
+required-features = ["rallyhere_proto"]
 test = false
 doc = false
 bench = false
@@ -184,6 +265,7 @@ bench = false
 [[bin]]
 name = "braincloud_proto"
 path = "fuzz_targets/braincloud_proto.rs"
+required-features = ["braincloud_proto"]
 test = false
 doc = false
 bench = false
@@ -191,6 +273,7 @@ bench = false
 [[bin]]
 name = "coherence_proto"
 path = "fuzz_targets/coherence_proto.rs"
+required-features = ["coherence_proto"]
 test = false
 doc = false
 bench = false
@@ -198,6 +281,7 @@ bench = false
 [[bin]]
 name = "accelbyte_proto"
 path = "fuzz_targets/accelbyte_proto.rs"
+required-features = ["accelbyte_proto"]
 test = false
 doc = false
 bench = false
@@ -205,6 +289,7 @@ bench = false
 [[bin]]
 name = "beamable_proto"
 path = "fuzz_targets/beamable_proto.rs"
+required-features = ["beamable_proto"]
 test = false
 doc = false
 bench = false
@@ -212,6 +297,7 @@ bench = false
 [[bin]]
 name = "bethesda_proto"
 path = "fuzz_targets/bethesda_proto.rs"
+required-features = ["bethesda_proto"]
 test = false
 doc = false
 bench = false
@@ -219,6 +305,7 @@ bench = false
 [[bin]]
 name = "demonware_proto"
 path = "fuzz_targets/demonware_proto.rs"
+required-features = ["demonware_proto"]
 test = false
 doc = false
 bench = false
@@ -226,6 +313,7 @@ bench = false
 [[bin]]
 name = "hydra_proto"
 path = "fuzz_targets/hydra_proto.rs"
+required-features = ["hydra_proto"]
 test = false
 doc = false
 bench = false
@@ -233,6 +321,7 @@ bench = false
 [[bin]]
 name = "lootlocker_proto"
 path = "fuzz_targets/lootlocker_proto.rs"
+required-features = ["lootlocker_proto"]
 test = false
 doc = false
 bench = false
@@ -240,6 +329,7 @@ bench = false
 [[bin]]
 name = "normcore_proto"
 path = "fuzz_targets/normcore_proto.rs"
+required-features = ["normcore_proto"]
 test = false
 doc = false
 bench = false
@@ -247,6 +337,7 @@ bench = false
 [[bin]]
 name = "pragma_proto"
 path = "fuzz_targets/pragma_proto.rs"
+required-features = ["pragma_proto"]
 test = false
 doc = false
 bench = false
@@ -254,6 +345,7 @@ bench = false
 [[bin]]
 name = "xboxlive_proto"
 path = "fuzz_targets/xboxlive_proto.rs"
+required-features = ["xboxlive_proto"]
 test = false
 doc = false
 bench = false

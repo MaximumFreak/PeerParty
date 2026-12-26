@@ -98,6 +98,27 @@ class FuzzPlanTests(unittest.TestCase):
             self.assertEqual(plan["targets"], all_targets)
             self.assertEqual(plan["shards"], [0, 1, 2, 3])
 
+    def test_fuzz_cargo_toml_features_match_targets(self) -> None:
+        import re
+        import tomllib
+
+        manifest = tomllib.loads(
+            (self.graph.root / "fuzz" / "Cargo.toml").read_text(encoding="utf-8")
+        )
+        features = manifest.get("features", {})
+        all_feat = set(features.get("all", []))
+        bins = manifest.get("bin", [])
+        self.assertGreaterEqual(len(bins), 20)
+        pat = re.compile(r"\b(peerparty_[a-z0-9_]+)\b")
+        for b in bins:
+            name = b["name"]
+            self.assertEqual(b.get("required-features"), [name], name)
+            self.assertIn(name, features, name)
+            self.assertIn(name, all_feat, name)
+            src = (self.graph.root / "fuzz" / b["path"]).read_text(encoding="utf-8")
+            expected_deps = {f"dep:{pkg}" for pkg in pat.findall(src)}
+            self.assertEqual(set(features[name]), expected_deps, name)
+
 
 if __name__ == "__main__":
     unittest.main()

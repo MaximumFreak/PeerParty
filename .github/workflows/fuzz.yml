@@ -113,6 +113,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      run_all: ${{ steps.plan.outputs.run_all }}
       run_fuzz: ${{ steps.plan.outputs.run_fuzz }}
       targets: ${{ steps.plan.outputs.targets }}
       shard_count: ${{ steps.plan.outputs.shard_count }}
@@ -136,32 +137,43 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Restore nightly toolchain with clippy
+      - name: Restore pinned nightly toolchain (shared)
         id: nightly_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-fuzz-clippy-${{ runner.os }}-nightly-2026-12-01
-      - name: Install nightly toolchain with clippy
+          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
+      - name: Install pinned nightly toolchain with shared components
         if: steps.nightly_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-rustup-nightly
         with:
           toolchain: nightly-2026-12-01
-          component: clippy
-      - name: Save nightly toolchain with clippy
+          component: clippy,miri,rust-src
+          check-component: clippy
+      - name: Save pinned nightly toolchain (shared)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.nightly_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-fuzz-clippy-${{ runner.os }}-nightly-2026-12-01
+          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz -> target
           shared-key: fuzz-clippy-v1
           save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
       - name: Run cargo clippy on fuzz targets
-        run: cargo +nightly-2026-12-01 clippy --manifest-path fuzz/Cargo.toml --locked --all-targets -- -D warnings
+        env:
+          RUN_ALL: ${{ needs.plan.outputs.run_all }}
+          TARGETS: ${{ needs.plan.outputs.targets }}
+        run: |
+          set -euo pipefail
+          if [ "$RUN_ALL" = "true" ]; then
+            cargo +nightly-2026-12-01 clippy --manifest-path fuzz/Cargo.toml --locked --all-targets -- -D warnings
+          else
+            FEATURES="$(echo "$TARGETS" | tr ' ' ',')"
+            cargo +nightly-2026-12-01 clippy --manifest-path fuzz/Cargo.toml --locked --no-default-features --features "$FEATURES" --bins -- -D warnings
+          fi
 
   fuzz:
     name: Fuzz (shard ${{ matrix.shard }}/${{ needs.plan.outputs.shard_count }})
@@ -195,24 +207,26 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"targets={' '.join(selected)}\n")
           EOF
-      - name: Restore nightly toolchain
+      - name: Restore pinned nightly toolchain (shared)
         id: nightly_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-fuzz-${{ runner.os }}-nightly-2026-12-01
-      - name: Install nightly toolchain
+          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
+      - name: Install pinned nightly toolchain with shared components
         if: steps.nightly_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-rustup-nightly
         with:
           toolchain: nightly-2026-12-01
-      - name: Save nightly toolchain
+          component: clippy,miri,rust-src
+          check-component: clippy
+      - name: Save pinned nightly toolchain (shared)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && matrix.shard == 0 && steps.nightly_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-fuzz-${{ runner.os }}-nightly-2026-12-01
+          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz -> target
@@ -254,7 +268,7 @@ jobs:
             if [ -d "fuzz/seed_corpus/${target}" ]; then
               echo "::group::Seed replay ${target}"
               cp -n "fuzz/seed_corpus/${target}"/* "fuzz/corpus/${target}/" 2>/dev/null || true
-              if ! cargo +nightly-2026-12-01 fuzz run "${target}" "fuzz/seed_corpus/${target}" --target x86_64-unknown-linux-gnu -- -runs=0; then
+              if ! cargo +nightly-2026-12-01 fuzz run --no-default-features --features "${target}" --target x86_64-unknown-linux-gnu "${target}" "fuzz/seed_corpus/${target}" -- -runs=0; then
                 failed+=("${target}")
               fi
               echo "::endgroup::"
@@ -274,7 +288,7 @@ jobs:
           for target in ${SHARD_TARGETS}; do
             mkdir -p "fuzz/corpus/${target}"
             echo "::group::Fuzz ${target} (${SECS}s)"
-            if ! cargo +nightly-2026-12-01 fuzz run "${target}" --target x86_64-unknown-linux-gnu -- -max_total_time="${SECS}"; then
+            if ! cargo +nightly-2026-12-01 fuzz run --no-default-features --features "${target}" --target x86_64-unknown-linux-gnu "${target}" -- -max_total_time="${SECS}"; then
               failed+=("${target}")
             fi
             echo "::endgroup::"
