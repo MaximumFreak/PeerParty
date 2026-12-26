@@ -188,7 +188,7 @@ pub fn start_pump() {
                 if let Some(lan) = net::lan_if_started() {
                     on_events(lan, &events);
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                net::wait_events(net::Front::RallyHere, Duration::from_millis(50));
             }
         });
     });

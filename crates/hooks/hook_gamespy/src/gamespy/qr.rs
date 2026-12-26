@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_core::sync::{Condvar, traced::Mutex};
 use peerparty_core::{Attr, Event, Lan, Lobby, Member, Permission, Query, Value};
 
 use crate::net::Front;
@@ -86,12 +86,14 @@ impl RegistryInner {
 /// Shared GameSpy server registry (local QR2/QR1 + PeerParty LAN discovery).
 pub struct ServerRegistry {
     inner: Mutex<RegistryInner>,
+    search_cv: Condvar,
 }
 
 impl ServerRegistry {
     fn new() -> Self {
         Self {
             inner: Mutex::new("gamespy.qr.registry", RegistryInner::new()),
+            search_cv: Condvar::new(),
         }
     }
 
@@ -516,14 +518,20 @@ fn server_from_lobby(lobby: &Lobby) -> Option<GameServer> {
 
 fn search_lan_lobbies(lan: &Lan) -> Vec<Lobby> {
     let search_id = lan.search(Query::new(NS));
+    let reg = registry();
     let deadline = Instant::now() + SEARCH_WAIT;
-    while Instant::now() < deadline {
-        if let Some((_, found)) = registry().inner.lock().search_results.remove(&search_id) {
+    let mut inner = reg.inner.lock();
+    loop {
+        if let Some((_, found)) = inner.search_results.remove(&search_id) {
             return found;
         }
-        std::thread::sleep(Duration::from_millis(15));
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            drop(inner);
+            return lan.my_lobbies(NS);
+        }
+        inner = inner.wait_timeout(&reg.search_cv, left);
     }
-    lan.my_lobbies(NS)
 }
 
 /// Returns the global GameSpy `ServerRegistry`.
@@ -601,12 +609,14 @@ fn pump_loop() {
             match ev {
                 Event::SearchDone { search, results } => {
                     let now = Instant::now();
-                    let mut inner = registry().inner.lock();
+                    let reg = registry();
+                    let mut inner = reg.inner.lock();
                     inner
                         .search_results
                         .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < STALE_SEARCH_AGE);
                     if inner.search_results.len() < MAX_PENDING_SEARCHES {
                         inner.search_results.insert(search, (now, results));
+                        reg.search_cv.notify_all();
                     }
                 }
                 Event::PeerJoined(peer) => {
