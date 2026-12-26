@@ -396,8 +396,12 @@ function Finish-SuiteJob($job) {
     }
     $roles = @(Env-List $job.Roles)
     $exits = @($out | Select-String '^---- (\w) \(exit (.*)\)$' | ForEach-Object { $_.Matches[0].Groups[2].Value })
+    # Treat late skips (PASS logged before a role writes `skipped`) as skipped when no role failed.
     $skip = $out | Select-String '^SKIP (.*)' | Select-Object -First 1
-    if ($skip -and -not ($out | Select-String '^(PASS|FAIL) ')) { Note $job.Name 'skipped' $skip.Matches[0].Groups[1].Value $secs }
+    $hasFail = [bool]($out | Select-String '^FAIL ')
+    $allOkOrSkipped = ($exits.Count -eq $roles.Count -and @($exits | Where-Object { $_ -ne 'ok' -and $_ -ne 'skipped' }).Count -eq 0)
+    $anySkipped = ($exits -contains 'skipped')
+    if ($skip -and -not $hasFail -and ((-not ($out | Select-String '^PASS ')) -or ($allOkOrSkipped -and $anySkipped))) { Note $job.Name 'skipped' $skip.Matches[0].Groups[1].Value $secs }
     # Counted, not tested for truth: a role that wrote no result is an empty string, which
     # PowerShell takes for false.
     elseif ($exits.Count -eq $roles.Count -and @($exits | Where-Object { $_ -ne 'ok' }).Count -eq 0) { Note $job.Name 'pass' '' $secs }
