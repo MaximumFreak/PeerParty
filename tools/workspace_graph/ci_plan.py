@@ -269,11 +269,20 @@ SANITIZER_FULL_RE = re.compile(
     r"^(?:vendor/|tools/workspace_graph/|\.cargo/|\.github/actions/install-rustup-nightly/|"
     r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml)$)"
 )
-SANITIZER_COV_RE = re.compile(
-    r"^(?:crates/core/(?:base|protocol|vk_proto|core)/|"
-    r"crates/app/(?:companion|display|gfx|input|layout|overlay|perf|rt|scan|shell_ui|steamos|sys|ui_kit)/|"
-    r"crates/hooks/|tools/workspace_graph/|vendor/|\.cargo/|\.github/actions/install-rustup-nightly/|"
-    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml)$)"
+SANITIZER_COV_APP_PREFIXES = (
+    "crates/app/companion/",
+    "crates/app/display/",
+    "crates/app/gfx/",
+    "crates/app/input/",
+    "crates/app/layout/",
+    "crates/app/overlay/",
+    "crates/app/perf/",
+    "crates/app/rt/",
+    "crates/app/scan/",
+    "crates/app/shell_ui/",
+    "crates/app/steamos/",
+    "crates/app/sys/",
+    "crates/app/ui_kit/",
 )
 MIRI_ALL_SHARDS = (
     "base",
@@ -291,25 +300,52 @@ MIRI_FULL_RE = re.compile(
 )
 
 
+def _is_coverage_relevant_file(graph: WorkspaceGraph, path: str) -> bool:
+    """Return True if `path` can affect the Linux coverage suite in `sanitizers.yml`."""
+    if SANITIZER_FULL_RE.match(path):
+        return True
+    if path.startswith(SANITIZER_COV_APP_PREFIXES):
+        return True
+    if any(path.startswith(m + "/") for m, _ in SANITIZER_CORE_MAP):
+        return True
+    return any(path.startswith(m + "/") for m in graph.linux_hook_test_members)
+
+
 def compute_sanitizer_plan(
     graph: WorkspaceGraph,
     *,
     event_name: str,
     changed_files: list[str] | None,
+    pr_labels: set[str] | None = None,
 ) -> dict[str, object]:
     """Compute affected ASan/TSan/coverage targets for `.github/workflows/sanitizers.yml`."""
     all_core = [pkg for _, pkg in SANITIZER_CORE_MAP]
-    if event_name != "pull_request" or changed_files is None:
+    labels = pr_labels or set()
+    if event_name != "pull_request":
+        if changed_files is None:
+            return {
+                "sanitizers": True,
+                "sanitizer_core_pkgs": all_core,
+                "sanitizer_hook_rt": True,
+                "coverage": True,
+            }
+        norm_files = [normalize_path(f) for f in changed_files if f.strip()]
+        coverage = any(_is_coverage_relevant_file(graph, f) for f in norm_files)
+        full = any(SANITIZER_FULL_RE.match(f) for f in norm_files)
+    elif changed_files is None:
         return {
             "sanitizers": True,
             "sanitizer_core_pkgs": all_core,
             "sanitizer_hook_rt": True,
-            "coverage": True,
+            "coverage": "coverage" in labels,
         }
+    else:
+        norm_files = [normalize_path(f) for f in changed_files if f.strip()]
+        # Full workspace coverage (~3m+ containerized) runs on main/schedule by default
+        # so PRs don't saturate the 20-runner queue; PRs can still opt in via `coverage` label.
+        coverage = "coverage" in labels
+        full = any(SANITIZER_FULL_RE.match(f) for f in norm_files)
 
-    norm_files = [normalize_path(f) for f in changed_files if f.strip()]
-    coverage = any(SANITIZER_COV_RE.match(f) for f in norm_files)
-    full = any(SANITIZER_FULL_RE.match(f) for f in norm_files)
     changed_members: set[str] = set()
     if not full:
         members_by_len = sorted(graph.members, key=len, reverse=True)
@@ -326,7 +362,8 @@ def compute_sanitizer_plan(
     if full:
         core_pkgs = list(all_core)
         hook_rt = True
-        coverage = True
+        if event_name != "pull_request":
+            coverage = True
     else:
         affected = graph.affected_members(changed_members)
         core_pkgs = [pkg for m, pkg in SANITIZER_CORE_MAP if m in affected]
