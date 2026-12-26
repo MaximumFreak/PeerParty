@@ -236,11 +236,7 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
             game_sock,
             0,
             b"\x01host says hi",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Dropped
     );
@@ -254,11 +250,7 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
             game_sock,
             0,
             b"\x01client says hi",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Dropped
     );
@@ -272,11 +264,7 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
             game_sock,
             0,
             b"\x00datagram",
-            peerparty_core::SendOpts {
-                reliable: false,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::UNRELIABLE,
         ),
         SendResult::Sent
     );
@@ -293,11 +281,7 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
             "rtc:early",
             1,
             b"early",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Dropped
     );
@@ -307,11 +291,7 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
         "rtc:early",
         1,
         b"early",
-        peerparty_core::SendOpts {
-            reliable: true,
-            allow_delayed: true,
-            auto_accept: true,
-        },
+        peerparty_core::SendOpts::RELIABLE,
     );
     assert_eq!(
         arrives(&lans, 1, "rtc:early", 2),
@@ -326,11 +306,7 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
             voice_sock,
             1,
             b"audio",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Dropped
     );
@@ -347,11 +323,7 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
             voice_sock,
             1,
             b"mine",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Dropped
     );
@@ -361,11 +333,7 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
             "rtc:lobby:peerparty-voice",
             1,
             b"mine",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Dropped
     );
@@ -375,11 +343,7 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
             voice_sock,
             1,
             b"more audio",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Sent
     );
@@ -388,11 +352,7 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
         "rtc:other-room",
         1,
         b"new room",
-        peerparty_core::SendOpts {
-            reliable: true,
-            allow_delayed: true,
-            auto_accept: true,
-        },
+        peerparty_core::SendOpts::RELIABLE,
     );
     assert_eq!(
         arrives(&lans, 1, voice_sock, 3),
@@ -411,11 +371,7 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
             game_sock,
             0,
             b"\x01still here",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Sent
     );
@@ -429,11 +385,7 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
             game_sock,
             0,
             b"\x01me too",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Sent
     );
@@ -489,17 +441,7 @@ fn a_public_players_messages_stop_at_the_public_frame_size() {
     let sock = "test:big";
     let big = vec![7u8; 1 << 20];
     assert_ne!(
-        a.send(
-            idb,
-            sock,
-            0,
-            &big,
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
-        ),
+        a.send(idb, sock, 0, &big, peerparty_core::SendOpts::RELIABLE,),
         SendResult::Dropped
     );
     assert_eq!(
@@ -512,24 +454,10 @@ fn a_public_players_messages_stop_at_the_public_frame_size() {
         sock,
         0,
         &vec![8u8; 3 << 20],
-        peerparty_core::SendOpts {
-            reliable: true,
-            allow_delayed: true,
-            auto_accept: true,
-        },
+        peerparty_core::SendOpts::RELIABLE,
     );
     assert_ne!(
-        a.send(
-            idb,
-            sock,
-            0,
-            b"after",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
-        ),
+        a.send(idb, sock, 0, b"after", peerparty_core::SendOpts::RELIABLE,),
         SendResult::Dropped
     );
     let got = arrives(&lans, 1, sock, 30);

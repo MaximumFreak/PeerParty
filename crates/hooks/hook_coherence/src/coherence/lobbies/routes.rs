@@ -234,11 +234,7 @@ fn handle_play(id: &str) -> (u16, String) {
                     SIG_SOCK,
                     0,
                     push.as_bytes(),
-                    peerparty_core::SendOpts {
-                        reliable: true,
-                        allow_delayed: true,
-                        auto_accept: true,
-                    },
+                    peerparty_core::SendOpts::RELIABLE,
                 );
             }
         }
@@ -274,11 +270,7 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
                             CHAT_SOCK,
                             0,
                             push.as_bytes(),
-                            peerparty_core::SendOpts {
-                                reliable: true,
-                                allow_delayed: true,
-                                auto_accept: true,
-                            },
+                            peerparty_core::SendOpts::RELIABLE,
                         );
                     }
                 }
@@ -319,11 +311,7 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
                     INVITE_SOCK,
                     0,
                     push.as_bytes(),
-                    peerparty_core::SendOpts {
-                        reliable: true,
-                        allow_delayed: true,
-                        auto_accept: true,
-                    },
+                    peerparty_core::SendOpts::RELIABLE,
                 );
             }
             (200, "{}".to_string())

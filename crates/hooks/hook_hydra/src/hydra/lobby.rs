@@ -595,11 +595,7 @@ pub fn handle_ssc(verb: &str, body: &Json) -> (u16, Json) {
                     INVITE_SOCK,
                     0,
                     payload.to_string().as_bytes(),
-                    peerparty_core::SendOpts {
-                        reliable: true,
-                        allow_delayed: true,
-                        auto_accept: true,
-                    },
+                    peerparty_core::SendOpts::RELIABLE,
                 );
             }
             ssc_ok(Json::obj(vec![("ok", Json::Bool(true))]))

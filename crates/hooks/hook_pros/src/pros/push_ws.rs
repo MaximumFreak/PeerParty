@@ -503,11 +503,7 @@ fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
                             SIG_SOCK,
                             0,
                             &patched,
-                            peerparty_core::SendOpts {
-                                reliable: true,
-                                allow_delayed: true,
-                                auto_accept: true,
-                            },
+                            peerparty_core::SendOpts::RELIABLE,
                         );
                     }
                 }

@@ -13,73 +13,34 @@ use std::sync::OnceLock;
 /// Defines a C++ virtual method for a stand-in vtable.
 #[macro_export]
 macro_rules! vmethod {
+    (@arm cfg($cfg:meta), $(#[$m:meta])* $vis:vis extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $out:ty)?, inner_ret: [$($ir:ty)?], fallback: $fallback:expr, cast: [$($cast:tt)*], $body:block) => {
+        $(#[$m])*
+        #[cfg($cfg)]
+        #[allow(
+            clippy::allow_attributes,
+            clippy::too_many_arguments,
+            reason = "stand-in vtable method signature must match the C++ ABI"
+        )]
+        $vis unsafe extern $abi fn $name($($a: $t),*) $(-> $out)? {
+            #[inline(always)]
+            unsafe fn inner($($a: $t),*) $(-> $ir)? $body
+            $crate::sys::ffi::catch_ffi($fallback, || {
+                // SAFETY: Outer `unsafe extern` entry point transfers ABI invariants to `inner`.
+                unsafe { inner($($a),*) $($cast)* }
+            })
+        }
+    };
     // A `bool` return only defines al, in Rust as in MSVC, and the rest of eax/rax is
     // whatever the method left there. A game may still test the whole register (its
     // compiler widened the result, or it declared the method `BOOL`), and then reads
     // false as true; so a `bool` method returns 0 or 1 in the full register.
     ($(#[$m:meta])* $vis:vis fn $name:ident($($a:ident: $t:ty),* $(,)?) -> bool $body:block) => {
-        $(#[$m])*
-        #[cfg(target_arch = "x86")]
-        #[allow(
-            clippy::allow_attributes,
-            clippy::too_many_arguments,
-            reason = "stand-in vtable method signature must match the C++ ABI"
-        )]
-        $vis unsafe extern "thiscall" fn $name($($a: $t),*) -> usize {
-            #[inline(always)]
-            unsafe fn inner($($a: $t),*) -> bool $body
-            $crate::sys::ffi::catch_ffi(0usize, || {
-                // SAFETY: Outer `unsafe extern "thiscall"` entry point transfers ABI invariants to `inner`.
-                unsafe { inner($($a),*) as usize }
-            })
-        }
-        $(#[$m])*
-        #[cfg(not(target_arch = "x86"))]
-        #[allow(
-            clippy::allow_attributes,
-            clippy::too_many_arguments,
-            reason = "stand-in vtable method signature must match the C++ ABI"
-        )]
-        $vis unsafe extern "C" fn $name($($a: $t),*) -> usize {
-            #[inline(always)]
-            unsafe fn inner($($a: $t),*) -> bool $body
-            $crate::sys::ffi::catch_ffi(0usize, || {
-                // SAFETY: Outer `unsafe extern "C"` entry point transfers ABI invariants to `inner`.
-                unsafe { inner($($a),*) as usize }
-            })
-        }
+        $crate::vmethod!(@arm cfg(target_arch = "x86"), $(#[$m])* $vis extern "thiscall" fn $name($($a: $t),*) -> usize, inner_ret: [bool], fallback: 0usize, cast: [as usize], $body);
+        $crate::vmethod!(@arm cfg(not(target_arch = "x86")), $(#[$m])* $vis extern "C" fn $name($($a: $t),*) -> usize, inner_ret: [bool], fallback: 0usize, cast: [as usize], $body);
     };
     ($(#[$m:meta])* $vis:vis fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
-        $(#[$m])*
-        #[cfg(target_arch = "x86")]
-        #[allow(
-            clippy::allow_attributes,
-            clippy::too_many_arguments,
-            reason = "stand-in vtable method signature must match the C++ ABI"
-        )]
-        $vis unsafe extern "thiscall" fn $name($($a: $t),*) $(-> $r)? {
-            #[inline(always)]
-            unsafe fn inner($($a: $t),*) $(-> $r)? $body
-            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || {
-                // SAFETY: Outer `unsafe extern "thiscall"` entry point transfers ABI invariants to `inner`.
-                unsafe { inner($($a),*) }
-            })
-        }
-        $(#[$m])*
-        #[cfg(not(target_arch = "x86"))]
-        #[allow(
-            clippy::allow_attributes,
-            clippy::too_many_arguments,
-            reason = "stand-in vtable method signature must match the C++ ABI"
-        )]
-        $vis unsafe extern "C" fn $name($($a: $t),*) $(-> $r)? {
-            #[inline(always)]
-            unsafe fn inner($($a: $t),*) $(-> $r)? $body
-            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || {
-                // SAFETY: Outer `unsafe extern "C"` entry point transfers ABI invariants to `inner`.
-                unsafe { inner($($a),*) }
-            })
-        }
+        $crate::vmethod!(@arm cfg(target_arch = "x86"), $(#[$m])* $vis extern "thiscall" fn $name($($a: $t),*) $(-> $r)?, inner_ret: [$($r)?], fallback: $crate::sys::ffi::FfiDefault::ffi_default(), cast: [], $body);
+        $crate::vmethod!(@arm cfg(not(target_arch = "x86")), $(#[$m])* $vis extern "C" fn $name($($a: $t),*) $(-> $r)?, inner_ret: [$($r)?], fallback: $crate::sys::ffi::FfiDefault::ffi_default(), cast: [], $body);
     };
 }
 pub use crate::vmethod;

@@ -150,11 +150,7 @@ fn two_copies_meet_lobby_and_talk() {
             "game",
             1,
             b"hello",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Held
     );
@@ -217,11 +213,7 @@ fn two_copies_meet_lobby_and_talk() {
             "last",
             2,
             b"first",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Held
     );
@@ -243,11 +235,7 @@ fn two_copies_meet_lobby_and_talk() {
             "last",
             2,
             b"bye",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Sent
     );
@@ -448,11 +436,7 @@ fn an_id_cant_be_claimed_without_its_key() {
             "game:x",
             0,
             b"still ben",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Dropped
     );
@@ -587,11 +571,7 @@ fn member_searches_abandoned_joins_and_channels_asked_for_early() {
             "game:early",
             0,
             b"sent while away",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Held
     );

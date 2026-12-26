@@ -55,11 +55,7 @@ fn open_channel(a: &Lan, ea: &mut Vec<Event>, b: &Lan, eb: &mut Vec<Event>) {
             "game",
             1,
             b"hello",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Held
     );
@@ -135,17 +131,7 @@ fn two_copies_meet_over_the_tunnel_lobby_and_talk() {
     let big: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
     for chunk in big.chunks(60_000) {
         assert_eq!(
-            b.send(
-                a.me(),
-                "game",
-                2,
-                chunk,
-                peerparty_core::SendOpts {
-                    reliable: true,
-                    allow_delayed: true,
-                    auto_accept: true,
-                },
-            ),
+            b.send(a.me(), "game", 2, chunk, peerparty_core::SendOpts::RELIABLE,),
             SendResult::Sent
         );
     }
@@ -250,17 +236,7 @@ fn a_direct_ipv6_path_is_preferred() {
     let big: Vec<u8> = (0..200_000u32).map(|i| (i % 239) as u8).collect();
     for chunk in big.chunks(50_000) {
         assert_eq!(
-            b.send(
-                a.me(),
-                "game",
-                2,
-                chunk,
-                peerparty_core::SendOpts {
-                    reliable: true,
-                    allow_delayed: true,
-                    auto_accept: true,
-                },
-            ),
+            b.send(a.me(), "game", 2, chunk, peerparty_core::SendOpts::RELIABLE,),
             SendResult::Sent
         );
     }
@@ -317,11 +293,7 @@ fn an_ipv6_peer_address_connects_directly() {
             "game",
             2,
             b"over six",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Sent
     );
@@ -360,11 +332,7 @@ fn ipv6_off_on_one_side_stays_on_ipv4() {
             "game",
             2,
             b"still here",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Sent
     );
@@ -391,17 +359,7 @@ fn a_lossy_path_still_carries_everything() {
     let big: Vec<u8> = (0..200_000u32).map(|i| (i % 241) as u8).collect();
     for chunk in big.chunks(20_000) {
         assert_eq!(
-            b.send(
-                a.me(),
-                "game",
-                2,
-                chunk,
-                peerparty_core::SendOpts {
-                    reliable: true,
-                    allow_delayed: true,
-                    auto_accept: true,
-                },
-            ),
+            b.send(a.me(), "game", 2, chunk, peerparty_core::SendOpts::RELIABLE,),
             SendResult::Sent
         );
     }

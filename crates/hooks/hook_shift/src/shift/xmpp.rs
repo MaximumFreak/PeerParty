@@ -732,11 +732,7 @@ fn handle_message(state: &mut SessionState, xml: &str) -> String {
                 XMPP_SOCKET,
                 0,
                 outgoing.as_bytes(),
-                peerparty_core::SendOpts {
-                    reliable: true,
-                    allow_delayed: true,
-                    auto_accept: true,
-                },
+                peerparty_core::SendOpts::RELIABLE,
             );
         }
     } else if !to.is_empty() {
@@ -761,11 +757,7 @@ fn broadcast_to_lan(payload: &[u8]) {
                 XMPP_SOCKET,
                 0,
                 payload,
-                peerparty_core::SendOpts {
-                    reliable: true,
-                    allow_delayed: true,
-                    auto_accept: true,
-                },
+                peerparty_core::SendOpts::RELIABLE,
             );
         }
     }
@@ -855,11 +847,7 @@ fn sync_peer_presence(state: &mut SessionState, lan: &peerparty_core::Lan) -> St
                     XMPP_SOCKET,
                     0,
                     own.as_bytes(),
-                    peerparty_core::SendOpts {
-                        reliable: true,
-                        allow_delayed: true,
-                        auto_accept: true,
-                    },
+                    peerparty_core::SendOpts::RELIABLE,
                 );
             }
         }

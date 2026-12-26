@@ -173,11 +173,7 @@ fn a_public_player_cant_send_datagrams_as_another() {
             sock,
             0,
             b"really Ben",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Dropped
     );
@@ -220,11 +216,7 @@ fn a_public_player_cant_send_datagrams_as_another() {
             sock,
             0,
             b"still Ben",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Dropped
     );

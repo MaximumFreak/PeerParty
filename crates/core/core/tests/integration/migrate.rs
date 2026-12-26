@@ -103,11 +103,7 @@ fn open_channel(a: &Lan, ea: &mut Vec<Event>, b: &Lan, eb: &mut Vec<Event>) {
             "game",
             1,
             b"hello",
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         ),
         SendResult::Held
     );
@@ -147,17 +143,7 @@ impl Stream {
             let mut m = self.sent.to_le_bytes().to_vec();
             m.resize(2000, (self.sent % 251) as u8);
             assert_eq!(
-                from.send(
-                    to.me(),
-                    "game",
-                    2,
-                    &m,
-                    peerparty_core::SendOpts {
-                        reliable: true,
-                        allow_delayed: true,
-                        auto_accept: true,
-                    },
-                ),
+                from.send(to.me(), "game", 2, &m, peerparty_core::SendOpts::RELIABLE,),
                 SendResult::Sent,
                 "message {}",
                 self.sent

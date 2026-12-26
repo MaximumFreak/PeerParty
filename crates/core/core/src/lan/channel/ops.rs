@@ -13,6 +13,29 @@ pub struct SendOpts {
     pub auto_accept: bool,
 }
 
+impl SendOpts {
+    /// Reliable, ordered delivery that buffers until open and auto-requests the channel.
+    pub const RELIABLE: Self = Self {
+        reliable: true,
+        allow_delayed: true,
+        auto_accept: true,
+    };
+
+    /// Unreliable datagram delivery that buffers until open and auto-requests the channel.
+    pub const UNRELIABLE: Self = Self {
+        reliable: false,
+        allow_delayed: true,
+        auto_accept: true,
+    };
+
+    /// Reliable, ordered delivery that buffers until open without auto-requesting the channel.
+    pub const RELIABLE_NO_ACCEPT: Self = Self {
+        reliable: true,
+        allow_delayed: true,
+        auto_accept: false,
+    };
+}
+
 impl Lan {
     // ---- channels ----
 

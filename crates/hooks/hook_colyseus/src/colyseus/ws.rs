@@ -91,11 +91,7 @@ fn broadcast_lan(room_id: &str, payload: &[u8]) {
             ROOM_SOCK,
             0,
             &relayed,
-            peerparty_core::SendOpts {
-                reliable: true,
-                allow_delayed: true,
-                auto_accept: true,
-            },
+            peerparty_core::SendOpts::RELIABLE,
         );
     }
 }

@@ -258,11 +258,7 @@ ffi_fn! {
                         SOCK_LOBBY_CHAT,
                         0,
                         &framed,
-                        peerparty_core::SendOpts {
-                            reliable: true,
-                            allow_delayed: true,
-                            auto_accept: true,
-                        },
+                        peerparty_core::SendOpts::RELIABLE,
                     );
                 }
             }

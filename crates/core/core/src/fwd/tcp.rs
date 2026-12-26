@@ -495,17 +495,8 @@ impl Forwarder {
             }
         }
         if opener {
-            self.lan.send(
-                peer,
-                &socket,
-                CONTROL,
-                &[OPEN],
-                crate::SendOpts {
-                    reliable: true,
-                    allow_delayed: true,
-                    auto_accept: true,
-                },
-            );
+            self.lan
+                .send(peer, &socket, CONTROL, &[OPEN], crate::SendOpts::RELIABLE);
         } else {
             self.lan.accept(peer, &socket);
         }
@@ -522,11 +513,7 @@ impl Forwarder {
                             &t.socket,
                             CONTROL,
                             &m,
-                            crate::SendOpts {
-                                reliable: true,
-                                allow_delayed: true,
-                                auto_accept: false,
-                            },
+                            crate::SendOpts::RELIABLE_NO_ACCEPT,
                         );
                     }) {
                         TcpWriteOutcome::Eof => {
@@ -536,11 +523,7 @@ impl Forwarder {
                                 &t.socket,
                                 CONTROL,
                                 &[DONE],
-                                crate::SendOpts {
-                                    reliable: true,
-                                    allow_delayed: true,
-                                    auto_accept: false,
-                                },
+                                crate::SendOpts::RELIABLE_NO_ACCEPT,
                             );
                         }
                         TcpWriteOutcome::WriteErr => t.kill(),
@@ -589,11 +572,7 @@ impl Forwarder {
                         &socket,
                         CONTROL,
                         &[EOF],
-                        crate::SendOpts {
-                            reliable: true,
-                            allow_delayed: true,
-                            auto_accept: false,
-                        },
+                        crate::SendOpts::RELIABLE_NO_ACCEPT,
                     );
                     break;
                 }
@@ -604,11 +583,7 @@ impl Forwarder {
                 &socket,
                 DATA,
                 &buf[..n],
-                crate::SendOpts {
-                    reliable: true,
-                    allow_delayed: true,
-                    auto_accept: false,
-                },
+                crate::SendOpts::RELIABLE_NO_ACCEPT,
             ) {
                 SendResult::Sent | SendResult::Held => {
                     sent += n as u64;

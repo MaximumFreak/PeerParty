@@ -692,17 +692,7 @@ pub fn on_lan_packet(from: PeerId, raw: &[u8]) {
         && let Some(lan) = crate::net::lan()
     {
         for pkt in sync_replies {
-            let _ = lan.send(
-                from,
-                DATA_SOCK,
-                0,
-                &pkt,
-                peerparty_core::SendOpts {
-                    reliable: true,
-                    allow_delayed: true,
-                    auto_accept: true,
-                },
-            );
+            let _ = lan.send(from, DATA_SOCK, 0, &pkt, peerparty_core::SendOpts::RELIABLE);
         }
     }
 }
