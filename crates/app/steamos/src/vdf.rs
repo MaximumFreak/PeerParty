@@ -167,18 +167,30 @@ pub fn write_vdf_map(items: &[VdfEntry], out: &mut Vec<u8>) {
     out.push(0x08);
 }
 
+const CRC32_IEEE_POLY: u32 = 0xEDB8_8320;
+
+const CRC32_IEEE_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut j = 0;
+        while j < 8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (CRC32_IEEE_POLY & mask);
+            j += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
 /// Standard IEEE 802.3 CRC-32 (matching Python's `zlib.crc32`).
 pub(crate) fn crc32_ieee(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in bytes {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            if crc & 1 != 0 {
-                crc = (crc >> 1) ^ 0xEDB8_8320;
-            } else {
-                crc >>= 1;
-            }
-        }
+        crc = (crc >> 8) ^ CRC32_IEEE_TABLE[((crc ^ u32::from(b)) & 0xFF) as usize];
     }
     !crc
 }
@@ -536,4 +548,63 @@ pub fn ensure_peerparty_gamepad_shortcut() -> Option<u64> {
         "steamos: resolved PeerParty shortcut appid={appid} rungameid={rungameid}"
     ));
     Some(rungameid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crc32_ieee_reference(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                if crc & 1 != 0 {
+                    crc = (crc >> 1) ^ CRC32_IEEE_POLY;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        !crc
+    }
+
+    #[test]
+    fn crc32_ieee_empty_and_check_vector() {
+        assert_eq!(crc32_ieee(b""), 0x0000_0000);
+        assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn crc32_ieee_non_ascii_utf8_matches_reference() {
+        let samples = [
+            "héllo wörld".as_bytes(),
+            "日本語ショートカット".as_bytes(),
+            "🎮 PeerParty".as_bytes(),
+        ];
+        for (idx, sample) in samples.iter().enumerate() {
+            assert_eq!(
+                crc32_ieee(sample),
+                crc32_ieee_reference(sample),
+                "crc32 mismatch on non-ASCII sample {idx}"
+            );
+        }
+    }
+
+    #[test]
+    fn crc32_ieee_matches_reference_for_4k_and_patterns() {
+        let pattern_4k: Vec<u8> = (0..4096usize)
+            .map(|i| ((i.wrapping_mul(131)).wrapping_add(i >> 3) ^ 0xA5) as u8)
+            .collect();
+        let all_bytes: Vec<u8> = (0..=255u8).collect();
+        let cases: [&[u8]; 5] = [b"", b"123456789", &[0x00, 0xFF], &all_bytes, &pattern_4k];
+        for (idx, payload) in cases.iter().enumerate() {
+            assert_eq!(
+                crc32_ieee(payload),
+                crc32_ieee_reference(payload),
+                "crc32 mismatch on case {idx} (len={})",
+                payload.len()
+            );
+        }
+    }
 }
