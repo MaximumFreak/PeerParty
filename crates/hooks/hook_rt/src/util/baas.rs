@@ -1,7 +1,8 @@
 //! Shared host-pattern matching, bounded `config.json` loading, and SDK directory
 //! marker detection used by BaaS stand-ins.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
@@ -194,6 +195,52 @@ pub fn dir_tree_has_sdk(root: &Path, sdk: DetectedSdk) -> bool {
         }
     }
     false
+}
+
+/// Truncates `s` to at most `max_bytes` UTF-8 bytes on a valid char boundary.
+pub fn clamp_str(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+/// Inserts `(key, value)` into `map` while tracking key order in `order` and evicting
+/// oldest entries once `map.len() >= max`.
+///
+/// When `refresh_on_update` is `true`, updating an existing key moves it to the back of
+/// `order` (LRU/MRU order); when `false`, its existing queue position is preserved (FIFO).
+pub fn bounded_fifo_insert<K: Eq + Hash + Clone, V>(
+    map: &mut HashMap<K, V>,
+    order: &mut VecDeque<K>,
+    key: K,
+    value: V,
+    max: usize,
+    refresh_on_update: bool,
+) {
+    if max == 0 {
+        return;
+    }
+    if map.contains_key(&key) {
+        if refresh_on_update {
+            order.retain(|k| k != &key);
+            order.push_back(key.clone());
+        }
+    } else {
+        while map.len() >= max {
+            if let Some(old) = order.pop_front() {
+                map.remove(&old);
+            } else {
+                break;
+            }
+        }
+        order.push_back(key.clone());
+    }
+    map.insert(key, value);
 }
 
 /// Checks whether the current executable's folder tree contains modules for `sdk`.

@@ -297,12 +297,7 @@ fn persist(st: &StoreState, player_ulid: &str) {
     persist_to_dir(st, &dir, player_ulid);
 }
 
-fn persist_to_dir(st: &StoreState, dir: &Path, player_ulid: &str) {
-    let path = store_path_in(dir, player_ulid);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-
+fn serialize_store(st: &StoreState) -> String {
     let kv_arr: Vec<Json> = st
         .kv
         .iter()
@@ -370,21 +365,34 @@ fn persist_to_dir(st: &StoreState, dir: &Path, player_ulid: &str) {
         })
         .collect();
 
-    let doc = Json::obj(vec![
+    Json::obj(vec![
         ("kv", Json::Arr(kv_arr)),
         ("progressions", Json::Arr(prog_arr)),
         ("next_file_id", Json::u64(st.next_file_id)),
         ("files", Json::Arr(files_arr)),
         ("leaderboards", Json::Obj(boards_obj)),
     ])
-    .to_string();
+    .to_string()
+}
 
+fn persist_doc(dir: &Path, player_ulid: &str, doc: &str) -> Result<(), u16> {
     if doc.len() > MAX_STORE_FILE_BYTES {
-        return;
+        return Err(413);
+    }
+    let path = store_path_in(dir, player_ulid);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
     }
     if let Err(e) = crate::util::local_store::write_atomic(&path, doc.as_bytes()) {
         peerparty_hook_rt::log!("lootlocker storage: write store failed: {e}");
+        return Err(500);
     }
+    Ok(())
+}
+
+fn persist_to_dir(st: &StoreState, dir: &Path, player_ulid: &str) {
+    let doc = serialize_store(st);
+    let _ = persist_doc(dir, player_ulid, &doc);
 }
 
 fn kv_payload_json(st: &StoreState, filter_key: Option<&str>) -> String {
@@ -413,6 +421,85 @@ fn kv_payload_json(st: &StoreState, filter_key: Option<&str>) -> String {
     .to_string()
 }
 
+fn apply_kv_batch(
+    st: &mut StoreState,
+    entries: &[&Json],
+    persist_dir: Option<(&Path, &str)>,
+) -> Result<(), (u16, String)> {
+    let mut staged: Vec<(String, KvEntry)> = Vec::with_capacity(entries.len());
+    let mut new_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for item in entries {
+        let Some(raw_k) = item.get_str("key") else {
+            continue;
+        };
+        let k = clamp_key(raw_k);
+        if k.is_empty() {
+            continue;
+        }
+        let val = item.get_str("value").unwrap_or("");
+        if val.len() > MAX_VALUE_BYTES {
+            return Err((413, error_json("storage value exceeds maximum size")));
+        }
+        if !st.kv.contains_key(&k) && !new_keys.contains(&k) {
+            if st.kv.len() + new_keys.len() >= MAX_KV {
+                return Err((400, error_json("storage key limit reached")));
+            }
+            new_keys.insert(k.clone());
+        }
+        staged.push((
+            k,
+            KvEntry {
+                value: val.to_string(),
+                is_public: item.get_bool("is_public").unwrap_or(false),
+                order: item.get("order").as_i64().unwrap_or(0),
+            },
+        ));
+    }
+
+    // Apply temporarily so `serialize_store` checks the exact post-write document size;
+    // roll back completely if the serialized store exceeds `MAX_STORE_FILE_BYTES`.
+    let mut undo: Vec<(String, Option<KvEntry>)> = Vec::with_capacity(staged.len());
+    for (k, entry) in staged {
+        let prev = st.kv.insert(k.clone(), entry);
+        undo.push((k, prev));
+    }
+    let doc = serialize_store(st);
+    if doc.len() > MAX_STORE_FILE_BYTES {
+        for (k, prev) in undo.into_iter().rev() {
+            match prev {
+                Some(old) => {
+                    st.kv.insert(k, old);
+                }
+                None => {
+                    st.kv.remove(&k);
+                }
+            }
+        }
+        return Err((413, error_json("storage store exceeds maximum size")));
+    }
+    if let Some((dir, player_ulid)) = persist_dir
+        && let Err(code) = persist_doc(dir, player_ulid, &doc)
+    {
+        for (k, prev) in undo.into_iter().rev() {
+            match prev {
+                Some(old) => {
+                    st.kv.insert(k, old);
+                }
+                None => {
+                    st.kv.remove(&k);
+                }
+            }
+        }
+        let msg = if code == 413 {
+            "storage store exceeds maximum size"
+        } else {
+            "failed to persist storage"
+        };
+        return Err((code, error_json(msg)));
+    }
+    Ok(())
+}
+
 /// Handles `GET`/`POST`/`DELETE` `/game/v1/player/storage` (and `/game/player/storage`).
 pub fn handle_player_storage(method: &str, raw_path: &str, body: &str) -> (u16, String) {
     let me = local_identity();
@@ -436,31 +523,14 @@ pub fn handle_player_storage(method: &str, raw_path: &str, body: &str) -> (u16, 
                 Vec::new()
             };
 
-            for item in entries {
-                let Some(raw_k) = item.get_str("key") else {
-                    continue;
-                };
-                let k = clamp_key(raw_k);
-                if k.is_empty() {
-                    continue;
-                }
-                let val = item.get_str("value").unwrap_or("");
-                if val.len() > MAX_VALUE_BYTES {
-                    return (413, error_json("storage value exceeds maximum size"));
-                }
-                if !st.kv.contains_key(&k) && st.kv.len() >= MAX_KV {
-                    return (400, error_json("storage key limit reached"));
-                }
-                st.kv.insert(
-                    k,
-                    KvEntry {
-                        value: val.to_string(),
-                        is_public: item.get_bool("is_public").unwrap_or(false),
-                        order: item.get("order").as_i64().unwrap_or(0),
-                    },
-                );
+            let dir = config::store_dir();
+            if let Err(err) = apply_kv_batch(
+                &mut st,
+                &entries,
+                dir.as_deref().map(|d| (d, me.player_ulid.as_str())),
+            ) {
+                return err;
             }
-            persist(&st, &me.player_ulid);
             (200, kv_payload_json(&st, None))
         }
         "DELETE" => {
