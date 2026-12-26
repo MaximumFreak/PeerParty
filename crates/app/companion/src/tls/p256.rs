@@ -31,6 +31,15 @@ const N: U256 = U256([
     0xFFFF_FFFF_0000_0000,
 ]);
 
+/// `2^256 - n` (`< 2^224`), so folding `hi * 2^256 ≡ hi * NEG_N (mod n)` shrinks
+/// the upper half by at least 32 bits per iteration.
+const NEG_N: U256 = U256([
+    0x0C46_353D_039C_DAAF,
+    0x4319_0552_58E8_617B,
+    0x0000_0000_0000_0000,
+    0x0000_0000_FFFF_FFFF,
+]);
+
 /// `(n - 1) / 2` used for low-S canonicalization.
 const N_HALF: U256 = U256([
     0x79DC_E561_7E31_92A8,
@@ -234,9 +243,37 @@ impl U256 {
         res
     }
 
+    /// Iterative reduction modulo subgroup order `N` using `2^256 ≡ NEG_N (mod N)`.
+    ///
+    /// Because `NEG_N < 2^224`, each fold replaces `hi * 2^256` with `hi * NEG_N`
+    /// and strictly shrinks `hi` by at least 32 bits (terminating in <= 9 iterations).
+    fn reduce_n(mut t: [u64; 8]) -> Self {
+        while (t[4] | t[5] | t[6] | t[7]) != 0 {
+            let hi = Self([t[4], t[5], t[6], t[7]]);
+            let prod = hi.mul_wide(NEG_N);
+            let mut next = [0u64; 8];
+            let mut carry = 0u128;
+            for (i, out_limb) in next.iter_mut().enumerate() {
+                let lo_limb = if i < 4 { u128::from(t[i]) } else { 0u128 };
+                let sum = lo_limb + u128::from(prod[i]) + carry;
+                *out_limb = sum as u64;
+                carry = sum >> 64;
+            }
+            t = next;
+        }
+        let mut lo = Self([t[0], t[1], t[2], t[3]]);
+        while lo.cmp_ge(N) {
+            lo = lo.sub_raw(N).0;
+        }
+        lo
+    }
+
     fn mul_mod(self, other: Self, m: Self) -> Self {
         if m == P {
             return Self::reduce_p256(self.mul_wide(other));
+        }
+        if m == N {
+            return Self::reduce_n(self.mul_wide(other));
         }
         let mut acc = ZERO;
         for i in (0..256).rev() {
@@ -689,6 +726,43 @@ mod tests {
             let want = mul_mod_ref(a_red, b_red, P);
             assert_eq!(got, want);
             assert!(!got.cmp_ge(P));
+        }
+    }
+
+    #[test]
+    fn mul_mod_n_edge_cases_match_reference() {
+        let two = U256([2, 0, 0, 0]);
+        let n_minus_1 = N.sub_raw(ONE).0;
+        let max_u256 = U256([u64::MAX; 4]);
+        let max_red_n = max_u256.sub_raw(N).0;
+        let gx_red = reduce_mod_n(GX);
+        let gy_red = reduce_mod_n(GY);
+
+        assert_eq!(ZERO.mul_mod(gx_red, N), ZERO);
+        assert_eq!(gx_red.mul_mod(ZERO, N), ZERO);
+        assert_eq!(ONE.mul_mod(gx_red, N), gx_red);
+        assert_eq!(gy_red.mul_mod(ONE, N), gy_red);
+        assert_eq!(n_minus_1.mul_mod(n_minus_1, N), ONE);
+        assert_eq!(n_minus_1.mul_mod(two, N), N.sub_raw(two).0);
+        assert_eq!(
+            max_u256.mul_mod(max_u256, N),
+            mul_mod_ref(max_red_n, max_red_n, N)
+        );
+        assert_eq!(GX.mul_mod(GY, N), mul_mod_ref(gx_red, gy_red, N));
+    }
+
+    #[test]
+    fn mul_mod_n_deterministic_random_matches_reference() {
+        let mut seed = 0xD1B5_4A32_D192_ED03u64;
+        for _ in 0..256 {
+            let a = next_u256(&mut seed);
+            let b = next_u256(&mut seed);
+            let a_red = reduce_mod_n(a);
+            let b_red = reduce_mod_n(b);
+            let got = a_red.mul_mod(b_red, N);
+            let want = mul_mod_ref(a_red, b_red, N);
+            assert_eq!(got, want);
+            assert!(!got.cmp_ge(N));
         }
     }
 }
