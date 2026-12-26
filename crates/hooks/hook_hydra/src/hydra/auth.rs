@@ -2,6 +2,7 @@
 //! storage, SDK configuration, and strict commerce/store refusals (`LEGAL.md`).
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -89,10 +90,10 @@ pub fn commerce_unavailable() -> (u16, Json) {
 struct StoreState {
     loaded: bool,
     session_token: Option<String>,
-    /// `"<type>/<id>"` -> JSON string.
-    objects: BTreeMap<String, String>,
-    /// Local inventory map (`slug` -> JSON value string) persisted per player slot.
-    inventory: BTreeMap<String, String>,
+    /// `"<type>/<id>"` -> validated JSON value string.
+    objects: BTreeMap<String, ValidatedJson>,
+    /// Local inventory map (`slug` -> validated JSON value string) persisted per player slot.
+    inventory: BTreeMap<String, ValidatedJson>,
 }
 
 fn state() -> &'static Mutex<StoreState> {
@@ -144,32 +145,89 @@ fn ensure_loaded(st: &mut StoreState) {
         if st.objects.len() >= MAX_OBJECTS {
             break;
         }
-        st.objects.insert(k.clone(), v.to_string());
+        st.objects.insert(k.clone(), ValidatedJson::from_json(v));
     }
     for (k, v) in root.get("inventory").as_obj() {
         if st.inventory.len() >= MAX_OBJECTS {
             break;
         }
-        st.inventory.insert(k.clone(), v.to_string());
+        st.inventory.insert(k.clone(), ValidatedJson::from_json(v));
     }
 }
 
+/// Guaranteed-valid JSON value string constructed only from `Json::to_string()`.
+/// Keeps `persist_locked` zero-parse while making malformed persisted JSON
+/// impossible by construction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ValidatedJson(String);
+
+impl ValidatedJson {
+    fn from_json(v: &Json) -> Self {
+        Self(v.to_string())
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[cfg(test)]
+    fn try_parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        Json::parse(trimmed).map(|_| Self(trimmed.to_string()))
+    }
+}
+
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+fn serialize_map_into(out: &mut String, map: &BTreeMap<String, ValidatedJson>) {
+    out.push('{');
+    for (i, (k, v)) in map.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_str(out, k);
+        out.push(':');
+        out.push_str(v.as_str());
+    }
+    out.push('}');
+}
+
+fn serialize_store(st: &StoreState) -> String {
+    let mut cap = 32usize;
+    for (k, v) in st.objects.iter().chain(st.inventory.iter()) {
+        cap = cap.saturating_add(k.len() + v.len() + 4);
+    }
+    let mut out = String::with_capacity(cap);
+    out.push_str("{\"objects\":");
+    serialize_map_into(&mut out, &st.objects);
+    out.push_str(",\"inventory\":");
+    serialize_map_into(&mut out, &st.inventory);
+    out.push('}');
+    out
+}
+
 fn persist_locked(st: &StoreState) {
-    let obj_pairs: Vec<(String, Json)> = st
-        .objects
-        .iter()
-        .filter_map(|(k, v)| Json::parse(v).map(|j| (k.clone(), j)))
-        .collect();
-    let inv_pairs: Vec<(String, Json)> = st
-        .inventory
-        .iter()
-        .filter_map(|(k, v)| Json::parse(v).map(|j| (k.clone(), j)))
-        .collect();
-    let doc = Json::obj(vec![
-        ("objects", Json::Obj(obj_pairs)),
-        ("inventory", Json::Obj(inv_pairs)),
-    ]);
-    let bytes = doc.to_string().into_bytes();
+    let bytes = serialize_store(st).into_bytes();
     atomic_write(&slot_file_path(), &bytes);
 }
 
@@ -444,7 +502,7 @@ pub fn handle_profiles(method: &str, path: &str, body: &Json) -> (u16, Json) {
                     if st.inventory.len() >= MAX_OBJECTS && !st.inventory.contains_key(k) {
                         break;
                     }
-                    let serialized = v.to_string();
+                    let serialized = ValidatedJson::from_json(v);
                     if serialized.len() <= MAX_OBJECT_BYTES {
                         st.inventory.insert(k.clone(), serialized);
                     }
@@ -454,7 +512,7 @@ pub fn handle_profiles(method: &str, path: &str, body: &Json) -> (u16, Json) {
             let pairs: Vec<(String, Json)> = st
                 .inventory
                 .iter()
-                .filter_map(|(k, v)| Json::parse(v).map(|j| (k.clone(), j)))
+                .filter_map(|(k, v)| Json::parse(v.as_str()).map(|j| (k.clone(), j)))
                 .collect();
             return (200, Json::Obj(pairs));
         }
@@ -488,7 +546,7 @@ pub fn handle_objects(method: &str, path: &str, body: &Json) -> (u16, Json) {
         );
     }
     if method == "PUT" || method == "POST" || clean.ends_with("/upsert") {
-        let serialized = body.to_string();
+        let serialized = ValidatedJson::from_json(body);
         if serialized.len() <= MAX_OBJECT_BYTES
             && (st.objects.len() < MAX_OBJECTS || st.objects.contains_key(&key))
         {
@@ -507,7 +565,7 @@ pub fn handle_objects(method: &str, path: &str, body: &Json) -> (u16, Json) {
             ]),
         );
     }
-    if let Some(existing) = st.objects.get(&key).and_then(|s| Json::parse(s)) {
+    if let Some(existing) = st.objects.get(&key).and_then(|s| Json::parse(s.as_str())) {
         return (
             200,
             Json::obj(vec![("id", Json::str(&key)), ("data", existing)]),
@@ -614,5 +672,122 @@ mod tests {
             handle_config_or_files("/file_storage/sample-doc?v=1", "wb-hydra.wbgames.com");
         assert_eq!(miss_code, 404);
         assert_eq!(miss_body.get_u64("code"), Some(404));
+    }
+
+    fn serialize_store_ast_baseline(st: &StoreState) -> String {
+        let obj_pairs: Vec<(String, Json)> = st
+            .objects
+            .iter()
+            .filter_map(|(k, v)| Json::parse(v.as_str()).map(|j| (k.clone(), j)))
+            .collect();
+        let inv_pairs: Vec<(String, Json)> = st
+            .inventory
+            .iter()
+            .filter_map(|(k, v)| Json::parse(v.as_str()).map(|j| (k.clone(), j)))
+            .collect();
+        Json::obj(vec![
+            ("objects", Json::Obj(obj_pairs)),
+            ("inventory", Json::Obj(inv_pairs)),
+        ])
+        .to_string()
+    }
+
+    fn make_payload_2kb(idx: usize) -> ValidatedJson {
+        let pad = "a".repeat(2000);
+        ValidatedJson(format!(r#"{{"i":{idx},"ok":true,"pad":"{pad}"}}"#))
+    }
+
+    #[test]
+    fn serialize_store_matches_ast_on_large_account_and_reloads() {
+        let mut st = StoreState::default();
+        for i in 0..512 {
+            let payload = make_payload_2kb(i);
+            st.objects
+                .insert(format!("profile/obj_{i:04}"), payload.clone());
+            st.inventory.insert(format!("item_{i:04}"), payload);
+        }
+        let fast = serialize_store(&st);
+        let ast = serialize_store_ast_baseline(&st);
+        assert_eq!(fast, ast);
+        let parsed = Json::parse(&fast);
+        assert!(parsed.is_some());
+        if let Some(root) = parsed {
+            assert_eq!(root.get("objects").as_obj().len(), 512);
+            assert_eq!(root.get("inventory").as_obj().len(), 512);
+        }
+    }
+
+    #[test]
+    fn serialize_store_escapes_special_keys_and_rejects_invalid_values() {
+        let mut st = StoreState::default();
+        let special_key: String = [
+            "quote\"here",
+            "back\\slash",
+            "nl\ncr\rtab\t",
+            "unicode_ñ_日本語_🎮",
+        ]
+        .join("_");
+        let mut ctrl_key = String::from("ctrl_");
+        for b in 0u8..0x20 {
+            ctrl_key.push(b as char);
+        }
+
+        // Valid values covering primitives, objects, arrays, numbers.
+        let valid_cases = [
+            ("k_null", "null"),
+            ("k_true", "true"),
+            ("k_false", "false"),
+            ("k_int", "-42"),
+            ("k_zero", "0"),
+            ("k_float", "3.25"),
+            ("k_str", r#""hello""#),
+            ("k_arr", "[1,2,3]"),
+            ("k_obj", r#"{"a":1}"#),
+            ("k_ws", "  {\"b\":2}  "),
+            (special_key.as_str(), r#"{"special":true}"#),
+            (ctrl_key.as_str(), r#"{"ctrl":true}"#),
+        ];
+        for (k, v) in valid_cases {
+            if let Some(valid) = ValidatedJson::try_parse(v) {
+                st.objects.insert(k.to_string(), valid);
+            } else {
+                panic!("expected valid JSON for {k}: {v}");
+            }
+        }
+
+        // Malformed values must be rejected by ValidatedJson::try_parse.
+        let invalid_cases = [
+            ("bad_empty", ""),
+            ("bad_ws", "   \n\t "),
+            ("bad_not_json", "not-json"),
+            ("bad_trueish", "trueish"),
+            ("bad_bool_prefix", "falsex"),
+            ("bad_nul", "nul"),
+            ("bad_inf", "inf"),
+            ("bad_nan", "NaN"),
+            ("bad_open_obj", "{"),
+            ("bad_open_arr", "["),
+            ("bad_open_str", "\""),
+            ("bad_brace_body", "{bad}"),
+            ("bad_multi_obj", "{},{}"),
+            ("bad_multi_arr", "[1],[2]"),
+            ("bad_multi_str", "\"a\",\"b\""),
+        ];
+        for (k, v) in invalid_cases {
+            assert!(
+                ValidatedJson::try_parse(v).is_none(),
+                "expected invalid JSON for {k}: {v}"
+            );
+        }
+
+        let fast = serialize_store(&st);
+        let ast = serialize_store_ast_baseline(&st);
+        assert_eq!(fast, ast);
+        let parsed = Json::parse(&fast);
+        assert!(parsed.is_some());
+        if let Some(root) = parsed {
+            assert_eq!(root.get("objects").as_obj().len(), valid_cases.len());
+            assert!(root.get("inventory").as_obj().is_empty());
+        }
     }
 }
