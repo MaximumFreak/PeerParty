@@ -443,3 +443,42 @@ fn late_join_skips_nonzero_group_cache_and_voice_event_202_uses_groups() {
     );
     assert!(decode_msgs(srv.conns.get_mut(&2).unwrap()).is_empty());
 }
+
+#[test]
+fn remove_actor_flushes_fusion_leave_output_when_last_active_actor_leaves() {
+    let mut srv = test_server();
+    let game_sock = socket_index(Role::Game, false);
+    let app = ("fusion-leave".into(), "1.0".into());
+    let gk = (app.clone(), "room".into());
+    let mut g = Game::new((app.clone(), String::new(), 0), 0);
+    g.created = true;
+    g.player_ttl = 10_000;
+    g.empty_ttl = 10_000;
+    g.master = 1;
+    g.fusion = Some(crate::photon::fusion::Plugin::default());
+    g.quantum = Some(crate::photon::quantum::Plugin::new());
+
+    let mut a1 = actor(1, "u1", None, false);
+    a1.conn = 1;
+    let mut a2 = actor(2, "u2", None, false);
+    a2.conn = 2;
+    a2.inactive_until = Some(100_000);
+    g.actors.push(a1);
+    g.actors.push(a2);
+    srv.games.insert(gk.clone(), g);
+
+    let mut c1 = dummy_conn(game_sock, 46101, "fusion-leave", "u1");
+    c1.game = Some(gk.clone());
+    c1.actor = 1;
+    let mut c2 = dummy_conn(game_sock, 46102, "fusion-leave", "u2");
+    c2.game = Some(gk.clone());
+    c2.actor = 2;
+    srv.conns.insert(1, c1);
+    srv.conns.insert(2, c2);
+
+    // Removing actor 1 leaves only inactive actor 2 -> !g.has_active_actors() early return path.
+    srv.remove_actor(&gk, 1, 50);
+
+    assert!(srv.games.get(&gk).is_some_and(|g| !g.has_active_actors()));
+    assert_eq!(srv.games[&gk].keep_until, 50 + 10_000);
+}

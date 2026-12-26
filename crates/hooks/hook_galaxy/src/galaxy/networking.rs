@@ -25,15 +25,23 @@ pub(super) fn networking() -> Vec<(&'static str, usize)> {
 pub(super) const P2P_HELD_PACKETS: usize = 65_536;
 pub(super) const P2P_HELD_BYTES: usize = 64 << 20;
 
+pub(super) fn queue_packet(st: &mut State, channel: u8, from: u64, data: Vec<u8>) -> usize {
+    let len = data.len();
+    let dropped = hold_packet(&mut st.packets, &mut st.packet_bytes, channel, from, data);
+    if len <= P2P_HELD_BYTES {
+        push_unannounced(&mut st.unannounced, channel, len as u32);
+    }
+    dropped
+}
+
 /// Moves packets that have arrived into our per-channel queues, to be announced.
 pub(super) fn take_packets() {
     let Some(lan) = lan() else { return };
     while let Some(p) = lan.receive_where(None, |s| s == P2P) {
         let from = galaxy_id(p.peer);
-        let (channel, len) = (p.channel, p.data.len() as u32);
+        let channel = p.channel;
         let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
-        let st = &mut *st;
-        let dropped = hold_packet(&mut st.packets, &mut st.packet_bytes, channel, from, p.data);
+        let dropped = queue_packet(&mut st, channel, from, p.data);
         if dropped > 0 {
             crate::log_throttled!(2, |n| {
                 log!(
@@ -42,7 +50,6 @@ pub(super) fn take_packets() {
                 )
             });
         }
-        push_unannounced(&mut st.unannounced, channel, len);
     }
 }
 

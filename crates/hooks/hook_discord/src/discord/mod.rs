@@ -270,11 +270,14 @@ pub(crate) fn pump_core(core: &CoreObject) {
             for pkt in pkts {
                 let sender_uid = discord_user_id(pkt.peer);
                 let sender_peer_id = network_peer_id(pkt.peer);
-                st.ids.insert(sender_uid, pkt.peer);
                 if pkt.socket.as_ref() == SOCK_LOBBY_CHAT && pkt.data.len() >= 8 {
                     let mut raw_id = [0u8; 8];
                     raw_id.copy_from_slice(&pkt.data[..8]);
                     let lid = i64::from_le_bytes(raw_id);
+                    if !can_dispatch_lobby_packet(&st, lid, sender_uid, false) {
+                        continue;
+                    }
+                    st.ids.insert(sender_uid, pkt.peer);
                     let mut body = pkt.data[8..].to_vec();
                     st.push_cb(move || {
                         if let Some(on_msg) = lobby_events.and_then(|e| e.on_lobby_message) {
@@ -294,6 +297,10 @@ pub(crate) fn pump_core(core: &CoreObject) {
                     let mut raw_id = [0u8; 8];
                     raw_id.copy_from_slice(&pkt.data[..8]);
                     let lid = i64::from_le_bytes(raw_id);
+                    if !can_dispatch_lobby_packet(&st, lid, sender_uid, true) {
+                        continue;
+                    }
+                    st.ids.insert(sender_uid, pkt.peer);
                     let ch = pkt.channel;
                     let mut body = pkt.data[8..].to_vec();
                     st.push_cb(move || {
@@ -312,6 +319,7 @@ pub(crate) fn pump_core(core: &CoreObject) {
                         }
                     });
                 } else if pkt.socket.as_ref() == SOCK_NET {
+                    st.ids.insert(sender_uid, pkt.peer);
                     let ch = pkt.channel;
                     let mut body = pkt.data;
                     st.push_cb(move || {
@@ -341,6 +349,20 @@ pub(crate) fn pump_core(core: &CoreObject) {
     for cb in pending {
         cb();
     }
+}
+
+pub(crate) fn can_dispatch_lobby_packet(
+    st: &State,
+    lid: i64,
+    sender_uid: i64,
+    require_network: bool,
+) -> bool {
+    if require_network && !st.lobby_network_connected.contains(&lid) {
+        return false;
+    }
+    st.lobbies
+        .get(&lid)
+        .is_some_and(|l| l.connected && l.members.contains(&sender_uid))
 }
 
 pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {

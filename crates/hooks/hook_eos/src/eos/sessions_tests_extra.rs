@@ -480,3 +480,28 @@ fn is_user_in_session_rejects_null_and_empty_session_name() {
         INVALID_PARAMETERS
     );
 }
+
+#[test]
+fn resolve_players_prefers_replicated_list_for_owner_and_shadow_for_non_owner() {
+    let p1 = peerparty_core::PeerId([0x11; 16]);
+    let p2 = peerparty_core::PeerId([0x22; 16]);
+    let p3 = peerparty_core::PeerId([0x33; 16]);
+
+    let mut l = Lobby::new(NS);
+    l.id = "sess-reg-1".into();
+    set_registered(&mut l, &[p1, p2]);
+    let shadow = vec![p1, p3];
+
+    // Owner always uses host-replicated registered(l), ignoring stale shadow.
+    assert_eq!(
+        query_events::resolve_players(&l, true, Some(&shadow)),
+        vec![p1, p2]
+    );
+    // Non-owner uses local shadow when present until cleared by host LobbyUpdated.
+    assert_eq!(
+        query_events::resolve_players(&l, false, Some(&shadow)),
+        vec![p1, p3]
+    );
+    // Once shadow is cleared, non-owner observes host-replicated registered(l).
+    assert_eq!(query_events::resolve_players(&l, false, None), vec![p1, p2]);
+}

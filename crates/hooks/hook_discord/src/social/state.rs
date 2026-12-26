@@ -486,18 +486,19 @@ pub fn encode_wire_message(
     content: &str,
     metadata: &BTreeMap<String, String>,
 ) -> Vec<u8> {
-    let content_bytes = content.as_bytes();
+    let content_end = content.floor_char_boundary(content.len().min(65535));
+    let content_bytes = &content.as_bytes()[..content_end];
     let mut out = Vec::with_capacity(30 + content_bytes.len());
     out.extend_from_slice(&channel_id.to_le_bytes());
     out.extend_from_slice(&msg_id.to_le_bytes());
     out.extend_from_slice(&timestamp.to_le_bytes());
-    out.extend_from_slice(&(content_bytes.len().min(65535) as u32).to_le_bytes());
-    out.extend_from_slice(&content_bytes[..content_bytes.len().min(65535)]);
+    out.extend_from_slice(&(content_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(content_bytes);
     let count = metadata.len().min(64) as u16;
     out.extend_from_slice(&count.to_le_bytes());
     for (k, v) in metadata.iter().take(count as usize) {
-        let kb = &k.as_bytes()[..k.len().min(256)];
-        let vb = &v.as_bytes()[..v.len().min(1024)];
+        let kb = &k.as_bytes()[..k.floor_char_boundary(k.len().min(256))];
+        let vb = &v.as_bytes()[..v.floor_char_boundary(v.len().min(1024))];
         out.extend_from_slice(&(kb.len() as u16).to_le_bytes());
         out.extend_from_slice(kb);
         out.extend_from_slice(&(vb.len() as u16).to_le_bytes());

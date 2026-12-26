@@ -518,11 +518,14 @@ ffi_fn! {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         };
         let mut st = lock_sdk(&core.state, "discord.lobby");
-        let reliable = st
-            .lobby_channels
-            .get(&(lobby_id, channel_id))
-            .copied()
-            .unwrap_or(true);
+        if !st.lobbies.contains_key(&lobby_id)
+            || !st.lobby_network_connected.contains(&lobby_id)
+        {
+            return DISCORD_RESULT_NOT_FOUND;
+        }
+        let Some(reliable) = st.lobby_channels.get(&(lobby_id, channel_id)).copied() else {
+            return DISCORD_RESULT_NOT_FOUND;
+        };
         let Some(peer) = peer_of_user(&mut st, user_id) else {
             return DISCORD_RESULT_NOT_FOUND;
         };

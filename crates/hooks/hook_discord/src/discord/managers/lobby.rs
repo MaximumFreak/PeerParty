@@ -340,7 +340,7 @@ ffi_fn! {
 
         // If already known locally (e.g. search result or local test), validate secret & connect.
         if let Some(existing) = st.lobbies.get_mut(&lobby_id) {
-            if !existing.secret.is_empty() && !secret_str.is_empty() && existing.secret != secret_str {
+            if !existing.secret.is_empty() && existing.secret != secret_str {
                 st.push_cb(move || {
                     if let Some(f) = callback {
                         let mut l = DiscordLobby::default();
