@@ -14,272 +14,310 @@ std::thread_local! {
     static ALT_GAME_CALLER_DEPTH: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
 }
 
-struct StubHost;
-
-impl ConfigHost for StubHost {
-    fn modes_official(&self, layer: &'static str) -> bool {
-        layer == "steam"
-    }
-    fn modes_official_now(&self, _: &'static str) -> bool {
-        false
-    }
-    fn modes_is_official_mode(&self, layer: &'static str) -> bool {
-        layer == "steam"
-    }
-}
-
-impl HttpsHost for StubHost {
-    fn server(&self) -> Option<Ipv4Addr> {
-        Some(Ipv4Addr::LOCALHOST)
-    }
-    fn serving(&self) -> bool {
-        true
-    }
-    fn is_learned_host(&self, _: &str, _: &str) -> bool {
-        false
-    }
-    fn spawn_accept_loop(
-        &self,
-        _: std::net::TcpListener,
-        _: &'static str,
-        _: &'static str,
-        _: fn(TcpStream),
-    ) -> bool {
-        false
-    }
-    fn spawn_auto_listener(
-        &self,
-        _: std::net::TcpListener,
-        _: &'static str,
-        _: &'static str,
-    ) -> bool {
-        false
-    }
-    fn pass_on(
-        &self,
-        _: &'static str,
-        _: &Request,
-        _: Waits,
-    ) -> Result<(u16, String), HostRpcError> {
-        Ok((200, String::new()))
-    }
-    #[cfg(windows)]
-    fn tls_is_peerparty(&self, _: *const CERT_CONTEXT) -> bool {
-        false
-    }
-    fn tls_accept(&self, _: TcpStream) -> io::Result<Box<dyn TlsConn>> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "stub tls"))
-    }
-    fn schannel_active(&self) -> bool {
-        false
-    }
-    fn schannel_host(&self, _: &str) -> bool {
-        false
-    }
-}
-
-impl HubHost for StubHost {
-    fn my_steam_id(&self) -> u64 {
-        42
-    }
-    fn steam_id(&self, _: PeerId) -> u64 {
-        42
-    }
-    fn peer_of_steam_id(&self, _: u64) -> Option<PeerId> {
-        None
-    }
-    fn xuid(&self, _: PeerId) -> u64 {
-        0
-    }
-    fn peer_of_xuid(&self, _: u64) -> Option<PeerId> {
-        None
-    }
-    fn xbox_chat_permission(&self, _: u64) -> (u32, u32) {
-        (hub::accounts::XBOX_ALL_CHAT, 0)
-    }
-    fn xbox_privacy_generation(&self) -> u64 {
-        1
-    }
-}
-
-impl InviteHost for StubHost {
-    fn connect_of(&self, _: net::Front) -> String {
-        String::new()
-    }
-    fn decision(&self, _: PeerId, _: &str, _: Option<&Lobby>) -> InviteDecision {
-        InviteDecision::Auto
-    }
-    fn send(&self, _: Option<PeerId>, _: &str) -> usize {
-        0
-    }
-    fn send_lobby(&self, _: Option<PeerId>, _: Lobby) -> usize {
-        0
-    }
-}
-
-impl IpcHost for StubHost {
-    fn connected(&self) -> bool {
-        true
-    }
-    fn enabled(&self) -> bool {
-        true
-    }
-    fn local_store(&self, _: &'static str, _: &Path) {}
-    fn note_notice(&self, _: Notice) {}
-    fn on_this_pc(&self, _: PeerId) -> bool {
-        true
-    }
-}
-
-impl NetIpfwdHost for StubHost {
-    fn active(&self) -> bool {
-        false
-    }
-    fn hooks_connect(&self) -> bool {
-        false
-    }
-    fn forwarded_peer(&self, _: SocketAddr) -> Option<PeerId> {
-        None
-    }
-}
-
-impl NetVlanHost for StubHost {
-    fn active(&self) -> bool {
-        true
-    }
-    fn ip_for_peer(&self, _: PeerId) -> Option<Ipv4Addr> {
-        None
-    }
-    fn peer_for_ip(&self, _: Ipv4Addr) -> Option<PeerId> {
-        None
-    }
-    fn own_virtual_ip(&self) -> Option<Ipv4Addr> {
-        Some(Ipv4Addr::new(10, 66, 0, 1))
-    }
-    fn enter_game_caller(&self) {
-        let _ = STUB_GAME_CALLER_DEPTH.try_with(|c| c.set(c.get() + 1));
-    }
-    fn leave_game_caller(&self) {
-        let _ = STUB_GAME_CALLER_DEPTH.try_with(|c| c.set(c.get() - 1));
-    }
-    fn note_own_socket(&self, _: usize) {}
-    fn other_slot_peer_for_backing(&self, _: IpAddr) -> Option<PeerId> {
-        None
-    }
-}
-
-impl NetHost for StubHost {
-    fn enabled(&self) -> bool {
-        true
-    }
-    fn skip(&self, _: &str) -> bool {
-        false
-    }
-    fn is_service_host(&self, _: &str) -> bool {
-        false
-    }
-    fn lan(&self) -> Option<&'static Lan> {
-        None
-    }
-    fn lan_if_started(&self) -> Option<&'static Lan> {
-        None
-    }
-    fn fronts(&self) -> Vec<net::Front> {
-        vec![net::Front::Steam]
-    }
-    fn companions_of(&self, _: PeerId) -> Vec<PeerId> {
-        Vec::new()
-    }
-    fn my_companions(&self) -> Vec<PeerId> {
-        Vec::new()
-    }
-    fn has_live_host(&self, _: PeerId) -> bool {
-        false
-    }
-    fn set_presence(&self, _: &'static str, _: Vec<(String, String)>) {}
-    fn subscribe(&self, _: net::Front) {}
-    fn take(&self, _: net::Front) -> Vec<Event> {
-        Vec::new()
-    }
-    fn take_one(
-        &self,
-        _: net::Front,
-        _: &dyn Fn(&Event) -> bool,
-        _: &dyn Fn(&Event) -> bool,
-    ) -> Option<Event> {
-        None
-    }
-}
-
-impl OverlayHost for StubHost {
-    fn visible(&self) -> bool {
-        false
-    }
-    fn close(&self) {}
-    fn page(&self, _: &str, _: Option<PeerId>) -> bool {
-        false
-    }
-    fn invite_dialog(&self, _: &str, _: Option<Lobby>) -> bool {
-        false
-    }
-    fn steam_dialog(&self, _: &str, _: Option<PeerId>) -> bool {
-        false
-    }
-}
-
-impl SavesHost for StubHost {
-    fn adopt_legacy_steam(&self, _: u64, _: u64) {}
-    fn adopt_on(&self) -> bool {
-        false
-    }
-    fn adopt_steam(&self, _: u64, _: u64, _: &[u64]) {}
-    fn arm_now(&self) {}
-    fn earlier_own_steam_ids(&self) -> Vec<u64> {
-        Vec::new()
-    }
-    fn first_slot(&self) -> Option<PeerId> {
-        None
-    }
-    fn learn(&self, _: &str, _: &str) {}
-    fn own_saves(&self) -> bool {
-        false
-    }
-    fn set_aside_unreadable(&self, _: &Path, _: &str) {}
-    fn watching(&self) -> bool {
-        false
-    }
-    fn write_whole(&self, _: &Path, _: &[u8]) -> std::io::Result<()> {
-        Ok(())
-    }
-    fn vfs_slot_player_dir(&self) -> Option<(u32, PathBuf)> {
-        None
-    }
-    fn vfs_note_steam_remote(&self) {}
-}
-
-impl ProcessHost for StubHost {
-    fn child_sdk_loaded(&self, _: &str) {}
-    fn screen_prefs_get_value_hooked(&self) -> bool {
-        false
-    }
-    fn screen_prefs_is_default(&self, _: &str) -> Option<bool> {
-        None
-    }
-    fn swap_register(&self, _: usize, _: &str, _: fn(&str) -> Option<usize>) {}
-    fn swap_patch_imports(&self) {}
-    fn swap_importers_patched(&self, _: usize) -> usize {
-        0
-    }
-    fn watch_stop(&self, _: &str) -> ! {
-        std::process::exit(1)
-    }
-}
-
 struct SampleBridge {
     value: u32,
 }
 
 static SAMPLE_BRIDGE: SampleBridge = SampleBridge { value: 7 };
+
+macro_rules! impl_test_host {
+    (
+        $ty:ty,
+        official_layer: $official_layer:literal,
+        server: $server:expr,
+        serving: $serving:expr,
+        status: $status:expr,
+        tls_err: $tls_err:literal,
+        steam_id: $steam_id:expr,
+        privacy_gen: $privacy_gen:expr,
+        decision: $decision:expr,
+        ipc_on: $ipc_on:expr,
+        vlan_active: $vlan_active:expr,
+        virtual_ip: $virtual_ip:expr,
+        caller_depth: $caller_depth:ident,
+        net_enabled: $net_enabled:expr,
+        front: $front:expr,
+    ) => {
+        impl ConfigHost for $ty {
+            fn modes_official(&self, layer: &'static str) -> bool {
+                layer == $official_layer
+            }
+            fn modes_official_now(&self, _: &'static str) -> bool {
+                false
+            }
+            fn modes_is_official_mode(&self, layer: &'static str) -> bool {
+                layer == $official_layer
+            }
+        }
+
+        impl HttpsHost for $ty {
+            fn server(&self) -> Option<Ipv4Addr> {
+                Some($server)
+            }
+            fn serving(&self) -> bool {
+                $serving
+            }
+            fn is_learned_host(&self, _: &str, _: &str) -> bool {
+                false
+            }
+            fn spawn_accept_loop(
+                &self,
+                _: std::net::TcpListener,
+                _: &'static str,
+                _: &'static str,
+                _: fn(TcpStream),
+            ) -> bool {
+                false
+            }
+            fn spawn_auto_listener(
+                &self,
+                _: std::net::TcpListener,
+                _: &'static str,
+                _: &'static str,
+            ) -> bool {
+                false
+            }
+            fn pass_on(
+                &self,
+                _: &'static str,
+                _: &Request,
+                _: Waits,
+            ) -> Result<(u16, String), HostRpcError> {
+                Ok(($status, String::new()))
+            }
+            #[cfg(windows)]
+            fn tls_is_peerparty(&self, _: *const CERT_CONTEXT) -> bool {
+                false
+            }
+            fn tls_accept(&self, _: TcpStream) -> io::Result<Box<dyn TlsConn>> {
+                Err(io::Error::new(io::ErrorKind::Unsupported, $tls_err))
+            }
+            fn schannel_active(&self) -> bool {
+                false
+            }
+            fn schannel_host(&self, _: &str) -> bool {
+                false
+            }
+        }
+
+        impl HubHost for $ty {
+            fn my_steam_id(&self) -> u64 {
+                $steam_id
+            }
+            fn steam_id(&self, _: PeerId) -> u64 {
+                $steam_id
+            }
+            fn peer_of_steam_id(&self, _: u64) -> Option<PeerId> {
+                None
+            }
+            fn xuid(&self, _: PeerId) -> u64 {
+                0
+            }
+            fn peer_of_xuid(&self, _: u64) -> Option<PeerId> {
+                None
+            }
+            fn xbox_chat_permission(&self, _: u64) -> (u32, u32) {
+                (hub::accounts::XBOX_ALL_CHAT, 0)
+            }
+            fn xbox_privacy_generation(&self) -> u64 {
+                $privacy_gen
+            }
+        }
+
+        impl InviteHost for $ty {
+            fn connect_of(&self, _: net::Front) -> String {
+                String::new()
+            }
+            fn decision(&self, _: PeerId, _: &str, _: Option<&Lobby>) -> InviteDecision {
+                $decision
+            }
+            fn send(&self, _: Option<PeerId>, _: &str) -> usize {
+                0
+            }
+            fn send_lobby(&self, _: Option<PeerId>, _: Lobby) -> usize {
+                0
+            }
+        }
+
+        impl IpcHost for $ty {
+            fn connected(&self) -> bool {
+                $ipc_on
+            }
+            fn enabled(&self) -> bool {
+                $ipc_on
+            }
+            fn local_store(&self, _: &'static str, _: &Path) {}
+            fn note_notice(&self, _: Notice) {}
+            fn on_this_pc(&self, _: PeerId) -> bool {
+                $ipc_on
+            }
+        }
+
+        impl NetIpfwdHost for $ty {
+            fn active(&self) -> bool {
+                false
+            }
+            fn hooks_connect(&self) -> bool {
+                false
+            }
+            fn forwarded_peer(&self, _: SocketAddr) -> Option<PeerId> {
+                None
+            }
+        }
+
+        impl NetVlanHost for $ty {
+            fn active(&self) -> bool {
+                $vlan_active
+            }
+            fn ip_for_peer(&self, _: PeerId) -> Option<Ipv4Addr> {
+                None
+            }
+            fn peer_for_ip(&self, _: Ipv4Addr) -> Option<PeerId> {
+                None
+            }
+            fn own_virtual_ip(&self) -> Option<Ipv4Addr> {
+                $virtual_ip
+            }
+            fn enter_game_caller(&self) {
+                let _ = $caller_depth.try_with(|c| c.set(c.get() + 1));
+            }
+            fn leave_game_caller(&self) {
+                let _ = $caller_depth.try_with(|c| c.set(c.get() - 1));
+            }
+            fn note_own_socket(&self, _: usize) {}
+            fn other_slot_peer_for_backing(&self, _: IpAddr) -> Option<PeerId> {
+                None
+            }
+        }
+
+        impl NetHost for $ty {
+            fn enabled(&self) -> bool {
+                $net_enabled
+            }
+            fn skip(&self, _: &str) -> bool {
+                false
+            }
+            fn is_service_host(&self, _: &str) -> bool {
+                false
+            }
+            fn lan(&self) -> Option<&'static Lan> {
+                None
+            }
+            fn lan_if_started(&self) -> Option<&'static Lan> {
+                None
+            }
+            fn fronts(&self) -> Vec<net::Front> {
+                vec![$front]
+            }
+            fn companions_of(&self, _: PeerId) -> Vec<PeerId> {
+                Vec::new()
+            }
+            fn my_companions(&self) -> Vec<PeerId> {
+                Vec::new()
+            }
+            fn has_live_host(&self, _: PeerId) -> bool {
+                false
+            }
+            fn set_presence(&self, _: &'static str, _: Vec<(String, String)>) {}
+            fn subscribe(&self, _: net::Front) {}
+            fn take(&self, _: net::Front) -> Vec<Event> {
+                Vec::new()
+            }
+            fn take_one(
+                &self,
+                _: net::Front,
+                _: &dyn Fn(&Event) -> bool,
+                _: &dyn Fn(&Event) -> bool,
+            ) -> Option<Event> {
+                None
+            }
+        }
+
+        impl OverlayHost for $ty {
+            fn visible(&self) -> bool {
+                false
+            }
+            fn close(&self) {}
+            fn page(&self, _: &str, _: Option<PeerId>) -> bool {
+                false
+            }
+            fn invite_dialog(&self, _: &str, _: Option<Lobby>) -> bool {
+                false
+            }
+            fn steam_dialog(&self, _: &str, _: Option<PeerId>) -> bool {
+                false
+            }
+        }
+
+        impl SavesHost for $ty {
+            fn adopt_legacy_steam(&self, _: u64, _: u64) {}
+            fn adopt_on(&self) -> bool {
+                false
+            }
+            fn adopt_steam(&self, _: u64, _: u64, _: &[u64]) {}
+            fn arm_now(&self) {}
+            fn earlier_own_steam_ids(&self) -> Vec<u64> {
+                Vec::new()
+            }
+            fn first_slot(&self) -> Option<PeerId> {
+                None
+            }
+            fn learn(&self, _: &str, _: &str) {}
+            fn own_saves(&self) -> bool {
+                false
+            }
+            fn set_aside_unreadable(&self, _: &Path, _: &str) {}
+            fn watching(&self) -> bool {
+                false
+            }
+            fn write_whole(&self, _: &Path, _: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+            fn vfs_slot_player_dir(&self) -> Option<(u32, PathBuf)> {
+                None
+            }
+            fn vfs_note_steam_remote(&self) {}
+        }
+
+        impl ProcessHost for $ty {
+            fn child_sdk_loaded(&self, _: &str) {}
+            fn screen_prefs_get_value_hooked(&self) -> bool {
+                false
+            }
+            fn screen_prefs_is_default(&self, _: &str) -> Option<bool> {
+                None
+            }
+            fn swap_register(&self, _: usize, _: &str, _: fn(&str) -> Option<usize>) {}
+            fn swap_patch_imports(&self) {}
+            fn swap_importers_patched(&self, _: usize) -> usize {
+                0
+            }
+            fn watch_stop(&self, _: &str) -> ! {
+                std::process::exit(1)
+            }
+        }
+    };
+}
+
+struct StubHost;
+
+impl_test_host!(
+    StubHost,
+    official_layer: "steam",
+    server: Ipv4Addr::LOCALHOST,
+    serving: true,
+    status: 200,
+    tls_err: "stub tls",
+    steam_id: 42,
+    privacy_gen: 1,
+    decision: InviteDecision::Auto,
+    ipc_on: true,
+    vlan_active: true,
+    virtual_ip: Some(Ipv4Addr::new(10, 66, 0, 1)),
+    caller_depth: STUB_GAME_CALLER_DEPTH,
+    net_enabled: true,
+    front: net::Front::Steam,
+);
 
 impl BridgeHost for StubHost {
     fn bridge(&self, key: std::any::TypeId) -> Option<&(dyn std::any::Any + Send + Sync)> {
@@ -290,264 +328,23 @@ impl BridgeHost for StubHost {
 
 struct AltHost;
 
-impl ConfigHost for AltHost {
-    fn modes_official(&self, layer: &'static str) -> bool {
-        layer == "eos"
-    }
-    fn modes_official_now(&self, _: &'static str) -> bool {
-        false
-    }
-    fn modes_is_official_mode(&self, layer: &'static str) -> bool {
-        layer == "eos"
-    }
-}
-
-impl HttpsHost for AltHost {
-    fn server(&self) -> Option<Ipv4Addr> {
-        Some(Ipv4Addr::new(127, 0, 0, 2))
-    }
-    fn serving(&self) -> bool {
-        false
-    }
-    fn is_learned_host(&self, _: &str, _: &str) -> bool {
-        false
-    }
-    fn spawn_accept_loop(
-        &self,
-        _: std::net::TcpListener,
-        _: &'static str,
-        _: &'static str,
-        _: fn(TcpStream),
-    ) -> bool {
-        false
-    }
-    fn spawn_auto_listener(
-        &self,
-        _: std::net::TcpListener,
-        _: &'static str,
-        _: &'static str,
-    ) -> bool {
-        false
-    }
-    fn pass_on(
-        &self,
-        _: &'static str,
-        _: &Request,
-        _: Waits,
-    ) -> Result<(u16, String), HostRpcError> {
-        Ok((204, String::new()))
-    }
-    #[cfg(windows)]
-    fn tls_is_peerparty(&self, _: *const CERT_CONTEXT) -> bool {
-        false
-    }
-    fn tls_accept(&self, _: TcpStream) -> io::Result<Box<dyn TlsConn>> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "alt tls"))
-    }
-    fn schannel_active(&self) -> bool {
-        false
-    }
-    fn schannel_host(&self, _: &str) -> bool {
-        false
-    }
-}
-
-impl HubHost for AltHost {
-    fn my_steam_id(&self) -> u64 {
-        99
-    }
-    fn steam_id(&self, _: PeerId) -> u64 {
-        99
-    }
-    fn peer_of_steam_id(&self, _: u64) -> Option<PeerId> {
-        None
-    }
-    fn xuid(&self, _: PeerId) -> u64 {
-        0
-    }
-    fn peer_of_xuid(&self, _: u64) -> Option<PeerId> {
-        None
-    }
-    fn xbox_chat_permission(&self, _: u64) -> (u32, u32) {
-        (hub::accounts::XBOX_ALL_CHAT, 0)
-    }
-    fn xbox_privacy_generation(&self) -> u64 {
-        2
-    }
-}
-
-impl InviteHost for AltHost {
-    fn connect_of(&self, _: net::Front) -> String {
-        String::new()
-    }
-    fn decision(&self, _: PeerId, _: &str, _: Option<&Lobby>) -> InviteDecision {
-        InviteDecision::Ask
-    }
-    fn send(&self, _: Option<PeerId>, _: &str) -> usize {
-        0
-    }
-    fn send_lobby(&self, _: Option<PeerId>, _: Lobby) -> usize {
-        0
-    }
-}
-
-impl IpcHost for AltHost {
-    fn connected(&self) -> bool {
-        false
-    }
-    fn enabled(&self) -> bool {
-        false
-    }
-    fn local_store(&self, _: &'static str, _: &Path) {}
-    fn note_notice(&self, _: Notice) {}
-    fn on_this_pc(&self, _: PeerId) -> bool {
-        false
-    }
-}
-
-impl NetIpfwdHost for AltHost {
-    fn active(&self) -> bool {
-        false
-    }
-    fn hooks_connect(&self) -> bool {
-        false
-    }
-    fn forwarded_peer(&self, _: SocketAddr) -> Option<PeerId> {
-        None
-    }
-}
-
-impl NetVlanHost for AltHost {
-    fn active(&self) -> bool {
-        false
-    }
-    fn ip_for_peer(&self, _: PeerId) -> Option<Ipv4Addr> {
-        None
-    }
-    fn peer_for_ip(&self, _: Ipv4Addr) -> Option<PeerId> {
-        None
-    }
-    fn own_virtual_ip(&self) -> Option<Ipv4Addr> {
-        None
-    }
-    fn enter_game_caller(&self) {
-        let _ = ALT_GAME_CALLER_DEPTH.try_with(|c| c.set(c.get() + 1));
-    }
-    fn leave_game_caller(&self) {
-        let _ = ALT_GAME_CALLER_DEPTH.try_with(|c| c.set(c.get() - 1));
-    }
-    fn note_own_socket(&self, _: usize) {}
-    fn other_slot_peer_for_backing(&self, _: IpAddr) -> Option<PeerId> {
-        None
-    }
-}
-
-impl NetHost for AltHost {
-    fn enabled(&self) -> bool {
-        false
-    }
-    fn skip(&self, _: &str) -> bool {
-        false
-    }
-    fn is_service_host(&self, _: &str) -> bool {
-        false
-    }
-    fn lan(&self) -> Option<&'static Lan> {
-        None
-    }
-    fn lan_if_started(&self) -> Option<&'static Lan> {
-        None
-    }
-    fn fronts(&self) -> Vec<net::Front> {
-        vec![net::Front::Eos]
-    }
-    fn companions_of(&self, _: PeerId) -> Vec<PeerId> {
-        Vec::new()
-    }
-    fn my_companions(&self) -> Vec<PeerId> {
-        Vec::new()
-    }
-    fn has_live_host(&self, _: PeerId) -> bool {
-        false
-    }
-    fn set_presence(&self, _: &'static str, _: Vec<(String, String)>) {}
-    fn subscribe(&self, _: net::Front) {}
-    fn take(&self, _: net::Front) -> Vec<Event> {
-        Vec::new()
-    }
-    fn take_one(
-        &self,
-        _: net::Front,
-        _: &dyn Fn(&Event) -> bool,
-        _: &dyn Fn(&Event) -> bool,
-    ) -> Option<Event> {
-        None
-    }
-}
-
-impl OverlayHost for AltHost {
-    fn visible(&self) -> bool {
-        false
-    }
-    fn close(&self) {}
-    fn page(&self, _: &str, _: Option<PeerId>) -> bool {
-        false
-    }
-    fn invite_dialog(&self, _: &str, _: Option<Lobby>) -> bool {
-        false
-    }
-    fn steam_dialog(&self, _: &str, _: Option<PeerId>) -> bool {
-        false
-    }
-}
-
-impl SavesHost for AltHost {
-    fn adopt_legacy_steam(&self, _: u64, _: u64) {}
-    fn adopt_on(&self) -> bool {
-        false
-    }
-    fn adopt_steam(&self, _: u64, _: u64, _: &[u64]) {}
-    fn arm_now(&self) {}
-    fn earlier_own_steam_ids(&self) -> Vec<u64> {
-        Vec::new()
-    }
-    fn first_slot(&self) -> Option<PeerId> {
-        None
-    }
-    fn learn(&self, _: &str, _: &str) {}
-    fn own_saves(&self) -> bool {
-        false
-    }
-    fn set_aside_unreadable(&self, _: &Path, _: &str) {}
-    fn watching(&self) -> bool {
-        false
-    }
-    fn write_whole(&self, _: &Path, _: &[u8]) -> std::io::Result<()> {
-        Ok(())
-    }
-    fn vfs_slot_player_dir(&self) -> Option<(u32, PathBuf)> {
-        None
-    }
-    fn vfs_note_steam_remote(&self) {}
-}
-
-impl ProcessHost for AltHost {
-    fn child_sdk_loaded(&self, _: &str) {}
-    fn screen_prefs_get_value_hooked(&self) -> bool {
-        false
-    }
-    fn screen_prefs_is_default(&self, _: &str) -> Option<bool> {
-        None
-    }
-    fn swap_register(&self, _: usize, _: &str, _: fn(&str) -> Option<usize>) {}
-    fn swap_patch_imports(&self) {}
-    fn swap_importers_patched(&self, _: usize) -> usize {
-        0
-    }
-    fn watch_stop(&self, _: &str) -> ! {
-        std::process::exit(1)
-    }
-}
+impl_test_host!(
+    AltHost,
+    official_layer: "eos",
+    server: Ipv4Addr::new(127, 0, 0, 2),
+    serving: false,
+    status: 204,
+    tls_err: "alt tls",
+    steam_id: 99,
+    privacy_gen: 2,
+    decision: InviteDecision::Ask,
+    ipc_on: false,
+    vlan_active: false,
+    virtual_ip: None,
+    caller_depth: ALT_GAME_CALLER_DEPTH,
+    net_enabled: false,
+    front: net::Front::Eos,
+);
 
 impl BridgeHost for AltHost {}
 

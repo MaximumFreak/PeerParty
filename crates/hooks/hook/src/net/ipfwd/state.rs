@@ -100,7 +100,10 @@ impl IpfwdState {
         if port != 0 {
             let mut m = self.local_ports.write();
             if m.len() >= 4096 && !m.contains_key(&s) {
-                m.clear();
+                // Evict one existing entry instead of wiping all cached socket ports.
+                if let Some(&victim) = m.keys().next() {
+                    m.remove(&victim);
+                }
             }
             m.insert(s, port);
         }
@@ -149,5 +152,20 @@ mod tests {
         assert_eq!(LOCAL.cached_local_port(0x1234), Some(7777));
         LOCAL.reset();
         assert_eq!(LOCAL.cached_local_port(0x1234), None);
+    }
+
+    #[test]
+    fn note_local_port_evicts_single_entry_at_capacity() {
+        static LOCAL: IpfwdState = IpfwdState::new();
+        LOCAL.reset();
+        for s in 1..=4096usize {
+            LOCAL.note_local_port(s, 1000 + (s as u16 % 50000));
+        }
+        assert_eq!(LOCAL.local_ports.read().len(), 4096);
+        LOCAL.note_local_port(9999, 7777);
+        let len = LOCAL.local_ports.read().len();
+        assert_eq!(len, 4096, "capacity should remain capped at 4096");
+        assert_eq!(LOCAL.cached_local_port(9999), Some(7777));
+        LOCAL.reset();
     }
 }
