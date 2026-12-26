@@ -950,3 +950,42 @@ fn pane_projection_rotation_round_trips_and_projects_clip_rects() {
         }
     }
 }
+
+#[test]
+fn kbm_device_key_matches_reference_fnv1a64() {
+    let reference = |path: &str| -> u64 {
+        let trimmed = path.trim_end_matches('\0').trim();
+        if trimmed.is_empty() {
+            return 0;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        let rest = lower
+            .strip_prefix(r"\\?\")
+            .or_else(|| lower.strip_prefix(r"\\.\"))
+            .unwrap_or(&lower);
+        let core = match rest.rfind("#{") {
+            Some(at) => &rest[..at],
+            None => rest,
+        };
+        let mut h = 0xcbf2_9ce4_8422_2325u64;
+        for &b in b"kbm:".iter().chain(core.as_bytes()) {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        if h == 0 { 1 } else { h }
+    };
+    let hid90 =
+        r"\\?\HID#VID_046D&PID_C52B#7&1234AB56&0&0000#{884B96C3-56EF-11D1-BC8C-00A0C91405DD}";
+    for case in [
+        "",
+        "   \t\n\0\0",
+        hid90,
+        r"\\.\ACPI#PNP0303#4&1A2B3C4D&0#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}",
+        "Plain_Device_Path_No_Prefix_Or_Guid",
+    ] {
+        assert_eq!(kbm_device_key(case), reference(case), "{case:?}");
+    }
+    assert_eq!(kbm_device_key(""), 0);
+    assert_eq!(kbm_device_key("  \0\0"), 0);
+    assert_ne!(kbm_device_key(hid90), 0);
+}
