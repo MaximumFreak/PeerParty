@@ -921,8 +921,14 @@ mod tests {
     #[test]
     fn is_appmanifest_acf_handles_non_utf8_bytes() {
         use std::os::unix::ffi::OsStrExt;
-        assert!(is_appmanifest_acf(OsStr::from_bytes(b"AppManifest_\xff.ACF")));
-        assert!(!is_appmanifest_acf(OsStr::from_bytes(b"\xffappmanifest_1.acf")));
-        assert!(!is_appmanifest_acf(OsStr::from_bytes(b"appmanifest_1.ac\xff")));
+        assert!(is_appmanifest_acf(OsStr::from_bytes(
+            b"AppManifest_\xff.ACF"
+        )));
+        assert!(!is_appmanifest_acf(OsStr::from_bytes(
+            b"\xffappmanifest_1.acf"
+        )));
+        assert!(!is_appmanifest_acf(OsStr::from_bytes(
+            b"appmanifest_1.ac\xff"
+        )));
     }
 }
