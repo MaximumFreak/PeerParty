@@ -442,6 +442,12 @@ unsafe fn set_device(
     if s.forgotten(chat) {
         return E_BAD_HANDLE;
     }
+    let active_local = s
+        .chat_order
+        .iter()
+        .copied()
+        .find(|h| !s.forgotten(*h) && s.chats.get(h).is_some_and(|c| c.peer.is_none()));
+    let is_active = active_local.is_none() || active_local == Some(chat);
     let c = try_party!(local_mut(&mut s, chat));
     // The device the selection names, if Windows has it. Looking opens nothing; the
     // microphone only opens once audio flows.
@@ -463,7 +469,11 @@ unsafe fn set_device(
         (_, Some(_)) => DEVICE_INITIALIZED,
         (_, None) => DEVICE_NOT_FOUND,
     };
-    if found.is_some() {
+    let prev = if input { &c.input } else { &c.output };
+    let changed = prev.ty != ty
+        || prev.state != state
+        || prev.device_id.to_bytes() != found.as_deref().unwrap_or("").as_bytes();
+    if is_active && changed && found.is_some() {
         voice::choose_device(!input, choice);
     }
     let new = Selection {

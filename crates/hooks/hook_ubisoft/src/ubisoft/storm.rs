@@ -128,7 +128,9 @@ fn serve_storm_udp(sock: UdpSocket) {
 ///   to the sender with `udp:/address=<ip>;port=<port>\0`.
 /// - Larger P2P packets are relayed to other active Storm peers (if any are registered)
 ///   in addition to echoing to the sender with observed `ip:port` appended when no peers
-///   are registered yet.
+///   are registered yet. Relay targets are bounded by `MAX_RELAY_PEERS` and
+///   `RELAY_PEER_TTL` on the local loopback/LAN listener; raw UDP carries no session auth
+///   context to further partition peers.
 pub fn handle_storm_udp_relay(packet: &[u8], peer: SocketAddr) -> Vec<(SocketAddr, Vec<u8>)> {
     if packet.is_empty() || packet.len() > 2048 {
         return Vec::new();
@@ -400,25 +402,27 @@ pub fn handle_http(
 }
 
 fn is_store_path(lower: &str) -> bool {
-    [
-        "/store",
-        "/commerce",
-        "/offers",
-        "/catalog",
-        "/pricing",
-        "/credits",
-        "/units",
-        "/purchase",
-        "/checkout",
-        "/payment",
-        "/wallet",
-        "/billing",
-        "/subscription",
-        "/orders",
-        "/cart",
-    ]
-    .iter()
-    .any(|seg| lower.contains(seg))
+    lower.split('/').filter(|s| !s.is_empty()).any(|seg| {
+        matches!(
+            seg,
+            "store"
+                | "commerce"
+                | "offers"
+                | "catalog"
+                | "pricing"
+                | "credits"
+                | "units"
+                | "purchase"
+                | "checkout"
+                | "payment"
+                | "wallet"
+                | "billing"
+                | "subscription"
+                | "subscriptions"
+                | "orders"
+                | "cart"
+        )
+    })
 }
 
 fn is_entitlement_path(lower: &str) -> bool {
@@ -843,5 +847,18 @@ mod ws_tests {
         assert!(fin);
         assert_eq!(op, OP_CLOSE);
         assert_eq!(payload, 1002u16.to_be_bytes());
+    }
+
+    #[test]
+    fn is_store_path_matches_whole_segments_only() {
+        assert!(is_store_path("/v1/store/items"));
+        assert!(is_store_path("/v2/commerce"));
+        assert!(is_store_path("/v1/users/me/wallet/balance"));
+        assert!(is_store_path("/checkout"));
+        assert!(is_store_path("/v1/subscriptions/active"));
+        assert!(!is_store_path("/v1/storefront_meta"));
+        assert!(!is_store_path("/v1/catalogs_info"));
+        assert!(!is_store_path("/v1/orders_history"));
+        assert!(!is_store_path("/v1/profiles/sessions"));
     }
 }

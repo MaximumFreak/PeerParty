@@ -50,26 +50,30 @@ unsafe fn mp_create_and_join_impl(
         c.access
     );
     let h = handle();
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
-    s.lobbies.insert(
-        h,
-        LobbyObj {
-            id: id.clone(),
-            entity: entity.0.clone(),
-            ty: entity.1.clone(),
-            member_attrs: mine,
-            phase: Phase::Joining {
-                kind: JoinKind::Join,
-                ctx,
-                until: Instant::now(),
-                create: None,
-                first_try: None,
+    {
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        s.lobbies.insert(
+            h,
+            LobbyObj {
+                id: id.clone(),
+                entity: entity.0.clone(),
+                ty: entity.1.clone(),
+                member_attrs: mine,
+                phase: Phase::Joining {
+                    kind: JoinKind::Join,
+                    ctx,
+                    until: Instant::now(),
+                    create: None,
+                    first_try: None,
+                },
+                view: Box::new(View::placeholder(&id)),
+                dirty: false,
             },
-            view: Box::new(View::placeholder(&id)),
-            dirty: false,
-        },
-    );
-    match lan.create_lobby(lobby) {
+        );
+    }
+    let created = lan.create_lobby(lobby);
+    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    match created {
         Ok(l) => {
             if let Some(entry) = s.lobbies.get_mut(&h) {
                 entry.phase = Phase::Joined;
@@ -353,10 +357,14 @@ unsafe fn mp_join_arranged_impl(
         entity.0,
         creator.as_deref().unwrap_or("whoever is first")
     );
-    let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
     let h = if we_create {
-        let h = insert_joining(&mut s, &id, &entity, mine, JoinKind::Arranged, ctx, None);
-        match lan.create_lobby(lobby) {
+        let h = {
+            let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+            insert_joining(&mut s, &id, &entity, mine, JoinKind::Arranged, ctx, None)
+        };
+        let created = lan.create_lobby(lobby);
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        match created {
             Ok(_) | Err(peerparty_core::LobbyError::AlreadyIn) => {
                 s.joined(lan, h, JoinKind::Arranged, ctx)
             }
@@ -366,23 +374,27 @@ unsafe fn mp_join_arranged_impl(
             }
         }
         h
-    } else if creator.is_some() {
-        // The creator is named: give it a head start, then join (pump makes the try).
-        let h = insert_joining(&mut s, &id, &entity, mine, JoinKind::Arranged, ctx, None);
-        if let Some(Phase::Joining { first_try, .. }) = s.lobbies.get_mut(&h).map(|l| &mut l.phase)
-        {
-            *first_try = Some(Instant::now() + ARRANGED_HEAD_START);
-        }
-        h
     } else {
-        begin_join(
-            &mut s,
-            lan,
-            &id,
-            &entity,
-            mine,
-            (JoinKind::Arranged, ctx, Some(lobby)),
-        )
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        if creator.is_some() {
+            // The creator is named: give it a head start, then join (pump makes the try).
+            let h = insert_joining(&mut s, &id, &entity, mine, JoinKind::Arranged, ctx, None);
+            if let Some(Phase::Joining { first_try, .. }) =
+                s.lobbies.get_mut(&h).map(|l| &mut l.phase)
+            {
+                *first_try = Some(Instant::now() + ARRANGED_HEAD_START);
+            }
+            h
+        } else {
+            begin_join(
+                &mut s,
+                lan,
+                &id,
+                &entity,
+                mine,
+                (JoinKind::Arranged, ctx, Some(lobby)),
+            )
+        }
     };
     // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.
     unsafe { put(out, h) };
@@ -734,16 +746,12 @@ unsafe fn mp_join_ticket_from_id_impl(
     };
     log!("pfmp-lan join ticket {tid} queue={queue} as {}", entity.0);
     // Reuse an existing local ticket with the requested id when present so polling tracks `tid`
-    // rather than silently minting an unrelated ticket.
-    let known_local = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
-        .tickets
-        .values()
-        .any(|t| t.id == tid);
-    if known_local {
-        let h = handle();
-        crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
-            .tickets
-            .insert(
+    // rather than silently minting an unrelated ticket. Check and insert under a single lock.
+    let existing_handle = {
+        let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+        if s.tickets.values().any(|t| t.id == tid) {
+            let h = handle();
+            s.tickets.insert(
                 h,
                 TicketObj {
                     id_c: cstring(&tid),
@@ -755,6 +763,12 @@ unsafe fn mp_join_ticket_from_id_impl(
                     details: None,
                 },
             );
+            Some(h)
+        } else {
+            None
+        }
+    };
+    if let Some(h) = existing_handle {
         watch_ticket(h, tid);
         // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.
         unsafe { put(out, h) };

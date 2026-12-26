@@ -68,14 +68,13 @@ fn now_ms() -> i64 {
 }
 
 /// The queue of `player`, made when missing; with too many players, the least recently
-/// used idle one (nobody waiting) is dropped first, else the least recently used overall.
+/// used idle one (`waiting == 0`) is dropped. Queues with active waiters are never evicted.
 fn queue<'a>(all: &'a mut HashMap<String, Queue>, player: &str) -> &'a mut Queue {
     if !all.contains_key(player) && all.len() >= MAX_PLAYERS {
         let evict = all
             .iter()
             .filter(|(_, q)| q.waiting == 0)
             .min_by_key(|(_, q)| q.used)
-            .or_else(|| all.iter().min_by_key(|(_, q)| q.used))
             .map(|(k, _)| k.clone());
         if let Some(k) = evict {
             all.remove(&k);
@@ -574,7 +573,7 @@ mod tests {
     }
 
     #[test]
-    fn queue_enforces_max_players_even_when_all_waiting() {
+    fn queue_does_not_evict_actively_waiting_queues() {
         let mut all = HashMap::new();
         let base = Instant::now();
         for i in 0..MAX_PLAYERS {
@@ -594,14 +593,14 @@ mod tests {
         assert!(!all.contains_key("p-5"));
         assert!(all.contains_key("p-0"));
 
-        // Mark all entries as actively waiting; adding another must still evict the LRU entry.
+        // When all entries have active waiters, none may be evicted.
         for q in all.values_mut() {
             q.waiting = 1;
         }
-        queue(&mut all, "new-active-evict");
-        assert_eq!(all.len(), MAX_PLAYERS);
-        assert!(!all.contains_key("p-0"));
-        assert!(all.contains_key("new-active-evict"));
+        queue(&mut all, "new-active-keep-all");
+        assert_eq!(all.len(), MAX_PLAYERS + 1);
+        assert!(all.contains_key("p-0"));
+        assert!(all.contains_key("new-active-keep-all"));
     }
 
     #[test]

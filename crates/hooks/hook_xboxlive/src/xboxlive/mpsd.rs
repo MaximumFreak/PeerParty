@@ -16,7 +16,7 @@
 //! `multiplayer_serializers.cpp`).
 
 use peerparty_core::sync::traced::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use peerparty_core::{
@@ -70,14 +70,20 @@ struct StoredHandle {
 /// Per-instance MPSD session version tracking and local handle cache.
 pub(crate) struct MpsdState {
     track: Mutex<HashMap<String, TrackedSession>>,
-    handles: Mutex<HashMap<String, StoredHandle>>,
+    handles: Mutex<HandleCache>,
+}
+
+#[derive(Default)]
+struct HandleCache {
+    map: HashMap<String, StoredHandle>,
+    order: VecDeque<String>,
 }
 
 impl MpsdState {
     pub(crate) fn new() -> Self {
         Self {
             track: Mutex::new("xboxlive.mpsd.track", HashMap::new()),
-            handles: Mutex::new("xboxlive.mpsd.handles", HashMap::new()),
+            handles: Mutex::new("xboxlive.mpsd.handles", HandleCache::default()),
         }
     }
 
@@ -90,6 +96,18 @@ impl MpsdState {
 
     fn forget(&self, id: &str) {
         super::lock_sdk(&self.track, "xboxlive.mpsd.track").remove(id);
+    }
+
+    /// Reads the current `(change_number, etag)` without mutating tracked state.
+    fn peek_view(&self, id: &str, branch: &str) -> (u64, String) {
+        let t = super::lock_sdk(&self.track, "xboxlive.mpsd.track");
+        match t.get(id) {
+            Some(entry) => (
+                entry.change_number,
+                format!("{}:{}", entry.branch, entry.change_number),
+            ),
+            None => (1, format!("{branch}:1")),
+        }
     }
 
     fn record_view(
@@ -133,23 +151,35 @@ impl MpsdState {
 
     fn put_handle(&self, h: StoredHandle) {
         let key = h.id.to_ascii_lowercase();
-        let mut map = super::lock_sdk(&self.handles, "xboxlive.mpsd.handles");
-        if map.len() >= MAX_HANDLES && !map.contains_key(&key) {
-            map.clear();
+        let mut cache = super::lock_sdk(&self.handles, "xboxlive.mpsd.handles");
+        if cache.map.contains_key(&key) {
+            cache.order.retain(|k| k != &key);
+        } else {
+            while cache.map.len() >= MAX_HANDLES {
+                let Some(oldest) = cache.order.pop_front() else {
+                    break;
+                };
+                cache.map.remove(&oldest);
+            }
         }
-        map.insert(key, h);
+        cache.order.push_back(key.clone());
+        cache.map.insert(key, h);
     }
 
     fn get_handle(&self, id: &str) -> Option<StoredHandle> {
         let key = id.to_ascii_lowercase();
         super::lock_sdk(&self.handles, "xboxlive.mpsd.handles")
+            .map
             .get(&key)
             .cloned()
     }
 
     fn remove_handle(&self, id: &str) -> Option<StoredHandle> {
         let key = id.to_ascii_lowercase();
-        super::lock_sdk(&self.handles, "xboxlive.mpsd.handles").remove(&key)
+        let mut cache = super::lock_sdk(&self.handles, "xboxlive.mpsd.handles");
+        let val = cache.map.remove(&key)?;
+        cache.order.retain(|k| k != &key);
+        Some(val)
     }
 }
 
@@ -271,14 +301,13 @@ pub(crate) fn merge_json(target: &mut Json, patch: &Json) {
 }
 
 fn peer_device_token(peer: PeerId) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(32);
-    for &b in &peer.0[..8] {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
-    }
-    out.push_str("0000000000000000");
-    out
+    format!("{}0000000000000000", peerparty_core::hex(&peer.0[..8]))
+}
+
+pub(crate) fn json_xuid(j: &Json) -> Option<u64> {
+    j.as_str()
+        .and_then(super::mpa::parse_user_id)
+        .or_else(|| j.as_u64())
 }
 
 fn permission_from_visibility(constants: &Json) -> Permission {
@@ -393,23 +422,13 @@ fn put_session(scid: &str, template: &str, name: &str, req: &Request, body: &Jso
         }
     }
 
-    if let Some(x) = body
-        .get("members")
-        .get("me")
-        .get("constants")
-        .get("system")
-        .get("xuid")
-        .as_str()
-        .and_then(super::mpa::parse_user_id)
-        .or_else(|| {
-            body.get("members")
-                .get("me")
-                .get("constants")
-                .get("system")
-                .get("xuid")
-                .as_u64()
-        })
-        && x != 0
+    if let Some(x) = json_xuid(
+        body.get("members")
+            .get("me")
+            .get("constants")
+            .get("system")
+            .get("xuid"),
+    ) && x != 0
     {
         super::learn(x);
     }
@@ -556,19 +575,17 @@ fn put_session(scid: &str, template: &str, name: &str, req: &Request, body: &Jso
 
 fn current_etag_for(id: &str, lobby: &Lobby) -> String {
     let m = meta(lobby);
-    let scid = text(&m, "scid");
-    let template = text(&m, "template");
-    let name = text(&m, "name");
     let branch = text(&m, "branch");
-    let view = render_session_body(lobby, 0);
-    let (_, etag, _) = super::state()
-        .mpsd
-        .record_view(id, &scid, &template, &name, &branch, view);
+    let (_, etag) = super::state().mpsd.peek_view(id, &branch);
     etag
 }
 
 fn precondition_failed(id: &str, lobby: &Lobby) -> HttpResponse {
-    respond_session(412, id, lobby)
+    let m = meta(lobby);
+    let branch = text(&m, "branch");
+    let (change_number, etag) = super::state().mpsd.peek_view(id, &branch);
+    HttpResponse::json(412, render_session_body(lobby, change_number).to_string())
+        .with_header("ETag", format!("\"{etag}\""))
 }
 
 fn respond_session(status: u16, id: &str, lobby: &Lobby) -> HttpResponse {
@@ -717,11 +734,7 @@ pub fn handle(req: &Request, body: &Json) -> HttpResponse {
                 .get("xuids")
                 .as_arr()
                 .iter()
-                .filter_map(|x| {
-                    x.as_str()
-                        .and_then(super::mpa::parse_user_id)
-                        .or_else(|| x.as_u64())
-                })
+                .filter_map(json_xuid)
                 .collect();
             query_sessions(scid, None, q, Some(&xs)).into()
         }
@@ -737,11 +750,7 @@ pub fn handle(req: &Request, body: &Json) -> HttpResponse {
                 .get("xuids")
                 .as_arr()
                 .iter()
-                .filter_map(|x| {
-                    x.as_str()
-                        .and_then(super::mpa::parse_user_id)
-                        .or_else(|| x.as_u64())
-                })
+                .filter_map(json_xuid)
                 .collect();
             query_sessions(scid, Some(template), q, Some(&xs)).into()
         }
@@ -794,5 +803,67 @@ mod token_tests {
 
         let max = PeerId([0xff; 16]);
         assert_eq!(peer_device_token(max), "ffffffffffffffff0000000000000000");
+    }
+
+    #[test]
+    fn peek_view_does_not_mutate_tracked_state() {
+        let st = super::MpsdState::new();
+        assert_eq!(st.peek_view("s1", "b1"), (1, "b1:1".into()));
+        assert!(st.tracked_ids().is_empty());
+
+        let (cn, etag, _) = st.record_view(
+            "s1",
+            "scid",
+            "tmpl",
+            "name",
+            "b1",
+            crate::util::json::Json::Num(1.0),
+        );
+        assert_eq!((cn, etag), (1, "b1:1".into()));
+        assert_eq!(st.peek_view("s1", "other"), (1, "b1:1".into()));
+        let (cn2, etag2, changed) = st.record_view(
+            "s1",
+            "scid",
+            "tmpl",
+            "name",
+            "b1",
+            crate::util::json::Json::Num(2.0),
+        );
+        assert!(changed);
+        assert_eq!((cn2, etag2), (2, "b1:2".into()));
+        assert_eq!(st.peek_view("s1", "other"), (2, "b1:2".into()));
+    }
+
+    #[test]
+    fn put_handle_evicts_oldest_fifo_not_clear_all() {
+        let st = super::MpsdState::new();
+        for i in 0..super::MAX_HANDLES {
+            st.put_handle(super::StoredHandle {
+                id: format!("h-{i}"),
+                scid: "scid".into(),
+                template: "t".into(),
+                name: "n".into(),
+            });
+        }
+        // Refresh h-0 so h-1 becomes the oldest.
+        st.put_handle(super::StoredHandle {
+            id: "h-0".into(),
+            scid: "scid".into(),
+            template: "t".into(),
+            name: "n".into(),
+        });
+        st.put_handle(super::StoredHandle {
+            id: format!("h-{}", super::MAX_HANDLES),
+            scid: "scid".into(),
+            template: "t".into(),
+            name: "n".into(),
+        });
+        assert!(st.get_handle("h-0").is_some());
+        assert!(st.get_handle("h-1").is_none());
+        assert!(st.get_handle("h-2").is_some());
+        assert!(
+            st.get_handle(&format!("h-{}", super::MAX_HANDLES))
+                .is_some()
+        );
     }
 }
