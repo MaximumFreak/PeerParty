@@ -61,6 +61,12 @@ Back to [PeerParty design](../../design.md#front-ends).
   `quazal_classic.rs`: a compression byte and per-packet RC4, packets signed for the side they
   go to, two users on one socket, and a login ticket sealed with the user's key. The one
   privilege they are given is to play online.
+- Those whose Secure server keeps their matches (`GameSession`, `0x2A`,
+  `quazal_classic_matches.rs`) share them through LAN presence, without the host's addresses
+  (`shared_matches.rs`). A player whom a host adds to its match is told by the server
+  (`Notification`, `0x0E`), as the game waits for that instead of asking to join. Quazal's
+  protocols are numbered below 100; from there on each game numbers its own, and one PeerParty
+  does not know is refused.
 - Some of them ask `gconnect.ubi.com:3074` (GameConnect, `gameconnect.rs`) for their servers
   first, and find online matches with Agora, Ubisoft's layer over Demonware's lobby (`agora/`,
   no relation to the Agora RTC voice SDK): a sign-in on TCP 3081 and the lobby on TCP 3105, both

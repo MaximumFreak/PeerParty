@@ -10,6 +10,8 @@
 
 use super::*;
 
+#[path = "quazal_classic_matches.rs"]
+pub(crate) mod matches;
 #[path = "quazal_classic_services.rs"]
 mod services;
 
@@ -24,6 +26,9 @@ const PLAYER_PASSWORD: &str = "UbiDummyPwd";
 /// The servers' own ids, as the original ones numbered them.
 const AUTH_SERVER_PID: u32 = 1;
 const SECURE_SERVER_PID: u32 = 2;
+/// Quazal's own protocols are numbered below this, the same for every game; from here on each
+/// game numbers its own, and the common handlers' numbers are those of others.
+const FIRST_OF_THE_GAMES: u16 = 100;
 /// The most a DATA packet carries before it is cut.
 const MAX_CHUNK: usize = 963;
 
@@ -38,6 +43,10 @@ struct Conn {
     partial: Vec<u8>,
     /// The answers to the last reliable packets, for one the game sends again.
     answered: VecDeque<(u16, Vec<Vec<u8>>)>,
+    /// The last request, which what we send unasked goes the way of.
+    last: Option<(Instant, PrudpPacket)>,
+    /// The number of our own last request.
+    calls: u32,
 }
 
 #[derive(Default)]
@@ -75,6 +84,8 @@ impl Classic {
                 next_seq: [1; 2],
                 partial: Vec::new(),
                 answered: VecDeque::new(),
+                last: None,
+                calls: 0,
             };
             let ack = conn.ack(&pkt, &conn_sig_for(pkt.version, 0x42), Vec::new());
             self.conns.insert((peer, id), conn);
@@ -105,6 +116,20 @@ impl Classic {
             }
             _ => vec![conn.ack(&pkt, &[], Vec::new())],
         })
+    }
+
+    /// The packets of the next message for the player, and where they go; none while the player
+    /// is not signed in.
+    pub(super) fn message(&mut self) -> Option<(SocketAddr, Vec<Vec<u8>>)> {
+        let ((peer, _), conn) = self
+            .conns
+            .iter_mut()
+            .filter(|(_, c)| c.pid != TRACKING_PID && c.last.is_some())
+            .max_by_key(|(_, c)| c.last.as_ref().map(|(at, _)| *at))?;
+        let (_, last) = conn.last.clone()?;
+        let request = matches::added::next_request(conn.calls + 1)?;
+        conn.calls += 1;
+        Some((*peer, conn.send(&last, &request)))
     }
 }
 
@@ -165,6 +190,7 @@ impl Conn {
         if reliable && let Some((_, said)) = self.answered.iter().find(|a| a.0 == pkt.seq_id) {
             return said.clone();
         }
+        self.last = Some((Instant::now(), pkt.clone()));
         let mut replies = vec![self.ack(pkt, &[], Vec::new())];
         let Some(part) = unwrap(&pkt.payload) else {
             crate::log!("ubisoft quazal: a request that cannot be read");
@@ -177,6 +203,7 @@ impl Conn {
         self.partial.extend(part);
         if pkt.fragment_id == 0 {
             let whole = std::mem::take(&mut self.partial);
+            super::super::packet_trace::answer_to_us(&whole);
             for req in rmc::parse_rmc_requests(&whole) {
                 let answer = self.answer(server, &req, peer);
                 super::super::packet_trace::request(&req, &answer);
@@ -227,6 +254,9 @@ impl Conn {
             (PROTO_TICKET_GRANTING, 1 | 2) => {
                 let tracking = r.read_string().is_some_and(|name| name == TRACKING);
                 self.pid = if tracking { TRACKING_PID } else { local_pid() };
+                if !tracking {
+                    matches::forget_mine();
+                }
                 w.write_u32(self.pid);
                 w.write_buffer(&ticket(self.pid, AUTH_SERVER_PID));
                 w.write_string(&format!(
@@ -256,13 +286,16 @@ impl Conn {
                 w.write_string(&seen);
             }
             _ => {
-                if let Some(result) = services::answer(req) {
+                if let Some(result) = services::answer(req).or_else(|| matches::answer(req)) {
                     return rmc::encode_rmc_success(
                         req.protocol_id,
                         req.call_id,
                         req.method_id,
                         &result,
                     );
+                }
+                if req.protocol_id >= FIRST_OF_THE_GAMES {
+                    return rmc::encode_rmc_error(req.protocol_id, req.call_id, ERR_UNIMPLEMENTED);
                 }
                 server.peer_state(peer).pid = self.pid;
                 return server.dispatch_rmc(req, peer);

@@ -128,8 +128,7 @@ pub fn parse_rmc_requests(data: &[u8]) -> Vec<RmcRequest> {
     out
 }
 
-/// Encodes a Quazal RMC request (used in tests and loopback harnesses).
-#[cfg(test)]
+/// Encodes a Quazal RMC request.
 pub fn encode_rmc_request(
     protocol_id: u16,
     call_id: u32,

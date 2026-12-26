@@ -20,6 +20,7 @@ mod packet_trace;
 pub mod prudp;
 pub mod quazal;
 pub mod rmc;
+mod shared_matches;
 pub mod storm;
 #[cfg(test)]
 mod tests;

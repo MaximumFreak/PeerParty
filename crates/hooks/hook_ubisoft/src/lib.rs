@@ -26,4 +26,12 @@ pub fn fuzz_agora_bits(data: &[u8]) {
     }
 }
 
+/// Exercises the readers of the matches other players share (for fuzz testing).
+#[doc(hidden)]
+pub fn fuzz_shared_matches(data: &[u8]) {
+    let text = String::from_utf8_lossy(data);
+    ubisoft::quazal::classic::matches::fuzz_decode(&text);
+    ubisoft::agora::sessions::fuzz_decode(&text);
+}
+
 peerparty_hook_rt::baas_conformance_test!(crate::handle);

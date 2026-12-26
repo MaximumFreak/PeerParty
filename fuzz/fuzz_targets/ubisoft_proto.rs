@@ -4,7 +4,7 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 
 use libfuzzer_sys::fuzz_target;
 use peerparty_hook_ubisoft::{
-    fuzz_agora_bits, fuzz_quazal_classic_unwrap,
+    fuzz_agora_bits, fuzz_quazal_classic_unwrap, fuzz_shared_matches,
     prudp::{PrudpPacket, PrudpVersion},
     quazal, rmc, storm,
 };
@@ -36,4 +36,5 @@ fuzz_target!(|data: &[u8]| {
     let _ = storm::handle_storm_udp(data, peer);
     fuzz_quazal_classic_unwrap(data);
     fuzz_agora_bits(data);
+    fuzz_shared_matches(data);
 });

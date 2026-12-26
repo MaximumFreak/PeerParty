@@ -8,10 +8,10 @@
 //! kept out of it.
 
 use std::collections::BTreeMap;
-use std::net::IpAddr;
 
 use peerparty_core::sync::traced::Mutex;
 
+use super::super::shared_matches;
 use super::bits::Value;
 use super::{hex, random};
 
@@ -103,16 +103,13 @@ impl Session {
 }
 
 fn publish() {
-    if crate::net::lan_if_started().is_none() {
-        return;
-    }
-    let kv = MINE
-        .lock()
-        .values()
-        .filter(|s| s.is_public())
-        .map(|s| (format!("{KEY}{}", hex(&s.id)), s.encode()))
-        .collect();
-    crate::net::set_presence(SOURCE, kv);
+    shared_matches::publish(SOURCE, || {
+        MINE.lock()
+            .values()
+            .filter(|s| s.is_public())
+            .map(|s| (format!("{KEY}{}", hex(&s.id)), s.encode()))
+            .collect()
+    });
 }
 
 /// The id and key of a new session.
@@ -186,23 +183,16 @@ pub(super) fn find(args: &[Value]) -> Vec<Vec<Value>> {
 }
 
 fn others() -> Vec<Session> {
-    let Some(lan) = crate::net::lan_if_started() else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for (peer, _) in lan.peers() {
-        let Some(IpAddr::V4(ip)) = lan.game_address(peer) else {
-            continue;
-        };
-        for (k, v) in lan.presence(peer) {
-            if k.starts_with(KEY)
-                && let Some(s) = Session::decode(&v)
-            {
-                out.push(s.at(ip.octets()));
-            }
-        }
+    shared_matches::others(KEY, |_, ip, _, text| {
+        Some(Session::decode(text)?.at(ip.octets()))
+    })
+}
+
+/// Reads another player's match as it comes from its presence (for fuzz testing).
+pub(crate) fn fuzz_decode(text: &str) {
+    if let Some(s) = Session::decode(text) {
+        let _ = s.at([127, 0, 0, 1]).encode();
     }
-    out
 }
 
 #[cfg(test)]
