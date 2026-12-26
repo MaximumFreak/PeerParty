@@ -36,6 +36,54 @@ fn glob_matches_publisher_patterns_case_insensitively() {
 }
 
 #[test]
+fn glob_match_edge_cases_and_backtracking() {
+    // Empty pattern / text.
+    assert!(glob_match("", ""));
+    assert!(glob_match("", "abc"));
+    assert!(glob_match("*", ""));
+    assert!(glob_match("***", ""));
+    assert!(!glob_match("?", ""));
+    assert!(!glob_match("a", ""));
+
+    // Leading, trailing, consecutive, and multiple `*` wildcards.
+    assert!(glob_match("*.bin", "data.bin"));
+    assert!(glob_match("pub*", "publisher_file.bin"));
+    assert!(glob_match("a***b", "ab"));
+    assert!(glob_match("a***b", "a_middle_b"));
+    assert!(!glob_match("a***b", "a_middle_c"));
+    assert!(glob_match("a*b*c*d", "axxxbyyyczzzd"));
+    assert!(!glob_match("a*b*c*d", "axxxbyyyczzz"));
+
+    // Single-byte `?` wildcards combined with `*`.
+    assert!(glob_match("pub*_file_???.bin", "publisher_file_042.bin"));
+    assert!(!glob_match("pub*_file_???.bin", "publisher_file_42.bin"));
+    assert!(!glob_match("pub*_file_???.bin", "publisher_file_0421.bin"));
+    assert!(glob_match("???", "abc"));
+    assert!(!glob_match("???", "ab"));
+    assert!(!glob_match("???", "abcd"));
+
+    // Mixed-case ASCII equivalence.
+    assert!(glob_match("PuB*_FiLe_???.BiN", "publisher_file_042.bin"));
+    assert!(glob_match("pub*_file_???.bin", "PUBLISHER_FILE_042.BIN"));
+    assert!(glob_match("aBcDeF", "AbCdEf"));
+
+    // Non-matching first byte (immediate short-circuit).
+    assert!(!glob_match(
+        "pub*_file_???.bin",
+        "config_manifest_alpha_v2.json"
+    ));
+    assert!(!glob_match("a*", "b"));
+    assert!(!glob_match("a*z", "bzzz"));
+
+    // Pathological backtracking inputs with many `*` and non-matching suffix.
+    let many_a = "a".repeat(64);
+    assert!(!glob_match("a*a*a*a*a*a*a*a*b", &many_a));
+    assert!(!glob_match("*a*a*a*a*a*a*a*z", &many_a));
+    let many_a_b = format!("{many_a}b");
+    assert!(glob_match("a*a*a*a*a*a*a*a*b", &many_a_b));
+}
+
+#[test]
 fn publisher_files_serve_verbatim_and_fall_back_to_lpc() {
     let env = TempEnv::new("pub");
     let lpc = env.dir.join("game").join("LPC");
