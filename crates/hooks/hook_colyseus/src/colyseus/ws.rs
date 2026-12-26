@@ -123,7 +123,7 @@ pub fn ensure_pump() {
                             }
                         }
                     }
-                    std::thread::sleep(Duration::from_millis(16));
+                    crate::net::wait_events(Front::Colyseus, Duration::from_millis(16));
                 }
             })
         {

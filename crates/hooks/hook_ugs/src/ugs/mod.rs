@@ -304,7 +304,7 @@ pub fn start_pump() {
                     lobby::refresh(&id);
                 }
                 relay::tick();
-                std::thread::sleep(Duration::from_millis(50));
+                net::wait_events(Front::Ugs, Duration::from_millis(50));
             }
         });
     });
