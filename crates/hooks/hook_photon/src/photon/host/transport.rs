@@ -590,7 +590,7 @@ mod tests {
         ));
 
         let (tx, rx) = mpsc::channel();
-        let proto = super::super::message::Proto::V18;
+        let proto = crate::photon::message::Proto::V18;
         let reader = io::BufReader::new(bytes.as_slice());
         read_ws_from(11, test_addr(), reader, proto, &tx, Instant::now());
         drop(tx);
@@ -643,7 +643,7 @@ mod tests {
             chunk: 1,
         };
         let (tx, rx) = mpsc::channel();
-        let proto = super::super::message::Proto::V18;
+        let proto = crate::photon::message::Proto::V18;
         read_ws_from(
             13,
             test_addr(),
@@ -669,7 +669,7 @@ mod tests {
     #[test]
     fn read_ws_from_handles_clean_eof() {
         let (tx, rx) = mpsc::channel();
-        let proto = super::super::message::Proto::V18;
+        let proto = crate::photon::message::Proto::V18;
         read_ws_from(
             15,
             test_addr(),
