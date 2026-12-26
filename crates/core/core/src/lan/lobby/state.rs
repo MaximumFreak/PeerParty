@@ -112,6 +112,18 @@ impl State {
             };
             let want_secret = nonzero_secret
                 .filter(|_| secret_for_member(lobby, m.id, p.stranger, secret) != [0; 32]);
+            let mut post_raw = |peer: &mut Peer| {
+                let raw = if let Some(s) = want_secret {
+                    secret_raw.get_or_insert_with(|| {
+                        crate::wire::encode_numbered_state_unnumbered(lobby, s)
+                    })
+                } else {
+                    plain_raw.get_or_insert_with(|| {
+                        crate::wire::encode_numbered_state_unnumbered(lobby, [0; 32])
+                    })
+                };
+                peer.post_state_frame(raw);
+            };
             if let Some(scrub) = p.conn.scrub() {
                 let cache = if want_secret.is_some() {
                     &mut secret_scrub
@@ -135,28 +147,11 @@ impl State {
                     p.post_state_frame(&raw);
                     *cache = Some((scrub.with, scrub.f, raw));
                 } else {
-                    let raw = if let Some(s) = want_secret {
-                        secret_raw.get_or_insert_with(|| {
-                            crate::wire::encode_numbered_state_unnumbered(lobby, s)
-                        })
-                    } else {
-                        plain_raw.get_or_insert_with(|| {
-                            crate::wire::encode_numbered_state_unnumbered(lobby, [0; 32])
-                        })
-                    };
-                    p.post_state_frame(raw);
+                    post_raw(p);
                 }
                 continue;
             }
-            let raw = if let Some(s) = want_secret {
-                secret_raw
-                    .get_or_insert_with(|| crate::wire::encode_numbered_state_unnumbered(lobby, s))
-            } else {
-                plain_raw.get_or_insert_with(|| {
-                    crate::wire::encode_numbered_state_unnumbered(lobby, [0; 32])
-                })
-            };
-            p.post_state_frame(raw);
+            post_raw(p);
         }
     }
 

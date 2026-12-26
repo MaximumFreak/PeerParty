@@ -153,7 +153,7 @@ impl Identity {
             {
                 let path = dir.join(format!("{prefix}-{slot}{tag}.lock"));
                 let owner = dir.join(format!("{prefix}-{slot}{tag}.owner"));
-                let mut lock = open_lock(&path);
+                let mut lock = crate::sys::lock_exclusive(&path);
                 // Held by an earlier run of this program on its way out: wait for it,
                 // for as long as it stays without a window (players' slots). Held by
                 // this game's starter: wait for it to let the slot go.
@@ -164,7 +164,7 @@ impl Identity {
                     && (leaving(&owner) || held_by_starter(&owner))
                 {
                     std::thread::sleep(Duration::from_millis(100));
-                    lock = open_lock(&path);
+                    lock = crate::sys::lock_exclusive(&path);
                 }
                 let Ok(lock) = lock else { continue };
                 let _ = fs::write(
@@ -392,10 +392,6 @@ pub fn game_tag(game: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-fn open_lock(path: &Path) -> std::io::Result<File> {
-    crate::sys::lock_exclusive(path)
 }
 
 /// This process's program, as `QueryFullProcessImageNameW` gives it.

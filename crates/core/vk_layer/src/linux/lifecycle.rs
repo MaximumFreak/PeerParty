@@ -37,7 +37,11 @@ const DRM_MODIFIER_DEPS: [&CStr; 4] = [
 
 const MAX_PNEXT_CHAIN_DEPTH: usize = 64;
 
-unsafe fn find_layer_instance_info(p_next: *const c_void) -> *mut vk::VkLayerInstanceCreateInfo {
+unsafe fn find_layer_info<T>(
+    p_next: *const c_void,
+    want_s_type: u32,
+    is_link_info: impl Fn(*const T) -> bool,
+) -> *mut T {
     let mut cur = p_next.cast::<vk::VkBaseInStructure>();
     for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
         if cur.is_null() {
@@ -45,10 +49,9 @@ unsafe fn find_layer_instance_info(p_next: *const c_void) -> *mut vk::VkLayerIns
         }
         // SAFETY: Caller supplies a valid Vulkan `pNext` chain; depth is bounded.
         let s_type = unsafe { (*cur).s_type };
-        if s_type == vk::VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO {
-            let info = cur.cast_mut().cast::<vk::VkLayerInstanceCreateInfo>();
-            // SAFETY: `s_type` confirms the structure is `VkLayerInstanceCreateInfo`.
-            if unsafe { (*info).function } == vk::VK_LAYER_LINK_INFO {
+        if s_type == want_s_type {
+            let info = cur.cast_mut().cast::<T>();
+            if is_link_info(info) {
                 return info;
             }
         }
@@ -58,25 +61,26 @@ unsafe fn find_layer_instance_info(p_next: *const c_void) -> *mut vk::VkLayerIns
     ptr::null_mut()
 }
 
-unsafe fn find_layer_device_info(p_next: *const c_void) -> *mut vk::VkLayerDeviceCreateInfo {
-    let mut cur = p_next.cast::<vk::VkBaseInStructure>();
-    for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
-        if cur.is_null() {
-            break;
-        }
-        // SAFETY: Caller supplies a valid Vulkan `pNext` chain; depth is bounded.
-        let s_type = unsafe { (*cur).s_type };
-        if s_type == vk::VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO {
-            let info = cur.cast_mut().cast::<vk::VkLayerDeviceCreateInfo>();
-            // SAFETY: `s_type` confirms the structure is `VkLayerDeviceCreateInfo`.
-            if unsafe { (*info).function } == vk::VK_LAYER_LINK_INFO {
-                return info;
-            }
-        }
-        // SAFETY: `cur` is a non-null node in the `pNext` chain.
-        cur = unsafe { (*cur).p_next };
+unsafe fn find_layer_instance_info(p_next: *const c_void) -> *mut vk::VkLayerInstanceCreateInfo {
+    // SAFETY: Caller supplies a valid Vulkan `pNext` chain; `s_type` confirms the cast to `VkLayerInstanceCreateInfo`.
+    unsafe {
+        find_layer_info(
+            p_next,
+            vk::VK_STRUCTURE_TYPE_LOADER_INSTANCE_CREATE_INFO,
+            |info: *const vk::VkLayerInstanceCreateInfo| (*info).function == vk::VK_LAYER_LINK_INFO,
+        )
     }
-    ptr::null_mut()
+}
+
+unsafe fn find_layer_device_info(p_next: *const c_void) -> *mut vk::VkLayerDeviceCreateInfo {
+    // SAFETY: Caller supplies a valid Vulkan `pNext` chain; `s_type` confirms the cast to `VkLayerDeviceCreateInfo`.
+    unsafe {
+        find_layer_info(
+            p_next,
+            vk::VK_STRUCTURE_TYPE_LOADER_DEVICE_CREATE_INFO,
+            |info: *const vk::VkLayerDeviceCreateInfo| (*info).function == vk::VK_LAYER_LINK_INFO,
+        )
+    }
 }
 
 unsafe fn query_device_extensions(
@@ -393,26 +397,39 @@ ffi_fn! {
     }
 }
 
+unsafe fn call_get_phys_mem_props2(
+    physical_device: vk::VkPhysicalDevice,
+    p_memory_properties: *mut vk::VkPhysicalDeviceMemoryProperties2,
+    prefer_khr: bool,
+) {
+    if physical_device.is_null() {
+        return;
+    }
+    // SAFETY: `physical_device` is non-null and a valid dispatchable Vulkan handle from caller.
+    let key = unsafe { dispatch_key(physical_device) };
+    let next = instances().lock().get(&key).and_then(|d| {
+        if prefer_khr {
+            d.get_phys_mem_props2_khr.or(d.get_phys_mem_props2)
+        } else {
+            d.get_phys_mem_props2.or(d.get_phys_mem_props2_khr)
+        }
+    });
+    if let Some(f) = next {
+        // SAFETY: Caller satisfies the `vkGetPhysicalDeviceMemoryProperties2*` Vulkan ABI contract.
+        unsafe {
+            f(physical_device, p_memory_properties);
+            crate::vram::clamp_vulkan_budget(p_memory_properties);
+        }
+    }
+}
+
 ffi_fn! {
     pub(super) unsafe extern "C" fn get_physical_device_memory_properties2(
         physical_device: vk::VkPhysicalDevice,
         p_memory_properties: *mut vk::VkPhysicalDeviceMemoryProperties2,
     ) {
         // SAFETY: Caller satisfies the `vkGetPhysicalDeviceMemoryProperties2` Vulkan ABI contract.
-        unsafe {
-            if physical_device.is_null() {
-                return;
-            }
-            let key = dispatch_key(physical_device);
-            let next = instances()
-                .lock()
-                .get(&key)
-                .and_then(|d| d.get_phys_mem_props2.or(d.get_phys_mem_props2_khr));
-            if let Some(f) = next {
-                f(physical_device, p_memory_properties);
-                crate::vram::clamp_vulkan_budget(p_memory_properties);
-            }
-        }
+        unsafe { call_get_phys_mem_props2(physical_device, p_memory_properties, false) };
     }
 }
 
@@ -422,20 +439,7 @@ ffi_fn! {
         p_memory_properties: *mut vk::VkPhysicalDeviceMemoryProperties2,
     ) {
         // SAFETY: Caller satisfies the `vkGetPhysicalDeviceMemoryProperties2KHR` Vulkan ABI contract.
-        unsafe {
-            if physical_device.is_null() {
-                return;
-            }
-            let key = dispatch_key(physical_device);
-            let next = instances()
-                .lock()
-                .get(&key)
-                .and_then(|d| d.get_phys_mem_props2_khr.or(d.get_phys_mem_props2));
-            if let Some(f) = next {
-                f(physical_device, p_memory_properties);
-                crate::vram::clamp_vulkan_budget(p_memory_properties);
-            }
-        }
+        unsafe { call_get_phys_mem_props2(physical_device, p_memory_properties, true) };
     }
 }
 

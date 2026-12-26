@@ -139,6 +139,17 @@ impl LayoutPreset {
         out
     }
 
+    /// Computes near-square `(cols, rows)` dimensions for tiling `count` panes (`2x2` up to 4).
+    fn grid_dims(count: usize) -> (u32, u32) {
+        if count <= 4 {
+            (2, 2)
+        } else {
+            let n = count as u32;
+            let cols = (1..).find(|c: &u32| c * c >= n).unwrap_or(1);
+            (cols, n.div_ceil(cols))
+        }
+    }
+
     /// Distributes `count` copies evenly across `monitors` displays: each monitor hosts
     /// `count / m` (plus 1 for the first `count % m` monitors), tiling cleanly within
     /// each display (1 = Full, 2 = Horizontal, 3 = TopTwo, 4+ = Grid).
@@ -158,12 +169,7 @@ impl LayoutPreset {
                 2 => grid_slots(2, 1, 2),
                 3 => two_rows_slots(2, 3),
                 g => {
-                    let cols = if g <= 4 {
-                        2
-                    } else {
-                        (1..).find(|c: &u32| c * c >= g as u32).unwrap_or(1)
-                    };
-                    let rows = if g <= 4 { 2 } else { (g as u32).div_ceil(cols) };
+                    let (cols, rows) = Self::grid_dims(g);
                     grid_slots(cols, rows, g)
                 }
             };
@@ -186,12 +192,7 @@ impl LayoutPreset {
             LayoutPreset::Horizontal => grid_slots(n, 1, count),
             LayoutPreset::Vertical => grid_slots(1, n, count),
             LayoutPreset::Grid2x2 => {
-                let cols = if count <= 4 {
-                    2
-                } else {
-                    (1..).find(|c: &u32| c * c >= n).unwrap_or(1)
-                };
-                let rows = if count <= 4 { 2 } else { n.div_ceil(cols) };
+                let (cols, rows) = Self::grid_dims(count);
                 grid_slots(cols, rows, count)
             }
             LayoutPreset::TopTwo => two_rows_slots(2, count),
@@ -226,12 +227,7 @@ impl LayoutPreset {
                         let tiled = match on_zero.len() {
                             2 => grid_slots(2, 1, 2),
                             g => {
-                                let cols = if g <= 4 {
-                                    2
-                                } else {
-                                    (1..).find(|c: &u32| c * c >= g as u32).unwrap_or(1)
-                                };
-                                let rows = if g <= 4 { 2 } else { (g as u32).div_ceil(cols) };
+                                let (cols, rows) = Self::grid_dims(g);
                                 grid_slots(cols, rows, g)
                             }
                         };

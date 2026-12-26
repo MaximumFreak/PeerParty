@@ -16,6 +16,8 @@
 
 use std::time::{Duration, Instant};
 
+#[macro_use]
+mod common;
 mod fwd;
 mod internet;
 mod internet_switch;

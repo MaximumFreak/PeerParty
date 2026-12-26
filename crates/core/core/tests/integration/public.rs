@@ -57,17 +57,7 @@ mod forwarding;
 mod handshake;
 mod lobbies;
 
-fn base_port(offset: u16) -> u16 {
-    // This file's own block of ports, claimed for this process from every other test
-    // on this PC (core/src/test_ports.rs).
-    static BASE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-    assert!(
-        offset < peerparty_core::test_ports::BLOCK,
-        "port offset {offset} is past the block"
-    );
-    *BASE.get_or_init(|| peerparty_core::test_ports::claim(peerparty_core::test_ports::BLOCK))
-        + offset
-}
+define_base_port!(base_port);
 
 struct Node {
     addr: SocketAddr,

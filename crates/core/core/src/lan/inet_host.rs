@@ -51,7 +51,7 @@ impl inet::Host for InetHost {
             // Nor is a peer we reach only through another player (`relay`): its tunnel
             // takes over as a better path.
             Some(c) if self.inner.relayed(&c) => false,
-            Some(c) => self.public || !self.inner.is_public(&c),
+            Some(c) => self.public || !c.is_public(),
         }
     }
 
@@ -172,12 +172,6 @@ impl Inner {
                 .lock()
                 .get(&conn.addr)
                 .is_some_and(|e| e.tunnel.public)
-    }
-
-    /// Asked for every message that comes in: reads the cached flag set on `Conn` in
-    /// `Sink::connected` without locking `self.tunnels`.
-    pub(super) fn is_public(&self, conn: &Conn) -> bool {
-        conn.is_public()
     }
 
     pub(super) fn trust(&self, conn: &Conn) -> Trust {

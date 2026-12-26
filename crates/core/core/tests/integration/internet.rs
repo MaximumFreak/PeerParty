@@ -9,36 +9,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::common::{noisy, room_cfg as local_cfg};
 use peerparty_core::inet::{self, RoomCode};
 use peerparty_core::*;
 
-fn noisy(s: &str) {
-    if std::env::var_os("PEERPARTY_TEST_LOG").is_some() {
-        eprintln!("{s}");
-    }
-}
-
-fn base_port(offset: u16) -> u16 {
-    // This file's own block of ports, claimed for this process from every other test
-    // on this PC (core/src/test_ports.rs).
-    static BASE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-    assert!(
-        offset < peerparty_core::test_ports::BLOCK,
-        "port offset {offset} is past the block"
-    );
-    *BASE.get_or_init(|| peerparty_core::test_ports::claim(peerparty_core::test_ports::BLOCK))
-        + offset
-}
-
-fn local_cfg(room: &RoomCode, port: u16, peers: Vec<String>) -> inet::Config {
-    let mut c = inet::Config::new(room.clone());
-    c.port = port;
-    c.peers = peers;
-    c.dht = false;
-    c.stun = Vec::new();
-    c.node_cache = None;
-    c
-}
+define_base_port!(base_port);
 
 fn start(game: &str, name: &str, disc: u16, net: inet::Config) -> Lan {
     crate::take_turn();
@@ -57,20 +32,7 @@ fn start(game: &str, name: &str, disc: u16, net: inet::Config) -> Lan {
 }
 
 fn wait(lan: &Lan, seen: &mut Vec<Event>, secs: u64, want: impl Fn(&Event) -> bool) -> Event {
-    super::wait_for(Duration::from_secs(secs), || {
-        if let Some(i) = seen.iter().position(&want) {
-            return Some(seen.remove(i));
-        }
-        lan.tick();
-        seen.extend(lan.poll());
-        None
-    })
-    .unwrap_or_else(|| {
-        panic!(
-            "timed out; events so far: {seen:#?}; status {:#?}",
-            lan.internet_status()
-        )
-    })
+    crate::common::wait_event(lan, seen, secs, want, true)
 }
 
 fn receive(lan: &Lan, chan: u8, secs: u64) -> Packet {

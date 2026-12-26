@@ -8,36 +8,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::common::{noisy, room_cfg};
 use peerparty_core::inet::{self, RoomCode, public};
 use peerparty_core::*;
 
-fn noisy(s: &str) {
-    if std::env::var_os("PEERPARTY_TEST_LOG").is_some() {
-        eprintln!("{s}");
-    }
-}
-
-fn base_port(offset: u16) -> u16 {
-    // This file's own block of ports, claimed for this process from every other test
-    // on this PC (core/src/test_ports.rs).
-    static BASE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-    assert!(
-        offset < peerparty_core::test_ports::BLOCK,
-        "port offset {offset} is past the block"
-    );
-    *BASE.get_or_init(|| peerparty_core::test_ports::claim(peerparty_core::test_ports::BLOCK))
-        + offset
-}
-
-fn room_cfg(room: &RoomCode, port: u16, peers: Vec<String>) -> inet::Config {
-    let mut c = inet::Config::new(room.clone());
-    c.port = port;
-    c.peers = peers;
-    c.dht = false;
-    c.stun = Vec::new();
-    c.node_cache = None;
-    c
-}
+define_base_port!(base_port);
 
 fn public_cfg(name: &str, port: u16, peers: Vec<String>) -> inet::Config {
     let mut c = inet::Config::public(public::PublicCfg::ephemeral(name));

@@ -196,28 +196,39 @@ impl PresentPNextSlice {
             }
             // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
             let s_type = unsafe { (*cur).s_type };
+            unsafe fn remap_slice<T: Copy + Default>(
+                src_ptr: *const T,
+                src_count: usize,
+                real_indices: &[usize],
+            ) -> (Vec<T>, *const T) {
+                let buf: Vec<T> = real_indices
+                    .iter()
+                    .map(|&idx| {
+                        if idx < src_count && !src_ptr.is_null() {
+                            // SAFETY: `idx < src_count` and caller guarantees pointer is valid for `src_count` reads.
+                            unsafe { *src_ptr.add(idx) }
+                        } else {
+                            T::default()
+                        }
+                    })
+                    .collect();
+                let ptr = if buf.is_empty() {
+                    std::ptr::null()
+                } else {
+                    buf.as_ptr()
+                };
+                (buf, ptr)
+            }
             match s_type {
                 VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT => {
                     let src = cur.cast::<VkSwapchainPresentFenceInfoEXT>();
-                    // SAFETY: `s_type` matched the cast Vulkan `pNext` struct.
-                    let src_count = unsafe { (*src).swapchain_count } as usize;
                     // SAFETY: `s_type` matched `VkSwapchainPresentFenceInfoEXT`.
-                    let src_ptr = unsafe { (*src).p_fences };
-                    let buf: Vec<VkFence> = real_indices
-                        .iter()
-                        .map(|&idx| {
-                            if idx < src_count && !src_ptr.is_null() {
-                                // SAFETY: `idx < src_count` and caller guarantees array pointer is valid for `src_count` reads.
-                                unsafe { *src_ptr.add(idx) }
-                            } else {
-                                0
-                            }
-                        })
-                        .collect();
-                    let p_fences = if buf.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        buf.as_ptr()
+                    let (buf, p_fences) = unsafe {
+                        remap_slice(
+                            (*src).p_fences,
+                            (*src).swapchain_count as usize,
+                            real_indices,
+                        )
                     };
                     let ptr = Box::into_raw(Box::new(VkSwapchainPresentFenceInfoEXT {
                         s_type,
@@ -230,25 +241,13 @@ impl PresentPNextSlice {
                 }
                 VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT => {
                     let src = cur.cast::<VkSwapchainPresentModeInfoEXT>();
-                    // SAFETY: `s_type` matched the cast Vulkan `pNext` struct.
-                    let src_count = unsafe { (*src).swapchain_count } as usize;
                     // SAFETY: `s_type` matched `VkSwapchainPresentModeInfoEXT`.
-                    let src_ptr = unsafe { (*src).p_present_modes };
-                    let buf: Vec<u32> = real_indices
-                        .iter()
-                        .map(|&idx| {
-                            if idx < src_count && !src_ptr.is_null() {
-                                // SAFETY: `idx < src_count` and caller guarantees array pointer is valid for `src_count` reads.
-                                unsafe { *src_ptr.add(idx) }
-                            } else {
-                                0
-                            }
-                        })
-                        .collect();
-                    let p_present_modes = if buf.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        buf.as_ptr()
+                    let (buf, p_present_modes) = unsafe {
+                        remap_slice(
+                            (*src).p_present_modes,
+                            (*src).swapchain_count as usize,
+                            real_indices,
+                        )
                     };
                     let ptr = Box::into_raw(Box::new(VkSwapchainPresentModeInfoEXT {
                         s_type,
@@ -261,25 +260,13 @@ impl PresentPNextSlice {
                 }
                 VK_STRUCTURE_TYPE_PRESENT_ID_KHR | VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR => {
                     let src = cur.cast::<VkPresentIdKHR>();
-                    // SAFETY: `s_type` matched the cast Vulkan `pNext` struct.
-                    let src_count = unsafe { (*src).swapchain_count } as usize;
                     // SAFETY: `s_type` matched `VkPresentIdKHR`.
-                    let src_ptr = unsafe { (*src).p_present_ids };
-                    let buf: Vec<u64> = real_indices
-                        .iter()
-                        .map(|&idx| {
-                            if idx < src_count && !src_ptr.is_null() {
-                                // SAFETY: `idx < src_count` and caller guarantees array pointer is valid for `src_count` reads.
-                                unsafe { *src_ptr.add(idx) }
-                            } else {
-                                0
-                            }
-                        })
-                        .collect();
-                    let p_present_ids = if buf.is_empty() {
-                        std::ptr::null()
-                    } else {
-                        buf.as_ptr()
+                    let (buf, p_present_ids) = unsafe {
+                        remap_slice(
+                            (*src).p_present_ids,
+                            (*src).swapchain_count as usize,
+                            real_indices,
+                        )
                     };
                     let ptr = Box::into_raw(Box::new(VkPresentIdKHR {
                         s_type,

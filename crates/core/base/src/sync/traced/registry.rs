@@ -298,8 +298,8 @@ pub(super) fn cycle(reg: &Registry, me: u64) -> Option<([u64; MAX_CYCLE], usize)
 }
 
 pub(super) fn fnv(words: &[u64]) -> u64 {
-    words.iter().fold(0xcbf29ce484222325, |h, w| {
-        (h ^ w).wrapping_mul(0x100000001b3)
+    words.iter().fold(crate::hash::FNV1A64_OFFSET, |h, w| {
+        (h ^ w).wrapping_mul(crate::hash::FNV1A64_PRIME)
     })
 }
 

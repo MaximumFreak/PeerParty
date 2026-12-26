@@ -135,8 +135,8 @@ pub const POINTER_ROTATION_SHIFT: u32 = 2;
 /// `PaneProjection::flags`: bit mask for the 2-bit clockwise quarter-turn rotation field.
 pub const POINTER_ROTATION_MASK: u32 = 0b11 << POINTER_ROTATION_SHIFT;
 
-/// Byte offset of the bidirectional `CursorChannel` inside the mapped 4 KiB page,
-/// past `InputHeader` (256 bytes).
+/// Byte offset of the bidirectional `CursorChannel` inside the mapped 32 KiB SHM region,
+/// past `InputHeader` (`INPUT_BLOCK_SIZE`, 256 bytes).
 pub const CURSOR_CHANNEL_OFFSET: usize = 256;
 /// Byte size of `CursorChannel`.
 pub const CURSOR_CHANNEL_SIZE: usize = 128;

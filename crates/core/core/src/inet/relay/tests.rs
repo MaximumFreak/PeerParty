@@ -64,23 +64,9 @@ fn relay_server_requires_cookie_and_forwards_between_peers() {
 
     // Challenge -> Register for A and B.
     let na = [1u8; 8];
-    let rep_a = srv.handle_packet(pa, &encode_challenge_req(&na), now);
-    assert_eq!(rep_a.len(), 1);
-    let Some(Frame::ChallengeAck { cookie: ca, .. }) = decode(&rep_a[0].1) else {
-        panic!()
-    };
-    let reg_a = srv.handle_packet(pa, &encode_register(&room, &ta, &na, &ca), now);
-    assert_eq!(decode(&reg_a[0].1), Some(Frame::Registered { nonce: na }));
-
+    assert!(register_peer(&mut srv, pa, room, ta, na, now));
     let nb = [2u8; 8];
-    let rep_b = srv.handle_packet(pb, &encode_challenge_req(&nb), now);
-    let Some(Frame::ChallengeAck { cookie: cb, .. }) = decode(&rep_b[0].1) else {
-        panic!()
-    };
-    assert!(
-        !srv.handle_packet(pb, &encode_register(&room, &tb, &nb, &cb), now)
-            .is_empty()
-    );
+    assert!(register_peer(&mut srv, pb, room, tb, nb, now));
 
     // List returns only the other peer's token (no IP addresses).
     let list_a = srv.handle_packet(pa, &encode_list(&room, &ta), now);
@@ -126,31 +112,17 @@ fn relay_server_blocks_cross_ip_takeover_and_allows_same_ip_rebind() {
     let room = [7u8; 16];
     let ta = [0x11; 16];
 
-    let register = |srv: &mut RelayServer, from: SocketAddr, nonce: [u8; 8], at: Instant| {
-        let rep = srv.handle_packet(from, &encode_challenge_req(&nonce), at);
-        let Some(Frame::ChallengeAck { cookie, .. }) = decode(&rep[0].1) else {
-            panic!()
-        };
-        srv.handle_packet(from, &encode_register(&room, &ta, &nonce, &cookie), at)
-    };
-
-    assert_eq!(
-        decode(&register(&mut srv, pa, [1; 8], now)[0].1),
-        Some(Frame::Registered { nonce: [1; 8] })
-    );
+    assert!(register_peer(&mut srv, pa, room, ta, [1; 8], now));
 
     // Another IP with a valid cookie cannot hijack an active registration.
-    assert!(register(&mut srv, attacker, [2; 8], now).is_empty());
+    assert!(!register_peer(&mut srv, attacker, room, ta, [2; 8], now));
     assert!(
         !srv.handle_packet(pa, &encode_list(&room, &ta), now)
             .is_empty()
     );
 
     // Same IP on a new port (NAT rebind) can update its own registration.
-    assert_eq!(
-        decode(&register(&mut srv, pa_rebind, [3; 8], now)[0].1),
-        Some(Frame::Registered { nonce: [3; 8] })
-    );
+    assert!(register_peer(&mut srv, pa_rebind, room, ta, [3; 8], now));
     assert!(
         srv.handle_packet(pa, &encode_list(&room, &ta), now)
             .is_empty()
@@ -162,10 +134,7 @@ fn relay_server_blocks_cross_ip_takeover_and_allows_same_ip_rebind() {
 
     // Once expired, another IP may register the token.
     let expired = now + REG_TTL + Duration::from_secs(1);
-    assert_eq!(
-        decode(&register(&mut srv, attacker, [4; 8], expired)[0].1),
-        Some(Frame::Registered { nonce: [4; 8] })
-    );
+    assert!(register_peer(&mut srv, attacker, room, ta, [4; 8], expired));
 }
 
 #[test]
@@ -287,18 +256,9 @@ fn relay_per_ip_limit_groups_ipv6_slash_64() {
     let mut register_from = |srv: &mut RelayServer, ip: &str, tok_byte: u8| -> bool {
         now += Duration::from_millis(500);
         let from: SocketAddr = format!("[{ip}]:40000").parse().unwrap();
-        let nonce = [tok_byte; 8];
-        let replies = srv.handle_packet(from, &encode_challenge_req(&nonce), now);
-        assert_eq!(replies.len(), 1);
-        let Some(Frame::ChallengeAck { cookie, .. }) = decode(&replies[0].1) else {
-            panic!("expected ChallengeAck");
-        };
         let mut token = [0u8; 16];
         token[0] = tok_byte;
-        let reg = encode_register(&room, &token, &nonce, &cookie);
-        let reg_replies = srv.handle_packet(from, &reg, now);
-        reg_replies.len() == 1
-            && matches!(decode(&reg_replies[0].1), Some(Frame::Registered { .. }))
+        register_peer(srv, from, room, token, [tok_byte; 8], now)
     };
 
     // Fill MAX_PER_IP registrations from distinct addresses in the same IPv6 /64.

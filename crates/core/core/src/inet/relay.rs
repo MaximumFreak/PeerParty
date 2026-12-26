@@ -439,7 +439,7 @@ impl RelayServer {
         }
     }
 
-    fn remove_reg(&mut self, key: ([u8; 16], [u8; 16])) {
+    fn remove_reg(&mut self, key: ([u8; 16], [u8; 16])) -> bool {
         if let Some(entry) = self.regs.remove(&key) {
             Self::remove_from_indices(
                 &mut self.by_room,
@@ -448,6 +448,9 @@ impl RelayServer {
                 key.1,
                 entry.ip_key,
             );
+            true
+        } else {
+            false
         }
     }
 
@@ -598,8 +601,9 @@ impl RelayServer {
                     }
                 }
                 for dead in expired {
-                    self.remove_reg((room_tag, dead));
-                    if let Some(members) = self.by_room.get_mut(&room_tag) {
+                    if !self.remove_reg((room_tag, dead))
+                        && let Some(members) = self.by_room.get_mut(&room_tag)
+                    {
                         members.remove(&dead);
                         if members.is_empty() {
                             self.by_room.remove(&room_tag);
