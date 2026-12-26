@@ -266,14 +266,14 @@ SANITIZER_CORE_MAP = (
     ("crates/core/core", "peerparty_core"),
 )
 SANITIZER_FULL_RE = re.compile(
-    r"^(?:vendor/|tools/workspace_graph/|"
-    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/sanitizers\.yml)$)"
+    r"^(?:vendor/|tools/workspace_graph/|\.cargo/|\.github/actions/install-rustup-nightly/|"
+    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml)$)"
 )
 SANITIZER_COV_RE = re.compile(
     r"^(?:crates/core/(?:base|protocol|vk_proto|core)/|"
     r"crates/app/(?:companion|display|gfx|input|layout|overlay|perf|rt|scan|shell_ui|steamos|sys|ui_kit)/|"
-    r"crates/hooks/|tools/workspace_graph/|vendor/|"
-    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/sanitizers\.yml)$)"
+    r"crates/hooks/|tools/workspace_graph/|vendor/|\.cargo/|\.github/actions/install-rustup-nightly/|"
+    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml)$)"
 )
 MIRI_ALL_SHARDS = (
     "base",
@@ -285,8 +285,8 @@ MIRI_ALL_SHARDS = (
     "core-net",
 )
 MIRI_FULL_RE = re.compile(
-    r"^(?:vendor/|tools/workspace_graph/|"
-    r"(?:Cargo\.(?:toml|lock)|\.cargo/config\.toml|rust-toolchain\.toml|"
+    r"^(?:vendor/|tools/workspace_graph/|\.cargo/|\.github/actions/install-rustup-nightly/|"
+    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|"
     r"\.github/workflows/miri\.yml)$)"
 )
 
@@ -310,18 +310,24 @@ def compute_sanitizer_plan(
     norm_files = [normalize_path(f) for f in changed_files if f.strip()]
     coverage = any(SANITIZER_COV_RE.match(f) for f in norm_files)
     full = any(SANITIZER_FULL_RE.match(f) for f in norm_files)
-    if full:
-        core_pkgs = list(all_core)
-        hook_rt = True
-    else:
+    changed_members: set[str] = set()
+    if not full:
         members_by_len = sorted(graph.members, key=len, reverse=True)
-        changed_members: set[str] = set()
         for f in norm_files:
             if NON_CODE_RE.match(f):
                 continue
             owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)
             if owner is not None:
                 changed_members.add(owner)
+            else:
+                # Fail open on unrecognized paths outside NON_CODE_RE and workspace members.
+                full = True
+                break
+    if full:
+        core_pkgs = list(all_core)
+        hook_rt = True
+        coverage = True
+    else:
         affected = graph.affected_members(changed_members)
         core_pkgs = [pkg for m, pkg in SANITIZER_CORE_MAP if m in affected]
         hook_rt = "crates/hooks/hook_rt" in affected

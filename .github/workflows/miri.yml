@@ -11,10 +11,11 @@ on:
       - "crates/hooks/hook_rt/**"
       - "vendor/**"
       - "tools/workspace_graph/**"
-      - ".cargo/config.toml"
+      - ".cargo/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
+      - ".github/actions/install-rustup-nightly/**"
       - ".github/workflows/miri.yml"
   push:
     branches: [main]
@@ -26,10 +27,11 @@ on:
       - "crates/hooks/hook_rt/**"
       - "vendor/**"
       - "tools/workspace_graph/**"
-      - ".cargo/config.toml"
+      - ".cargo/**"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
+      - ".github/actions/install-rustup-nightly/**"
       - ".github/workflows/miri.yml"
   schedule:
     - cron: "0 6 * * 1"

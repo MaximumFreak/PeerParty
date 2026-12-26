@@ -79,7 +79,7 @@ DHT) with no friend needed.
 9. **Keepalives**: one every 5 s. A peer silent for 30 s is dropped, a tunnel that ends
    says goodbye (CLOSE, marked "leaving" when the copy quits, switches internet play
    off or blocks the peer), and the DHT finds them again. A peer dropped without that
-   mark keeps its place for 10 s while its tunnel comes back (docs/design.md, "Dropped
+   mark keeps its place for 10 s while its tunnel comes back (docs/design/lan-core.md, "Dropped
    connections"). A peer the LAN already reaches gets no tunnel.
 
 **Design choices.** Everyone in a room announces and looks up the same topic, so both

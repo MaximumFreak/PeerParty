@@ -1006,8 +1006,11 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
 
         for full_path in (
             "Cargo.toml",
+            ".cargo/other.toml",
+            ".github/actions/install-rustup-nightly/action.yml",
             "vendor/retour/src/lib.rs",
             "tools/workspace_graph/ci_plan.py",
+            "unrecognized/path/foo.txt",
         ):
             plan_full = wg.compute_miri_plan(
                 self.graph,
@@ -1018,6 +1021,20 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
             self.assertTrue(plan_full["run_miri"], full_path)
             self.assertEqual(plan_full["shards"], list(wg.MIRI_ALL_SHARDS), full_path)
             self.assertEqual(plan_full["first_shard"], "base", full_path)
+
+            san_full = wg.compute_sanitizer_plan(
+                self.graph,
+                event_name="pull_request",
+                changed_files=[full_path],
+            )
+            self.assertTrue(san_full["sanitizers"], full_path)
+            self.assertEqual(
+                san_full["sanitizer_core_pkgs"],
+                ["peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"],
+                full_path,
+            )
+            self.assertTrue(san_full["sanitizer_hook_rt"], full_path)
+            self.assertTrue(san_full["coverage"], full_path)
 
     def test_cli_doctest_crates(self) -> None:
         with tempfile.TemporaryDirectory() as td:

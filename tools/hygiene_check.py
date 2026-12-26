@@ -73,6 +73,7 @@ from hygiene import (  # noqa: E402, F401
     check_catalog_sync,
     check_ci_image_tags,
     check_cross_crate_reaches,
+    check_doc_links,
     check_doc_paths,
     check_empty_src_dirs,
     check_env_vars_doc,
@@ -340,6 +341,12 @@ def check_repo(
                 "Broken file paths in Markdown docs",
                 check_doc_paths(root, members),
                 "Fix or remove broken path reference in Markdown documentation",
+            )
+            record(
+                "doc-links",
+                "Broken relative links or heading anchors in Markdown docs",
+                check_doc_links(root),
+                "Fix or remove broken relative link or #heading anchor in Markdown documentation",
             )
             record(
                 "env-vars-doc",
