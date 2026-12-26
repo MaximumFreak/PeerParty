@@ -223,37 +223,12 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::ws::{OP_CLOSE, parse_frame};
-    use std::io::{self, Cursor};
+    use crate::util::ws::{DuplexMock, OP_CLOSE, parse_frame};
 
-    struct MockStream {
-        reader: Cursor<Vec<u8>>,
-        written: Vec<u8>,
-    }
-
-    impl MockStream {
-        fn new(incoming: Vec<u8>) -> Self {
-            Self {
-                reader: Cursor::new(incoming),
-                written: Vec::new(),
-            }
-        }
-    }
-
-    impl Read for MockStream {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.reader.read(buf)
-        }
-    }
-
-    impl Write for MockStream {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.written.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
+    fn mock_stream(incoming: Vec<u8>) -> DuplexMock {
+        DuplexMock {
+            read_buf: std::io::Cursor::new(incoming),
+            written: Vec::new(),
         }
     }
 
@@ -293,7 +268,7 @@ mod tests {
 
     #[test]
     fn refuses_commerce_paths_on_websocket_upgrade() {
-        let mut stream = MockStream::new(Vec::new());
+        let mut stream = mock_stream(Vec::new());
         let req = ws_request("/v1/billing/ws");
         serve_stream(&mut stream, &req, Vec::new());
         let resp = String::from_utf8_lossy(&stream.written);
@@ -309,7 +284,7 @@ mod tests {
         let mut incoming = client_frame(true, 0, &msg[split..]);
         incoming.extend_from_slice(&client_frame(true, OP_CLOSE, &[]));
 
-        let mut stream = MockStream::new(incoming);
+        let mut stream = mock_stream(incoming);
         let req = ws_request("/");
         serve_stream(&mut stream, &req, initial);
 
@@ -414,7 +389,7 @@ mod tests {
         let expected = "e".repeat(4096);
         tx.send(Arc::from(expected.as_str()))
             .expect("send to local rx");
-        let mut stream = MockStream::new(Vec::new());
+        let mut stream = mock_stream(Vec::new());
         serve_frames(
             &mut stream,
             Vec::new(),

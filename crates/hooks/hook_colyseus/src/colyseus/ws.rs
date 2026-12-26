@@ -313,36 +313,12 @@ fn cleanup_conn(conn_id: u64, room_id: &str, session_id: &str, consented: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{self, Cursor};
+    use crate::util::ws::DuplexMock;
 
-    struct MockStream {
-        reader: Cursor<Vec<u8>>,
-        written: Vec<u8>,
-    }
-
-    impl MockStream {
-        fn new(incoming: Vec<u8>) -> Self {
-            Self {
-                reader: Cursor::new(incoming),
-                written: Vec::new(),
-            }
-        }
-    }
-
-    impl Read for MockStream {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.reader.read(buf)
-        }
-    }
-
-    impl Write for MockStream {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.written.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
+    fn mock_stream(incoming: Vec<u8>) -> DuplexMock {
+        DuplexMock {
+            read_buf: std::io::Cursor::new(incoming),
+            written: Vec::new(),
         }
     }
 
@@ -398,7 +374,7 @@ mod tests {
 
     #[test]
     fn refuses_commerce_and_admin_paths_with_http_403() {
-        let mut stream = MockStream::new(Vec::new());
+        let mut stream = mock_stream(Vec::new());
         let req = ws_request("/%2573tore/ws");
         serve_stream(&mut stream, &req, Vec::new());
         let resp = String::from_utf8_lossy(&stream.written);
@@ -408,7 +384,7 @@ mod tests {
 
     #[test]
     fn rejects_missing_websocket_key_with_http_400() {
-        let mut stream = MockStream::new(Vec::new());
+        let mut stream = mock_stream(Vec::new());
         let req = Request {
             method: "GET".into(),
             path: "/local/room_bad_key".into(),
@@ -441,7 +417,7 @@ mod tests {
         let mut incoming = client_frame(true, 0, &full_msg[3..]);
         incoming.extend_from_slice(&client_frame(true, ws::OP_BINARY, &[protocol::LEAVE_ROOM]));
 
-        let mut stream = MockStream::new(incoming);
+        let mut stream = mock_stream(incoming);
         let req = ws_request(&format!("/local/{room_id}"));
         serve_stream(&mut stream, &req, initial);
 

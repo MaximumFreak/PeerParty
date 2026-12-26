@@ -8,12 +8,7 @@ pub(crate) fn hex(data: &[u8]) -> String {
     peerparty_base::hex(data)
 }
 
-pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
-    m: &'a L,
-    name: &'static str,
-) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
-    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
-}
+pub(crate) use crate::sys::lock_order::lock_sdk;
 
 /// Type tag for a NUL-terminated string.
 pub const STRING: u8 = 0x10;

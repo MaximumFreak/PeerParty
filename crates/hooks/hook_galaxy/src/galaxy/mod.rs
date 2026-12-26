@@ -867,12 +867,7 @@ fn presence_of(id: u64) -> Vec<(String, String)> {
         .collect()
 }
 
-pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
-    m: &'a L,
-    name: &'static str,
-) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
-    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
-}
+pub(crate) use crate::sys::lock_order::lock_sdk;
 
 /// Our rich presence "connect": where a friend joining us should go.
 pub fn my_connect() -> Option<String> {

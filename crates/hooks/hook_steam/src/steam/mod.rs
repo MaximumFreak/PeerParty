@@ -268,15 +268,7 @@ impl SteamCallbackState {
 
 static STATE: SteamCallbackState = SteamCallbackState::new();
 
-/// Acquires a top-level non-nested `hook_steam` state mutex tracked at `LockLevel::SdkState`.
-#[track_caller]
-#[inline]
-pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
-    m: &'a L,
-    name: &'static str,
-) -> crate::sys::lock_order::OrderedGuard<L::Guard<'a>> {
-    crate::sys::lock_order::lock_ordered(m, crate::sys::lock_order::LockLevel::SdkState, name)
-}
+pub(crate) use crate::sys::lock_order::lock_sdk;
 
 /// Whether the game has started Steam's client API.
 pub fn client_started() -> bool {

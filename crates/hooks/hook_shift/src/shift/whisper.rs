@@ -130,30 +130,7 @@ pub fn maybe_json_reply(payload: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::util::ws::{OP_CLOSE, OP_PING, OP_PONG, parse_frame};
-    use std::io::{self, Cursor};
-
-    struct Duplex {
-        rx: Cursor<Vec<u8>>,
-        tx: Vec<u8>,
-    }
-
-    impl Read for Duplex {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.rx.read(buf)
-        }
-    }
-
-    impl Write for Duplex {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.tx.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
+    use crate::util::ws::{DuplexMock, OP_CLOSE, OP_PING, OP_PONG, parse_frame};
 
     fn masked_client_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
         let mask = [0x12, 0x34, 0x56, 0x78];
@@ -186,18 +163,18 @@ mod tests {
             ],
             body: Vec::new(),
         };
-        let mut sock = Duplex {
-            rx: Cursor::new(rx),
-            tx: Vec::new(),
+        let mut sock = DuplexMock {
+            read_buf: std::io::Cursor::new(rx),
+            written: Vec::new(),
         };
         serve_stream(&mut sock, &req, Vec::new());
 
-        let text = String::from_utf8_lossy(&sock.tx);
+        let text = String::from_utf8_lossy(&sock.written);
         assert!(text.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
         assert!(text.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"));
         assert!(text.contains("Sec-WebSocket-Protocol: shift-v1\r\n"));
-        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
-        let mut rest = &sock.tx[head_end..];
+        let head_end = crate::util::http::find(&sock.written, b"\r\n\r\n").expect("http head") + 4;
+        let mut rest = &sock.written[head_end..];
         let (_, op1, p1, n1) = parse_frame(rest).expect("pong frame");
         assert_eq!((op1, p1.as_slice()), (OP_PONG, b"hi".as_slice()));
         rest = &rest[n1..];
@@ -225,14 +202,14 @@ mod tests {
             ],
             body: Vec::new(),
         };
-        let mut sock = Duplex {
-            rx: Cursor::new(Vec::new()),
-            tx: Vec::new(),
+        let mut sock = DuplexMock {
+            read_buf: std::io::Cursor::new(Vec::new()),
+            written: Vec::new(),
         };
         let orphan = crate::util::ws::frame(0, b"stray");
         serve_stream(&mut sock, &req, orphan);
-        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
-        let (fin, op, payload, _) = parse_frame(&sock.tx[head_end..]).expect("close");
+        let head_end = crate::util::http::find(&sock.written, b"\r\n\r\n").expect("http head") + 4;
+        let (fin, op, payload, _) = parse_frame(&sock.written[head_end..]).expect("close");
         assert!(fin);
         assert_eq!(op, OP_CLOSE);
         assert_eq!(payload, 1002u16.to_be_bytes());
@@ -256,13 +233,13 @@ mod tests {
         pending.extend_from_slice(br#"{"type":"p"#);
         pending.extend_from_slice(&[0x80, 12]); // FIN=1, OP_CONT
         pending.extend_from_slice(br#"ing","id":3}"#);
-        let mut sock = Duplex {
-            rx: Cursor::new(Vec::new()),
-            tx: Vec::new(),
+        let mut sock = DuplexMock {
+            read_buf: std::io::Cursor::new(Vec::new()),
+            written: Vec::new(),
         };
         serve_stream(&mut sock, &req, pending);
-        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
-        let (fin, op, payload, _) = parse_frame(&sock.tx[head_end..]).expect("json pong");
+        let head_end = crate::util::http::find(&sock.written, b"\r\n\r\n").expect("http head") + 4;
+        let (fin, op, payload, _) = parse_frame(&sock.written[head_end..]).expect("json pong");
         assert!(fin);
         assert_eq!(op, OP_TEXT);
         let parsed = Json::parse(std::str::from_utf8(&payload).unwrap()).unwrap();
