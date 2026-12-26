@@ -9,6 +9,7 @@ use super::users::{self, ANON, player_uuid};
 use super::{Reply, State, World, etag_of, now_iso};
 use crate::util::json::Json;
 use crate::util::local_store;
+use std::collections::HashSet;
 
 /// The matches kept (the least recently changed are dropped).
 pub const MAX_MATCHES: usize = 50;
@@ -492,7 +493,7 @@ pub fn patch_player(st: &mut State, uuid: &str, id: &str, body: &Json, size: usi
 /// most recent match first.
 pub fn recently_played(st: &State, uuid: &str) -> Reply {
     let mut met: Vec<Json> = Vec::new();
-    let mut seen: Vec<String> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     for m in st.matches.iter().rev() {
         let players = field(m.as_obj(), "players")
             .map(Json::as_arr)
@@ -507,13 +508,12 @@ pub fn recently_played(st: &State, uuid: &str) -> Reply {
             let Some(u) = field(p.as_obj(), "player_uuid").and_then(Json::as_str) else {
                 continue;
             };
-            if u.eq_ignore_ascii_case(uuid)
-                || seen.iter().any(|s| s.eq_ignore_ascii_case(u))
-                || met.len() >= 200
-            {
+            if u.eq_ignore_ascii_case(uuid) || met.len() >= 200 {
                 continue;
             }
-            seen.push(u.to_string());
+            if !seen.insert(u.to_ascii_lowercase()) {
+                continue;
+            }
             met.push(Json::obj(vec![
                 ("player_uuid", Json::str(u)),
                 (
