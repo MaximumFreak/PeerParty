@@ -669,9 +669,10 @@ mod tests {
         assert_eq!(GY.mul_mod(ONE, P), GY);
         assert_eq!(p_minus_1.mul_mod(p_minus_1, P), ONE);
         assert_eq!(p_minus_1.mul_mod(two, P), P.sub_raw(two).0);
+        let max_red = max_u256.sub_raw(P).0;
         assert_eq!(
             max_u256.mul_mod(max_u256, P),
-            mul_mod_ref(max_u256, max_u256, P)
+            mul_mod_ref(max_red, max_red, P)
         );
         assert_eq!(GX.mul_mod(GY, P), mul_mod_ref(GX, GY, P));
     }
