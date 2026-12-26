@@ -163,12 +163,12 @@ impl U256 {
 
     fn mul_wide(self, other: Self) -> [u64; 8] {
         let mut out = [0u64; 8];
-        for i in 0..4 {
+        for (i, &a_limb) in self.0.iter().enumerate() {
             let mut carry = 0u128;
-            let a = u128::from(self.0[i]);
-            for j in 0..4 {
+            let a = u128::from(a_limb);
+            for (j, &b_limb) in other.0.iter().enumerate() {
                 let idx = i + j;
-                let prod = a * u128::from(other.0[j]) + u128::from(out[idx]) + carry;
+                let prod = a * u128::from(b_limb) + u128::from(out[idx]) + carry;
                 out[idx] = prod as u64;
                 carry = prod >> 64;
             }
@@ -180,9 +180,9 @@ impl U256 {
     /// FIPS 186-4 section D.2.3 NIST P-256 Solinas reduction modulo `P`.
     fn reduce_p256(t: [u64; 8]) -> Self {
         let mut c = [0i64; 16];
-        for i in 0..8 {
-            c[i * 2] = (t[i] & 0xFFFF_FFFF) as i64;
-            c[i * 2 + 1] = (t[i] >> 32) as i64;
+        for (i, &w) in t.iter().enumerate() {
+            c[i * 2] = (w & 0xFFFF_FFFF) as i64;
+            c[i * 2 + 1] = (w >> 32) as i64;
         }
 
         // Combined s1 + 2*s2 + 2*s3 + s4 + s5 - s6 - s7 - s8 - s9 in base 2^32.
