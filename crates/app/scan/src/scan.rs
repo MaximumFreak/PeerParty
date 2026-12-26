@@ -219,19 +219,31 @@ pub fn acf_value(text: &str, key: &str) -> Option<String> {
 pub fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
     let mut libs = vec![steam.join("steamapps")];
     if let Ok(vdf) = fs::read_to_string(steam.join("steamapps").join("libraryfolders.vdf")) {
+        let mut seen_lower = HashSet::new();
+        seen_lower.insert(libs[0].as_os_str().as_encoded_bytes().to_ascii_lowercase());
+        let mut seen_canon = HashSet::new();
+        let mut initial_canon_checked = false;
         for line in vdf.lines() {
             if let Some(path) = acf_value(line, "path") {
                 let lib = PathBuf::from(path).join("steamapps");
-                let lib_canon = fs::canonicalize(&lib).ok();
-                let same = |l: &PathBuf| {
-                    l.as_os_str().eq_ignore_ascii_case(lib.as_os_str())
-                        || lib_canon
-                            .as_ref()
-                            .is_some_and(|c| fs::canonicalize(l).ok().as_ref() == Some(c))
-                };
-                if !libs.iter().any(same) {
-                    libs.push(lib);
+                let lib_lower = lib.as_os_str().as_encoded_bytes().to_ascii_lowercase();
+                if seen_lower.contains(&lib_lower) {
+                    continue;
                 }
+                if let Ok(canon) = fs::canonicalize(&lib) {
+                    if !initial_canon_checked {
+                        initial_canon_checked = true;
+                        if let Ok(ic) = fs::canonicalize(&libs[0]) {
+                            seen_canon.insert(ic);
+                        }
+                    }
+                    if !seen_canon.insert(canon) {
+                        seen_lower.insert(lib_lower);
+                        continue;
+                    }
+                }
+                seen_lower.insert(lib_lower);
+                libs.push(lib);
             }
         }
     }
@@ -581,6 +593,147 @@ mod tests {
         let mut names = found.into_inner();
         names.sort();
         assert_eq!(names, ["Installed", "UpdateQueued"]);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn steam_libraries_deduplicates_32_libraries_with_duplicates_and_mixed_case() {
+        let root =
+            std::env::temp_dir().join(format!("peerparty-steam-libs-32-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let steam = root.join("steam");
+        fs::create_dir_all(steam.join("steamapps")).unwrap();
+
+        let mut vdf = String::from("\"libraryfolders\"\n{\n");
+        let steam_upper = steam
+            .display()
+            .to_string()
+            .to_uppercase()
+            .replace('\\', "\\\\");
+        vdf.push_str(&format!(
+            "\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{steam_upper}\"\n\t}}\n"
+        ));
+        for i in 1..32 {
+            let lib_root = root.join(format!("Lib_{i}"));
+            fs::create_dir_all(lib_root.join("steamapps")).unwrap();
+            let raw = lib_root.display().to_string();
+            let escaped = raw.replace('\\', "\\\\");
+            let alt_case = if i % 2 == 0 {
+                raw.to_uppercase()
+            } else {
+                raw.to_lowercase()
+            }
+            .replace('\\', "\\\\");
+            vdf.push_str(&format!(
+                "\t\"{i}\"\n\t{{\n\t\t\"path\"\t\t\"{escaped}\"\n\t}}\n"
+            ));
+            // Duplicate with altered ASCII case
+            vdf.push_str(&format!(
+                "\t\"{i}_dup\"\n\t{{\n\t\t\"path\"\t\t\"{alt_case}\"\n\t}}\n"
+            ));
+        }
+        vdf.push_str("}\n");
+        fs::write(steam.join("steamapps").join("libraryfolders.vdf"), &vdf).unwrap();
+
+        let libs = steam_libraries(&steam);
+        assert_eq!(libs.len(), 32);
+        assert_eq!(libs[0], steam.join("steamapps"));
+        for (i, lib) in libs.iter().enumerate().skip(1) {
+            assert_eq!(lib, &root.join(format!("Lib_{i}")).join("steamapps"));
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn steam_libraries_deduplicates_missing_paths_without_panicking() {
+        let root = std::env::temp_dir().join(format!(
+            "peerparty-steam-libs-missing-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let steam = root.join("steam");
+        fs::create_dir_all(steam.join("steamapps")).unwrap();
+
+        let missing_a = root.join("DoesNotExist_Alpha");
+        let missing_b = root.join("DoesNotExist_Beta");
+        let esc = |p: &Path| p.display().to_string().replace('\\', "\\\\");
+        let vdf = format!(
+            "\"libraryfolders\"\n{{\n\
+            \t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\
+            \t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\
+            \t\"2\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\
+            \t\"3\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\
+            \t\"4\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\
+            }}\n",
+            esc(&missing_a),
+            esc(&missing_a).to_uppercase(),
+            esc(&missing_b),
+            esc(&missing_b).to_lowercase(),
+            esc(&missing_a),
+        );
+        fs::write(steam.join("steamapps").join("libraryfolders.vdf"), &vdf).unwrap();
+
+        let libs = steam_libraries(&steam);
+        assert_eq!(libs.len(), 3);
+        assert_eq!(libs[0], steam.join("steamapps"));
+        assert_eq!(libs[1], missing_a.join("steamapps"));
+        assert_eq!(libs[2], missing_b.join("steamapps"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn steam_libraries_deduplicates_linked_alias_paths() {
+        let root =
+            std::env::temp_dir().join(format!("peerparty-steam-libs-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let steam = root.join("steam");
+        let real_lib = root.join("RealLib");
+        let link_lib = root.join("LinkLib");
+        let steam_link = root.join("SteamLink");
+        fs::create_dir_all(steam.join("steamapps")).unwrap();
+        fs::create_dir_all(real_lib.join("steamapps")).unwrap();
+
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&real_lib, &link_lib).is_ok()
+            && std::os::unix::fs::symlink(&steam, &steam_link).is_ok();
+        #[cfg(windows)]
+        let linked = {
+            let mk_junction = |link: &Path, target: &Path| {
+                std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(link)
+                    .arg(target)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            };
+            mk_junction(&link_lib, &real_lib) && mk_junction(&steam_link, &steam)
+        };
+        if !linked {
+            let _ = fs::remove_dir_all(&root);
+            return;
+        }
+
+        let esc = |p: &Path| p.display().to_string().replace('\\', "\\\\");
+        let vdf = format!(
+            "\"libraryfolders\"\n{{\n\
+            \t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\
+            \t\"1\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\
+            \t\"2\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\
+            \t\"3\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t}}\n\
+            }}\n",
+            esc(&steam_link),
+            esc(&real_lib),
+            esc(&link_lib),
+            esc(&link_lib).to_uppercase(),
+        );
+        fs::write(steam.join("steamapps").join("libraryfolders.vdf"), &vdf).unwrap();
+
+        let libs = steam_libraries(&steam);
+        assert_eq!(libs.len(), 2);
+        assert_eq!(libs[0], steam.join("steamapps"));
+        assert_eq!(libs[1], real_lib.join("steamapps"));
         let _ = fs::remove_dir_all(&root);
     }
 }
