@@ -44,6 +44,8 @@ jobs:
     name: Miri (${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-12-01
     strategy:
       fail-fast: false
       matrix:
@@ -56,6 +58,13 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Cache nightly toolchain with Miri
+        id: toolchain_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/nightly-2026-12-01*
+          key: rustup-miri-${{ runner.os }}-nightly-2026-12-01
+
       - name: Cache Miri sysroot and target (${{ matrix.shard }})
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -67,6 +76,7 @@ jobs:
             miri-${{ runner.os }}-nightly-2026-12-01-${{ matrix.shard }}-
 
       - name: Install nightly Rust with Miri
+        if: steps.toolchain_cache.outputs.cache-hit != 'true'
         run: |
           attempt=1
           until rustup toolchain install nightly-2026-12-01 --component miri --profile minimal; do
@@ -80,7 +90,9 @@ jobs:
             attempt=$((attempt + 1))
           done
           rustup +nightly-2026-12-01 component add rust-src
-          cargo +nightly-2026-12-01 miri setup
+
+      - name: Setup Miri sysroot
+        run: cargo +nightly-2026-12-01 miri setup
 
       - name: Miri test peerparty_base (pure modules)
         if: matrix.shard == 'base-protocol-vk'
