@@ -77,12 +77,7 @@ pub fn extract_ws_token(req: &Request) -> Option<String> {
     None
 }
 
-/// Broadcasts a Pragma JSON-RPC notification to all connected local WebSocket clients.
-pub fn broadcast_notification(notif_type: &str, payload: Json) {
-    let txs: Vec<Sender<Arc<str>>> = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
-        st.sockets.values().cloned().collect()
-    };
+fn broadcast_to_sockets(txs: &[Sender<Arc<str>>], notif_type: &str, payload: Json) {
     if txs.is_empty() {
         return;
     }
@@ -90,6 +85,15 @@ pub fn broadcast_notification(notif_type: &str, payload: Json) {
     for tx in txs {
         let _ = tx.send(Arc::clone(&text));
     }
+}
+
+/// Broadcasts a Pragma JSON-RPC notification to all connected local WebSocket clients.
+pub fn broadcast_notification(notif_type: &str, payload: Json) {
+    let txs: Vec<Sender<Arc<str>>> = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
+        st.sockets.values().cloned().collect()
+    };
+    broadcast_to_sockets(&txs, notif_type, payload);
 }
 
 /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
@@ -318,45 +322,26 @@ mod tests {
         assert_eq!(extract_ws_token(&req_q).as_deref(), Some("tok-query"));
     }
 
-    fn broadcast_test_lock() -> std::sync::MutexGuard<'static, ()> {
-        static TEST_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
-        TEST_LOCK
-            .get_or_init(|| std::sync::Mutex::new(()))
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     #[test]
     fn broadcast_notification_with_no_sockets_is_a_noop() {
-        let _guard = broadcast_test_lock();
-        {
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
-            st.sockets.clear();
-        }
-        broadcast_notification("TestNotif", Json::str("x".repeat(4096)));
-        broadcast_notification("TestNotif", Json::obj(Vec::new()));
+        broadcast_to_sockets(&[], "TestNotif", Json::str("x".repeat(4096)));
+        broadcast_to_sockets(&[], "TestNotif", Json::obj(Vec::new()));
     }
 
     #[test]
     fn broadcast_notification_shares_arc_across_max_sockets_and_skips_dropped() {
-        let _guard = broadcast_test_lock();
-        let mut ids = Vec::with_capacity(MAX_SOCKETS);
+        let mut sockets = HashMap::with_capacity(MAX_SOCKETS);
         let mut rxs = Vec::with_capacity(MAX_SOCKETS);
-        {
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
-            st.sockets.clear();
-            for _ in 0..MAX_SOCKETS {
-                let id = next_conn_id();
-                let (tx, rx) = mpsc::channel();
-                st.sockets.insert(id, tx);
-                ids.push(id);
-                rxs.push(rx);
-            }
+        for i in 0..MAX_SOCKETS {
+            let (tx, rx) = mpsc::channel();
+            sockets.insert(i as u64, tx);
+            rxs.push(rx);
         }
+        let txs: Vec<Sender<Arc<str>>> = sockets.values().cloned().collect();
 
         let data = "a".repeat(4096);
         let payload = Json::obj(vec![("data", Json::str(data.clone()))]);
-        broadcast_notification("PartyUpdate", payload);
+        broadcast_to_sockets(&txs, "PartyUpdate", payload);
         let mut first: Option<Arc<str>> = None;
         for rx in &rxs {
             let msg = rx.try_recv().expect("expected broadcast message");
@@ -382,7 +367,7 @@ mod tests {
             .collect();
         let data2 = "b".repeat(4096);
         let payload2 = Json::obj(vec![("data", Json::str(data2.clone()))]);
-        broadcast_notification("PartyUpdate", payload2);
+        broadcast_to_sockets(&txs, "PartyUpdate", payload2);
         let mut delivered = Vec::with_capacity(kept.len());
         for rx in &kept {
             let msg = rx.try_recv().expect("active socket should receive msg");
@@ -397,11 +382,6 @@ mod tests {
         if let Some(f) = delivered.first() {
             assert_eq!(Arc::strong_count(f), kept.len());
             assert!(delivered.iter().all(|m| Arc::ptr_eq(f, m)));
-        }
-
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
-        for id in ids {
-            st.sockets.remove(&id);
         }
     }
 }

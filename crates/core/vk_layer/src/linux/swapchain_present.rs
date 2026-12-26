@@ -12,7 +12,9 @@ use peerparty_vk_proto::vk_swapchain::{
     PresentPNextSlice, PresentWaitStages, extract_present_fence,
 };
 
-use crate::capture::{CaptureFuncs, PresentAction, SwapchainCapture};
+use crate::capture::{
+    CaptureFuncs, CaptureInit, PresentAction, PresentCaptureParams, SwapchainCapture,
+};
 use crate::ffi::ffi_fn;
 use crate::ipc::DmabufClient;
 use crate::pace::PaceRing;
@@ -132,16 +134,18 @@ unsafe fn capture_real_swapchain_locked(
                 // SAFETY: `state.device()`, `funcs`, and `state.mem_props` match the live device.
                 match unsafe {
                     SwapchainCapture::new(
-                        state.device(),
-                        funcs,
-                        &state.mem_props,
-                        &entry.meta,
-                        queue_family,
-                        generation,
-                        state.has_drm_modifier,
-                        state.has_external_fence_fd,
-                        state.local_mods.as_ref(),
-                        entry.force_linear,
+                        CaptureInit {
+                            device: state.device(),
+                            funcs,
+                            mem_props: &state.mem_props,
+                            meta: &entry.meta,
+                            queue_family,
+                            generation,
+                            has_drm_modifier: state.has_drm_modifier,
+                            has_external_fence_fd: state.has_external_fence_fd,
+                            local_mods: state.local_mods.as_ref(),
+                            force_linear: entry.force_linear,
+                        },
                         client,
                     )
                 } {
@@ -156,11 +160,14 @@ unsafe fn capture_real_swapchain_locked(
                 // SAFETY: `swap_img` belongs to `sc` on `state.device()` and `present_info` is valid.
                 let (sem, act, retired_pool) = unsafe {
                     cap.on_present(
-                        state.device(),
-                        funcs,
-                        (swap_img, queue_family),
-                        present_info,
-                        state.local_mods.as_ref(),
+                        PresentCaptureParams {
+                            device: state.device(),
+                            funcs,
+                            swapchain_image: swap_img,
+                            queue_family,
+                            present_info,
+                            local_mods: state.local_mods.as_ref(),
+                        },
                         client,
                         |submit_info, fence| {
                             let _qguard = submit_qlock.map(QueueLock::lock);

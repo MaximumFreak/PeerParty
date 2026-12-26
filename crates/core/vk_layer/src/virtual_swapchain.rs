@@ -197,28 +197,44 @@ pub(crate) struct VirtualSwapchain {
     core: VirtualSwapchainCore<vk::VkQueue, vk::VkCommandPool, vk::VkCommandBuffer>,
 }
 
+/// Parameters for allocating a [`VirtualSwapchain`].
+pub(crate) struct VirtualSwapchainCreate<'a> {
+    pub(crate) device: vk::VkDevice,
+    pub(crate) funcs: &'a CaptureFuncs,
+    pub(crate) mem_props: &'a vk::VkPhysicalDeviceMemoryProperties,
+    pub(crate) orig: &'a vk::VkSwapchainCreateInfoKHR,
+    pub(crate) generation: u32,
+    pub(crate) has_drm_modifier: bool,
+    pub(crate) has_external_fence_fd: bool,
+    pub(crate) local_mods: Option<&'a LocalModifierSupport>,
+    pub(crate) force_linear: bool,
+}
+
 impl VirtualSwapchain {
-    /// Allocates `SLOTS` DMA-BUF-backed `VkImage`s directly matching `orig` and announces
+    /// Allocates `SLOTS` DMA-BUF-backed `VkImage`s directly matching `create.orig` and announces
     /// them to the host compositor via `DmabufMsg::Surface`.
     /// Returns `None` on any incompatibility or allocation/IPC error so the caller can
     /// seamlessly fall back to a real WSI swapchain.
     ///
     /// # Safety
-    /// `device` must be live, `funcs` must match `device`, `mem_props` must come from
-    /// `device`'s physical device, and any non-null pointers inside `orig` must be valid.
-    #[expect(clippy::too_many_arguments, reason = "swapchain init")]
+    /// `create.device` must be live, `create.funcs` must match `create.device`,
+    /// `create.mem_props` must come from `create.device`'s physical device, and any non-null
+    /// pointers inside `create.orig` must be valid.
     pub(crate) unsafe fn new(
-        device: vk::VkDevice,
-        funcs: &CaptureFuncs,
-        mem_props: &vk::VkPhysicalDeviceMemoryProperties,
-        orig: &vk::VkSwapchainCreateInfoKHR,
-        generation: u32,
-        has_drm_modifier: bool,
-        has_external_fence_fd: bool,
-        local_mods: Option<&LocalModifierSupport>,
-        force_linear: bool,
+        create: VirtualSwapchainCreate<'_>,
         client: &mut DmabufClient,
     ) -> Option<Self> {
+        let VirtualSwapchainCreate {
+            device,
+            funcs,
+            mem_props,
+            orig,
+            generation,
+            has_drm_modifier,
+            has_external_fence_fd,
+            local_mods,
+            force_linear,
+        } = create;
         if !is_virtual_swapchain_eligible(orig) || generation == 0 || client.is_dead() {
             return None;
         }
