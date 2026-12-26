@@ -41,26 +41,29 @@ pub(super) fn blit_bgra_cpu(dst: &mut [u8], args: CpuBlitArgs<'_>) {
     let rh = dest.height as f32;
     let dx0 = dest.x as f32;
     let dy0 = dest.y as f32;
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
     let rot = rotation & 3;
-    if rot == 0 {
-        if x0 >= x1 || y0 >= y1 {
-            return;
-        }
-        let sw_f = sw as f32;
-        let sh_f = sh as f32;
+    let sw_f = sw as f32;
+    let sh_f = sh as f32;
+    let sw_bytes = sw * 4;
+    let dw_bytes = dw * 4;
+    let x0_bytes = x0 * 4;
+    let x1_bytes = x1 * 4;
+    if rot == 0 || rot == 2 {
+        let flip = rot == 2;
         let xs: Vec<usize> = (x0..x1)
             .map(|x| {
                 let nx = ((x as f32 - dx0 + 0.5) / rw).clamp(0.0, 1.0);
-                (((u0 + nx * u_span) * sw_f) as usize).min(sw - 1) * 4
+                let ru = if flip { 1.0 - nx } else { nx };
+                (((u0 + ru * u_span) * sw_f) as usize).min(sw - 1) * 4
             })
             .collect();
-        let sw_bytes = sw * 4;
-        let dw_bytes = dw * 4;
-        let x0_bytes = x0 * 4;
-        let x1_bytes = x1 * 4;
         for y in y0..y1 {
             let ny = ((y as f32 - dy0 + 0.5) / rh).clamp(0.0, 1.0);
-            let sy = (((v0 + ny * v_span) * sh_f) as usize).min(sh - 1);
+            let rv = if flip { 1.0 - ny } else { ny };
+            let sy = (((v0 + rv * v_span) * sh_f) as usize).min(sh - 1);
             let src_row = &src[sy * sw_bytes..(sy + 1) * sw_bytes];
             let dst_row_start = y * dw_bytes;
             let dst_row = &mut dst[dst_row_start + x0_bytes..dst_row_start + x1_bytes];
@@ -70,19 +73,32 @@ pub(super) fn blit_bgra_cpu(dst: &mut [u8], args: CpuBlitArgs<'_>) {
         }
         return;
     }
+    let rot90 = rot == 1;
+    let row_offs: Vec<usize> = (x0..x1)
+        .map(|x| {
+            let nx = ((x as f32 - dx0 + 0.5) / rw).clamp(0.0, 1.0);
+            let rv = if rot90 { 1.0 - nx } else { nx };
+            (((v0 + rv * v_span) * sh_f) as usize).min(sh - 1) * sw_bytes
+        })
+        .collect();
     for y in y0..y1 {
         let ny = ((y as f32 - dy0 + 0.5) / rh).clamp(0.0, 1.0);
-        let dst_row = y * dw * 4;
-        for x in x0..x1 {
-            let nx = ((x as f32 - dx0 + 0.5) / rw).clamp(0.0, 1.0);
-            let (ru, rv) = peerparty_protocol::session::PaneSlot::rotate_uv(nx, ny, rot);
-            let sx = (((u0 + ru * u_span) * sw as f32) as usize).min(sw - 1);
-            let sy = (((v0 + rv * v_span) * sh as f32) as usize).min(sh - 1);
-            let s = (sy * sw + sx) * 4;
-            let d = dst_row + x * 4;
-            dst[d..d + 4].copy_from_slice(&src[s..s + 4]);
+        let ru = if rot90 { ny } else { 1.0 - ny };
+        let sx_bytes = (((u0 + ru * u_span) * sw_f) as usize).min(sw - 1) * 4;
+        let dst_row_start = y * dw_bytes;
+        let dst_row = &mut dst[dst_row_start + x0_bytes..dst_row_start + x1_bytes];
+        for (dst_px, &row_off) in dst_row.as_chunks_mut::<4>().0.iter_mut().zip(&row_offs) {
+            let s = row_off + sx_bytes;
+            dst_px.copy_from_slice(&src[s..s + 4]);
         }
     }
+}
+
+/// Bit-exact rounded division `(x + 127) / 255` for `x` in `0..=255 * 255`.
+#[inline]
+fn div255_round(x: u32) -> u8 {
+    let t = x + 128;
+    ((t + (t >> 8)) >> 8) as u8
 }
 
 pub(super) fn blend_overlay_rgba_over_bgra(
@@ -95,33 +111,35 @@ pub(super) fn blend_overlay_rgba_over_bgra(
     let oh = ov.height as usize;
     let w = dw.min(ow);
     let h = dh.min(oh);
+    let ow_bytes = ow * 4;
+    let dw_bytes = dw * 4;
+    let w_bytes = w * 4;
     for y in 0..h {
-        let srow = y * ow * 4;
-        let drow = y * dw * 4;
-        for x in 0..w {
-            let s = srow + x * 4;
-            let sa = ov.rgba[s + 3];
+        let srow_start = y * ow_bytes;
+        let drow_start = y * dw_bytes;
+        let src_row = &ov.rgba[srow_start..srow_start + w_bytes];
+        let dst_row = &mut dst[drow_start..drow_start + w_bytes];
+        for (src_px, dst_px) in src_row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst_row.as_chunks_mut::<4>().0)
+        {
+            let sa = src_px[3];
             if sa == 0 {
                 continue;
             }
-            let d = drow + x * 4;
             if sa == 255 {
-                dst[d] = ov.rgba[s + 2];
-                dst[d + 1] = ov.rgba[s + 1];
-                dst[d + 2] = ov.rgba[s];
-                dst[d + 3] = 255;
+                dst_px[0] = src_px[2];
+                dst_px[1] = src_px[1];
+                dst_px[2] = src_px[0];
+                dst_px[3] = 255;
             } else {
-                let inv = 255u16 - u16::from(sa);
-                dst[d] = u16::from(ov.rgba[s + 2])
-                    .saturating_add((u16::from(dst[d]) * inv + 127) / 255)
-                    .min(255) as u8;
-                dst[d + 1] = u16::from(ov.rgba[s + 1])
-                    .saturating_add((u16::from(dst[d + 1]) * inv + 127) / 255)
-                    .min(255) as u8;
-                dst[d + 2] = u16::from(ov.rgba[s])
-                    .saturating_add((u16::from(dst[d + 2]) * inv + 127) / 255)
-                    .min(255) as u8;
-                dst[d + 3] = 255;
+                let inv = 255u32 - u32::from(sa);
+                dst_px[0] = src_px[2].saturating_add(div255_round(u32::from(dst_px[0]) * inv));
+                dst_px[1] = src_px[1].saturating_add(div255_round(u32::from(dst_px[1]) * inv));
+                dst_px[2] = src_px[0].saturating_add(div255_round(u32::from(dst_px[2]) * inv));
+                dst_px[3] = 255;
             }
         }
     }
@@ -327,7 +345,9 @@ mod tests {
             ),
         ];
         for (sw, sh, dw, dh, dest) in odd_cases {
-            assert_blit_matches_ref(sw, sh, dw, dh, dest, [0.0, 0.0, 1.0, 1.0], 0);
+            for rot in 0..=3 {
+                assert_blit_matches_ref(sw, sh, dw, dh, dest, [0.0, 0.0, 1.0, 1.0], rot);
+            }
         }
 
         // Empty / zero-size / offscreen bounds must leave destination untouched.
@@ -455,5 +475,76 @@ mod tests {
         assert_eq!(actual, expected);
         swizzle_bgra_to_rgba_in_place(&mut actual);
         assert_eq!(actual, orig);
+    }
+
+    fn blend_overlay_ref(ov: &OverlayPixels, dst: &mut [u8], dw: usize, dh: usize) {
+        let ow = ov.width as usize;
+        let oh = ov.height as usize;
+        let w = dw.min(ow);
+        let h = dh.min(oh);
+        for y in 0..h {
+            let srow = y * ow * 4;
+            let drow = y * dw * 4;
+            for x in 0..w {
+                let s = srow + x * 4;
+                let sa = ov.rgba[s + 3];
+                if sa == 0 {
+                    continue;
+                }
+                let d = drow + x * 4;
+                if sa == 255 {
+                    dst[d] = ov.rgba[s + 2];
+                    dst[d + 1] = ov.rgba[s + 1];
+                    dst[d + 2] = ov.rgba[s];
+                    dst[d + 3] = 255;
+                } else {
+                    let inv = 255u16 - u16::from(sa);
+                    dst[d] = u16::from(ov.rgba[s + 2])
+                        .saturating_add((u16::from(dst[d]) * inv + 127) / 255)
+                        .min(255) as u8;
+                    dst[d + 1] = u16::from(ov.rgba[s + 1])
+                        .saturating_add((u16::from(dst[d + 1]) * inv + 127) / 255)
+                        .min(255) as u8;
+                    dst[d + 2] = u16::from(ov.rgba[s])
+                        .saturating_add((u16::from(dst[d + 2]) * inv + 127) / 255)
+                        .min(255) as u8;
+                    dst[d + 3] = 255;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn div255_round_exact_for_all_u8_products() {
+        for x in 0u32..=(255 * 255) {
+            let expected = ((x + 127) / 255) as u8;
+            assert_eq!(div255_round(x), expected, "div255_round mismatch for x={x}");
+        }
+    }
+
+    #[test]
+    fn blend_overlay_matches_ref_across_alphas_and_clip_bounds() {
+        // Cover all alpha values 0..=255 in a 16x16 overlay blended onto a 16x16 dst.
+        let (ow, oh) = (16usize, 16usize);
+        let mut rgba = vec![0u8; ow * oh * 4];
+        for i in 0..256usize {
+            let p = i * 4;
+            rgba[p] = ((i * 29 + 13) & 0xFF) as u8;
+            rgba[p + 1] = ((i * 53 + 7) & 0xFF) as u8;
+            rgba[p + 2] = ((i * 97 + 41) & 0xFF) as u8;
+            rgba[p + 3] = i as u8;
+        }
+        let ov = OverlayPixels {
+            width: ow as u32,
+            height: oh as u32,
+            rgba,
+        };
+        for (dw, dh) in [(16, 16), (12, 10), (20, 18), (0, 8), (8, 0)] {
+            let mut actual = make_pattern(dw, dh);
+            let mut expected = actual.clone();
+            blend_overlay_rgba_over_bgra(&ov, &mut actual, dw, dh);
+            blend_overlay_ref(&ov, &mut expected, dw, dh);
+            assert_eq!(actual, expected, "blend mismatch for dst={dw}x{dh}");
+        }
     }
 }
