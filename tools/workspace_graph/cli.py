@@ -202,6 +202,11 @@ def main(argv: list[str] | None = None) -> int:
                     "linux_ci": "true" if plan["linux_ci"] else "false",
                     "win_full_build": "true" if plan["win_full_build"] else "false",
                     "linux_full_build": "true" if plan["linux_full_build"] else "false",
+                    "run_fmt": "true" if plan["run_fmt"] else "false",
+                    "run_fmt_fuzz": "true" if plan["run_fmt_fuzz"] else "false",
+                    "run_deny": "true" if plan["run_deny"] else "false",
+                    "run_machete": "true" if plan["run_machete"] else "false",
+                    "run_tools_tests": "true" if plan["run_tools_tests"] else "false",
                 }
             )
 
@@ -216,6 +221,9 @@ def main(argv: list[str] | None = None) -> int:
             f"Flags: test_core={plan['test_core']} test_hook={plan['test_hook']} "
             f"test_app={plan['test_app']} linux_ci={plan['linux_ci']} "
             f"win_full_build={plan['win_full_build']} linux_full_build={plan['linux_full_build']} "
+            f"run_fmt={plan['run_fmt']} run_fmt_fuzz={plan['run_fmt_fuzz']} "
+            f"run_deny={plan['run_deny']} run_machete={plan['run_machete']} "
+            f"run_tools_tests={plan['run_tools_tests']} "
             f"labels={sorted(labels)} hook_hash={str(plan['hook_hash'])[:12]} "
             f"({plan['hook_file_count']} files)"
         )

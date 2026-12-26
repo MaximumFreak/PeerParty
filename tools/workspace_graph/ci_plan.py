@@ -23,11 +23,16 @@ NON_CODE_FILES = (
     "LICENSE",
     ".gitignore",
     ".git-blame-ignore-revs",
+    ".editorconfig",
+    ".gitattributes",
+    ".typos.toml",
+    "justfile",
 )
 NON_CODE_DIRS = (
     "docs",
     ".github/ISSUE_TEMPLATE",
     ".github/ci",
+    ".githooks",
     "fuzz",
 )
 FULL_TRIGGER_FILES = (
@@ -39,15 +44,14 @@ FULL_TRIGGER_FILES = (
     "crates/app/app/build.rs",
     "crates/hooks/hook/build.rs",
     ".github/workflows/ci.yml",
-    "tools/hygiene_check.py",
-    "tools/dll-search-check.ps1",
+    "tools/workspace_graph/ci_plan.py",
+    "tools/workspace_graph/graph.py",
+    "tools/workspace_graph/toml_fallback.py",
 )
 FULL_TRIGGER_DIRS = (
     ".cargo",
     "crates/app/app/build_support",
     ".github/actions",
-    "tools/workspace_graph",
-    "tools/hygiene",
     "vendor",
 )
 CROSS_CRATE_WATCH_DIRS = (
@@ -56,18 +60,51 @@ CROSS_CRATE_WATCH_DIRS = (
     "docs/examples/rallyhere",
 )
 
+# Predicates kept in sync with `tools/verify/plan.py`.
+_TOOLS_TEST_PREFIXES = ("tools/", ".github/", "docs/")
+_TOOLS_TEST_FILES = frozenset(
+    {
+        "Cargo.toml",
+        "AGENTS.md",
+        "rust-toolchain.toml",
+        "THIRD-PARTY-NOTICES.md",
+    }
+)
+_RUSTFMT_FUZZ_FILES = frozenset({"rustfmt.toml", "rust-toolchain.toml"})
+_SUPPLY_CHAIN_FILES = frozenset(
+    {
+        "Cargo.toml",
+        "Cargo.lock",
+        "deny.toml",
+        "THIRD-PARTY-NOTICES.md",
+        "tools/check_notices.py",
+        "rust-toolchain.toml",
+    }
+)
+_RUSTFMT_WORKSPACE_FILES = frozenset({"rustfmt.toml", "rust-toolchain.toml", "Cargo.toml"})
+
+
+def _normalize_path(path: str) -> str:
+    """Normalize a repository-relative path to POSIX form without leading `./`."""
+    norm = path.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
 # PR path filters matching `.github/workflows/ci.yml` behavior.
 NON_CODE_RE = re.compile(
-    r"^(docs/|fuzz/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|ci/|"
+    r"^(docs/|fuzz/|\.githooks/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|ci/|"
     r"workflows/(nightly|release|auto-merge|ci-image|miri|fuzz|sanitizers|bench)\.yml$)|"
     r"(?:deny|rustfmt)\.toml$|"
-    r"[^/]+\.md$|(?:crates/[^/]+/)?[^/]+/AGENTS\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$)"
+    r"[^/]+\.md$|(?:crates/[^/]+/)?[^/]+/AGENTS\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$|"
+    r"\.editorconfig$|\.gitattributes$|\.typos\.toml$|justfile$)"
 )
 FULL_TRIGGER_RE = re.compile(
     r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|clippy\.toml$|\.config/nextest\.toml$|\.cargo/|"
     r"crates/(?:app/app|hooks/hook)/build\.rs$|crates/app/app/build_support/|"
     r"\.github/(actions/|workflows/ci\.yml$)|"
-    r"tools/(?:workspace_graph/|hygiene/|hygiene_check\.py$|dll-search-check\.ps1$)|vendor/)"
+    r"tools/workspace_graph/(?:ci_plan|graph|toml_fallback)\.py$|vendor/)"
 )
 
 
@@ -87,12 +124,16 @@ def compute_ci_plan(
     files = changed_files or []
     changed_members: set[str] = set()
     core_tests_only = False
+    win_dll_check = False
 
     if not run_all:
         for f in files:
             if FULL_TRIGGER_RE.match(f):
                 run_all = True
                 break
+            elif f == "tools/dll-search-check.ps1":
+                win_dll_check = True
+                continue
             elif f.startswith("crates/core/core/tests/") or f.startswith("core/tests/"):
                 core_tests_only = True
             elif f.startswith("docs/examples/patterns/"):
@@ -106,7 +147,7 @@ def compute_ci_plan(
                 if hook_rh:
                     changed_members.add(hook_rh)
             elif NON_CODE_RE.match(f) or f.startswith("tools/"):
-                # Standalone tools/ scripts still run hygiene & tools-tests unconditionally in CI.
+                # Standalone tools/ scripts are gated via run_tools_tests; hygiene runs unconditionally.
                 continue
             else:
                 owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)
@@ -130,6 +171,11 @@ def compute_ci_plan(
         )
         win_full_build = True
         linux_full_build = True
+        run_fmt = True
+        run_fmt_fuzz = True
+        run_deny = True
+        run_machete = True
+        run_tools_tests = True
     else:
         affected = graph.affected_members(changed_members)
         core_member = graph.find_member("core")
@@ -143,7 +189,15 @@ def compute_ci_plan(
         app_affected = {m for m in graph.app_members if m in affected}
         # rt's i18n test scans all app crate src/ dirs for t!("...") keys.
         rt_member = graph.find_member("rt")
-        if app_affected and rt_member:
+        app_members_set = set(graph.app_members)
+        app_src_changed = any(
+            (owner := next((m for m in members_by_len if f == m or f.startswith(m + "/")), None))
+            in app_members_set
+            and owner is not None
+            and f.startswith(owner + "/src/")
+            for f in files
+        )
+        if app_affected and rt_member and app_src_changed:
             app_affected.add(rt_member)
         app_members_sel = [m for m in graph.app_members if m in app_affected]
         linux_other_members_sel = (
@@ -151,8 +205,22 @@ def compute_ci_plan(
             + [m for m in graph.linux_only_members if m in affected]
             + [m for m in graph.linux_hook_test_members if m in affected]
         )
-        win_full_build = "build-exe" in pr_labels
+        win_full_build = ("build-exe" in pr_labels) or win_dll_check
         linux_full_build = "build-exe" in pr_labels
+
+        norm_files = [_normalize_path(f) for f in files]
+        has_rs = any(p.endswith(".rs") for p in norm_files)
+        run_fmt = has_rs or any(p in _RUSTFMT_WORKSPACE_FILES for p in norm_files)
+        run_fmt_fuzz = any(p.startswith("fuzz/") or p in _RUSTFMT_FUZZ_FILES for p in norm_files)
+        run_deny = any(
+            p.endswith(("/Cargo.toml", "/Cargo.lock")) or p in _SUPPLY_CHAIN_FILES
+            for p in norm_files
+        )
+        run_machete = run_deny or has_rs
+        run_tools_tests = any(
+            p.startswith(_TOOLS_TEST_PREFIXES) or p in _TOOLS_TEST_FILES
+            for p in norm_files
+        )
 
     core_pkgs = graph.pkgs_for(core_members_sel)
     hook_pkgs = graph.pkgs_for(hook_members_sel)
@@ -181,4 +249,9 @@ def compute_ci_plan(
         "linux_ci": linux_ci,
         "win_full_build": win_full_build,
         "linux_full_build": linux_full_build,
+        "run_fmt": run_fmt,
+        "run_fmt_fuzz": run_fmt_fuzz,
+        "run_deny": run_deny,
+        "run_machete": run_machete,
+        "run_tools_tests": run_tools_tests,
     }

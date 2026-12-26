@@ -32,6 +32,11 @@ jobs:
       linux_ci: ${{ steps.plan.outputs.linux_ci }}
       win_full_build: ${{ steps.plan.outputs.win_full_build }}
       linux_full_build: ${{ steps.plan.outputs.linux_full_build }}
+      run_fmt: ${{ steps.plan.outputs.run_fmt }}
+      run_fmt_fuzz: ${{ steps.plan.outputs.run_fmt_fuzz }}
+      run_deny: ${{ steps.plan.outputs.run_deny }}
+      run_machete: ${{ steps.plan.outputs.run_machete }}
+      run_tools_tests: ${{ steps.plan.outputs.run_tools_tests }}
       core_pkgs: ${{ steps.plan.outputs.core_pkgs }}
       hook_pkgs: ${{ steps.plan.outputs.hook_pkgs }}
       hook_x86_pkgs: ${{ steps.plan.outputs.hook_x86_pkgs }}
@@ -44,11 +49,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Repository hygiene checks
-        run: |
-          python3 tools/hygiene_check.py
-          python3 -m unittest discover -s tools -p 'test_*.py' -v
-
       - name: Compute affected crates and hook cache key
         id: plan
         env:
@@ -58,6 +58,13 @@ jobs:
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 tools/workspace_graph.py ci-plan --github-output
+
+      - name: Repository hygiene checks
+        run: python3 tools/hygiene_check.py
+
+      - name: Tools unit tests
+        if: steps.plan.outputs.run_tools_tests == 'true'
+        run: python3 -m unittest discover -s tools -p 'test_*.py' -v
 
       - name: Check hook DLL cache
         id: hook_cache
@@ -71,6 +78,8 @@ jobs:
 
   fmt:
     name: Format Check (rustfmt)
+    needs: changes
+    if: needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -85,6 +94,9 @@ jobs:
           key: rustfmt-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}
 
       - name: Check formatting (rustfmt)
+        env:
+          RUN_FMT: ${{ needs.changes.outputs.run_fmt }}
+          RUN_FMT_FUZZ: ${{ needs.changes.outputs.run_fmt_fuzz }}
         run: |
           set -euo pipefail
           CHANNEL="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
@@ -104,79 +116,33 @@ jobs:
               sleep $((i * 5))
             done
           fi
-          RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --all -- --check
-          RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+          if [ "$RUN_FMT" = "true" ]; then
+            RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --all -- --check
+          fi
+          if [ "$RUN_FMT_FUZZ" = "true" ]; then
+            RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --manifest-path fuzz/Cargo.toml -- --check
+          fi
 
   deny:
     name: Supply Chain (cargo-deny)
+    needs: changes
+    if: needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 2
-
-      - name: Detect supply-chain changes
-        id: scope
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            {
-              echo "run_deny=true"
-              echo "run_machete=true"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if ! git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
-            echo "No PR merge parent HEAD^2 found; running full supply-chain checks."
-            {
-              echo "run_deny=true"
-              echo "run_machete=true"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if ! changed="$(git diff --name-only HEAD^1 HEAD^2)"; then
-            echo "git diff failed; running full supply-chain checks."
-            {
-              echo "run_deny=true"
-              echo "run_machete=true"
-            } >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if grep -qE '(^|/)Cargo\.(toml|lock)$|^deny\.toml$|^THIRD-PARTY-NOTICES\.md$|^tools/check_notices\.py$|^\.github/workflows/ci\.yml$|^rust-toolchain\.toml$' <<< "$changed"; then
-            echo "Supply-chain-relevant files changed; running cargo-deny, cargo-machete, and notices check."
-            {
-              echo "run_deny=true"
-              echo "run_machete=true"
-            } >> "$GITHUB_OUTPUT"
-          elif grep -qE '\.rs$' <<< "$changed"; then
-            echo "Rust source files changed without manifest/lockfile changes; running cargo-machete only."
-            {
-              echo "run_deny=false"
-              echo "run_machete=true"
-            } >> "$GITHUB_OUTPUT"
-          else
-            echo "No supply-chain, dependency, notice, Rust source, or CI workflow files changed; skipping cargo-deny, cargo-machete, and notices check."
-            {
-              echo "run_deny=false"
-              echo "run_machete=false"
-            } >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Run cargo-deny
-        if: steps.scope.outputs.run_deny == 'true'
+        if: needs.changes.outputs.run_deny == 'true'
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check licenses bans sources advisories
           arguments: --locked
 
       - name: Run cargo-deny (fuzz)
-        if: steps.scope.outputs.run_deny == 'true'
+        if: needs.changes.outputs.run_deny == 'true'
         uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check advisories sources
@@ -184,17 +150,17 @@ jobs:
           manifest-path: fuzz/Cargo.toml
 
       - name: Install cargo-machete
-        if: steps.scope.outputs.run_machete == 'true'
+        if: needs.changes.outputs.run_machete == 'true'
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-machete
 
       - name: Run cargo-machete (unused dependencies)
-        if: steps.scope.outputs.run_machete == 'true'
+        if: needs.changes.outputs.run_machete == 'true'
         run: cargo machete
 
       - name: Verify THIRD-PARTY-NOTICES.md freshness
-        if: steps.scope.outputs.run_deny == 'true'
+        if: needs.changes.outputs.run_deny == 'true'
         run: python3 tools/check_notices.py
 
   win-core:
@@ -626,7 +592,7 @@ jobs:
         with:
           name: peerparty-exe
           path: target/testexe/peerparty.exe
-          retention-days: 14
+          retention-days: ${{ github.event_name == 'pull_request' && 3 || 14 }}
           if-no-files-found: error
 
   linux-ci:
@@ -730,7 +696,7 @@ jobs:
           done
 
       - name: Run headless Linux Vulkan layer probe
-        if: contains(needs.changes.outputs.linux_pkgs, 'peerparty_vk_layer')
+        if: contains(needs.changes.outputs.linux_pkgs, 'peerparty_vk_layer') && needs.changes.outputs.linux_full_build != 'true'
         shell: bash
         env:
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
@@ -814,7 +780,7 @@ jobs:
         with:
           name: peerparty-linux-x86_64
           path: target/testexe/peerparty
-          retention-days: 14
+          retention-days: ${{ github.event_name == 'pull_request' && 3 || 14 }}
           if-no-files-found: error
 
       - name: Upload Linux Vulkan capture layer artifact
@@ -822,7 +788,7 @@ jobs:
         with:
           name: peerparty-linux-vk-layer
           path: linux-out/vk-layer/*
-          retention-days: 14
+          retention-days: ${{ github.event_name == 'pull_request' && 3 || 14 }}
           if-no-files-found: error
 
       - name: Upload Linux AppImage icon
@@ -1026,7 +992,7 @@ jobs:
           for name, info in needs.items():
               res = info.get("result", "unknown")
               print(f"  {name}: {res}")
-              if name in ("changes", "fmt", "deny", "lint-scripts") and res != "success":
+              if name in ("changes", "lint-scripts") and res != "success":
                   bad.append((name, res))
               elif res not in ("success", "skipped"):
                   bad.append((name, res))

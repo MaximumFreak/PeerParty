@@ -664,8 +664,15 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 self.assertFalse(p_non_build["test_hook"], rel)
                 self.assertFalse(p_non_build["linux_ci"], rel)
 
-            # Standalone tools/ scripts do not trigger full rebuilds; CI/build tools do.
-            for rel in ("tools/new_sdk.py", "tools/test_schemas.py"):
+            # Standalone tools/ scripts and hygiene/map helpers do not trigger full rebuilds.
+            for rel in (
+                "tools/new_sdk.py",
+                "tools/test_schemas.py",
+                "tools/hygiene/common.py",
+                "tools/hygiene_check.py",
+                "tools/workspace_graph/arch_map.py",
+                "tools/workspace_graph/cli.py",
+            ):
                 p_tool = wg.compute_ci_plan(
                     g_std,
                     event_name="pull_request",
@@ -676,12 +683,25 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 self.assertFalse(p_tool["test_core"], rel)
                 self.assertFalse(p_tool["test_hook"], rel)
                 self.assertFalse(p_tool["linux_ci"], rel)
+                self.assertTrue(p_tool["run_tools_tests"], rel)
+                self.assertFalse(p_tool["run_fmt"], rel)
+                self.assertFalse(p_tool["run_deny"], rel)
+
+            # dll-search-check.ps1 triggers Windows full build only, not run_all.
+            p_dll = wg.compute_ci_plan(
+                g_std,
+                event_name="pull_request",
+                changed_files=["tools/dll-search-check.ps1"],
+                pr_labels=set(),
+            )
+            self.assertFalse(p_dll["run_all"])
+            self.assertTrue(p_dll["win_full_build"])
+            self.assertFalse(p_dll["linux_full_build"])
 
             for rel in (
                 "tools/workspace_graph/ci_plan.py",
-                "tools/hygiene/common.py",
-                "tools/hygiene_check.py",
-                "tools/dll-search-check.ps1",
+                "tools/workspace_graph/graph.py",
+                "tools/workspace_graph/toml_fallback.py",
             ):
                 p_ci_tool = wg.compute_ci_plan(
                     g_std,
@@ -690,6 +710,64 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                     pr_labels=set(),
                 )
                 self.assertTrue(p_ci_tool["run_all"], rel)
+                self.assertTrue(p_ci_tool["run_fmt"], rel)
+                self.assertTrue(p_ci_tool["run_deny"], rel)
+                self.assertTrue(p_ci_tool["run_tools_tests"], rel)
+
+            # Repo-root non-code files do not trigger builds, fmt, or deny.
+            for rel in (
+                ".editorconfig",
+                ".gitattributes",
+                ".typos.toml",
+                "justfile",
+                ".githooks/pre-commit",
+            ):
+                p_nc = wg.compute_ci_plan(
+                    g_std,
+                    event_name="pull_request",
+                    changed_files=[rel],
+                    pr_labels=set(),
+                )
+                self.assertFalse(p_nc["run_all"], rel)
+                self.assertFalse(p_nc["test_core"], rel)
+                self.assertFalse(p_nc["run_fmt"], rel)
+                self.assertFalse(p_nc["run_fmt_fuzz"], rel)
+                self.assertFalse(p_nc["run_deny"], rel)
+                self.assertFalse(p_nc["run_machete"], rel)
+                self.assertFalse(p_nc["run_tools_tests"], rel)
+
+            # Live workspace: app non-src/ changes do not fan out to rt; src/ changes do.
+            g_live = wg.load_workspace()
+            p_app_test = wg.compute_ci_plan(
+                g_live,
+                event_name="pull_request",
+                changed_files=["crates/app/ui_kit/tests/smoke.rs"],
+                pr_labels=set(),
+            )
+            self.assertNotIn("peerparty_rt", p_app_test["app_pkgs"])
+            self.assertTrue(p_app_test["run_fmt"])
+            self.assertTrue(p_app_test["run_machete"])
+            self.assertFalse(p_app_test["run_deny"])
+            self.assertFalse(p_app_test["run_tools_tests"])
+
+            p_app_src = wg.compute_ci_plan(
+                g_live,
+                event_name="pull_request",
+                changed_files=["crates/app/ui_kit/src/lib.rs"],
+                pr_labels=set(),
+            )
+            self.assertIn("peerparty_rt", p_app_src["app_pkgs"])
+
+            # Non-code doc change skips fmt/deny/tools when outside tools/.github/docs/.
+            p_fuzz_only = wg.compute_ci_plan(
+                g_live,
+                event_name="pull_request",
+                changed_files=["fuzz/fuzz_targets/core_wire.rs"],
+                pr_labels=set(),
+            )
+            self.assertTrue(p_fuzz_only["run_fmt_fuzz"])
+            self.assertFalse(p_fuzz_only["run_deny"])
+            self.assertFalse(p_fuzz_only["run_tools_tests"])
 
     def test_check_tier_direction_live_and_violations(self) -> None:
         g_live = wg.load_workspace()
