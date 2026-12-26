@@ -280,7 +280,7 @@ fn parse_http_init(data: &[u8]) -> R<Hello> {
     for pair in query.split('&') {
         let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
         match k {
-            "app" => init.app_id = percent_decode(v),
+            "app" => init.app_id = crate::util::http::url_decode(v),
             "clientversion" => {
                 for (i, part) in v.split('.').take(4).enumerate() {
                     init.version[i] = part.parse().unwrap_or(0);
@@ -312,27 +312,6 @@ fn parse_http_init(data: &[u8]) -> R<Hello> {
         }
     };
     Ok(Hello { init, token })
-}
-
-fn percent_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        // Bytes, not a slice of the text: two bytes after a '%' can end inside a
-        // character, and slicing there panics.
-        if b[i] == b'%' && i + 2 < b.len() {
-            let hex = |c: u8| (c as char).to_digit(16);
-            if let (Some(hi), Some(lo)) = (hex(b[i + 1]), hex(b[i + 2])) {
-                out.push((hi * 16 + lo) as u8);
-                i += 3;
-                continue;
-            }
-        }
-        out.push(if b[i] == b'+' { b' ' } else { b[i] });
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[cfg(test)]

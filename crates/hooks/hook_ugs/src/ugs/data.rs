@@ -20,6 +20,7 @@ use peerparty_core::sync::traced;
 use std::path::{Path, PathBuf};
 
 use crate::log;
+use crate::util::http;
 use crate::util::json::Json;
 use crate::util::local_store;
 
@@ -52,17 +53,12 @@ fn root() -> Option<PathBuf> {
         .or_else(|| local_store::game_dir("ugs"))
 }
 
-/// A name from the path, kept to one path component.
-fn safe(name: &str) -> String {
-    local_store::component(name)
-}
-
 fn store_path(root: Option<&Path>, owner: &str, access: &str) -> Option<PathBuf> {
     Some(
         root?
             .join("cloud-save")
-            .join(safe(owner))
-            .join(format!("{}.json", safe(access))),
+            .join(local_store::component(owner))
+            .join(format!("{}.json", local_store::component(access))),
     )
 }
 
@@ -97,27 +93,16 @@ fn save(path: &Option<PathBuf>, items: &[(String, Json)]) -> bool {
 }
 
 fn query_param(path: &str, name: &str) -> Option<String> {
-    let q = path.split_once('?')?.1;
-    q.split('&').find_map(|kv| {
-        let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-        (k == name).then(|| percent_decode(v))
-    })
+    let (_, pairs) = http::split_path_query(path);
+    http::query_one(&pairs, name).map(str::to_string)
 }
 
 fn query_params(path: &str, name: &str) -> Vec<String> {
-    let Some((_, q)) = path.split_once('?') else {
-        return Vec::new();
-    };
-    q.split('&')
-        .filter_map(|kv| {
-            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
-            (k == name).then(|| percent_decode(v))
-        })
+    let (_, pairs) = http::split_path_query(path);
+    http::query_all(&pairs, name)
+        .into_iter()
+        .map(str::to_string)
         .collect()
-}
-
-fn percent_decode(s: &str) -> String {
-    crate::util::http::url_decode(s)
 }
 
 fn item_json(key: &str, item: &Json, with_value: bool) -> Json {
@@ -344,7 +329,7 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
             )
         }
         ("DELETE", ["items", key]) if writable => {
-            let key = percent_decode(key);
+            let key = http::url_decode(key);
             let lock = query_param(path, "writeLock");
             match items.iter().position(|(k, _)| *k == key) {
                 Some(i)
@@ -456,7 +441,7 @@ mod tests {
     fn a_percent_before_part_of_a_character_is_kept() {
         let e = char::from_u32(0xe9).unwrap();
         assert_eq!(
-            percent_decode(&format!("a%41+%e{e}%{e}{e}%4")),
+            http::url_decode(&format!("a%41+%e{e}%{e}{e}%4")),
             format!("aA %e{e}%{e}{e}%4")
         );
         assert_eq!(

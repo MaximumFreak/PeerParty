@@ -66,12 +66,7 @@ pub const HOSTS: &[&str] = &[
 
 /// Whether a request's `Host` header is one of Unity's (port and case aside).
 pub fn is_host(host: &str) -> bool {
-    let h = host
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+    let h = crate::util::baas::normalize_host(host);
     HOSTS.contains(&h.as_str())
 }
 
@@ -147,14 +142,7 @@ pub fn redirect(host: &str) -> Option<String> {
 
 /// Answers one request to a Unity host: (HTTP status, JSON body; empty for 204).
 pub fn handle(req: &Request) -> (u16, String) {
-    let host = req
-        .header("Host")
-        .unwrap_or_default()
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+    let host = crate::util::baas::normalize_host(req.header("Host").unwrap_or_default());
     let path = req.path.split('?').next().unwrap_or_default().to_string();
     crate::log::throttled_key(("ugs", &req.method, &host, &path), 3, |n| {
         log!("ugs {} {host}{path} n={n}", req.method)

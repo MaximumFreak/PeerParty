@@ -47,6 +47,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use super::conn::record_packet_timing;
 use super::{Out, RoomCore, accepted};
 
 mod codec;
@@ -410,21 +411,16 @@ impl Server {
         let Some(c) = self.conns.get_mut(&actor) else {
             return;
         };
-        if tick > c.input_tick || c.input_tick.saturating_sub(tick) > 8 {
-            c.input_tick = tick;
-            let due = started as f64 + f64::from(tick - 1) * client_tick_ms;
-            c.input_offset.add((due - now as f64) / 1000.0);
-        }
-        if let Some(last) = c.last_packet_ms {
-            let dt = now - last;
-            // Ignore long scene-load stalls so they don't inflate the client's buffer delay.
-            if (10..=500).contains(&dt) {
-                c.packet_interval.add(dt as f64 / 1000.0);
-            }
-        }
-        if c.last_packet_ms.is_none_or(|l| now - l >= 10) {
-            c.last_packet_ms = Some(now);
-        }
+        record_packet_timing(
+            &mut c.input_tick,
+            &mut c.input_offset,
+            &mut c.packet_interval,
+            &mut c.last_packet_ms,
+            std::iter::once(tick),
+            started,
+            client_tick_ms,
+            now,
+        );
     }
 
     fn state(&mut self, actor: i32, r: &mut Rd, last: &mut Option<u32>) -> Option<()> {

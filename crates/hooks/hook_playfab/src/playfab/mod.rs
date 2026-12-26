@@ -47,6 +47,11 @@ pub(crate) fn new_guid() -> String {
     )
 }
 
+/// Converts `s` to a `CString`, stripping any interior NUL bytes.
+pub(crate) fn cstring(s: &str) -> std::ffi::CString {
+    std::ffi::CString::new(s.replace('\0', "")).unwrap_or_default()
+}
+
 /// Generates `resolve(name: &str) -> Option<usize>` for PlayFab export tables.
 macro_rules! pf_exports {
     (
