@@ -1,4 +1,8 @@
 use super::*;
+use peerparty_ui_kit::pattern::Pattern;
+
+const RENDERER_TAGS: &[&str] = &[r"(dx|d3d)(9|10|11|12)", r"vulkan", r"vk"];
+const OLD_RENDERER_TAGS: &[&str] = &[r"(dx|d3d)(9|10|11)"];
 
 /// Original pattern definitions retained in tests to verify exact behavioral equivalence.
 const UTILITY_NAMES: &[&str] = &[
@@ -159,7 +163,7 @@ fn rules_match_like_regex() {
         assert_eq!(is_compat_dir(n), compat.is_match(n), "compat {n:?}");
         assert_eq!(is_tool(n), tool.is_match(n), "tool {n:?}");
         assert_eq!(
-            without_tags(&RENDERER_TAG, n),
+            without_tags(n),
             renderer.replace_all(n, "${sep}"),
             "tags {n:?}"
         );
@@ -505,6 +509,168 @@ fn direct_matchers_match_original_patterns_exactly() {
             is_tool(case),
             orig_tool.is_match(case),
             "is_tool mismatch for {case:?}"
+        );
+    }
+}
+
+fn orig_without_tags(pattern: &Pattern, name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut from = 0;
+    while let Some((start, end)) = pattern.find(name, from) {
+        out.push_str(&name[from..start]);
+        let last = name.as_bytes()[end - 1];
+        if b" _.-".contains(&last) {
+            out.push(last as char);
+        }
+        from = end;
+    }
+    out.push_str(&name[from..]);
+    out
+}
+
+#[test]
+fn renderer_tags_match_original_patterns_exactly() {
+    let orig_renderer = Pattern::new(&format!(
+        r"(?i)[ _.-]?({})(?P<sep>$|[ _.-])",
+        RENDERER_TAGS.join("|")
+    ));
+    let orig_old = Pattern::new(&format!(
+        r"(?i)[ _.-]?({})(?P<sep>$|[ _.-])",
+        OLD_RENDERER_TAGS.join("|")
+    ));
+
+    let cases = [
+        // Empty and plain names
+        "",
+        "game",
+        "App",
+        "Win64",
+        "shipping",
+        "a",
+        "d",
+        "v",
+        "dx",
+        "d3d",
+        "vulka",
+        "vulk",
+        // Standalone tags
+        "dx9",
+        "dx10",
+        "dx11",
+        "dx12",
+        "d3d9",
+        "d3d10",
+        "d3d11",
+        "d3d12",
+        "vulkan",
+        "vk",
+        // Mixed case
+        "DX9",
+        "Dx10",
+        "dX11",
+        "DX12",
+        "D3D9",
+        "d3D10",
+        "D3d11",
+        "d3D12",
+        "Vulkan",
+        "VULKAN",
+        "Vk",
+        "vK",
+        "VK",
+        // Invalid / partial versions and trailing non-separators
+        "dx1",
+        "d3d1",
+        "dx8",
+        "dx13",
+        "d3d8",
+        "d3d13",
+        "dx100",
+        "dx110",
+        "dx120",
+        "d3d11x",
+        "game_dx1",
+        "game_d3d1",
+        "game_dx11x",
+        "game_dx12x",
+        "game_vulkanx",
+        "game_vkx",
+        "game_dx11vk",
+        "game_dx11d3d12",
+        "dx11_foo",
+        "dx11foo",
+        "vkfoo",
+        "vulkanfoo",
+        // Separators: space, underscore, dot, hyphen
+        "_dx11_",
+        " dx11 ",
+        ".dx11.",
+        "-dx11-",
+        "_dx11",
+        "dx11_",
+        ".vk",
+        "vk.",
+        " game-dx11",
+        "game.d3d10.shipping",
+        "game-d3d11-shipping",
+        "game_d3d12_win64",
+        "game vulkan x64",
+        "game.vk-release",
+        // Overlapping and consecutive tags / separators
+        "game_dx11_vk",
+        "game-dx11-vk",
+        "game__vk_",
+        "game__dx11__",
+        "game._dx11-.vk_",
+        "dx9_dx10_dx11_dx12_vulkan_vk",
+        "d3d9-d3d10-d3d11-d3d12",
+        "_dx11_dx12_",
+        "__d3d11__vulkan__",
+        "dx11 dx11",
+        "dx11_dx11",
+        "game_dx11_dx11_vk",
+        "game_dx12_dx11",
+        "game_vulkan_dx9",
+        "game_dx9_vulkan",
+        "game_dx11x_dx11",
+        "game_vk_vulkan",
+        "game_vulkan_vk",
+        // Separator edge cases
+        " ",
+        "_",
+        ".",
+        "-",
+        "__",
+        " _.-",
+        " _dx11",
+        "dx11_ ",
+        "dx11..",
+        "dx11--",
+        // Non-ASCII UTF-8 bytes before, between, and after tags
+        "über_dx11",
+        "über_dx11_日本語",
+        "日本_dx9",
+        "日本語_d3d11-vk",
+        "café.vulkan.x64",
+        "game_dx11é",
+        "game_dx11日",
+        "game_vk日",
+        "é_dx11_é",
+        "🎮_d3d10_🎮",
+        "🎮dx12",
+        "no_tag_héllo_世界",
+    ];
+
+    for case in cases {
+        assert_eq!(
+            without_tags(case),
+            orig_without_tags(&orig_renderer, case),
+            "without_tags mismatch for {case:?}"
+        );
+        assert_eq!(
+            has_old_renderer_tag(case),
+            orig_old.is_match(case),
+            "has_old_renderer_tag mismatch for {case:?}"
         );
     }
 }
