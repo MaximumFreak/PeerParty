@@ -300,6 +300,12 @@ crate::sys::ffi::ffi_fn! {
                 orig.call(this, queue, context, callback, token)
             });
         };
+        if token.is_null() {
+            // SAFETY: Forwarding null-token error path verbatim without allocating `HintReg`.
+            return REG_HINT.call_or(E_FAIL, |orig| unsafe {
+                orig.call(this, queue, context, Some(user_cb), token)
+            });
+        }
         if !crate::xboxlive::wanted() {
             // SAFETY: Forwarding caller's arguments verbatim when Xbox Live stand-in is inactive.
             return REG_HINT.call_or(E_FAIL, |orig| unsafe {
@@ -321,14 +327,13 @@ crate::sys::ffi::ffi_fn! {
             )
         });
         let _err = LastErrorGuard::new();
-        if hr >= 0 && !token.is_null() {
-            // SAFETY: `token` is non-null and initialized on a succeeding registration call.
+        if hr >= 0 {
+            // SAFETY: `token` was verified non-null above and initialized on a succeeding registration call.
             let tok = unsafe { *token };
             super::state().ui.insert_hint_reg(tok, reg_ptr as usize);
             log!("xgameui: XNetworkingRegisterConnectivityHintChanged wrapped (token={tok:#x})");
         } else {
-            // SAFETY: Either registration failed or no token was returned to unregister later,
-            // so ownership of `reg_ptr` is not retained.
+            // SAFETY: Registration failed so ownership of `reg_ptr` is not retained by the runtime.
             unsafe { drop(Box::from_raw(reg_ptr)) };
         }
         hr
