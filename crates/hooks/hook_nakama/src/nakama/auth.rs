@@ -8,8 +8,8 @@ use peerparty_core::sync::traced::Mutex;
 
 use crate::https::Request;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::crypto::{hmac_sha256, random_bytes};
-use crate::util::encoding::{base64url, hex};
+use crate::util::crypto::{random_bytes, sign_hs256_jwt};
+use crate::util::encoding::hex;
 use crate::util::json::Json;
 use crate::util::time::{now_iso, unix_now};
 
@@ -114,22 +114,14 @@ pub fn local_username() -> String {
 pub fn mint_jwt(uid: &str, username: &str, ttl_secs: i64) -> String {
     let iat = unix_now();
     let exp = iat.saturating_add(ttl_secs);
-    let header = r#"{"alg":"HS256","typ":"JWT"}"#;
     let payload = Json::obj(vec![
         ("uid", Json::str(uid)),
         ("usn", Json::str(username)),
         ("exp", Json::int(exp)),
         ("iat", Json::int(iat)),
         ("vrs", Json::obj(vec![])),
-    ])
-    .to_string();
-    let signing_input = format!(
-        "{}.{}",
-        base64url(header.as_bytes()),
-        base64url(payload.as_bytes())
-    );
-    let sig = hmac_sha256(&state().signing_key, signing_input.as_bytes());
-    format!("{signing_input}.{}", base64url(&sig))
+    ]);
+    sign_hs256_jwt(&payload, &state().signing_key)
 }
 
 fn user_json(

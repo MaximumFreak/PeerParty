@@ -7,7 +7,38 @@
 //!
 //! saves.rs keeps a second copy's own saves out of these folders (`peerparty_dir`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Writes `bytes` to `path` via a unique sibling temp file, creating parent directories
+/// as needed. Removes the temp file on write failure, renames it into place, and falls
+/// back to copy-and-remove if `rename` fails (e.g. Windows target-lock quirks).
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy())
+        .unwrap_or_default();
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()));
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    match std::fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            let res = std::fs::copy(&tmp, path).map(|_| ());
+            let _ = std::fs::remove_file(&tmp);
+            res
+        }
+    }
+}
 
 /// `%LOCALAPPDATA%\peerparty`, PeerParty's folder for the player's data, or the folder
 /// `PEERPARTY_DATA_DIR` names (tests give each run one of its own).
@@ -132,5 +163,28 @@ mod tests {
             // PeerParty's folder is the test one under cargo (PEERPARTY_DATA_DIR).
             assert_eq!(d, peerparty_dir().unwrap().join("ugs").join(&game));
         }
+    }
+
+    #[test]
+    fn write_atomic_creates_parents_overwrites_and_cleans_tmp() {
+        let dir = std::env::temp_dir().join(format!(
+            "pp_write_atomic_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("nested").join("state.json");
+        write_atomic(&path, b"first").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        write_atomic(&path, b"second").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        let entries: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["state.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

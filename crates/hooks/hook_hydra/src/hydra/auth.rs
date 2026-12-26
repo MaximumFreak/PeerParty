@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use peerparty_core::sync::traced::Mutex;
 
@@ -106,20 +105,10 @@ fn slot_file_path() -> PathBuf {
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) {
-    static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
     if bytes.len() > MAX_PERSIST_BYTES {
         return;
     }
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
-    let mut tmp_name = path.as_os_str().to_os_string();
-    tmp_name.push(format!(".{}.{seq}.tmp", std::process::id()));
-    let tmp = PathBuf::from(tmp_name);
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, path);
-    }
+    let _ = crate::util::local_store::write_atomic(path, bytes);
 }
 
 fn ensure_loaded(st: &mut StoreState) {

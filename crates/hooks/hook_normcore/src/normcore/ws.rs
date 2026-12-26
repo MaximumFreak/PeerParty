@@ -440,6 +440,7 @@ mod tests {
 
     #[test]
     fn processes_pipelined_initial_and_fragmented_ws_frames() {
+        let _guard = broadcast_test_lock();
         let msg = br#"{"requestGUID":"frag-1","action":"GetRegionsList"}"#;
         let split = msg.len() / 2;
         let initial = client_frame(false, OP_TEXT, &msg[..split]);

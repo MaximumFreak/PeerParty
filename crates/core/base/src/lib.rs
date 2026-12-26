@@ -43,6 +43,14 @@ pub fn random_array<const N: usize>() -> [u8; N] {
     b
 }
 
+/// HMAC-SHA256 over `data` using `key` (RFC 2104).
+pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    #[expect(clippy::expect_used, reason = "HMAC-SHA256 accepts any key length")]
+    let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("any key length works");
+    m.update(data);
+    m.finalize().into_bytes().into()
+}
+
 /// HMAC-SHA256 over `parts`, cut to 16 bytes.
 pub fn mac16(key: &[u8; 32], parts: &[&[u8]]) -> [u8; 16] {
     #[expect(clippy::expect_used, reason = "HMAC-SHA256 accepts any key length")]
