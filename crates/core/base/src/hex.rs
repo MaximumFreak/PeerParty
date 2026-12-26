@@ -86,7 +86,9 @@ mod tests {
         assert_eq!(unhex::<2>("00112"), None);
         assert_eq!(unhex::<2>("001122"), None);
 
-        for invalid in ["0/", "0:", "0@", "0G", "0`", "0g", "/0", ":0", "@0", "G0", "`0", "g0"] {
+        for invalid in [
+            "0/", "0:", "0@", "0G", "0`", "0g", "/0", ":0", "@0", "G0", "`0", "g0",
+        ] {
             assert_eq!(unhex::<1>(invalid), None);
         }
 
