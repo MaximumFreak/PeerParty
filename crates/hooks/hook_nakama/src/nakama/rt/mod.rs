@@ -6,11 +6,11 @@
 //! (`nakama:match`, `nakama:party`, `nakama:chat`).
 
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
@@ -21,9 +21,7 @@ use crate::net::Front;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::uuid;
 use crate::util::json::Json;
-use crate::util::ws::{
-    OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
-};
+use crate::util::ws::{FrameAction, handshake_response, serve_frames, write_text_frame};
 
 use super::auth::local_identity;
 use super::{
@@ -282,32 +280,17 @@ pub fn serve_plain(conn: TcpStream, req: &Request, pending: Vec<u8>) {
     serve_stream(conn, req, pending);
 }
 
-fn too_big(message: usize, pending: usize) -> bool {
-    message > MESSAGE_MAX || pending > MESSAGE_MAX + 14
-}
-
-fn append_frame(message: &mut Vec<u8>, payload: &[u8]) -> bool {
-    if message.len().saturating_add(payload.len()) > MESSAGE_MAX {
-        return false;
-    }
-    message.extend_from_slice(payload);
-    true
-}
-
 /// Runs a Nakama real-time WebSocket session on an upgraded stream until it closes.
-pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, mut pending: Vec<u8>) {
+pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, pending: Vec<u8>) {
     ensure_pump();
-    let Some(key) = req.header("Sec-WebSocket-Key").map(str::to_string) else {
+    let Some(head) = handshake_response(req, false) else {
         let _ = stream.write_all(
             b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         );
+        let _ = stream.flush();
         return;
     };
-    let head = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
-        accept_key(&key)
-    );
-    if stream.write_all(head.as_bytes()).is_err() {
+    if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
         return;
     }
     let conn_id = state().next_conn.fetch_add(1, Ordering::Relaxed);
@@ -331,63 +314,22 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, mut pending: 
     let (uid, _) = local_identity();
     crate::log!("nakama rt: socket {conn_id} open (user={uid})");
 
-    let mut message: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 16384];
-    let result: io::Result<()> = (|| loop {
-        loop {
-            match rx.try_recv() {
-                Ok(Out::Text(t)) => stream.write_all(&frame(OP_TEXT, t.as_bytes()))?,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return Ok(()),
+    serve_frames(
+        &mut stream,
+        pending,
+        &rx,
+        MESSAGE_MAX,
+        |s, Out::Text(t)| write_text_frame(s, &t),
+        |s, _op, payload| {
+            let text = String::from_utf8_lossy(payload);
+            if let Some(reply) = handle_envelope(conn_id, &session_id, &text)
+                && !write_text_frame(s, &reply)
+            {
+                return FrameAction::Stop;
             }
-        }
-        while let Some((fin, opcode, payload, used)) = parse_frame(&pending) {
-            pending.drain(..used);
-            match opcode {
-                0 | OP_TEXT | OP_BINARY => {
-                    if !append_frame(&mut message, &payload) {
-                        let _ = stream.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "nakama ws message exceeds limit",
-                        ));
-                    }
-                    if fin {
-                        let text = String::from_utf8_lossy(&message).to_string();
-                        message.clear();
-                        if let Some(reply) = handle_envelope(conn_id, &session_id, &text) {
-                            stream.write_all(&frame(OP_TEXT, reply.as_bytes()))?;
-                        }
-                    }
-                }
-                OP_CLOSE => {
-                    let _ = stream.write_all(&frame(OP_CLOSE, &payload[..payload.len().min(2)]));
-                    return Ok(());
-                }
-                OP_PING => stream.write_all(&frame(OP_PONG, &payload))?,
-                _ => {}
-            }
-        }
-        if too_big(message.len(), pending.len()) {
-            let _ = stream.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "nakama ws frame exceeds limit",
-            ));
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) => return Ok(()),
-            Ok(n) => pending.extend_from_slice(&chunk[..n]),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(e) => return Err(e),
-        }
-    })();
+            FrameAction::Continue
+        },
+    );
 
     {
         let mut joins = lock_ordered(
@@ -415,10 +357,7 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, mut pending: 
             let _ = lan.leave(&t.lobby_id);
         }
     }
-    match result {
-        Ok(()) => crate::log!("nakama rt: socket {conn_id} closed"),
-        Err(e) => crate::log!("nakama rt: socket {conn_id} ended: {e}"),
-    }
+    crate::log!("nakama rt: socket {conn_id} closed");
 }
 
 mod handlers;

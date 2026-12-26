@@ -6,24 +6,20 @@
 //! player machines reveal the exact real-time framing a title speaks while keeping the
 //! socket alive cleanly (answering PING with PONG and basic JSON heartbeats).
 
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::time::Duration;
 
 use crate::host::Request;
 use crate::log;
 use crate::util::json::Json;
-use crate::util::ws::{
-    OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
-};
+use crate::util::ws::{FrameAction, OP_TEXT, handshake_response, serve_frames, write_text_frame};
 
 use super::Subdomain;
 use super::trace;
 
 /// Read timeout on an upgraded WebSocket so idle connections don't block forever.
 pub const WS_READ_TIMEOUT: Duration = Duration::from_secs(30);
-/// Maximum buffered bytes retained while assembling a client WebSocket frame.
-const MAX_WS_BUF: usize = 128 * 1024;
-/// Maximum payload length accepted for a single client WebSocket frame.
+/// Maximum payload length accepted for a single client WebSocket message.
 const MAX_WS_FRAME: usize = 64 * 1024;
 
 /// Handles HTTP polling/notification requests on `whisper` / `chat` hosts.
@@ -57,34 +53,24 @@ pub fn handle_http(
 }
 
 /// Generic RFC 6455 handler over any `Read + Write` stream (used by `serve` and unit tests).
-pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, mut buf: Vec<u8>) {
+pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, buf: Vec<u8>) {
     let host = req
         .header("Host")
         .unwrap_or("whisper.services.gearboxsoftware.com");
-    let Some(key) = req.header("Sec-WebSocket-Key") else {
+    let Some(reply) = handshake_response(req, true) else {
         let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+        let _ = stream.flush();
         log!("shift ws: missing Sec-WebSocket-Key for host={host}");
         return;
     };
+    if stream.write_all(reply.as_bytes()).is_err() || stream.flush().is_err() {
+        return;
+    }
     let proto = req
         .header("Sec-WebSocket-Protocol")
         .and_then(|p| p.split(',').next())
         .map(str::trim)
         .filter(|p| !p.is_empty() && !p.contains(['\r', '\n']));
-    let accept = accept_key(key);
-    let proto_hdr = proto
-        .map(|p| format!("Sec-WebSocket-Protocol: {p}\r\n"))
-        .unwrap_or_default();
-    let reply = format!(
-        "HTTP/1.1 101 Switching Protocols\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Accept: {accept}\r\n\
-         {proto_hdr}\r\n"
-    );
-    if stream.write_all(reply.as_bytes()).is_err() {
-        return;
-    }
     log!(
         "shift ws: upgraded host={host} path={} proto={} hdrs=[{}]",
         trace::redact_path(&req.path),
@@ -92,72 +78,31 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, mut buf: Vec<
         trace::safe_headers(req)
     );
 
-    let mut chunk = [0u8; 4096];
-    let mut frames_seen: u32 = 0;
-    loop {
-        while let Some((_fin, opcode, payload, used)) = parse_frame(&buf) {
-            buf.drain(..used);
-            if payload.len() > MAX_WS_FRAME {
+    let (_tx, rx) = std::sync::mpsc::channel::<()>();
+    serve_frames(
+        &mut stream,
+        buf,
+        &rx,
+        MAX_WS_FRAME,
+        |_, _| true,
+        |s, opcode, payload| {
+            let preview = trace::redact_body(payload, trace::GAP_BODY_MAX);
+            let op_name = if opcode == OP_TEXT { "text" } else { "bin" };
+            crate::log::throttled_key(("shift ws rx", host, op_name), 8, |n| {
                 log!(
-                    "shift ws: closing oversized frame ({} bytes) host={host}",
+                    "shift ws rx host={host} op={op_name} len={} n={n} body={preview}",
                     payload.len()
                 );
-                let _ = stream.write_all(&frame(OP_CLOSE, &[]));
-                return;
-            }
-            frames_seen = frames_seen.saturating_add(1);
-            match opcode {
-                OP_CLOSE => {
-                    let _ = stream.write_all(&frame(OP_CLOSE, &[]));
-                    log!("shift ws: closed by client host={host} frames={frames_seen}");
-                    return;
-                }
-                OP_PING => {
-                    if stream.write_all(&frame(OP_PONG, &payload)).is_err() {
-                        return;
-                    }
-                }
-                OP_PONG => {}
-                OP_TEXT | OP_BINARY => {
-                    let preview = trace::redact_body(&payload, trace::GAP_BODY_MAX);
-                    let op_name = if opcode == OP_TEXT { "text" } else { "bin" };
-                    crate::log::throttled_key(("shift ws rx", host, op_name), 8, |n| {
-                        log!(
-                            "shift ws rx host={host} op={op_name} len={} n={n} body={preview}",
-                            payload.len()
-                        );
-                    });
-                    if opcode == OP_TEXT
-                        && let Some(pong) = maybe_json_reply(&payload)
-                        && stream.write_all(&frame(OP_TEXT, pong.as_bytes())).is_err()
-                    {
-                        return;
-                    }
-                }
-                _ => {}
-            }
-        }
-        if buf.len() > MAX_WS_BUF {
-            log!("shift ws: closing oversized buffer host={host}");
-            let _ = stream.write_all(&frame(OP_CLOSE, &[]));
-            return;
-        }
-        match stream.read(&mut chunk) {
-            Ok(0) => return,
-            Ok(n) => buf.extend_from_slice(&chunk[..n]),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) =>
+            });
+            if opcode == OP_TEXT
+                && let Some(pong) = maybe_json_reply(payload)
+                && !write_text_frame(s, &pong)
             {
-                continue;
+                return FrameAction::Stop;
             }
-            Err(_) => return,
-        }
-    }
+            FrameAction::Continue
+        },
+    );
 }
 
 /// Answers minimal JSON ping/heartbeat frames so keepalive loops don't drop the socket.
@@ -185,7 +130,8 @@ pub fn maybe_json_reply(payload: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
+    use crate::util::ws::{OP_CLOSE, OP_PING, OP_PONG, parse_frame};
+    use std::io::{self, Cursor};
 
     struct Duplex {
         rx: Cursor<Vec<u8>>,
@@ -263,5 +209,64 @@ mod tests {
         rest = &rest[n2..];
         let (_, op3, _, _) = parse_frame(rest).expect("close frame");
         assert_eq!(op3, OP_CLOSE);
+    }
+
+    #[test]
+    fn websocket_rejects_orphan_continuation_with_1002() {
+        let req = Request {
+            method: "GET".into(),
+            path: "/v1/ws".into(),
+            headers: vec![
+                ("Host".into(), "whisper.services.gearboxsoftware.com".into()),
+                (
+                    "Sec-WebSocket-Key".into(),
+                    "dGhlIHNhbXBsZSBub25jZQ==".into(),
+                ),
+            ],
+            body: Vec::new(),
+        };
+        let mut sock = Duplex {
+            rx: Cursor::new(Vec::new()),
+            tx: Vec::new(),
+        };
+        let orphan = crate::util::ws::frame(0, b"stray");
+        serve_stream(&mut sock, &req, orphan);
+        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
+        let (fin, op, payload, _) = parse_frame(&sock.tx[head_end..]).expect("close");
+        assert!(fin);
+        assert_eq!(op, OP_CLOSE);
+        assert_eq!(payload, 1002u16.to_be_bytes());
+    }
+
+    #[test]
+    fn websocket_reassembles_fragmented_json_ping() {
+        let req = Request {
+            method: "GET".into(),
+            path: "/v1/ws".into(),
+            headers: vec![
+                ("Host".into(), "whisper.services.gearboxsoftware.com".into()),
+                (
+                    "Sec-WebSocket-Key".into(),
+                    "dGhlIHNhbXBsZSBub25jZQ==".into(),
+                ),
+            ],
+            body: Vec::new(),
+        };
+        let mut pending = vec![0x01, 10]; // FIN=0, OP_TEXT
+        pending.extend_from_slice(br#"{"type":"p"#);
+        pending.extend_from_slice(&[0x80, 12]); // FIN=1, OP_CONT
+        pending.extend_from_slice(br#"ing","id":3}"#);
+        let mut sock = Duplex {
+            rx: Cursor::new(Vec::new()),
+            tx: Vec::new(),
+        };
+        serve_stream(&mut sock, &req, pending);
+        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
+        let (fin, op, payload, _) = parse_frame(&sock.tx[head_end..]).expect("json pong");
+        assert!(fin);
+        assert_eq!(op, OP_TEXT);
+        let parsed = Json::parse(std::str::from_utf8(&payload).unwrap()).unwrap();
+        assert_eq!(parsed.get("type").as_str(), Some("pong"));
+        assert_eq!(parsed.get("id").as_i64(), Some(3));
     }
 }

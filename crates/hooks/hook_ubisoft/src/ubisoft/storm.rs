@@ -18,7 +18,9 @@ use peerparty_core::sync::traced::Mutex;
 use peerparty_protocol::json::Json;
 
 use crate::https::Request;
-use crate::util::ws::{OP_CLOSE, OP_PING, OP_PONG, accept_key, frame, parse_frame};
+use crate::util::ws::{
+    OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, frame, handshake_response, parse_frame,
+};
 
 use super::quazal;
 
@@ -175,6 +177,13 @@ pub fn handle_storm_udp(packet: &[u8], peer: SocketAddr) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn send_ws_close<S: Write>(stream: &mut S, code: Option<u16>) {
+    let payload = code.map(u16::to_be_bytes);
+    let bytes: &[u8] = payload.as_ref().map_or(&[], <[u8; 2]>::as_slice);
+    let _ = stream.write_all(&frame(OP_CLOSE, bytes));
+    let _ = stream.flush();
+}
+
 /// Lightweight WebSocket upgrade handler for Ubisoft Services notification streams.
 pub fn serve_ws<S: Read + Write>(
     mut stream: S,
@@ -182,65 +191,78 @@ pub fn serve_ws<S: Read + Write>(
     leftover: Vec<u8>,
     set_timeout: impl Fn(&S, Option<Duration>),
 ) {
-    let Some(key) = req.header("Sec-WebSocket-Key") else {
+    let Some(resp) = handshake_response(req, true) else {
         return;
     };
-    let accept = accept_key(key.trim());
-    let mut resp = format!(
-        "HTTP/1.1 101 Switching Protocols\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Accept: {accept}\r\n"
-    );
-    if let Some(proto) = req.header("Sec-WebSocket-Protocol")
-        && let Some(first) = proto.split(',').next().map(str::trim)
-        && !first.is_empty()
-        && !first.contains(['\r', '\n'])
-    {
-        resp.push_str(&format!("Sec-WebSocket-Protocol: {first}\r\n"));
-    }
-    resp.push_str("\r\n");
-    if stream.write_all(resp.as_bytes()).is_err() {
+    if stream.write_all(resp.as_bytes()).is_err() || stream.flush().is_err() {
         return;
     }
 
     set_timeout(&stream, Some(Duration::from_millis(250)));
     let mut buf = leftover;
+    let mut frag_op: u8 = 0;
+    let mut frag_buf: Vec<u8> = Vec::new();
     let mut tmp = [0u8; 4096];
     let mut last_activity = Instant::now();
     const MAX_BUF: usize = 64 * 1024;
     const IDLE_LIMIT: Duration = Duration::from_secs(120);
 
     loop {
-        while let Some((_fin, opcode, payload, consumed)) = parse_frame(&buf) {
+        while let Some((fin, opcode, payload, consumed)) = parse_frame(&buf) {
             buf.drain(..consumed);
             last_activity = Instant::now();
             match opcode {
                 OP_PING => {
                     if payload.len() > 125 {
-                        let close = frame(OP_CLOSE, &[]);
-                        let _ = stream.write_all(&close);
+                        send_ws_close(&mut stream, None);
                         return;
                     }
                     let pong = frame(OP_PONG, &payload);
-                    if stream.write_all(&pong).is_err() {
+                    if stream.write_all(&pong).is_err() || stream.flush().is_err() {
                         return;
                     }
                 }
+                OP_PONG => {}
                 OP_CLOSE => {
-                    let close = frame(OP_CLOSE, &[]);
-                    let _ = stream.write_all(&close);
+                    send_ws_close(&mut stream, None);
                     return;
+                }
+                0 | OP_TEXT | OP_BINARY => {
+                    if opcode == 0 && frag_op == 0 {
+                        send_ws_close(&mut stream, Some(1002));
+                        return;
+                    }
+                    if opcode != 0 {
+                        frag_op = opcode;
+                        frag_buf.clear();
+                    }
+                    if frag_buf.len().saturating_add(payload.len()) > MAX_BUF {
+                        send_ws_close(&mut stream, Some(1009));
+                        return;
+                    }
+                    frag_buf.extend_from_slice(&payload);
+                    if fin {
+                        frag_buf.clear();
+                        frag_op = 0;
+                    }
                 }
                 _ => {}
             }
         }
-        if buf.len() > MAX_BUF || last_activity.elapsed() > IDLE_LIMIT {
+        if buf.len() > MAX_BUF {
+            send_ws_close(&mut stream, Some(1009));
+            return;
+        }
+        if last_activity.elapsed() > IDLE_LIMIT {
             return;
         }
         match stream.read(&mut tmp) {
             Ok(0) => return,
             Ok(n) => {
+                if buf.len().saturating_add(n) > MAX_BUF {
+                    send_ws_close(&mut stream, Some(1009));
+                    return;
+                }
                 buf.extend_from_slice(&tmp[..n]);
                 last_activity = Instant::now();
             }
@@ -707,4 +729,100 @@ fn render_session_json(rec: &quazal::SessionRecord) -> String {
 
 fn json_str(s: &str) -> String {
     Json::Str(s.to_string()).to_string()
+}
+
+#[cfg(test)]
+mod ws_tests {
+    use super::*;
+
+    struct Duplex {
+        rx: io::Cursor<Vec<u8>>,
+        tx: Vec<u8>,
+        flushes: usize,
+    }
+
+    impl Read for Duplex {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.rx.read(buf)
+        }
+    }
+
+    impl Write for Duplex {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.tx.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
+            Ok(())
+        }
+    }
+
+    fn ws_req() -> Request {
+        Request {
+            method: "GET".into(),
+            path: "/v1/notifications".into(),
+            headers: vec![(
+                "Sec-WebSocket-Key".into(),
+                "dGhlIHNhbXBsZSBub25jZQ==".into(),
+            )],
+            body: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn orphan_continuation_closes_with_1002_and_flushes() {
+        let mut sock = Duplex {
+            rx: io::Cursor::new(Vec::new()),
+            tx: Vec::new(),
+            flushes: 0,
+        };
+        serve_ws(&mut sock, &ws_req(), frame(0, b"stray"), |_, _| {});
+        assert!(sock.flushes >= 2);
+        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
+        let (fin, op, payload, _) = parse_frame(&sock.tx[head_end..]).expect("close");
+        assert!(fin);
+        assert_eq!(op, OP_CLOSE);
+        assert_eq!(payload, 1002u16.to_be_bytes());
+    }
+
+    #[test]
+    fn oversized_ping_closes_with_flush() {
+        let mut sock = Duplex {
+            rx: io::Cursor::new(Vec::new()),
+            tx: Vec::new(),
+            flushes: 0,
+        };
+        serve_ws(&mut sock, &ws_req(), frame(OP_PING, &[1u8; 126]), |_, _| {});
+        assert!(sock.flushes >= 2);
+        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
+        let (fin, op, _, _) = parse_frame(&sock.tx[head_end..]).expect("close");
+        assert!(fin);
+        assert_eq!(op, OP_CLOSE);
+    }
+
+    #[test]
+    fn fragmented_message_reassembles_then_answers_ping() {
+        let mut pending = vec![0x01, 3]; // FIN=0, OP_TEXT
+        pending.extend_from_slice(b"abc");
+        pending.extend_from_slice(&[0x80, 3]); // FIN=1, OP_CONT
+        pending.extend_from_slice(b"def");
+        pending.extend_from_slice(&frame(OP_PING, b"ok"));
+        pending.extend_from_slice(&frame(OP_CLOSE, &[]));
+        let mut sock = Duplex {
+            rx: io::Cursor::new(Vec::new()),
+            tx: Vec::new(),
+            flushes: 0,
+        };
+        serve_ws(&mut sock, &ws_req(), pending, |_, _| {});
+        assert!(sock.flushes >= 3);
+        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
+        let (fin1, op1, p1, n1) = parse_frame(&sock.tx[head_end..]).expect("pong");
+        assert!(fin1);
+        assert_eq!((op1, p1.as_slice()), (OP_PONG, b"ok".as_slice()));
+        let (fin2, op2, _, _) = parse_frame(&sock.tx[head_end + n1..]).expect("close");
+        assert!(fin2);
+        assert_eq!(op2, OP_CLOSE);
+    }
 }
