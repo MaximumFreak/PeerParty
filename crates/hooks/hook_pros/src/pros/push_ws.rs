@@ -634,11 +634,20 @@ mod tests {
         assert_eq!(msg_type, PUSH_MSG_SERVER_PONG);
     }
 
+    fn join_waiter_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static TEST_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+        TEST_LOCK
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     fn join_waiter_cleans_up_on_drop() {
+        let _guard = join_waiter_test_lock();
         let lobby_id = "pros-test-drop-lobby";
         {
-            let _guard = register_join_waiter(lobby_id);
+            let _waiter = register_join_waiter(lobby_id);
             let st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
             assert!(st.join_waiters.contains_key(lobby_id));
         }
@@ -800,6 +809,7 @@ mod tests {
 
     #[test]
     fn register_join_waiter_evicts_oldest_in_fifo_order() {
+        let _guard = join_waiter_test_lock();
         {
             let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
             st.join_waiters.clear();
