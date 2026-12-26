@@ -84,9 +84,9 @@ fn without_hosts_nothing_is_answered() {
 
 #[test]
 fn query_and_path_text_are_decoded() {
-    assert_eq!(url_decode("a%20b+c%2", false), "a b+c%2");
-    assert_eq!(url_decode("a%20b+c", true), "a b c");
-    assert_eq!(url_decode("%zz%", true), "%zz%");
+    assert_eq!(crate::util::http::percent_decode("a%20b+c%2"), "a b+c%2");
+    assert_eq!(crate::util::http::url_decode("a%20b+c"), "a b c");
+    assert_eq!(crate::util::http::url_decode("%zz%"), "%zz%");
     assert_eq!(
         query("/x?a=1&b=x%20y+z&c&d=%41"),
         [("a", "1"), ("b", "x y z"), ("c", ""), ("d", "A")]
@@ -131,9 +131,9 @@ fn write_atomic_replaces_file_without_leaving_temp_files() {
             .as_nanos()
     ));
     let path = dir.join("sub").join("matches.json");
-    write_atomic(&path, "[1]").unwrap();
+    crate::util::local_store::write_atomic(&path, b"[1]").unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1]");
-    write_atomic(&path, "[1,2]").unwrap();
+    crate::util::local_store::write_atomic(&path, b"[1,2]").unwrap();
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1,2]");
     let entries: Vec<_> = std::fs::read_dir(path.parent().unwrap())
         .unwrap()

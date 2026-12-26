@@ -21,16 +21,10 @@ impl<'a> BitReader<'a> {
     }
 
     pub(super) fn read_bits(&mut self, count: usize) -> Option<u64> {
-        if count > 64 || self.remaining() < count {
-            return None;
-        }
-        let mut val = 0u64;
-        for i in 0..count {
-            let idx = self.bit_pos + i;
-            let bit = ((self.data[idx / 8] >> (idx % 8)) & 1) as u64;
-            val |= bit << i;
-        }
-        self.bit_pos += count;
+        let mut inner = crate::photon::fusion::BitReader::new(self.data);
+        inner.seek(self.bit_pos);
+        let val = inner.bits(count)?;
+        self.bit_pos = inner.pos();
         Some(val)
     }
 
@@ -128,37 +122,25 @@ impl<'a> BitReader<'a> {
             let bit = (self.data[idx / 8] >> (idx % 8)) & 1;
             w.write_bool(bit != 0);
         }
-        Some((w.buf, w.bit_len))
+        let bits = w.inner.bit_len();
+        Some((w.inner.data, bits))
     }
 }
 
 /// LSB-first bit writer matching `Photon.Deterministic.BitStream`.
 pub(super) struct BitWriter {
-    buf: Vec<u8>,
-    bit_len: usize,
+    inner: crate::photon::fusion::BitWriter,
 }
 
 impl BitWriter {
     pub(super) fn new() -> Self {
         Self {
-            buf: Vec::new(),
-            bit_len: 0,
+            inner: crate::photon::fusion::BitWriter::default(),
         }
     }
 
     pub(super) fn write_bits(&mut self, val: u64, count: usize) {
-        for i in 0..count {
-            let bit = ((val >> i) & 1) as u8;
-            let byte_idx = self.bit_len / 8;
-            let bit_idx = self.bit_len % 8;
-            if byte_idx >= self.buf.len() {
-                self.buf.push(0);
-            }
-            if bit != 0 {
-                self.buf[byte_idx] |= 1u8 << bit_idx;
-            }
-            self.bit_len += 1;
-        }
+        self.inner.bits(val, count);
     }
 
     pub(super) fn write_bool(&mut self, v: bool) {
@@ -237,7 +219,7 @@ impl BitWriter {
     }
 
     pub(super) fn round_to_byte(&mut self) {
-        let rem = self.bit_len % 8;
+        let rem = self.inner.bit_len() % 8;
         if rem != 0 {
             self.write_bits(0, 8 - rem);
         }
@@ -252,7 +234,7 @@ impl BitWriter {
     }
 
     pub(super) fn finish(self) -> Vec<u8> {
-        self.buf
+        self.inner.data
     }
 }
 

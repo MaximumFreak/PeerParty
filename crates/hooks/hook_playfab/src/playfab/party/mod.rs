@@ -715,9 +715,7 @@ fn published_uids(lan: &peerparty_core::Lan, guid: &str) -> HashMap<PeerId, u16>
         .unwrap_or_default()
 }
 
-fn cstring(s: &str) -> CString {
-    CString::new(s.replace('\0', "")).unwrap_or_default()
-}
+pub(super) use crate::playfab::cstring;
 
 /// # Safety
 /// If `p` is non-null, it must point to a readable NUL-terminated C string.

@@ -28,6 +28,22 @@ mod v2;
 pub mod v21;
 pub use v2::resolve_rates;
 
+/// Iterates reserved objects (`..=reserved_max`) first, then dynamic objects starting after
+/// `cursor` and wrapping back through `cursor`, avoiding starvation on large object tables.
+pub(super) fn rotating_objects<V>(
+    objects: &BTreeMap<u32, V>,
+    reserved_max: u32,
+    cursor: u32,
+) -> impl Iterator<Item = (&u32, &V)> {
+    use std::ops::Bound;
+    let cursor = cursor.max(reserved_max);
+    let reserved = objects.range(..=reserved_max);
+    let tail = objects.range((Bound::Excluded(cursor), Bound::Unbounded));
+    let head = (cursor > reserved_max)
+        .then(|| objects.range((Bound::Excluded(reserved_max), Bound::Included(cursor))));
+    reserved.chain(tail).chain(head.into_iter().flatten())
+}
+
 // ------------------------------------------------------------------ bits
 
 impl BitWriter {

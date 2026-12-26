@@ -130,13 +130,7 @@ fn store(lan: &Lan, l: &Lobby, instance: Option<Json>) -> Result<(), Reply> {
     told(lan, &l.id, Why::Other, || apply(lan, &l.id, &edited))
 }
 
-/// `key` set to `value` in an object's pairs.
-fn put(pairs: &mut Vec<(String, Json)>, key: &str, value: Json) {
-    match pairs.iter_mut().find(|(k, _)| k == key) {
-        Some(e) => e.1 = value,
-        None => pairs.push((key.to_string(), value)),
-    }
-}
+use super::set_json_field as put;
 
 #[cfg(test)]
 thread_local! {

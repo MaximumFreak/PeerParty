@@ -538,7 +538,8 @@ fn write_file(dir: &Path, file: TitleFile, text: &str) -> Result<bool, HarvestEr
     }
     let folder = dir.join(file.api);
     std::fs::create_dir_all(&folder).map_err(|e| HarvestError::CreateDir(e.kind()))?;
-    super::write_atomic(&path, text).map_err(|e| HarvestError::Write(e.kind()))?;
+    crate::util::local_store::write_atomic(&path, text.as_bytes())
+        .map_err(|e| HarvestError::Write(e.kind()))?;
     Ok(true)
 }
 
