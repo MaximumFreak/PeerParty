@@ -373,18 +373,35 @@ fn write_value(out: &mut String, v: &Json) {
 
 fn write_str(out: &mut String, s: &str) {
     out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    // Scan raw bytes for `"`, `\`, or ASCII control bytes (< 0x20). All three are ASCII (< 0x80),
+    // so they cannot appear inside a multi-byte UTF-8 sequence and every slice boundary stays valid.
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0..0x20 => {
+                if start < i {
+                    out.push_str(&s[start..i]);
+                }
+                let _ = write!(out, "\\u{b:04x}");
+                start = i + 1;
+                continue;
             }
-            c => out.push(c),
+            _ => continue,
+        };
+        if start < i {
+            out.push_str(&s[start..i]);
         }
+        out.push_str(esc);
+        start = i + 1;
+    }
+    if start < bytes.len() {
+        out.push_str(&s[start..]);
     }
     out.push('"');
 }
@@ -809,5 +826,53 @@ mod tests {
             };
             assert_eq!(p.value(), None, "invalid utf8={raw:?}");
         }
+    }
+
+    #[test]
+    fn write_str_handles_empty_escapes_control_bytes_and_utf8() {
+        let mut out = String::new();
+        let check = |out: &mut String, input: &str, expected: &str| {
+            out.clear();
+            write_str(out, input);
+            assert_eq!(out.as_str(), expected, "input={input:?}");
+            assert_eq!(
+                Json::parse(out),
+                Some(Json::str(input)),
+                "roundtrip={input:?}"
+            );
+        };
+
+        // Empty string and single-char escapes.
+        check(&mut out, "", "\"\"");
+        check(&mut out, "\"", "\"\\\"\"");
+        check(&mut out, "\\", "\"\\\\\"");
+        check(&mut out, "\n", "\"\\n\"");
+        check(&mut out, "\r", "\"\\r\"");
+        check(&mut out, "\t", "\"\\t\"");
+
+        // Consecutive escapes at start, middle, and end.
+        check(&mut out, "\"\"\\\\\n\r\t", "\"\\\"\\\"\\\\\\\\\\n\\r\\t\"");
+        check(&mut out, "a\"\\b", "\"a\\\"\\\\b\"");
+        check(&mut out, "plain", "\"plain\"");
+
+        // All ASCII control bytes 0x00..=0x1f.
+        for ctrl in 0x00u8..=0x1f {
+            let s = format!("x{}y", char::from(ctrl));
+            let expected = match ctrl {
+                b'\n' => "\"x\\ny\"".to_owned(),
+                b'\r' => "\"x\\ry\"".to_owned(),
+                b'\t' => "\"x\\ty\"".to_owned(),
+                _ => format!("\"x\\u{ctrl:04x}y\""),
+            };
+            check(&mut out, &s, &expected);
+        }
+
+        // Multi-byte UTF-8 (accented, CJK, emoji) interleaved with quotes, backslashes, controls.
+        let mixed = "éñ\"中文\\日本語\n😀\u{0000}\u{001f}🎮\r\t🚀";
+        let expected = "\"éñ\\\"中文\\\\日本語\\n😀\\u0000\\u001f🎮\\r\\t🚀\"";
+        check(&mut out, mixed, expected);
+
+        // Clean multi-byte run with no escapes.
+        check(&mut out, "café 中文 😀🎮", "\"café 中文 😀🎮\"");
     }
 }
