@@ -515,9 +515,8 @@ jobs:
           )
           $hookDocTestArgs = @()
           if ($candidateDocTestPkgs.Count -gt 0) {
-            $env:CANDIDATE_PKGS = $candidateDocTestPkgs -join " "
             $withDoctests = @(
-              & $py -c "import os, re, sys; sys.path.insert(0, 'tools'); import workspace_graph as wg; g = wg.load_workspace(); rev = {v: k for k, v in g.pkg_name.items()}; pat = re.compile(r'(?m)^\s*(?:///|//!)\s*\x60{3}'); print('\n'.join(p for p in os.environ['CANDIDATE_PKGS'].split() if p in rev and any(pat.search(f.read_text(encoding='utf-8', errors='ignore')) for f in (g.root / rev[p] / 'src').rglob('*.rs'))))" |
+              ((& $py tools/workspace_graph.py doctest-crates @candidateDocTestPkgs) -split '\s+') |
                 Where-Object { $_ }
             )
             if ($LASTEXITCODE -ne 0) { throw "Failed to scan hook crates for doctests" }
@@ -962,22 +961,7 @@ jobs:
             cargo nextest run --profile ci --test-threads 6 --locked "${CORE_ARGS[@]}"
           fi
           if [ "${#DOC_CANDIDATES[@]}" -gt 0 ]; then
-            DOCTEST_PKGS="$(CANDIDATES="${DOC_CANDIDATES[*]}" python3 - << 'EOF'
-          import os, re, sys
-          sys.path.insert(0, "tools")
-          import workspace_graph as wg
-          g = wg.load_workspace()
-          rev = {v: k for k, v in g.pkg_name.items()}
-          pat = re.compile(r"(?m)^\s*(?:///|//!)\s*```")
-          print(" ".join(
-              p for p in os.environ["CANDIDATES"].split()
-              if p in rev and any(
-                  pat.search(f.read_text(encoding="utf-8", errors="ignore"))
-                  for f in (g.root / rev[p] / "src").rglob("*.rs")
-              )
-          ))
-          EOF
-          )"
+            DOCTEST_PKGS="$(python3 tools/workspace_graph.py doctest-crates "${DOC_CANDIDATES[@]}")"
             DOCTEST_ARGS=()
             for pkg in $DOCTEST_PKGS; do
               DOCTEST_ARGS+=(-p "$pkg")
@@ -1081,22 +1065,7 @@ jobs:
             RUSTDOCFLAGS="-D warnings" cargo doc --locked --no-deps "${DOC_ARGS[@]}"
           fi
           if [ "${#DOC_CANDIDATES[@]}" -gt 0 ]; then
-            DOCTEST_PKGS="$(CANDIDATES="${DOC_CANDIDATES[*]}" python3 - << 'EOF'
-          import os, re, sys
-          sys.path.insert(0, "tools")
-          import workspace_graph as wg
-          g = wg.load_workspace()
-          rev = {v: k for k, v in g.pkg_name.items()}
-          pat = re.compile(r"(?m)^\s*(?:///|//!)\s*```")
-          print(" ".join(
-              p for p in os.environ["CANDIDATES"].split()
-              if p in rev and any(
-                  pat.search(f.read_text(encoding="utf-8", errors="ignore"))
-                  for f in (g.root / rev[p] / "src").rglob("*.rs")
-              )
-          ))
-          EOF
-          )"
+            DOCTEST_PKGS="$(python3 tools/workspace_graph.py doctest-crates "${DOC_CANDIDATES[@]}")"
             DOCTEST_ARGS=()
             for pkg in $DOCTEST_PKGS; do
               DOCTEST_ARGS+=(-p "$pkg")

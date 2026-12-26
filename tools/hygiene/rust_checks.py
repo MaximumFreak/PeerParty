@@ -170,7 +170,7 @@ def check_cross_crate_reaches(root: pathlib.Path, members: list[str]) -> list[st
                 code, _, _, _, block_depth, raw_hashes = _scan_rust_line(
                     line, block_depth, raw_hashes
                 )
-                if was_in_raw:
+                if was_in_raw and raw_hashes is not None:
                     continue
                 for m in CROSS_CRATE_REACH_RE.finditer(code):
                     target = m.group(1) or m.group(2)

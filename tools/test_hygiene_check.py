@@ -192,13 +192,17 @@ class HygieneCheckTests(unittest.TestCase):
                 'const COMMENTED: &str = "http://example.com"; // include_str!("../../../beta/src/shared.rs")\n'
                 'const RAW_DOC: &str = r#"\n'
                 'include_str!("../../../beta/src/shared.rs")\n'
-                '"#;\n',
+                '"#;\n'
+                'const RAW_CLOSE: &str = r#"\n'
+                'safe text\n'
+                '"#; const TRAILING_BAD: &str = include_str!("../../../beta/src/shared.rs");\n',
                 encoding="utf-8",
             )
             errs = hc.check_cross_crate_reaches(root, ["alpha", "beta"])
-            self.assertEqual(len(errs), 2, errs)
+            self.assertEqual(len(errs), 3, errs)
             self.assertTrue(any("alpha/build.rs:1" in e and "`beta`" in e for e in errs), errs)
             self.assertTrue(any("alpha/src/sub/mod.rs:4" in e and "`beta`" in e for e in errs), errs)
+            self.assertTrue(any("alpha/src/sub/mod.rs:11" in e and "`beta`" in e for e in errs), errs)
             self.assertIn("CONTRIBUTING.md", hc.REQUIRED_FILES)
 
     def test_check_file_sizes_ratchet(self) -> None:

@@ -84,7 +84,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Run only non-Cargo hygiene, tools tests, and fixes without invoking Cargo",
     )
-    parser.add_argument("--skip-deny", action="store_true", help="Skip optional cargo-deny check")
+    parser.add_argument(
+        "--skip-deny",
+        action="store_true",
+        help="Skip optional cargo-deny checks (workspace and fuzz)",
+    )
     parser.add_argument("--skip-machete", action="store_true", help="Skip optional cargo-machete check")
     parser.add_argument("--skip-tests", action="store_true", help="Skip Rust test execution")
     parser.add_argument(
@@ -173,11 +177,12 @@ def main(argv: list[str] | None = None) -> int:
         shellcheck_files=shellcheck_files,
         check_linters=not args.no_cargo,
     )
+    strict_errors: list[str] = []
     if args.strict and args.no_cargo:
         warnings.append("--strict has no effect with --no-cargo (optional Cargo tool checks skipped)")
     elif args.strict and not args.no_cargo:
         strict_errors = [w for w in warnings if "(--strict)" in w]
-        if strict_errors:
+        if strict_errors and not args.dry_run:
             return _emit_error(
                 " ".join(strict_errors),
                 platform_name=target_platform,
@@ -218,7 +223,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"  WARN: {w}")
             for i, s in enumerate(steps, 1):
                 print(f"  {i}. [{s.name}] {_format_cmd(s.cmd)}")
-        return 0
+        return 1 if strict_errors else 0
 
     return run_steps(
         steps,

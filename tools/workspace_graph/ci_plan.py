@@ -283,8 +283,9 @@ MIRI_ALL_SHARDS = (
     "core-net",
 )
 MIRI_FULL_RE = re.compile(
-    r"^(?:Cargo\.(?:toml|lock)|\.cargo/config\.toml|rust-toolchain\.toml|vendor/|"
-    r"\.github/workflows/miri\.yml)$"
+    r"^(?:vendor/|tools/workspace_graph/|"
+    r"(?:Cargo\.(?:toml|lock)|\.cargo/config\.toml|rust-toolchain\.toml|"
+    r"\.github/workflows/miri\.yml)$)"
 )
 
 

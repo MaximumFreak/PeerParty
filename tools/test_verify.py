@@ -1119,6 +1119,59 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertLess(out.index("==> [hygiene]"), out.index("==> [rustfmt]"))
         self.assertNotIn("should-not-run", out)
 
+    def test_parallel_pre_cargo_steps_includes_cargo_deny_fuzz_and_all_pre_cargo_steps(self) -> None:
+        _, steps, _ = verify.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=None,
+            run_all=True,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            has_cargo_deny=True,
+            has_cargo_machete=True,
+            has_actionlint=True,
+            has_shellcheck=True,
+            has_ruff=True,
+            has_typos=True,
+            shellcheck_files=(".githooks/pre-push",),
+            check_linters=True,
+            python_exe="python3",
+        )
+        from verify import runner as vr
+
+        self.assertIn("cargo-deny-fuzz", vr._PARALLEL_PRE_CARGO_STEPS)
+        names = [s.name for s in steps]
+        first_cargo = names.index("clippy-linux")
+        pre_cargo = names[:first_cargo]
+        self.assertIn("cargo-deny-fuzz", pre_cargo)
+        missing = [n for n in pre_cargo if n not in vr._PARALLEL_PRE_CARGO_STEPS]
+        self.assertEqual(missing, [], f"Pre-Cargo step(s) missing from _PARALLEL_PRE_CARGO_STEPS: {missing}")
+
+    def test_strict_dry_run_outputs_planned_steps_and_warnings(self) -> None:
+        buf = io.StringIO()
+        with (
+            mock.patch.object(verify.os, "name", "posix"),
+            mock.patch.object(verify.sys, "platform", "linux"),
+            mock.patch.object(verify, "detect_nextest", return_value=False),
+            mock.patch.object(verify, "detect_cargo_deny", return_value=False),
+            mock.patch.object(verify, "detect_cargo_machete", return_value=False),
+            mock.patch.object(verify, "detect_actionlint", return_value=False),
+            mock.patch.object(verify, "detect_shellcheck", return_value=False),
+            mock.patch.object(verify, "detect_ruff", return_value=False),
+            mock.patch.object(verify, "detect_typos", return_value=False),
+            contextlib.redirect_stdout(buf),
+        ):
+            rc = verify.main(["--linux", "--all", "--strict", "--dry-run", "--json"])
+        self.assertEqual(rc, 1)
+        data = json.loads(buf.getvalue())
+        self.assertTrue(data["strict"])
+        self.assertTrue(any("cargo-deny" in w and "(--strict)" in w for w in data["warnings"]))
+        self.assertIn("plan", data)
+        self.assertTrue(any(s["name"] == "hygiene" for s in data["steps"]))
+        self.assertTrue(any(s["name"] == "clippy-linux" for s in data["steps"]))
+
 
 if __name__ == "__main__":
     unittest.main()
