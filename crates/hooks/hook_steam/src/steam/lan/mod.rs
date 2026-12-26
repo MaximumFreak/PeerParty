@@ -390,7 +390,7 @@ fn real(name: &str) -> Option<usize> {
     REAL.read().get(name).copied()
 }
 
-/// Calls the real method. For a stand-in (steamobj.rs) whose interface version has the
+/// Calls the real method. For a stand-in (`steam/obj`) whose interface version has the
 /// method with the newest signature, that's the real object's own C++ method of the
 /// same name: steam_api's flat function calls the slot of the version the flat API was
 /// built for, and a game fetching an older version through an old accessor holds an

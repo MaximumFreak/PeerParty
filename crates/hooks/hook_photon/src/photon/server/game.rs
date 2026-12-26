@@ -8,7 +8,7 @@ use super::{
     EMPTY_ROOM_TTL_MAX, MAX_CONNS, PENDING_GAME_TTL, Player, Role, err, flag, is_custom, prop,
     socket_role,
 };
-use crate::util::crypto::Aes256;
+use crate::util::crypto::Aes;
 
 pub(super) type AppKey = (String, String);
 pub(super) type LobbyKey = (AppKey, String, u8);
@@ -39,7 +39,7 @@ pub(super) struct Conn {
     pub(super) enet: Peer,
     pub(super) proto: Option<Proto>,
     pub(super) init_app: String,
-    pub(super) aes: Option<Aes256>,
+    pub(super) aes: Option<Aes>,
     pub(super) token: Option<String>,
     pub(super) user_id: String,
     pub(super) app: Option<AppKey>,

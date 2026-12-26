@@ -196,6 +196,11 @@ impl Dht {
         self.nodes.clone()
     }
 
+    /// Number of nodes that answered us, without cloning the table.
+    pub fn good_node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
     /// Returns `true` if at least one lookup is currently in progress.
     pub fn busy(&self) -> bool {
         !self.lookups.is_empty()
@@ -382,11 +387,9 @@ impl Dht {
         else {
             return false;
         };
-        if self.pending.get(&t).is_none_or(|p| p.to != from) {
-            return false;
-        }
-        let Some(p) = self.pending.remove(&t) else {
-            return false;
+        let p = match self.pending.entry(t) {
+            std::collections::hash_map::Entry::Occupied(e) if e.get().to == from => e.remove(),
+            _ => return false,
         };
         let y = msg.get("y").and_then(B::bytes);
         if y == Some(b"r")

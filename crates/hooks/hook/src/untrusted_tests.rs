@@ -16,7 +16,7 @@ use crate::photon::value::Rd;
 use crate::photon::{enet, fusion, gp16, gp18, ws};
 use crate::steam::ids::{self, find_ids, rewrite};
 use crate::ugs::{dtls, relay};
-use crate::util::crypto::Aes256;
+use crate::util::crypto::Aes;
 use crate::util::http::{Dechunk, find};
 use crate::voice::{self, Opus};
 
@@ -85,7 +85,7 @@ fn survives_with(name: &str, extra: &[Vec<u8>], mut f: impl FnMut(&[u8])) {
 
 #[test]
 fn photon_parsers_reject_hostile_bytes() {
-    let key = Aes256::new(&[7u8; 32]);
+    let key = Aes::new(&[7u8; 32]);
     survives("enet::parse", |b| {
         let _ = enet::parse(b);
     });

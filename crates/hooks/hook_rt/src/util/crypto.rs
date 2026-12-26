@@ -94,9 +94,6 @@ pub struct Aes {
     rk: Vec<[u8; 16]>,
 }
 
-/// Backwards-compatible alias for [`Aes`].
-pub type Aes256 = Aes;
-
 impl Aes {
     /// `key` is 16, 24 or 32 bytes.
     pub fn new(key: &[u8]) -> Self {
@@ -527,7 +524,7 @@ mod tests {
             unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f")
                 .try_into()
                 .unwrap();
-        let aes = Aes256::new(&key);
+        let aes = Aes::new(&key);
         let mut b: [u8; 16] = unhex("00112233445566778899aabbccddeeff")
             .try_into()
             .unwrap();
@@ -618,15 +615,15 @@ mod tests {
         for i in 0..16 {
             pt[i] ^= iv[i];
         }
-        let ct = Aes256::new(&key).encrypt_cbc(&pt);
+        let ct = Aes::new(&key).encrypt_cbc(&pt);
         assert_eq!(hex(&ct[..16]), "f58c4c04d6e5f1ba779eabfb5f7bfbd6");
-        assert_eq!(Aes256::new(&key).decrypt_cbc(&ct).unwrap(), pt);
+        assert_eq!(Aes::new(&key).decrypt_cbc(&ct).unwrap(), pt);
     }
 
     #[test]
     fn cbc_round_trips_every_length_and_rejects_bad_padding() {
         let key = [7u8; 32];
-        let aes = Aes256::new(&key);
+        let aes = Aes::new(&key);
         for n in 0..70 {
             let data: Vec<u8> = (0..n as u8).collect();
             let ct = aes.encrypt_cbc(&data);
@@ -635,7 +632,7 @@ mod tests {
         }
         assert!(aes.decrypt_cbc(&[0u8; 15]).is_none());
         assert!(
-            Aes256::new(&[8u8; 32])
+            Aes::new(&[8u8; 32])
                 .decrypt_cbc(&aes.encrypt_cbc(b"hello"))
                 .is_none_or(|v| v != b"hello")
         );
@@ -651,7 +648,7 @@ mod tests {
             .try_into()
             .unwrap();
         let pt = unhex("6bc1bee22e409f96e93d7e117393172aae2d8a571e03ac9c9eb76fac45af8e51");
-        let aes = Aes256::new(&key);
+        let aes = Aes::new(&key);
         let ct = aes.encrypt_cbc_iv(&iv, &pt);
         assert_eq!(
             hex(&ct[..32]),

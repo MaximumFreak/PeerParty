@@ -40,7 +40,7 @@ use crate::steam::obj::{call_flat_id, call_real};
 
 // ---- ids ----
 
-/// A LAN SteamID for a copy without a real one (see steamids.rs).
+/// A LAN SteamID for a copy without a real one (see `steam/ids`).
 pub(super) fn lan_steam_id(peer: PeerId) -> u64 {
     crate::steam::ids::lan_steam_id(peer)
 }

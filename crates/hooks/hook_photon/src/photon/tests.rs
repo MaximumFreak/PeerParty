@@ -5,7 +5,7 @@
 use super::message::*;
 use super::value::*;
 use super::{gp16, gp18};
-use crate::util::crypto::Aes256;
+use crate::util::crypto::Aes;
 
 fn enc(p: Proto, v: &Value) -> Vec<u8> {
     let mut w = Vec::new();
@@ -323,7 +323,7 @@ fn truncated_and_hostile_input_fails_cleanly() {
 
 #[test]
 fn messages_round_trip_plain_and_encrypted() {
-    let aes = Aes256::new(&[3u8; 32]);
+    let aes = Aes::new(&[3u8; 32]);
     let msgs = vec![
         Msg::Request(Request {
             code: 230,
@@ -492,7 +492,7 @@ pub(super) fn rounds() -> usize {
 
 #[test]
 fn fuzz_messages_and_hellos() {
-    let aes = Aes256::new(&[7u8; 32]);
+    let aes = Aes::new(&[7u8; 32]);
     let msgs = [
         Msg::Request(Request {
             code: 230,

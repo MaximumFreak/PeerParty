@@ -11,7 +11,7 @@
 
 use super::value::*;
 use super::{gp16, gp18};
-use crate::util::crypto::Aes256;
+use crate::util::crypto::Aes;
 
 pub const MAGIC: u8 = 0xF3;
 
@@ -85,7 +85,7 @@ impl Proto {
 
     /// Encodes one message; `key` encrypts its payload (never Init, InitResponse or
     /// Disconnect, as in Luxon).
-    pub fn encode(self, msg: &Msg, key: Option<&Aes256>) -> R<Vec<u8>> {
+    pub fn encode(self, msg: &Msg, key: Option<&Aes>) -> R<Vec<u8>> {
         let mut p = Vec::new();
         let k = match msg {
             Msg::Init(i) => {
@@ -144,7 +144,7 @@ impl Proto {
     }
 
     /// Decodes one message. Returns the message and whether it arrived encrypted.
-    pub fn decode(self, data: &[u8], key: Option<&Aes256>) -> R<(Msg, bool)> {
+    pub fn decode(self, data: &[u8], key: Option<&Aes>) -> R<(Msg, bool)> {
         if data.len() < 2 {
             return Err("message too short");
         }
@@ -473,8 +473,8 @@ mod tests {
 
     #[test]
     fn encrypted_messages_round_trip_and_reject_bad_states() {
-        let key = Aes256::new(&[0x42; 32]);
-        let wrong_key = Aes256::new(&[0x99; 32]);
+        let key = Aes::new(&[0x42; 32]);
+        let wrong_key = Aes::new(&[0x99; 32]);
         let req = Msg::Request(Request {
             code: 253,
             params: vec![(245, Value::Str("secret".into()))],

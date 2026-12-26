@@ -16,7 +16,7 @@ use super::host::{Host, Options};
 use super::message::Proto;
 use super::server::{PORTS, err, ev, flag, key, op, prop};
 use super::value::*;
-use crate::util::crypto::Aes256;
+use crate::util::crypto::Aes;
 use peerparty_core::sync::Mutex;
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -31,7 +31,7 @@ struct Client {
     to: SocketAddr,
     peer: Peer,
     proto: Proto,
-    aes: Option<Aes256>,
+    aes: Option<Aes>,
     start: Instant,
     inbox: VecDeque<(Msg, bool)>,
 }
@@ -235,7 +235,7 @@ impl Client {
         let key = dh
             .derive(param(&r.params, 1).unwrap().as_bytes().unwrap())
             .unwrap();
-        self.aes = Some(Aes256::new(&key));
+        self.aes = Some(Aes::new(&key));
     }
 }
 

@@ -49,15 +49,9 @@ pub(crate) fn verify_game_conn_blob(blob: &[u8]) -> GameConnBlob {
     if &proof[..4] != PPAT_MAGIC {
         return GameConnBlob::Invalid;
     }
-    let Ok(key): Result<[u8; 32], _> = proof[4..36].try_into() else {
-        return GameConnBlob::Invalid;
-    };
-    let Ok(nonce): Result<[u8; 16], _> = proof[36..52].try_into() else {
-        return GameConnBlob::Invalid;
-    };
-    let Ok(sig): Result<[u8; 64], _> = proof[52..116].try_into() else {
-        return GameConnBlob::Invalid;
-    };
+    let key: [u8; 32] = std::array::from_fn(|i| proof[4 + i]);
+    let nonce: [u8; 16] = std::array::from_fn(|i| proof[36 + i]);
+    let sig: [u8; 64] = std::array::from_fn(|i| proof[52 + i]);
     if !peerparty_core::identity_key::ticket_proves(&key, &sig, "", &nonce) {
         return GameConnBlob::Invalid;
     }

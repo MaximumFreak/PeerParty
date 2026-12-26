@@ -9,8 +9,6 @@
 //! - win.rs: wide strings, module and export lookups, memory queries, `LastErrorGuard`.
 //! - com.rs: GUIDs and calls through a COM vtable.
 //! - vtable.rs: C++ stand-in objects: `vmethod!` and the slot-forwarding stubs.
-//! - swap.rs: swapping an SDK's functions by name (GetProcAddress and import tables).
-//! - exitlog.rs: why a game ended.
 //! - wine.rs: whether the game runs under Wine / Proton.
 
 pub mod com;

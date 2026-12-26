@@ -72,7 +72,7 @@ pub(super) fn polled(call: u64) -> bool {
 /// `ESteamAPICallFailure`: none.
 const CALL_FAILURE_NONE: i32 = -1;
 
-/// ISteamUtils's methods PeerParty answers for its own calls (steamobj.rs stand-ins),
+/// ISteamUtils's methods PeerParty answers for its own calls (`steam/obj` stand-ins),
 /// and whether there's an overlay; everything else, and every call of Steam's, stays
 /// with Steam.
 pub fn utils() -> Vec<(&'static str, usize)> {

@@ -1,4 +1,4 @@
-use crate::util::crypto::Aes256;
+use crate::util::crypto::Aes;
 
 use super::ct;
 
@@ -229,7 +229,7 @@ pub fn parse(data: &[u8]) -> Result<(Header, Vec<Cmd>), &'static str> {
 /// `[peer_id: i16 BE][0x01][challenge: u32 BE][iv: 16][AES-256-CBC ciphertext][HMAC-SHA256: 32]`.
 pub fn parse_encrypted(
     data: &[u8],
-    aes: &Aes256,
+    aes: &Aes,
     hmac_key: &[u8; 32],
 ) -> Result<(Header, Vec<Cmd>), &'static str> {
     if data.len() < ENCRYPTED_HEADER + IV_LEN + 16 + HMAC_LEN {
@@ -271,7 +271,7 @@ pub fn parse_encrypted(
 pub fn build_encrypted(
     hdr: &Header,
     cmds: &[Cmd],
-    aes: &Aes256,
+    aes: &Aes,
     hmac_key: &[u8; 32],
     iv: &[u8; IV_LEN],
 ) -> Vec<u8> {

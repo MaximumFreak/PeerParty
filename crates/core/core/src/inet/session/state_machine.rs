@@ -649,23 +649,18 @@ impl Session {
                 plain_len = 0;
             }
             if frame_len > MAX_PLAIN {
+                // ACK frames are fixed 13 bytes and always fit inside MAX_PLAIN.
+                let stream::TxItem::Seg { seq } = item else {
+                    continue;
+                };
+                let Some(data) = self.stream.segment_data(seq) else {
+                    continue;
+                };
                 let mut f = Vec::with_capacity(frame_len);
-                match item {
-                    stream::TxItem::Seg { seq } => {
-                        let Some(data) = self.stream.segment_data(seq) else {
-                            continue;
-                        };
-                        f.push(F_SEG);
-                        f.extend_from_slice(&seq.to_le_bytes());
-                        f.extend_from_slice(&(data.len() as u16).to_le_bytes());
-                        f.extend_from_slice(data);
-                    }
-                    stream::TxItem::Ack { next, sack } => {
-                        f.push(F_ACK);
-                        f.extend_from_slice(&next.to_le_bytes());
-                        f.extend_from_slice(&sack.to_le_bytes());
-                    }
-                }
+                f.push(F_SEG);
+                f.extend_from_slice(&seq.to_le_bytes());
+                f.extend_from_slice(&(data.len() as u16).to_le_bytes());
+                f.extend_from_slice(data);
                 self.send_plain(cx, &f, now);
                 continue;
             }

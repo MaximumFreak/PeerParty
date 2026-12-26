@@ -666,9 +666,6 @@ impl RelayServer {
     pub fn step(&mut self, buf: &mut [u8]) {
         if let Ok((n, from)) = self.sock.recv_from(buf) {
             let mut reply_buf = std::mem::take(&mut self.reply_buf);
-            if reply_buf.len() < MAX_RELAY_PACKET {
-                reply_buf.resize(MAX_RELAY_PACKET, 0);
-            }
             if let Some((to, len)) =
                 self.handle_packet_into(from, &buf[..n], Instant::now(), &mut reply_buf)
             {

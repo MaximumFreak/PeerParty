@@ -226,31 +226,8 @@ pub fn forward_request_bytes(
 
 /// Connects to the Photon host's plain WebSocket port and forwards the upgrade request +
 /// any already-buffered bytes, returning the upstream socket ready for `splice`.
+/// Set `wss` to `false` for cleartext `ws://` upgrades (e.g. legacy port 80).
 pub fn connect_upstream(
-    host: Option<&str>,
-    method: &str,
-    path: &str,
-    headers: &[(String, String)],
-    body: &[u8],
-    pending: &[u8],
-) -> Option<TcpStream> {
-    connect_upstream_mode(host, method, path, headers, body, pending, true)
-}
-
-/// Connects to the Photon host's plain WebSocket port for a cleartext `ws://` upgrade
-/// (e.g. legacy port 80), forwarding the upgrade request without marking it as `wss://`.
-pub fn connect_upstream_plain(
-    host: Option<&str>,
-    method: &str,
-    path: &str,
-    headers: &[(String, String)],
-    body: &[u8],
-    pending: &[u8],
-) -> Option<TcpStream> {
-    connect_upstream_mode(host, method, path, headers, body, pending, false)
-}
-
-fn connect_upstream_mode(
     host: Option<&str>,
     method: &str,
     path: &str,

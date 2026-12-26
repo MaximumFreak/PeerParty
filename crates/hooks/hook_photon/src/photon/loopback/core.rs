@@ -122,7 +122,7 @@ fn connect_bob_v18_room(ns: SocketAddr) -> Client {
         unreachable!()
     };
     assert_eq!(r.ret, 0, "{r:?}");
-    b.aes = Some(Aes256::new(&secret));
+    b.aes = Some(Aes::new(&secret));
     b.ok(op::JOIN_LOBBY, vec![]);
     let list = b.event(ev::GAME_LIST);
     let rooms = param(&list.params, key::GAME_LIST)
@@ -162,7 +162,7 @@ fn connect_bob_v18_room(ns: SocketAddr) -> Client {
         unreachable!()
     };
     assert_eq!(r.ret, 0, "{r:?}");
-    b.aes = Some(Aes256::new(&secret));
+    b.aes = Some(Aes::new(&secret));
     let joined = b.ok(
         op::JOIN_GAME,
         vec![
@@ -620,7 +620,7 @@ fn a_websocket_sign_in_is_sent_on_with_the_protocol_it_expects() {
         unreachable!()
     };
     assert_eq!(r.ret, 0, "{r:?}");
-    m.aes = Some(Aes256::new(&secret));
+    m.aes = Some(Aes::new(&secret));
     m.ok(op::JOIN_LOBBY, vec![]);
     // TCP next: the master's TCP port; WebSocket next (or none said): its ws:// address.
     let mut n = WsClient::connect(host.ws_ports[0]);

@@ -463,7 +463,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
     process_ended_sessions(sh, d, ended, now);
     poll_stun(sh, d, now);
     poll_dht(sh, d, now);
-    for a in d.statics.clone() {
+    for &a in &d.statics {
         d.cands.entry(a).or_insert_with(|| Cand::new(false, now));
     }
     d.banned.retain(|_, until| *until > now);
@@ -623,7 +623,7 @@ fn poll_dht(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
             done.target[1],
             done.target[2],
             done.target[3],
-            x.good_nodes().len()
+            x.good_node_count()
         ));
     }
     if d.next_lookup <= now && !x.busy() {

@@ -3,7 +3,7 @@
 //! Galaxy is C++: the game gets interface objects from `galaxy::api::User()`,
 //! `Friends()`, `Matchmaking()`, `Networking()` and `ListenerRegistrar()`, and results
 //! come back to listener objects during `ProcessData()`. In a game started through PeerParty those accessors
-//! hand out stand-ins like steamobj.rs's: PeerParty's methods for signing in, friends
+//! hand out stand-ins like `hook_steam`'s `steam/obj`: PeerParty's methods for signing in, friends
 //! and rich presence, lobbies and P2P packets, and for every other slot a stub that
 //! jumps to the real method with the real object. Listeners the game registers
 //! globally are noted on the way through to the real registrar; PeerParty's results go
