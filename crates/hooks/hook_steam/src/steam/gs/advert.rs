@@ -359,7 +359,13 @@ pub(super) fn hand_server(peer: PeerId, address: &str) {
         })
         .unwrap_or_else(|_| {
             peerparty_core::inet::redact::scrub("address", address, std::net::Ipv4Addr::UNSPECIFIED)
-                .unwrap_or_else(|| address.to_owned())
+                .unwrap_or_else(|| {
+                    if peerparty_core::inet::redact::has_address(address) {
+                        "<redacted>".to_owned()
+                    } else {
+                        address.to_owned()
+                    }
+                })
         });
     match server_join(
         crate::steam::delivers(GAME_SERVER_CHANGE_REQUESTED),
