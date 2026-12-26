@@ -86,7 +86,7 @@ mod xinput_prime;
 
 pub use kbm::{FocusGainGuard, suppress_focus_click_buttons};
 use kbm::{cursor_pos, real_cursor_pos, remember_cursor};
-use raw::real_raw_device_info_w;
+use raw::call_real_raw_device_info_w;
 use seat::{seat_or_nothing, seat_stamp};
 pub(in crate::input) use seat::{seat_status, topology};
 pub use seat::{steam_input_held, steam_input_visible};
@@ -102,7 +102,6 @@ use peerparty_protocol::input_shm::{
     INPUT_FLAG_CLAIM_PRESS, INPUT_FLAG_PAD_HELD, INPUT_FLAG_PAD_STANDBY, InputMode, InputSnapshot,
     MOUSE_LEFT, MOUSE_MIDDLE, MOUSE_RIGHT, MOUSE_X1, MOUSE_X2, VirtualPad,
 };
-use retour::GenericDetour;
 use windows_sys::Win32::Foundation::POINT;
 
 use crate::log;
@@ -543,7 +542,7 @@ where
         // SAFETY: `addr` was resolved as a function entry matching signature `T`.
         let target: T = unsafe { T::from_ptr(addr as *const ()) };
         // SAFETY: `target` and `detours[i]` share ABI signature `T` and detour slot `i` is unused.
-        match unsafe { GenericDetour::new(target, detours[i]) } {
+        match unsafe { crate::sys::detour::create(target, detours[i]) } {
             Ok(h) => {
                 if slots.hooks[i].as_once_lock().set(h).is_err() {
                     addrs[i] = usize::MAX;

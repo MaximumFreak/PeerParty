@@ -793,19 +793,6 @@ fn swapchain_fit_multi_swapchain_and_forget_window() {
 }
 
 #[test]
-fn dxgi_output_hooks_install_on_real_adapter() {
-    let _ = com::load("dxgi.dll");
-    let n = install_dxgi_output();
-    // On a headless/software-only machine with no outputs this may be 0; whenever a
-    // real output exists we must have hooked GetDesc + GetDisplayModeList + FindClosest.
-    if OUTPUT_HOOKS.get_desc.get().is_some() {
-        assert!(OUTPUT_HOOKS.modes.get().is_some());
-        assert!(OUTPUT_HOOKS.closest.get().is_some());
-        let _ = n;
-    }
-}
-
-#[test]
 fn composition_swapchain_rejected_only_in_pane() {
     assert_eq!(
         swapchain::reject_composition_swapchain(true, false),

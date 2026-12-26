@@ -36,7 +36,7 @@ impl CloakState {
         if cur == target {
             return;
         }
-        if cur != 0 && cur != target {
+        if cur != 0 {
             let _ = apply_dwm_cloak(cur, false);
             self.cloaked_hwnd.store(0, Ordering::Release);
         }

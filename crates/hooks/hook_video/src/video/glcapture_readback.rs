@@ -334,53 +334,11 @@ impl GlReadback {
             scratch.resize(bytes, 0);
         }
         let core = &self.core;
-        let mut prev_read_fbo = 0i32;
-        let mut prev_pbo = 0i32;
-        let mut prev_read_buf = -1i32;
-        let mut prev_pack_swap = 0i32;
-        let mut prev_pack_row = 0i32;
-        let mut prev_pack_skip_rows = 0i32;
-        let mut prev_pack_skip_px = 0i32;
-        let mut prev_pack_align = 4i32;
+        let mut guard = PackStateGuard::new(core, bind_buffer, bind_framebuffer);
         // SAFETY: The OpenGL context is current, `scratch` has `bytes` = `w * h * 4` bytes,
-        // and all modified pack/read/FBO/PBO states are saved and restored before returning.
+        // and `guard` restores all modified pack/read/FBO/PBO states on drop.
         unsafe {
-            if let Some(bind_framebuffer) = bind_framebuffer {
-                (core.get_integer)(READ_FRAMEBUFFER_BINDING, &mut prev_read_fbo);
-                if prev_read_fbo != 0 {
-                    bind_framebuffer(READ_FRAMEBUFFER, 0);
-                }
-            }
-            if let Some(bind_buffer) = bind_buffer {
-                (core.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut prev_pbo);
-                if prev_pbo != 0 {
-                    bind_buffer(PIXEL_PACK_BUFFER, 0);
-                }
-            }
-            (core.get_integer)(PACK_SWAP_BYTES, &mut prev_pack_swap);
-            (core.get_integer)(PACK_ROW_LENGTH, &mut prev_pack_row);
-            (core.get_integer)(PACK_SKIP_ROWS, &mut prev_pack_skip_rows);
-            (core.get_integer)(PACK_SKIP_PIXELS, &mut prev_pack_skip_px);
-            (core.get_integer)(PACK_ALIGNMENT, &mut prev_pack_align);
-            if prev_pack_swap != 0 {
-                (core.pixel_storei)(PACK_SWAP_BYTES, 0);
-            }
-            if prev_pack_row != 0 {
-                (core.pixel_storei)(PACK_ROW_LENGTH, 0);
-            }
-            if prev_pack_skip_rows != 0 {
-                (core.pixel_storei)(PACK_SKIP_ROWS, 0);
-            }
-            if prev_pack_skip_px != 0 {
-                (core.pixel_storei)(PACK_SKIP_PIXELS, 0);
-            }
-            if prev_pack_align != 4 {
-                (core.pixel_storei)(PACK_ALIGNMENT, 4);
-            }
-            (core.get_integer)(READ_BUFFER, &mut prev_read_buf);
-            if prev_read_buf != BACK as i32 {
-                (core.read_buffer)(BACK);
-            }
+            guard.save_and_reset(true);
             if *format == SyncFormat::Unprobed {
                 // Drain any pre-existing GL error once so the one-time GL_BGRA probe
                 // cannot be fooled by an unrelated error from earlier game rendering.
@@ -428,34 +386,7 @@ impl GlReadback {
                     scratch.as_mut_ptr() as usize,
                 );
             }
-            if prev_pack_align != 4 {
-                (core.pixel_storei)(PACK_ALIGNMENT, prev_pack_align);
-            }
-            if prev_pack_skip_px != 0 {
-                (core.pixel_storei)(PACK_SKIP_PIXELS, prev_pack_skip_px);
-            }
-            if prev_pack_skip_rows != 0 {
-                (core.pixel_storei)(PACK_SKIP_ROWS, prev_pack_skip_rows);
-            }
-            if prev_pack_row != 0 {
-                (core.pixel_storei)(PACK_ROW_LENGTH, prev_pack_row);
-            }
-            if prev_pack_swap != 0 {
-                (core.pixel_storei)(PACK_SWAP_BYTES, prev_pack_swap);
-            }
-            if prev_read_buf >= 0 && prev_read_buf != BACK as i32 {
-                (core.read_buffer)(prev_read_buf as u32);
-            }
-            if let Some(bind_buffer) = bind_buffer
-                && prev_pbo > 0
-            {
-                bind_buffer(PIXEL_PACK_BUFFER, prev_pbo as u32);
-            }
-            if let Some(bind_framebuffer) = bind_framebuffer
-                && prev_read_fbo > 0
-            {
-                bind_framebuffer(READ_FRAMEBUFFER, prev_read_fbo as u32);
-            }
+            drop(guard);
         }
         if *format == SyncFormat::Rgba {
             swizzle_rgba_to_bgra(scratch);
@@ -522,53 +453,47 @@ impl GlReadback {
             return;
         }
         let core = &self.core;
-        struct PackStateGuard<'a> {
-            core: &'a CoreReadFns,
-            pbo: &'a AsyncPboFns,
-            prev_read_fbo: i32,
-            prev_read_buf: i32,
-            prev_pbo: i32,
-            prev_pack_swap: i32,
-            prev_pack_row: i32,
-            prev_pack_skip_rows: i32,
-            prev_pack_skip_px: i32,
-            prev_pack_align: i32,
+        let mut guard =
+            PackStateGuard::new(core, Some(pbo.bind_buffer), Some(pbo.bind_framebuffer));
+        // SAFETY: The OpenGL context is current, `buffers[i].0` is allocated with `bytes`
+        // bytes, and `guard` restores all touched pack/read/FBO/PBO states on drop.
+        unsafe {
+            guard.save_and_reset(false);
+            (pbo.bind_buffer)(PIXEL_PACK_BUFFER, buffers[i].0);
+            (core.read_pixels)(0, 0, w as i32, h as i32, GL_BGRA, GL_UNSIGNED_BYTE, 0);
+            drop(guard);
+            let sync = (pbo.fence)(SYNC_GPU_COMMANDS_COMPLETE, 0);
+            (core.flush)();
+            *next += 1;
+            buffers[i] = (buffers[i].0, sync, *next);
         }
-        impl Drop for PackStateGuard<'_> {
-            fn drop(&mut self) {
-                // SAFETY: Restores the exact GL pack/read/FBO/PBO bindings saved on entry.
-                unsafe {
-                    (self.pbo.bind_buffer)(PIXEL_PACK_BUFFER, self.prev_pbo.max(0) as u32);
-                    if self.prev_pack_align != 4 {
-                        (self.core.pixel_storei)(PACK_ALIGNMENT, self.prev_pack_align);
-                    }
-                    if self.prev_pack_skip_px != 0 {
-                        (self.core.pixel_storei)(PACK_SKIP_PIXELS, self.prev_pack_skip_px);
-                    }
-                    if self.prev_pack_skip_rows != 0 {
-                        (self.core.pixel_storei)(PACK_SKIP_ROWS, self.prev_pack_skip_rows);
-                    }
-                    if self.prev_pack_row != 0 {
-                        (self.core.pixel_storei)(PACK_ROW_LENGTH, self.prev_pack_row);
-                    }
-                    if self.prev_pack_swap != 0 {
-                        (self.core.pixel_storei)(PACK_SWAP_BYTES, self.prev_pack_swap);
-                    }
-                    if self.prev_read_buf >= 0 && self.prev_read_buf != BACK as i32 {
-                        (self.core.read_buffer)(self.prev_read_buf as u32);
-                    }
-                    if self.prev_read_fbo != 0 {
-                        (self.pbo.bind_framebuffer)(
-                            READ_FRAMEBUFFER,
-                            self.prev_read_fbo.max(0) as u32,
-                        );
-                    }
-                }
-            }
-        }
-        let mut guard = PackStateGuard {
+    }
+}
+
+struct PackStateGuard<'a> {
+    core: &'a CoreReadFns,
+    bind_buffer: Option<unsafe extern "system" fn(u32, u32)>,
+    bind_framebuffer: Option<unsafe extern "system" fn(u32, u32)>,
+    prev_read_fbo: i32,
+    prev_read_buf: i32,
+    prev_pbo: i32,
+    prev_pack_swap: i32,
+    prev_pack_row: i32,
+    prev_pack_skip_rows: i32,
+    prev_pack_skip_px: i32,
+    prev_pack_align: i32,
+}
+
+impl<'a> PackStateGuard<'a> {
+    fn new(
+        core: &'a CoreReadFns,
+        bind_buffer: Option<unsafe extern "system" fn(u32, u32)>,
+        bind_framebuffer: Option<unsafe extern "system" fn(u32, u32)>,
+    ) -> Self {
+        Self {
             core,
-            pbo,
+            bind_buffer,
+            bind_framebuffer,
             prev_read_fbo: 0,
             prev_read_buf: -1,
             prev_pbo: 0,
@@ -577,46 +502,92 @@ impl GlReadback {
             prev_pack_skip_rows: 0,
             prev_pack_skip_px: 0,
             prev_pack_align: 4,
-        };
-        // SAFETY: The OpenGL context is current, `buffers[i].0` is allocated with `bytes`
-        // bytes, and `guard` restores all touched pack/read/FBO/PBO states on drop.
+        }
+    }
+
+    /// Saves and normalizes GL pack/read/FBO/PBO state for back-buffer readback.
+    ///
+    /// # Safety
+    /// An OpenGL context must be current on this thread.
+    unsafe fn save_and_reset(&mut self, unbind_pbo: bool) {
+        let core = self.core;
+        // SAFETY: Caller guarantees a current OpenGL context and valid out-pointers.
         unsafe {
-            (core.get_integer)(READ_FRAMEBUFFER_BINDING, &mut guard.prev_read_fbo);
-            (core.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut guard.prev_pbo);
-            (core.get_integer)(PACK_SWAP_BYTES, &mut guard.prev_pack_swap);
-            (core.get_integer)(PACK_ROW_LENGTH, &mut guard.prev_pack_row);
-            (core.get_integer)(PACK_SKIP_ROWS, &mut guard.prev_pack_skip_rows);
-            (core.get_integer)(PACK_SKIP_PIXELS, &mut guard.prev_pack_skip_px);
-            (core.get_integer)(PACK_ALIGNMENT, &mut guard.prev_pack_align);
-            if guard.prev_pack_swap != 0 {
+            if self.bind_framebuffer.is_some() {
+                (core.get_integer)(READ_FRAMEBUFFER_BINDING, &mut self.prev_read_fbo);
+            }
+            if self.bind_buffer.is_some() {
+                (core.get_integer)(PIXEL_PACK_BUFFER_BINDING, &mut self.prev_pbo);
+                if unbind_pbo
+                    && self.prev_pbo != 0
+                    && let Some(bind_buffer) = self.bind_buffer
+                {
+                    bind_buffer(PIXEL_PACK_BUFFER, 0);
+                }
+            }
+            (core.get_integer)(PACK_SWAP_BYTES, &mut self.prev_pack_swap);
+            (core.get_integer)(PACK_ROW_LENGTH, &mut self.prev_pack_row);
+            (core.get_integer)(PACK_SKIP_ROWS, &mut self.prev_pack_skip_rows);
+            (core.get_integer)(PACK_SKIP_PIXELS, &mut self.prev_pack_skip_px);
+            (core.get_integer)(PACK_ALIGNMENT, &mut self.prev_pack_align);
+            if self.prev_pack_swap != 0 {
                 (core.pixel_storei)(PACK_SWAP_BYTES, 0);
             }
-            if guard.prev_pack_row != 0 {
+            if self.prev_pack_row != 0 {
                 (core.pixel_storei)(PACK_ROW_LENGTH, 0);
             }
-            if guard.prev_pack_skip_rows != 0 {
+            if self.prev_pack_skip_rows != 0 {
                 (core.pixel_storei)(PACK_SKIP_ROWS, 0);
             }
-            if guard.prev_pack_skip_px != 0 {
+            if self.prev_pack_skip_px != 0 {
                 (core.pixel_storei)(PACK_SKIP_PIXELS, 0);
             }
-            if guard.prev_pack_align != 4 {
+            if self.prev_pack_align != 4 {
                 (core.pixel_storei)(PACK_ALIGNMENT, 4);
             }
-            if guard.prev_read_fbo != 0 {
-                (pbo.bind_framebuffer)(READ_FRAMEBUFFER, 0);
+            if self.prev_read_fbo != 0
+                && let Some(bind_framebuffer) = self.bind_framebuffer
+            {
+                bind_framebuffer(READ_FRAMEBUFFER, 0);
             }
-            (core.get_integer)(READ_BUFFER, &mut guard.prev_read_buf);
-            if guard.prev_read_buf != BACK as i32 {
+            (core.get_integer)(READ_BUFFER, &mut self.prev_read_buf);
+            if self.prev_read_buf != BACK as i32 {
                 (core.read_buffer)(BACK);
             }
-            (pbo.bind_buffer)(PIXEL_PACK_BUFFER, buffers[i].0);
-            (core.read_pixels)(0, 0, w as i32, h as i32, GL_BGRA, GL_UNSIGNED_BYTE, 0);
-            drop(guard);
-            let sync = (pbo.fence)(SYNC_GPU_COMMANDS_COMPLETE, 0);
-            (core.flush)();
-            *next += 1;
-            buffers[i] = (buffers[i].0, sync, *next);
+        }
+    }
+}
+
+impl Drop for PackStateGuard<'_> {
+    fn drop(&mut self) {
+        // SAFETY: Restores the exact GL pack/read/FBO/PBO bindings saved on entry.
+        unsafe {
+            if let Some(bind_buffer) = self.bind_buffer {
+                bind_buffer(PIXEL_PACK_BUFFER, self.prev_pbo.max(0) as u32);
+            }
+            if self.prev_pack_align != 4 {
+                (self.core.pixel_storei)(PACK_ALIGNMENT, self.prev_pack_align);
+            }
+            if self.prev_pack_skip_px != 0 {
+                (self.core.pixel_storei)(PACK_SKIP_PIXELS, self.prev_pack_skip_px);
+            }
+            if self.prev_pack_skip_rows != 0 {
+                (self.core.pixel_storei)(PACK_SKIP_ROWS, self.prev_pack_skip_rows);
+            }
+            if self.prev_pack_row != 0 {
+                (self.core.pixel_storei)(PACK_ROW_LENGTH, self.prev_pack_row);
+            }
+            if self.prev_pack_swap != 0 {
+                (self.core.pixel_storei)(PACK_SWAP_BYTES, self.prev_pack_swap);
+            }
+            if self.prev_read_buf >= 0 && self.prev_read_buf != BACK as i32 {
+                (self.core.read_buffer)(self.prev_read_buf as u32);
+            }
+            if self.prev_read_fbo != 0
+                && let Some(bind_framebuffer) = self.bind_framebuffer
+            {
+                bind_framebuffer(READ_FRAMEBUFFER, self.prev_read_fbo.max(0) as u32);
+            }
         }
     }
 }

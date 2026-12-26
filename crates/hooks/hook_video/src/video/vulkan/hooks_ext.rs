@@ -86,106 +86,89 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn wait_for_present_khr(
-        dev: usize,
-        swapchain: u64,
-        present_id: u64,
-        timeout: u64,
-    ) -> i32 {
-        if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
-            return VK_SUCCESS;
+macro_rules! virtual_noop_detour {
+    ($fn_name:ident, $slot:expr, $ty:ty, ($($arg:ident: $arg_ty:ty),* $(,)?)) => {
+        crate::sys::ffi::ffi_fn! {
+            pub(super) unsafe extern "system" fn $fn_name(
+                dev: usize,
+                swapchain: u64,
+                $($arg: $arg_ty,)*
+            ) {
+                if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain))
+                    .unwrap_or(false)
+                {
+                    return;
+                }
+                let pfn = real_for(Some(dev), $slot);
+                if pfn == 0 {
+                    return;
+                }
+                // SAFETY: `pfn` was captured from Vulkan for `$slot`.
+                let real: $ty = unsafe { std::mem::transmute(pfn) };
+                // SAFETY: Forwarding original Vulkan arguments unchanged.
+                unsafe { real(dev, swapchain, $($arg,)*) };
+            }
         }
-        let pfn = real_for(Some(dev), DispatchFn::WaitForPresentKhr);
-        if pfn == 0 {
-            return VK_ERROR_INITIALIZATION_FAILED;
+    };
+    ($fn_name:ident, $slot:expr, $ty:ty, ($($arg:ident: $arg_ty:ty),* $(,)?) -> i32) => {
+        crate::sys::ffi::ffi_fn! {
+            pub(super) unsafe extern "system" fn $fn_name(
+                dev: usize,
+                swapchain: u64,
+                $($arg: $arg_ty,)*
+            ) -> i32 {
+                if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain))
+                    .unwrap_or(false)
+                {
+                    return VK_SUCCESS;
+                }
+                let pfn = real_for(Some(dev), $slot);
+                if pfn == 0 {
+                    return VK_ERROR_INITIALIZATION_FAILED;
+                }
+                // SAFETY: `pfn` was captured from Vulkan for `$slot`.
+                let real: $ty = unsafe { std::mem::transmute(pfn) };
+                // SAFETY: Forwarding original Vulkan arguments unchanged.
+                unsafe { real(dev, swapchain, $($arg,)*) }
+            }
         }
-        // SAFETY: `pfn` was captured from Vulkan for `vkWaitForPresentKHR`.
-        let real: WaitForPresent = unsafe { std::mem::transmute(pfn) };
-        // SAFETY: Forwarding original Vulkan arguments unchanged.
-        unsafe { real(dev, swapchain, present_id, timeout) }
-    }
+    };
 }
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn wait_for_present2_khr(
-        dev: usize,
-        swapchain: u64,
-        info: *const std::ffi::c_void,
-    ) -> i32 {
-        if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
-            return VK_SUCCESS;
-        }
-        let pfn = real_for(Some(dev), DispatchFn::WaitForPresent2Khr);
-        if pfn == 0 {
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-        // SAFETY: `pfn` was captured from Vulkan for `vkWaitForPresent2KHR`.
-        let real: WaitForPresent2 = unsafe { std::mem::transmute(pfn) };
-        // SAFETY: Forwarding original Vulkan arguments unchanged.
-        unsafe { real(dev, swapchain, info) }
-    }
-}
+virtual_noop_detour!(
+    wait_for_present_khr,
+    DispatchFn::WaitForPresentKhr,
+    WaitForPresent,
+    (present_id: u64, timeout: u64) -> i32
+);
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn set_swapchain_present_timing_queue_size_ext(
-        dev: usize,
-        swapchain: u64,
-        size: u32,
-    ) -> i32 {
-        if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
-            return VK_SUCCESS;
-        }
-        let pfn = real_for(Some(dev), DispatchFn::SetSwapchainPresentTimingQueueSizeExt);
-        if pfn == 0 {
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-        // SAFETY: `pfn` was captured from Vulkan for `vkSetSwapchainPresentTimingQueueSizeEXT`.
-        let real: SetSwapchainPresentTimingQueueSize = unsafe { std::mem::transmute(pfn) };
-        // SAFETY: Forwarding original Vulkan arguments unchanged.
-        unsafe { real(dev, swapchain, size) }
-    }
-}
+virtual_noop_detour!(
+    wait_for_present2_khr,
+    DispatchFn::WaitForPresent2Khr,
+    WaitForPresent2,
+    (info: *const std::ffi::c_void) -> i32
+);
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn set_latency_sleep_mode_nv(
-        dev: usize,
-        swapchain: u64,
-        info: *const std::ffi::c_void,
-    ) -> i32 {
-        if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
-            return VK_SUCCESS;
-        }
-        let pfn = real_for(Some(dev), DispatchFn::SetLatencySleepModeNv);
-        if pfn == 0 {
-            return VK_ERROR_INITIALIZATION_FAILED;
-        }
-        // SAFETY: `pfn` was captured from Vulkan for `vkSetLatencySleepModeNV`.
-        let real: SetLatencySleepMode = unsafe { std::mem::transmute(pfn) };
-        // SAFETY: Forwarding original Vulkan arguments unchanged.
-        unsafe { real(dev, swapchain, info) }
-    }
-}
+virtual_noop_detour!(
+    set_swapchain_present_timing_queue_size_ext,
+    DispatchFn::SetSwapchainPresentTimingQueueSizeExt,
+    SetSwapchainPresentTimingQueueSize,
+    (size: u32) -> i32
+);
 
-crate::sys::ffi::ffi_fn! {
-    pub(super) unsafe extern "system" fn set_latency_marker_nv(
-        dev: usize,
-        swapchain: u64,
-        info: *const std::ffi::c_void,
-    ) {
-        if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(swapchain)).unwrap_or(false) {
-            return;
-        }
-        let pfn = real_for(Some(dev), DispatchFn::SetLatencyMarkerNv);
-        if pfn == 0 {
-            return;
-        }
-        // SAFETY: `pfn` was captured from Vulkan for `vkSetLatencyMarkerNV`.
-        let real: SetLatencyMarker = unsafe { std::mem::transmute(pfn) };
-        // SAFETY: Forwarding original Vulkan arguments unchanged.
-        unsafe { real(dev, swapchain, info) };
-    }
-}
+virtual_noop_detour!(
+    set_latency_sleep_mode_nv,
+    DispatchFn::SetLatencySleepModeNv,
+    SetLatencySleepMode,
+    (info: *const std::ffi::c_void) -> i32
+);
+
+virtual_noop_detour!(
+    set_latency_marker_nv,
+    DispatchFn::SetLatencyMarkerNv,
+    SetLatencyMarker,
+    (info: *const std::ffi::c_void)
+);
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn get_swapchain_timing_properties_ext(
