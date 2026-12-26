@@ -154,6 +154,23 @@ impl Conn {
         self.send_after(Some(n), msg)
     }
 
+    /// Returns the outbound scrub policy for this connection, if any.
+    pub(crate) fn scrub(&self) -> Option<Scrub> {
+        self.scrub.get().copied()
+    }
+
+    /// Replays a kept pre-encoded numbered frame, running outbound scrubbing first if
+    /// this connection requires it and the frame is a `Msg::State` (tag 6).
+    pub(crate) fn replay_raw(&self, n: u64, frame: &Arc<Vec<u8>>) -> bool {
+        if self.scrub.get().is_some()
+            && frame.get(9) == Some(&6)
+            && let Some(msg) = Msg::decode(&frame[9..])
+        {
+            return self.send_numbered(n, &msg);
+        }
+        self.send_raw(Arc::clone(frame))
+    }
+
     /// Queues a pre-encoded shared frame (such as a numbered `Msg::ChanData`) without
     /// re-encoding or copying. Returns false only when it exceeds `self.frame_max()`.
     pub(crate) fn send_raw(&self, frame: Arc<Vec<u8>>) -> bool {
@@ -314,6 +331,52 @@ impl Conn {
 
     pub fn retired(&self) -> bool {
         self.retired.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_with_channel(
+        peer: PeerId,
+        local: PeerId,
+    ) -> (
+        Arc<Self>,
+        std::sync::mpsc::Receiver<WireFrame>,
+        Arc<AtomicUsize>,
+    ) {
+        let (tx, rx) = std::sync::mpsc::channel::<WireFrame>();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let stream = std::net::TcpStream::connect(addr).expect("connect loopback");
+        let queued = Arc::new(AtomicUsize::new(0));
+        let conn = Arc::new(Self {
+            peer,
+            initiator: local,
+            addr,
+            key: [0; 32],
+            nonces: ([0; 16], [0; 16]),
+            tx: Mutex::new(Some(tx)),
+            stream: TransportHandle::Tcp(stream),
+            local,
+            data: Arc::new(UdpSocket::bind("127.0.0.1:0").expect("bind udp")),
+            dgram_tx: None,
+            udp: Mutex::new(None),
+            udp_v4: AtomicU64::new(0),
+            udp_said: None,
+            udp_ok: AtomicBool::new(false),
+            pings: AtomicU32::new(0),
+            retired: AtomicBool::new(false),
+            since: Instant::now(),
+            epoch: 1,
+            seq: AtomicU32::new(0),
+            seq_in: Mutex::new(PeerSeq::default()),
+            peer_seq: AtomicBool::new(false),
+            dgram_drops: AtomicU64::new(0),
+            queued: Arc::clone(&queued),
+            overflowed: AtomicBool::new(false),
+            ending: Arc::new(AtomicBool::new(false)),
+            scrub: OnceLock::new(),
+            is_public: AtomicBool::new(false),
+        });
+        (conn, rx, queued)
     }
 }
 

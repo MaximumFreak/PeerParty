@@ -72,7 +72,7 @@ impl W {
             self.u8(a.public as u8);
         }
     }
-    fn lobby(&mut self, l: &Lobby) {
+    pub(super) fn lobby(&mut self, l: &Lobby) {
         self.str(&l.id);
         self.str(&l.namespace);
         self.id(&l.owner);

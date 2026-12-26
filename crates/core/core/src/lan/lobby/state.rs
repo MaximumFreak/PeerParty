@@ -95,22 +95,68 @@ impl State {
     }
 
     pub(in crate::lan) fn broadcast_with(&mut self, lobby: &Lobby, secret: Option<[u8; 32]>) {
-        let plain = Msg::State {
-            lobby: lobby.clone(),
-            secret: [0; 32],
-        };
-        let with_secret = secret.filter(|s| *s != [0; 32]).map(|s| Msg::State {
-            lobby: lobby.clone(),
-            secret: s,
-        });
+        let nonzero_secret = secret.filter(|s| *s != [0; 32]);
+        let mut plain_raw: Option<Vec<u8>> = None;
+        let mut secret_raw: Option<Vec<u8>> = None;
+        // Cached scrubbed frames keyed by `(with_addr, scrub_fn_addr)` for public peers.
+        type ScrubCache = Option<(
+            std::net::Ipv4Addr,
+            fn(&Msg, std::net::Ipv4Addr) -> Option<Msg>,
+            Vec<u8>,
+        )>;
+        let mut plain_scrub: ScrubCache = None;
+        let mut secret_scrub: ScrubCache = None;
         for m in &lobby.members {
-            let stranger = self.peers.get(&m.id).is_none_or(|p| p.stranger);
-            let msg = if secret_for_member(lobby, m.id, stranger, secret) != [0; 32] {
-                with_secret.as_ref().unwrap_or(&plain)
-            } else {
-                &plain
+            let Some(p) = self.peers.get_mut(&m.id) else {
+                continue;
             };
-            self.send_to(m.id, msg);
+            let want_secret = nonzero_secret
+                .filter(|_| secret_for_member(lobby, m.id, p.stranger, secret) != [0; 32]);
+            if let Some(scrub) = p.conn.scrub() {
+                let cache = if want_secret.is_some() {
+                    &mut secret_scrub
+                } else {
+                    &mut plain_scrub
+                };
+                if let Some((with, f, raw)) = cache
+                    && *with == scrub.with
+                    && std::ptr::fn_addr_eq(*f, scrub.f)
+                {
+                    p.post_state_frame(raw);
+                    continue;
+                }
+                let s = want_secret.unwrap_or([0; 32]);
+                let msg = Msg::State {
+                    lobby: lobby.clone(),
+                    secret: s,
+                };
+                if let Some(Msg::State { lobby: sl, .. }) = (scrub.f)(&msg, scrub.with) {
+                    let raw = crate::wire::encode_numbered_state_unnumbered(&sl, s);
+                    p.post_state_frame(&raw);
+                    *cache = Some((scrub.with, scrub.f, raw));
+                } else {
+                    let raw = if let Some(s) = want_secret {
+                        secret_raw.get_or_insert_with(|| {
+                            crate::wire::encode_numbered_state_unnumbered(lobby, s)
+                        })
+                    } else {
+                        plain_raw.get_or_insert_with(|| {
+                            crate::wire::encode_numbered_state_unnumbered(lobby, [0; 32])
+                        })
+                    };
+                    p.post_state_frame(raw);
+                }
+                continue;
+            }
+            let raw = if let Some(s) = want_secret {
+                secret_raw
+                    .get_or_insert_with(|| crate::wire::encode_numbered_state_unnumbered(lobby, s))
+            } else {
+                plain_raw.get_or_insert_with(|| {
+                    crate::wire::encode_numbered_state_unnumbered(lobby, [0; 32])
+                })
+            };
+            p.post_state_frame(raw);
         }
     }
 

@@ -153,7 +153,7 @@ impl Inner {
                         p.conn.send_numbered(*n, m);
                     }
                     crate::link::Kept::Frame(f) => {
-                        p.conn.send_raw(Arc::clone(f));
+                        p.conn.replay_raw(*n, f);
                     }
                 }
             }

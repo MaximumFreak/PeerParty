@@ -400,6 +400,23 @@ impl Peer {
         }
     }
 
+    /// Sends a pre-encoded numbered `Msg::State` frame template: copies the flat bytes,
+    /// stamps this peer's session sequence number, and shares one `Arc<Vec<u8>>` between
+    /// the connection writer queue and the replay buffer.
+    pub(super) fn post_state_frame(&mut self, template: &[u8]) {
+        let mut frame = template.to_vec();
+        let n = self.link.next();
+        crate::wire::stamp_numbered_frame(&mut frame, n);
+        let frame = Arc::new(frame);
+        if !self.phase.is_live() {
+            self.link.sent_frame(frame, true);
+            return;
+        }
+        if self.conn.send_raw(Arc::clone(&frame)) {
+            self.link.sent_frame(frame, false);
+        }
+    }
+
     /// Whether it has a live connection (a peer whose connection dropped has none, and
     /// the mesh may dial it again).
     pub(super) fn connected(&self) -> bool {
