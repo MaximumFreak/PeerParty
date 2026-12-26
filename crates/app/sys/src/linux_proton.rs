@@ -732,17 +732,13 @@ fn prefix_slug(exe: &Path) -> String {
         })
         .take(32)
         .collect();
-    let hash = fnv1a(exe.to_string_lossy().as_bytes());
+    let hash = peerparty_base::hash::fnv1a32(exe.to_string_lossy().as_bytes());
     let clean = clean.trim_matches('-');
     if clean.is_empty() {
         format!("game-{hash:08x}")
     } else {
         format!("{clean}-{hash:08x}")
     }
-}
-
-fn fnv1a(bytes: &[u8]) -> u32 {
-    peerparty_base::hash::fnv1a32(bytes)
 }
 
 fn normalize_tool_name(s: &str) -> String {

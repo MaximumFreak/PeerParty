@@ -650,17 +650,7 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
 }
 
 fn finish_session(shared: &Arc<Mutex<SharedState>>, source_ack_cv: &Condvar, my_gen: u64) {
-    let mut g = shared.lock();
-    if g.disconnect_gen == my_gen {
-        g.active_sock = None;
-        g.status.connected = false;
-        g.status.device_name.clear();
-        g.status.client_renderer.clear();
-        g.status.codec = ActiveCodec::Idle;
-        g.status.telemetry = Default::default();
-        g.events.push(CompanionEvent::Disconnected);
-    }
-    source_ack_cv.notify_all();
+    finish_session_inner(shared, None, source_ack_cv, my_gen);
 }
 
 fn finish_session_with_ack(
@@ -669,8 +659,19 @@ fn finish_session_with_ack(
     source_ack_cv: &Condvar,
     my_gen: u64,
 ) {
+    finish_session_inner(shared, Some(source_ack), source_ack_cv, my_gen);
+}
+
+fn finish_session_inner(
+    shared: &Arc<Mutex<SharedState>>,
+    source_ack: Option<&AtomicU64>,
+    source_ack_cv: &Condvar,
+    my_gen: u64,
+) {
     let mut g = shared.lock();
-    source_ack.store(g.source_rev, Ordering::Release);
+    if let Some(ack) = source_ack {
+        ack.store(g.source_rev, Ordering::Release);
+    }
     if g.disconnect_gen == my_gen {
         g.active_sock = None;
         g.status.connected = false;

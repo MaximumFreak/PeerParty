@@ -322,9 +322,7 @@ fn parse_group_icon_dir(data: &[u8]) -> Option<Vec<GroupIconEntry>> {
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let off = 6 + i * 14;
-        let Some(e) = data.get(off..off + 14) else {
-            break;
-        };
+        let e = data.get(off..off + 14)?;
         let w = if e[0] == 0 { 256 } else { u32::from(e[0]) };
         let h = if e[1] == 0 { 256 } else { u32::from(e[1]) };
         out.push(GroupIconEntry {
@@ -798,5 +796,19 @@ mod tests {
         assert!(extract_exe_icon(&path, 0).is_none());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_truncated_group_icon_dir_entry() {
+        let mut data = vec![0u8; 6 + 14 + 5];
+        data[0..2].copy_from_slice(&0u16.to_le_bytes()); // reserved
+        data[2..4].copy_from_slice(&1u16.to_le_bytes()); // type = icon
+        data[4..6].copy_from_slice(&2u16.to_le_bytes()); // claims 2 entries, only 1 full + 5 bytes
+        data[6] = 32;
+        data[7] = 32;
+        data[12..14].copy_from_slice(&32u16.to_le_bytes());
+        data[14..18].copy_from_slice(&100u32.to_le_bytes());
+        data[18..20].copy_from_slice(&1u16.to_le_bytes());
+        assert!(parse_group_icon_dir(&data).is_none());
     }
 }

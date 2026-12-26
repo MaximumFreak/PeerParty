@@ -1,17 +1,15 @@
-//! Zero-dependency, SIMD-friendly 64Ãƒâ€”64 dirty-tile Baseline JPEG encoder with VR-style
+//! Zero-dependency, SIMD-friendly 64×64 dirty-tile Baseline JPEG encoder with VR-style
 //! rolling intra-refresh (`MSG_VIDEO_TILES`).
 //!
 //! Why this exists alongside hardware H.264/HEVC:
 //! - Works 100% universally on every OS, GPU, VM, WARP/Lavapipe CI runner, Smart TV, and
 //!   plain-HTTP browser without requiring external codecs or `VideoDecoder`.
-//! - Computes a fast 64-bit hash per 64Ãƒâ€”64 tile against the previous frame so static HUD,
+//! - Computes a fast 64-bit hash per 64×64 tile against the previous frame so static HUD,
 //!   sky, and menu regions transmit **0 bytes**.
 //! - Uses a rolling intra-refresh wave (1 tile row per few frames) to keep bandwidth smooth
 //!   while guaranteeing visual self-healing without full-frame keyframe spikes.
 
-use crate::protocol::MSG_VIDEO_TILES;
-
-/// Tile edge length in pixels (aligned to 16Ãƒâ€”16 4:2:0 JPEG MCUs).
+/// Tile edge length in pixels (aligned to 16×16 4:2:0 JPEG MCUs).
 pub const TILE_SIZE: usize = 64;
 
 /// Maximum dirty tiles per frame packet before coalescing into a full-frame refresh.
@@ -199,11 +197,6 @@ impl DirtyTileEncoder {
             out.extend_from_slice(&self.tile_buf);
         }
         Some((out, is_full_frame, dirty_tiles.len()))
-    }
-
-    /// Wire message type emitted by this encoder.
-    pub fn msg_type(&self) -> u8 {
-        MSG_VIDEO_TILES
     }
 
     /// Encodes a rectangular tile `(x0, y0, tw, th)` into a self-contained Baseline 4:2:0 JPEG.

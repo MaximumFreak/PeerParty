@@ -8,6 +8,19 @@
     missing_docs
 )]
 
+#[cfg(windows)]
+macro_rules! vcall {
+    ($obj:expr, $slot:expr, fn($($t:ty),*) -> $r:ty $(, $arg:expr)* $(,)?) => {{
+        let obj = $obj as usize;
+        // SAFETY: `obj` is a live COM interface pointer with a valid vtable containing `$slot`.
+        let vt = unsafe { *(obj as *const *const usize) };
+        // SAFETY: `$slot` is within the interface's vtable bounds and matches the declared signature.
+        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*vt.add($slot)) };
+        // SAFETY: Caller passes valid arguments matching the live COM method contract.
+        unsafe { f(obj $(, $arg)*) }
+    }};
+}
+
 pub mod anticheat;
 pub mod audio;
 pub mod desktop_os;

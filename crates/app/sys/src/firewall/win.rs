@@ -9,19 +9,6 @@ use super::{
     expand_env, fix_script, on_public_network, parse, plan,
 };
 
-macro_rules! vcall {
-    ($obj:expr, $slot:expr, fn($($t:ty),*) -> $r:ty $(, $arg:expr)*) => {{
-        // SAFETY: `$obj` is a live `INetFwPolicy2` COM interface pointer with a valid vtable
-        // containing `$slot` with the matching `extern "system"` signature.
-        let vt = unsafe { *($obj as *const *const usize) };
-        // SAFETY: `$slot` is within the `INetFwPolicy2` vtable bounds and its entry matches
-        // the declared function pointer signature.
-        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*vt.add($slot)) };
-        // SAFETY: Caller passes valid arguments for the live COM method invocation.
-        unsafe { f($obj $(, $arg)*) }
-    }};
-}
-
 pub(super) const RULES_KEY: &str =
     r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules";
 const POLICY_RULES_KEY: &str = r"SOFTWARE\Policies\Microsoft\WindowsFirewall\FirewallRules";

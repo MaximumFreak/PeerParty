@@ -358,7 +358,6 @@ impl Checker {
 
     /// A checker that sees every game let in (no firewall on the network in use): for
     /// pictures of the window, which mustn't show this PC's own firewall or network.
-    /// Test helper: a checker that always reports no firewall blocks.
     pub fn letting_everything_in() -> Checker {
         let open = Profiles {
             current: 0,
