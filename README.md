@@ -362,12 +362,15 @@ Commands on their own:
 |---|---|
 | `peerparty --new-room` | Makes a room code. |
 | `peerparty --net-test` | Checks this PC's path to the internet for internet play. |
+| `peerparty --relay-server [BIND_ADDR]` | Runs a zero-knowledge UDP relay for symmetric NAT / CGNAT peers (default `0.0.0.0:3479`). |
 | `peerparty --upload-logs` | Uploads recent redacted logs as a secret GitHub Gist. |
 | `peerparty --invite` | The game in front invites every other player (bind it to a hotkey). |
 | `peerparty --saves <game.exe>` | Each player's saves for the game, and their backups. |
 | `peerparty --copy-save FROM TO <game.exe>` | Copies one player's saves to another (players 1–16); `--swap-saves A B`, `--reset-save N` and `--restore-save N BACKUP` too. What's replaced is backed up first. |
 | `peerparty --firewall game.exe` | Says whether Windows Firewall lets other players connect to the game; `--fix-firewall game.exe` (as administrator) lets them. |
+| `peerparty --remove-firewall` | Removes every Windows Firewall rule PeerParty added (as administrator). |
 | `peerparty --blocked`, `--block FINGERPRINT`, `--unblock FINGERPRINT` | The public players you blocked. |
+| `peerparty --friends`, `--friend FINGERPRINT`, `--unfriend FINGERPRINT` | Friends allowed when `PEERPARTY_PUBLIC_FRIENDS_ONLY=1`. |
 | `peerparty --pads` | Lists the controllers the overlay reads. |
 
 `peerparty --help` prints them all. Every option, setting and environment variable is

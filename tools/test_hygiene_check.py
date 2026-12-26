@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import pathlib
 import sys
 import tempfile
@@ -206,8 +209,6 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertIn("CONTRIBUTING.md", hc.REQUIRED_FILES)
 
     def test_check_file_sizes_ratchet(self) -> None:
-        import json
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             src = root / "core" / "src"
@@ -258,8 +259,6 @@ class HygieneCheckTests(unittest.TestCase):
             )
 
     def test_check_file_sizes_headroom_and_tighten(self) -> None:
-        import json
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             src = root / "core" / "src"
@@ -289,8 +288,6 @@ class HygieneCheckTests(unittest.TestCase):
             )
 
     def test_check_file_sizes_require_empty_baseline(self) -> None:
-        import json
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             src = root / "core" / "src"
@@ -383,8 +380,6 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertEqual(hc.count_undocumented_unsafe(f, rel="base/src/tests/mem.rs"), 0)
 
     def test_check_unsafe_safety_ratchet_and_tighten(self) -> None:
-        import json
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             src = root / "base" / "src"
@@ -419,8 +414,6 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertEqual(hc.check_unsafe_safety(root, ["base"], baseline_path=bp), [])
 
     def test_check_unsafe_safety_require_empty_baseline(self) -> None:
-        import json
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             src = root / "base" / "src"
@@ -507,8 +500,6 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertEqual(hits, {"core/src/sample.rs::big": 15})
 
     def test_check_fn_sizes_ratchet_and_tighten(self) -> None:
-        import json
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             src = root / "core" / "src"
@@ -546,8 +537,6 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertEqual(hc.check_fn_sizes(root, ["core"], max_lines=10, baseline_path=bp), [])
 
     def test_check_fn_sizes_require_empty_baseline(self) -> None:
-        import json
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             src = root / "core" / "src"
@@ -765,9 +754,6 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertFalse(any("fallback_ok.rs" in e for e in errs), errs)
 
     def test_tighten_baseline_help_mentions_all_three_baselines(self) -> None:
-        import contextlib
-        import io
-
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             with self.assertRaises(SystemExit) as ctx:
@@ -1029,10 +1015,6 @@ class HygieneCheckTests(unittest.TestCase):
                 self.assertTrue(any("ROOT_WATCH_FILES" in e and "Cargo.lock" in e for e in errs), errs)
 
     def test_check_repo_collect_all_and_json_mode(self) -> None:
-        import contextlib
-        import io
-        import json
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             (root / "Cargo.toml").write_text(
@@ -1196,10 +1178,6 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertEqual(hc.check_agents_guide_sync(root), [])
 
     def test_check_repo_emits_non_empty_fix_cmd_for_all_rules(self) -> None:
-        import contextlib
-        import io
-        import json
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             (root / "Cargo.toml").write_text(
@@ -1341,8 +1319,22 @@ class HygieneCheckTests(unittest.TestCase):
                 "fn after_template() {}\n",
                 encoding="utf-8",
             )
-            lines = [code.strip() for _, _, code in hc.iter_prod_lines(p)]
+            prod = list(hc.iter_prod_lines(p))
+            lines = [code.strip() for _, _, code in prod]
             self.assertIn("fn after_template() {}", lines)
+            # Interior raw-string lines must be masked to spaces (never unmasked as code).
+            by_lineno = {lineno: code for lineno, _, code in prod}
+            self.assertEqual(by_lineno[3], " " * len("#[cfg(test)]"))
+            self.assertEqual(by_lineno[4], " " * len("mod fake {"))
+            self.assertEqual(by_lineno[5], " " * len("}"))
+
+        import hygiene.common as _hc_common
+
+        masked_nl, opens, closes, delims, depth, rh = _hc_common._scan_rust_line(
+            "secret.unwrap()\n", block_depth=0, raw_hashes=1
+        )
+        self.assertEqual(masked_nl, " " * len("secret.unwrap()") + "\n")
+        self.assertEqual((opens, closes, delims, depth, rh), (0, 0, "", 0, 1))
 
     def test_scan_long_fns_stays_synced_after_cfg_test_opening_block_comment(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

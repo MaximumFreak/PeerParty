@@ -67,7 +67,6 @@ class VerifyPlanTests(unittest.TestCase):
                 "clippy-x86",
                 "tests",
                 "tests-x86",
-                "doctests",
             ],
         )
         self.assertEqual(warnings, [])
@@ -1171,6 +1170,64 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertIn("plan", data)
         self.assertTrue(any(s["name"] == "hygiene" for s in data["steps"]))
         self.assertTrue(any(s["name"] == "clippy-linux" for s in data["steps"]))
+
+    def test_build_plan_skips_crates_without_doc_code_blocks(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/core/with_doc", "crates/core/no_doc"]\n',
+                encoding="utf-8",
+            )
+            for leaf, body in (
+                ("with_doc", "/// ```\n/// let x = 1;\n/// ```\npub fn f() {}\n"),
+                ("no_doc", "/// Plain doc without code block.\npub fn g() {}\n"),
+            ):
+                src = root / "crates" / "core" / leaf / "src"
+                src.mkdir(parents=True)
+                (root / "crates" / "core" / leaf / "Cargo.toml").write_text(
+                    f'[package]\nname = "peerparty_{leaf}"\n',
+                    encoding="utf-8",
+                )
+                (src / "lib.rs").write_text(body, encoding="utf-8")
+
+            synth_graph = wg.load_workspace(root)
+            for plat in ("win32", "linux"):
+                _, steps, _ = verify.build_plan(
+                    synth_graph,
+                    platform_name=plat,
+                    changed_files=None,
+                    run_all=True,
+                    include_x86=False,
+                    skip_tests=False,
+                    has_nextest=False,
+                    has_i686_target=False,
+                    skip_deny=True,
+                    skip_machete=True,
+                    python_exe="python3",
+                )
+                by_name = {s.name: s for s in steps}
+                self.assertIn("doctests", by_name, plat)
+                self.assertIn("peerparty_with_doc", by_name["doctests"].cmd, plat)
+                self.assertNotIn("peerparty_no_doc", by_name["doctests"].cmd, plat)
+
+            # When only the crate without doc-code blocks changes, omit the doctests step.
+            for plat in ("win32", "linux"):
+                _, steps_none, _ = verify.build_plan(
+                    synth_graph,
+                    platform_name=plat,
+                    changed_files=["crates/core/no_doc/src/lib.rs"],
+                    run_all=False,
+                    include_x86=False,
+                    skip_tests=False,
+                    has_nextest=False,
+                    has_i686_target=False,
+                    skip_deny=True,
+                    skip_machete=True,
+                    python_exe="python3",
+                )
+                self.assertNotIn("doctests", [s.name for s in steps_none], plat)
 
 
 if __name__ == "__main__":

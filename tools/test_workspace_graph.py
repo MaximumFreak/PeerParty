@@ -7,6 +7,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import sys
 import tempfile
 import textwrap
@@ -75,9 +76,6 @@ class LiveWorkspaceTests(unittest.TestCase):
             )
         ) | {"peerparty_hook_rt"}
         self.assertEqual(wg.DOC_CRATES_LINUX, frozenset(expected_doc_linux))
-
-        import contextlib
-        import io
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -202,8 +200,6 @@ class LiveWorkspaceTests(unittest.TestCase):
             )
 
     def test_workspace_rs_matches_workspace_graph(self) -> None:
-        import json
-        import re
         import shutil
         import subprocess
 
@@ -766,7 +762,6 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 "tools/hygiene/common.py",
                 "tools/hygiene_check.py",
                 "tools/workspace_graph/arch_map.py",
-                "tools/workspace_graph/cli.py",
             ):
                 p_tool = wg.compute_ci_plan(
                     g_std,
@@ -795,6 +790,7 @@ class SyntheticWorkspaceTests(unittest.TestCase):
 
             for rel in (
                 "tools/workspace_graph/ci_plan.py",
+                "tools/workspace_graph/cli.py",
                 "tools/workspace_graph/graph.py",
                 "tools/workspace_graph/toml_fallback.py",
             ):
@@ -1058,10 +1054,6 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
             self.assertEqual(buf.getvalue().strip(), "peerparty_with_doc")
 
     def test_cli_sanitizer_and_miri_dry_run(self) -> None:
-        import contextlib
-        import io
-        import json
-
         buf_san = io.StringIO()
         with contextlib.redirect_stdout(buf_san):
             rc = wg.main(

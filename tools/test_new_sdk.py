@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import pathlib
 import sys
 import tempfile
@@ -176,8 +177,6 @@ class NewSdkTests(unittest.TestCase):
             self.assertEqual(rc_force, 0)
 
     def test_json_output_mode(self) -> None:
-        import json
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             buf = io.StringIO()
@@ -307,8 +306,6 @@ class NewSdkTests(unittest.TestCase):
             self.assertIn("Remaining domain-specific steps", out)
 
     def test_wire_applies_edits_and_is_idempotent(self) -> None:
-        import json
-
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             self._make_wiring_repo(root)
@@ -479,7 +476,6 @@ class NewSdkTests(unittest.TestCase):
             self.assertNotIn("100 crates", agents_text)
 
     def test_wire_dry_run_keeps_architecture_map_in_checklist(self) -> None:
-        import json
         from unittest import mock
 
         with tempfile.TemporaryDirectory() as tmp:

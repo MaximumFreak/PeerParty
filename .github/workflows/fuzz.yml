@@ -42,6 +42,7 @@ on:
       - 'crates/app/input/**'
       - 'crates/app/ui_kit/**'
       - 'tools/fuzz_plan.py'
+      - 'tools/workspace_graph/**'
       - '.github/workflows/fuzz.yml'
   push:
     branches: [main]
@@ -84,6 +85,7 @@ on:
       - 'crates/app/input/**'
       - 'crates/app/ui_kit/**'
       - 'tools/fuzz_plan.py'
+      - 'tools/workspace_graph/**'
       - '.github/workflows/fuzz.yml'
   schedule:
     - cron: '0 4 * * *'
@@ -196,7 +198,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-fuzz-nightly-2026-12-01-${{ runner.os }}
+          key: rustup-fuzz-${{ runner.os }}-nightly-2026-12-01
       - name: Install nightly toolchain
         if: steps.nightly_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-rustup-nightly
@@ -208,7 +210,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-fuzz-nightly-2026-12-01-${{ runner.os }}
+          key: rustup-fuzz-${{ runner.os }}-nightly-2026-12-01
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz -> target

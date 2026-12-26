@@ -41,7 +41,7 @@ from .ci_plan import (
     compute_sanitizer_plan,
     normalize_path,
 )
-from .cli import main
+from .cli import fetch_pr_files, main, write_github_outputs
 from .graph import (
     APP_MEMBERS,
     DOCTEST_EXCLUDE,
@@ -51,6 +51,7 @@ from .graph import (
     ROOT_DEFAULT,
     WorkspaceGraph,
     compute_hook_hash,
+    filter_doctest_crates,
     hook_hash_files,
     linux_doc_crates,
     load_workspace,
@@ -102,6 +103,8 @@ __all__ = [
     "compute_miri_plan",
     "compute_sanitizer_plan",
     "detect_unsafe_policy",
+    "fetch_pr_files",
+    "filter_doctest_crates",
     "hook_hash_files",
     "linux_doc_crates",
     "load_toml",
@@ -110,4 +113,5 @@ __all__ = [
     "member_name",
     "normalize_path",
     "render_architecture_map",
+    "write_github_outputs",
 ]
