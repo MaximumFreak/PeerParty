@@ -96,6 +96,35 @@ pub(super) fn lobby_result(r: Result<Json, &'static str>) -> (u16, String) {
     }
 }
 
+const MAX_WAIT_SLICE: Duration = Duration::from_millis(20);
+const SPURIOUS_BACKOFF: Duration = Duration::from_millis(5);
+
+/// Waits up to `min(remaining, 20ms)` for an event on PlayFab so callers do not starve
+/// `lan.tick()`/`lan.poll()` when no other thread pumps net. Returns `None` if `deadline`
+/// has already been reached, or `Some(elapsed)` so the caller can back off only after
+/// checking its queue and finding no matching event.
+pub(crate) fn wait_next(deadline: Instant) -> Option<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return None;
+    }
+    let before = Instant::now();
+    net::wait_events(Front::PlayFab, left.min(MAX_WAIT_SLICE));
+    Some(before.elapsed())
+}
+
+/// Applies a short backoff only after a sub-1ms wakeup where the caller found no matching
+/// event, then waits for the next event slice up to `deadline`.
+pub(crate) fn wait_after_miss(deadline: Instant, prev_wait: Option<Duration>) -> Option<Duration> {
+    if prev_wait.is_some_and(|d| d < Duration::from_millis(1)) {
+        let backoff = SPURIOUS_BACKOFF.min(deadline.saturating_duration_since(Instant::now()));
+        if !backoff.is_zero() {
+            std::thread::sleep(backoff);
+        }
+    }
+    wait_next(deadline)
+}
+
 /// Every lobby on the LAN in namespace `ns`, ours included (waits for the answers).
 pub(super) fn lan_lobbies(lan: &peerparty_core::Lan, ns: &str) -> Vec<Lobby> {
     net::subscribe(Front::PlayFab);
@@ -103,7 +132,8 @@ pub(super) fn lan_lobbies(lan: &peerparty_core::Lan, ns: &str) -> Vec<Lobby> {
     q.max_results = 200;
     let id = lan.search(q);
     let deadline = Instant::now() + SEARCH_WAIT;
-    while Instant::now() < deadline {
+    let mut last_wait = None;
+    loop {
         // Other requests' searches and joins wait in the same queue (net::take_one).
         let mine = |e: &Event| matches!(e, Event::SearchDone { search, .. } if *search == id);
         if let Some(Event::SearchDone { results, .. }) =
@@ -111,7 +141,10 @@ pub(super) fn lan_lobbies(lan: &peerparty_core::Lan, ns: &str) -> Vec<Lobby> {
         {
             return results;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        let Some(elapsed) = wait_after_miss(deadline, last_wait) else {
+            break;
+        };
+        last_wait = Some(elapsed);
     }
     log!("playfab search of {ns} timed out");
     Vec::new()

@@ -309,7 +309,8 @@ pub(crate) fn rest_create(c: RestCreate) -> Result<String, &'static str> {
 pub(super) fn wait_joined(lan: &Lan, id: &str, wait: Duration) -> Result<(), &'static str> {
     net::subscribe(net::Front::PlayFab);
     let deadline = Instant::now() + wait;
-    while Instant::now() < deadline {
+    let mut last_wait = None;
+    loop {
         if lan
             .lobby(id)
             .is_some_and(|l| l.members.iter().any(|m| m.id == lan.me()))
@@ -328,7 +329,10 @@ pub(super) fn wait_joined(lan: &Lan, id: &str, wait: Duration) -> Result<(), &'s
                 _ => "LobbyNotFound",
             });
         }
-        std::thread::sleep(Duration::from_millis(20));
+        let Some(elapsed) = crate::playfab::api::wait_after_miss(deadline, last_wait) else {
+            break;
+        };
+        last_wait = Some(elapsed);
     }
     Err("LobbyNotFound")
 }
