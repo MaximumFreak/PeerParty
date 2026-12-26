@@ -322,11 +322,8 @@ pub(super) fn send(h: u32, data: &[u8], flags: i32, lane: u16) -> (i32, i64) {
                 &socket,
                 lane as u8,
                 &data,
-                peerparty_core::SendOpts {
-                    reliable: flags & SEND_RELIABLE != 0,
-                    allow_delayed: true,
-                    auto_accept: false,
-                },
+                peerparty_core::SendOpts::reliable(flags & SEND_RELIABLE != 0)
+                    .with_auto_accept(false),
             );
             (OK, number)
         }
@@ -374,11 +371,7 @@ vtable_group! {
                 MSG_SOCKET,
                 ch,
                 &body,
-                peerparty_core::SendOpts {
-                    reliable: flags & SEND_RELIABLE != 0,
-                    allow_delayed: true,
-                    auto_accept: true,
-                },
+                peerparty_core::SendOpts::reliable(flags & SEND_RELIABLE != 0),
             );
             OK
         }

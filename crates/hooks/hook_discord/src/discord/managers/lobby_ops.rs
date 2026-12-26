@@ -544,11 +544,7 @@ ffi_fn! {
                 SOCK_LOBBY_NET,
                 channel_id,
                 &framed,
-                peerparty_core::SendOpts {
-                    reliable,
-                    allow_delayed: true,
-                    auto_accept: true,
-                },
+                peerparty_core::SendOpts::reliable(reliable),
             );
         }
         DISCORD_RESULT_OK

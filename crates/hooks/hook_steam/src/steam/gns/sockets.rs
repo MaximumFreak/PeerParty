@@ -67,11 +67,7 @@ pub(super) fn close_conn(s: &mut State, h: u32, reason: i32, debug: &str) -> boo
                 &c.socket,
                 CONTROL,
                 &why,
-                peerparty_core::SendOpts {
-                    reliable: true,
-                    allow_delayed: false,
-                    auto_accept: false,
-                },
+                peerparty_core::SendOpts::RELIABLE_NO_ACCEPT.with_allow_delayed(false),
             );
         }
         lan.close(p, Some(&c.socket));

@@ -357,11 +357,7 @@ pub(super) fn send(
         &socket(room),
         ch,
         data,
-        peerparty_core::SendOpts {
-            reliable,
-            allow_delayed: reliable,
-            auto_accept: true,
-        },
+        peerparty_core::SendOpts::reliable(reliable).with_allow_delayed(reliable),
     )
 }
 

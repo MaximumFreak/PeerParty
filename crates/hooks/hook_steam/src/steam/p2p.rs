@@ -335,11 +335,7 @@ fn p2p_send<const SERVER: bool>(
         socket,
         wire_chan,
         &wire_body,
-        peerparty_core::SendOpts {
-            reliable,
-            allow_delayed: true,
-            auto_accept: true,
-        },
+        peerparty_core::SendOpts::reliable(reliable),
     );
     crate::log_throttled!(4, |n| {
         if SERVER {

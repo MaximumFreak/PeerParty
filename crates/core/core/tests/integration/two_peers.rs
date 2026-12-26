@@ -182,11 +182,7 @@ fn two_copies_meet_lobby_and_talk() {
                 "game",
                 0,
                 &[b'u', i],
-                peerparty_core::SendOpts {
-                    reliable: false,
-                    allow_delayed: false,
-                    auto_accept: true,
-                },
+                peerparty_core::SendOpts::UNRELIABLE_NO_DELAY,
             ),
             SendResult::Sent
         );

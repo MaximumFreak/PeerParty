@@ -711,11 +711,7 @@ crate::sys::ffi::ffi_fn! {
                 &socket,
                 0,
                 &data,
-                peerparty_core::SendOpts {
-                    reliable: ordered,
-                    allow_delayed: true,
-                    auto_accept: true,
-                },
+                peerparty_core::SendOpts::reliable(ordered),
             ) {
                 SendResult::Sent | SendResult::Held => sent += 1,
                 SendResult::Dropped | SendResult::NoChannel => s.traffic.not_sent += 1,

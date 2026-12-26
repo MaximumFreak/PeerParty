@@ -715,11 +715,7 @@ fn broadcast_to_room_peers(lan_id: &str, channel: u8, pkt: &[u8], reliable: bool
                 DATA_SOCK,
                 channel,
                 pkt,
-                peerparty_core::SendOpts {
-                    reliable,
-                    allow_delayed: true,
-                    auto_accept: true,
-                },
+                peerparty_core::SendOpts::reliable(reliable),
             );
         }
     }

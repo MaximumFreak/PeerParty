@@ -34,6 +34,34 @@ impl SendOpts {
         allow_delayed: true,
         auto_accept: false,
     };
+
+    /// Unreliable datagram delivery that drops immediately when the channel is not open.
+    pub const UNRELIABLE_NO_DELAY: Self = Self {
+        reliable: false,
+        allow_delayed: false,
+        auto_accept: true,
+    };
+
+    /// Delivery with the given reliability flag, buffering until open and auto-requesting the channel.
+    pub const fn reliable(reliable: bool) -> Self {
+        Self {
+            reliable,
+            allow_delayed: true,
+            auto_accept: true,
+        }
+    }
+
+    /// Overrides whether packets are buffered until the channel opens.
+    pub const fn with_allow_delayed(mut self, allow_delayed: bool) -> Self {
+        self.allow_delayed = allow_delayed;
+        self
+    }
+
+    /// Overrides whether sending auto-requests/opens the channel when none exists yet.
+    pub const fn with_auto_accept(mut self, auto_accept: bool) -> Self {
+        self.auto_accept = auto_accept;
+        self
+    }
 }
 
 impl Lan {
