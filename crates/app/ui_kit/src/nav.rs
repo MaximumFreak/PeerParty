@@ -15,7 +15,7 @@ use peerparty_base::sync::Mutex;
 use peerparty_input::pad;
 use std::sync::Arc;
 
-use eframe::egui::{self, Pos2, Rect, Response, Ui};
+use egui::{self, Pos2, Rect, Response, Ui};
 
 mod pick;
 #[cfg(test)]

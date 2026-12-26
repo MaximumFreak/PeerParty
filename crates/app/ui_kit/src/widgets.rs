@@ -14,9 +14,7 @@ pub use self::layout::{
 };
 pub use self::selectors::{menu_item, segmented, segmented_wide, stepper, text_field, vscroll};
 
-use eframe::egui::{
-    self, Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
-};
+use egui::{self, Color32, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 use super::fx;
 use super::icons::{self, Glyph, Icon};

@@ -95,27 +95,27 @@ mod glx_sync_relay_mock {
 
         pub(super) fn allocator(&self) -> imp::GlxVkAllocator {
             imp::GlxVkAllocator::new_for_test(
-                (
-                    mock_queue_submit,
-                    mock_create_sem,
-                    mock_destroy_sem,
-                    mock_get_sem_fd,
-                    mock_wait_idle,
-                ),
-                (
-                    noop_destroy_inst,
-                    noop_destroy_dev,
-                    noop_create_img,
-                    noop_destroy_img,
-                    noop_get_reqs,
-                ),
-                (
-                    noop_get_layout,
-                    noop_alloc_mem,
-                    noop_free_mem,
-                    noop_bind_mem,
-                    noop_get_mem_fd,
-                ),
+                imp::TestSyncRelayFuncs {
+                    queue_submit: mock_queue_submit,
+                    create_semaphore: mock_create_sem,
+                    destroy_semaphore: mock_destroy_sem,
+                    get_semaphore_fd: mock_get_sem_fd,
+                    device_wait_idle: mock_wait_idle,
+                },
+                imp::TestImageFuncs {
+                    destroy_instance: noop_destroy_inst,
+                    destroy_device: noop_destroy_dev,
+                    create_image: noop_create_img,
+                    destroy_image: noop_destroy_img,
+                    get_image_memory_requirements: noop_get_reqs,
+                },
+                imp::TestMemoryFuncs {
+                    get_image_subresource_layout: noop_get_layout,
+                    allocate_memory: noop_alloc_mem,
+                    free_memory: noop_free_mem,
+                    bind_image_memory: noop_bind_mem,
+                    get_memory_fd: noop_get_mem_fd,
+                },
             )
         }
     }

@@ -40,5 +40,5 @@ Guide to PeerParty's user guides, architecture notes, reference specs, and schem
 - [env-vars.md](env-vars.md) — Environment variable reference (kept in sync with `crates/core/protocol/src/env.rs`).
 - [glossary.md](glossary.md) — Project terminology and definitions.
 - [ipc-and-logging.md](ipc-and-logging.md) — IPC transport and log file layout.
-- [schemas/](schemas/) — JSON schemas for IPC, libcurl patterns, RallyHere config, and verification output.
+- [schemas/](schemas/) — JSON schemas for IPC, libcurl patterns, RallyHere config, hygiene output, and verification output.
 - [examples/](examples/) — Example configuration files for patterns and RallyHere.

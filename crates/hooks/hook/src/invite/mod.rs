@@ -78,12 +78,12 @@ use std::time::Instant;
 
 /// The front end that accepts an invite: one only, or the game would join twice. The
 /// strongest claim among the SDKs the game uses (`fronts`) wins, the first in the table
-/// on a tie; a `Sole` claim wins whether or not the game uses that SDK.
+/// on a tie; a `Sole` or `InGame` claim wins whether or not the game uses that SDK.
 pub fn taker(connect: &str, ns: Option<&str>, fronts: &[Front]) -> Option<Front> {
     let mut best: Option<(Claim, Front)> = None;
     for c in carriers() {
         let claim = (c.accept_invite)(connect, ns);
-        if claim == Claim::No || (claim != Claim::Sole && !fronts.contains(&c.front)) {
+        if claim == Claim::No || (claim < Claim::Sole && !fronts.contains(&c.front)) {
             continue;
         }
         if best.is_none_or(|(b, _)| claim > b) {

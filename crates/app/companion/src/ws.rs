@@ -4,7 +4,7 @@
 //! masking and payload bounds, and sends unmasked server binary frames in a single write
 //! syscall (preventing TCP segment splits when paired with `TCP_NODELAY`).
 
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
 
 const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -37,7 +37,8 @@ pub fn accept_key(client_key: &str) -> String {
     base64_encode(&hash)
 }
 
-/// Writes an unmasked server-to-client WebSocket frame in one contiguous write.
+/// Writes an unmasked server-to-client WebSocket frame using vectored I/O to avoid
+/// allocating and copying the payload into a contiguous temporary buffer.
 pub fn write_frame<W: Write>(w: &mut W, opcode: u8, payload: &[u8]) -> io::Result<()> {
     let len = payload.len();
     let mut hdr = [0u8; 10];
@@ -54,10 +55,35 @@ pub fn write_frame<W: Write>(w: &mut W, opcode: u8, payload: &[u8]) -> io::Resul
         hdr[2..10].copy_from_slice(&(len as u64).to_be_bytes());
         10
     };
-    let mut buf = Vec::with_capacity(hdr_len + len);
-    buf.extend_from_slice(&hdr[..hdr_len]);
-    buf.extend_from_slice(payload);
-    w.write_all(&buf)
+    write_all_vectored(w, &hdr[..hdr_len], payload)
+}
+
+fn write_all_vectored<W: Write>(w: &mut W, hdr: &[u8], payload: &[u8]) -> io::Result<()> {
+    if payload.is_empty() {
+        return w.write_all(hdr);
+    }
+    let hdr_len = hdr.len();
+    let mut off = 0usize;
+    while off < hdr_len {
+        let bufs = [IoSlice::new(&hdr[off..]), IoSlice::new(payload)];
+        match w.write_vectored(&bufs) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write whole buffer",
+                ));
+            }
+            Ok(n) => off = off.saturating_add(n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let rem = off - hdr_len;
+    if rem < payload.len() {
+        w.write_all(&payload[rem..])
+    } else {
+        Ok(())
+    }
 }
 
 const MAX_CONTINUATION_FRAMES: usize = 64;
@@ -440,5 +466,162 @@ mod tests {
             unmask_payload(&mut buf[offset..], mask);
             assert_eq!(buf, orig, "roundtrip failed for offset={offset}");
         }
+    }
+
+    fn reference_write_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+        let len = payload.len();
+        let mut out = Vec::with_capacity(10 + len);
+        out.push(0x80 | (opcode & 0x0F));
+        if len <= 125 {
+            out.push(len as u8);
+        } else if len <= u16::MAX as usize {
+            out.push(126);
+            out.extend_from_slice(&(len as u16).to_be_bytes());
+        } else {
+            out.push(127);
+            out.extend_from_slice(&(len as u64).to_be_bytes());
+        }
+        out.extend_from_slice(payload);
+        out
+    }
+
+    struct ScriptedWriter {
+        out: Vec<u8>,
+        steps: std::collections::VecDeque<io::Result<usize>>,
+        vectored_calls: usize,
+        write_calls: usize,
+    }
+
+    impl ScriptedWriter {
+        fn new(steps: Vec<io::Result<usize>>) -> Self {
+            Self {
+                out: Vec::new(),
+                steps: steps.into_iter().collect(),
+                vectored_calls: 0,
+                write_calls: 0,
+            }
+        }
+
+        fn copy_from_slices(&mut self, bufs: &[IoSlice<'_>], limit: usize) -> usize {
+            let mut rem = limit;
+            let mut written = 0usize;
+            for slice in bufs {
+                if rem == 0 {
+                    break;
+                }
+                let take = slice.len().min(rem);
+                self.out.extend_from_slice(&slice[..take]);
+                written += take;
+                rem -= take;
+            }
+            written
+        }
+    }
+
+    impl Write for ScriptedWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.write_calls += 1;
+            if let Some(step) = self.steps.pop_front() {
+                let n = step?;
+                let take = n.min(buf.len());
+                self.out.extend_from_slice(&buf[..take]);
+                return Ok(take);
+            }
+            self.out.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+            self.vectored_calls += 1;
+            if let Some(step) = self.steps.pop_front() {
+                let n = step?;
+                return Ok(self.copy_from_slices(bufs, n));
+            }
+            let total: usize = bufs.iter().map(|s| s.len()).sum();
+            Ok(self.copy_from_slices(bufs, total))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn write_frame_matches_reference_for_all_header_sizes() {
+        let cases = [
+            (OP_PING, 0usize),
+            (OP_TEXT, 1),
+            (OP_BINARY, 125),
+            (OP_BINARY, 126),
+            (OP_BINARY, 65_535),
+            (OP_BINARY, 65_536),
+            (OP_BINARY, 70_000),
+        ];
+        for (opcode, len) in cases {
+            let payload: Vec<u8> = (0..len)
+                .map(|i| (i.wrapping_mul(31).wrapping_add(7)) as u8)
+                .collect();
+            let mut got = Vec::new();
+            let res = write_frame(&mut got, opcode, &payload);
+            assert!(res.is_ok(), "write_frame failed for len={len}: {res:?}");
+            let expected = reference_write_frame(opcode, &payload);
+            assert_eq!(got, expected, "frame mismatch for len={len}");
+        }
+    }
+
+    #[test]
+    fn write_frame_empty_payload_skips_vectored_write() {
+        let mut w = ScriptedWriter::new(Vec::new());
+        let res = write_frame(&mut w, OP_PONG, &[]);
+        assert!(res.is_ok(), "empty write failed: {res:?}");
+        assert_eq!(w.vectored_calls, 0);
+        assert_eq!(w.write_calls, 1);
+        assert_eq!(w.out, &[0x80 | OP_PONG, 0x00]);
+    }
+
+    #[test]
+    fn write_frame_handles_partial_vectored_writes_and_interrupted() {
+        let payload: Vec<u8> = (0..200u8).collect();
+        let expected = reference_write_frame(OP_BINARY, &payload);
+
+        // 4-byte header (len=200): Interrupted, 1B, Interrupted, 3B (completes hdr),
+        // then partial payload writes with an Interrupted in between.
+        let mut w = ScriptedWriter::new(vec![
+            Err(io::Error::new(io::ErrorKind::Interrupted, "retry hdr 1")),
+            Ok(1),
+            Err(io::Error::new(io::ErrorKind::Interrupted, "retry hdr 2")),
+            Ok(3),
+            Ok(17),
+            Err(io::Error::new(io::ErrorKind::Interrupted, "retry body")),
+            Ok(50),
+        ]);
+        let res = write_frame(&mut w, OP_BINARY, &payload);
+        assert!(res.is_ok(), "partial hdr+body write failed: {res:?}");
+        assert_eq!(w.out, expected);
+        assert!(w.vectored_calls >= 2);
+
+        // Partial write crossing header/payload boundary (4B hdr + 12B payload in one call).
+        let mut w2 = ScriptedWriter::new(vec![Ok(16), Ok(25)]);
+        let res2 = write_frame(&mut w2, OP_BINARY, &payload);
+        assert!(res2.is_ok(), "boundary-crossing write failed: {res2:?}");
+        assert_eq!(w2.out, expected);
+        assert_eq!(w2.vectored_calls, 1);
+    }
+
+    #[test]
+    fn write_frame_returns_write_zero_on_zero_progress() {
+        let mut w = ScriptedWriter::new(vec![Ok(0)]);
+        let err = write_frame(&mut w, OP_BINARY, b"abc");
+        assert!(
+            matches!(&err, Err(e) if e.kind() == io::ErrorKind::WriteZero),
+            "expected WriteZero, got {err:?}"
+        );
+
+        let mut w_empty = ScriptedWriter::new(vec![Ok(0)]);
+        let err_empty = write_frame(&mut w_empty, OP_PING, &[]);
+        assert!(
+            matches!(&err_empty, Err(e) if e.kind() == io::ErrorKind::WriteZero),
+            "expected WriteZero for empty payload, got {err_empty:?}"
+        );
     }
 }

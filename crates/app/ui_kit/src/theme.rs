@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use eframe::egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, vec2};
+use egui::{self, Color32, CornerRadius, FontFamily, FontId, Stroke, vec2};
 
 const fn rgb(r: u8, g: u8, b: u8) -> Color32 {
     Color32::from_rgb(r, g, b)

@@ -2,6 +2,7 @@
 //! privileges, language and friends. A game that gets an error to these takes its servers for
 //! unavailable. The later games ask other protocols for the same (`quazal_rmc.rs`).
 
+use super::super::super::invites;
 use super::*;
 
 const PROTO_UBI_ACCOUNT_CLASSIC: u16 = 0x1D;
@@ -81,6 +82,10 @@ pub(super) fn answer(req: &RmcRequest) -> Option<Vec<u8>> {
                 w.write_u32(0); // details
                 w.write_bool(true); // online
             }
+        }
+        // DeliverMessage: an invite.
+        (invites::PROTO_MESSAGE_DELIVERY, invites::DELIVER_MESSAGE) => {
+            invites::send(&req.params)?;
         }
         _ => return None,
     }

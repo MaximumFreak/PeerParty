@@ -6,11 +6,11 @@ use std::time::Instant;
 use peerparty_core::{Event, Lobby, PeerId};
 use peerparty_protocol::ipc::Notice;
 
-use super::delivery::{is_reply, join_request};
+use super::delivery::{carriers, is_reply, join_request};
 use super::state::{
     Decision, ForcedEntry, PENDING_FOR, Pending, STATE, joining, key, prune_forced, push_pending,
 };
-use super::types::{CODE_PREFIX, JOIN_WAIT};
+use super::types::{CODE_PREFIX, Claim, InviteCarrier, JOIN_WAIT};
 use crate::log;
 use crate::net;
 
@@ -93,7 +93,9 @@ pub fn arrived(ev: &Event) {
     else {
         return;
     };
-    if auto_for(*from) || is_reply(connect) || joining(*from) {
+    // The game asks the player itself.
+    let in_game = |c: &&InviteCarrier| (c.accept_invite)(connect, None) == Claim::InGame;
+    if auto_for(*from) || is_reply(connect) || joining(*from) || carriers().iter().any(in_game) {
         return;
     }
     let mut p = crate::sys::lock(&STATE.pending);

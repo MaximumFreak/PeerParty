@@ -20,20 +20,28 @@ pub(super) struct Owned {
     data: Vec<u8>,
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "constructs SteamNetworkingMessage_t with all wire header fields"
-)]
-pub(super) fn hand_out(
-    data: Vec<u8>,
-    conn: u32,
-    peer: u64,
-    channel: i32,
-    number: i64,
-    user: i64,
-    lane: u16,
-    flags: i32,
-) -> *mut Message {
+pub(super) struct OutgoingMessage {
+    pub data: Vec<u8>,
+    pub conn: u32,
+    pub peer: u64,
+    pub channel: i32,
+    pub number: i64,
+    pub user: i64,
+    pub lane: u16,
+    pub flags: i32,
+}
+
+pub(super) fn hand_out(m: OutgoingMessage) -> *mut Message {
+    let OutgoingMessage {
+        data,
+        conn,
+        peer,
+        channel,
+        number,
+        user,
+        lane,
+        flags,
+    } = m;
     let mut o = Box::new(Owned {
         msg: Message {
             data: std::ptr::null_mut(),
@@ -76,7 +84,18 @@ pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
             c.received += 1;
             let (num, user, from) = (c.received, c.user_data, remote_of(c));
             // SAFETY: Caller guarantees non-null `out` has capacity for at least `max` pointers, and `n < max`.
-            unsafe { *out.add(n as usize) = hand_out(data, h, from, 0, num, user, lane, flags) };
+            unsafe {
+                *out.add(n as usize) = hand_out(OutgoingMessage {
+                    data,
+                    conn: h,
+                    peer: from,
+                    channel: 0,
+                    number: num,
+                    user,
+                    lane,
+                    flags,
+                });
+            }
             n += 1;
         }
         if n >= max || c.peer.is_none() {
@@ -113,7 +132,18 @@ pub(super) fn receive_conn(h: u32, out: *mut *mut Message, max: i32) -> i32 {
         let lane = u16::from(p.channel);
         let flags = if p.ordered { SEND_RELIABLE } else { 0 };
         // SAFETY: `pkts.len() <= limit == (max - n)`, so `n < max` and `out.add(n)` is in bounds.
-        unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user, lane, flags) };
+        unsafe {
+            *out.add(n as usize) = hand_out(OutgoingMessage {
+                data: p.data,
+                conn: h,
+                peer: from,
+                channel: 0,
+                number: num,
+                user,
+                lane,
+                flags,
+            });
+        }
         n += 1;
     }
     n
@@ -148,7 +178,16 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
                     let (num, user, from) = (c.received, c.user_data, remote_of(c));
                     // SAFETY: Caller guarantees non-null `out` has capacity for at least `max` pointers, and `n < max`.
                     unsafe {
-                        *out.add(n as usize) = hand_out(data, h, from, 0, num, user, lane, flags);
+                        *out.add(n as usize) = hand_out(OutgoingMessage {
+                            data,
+                            conn: h,
+                            peer: from,
+                            channel: 0,
+                            number: num,
+                            user,
+                            lane,
+                            flags,
+                        });
                     }
                     n += 1;
                 }
@@ -213,7 +252,18 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
         let lane = u16::from(p.channel);
         let flags = if p.ordered { SEND_RELIABLE } else { 0 };
         // SAFETY: `pkts.len() <= limit == (max - n)`, so `n < max` and `out.add(n)` is in bounds.
-        unsafe { *out.add(n as usize) = hand_out(p.data, h, from, 0, num, user, lane, flags) };
+        unsafe {
+            *out.add(n as usize) = hand_out(OutgoingMessage {
+                data: p.data,
+                conn: h,
+                peer: from,
+                channel: 0,
+                number: num,
+                user,
+                lane,
+                flags,
+            });
+        }
         n += 1;
     }
     n
@@ -329,8 +379,16 @@ vtable_group! {
                 let flags = if p.ordered { SEND_RELIABLE } else { 0 };
                 // SAFETY: Caller guarantees non-null `out` holds at least `max` pointers, and `n < max`.
                 unsafe {
-                    *out.add(n as usize) =
-                        hand_out(p.data, 0, steam_id(p.peer), channel, 0, 0, 0, flags);
+                    *out.add(n as usize) = hand_out(OutgoingMessage {
+                        data: p.data,
+                        conn: 0,
+                        peer: steam_id(p.peer),
+                        channel,
+                        number: 0,
+                        user: 0,
+                        lane: 0,
+                        flags,
+                    });
                 }
                 n += 1;
             }

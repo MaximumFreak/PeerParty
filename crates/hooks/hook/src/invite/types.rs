@@ -68,6 +68,8 @@ pub enum Claim {
     SoleWhenUsed,
     /// It's this SDK's alone, whatever the game uses (no other SDK can read it).
     Sole,
+    /// The same, and only the game itself can accept it: it asks the player, not the overlay.
+    InGame,
 }
 
 /// Picks what `connect` string an invite carries: a real SDK connect string first; when

@@ -123,92 +123,77 @@ fn check_gl_skip_swap_defaults_on_and_respects_opt_out() {
 #[test]
 fn should_skip_real_swap_enforces_capture_compositor_pacing_resize_and_keepalive() {
     let dims = Some((1280, 720));
+    let base = SkipRealSwapParams {
+        skip_enabled: true,
+        captured_gpu: true,
+        compositor_live: true,
+        pacing_wanted: true,
+        game_swap_interval: None,
+        size: dims,
+        last_real_swap_size: dims,
+        skipped_since_real: 0,
+    };
     // Steady-state captured frame with live compositor and PeerParty pacing -> skip.
-    assert!(should_skip_real_swap(
-        (true, true, true),
-        (true, None),
-        (dims, dims),
-        0
-    ));
+    assert!(should_skip_real_swap(base));
     // Opt-out env var -> do not skip.
-    assert!(!should_skip_real_swap(
-        (false, true, true),
-        (true, None),
-        (dims, dims),
-        0
-    ));
+    assert!(!should_skip_real_swap(SkipRealSwapParams {
+        skip_enabled: false,
+        ..base
+    }));
     // Capture did not succeed this frame (busy slot / readback / Zink) -> do not skip.
-    assert!(!should_skip_real_swap(
-        (true, false, true),
-        (true, None),
-        (dims, dims),
-        0
-    ));
+    assert!(!should_skip_real_swap(SkipRealSwapParams {
+        captured_gpu: false,
+        ..base
+    }));
     // Compositor not live -> do not skip.
-    assert!(!should_skip_real_swap(
-        (true, true, false),
-        (true, None),
-        (dims, dims),
-        0
-    ));
+    assert!(!should_skip_real_swap(SkipRealSwapParams {
+        compositor_live: false,
+        ..base
+    }));
     // Pacing off and game VSync on or unknown -> do not skip (prevents 5000 FPS spin).
-    assert!(!should_skip_real_swap(
-        (true, true, true),
-        (false, Some(1)),
-        (dims, dims),
-        0
-    ));
-    assert!(!should_skip_real_swap(
-        (true, true, true),
-        (false, None),
-        (dims, dims),
-        0
-    ));
+    assert!(!should_skip_real_swap(SkipRealSwapParams {
+        pacing_wanted: false,
+        game_swap_interval: Some(1),
+        ..base
+    }));
+    assert!(!should_skip_real_swap(SkipRealSwapParams {
+        pacing_wanted: false,
+        game_swap_interval: None,
+        ..base
+    }));
     // Pacing off but game explicitly has VSync off (0) -> safe to skip.
-    assert!(should_skip_real_swap(
-        (true, true, true),
-        (false, Some(0)),
-        (dims, dims),
-        0
-    ));
+    assert!(should_skip_real_swap(SkipRealSwapParams {
+        pacing_wanted: false,
+        game_swap_interval: Some(0),
+        ..base
+    }));
     // First frame (no prior real swap) or resize -> force real swap so ICD reallocates.
-    assert!(!should_skip_real_swap(
-        (true, true, true),
-        (true, None),
-        (dims, None),
-        0
-    ));
-    assert!(!should_skip_real_swap(
-        (true, true, true),
-        (true, None),
-        (Some((1920, 1080)), dims),
-        0
-    ));
-    assert!(!should_skip_real_swap(
-        (true, true, true),
-        (true, None),
-        (Some((0, 720)), Some((0, 720))),
-        0
-    ));
-    assert!(!should_skip_real_swap(
-        (true, true, true),
-        (true, None),
-        (None, dims),
-        0
-    ));
+    assert!(!should_skip_real_swap(SkipRealSwapParams {
+        last_real_swap_size: None,
+        ..base
+    }));
+    assert!(!should_skip_real_swap(SkipRealSwapParams {
+        size: Some((1920, 1080)),
+        ..base
+    }));
+    assert!(!should_skip_real_swap(SkipRealSwapParams {
+        size: Some((0, 720)),
+        last_real_swap_size: Some((0, 720)),
+        ..base
+    }));
+    assert!(!should_skip_real_swap(SkipRealSwapParams {
+        size: None,
+        ..base
+    }));
     // Periodic keepalive: allow skipping frames 1..59, force real swap on 60th.
-    assert!(should_skip_real_swap(
-        (true, true, true),
-        (true, None),
-        (dims, dims),
-        KEEPALIVE_SWAP_INTERVAL - 2
-    ));
-    assert!(!should_skip_real_swap(
-        (true, true, true),
-        (true, None),
-        (dims, dims),
-        KEEPALIVE_SWAP_INTERVAL - 1
-    ));
+    assert!(should_skip_real_swap(SkipRealSwapParams {
+        skipped_since_real: KEEPALIVE_SWAP_INTERVAL - 2,
+        ..base
+    }));
+    assert!(!should_skip_real_swap(SkipRealSwapParams {
+        skipped_since_real: KEEPALIVE_SWAP_INTERVAL - 1,
+        ..base
+    }));
 }
 
 #[test]

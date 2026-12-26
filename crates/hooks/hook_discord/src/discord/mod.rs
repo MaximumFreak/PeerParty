@@ -74,6 +74,7 @@ pub fn attach(_base: usize, name: &str, exports: &[Export]) -> Vec<usize> {
         }
     }
     if !patched.is_empty() {
+        crate::events::register(crate::events::Consumer::Core);
         net::subscribe(Front::Discord);
         log!(
             "discord on for {name}: LAN players are friends, lobbies/invites/P2P go over the LAN ({} export hooked)",
@@ -243,8 +244,8 @@ pub(crate) fn pump_core(core: &CoreObject) {
         }
     }
 
-    // 2. Drain LAN events for Front::Discord.
-    let events = net::take(Front::Discord);
+    // 2. Drain LAN events for Front::Discord via shared fan-out so Social SDK doesn't miss them.
+    let events = crate::events::take(crate::events::Consumer::Core);
     if !events.is_empty() {
         let mut st = lock_sdk(&core.state, "discord.pump");
         for ev in events {

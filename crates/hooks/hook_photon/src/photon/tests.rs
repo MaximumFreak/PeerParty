@@ -797,3 +797,36 @@ fn http_init_v16_and_malformed_requests() {
     assert!(parse_hello(b"POST /?init HTTP/1.1\r\nHost: x").is_err());
     assert!(parse_hello(b"").is_err());
 }
+
+#[test]
+fn wait_for_peer_host_polls_without_holding_state_lock() {
+    use peerparty_core::PeerId;
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::time::Duration;
+
+    let mut calls = 0u32;
+    let expected = super::ChosenHost {
+        id: PeerId::random(),
+        ip: IpAddr::V4(Ipv4Addr::new(10, 240, 0, 2)),
+        name: "peer".into(),
+        public: false,
+    };
+    let found = super::wait_for_peer_host(Duration::from_millis(400), || {
+        calls += 1;
+        // Verify the global STATE lock is not held while polling/sleeping.
+        let _guard = super::STATE
+            .try_lock()
+            .expect("STATE lock must not be held during discovery wait");
+        (calls >= 2).then(|| expected.clone())
+    });
+    assert_eq!(found, Some(expected));
+    assert_eq!(calls, 2);
+
+    let none = super::wait_for_peer_host(Duration::from_millis(120), || {
+        let _guard = super::STATE
+            .try_lock()
+            .expect("STATE lock must not be held during timeout wait");
+        None
+    });
+    assert_eq!(none, None);
+}

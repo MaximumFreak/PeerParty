@@ -437,6 +437,46 @@ fn http_guards_store_and_entitlements_and_answers_sake() {
         (200, r#"{"items":[]}"#.into())
     );
 
+    // Percent-encoding, double-encoding, dot-segment, backslash, and slash-collapse bypasses.
+    for store_bypass in [
+        "/%73tore/buy",
+        "/%2573tore/buy",
+        "/motd/../store/buy",
+        "/motd/%2e%2e/store/buy",
+        "/motd/%252e%252e/store/buy",
+        r"\store\buy",
+        r"/motd\..\cdkey\verify",
+        "//store///buy",
+        "/./store/buy",
+        "/store;v=1/buy",
+        "/store/../motd",
+        "/store%00/buy",
+    ] {
+        assert_eq!(
+            handle(&mk(store_bypass, b"")).0,
+            403,
+            "expected 403 for store bypass: {store_bypass}"
+        );
+    }
+
+    for ent_bypass in [
+        "/%65ntitlements",
+        "/%2565ntitlements",
+        "/motd/../entitlements",
+        "/motd/%2e%2e/%65ntitlements",
+        r"\entitlements",
+        "//entitlements///list",
+        "/./entitlements",
+        "/entitlements;v=1",
+        "/%64lc/list",
+    ] {
+        assert_eq!(
+            handle(&mk(ent_bypass, b"")),
+            (200, r#"{"items":[]}"#.into()),
+            "expected empty entitlement list for bypass: {ent_bypass}"
+        );
+    }
+
     let (code, body) = handle(&mk(
         "/SakeStorageServer/StorageServer.asmx",
         b"<GetMyRecords/>",

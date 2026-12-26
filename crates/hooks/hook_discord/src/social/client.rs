@@ -182,8 +182,8 @@ ffi_fn! {
 }
 
 pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
-    // 1. Drain LAN events for Front::Discord.
-    let events = net::take(net::Front::Discord);
+    // 1. Drain LAN events for Front::Discord via shared fan-out so Game SDK doesn't miss them.
+    let events = crate::events::take(crate::events::Consumer::Social);
     if !events.is_empty() {
         let mut st = lock_social(state, "discord.social.pump");
         for ev in events {

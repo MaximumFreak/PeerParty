@@ -313,8 +313,14 @@ class VerifyPlanTests(unittest.TestCase):
             self.assertEqual(data["platform"], "linux")
             self.assertTrue(data["run_all"])
             self.assertEqual(data["base"], "origin/main")
+            self.assertIs(data["no_cargo"], False)
+            self.assertIs(data["no_x86"], False)
+            self.assertIs(data["skip_deny"], False)
+            self.assertIs(data["skip_machete"], False)
+            self.assertIs(data["skip_tests"], False)
             self.assertIs(data["strict"], False)
             self.assertIs(data["fix"], False)
+            self.assertIs(data["keep_going"], False)
             names = [s["name"] for s in data["steps"]]
             self.assertEqual(
                 names,
@@ -459,8 +465,14 @@ class VerifyPlanTests(unittest.TestCase):
         mock_machete.assert_not_called()
         data = json.loads(buf.getvalue())
         self.assertEqual(data["base"], "origin/main")
+        self.assertIs(data["no_cargo"], True)
+        self.assertIs(data["no_x86"], False)
+        self.assertIs(data["skip_deny"], False)
+        self.assertIs(data["skip_machete"], False)
+        self.assertIs(data["skip_tests"], False)
         self.assertIs(data["strict"], False)
         self.assertIs(data["fix"], True)
+        self.assertIs(data["keep_going"], False)
         self.assertEqual(
             [s["name"] for s in data["steps"]],
             ["fix-map", "hygiene", "tools-tests"],
@@ -722,9 +734,48 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertIn("--strict has no effect with --no-cargo", err_buf.getvalue())
         data = json.loads(out_buf.getvalue())
         self.assertEqual(data["base"], "origin/main")
+        self.assertIs(data["no_cargo"], True)
+        self.assertIs(data["no_x86"], False)
+        self.assertIs(data["skip_deny"], False)
+        self.assertIs(data["skip_machete"], False)
+        self.assertIs(data["skip_tests"], False)
         self.assertIs(data["strict"], True)
         self.assertIs(data["fix"], False)
+        self.assertIs(data["keep_going"], False)
         self.assertEqual([s["name"] for s in data["steps"]], ["hygiene", "tools-tests"])
+
+    def test_main_dry_run_json_emits_all_boolean_flags(self) -> None:
+        buf = io.StringIO()
+        with (
+            mock.patch.object(verify, "detect_nextest", return_value=False),
+            mock.patch.object(verify, "detect_cargo_deny", return_value=False),
+            mock.patch.object(verify, "detect_cargo_machete", return_value=False),
+            contextlib.redirect_stdout(buf),
+        ):
+            rc = verify.main(
+                [
+                    "--platform",
+                    "linux",
+                    "--no-x86",
+                    "--skip-deny",
+                    "--skip-machete",
+                    "--skip-tests",
+                    "--keep-going",
+                    "--dry-run",
+                    "--json",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        data = json.loads(buf.getvalue())
+        self.assertEqual(data["base"], "origin/main")
+        self.assertIs(data["no_cargo"], False)
+        self.assertIs(data["no_x86"], True)
+        self.assertIs(data["skip_deny"], True)
+        self.assertIs(data["skip_machete"], True)
+        self.assertIs(data["skip_tests"], True)
+        self.assertIs(data["strict"], False)
+        self.assertIs(data["fix"], False)
+        self.assertIs(data["keep_going"], True)
 
     def test_build_plan_json_passes_message_format_json_to_cargo_steps(self) -> None:
         _, steps, _ = verify.build_plan(

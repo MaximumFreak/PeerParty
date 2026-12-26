@@ -4,9 +4,7 @@
 //! Controller buttons in the style of the pad in use (A / Cross / B on Nintendo's
 //! layout...), for the window's and the overlay's button hints.
 
-use eframe::egui::{
-    Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, Vec2, vec2,
-};
+use egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, Vec2, vec2};
 
 mod vector;
 
@@ -283,7 +281,7 @@ fn glyph_pill_box(p: &Painter, c: Pos2, w: f32, fill: Color32, a: f32) {
         rect,
         CornerRadius::same(5),
         Stroke::new(1.0, mul(Color32::from_white_alpha(38))),
-        eframe::egui::StrokeKind::Inside,
+        egui::StrokeKind::Inside,
     );
 }
 
@@ -330,9 +328,9 @@ fn glyph_shoulder_or_system(p: &Painter, c: Pos2, g: Glyph, style: Style, a: f32
                 let st = Stroke::new(1.25, mul(theme::TEXT));
                 let back = Rect::from_center_size(c + vec2(-1.8, -1.3), vec2(6.5, 5.2));
                 let front = Rect::from_center_size(c + vec2(1.8, 1.5), vec2(6.5, 5.2));
-                p.rect_stroke(back, 1.0, st, eframe::egui::StrokeKind::Middle);
+                p.rect_stroke(back, 1.0, st, egui::StrokeKind::Middle);
                 p.rect_filled(front, 1.0, mul(fill));
-                p.rect_stroke(front, 1.0, st, eframe::egui::StrokeKind::Middle);
+                p.rect_stroke(front, 1.0, st, egui::StrokeKind::Middle);
             }
             Style::PlayStation => {
                 // DualSense Create pill: 3-ray sunburst icon on dark-slate capsule.
@@ -451,7 +449,7 @@ fn glyph_face(p: &Painter, c: Pos2, g: Glyph, style: Style, a: f32) {
                         Rect::from_center_size(c, Vec2::splat(s * 2.0)),
                         0.0,
                         Stroke::new(1.6, mul(Color32::from_rgb(220, 130, 200))),
-                        eframe::egui::StrokeKind::Middle,
+                        egui::StrokeKind::Middle,
                     );
                 }
                 _ => {
@@ -462,7 +460,7 @@ fn glyph_face(p: &Painter, c: Pos2, g: Glyph, style: Style, a: f32) {
                         c + vec2(-s, s * 0.8),
                         c + vec2(0.0, -s),
                     ];
-                    p.add(eframe::egui::Shape::line(pts, Stroke::new(1.6, col)));
+                    p.add(egui::Shape::line(pts, Stroke::new(1.6, col)));
                 }
             }
         }
@@ -491,7 +489,7 @@ pub fn hints(p: &Painter, at: Pos2, items: &[(Glyph, &str)], style: Style, color
 #[cfg(test)]
 mod tests {
     use super::*;
-    use eframe::egui::{self, epaint::Shape};
+    use egui::{self, epaint::Shape};
 
     fn assert_shape_alpha_zero(shape: &Shape, ctx: &str) {
         match shape {
