@@ -189,6 +189,27 @@ const NEVER: [&str; 15] = [
     "dbwinmutex",
 ];
 
+fn bare_bytes(name: &str) -> &[u8] {
+    name.rsplit_once('\\')
+        .map_or(name, |(_, tail)| tail)
+        .as_bytes()
+}
+
+fn starts_with_ascii_ci(haystack: &[u8], prefix: &[u8]) -> bool {
+    haystack
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+fn contains_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
 /// Whether a named object `name` looks like a single-instance check of the game `stem`
 /// (its program's name, lower case).
 fn single_instance(name: &str, stem: &str) -> bool {
@@ -198,11 +219,10 @@ fn single_instance(name: &str, stem: &str) -> bool {
     if shared_on_purpose(name) {
         return false;
     }
-    let lower = name.to_ascii_lowercase();
-    let bare = lower.rsplit('\\').next().unwrap_or(&lower);
-    bare.contains("instance")
-        || bare.contains("singleton")
-        || (stem.len() >= 4 && bare.contains(stem))
+    let bare = bare_bytes(name);
+    contains_ascii_ci(bare, b"instance")
+        || contains_ascii_ci(bare, b"singleton")
+        || (stem.len() >= 4 && contains_ascii_ci(bare, stem.as_bytes()))
 }
 
 /// Whether `name` is an SDK's, Windows', anti-cheat's or PeerParty's object (`NEVER`
@@ -211,9 +231,10 @@ fn shared_on_purpose(name: &str) -> bool {
     if crate::watch::sdk::is_anticheat_sync(name) {
         return true;
     }
-    let lower = name.to_ascii_lowercase();
-    let bare = lower.rsplit('\\').next().unwrap_or(&lower);
-    NEVER.iter().any(|n| bare.starts_with(n))
+    let bare = bare_bytes(name);
+    NEVER
+        .iter()
+        .any(|n| starts_with_ascii_ci(bare, n.as_bytes()))
 }
 
 /// Whether `name` already embeds `pid` as a standalone decimal token (e.g.
