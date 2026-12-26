@@ -88,12 +88,12 @@ jobs:
           fi
           echo "Changed files:"
           echo "$CHANGED"
-          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/hooks/hook_rt/|Cargo\.(toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml$)' <<< "$CHANGED"; then
+          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/hooks/hook_rt/|(Cargo\.(toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml)$)' <<< "$CHANGED"; then
             echo "sanitizers=true" >> "$GITHUB_OUTPUT"
           else
             echo "sanitizers=false" >> "$GITHUB_OUTPUT"
           fi
-          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/app/(layout|scan|steamos|ui_kit)/|crates/hooks/|tools/workspace_graph/|Cargo\.(toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml$)' <<< "$CHANGED"; then
+          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/app/(layout|scan|steamos|ui_kit)/|crates/hooks/|tools/workspace_graph/|(Cargo\.(toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml)$)' <<< "$CHANGED"; then
             echo "coverage=true" >> "$GITHUB_OUTPUT"
           else
             echo "coverage=false" >> "$GITHUB_OUTPUT"

@@ -6,6 +6,7 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
       - 'vendor/**'
       - 'fuzz/**'
       - 'crates/core/protocol/**'
@@ -41,6 +42,7 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
       - 'vendor/**'
       - 'fuzz/**'
       - 'crates/core/protocol/**'
@@ -118,7 +120,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install nightly toolchain with clippy
-        run: rustup toolchain install nightly-2026-12-01 --component clippy --profile minimal
+        run: |
+          attempt=1
+          until rustup toolchain install nightly-2026-12-01 --component clippy --profile minimal; do
+            if [ "$attempt" -ge 3 ]; then
+              echo "rustup toolchain install failed after $attempt attempts" >&2
+              exit 1
+            fi
+            delay=$((attempt * 10))
+            echo "rustup toolchain install failed (attempt $attempt/3); retrying in ${delay}s..." >&2
+            sleep "$delay"
+            attempt=$((attempt + 1))
+          done
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz -> target
@@ -163,7 +176,18 @@ jobs:
           key: rustup-nightly-2026-12-01-${{ runner.os }}
       - name: Install nightly toolchain
         if: steps.nightly_cache.outputs.cache-hit != 'true'
-        run: rustup toolchain install nightly-2026-12-01 --profile minimal
+        run: |
+          attempt=1
+          until rustup toolchain install nightly-2026-12-01 --profile minimal; do
+            if [ "$attempt" -ge 3 ]; then
+              echo "rustup toolchain install failed after $attempt attempts" >&2
+              exit 1
+            fi
+            delay=$((attempt * 10))
+            echo "rustup toolchain install failed (attempt $attempt/3); retrying in ${delay}s..." >&2
+            sleep "$delay"
+            attempt=$((attempt + 1))
+          done
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: fuzz -> target
