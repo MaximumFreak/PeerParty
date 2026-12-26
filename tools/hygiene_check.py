@@ -259,7 +259,7 @@ def check_repo(
             record(
                 "bare-ffi",
                 "Bare extern FFI entry points in workspace crate src/ (wrap in ffi_fn!)",
-                check_bare_ffi(root, all_src_dirs, []),
+                check_bare_ffi(root, all_src_dirs),
                 "Wrap extern fn in ffi_fn! { ... } (hook_rt::sys::ffi / vk_layer::ffi)",
             )
 

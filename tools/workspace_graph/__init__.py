@@ -31,6 +31,7 @@ from .ci_plan import (
 from .cli import main
 from .graph import (
     APP_MEMBERS,
+    DOC_CRATES_LINUX,
     HOOK_ROOT_FILES,
     LINUX_HOOK_TEST_MEMBERS,
     LINUX_ONLY_MEMBERS,
@@ -47,6 +48,7 @@ __all__ = [
     "APP_MEMBERS",
     "ARCHITECTURE_MAP_REL",
     "CROSS_CRATE_WATCH_DIRS",
+    "DOC_CRATES_LINUX",
     "FULL_TRIGGER_DIRS",
     "FULL_TRIGGER_FILES",
     "FULL_TRIGGER_RE",
