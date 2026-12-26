@@ -125,14 +125,13 @@ fn broadcast_raw_with_no_sockets_is_a_noop() {
 
 #[test]
 fn broadcast_raw_shares_arc_across_max_sockets_and_skips_dropped() {
-    let mut sockets = HashMap::with_capacity(MAX_SOCKETS);
+    let mut txs = Vec::with_capacity(MAX_SOCKETS);
     let mut active_rxs = Vec::with_capacity(MAX_SOCKETS);
-    for i in 0..MAX_SOCKETS {
+    for _ in 0..MAX_SOCKETS {
         let (tx, rx) = mpsc::channel();
-        sockets.insert(i as u64, tx);
+        txs.push(tx);
         active_rxs.push(rx);
     }
-    let txs: Vec<Sender<Out>> = sockets.values().cloned().collect();
 
     let payload = format!("type: testNotif\npayload: {}\n", "a".repeat(4096));
     broadcast_to_sockets(&txs, payload.clone());

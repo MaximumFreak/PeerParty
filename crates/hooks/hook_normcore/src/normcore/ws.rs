@@ -341,14 +341,13 @@ mod tests {
 
     #[test]
     fn broadcast_delivers_large_bursts_to_max_sockets_via_shared_arc() {
-        let mut sockets = BTreeMap::new();
+        let mut senders = Vec::with_capacity(MAX_SOCKETS);
         let mut rxs = Vec::with_capacity(MAX_SOCKETS);
-        for i in 0..MAX_SOCKETS {
+        for _ in 0..MAX_SOCKETS {
             let (tx, rx) = mpsc::channel();
-            sockets.insert(i as u64, tx);
+            senders.push(tx);
             rxs.push(rx);
         }
-        let senders: Vec<Sender<Arc<str>>> = sockets.values().cloned().collect();
 
         let room_msg = Json::obj(vec![
             ("event", Json::str("RoomUpdated")),
@@ -381,18 +380,17 @@ mod tests {
     #[test]
     fn broadcast_handles_dropped_clients_without_affecting_active_sockets() {
         let total = 8usize;
-        let mut sockets = BTreeMap::new();
+        let mut senders = Vec::with_capacity(total);
         let mut active_rxs = Vec::with_capacity(total / 2);
         for idx in 0..total {
             let (tx, rx) = mpsc::channel();
-            sockets.insert(idx as u64, tx);
+            senders.push(tx);
             if idx % 2 == 0 {
                 active_rxs.push(rx);
             } else {
                 drop(rx);
             }
         }
-        let senders: Vec<Sender<Arc<str>>> = sockets.values().cloned().collect();
 
         let payloads = ["c".repeat(4096), "d".repeat(65_536)];
         for payload in &payloads {
