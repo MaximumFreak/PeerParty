@@ -284,6 +284,16 @@ pub(crate) fn close_fds(fds: &[RawFd]) {
     }
 }
 
+fn poll_retry_eintr(mut poll_once: impl FnMut() -> (libc::c_int, libc::c_int)) -> bool {
+    loop {
+        let (rc, errno) = poll_once();
+        if rc == -1 && errno == libc::EINTR {
+            continue;
+        }
+        return rc != 0;
+    }
+}
+
 /// Checks whether a Linux `sync_file` fd has signaled without blocking.
 /// Returns `true` if signaled (or invalid/error so we don't stall permanently).
 pub(crate) fn poll_sync_fd_signaled(fd: RawFd) -> bool {
@@ -292,9 +302,16 @@ pub(crate) fn poll_sync_fd_signaled(fd: RawFd) -> bool {
         events: libc::POLLIN,
         revents: 0,
     };
-    // SAFETY: `pfd` points to a valid initialized `pollfd` for the duration of the call.
-    let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
-    rc != 0
+    poll_retry_eintr(|| {
+        // SAFETY: `pfd` points to a valid initialized `pollfd` for the duration of the call.
+        let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+        let errno = if rc == -1 {
+            std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+        } else {
+            0
+        };
+        (rc, errno)
+    })
 }
 
 unsafe fn create_capture_cmd_pool(

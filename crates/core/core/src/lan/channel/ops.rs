@@ -393,7 +393,7 @@ impl Lan {
         let mut s = self.inner.state.lock();
         let p = s.inbox.take(channel, want)?;
         if let Some(c) = s.chans.get_mut(by(&(p.peer, p.socket.as_ref()))) {
-            c.traffic.note_read();
+            c.traffic.note_read_at(1, Instant::now());
         }
         Some(p)
     }

@@ -113,7 +113,7 @@ impl State {
         let Some(chan) = self.chans.get_mut(key) else {
             return;
         };
-        chan.traffic.note_got(data.len());
+        chan.traffic.note_got_at(data.len(), Instant::now());
         let socket = Arc::clone(&chan.socket);
         self.inbox.push(Packet {
             peer: key.0,
@@ -132,7 +132,7 @@ impl State {
         let delayed = chan.take_delayed();
         let socket = Arc::clone(&chan.socket);
         for (channel, reliable, data) in delayed {
-            chan.traffic.note_got(data.len());
+            chan.traffic.note_got_at(data.len(), Instant::now());
             self.inbox.push(Packet {
                 peer: key.0,
                 socket: Arc::clone(&socket),
@@ -285,7 +285,7 @@ impl State {
                 ..
             } => match self.chans.get_mut(by(&(from, socket.as_str()))) {
                 Some(c) if c.state == ChanState::Open => {
-                    c.traffic.note_got(data.len());
+                    c.traffic.note_got_at(data.len(), Instant::now());
                     let p = Packet {
                         peer: from,
                         socket: Arc::clone(&c.socket),

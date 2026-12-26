@@ -86,9 +86,8 @@ pub(crate) const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_HANDSHAKES: usize = 128;
 /// How often we try the LAN path to a peer we already reach through an internet tunnel
 /// (its beacon or board entry says it's here too): a LAN that blocks the connection
-/// then costs one failed dial per peer this often, not one a second.
-/// How often a peer we already reach through a tunnel is dialed on the LAN. Tests start
-/// an engine with a shorter one (`TestTiming`).
+/// then costs one failed dial per peer this often, not one a second. Tests start an
+/// engine with a shorter one (`TestTiming`).
 pub(crate) const LAN_UPGRADE_EVERY: Duration = Duration::from_secs(15);
 
 /// When we last tried the LAN path to peers we reach through a tunnel (see

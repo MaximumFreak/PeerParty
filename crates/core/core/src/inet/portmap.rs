@@ -603,27 +603,11 @@ pub fn ssdp_search(
     out
 }
 
+mod chunked;
+use chunked::{chunked_complete, dechunk};
+
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
     h.windows(n.len()).position(|w| w == n)
-}
-
-fn dechunk(mut b: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    while let Some(i) = find(b, b"\r\n") {
-        let line = String::from_utf8_lossy(&b[..i]);
-        let Ok(size) = usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16)
-        else {
-            break;
-        };
-        b = &b[i + 2..];
-        if size == 0 || size > b.len() {
-            out.extend_from_slice(&b[..size.min(b.len())]);
-            break;
-        }
-        out.extend_from_slice(&b[..size]);
-        b = b.get(size + 2..).unwrap_or(&[]);
-    }
-    out
 }
 
 /// Status code and body of a raw HTTP response.
@@ -655,9 +639,15 @@ fn complete(raw: &[u8]) -> bool {
         return false;
     };
     let head = String::from_utf8_lossy(&raw[..end]);
+    let body = &raw[end + 4..];
+    if header(&head, "transfer-encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
+    {
+        return chunked_complete(body);
+    }
     if let Some(n) = header(&head, "content-length").and_then(|v| v.parse::<usize>().ok()) {
         // The router's number: one near usize::MAX must mean "not yet", not wrap to done.
-        return raw.len().saturating_sub(end + 4) >= n;
+        return body.len() >= n;
     }
     raw.ends_with(b"\r\n0\r\n\r\n")
 }

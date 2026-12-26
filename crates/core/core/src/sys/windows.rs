@@ -308,7 +308,6 @@ pub fn keepalive(stream: &TcpStream, idle: Duration, every: Duration) -> io::Res
     }
 }
 
-/// A UDP socket on `ip:port` that every copy on this machine can share (SO_REUSEADDR),
 /// Asks for receive and send buffers of `bytes` on `sock` (best effort: the system may
 /// give less). Windows' default is 64 KB, which a burst from several peers overruns.
 pub fn udp_buffers(sock: &UdpSocket, bytes: i32) {

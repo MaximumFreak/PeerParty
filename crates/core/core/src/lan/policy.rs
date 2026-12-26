@@ -439,9 +439,7 @@ impl Inner {
     }
 }
 
-/// Whether a new connection from a peer replaces our old one to it outright (see
-/// RECONNECT_AFTER). Only from the same address: someone else claiming the id gets no
-/// further than the tie-break.
+/// Human-readable label for a peer's connection trust tier.
 pub(super) fn describe(t: Trust) -> &'static str {
     match t {
         Trust::Lan => "the LAN",
