@@ -253,6 +253,30 @@ pub fn needs_gamescope_handoff(
     in_gamescope && can_handoff && split_players >= 2 && uses_multi_monitor && connected_drm >= 2
 }
 
+/// Returns true when Companion Screen satisfies the requested 2-display layout inside
+/// SteamOS Gaming Mode (Gamescope + virtual Companion display) so PeerParty should stay
+/// in Gaming Mode instead of triggering a Plasma Desktop Mode handoff.
+pub fn companion_suppresses_handoff(
+    split_companion: bool,
+    layout: &str,
+    custom_layout: &str,
+    split_monitor: u8,
+    players: u8,
+) -> bool {
+    if !split_companion || split_monitor >= 2 {
+        return false;
+    }
+    if layout.eq_ignore_ascii_case("custom")
+        && let Some(slots) = peerparty_protocol::session::LayoutPreset::parse_slots(custom_layout)
+    {
+        return !slots
+            .iter()
+            .take(usize::from(players.max(2)))
+            .any(|s| s.monitor >= 2);
+    }
+    true
+}
+
 /// Returns true if the configured split-screen layout or anchor monitor targets 2+ displays.
 pub fn layout_targets_multiple_monitors(
     layout: &str,

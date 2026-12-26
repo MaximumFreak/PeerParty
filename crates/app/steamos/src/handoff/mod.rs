@@ -62,10 +62,10 @@ pub use ticket::{
     APPLIANCE_DROPIN_NAME, APPLIANCE_SENTINEL_FILENAME, APPLIANCE_SERVICE_NAME,
     APPLIANCE_SUPPRESSED_UNITS, APPLIANCE_TARGET_WANTS, CURTAIN_DISMISS_FILENAME, ConnectorTarget,
     HANDOFF_EXEC_FILENAME, HandoffExec, HandoffTicket, STEAM_AUTOSTART_UNIT,
-    STEAM_SESSION_PID_FILENAME, autostart_path, consume_handoff_files, extra_suppressed_units,
-    game_requires_steam_client, layout_targets_multiple_monitors, needs_gamescope_handoff,
-    parse_running_sentinel_pid, signal_curtain_dismiss, ticket_path, write_handoff_exec,
-    write_handoff_files,
+    STEAM_SESSION_PID_FILENAME, autostart_path, companion_suppresses_handoff,
+    consume_handoff_files, extra_suppressed_units, game_requires_steam_client,
+    layout_targets_multiple_monitors, needs_gamescope_handoff, parse_running_sentinel_pid,
+    signal_curtain_dismiss, ticket_path, write_handoff_exec, write_handoff_files,
 };
 #[cfg(test)]
 pub use ticket::{

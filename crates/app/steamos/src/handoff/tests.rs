@@ -142,6 +142,33 @@ fn kscreen_doctor_args_and_handoff_predicates() {
     assert!(!needs_gamescope_handoff(true, true, 2, false, 2));
     assert!(!needs_gamescope_handoff(true, true, 2, true, 1));
 
+    // Companion Screen stays inside Gaming Mode (no Plasma handoff) even on a docked
+    // Steam Deck unless the user explicitly anchors to physical monitor 2+ or uses a
+    // 3-display custom layout targeting monitor index >= 2.
+    assert!(!companion_suppresses_handoff(false, "monitors", "", 0, 2));
+    assert!(companion_suppresses_handoff(true, "monitors", "", 0, 2));
+    assert!(companion_suppresses_handoff(true, "horizontal", "", 0, 2));
+    assert!(companion_suppresses_handoff(
+        true,
+        "custom",
+        &custom_multi,
+        0,
+        2
+    ));
+    assert!(!companion_suppresses_handoff(true, "monitors", "", 2, 2));
+    let custom_three_mon = peerparty_protocol::session::LayoutPreset::format_slots(
+        &peerparty_rt::launch_types::SplitScreen::layout_named("monitors")
+            .unwrap()
+            .to_slots_for(3, 3),
+    );
+    assert!(!companion_suppresses_handoff(
+        true,
+        "custom",
+        &custom_three_mon,
+        0,
+        3
+    ));
+
     // Session switcher prefers steamosctl (Wayland Desktop Mode on SteamOS 3.8+/3.9+)
     // and falls back to steamos-session-select.
     assert_eq!(

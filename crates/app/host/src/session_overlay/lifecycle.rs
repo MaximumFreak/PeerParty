@@ -309,7 +309,10 @@ impl OverlayController {
                 continue;
             }
             let mon = compositor.pane_monitor(k);
-            if shell_mon == Some(mon) || studio_mon == Some(mon) {
+            if shell_mon == Some(mon)
+                || studio_mon == Some(mon)
+                || compositor.is_companion_monitor(mon)
+            {
                 hide.push(k);
             } else {
                 by_mon.entry(mon).or_default().push(k);
@@ -422,30 +425,39 @@ pub(in super::super) fn check_open(host: &mut SessionHost) {
 
     let opens = host.collect_open_triggers();
     for (i, why, home, from_global_kbm) in opens {
-        if let Some((target_mon, panes_on_mon)) =
+        if let Some((target_mon, panes_on_mon, on_companion)) =
             host.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
                 let m = c.pane_monitor(i);
                 let count = (0..host.instances.len())
                     .filter(|&k| !host.instances[k].is_gone() && c.pane_monitor(k) == m)
                     .count();
-                (m, count)
+                (m, count, c.is_companion_monitor(m))
             })
         {
-            // Ignore triggers for panes on the monitor already hosting `ShellUi`.
-            if host.shell_active() && host.shell.monitor == Some(target_mon) {
+            let effective_mon = if on_companion { 0 } else { target_mon };
+            // Ignore triggers for panes on the monitor already hosting `ShellUi` (or on
+            // the headless Companion Screen when Monitor 0 already hosts `ShellUi`).
+            if host.shell_active() && host.shell.monitor == Some(effective_mon) {
                 continue;
             }
-            // Single-pane Monitor 0, global KBM hotkeys on Monitor 0, and SteamOS /
-            // couch sessions on any monitor open the Full Unified Shell (`ShellUi`) on
-            // `target_mon`; desktop secondary monitors and desktop multi-pane monitors
-            // open the Per-Pane Compact Overlay so sibling monitors and panes stay unblocked.
-            if let Some(shell_mon) = full_shell_monitor_on_trigger(
-                host.shell.ui.is_visible(),
-                target_mon,
-                panes_on_mon,
-                from_global_kbm,
-                is_couch_session(),
-            ) {
+            // Single-pane Monitor 0, global KBM hotkeys on Monitor 0, SteamOS / couch
+            // sessions on any monitor, and panes on the virtual Companion Screen (which
+            // has no native OS window for a compact overlay) open the Full Unified Shell
+            // (`ShellUi`) on a physical display; desktop secondary monitors and desktop
+            // multi-pane monitors open the Per-Pane Compact Overlay so sibling monitors
+            // and panes stay unblocked.
+            let shell_mon = if on_companion {
+                (!host.shell.ui.is_visible()).then_some(0)
+            } else {
+                full_shell_monitor_on_trigger(
+                    host.shell.ui.is_visible(),
+                    target_mon,
+                    panes_on_mon,
+                    from_global_kbm,
+                    is_couch_session(),
+                )
+            };
+            if let Some(shell_mon) = shell_mon {
                 host.open_shell_on(
                     shell_mon,
                     Some(i),
@@ -455,6 +467,11 @@ pub(in super::super) fn check_open(host: &mut SessionHost) {
                     home,
                 );
                 break;
+            }
+            // Never open an invisible off-screen compact overlay on the virtual Companion
+            // Screen even if `ShellUi` is already open on another physical display.
+            if on_companion {
+                continue;
             }
             if host.overlay.panes[i].visible {
                 if !home {

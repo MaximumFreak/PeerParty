@@ -81,7 +81,7 @@ impl DesktopState {
             |ui| {
                 if widgets::switch(ui, &mut companion_on).changed() {
                     o.split_companion = companion_on;
-                    if companion_on && o.split_layout.is_empty() {
+                    if companion_on && o.split_layout.is_empty() && physical_monitors.len() <= 1 {
                         o.split_layout = "monitors".into();
                     } else if !companion_on
                         && o.split_layout == "monitors"

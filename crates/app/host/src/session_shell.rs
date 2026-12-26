@@ -482,6 +482,28 @@ pub(super) fn open_shell_launching(host: &mut SessionHost) {
     host.shell.ui.sync_modifiers();
 }
 
+/// Resolves `(shell_host_mon, layout_studio_mon)` when opening `ShellUi` targeting `target_mon`.
+/// The virtual Companion Screen has no native OS output window (`outputs[cm] = None`), so
+/// `shell_host_mon` is always redirected to Monitor 0 while `Layout` still previews `target_mon`.
+pub(crate) fn resolve_shell_open_monitors(
+    c: &CompositorWindow,
+    target_mon: usize,
+    tab: shell_ui::ShellTab,
+) -> (usize, usize) {
+    let requested = target_mon.min(c.monitors().len().saturating_sub(1));
+    let shell_mon = if c.is_companion_monitor(requested) {
+        0
+    } else {
+        requested
+    };
+    let studio_mon = if tab == shell_ui::ShellTab::Layout {
+        requested
+    } else {
+        shell_mon
+    };
+    (shell_mon, studio_mon)
+}
+
 /// Opens the Unified Zoom-Out Top-Tab Shell on `target_mon` directly on `tab` (e.g.,
 /// `Players` on `Shift+Tab` / Guide chord, or `Layout` on `Ctrl+Alt+E`).
 /// When `allow_toggle` is `false` (Xbox / Guide button), pressing it while already open
@@ -547,13 +569,16 @@ pub(super) fn open_shell_on(
         }
         return;
     }
-    let Some((target_mon, mon_bounds, slots)) =
+    let Some((shell_mon, studio_mon, mon_bounds, slots)) =
         host.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
-            let mons = c.monitors();
-            let clamped = target_mon.min(mons.len().saturating_sub(1));
+            let (shell_mon, studio_mon) = resolve_shell_open_monitors(c, target_mon, tab);
             (
-                clamped,
-                mons.get(clamped).copied().unwrap_or_else(|| c.bounds()),
+                shell_mon,
+                studio_mon,
+                c.monitors()
+                    .get(shell_mon)
+                    .copied()
+                    .unwrap_or_else(|| c.bounds()),
                 c.slots().to_vec(),
             )
         })
@@ -563,15 +588,18 @@ pub(super) fn open_shell_on(
     if slots.is_empty() {
         return;
     }
-    host.shell.monitor = Some(target_mon);
+    host.shell.monitor = Some(shell_mon);
     if let Some(c) = host.compositor.as_mut() {
-        c.set_shell_host_monitor(Some(target_mon));
+        c.set_shell_host_monitor(Some(shell_mon));
+        if studio_mon != shell_mon {
+            c.set_stage_monitor_on(shell_mon, Some(studio_mon), &host.instances);
+        }
     }
     host.shell.invoker = invoker;
-    let cursor_rel = current_cursor_rel_to(target_mon, mon_bounds);
-    let init_pad = host.shell_pad(target_mon).buttons;
+    let cursor_rel = current_cursor_rel_to(shell_mon, mon_bounds);
+    let init_pad = host.shell_pad(shell_mon).buttons;
     let animations = host.prefs.ui.effects;
-    let dpi_scale = ShellState::dpi_scale(host.compositor.as_ref(), target_mon, mon_bounds);
+    let dpi_scale = ShellState::dpi_scale(host.compositor.as_ref(), shell_mon, mon_bounds);
     let show_pointer = !from_guide && !is_couch_session() && !why.ends_with(" held");
     host.shell.ui.open(
         tab,
@@ -585,18 +613,18 @@ pub(super) fn open_shell_on(
         init_pad,
         show_pointer,
     );
-    host.shell.ui.studio.active_monitor = target_mon;
+    host.shell.ui.studio.active_monitor = studio_mon;
     if let Some(inv) = invoker {
         host.shell.ui.studio.selected = inv.min(host.shell.ui.studio.slots.len().saturating_sub(1));
     }
     host.shell.opened_by_guide_at = from_guide.then(Instant::now);
     host.shell.unfocused = false;
-    // Close any compact overlay on `target_mon` while leaving other monitors' overlays alone.
+    // Close any compact overlay on `shell_mon` while leaving other monitors' overlays alone.
     for i in 0..host.overlay.panes.len() {
         let on_target = host
             .compositor
             .as_ref()
-            .is_none_or(|c| c.pane_monitor(i) == target_mon);
+            .is_none_or(|c| c.pane_monitor(i) == shell_mon);
         if host.overlay.panes[i].visible && on_target {
             host.hide(i);
         }
@@ -604,7 +632,7 @@ pub(super) fn open_shell_on(
     host.update_capture();
     host.shell.ui.sync_modifiers();
     let line = format!(
-        "session: unified shell opened on {} tab via {why} (mon={target_mon} cursor_rel={cursor_rel:?} {}x{} guide={from_guide})",
+        "session: unified shell opened on {} tab via {why} (mon={shell_mon} studio_mon={studio_mon} cursor_rel={cursor_rel:?} {}x{} guide={from_guide})",
         tab.label(),
         mon_bounds.width,
         mon_bounds.height

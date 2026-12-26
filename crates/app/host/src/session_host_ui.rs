@@ -2,6 +2,19 @@ use super::*;
 
 impl SessionHost {
     pub(crate) fn show(&mut self, i: usize, page: Page, invite_mode: bool, why: &str) {
+        // Panes hosted on the headless virtual Companion Screen cannot display a native
+        // compact overlay window; redirect to the Full Unified Shell on Monitor 0 instead
+        // of opening an invisible off-screen overlay that softlocks input.
+        if self
+            .compositor
+            .as_ref()
+            .is_some_and(|c| c.is_companion_monitor(c.pane_monitor(i)))
+        {
+            if !self.shell.ui.is_visible() {
+                self.open_shell_on(0, Some(i), shell_ui::ShellTab::Players, why, false, false);
+            }
+            return;
+        }
         let rect = self.pane_rect(i);
         let canvas = rect.map(|r| self.canvas_size(i, &r));
         let pad = self.pane_pad(i);
