@@ -528,20 +528,31 @@ impl Inbox {
     }
 
     pub(super) fn retain(&mut self, mut f: impl FnMut(&Packet) -> bool) {
-        for q in self.queues.values_mut() {
-            q.retain(|(_, p)| f(p));
+        let Self {
+            queues,
+            len,
+            bytes,
+            per_peer,
+            ..
+        } = self;
+        for q in queues.values_mut() {
+            q.retain(|(_, p)| {
+                let keep = f(p);
+                if !keep {
+                    *len -= 1;
+                    *bytes -= p.data.len();
+                    if let Some(e) = per_peer.get_mut(&p.peer) {
+                        e.0 -= 1;
+                        e.1 -= p.data.len();
+                        if e.0 == 0 {
+                            per_peer.remove(&p.peer);
+                        }
+                    }
+                }
+                keep
+            });
         }
-        self.queues.retain(|_, q| !q.is_empty());
-        self.len = 0;
-        self.bytes = 0;
-        self.per_peer.clear();
-        for (_, p) in self.queues.values().flatten() {
-            self.len += 1;
-            self.bytes += p.data.len();
-            let e = self.per_peer.entry(p.peer).or_default();
-            e.0 += 1;
-            e.1 += p.data.len();
-        }
+        queues.retain(|_, q| !q.is_empty());
     }
 
     /// Every packet, oldest first (tests).
