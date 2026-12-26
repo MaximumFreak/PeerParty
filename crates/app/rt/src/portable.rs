@@ -164,8 +164,21 @@ pub fn in_use(dir: &Path) -> Option<String> {
 }
 
 fn same_file_name(a: &Path, b: &Path) -> bool {
-    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
-    a == b || (name(a).is_some() && name(a) == name(b))
+    if a == b {
+        return true;
+    }
+    let (Some(na), Some(nb)) = (a.file_name(), b.file_name()) else {
+        return false;
+    };
+    let (na, nb) = (na.to_string_lossy(), nb.to_string_lossy());
+    if na.is_empty() || nb.is_empty() {
+        return false;
+    }
+    if na.is_ascii() && nb.is_ascii() {
+        na.eq_ignore_ascii_case(&nb)
+    } else {
+        na.to_lowercase() == nb.to_lowercase()
+    }
 }
 
 /// Why `switch` didn't move anything.
@@ -496,6 +509,30 @@ mod tests {
             Some(mount.clone())
         );
         assert_eq!(resolve_exe(None, Some(mount.clone())), Some(mount));
+    }
+
+    #[test]
+    fn same_file_name_ascii_dirs_empty_and_unicode() {
+        // Exact and mixed-case ASCII matches.
+        assert!(same_file_name(Path::new("App.exe"), Path::new("App.exe")));
+        assert!(same_file_name(Path::new("App.exe"), Path::new("app.EXE")));
+        // Different directories, same file name (case-insensitive).
+        assert!(same_file_name(Path::new("/dir_a/App.exe"), Path::new("/dir_b/app.exe")));
+        // Different names.
+        assert!(!same_file_name(Path::new("/dir_a/alpha.exe"), Path::new("/dir_a/beta.exe")));
+        assert!(!same_file_name(Path::new("app.exe"), Path::new("app.ex")));
+        // Empty, root, and parent paths.
+        assert!(same_file_name(Path::new(""), Path::new("")));
+        assert!(same_file_name(Path::new("/"), Path::new("/")));
+        assert!(!same_file_name(Path::new(""), Path::new("/")));
+        assert!(!same_file_name(Path::new("/"), Path::new("/app.exe")));
+        assert!(!same_file_name(Path::new(""), Path::new("app.exe")));
+        assert!(!same_file_name(Path::new("/dir/.."), Path::new("/dir/app.exe")));
+        // Non-ASCII Unicode case folding.
+        assert!(same_file_name(Path::new("/a/Café.exe"), Path::new("/b/café.exe")));
+        assert!(same_file_name(Path::new("/a/Über.exe"), Path::new("/b/über.exe")));
+        assert!(same_file_name(Path::new("/a/Αβγ.exe"), Path::new("/b/αβγ.exe")));
+        assert!(!same_file_name(Path::new("/a/café.exe"), Path::new("/b/cafe.exe")));
     }
 
     #[cfg(unix)]
