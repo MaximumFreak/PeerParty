@@ -120,14 +120,7 @@ pub fn handle_leaderboards(
                 return (
                     200,
                     Json::obj(vec![
-                        (
-                            "pagination",
-                            Json::obj(vec![
-                                ("total", Json::int(0)),
-                                ("next_cursor", Json::Null),
-                                ("previous_cursor", Json::Null),
-                            ]),
-                        ),
+                        ("pagination", super::super::social::pagination_json(0)),
                         ("items", Json::Arr(Vec::new())),
                     ])
                     .to_string(),
@@ -157,11 +150,11 @@ pub fn handle_leaderboards(
                 Json::obj(vec![
                     (
                         "pagination",
-                        Json::obj(vec![
-                            ("total", Json::u64(total as u64)),
-                            ("next_cursor", next_cursor),
-                            ("previous_cursor", prev_cursor),
-                        ]),
+                        super::super::social::pagination_cursors(
+                            total as i64,
+                            next_cursor,
+                            prev_cursor,
+                        ),
                     ),
                     ("items", Json::Arr(items)),
                 ])
@@ -223,18 +216,11 @@ fn progressions_list_json(st: &StoreState) -> (u16, String) {
         .into_iter()
         .filter_map(|k| st.progressions.get(k).map(progression_json))
         .collect();
-    let total = items.len() as u64;
+    let total = items.len() as i64;
     (
         200,
         Json::obj(vec![
-            (
-                "pagination",
-                Json::obj(vec![
-                    ("total", Json::u64(total)),
-                    ("next_cursor", Json::Null),
-                    ("previous_cursor", Json::Null),
-                ]),
-            ),
+            ("pagination", super::super::social::pagination_json(total)),
             ("items", Json::Arr(items)),
         ])
         .to_string(),
@@ -334,14 +320,7 @@ pub fn handle_metadata(method: &str) -> (u16, String) {
         200,
         Json::obj(vec![
             ("entries", Json::Arr(Vec::new())),
-            (
-                "pagination",
-                Json::obj(vec![
-                    ("total", Json::int(0)),
-                    ("next_cursor", Json::Null),
-                    ("previous_cursor", Json::Null),
-                ]),
-            ),
+            ("pagination", super::super::social::pagination_json(0)),
         ])
         .to_string(),
     )

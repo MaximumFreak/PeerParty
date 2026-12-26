@@ -101,31 +101,10 @@ fn file_blob_path(dir: &Path, player_ulid: &str, id: u64) -> PathBuf {
         .join(format!("file_{id}.bin"))
 }
 
-fn unique_tmp_path(path: &Path) -> PathBuf {
-    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mut name = path.as_os_str().to_os_string();
-    name.push(format!(".{}.{seq}.tmp", std::process::id()));
-    PathBuf::from(name)
-}
-
 fn write_file_blob(dir: &Path, player_ulid: &str, id: u64, bytes: &[u8]) {
     let path = file_blob_path(dir, player_ulid, id);
-    if let Some(parent) = path.parent()
-        && let Err(e) = std::fs::create_dir_all(parent)
-    {
-        peerparty_hook_rt::log!("lootlocker storage: create_dir_all failed: {e}");
-        return;
-    }
-    let tmp = unique_tmp_path(&path);
-    if let Err(e) = std::fs::write(&tmp, bytes) {
-        peerparty_hook_rt::log!("lootlocker storage: write blob tmp failed: {e}");
-        let _ = std::fs::remove_file(&tmp);
-        return;
-    }
-    if let Err(e) = std::fs::rename(&tmp, &path) {
-        peerparty_hook_rt::log!("lootlocker storage: rename blob failed: {e}");
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = crate::util::local_store::write_atomic(&path, bytes) {
+        peerparty_hook_rt::log!("lootlocker storage: write blob failed: {e}");
     }
 }
 

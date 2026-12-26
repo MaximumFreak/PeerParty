@@ -209,13 +209,8 @@ fn persist_snapshot_to(
     if rev <= *last_rev {
         return Ok(false);
     }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let payload = serialize_snapshot(snapshot);
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, payload)?;
-    std::fs::rename(&tmp, path)?;
+    crate::util::local_store::write_atomic(path, payload.as_bytes())?;
     *last_rev = rev;
     Ok(true)
 }

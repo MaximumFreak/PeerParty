@@ -15,21 +15,19 @@
 //! (https/server.rs hands an Upgrade request here).
 
 use peerparty_core::sync::traced::Mutex;
-use std::collections::HashMap;
-use std::io::{self, Read, Write};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
 use crate::https::server::Request;
 use crate::log;
 use crate::util::json::Json;
+use crate::util::ws::{FrameAction, OP_TEXT, frame, handshake_response, serve_frames};
 
 /// Socket read poll interval so outbound Wire push frames are flushed promptly.
 pub const POLL: Duration = Duration::from_millis(50);
-use crate::util::ws::{
-    OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
-};
 
 /// Upper bound on stored per-channel publication offsets so long sessions cannot leak
 /// entries for channels that were never explicitly cleared.
@@ -41,11 +39,57 @@ pub(crate) enum Out {
 
 type ChannelSubs = HashMap<String, Vec<(u64, Sender<Out>)>>;
 
+#[derive(Default)]
+struct OffsetTable {
+    map: HashMap<String, u64>,
+    order: VecDeque<String>,
+}
+
+impl OffsetTable {
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    fn contains(&self, channel: &str) -> bool {
+        self.map.contains_key(channel)
+    }
+
+    fn get(&self, channel: &str) -> u64 {
+        self.map.get(channel).copied().unwrap_or(0)
+    }
+
+    fn remove(&mut self, channel: &str) {
+        if self.map.remove(channel).is_some() {
+            self.order.retain(|c| c != channel);
+        }
+    }
+
+    fn evict_one(&mut self, active: &HashSet<String>) {
+        let pos = self
+            .order
+            .iter()
+            .position(|c| !active.contains(c))
+            .unwrap_or(0);
+        if let Some(evicted) = self.order.remove(pos) {
+            self.map.remove(&evicted);
+        }
+    }
+
+    fn next_offset(&mut self, channel: &str) -> u64 {
+        let entry = self.map.entry(channel.to_string()).or_insert_with(|| {
+            self.order.push_back(channel.to_string());
+            0
+        });
+        *entry += 1;
+        *entry
+    }
+}
+
 pub(crate) struct WireState {
     /// Who listens on each channel: (connection id, its outbox).
     subs: Mutex<ChannelSubs>,
-    /// Each channel's publication offset.
-    offsets: Mutex<HashMap<String, u64>>,
+    /// Each channel's publication offset with bounded oldest/inactive eviction.
+    offsets: Mutex<OffsetTable>,
     next_conn: AtomicU64,
 }
 
@@ -53,7 +97,7 @@ impl WireState {
     pub(crate) fn new() -> Self {
         Self {
             subs: Mutex::new("ugs.wire.subs", Default::default()),
-            offsets: Mutex::new("ugs.wire.offsets", Default::default()),
+            offsets: Mutex::new("ugs.wire.offsets", OffsetTable::default()),
             next_conn: AtomicU64::new(1),
         }
     }
@@ -63,14 +107,25 @@ impl WireState {
     }
 
     pub(crate) fn publish(&self, channel: &str, payload: &str) {
+        // Snapshot active channels before acquiring `offsets` to avoid nested locks
+        // (matching `kick`'s lock ordering: `subs` then `offsets`, never nested).
+        let active: Option<HashSet<String>> = {
+            let o = super::lock_sdk(&self.offsets, "ugs.wire.offsets");
+            if !o.contains(channel) && o.len() >= MAX_OFFSETS {
+                drop(o);
+                let subs = super::lock_sdk(&self.subs, "ugs.wire.subs");
+                Some(subs.keys().cloned().collect())
+            } else {
+                None
+            }
+        };
         let offset = {
             let mut o = super::lock_sdk(&self.offsets, "ugs.wire.offsets");
-            if !o.contains_key(channel) && o.len() >= MAX_OFFSETS {
-                o.clear();
+            if !o.contains(channel) && o.len() >= MAX_OFFSETS {
+                let empty = HashSet::new();
+                o.evict_one(active.as_ref().unwrap_or(&empty));
             }
-            let n = o.entry(channel.to_string()).or_insert(0);
-            *n += 1;
-            *n
+            o.next_offset(channel)
         };
         let msg = Json::obj(vec![(
             "push",
@@ -149,10 +204,7 @@ impl WireState {
     }
 
     pub(crate) fn offset_of(&self, channel: &str) -> u64 {
-        super::lock_sdk(&self.offsets, "ugs.wire.offsets")
-            .get(channel)
-            .copied()
-            .unwrap_or(0)
+        super::lock_sdk(&self.offsets, "ugs.wire.offsets").get(channel)
     }
 }
 
@@ -276,129 +328,45 @@ fn commands(text: &str, conn: u64, tx: &Sender<Out>) -> Vec<String> {
 /// is closed (1009, message too big) rather than buffered without end.
 const MESSAGE_MAX: usize = 1 << 20;
 
-/// Whether what a socket holds has outgrown any message it may send: the frames of the
-/// message so far plus what is waiting to be read as a frame (a header is at most 14).
-fn too_big(message: usize, pending: usize) -> bool {
-    message > MESSAGE_MAX || pending > MESSAGE_MAX + 14
-}
-
-/// Adds a frame's payload to the message it continues, unless that takes the message
-/// past MESSAGE_MAX.
-fn append_frame(message: &mut Vec<u8>, payload: &[u8]) -> bool {
-    if message.len().saturating_add(payload.len()) > MESSAGE_MAX {
-        return false;
-    }
-    message.extend_from_slice(payload);
-    true
-}
-
 /// Runs one WebSocket on an upgraded HTTPS connection until it closes.
-pub fn serve<S: Read + Write>(mut tls: S, req: &Request, mut pending: Vec<u8>) {
-    let Some(key) = req.header("Sec-WebSocket-Key").map(str::to_string) else {
+pub fn serve<S: Read + Write>(mut tls: S, req: &Request, pending: Vec<u8>) {
+    let Some(resp) = handshake_response(req, false) else {
         let _ = tls.write_all(
             b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         );
         return;
     };
-    let head = format!(
-        "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
-        accept_key(&key)
-    );
-    if tls.write_all(head.as_bytes()).is_err() {
+    if tls.write_all(resp.as_bytes()).is_err() {
         return;
     }
     let conn = super::state().wire.next_conn();
     log!("ugs wire: socket {conn} open");
     let (tx, rx): (Sender<Out>, Receiver<Out>) = mpsc::channel();
-    let mut message: Vec<u8> = Vec::new();
-    let mut in_frag = false;
-    let mut chunk = [0u8; 16384];
-    let result: io::Result<()> = (|| loop {
-        loop {
-            match rx.try_recv() {
-                Ok(Out::Text(t)) => tls.write_all(&frame(OP_TEXT, t.as_bytes()))?,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => return Ok(()),
-            }
-        }
-        while let Some((fin, opcode, payload, used)) = parse_frame(&pending) {
-            pending.drain(..used);
-            match opcode {
-                // A continuation (0), text or binary frame.
-                0 | OP_TEXT | OP_BINARY => {
-                    if opcode == 0 && !in_frag {
-                        let _ = tls.write_all(&frame(OP_CLOSE, &1002u16.to_be_bytes()));
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "orphan continuation frame",
-                        ));
-                    }
-                    if !append_frame(&mut message, &payload) {
-                        let _ = tls.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            format!("a message over {MESSAGE_MAX} bytes"),
-                        ));
-                    }
-                    if fin {
-                        in_frag = false;
-                        let text = String::from_utf8_lossy(&message).to_string();
-                        message.clear();
-                        for r in commands(&text, conn, &tx) {
-                            tls.write_all(&frame(OP_TEXT, r.as_bytes()))?;
-                        }
-                    } else {
-                        in_frag = true;
-                    }
+    serve_frames(
+        &mut tls,
+        pending,
+        &rx,
+        MESSAGE_MAX,
+        |s, Out::Text(t)| s.write_all(&frame(OP_TEXT, t.as_bytes())).is_ok(),
+        |s, _op, payload| {
+            let text = String::from_utf8_lossy(payload);
+            for r in commands(&text, conn, &tx) {
+                if s.write_all(&frame(OP_TEXT, r.as_bytes())).is_err() {
+                    return FrameAction::Stop;
                 }
-                OP_CLOSE => {
-                    let _ = tls.write_all(&frame(OP_CLOSE, &payload[..payload.len().min(2)]));
-                    return Ok(());
-                }
-                OP_PING => tls.write_all(&frame(OP_PONG, &payload))?,
-                _ => {}
             }
-        }
-        if too_big(message.len(), pending.len()) {
-            let _ = tls.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("a message over {MESSAGE_MAX} bytes"),
-            ));
-        }
-        match tls.read(&mut chunk) {
-            Ok(0) => return Ok(()),
-            Ok(n) => pending.extend_from_slice(&chunk[..n]),
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(e) => return Err(e),
-        }
-    })();
+            FrameAction::Continue
+        },
+    );
     unsubscribe(None, conn);
-    match result {
-        Ok(()) => log!("ugs wire: socket {conn} closed"),
-        Err(e) => log!("ugs wire: socket {conn} ended: {e}"),
-    }
+    log!("ugs wire: socket {conn} closed");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_socket_takes_no_message_past_the_limit() {
-        assert!(!too_big(MESSAGE_MAX, MESSAGE_MAX + 14));
-        assert!(
-            too_big(MESSAGE_MAX + 1, 0),
-            "frames of one message together"
-        );
-        assert!(too_big(0, MESSAGE_MAX + 15), "one frame still arriving");
-    }
+    use crate::util::ws::{OP_PING, OP_PONG, parse_frame};
+    use std::io;
 
     #[test]
     fn centrifuge_commands_get_replies_and_subscriptions() {
@@ -454,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn kick_and_forget_clear_channel_offsets_and_publish_caps_map() {
+    fn kick_and_forget_clear_channel_offsets_and_eviction_preserves_active_offsets() {
         let ws = WireState::new();
         ws.publish("lobby:a", "{}");
         ws.publish("lobby:a", "{}");
@@ -467,11 +435,25 @@ mod tests {
         ws.forget("lobby:b");
         assert_eq!(ws.offset_of("lobby:b"), 0);
 
-        for i in 0..=MAX_OFFSETS + 4 {
+        // Subscribe to the oldest channel so it is active when MAX_OFFSETS overflows.
+        let (tx, _rx) = mpsc::channel();
+        ws.subscribe("lobby:cap-0", 1, &tx);
+        for i in 0..MAX_OFFSETS {
+            ws.publish(&format!("lobby:cap-{i}"), "{}");
+        }
+        assert_eq!(ws.offset_of("lobby:cap-0"), 1);
+        // Overflow should evict oldest *inactive* channels (cap-1..=cap-5), keeping cap-0 monotonic.
+        for i in MAX_OFFSETS..MAX_OFFSETS + 5 {
             ws.publish(&format!("lobby:cap-{i}"), "{}");
         }
         let len = super::super::lock_sdk(&ws.offsets, "ugs.wire.offsets").len();
-        assert!(len <= MAX_OFFSETS, "offsets len {len} exceeded cap");
+        assert_eq!(len, MAX_OFFSETS, "offsets len {len} should stay capped");
+        assert_eq!(ws.offset_of("lobby:cap-0"), 1);
+        ws.publish("lobby:cap-0", "{}");
+        assert_eq!(ws.offset_of("lobby:cap-0"), 2);
+        assert_eq!(ws.offset_of("lobby:cap-1"), 0);
+        assert_eq!(ws.offset_of("lobby:cap-5"), 0);
+        assert_eq!(ws.offset_of("lobby:cap-6"), 1);
     }
 
     #[test]

@@ -89,14 +89,7 @@ pub fn handle_friends(method: &str, clean_path: &str, body: &str) -> (u16, Strin
                 200,
                 Json::obj(vec![
                     ("friends", Json::Arr(items)),
-                    (
-                        "pagination",
-                        Json::obj(vec![
-                            ("total", Json::int(total)),
-                            ("next_cursor", Json::Null),
-                            ("previous_cursor", Json::Null),
-                        ]),
-                    ),
+                    ("pagination", pagination_json(total)),
                 ])
                 .to_string(),
             )
@@ -105,44 +98,21 @@ pub fn handle_friends(method: &str, clean_path: &str, body: &str) -> (u16, Strin
             200,
             Json::obj(vec![
                 ("requests", Json::Arr(Vec::new())),
-                (
-                    "pagination",
-                    Json::obj(vec![
-                        ("total", Json::int(0)),
-                        ("next_cursor", Json::Null),
-                        ("previous_cursor", Json::Null),
-                    ]),
-                ),
+                ("pagination", pagination_json(0)),
             ])
             .to_string(),
         ),
-        ("POST", "" | "/") => {
-            let req = Json::parse(body).unwrap_or(Json::Null);
-            let target = req
-                .get_str("player_ulid")
-                .or_else(|| req.get_str("player_id"))
-                .or_else(|| req.get_str("public_uid"))
-                .map(clamp_id)
-                .unwrap_or_default();
-            if target.is_empty() {
-                return (400, error_json("missing friend identifier"));
-            }
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.social");
-            st.removed_friends.remove(&target);
-            if st.added_friends.len() < MAX_RELATIONSHIPS {
-                st.added_friends.insert(target.clone());
-            }
-            (
-                200,
-                Json::obj(vec![
-                    ("success", Json::Bool(true)),
-                    ("player_ulid", Json::str(target)),
-                ])
-                .to_string(),
-            )
-        }
-        ("POST", rest) if rest.starts_with('/') => {
-            let target = clamp_id(rest.trim_start_matches('/'));
+        ("POST", tail) if tail.is_empty() || tail.starts_with('/') => {
+            let target = if tail.is_empty() || tail == "/" {
+                let req = Json::parse(body).unwrap_or(Json::Null);
+                req.get_str("player_ulid")
+                    .or_else(|| req.get_str("player_id"))
+                    .or_else(|| req.get_str("public_uid"))
+                    .map(clamp_id)
+                    .unwrap_or_default()
+            } else {
+                clamp_id(tail.trim_start_matches('/'))
+            };
             if target.is_empty() {
                 return (400, error_json("missing friend identifier"));
             }
@@ -176,6 +146,18 @@ pub fn handle_friends(method: &str, clean_path: &str, body: &str) -> (u16, Strin
     }
 }
 
+pub(super) fn pagination_cursors(total: i64, next_cursor: Json, previous_cursor: Json) -> Json {
+    Json::obj(vec![
+        ("total", Json::int(total)),
+        ("next_cursor", next_cursor),
+        ("previous_cursor", previous_cursor),
+    ])
+}
+
+pub(super) fn pagination_json(total: i64) -> Json {
+    pagination_cursors(total, Json::Null, Json::Null)
+}
+
 /// Handles `/game/v1/player/blocks*` and `/game/player/blocks*`.
 pub fn handle_blocks(method: &str, clean_path: &str) -> (u16, String) {
     let tail = clean_path
@@ -197,14 +179,7 @@ pub fn handle_blocks(method: &str, clean_path: &str) -> (u16, String) {
                 200,
                 Json::obj(vec![
                     ("blocked_players", Json::Arr(arr)),
-                    (
-                        "pagination",
-                        Json::obj(vec![
-                            ("total", Json::int(total)),
-                            ("next_cursor", Json::Null),
-                            ("previous_cursor", Json::Null),
-                        ]),
-                    ),
+                    ("pagination", pagination_json(total)),
                 ])
                 .to_string(),
             )

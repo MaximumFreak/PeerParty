@@ -353,58 +353,52 @@ pub fn handle_white_label(method: &str, clean_path: &str, body: &str) -> (u16, S
     let id = local_identity().player_id;
     let now = now_iso();
 
+    let white_label_user = |token: Option<String>| {
+        let mut fields = vec![
+            ("id", Json::u64(id)),
+            ("game_id", Json::int(1)),
+            ("email", Json::str(email.clone())),
+            ("created_at", Json::str(&now)),
+            ("updated_at", Json::str(&now)),
+            ("deleted_at", Json::Null),
+            ("validated_at", Json::str(&now)),
+        ];
+        if let Some(tok) = token {
+            fields.push(("session_token", Json::str(tok)));
+        }
+        (200, Json::obj(fields).to_string())
+    };
+    let mint_wl_token = || {
+        format!(
+            "pp-wl-{}",
+            random_text(24, b"abcdefghijklmnopqrstuvwxyz0123456789")
+        )
+    };
+
     match clean_path {
         "/white-label-login/sign-up" => {
             let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
             if st.white_label_tokens.len() < MAX_WHITE_LABEL {
-                let tok = format!(
-                    "pp-wl-{}",
-                    random_text(24, b"abcdefghijklmnopqrstuvwxyz0123456789")
-                );
-                st.white_label_tokens.entry(email.clone()).or_insert(tok);
+                st.white_label_tokens
+                    .entry(email.clone())
+                    .or_insert_with(mint_wl_token);
             }
-            (
-                200,
-                Json::obj(vec![
-                    ("id", Json::u64(id)),
-                    ("game_id", Json::int(1)),
-                    ("email", Json::str(email)),
-                    ("created_at", Json::str(&now)),
-                    ("updated_at", Json::str(&now)),
-                    ("deleted_at", Json::Null),
-                    ("validated_at", Json::str(&now)),
-                ])
-                .to_string(),
-            )
+            drop(st);
+            white_label_user(None)
         }
         "/white-label-login/login" => {
             let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
             let tok = if let Some(existing) = st.white_label_tokens.get(&email) {
                 existing.clone()
             } else {
-                let fresh = format!(
-                    "pp-wl-{}",
-                    random_text(24, b"abcdefghijklmnopqrstuvwxyz0123456789")
-                );
+                let fresh = mint_wl_token();
                 if st.white_label_tokens.len() < MAX_WHITE_LABEL {
                     st.white_label_tokens.insert(email.clone(), fresh.clone());
                 }
                 fresh
             };
-            (
-                200,
-                Json::obj(vec![
-                    ("id", Json::u64(id)),
-                    ("game_id", Json::int(1)),
-                    ("email", Json::str(email)),
-                    ("created_at", Json::str(&now)),
-                    ("updated_at", Json::str(&now)),
-                    ("deleted_at", Json::Null),
-                    ("validated_at", Json::str(&now)),
-                    ("session_token", Json::str(tok)),
-                ])
-                .to_string(),
-            )
+            drop(st);
+            white_label_user(Some(tok))
         }
         "/white-label-login/verify-session" => (
             200,

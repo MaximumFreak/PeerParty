@@ -545,6 +545,23 @@ pub fn connect_quickmatch_direct(
     )
 }
 
+fn remove_room_if_unchanged(
+    st: &mut RoomState,
+    room_name: &str,
+    lan_id: &Option<String>,
+    created_at: u64,
+    local_cid: i32,
+) -> bool {
+    let unchanged = st.rooms.get(room_name).is_some_and(|cur| {
+        cur.lan_id == *lan_id && cur.created_at == created_at && !cur.members.contains(&local_cid)
+    });
+    if unchanged {
+        st.room_order.retain(|k| k != room_name);
+        st.rooms.remove(room_name);
+    }
+    unchanged
+}
+
 /// Leaves a room and departs its backing PeerParty LAN lobby if still present.
 pub fn leave_room(room_name: &str) -> bool {
     let (_, local_cid, _) = local_identity();
@@ -569,8 +586,7 @@ pub fn leave_room(room_name: &str) -> bool {
                 let _ = lan.leave(&lan_id);
             }
             let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.room");
-            st.room_order.retain(|k| k != room_name);
-            st.rooms.remove(room_name);
+            remove_room_if_unchanged(&mut st, room_name, &copy.lan_id, copy.created_at, local_cid);
             return true;
         }
     };
@@ -764,5 +780,58 @@ mod tests {
         assert!(!st.rooms.contains_key("room-0"));
         assert!(st.rooms.contains_key("room-1"));
         assert!(st.rooms.contains_key("room-overflow"));
+    }
+
+    #[test]
+    fn remove_room_if_unchanged_preserves_rejoined_or_replaced_room() {
+        let make = |lan_id: Option<&str>, created_at: u64, members: Vec<i32>| RoomRec {
+            room_name: "coop".into(),
+            region: "us".into(),
+            app_key: "app".into(),
+            quickmatch_group: String::new(),
+            quickmatch_code: String::new(),
+            capacity: 4,
+            created_at,
+            members,
+            lan_id: lan_id.map(String::from),
+            lan_lobby: None,
+            owner_client_id: 2,
+        };
+
+        // Concurrently re-joined by local_cid (1) -> must NOT remove.
+        let mut st = RoomState::default();
+        st.insert_room(make(Some("lan-1"), 10, vec![2, 1]));
+        assert!(!remove_room_if_unchanged(
+            &mut st,
+            "coop",
+            &Some("lan-1".into()),
+            10,
+            1
+        ));
+        assert!(st.rooms.contains_key("coop"));
+
+        // Concurrently replaced with a new room instance -> must NOT remove.
+        let mut st = RoomState::default();
+        st.insert_room(make(Some("lan-2"), 20, vec![2]));
+        assert!(!remove_room_if_unchanged(
+            &mut st,
+            "coop",
+            &Some("lan-1".into()),
+            10,
+            1
+        ));
+        assert!(st.rooms.contains_key("coop"));
+
+        // Unchanged and local_cid still absent -> removed.
+        let mut st = RoomState::default();
+        st.insert_room(make(Some("lan-1"), 10, vec![2]));
+        assert!(remove_room_if_unchanged(
+            &mut st,
+            "coop",
+            &Some("lan-1".into()),
+            10,
+            1
+        ));
+        assert!(!st.rooms.contains_key("coop"));
     }
 }

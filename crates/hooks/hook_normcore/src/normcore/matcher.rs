@@ -165,11 +165,11 @@ pub fn handle_matcher_message(text: &str, host: &str) -> Option<String> {
 
     match action {
         "GetRegionsList" => {
-            let mut response_data = room::regions_response_json();
+            let mut resp = room::regions_response_json();
+            let mut response_data = resp.clone();
             if let Json::Obj(fields) = &mut response_data {
                 fields.insert(0, ("response".to_string(), Json::str("GetRegionsList")));
             }
-            let mut resp = room::regions_response_json();
             if let Json::Obj(fields) = &mut resp {
                 fields.push(("messageType".to_string(), Json::str("RequestResponse")));
                 fields.push(("requestGUID".to_string(), Json::str(&req_id)));
