@@ -28,13 +28,18 @@ python3 tools/verify.py
 
 Useful flags:
 
+- `--changed`: verify only affected crates (default).
 - `--all`: verify the entire workspace instead of only affected crates.
 - `--dry-run`: preview the planned steps without running them.
 - `--linux` (or `--platform {auto,win32,linux}`): run the Linux CI-parity plan.
 - `--fix`: format code and regenerate `docs/architecture-map.md`.
 - `--no-cargo`: run only non-Cargo hygiene checks and Python tool unit tests.
+- `--skip-tests`: skip Rust test execution.
+- `--keep-going`: run all remaining verification steps even after a failure.
 - `--json`: emit a machine-readable JSON summary of planned or executed steps.
 - `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`) are missing.
+
+Run `python3 tools/verify.py --help` for the full flag list (including `--base`, `--no-x86`, `--skip-deny`, `--skip-machete`, and `--root`).
 
 If you use `just`, common task-runner shortcuts wrap these commands:
 

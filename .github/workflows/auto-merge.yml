@@ -63,7 +63,7 @@ jobs:
           if [ -z "$DEFAULT_BRANCH" ]; then
             DEFAULT_BRANCH="$(gh repo view "$REPO" --json defaultBranchRef -q .defaultBranchRef.name)"
           fi
-          gh pr list -R "$REPO" --state merged --base "$DEFAULT_BRANCH" --search "sort:updated-desc" --limit 25 \
+          gh pr list -R "$REPO" --state merged --base "$DEFAULT_BRANCH" --search "sort:updated-desc" --limit 100 \
             --json number,mergedAt,closingIssuesReferences \
             | jq -r --arg repo "$REPO" '
               .[]
