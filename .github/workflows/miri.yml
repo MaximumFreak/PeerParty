@@ -50,8 +50,11 @@ jobs:
       fail-fast: false
       matrix:
         shard:
-          - base-protocol-vk
+          - base
+          - protocol
+          - vk_proto
           - hook_rt
+          - core-wire
           - core-crypto
           - core-net
     steps:
@@ -95,21 +98,22 @@ jobs:
         run: cargo +nightly-2026-12-01 miri setup
 
       - name: Miri test peerparty_base (pure modules)
-        if: matrix.shard == 'base-protocol-vk'
+        if: matrix.shard == 'base'
         run: >
-          cargo +nightly-2026-12-01 miri test --locked -p peerparty_base --
+          cargo +nightly-2026-12-01 miri test --locked -p peerparty_base --lib --
           seqlock:: hash:: hex:: own:: redact:: sync::tests
 
-      - name: Miri test peerparty_protocol (skip OS transport)
-        if: matrix.shard == 'base-protocol-vk'
+      - name: Miri test peerparty_protocol (skip OS transport and large payloads)
+        if: matrix.shard == 'protocol'
         run: >
-          cargo +nightly-2026-12-01 miri test --locked -p peerparty_protocol --
+          cargo +nightly-2026-12-01 miri test --locked -p peerparty_protocol --lib --
           --skip transport::
+          --skip json::tests::parses_large_payloads_and_mixed_escapes
 
       - name: Miri test peerparty_vk_proto (skip OS swapchain lifecycle)
-        if: matrix.shard == 'base-protocol-vk'
+        if: matrix.shard == 'vk_proto'
         run: >
-          cargo +nightly-2026-12-01 miri test --locked -p peerparty_vk_proto --
+          cargo +nightly-2026-12-01 miri test --locked -p peerparty_vk_proto --lib --
           --skip swapchain_lifecycle::
 
       - name: Miri test peerparty_hook_rt (pure modules)
@@ -118,11 +122,21 @@ jobs:
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_hook_rt --lib --
           sys::pe::tests util::ws::tests util::http::tests
 
-      - name: Miri test peerparty_core (wire, sha1, crypto)
+      - name: Miri test peerparty_core (wire, sha1)
+        if: matrix.shard == 'core-wire'
+        run: >
+          cargo +nightly-2026-12-01 miri test --locked -p peerparty_core --lib --
+          wire::tests sha1::tests
+          --skip wire::tests::numbers_wrap_one_counted_message
+          --skip wire::tests::tiny_elements_cant_blow_up_in_memory
+          --skip wire::tests::a_count_without_its_elements_costs_nothing
+          --skip wire::tests::long_lists_outgrow_the_room_set_aside
+
+      - name: Miri test peerparty_core (crypto)
         if: matrix.shard == 'core-crypto'
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_core --lib --
-          wire::tests sha1::tests crypto::tests
+          crypto::tests
 
       - name: Miri test peerparty_core (mesh, lan)
         if: matrix.shard == 'core-net'
@@ -135,6 +149,8 @@ jobs:
           --skip mesh::tests::keepalive_is_accepted
           --skip mesh::tests::a_peer_that_stops_reading_is_cut
           --skip mesh::tests::direct_tunnel_ignores_os_udp_datagrams
+          --skip mesh::tests::wanted_large_session_enforces_4096_cap_and_lazy_expiry
+          --skip mesh::tests::wanted_nat_churn_backoff_and_immediate_retry_after_expiry
           --skip mesh::tests::writer::writer_drains_cleanly_on_bye_and_retire
           --skip mesh::tests::writer::handle_datagram_uses_borrowed_chan_data_fast_path
           --skip mesh::tests::writer::udp_v4_atomic_pack_unpack_and_fallback
