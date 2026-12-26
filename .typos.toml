@@ -38,6 +38,7 @@ Zink = "Zink"
 abd = "abd"
 aimd = "aimd" # Additive-Increase/Multiplicative-Decrease congestion control
 anc = "anc"
+anothers = "anothers" # possessive test name (a_games_own_protocol_is_not_taken_for_anothers)
 ba = "ba"
 buid = "buid"
 caf = "caf"

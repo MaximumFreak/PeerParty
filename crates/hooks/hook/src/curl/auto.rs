@@ -131,14 +131,15 @@ impl ConnectGuard {
             && expected_cb != 0
             && slot_addr.is_multiple_of(std::mem::align_of::<usize>())
             && crate::sys::read::readable(slot_addr, std::mem::size_of::<usize>())
+            && crate::sys::win::writable(slot_addr, std::mem::size_of::<usize>())
         {
             let mut t = crate::sys::lock(&OSSL.tracked);
             if let Some((_, count)) = t.app_verify_active.get_mut(&slot_addr) {
                 *count += 1;
                 Some(slot_addr)
             } else {
-                // SAFETY: `slot_addr` is aligned and verified readable for `size_of::<usize>()`
-                // bytes, and points to an `SSL_CTX` callback pointer slot.
+                // SAFETY: `slot_addr` is aligned and verified readable and writable for
+                // `size_of::<usize>()` bytes, and points to an `SSL_CTX` callback pointer slot.
                 let slot = unsafe { AtomicUsize::from_ptr(slot_addr as *mut usize) };
                 let cur = slot.load(Ordering::Acquire);
                 if cur == expected_cb {
@@ -177,10 +178,10 @@ impl Drop for ConnectGuard {
             };
             drop(t);
             if let Some(saved_cb) = restore
-                && crate::sys::read::readable(slot_addr, std::mem::size_of::<usize>())
+                && crate::sys::win::writable(slot_addr, std::mem::size_of::<usize>())
             {
-                // SAFETY: `slot_addr` was validated as aligned and readable in `enter`, and
-                // holds the saved callback pointer slot we temporarily cleared.
+                // SAFETY: `slot_addr` was validated as aligned and writable, and holds the
+                // saved callback pointer slot we temporarily cleared.
                 let slot = unsafe { AtomicUsize::from_ptr(slot_addr as *mut usize) };
                 slot.store(saved_cb, Ordering::Release);
             }
