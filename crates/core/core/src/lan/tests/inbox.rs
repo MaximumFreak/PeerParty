@@ -199,8 +199,7 @@ fn channel_traffic_is_counted_and_reported_every_30_s() {
     let mut s = State::default();
     let peer = PeerId::random();
     let key = (peer, "steam:msg".to_string());
-    s.chans
-        .insert(key.clone(), Chan::new(ChanState::Open, key.1.as_str()));
+    s.insert_chan(key.clone(), Chan::new(ChanState::Open, key.1.as_str()));
     for _ in 0..2 {
         s.handle_chan(
             peer,
@@ -329,8 +328,7 @@ fn chan_data_interns_socket_arc_across_packets() {
     let peer = PeerId([4; 16]);
     let mut s = State::default();
     let key = (peer, "steam:p2p".to_string());
-    s.chans
-        .insert(key.clone(), Chan::new(ChanState::Open, key.1.as_str()));
+    s.insert_chan(key.clone(), Chan::new(ChanState::Open, key.1.as_str()));
     let now = Instant::now();
     assert!(s.handle_chan_data_at(
         crate::lan::channel::IncomingChanData {

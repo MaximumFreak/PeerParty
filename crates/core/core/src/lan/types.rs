@@ -419,6 +419,7 @@ pub(super) struct State {
     pub(super) joins: HashMap<String, Instant>,
     pub(super) next_search: u64,
     pub(super) chans: HashMap<(PeerId, String), Chan>,
+    pub(super) chans_per_peer: HashMap<PeerId, usize>,
     pub(super) inbox: Inbox,
     /// Channels the peer closed with packets still unread, and when: what nobody has
     /// read after CLOSED_KEEP goes, unless the channel opened again.
@@ -461,6 +462,55 @@ pub(super) struct State {
     /// This engine's own peer id, when started via `Lan::start_with` (used to label
     /// local loopback channels in traffic reports).
     pub(super) me: Option<PeerId>,
+}
+
+impl State {
+    pub(super) fn insert_chan(&mut self, key: (PeerId, String), chan: Chan) -> Option<Chan> {
+        let peer = key.0;
+        let prev = self.chans.insert(key, chan);
+        if prev.is_none() {
+            *self.chans_per_peer.entry(peer).or_insert(0) += 1;
+        }
+        prev
+    }
+
+    pub(super) fn remove_chan(&mut self, key: &(PeerId, String)) -> Option<Chan> {
+        let removed = self.chans.remove(key)?;
+        if let Some(count) = self.chans_per_peer.get_mut(&key.0) {
+            if *count <= 1 {
+                self.chans_per_peer.remove(&key.0);
+            } else {
+                *count -= 1;
+            }
+        }
+        Some(removed)
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "completes chans mutation surface for tests and future callers"
+        )
+    )]
+    pub(super) fn retain_chans(&mut self, mut f: impl FnMut(&(PeerId, String), &mut Chan) -> bool) {
+        let counts = &mut self.chans_per_peer;
+        self.chans.retain(|k, v| {
+            let keep = f(k, v);
+            if !keep && let Some(count) = counts.get_mut(&k.0) {
+                if *count <= 1 {
+                    counts.remove(&k.0);
+                } else {
+                    *count -= 1;
+                }
+            }
+            keep
+        });
+    }
+
+    pub(super) fn peer_chan_count(&self, peer: PeerId) -> usize {
+        self.chans_per_peer.get(&peer).copied().unwrap_or(0)
+    }
 }
 
 /// PeerParty's proof at the end of a sign-in ticket (`Lan::auth_ticket`): magic, key,

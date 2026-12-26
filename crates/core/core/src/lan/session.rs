@@ -344,7 +344,7 @@ impl State {
             .cloned()
             .collect();
         for key in chans {
-            self.chans.remove(&key);
+            self.remove_chan(&key);
             self.events.push_back(Event::ChanClosed {
                 peer,
                 socket: key.1,
