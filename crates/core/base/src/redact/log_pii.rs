@@ -501,7 +501,7 @@ pub(super) fn rewrite_matches(
     })
 }
 
-fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<String> {
+pub(super) fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<String> {
     if needle.is_empty() || (needle.is_ascii() && s.len() < needle.len()) {
         return None;
     }
@@ -509,6 +509,43 @@ fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<String> {
     let drive_prefix = needle.len() >= 2
         && needle.as_bytes()[0].is_ascii_alphabetic()
         && needle.as_bytes()[1] == b':';
+    if needle.is_ascii() {
+        let nbytes = needle.as_bytes();
+        let nlen = nbytes.len();
+        let n0_lo = nbytes[0].to_ascii_lowercase();
+        let n0_hi = nbytes[0].to_ascii_uppercase();
+        let check_file_uri = needle.starts_with('/') || drive_prefix;
+        return rewrite_matches(s, repl, |s, from| {
+            let bytes = s.as_bytes();
+            if bytes.len() < nlen || from > bytes.len() - nlen {
+                return None;
+            }
+            let limit = bytes.len() - nlen;
+            let mut i = from;
+            while i <= limit {
+                let b = bytes[i];
+                if b == n0_lo || b == n0_hi {
+                    let end = i + nlen;
+                    if bytes[i..end].eq_ignore_ascii_case(nbytes) && is_path_token_end(s, end) {
+                        let file_uri_start = check_file_uri
+                            && i >= 7
+                            && bytes[i - 7..i].eq_ignore_ascii_case(b"file://");
+                        let file_uri_drive = drive_prefix
+                            && i >= 8
+                            && bytes[i - 8..i].eq_ignore_ascii_case(b"file:///");
+                        if is_path_token_start(s, i, drive_prefix)
+                            || file_uri_start
+                            || file_uri_drive
+                        {
+                            return Some((i, end));
+                        }
+                    }
+                }
+                i += 1;
+            }
+            None
+        });
+    }
     rewrite_matches(s, repl, |s, from| {
         for (off, _) in s[from..].char_indices() {
             let i = from + off;
@@ -528,9 +565,53 @@ fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<String> {
     })
 }
 
-fn replace_word_ci(s: &str, needle: &str, repl: &str) -> Option<String> {
+pub(super) fn replace_word_ci(s: &str, needle: &str, repl: &str) -> Option<String> {
     if needle.is_empty() || (needle.is_ascii() && s.len() < needle.len()) {
         return None;
+    }
+    if needle.is_ascii() {
+        let nbytes = needle.as_bytes();
+        let nlen = nbytes.len();
+        let n0_lo = nbytes[0].to_ascii_lowercase();
+        let n0_hi = nbytes[0].to_ascii_uppercase();
+        return rewrite_matches(s, repl, |s, from| {
+            let bytes = s.as_bytes();
+            if bytes.len() < nlen || from > bytes.len() - nlen {
+                return None;
+            }
+            let limit = bytes.len() - nlen;
+            let mut i = from;
+            while i <= limit {
+                let b = bytes[i];
+                if b == n0_lo || b == n0_hi {
+                    let end = i + nlen;
+                    if bytes[i..end].eq_ignore_ascii_case(nbytes) {
+                        let left_ok = i == 0
+                            || if bytes[i - 1].is_ascii() {
+                                !bytes[i - 1].is_ascii_alphanumeric()
+                            } else {
+                                !s[..i]
+                                    .chars()
+                                    .next_back()
+                                    .is_some_and(char::is_alphanumeric)
+                            };
+                        if left_ok {
+                            let right_ok = end == bytes.len()
+                                || if bytes[end].is_ascii() {
+                                    !bytes[end].is_ascii_alphanumeric()
+                                } else {
+                                    !s[end..].chars().next().is_some_and(char::is_alphanumeric)
+                                };
+                            if right_ok {
+                                return Some((i, end));
+                            }
+                        }
+                    }
+                }
+                i += 1;
+            }
+            None
+        });
     }
     rewrite_matches(s, repl, |s, from| {
         for (off, _) in s[from..].char_indices() {

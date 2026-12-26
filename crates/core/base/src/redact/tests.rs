@@ -578,3 +578,161 @@ fn redacted_addr_redacts_display_and_debug() {
     assert_eq!(format!("{}", RedactedLanAddr::new(local)), lan(local));
     assert_eq!(format!("{:?}", RedactedLanAddr::new(local)), lan(local));
 }
+
+#[test]
+fn replace_word_ci_edge_cases_and_unicode_boundaries() {
+    use super::log_pii::replace_word_ci;
+
+    // Empty needle and needle longer than input return None.
+    assert_eq!(replace_word_ci("alice", "", "<user>"), None);
+    assert_eq!(replace_word_ci("al", "alice", "<user>"), None);
+
+    // Index 0, end of line, exact match, repeated matches, and case variations.
+    assert_eq!(
+        replace_word_ci("alice", "ALICE", "<user>").as_deref(),
+        Some("<user>")
+    );
+    assert_eq!(
+        replace_word_ci("ALICE and aLiCe", "alice", "<user>").as_deref(),
+        Some("<user> and <user>")
+    );
+    assert_eq!(
+        replace_word_ci("aa aa aaa", "aa", "X").as_deref(),
+        Some("X X aaa")
+    );
+    assert_eq!(
+        replace_word_ci("alice-alice", "alice", "<user>").as_deref(),
+        Some("<user>-<user>")
+    );
+
+    // Word-boundary rejections (ASCII alphanumeric).
+    for rejected in ["xalice", "alice2", "0alice", "aliceZ", "abab"] {
+        let needle = if rejected == "abab" { "aba" } else { "alice" };
+        assert_eq!(
+            replace_word_ci(rejected, needle, "<user>"),
+            None,
+            "{rejected}"
+        );
+    }
+
+    // Word-boundary acceptances (punctuation, slash, underscore is non-alphanumeric).
+    for (input, want) in [
+        ("(alice)", "(<user>)"),
+        ("alice/foo", "<user>/foo"),
+        ("alice_1", "<user>_1"),
+        ("1_alice", "1_<user>"),
+    ] {
+        assert_eq!(
+            replace_word_ci(input, "alice", "<user>").as_deref(),
+            Some(want),
+            "{input}"
+        );
+    }
+
+    // Surrounding multi-byte UTF-8 characters (alphanumeric vs punctuation).
+    assert_eq!(replace_word_ci("éalice", "alice", "<user>"), None);
+    assert_eq!(replace_word_ci("aliceé", "alice", "<user>"), None);
+    assert_eq!(replace_word_ci("中alice中", "alice", "<user>"), None);
+    assert_eq!(
+        replace_word_ci("—alice—", "alice", "<user>").as_deref(),
+        Some("—<user>—")
+    );
+    assert_eq!(
+        replace_word_ci("«ALICE»", "alice", "<user>").as_deref(),
+        Some("«<user>»")
+    );
+
+    // Non-ASCII needle fallback path.
+    assert_eq!(
+        replace_word_ci("user JOSÉ here, josé_1, éjosé", "José", "<user>").as_deref(),
+        Some("user <user> here, <user>_1, éjosé")
+    );
+    assert_eq!(
+        replace_word_ci("—josé—", "José", "<user>").as_deref(),
+        Some("—<user>—")
+    );
+}
+
+#[test]
+fn replace_path_prefix_edge_cases_and_unicode_boundaries() {
+    use super::log_pii::replace_path_prefix;
+
+    // Empty needle and needle longer than input return None.
+    assert_eq!(replace_path_prefix(r"C:\Users\alice", "", "<home>"), None);
+    assert_eq!(replace_path_prefix("C:", r"C:\Users\alice", "<home>"), None);
+
+    // Drive-letter prefix with extended-length, NT prefix, file:///, mixed slashes, case.
+    for (input, needle, want) in [
+        (
+            r"C:\Users\alice\save.dat",
+            r"C:\Users\alice",
+            r"<home>\save.dat",
+        ),
+        (r"c:\users\ALICE", r"C:\Users\alice", "<home>"),
+        (
+            r"\\?\C:\Users\alice\game.exe",
+            r"C:\Users\alice",
+            r"\\?\<home>\game.exe",
+        ),
+        (
+            r"\??\C:\Users\alice\game.exe",
+            r"C:\Users\alice",
+            r"\??\<home>\game.exe",
+        ),
+        (
+            "file:///C:/Users/alice/save.dat",
+            "C:/Users/alice",
+            "file:///<home>/save.dat",
+        ),
+        (
+            "file:///home/alice/save.dat",
+            "/home/alice",
+            "file://<home>/save.dat",
+        ),
+        (
+            "a=/home/alice/1 b=/home/alice/2",
+            "/home/alice",
+            "a=<home>/1 b=<home>/2",
+        ),
+        (
+            "a=/home/alice b=/home/alice2",
+            "/home/alice",
+            "a=<home> b=/home/alice2",
+        ),
+    ] {
+        assert_eq!(
+            replace_path_prefix(input, needle, "<home>").as_deref(),
+            Some(want),
+            "{input}"
+        );
+    }
+
+    // Surrounding non-ASCII characters are not path token boundaries.
+    assert_eq!(
+        replace_path_prefix(r"éC:\Users\alice\a", r"C:\Users\alice", "<home>"),
+        None
+    );
+    assert_eq!(
+        replace_path_prefix(r"C:\Users\aliceé", r"C:\Users\alice", "<home>"),
+        None
+    );
+    assert_eq!(
+        replace_path_prefix("中/home/alice/a中", "/home/alice", "<home>"),
+        None
+    );
+    assert_eq!(
+        replace_path_prefix("—/home/alice—", "/home/alice", "<home>"),
+        None
+    );
+
+    // Non-ASCII needle fallback path.
+    assert_eq!(
+        replace_path_prefix(
+            r"file=\\?\D:\Profiles\José\a.sav",
+            r"D:\Profiles\José",
+            "<home>"
+        )
+        .as_deref(),
+        Some(r"file=\\?\<home>\a.sav")
+    );
+}
