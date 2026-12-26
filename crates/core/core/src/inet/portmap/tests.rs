@@ -308,6 +308,30 @@ fn upnp_stays_on_the_router_that_answered() {
     assert!(describe(&loc).is_err());
 }
 
+#[test]
+fn sort_controls_prioritizes_wanip_descending_and_is_stable() {
+    let host = SocketAddr::from(([192, 168, 1, 1], 1900));
+    let mk = |path: &str, service: &str| Control {
+        host,
+        path: path.to_string(),
+        service: service.to_string(),
+    };
+    let mut controls = vec![
+        mk("/ppp1-a", "urn:schemas-upnp-org:service:WANPPPConnection:1"),
+        mk("/ip1-a", "urn:schemas-upnp-org:service:WANIPConnection:1"),
+        mk("/ip2-a", "urn:schemas-upnp-org:service:WANIPConnection:2"),
+        mk("/ip1-b", "urn:schemas-upnp-org:service:WANIPConnection:1"),
+        mk("/ppp2-a", "urn:schemas-upnp-org:service:WANPPPConnection:2"),
+        mk("/ppp1-b", "urn:schemas-upnp-org:service:WANPPPConnection:1"),
+    ];
+    sort_controls(&mut controls);
+    let paths: Vec<&str> = controls.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        vec!["/ip2-a", "/ip1-a", "/ip1-b", "/ppp2-a", "/ppp1-a", "/ppp1-b"]
+    );
+}
+
 /// The real router: `cargo test -p peerparty_core portmap -- --ignored --nocapture`.
 /// Maps a UDP port, renews and deletes it; prints which way worked, no addresses.
 #[test]
