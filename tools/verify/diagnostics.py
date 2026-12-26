@@ -25,14 +25,8 @@ def _extract_hygiene_violations(stdout: str) -> list[dict[str, object]] | None:
     return None
 
 
-def parse_cargo_diagnostics(stdout: str) -> list[dict[str, object]]:
-    """Parse Cargo `--message-format=json` lines into structured diagnostics.
-
-    Returns a deduplicated list of `{file, line, code, message, suggestion}` dicts
-    for compiler warnings and errors.
-    """
-    diags: list[dict[str, object]] = []
-    seen: set[tuple[str, int | None, str, str]] = set()
+def _iter_cargo_messages(stdout: str):
+    """Yield `message` dicts from Cargo `--message-format=json` compiler-message lines."""
     for raw_line in (stdout or "").splitlines():
         line = raw_line.strip()
         if not line.startswith("{"):
@@ -44,8 +38,19 @@ def parse_cargo_diagnostics(stdout: str) -> list[dict[str, object]]:
         if not isinstance(obj, dict) or obj.get("reason") != "compiler-message":
             continue
         msg = obj.get("message")
-        if not isinstance(msg, dict):
-            continue
+        if isinstance(msg, dict):
+            yield msg
+
+
+def parse_cargo_diagnostics(stdout: str) -> list[dict[str, object]]:
+    """Parse Cargo `--message-format=json` lines into structured diagnostics.
+
+    Returns a deduplicated list of `{file, line, code, message, suggestion}` dicts
+    for compiler warnings and errors.
+    """
+    diags: list[dict[str, object]] = []
+    seen: set[tuple[str, int | None, str, str]] = set()
+    for msg in _iter_cargo_messages(stdout):
         level = str(msg.get("level") or "")
         if level not in ("error", "warning") and not level.startswith("error"):
             continue
@@ -200,17 +205,7 @@ def parse_unittest_diagnostics(output: str, root: pathlib.Path | None = None) ->
 
 def _has_error_diagnostic(stdout: str) -> bool:
     """Return True if Cargo JSON output contains at least one error-level compiler message."""
-    for raw_line in (stdout or "").splitlines():
-        line = raw_line.strip()
-        if not line.startswith("{"):
-            continue
-        try:
-            obj = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict) or obj.get("reason") != "compiler-message":
-            continue
-        msg = obj.get("message")
-        if isinstance(msg, dict) and str(msg.get("level") or "").startswith("error"):
-            return True
-    return False
+    return any(
+        str(msg.get("level") or "").startswith("error")
+        for msg in _iter_cargo_messages(stdout)
+    )

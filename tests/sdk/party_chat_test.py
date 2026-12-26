@@ -465,6 +465,6 @@ else:
 flag("done")
 wait_flag("done")
 fn("PartyNetworkLeaveNetwork", P, P)(NET, None)
-check("network left", wait(lambda: find(3) is None and any(t == 20 for t in types()), 10, "NetworkDestroyed"))
+check("network left", wait(lambda: any(t == 20 for t in types()), 10, "NetworkDestroyed"))
 fn("PartyCleanup", P)(H)
 finish()

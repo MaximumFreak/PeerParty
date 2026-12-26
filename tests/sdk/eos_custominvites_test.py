@@ -1,7 +1,7 @@
 """Two copies: B sets a custom invite and sends it to A, then asks A to join it.
 A gets Received + Accepted with B's payload, finalizes the invite, and accepts B's
 request to join; B hears the accepted response."""
-import ctypes as C, time
+import ctypes as C
 from eos_common import *
 
 plat = start()
