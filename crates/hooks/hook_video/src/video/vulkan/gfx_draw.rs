@@ -115,6 +115,15 @@ pub(in crate::video::vulkan) fn draw(queue: usize, info: &PresentInfo) -> Option
     if info.swap_count == 0 || info.swaps.is_null() || info.indices.is_null() {
         return None;
     }
+    // Acquire the per-device `fence_wait_lock` BEFORE snapshotting fence handles so no
+    // concurrent `submit_res != 0` path can destroy a fence while `vkWaitForFences` runs.
+    let (wait_dev, wait_lock) = {
+        let w = crate::sys::lock(&STATE.world);
+        let (dev, _) = *w.queues.get(&queue)?;
+        let lock = Arc::clone(&w.devices.get(&dev)?.fence_wait_lock);
+        (dev, lock)
+    };
+    let wait_guard = crate::sys::lock(&wait_lock);
     // Wait on the next ring slot's fence (and all fences when a full drain is needed)
     // outside `STATE.world` so other threads are never blocked for up to 1s.
     let DrawWait {
@@ -129,11 +138,14 @@ pub(in crate::video::vulkan) fn draw(queue: usize, info: &PresentInfo) -> Option
         wait_fences_fn,
         all_fences,
     } = prepare_draw_wait(queue, info, &f)?;
+    if dev != wait_dev {
+        return None;
+    }
     let drained = !all_fences.is_empty();
-    // SAFETY: `fence` is a valid `VkFence` belonging to `dev`.
+    // SAFETY: `fence` is a valid `VkFence` belonging to `dev` and guarded by `wait_guard`.
     unsafe { (wait_fences_fn)(dev, 1, &fence, 1, 1_000_000_000) };
     if drained {
-        // SAFETY: All collected handles are live `VkFence`s belonging to `dev`.
+        // SAFETY: All collected handles are live `VkFence`s belonging to `dev` and guarded by `wait_guard`.
         unsafe {
             (wait_fences_fn)(
                 dev,
@@ -144,6 +156,7 @@ pub(in crate::video::vulkan) fn draw(queue: usize, info: &PresentInfo) -> Option
             );
         }
     }
+    drop(wait_guard);
     let mut w = crate::sys::lock(&STATE.world);
     let (recheck_dev, recheck_family) = *w.queues.get(&queue)?;
     if recheck_dev != dev || recheck_family != family {
@@ -277,52 +290,58 @@ pub(in crate::video::vulkan) fn draw(queue: usize, info: &PresentInfo) -> Option
     if submit_res != 0 {
         // The fence was reset for this submit and nothing will signal it now: a signalled
         // one takes its place, or every later use of this entry would wait a second on it.
-        let mut w = crate::sys::lock(&STATE.world);
-        if let Some(d) = w.devices.get_mut(&dev)
-            && let Some(fx) = d.funcs.as_ref()
-        {
-            let fence_info = Flagged {
-                s_type: 8,
-                next: 0,
-                flags: 1,
-                extra: 0,
-            };
-            let mut fresh = 0u64;
-            let replaced = if let Some((_, ring, _)) = d.pools.get_mut(&family)
-                && ring.get(at).is_some_and(|e| e.1 == fence)
+        // Acquire `fence_wait_lock` BEFORE `STATE.world` so no thread is waiting on `fence`
+        // or any ring fence in `vkWaitForFences` when we destroy/replace them.
+        if let Some(wait_lock) = fence_wait_lock(dev) {
+            let _wait_guard = crate::sys::lock(&wait_lock);
+            let mut w = crate::sys::lock(&STATE.world);
+            if let Some(d) = w.devices.get_mut(&dev)
+                && let Some(fx) = d.funcs.as_ref()
             {
-                // SAFETY: Submit failed so `fence` is not in flight on the GPU.
-                unsafe { (fx.destroy_fence)(dev, fence, 0) };
-                ring[at].1 = 0;
-                // SAFETY: `dev`, `fence_info`, and `&mut fresh` are valid for `vkCreateFence`.
-                let r = unsafe { (fx.create_fence)(dev, &fence_info, 0, &mut fresh) };
-                if made(r, &mut fresh) {
-                    ring[at].1 = fresh;
-                    true
-                } else {
-                    false
-                }
-            } else {
-                true
-            };
-            if !replaced {
-                // No fence: the ring goes, and is made again at the next frame.
-                if let Some((pool, ring, _)) = d.pools.remove(&family) {
-                    let remaining: Vec<u64> =
-                        ring.iter().map(|r| r.1).filter(|&f| f != 0).collect();
-                    if !remaining.is_empty() {
-                        // SAFETY: All collected handles are live `VkFence`s belonging to `dev`.
-                        unsafe {
-                            (fx.wait_fences)(
-                                dev,
-                                remaining.len() as u32,
-                                remaining.as_ptr(),
-                                1,
-                                1_000_000_000,
-                            )
-                        };
+                let fence_info = Flagged {
+                    s_type: 8,
+                    next: 0,
+                    flags: 1,
+                    extra: 0,
+                };
+                let mut fresh = 0u64;
+                let replaced = if let Some((_, ring, _)) = d.pools.get_mut(&family)
+                    && ring.get(at).is_some_and(|e| e.1 == fence)
+                {
+                    // SAFETY: Submit failed so `fence` is not in flight on the GPU, and
+                    // `_wait_guard` excludes concurrent `vkWaitForFences` callers.
+                    unsafe { (fx.destroy_fence)(dev, fence, 0) };
+                    ring[at].1 = 0;
+                    // SAFETY: `dev`, `fence_info`, and `&mut fresh` are valid for `vkCreateFence`.
+                    let r = unsafe { (fx.create_fence)(dev, &fence_info, 0, &mut fresh) };
+                    if made(r, &mut fresh) {
+                        ring[at].1 = fresh;
+                        true
+                    } else {
+                        false
                     }
-                    destroy_ring(fx, dev, pool, ring);
+                } else {
+                    true
+                };
+                if !replaced {
+                    // No fence: the ring goes, and is made again at the next frame.
+                    if let Some((pool, ring, _)) = d.pools.remove(&family) {
+                        let remaining: Vec<u64> =
+                            ring.iter().map(|r| r.1).filter(|&f| f != 0).collect();
+                        if !remaining.is_empty() {
+                            // SAFETY: All collected handles are live `VkFence`s belonging to `dev`.
+                            unsafe {
+                                (fx.wait_fences)(
+                                    dev,
+                                    remaining.len() as u32,
+                                    remaining.as_ptr(),
+                                    1,
+                                    1_000_000_000,
+                                )
+                            };
+                        }
+                        destroy_ring(fx, dev, pool, ring);
+                    }
                 }
             }
         }

@@ -495,6 +495,10 @@ crate::sys::ffi::ffi_fn! {
 /// the real driver's `vkDestroySwapchainKHR`).
 pub(in crate::video::vulkan) fn forget_swapchain(dev: usize, swap: u64) -> bool {
     forget_window(&[swap]);
+    // Acquire the per-device `fence_wait_lock` BEFORE snapshotting fence handles so no
+    // concurrent `submit_res != 0` path can destroy a fence while `vkWaitForFences` runs.
+    let wait_lock = fence_wait_lock(dev);
+    let _wait_guard = wait_lock.as_ref().map(|lock| crate::sys::lock(lock));
     let (was_virtual, vsc, s, wait_fences_fn, cap_fences, cap_busy, pool_fences) = {
         let mut w = crate::sys::lock(&STATE.world);
         let world = &mut *w;
