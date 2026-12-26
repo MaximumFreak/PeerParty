@@ -197,21 +197,6 @@ pub(super) fn make_egui_context(hwnd: HWND) -> egui::Context {
 /// The soonest delayed repaint egui asked for from outside a frame (`make_egui_context`).
 pub(super) static DELAYED_REPAINT: Mutex<Option<Instant>> = Mutex::new(None);
 
-pub(super) fn want_couch_fullscreen() -> bool {
-    if let Ok(v) = std::env::var(peerparty_protocol::env::COUCH) {
-        let v = v.trim();
-        if v == "1" || v.eq_ignore_ascii_case("true") {
-            return true;
-        }
-        if v == "0" || v.eq_ignore_ascii_case("false") {
-            return false;
-        }
-    }
-    std::env::var_os("SteamDeck").is_some_and(|v| v == "1")
-        || std::env::var_os("SteamGamepadUI").is_some_and(|v| v == "1")
-        || std::env::var_os("GAMESCOPE_WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
-}
-
 /// Pumps all currently queued Win32 messages on the shell thread.
 pub(super) fn pump_win32_messages(state: &ShellState) {
     // SAFETY: `MSG` is a plain-old-data Win32 struct safe to zero-initialize.
@@ -377,7 +362,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), ShellError> {
     theme::set_effects(settings.prefs.ui.effects);
 
     let state = Arc::new(ShellState::default());
-    let couch = want_couch_fullscreen();
+    let couch = peerparty_rt::shell_state::want_couch_fullscreen();
     let (hwnd, icon_big, icon_small) = create_shell_window(&state, couch, settings.window)?;
 
     let mut ctx = make_egui_context(hwnd);

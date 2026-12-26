@@ -392,16 +392,13 @@ fn image(pid: u32) -> Option<String> {
 fn should_hide_xlive_attach(process: windows_sys::Win32::Foundation::HANDLE) -> bool {
     use peerparty_protocol::env as penv;
     use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
-    if std::env::var_os(penv::ACTIVE).is_none() {
-        return false;
-    }
-    if std::env::var(penv::NETWORK).is_ok_and(|v| v.trim().eq_ignore_ascii_case("official")) {
-        return false;
-    }
-    if std::env::var(penv::SKIP).is_ok_and(|v| {
-        v.split([',', ';'])
-            .any(|s| s.trim().eq_ignore_ascii_case("gfwl"))
-    }) {
+    let network = std::env::var(penv::NETWORK).ok();
+    let skip = std::env::var(penv::SKIP).ok();
+    if !crate::backend::windows::should_hide_xlive_env(
+        std::env::var_os(penv::ACTIVE).is_some(),
+        network.as_deref(),
+        skip.as_deref(),
+    ) {
         return false;
     }
     let mut buf = vec![0u16; 1024];
@@ -411,24 +408,17 @@ fn should_hide_xlive_attach(process: windows_sys::Win32::Foundation::HANDLE) -> 
         return false;
     }
     let img = String::from_utf16_lossy(&buf[..len as usize]);
-    if Path::new(&img)
-        .parent()
-        .is_some_and(|d| d.join("xlive.dll").is_file())
-    {
-        return false;
-    }
     // This launcher is x64 and the target is WOW64 x86, so only SysWOW64 is loadable by it.
     let sys_root =
         std::env::var_os("SystemRoot").unwrap_or_else(|| std::ffi::OsString::from(r"C:\Windows"));
-    if Path::new(&sys_root).join(r"SysWOW64\xlive.dll").is_file() {
-        return false;
-    }
-    if std::env::var_os("PATH")
-        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("xlive.dll").is_file()))
-    {
-        return false;
-    }
-    true
+    let path = std::env::var_os("PATH");
+    !crate::backend::windows::xlive_on_disk_at(
+        Path::new(&img),
+        None,
+        Path::new(&sys_root),
+        false,
+        path.as_deref(),
+    )
 }
 
 /// `peerparty --attach -p <pid> -tid <tid>`: Windows started a package's process

@@ -18,6 +18,7 @@ use peerparty_rt::t;
 #[cfg(windows)]
 use peerparty_ui_kit::{fx, icons::Icon, widgets};
 
+/// Maps `--layout` in `args` to the split-screen pane slots, falling back
 /// to the default split-screen preset for `player_count`.
 #[cfg_attr(
     all(not(windows), not(test)),
@@ -71,10 +72,6 @@ pub fn launching_is_staggered(args: &[String], player_count: usize) -> bool {
     !matches!(stagger_arg.map(str::trim), Some("0"))
 }
 
-/// Renders the seamless "Launching Session" view inside the desktop GPU shell window
-/// while split-screen hooks extract and game copies boot — matching `ShellUi`'s `Session`
-/// tab pixel-for-pixel so the transition into the live compositor has zero vanish or flash.
-/// Returns `(cancelled, chrome_action, drag_rect)`.
 /// Inputs for [`draw_launching_shell`].
 #[cfg(windows)]
 pub struct LaunchingShellArgs<'a> {
@@ -96,6 +93,10 @@ pub struct LaunchingShellArgs<'a> {
     pub show_window_controls: bool,
 }
 
+/// Renders the seamless "Launching Session" view inside the desktop GPU shell window
+/// while split-screen hooks extract and game copies boot — matching `ShellUi`'s `Session`
+/// tab pixel-for-pixel so the transition into the live compositor has zero vanish or flash.
+/// Returns `(cancelled, chrome_action, drag_rect)`.
 #[cfg(windows)]
 pub fn draw_launching_shell(
     ui: &mut egui::Ui,

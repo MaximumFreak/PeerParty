@@ -60,9 +60,9 @@ fn shortcut_appid_matches_steam_crc32_formula() {
     // Verified against Python: (zlib.crc32(b'"/home/deck/.local/share/peerparty/peerparty"PeerParty') | 0x80000000) & 0xFFFFFFFF
     let exe_q = "\"/home/deck/.local/share/peerparty/peerparty\"";
     let appid = steam_shortcut_appid(exe_q, "PeerParty");
-    assert!(
-        appid & 0x8000_0000 != 0,
-        "shortcut appid always has high bit set"
+    assert_eq!(
+        appid, 0xFC8F_9894,
+        "shortcut appid must match exact IEEE CRC-32 with high bit set"
     );
     assert_eq!(
         crc32_ieee(b"123456789"),
@@ -550,4 +550,36 @@ fn desktop_entry_quotes_exec_path_with_spaces_and_percent() {
         entry.contains("Exec=\"/home/deck/My Apps 100%%/peerparty/peerparty\"\n"),
         "unexpected desktop entry:\n{entry}"
     );
+}
+
+#[test]
+fn write_handoff_files_cleans_up_tmp_and_ticket_on_autostart_write_error() {
+    let root = temp_dir("handoff-write-err");
+    let ticket_path = root.join("multidisplay-handoff.json");
+    let autostart_path = root.join("autostart/peerparty-handoff.desktop");
+    let autostart_dir = root.join("autostart");
+    fs::create_dir_all(&autostart_dir).unwrap();
+    let tmp_d = autostart_path.with_extension(format!("desktop.{}.tmp", std::process::id()));
+    // Pre-create a directory at tmp_d so fs::write(&tmp_d, ...) fails deterministically.
+    fs::create_dir_all(&tmp_d).unwrap();
+
+    let ticket = crate::handoff::HandoffTicket::new(
+        "Example".into(),
+        vec!["/games/Example.exe".into()],
+        vec![],
+        100,
+    );
+    let err = crate::handoff::write_handoff_files(
+        &ticket,
+        &ticket_path,
+        &autostart_path,
+        Path::new("/usr/bin/peerparty"),
+    );
+    assert!(err.is_err());
+    assert!(
+        !ticket_path.exists(),
+        "ticket_path must be removed on failure"
+    );
+
+    let _ = fs::remove_dir_all(&root);
 }

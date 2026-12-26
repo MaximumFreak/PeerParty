@@ -199,34 +199,29 @@ pub unsafe fn run_time(process: HANDLE) -> Option<std::time::Duration> {
     Some(std::time::Duration::from_nanos(ticks * 100))
 }
 
-fn xlive_on_disk(exe: &Path, cwd: &Path, env: &ChildEnv) -> bool {
-    if exe.parent().is_some_and(|d| d.join("xlive.dll").is_file())
-        || cwd.join("xlive.dll").is_file()
-    {
-        return true;
+pub(super) fn should_hide_xlive(exe: &Path, cwd: &Path, env: &ChildEnv) -> bool {
+    let network = env
+        .get(penv::NETWORK)
+        .map(|v| v.to_string_lossy().into_owned());
+    let skip = env
+        .get(penv::SKIP)
+        .map(|v| v.to_string_lossy().into_owned());
+    if !crate::backend::windows::should_hide_xlive_env(
+        env.is_set(penv::ACTIVE),
+        network.as_deref(),
+        skip.as_deref(),
+    ) {
+        return false;
     }
     let sys_root = env
         .get("SystemRoot")
         .unwrap_or_else(|| OsString::from(r"C:\Windows"));
-    let sys_root = Path::new(&sys_root);
-    if sys_root.join(r"SysWOW64\xlive.dll").is_file()
-        || sys_root.join(r"System32\xlive.dll").is_file()
-    {
-        return true;
-    }
-    env.get("PATH")
-        .is_some_and(|p| env::split_paths(&p).any(|d| d.join("xlive.dll").is_file()))
-}
-
-pub(super) fn should_hide_xlive(exe: &Path, cwd: &Path, env: &ChildEnv) -> bool {
-    let active = env.is_set(penv::ACTIVE);
-    let official = env
-        .get(penv::NETWORK)
-        .is_some_and(|v| v.to_string_lossy().trim().eq_ignore_ascii_case("official"));
-    let skipped = env.get(penv::SKIP).is_some_and(|v| {
-        v.to_string_lossy()
-            .split([',', ';'])
-            .any(|s| s.trim().eq_ignore_ascii_case("gfwl"))
-    });
-    active && !official && !skipped && !xlive_on_disk(exe, cwd, env)
+    let path = env.get("PATH");
+    !crate::backend::windows::xlive_on_disk_at(
+        exe,
+        Some(cwd),
+        Path::new(&sys_root),
+        true,
+        path.as_deref(),
+    )
 }

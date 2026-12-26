@@ -20,6 +20,41 @@ pub mod wrapper;
 
 pub use peerparty_rt::os::windows::{Guid, os_error, wide, wide_bytes};
 
+/// True when PeerParty env flags allow hiding `xlive.dll` for GFWL redirection.
+pub(crate) fn should_hide_xlive_env(
+    active: bool,
+    network: Option<&str>,
+    skip: Option<&str>,
+) -> bool {
+    let official = network.is_some_and(|v| v.trim().eq_ignore_ascii_case("official"));
+    let skipped = skip.is_some_and(|v| {
+        v.split([',', ';'])
+            .any(|s| s.trim().eq_ignore_ascii_case("gfwl"))
+    });
+    active && !official && !skipped
+}
+
+/// True when a real `xlive.dll` exists alongside `exe`, optional `cwd`, system dirs, or `PATH`.
+pub(crate) fn xlive_on_disk_at(
+    exe: &std::path::Path,
+    cwd: Option<&std::path::Path>,
+    sys_root: &std::path::Path,
+    include_system32: bool,
+    path: Option<&std::ffi::OsStr>,
+) -> bool {
+    if exe.parent().is_some_and(|d| d.join("xlive.dll").is_file())
+        || cwd.is_some_and(|d| d.join("xlive.dll").is_file())
+    {
+        return true;
+    }
+    if sys_root.join(r"SysWOW64\xlive.dll").is_file()
+        || (include_system32 && sys_root.join(r"System32\xlive.dll").is_file())
+    {
+        return true;
+    }
+    path.is_some_and(|p| std::env::split_paths(p).any(|d| d.join("xlive.dll").is_file()))
+}
+
 /// Calls method `slot` of a COM object (its address as a usize).
 macro_rules! vcall {
     ($obj:expr, $slot:expr, fn($($t:ty),*) -> $r:ty $(, $arg:expr)*) => {{
