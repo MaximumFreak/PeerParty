@@ -262,6 +262,14 @@ impl LayoutStudio {
         self.dirty = true;
     }
 
+    /// Updates `slots` and resets the save baseline (`initial`) for session-only external
+    /// layout changes (such as toggling or routing Companion Screen from the `Players` tab),
+    /// so closing the Shell does not spuriously emit `StudioAction::Save` into `ui.json`.
+    pub fn sync_external_slots(&mut self, slots: Vec<PaneSlot>) {
+        self.initial = slots.clone();
+        self.set_slots(slots);
+    }
+
     /// Finalizes any active mouse drag, completing an in-progress swap cleanly (restoring
     /// pre-drag rect and `keep_picture` before swapping) and emitting `Commit`.
     pub(crate) fn finish_drag(&mut self, actions: &mut Vec<StudioAction>) -> bool {

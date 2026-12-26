@@ -555,9 +555,9 @@ impl CompositorWindow {
         slots: &mut [PaneSlot],
         cm: usize,
         mon_count: usize,
-    ) {
+    ) -> bool {
         if mon_count < 2 || cm >= mon_count {
-            return;
+            return false;
         }
         let on_cm: Vec<usize> = slots
             .iter()
@@ -565,7 +565,7 @@ impl CompositorWindow {
             .filter_map(|(i, s)| (usize::from(s.monitor).min(mon_count - 1) == cm).then_some(i))
             .collect();
         if on_cm.len() <= 1 {
-            return;
+            return false;
         }
         for extra in on_cm.into_iter().skip(1) {
             let dest = (0..mon_count)
@@ -579,6 +579,7 @@ impl CompositorWindow {
                 .unwrap_or(0);
             peerparty_layout::move_pane_to_monitor(slots, extra, dest, mon_count);
         }
+        true
     }
 
     /// The pane under a point of monitor 0's client area.
@@ -588,8 +589,13 @@ impl CompositorWindow {
 
     fn recompute(&mut self) {
         self.slots = self.layout.to_slots_for(self.count, self.monitors.len());
-        if let Some(cm) = self.companion_monitor {
-            Self::enforce_single_companion_pane(&mut self.slots, cm, self.monitors.len());
+        if let Some(cm) = self.companion_monitor
+            && Self::enforce_single_companion_pane(&mut self.slots, cm, self.monitors.len())
+            && matches!(self.layout, LayoutPreset::Slots(_))
+        {
+            // Keep `LayoutPreset::Slots` in sync with post-eviction monitor assignments so
+            // `detach_companion_monitor()` and display hotplug never act on stale `cm` entries.
+            self.layout = LayoutPreset::Slots(self.slots.clone());
         }
         self.panes = match &self.layout {
             LayoutPreset::Custom(_) => self.layout.compute_panes(
