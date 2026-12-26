@@ -1735,6 +1735,16 @@ class HygieneCheckTests(unittest.TestCase):
             fresh_lines = [code.strip() for _, _, code in hc.iter_prod_lines(p)]
             self.assertEqual(fresh_lines, ["fn beta() {}"])
 
+    def test_skip_rust_literal_handles_c_raw_strings_and_max_unicode_char(self) -> None:
+        import hygiene.common as _hc_common
+
+        sample = 'let a = cr"hello // not a comment"; let b = cr#"x // y"#; let c = \'\\u{10FFFF}\'; // real'
+        stripped = _hc_common._strip_rust_line_comments(sample)
+        self.assertIn('cr"hello // not a comment"', stripped)
+        self.assertIn('cr#"x // y"#', stripped)
+        self.assertIn("'\\u{10FFFF}'", stripped)
+        self.assertNotIn("// real", stripped)
+
 
 if __name__ == "__main__":
     unittest.main()

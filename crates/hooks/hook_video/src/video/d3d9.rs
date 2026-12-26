@@ -116,11 +116,16 @@ struct Tex {
     seq: Option<u32>,
 }
 
+/// Maximum number of device pointers tracked in `D3d9State::implicit_presented`.
+const MAX_IMPLICIT_DEVICES: usize = 64;
+
 /// Consolidated Direct3D 9 overlay texture and device-loss state.
 ///
 /// Lock discipline:
-/// - `tex` (`video.d3d9.tex`) is a leaf `traced::Mutex` tracked at `LockLevel::Video`;
-///   COM `Release` on `drop_texture` happens after dropping the lock.
+/// - `tex` (`video.d3d9.tex`) and `implicit_presented`
+///   (`video.d3d9.implicit_presented`) are leaf `traced::Mutex`es tracked at
+///   `LockLevel::Video` and never nested with each other; COM `Release` on
+///   `drop_texture` happens after dropping the lock.
 /// - `has_tex` (`Acquire`/`Release`) mirrors `tex.is_some()` so steady-state frames with
 ///   no overlay skip locking `tex`.
 /// - `device_lost` and `split_hooked` are lock-free `AtomicBool`s (`Acquire`/`Release`).
@@ -133,9 +138,10 @@ struct D3d9State {
     /// True once the split-screen-only `IDirect3D9` hooks (`CreateDevice*` and `d3d9modes`)
     /// have been installed.
     split_hooked: AtomicBool,
-    /// True once swap chain 0 (or `IDirect3DDevice9::Present`/`PresentEx`) has presented,
-    /// so secondary `IDirect3DSwapChain9` fallback presents don't double-present.
-    implicit_presented: AtomicBool,
+    /// Device pointers for which swap chain 0 (or `IDirect3DDevice9::Present`/`PresentEx`)
+    /// has presented, so secondary `IDirect3DSwapChain9` fallback presents don't
+    /// double-present on the same device without interfering with other devices.
+    implicit_presented: Mutex<Vec<usize>>,
 }
 
 impl D3d9State {
@@ -145,8 +151,49 @@ impl D3d9State {
             has_tex: AtomicBool::new(false),
             device_lost: AtomicBool::new(false),
             split_hooked: AtomicBool::new(false),
-            implicit_presented: AtomicBool::new(false),
+            implicit_presented: Mutex::new("video.d3d9.implicit_presented", Vec::new()),
         }
+    }
+
+    fn mark_implicit_presented(&self, dev: usize) {
+        if dev == 0 {
+            return;
+        }
+        let mut devs = lock_ordered(
+            &self.implicit_presented,
+            LockLevel::Video,
+            "video.d3d9.implicit_presented",
+        );
+        if !devs.contains(&dev) {
+            if devs.len() >= MAX_IMPLICIT_DEVICES {
+                devs.clear();
+            }
+            devs.push(dev);
+        }
+    }
+
+    fn clear_implicit_presented(&self, dev: usize) {
+        if dev == 0 {
+            return;
+        }
+        let mut devs = lock_ordered(
+            &self.implicit_presented,
+            LockLevel::Video,
+            "video.d3d9.implicit_presented",
+        );
+        devs.retain(|&d| d != dev);
+    }
+
+    fn has_implicit_presented(&self, dev: usize) -> bool {
+        if dev == 0 {
+            return false;
+        }
+        lock_ordered(
+            &self.implicit_presented,
+            LockLevel::Video,
+            "video.d3d9.implicit_presented",
+        )
+        .contains(&dev)
     }
 }
 
@@ -433,7 +480,7 @@ pub(super) fn in_present() -> bool {
 }
 
 fn presenting(dev: usize, wnd: usize, real: impl FnOnce() -> i32) -> i32 {
-    STATE.implicit_presented.store(true, Ordering::Release);
+    STATE.mark_implicit_presented(dev);
     presenting_swap(dev, wnd, None, real)
 }
 
@@ -562,15 +609,16 @@ crate::sys::ffi::ffi_fn! {
         let Some(dev) = sc_ref.get_device() else {
             return real();
         };
+        let dev_raw = dev.as_raw();
         let implicit = dev
             .get_swap_chain(0)
             .is_some_and(|first| first.as_raw() == sc);
         if implicit {
-            STATE.implicit_presented.store(true, Ordering::Release);
+            STATE.mark_implicit_presented(dev_raw);
         }
-        if should_present_swapchain(implicit, STATE.implicit_presented.load(Ordering::Acquire)) {
+        if should_present_swapchain(implicit, STATE.has_implicit_presented(dev_raw)) {
             let secondary = (!implicit).then_some(&*sc_ref);
-            presenting_swap(dev.as_raw(), wnd, secondary, real)
+            presenting_swap(dev_raw, wnd, secondary, real)
         } else {
             real()
         }
@@ -580,7 +628,7 @@ crate::sys::ffi::ffi_fn! {
 fn finish_d3d9_reset(dev: usize, want_fs: bool, hr: i32) -> i32 {
     if hr >= 0 {
         STATE.device_lost.store(false, Ordering::Release);
-        STATE.implicit_presented.store(false, Ordering::Release);
+        STATE.clear_implicit_presented(dev);
         super::fullscreen::note_d3d9_fullscreen(dev, want_fs);
         if crate::window::in_pane() {
             crate::window::sync_window_size();
@@ -616,7 +664,7 @@ fn finish_d3d9_create(out: *mut usize, want_fs: bool, hr: i32) -> i32 {
         // SAFETY: On success `CreateDevice*` writes the new device pointer to non-null `out`.
         let dev = unsafe { *out };
         if dev != 0 {
-            STATE.implicit_presented.store(false, Ordering::Release);
+            STATE.clear_implicit_presented(dev);
             super::fullscreen::note_d3d9_fullscreen(dev, want_fs);
         }
     }

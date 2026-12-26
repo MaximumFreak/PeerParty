@@ -457,7 +457,7 @@ def _skip_rust_literal(text: str, i: int) -> int | None:
     """If a Rust raw/normal string or char literal starts at `i`, return index right after it."""
     n = len(text)
     ch = text[i]
-    # Raw string literal: r"...", r#"..."#, br"...", br#"..."#.
+    # Raw string literal: r"...", r#"..."#, br"...", br#"..."#, cr"...", cr#"..."#.
     if ch == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
         j = i + 1
         while j < n and text[j] == "#":
@@ -468,7 +468,7 @@ def _skip_rust_literal(text: str, i: int) -> int | None:
             k = text.find(end_tok, j + 1)
             return n if k == -1 else k + len(end_tok)
     if (
-        ch == "b"
+        ch in ("b", "c")
         and i + 1 < n
         and text[i + 1] == "r"
         and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))
@@ -496,7 +496,7 @@ def _skip_rust_literal(text: str, i: int) -> int | None:
     if ch == "'":
         if i + 2 < n and text[i + 1] == "\\":
             end_q = text.find("'", i + 3)
-            if end_q != -1 and end_q - i <= 10:
+            if end_q != -1 and end_q - i <= 11:
                 return end_q + 1
         elif i + 2 < n and text[i + 2] == "'":
             return i + 3

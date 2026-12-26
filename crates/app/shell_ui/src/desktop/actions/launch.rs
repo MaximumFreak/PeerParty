@@ -228,6 +228,7 @@ impl App {
                     args,
                     player: first + 1,
                 });
+                self.sessions.sync_pending_count();
                 // The window minimizes once the second copy has started (`tick`): until
                 // then its countdown, Start now and Cancel stay in view.
                 self.say(t!("snack.started_two", game = g.name, n = delay), true);
@@ -260,6 +261,7 @@ impl App {
             return;
         };
         let p = self.sessions.pending.remove(i);
+        self.sessions.sync_pending_count();
         if self.spawn(&p.key, &p.name, p.args, p.player, 0) {
             self.sessions.spark = Some((
                 Instant::now(),
@@ -284,6 +286,7 @@ impl App {
     pub(in crate::desktop) fn cancel_pending(&mut self, key: &str) {
         if let Some(i) = self.sessions.pending.iter().position(|p| p.key == key) {
             let p = self.sessions.pending.remove(i);
+            self.sessions.sync_pending_count();
             self.say(
                 t!("snack.copy_cancelled", game = p.name, player = p.player),
                 true,

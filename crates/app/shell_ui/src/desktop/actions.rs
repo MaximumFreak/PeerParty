@@ -195,6 +195,7 @@ impl App {
             let last_copy = !self.sessions.sessions.iter().any(|o| o.key == s.key);
             if last_copy {
                 self.sessions.pending.retain(|p| p.key != s.key);
+                self.sessions.sync_pending_count();
             }
             let run_duration = s.started.elapsed();
             let stderr_text = s.stderr.lock().clone();
@@ -253,6 +254,7 @@ impl App {
                 .into_iter()
                 .partition(|p| p.at <= now);
         self.sessions.pending = wait;
+        self.sessions.sync_pending_count();
         let mut started = false;
         for p in due {
             started |= self.spawn(&p.key, &p.name, p.args, p.player, 0);

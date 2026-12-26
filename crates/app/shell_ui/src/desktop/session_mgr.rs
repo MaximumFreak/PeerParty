@@ -58,6 +58,19 @@ pub(crate) struct SessionManager {
     /// Gamescope restores the hidden launcher window directly via `ViewportCommand`.
     #[cfg(unix)]
     pub(crate) live_children: Arc<std::sync::atomic::AtomicUsize>,
+    /// Queued pending start count shared with waiter threads so Gamescope focus/fullscreen
+    /// is not restored prematurely while another session is waiting to start.
+    #[cfg(unix)]
+    pub(crate) pending_count: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[cfg(unix)]
+fn should_restore_gamescope_on_exit(
+    remaining_children: usize,
+    pending_count: usize,
+    restore_gamescope: bool,
+) -> bool {
+    remaining_children == 0 && pending_count == 0 && restore_gamescope
 }
 
 pub(crate) struct SpawnSessionArgs<'a> {
@@ -86,7 +99,15 @@ impl SessionManager {
             background: false,
             #[cfg(unix)]
             live_children: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            #[cfg(unix)]
+            pending_count: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         }
+    }
+
+    pub(crate) fn sync_pending_count(&self) {
+        #[cfg(unix)]
+        self.pending_count
+            .store(self.pending.len(), std::sync::atomic::Ordering::Release);
     }
 
     pub(crate) fn running(&self, key: &str) -> Vec<u8> {
@@ -122,10 +143,11 @@ impl SessionManager {
         #[cfg(unix)]
         let backend_exit = Arc::clone(backend);
         #[cfg(unix)]
-        let live_children = {
+        let (live_children, pending_count) = {
+            self.sync_pending_count();
             self.live_children
                 .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            self.live_children.clone()
+            (self.live_children.clone(), self.pending_count.clone())
         };
         let pid = match backend.spawn_session(
             args,
@@ -135,9 +157,15 @@ impl SessionManager {
                 }
                 let _ = tx.send((id, code));
                 #[cfg(unix)]
-                if live_children.fetch_sub(1, std::sync::atomic::Ordering::AcqRel) == 1
-                    && restore_gamescope
-                {
+                let remaining = live_children
+                    .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
+                    .saturating_sub(1);
+                #[cfg(unix)]
+                if should_restore_gamescope_on_exit(
+                    remaining,
+                    pending_count.load(std::sync::atomic::Ordering::Acquire),
+                    restore_gamescope,
+                ) {
                     backend_exit.set_gamescope_app_focus(true);
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
@@ -172,6 +200,7 @@ impl SessionManager {
     /// Close all on the Now playing card: returns how many running copies were asked to close.
     pub(crate) fn close_all(&mut self, backend: &dyn AppBackend) -> usize {
         self.pending.clear();
+        self.sync_pending_count();
         let mut asked = 0;
         for s in &mut self.sessions {
             s.user_closed = true;
@@ -217,5 +246,14 @@ mod tests {
         // Split-screen session starting at player 1 with 4 players expands to 1..=4.
         mgr.sessions.push(fake_session(4, "game-c", 1, 4));
         assert_eq!(mgr.running("game-c"), vec![1, 2, 3, 4]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gamescope_restore_waits_for_pending_sessions() {
+        assert!(should_restore_gamescope_on_exit(0, 0, true));
+        assert!(!should_restore_gamescope_on_exit(0, 1, true));
+        assert!(!should_restore_gamescope_on_exit(1, 0, true));
+        assert!(!should_restore_gamescope_on_exit(0, 0, false));
     }
 }
