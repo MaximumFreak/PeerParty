@@ -551,6 +551,36 @@ impl CompositorWindow {
         order.into_iter().rev().find(|&i| inside(&panes[i]))
     }
 
+    pub(crate) fn enforce_single_companion_pane(
+        slots: &mut [PaneSlot],
+        cm: usize,
+        mon_count: usize,
+    ) {
+        if mon_count < 2 || cm >= mon_count {
+            return;
+        }
+        let on_cm: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (usize::from(s.monitor).min(mon_count - 1) == cm).then_some(i))
+            .collect();
+        if on_cm.len() <= 1 {
+            return;
+        }
+        for extra in on_cm.into_iter().skip(1) {
+            let dest = (0..mon_count)
+                .filter(|&m| m != cm)
+                .min_by_key(|&m| {
+                    slots
+                        .iter()
+                        .filter(|s| usize::from(s.monitor).min(mon_count - 1) == m)
+                        .count()
+                })
+                .unwrap_or(0);
+            peerparty_layout::move_pane_to_monitor(slots, extra, dest, mon_count);
+        }
+    }
+
     /// The pane under a point of monitor 0's client area.
     pub fn pane_at(&self, x: i32, y: i32) -> Option<usize> {
         self.pane_at_on(0, x, y)
@@ -558,6 +588,9 @@ impl CompositorWindow {
 
     fn recompute(&mut self) {
         self.slots = self.layout.to_slots_for(self.count, self.monitors.len());
+        if let Some(cm) = self.companion_monitor {
+            Self::enforce_single_companion_pane(&mut self.slots, cm, self.monitors.len());
+        }
         self.panes = match &self.layout {
             LayoutPreset::Custom(_) => self.layout.compute_panes(
                 self.monitors[0].width,

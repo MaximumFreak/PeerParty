@@ -479,13 +479,19 @@ pub fn start_session(
             "the copies' frames, drawn on the GPU"
         }
     ));
-    let slots = split.layout.to_slots_for(count as usize, monitors.len());
+    let want_companion = split.companion || penv::env_bool(penv::COMPANION).unwrap_or(false);
+    let (spawn_monitors, slots) = host::resolve_initial_launch_layout(
+        &split.layout,
+        &monitors,
+        count as usize,
+        want_companion,
+    );
     let slot_bounds = |s: usize| -> host::MonitorBounds {
         let m = slots
             .get(s)
             .map_or(0, |sl| usize::from(sl.monitor))
-            .min(monitors.len().saturating_sub(1));
-        monitors[m]
+            .min(spawn_monitors.len().saturating_sub(1));
+        spawn_monitors[m]
     };
     let panes: Vec<peerparty_protocol::session::PaneRect> = slots
         .iter()
@@ -512,7 +518,7 @@ pub fn start_session(
         log_dir: log_dir.to_path_buf(),
         root: root.map(Path::to_path_buf),
         stamp,
-        monitors: monitors.clone(),
+        monitors: spawn_monitors.clone(),
         slots: slots.clone(),
         dwm,
         count,
