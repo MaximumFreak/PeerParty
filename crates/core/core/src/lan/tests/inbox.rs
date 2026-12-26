@@ -165,7 +165,13 @@ fn inbox_keeps_a_bounded_number_of_emptied_queues() {
     inbox.push(p("steam:p2p".into()));
     assert_eq!(inbox.queues.len(), 1, "the same queue");
     assert!(inbox.take(None, |_| true).is_some());
-    for n in 0..1000 {
+    // Under Miri, keep iterations above KEPT_EMPTY_QUEUES without spending a minute interpreting 1,000 maps.
+    let iterations = if cfg!(miri) {
+        KEPT_EMPTY_QUEUES + 32
+    } else {
+        1000
+    };
+    for n in 0..iterations {
         inbox.push(p(format!("s{n}")));
         assert!(inbox.take(None, |_| true).is_some());
     }
@@ -471,10 +477,17 @@ fn loopback_channel_delivers_held_and_live_packets() {
 
 #[test]
 fn inbox_take_batch_where_high_queue_counts_preserve_strict_arrival_order() {
-    for q in [64usize, 256] {
+    // Under Miri, keep one case above KEPT_EMPTY_QUEUES without interpreting ~2,000 packets.
+    let queue_counts: &[usize] = if cfg!(miri) {
+        &[16, KEPT_EMPTY_QUEUES + 8]
+    } else {
+        &[64, 256]
+    };
+    let per_queue = if cfg!(miri) { 3usize } else { 6usize };
+    for &q in queue_counts {
         let mut inbox = Inbox::default();
         let sockets: Vec<Arc<str>> = (0..q).map(|i| Arc::from(format!("sock:{i}"))).collect();
-        let total = q * 6;
+        let total = q * per_queue;
         let mut expected_bytes = 0usize;
         for seq in 0..total {
             let peer = PeerId([(seq % 7) as u8; 16]);
@@ -740,12 +753,17 @@ fn inbox_retain_noop_and_full_drain() {
 #[test]
 fn inbox_retain_large_session_and_dropped_connections() {
     let mut inbox = Inbox::default();
-    let num_peers = 16usize;
-    let num_channels = 64usize;
-    let sockets: Vec<Arc<str>> = (0..16).map(|i| Arc::from(format!("s:{i}"))).collect();
+    let num_peers = if cfg!(miri) { 8usize } else { 16usize };
+    let num_sockets = if cfg!(miri) { 8usize } else { 16usize };
+    let num_channels = num_sockets * 4;
+    let initial_packets = if cfg!(miri) { 128usize } else { 2_048usize };
+    let burst_packets = if cfg!(miri) { 32usize } else { 256usize };
+    let sockets: Vec<Arc<str>> = (0..num_sockets)
+        .map(|i| Arc::from(format!("s:{i}")))
+        .collect();
 
-    // Populate 2,048 packets across 64 (channel, socket) queues and 16 peers.
-    for i in 0..2_048usize {
+    // Populate packets across all (channel, socket) queues and peers.
+    for i in 0..initial_packets {
         let ch = (i % 4) as u8;
         let sock = Arc::clone(&sockets[(i / 4) % sockets.len()]);
         inbox.push_quiet(Packet {
@@ -777,7 +795,7 @@ fn inbox_retain_large_session_and_dropped_connections() {
     }
 
     // Mix new bursts with further disconnects and partial channel drops.
-    for i in 0..256usize {
+    for i in 0..burst_packets {
         let peer_id = ((i % (num_peers / 2)) * 2 + 1) as u8;
         inbox.push_quiet(Packet {
             peer: PeerId([peer_id; 16]),
