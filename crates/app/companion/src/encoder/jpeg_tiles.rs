@@ -1,17 +1,17 @@
-//! Zero-dependency, SIMD-friendly 64×64 dirty-tile Baseline JPEG encoder with VR-style
+//! Zero-dependency, SIMD-friendly 64Ãƒâ€”64 dirty-tile Baseline JPEG encoder with VR-style
 //! rolling intra-refresh (`MSG_VIDEO_TILES`).
 //!
 //! Why this exists alongside hardware H.264/HEVC:
 //! - Works 100% universally on every OS, GPU, VM, WARP/Lavapipe CI runner, Smart TV, and
 //!   plain-HTTP browser without requiring external codecs or `VideoDecoder`.
-//! - Computes a fast 64-bit hash per 64×64 tile against the previous frame so static HUD,
+//! - Computes a fast 64-bit hash per 64Ãƒâ€”64 tile against the previous frame so static HUD,
 //!   sky, and menu regions transmit **0 bytes**.
 //! - Uses a rolling intra-refresh wave (1 tile row per few frames) to keep bandwidth smooth
 //!   while guaranteeing visual self-healing without full-frame keyframe spikes.
 
 use crate::protocol::MSG_VIDEO_TILES;
 
-/// Tile edge length in pixels (aligned to 16×16 4:2:0 JPEG MCUs).
+/// Tile edge length in pixels (aligned to 16Ãƒâ€”16 4:2:0 JPEG MCUs).
 pub const TILE_SIZE: usize = 64;
 
 /// Maximum dirty tiles per frame packet before coalescing into a full-frame refresh.
@@ -434,7 +434,7 @@ fn sample_mcu_420_clamped(
     }
 }
 
-/// Fast separable 8×8 integer Forward DCT (scaled AAN/Loeffler style, exact JPEG normalization).
+/// Fast separable 8Ãƒâ€”8 integer Forward DCT (scaled AAN/Loeffler style, exact JPEG normalization).
 fn fdct_8x8(block: &mut [i32; 64]) {
     let mut tmp = [0.0f32; 64];
     // Horizontal 1D DCT
@@ -965,18 +965,10 @@ mod tests {
 
     #[test]
     fn sample_mcu_420_fast_path_matches_clamped_bgra_and_rgba() {
-        let (w, h) = (37usize, 35usize); // non-multiples of 16 for partial edge MCUs
-        let stride = (w + 3) * 4;
-        let mut pixels = vec![0u8; stride * h];
-        for y in 0..h {
-            for x in 0..w {
-                let o = y * stride + x * 4;
-                pixels[o] = (x.wrapping_mul(29) ^ y.wrapping_mul(17)) as u8;
-                pixels[o + 1] = (x.wrapping_mul(13) + y.wrapping_mul(43)) as u8;
-                pixels[o + 2] = (x.wrapping_mul(7).wrapping_add(y.wrapping_mul(59))) as u8;
-                pixels[o + 3] = 0xfe;
-            }
-        }
+        let (w, h, stride) = (37usize, 35usize, 40usize * 4);
+        let pixels: Vec<u8> = (0..stride * h)
+            .map(|i| (i.wrapping_mul(37) ^ (i >> 3)) as u8)
+            .collect();
         let cases = [
             (0, 0, w, h, 0, 0),
             (0, 0, w, h, 32, 0),
@@ -984,15 +976,21 @@ mod tests {
             (5, 3, 21, 19, 16, 16),
         ];
         for is_bgra in [false, true] {
-            for (x0, y0, tw, th, mcu_x, mcu_y) in cases {
-                let tile = TileRegion { pixels: &pixels, stride, x0, y0, tw, th, is_bgra };
-                let (mut y_fast, mut cb_fast, mut cr_fast) = ([[0; 64]; 4], [0; 64], [0; 64]);
-                let (mut y_ref, mut cb_ref, mut cr_ref) = ([[0; 64]; 4], [0; 64], [0; 64]);
-                sample_mcu_420(tile, mcu_x, mcu_y, &mut y_fast, &mut cb_fast, &mut cr_fast);
-                sample_mcu_420_clamped(tile, mcu_x, mcu_y, &mut y_ref, &mut cb_ref, &mut cr_ref);
-                assert_eq!(y_fast, y_ref, "y mismatch bgra={is_bgra} mcu=({mcu_x},{mcu_y})");
-                assert_eq!(cb_fast, cb_ref, "cb mismatch bgra={is_bgra} mcu=({mcu_x},{mcu_y})");
-                assert_eq!(cr_fast, cr_ref, "cr mismatch bgra={is_bgra} mcu=({mcu_x},{mcu_y})");
+            for (x0, y0, tw, th, mx, my) in cases {
+                let t = TileRegion {
+                    pixels: &pixels,
+                    stride,
+                    x0,
+                    y0,
+                    tw,
+                    th,
+                    is_bgra,
+                };
+                let (mut yf, mut cbf, mut crf) = ([[0; 64]; 4], [0; 64], [0; 64]);
+                let (mut yr, mut cbr, mut crr) = ([[0; 64]; 4], [0; 64], [0; 64]);
+                sample_mcu_420(t, mx, my, &mut yf, &mut cbf, &mut crf);
+                sample_mcu_420_clamped(t, mx, my, &mut yr, &mut cbr, &mut crr);
+                assert_eq!((yf, cbf, crf), (yr, cbr, crr));
             }
         }
     }
