@@ -1,10 +1,16 @@
 //! Shared host-pattern matching, bounded `config.json` loading, and SDK directory
 //! marker detection used by BaaS stand-ins.
 
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
 
+use peerparty_core::Lobby;
+use peerparty_core::sync::traced::Mutex;
 use peerparty_protocol::detect::{DetectedSdk, classify_sdk_filename};
 
+use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::json::Json;
 
 /// Maximum size of `config.json` read from disk.
@@ -198,6 +204,157 @@ pub fn exe_dir_has_sdk(sdk: DetectedSdk) -> bool {
         .unwrap_or(false)
 }
 
+/// Default maximum number of pending `Event::SearchDone` waiters per [`SearchHub`].
+pub const DEFAULT_MAX_PENDING_SEARCHES: usize = 128;
+/// Default maximum number of buffered early `Event::SearchDone` results per [`SearchHub`].
+pub const DEFAULT_MAX_EARLY_SEARCHES: usize = 32;
+/// Default lifetime of buffered early `Event::SearchDone` results.
+pub const DEFAULT_EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
+
+/// RAII guard for a pending `Event::SearchDone` waiter; removes the waiter on drop.
+pub struct SearchWaiter {
+    hub: &'static SearchHub,
+    search_id: u64,
+    rx: Receiver<Vec<Lobby>>,
+}
+
+impl SearchWaiter {
+    /// Waits up to `timeout` for the matching `Event::SearchDone` lobby list.
+    pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, RecvTimeoutError> {
+        self.rx.recv_timeout(timeout)
+    }
+}
+
+impl Drop for SearchWaiter {
+    fn drop(&mut self) {
+        self.hub.remove_waiter(self.search_id);
+    }
+}
+
+struct SearchHubInner {
+    waiters: HashMap<u64, Sender<Vec<Lobby>>>,
+    early: HashMap<u64, (Instant, Vec<Lobby>)>,
+}
+
+/// Bounded registry of one-shot `Event::SearchDone` waiters and TTL-pruned early results.
+pub struct SearchHub {
+    name: &'static str,
+    max_pending: usize,
+    max_early: usize,
+    early_ttl: Duration,
+    inner: Mutex<SearchHubInner>,
+}
+
+impl SearchHub {
+    /// Creates a new [`SearchHub`] using the default bounds and TTL.
+    pub fn new(name: &'static str) -> Self {
+        Self::with_limits(
+            name,
+            DEFAULT_MAX_PENDING_SEARCHES,
+            DEFAULT_MAX_EARLY_SEARCHES,
+            DEFAULT_EARLY_SEARCH_TTL,
+        )
+    }
+
+    /// Creates a new [`SearchHub`] with explicit capacity limits and early-result TTL.
+    pub fn with_limits(
+        name: &'static str,
+        max_pending: usize,
+        max_early: usize,
+        early_ttl: Duration,
+    ) -> Self {
+        Self {
+            name,
+            max_pending,
+            max_early,
+            early_ttl,
+            inner: Mutex::new(
+                name,
+                SearchHubInner {
+                    waiters: HashMap::new(),
+                    early: HashMap::new(),
+                },
+            ),
+        }
+    }
+
+    /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
+    ///
+    /// Expired early results are pruned first using `saturating_duration_since`. If a
+    /// matching early result is already buffered, it is delivered immediately.
+    pub fn register(&'static self, search_id: u64) -> SearchWaiter {
+        let (tx, rx) = mpsc::channel();
+        let early = {
+            let mut st = lock_ordered(&self.inner, LockLevel::SdkState, self.name);
+            let now = Instant::now();
+            st.early
+                .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < self.early_ttl);
+            if let Some((_, results)) = st.early.remove(&search_id) {
+                Some(results)
+            } else {
+                if st.waiters.len() >= self.max_pending
+                    && let Some(first) = st.waiters.keys().next().copied()
+                {
+                    st.waiters.remove(&first);
+                }
+                st.waiters.insert(search_id, tx.clone());
+                None
+            }
+        };
+        if let Some(results) = early {
+            let _ = tx.send(results);
+        }
+        SearchWaiter {
+            hub: self,
+            search_id,
+            rx,
+        }
+    }
+
+    /// Completes `search_id` by waking its waiter, or buffering it in the TTL-pruned early cache.
+    ///
+    /// When the early cache is at capacity after pruning, the oldest entry by timestamp is evicted.
+    pub fn complete(&self, search_id: u64, results: Vec<Lobby>) {
+        let waiter = {
+            let mut st = lock_ordered(&self.inner, LockLevel::SdkState, self.name);
+            if let Some(tx) = st.waiters.remove(&search_id) {
+                tx
+            } else {
+                let now = Instant::now();
+                st.early
+                    .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < self.early_ttl);
+                if st.early.len() >= self.max_early
+                    && let Some(oldest) = st
+                        .early
+                        .iter()
+                        .min_by_key(|(_, (ts, _))| *ts)
+                        .map(|(k, _)| *k)
+                {
+                    st.early.remove(&oldest);
+                }
+                st.early.insert(search_id, (now, results));
+                return;
+            }
+        };
+        let _ = waiter.send(results);
+    }
+
+    /// Removes any pending waiter for `search_id` and returns whether one was present.
+    pub fn remove_waiter(&self, search_id: u64) -> bool {
+        lock_ordered(&self.inner, LockLevel::SdkState, self.name)
+            .waiters
+            .remove(&search_id)
+            .is_some()
+    }
+
+    /// Whether a pending waiter is currently registered for `search_id`.
+    pub fn has_waiter(&self, search_id: u64) -> bool {
+        lock_ordered(&self.inner, LockLevel::SdkState, self.name)
+            .waiters
+            .contains_key(&search_id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,5 +416,80 @@ mod tests {
         assert!(dir_tree_has_sdk(&base, DetectedSdk::Nakama));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn search_hub_delivers_early_results_and_cleans_up_on_drop() {
+        static HUB: std::sync::OnceLock<SearchHub> = std::sync::OnceLock::new();
+        let hub = HUB.get_or_init(|| SearchHub::new("test.search_hub.early"));
+
+        let waiter = hub.register(10);
+        assert!(hub.has_waiter(10));
+        drop(waiter);
+        assert!(!hub.has_waiter(10));
+
+        let mut lobby = Lobby::new("test-ns");
+        lobby.id = "early-1".into();
+        hub.complete(20, vec![lobby]);
+        let got = hub
+            .register(20)
+            .recv_timeout(Duration::from_millis(50))
+            .unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, "early-1");
+    }
+
+    #[test]
+    fn search_hub_prunes_expired_early_entries_and_evicts_oldest() {
+        static HUB: std::sync::OnceLock<SearchHub> = std::sync::OnceLock::new();
+        let hub = HUB.get_or_init(|| {
+            SearchHub::with_limits("test.search_hub.evict", 4, 2, Duration::from_secs(60))
+        });
+
+        let mut l1 = Lobby::new("ns");
+        l1.id = "first".into();
+        let mut l2 = Lobby::new("ns");
+        l2.id = "second".into();
+        let mut l3 = Lobby::new("ns");
+        l3.id = "third".into();
+        hub.complete(1, vec![l1]);
+        std::thread::sleep(Duration::from_millis(5));
+        hub.complete(2, vec![l2]);
+        std::thread::sleep(Duration::from_millis(5));
+        hub.complete(3, vec![l3]);
+
+        // Entry 1 should have been evicted as oldest; 2 and 3 remain.
+        let r1 = hub.register(1).recv_timeout(Duration::from_millis(10));
+        assert!(r1.is_err());
+        assert_eq!(
+            hub.register(2)
+                .recv_timeout(Duration::from_millis(10))
+                .unwrap()[0]
+                .id,
+            "second"
+        );
+        assert_eq!(
+            hub.register(3)
+                .recv_timeout(Duration::from_millis(10))
+                .unwrap()[0]
+                .id,
+            "third"
+        );
+
+        // Verify TTL pruning on register using a short-lived hub.
+        static TTL_HUB: std::sync::OnceLock<SearchHub> = std::sync::OnceLock::new();
+        let ttl_hub = TTL_HUB.get_or_init(|| {
+            SearchHub::with_limits("test.search_hub.ttl", 4, 2, Duration::from_millis(15))
+        });
+        let mut old = Lobby::new("ns");
+        old.id = "stale".into();
+        ttl_hub.complete(99, vec![old]);
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(
+            ttl_hub
+                .register(99)
+                .recv_timeout(Duration::from_millis(10))
+                .is_err()
+        );
     }
 }

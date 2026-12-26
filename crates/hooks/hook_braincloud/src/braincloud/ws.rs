@@ -1,22 +1,24 @@
 //! brainCloud RTT WebSocket gateway and background `Front::BrainCloud` LAN event/packet pump.
 
 use std::collections::HashMap;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{self, SyncSender};
+use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Event, Lan, Lobby};
+use peerparty_core::{Event, Lan};
 
 use crate::https::Request;
 use crate::net::Front;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::json::Json;
 use crate::util::ws::{
-    OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
+    FrameAction, OP_BINARY, OP_CLOSE, OP_TEXT, frame, handshake_response, serve_frames,
+    write_text_frame,
 };
 
 use super::auth::{is_refused_http_path, local_cx_id, profile_id_of};
@@ -26,23 +28,22 @@ const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
 /// Maximum WebSocket message payload size accepted on a brainCloud RTT socket.
 pub const MESSAGE_MAX: usize = 1 << 20;
-const MAX_READ_BUF: usize = MESSAGE_MAX + 64;
 const MAX_SOCKETS: usize = 32;
 const MAX_OUTGOING_QUEUE: usize = 64;
-const MAX_PENDING_SEARCHES: usize = 128;
-const MAX_EARLY_SEARCHES: usize = 32;
-const EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct WsState {
     sockets: HashMap<u64, SyncSender<String>>,
-    search_waiters: HashMap<u64, Sender<Vec<Lobby>>>,
-    early_searches: HashMap<u64, (Instant, Vec<Lobby>)>,
 }
 
 fn state() -> &'static Mutex<WsState> {
     static STATE: OnceLock<Mutex<WsState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("braincloud.ws", WsState::default()))
+}
+
+fn searches() -> &'static SearchHub {
+    static HUB: OnceLock<SearchHub> = OnceLock::new();
+    HUB.get_or_init(|| SearchHub::new("braincloud.ws.search"))
 }
 
 fn next_conn_id() -> u64 {
@@ -80,48 +81,9 @@ pub fn broadcast_rtt(service: &str, operation: &str, data: Json) {
     }
 }
 
-/// RAII guard for a pending `Event::SearchDone` waiter; removes the waiter on drop.
-pub struct SearchWaiter {
-    search_id: u64,
-    rx: Receiver<Vec<Lobby>>,
-}
-
-impl SearchWaiter {
-    /// Waits up to `timeout` for the matching `Event::SearchDone` lobby list.
-    pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
-        self.rx.recv_timeout(timeout)
-    }
-}
-
-impl Drop for SearchWaiter {
-    fn drop(&mut self) {
-        lock_ordered(state(), LockLevel::SdkState, "braincloud.ws")
-            .search_waiters
-            .remove(&self.search_id);
-    }
-}
-
 /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
 pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
-    let (tx, rx) = mpsc::channel();
-    let early = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.ws");
-        if let Some((_, results)) = st.early_searches.remove(&search_id) {
-            Some(results)
-        } else {
-            if st.search_waiters.len() >= MAX_PENDING_SEARCHES
-                && let Some(first) = st.search_waiters.keys().next().copied()
-            {
-                st.search_waiters.remove(&first);
-            }
-            st.search_waiters.insert(search_id, tx.clone());
-            None
-        }
-    };
-    if let Some(results) = early {
-        let _ = tx.send(results);
-    }
-    SearchWaiter { search_id, rx }
+    searches().register(search_id)
 }
 
 /// Starts the background `Front::BrainCloud` LAN event/packet pump once.
@@ -166,23 +128,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             }
         }
         Event::SearchDone { search, results } => {
-            let waiter = {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "braincloud.ws");
-                if let Some(tx) = st.search_waiters.remove(&search) {
-                    Some(tx)
-                } else {
-                    let now = Instant::now();
-                    st.early_searches
-                        .retain(|_, (ts, _)| now.duration_since(*ts) < EARLY_SEARCH_TTL);
-                    if st.early_searches.len() < MAX_EARLY_SEARCHES {
-                        st.early_searches.insert(search, (now, results.clone()));
-                    }
-                    None
-                }
-            };
-            if let Some(tx) = waiter {
-                let _ = tx.send(results);
-            }
+            searches().complete(search, results);
         }
         Event::PeerJoined(peer_id) | Event::PresenceChanged(peer_id) => {
             social::on_lan_peer_presence(profile_id_of(peer_id), true);
@@ -255,22 +201,6 @@ pub fn handle_rtt_text_frame(text: &str) -> Option<String> {
     None
 }
 
-fn drain_outgoing<S: Write>(stream: &mut S, rx: &Receiver<String>) -> bool {
-    loop {
-        match rx.try_recv() {
-            Ok(text) => {
-                if stream.write_all(&frame(OP_TEXT, text.as_bytes())).is_err()
-                    || stream.flush().is_err()
-                {
-                    return false;
-                }
-            }
-            Err(TryRecvError::Empty) => return true,
-            Err(TryRecvError::Disconnected) => return false,
-        }
-    }
-}
-
 /// Runs a brainCloud RTT WebSocket session on an upgraded stream until it closes.
 pub fn serve_stream<S: Read + Write>(
     mut stream: S,
@@ -286,19 +216,11 @@ pub fn serve_stream<S: Read + Write>(
         return;
     }
 
-    let Some(ws_key) = req.header("sec-websocket-key") else {
+    let Some(handshake) = handshake_response(req, false) else {
         let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
         let _ = stream.flush();
         return;
     };
-
-    let accept = accept_key(ws_key);
-    let handshake = format!(
-        "HTTP/1.1 101 Switching Protocols\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Accept: {accept}\r\n\r\n"
-    );
     if stream.write_all(handshake.as_bytes()).is_err() || stream.flush().is_err() {
         return;
     }
@@ -323,88 +245,23 @@ pub fn serve_stream<S: Read + Write>(
 
     set_timeout(&stream, Some(POLL));
 
-    let mut read_buf = initial;
-    let mut frag_op: u8 = 0;
-    let mut frag_buf: Vec<u8> = Vec::new();
-    let mut tmp = [0u8; 4096];
-
-    'conn: loop {
-        if !drain_outgoing(&mut stream, &rx) {
-            break 'conn;
-        }
-
-        while let Some((fin, op, payload, consumed)) = parse_frame(&read_buf) {
-            read_buf.drain(..consumed);
-
-            if op == OP_PING {
-                if stream.write_all(&frame(OP_PONG, &payload)).is_err() || stream.flush().is_err() {
-                    break 'conn;
-                }
-                continue;
+    serve_frames(
+        &mut stream,
+        initial,
+        &rx,
+        MESSAGE_MAX,
+        |s, text| write_text_frame(s, &text),
+        |_, op, data| {
+            if (op == OP_TEXT || op == OP_BINARY)
+                && let Ok(text) = std::str::from_utf8(data)
+                && let Some(reply) = handle_rtt_text_frame(text)
+                && tx.try_send(reply).is_err()
+            {
+                return FrameAction::Stop;
             }
-            if op == OP_PONG {
-                continue;
-            }
-            if op == OP_CLOSE {
-                let _ = stream.write_all(&frame(OP_CLOSE, &[]));
-                let _ = stream.flush();
-                break 'conn;
-            }
-
-            if op == 0 && frag_op == 0 {
-                let _ = stream.write_all(&frame(OP_CLOSE, &1002u16.to_be_bytes()));
-                let _ = stream.flush();
-                break 'conn;
-            }
-            let effective_op = if op == 0 { frag_op } else { op };
-            if op != 0 {
-                frag_op = op;
-                frag_buf.clear();
-            }
-            if frag_buf.len().saturating_add(payload.len()) > MESSAGE_MAX {
-                let _ = stream.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-                let _ = stream.flush();
-                break 'conn;
-            }
-            frag_buf.extend_from_slice(&payload);
-
-            if fin {
-                if (effective_op == OP_TEXT || effective_op == OP_BINARY)
-                    && let Ok(text) = std::str::from_utf8(&frag_buf)
-                    && let Some(reply) = handle_rtt_text_frame(text)
-                    && tx.try_send(reply).is_err()
-                {
-                    break 'conn;
-                }
-                frag_buf.clear();
-                frag_op = 0;
-            }
-        }
-
-        if !drain_outgoing(&mut stream, &rx) {
-            break 'conn;
-        }
-
-        match stream.read(&mut tmp) {
-            Ok(0) => break,
-            Ok(n) => {
-                if read_buf.len().saturating_add(n) > MAX_READ_BUF {
-                    let _ = stream.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-                    let _ = stream.flush();
-                    break;
-                }
-                read_buf.extend_from_slice(&tmp[..n]);
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(_) => break,
-        }
-    }
+            FrameAction::Continue
+        },
+    );
 
     lock_ordered(state(), LockLevel::SdkState, "braincloud.ws")
         .sockets
@@ -421,6 +278,8 @@ pub fn serve_plain(conn: TcpStream, req: &Request, initial: Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::util::ws::OP_PING;
+    use std::io;
 
     #[test]
     fn handles_rtt_connect_and_heartbeat() {
@@ -546,16 +405,8 @@ mod tests {
     #[test]
     fn register_search_waiter_cleans_up_on_drop() {
         let waiter = register_search_waiter(999_001);
-        assert!(
-            lock_ordered(state(), LockLevel::SdkState, "braincloud.ws")
-                .search_waiters
-                .contains_key(&999_001)
-        );
+        assert!(searches().has_waiter(999_001));
         drop(waiter);
-        assert!(
-            !lock_ordered(state(), LockLevel::SdkState, "braincloud.ws")
-                .search_waiters
-                .contains_key(&999_001)
-        );
+        assert!(!searches().has_waiter(999_001));
     }
 }

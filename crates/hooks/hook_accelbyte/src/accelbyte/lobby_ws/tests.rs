@@ -50,10 +50,9 @@ fn waiters_clean_up_on_drop_and_deliver_early_search_results() {
 
     let sid = 987_654_321u64;
     {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
         let mut l = Lobby::new(GAME_SESSION_NS);
         l.id = "early-sess".into();
-        st.early_searches.insert(sid, (Instant::now(), vec![l]));
+        searches().complete(sid, vec![l]);
     }
     let waiter = register_search_waiter(sid);
     let got = waiter.recv_timeout(Duration::from_millis(50)).unwrap();

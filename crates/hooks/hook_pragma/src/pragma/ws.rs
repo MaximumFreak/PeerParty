@@ -2,22 +2,24 @@
 //! upgrade on a Pragma host) and background `Front::Pragma` LAN event/packet pump.
 
 use std::collections::HashMap;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Event, Lan, Lobby};
+use peerparty_core::{Event, Lan};
 
 use crate::https::Request;
 use crate::net::Front;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::json::Json;
 use crate::util::ws::{
-    OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
+    FrameAction, OP_BINARY, OP_CLOSE, OP_TEXT, frame, handshake_response, serve_frames,
+    write_text_frame,
 };
 
 use super::auth::{
@@ -30,20 +32,20 @@ const PUMP_POLL: Duration = Duration::from_millis(20);
 /// Maximum accepted WebSocket text frame payload size in bytes.
 pub const MESSAGE_MAX: usize = 1 << 20;
 const MAX_SOCKETS: usize = 32;
-const MAX_PENDING_SEARCHES: usize = 128;
-const MAX_EARLY_SEARCHES: usize = 32;
-const EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct WsState {
     sockets: HashMap<u64, Sender<Arc<str>>>,
-    search_waiters: HashMap<u64, Sender<Vec<Lobby>>>,
-    early_searches: HashMap<u64, (Instant, Vec<Lobby>)>,
 }
 
 fn state() -> &'static Mutex<WsState> {
     static STATE: OnceLock<Mutex<WsState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("pragma.ws", WsState::default()))
+}
+
+fn searches() -> &'static SearchHub {
+    static HUB: OnceLock<SearchHub> = OnceLock::new();
+    HUB.get_or_init(|| SearchHub::new("pragma.ws.search"))
 }
 
 fn next_conn_id() -> u64 {
@@ -90,48 +92,9 @@ pub fn broadcast_notification(notif_type: &str, payload: Json) {
     }
 }
 
-/// RAII guard for a pending `Event::SearchDone` waiter; removes the waiter on drop.
-pub struct SearchWaiter {
-    search_id: u64,
-    rx: Receiver<Vec<Lobby>>,
-}
-
-impl SearchWaiter {
-    /// Waits up to `timeout` for the matching `Event::SearchDone` results.
-    pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
-        self.rx.recv_timeout(timeout)
-    }
-}
-
-impl Drop for SearchWaiter {
-    fn drop(&mut self) {
-        lock_ordered(state(), LockLevel::SdkState, "pragma.ws")
-            .search_waiters
-            .remove(&self.search_id);
-    }
-}
-
 /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
 pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
-    let (tx, rx) = mpsc::channel();
-    let early = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
-        if let Some((_, results)) = st.early_searches.remove(&search_id) {
-            Some(results)
-        } else {
-            if st.search_waiters.len() >= MAX_PENDING_SEARCHES
-                && let Some(first) = st.search_waiters.keys().next().copied()
-            {
-                st.search_waiters.remove(&first);
-            }
-            st.search_waiters.insert(search_id, tx.clone());
-            None
-        }
-    };
-    if let Some(results) = early {
-        let _ = tx.send(results);
-    }
-    SearchWaiter { search_id, rx }
+    searches().register(search_id)
 }
 
 /// Starts the background `Front::Pragma` LAN event/packet pump once.
@@ -175,23 +138,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             }
         }
         Event::SearchDone { search, results } => {
-            let waiter = {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
-                if let Some(tx) = st.search_waiters.remove(&search) {
-                    Some(tx)
-                } else {
-                    let now = Instant::now();
-                    st.early_searches
-                        .retain(|_, (ts, _)| now.duration_since(*ts) < EARLY_SEARCH_TTL);
-                    if st.early_searches.len() < MAX_EARLY_SEARCHES {
-                        st.early_searches.insert(search, (now, results.clone()));
-                    }
-                    None
-                }
-            };
-            if let Some(tx) = waiter {
-                let _ = tx.send(results);
-            }
+            searches().complete(search, results);
         }
         Event::PeerJoined(peer_id) | Event::PresenceChanged(peer_id) => {
             social::on_lan_peer_presence(social_id_of(peer_id), true);
@@ -232,22 +179,6 @@ pub fn handle_ws_text_frame(text: &str, host: &str) -> String {
     resp
 }
 
-fn drain_outgoing<S: Write>(stream: &mut S, rx: &Receiver<Arc<str>>) -> bool {
-    loop {
-        match rx.try_recv() {
-            Ok(text) => {
-                if stream.write_all(&frame(OP_TEXT, text.as_bytes())).is_err()
-                    || stream.flush().is_err()
-                {
-                    return false;
-                }
-            }
-            Err(TryRecvError::Empty) => return true,
-            Err(TryRecvError::Disconnected) => return false,
-        }
-    }
-}
-
 /// Upgrades and serves a Pragma JSON-RPC WebSocket stream.
 pub fn serve_stream<S: Read + Write>(
     mut stream: S,
@@ -263,7 +194,7 @@ pub fn serve_stream<S: Read + Write>(
         return;
     }
 
-    let Some(ws_key) = req.header("sec-websocket-key") else {
+    let Some(handshake) = handshake_response(req, false) else {
         let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
         let _ = stream.flush();
         return;
@@ -271,13 +202,6 @@ pub fn serve_stream<S: Read + Write>(
     let _token = extract_ws_token(req);
     let host = req.header("host").unwrap_or("api.pragma.gg").to_string();
 
-    let accept = accept_key(ws_key);
-    let handshake = format!(
-        "HTTP/1.1 101 Switching Protocols\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Accept: {accept}\r\n\r\n"
-    );
     if stream.write_all(handshake.as_bytes()).is_err() || stream.flush().is_err() {
         return;
     }
@@ -302,80 +226,22 @@ pub fn serve_stream<S: Read + Write>(
 
     set_timeout(&stream, Some(POLL));
 
-    let mut read_buf = initial;
-    let mut frag_op: u8 = 0;
-    let mut frag_buf: Vec<u8> = Vec::new();
-    let mut tmp = [0u8; 4096];
-
-    'conn: loop {
-        if !drain_outgoing(&mut stream, &rx) {
-            break 'conn;
-        }
-
-        while let Some((fin, op, payload, consumed)) = parse_frame(&read_buf) {
-            read_buf.drain(..consumed);
-
-            if op == OP_PING {
-                if stream.write_all(&frame(OP_PONG, &payload)).is_err() || stream.flush().is_err() {
-                    break 'conn;
-                }
-                continue;
+    serve_frames(
+        &mut stream,
+        initial,
+        &rx,
+        MESSAGE_MAX,
+        |s, text| write_text_frame(s, &text),
+        |_, op, data| {
+            if (op == OP_TEXT || op == OP_BINARY)
+                && let Ok(text) = std::str::from_utf8(data)
+            {
+                let reply = handle_ws_text_frame(text, &host);
+                let _ = tx.send(Arc::from(reply));
             }
-            if op == OP_PONG {
-                continue;
-            }
-            if op == OP_CLOSE {
-                let _ = stream.write_all(&frame(OP_CLOSE, &[]));
-                let _ = stream.flush();
-                break 'conn;
-            }
-
-            let effective_op = if op == 0 { frag_op } else { op };
-            if op != 0 {
-                frag_op = op;
-                frag_buf.clear();
-            }
-            if frag_buf.len().saturating_add(payload.len()) > MESSAGE_MAX {
-                let _ = stream.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-                let _ = stream.flush();
-                break 'conn;
-            }
-            frag_buf.extend_from_slice(&payload);
-
-            if fin {
-                if (effective_op == OP_TEXT || effective_op == OP_BINARY)
-                    && let Ok(text) = std::str::from_utf8(&frag_buf)
-                {
-                    let reply = handle_ws_text_frame(text, &host);
-                    let _ = tx.send(Arc::from(reply));
-                }
-                frag_buf.clear();
-                frag_op = 0;
-            }
-        }
-
-        if !drain_outgoing(&mut stream, &rx) {
-            break 'conn;
-        }
-
-        match stream.read(&mut tmp) {
-            Ok(0) => break,
-            Ok(n) => {
-                if read_buf.len().saturating_add(n) > MESSAGE_MAX {
-                    break;
-                }
-                read_buf.extend_from_slice(&tmp[..n]);
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(_) => break,
-        }
-    }
+            FrameAction::Continue
+        },
+    );
 
     lock_ordered(state(), LockLevel::SdkState, "pragma.ws")
         .sockets

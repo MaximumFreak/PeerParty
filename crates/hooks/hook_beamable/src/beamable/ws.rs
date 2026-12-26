@@ -5,21 +5,23 @@
 //! `{"context": "<topic>", "messageFull": "<json-encoded payload>"}`.
 
 use std::collections::HashMap;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Event, Lan, Lobby};
+use peerparty_core::{Event, Lan};
 
 use crate::https::Request;
 use crate::net::Front;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::json::Json;
 use crate::util::ws::{
-    OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
+    FrameAction, OP_BINARY, OP_CLOSE, OP_TEXT, frame, handshake_response, serve_frames,
+    write_text_frame,
 };
 
 use super::auth::gamer_tag_of;
@@ -30,20 +32,20 @@ pub const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
 const MESSAGE_MAX: usize = 1 << 20;
 const MAX_SOCKETS: usize = 32;
-const MAX_PENDING_SEARCHES: usize = 128;
-const MAX_EARLY_SEARCHES: usize = 32;
-const EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct WsState {
     sockets: HashMap<u64, Sender<Arc<str>>>,
-    search_waiters: HashMap<u64, Sender<Vec<Lobby>>>,
-    early_searches: HashMap<u64, (Instant, Vec<Lobby>)>,
 }
 
 fn state() -> &'static Mutex<WsState> {
     static STATE: OnceLock<Mutex<WsState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("beamable.ws", WsState::default()))
+}
+
+fn searches() -> &'static SearchHub {
+    static HUB: OnceLock<SearchHub> = OnceLock::new();
+    HUB.get_or_init(|| SearchHub::new("beamable.ws.search"))
 }
 
 fn next_conn_id() -> u64 {
@@ -75,48 +77,9 @@ pub fn broadcast_notification(context: &str, message_full: &str) {
     }
 }
 
-/// RAII guard for a pending `Event::SearchDone` waiter; removes the waiter on drop.
-pub struct SearchWaiter {
-    search_id: u64,
-    rx: Receiver<Vec<Lobby>>,
-}
-
-impl SearchWaiter {
-    /// Waits up to `timeout` for the matching `Event::SearchDone` results.
-    pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
-        self.rx.recv_timeout(timeout)
-    }
-}
-
-impl Drop for SearchWaiter {
-    fn drop(&mut self) {
-        lock_ordered(state(), LockLevel::SdkState, "beamable.ws")
-            .search_waiters
-            .remove(&self.search_id);
-    }
-}
-
 /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
 pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
-    let (tx, rx) = mpsc::channel();
-    let early = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
-        if let Some((_, results)) = st.early_searches.remove(&search_id) {
-            Some(results)
-        } else {
-            if st.search_waiters.len() >= MAX_PENDING_SEARCHES
-                && let Some(first) = st.search_waiters.keys().next().copied()
-            {
-                st.search_waiters.remove(&first);
-            }
-            st.search_waiters.insert(search_id, tx.clone());
-            None
-        }
-    };
-    if let Some(results) = early {
-        let _ = tx.send(results);
-    }
-    SearchWaiter { search_id, rx }
+    searches().register(search_id)
 }
 
 /// Starts the background `Front::Beamable` LAN event/packet pump once.
@@ -162,23 +125,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             }
         }
         Event::SearchDone { search, results } => {
-            let waiter = {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
-                if let Some(tx) = st.search_waiters.remove(&search) {
-                    Some(tx)
-                } else {
-                    let now = Instant::now();
-                    st.early_searches
-                        .retain(|_, (ts, _)| now.duration_since(*ts) < EARLY_SEARCH_TTL);
-                    if st.early_searches.len() < MAX_EARLY_SEARCHES {
-                        st.early_searches.insert(search, (now, results.clone()));
-                    }
-                    None
-                }
-            };
-            if let Some(tx) = waiter {
-                let _ = tx.send(results);
-            }
+            searches().complete(search, results);
         }
         Event::PeerJoined(peer_id) | Event::PresenceChanged(peer_id) => {
             social::on_lan_peer_presence(gamer_tag_of(peer_id), true);
@@ -230,45 +177,11 @@ fn handle_lan_packet(sock: &str, data: &[u8]) {
     }
 }
 
-fn drain_outgoing<S: Write>(tls: &mut S, rx: &Receiver<Arc<str>>) -> bool {
-    loop {
-        match rx.try_recv() {
-            Ok(text) => {
-                if tls.write_all(&frame(OP_TEXT, text.as_bytes())).is_err() || tls.flush().is_err()
-                {
-                    return false;
-                }
-            }
-            Err(TryRecvError::Empty) => return true,
-            Err(TryRecvError::Disconnected) => return false,
-        }
-    }
-}
-
-fn handshake_response(req: &Request) -> Option<String> {
-    let ws_key = req.header("sec-websocket-key")?;
-    let accept = accept_key(ws_key);
-    let proto_hdr = req
-        .header("sec-websocket-protocol")
-        .and_then(|v| v.split(',').next())
-        .map(str::trim)
-        .filter(|p| !p.is_empty() && !p.contains(['\r', '\n']))
-        .map(|p| format!("Sec-WebSocket-Protocol: {p}\r\n"))
-        .unwrap_or_default();
-    Some(format!(
-        "HTTP/1.1 101 Switching Protocols\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Accept: {accept}\r\n\
-         {proto_hdr}\r\n"
-    ))
-}
-
 /// Upgrades a WebSocket stream to a Beamable notification connection.
 pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>) {
     ensure_pump();
 
-    let Some(handshake) = handshake_response(req) else {
+    let Some(handshake) = handshake_response(req, true) else {
         let _ = tls.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
         let _ = tls.flush();
         return;
@@ -291,82 +204,26 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
     };
     if !registered {
         let _ = tls.write_all(&frame(OP_CLOSE, &1013u16.to_be_bytes()));
+        let _ = tls.flush();
         return;
     }
 
-    let mut read_buf = initial;
-    let mut frag_op: u8 = 0;
-    let mut frag_buf: Vec<u8> = Vec::new();
-    let mut tmp = [0u8; 4096];
-
-    'conn: loop {
-        if !drain_outgoing(&mut tls, &rx) {
-            break 'conn;
-        }
-
-        while let Some((fin, op, payload, consumed)) = parse_frame(&read_buf) {
-            read_buf.drain(..consumed);
-
-            if op == OP_PING {
-                if tls.write_all(&frame(OP_PONG, &payload)).is_err() || tls.flush().is_err() {
-                    break 'conn;
-                }
-                continue;
+    serve_frames(
+        &mut tls,
+        initial,
+        &rx,
+        MESSAGE_MAX,
+        |s, text| write_text_frame(s, &text),
+        |_, op, data| {
+            if (op == OP_TEXT || op == OP_BINARY)
+                && let Ok(text) = std::str::from_utf8(data)
+                && text.trim().eq_ignore_ascii_case("ping")
+            {
+                let _ = tx.send(Arc::from("pong"));
             }
-            if op == OP_PONG {
-                continue;
-            }
-            if op == OP_CLOSE {
-                let _ = tls.write_all(&frame(OP_CLOSE, &[]));
-                let _ = tls.flush();
-                break 'conn;
-            }
-
-            let effective_op = if op == 0 { frag_op } else { op };
-            if op != 0 {
-                frag_op = op;
-                frag_buf.clear();
-            }
-            if frag_buf.len().saturating_add(payload.len()) > MESSAGE_MAX {
-                let _ = tls.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
-                break 'conn;
-            }
-            frag_buf.extend_from_slice(&payload);
-
-            if fin {
-                if (effective_op == OP_TEXT || effective_op == OP_BINARY)
-                    && let Ok(text) = std::str::from_utf8(&frag_buf)
-                    && text.trim().eq_ignore_ascii_case("ping")
-                {
-                    let _ = tx.send(Arc::from("pong"));
-                }
-                frag_buf.clear();
-                frag_op = 0;
-            }
-        }
-
-        if !drain_outgoing(&mut tls, &rx) {
-            break 'conn;
-        }
-
-        match tls.read(&mut tmp) {
-            Ok(0) => break,
-            Ok(n) => {
-                if read_buf.len().saturating_add(n) > MESSAGE_MAX {
-                    break;
-                }
-                read_buf.extend_from_slice(&tmp[..n]);
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(_) => break,
-        }
-    }
+            FrameAction::Continue
+        },
+    );
 
     lock_ordered(state(), LockLevel::SdkState, "beamable.ws")
         .sockets
@@ -402,13 +259,13 @@ mod tests {
             ],
             body: Vec::new(),
         };
-        let resp = handshake_response(&req).expect("handshake");
+        let resp = handshake_response(&req, true).expect("handshake");
         assert!(resp.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
         assert!(resp.contains("Sec-WebSocket-Protocol: beamable.v1\r\n"));
         assert!(resp.ends_with("\r\n\r\n"));
 
         req.headers.pop();
-        let resp_no_proto = handshake_response(&req).expect("handshake");
+        let resp_no_proto = handshake_response(&req, true).expect("handshake");
         assert!(!resp_no_proto.contains("Sec-WebSocket-Protocol"));
         assert!(resp_no_proto.ends_with("\r\n\r\n"));
     }

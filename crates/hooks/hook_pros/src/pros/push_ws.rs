@@ -16,14 +16,15 @@ use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Event, JoinResult, Lan, Lobby, MemberStatus, PeerId};
+use peerparty_core::{Event, JoinResult, Lan, MemberStatus, PeerId};
 
 use crate::https::Request;
 use crate::net::Front;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::encoding::random_text;
 use crate::util::ws::{
     OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, OP_TEXT, accept_key, frame, parse_frame,
@@ -45,9 +46,6 @@ const MAX_RELAY_PAYLOAD: usize = 64 * 1024;
 const MAX_SOCKETS: usize = 32;
 const MAX_PENDING_JOINS: usize = 64;
 const MAX_WAITERS_PER_LOBBY: usize = 16;
-const MAX_PENDING_SEARCHES: usize = 128;
-const MAX_EARLY_SEARCHES: usize = 32;
-const EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
 const MAX_TRACKED_LOBBIES: usize = 64;
 
 /// Push message type for user presence updates.
@@ -84,8 +82,6 @@ enum Out {
 struct PushState {
     sockets: HashMap<u64, Sender<Out>>,
     join_waiters: HashMap<String, Vec<(u64, Sender<JoinResult>)>>,
-    search_waiters: HashMap<u64, Sender<Vec<Lobby>>>,
-    early_searches: HashMap<u64, (Instant, Vec<Lobby>)>,
     joined_sessions: HashSet<String>,
     joined_parties: HashSet<String>,
     user_static_data: String,
@@ -96,6 +92,11 @@ struct PushState {
 fn state() -> &'static Mutex<PushState> {
     static STATE: OnceLock<Mutex<PushState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("pros.push_ws", PushState::default()))
+}
+
+fn searches() -> &'static SearchHub {
+    static HUB: OnceLock<SearchHub> = OnceLock::new();
+    HUB.get_or_init(|| SearchHub::new("pros.push_ws.search"))
 }
 
 fn next_id() -> u64 {
@@ -181,27 +182,6 @@ impl Drop for JoinWaiter {
     }
 }
 
-/// RAII guard for a pending `Event::SearchDone` waiter; removes the waiter on drop.
-pub struct SearchWaiter {
-    search_id: u64,
-    rx: Receiver<Vec<Lobby>>,
-}
-
-impl SearchWaiter {
-    /// Waits up to `timeout` for the matching `Event::SearchDone` lobby list.
-    pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
-        self.rx.recv_timeout(timeout)
-    }
-}
-
-impl Drop for SearchWaiter {
-    fn drop(&mut self) {
-        lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
-            .search_waiters
-            .remove(&self.search_id);
-    }
-}
-
 /// Registers a bounded one-shot waiter for `Event::JoinDone` on `lobby_id`.
 pub fn register_join_waiter(lobby_id: &str) -> JoinWaiter {
     let token = next_id();
@@ -227,25 +207,7 @@ pub fn register_join_waiter(lobby_id: &str) -> JoinWaiter {
 
 /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
 pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
-    let (tx, rx) = mpsc::channel();
-    let early = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
-        if let Some((_, results)) = st.early_searches.remove(&search_id) {
-            Some(results)
-        } else {
-            if st.search_waiters.len() >= MAX_PENDING_SEARCHES
-                && let Some(first) = st.search_waiters.keys().next().copied()
-            {
-                st.search_waiters.remove(&first);
-            }
-            st.search_waiters.insert(search_id, tx.clone());
-            None
-        }
-    };
-    if let Some(results) = early {
-        let _ = tx.send(results);
-    }
-    SearchWaiter { search_id, rx }
+    searches().register(search_id)
 }
 
 /// Records a joined PROS game session ID (bounded to `MAX_TRACKED_LOBBIES`).
@@ -372,26 +334,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             }
         }
         Event::SearchDone { search, results } => {
-            let waiter = {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
-                if let Some(tx) = st.search_waiters.remove(&search) {
-                    Some(tx)
-                } else {
-                    let now = Instant::now();
-                    st.early_searches
-                        .retain(|_, (at, _)| now.duration_since(*at) < EARLY_SEARCH_TTL);
-                    if st.early_searches.len() >= MAX_EARLY_SEARCHES
-                        && let Some(first) = st.early_searches.keys().next().copied()
-                    {
-                        st.early_searches.remove(&first);
-                    }
-                    st.early_searches.insert(search, (now, results.clone()));
-                    None
-                }
-            };
-            if let Some(tx) = waiter {
-                let _ = tx.send(results);
-            }
+            searches().complete(search, results);
         }
         Event::LobbyUpdated { lobby } => {
             notify_lobby_updated(lan, &lobby);
