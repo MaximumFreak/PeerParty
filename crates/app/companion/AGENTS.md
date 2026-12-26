@@ -11,7 +11,7 @@ Ultra-low-latency Companion Screen streaming server, hardware/tile video encoder
 - `crates/app/companion/src/http.rs` & `ws.rs`: hardened HTTP/1.1 + RFC 6455 WebSocket server with constant-time pairing token/PIN auth, brute-force rate limiting, and `TCP_NODELAY`.
 - `crates/app/companion/src/protocol.rs`: compact binary `PPCS` v1 wire protocol (video, fMP4, delta tiles, NTP clock sync, telemetry, PLI, gamepad/mouse/keyboard input, rumble).
 - `crates/app/companion/src/abr.rs`: VR-inspired AIMD + queueing-delay-gradient Adaptive Bitrate and latest-frame-only congestion pacer.
-- `crates/app/companion/src/encoder/`: tiered encoders (`mf_win.rs` Windows Media Foundation Async MFT HW H.264/HEVC, `vaapi_linux.rs` VA-API hardware probe, `fmp4.rs` low-latency ISO BMFF muxer, `jpeg_tiles.rs` dirty-tile/coalesced baseline JPEG fallback with rolling intra-refresh).
+- `crates/app/companion/src/encoder/`: tiered encoders (`mf_win.rs` Windows Media Foundation Async MFT HW H.264/HEVC, `fmp4.rs` low-latency ISO BMFF muxer, `jpeg_tiles.rs` dirty-tile/coalesced baseline JPEG fallback with rolling intra-refresh).
 - `crates/app/companion/src/input.rs`: thread-safe remote gamepad, virtual touch pad, keyboard, and mouse state bridged into `InputHub`.
 - `crates/app/companion/src/web/`: embedded gzip-compressed PWA client featuring WebGPU + WGSL FidelityFX CAS, WebGL2 + GLSL CAS, WebCodecs realtime `VideoDecoder`, MSE low-latency fMP4, multi-touch virtual gamepad, Gamepad API + rumble, Pointer Lock, Wake Lock, and live glass-to-glass frame-time HUD.
 

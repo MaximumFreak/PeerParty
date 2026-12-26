@@ -83,6 +83,4 @@ mod unix;
 pub(super) use unix::*;
 
 #[cfg(not(any(windows, unix)))]
-mod stub;
-#[cfg(not(any(windows, unix)))]
-pub(super) use stub::*;
+compile_error!("peerparty_host requires Windows or Unix");
