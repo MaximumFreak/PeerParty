@@ -16,6 +16,7 @@ use peerparty_core::{
 use crate::https::Request;
 use crate::net::Front;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::encoding::{base64, random_text, uuid};
 use crate::util::json::Json;
 use crate::util::time::now_iso;
@@ -43,8 +44,6 @@ const MAX_SOCKETS: usize = 32;
 const MAX_PENDING_JOINS: usize = 64;
 const MAX_WAITERS_PER_LOBBY: usize = 16;
 const MAX_PENDING_SEARCHES: usize = 128;
-const MAX_EARLY_SEARCHES: usize = 32;
-const EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
 const MAX_TICKETS: usize = 32;
 const MAX_TRACKED_LOBBIES: usize = 64;
 const MAX_SESSION_ATTRS: usize = 64;
@@ -84,11 +83,6 @@ struct LobbyState {
     sockets: HashMap<u64, Sender<Out>>,
     /// One-shot waiters for HTTP `POST .../join` waiting on `Event::JoinDone`.
     join_waiters: HashMap<String, Vec<(u64, Sender<JoinResult>)>>,
-    /// One-shot waiters for HTTP `POST .../gamesessions` or `join/code` waiting on `Event::SearchDone`.
-    search_waiters: HashMap<u64, Sender<Vec<Lobby>>>,
-    /// `Event::SearchDone` results that arrived before `register_search_waiter` ran
-    /// (e.g. synchronous solo search completion when no peers are connected).
-    early_searches: HashMap<u64, (Instant, Vec<Lobby>)>,
     /// Search IDs initiated by the background matchmaker pump.
     mm_searches: HashSet<u64>,
     /// Active Match2 tickets keyed by `ticket_id`.
@@ -119,6 +113,11 @@ fn state() -> &'static Mutex<LobbyState> {
         };
         Mutex::new("accelbyte.lobby_ws", s)
     })
+}
+
+fn searches() -> &'static SearchHub {
+    static HUB: OnceLock<SearchHub> = OnceLock::new();
+    HUB.get_or_init(|| SearchHub::new("accelbyte.lobby_ws.search"))
 }
 
 fn next_conn_id() -> u64 {
@@ -217,28 +216,6 @@ impl Drop for JoinWaiter {
     }
 }
 
-/// RAII guard for a pending `Event::SearchDone` waiter; removes the waiter on drop so
-/// timeouts never leak entries.
-pub struct SearchWaiter {
-    search_id: u64,
-    rx: Receiver<Vec<Lobby>>,
-}
-
-impl SearchWaiter {
-    /// Waits up to `timeout` for the matching `Event::SearchDone` lobby list.
-    pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
-        self.rx.recv_timeout(timeout)
-    }
-}
-
-impl Drop for SearchWaiter {
-    fn drop(&mut self) {
-        lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws")
-            .search_waiters
-            .remove(&self.search_id);
-    }
-}
-
 /// Registers a bounded one-shot waiter for `Event::JoinDone` on `lobby_id`.
 pub fn register_join_waiter(lobby_id: &str) -> JoinWaiter {
     let token = next_conn_id();
@@ -267,25 +244,7 @@ pub fn register_join_waiter(lobby_id: &str) -> JoinWaiter {
 /// If `Event::SearchDone` already arrived before registration (e.g. a synchronous solo
 /// search with no connected peers), the buffered results are delivered immediately.
 pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
-    let (tx, rx) = mpsc::channel();
-    let early = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-        if let Some((_, results)) = st.early_searches.remove(&search_id) {
-            Some(results)
-        } else {
-            if st.search_waiters.len() >= MAX_PENDING_SEARCHES
-                && let Some(first) = st.search_waiters.keys().next().copied()
-            {
-                st.search_waiters.remove(&first);
-            }
-            st.search_waiters.insert(search_id, tx.clone());
-            None
-        }
-    };
-    if let Some(results) = early {
-        let _ = tx.send(results);
-    }
-    SearchWaiter { search_id, rx }
+    searches().register(search_id)
 }
 
 /// Records a locally created or joined game session or party ID.
@@ -486,33 +445,14 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             }
         }
         Event::SearchDone { search, results } => {
-            let action = {
+            let is_mm = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-                if let Some(tx) = st.search_waiters.remove(&search) {
-                    Some(Ok(tx))
-                } else if st.mm_searches.remove(&search) {
-                    Some(Err(()))
-                } else {
-                    let now = Instant::now();
-                    st.early_searches
-                        .retain(|_, (at, _)| now.duration_since(*at) < EARLY_SEARCH_TTL);
-                    if st.early_searches.len() >= MAX_EARLY_SEARCHES
-                        && let Some(first) = st.early_searches.keys().next().copied()
-                    {
-                        st.early_searches.remove(&first);
-                    }
-                    st.early_searches.insert(search, (now, results.clone()));
-                    None
-                }
+                st.mm_searches.remove(&search)
             };
-            match action {
-                Some(Ok(tx)) => {
-                    let _ = tx.send(results);
-                }
-                Some(Err(())) => {
-                    try_complete_matchmaking(lan, &results);
-                }
-                None => {}
+            if is_mm {
+                try_complete_matchmaking(lan, &results);
+            } else {
+                searches().complete(search, results);
             }
         }
         Event::LobbyUpdated { lobby } => {

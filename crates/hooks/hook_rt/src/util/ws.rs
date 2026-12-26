@@ -3,7 +3,8 @@
 //! transport (photon/ws.rs) and Unity's Wire (ugs/wire.rs) speak their own protocols
 //! inside these frames.
 
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 /// Text frames (Wire's).
 pub const OP_TEXT: u8 = 1;
@@ -124,6 +125,170 @@ pub fn read_frame(s: &mut impl Read, max: usize) -> io::Result<(bool, u8, Vec<u8
     Ok((fin, opcode, payload))
 }
 
+/// Builds an RFC 6455 `HTTP/1.1 101 Switching Protocols` response from `req`.
+///
+/// When `echo_subprotocol` is `true` and `Sec-WebSocket-Protocol` is present, echoes
+/// the first non-empty token that contains no `\r` or `\n`.
+pub fn handshake_response(
+    req: &crate::util::http::Request,
+    echo_subprotocol: bool,
+) -> Option<String> {
+    let key = req.header("sec-websocket-key")?;
+    let accept = accept_key(key);
+    let proto_hdr = if echo_subprotocol {
+        req.header("sec-websocket-protocol")
+            .and_then(|v| v.split(',').next())
+            .map(str::trim)
+            .filter(|p| !p.is_empty() && !p.contains(['\r', '\n']))
+            .map(|p| format!("Sec-WebSocket-Protocol: {p}\r\n"))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "HTTP/1.1 101 Switching Protocols\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Accept: {accept}\r\n\
+         {proto_hdr}\r\n"
+    ))
+}
+
+/// Writes a single unmasked text frame and flushes `stream`. Returns `false` on I/O error.
+pub fn write_text_frame<S: Write>(stream: &mut S, text: &str) -> bool {
+    stream.write_all(&frame(OP_TEXT, text.as_bytes())).is_ok() && stream.flush().is_ok()
+}
+
+/// Result returned by the `on_message` callback of [`serve_frames`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameAction {
+    /// Continue serving the WebSocket connection.
+    Continue,
+    /// Stop serving the connection cleanly (caller handles any final close/ack frame).
+    Stop,
+}
+
+fn drain_outgoing<S: Write, Out>(
+    stream: &mut S,
+    rx: &Receiver<Out>,
+    write_out: &mut impl FnMut(&mut S, Out) -> bool,
+) -> bool {
+    loop {
+        match rx.try_recv() {
+            Ok(msg) => {
+                if !write_out(stream, msg) {
+                    return false;
+                }
+            }
+            Err(TryRecvError::Empty) => return true,
+            Err(TryRecvError::Disconnected) => return false,
+        }
+    }
+}
+
+fn send_close<S: Write>(stream: &mut S, code: Option<u16>) {
+    let payload = code.map(u16::to_be_bytes);
+    let bytes: &[u8] = payload.as_ref().map_or(&[], <[u8; 2]>::as_slice);
+    let _ = stream.write_all(&frame(OP_CLOSE, bytes));
+    let _ = stream.flush();
+}
+
+/// Runs an RFC 6455 server frame loop until close, error, or [`FrameAction::Stop`].
+///
+/// Owns outgoing queue draining via `write_out`, `OP_PING`/`OP_PONG`/`OP_CLOSE` handling,
+/// fragmentation reassembly (closing with `1002` on orphan continuation frames), `1009` close
+/// with `flush()` on oversize messages or read buffers (`> max_msg_bytes`), and
+/// `WouldBlock`/`TimedOut`/`Interrupted` read retries.
+pub fn serve_frames<S, Out, W, M>(
+    stream: &mut S,
+    initial: Vec<u8>,
+    rx: &Receiver<Out>,
+    max_msg_bytes: usize,
+    mut write_out: W,
+    mut on_message: M,
+) where
+    S: Read + Write,
+    W: FnMut(&mut S, Out) -> bool,
+    M: FnMut(&mut S, u8, &[u8]) -> FrameAction,
+{
+    let mut read_buf = initial;
+    let mut frag_op: u8 = 0;
+    let mut frag_buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+
+    loop {
+        if !drain_outgoing(stream, rx, &mut write_out) {
+            break;
+        }
+
+        while let Some((fin, opcode, payload, consumed)) = parse_frame(&read_buf) {
+            read_buf.drain(..consumed);
+            match opcode {
+                OP_CLOSE => {
+                    send_close(stream, None);
+                    return;
+                }
+                OP_PING => {
+                    if stream.write_all(&frame(OP_PONG, &payload)).is_err()
+                        || stream.flush().is_err()
+                    {
+                        return;
+                    }
+                }
+                OP_PONG => {}
+                0 | OP_TEXT | OP_BINARY => {
+                    if opcode == 0 && frag_op == 0 {
+                        send_close(stream, Some(1002));
+                        return;
+                    }
+                    let effective_op = if opcode == 0 { frag_op } else { opcode };
+                    if opcode != 0 {
+                        frag_op = opcode;
+                        frag_buf.clear();
+                    }
+                    if frag_buf.len().saturating_add(payload.len()) > max_msg_bytes {
+                        send_close(stream, Some(1009));
+                        return;
+                    }
+                    frag_buf.extend_from_slice(&payload);
+                    if fin {
+                        let action = on_message(stream, effective_op, &frag_buf);
+                        frag_buf.clear();
+                        frag_op = 0;
+                        if action == FrameAction::Stop {
+                            return;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !drain_outgoing(stream, rx, &mut write_out) {
+            break;
+        }
+
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if read_buf.len().saturating_add(n) > max_msg_bytes {
+                    send_close(stream, Some(1009));
+                    return;
+                }
+                read_buf.extend_from_slice(&chunk[..n]);
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(_) => break,
+        }
+    }
+}
+
 fn unmask(payload: &mut [u8], mask: [u8; 4]) {
     for (i, b) in payload.iter_mut().enumerate() {
         *b ^= mask[i % 4];
@@ -186,5 +351,122 @@ mod tests {
             parse_frame(&f).is_none(),
             "the length plus the header overflows"
         );
+    }
+
+    struct DuplexMock {
+        read_buf: io::Cursor<Vec<u8>>,
+        written: Vec<u8>,
+    }
+
+    impl Read for DuplexMock {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.read_buf.read(buf)
+        }
+    }
+
+    impl Write for DuplexMock {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn handshake_response_handles_missing_key_and_subprotocol() {
+        let missing = crate::util::http::Request {
+            method: "GET".into(),
+            path: "/ws".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        assert!(handshake_response(&missing, false).is_none());
+
+        let req = crate::util::http::Request {
+            method: "GET".into(),
+            path: "/ws".into(),
+            headers: vec![
+                (
+                    "Sec-WebSocket-Key".into(),
+                    "dGhlIHNhbXBsZSBub25jZQ==".into(),
+                ),
+                ("Sec-WebSocket-Protocol".into(), "binary, json".into()),
+            ],
+            body: Vec::new(),
+        };
+        let plain = handshake_response(&req, false).unwrap();
+        assert!(plain.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
+        assert!(plain.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"));
+        assert!(!plain.contains("Sec-WebSocket-Protocol"));
+        assert!(plain.ends_with("\r\n\r\n"));
+
+        let echoed = handshake_response(&req, true).unwrap();
+        assert!(echoed.contains("Sec-WebSocket-Protocol: binary\r\n"));
+        assert!(echoed.ends_with("\r\n\r\n"));
+    }
+
+    #[test]
+    fn serve_frames_rejects_orphan_continuation_with_1002() {
+        let (_tx, rx) = std::sync::mpsc::channel::<String>();
+        let mut stream = DuplexMock {
+            read_buf: io::Cursor::new(Vec::new()),
+            written: Vec::new(),
+        };
+        let orphan = frame(0, b"stray");
+        serve_frames(
+            &mut stream,
+            orphan,
+            &rx,
+            1024,
+            |s, text| write_text_frame(s, &text),
+            |_, _, _| FrameAction::Continue,
+        );
+        let (fin, op, payload, _) = parse_frame(&stream.written).unwrap();
+        assert!(fin);
+        assert_eq!(op, OP_CLOSE);
+        assert_eq!(payload, 1002u16.to_be_bytes());
+    }
+
+    #[test]
+    fn serve_frames_closes_with_1009_on_oversize_read_and_message() {
+        let (_tx, rx) = std::sync::mpsc::channel::<String>();
+
+        let mut stream_read = DuplexMock {
+            read_buf: io::Cursor::new(vec![b'a'; 64]),
+            written: Vec::new(),
+        };
+        serve_frames(
+            &mut stream_read,
+            Vec::new(),
+            &rx,
+            32,
+            |s, text| write_text_frame(s, &text),
+            |_, _, _| FrameAction::Continue,
+        );
+        let (fin, op, payload, _) = parse_frame(&stream_read.written).unwrap();
+        assert!(fin);
+        assert_eq!(op, OP_CLOSE);
+        assert_eq!(payload, 1009u16.to_be_bytes());
+
+        let mut stream_msg = DuplexMock {
+            read_buf: io::Cursor::new(Vec::new()),
+            written: Vec::new(),
+        };
+        let big = frame(OP_TEXT, &[b'x'; 40]);
+        serve_frames(
+            &mut stream_msg,
+            big,
+            &rx,
+            32,
+            |s, text| write_text_frame(s, &text),
+            |_, _, _| FrameAction::Continue,
+        );
+        let (fin2, op2, payload2, _) = parse_frame(&stream_msg.written).unwrap();
+        assert!(fin2);
+        assert_eq!(op2, OP_CLOSE);
+        assert_eq!(payload2, 1009u16.to_be_bytes());
     }
 }

@@ -1,19 +1,19 @@
 //! Colyseus WebSocket room relay (`wss://<host>/<processId>/<roomId>?sessionId=...`)
 //! and background `Front::Colyseus` LAN packet pump.
 
-use std::collections::HashMap;
-use std::io::{self, Read, Write};
+use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::OnceLock;
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::time::{Duration, Instant};
+use std::sync::mpsc::{self, Sender};
+use std::time::Duration;
 
+use peerparty_core::Event;
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Event, Lobby};
 
 use crate::https::Request;
 use crate::net::Front;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::baas::{SearchHub, SearchWaiter};
 use crate::util::ws;
 
 use super::ROOM_SOCK;
@@ -41,54 +41,23 @@ const EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
 struct WsState {
     next_conn_id: u64,
     clients: Vec<WsClient>,
-    search_waiters: HashMap<u64, Sender<Vec<Lobby>>>,
-    early_searches: HashMap<u64, (Instant, Vec<Lobby>)>,
 }
 
-/// RAII guard for a pending `Event::SearchDone` waiter.
-pub struct SearchWaiter {
-    search_id: u64,
-    rx: Receiver<Vec<Lobby>>,
-}
-
-impl SearchWaiter {
-    /// Waits up to `timeout` for the matching `Event::SearchDone` lobby list.
-    pub fn recv_timeout(&self, timeout: Duration) -> Result<Vec<Lobby>, mpsc::RecvTimeoutError> {
-        self.rx.recv_timeout(timeout)
-    }
-}
-
-impl Drop for SearchWaiter {
-    fn drop(&mut self) {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.ws");
-        st.search_waiters.remove(&self.search_id);
-    }
+fn searches() -> &'static SearchHub {
+    static HUB: OnceLock<SearchHub> = OnceLock::new();
+    HUB.get_or_init(|| {
+        SearchHub::with_limits(
+            "colyseus.ws.search",
+            MAX_PENDING_SEARCHES,
+            MAX_EARLY_SEARCHES,
+            EARLY_SEARCH_TTL,
+        )
+    })
 }
 
 /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
 pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
-    let (tx, rx) = mpsc::channel();
-    let early = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.ws");
-        let now = Instant::now();
-        st.early_searches
-            .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < EARLY_SEARCH_TTL);
-        if let Some((_, results)) = st.early_searches.remove(&search_id) {
-            Some(results)
-        } else {
-            if st.search_waiters.len() >= MAX_PENDING_SEARCHES
-                && let Some(oldest) = st.search_waiters.keys().next().copied()
-            {
-                st.search_waiters.remove(&oldest);
-            }
-            st.search_waiters.insert(search_id, tx.clone());
-            None
-        }
-    };
-    if let Some(results) = early {
-        let _ = tx.send(results);
-    }
-    SearchWaiter { search_id, rx }
+    searches().register(search_id)
 }
 
 fn state() -> &'static Mutex<WsState> {
@@ -121,33 +90,6 @@ fn broadcast_lan(room_id: &str, payload: &[u8]) {
     }
 }
 
-fn record_search_done(search: u64, results: Vec<Lobby>) {
-    let deliver = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.ws");
-        if let Some(tx) = st.search_waiters.remove(&search) {
-            Some((tx, results))
-        } else {
-            let now = Instant::now();
-            st.early_searches
-                .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < EARLY_SEARCH_TTL);
-            if st.early_searches.len() >= MAX_EARLY_SEARCHES
-                && let Some(oldest) = st
-                    .early_searches
-                    .iter()
-                    .min_by_key(|(_, (ts, _))| *ts)
-                    .map(|(k, _)| *k)
-            {
-                st.early_searches.remove(&oldest);
-            }
-            st.early_searches.insert(search, (now, results));
-            None
-        }
-    };
-    if let Some((tx, results)) = deliver {
-        let _ = tx.send(results);
-    }
-}
-
 /// Starts the background `Front::Colyseus` LAN relay pump once.
 pub fn ensure_pump() {
     static STARTED: OnceLock<()> = OnceLock::new();
@@ -167,7 +109,7 @@ pub fn ensure_pump() {
                                 }
                             }
                             Event::SearchDone { search, results } => {
-                                record_search_done(search, results);
+                                searches().complete(search, results);
                             }
                             _ => {}
                         }
@@ -225,40 +167,11 @@ fn write_http_error<S: Write>(stream: &mut S, status: &str, body: &str) {
     let _ = stream.flush();
 }
 
-fn handshake_response(key: &str, protocol: Option<&str>) -> String {
-    let accept = ws::accept_key(key);
-    let proto_hdr = protocol
-        .and_then(|v| v.split(',').next())
-        .map(str::trim)
-        .filter(|p| !p.is_empty() && !p.contains(['\r', '\n']))
-        .map(|p| format!("Sec-WebSocket-Protocol: {p}\r\n"))
-        .unwrap_or_default();
-    format!(
-        "HTTP/1.1 101 Switching Protocols\r\n\
-         Upgrade: websocket\r\n\
-         Connection: Upgrade\r\n\
-         Sec-WebSocket-Accept: {accept}\r\n\
-         {proto_hdr}\r\n"
-    )
-}
-
-fn write_upgrade_response<S: Write>(stream: &mut S, key: &str, protocol: Option<&str>) -> bool {
-    let resp = handshake_response(key, protocol);
+fn write_upgrade_response<S: Write>(stream: &mut S, req: &Request) -> bool {
+    let Some(resp) = ws::handshake_response(req, true) else {
+        return false;
+    };
     stream.write_all(resp.as_bytes()).is_ok() && stream.flush().is_ok()
-}
-
-fn drain_outgoing<S: Write>(stream: &mut S, rx: &Receiver<Vec<u8>>) -> bool {
-    loop {
-        match rx.try_recv() {
-            Ok(outbound) => {
-                if stream.write_all(&outbound).is_err() || stream.flush().is_err() {
-                    return false;
-                }
-            }
-            Err(TryRecvError::Empty) => return true,
-            Err(TryRecvError::Disconnected) => return false,
-        }
-    }
 }
 
 /// Serves an upgraded cleartext WebSocket connection for a Colyseus room.
@@ -284,11 +197,11 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, leftover: Vec
         write_http_error(&mut stream, "400 Bad Request", &body);
         return;
     };
-    let Some(ws_key) = req.header("sec-websocket-key") else {
+    if req.header("sec-websocket-key").is_none() {
         let body = protocol::error_json(400, "missing Sec-WebSocket-Key");
         write_http_error(&mut stream, "400 Bad Request", &body);
         return;
-    };
+    }
     let at_capacity = {
         let st = lock_ordered(state(), LockLevel::SdkState, "colyseus.ws");
         st.clients.len() >= MAX_CLIENTS
@@ -302,7 +215,7 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, leftover: Vec
     let req_session_id = parse_query_param(&req.path, "sessionId").unwrap_or_default();
     let token = parse_query_param(&req.path, "reconnectionToken");
 
-    if !write_upgrade_response(&mut stream, ws_key, req.header("sec-websocket-protocol")) {
+    if !write_upgrade_response(&mut stream, req) {
         return;
     }
 
@@ -355,107 +268,41 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, leftover: Vec
         return;
     }
 
-    let mut buf = leftover;
-    let mut frag_op: u8 = 0;
-    let mut frag_buf: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 4096];
-
-    'conn: loop {
-        if !drain_outgoing(&mut stream, &rx) {
-            break 'conn;
-        }
-
-        while let Some((fin, op, payload, used)) = ws::parse_frame(&buf) {
-            buf.drain(..used);
-            match op {
-                ws::OP_CLOSE => {
-                    let _ = stream.write_all(&ws::frame(ws::OP_CLOSE, &[]));
-                    let _ = stream.flush();
-                    break 'conn;
+    let mut consented = false;
+    ws::serve_frames(
+        &mut stream,
+        leftover,
+        &rx,
+        MAX_WS_FRAME,
+        |s, outbound| s.write_all(&outbound).is_ok() && s.flush().is_ok(),
+        |s, op, data| {
+            if op == ws::OP_BINARY {
+                match protocol::parse_client_frame(data) {
+                    Some(ClientFrame::LeaveRoom) => {
+                        let _ =
+                            s.write_all(&ws::frame(ws::OP_BINARY, &protocol::encode_leave_room()));
+                        let _ = s.flush();
+                        consented = true;
+                        return ws::FrameAction::Stop;
+                    }
+                    Some(
+                        ClientFrame::RoomData(raw)
+                        | ClientFrame::RoomDataBytes(raw)
+                        | ClientFrame::RoomState(raw)
+                        | ClientFrame::RoomStatePatch(raw)
+                        | ClientFrame::RoomDataSchema(raw),
+                    ) => {
+                        broadcast_local(&room_id, Some(conn_id), raw);
+                        broadcast_lan(&room_id, raw);
+                    }
+                    Some(ClientFrame::JoinAck) | Some(ClientFrame::Unknown(_)) | None => {}
                 }
-                ws::OP_PING => {
-                    if stream.write_all(&ws::frame(ws::OP_PONG, &payload)).is_err()
-                        || stream.flush().is_err()
-                    {
-                        break 'conn;
-                    }
-                }
-                ws::OP_PONG => {}
-                0 | ws::OP_BINARY => {
-                    let effective_op = if op == 0 { frag_op } else { op };
-                    if op != 0 {
-                        frag_op = op;
-                        frag_buf.clear();
-                    } else if frag_op == 0 {
-                        continue;
-                    }
-                    if frag_buf.len().saturating_add(payload.len()) > MAX_WS_FRAME {
-                        let _ = stream.write_all(&ws::frame(ws::OP_CLOSE, &1009u16.to_be_bytes()));
-                        let _ = stream.flush();
-                        break 'conn;
-                    }
-                    frag_buf.extend_from_slice(&payload);
-                    if fin {
-                        if effective_op == ws::OP_BINARY {
-                            match protocol::parse_client_frame(&frag_buf) {
-                                Some(ClientFrame::LeaveRoom) => {
-                                    let _ = stream.write_all(&ws::frame(
-                                        ws::OP_BINARY,
-                                        &protocol::encode_leave_room(),
-                                    ));
-                                    let _ = stream.flush();
-                                    cleanup_conn(conn_id, &room_id, &session_id, true);
-                                    return;
-                                }
-                                Some(
-                                    ClientFrame::RoomData(raw)
-                                    | ClientFrame::RoomDataBytes(raw)
-                                    | ClientFrame::RoomState(raw)
-                                    | ClientFrame::RoomStatePatch(raw)
-                                    | ClientFrame::RoomDataSchema(raw),
-                                ) => {
-                                    broadcast_local(&room_id, Some(conn_id), raw);
-                                    broadcast_lan(&room_id, raw);
-                                }
-                                Some(ClientFrame::JoinAck)
-                                | Some(ClientFrame::Unknown(_))
-                                | None => {}
-                            }
-                        }
-                        frag_buf.clear();
-                        frag_op = 0;
-                    }
-                }
-                _ => {}
             }
-        }
+            ws::FrameAction::Continue
+        },
+    );
 
-        if !drain_outgoing(&mut stream, &rx) {
-            break 'conn;
-        }
-
-        match stream.read(&mut chunk) {
-            Ok(0) => break 'conn,
-            Ok(n) => {
-                if buf.len().saturating_add(n) > MAX_WS_FRAME {
-                    let _ = stream.write_all(&ws::frame(ws::OP_CLOSE, &1009u16.to_be_bytes()));
-                    let _ = stream.flush();
-                    break 'conn;
-                }
-                buf.extend_from_slice(&chunk[..n]);
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    io::ErrorKind::WouldBlock
-                        | io::ErrorKind::TimedOut
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(_) => break 'conn,
-        }
-    }
-
-    cleanup_conn(conn_id, &room_id, &session_id, false);
+    cleanup_conn(conn_id, &room_id, &session_id, consented);
 }
 
 fn cleanup_conn(conn_id: u64, room_id: &str, session_id: &str, consented: bool) {
@@ -471,7 +318,7 @@ fn cleanup_conn(conn_id: u64, room_id: &str, session_id: &str, consented: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Cursor;
+    use std::io::{self, Cursor};
 
     struct MockStream {
         reader: Cursor<Vec<u8>>,
@@ -540,12 +387,16 @@ mod tests {
 
     #[test]
     fn handshake_response_echoes_sec_websocket_protocol() {
-        let resp = handshake_response("dGhlIHNhbXBsZSBub25jZQ==", Some("binary, json"));
+        let mut req = ws_request("/local/proto_room");
+        req.headers
+            .push(("Sec-WebSocket-Protocol".into(), "binary, json".into()));
+        let resp = ws::handshake_response(&req, true).expect("handshake");
         assert!(resp.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
         assert!(resp.contains("Sec-WebSocket-Protocol: binary\r\n"));
         assert!(resp.ends_with("\r\n\r\n"));
 
-        let resp_no_proto = handshake_response("dGhlIHNhbXBsZSBub25jZQ==", None);
+        req.headers.pop();
+        let resp_no_proto = ws::handshake_response(&req, true).expect("handshake");
         assert!(!resp_no_proto.contains("Sec-WebSocket-Protocol"));
         assert!(resp_no_proto.ends_with("\r\n\r\n"));
     }
