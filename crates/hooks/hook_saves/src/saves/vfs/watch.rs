@@ -220,13 +220,46 @@ pub fn noted_registry() -> Vec<String> {
         .collect()
 }
 
+/// Zero-allocation check for whether `path == base` or `path` is under `base\`.
+fn same_or_under_bs(path: &str, base: &str) -> bool {
+    path.strip_prefix(base)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('\\'))
+}
+
+/// Zero-allocation case-insensitive ASCII check for whether `path == base` or `path` is
+/// under `base\` (caller guarantees both inputs are ASCII).
+fn same_or_under_bs_ascii_ci(path: &str, base: &str) -> bool {
+    let pb = path.as_bytes();
+    let bb = base.as_bytes();
+    pb.len() >= bb.len()
+        && pb[..bb.len()].eq_ignore_ascii_case(bb)
+        && (pb.len() == bb.len() || pb[bb.len()] == b'\\')
+}
+
+fn registry_matches<'a>(path: &str, keys: impl IntoIterator<Item = &'a str>) -> bool {
+    let trimmed = path.trim_matches('\\');
+    let trimmed_ascii = trimmed.is_ascii();
+    let mut lower_buf: Option<String> = None;
+    for k in keys {
+        if trimmed_ascii && k.is_ascii() {
+            if same_or_under_bs_ascii_ci(trimmed, k) || same_or_under_bs_ascii_ci(k, trimmed) {
+                return true;
+            }
+        } else {
+            let p = lower_buf.get_or_insert_with(|| trimmed.to_lowercase());
+            if same_or_under_bs(p, k) || same_or_under_bs(k, p) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Whether player 1's game was seen writing registry key `path` (`Software\...`) or one
 /// above or below it.
 pub fn written_by_first(path: &str) -> bool {
-    let p = path.trim_matches('\\').to_lowercase();
-    lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry")
-        .iter()
-        .any(|k| p == *k || p.starts_with(&format!("{k}\\")) || k.starts_with(&format!("{p}\\")))
+    let reg = lock_sdk(&VFS.noted_registry, "saves.vfs.noted_registry");
+    registry_matches(path, reg.iter().map(String::as_str))
 }
 
 /// A listing in the game's folder shows the game's files, not a later player's own
@@ -238,4 +271,55 @@ pub fn listing_gap(path: &str) {
     log!(
         "gap: saves: a listing of {path} in the game's folder shows the game's files; files player 2+ made there are left out of it"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::registry_matches;
+
+    #[test]
+    fn exact_match_mixed_case() {
+        let keys = ["software\\vendor\\app"];
+        assert!(registry_matches("Software\\Vendor\\App", keys));
+        assert!(registry_matches("SOFTWARE\\VENDOR\\APP", keys));
+    }
+
+    #[test]
+    fn parent_and_child_both_directions() {
+        let keys = ["software\\vendor\\app"];
+        assert!(registry_matches("Software\\Vendor", keys));
+        assert!(registry_matches("Software\\Vendor\\App\\SubKey", keys));
+    }
+
+    #[test]
+    fn trailing_backslashes() {
+        let keys = ["software\\vendor\\app"];
+        assert!(registry_matches("\\\\Software\\Vendor\\App\\\\", keys));
+        assert!(registry_matches("Software\\Vendor\\\\", keys));
+    }
+
+    #[test]
+    fn near_miss_prefix_rejected() {
+        let keys = ["software\\foo"];
+        assert!(!registry_matches("Software\\foo_bar", keys));
+        assert!(!registry_matches("Software\\foobar", keys));
+        assert!(!registry_matches("Software\\fo", keys));
+    }
+
+    #[test]
+    fn non_ascii_unicode_paths() {
+        let keys = ["software\\café\\app"];
+        assert!(registry_matches("Software\\CAFÉ\\App", keys));
+        assert!(registry_matches("Software\\CAFÉ", keys));
+        assert!(registry_matches("Software\\CAFÉ\\App\\Sub", keys));
+        assert!(!registry_matches("Software\\CAFÉ_extra", keys));
+    }
+
+    #[test]
+    fn empty_string_behavior() {
+        assert!(!registry_matches("", ["software\\vendor\\app"]));
+        assert!(!registry_matches("\\\\", ["software\\vendor\\app"]));
+        assert!(registry_matches("", [""]));
+        assert!(registry_matches("", ["\\leading"]));
+    }
 }
