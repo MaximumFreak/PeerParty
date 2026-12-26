@@ -11,8 +11,8 @@ use super::super::{
     Backend, DXGI_ERROR_INVALID_CALL, DXGI_PRESENT_TEST, DXGI_SWAP_EFFECT_SEQUENTIAL, E_FAIL,
     E_INVALIDARG, MAX_DIMENSION, S_OK, SLOT_WAIT_CAP_MS, VirtualSwapChainInner,
     d3d11_needs_copy_out, d3d11_zero_copy_pool, default_color_space, is_flip_swap_effect,
-    is_supported_d3d11_format, is_supported_format, pick_cached_copy_slot,
-    pick_next_slot_excluding, resolve_dimensions, supports_color_space, wait_for_free_slot,
+    is_supported_format, pick_cached_copy_slot, pick_next_slot_excluding, resolve_dimensions,
+    supports_color_space, wait_for_free_slot,
 };
 use super::{
     D3d11DeviceVscExt, D3d12CommandQueueExt, D3d12DeviceVscExt, ID3D12CommandQueue, as_com,
@@ -479,12 +479,7 @@ pub(super) fn resize_impl(
         } else {
             new_format
         };
-        let fmt_ok = if inner.backend.is_d3d12() {
-            is_supported_format(fmt)
-        } else {
-            is_supported_d3d11_format(fmt)
-        };
-        if !fmt_ok {
+        if !is_supported_format(fmt) {
             return DXGI_ERROR_INVALID_CALL;
         }
         let keep_win = crate::video::fullscreen::keep_windowed();

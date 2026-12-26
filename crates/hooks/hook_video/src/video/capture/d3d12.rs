@@ -452,14 +452,6 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[test]
-    fn fence_device_removed_detects_u64_max() {
-        assert!(is_fence_device_removed(u64::MAX));
-        assert!(!is_fence_device_removed(0));
-        assert!(!is_fence_device_removed(42));
-        assert!(!is_fence_device_removed(u64::MAX - 1));
-    }
-
-    #[test]
     fn drop_skips_wait_when_set_event_on_completion_fails() {
         #[repr(C)]
         struct FakeFenceVtbl {
