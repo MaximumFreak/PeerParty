@@ -203,14 +203,19 @@ pub(super) unsafe fn dispatch_udp_send(
                         bufs,
                         count,
                     } => {
+                        let overlapped = !ov.is_null() || !done.is_null();
                         let mut any_ok = false;
+                        let mut last_ok_sent = 0u32;
                         let mut last_err_rc = 0;
                         let mut last_wsa_err = 0i32;
+                        let mut final_rc = 0;
+                        let mut final_err = 0i32;
                         let mut dummy_sent = 0u32;
                         for (i, t) in targets.iter().enumerate() {
+                            let is_last = i + 1 == targets.len();
                             // SAFETY: `plan_udp_send` parsed `to` for `len.min(28)` bytes matching `v6`.
                             let buf = unsafe { rewritten(to, len, *t, v6) };
-                            let (t_sent, t_ov, t_done) = if i + 1 == targets.len() {
+                            let (t_sent, t_ov, t_done) = if is_last {
                                 (sent, ov, done)
                             } else {
                                 (
@@ -220,18 +225,30 @@ pub(super) unsafe fn dispatch_udp_send(
                                 )
                             };
                             let rc = send_to(buf.as_ptr(), len.min(ADDR_MAX), t_sent, t_ov, t_done);
+                            let err = if rc == 0 {
+                                0
+                            } else {
+                                // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
+                                unsafe {
+                                    windows_sys::Win32::Networking::WinSock::WSAGetLastError()
+                                }
+                            };
                             if rc == 0 {
                                 any_ok = true;
+                                if !is_last {
+                                    last_ok_sent = dummy_sent;
+                                }
                             } else {
                                 last_err_rc = rc;
-                                // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
-                                last_wsa_err = unsafe {
-                                    windows_sys::Win32::Networking::WinSock::WSAGetLastError()
-                                };
+                                last_wsa_err = err;
+                            }
+                            if is_last {
+                                final_rc = rc;
+                                final_err = err;
                             }
                         }
                         if targets.is_empty() {
-                            if (!ov.is_null() || !done.is_null())
+                            if overlapped
                                 && let Some(sink) = crate::net::vlan::overlapped_sink_addr()
                             {
                                 // SAFETY: `plan_udp_send` parsed `to` for `len.min(28)` bytes matching `v6`.
@@ -244,18 +261,25 @@ pub(super) unsafe fn dispatch_udp_send(
                             }
                             return 0;
                         }
-                        if any_ok {
-                            return 0;
+                        let (ret_rc, ret_err) = fanout_wsa_result(
+                            overlapped,
+                            any_ok,
+                            final_rc,
+                            final_err,
+                            last_err_rc,
+                            last_wsa_err,
+                        );
+                        if !overlapped && ret_rc == 0 && final_rc != 0 && !sent.is_null() {
+                            // SAFETY: Caller guarantees `sent` is valid to write on synchronous success.
+                            unsafe { *sent = last_ok_sent };
                         }
-                        if last_wsa_err != 0 {
-                            // SAFETY: Restores the last failing target's Winsock error code.
+                        if let Some(err) = ret_err {
+                            // SAFETY: Restores the preserved target's Winsock error code.
                             unsafe {
-                                windows_sys::Win32::Networking::WinSock::WSASetLastError(
-                                    last_wsa_err,
-                                )
+                                windows_sys::Win32::Networking::WinSock::WSASetLastError(err)
                             };
                         }
-                        return last_err_rc;
+                        return ret_rc;
                     }
                 }
             }
@@ -495,6 +519,27 @@ fn fanout_sync_result(
         }
     }
     sent.unwrap_or(-1)
+}
+
+fn fanout_wsa_result(
+    overlapped: bool,
+    any_ok: bool,
+    final_rc: i32,
+    final_err: i32,
+    last_err_rc: i32,
+    last_wsa_err: i32,
+) -> (i32, Option<i32>) {
+    let wsa_io_pending = windows_sys::Win32::Networking::WinSock::WSA_IO_PENDING;
+    if overlapped || (final_rc != 0 && final_err == wsa_io_pending) {
+        return (
+            final_rc,
+            (final_rc != 0 && final_err != 0).then_some(final_err),
+        );
+    }
+    if any_ok {
+        return (0, None);
+    }
+    (last_err_rc, (last_wsa_err != 0).then_some(last_wsa_err))
 }
 
 /// Shared planning, dispatch, error-capture, and diagnostic logging body for the four
@@ -929,7 +974,7 @@ crate::sys::ffi::ffi_fn! {
 
 #[cfg(test)]
 mod tests {
-    use super::fanout_sync_result;
+    use super::{fanout_sync_result, fanout_wsa_result};
 
     #[test]
     fn fanout_sync_returns_error_when_all_sends_fail() {
@@ -937,5 +982,17 @@ mod tests {
         assert_eq!(fanout_sync_result(2, 42, [-1, -1]), -1);
         assert_eq!(fanout_sync_result(2, 42, [-1, 17]), 17);
         assert_eq!(fanout_sync_result(2, 42, [19, -1]), 19);
+    }
+
+    #[test]
+    fn fanout_wsa_preserves_overlapped_and_pending_final_result() {
+        use windows_sys::Win32::Networking::WinSock::{WSA_IO_PENDING as P, WSAECONNRESET as R};
+        let f = fanout_wsa_result;
+        assert_eq!(f(true, true, -1, P, -1, P), (-1, Some(P)));
+        assert_eq!(f(true, true, -1, R, -1, R), (-1, Some(R)));
+        assert_eq!(f(true, true, 0, 0, -1, R), (0, None));
+        assert_eq!(f(false, true, -1, P, -1, P), (-1, Some(P)));
+        assert_eq!(f(false, true, -1, R, -1, R), (0, None));
+        assert_eq!(f(false, false, -1, R, -1, R), (-1, Some(R)));
     }
 }
