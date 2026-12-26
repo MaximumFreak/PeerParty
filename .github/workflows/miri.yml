@@ -86,12 +86,12 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Restore nightly toolchain with Miri
+      - name: Restore pinned nightly toolchain (shared)
         id: toolchain_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-miri-${{ runner.os }}-nightly-2026-12-01
+          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
 
       - name: Restore Miri sysroot and target (${{ matrix.shard }})
         id: miri_cache
@@ -104,21 +104,21 @@ jobs:
           restore-keys: |
             miri-${{ runner.os }}-nightly-2026-12-01-${{ matrix.shard }}-
 
-      - name: Install nightly Rust with Miri
+      - name: Install pinned nightly toolchain with shared components
         if: steps.toolchain_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-rustup-nightly
         with:
           toolchain: nightly-2026-12-01
-          component: miri
-          add-rust-src: "true"
+          component: clippy,miri,rust-src
+          check-component: miri
 
-      - name: Save nightly toolchain with Miri
+      - name: Save pinned nightly toolchain (shared)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && matrix.shard == needs.plan.outputs.first_shard && steps.toolchain_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-miri-${{ runner.os }}-nightly-2026-12-01
+          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
 
       - name: Setup Miri sysroot
         run: cargo +nightly-2026-12-01 miri setup
@@ -164,13 +164,11 @@ jobs:
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_core --lib --
           crypto::tests
 
-      - name: Miri test peerparty_core (mesh, lan)
-        if: matrix.shard == 'core-net'
+      - name: Miri test peerparty_core (mesh)
+        if: matrix.shard == 'core-mesh'
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_core --lib --
           mesh::tests::
-          lan::tests::inbox::
-          lan::tests::lobby_keys::
           --skip mesh::tests::each_network_gets_its_own_broadcast
           --skip mesh::tests::keepalive_is_accepted
           --skip mesh::tests::a_peer_that_stops_reading_is_cut
@@ -181,8 +179,20 @@ jobs:
           --skip mesh::tests::writer::handle_datagram_uses_borrowed_chan_data_fast_path
           --skip mesh::tests::writer::udp_v4_atomic_pack_unpack_and_fallback
           --skip mesh::tests::writer::pump_udp_once_drains_burst_in_order_and_rejects_foreign
+
+      - name: Miri test peerparty_core (lan inbox)
+        if: matrix.shard == 'core-inbox'
+        run: >
+          cargo +nightly-2026-12-01 miri test --locked -p peerparty_core --lib --
+          lan::tests::inbox::
           --skip lan::tests::inbox::a_push_wakes_a_waiting_reader
           --skip lan::tests::inbox::loopback_channel_delivers_held_and_live_packets
+
+      - name: Miri test peerparty_core (lan lobby keys)
+        if: matrix.shard == 'core-lobby'
+        run: >
+          cargo +nightly-2026-12-01 miri test --locked -p peerparty_core --lib --
+          lan::tests::lobby_keys::
           --skip lan::tests::lobby_keys::application_signatures_name_their_player
           --skip lan::tests::lobby_keys::auth_ticket_proof_found_in_suffix_and_padded_buffers
           --skip lan::tests::lobby_keys::timed_out_join_clears_join_secret

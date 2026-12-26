@@ -1001,7 +1001,10 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         )
         self.assertFalse(plan_core["run_all"])
         self.assertTrue(plan_core["run_miri"])
-        self.assertEqual(plan_core["shards"], ["hook_rt", "core-wire", "core-crypto", "core-net"])
+        self.assertEqual(
+            plan_core["shards"],
+            ["hook_rt", "core-wire", "core-crypto", "core-mesh", "core-inbox", "core-lobby"],
+        )
         self.assertEqual(plan_core["first_shard"], "hook_rt")
 
         for full_path in (

@@ -282,7 +282,9 @@ MIRI_ALL_SHARDS = (
     "hook_rt",
     "core-wire",
     "core-crypto",
-    "core-net",
+    "core-mesh",
+    "core-inbox",
+    "core-lobby",
 )
 MIRI_FULL_RE = re.compile(
     r"^(?:vendor/|tools/workspace_graph/|\.cargo/|\.github/actions/install-rustup-nightly/|"
@@ -379,7 +381,7 @@ def compute_miri_plan(
         if "crates/hooks/hook_rt" in affected:
             shards.append("hook_rt")
         if "crates/core/core" in affected:
-            shards.extend(["core-wire", "core-crypto", "core-net"])
+            shards.extend(["core-wire", "core-crypto", "core-mesh", "core-inbox", "core-lobby"])
 
     return {
         "run_all": run_all,
