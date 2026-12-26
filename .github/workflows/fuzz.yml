@@ -39,6 +39,7 @@ on:
       - 'crates/app/scan/**'
       - 'crates/app/sys/**'
       - 'crates/app/rt/**'
+      - 'crates/app/input/**'
       - 'crates/app/ui_kit/**'
       - '.github/workflows/fuzz.yml'
   push:
@@ -79,6 +80,7 @@ on:
       - 'crates/app/scan/**'
       - 'crates/app/sys/**'
       - 'crates/app/rt/**'
+      - 'crates/app/input/**'
       - 'crates/app/ui_kit/**'
       - '.github/workflows/fuzz.yml'
   schedule:

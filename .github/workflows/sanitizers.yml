@@ -313,7 +313,7 @@ jobs:
           HOOK_PKGS="$(python3 - << 'EOF'
           import sys
           sys.path.insert(0, "tools")
-          from workspace_graph.graph import LINUX_HOOK_TEST_MEMBERS
+          from workspace_graph import LINUX_HOOK_TEST_MEMBERS
           print(" ".join(f"-p peerparty_{m}" for m in sorted(LINUX_HOOK_TEST_MEMBERS) if m != "hook_rt"))
           EOF
           )"
