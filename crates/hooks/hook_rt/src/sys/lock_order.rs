@@ -245,6 +245,16 @@ pub fn lock_ordered<'a, L: Lockable + ?Sized>(
     }
 }
 
+/// Acquires `m` (non-poisoning) at [`LockLevel::SdkState`] after verifying lock order.
+#[track_caller]
+#[inline]
+pub fn lock_sdk<'a, L: Lockable + ?Sized>(
+    m: &'a L,
+    name: &'static str,
+) -> OrderedGuard<L::Guard<'a>> {
+    lock_ordered(m, LockLevel::SdkState, name)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

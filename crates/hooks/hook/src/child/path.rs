@@ -126,7 +126,7 @@ pub(super) fn detect_package_roots() -> Vec<String> {
     if crate::sys::wine::is_wine() {
         return Vec::new();
     }
-    let k32: Vec<u16> = "kernel32.dll".encode_utf16().chain(Some(0)).collect();
+    let k32 = crate::sys::win::wide("kernel32.dll");
     // SAFETY: `k32` and the procedure name are NUL-terminated; `GetModuleHandleW` returns a valid module or null (which `GetProcAddress` rejects).
     let Some(f) = (unsafe {
         GetProcAddress(

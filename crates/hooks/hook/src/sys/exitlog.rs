@@ -43,7 +43,7 @@ static PREV_FILTER: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn attach(kernelbase: &[crate::sys::pe::Export]) -> usize {
     let mut n = 0;
-    let ntdll: Vec<u16> = "ntdll.dll".encode_utf16().chain(Some(0)).collect();
+    let ntdll = crate::sys::win::wide("ntdll.dll");
     // SAFETY: `ntdll` is a NUL-terminated UTF-16 module name live for the call.
     let m = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(ntdll.as_ptr()) };
     // SAFETY: `m` is the loaded `ntdll.dll` handle (or null, which `GetProcAddress` rejects), and

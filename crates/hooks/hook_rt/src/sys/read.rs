@@ -71,14 +71,22 @@ pub fn steam_version_blob(p: usize) -> Option<String> {
     let mut cur = p;
     let mut budget = 4096usize;
     for _ in 0..64 {
-        let s = cstr(cur)?;
+        let Some(s) = cstr(cur) else {
+            break;
+        };
         if s.is_empty() || !s.starts_with("Steam") || s.len() + 1 > budget {
             break;
         }
-        budget -= s.len() + 1;
-        cur = cur.checked_add(s.len() + 1)?;
+        let step = s.len() + 1;
+        budget -= step;
         parts.push(s);
-        let end = region_end(cur)?;
+        let Some(next_cur) = cur.checked_add(step) else {
+            break;
+        };
+        cur = next_cur;
+        let Some(end) = region_end(cur) else {
+            break;
+        };
         if cur >= end {
             break;
         }
@@ -199,6 +207,15 @@ mod tests {
     #[test]
     fn version_blob_stops_at_the_extra_nul() {
         let mut blob = b"SteamUser023\0SteamFriends017\0\0not a version".to_vec();
+        let got = steam_version_blob(blob.as_mut_ptr() as usize).unwrap();
+        assert_eq!(got, "SteamUser023 SteamFriends017");
+    }
+
+    #[test]
+    fn version_blob_keeps_earlier_parts_when_trailing_string_exceeds_limit() {
+        let mut blob = b"SteamUser023\0SteamFriends017\0".to_vec();
+        blob.extend(std::iter::repeat_n(b'A', 600));
+        blob.push(0);
         let got = steam_version_blob(blob.as_mut_ptr() as usize).unwrap();
         assert_eq!(got, "SteamUser023 SteamFriends017");
     }

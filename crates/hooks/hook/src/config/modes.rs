@@ -168,11 +168,8 @@ fn reachable(host: &str, port: u16) -> bool {
 /// live process).
 fn steam_running() -> bool {
     use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
-    let key: Vec<u16> = "Software\\Valve\\Steam\\ActiveProcess"
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
-    let val: Vec<u16> = "pid".encode_utf16().chain(Some(0)).collect();
+    let key = crate::sys::win::wide("Software\\Valve\\Steam\\ActiveProcess");
+    let val = crate::sys::win::wide("pid");
     let mut pid = 0u32;
     let mut len = 4u32;
     // SAFETY: `key` and `val` are NUL-terminated UTF-16; `pid` and `len` are valid writable 4-byte locals.

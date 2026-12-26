@@ -42,10 +42,17 @@ pub(super) unsafe fn parse(sa: *const u8, len: i32) -> Option<(SocketAddrV4, boo
 
 /// Writes `to` over the address part of `sa` (its family kept, clearing `sin6_scope_id`
 /// on IPv6 buffers of full size so IPv4-mapped stand-ins carry no stale link scope).
+/// When `preserve_unspec` is `true`, `0.0.0.0` is written as `::` on IPv6 buffers.
 ///
 /// # Safety
 /// `sa` must be valid for writes of `28` bytes (if `v6 && len >= 28`), `24` bytes (if `v6`), or `8` bytes (IPv4).
-pub(super) unsafe fn put(sa: *mut u8, to: SocketAddrV4, v6: bool, len: i32) {
+pub(in crate::net) unsafe fn put_with(
+    sa: *mut u8,
+    to: SocketAddrV4,
+    v6: bool,
+    len: i32,
+    preserve_unspec: bool,
+) {
     let n = if v6 {
         if len >= 28 { 28 } else { 24 }
     } else {
@@ -55,13 +62,28 @@ pub(super) unsafe fn put(sa: *mut u8, to: SocketAddrV4, v6: bool, len: i32) {
     let b = unsafe { std::slice::from_raw_parts_mut(sa, n) };
     b[2..4].copy_from_slice(&to.port().to_be_bytes());
     if v6 {
-        b[8..24].copy_from_slice(&to.ip().to_ipv6_mapped().octets());
+        let octets = if preserve_unspec && to.ip().is_unspecified() {
+            std::net::Ipv6Addr::UNSPECIFIED.octets()
+        } else {
+            to.ip().to_ipv6_mapped().octets()
+        };
+        b[8..24].copy_from_slice(&octets);
         if n >= 28 {
             b[24..28].copy_from_slice(&0u32.to_ne_bytes());
         }
     } else {
         b[4..8].copy_from_slice(&to.ip().octets());
     }
+}
+
+/// Writes `to` over the address part of `sa` (its family kept, clearing `sin6_scope_id`
+/// on IPv6 buffers of full size so IPv4-mapped stand-ins carry no stale link scope).
+///
+/// # Safety
+/// `sa` must be valid for writes of `28` bytes (if `v6 && len >= 28`), `24` bytes (if `v6`), or `8` bytes (IPv4).
+pub(super) unsafe fn put(sa: *mut u8, to: SocketAddrV4, v6: bool, len: i32) {
+    // SAFETY: Forwarding identical buffer preconditions to `put_with`.
+    unsafe { put_with(sa, to, v6, len, false) };
 }
 
 /// A socket address from recvfrom/accept/getpeername: IPv4, IPv4-mapped IPv6 (`true`,
@@ -103,15 +125,30 @@ pub(super) unsafe fn parse_addr(sa: *const u8, len: i32) -> Option<(std::net::So
 ///
 /// # Safety
 /// `sa` must be readable for `len.min(28)` bytes and hold a valid IPv4 or IPv6 sockaddr matching `v6`.
-pub(super) unsafe fn rewritten(sa: *const u8, len: i32, to: SocketAddrV4, v6: bool) -> [u8; 28] {
+pub(in crate::net) unsafe fn rewritten_with(
+    sa: *const u8,
+    len: i32,
+    to: SocketAddrV4,
+    v6: bool,
+    preserve_unspec: bool,
+) -> [u8; 28] {
     let mut buf = [0u8; 28];
     let n = (len as usize).min(28);
     // SAFETY: Caller guarantees `sa` is readable for `n` bytes and `buf` is a 28-byte local array.
     unsafe {
         std::ptr::copy_nonoverlapping(sa, buf.as_mut_ptr(), n);
-        put(buf.as_mut_ptr(), to, v6, n as i32);
+        put_with(buf.as_mut_ptr(), to, v6, n as i32, preserve_unspec);
     }
     buf
+}
+
+/// A copy of the game's address with `to` in it.
+///
+/// # Safety
+/// `sa` must be readable for `len.min(28)` bytes and hold a valid IPv4 or IPv6 sockaddr matching `v6`.
+pub(super) unsafe fn rewritten(sa: *const u8, len: i32, to: SocketAddrV4, v6: bool) -> [u8; 28] {
+    // SAFETY: Forwarding identical buffer preconditions to `rewritten_with`.
+    unsafe { rewritten_with(sa, len, to, v6, false) }
 }
 
 /// A copy of the game's address with `to` (IPv4 or IPv6) written into it, or `None` if incompatible.
@@ -175,7 +212,7 @@ pub(super) unsafe fn local_port(s: usize, v6: bool) -> Option<u16> {
 ///
 /// # Safety
 /// `s` must be a valid Winsock socket handle.
-pub(super) unsafe fn is_datagram(s: usize) -> bool {
+pub(in crate::net) unsafe fn is_datagram(s: usize) -> bool {
     use windows_sys::Win32::Networking::WinSock::{SO_TYPE, SOCK_DGRAM, SOL_SOCKET, getsockopt};
     let mut t = 0i32;
     let mut n = size_of::<i32>() as i32;

@@ -180,22 +180,21 @@ pub(super) unsafe fn dispatch_udp_send(
                 }
                 match kind {
                     UdpSendKind::Sync { len: sync_len } => {
-                        let mut sent = sync_len;
-                        for t in targets {
-                            // SAFETY: `plan_udp_send` parsed `to` for `len.min(28)` bytes matching `v6`.
-                            let buf = unsafe { rewritten(to, len, t, v6) };
-                            let r = send_to(
-                                buf.as_ptr(),
-                                len.min(ADDR_MAX),
-                                std::ptr::null_mut(),
-                                std::ptr::null_mut(),
-                                std::ptr::null_mut(),
-                            );
-                            if r >= 0 {
-                                sent = r;
-                            }
-                        }
-                        return sent;
+                        return fanout_sync_result(
+                            targets.len(),
+                            sync_len,
+                            targets.into_iter().map(|t| {
+                                // SAFETY: `plan_udp_send` parsed `to` for `len.min(28)` bytes matching `v6`.
+                                let buf = unsafe { rewritten(to, len, t, v6) };
+                                send_to(
+                                    buf.as_ptr(),
+                                    len.min(ADDR_MAX),
+                                    std::ptr::null_mut(),
+                                    std::ptr::null_mut(),
+                                    std::ptr::null_mut(),
+                                )
+                            }),
+                        );
                     }
                     UdpSendKind::Wsa {
                         sent,
@@ -204,7 +203,9 @@ pub(super) unsafe fn dispatch_udp_send(
                         bufs,
                         count,
                     } => {
-                        let mut last_rc = 0;
+                        let mut any_ok = false;
+                        let mut last_err_rc = 0;
+                        let mut last_wsa_err = 0i32;
                         let mut dummy_sent = 0u32;
                         for (i, t) in targets.iter().enumerate() {
                             // SAFETY: `plan_udp_send` parsed `to` for `len.min(28)` bytes matching `v6`.
@@ -218,8 +219,16 @@ pub(super) unsafe fn dispatch_udp_send(
                                     std::ptr::null_mut(),
                                 )
                             };
-                            last_rc =
-                                send_to(buf.as_ptr(), len.min(ADDR_MAX), t_sent, t_ov, t_done);
+                            let rc = send_to(buf.as_ptr(), len.min(ADDR_MAX), t_sent, t_ov, t_done);
+                            if rc == 0 {
+                                any_ok = true;
+                            } else {
+                                last_err_rc = rc;
+                                // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
+                                last_wsa_err = unsafe {
+                                    windows_sys::Win32::Networking::WinSock::WSAGetLastError()
+                                };
+                            }
                         }
                         if targets.is_empty() {
                             if (!ov.is_null() || !done.is_null())
@@ -233,8 +242,20 @@ pub(super) unsafe fn dispatch_udp_send(
                                 // SAFETY: `sent` is non-null and caller guarantees `bufs`/`count` are valid WSABUFs.
                                 unsafe { *sent = wsabufs_total_len(bufs, count) };
                             }
+                            return 0;
                         }
-                        return last_rc;
+                        if any_ok {
+                            return 0;
+                        }
+                        if last_wsa_err != 0 {
+                            // SAFETY: Restores the last failing target's Winsock error code.
+                            unsafe {
+                                windows_sys::Win32::Networking::WinSock::WSASetLastError(
+                                    last_wsa_err,
+                                )
+                            };
+                        }
+                        return last_err_rc;
                     }
                 }
             }
@@ -459,49 +480,100 @@ unsafe fn is_local_or_lan_dest(name: *const u8, len: i32) -> bool {
     false
 }
 
+fn fanout_sync_result(
+    target_count: usize,
+    sync_len: i32,
+    results: impl IntoIterator<Item = i32>,
+) -> i32 {
+    if target_count == 0 {
+        return sync_len;
+    }
+    let mut sent = None;
+    for r in results {
+        if r >= 0 {
+            sent = Some(r);
+        }
+    }
+    sent.unwrap_or(-1)
+}
+
+/// Shared planning, dispatch, error-capture, and diagnostic logging body for the four
+/// `connect` / `WSAConnect` (inner + outer) detours.
+///
+/// # Safety
+/// `s`, `name`, and `len` must match the calling Winsock entry point's preconditions.
+unsafe fn run_connect_detour(
+    api: &str,
+    s: usize,
+    name: *const u8,
+    len: i32,
+    outer: bool,
+    call_real: impl FnOnce(*const u8, i32) -> i32,
+    call_chained: impl FnOnce() -> i32,
+) -> i32 {
+    if IN_CONNECT_OUTER.with(|f| f.get()) {
+        return call_real(name, len);
+    }
+    let vlan_active = crate::net::vlan::active();
+    let pp_caller = vlan_active && crate::net::vlan::caller_is_peerparty();
+    let own = pp_caller;
+    let wsa_err = |rc: i32| {
+        if rc != 0 {
+            // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
+            unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
+        } else {
+            0
+        }
+    };
+    // SAFETY: Forwarding the caller's socket and address buffer from `connect` / `WSAConnect`.
+    let (plan_tag, rc, err) = match unsafe {
+        plan_connect_with(s, name, len, vlan_active, own, false, || {
+            connect_target(s, name, len)
+        })
+    } {
+        ConnectPlan::Pass => {
+            let rc = if outer {
+                // SAFETY: `name` and `len` are the caller's connect arguments.
+                let bypass = pp_caller || unsafe { is_local_or_lan_dest(name, len) };
+                if bypass {
+                    call_real(name, len)
+                } else {
+                    crate::sys::detour::with_reentry_guard(&IN_CONNECT_OUTER, call_chained)
+                }
+            } else {
+                call_real(name, len)
+            };
+            ("pass", rc, wsa_err(rc))
+        }
+        ConnectPlan::Rewrite(buf) => {
+            let rc = call_real(buf.as_ptr(), len.min(ADDR_MAX));
+            ("rewrite", rc, wsa_err(rc))
+        }
+        ConnectPlan::Refuse(err) => ("refuse", -1, err),
+    };
+    // SAFETY: `s`, `name`, and `len` are the caller's connect arguments.
+    unsafe { log_connect_diag(api, (s, name, len), own, plan_tag, (rc, err)) };
+    rc
+}
+
 crate::sys::ffi::ffi_fn! {
     #[inline(never)]
     pub(super) unsafe extern "system" fn detour_connect(s: usize, name: *const u8, len: i32) -> i32 {
         let Some(real) = HOOKS.connect.get() else {
             return -1;
         };
-        if IN_CONNECT_OUTER.with(|f| f.get()) {
-            // SAFETY: Inner pass-through while outer detour chains through a third-party hook.
-            return unsafe { real.call(s, name, len) };
+        // SAFETY: Forwarding the caller's `connect` arguments to `run_connect_detour`.
+        unsafe {
+            run_connect_detour(
+                "connect",
+                s,
+                name,
+                len,
+                false,
+                |addr, n| real.call(s, addr, n),
+                || -1,
+            )
         }
-        let vlan_active = crate::net::vlan::active();
-        let own = vlan_active && crate::net::vlan::caller_is_peerparty();
-        // SAFETY: Forwarding the caller's socket and address buffer from `connect`.
-        let (plan_tag, rc, err) = match unsafe {
-            plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len))
-        } {
-            ConnectPlan::Pass => {
-                // SAFETY: Forwarding original `connect` arguments to the hooked real function.
-                let rc = unsafe { real.call(s, name, len) };
-                let err = if rc != 0 {
-                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
-                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
-                } else {
-                    0
-                };
-                ("pass", rc, err)
-            }
-            ConnectPlan::Rewrite(buf) => {
-                // SAFETY: `buf` is a 28-byte local sockaddr and length is clamped to `ADDR_MAX`.
-                let rc = unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX)) };
-                let err = if rc != 0 {
-                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
-                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
-                } else {
-                    0
-                };
-                ("rewrite", rc, err)
-            }
-            ConnectPlan::Refuse(err) => ("refuse", -1, err),
-        };
-        // SAFETY: `s`, `name`, and `len` are the caller's `connect` arguments.
-        unsafe { log_connect_diag("connect", (s, name, len), own, plan_tag, (rc, err)) };
-        rc
     }
 }
 
@@ -515,53 +587,18 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.connect.get() else {
             return -1;
         };
-        if IN_CONNECT_OUTER.with(|f| f.get()) {
-            // SAFETY: Pass-through if a third-party hook re-enters the exported `connect`.
-            return unsafe { real.call(s, name, len) };
+        // SAFETY: Forwarding the caller's `connect` arguments to `run_connect_detour`.
+        unsafe {
+            run_connect_detour(
+                "connect",
+                s,
+                name,
+                len,
+                true,
+                |addr, n| real.call(s, addr, n),
+                || HOOKS.connect.call_chained(-1, |next| next.call(s, name, len)),
+            )
         }
-        let vlan_active = crate::net::vlan::active();
-        let pp_caller = crate::net::vlan::caller_is_peerparty();
-        let own = vlan_active && pp_caller;
-        // SAFETY: Forwarding the caller's socket and address buffer from `connect`.
-        let (plan_tag, rc, err) = match unsafe {
-            plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len))
-        } {
-            ConnectPlan::Pass => {
-                // SAFETY: `name` and `len` are the caller's `connect` arguments.
-                let bypass = pp_caller || unsafe { is_local_or_lan_dest(name, len) };
-                let rc = if bypass {
-                    // SAFETY: Local/LAN/PeerParty connect bypasses third-party patch via clean trampoline.
-                    unsafe { real.call(s, name, len) }
-                } else {
-                    crate::sys::detour::with_reentry_guard(&IN_CONNECT_OUTER, || {
-                        // SAFETY: External connect chains through the third-party hook.
-                        HOOKS.connect.call_chained(-1, |next| unsafe { next.call(s, name, len) })
-                    })
-                };
-                let err = if rc != 0 {
-                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
-                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
-                } else {
-                    0
-                };
-                ("pass", rc, err)
-            }
-            ConnectPlan::Rewrite(buf) => {
-                // SAFETY: Rewritten PeerParty target bypasses third-party patch via clean trampoline.
-                let rc = unsafe { real.call(s, buf.as_ptr(), len.min(ADDR_MAX)) };
-                let err = if rc != 0 {
-                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
-                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
-                } else {
-                    0
-                };
-                ("rewrite", rc, err)
-            }
-            ConnectPlan::Refuse(err) => ("refuse", -1, err),
-        };
-        // SAFETY: `s`, `name`, and `len` are the caller's `connect` arguments.
-        unsafe { log_connect_diag("connect", (s, name, len), own, plan_tag, (rc, err)) };
-        rc
     }
 }
 
@@ -579,45 +616,18 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.wsaconnect.get() else {
             return -1;
         };
-        if IN_CONNECT_OUTER.with(|f| f.get()) {
-            // SAFETY: Inner pass-through while outer detour chains through a third-party hook.
-            return unsafe { real.call(s, name, len, caller, callee, sqos, gqos) };
+        // SAFETY: Forwarding the caller's `WSAConnect` arguments to `run_connect_detour`.
+        unsafe {
+            run_connect_detour(
+                "WSAConnect",
+                s,
+                name,
+                len,
+                false,
+                |addr, n| real.call(s, addr, n, caller, callee, sqos, gqos),
+                || -1,
+            )
         }
-        let vlan_active = crate::net::vlan::active();
-        let own = vlan_active && crate::net::vlan::caller_is_peerparty();
-        // SAFETY: Forwarding the caller's socket and address buffer from `WSAConnect`.
-        let (plan_tag, rc, err) = match unsafe {
-            plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len))
-        } {
-            ConnectPlan::Pass => {
-                // SAFETY: Forwarding original `WSAConnect` arguments to the hooked real function.
-                let rc = unsafe { real.call(s, name, len, caller, callee, sqos, gqos) };
-                let err = if rc != 0 {
-                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
-                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
-                } else {
-                    0
-                };
-                ("pass", rc, err)
-            }
-            ConnectPlan::Rewrite(buf) => {
-                // SAFETY: `buf` is a 28-byte local sockaddr and length is clamped to `ADDR_MAX`.
-                let rc = unsafe {
-                    real.call(s, buf.as_ptr(), len.min(ADDR_MAX), caller, callee, sqos, gqos)
-                };
-                let err = if rc != 0 {
-                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
-                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
-                } else {
-                    0
-                };
-                ("rewrite", rc, err)
-            }
-            ConnectPlan::Refuse(err) => ("refuse", -1, err),
-        };
-        // SAFETY: `s`, `name`, and `len` are the caller's `WSAConnect` arguments.
-        unsafe { log_connect_diag("WSAConnect", (s, name, len), own, plan_tag, (rc, err)) };
-        rc
     }
 }
 
@@ -635,57 +645,22 @@ crate::sys::ffi::ffi_fn! {
         let Some(real) = HOOKS.wsaconnect.get() else {
             return -1;
         };
-        if IN_CONNECT_OUTER.with(|f| f.get()) {
-            // SAFETY: Pass-through if a third-party hook re-enters the exported `WSAConnect`.
-            return unsafe { real.call(s, name, len, caller, callee, sqos, gqos) };
+        // SAFETY: Forwarding the caller's `WSAConnect` arguments to `run_connect_detour`.
+        unsafe {
+            run_connect_detour(
+                "WSAConnect",
+                s,
+                name,
+                len,
+                true,
+                |addr, n| real.call(s, addr, n, caller, callee, sqos, gqos),
+                || {
+                    HOOKS
+                        .wsaconnect
+                        .call_chained(-1, |next| next.call(s, name, len, caller, callee, sqos, gqos))
+                },
+            )
         }
-        let vlan_active = crate::net::vlan::active();
-        let pp_caller = crate::net::vlan::caller_is_peerparty();
-        let own = vlan_active && pp_caller;
-        // SAFETY: Forwarding the caller's socket and address buffer from `WSAConnect`.
-        let (plan_tag, rc, err) = match unsafe {
-            plan_connect_with(s, name, len, vlan_active, own, false, || connect_target(s, name, len))
-        } {
-            ConnectPlan::Pass => {
-                // SAFETY: `name` and `len` are the caller's `WSAConnect` arguments.
-                let bypass = pp_caller || unsafe { is_local_or_lan_dest(name, len) };
-                let rc = if bypass {
-                    // SAFETY: Local/LAN/PeerParty WSAConnect bypasses third-party patch via clean trampoline.
-                    unsafe { real.call(s, name, len, caller, callee, sqos, gqos) }
-                } else {
-                    crate::sys::detour::with_reentry_guard(&IN_CONNECT_OUTER, || {
-                        // SAFETY: External WSAConnect chains through the third-party hook.
-                        HOOKS.wsaconnect.call_chained(-1, |next| unsafe {
-                            next.call(s, name, len, caller, callee, sqos, gqos)
-                        })
-                    })
-                };
-                let err = if rc != 0 {
-                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
-                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
-                } else {
-                    0
-                };
-                ("pass", rc, err)
-            }
-            ConnectPlan::Rewrite(buf) => {
-                // SAFETY: Rewritten PeerParty target bypasses third-party patch via clean trampoline.
-                let rc = unsafe {
-                    real.call(s, buf.as_ptr(), len.min(ADDR_MAX), caller, callee, sqos, gqos)
-                };
-                let err = if rc != 0 {
-                    // SAFETY: `WSAGetLastError` reads the calling thread's Winsock error code.
-                    unsafe { windows_sys::Win32::Networking::WinSock::WSAGetLastError() }
-                } else {
-                    0
-                };
-                ("rewrite", rc, err)
-            }
-            ConnectPlan::Refuse(err) => ("refuse", -1, err),
-        };
-        // SAFETY: `s`, `name`, and `len` are the caller's `WSAConnect` arguments.
-        unsafe { log_connect_diag("WSAConnect", (s, name, len), own, plan_tag, (rc, err)) };
-        rc
     }
 }
 
@@ -949,5 +924,18 @@ crate::sys::ffi::ffi_fn! {
         let _err = LastErrorGuard::new();
         STATE.forget_local_port(s);
         rc
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fanout_sync_result;
+
+    #[test]
+    fn fanout_sync_returns_error_when_all_sends_fail() {
+        assert_eq!(fanout_sync_result(0, 42, []), 42);
+        assert_eq!(fanout_sync_result(2, 42, [-1, -1]), -1);
+        assert_eq!(fanout_sync_result(2, 42, [-1, 17]), 17);
+        assert_eq!(fanout_sync_result(2, 42, [19, -1]), 19);
     }
 }

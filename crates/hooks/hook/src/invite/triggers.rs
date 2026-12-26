@@ -20,7 +20,7 @@ fn front_slot() -> *mut u32 {
     use windows_sys::Win32::System::Memory::{
         CreateFileMappingW, FILE_MAP_ALL_ACCESS, MapViewOfFile, PAGE_READWRITE,
     };
-    let name: Vec<u16> = FRONT_MAP.encode_utf16().chain(Some(0)).collect();
+    let name = crate::sys::win::wide(FRONT_MAP);
     // SAFETY: `name` is a NUL-terminated UTF-16 string; `map` is checked non-null before mapping,
     // and on map failure `CloseHandle(map)` releases it cleanly. On success `map` stays open for
     // the process lifetime so `Local\peerparty.front` remains in the Windows object namespace.
@@ -83,7 +83,7 @@ fn run(on_trigger: fn() -> usize) {
     };
     // Manual reset: `peerparty --invite` sets it, then clears it a moment later.
     let open = |name: &str| {
-        let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let name = crate::sys::win::wide(name);
         // SAFETY: `name` is a NUL-terminated UTF-16 string and null security attributes use defaults.
         unsafe { CreateEventW(std::ptr::null(), 1, 0, name.as_ptr()) }
     };

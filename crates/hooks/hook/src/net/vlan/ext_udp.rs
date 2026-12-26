@@ -86,6 +86,16 @@ pub(super) fn get_or_alloc_ext_alias(
     Some((sock, alocal, false))
 }
 
+fn is_transient_recv_err(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+            | std::io::ErrorKind::ConnectionReset
+    )
+}
+
 pub(super) fn get_or_create_ext_udp(
     s: usize,
     slot: u32,
@@ -152,13 +162,24 @@ pub(super) fn get_or_create_ext_udp(
             let _own = peerparty_core::own::udp(own_port);
             let mut buf = vec![0u8; 65536];
             while !dead.load(Ordering::Relaxed) {
-                let Ok((n, SocketAddr::V4(from))) = sock_reader.recv_from(&mut buf) else {
-                    continue;
-                };
-                if let Some((asock, _, _)) =
-                    get_or_alloc_ext_alias(&aliases, &by_local, from, slot, false)
-                {
-                    let _ = asock.send_to(&buf[..n], target);
+                match sock_reader.recv_from(&mut buf) {
+                    Ok((n, SocketAddr::V4(from))) => {
+                        if let Some((asock, _, _)) =
+                            get_or_alloc_ext_alias(&aliases, &by_local, from, slot, false)
+                        {
+                            let _ = asock.send_to(&buf[..n], target);
+                        }
+                    }
+                    Ok(_) => continue,
+                    Err(e) if is_transient_recv_err(e.kind()) => continue,
+                    Err(e) => {
+                        crate::log_throttled!(4, |n| {
+                            log!(
+                                "vlan: external UDP reader on slot {slot} exiting after fatal recv error: {e} (n={n})"
+                            );
+                        });
+                        break;
+                    }
                 }
             }
             let locals: Vec<SocketAddrV4> = crate::sys::lock(&by_local).keys().copied().collect();
@@ -196,4 +217,30 @@ pub(super) fn get_or_create_ext_udp(
         );
     });
     Some(ext)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_transient_recv_err;
+    use std::io::ErrorKind;
+
+    #[test]
+    fn transient_vs_fatal_recv_errors_are_classified() {
+        for kind in [
+            ErrorKind::WouldBlock,
+            ErrorKind::TimedOut,
+            ErrorKind::Interrupted,
+            ErrorKind::ConnectionReset,
+        ] {
+            assert!(is_transient_recv_err(kind), "{kind:?} should be transient");
+        }
+        for kind in [
+            ErrorKind::InvalidInput,
+            ErrorKind::BrokenPipe,
+            ErrorKind::PermissionDenied,
+            ErrorKind::NotConnected,
+        ] {
+            assert!(!is_transient_recv_err(kind), "{kind:?} should be fatal");
+        }
+    }
 }
