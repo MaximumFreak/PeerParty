@@ -59,13 +59,24 @@ impl AbuseGuard {
     }
 
     pub(super) fn new_keys_cooling(&mut self, ip: IpAddr, now: Instant) -> bool {
-        self.cooldown.retain(|_, until| *until > now);
-        self.cooldown.contains_key(&public::limit_key(ip))
+        let key = public::limit_key(ip);
+        if let Some(until) = self.cooldown.get(&key).copied() {
+            if until > now {
+                return true;
+            }
+            self.cooldown.remove(&key);
+        }
+        false
     }
 
     pub(super) fn is_blocked_addr(&mut self, addr: SocketAddr, now: Instant) -> bool {
-        self.blocked_addrs.retain(|_, until| *until > now);
-        self.blocked_addrs.contains_key(&addr)
+        if let Some(until) = self.blocked_addrs.get(&addr).copied() {
+            if until > now {
+                return true;
+            }
+            self.blocked_addrs.remove(&addr);
+        }
+        false
     }
 
     /// Ignores a blocked player's address for a while, remembered under its fingerprint
@@ -309,5 +320,83 @@ mod tests {
         assert_eq!(guard.unblock_fingerprint(fp2), vec![a2]);
         assert!(!guard.is_blocked_addr(a2, now));
         assert!(!guard.new_keys_cooling(IpAddr::V4(nat_ip), now));
+    }
+
+    #[test]
+    fn attack_flood_4096_entries_mixed_lookups_and_exact_expiry() {
+        let mut guard = AbuseGuard::new();
+        let t0 = Instant::now();
+        for i in 0..4096u32 {
+            let a = SocketAddr::from((Ipv4Addr::from(0x0A00_0000 | i), 40000));
+            guard.block_addr(a, None, t0);
+        }
+        assert_eq!(guard.blocked_addrs.len(), 4096);
+        assert_eq!(guard.cooldown.len(), 4096);
+
+        let hit = SocketAddr::from((Ipv4Addr::from(0x0A00_0000), 40000));
+        let miss = SocketAddr::from((Ipv4Addr::new(198, 51, 100, 99), 40000));
+
+        // Exact boundary: just before expiry is active, at expiry (until == now) is inactive.
+        let before_block_exp = t0 + BLOCKED_FOR - Duration::from_nanos(1);
+        assert!(guard.is_blocked_addr(hit, before_block_exp));
+        assert!(!guard.is_blocked_addr(miss, before_block_exp));
+        assert_eq!(guard.blocked_addrs.len(), 4096);
+
+        let at_block_exp = t0 + BLOCKED_FOR;
+        assert!(!guard.is_blocked_addr(hit, at_block_exp));
+        // Only the queried expired key is lazily removed (no full-table scan).
+        assert_eq!(guard.blocked_addrs.len(), 4095);
+
+        let before_cool_exp = t0 + NEW_KEY_COOLDOWN - Duration::from_nanos(1);
+        assert!(guard.new_keys_cooling(hit.ip(), before_cool_exp));
+        assert!(!guard.new_keys_cooling(miss.ip(), before_cool_exp));
+        assert_eq!(guard.cooldown.len(), 4096);
+
+        let at_cool_exp = t0 + NEW_KEY_COOLDOWN;
+        assert!(!guard.new_keys_cooling(hit.ip(), at_cool_exp));
+        assert_eq!(guard.cooldown.len(), 4095);
+    }
+
+    #[test]
+    fn slow_network_advances_past_ttls_and_lazily_cleans_up() {
+        let mut guard = AbuseGuard::new();
+        let t0 = Instant::now();
+        let a1 = SocketAddr::from((Ipv4Addr::new(203, 0, 113, 10), 41000));
+        let a2 = SocketAddr::from((Ipv4Addr::new(203, 0, 113, 11), 41001));
+        guard.block_addr(a1, None, t0);
+        guard.block_addr(a2, None, t0);
+
+        let after_all = t0 + NEW_KEY_COOLDOWN + Duration::from_secs(1);
+        // Querying a1 lazily removes only a1 from both tables without calling block_addr.
+        assert!(!guard.is_blocked_addr(a1, after_all));
+        assert!(!guard.new_keys_cooling(a1.ip(), after_all));
+        assert_eq!(guard.blocked_addrs.len(), 1);
+        assert_eq!(guard.cooldown.len(), 1);
+
+        // Querying a2 lazily removes a2 as well.
+        assert!(!guard.is_blocked_addr(a2, after_all));
+        assert!(!guard.new_keys_cooling(a2.ip(), after_all));
+        assert!(guard.blocked_addrs.is_empty());
+        assert!(guard.cooldown.is_empty());
+    }
+
+    #[test]
+    fn constrained_device_steady_state_no_full_table_scan() {
+        let mut guard = AbuseGuard::new();
+        let t0 = Instant::now();
+        for i in 0..512u32 {
+            let a = SocketAddr::from((Ipv4Addr::from(0x0A01_0000 | i), 42000));
+            guard.block_addr(a, None, t0);
+        }
+        // Advance past both TTLs and perform repeated lookups for an unrelated address.
+        let t_later = t0 + NEW_KEY_COOLDOWN + Duration::from_secs(10);
+        let stranger = SocketAddr::from((Ipv4Addr::new(198, 51, 100, 200), 42000));
+        for _ in 0..100 {
+            assert!(!guard.is_blocked_addr(stranger, t_later));
+            assert!(!guard.new_keys_cooling(stranger.ip(), t_later));
+        }
+        // No unrelated entries were scanned/evicted during miss lookups.
+        assert_eq!(guard.blocked_addrs.len(), 512);
+        assert_eq!(guard.cooldown.len(), 512);
     }
 }
