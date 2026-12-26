@@ -57,16 +57,26 @@ const REFUSED_SSC_TOKENS: &[&str] = &[
 
 /// Returns `true` when an HTTP path touches store, purchase, or entitlement endpoints.
 pub fn is_refused_path(path: &str) -> bool {
-    let raw_clean = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
-    let clean = format!("/{}", raw_clean.trim_start_matches('/'));
-    if REFUSED_PREFIXES
-        .iter()
-        .any(|p| clean == *p || clean.starts_with(&format!("{p}/")))
-    {
+    let no_query = path.split_once('?').map_or(path, |(p, _)| p);
+    let trimmed = no_query.trim_start_matches('/').as_bytes();
+    if REFUSED_PREFIXES.iter().any(|p| {
+        let prefix = &p.as_bytes()[1..];
+        trimmed.len() >= prefix.len()
+            && trimmed[..prefix.len()].eq_ignore_ascii_case(prefix)
+            && matches!(trimmed.get(prefix.len()), None | Some(b'/'))
+    }) {
         return true;
     }
-    if let Some(verb) = clean.strip_prefix("/ssc/invoke/") {
-        return REFUSED_SSC_TOKENS.iter().any(|tok| verb.contains(tok));
+    let ssc_prefix = b"ssc/invoke/";
+    if trimmed.len() >= ssc_prefix.len()
+        && trimmed[..ssc_prefix.len()].eq_ignore_ascii_case(ssc_prefix)
+    {
+        let verb = &trimmed[ssc_prefix.len()..];
+        return REFUSED_SSC_TOKENS.iter().any(|tok| {
+            let needle = tok.as_bytes();
+            verb.windows(needle.len())
+                .any(|w| w.eq_ignore_ascii_case(needle))
+        });
     }
     false
 }
@@ -777,6 +787,53 @@ mod tests {
         if let Some(root) = parsed {
             assert_eq!(root.get("objects").as_obj().len(), valid_cases.len());
             assert!(root.get("inventory").as_obj().is_empty());
+        }
+    }
+
+    #[test]
+    fn is_refused_path_handles_case_slashes_queries_ssc_and_utf8() {
+        let refused = [
+            "/commerce",
+            "/Commerce",
+            "/StOrE/items",
+            "/PAYMENTS/charge",
+            "///Store/catalog",
+            "///commerce",
+            "/store?tab=featured",
+            "/store/?foo=bar",
+            "/purchases/123",
+            "/entitlements",
+            "/transactions/abc",
+            "/billing/invoice",
+            "/orders/99",
+            "/SSC/Invoke/BuyItem?sku=abc",
+            "///SSC/INVOKE/redeem_code",
+            "/ssc/invoke/player_dlc_check",
+            "/ssc/invoke/currency_grant?amount=10",
+            "/ssc/invoke/café_buy",
+        ];
+        for path in refused {
+            assert!(is_refused_path(path), "expected refused: {path}");
+        }
+
+        let allowed = [
+            "",
+            "/",
+            "///",
+            "?a=b",
+            "/stores/list",
+            "/ordered",
+            "/billing_info",
+            "/safe?redirect=/store",
+            "/ssc/invoke/",
+            "/ssc/invoke/matchmake_join",
+            "/ssc/invoke/get_profile?id=1",
+            "/café/store",
+            "/日本語",
+            "/accounts/me",
+        ];
+        for path in allowed {
+            assert!(!is_refused_path(path), "expected allowed: {path}");
         }
     }
 }
