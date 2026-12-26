@@ -73,9 +73,11 @@ pub(crate) fn strip_beam_prefix(clean: &str) -> &str {
 
 /// Returns `true` when an already-normalized, prefix-stripped path touches refused routes.
 pub(crate) fn is_refused_clean_path(clean: &str) -> bool {
-    REFUSED_PREFIXES
-        .iter()
-        .any(|p| clean.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with('/')))
+    REFUSED_PREFIXES.iter().any(|p| {
+        clean
+            .strip_prefix(p)
+            .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+    })
 }
 
 /// Returns `true` when a path touches entitlements, fulfillment, wallet, or DLC checks.
@@ -282,7 +284,9 @@ mod tests {
     fn refused_clean_path_nested_matches() {
         assert!(is_refused_clean_path("/entitlements/items/123"));
         assert!(is_refused_clean_path("/fulfillment/claim"));
-        assert!(is_refused_clean_path("/ugc-content/refresh-entitlement/all"));
+        assert!(is_refused_clean_path(
+            "/ugc-content/refresh-entitlement/all"
+        ));
         assert!(is_refused_clean_path("/vccs/balance"));
         assert!(is_refused_clean_path("/wallet/user_wallets/balance"));
     }

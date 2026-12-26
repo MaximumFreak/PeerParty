@@ -11,5 +11,8 @@ publish = false
 peerparty_base = { path = "../../core/base" }
 peerparty_hook_rt = { path = "../hook_rt" }
 
+[dev-dependencies]
+peerparty_hook_rt = { path = "../hook_rt", features = ["test-util"] }
+
 [lints]
 workspace = true
