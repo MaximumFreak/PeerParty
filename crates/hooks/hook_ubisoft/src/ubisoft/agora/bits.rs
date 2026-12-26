@@ -145,15 +145,13 @@ fn hex_nibble(b: u8) -> Option<u8> {
 }
 
 fn unhex(s: &str) -> Option<Vec<u8>> {
-    let bytes = s.as_bytes();
-    if !bytes.len().is_multiple_of(2) {
+    let (pairs, rem) = s.as_bytes().as_chunks::<2>();
+    if !rem.is_empty() {
         return None;
     }
-    let mut out = Vec::with_capacity(bytes.len() / 2);
-    for chunk in bytes.chunks_exact(2) {
-        let hi = hex_nibble(chunk[0])?;
-        let lo = hex_nibble(chunk[1])?;
-        out.push((hi << 4) | lo);
+    let mut out = Vec::with_capacity(pairs.len());
+    for &[hi, lo] in pairs {
+        out.push((hex_nibble(hi)? << 4) | hex_nibble(lo)?);
     }
     Some(out)
 }
