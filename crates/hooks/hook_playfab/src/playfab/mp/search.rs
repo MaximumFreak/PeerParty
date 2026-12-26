@@ -172,7 +172,9 @@ pub(super) fn clause_holds(l: &Lobby, me: PeerId, c: &Clause) -> bool {
         }
         Operand::Text(t) => Some(have.as_str().cmp(t.as_str())),
     };
-    let Some(ord) = ord else { return false };
+    let Some(ord) = ord else {
+        return c.op == CmpOp::Ne;
+    };
     match c.op {
         CmpOp::Eq => ord == Ordering::Equal,
         CmpOp::Ne => ord != Ordering::Equal,
@@ -478,7 +480,8 @@ pub(super) fn pump_tickets(s: &mut State) {
                     E_TIMEOUT
                 }
             }
-            Poll::Waiting => continue,
+            // `watch_ticket` never stores `Poll::Waiting` as an outcome.
+            Poll::Waiting => unreachable!("Poll::Waiting is filtered in watch_ticket"),
         };
         t.done = true;
         let ctx = t.ctx;
@@ -498,5 +501,36 @@ pub(super) fn pump_tickets(s: &mut State) {
             },
             Vec::new(),
         );
+    }
+}
+
+#[cfg(test)]
+mod nan_tests {
+    use super::*;
+
+    #[test]
+    fn clause_holds_treats_nan_as_not_equal() {
+        let mut lobby = Lobby::new(NS);
+        lobby.attrs.push(peerparty_core::Attr {
+            key: "s:score".into(),
+            value: peerparty_core::Value::Str("NaN".into()),
+            public: true,
+        });
+        let me = PeerId([0; 16]);
+        for (op, expect) in [
+            (CmpOp::Eq, false),
+            (CmpOp::Ne, true),
+            (CmpOp::Gt, false),
+            (CmpOp::Ge, false),
+            (CmpOp::Lt, false),
+            (CmpOp::Le, false),
+        ] {
+            let c = Clause {
+                key: "score".into(),
+                op,
+                value: Operand::Num(1.0),
+            };
+            assert_eq!(clause_holds(&lobby, me, &c), expect, "op={op:?}");
+        }
     }
 }

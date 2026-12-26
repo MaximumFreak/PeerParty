@@ -5,7 +5,7 @@
 //! lookups of the title's RallyHere hosts resolve to this process's loopback address
 //! (127.80.x.y), where PeerParty's HTTPS server (https/) answers requests whose `Host` is
 //! one of them (`HTTPS`). The game's libcurl pins PeerParty's key and skips the name check
-//! for every host the DNS table answers (curl/tls.rs), so the certificate needs no names here.
+//! for every host the DNS table answers (`hook_curl`), so the certificate needs no names here.
 //!
 //! Each title has its own API domain, so no host is built in and none is learned from
 //! traffic: the layer is on only when the hosts are known, from `PEERPARTY_RALLYHERE_HOSTS`

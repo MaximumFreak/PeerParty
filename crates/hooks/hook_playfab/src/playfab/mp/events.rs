@@ -382,35 +382,36 @@ pub(super) fn pump(s: &mut State) {
 }
 
 pub(super) fn on_join_done(s: &mut State, lan: &Lan, lobby: &str, result: JoinResult) {
-    let Some(h) = s
-        .lobbies
-        .iter()
-        .find(|(_, l)| l.id == lobby && matches!(l.phase, Phase::Joining { .. }))
-        .map(|(h, _)| *h)
-    else {
+    let missing = matches!(result, JoinResult::TimedOut | JoinResult::NotFound);
+    let Some((h, kind, ctx, until, create)) = s.lobbies.iter_mut().find_map(|(h, l)| {
+        if l.id != lobby {
+            return None;
+        }
+        let Phase::Joining {
+            kind,
+            ctx,
+            until,
+            create,
+            ..
+        } = &mut l.phase
+        else {
+            return None;
+        };
+        let taken = if *kind == JoinKind::Arranged && missing {
+            create.take()
+        } else {
+            None
+        };
+        Some((*h, *kind, *ctx, *until, taken))
+    }) else {
         return;
     };
-    let Some(l) = s.lobbies.get_mut(&h) else {
-        return;
-    };
-    let Phase::Joining {
-        kind,
-        ctx,
-        until,
-        create,
-        ..
-    } = &mut l.phase
-    else {
-        return;
-    };
-    let (kind, ctx, until) = (*kind, *ctx, *until);
     if result == JoinResult::Ok {
         s.joined(lan, h, kind, ctx);
         return;
     }
-    let missing = matches!(result, JoinResult::TimedOut | JoinResult::NotFound);
     if kind == JoinKind::Arranged && missing {
-        if let Some(lobby) = create.take() {
+        if let Some(lobby) = create {
             // Nobody made the arranged lobby: we do.
             match lan.create_lobby(lobby) {
                 Ok(_) | Err(peerparty_core::LobbyError::AlreadyIn) => s.joined(lan, h, kind, ctx),

@@ -6,14 +6,13 @@
 //!
 //! The game's own XSAPI keeps running: it signs its requests with the real Xbox user's
 //! token (Gaming Services fetches it; nothing here touches it) and sends them through
-//! libHttpClient, over XCurl.dll or WinHTTP. Lookups of the four hosts resolve to the
-//! PlayFab service's loopback HTTPS server (playfab/mod.rs; dns.rs), whose certificate
-//! lists their names (playfab/tls.rs) and is trusted inside the game only: WinHTTP's
-//! chain check goes through crypt32's hooked `CertGetCertificateChain`, and the GDK's
-//! own pin check, `XNetworkingVerifyServerCertificate`, which XCurl and libHttpClient
-//! call for every request, passes for that one certificate (xgameui.rs). Every other
-//! Xbox Live host (achievements, stats, RTA, session directory, title storage) still
-//! goes to Xbox Live.
+//! libHttpClient, over XCurl.dll or WinHTTP. Lookups of the intercepted Xbox Live hosts
+//! resolve to PeerParty's loopback HTTPS server (`https/`), whose certificate lists their
+//! names (`https/tls.rs`) and is trusted inside the game only: WinHTTP's chain check goes
+//! through crypt32's hooked `CertGetCertificateChain`, and the GDK's own pin check,
+//! `XNetworkingVerifyServerCertificate`, which XCurl and libHttpClient call for every
+//! request, passes for that one certificate (`ui.rs`). Unhandled Xbox Live hosts (e.g.
+//! achievements, stats, RTA, title storage) continue to Xbox Live.
 //!
 //! - api.rs: the answers, from a directory of who is on the LAN.
 //! - real.rs: privacy requests also go on, as the game signed them, to the real privacy

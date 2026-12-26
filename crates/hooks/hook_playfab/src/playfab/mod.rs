@@ -28,7 +28,7 @@
 //!
 //! - api.rs: the web API.
 //! - party/: PlayFab Party (networks, chat, Xbox Live chat permissions).
-//! - mp.rs: PlayFab Multiplayer's Lobby & Matchmaking.
+//! - mp/: PlayFab Multiplayer's Lobby & Matchmaking.
 
 pub(crate) mod api;
 pub(crate) mod mp;

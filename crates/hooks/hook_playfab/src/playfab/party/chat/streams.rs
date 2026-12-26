@@ -244,9 +244,6 @@ crate::sys::ffi::ffi_fn! {
         let Some(st) = s.streams.get(&stream) else {
             return E_BAD_HANDLE;
         };
-        if st.kind == StreamKind::Voice {
-            return E_BAD_HANDLE;
-        }
         // SAFETY: Caller guarantees the buffer slice is readable for `b.len` bytes.
         let Some(bytes) = (unsafe {
             crate::sys::ffi::bounded_bytes(

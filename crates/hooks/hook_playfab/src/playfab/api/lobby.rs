@@ -1,7 +1,10 @@
 //! PlayFab Lobby web API handlers backed by the PlayFab Multiplayer library's LAN lobbies.
 
+use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Event, Lobby, PeerId, Query};
 
 use crate::log;
@@ -11,6 +14,23 @@ use crate::util::json::Json;
 use super::state::{ENTITY_TYPE, entity_id, error, ok};
 
 const SEARCH_WAIT: Duration = Duration::from_secs(2);
+
+static CHANGE_NUMS: LazyLock<Mutex<HashMap<String, u64>>> =
+    LazyLock::new(|| Mutex::new("playfab.api.lobby.change_nums", HashMap::new()));
+
+fn lobby_change_number(id: &str) -> u64 {
+    crate::playfab::lock_sdk(&CHANGE_NUMS, "playfab.api.lobby.change_nums")
+        .get(id)
+        .copied()
+        .unwrap_or(1)
+}
+
+fn bump_lobby_change_number(id: &str) -> u64 {
+    let mut nums = crate::playfab::lock_sdk(&CHANGE_NUMS, "playfab.api.lobby.change_nums");
+    let entry = nums.entry(id.to_string()).or_insert(1);
+    *entry = entry.saturating_add(1);
+    *entry
+}
 
 type EntityKey = (String, String);
 type MemberData = Vec<(String, Option<String>)>;
@@ -273,6 +293,7 @@ pub(super) fn get_lobby(body: &Json) -> (u16, String) {
             ])
         })
         .collect();
+    let change_number = lobby_change_number(&l.id);
     ok(Json::obj(vec![(
         "Lobby",
         Json::obj(vec![
@@ -289,7 +310,7 @@ pub(super) fn get_lobby(body: &Json) -> (u16, String) {
                 Json::str(migration_name(l.migration)),
             ),
             ("UseConnections", Json::Bool(true)),
-            ("ChangeNumber", Json::Num(1.0)),
+            ("ChangeNumber", Json::Num(change_number as f64)),
             ("Owner", owner_json(&l.owner)),
             ("LobbyData", string_map(l.props)),
             ("SearchData", string_map(l.search)),
@@ -311,8 +332,13 @@ pub(super) fn update_lobby(body: &Json) -> (u16, String) {
         owner: body.get("Owner").get("Id").as_str().map(str::to_string),
     };
     let res = crate::playfab::mp::rest_update(id, u);
-    if let Err(name) = res {
-        log!("playfab UpdateLobby {id}: {name}");
+    match &res {
+        Ok(()) => {
+            bump_lobby_change_number(id);
+        }
+        Err(name) => {
+            log!("playfab UpdateLobby {id}: {name}");
+        }
     }
     lobby_result(res.map(|()| Json::Obj(vec![])))
 }
@@ -384,5 +410,15 @@ mod tests {
         assert_eq!(page_size_requested(&Json::Num(10.5)), 50);
         assert_eq!(page_size_requested(&Json::Num(f64::NAN)), 50);
         assert_eq!(page_size_requested(&Json::Num(f64::INFINITY)), 50);
+    }
+
+    #[test]
+    fn lobby_change_number_increments_from_one() {
+        let id = "test-change-num-lobby";
+        assert_eq!(lobby_change_number(id), 1);
+        assert_eq!(bump_lobby_change_number(id), 2);
+        assert_eq!(lobby_change_number(id), 2);
+        assert_eq!(bump_lobby_change_number(id), 3);
+        assert_eq!(lobby_change_number(id), 3);
     }
 }
