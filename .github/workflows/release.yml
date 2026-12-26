@@ -45,49 +45,65 @@ jobs:
       make_latest: ${{ steps.meta.outputs.make_latest }}
       title: ${{ steps.meta.outputs.title }}
     steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-
       - name: Resolve and validate release tag
         id: meta
-        shell: pwsh
+        shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           REF_NAME: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_PRERELEASE: ${{ inputs.prerelease }}
           INPUT_MAKE_LATEST: ${{ inputs.make_latest }}
           INPUT_TITLE: ${{ inputs.title }}
         run: |
-          $ErrorActionPreference = "Stop"
-          $tag = if ($env:EVENT_NAME -eq "push") { $env:REF_NAME } else { $env:INPUT_TAG.Trim() }
-          if ($tag -ne "") {
-            if ($tag -notmatch '^v\d+\.\d+\.\d+([\-+][0-9A-Za-z.\-]+)?$') {
-              throw "Invalid release tag '$tag'. Use SemVer like v2.0.0, v2.0.0-alpha.1, or v2.0.0-beta.1."
-            }
-            if ($env:EVENT_NAME -eq "workflow_dispatch") {
-              git rev-parse --verify "refs/tags/$tag" 2>$null | Out-Null
-              if ($LASTEXITCODE -eq 0) {
-                throw "Tag '$tag' already exists; pick a new version or prerelease number."
-              }
-              $global:LASTEXITCODE = 0
-            }
-          }
-          $makeLatest = ($env:EVENT_NAME -eq "workflow_dispatch") -and ($env:INPUT_MAKE_LATEST -eq "true")
-          if ($makeLatest -and ($env:INPUT_PRERELEASE -eq "true")) {
-            throw "Cannot set both prerelease and make_latest."
-          }
-          $isPre = if ($makeLatest) { $false } else { ($tag -match "-") -or ($env:INPUT_PRERELEASE -eq "true") }
-          $title = if ($env:EVENT_NAME -eq "workflow_dispatch") { $env:INPUT_TITLE.Trim() } else { "" }
-          if ($title -match "[`r`n]") {
-            throw "Release title must be a single line."
-          }
-          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "prerelease=$($isPre.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "make_latest=$($makeLatest.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
-          "title=$title" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "push" ]; then
+            tag="$REF_NAME"
+          else
+            tag="$(printf '%s' "$INPUT_TAG" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          fi
+          if [ -n "$tag" ]; then
+            if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([\-+][0-9A-Za-z.\-]+)?$ ]]; then
+              echo "Invalid release tag '$tag'. Use SemVer like v2.0.0, v2.0.0-alpha.1, or v2.0.0-beta.1." >&2
+              exit 1
+            fi
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              existing="$(git ls-remote --tags "https://github.com/${REPO}.git" "refs/tags/${tag}")"
+              if [ -n "$existing" ]; then
+                echo "Tag '$tag' already exists; pick a new version or prerelease number." >&2
+                exit 1
+              fi
+            fi
+          fi
+          make_latest="false"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_MAKE_LATEST" = "true" ]; then
+            make_latest="true"
+          fi
+          if [ "$make_latest" = "true" ] && [ "$INPUT_PRERELEASE" = "true" ]; then
+            echo "Cannot set both prerelease and make_latest." >&2
+            exit 1
+          fi
+          is_pre="false"
+          if [ "$make_latest" != "true" ]; then
+            if [[ "$tag" == *-* ]] || [ "$INPUT_PRERELEASE" = "true" ]; then
+              is_pre="true"
+            fi
+          fi
+          title=""
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [[ "$INPUT_TITLE" == *$'\n'* ]] || [[ "$INPUT_TITLE" == *$'\r'* ]]; then
+              echo "Release title must be a single line." >&2
+              exit 1
+            fi
+            title="$(printf '%s' "$INPUT_TITLE" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          fi
+          {
+            echo "tag=$tag"
+            echo "prerelease=$is_pre"
+            echo "make_latest=$make_latest"
+            echo "title=$title"
+          } >> "$GITHUB_OUTPUT"
 
   test-windows:
     name: Release Windows Tests
@@ -110,10 +126,18 @@ jobs:
           shared-key: release-win-dev-workspace
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
 
+      - name: Cache cargo-nextest
+        id: nextest_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest.exe
+          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install cargo-nextest
+        if: steps.nextest_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          tool: nextest
+          tool: nextest@0.9.154
 
       - name: Run workspace tests
         shell: pwsh

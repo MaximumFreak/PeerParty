@@ -23,6 +23,23 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Check prebaked appimagetool
+      id: tool_check
+      shell: bash
+      run: |
+        if [ -x /usr/local/bin/appimagetool ]; then
+          echo "prebaked=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "prebaked=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Cache appimagetool
+      if: steps.tool_check.outputs.prebaked != 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: appimagetool-x86_64.AppImage
+        key: appimagetool-1.9.1-ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+
     - name: Build and verify Linux AppImage
       id: build
       shell: bash
@@ -65,7 +82,9 @@ runs:
         else
           APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
           APPIMAGETOOL_SHA256="ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
-          curl -fsSL --retry 4 --retry-all-errors --retry-delay 2 -o appimagetool-x86_64.AppImage "$APPIMAGETOOL_URL"
+          if [ ! -f appimagetool-x86_64.AppImage ]; then
+            curl -fsSL --retry 4 --retry-all-errors --retry-delay 2 -o appimagetool-x86_64.AppImage "$APPIMAGETOOL_URL"
+          fi
           printf "%s  appimagetool-x86_64.AppImage\n" "$APPIMAGETOOL_SHA256" | sha256sum -c -
           chmod +x appimagetool-x86_64.AppImage
           APPIMAGETOOL="./appimagetool-x86_64.AppImage"

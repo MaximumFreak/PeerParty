@@ -149,8 +149,16 @@ jobs:
           arguments: --config deny.toml --locked
           manifest-path: fuzz/Cargo.toml
 
-      - name: Install cargo-machete
+      - name: Cache cargo-machete
+        id: machete_cache
         if: needs.changes.outputs.run_machete == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-machete
+          key: tool-cargo-machete-v1-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-machete
+        if: needs.changes.outputs.run_machete == 'true' && steps.machete_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-machete
@@ -185,10 +193,18 @@ jobs:
           shared-key: ci-win-dev-core
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Cache cargo-nextest
+        id: nextest_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest.exe
+          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install cargo-nextest
+        if: steps.nextest_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          tool: nextest
+          tool: nextest@0.9.154
 
       - name: Run core & shared Clippy, rustdoc, and tests
         shell: pwsh
@@ -237,10 +253,18 @@ jobs:
           shared-key: ci-win-dev-hook-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Cache cargo-nextest
+        id: nextest_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest.exe
+          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install cargo-nextest
+        if: steps.nextest_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          tool: nextest
+          tool: nextest@0.9.154
 
       - name: Run hook Clippy, rustdoc, and tests
         shell: pwsh
@@ -320,10 +344,18 @@ jobs:
           shared-key: ci-win-dev-app
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Cache cargo-nextest
+        id: nextest_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-nextest.exe
+          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}
+
       - name: Install cargo-nextest
+        if: steps.nextest_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          tool: nextest
+          tool: nextest@0.9.154
 
       - name: Run app Clippy, non-test warning check, and tests
         shell: pwsh
@@ -901,8 +933,16 @@ jobs:
             shellcheck "${sh_files[@]}"
           fi
 
-      - name: Install ruff
+      - name: Cache ruff
+        id: ruff_cache
         if: steps.scope.outputs.run_ruff == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/ruff
+          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install ruff
+        if: steps.scope.outputs.run_ruff == 'true' && steps.ruff_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: ruff@0.17.8
