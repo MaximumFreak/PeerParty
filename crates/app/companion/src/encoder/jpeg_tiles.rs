@@ -1,17 +1,17 @@
-//! Zero-dependency, SIMD-friendly 64×64 dirty-tile Baseline JPEG encoder with VR-style
+//! Zero-dependency, SIMD-friendly 64Ãƒâ€”64 dirty-tile Baseline JPEG encoder with VR-style
 //! rolling intra-refresh (`MSG_VIDEO_TILES`).
 //!
 //! Why this exists alongside hardware H.264/HEVC:
 //! - Works 100% universally on every OS, GPU, VM, WARP/Lavapipe CI runner, Smart TV, and
 //!   plain-HTTP browser without requiring external codecs or `VideoDecoder`.
-//! - Computes a fast 64-bit hash per 64×64 tile against the previous frame so static HUD,
+//! - Computes a fast 64-bit hash per 64Ãƒâ€”64 tile against the previous frame so static HUD,
 //!   sky, and menu regions transmit **0 bytes**.
 //! - Uses a rolling intra-refresh wave (1 tile row per few frames) to keep bandwidth smooth
 //!   while guaranteeing visual self-healing without full-frame keyframe spikes.
 
 use crate::protocol::MSG_VIDEO_TILES;
 
-/// Tile edge length in pixels (aligned to 16×16 4:2:0 JPEG MCUs).
+/// Tile edge length in pixels (aligned to 16Ãƒâ€”16 4:2:0 JPEG MCUs).
 pub const TILE_SIZE: usize = 64;
 
 /// Maximum dirty tiles per frame packet before coalescing into a full-frame refresh.
@@ -300,7 +300,80 @@ struct TileRegion<'a> {
     is_bgra: bool,
 }
 
+fn sample_mcu_420_interior<const BGRA: bool>(
+    pixels: &[u8],
+    stride: usize,
+    base_x: usize,
+    base_y: usize,
+    y_mcu: &mut [[i32; 64]; 4],
+    cb_block: &mut [i32; 64],
+    cr_block: &mut [i32; 64],
+) {
+    let (mut cb_sum, mut cr_sum) = ([0i32; 64], [0i32; 64]);
+    let row_base = base_y * stride + base_x * 4;
+    for dy in 0..16 {
+        let off = row_base + dy * stride;
+        let (chunks, _) = pixels[off..off + 64].as_chunks::<4>();
+        let (by, ly, cy) = (dy >> 3, dy & 7, dy >> 1);
+        for (dx, px) in chunks.iter().enumerate() {
+            let (r, g, b) = if BGRA {
+                (i32::from(px[2]), i32::from(px[1]), i32::from(px[0]))
+            } else {
+                (i32::from(px[0]), i32::from(px[1]), i32::from(px[2]))
+            };
+            // ITU-R BT.601 full-range JFIF RGB -> YCbCr shifted to [-128, 127].
+            let y = ((19_595 * r + 38_470 * g + 7_471 * b + 32_768) >> 16) - 128;
+            let cb = (-11_056 * r - 21_712 * g + 32_768 * b + 32_768) >> 16;
+            let cr = (32_768 * r - 27_440 * g - 5_328 * b + 32_768) >> 16;
+            y_mcu[by * 2 + (dx >> 3)][ly * 8 + (dx & 7)] = y;
+            let cidx = cy * 8 + (dx >> 1);
+            cb_sum[cidx] += cb;
+            cr_sum[cidx] += cr;
+        }
+    }
+    for i in 0..64 {
+        cb_block[i] = cb_sum[i] >> 2;
+        cr_block[i] = cr_sum[i] >> 2;
+    }
+}
+
 fn sample_mcu_420(
+    tile: TileRegion<'_>,
+    mcu_x: usize,
+    mcu_y: usize,
+    y_mcu: &mut [[i32; 64]; 4],
+    cb_block: &mut [i32; 64],
+    cr_block: &mut [i32; 64],
+) {
+    if mcu_x + 16 <= tile.tw && mcu_y + 16 <= tile.th {
+        let (bx, by) = (tile.x0 + mcu_x, tile.y0 + mcu_y);
+        if tile.is_bgra {
+            sample_mcu_420_interior::<true>(
+                tile.pixels,
+                tile.stride,
+                bx,
+                by,
+                y_mcu,
+                cb_block,
+                cr_block,
+            );
+        } else {
+            sample_mcu_420_interior::<false>(
+                tile.pixels,
+                tile.stride,
+                bx,
+                by,
+                y_mcu,
+                cb_block,
+                cr_block,
+            );
+        }
+        return;
+    }
+    sample_mcu_420_clamped(tile, mcu_x, mcu_y, y_mcu, cb_block, cr_block);
+}
+
+fn sample_mcu_420_clamped(
     tile: TileRegion<'_>,
     mcu_x: usize,
     mcu_y: usize,
@@ -361,7 +434,7 @@ fn sample_mcu_420(
     }
 }
 
-/// Fast separable 8×8 integer Forward DCT (scaled AAN/Loeffler style, exact JPEG normalization).
+/// Fast separable 8Ãƒâ€”8 integer Forward DCT (scaled AAN/Loeffler style, exact JPEG normalization).
 fn fdct_8x8(block: &mut [i32; 64]) {
     let mut tmp = [0.0f32; 64];
     // Horizontal 1D DCT
@@ -887,6 +960,38 @@ mod tests {
             let mutated = hash_tile(&frame, stride, x0, y0, tw, th);
             frame[last_px + ch] ^= 0x80;
             assert_ne!(mutated, base, "missed trailing odd-column mutation ch={ch}");
+        }
+    }
+
+    #[test]
+    fn sample_mcu_420_fast_path_matches_clamped_bgra_and_rgba() {
+        let (w, h, stride) = (37usize, 35usize, 40usize * 4);
+        let pixels: Vec<u8> = (0..stride * h)
+            .map(|i| (i.wrapping_mul(37) ^ (i >> 3)) as u8)
+            .collect();
+        let cases = [
+            (0, 0, w, h, 0, 0),
+            (0, 0, w, h, 32, 0),
+            (5, 3, 21, 19, 0, 0),
+            (5, 3, 21, 19, 16, 16),
+        ];
+        for is_bgra in [false, true] {
+            for (x0, y0, tw, th, mx, my) in cases {
+                let t = TileRegion {
+                    pixels: &pixels,
+                    stride,
+                    x0,
+                    y0,
+                    tw,
+                    th,
+                    is_bgra,
+                };
+                let (mut yf, mut cbf, mut crf) = ([[0; 64]; 4], [0; 64], [0; 64]);
+                let (mut yr, mut cbr, mut crr) = ([[0; 64]; 4], [0; 64], [0; 64]);
+                sample_mcu_420(t, mx, my, &mut yf, &mut cbf, &mut crf);
+                sample_mcu_420_clamped(t, mx, my, &mut yr, &mut cbr, &mut crr);
+                assert_eq!((yf, cbf, crf), (yr, cbr, crr));
+            }
         }
     }
 }
