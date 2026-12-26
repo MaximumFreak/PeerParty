@@ -47,7 +47,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use super::conn::record_packet_timing;
+use super::conn::{PacketClock, record_packet_timing};
 use super::{Out, RoomCore, accepted};
 
 mod codec;
@@ -417,9 +417,11 @@ impl Server {
             &mut c.packet_interval,
             &mut c.last_packet_ms,
             std::iter::once(tick),
-            started,
-            client_tick_ms,
-            now,
+            PacketClock {
+                started_ms: started,
+                tick_ms: client_tick_ms,
+                now,
+            },
         );
     }
 

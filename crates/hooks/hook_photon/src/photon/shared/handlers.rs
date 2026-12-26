@@ -163,9 +163,11 @@ impl Server {
             &mut c.packet_interval,
             &mut c.last_packet_ms,
             ticks.into_iter().filter(|&t| t > 0),
-            started,
-            tick_ms,
-            now,
+            PacketClock {
+                started_ms: started,
+                tick_ms,
+                now,
+            },
         );
         Some(())
     }

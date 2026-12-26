@@ -165,19 +165,13 @@ fn tick_count() -> u32 {
 /// Handles buffered `GetDeviceData` filtering for keyboard devices.
 ///
 /// # Safety
-/// `data` must be writable for `room` records of `sz` bytes (`sz >= EVENT_MIN`), and
-/// `count` must be non-null and writable.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors DirectInput GetDeviceData buffer parameters alongside device policy"
-)]
+/// `buf.data` must be writable for `buf.room` records of `buf.sz` bytes (`buf.sz >= EVENT_MIN`),
+/// and `count` must be non-null and writable.
 unsafe fn dev_data_keyboard(
     this: usize,
     d: &Dev,
     p: Policy,
-    data: *mut u8,
-    sz: usize,
-    room: u32,
+    buf: EventBuffer,
     n: u32,
     count: *mut u32,
     flags: u32,
@@ -194,12 +188,17 @@ unsafe fn dev_data_keyboard(
         if snap.keyboard.device_key != 0 {
             let mut now = [0u8; 256];
             pack_keyboard(&mut now, &snap.keyboard);
-            let at = tick_count();
-            // SAFETY: Caller guarantees `data` has space for `room` records of `sz` bytes.
+            // SAFETY: Caller guarantees `buf.data` has space for `buf.room` records of `buf.sz` bytes.
             let (w, given) = unsafe {
-                emit_pinned_keyboard_events(data, sz, room, &now, d.last.as_deref(), at, || {
-                    COUNTERS.next_sequence()
-                })
+                emit_pinned_keyboard_events(
+                    buf.data,
+                    buf.sz,
+                    buf.room,
+                    &now,
+                    d.last.as_deref(),
+                    buf.at,
+                    || COUNTERS.next_sequence(),
+                )
             };
             if flags & DIGDD_PEEK == 0 {
                 update_dev(this, |k| k.last = Some(given.as_slice().into()));
@@ -226,12 +225,17 @@ unsafe fn dev_data_keyboard(
         Policy::PassThrough => false,
     };
     if pinned {
-        let at = tick_count();
-        // SAFETY: Caller guarantees `data` has space for `room` records of `sz` bytes.
+        // SAFETY: Caller guarantees `buf.data` has space for `buf.room` records of `buf.sz` bytes.
         let (w, given) = unsafe {
-            emit_pinned_keyboard_events(data, sz, room, &[0u8; 256], d.last.as_deref(), at, || {
-                COUNTERS.next_sequence()
-            })
+            emit_pinned_keyboard_events(
+                buf.data,
+                buf.sz,
+                buf.room,
+                &[0u8; 256],
+                d.last.as_deref(),
+                buf.at,
+                || COUNTERS.next_sequence(),
+            )
         };
         if flags & DIGDD_PEEK == 0 {
             update_dev(this, |k| k.last = Some(given.as_slice().into()));
@@ -239,27 +243,21 @@ unsafe fn dev_data_keyboard(
         // SAFETY: Caller guarantees `count` is non-null and writable.
         unsafe { *count = w };
     } else {
-        // SAFETY: Caller guarantees `data` contains `n` valid records of `sz` bytes and `count` is writable.
-        unsafe { *count = keep_events(data, sz, n, |_, v| v & 0x80 == 0) };
+        // SAFETY: Caller guarantees `buf.data` contains `n` valid records of `buf.sz` bytes and `count` is writable.
+        unsafe { *count = keep_events(buf.data, buf.sz, n, |_, v| v & 0x80 == 0) };
     }
 }
 
 /// Handles buffered `GetDeviceData` filtering for mouse devices.
 ///
 /// # Safety
-/// `data` must be writable for `room` records of `sz` bytes (`sz >= EVENT_MIN`), and
-/// `count` must be non-null and writable.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors DirectInput GetDeviceData buffer parameters alongside device policy"
-)]
+/// `buf.data` must be writable for `buf.room` records of `buf.sz` bytes (`buf.sz >= EVENT_MIN`),
+/// and `count` must be non-null and writable.
 unsafe fn dev_data_mouse(
     this: usize,
     d: &Dev,
     p: Policy,
-    data: *mut u8,
-    sz: usize,
-    room: u32,
+    buf: EventBuffer,
     n: u32,
     count: *mut u32,
     flags: u32,
@@ -284,16 +282,11 @@ unsafe fn dev_data_mouse(
                 snap.mouse.wheel_delta,
                 snap.mouse.buttons,
             );
-            let at = tick_count();
-            // SAFETY: Caller guarantees `data` has space for `room` records of `sz` bytes.
+            // SAFETY: Caller guarantees `buf.data` has space for `buf.room` records of `buf.sz` bytes.
             let (w, given) = unsafe {
-                emit_pinned_mouse_events(
-                    EventBuffer { data, sz, room, at },
-                    Some(cur),
-                    None,
-                    d.last_mouse,
-                    || COUNTERS.next_sequence(),
-                )
+                emit_pinned_mouse_events(buf, Some(cur), None, d.last_mouse, || {
+                    COUNTERS.next_sequence()
+                })
             };
             if flags & DIGDD_PEEK == 0 {
                 update_dev(this, |k| k.last_mouse = Some(given));
@@ -315,16 +308,11 @@ unsafe fn dev_data_mouse(
         _ => None,
     };
     if let Some(inactive_deltas) = pinned_deltas {
-        let at = tick_count();
-        // SAFETY: Caller guarantees `data` has space for `room` records of `sz` bytes.
+        // SAFETY: Caller guarantees `buf.data` has space for `buf.room` records of `buf.sz` bytes.
         let (w, given) = unsafe {
-            emit_pinned_mouse_events(
-                EventBuffer { data, sz, room, at },
-                None,
-                inactive_deltas,
-                d.last_mouse,
-                || COUNTERS.next_sequence(),
-            )
+            emit_pinned_mouse_events(buf, None, inactive_deltas, d.last_mouse, || {
+                COUNTERS.next_sequence()
+            })
         };
         if flags & DIGDD_PEEK == 0 {
             update_dev(this, |k| k.last_mouse = Some(given));
@@ -332,9 +320,9 @@ unsafe fn dev_data_mouse(
         // SAFETY: Caller guarantees `count` is non-null and writable.
         unsafe { *count = w };
     } else {
-        // SAFETY: Caller guarantees `data` contains `n` valid records of `sz` bytes and `count` is writable.
+        // SAFETY: Caller guarantees `buf.data` contains `n` valid records of `buf.sz` bytes and `count` is writable.
         unsafe {
-            *count = keep_events(data, sz, n, |ofs, v| {
+            *count = keep_events(buf.data, buf.sz, n, |ofs, v| {
                 (12..20).contains(&ofs) && v & 0x80 == 0
             })
         };
@@ -344,36 +332,24 @@ unsafe fn dev_data_mouse(
 /// Handles buffered `GetDeviceData` filtering for joystick devices.
 ///
 /// # Safety
-/// `data` must be writable for `room` records of `sz` bytes (`sz >= EVENT_MIN`), and
-/// `count` must be non-null and writable.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors DirectInput GetDeviceData buffer parameters alongside device policy"
-)]
+/// `buf.data` must be writable for `buf.room` records of `buf.sz` bytes (`buf.sz >= EVENT_MIN`),
+/// and `count` must be non-null and writable.
 unsafe fn dev_data_joystick(
     this: usize,
     d: &Dev,
     p: &Policy,
-    data: *mut u8,
-    sz: usize,
-    room: u32,
+    buf: EventBuffer,
     count: *mut u32,
     flags: u32,
 ) {
     let emit = |f: &super::state::Format,
                 pad: Option<&peerparty_protocol::input_shm::VirtualPad>| {
         let r = ranges_for(d, f);
-        let at = tick_count();
-        // SAFETY: Caller guarantees `data` has space for `room` records of `sz` bytes.
+        // SAFETY: Caller guarantees `buf.data` has space for `buf.room` records of `buf.sz` bytes.
         let (w, given) = unsafe {
-            emit_joystick_events(
-                EventBuffer { data, sz, room, at },
-                f,
-                &r,
-                pad,
-                d.last.as_deref(),
-                || COUNTERS.next_sequence(),
-            )
+            emit_joystick_events(buf, f, &r, pad, d.last.as_deref(), || {
+                COUNTERS.next_sequence()
+            })
         };
         // SAFETY: Caller guarantees `count` is non-null and writable.
         unsafe { *count = w };
@@ -448,21 +424,24 @@ pub(super) fn dev_data(
     let d = dev(this);
     // SAFETY: Checked `count` is non-null and the real `GetDeviceData` call succeeded.
     let n = unsafe { *count };
-    let sz = size as usize;
+    let buf = EventBuffer {
+        data,
+        sz: size as usize,
+        room,
+        at: tick_count(),
+    };
     match d.kind {
         // A key let go, or a mouse button (DIMOFS_BUTTON0..7), still reaches a copy that
         // doesn't have them now: it was pressed while it did. For pinned KBM
         // (`device_key != 0`), never pass through DirectInput's global system buffer (which
         // contains other players' devices); instead emit synthetic releases for any keys or
         // buttons still held in `d.last` / `d.last_mouse`.
-        // SAFETY: Checked `data` and `count` are non-null and `sz >= EVENT_MIN`.
-        Kind::Keyboard => unsafe {
-            dev_data_keyboard(this, &d, p, data, sz, room, n, count, flags)
-        },
-        // SAFETY: Checked `data` and `count` are non-null and `sz >= EVENT_MIN`.
-        Kind::Mouse => unsafe { dev_data_mouse(this, &d, p, data, sz, room, n, count, flags) },
-        // SAFETY: Checked `data` and `count` are non-null and `sz >= EVENT_MIN`.
-        Kind::Joystick => unsafe { dev_data_joystick(this, &d, &p, data, sz, room, count, flags) },
+        // SAFETY: Checked `data` and `count` are non-null and `buf.sz >= EVENT_MIN`.
+        Kind::Keyboard => unsafe { dev_data_keyboard(this, &d, p, buf, n, count, flags) },
+        // SAFETY: Checked `data` and `count` are non-null and `buf.sz >= EVENT_MIN`.
+        Kind::Mouse => unsafe { dev_data_mouse(this, &d, p, buf, n, count, flags) },
+        // SAFETY: Checked `data` and `count` are non-null and `buf.sz >= EVENT_MIN`.
+        Kind::Joystick => unsafe { dev_data_joystick(this, &d, &p, buf, count, flags) },
         Kind::Other => {}
     }
     rc
