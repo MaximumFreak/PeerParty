@@ -28,7 +28,8 @@ pub(super) fn copy_newer(from: &Path, to: &Path) -> std::io::Result<usize> {
     let newer = match std::fs::metadata(to) {
         Ok(dest) => match (meta.modified(), dest.modified()) {
             (Ok(a), Ok(b)) => a > b,
-            _ => false,
+            (Ok(_), Err(_)) => true,
+            (Err(_), _) => false,
         },
         Err(_) => true,
     };

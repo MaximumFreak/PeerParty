@@ -376,6 +376,7 @@ pub(super) fn as_text(bytes: &[u8]) -> Option<(bool, Vec<u8>)> {
     if bytes.contains(&0) {
         return None;
     }
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
     Some((false, bytes.to_vec()))
 }
 
@@ -408,4 +409,15 @@ pub(crate) fn restore_bytes(written: &[u8], before: &[u8], rules: &[Rule]) -> Op
     let (u, wt) = as_text(written)?;
     let bt = as_text(before).map(|x| x.1).unwrap_or_default();
     Some(from_text(u, restore(&wt, &bt, rules)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::as_text;
+
+    #[test]
+    fn as_text_strips_utf8_bom() {
+        let input = b"\xEF\xBB\xBFwidth=1920\n";
+        assert_eq!(as_text(input), Some((false, b"width=1920\n".to_vec())));
+    }
 }

@@ -182,17 +182,19 @@ pub fn handle(req: &Request) -> (u16, String) {
     pass_to_steam(req, path)
 }
 
+/// Builds the 503 error JSON body when Steam's Web API cannot be reached.
+fn unavailable_json(why: &str) -> String {
+    use crate::util::json::Json;
+    Json::obj(vec![(
+        "error",
+        Json::str(format!("PeerParty couldn't reach Steam's Web API: {why}")),
+    )])
+    .to_string()
+}
+
 /// The request as Steam answers it, or a 503 when Steam can't be reached.
 fn pass_to_steam(req: &Request, path: &str) -> (u16, String) {
-    let unavailable = |why: &str| {
-        (
-            503,
-            format!(
-                r#"{{"error":"PeerParty couldn't reach Steam's Web API: {}"}}"#,
-                why.replace(['"', '\\'], "'")
-            ),
-        )
-    };
+    let unavailable = |why: &str| (503, unavailable_json(why));
     if let Some((at, why)) = crate::steam::lock_sdk(&STATE.failed_at, "steam.web.failed_at").clone()
         && at.elapsed() < RETRY_AFTER
     {
@@ -304,5 +306,15 @@ mod tests {
         );
         // Not a lookup this service answers: left alone.
         assert_eq!(redirect("store.steampowered.com"), None);
+    }
+
+    #[test]
+    fn unavailable_json_escapes_control_chars_and_quotes() {
+        let body = unavailable_json("bad \"host\"\\line1\nline2\x07");
+        let parsed = crate::util::json::Json::parse(&body).unwrap();
+        assert_eq!(
+            parsed.get("error").as_str(),
+            Some("PeerParty couldn't reach Steam's Web API: bad \"host\"\\line1\nline2\x07")
+        );
     }
 }

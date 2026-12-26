@@ -618,6 +618,7 @@ crate::sys::ffi::ffi_fn! {
             st.server = None;
             STATE.atomics.logged_on_server_id.store(0, Ordering::Release);
         }
+        crate::steam::deliver_server();
         crate::steam::clear_server_callbacks();
         if let Some(h) = DETOURS.shutdown.get() {
             // SAFETY: Forwards to the original `SteamGameServer_Shutdown`.

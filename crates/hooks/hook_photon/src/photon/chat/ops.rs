@@ -238,7 +238,7 @@ impl Chat {
             return -3;
         };
         ch.active = std::time::Instant::now();
-        ch.last_id += 1;
+        ch.last_id = ch.last_id.wrapping_add(1);
         let id = ch.last_id;
         ch.history.push_back((id, me.to_string(), message));
         while ch.history.len() > HISTORY {
