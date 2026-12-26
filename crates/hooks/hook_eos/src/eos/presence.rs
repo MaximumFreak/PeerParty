@@ -122,14 +122,6 @@ struct Mine {
     join: Option<String>,
 }
 
-fn init_mine() -> Mutex<Mine> {
-    Mutex::new("eos.presence.mine", Mine::default())
-}
-
-fn init_edits() -> Mutex<std::collections::HashMap<usize, Box<Mine>>> {
-    Mutex::new("eos.presence.edits", std::collections::HashMap::new())
-}
-
 /// Process-global EOS presence snapshot and pending modification handles.
 ///
 /// # Lock ordering
@@ -145,8 +137,10 @@ struct PresenceState {
 impl PresenceState {
     const fn new() -> Self {
         Self {
-            mine: LazyLock::new(init_mine),
-            edits: LazyLock::new(init_edits),
+            mine: LazyLock::new(|| Mutex::new("eos.presence.mine", Mine::default())),
+            edits: LazyLock::new(|| {
+                Mutex::new("eos.presence.edits", std::collections::HashMap::new())
+            }),
             next_ui_event: std::sync::atomic::AtomicU64::new(1),
         }
     }
@@ -551,19 +545,9 @@ crate::sys::ffi::ffi_fn! {
         let Some(join) = presence_of(peer).and_then(|m| m.join) else {
             return NOT_FOUND;
         };
-        let need = join.len() as i32 + 1;
         // SAFETY: `len` was checked non-null and caller guarantees `buf` holds at least `need`
         // writable bytes when non-null and `*len >= need`.
-        unsafe {
-            if buf.is_null() || *len < need {
-                *len = need;
-                return LIMIT_EXCEEDED;
-            }
-            std::ptr::copy_nonoverlapping(join.as_ptr(), buf as *mut u8, join.len());
-            *buf.add(join.len()) = 0;
-            *len = need;
-        }
-        SUCCESS
+        unsafe { ids::copy_cstr_i32(&join, buf, len) }
     }
 }
 

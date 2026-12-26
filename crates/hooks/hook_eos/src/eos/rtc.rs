@@ -58,18 +58,6 @@ const STATUS_LEFT: i32 = 1;
 const AUDIO_HANDLE: usize = 0x5050_A0D0;
 const DATA_HANDLE: usize = 0x5050_DA7A;
 
-fn init_lobby_rooms() -> Mutex<HashMap<String, bool>> {
-    Mutex::new("eos.rtc.lobby_rooms", HashMap::new())
-}
-
-fn init_lobby_wishes() -> Mutex<HashMap<String, RoomWish>> {
-    Mutex::new("eos.rtc.lobby_wishes", HashMap::new())
-}
-
-fn init_kept() -> Mutex<HashMap<(bool, String, String, bool), usize>> {
-    Mutex::new("eos.rtc.kept", HashMap::new())
-}
-
 /// Process-global EOS RTC / lobby voice state and cached device info pointers.
 ///
 /// # Lock ordering
@@ -98,11 +86,11 @@ impl RtcState {
     const fn new() -> Self {
         Self {
             lobby_voice: AtomicBool::new(false),
-            lobby_rooms: LazyLock::new(init_lobby_rooms),
+            lobby_rooms: LazyLock::new(|| Mutex::new("eos.rtc.lobby_rooms", HashMap::new())),
             local: AtomicUsize::new(0),
-            lobby_wishes: LazyLock::new(init_lobby_wishes),
+            lobby_wishes: LazyLock::new(|| Mutex::new("eos.rtc.lobby_wishes", HashMap::new())),
             audio_init: std::sync::Once::new(),
-            kept: LazyLock::new(init_kept),
+            kept: LazyLock::new(|| Mutex::new("eos.rtc.kept", HashMap::new())),
             devices_seen: std::sync::atomic::AtomicU64::new(0),
             last_sync: Mutex::new("eos.rtc.last", None),
         }
@@ -190,7 +178,7 @@ pub(crate) fn lobby_voice_for(lobby: &str, options: usize) {
 }
 
 /// The game created a lobby with a voice room (its id not known yet): rooms are on.
-pub(crate) fn lobby_voice(_options: usize) {
+pub(crate) fn lobby_voice() {
     if !STATE.lobby_voice.swap(true, Ordering::Relaxed) {
         log_once("lobby voice rooms on");
     }

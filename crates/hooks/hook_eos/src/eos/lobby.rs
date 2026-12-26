@@ -283,7 +283,7 @@ crate::sys::ffi::ffi_fn! {
         match lan.create_lobby(spec) {
             Ok(l) => {
                 if rtc {
-                    super::rtc::lobby_voice(rtc_options);
+                    super::rtc::lobby_voice();
                     super::rtc::lobby_voice_for(&l.id, rtc_options);
                 }
                 trace("EOS_Lobby_CreateLobby", || format!("v={v} id={} bucket={} max={}", l.id, l.bucket, l.max_members));
@@ -475,24 +475,8 @@ const CONNECT_STRING_PREFIX: &str = "peerparty:lobby:";
 /// If `len` is non-null, it must be valid for reads and writes. If `out` is non-null and
 /// `*len >= s.len() + 1`, `out` must be writable for `*len` bytes.
 unsafe fn copy_connect_buffer(s: &str, out: *mut c_char, len: *mut u32) -> i32 {
-    if len.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let Some(need) = s.len().checked_add(1).and_then(|n| u32::try_from(n).ok()) else {
-        return LIMIT_EXCEEDED;
-    };
-    // SAFETY: `len` is checked non-null above; `out` is written only when non-null and
-    // caller-provided capacity is at least `need` bytes.
-    unsafe {
-        if out.is_null() || *len < need {
-            *len = need;
-            return LIMIT_EXCEEDED;
-        }
-        std::ptr::copy_nonoverlapping(s.as_ptr(), out as *mut u8, s.len());
-        *out.add(s.len()) = 0;
-        *len = need;
-    }
-    SUCCESS
+    // SAFETY: Caller upholds `ids::copy_cstr_u32`'s buffer/length contract.
+    unsafe { ids::copy_cstr_u32(s, out, len) }
 }
 
 fn parse_connect_lobby_id(raw: &str) -> Option<&str> {

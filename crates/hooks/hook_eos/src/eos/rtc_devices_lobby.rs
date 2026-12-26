@@ -415,20 +415,9 @@ crate::sys::ffi::ffi_fn! {
             return NOT_FOUND;
         }
         let name = lobby_room(&lobby);
-        let need = name.len() as u32 + 1;
-        // SAFETY: `len` was checked non-null above.
-        let have = unsafe { *len };
-        // SAFETY: `len` was checked non-null above.
-        unsafe { *len = need };
-        if out.is_null() || have < need {
-            return LIMIT_EXCEEDED;
-        }
-        // SAFETY: `out` is non-null and `have >= name.len() + 1`.
-        unsafe {
-            std::ptr::copy_nonoverlapping(name.as_ptr(), out as *mut u8, name.len());
-            *out.add(name.len()) = 0;
-        }
-        SUCCESS
+        // SAFETY: `len` was checked non-null and caller guarantees `out` holds at least `need`
+        // writable bytes when non-null and `*len >= need`.
+        unsafe { super::ids::copy_cstr_u32(&name, out, len) }
     }
 }
 
