@@ -31,14 +31,7 @@ impl_lifecycle!(
     clone = Discord_LobbyMemberHandle_Clone
 );
 
-fn lobby_member_ref<'a>(h: *mut Discord_LobbyMemberHandle) -> Option<&'a LobbyMemberData> {
-    if h.is_null() {
-        None
-    } else {
-        // SAFETY: Internal helper called with SDK-owned `Discord_LobbyMemberHandle` pointers validated non-null.
-        unsafe { ref_opaque::<LobbyMemberData>((*h).opaque) }
-    }
-}
+impl_opaque_ref!(lobby_member_ref, Discord_LobbyMemberHandle, LobbyMemberData);
 
 ffi_fn! {
     pub unsafe extern "C" fn Discord_LobbyMemberHandle_CanLinkLobby(
@@ -97,14 +90,7 @@ impl_lifecycle!(
     clone = Discord_LobbyHandle_Clone
 );
 
-fn lobby_ref<'a>(h: *mut Discord_LobbyHandle) -> Option<&'a SocialLobbyData> {
-    if h.is_null() {
-        None
-    } else {
-        // SAFETY: Internal helper called with SDK-owned `Discord_LobbyHandle` pointers validated non-null.
-        unsafe { ref_opaque::<SocialLobbyData>((*h).opaque) }
-    }
-}
+impl_opaque_ref!(lobby_ref, Discord_LobbyHandle, SocialLobbyData);
 
 ffi_fn! {
     pub unsafe extern "C" fn Discord_LobbyHandle_GetCallInfoHandle(
@@ -272,14 +258,7 @@ impl_lifecycle!(
     clone = Discord_MessageHandle_Clone
 );
 
-fn message_ref<'a>(h: *mut Discord_MessageHandle) -> Option<&'a MessageData> {
-    if h.is_null() {
-        None
-    } else {
-        // SAFETY: Internal helper called with SDK-owned `Discord_MessageHandle` pointers validated non-null.
-        unsafe { ref_opaque::<MessageData>((*h).opaque) }
-    }
-}
+impl_opaque_ref!(message_ref, Discord_MessageHandle, MessageData);
 
 ffi_fn! {
     pub unsafe extern "C" fn Discord_MessageHandle_AdditionalContent(
@@ -497,16 +476,11 @@ impl_lifecycle!(
     clone = Discord_UserMessageSummary_Clone
 );
 
-fn user_message_summary_ref<'a>(
-    h: *mut Discord_UserMessageSummary,
-) -> Option<&'a UserMessageSummaryData> {
-    if h.is_null() {
-        None
-    } else {
-        // SAFETY: Internal helper called with SDK-owned `Discord_UserMessageSummary` pointers validated non-null.
-        unsafe { ref_opaque::<UserMessageSummaryData>((*h).opaque) }
-    }
-}
+impl_opaque_ref!(
+    user_message_summary_ref,
+    Discord_UserMessageSummary,
+    UserMessageSummaryData
+);
 
 ffi_fn! {
     pub unsafe extern "C" fn Discord_UserMessageSummary_LastMessageId(
@@ -636,16 +610,11 @@ impl_copy_prop!(
     default = false
 );
 
-fn guild_voice_snapshot_ref<'a>(
-    h: *mut Discord_DiscordClientGuildVoiceSnapshot,
-) -> Option<&'a GuildVoiceSnapshotData> {
-    if h.is_null() {
-        None
-    } else {
-        // SAFETY: Internal helper called with SDK-owned `Discord_DiscordClientGuildVoiceSnapshot` pointers validated non-null.
-        unsafe { ref_opaque::<GuildVoiceSnapshotData>((*h).opaque) }
-    }
-}
+impl_opaque_ref!(
+    guild_voice_snapshot_ref,
+    Discord_DiscordClientGuildVoiceSnapshot,
+    GuildVoiceSnapshotData
+);
 
 ffi_fn! {
     pub unsafe extern "C" fn Discord_DiscordClientGuildVoiceSnapshot_Members(

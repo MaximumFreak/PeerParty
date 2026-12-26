@@ -47,6 +47,25 @@ pub(super) use super::state::{
     social_lobby_id, social_user_id,
 };
 
+macro_rules! impl_client_cb_setters {
+    ($( ($fn:ident, $cb_ty:ty, $field:ident) ),* $(,)?) => {
+        $(
+            ffi_fn! {
+                pub unsafe extern "C" fn $fn(
+                    client: *mut Discord_Client,
+                    cb: $cb_ty,
+                    free: Discord_FreeFn,
+                    ud: *mut c_void,
+                ) {
+                    let boxed = Arc::new(CallbackBox::new(cb, free, ud));
+                    let _old = client_state(client)
+                        .and_then(|state| lock_social(&state, "discord.social.cb").$field.replace(boxed));
+                }
+            }
+        )*
+    };
+}
+
 mod lifecycle;
 mod lobbies;
 mod messaging;

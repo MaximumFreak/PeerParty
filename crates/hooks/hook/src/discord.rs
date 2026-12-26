@@ -25,6 +25,4 @@ pub(crate) static OVERLAY: crate::overlay::OverlayListener = crate::overlay::Ove
     on_overlay_visible: peerparty_hook_discord::overlay_changed,
 };
 
-pub(crate) fn register_host() {
-    crate::register_host_services();
-}
+pub(crate) use crate::register_host_services as register_host;

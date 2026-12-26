@@ -192,57 +192,28 @@ ffi_fn! {
     }
 }
 
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetRelationshipCreatedCallback(
-        client: *mut Discord_Client,
-        cb: U64BoolCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_relationship_created.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetRelationshipDeletedCallback(
-        client: *mut Discord_Client,
-        cb: U64BoolCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_relationship_deleted.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetRelationshipGroupsUpdatedCallback(
-        client: *mut Discord_Client,
-        cb: U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_relationship_groups_updated.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetUserUpdatedCallback(
-        client: *mut Discord_Client,
-        cb: U64Cb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_user_updated.replace(boxed));
-    }
-}
+impl_client_cb_setters!(
+    (
+        Discord_Client_SetRelationshipCreatedCallback,
+        U64BoolCb,
+        on_relationship_created
+    ),
+    (
+        Discord_Client_SetRelationshipDeletedCallback,
+        U64BoolCb,
+        on_relationship_deleted
+    ),
+    (
+        Discord_Client_SetRelationshipGroupsUpdatedCallback,
+        U64Cb,
+        on_relationship_groups_updated
+    ),
+    (
+        Discord_Client_SetUserUpdatedCallback,
+        U64Cb,
+        on_user_updated
+    ),
+);
 
 // ============================================================================
 // Rich Presence & Activity Invites
@@ -487,54 +458,25 @@ ffi_fn! {
     }
 }
 
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetActivityInviteCreatedCallback(
-        client: *mut Discord_Client,
-        cb: ActivityInviteCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_activity_invite_created.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetActivityInviteUpdatedCallback(
-        client: *mut Discord_Client,
-        cb: ActivityInviteCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_activity_invite_updated.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetActivityJoinCallback(
-        client: *mut Discord_Client,
-        cb: StringCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_activity_join.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetActivityJoinWithApplicationCallback(
-        client: *mut Discord_Client,
-        cb: U64StringCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_activity_join_with_app.replace(boxed));
-    }
-}
+impl_client_cb_setters!(
+    (
+        Discord_Client_SetActivityInviteCreatedCallback,
+        ActivityInviteCb,
+        on_activity_invite_created
+    ),
+    (
+        Discord_Client_SetActivityInviteUpdatedCallback,
+        ActivityInviteCb,
+        on_activity_invite_updated
+    ),
+    (
+        Discord_Client_SetActivityJoinCallback,
+        StringCb,
+        on_activity_join
+    ),
+    (
+        Discord_Client_SetActivityJoinWithApplicationCallback,
+        U64StringCb,
+        on_activity_join_with_app
+    ),
+);

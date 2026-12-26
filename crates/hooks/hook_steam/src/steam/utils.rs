@@ -19,19 +19,17 @@ pub(super) unsafe fn take_result(
     failed: *mut bool,
 ) -> bool {
     let mut completed = crate::sys::lock(&STATE.completed);
-    let Some((id, _)) = completed.get(&call) else {
+    let std::collections::hash_map::Entry::Occupied(entry) = completed.entry(call) else {
         return false;
     };
-    if *id != expected {
+    if entry.get().0 != expected {
         if !failed.is_null() {
             // SAFETY: caller guarantees non-null `failed` is writable.
             unsafe { *failed = true };
         }
         return false;
     }
-    let Some((id, data)) = completed.remove(&call) else {
-        return false;
-    };
+    let (_, data) = entry.remove();
     drop(completed);
     let n = data.len().min(cub.max(0) as usize);
     // SAFETY: caller guarantees non-null `buf` is writable for `cub.max(0)` bytes (and `n <= cub.max(0)`),
@@ -44,7 +42,7 @@ pub(super) unsafe fn take_result(
             *failed = false;
         }
     }
-    id == expected
+    true
 }
 
 /// Whether PeerParty's call `call` has completed, for a game that polls ISteamUtils

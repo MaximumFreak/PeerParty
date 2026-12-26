@@ -1,6 +1,4 @@
 pub(crate) use peerparty_hook_input::*;
 
 /// Wires the host `hook` crate's callbacks into `peerparty_hook_rt::host`.
-pub(crate) fn register_host() {
-    crate::register_host_services();
-}
+pub(crate) use crate::register_host_services as register_host;

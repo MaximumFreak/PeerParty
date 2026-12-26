@@ -569,86 +569,53 @@ impl HookConfig {
             .or_else(|| cached.cloned())
     }
 
-    /// Returns the PlayFab test store directory override (`PEERPARTY_PLAYFAB_DIR`).
-    pub fn playfab_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::PLAYFAB_DIR, self.sdk.playfab_dir.as_ref())
-    }
-
-    /// Returns the UGS test store directory override (`PEERPARTY_UGS_DIR`).
-    pub fn ugs_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::UGS_DIR, self.sdk.ugs_dir.as_ref())
-    }
-
-    /// Returns the RallyHere test store directory override (`PEERPARTY_RALLYHERE_DIR`).
-    pub fn rallyhere_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::RALLYHERE_DIR, self.sdk.rallyhere_dir.as_ref())
-    }
-
-    /// Returns the Nakama test store directory override (`PEERPARTY_NAKAMA_DIR`).
-    pub fn nakama_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::NAKAMA_DIR, self.sdk.nakama_dir.as_ref())
-    }
-
-    /// Returns the AccelByte test store directory override (`PEERPARTY_ACCELBYTE_DIR`).
-    pub fn accelbyte_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::ACCELBYTE_DIR, self.sdk.accelbyte_dir.as_ref())
-    }
-
-    /// Returns the PROS test store directory override (`PEERPARTY_PROS_DIR`).
-    pub fn pros_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::PROS_DIR, self.sdk.pros_dir.as_ref())
-    }
-
-    /// Returns the coherence test store directory override (`PEERPARTY_COHERENCE_DIR`).
-    pub fn coherence_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::COHERENCE_DIR, self.sdk.coherence_dir.as_ref())
-    }
-
-    /// Returns the LootLocker test store directory override (`PEERPARTY_LOOTLOCKER_DIR`).
-    pub fn lootlocker_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::LOOTLOCKER_DIR, self.sdk.lootlocker_dir.as_ref())
-    }
-
-    /// Returns the Beamable test store directory override (`PEERPARTY_BEAMABLE_DIR`).
-    pub fn beamable_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::BEAMABLE_DIR, self.sdk.beamable_dir.as_ref())
-    }
-
-    /// Returns the Normcore test store directory override (`PEERPARTY_NORMCORE_DIR`).
-    pub fn normcore_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::NORMCORE_DIR, self.sdk.normcore_dir.as_ref())
-    }
-
-    /// Returns the Colyseus test store directory override (`PEERPARTY_COLYSEUS_DIR`).
-    pub fn colyseus_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::COLYSEUS_DIR, self.sdk.colyseus_dir.as_ref())
-    }
-
-    /// Returns the Pragma test store directory override (`PEERPARTY_PRAGMA_DIR`).
-    pub fn pragma_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::PRAGMA_DIR, self.sdk.pragma_dir.as_ref())
-    }
-
-    /// Returns the brainCloud test store directory override (`PEERPARTY_BRAINCLOUD_DIR`).
-    pub fn braincloud_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::BRAINCLOUD_DIR, self.sdk.braincloud_dir.as_ref())
-    }
-
-    /// Returns the Hydra test store directory override (`PEERPARTY_HYDRA_DIR`).
-    pub fn hydra_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::HYDRA_DIR, self.sdk.hydra_dir.as_ref())
-    }
-
-    /// Returns the Galaxy test store directory override (`PEERPARTY_GALAXY_DIR`).
-    pub fn galaxy_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::GALAXY_DIR, self.sdk.galaxy_dir.as_ref())
-    }
-
-    /// Returns the Demonware test store directory override (`PEERPARTY_DEMONWARE_DIR`).
-    pub fn demonware_dir(&self) -> Option<PathBuf> {
-        Self::live_dir(env::DEMONWARE_DIR, self.sdk.demonware_dir.as_ref())
-    }
+    peerparty_dir_getters!(
+        /// Returns the PlayFab test store directory override (`PEERPARTY_PLAYFAB_DIR`).
+        playfab_dir => PLAYFAB_DIR,
+        /// Returns the UGS test store directory override (`PEERPARTY_UGS_DIR`).
+        ugs_dir => UGS_DIR,
+        /// Returns the RallyHere test store directory override (`PEERPARTY_RALLYHERE_DIR`).
+        rallyhere_dir => RALLYHERE_DIR,
+        /// Returns the Nakama test store directory override (`PEERPARTY_NAKAMA_DIR`).
+        nakama_dir => NAKAMA_DIR,
+        /// Returns the AccelByte test store directory override (`PEERPARTY_ACCELBYTE_DIR`).
+        accelbyte_dir => ACCELBYTE_DIR,
+        /// Returns the PROS test store directory override (`PEERPARTY_PROS_DIR`).
+        pros_dir => PROS_DIR,
+        /// Returns the coherence test store directory override (`PEERPARTY_COHERENCE_DIR`).
+        coherence_dir => COHERENCE_DIR,
+        /// Returns the LootLocker test store directory override (`PEERPARTY_LOOTLOCKER_DIR`).
+        lootlocker_dir => LOOTLOCKER_DIR,
+        /// Returns the Beamable test store directory override (`PEERPARTY_BEAMABLE_DIR`).
+        beamable_dir => BEAMABLE_DIR,
+        /// Returns the Normcore test store directory override (`PEERPARTY_NORMCORE_DIR`).
+        normcore_dir => NORMCORE_DIR,
+        /// Returns the Colyseus test store directory override (`PEERPARTY_COLYSEUS_DIR`).
+        colyseus_dir => COLYSEUS_DIR,
+        /// Returns the Pragma test store directory override (`PEERPARTY_PRAGMA_DIR`).
+        pragma_dir => PRAGMA_DIR,
+        /// Returns the brainCloud test store directory override (`PEERPARTY_BRAINCLOUD_DIR`).
+        braincloud_dir => BRAINCLOUD_DIR,
+        /// Returns the Hydra test store directory override (`PEERPARTY_HYDRA_DIR`).
+        hydra_dir => HYDRA_DIR,
+        /// Returns the Galaxy test store directory override (`PEERPARTY_GALAXY_DIR`).
+        galaxy_dir => GALAXY_DIR,
+        /// Returns the Demonware test store directory override (`PEERPARTY_DEMONWARE_DIR`).
+        demonware_dir => DEMONWARE_DIR,
+    );
 }
+
+macro_rules! peerparty_dir_getters {
+    ($( $(#[$doc:meta])* $name:ident => $env_key:ident ),* $(,)?) => {
+        $(
+            $(#[$doc])*
+            pub fn $name(&self) -> Option<PathBuf> {
+                Self::live_dir(env::$env_key, self.sdk.$name.as_ref())
+            }
+        )*
+    };
+}
+use peerparty_dir_getters;
 
 static CURRENT: AtomicPtr<HookConfig> = AtomicPtr::new(std::ptr::null_mut());
 

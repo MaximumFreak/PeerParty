@@ -71,6 +71,18 @@ pub(super) fn should_log_context_init_bypass(state: &ObjState, enabled: bool) ->
     Some(n)
 }
 
+macro_rules! finish_factory {
+    ($symbol:literal, $real:expr, $version:expr, $wrap:expr) => {{
+        let real = $real;
+        let ver = crate::sys::read::cstr($version as usize).unwrap_or_default();
+        if real == 0 {
+            note_null_factory($symbol, &ver, crate::net::enabled());
+            return 0;
+        }
+        $wrap(real, &ver)
+    }};
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn detour_create(version: *const c_char) -> usize {
         let real = match DETOURS.create.get() {
@@ -82,12 +94,7 @@ crate::sys::ffi::ffi_fn! {
                 None => return 0,
             },
         };
-        let ver = crate::sys::read::cstr(version as usize).unwrap_or_default();
-        if real == 0 {
-            note_null_factory("SteamInternal_CreateInterface", &ver, crate::net::enabled());
-            return 0;
-        }
-        wrap(real, &ver)
+        finish_factory!("SteamInternal_CreateInterface", real, version, wrap)
     }
 }
 
@@ -102,12 +109,12 @@ crate::sys::ffi::ffi_fn! {
                 None => return 0,
             },
         };
-        let ver = crate::sys::read::cstr(version as usize).unwrap_or_default();
-        if real == 0 {
-            note_null_factory("SteamInternal_FindOrCreateUserInterface", &ver, crate::net::enabled());
-            return 0;
-        }
-        wrap(real, &ver)
+        finish_factory!(
+            "SteamInternal_FindOrCreateUserInterface",
+            real,
+            version,
+            wrap
+        )
     }
 }
 
@@ -122,16 +129,12 @@ crate::sys::ffi::ffi_fn! {
                 None => return 0,
             },
         };
-        let ver = crate::sys::read::cstr(version as usize).unwrap_or_default();
-        if real == 0 {
-            note_null_factory(
-                "SteamInternal_FindOrCreateGameServerInterface",
-                &ver,
-                crate::net::enabled(),
-            );
-            return 0;
-        }
-        wrap_as(real, &ver, true)
+        finish_factory!(
+            "SteamInternal_FindOrCreateGameServerInterface",
+            real,
+            version,
+            |r, v| wrap_as(r, v, true)
+        )
     }
 }
 

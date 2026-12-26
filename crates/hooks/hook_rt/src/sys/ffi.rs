@@ -87,63 +87,33 @@ pub fn catch_ffi<T>(fallback: T, f: impl FnOnce() -> T) -> T {
 /// `extern` boundary.
 #[macro_export]
 macro_rules! ffi_fn {
-    ($(#[$m:meta])* $vis:vis unsafe extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? = $fallback:expr; $body:block) => {
+    (@arm $(#[$m:meta])* $vis:vis [$($unsf:tt)?] extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? = $fallback:expr; $body:block) => {
         $(#[$m])*
         #[allow(
             clippy::allow_attributes,
             clippy::too_many_arguments,
             reason = "FFI detour signature must match the hooked C/COM ABI"
         )]
-        $vis unsafe extern $abi fn $name($($a: $t),*) $(-> $r)? {
+        $vis $($unsf)? extern $abi fn $name($($a: $t),*) $(-> $r)? {
             #[inline(always)]
-            unsafe fn inner($($a: $t),*) $(-> $r)? $body
+            $($unsf)? fn inner($($a: $t),*) $(-> $r)? $body
             $crate::sys::ffi::catch_ffi($fallback, || {
-                // SAFETY: Outer `unsafe extern` entry point transfers the caller's ABI invariants to `inner`.
-                unsafe { inner($($a),*) }
+                // SAFETY: When `unsafe`, outer `unsafe extern` entry point transfers the caller's ABI invariants to `inner`.
+                $($unsf)? { inner($($a),*) }
             })
         }
+    };
+    ($(#[$m:meta])* $vis:vis unsafe extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? = $fallback:expr; $body:block) => {
+        $crate::ffi_fn!(@arm $(#[$m])* $vis [unsafe] extern $abi fn $name($($a: $t),*) $(-> $r)? = $fallback; $body);
     };
     ($(#[$m:meta])* $vis:vis unsafe extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
-        $(#[$m])*
-        #[allow(
-            clippy::allow_attributes,
-            clippy::too_many_arguments,
-            reason = "FFI detour signature must match the hooked C/COM ABI"
-        )]
-        $vis unsafe extern $abi fn $name($($a: $t),*) $(-> $r)? {
-            #[inline(always)]
-            unsafe fn inner($($a: $t),*) $(-> $r)? $body
-            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || {
-                // SAFETY: Outer `unsafe extern` entry point transfers the caller's ABI invariants to `inner`.
-                unsafe { inner($($a),*) }
-            })
-        }
+        $crate::ffi_fn!(@arm $(#[$m])* $vis [unsafe] extern $abi fn $name($($a: $t),*) $(-> $r)? = $crate::sys::ffi::FfiDefault::ffi_default(); $body);
     };
     ($(#[$m:meta])* $vis:vis extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? = $fallback:expr; $body:block) => {
-        $(#[$m])*
-        #[allow(
-            clippy::allow_attributes,
-            clippy::too_many_arguments,
-            reason = "FFI detour signature must match the hooked C/COM ABI"
-        )]
-        $vis extern $abi fn $name($($a: $t),*) $(-> $r)? {
-            #[inline(always)]
-            fn inner($($a: $t),*) $(-> $r)? $body
-            $crate::sys::ffi::catch_ffi($fallback, || inner($($a),*))
-        }
+        $crate::ffi_fn!(@arm $(#[$m])* $vis [] extern $abi fn $name($($a: $t),*) $(-> $r)? = $fallback; $body);
     };
     ($(#[$m:meta])* $vis:vis extern $abi:tt fn $name:ident($($a:ident: $t:ty),* $(,)?) $(-> $r:ty)? $body:block) => {
-        $(#[$m])*
-        #[allow(
-            clippy::allow_attributes,
-            clippy::too_many_arguments,
-            reason = "FFI detour signature must match the hooked C/COM ABI"
-        )]
-        $vis extern $abi fn $name($($a: $t),*) $(-> $r)? {
-            #[inline(always)]
-            fn inner($($a: $t),*) $(-> $r)? $body
-            $crate::sys::ffi::catch_ffi($crate::sys::ffi::FfiDefault::ffi_default(), || inner($($a),*))
-        }
+        $crate::ffi_fn!(@arm $(#[$m])* $vis [] extern $abi fn $name($($a: $t),*) $(-> $r)? = $crate::sys::ffi::FfiDefault::ffi_default(); $body);
     };
 }
 pub use crate::ffi_fn;

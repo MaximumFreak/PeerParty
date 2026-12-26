@@ -26,7 +26,7 @@ use peerparty_core::{Event, Lan, PeerId};
 
 use super::abi::result::*;
 use super::ids::{self, text};
-use super::{Kind, add_listener, call, for_each_listener, lan, later, remove_listener, trace};
+use super::{Kind, call, for_each_listener, lan, later, trace};
 
 pub(crate) const PREFIX: &str = "peerparty:eosci:";
 const INVITE: &str = "peerparty:eosci:invite:";
@@ -437,50 +437,16 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn notify_received(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-        add_listener(Kind::CustomInviteReceived, f, cd, None)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn notify_accepted(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-        add_listener(Kind::CustomInviteAccepted, f, cd, None)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn notify_rejected(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-        add_listener(Kind::CustomInviteRejected, f, cd, None)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn notify_rtj_received(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-        add_listener(Kind::RequestToJoinReceived, f, cd, None)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn notify_rtj_response(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-        add_listener(Kind::RequestToJoinResponse, f, cd, None)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn notify_rtj_accepted(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-        add_listener(Kind::RequestToJoinAccepted, f, cd, None)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn notify_rtj_rejected(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-        add_listener(Kind::RequestToJoinRejected, f, cd, None)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn notify_never(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-        add_listener(Kind::Never, f, cd, None)
-    }
-}
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
-        remove_listener(id);
-    }
+super::shared_handles::eos_notify_pair! {
+    remove: remove_notify;
+    notify_received => Kind::CustomInviteReceived,
+    notify_accepted => Kind::CustomInviteAccepted,
+    notify_rejected => Kind::CustomInviteRejected,
+    notify_rtj_received => Kind::RequestToJoinReceived,
+    notify_rtj_response => Kind::RequestToJoinResponse,
+    notify_rtj_accepted => Kind::RequestToJoinAccepted,
+    notify_rtj_rejected => Kind::RequestToJoinRejected,
+    notify_never => Kind::Never,
 }
 
 /// A custom invite arrived: Received, then Accepted when the player accepts it (at once

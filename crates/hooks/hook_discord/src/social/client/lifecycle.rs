@@ -156,18 +156,11 @@ ffi_fn! {
     }
 }
 
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetStatusChangedCallback(
-        client: *mut Discord_Client,
-        cb: StatusChangedCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_status_changed.replace(boxed));
-    }
-}
+impl_client_cb_setters!((
+    Discord_Client_SetStatusChangedCallback,
+    StatusChangedCb,
+    on_status_changed
+),);
 
 ffi_fn! {
     pub unsafe extern "C" fn Discord_Client_SetHttpRequestTimeout(
@@ -712,18 +705,11 @@ ffi_fn! {
     }
 }
 
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_RegisterAuthorizeRequestCallback(
-        client: *mut Discord_Client,
-        cb: VoidCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_authorize_request.replace(boxed));
-    }
-}
+impl_client_cb_setters!((
+    Discord_Client_RegisterAuthorizeRequestCallback,
+    VoidCb,
+    on_authorize_request
+),);
 
 ffi_fn! {
     pub unsafe extern "C" fn Discord_Client_RemoveAuthorizeRequestCallback(
@@ -734,28 +720,15 @@ ffi_fn! {
     }
 }
 
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetAuthorizeDeviceScreenClosedCallback(
-        client: *mut Discord_Client,
-        cb: VoidCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_authorize_device_closed.replace(boxed));
-    }
-}
-
-ffi_fn! {
-    pub unsafe extern "C" fn Discord_Client_SetTokenExpirationCallback(
-        client: *mut Discord_Client,
-        cb: VoidCb,
-        free: Discord_FreeFn,
-        ud: *mut c_void,
-    ) {
-        let boxed = Arc::new(CallbackBox::new(cb, free, ud));
-        let _old = client_state(client)
-            .and_then(|state| lock_social(&state, "discord.social.cb").on_token_expiration.replace(boxed));
-    }
-}
+impl_client_cb_setters!(
+    (
+        Discord_Client_SetAuthorizeDeviceScreenClosedCallback,
+        VoidCb,
+        on_authorize_device_closed
+    ),
+    (
+        Discord_Client_SetTokenExpirationCallback,
+        VoidCb,
+        on_token_expiration
+    ),
+);
