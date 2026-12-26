@@ -421,12 +421,21 @@ fn active(h: usize) -> Option<(String, Lobby)> {
     Some((name, l))
 }
 
+pub(super) fn resolve_players(
+    l: &Lobby,
+    is_owner: bool,
+    local_shadow: Option<&Vec<peerparty_core::PeerId>>,
+) -> Vec<peerparty_core::PeerId> {
+    if is_owner {
+        return registered(l);
+    }
+    local_shadow.cloned().unwrap_or_else(|| registered(l))
+}
+
 fn players_of(l: &Lobby) -> Vec<peerparty_core::PeerId> {
-    super::super::lock_sdk(&H, "eos.sessions.h")
-        .registered
-        .get(&l.id)
-        .cloned()
-        .unwrap_or_else(|| registered(l))
+    let is_owner = lan().is_some_and(|lan| lan.is_owner(&l.id));
+    let h = super::super::lock_sdk(&H, "eos.sessions.h");
+    resolve_players(l, is_owner, h.registered.get(&l.id))
 }
 
 eos_count_fn! {
@@ -642,6 +651,11 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                     unsafe { call(w.cb, &info) };
                 }
             });
+        }
+        Event::LobbyUpdated { lobby } if !lan.is_owner(lobby) => {
+            super::super::lock_sdk(&H, "eos.sessions.h")
+                .registered
+                .remove(lobby);
         }
         Event::MemberStatus {
             lobby,

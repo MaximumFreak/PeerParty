@@ -395,6 +395,8 @@ impl Server {
             if was_active {
                 g.keep_until = now + g.empty_ttl.max(0) as i64;
             }
+            self.send_fusion_protocol(gk, fusion_out);
+            self.send_quantum(gk, quantum_out);
             self.list_changed(gk);
             return;
         }

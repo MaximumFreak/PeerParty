@@ -91,6 +91,28 @@ fn wire_message_round_trip() {
 }
 
 #[test]
+fn wire_message_truncates_on_utf8_char_boundaries() {
+    let content = format!("{}{}", "a".repeat(65_534), "😀");
+    let key = format!("{}{}", "k".repeat(255), "é");
+    let val = format!("{}{}", "v".repeat(1023), "日");
+    let mut meta = BTreeMap::new();
+    meta.insert(key, val);
+
+    let bytes = encode_wire_message(1, 2, 3, &content, &meta);
+    let (_, _, _, decoded_content, decoded_meta) =
+        decode_wire_message(&bytes).expect("decode truncated wire message");
+
+    assert_eq!(decoded_content.len(), 65_534);
+    assert!(!decoded_content.contains('\u{FFFD}'));
+    assert_eq!(decoded_meta.len(), 1);
+    let (dk, dv) = decoded_meta.iter().next().expect("metadata entry");
+    assert_eq!(dk.len(), 255);
+    assert!(!dk.contains('\u{FFFD}'));
+    assert_eq!(dv.len(), 1023);
+    assert!(!dv.contains('\u{FFFD}'));
+}
+
+#[test]
 fn deterministic_ids_are_nonzero_and_symmetric() {
     assert_ne!(social_lobby_id("party-secret"), 0);
     assert_eq!(

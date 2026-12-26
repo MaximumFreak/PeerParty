@@ -42,6 +42,19 @@ fn oversized_packet_is_dropped_without_evicting_existing_packets() {
     assert!(!q.contains_key(&3));
 }
 
+#[test]
+fn queue_packet_does_not_announce_oversized_dropped_packet() {
+    let mut st = State::default();
+    assert_eq!(queue_packet(&mut st, 1, 7, vec![1; 16]), 0);
+    assert_eq!(st.unannounced.len(), 1);
+    assert_eq!(st.unannounced.back(), Some(&(1, 16)));
+
+    assert_eq!(queue_packet(&mut st, 2, 8, vec![2; P2P_HELD_BYTES + 1]), 1);
+    assert_eq!(st.unannounced.len(), 1);
+    assert_eq!(st.unannounced.back(), Some(&(1, 16)));
+    assert!(!st.packets.contains_key(&2));
+}
+
 /// A player's GalaxyID comes from its peer id, whatever it publishes.
 #[test]
 fn a_published_galaxy_id_is_not_taken() {

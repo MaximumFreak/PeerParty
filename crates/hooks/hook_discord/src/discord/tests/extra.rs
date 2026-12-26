@@ -588,3 +588,180 @@ fn null_buffer_with_nonzero_len_and_stat_dir_are_rejected() {
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lobby_send_network_message_requires_lobby_network_and_open_channel() {
+    let _g = crate::test_guard();
+    static CREATED_ID: AtomicI64 = AtomicI64::new(0);
+    static LAST_RES: AtomicI32 = AtomicI32::new(-1);
+
+    unsafe extern "C" fn on_lobby(_: *mut c_void, res: i32, lobby: *mut DiscordLobby) {
+        LAST_RES.store(res, Ordering::SeqCst);
+        if res == DISCORD_RESULT_OK && !lobby.is_null() {
+            // SAFETY: Non-null `lobby` is valid for the duration of the callback.
+            CREATED_ID.store(unsafe { (*lobby).id }, Ordering::SeqCst);
+        }
+    }
+
+    let mut params = DiscordCreateParams::default();
+    let mut core: *mut IDiscordCore = std::ptr::null_mut();
+    assert_eq!(
+        // SAFETY: `params` and `core` are valid stack locals.
+        unsafe { create_core(DISCORD_VERSION_3, &mut params, &mut core) },
+        DISCORD_RESULT_OK
+    );
+
+    // SAFETY: `core` was initialized by `create_core` and is destroyed at the end of this block.
+    unsafe {
+        let lm = ((*core).get_lobby_manager)(core);
+        let mut txn = std::ptr::null_mut();
+        assert_eq!(
+            ((*lm).get_lobby_create_transaction)(lm, &mut txn),
+            DISCORD_RESULT_OK
+        );
+        CREATED_ID.store(0, Ordering::SeqCst);
+        ((*lm).create_lobby)(lm, txn, std::ptr::null_mut(), Some(on_lobby));
+        ((*core).run_callbacks)(core);
+        let lid = CREATED_ID.load(Ordering::SeqCst);
+        assert!(lid > 0);
+
+        let mut payload = b"ping".to_vec();
+        // Unknown lobby is rejected.
+        assert_eq!(
+            ((*lm).send_network_message)(lm, lid + 999, 2, 0, payload.as_mut_ptr(), 4),
+            DISCORD_RESULT_NOT_FOUND
+        );
+        // Known lobby without connect_network is rejected.
+        assert_eq!(
+            ((*lm).send_network_message)(lm, lid, 2, 0, payload.as_mut_ptr(), 4),
+            DISCORD_RESULT_NOT_FOUND
+        );
+        // Connected network without open_network_channel is rejected.
+        assert_eq!(((*lm).connect_network)(lm, lid), DISCORD_RESULT_OK);
+        assert_eq!(
+            ((*lm).send_network_message)(lm, lid, 2, 0, payload.as_mut_ptr(), 4),
+            DISCORD_RESULT_NOT_FOUND
+        );
+        // Opening channel 1 does not allow sending on channel 0.
+        assert_eq!(
+            ((*lm).open_network_channel)(lm, lid, 1, true),
+            DISCORD_RESULT_OK
+        );
+        assert_eq!(
+            ((*lm).send_network_message)(lm, lid, 2, 0, payload.as_mut_ptr(), 4),
+            DISCORD_RESULT_NOT_FOUND
+        );
+
+        ((*core).destroy)(core);
+    }
+}
+
+#[test]
+fn lobby_connect_rejects_empty_secret_for_protected_lobby() {
+    let _g = crate::test_guard();
+    static CREATED_ID: AtomicI64 = AtomicI64::new(0);
+    static LAST_RES: AtomicI32 = AtomicI32::new(-1);
+
+    unsafe extern "C" fn on_lobby(_: *mut c_void, res: i32, lobby: *mut DiscordLobby) {
+        LAST_RES.store(res, Ordering::SeqCst);
+        if res == DISCORD_RESULT_OK && !lobby.is_null() {
+            // SAFETY: Non-null `lobby` is valid for the duration of the callback.
+            CREATED_ID.store(unsafe { (*lobby).id }, Ordering::SeqCst);
+        }
+    }
+
+    let mut params = DiscordCreateParams::default();
+    let mut core: *mut IDiscordCore = std::ptr::null_mut();
+    assert_eq!(
+        // SAFETY: `params` and `core` are valid stack locals.
+        unsafe { create_core(DISCORD_VERSION_3, &mut params, &mut core) },
+        DISCORD_RESULT_OK
+    );
+
+    // SAFETY: `core` was initialized by `create_core` and is destroyed at the end of this block.
+    unsafe {
+        let lm = ((*core).get_lobby_manager)(core);
+        let mut txn = std::ptr::null_mut();
+        assert_eq!(
+            ((*lm).get_lobby_create_transaction)(lm, &mut txn),
+            DISCORD_RESULT_OK
+        );
+        CREATED_ID.store(0, Ordering::SeqCst);
+        ((*lm).create_lobby)(lm, txn, std::ptr::null_mut(), Some(on_lobby));
+        ((*core).run_callbacks)(core);
+        let lid = CREATED_ID.load(Ordering::SeqCst);
+        assert!(lid > 0);
+
+        LAST_RES.store(-1, Ordering::SeqCst);
+        ((*lm).connect_lobby)(lm, lid, c"".as_ptr(), std::ptr::null_mut(), Some(on_lobby));
+        ((*core).run_callbacks)(core);
+        assert_eq!(
+            LAST_RES.load(Ordering::SeqCst),
+            crate::discord::abi::DISCORD_RESULT_INVALID_LOBBY_SECRET
+        );
+
+        ((*core).destroy)(core);
+    }
+}
+
+#[test]
+fn can_dispatch_lobby_packet_checks_lobby_membership_and_network() {
+    let mut st = State::new(DISCORD_VERSION_3, 42);
+    let lid = 7001;
+    let member_uid = 100;
+    let outsider_uid = 200;
+
+    // Unknown lobby is always rejected.
+    assert!(!crate::discord::can_dispatch_lobby_packet(
+        &st, lid, member_uid, false
+    ));
+
+    st.lobbies.insert(
+        lid,
+        crate::discord::state::LocalLobby {
+            id: lid,
+            lan_id: "discord-7001".into(),
+            r#type: DISCORD_LOBBY_TYPE_PUBLIC,
+            owner_id: member_uid,
+            secret: "sec".into(),
+            capacity: 4,
+            locked: false,
+            metadata: Default::default(),
+            members: vec![member_uid],
+            member_names: Default::default(),
+            member_metadata: Default::default(),
+            connected: true,
+        },
+    );
+
+    // Chat allows connected lobby member even without lobby_network_connected.
+    assert!(crate::discord::can_dispatch_lobby_packet(
+        &st, lid, member_uid, false
+    ));
+    // Outsider is rejected.
+    assert!(!crate::discord::can_dispatch_lobby_packet(
+        &st,
+        lid,
+        outsider_uid,
+        false
+    ));
+    // Network packet requires lobby_network_connected.
+    assert!(!crate::discord::can_dispatch_lobby_packet(
+        &st, lid, member_uid, true
+    ));
+    st.lobby_network_connected.insert(lid);
+    assert!(crate::discord::can_dispatch_lobby_packet(
+        &st, lid, member_uid, true
+    ));
+
+    // Disconnected lobby rejects both chat and network packets.
+    if let Some(l) = st.lobbies.get_mut(&lid) {
+        l.connected = false;
+    }
+    assert!(!crate::discord::can_dispatch_lobby_packet(
+        &st, lid, member_uid, false
+    ));
+    assert!(!crate::discord::can_dispatch_lobby_packet(
+        &st, lid, member_uid, true
+    ));
+}
