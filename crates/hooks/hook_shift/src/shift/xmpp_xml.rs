@@ -270,29 +270,7 @@ fn decode_base64(input: &str) -> Option<Vec<u8>> {
     if input.len() > 4096 {
         return None;
     }
-    let mut out = Vec::with_capacity(input.len() * 3 / 4);
-    let mut acc: u32 = 0;
-    let mut bits: u8 = 0;
-    for b in input.bytes() {
-        if b == b'=' {
-            break;
-        }
-        let v = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        acc = (acc << 6) | u32::from(v);
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push(((acc >> bits) & 0xff) as u8);
-        }
-    }
-    Some(out)
+    crate::util::encoding::base64_decode(input)
 }
 
 pub(super) fn stamp_from(xml: &str, from: &str) -> String {

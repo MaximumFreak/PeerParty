@@ -329,8 +329,15 @@ pub fn open(keys: &Keys, msg: &[u8]) -> Option<Vec<u8>> {
     if msg.len() < 2 + 4 + 16 + 16 + 8 {
         return None;
     }
+    let mac_off = msg.len() - 8;
+    let mut signed = Vec::with_capacity(4 + mac_off);
+    signed.extend_from_slice(&(msg.len() as i32).to_le_bytes());
+    signed.extend_from_slice(&msg[..mac_off]);
+    if msg[mac_off..] != crypto::hmac_sha1(&keys.hmac, &signed)[..8] {
+        return None;
+    }
     let iv: [u8; 16] = msg[6..22].try_into().ok()?;
-    let body = &msg[22..msg.len() - 8];
+    let body = &msg[22..mac_off];
     crypto::cbc_decrypt(&keys.client_to_server, &iv, body)
 }
 
@@ -628,7 +635,9 @@ mod tests {
         let mut msg = vec![MARK, ENCRYPTED, 1, 0, 0, 0];
         msg.extend_from_slice(&iv);
         msg.extend_from_slice(&enc);
-        msg.extend_from_slice(&[0; 8]);
+        let mut signed = ((msg.len() + 8) as i32).to_le_bytes().to_vec();
+        signed.extend_from_slice(&msg);
+        msg.extend_from_slice(&crypto::hmac_sha1(&keys.hmac, &signed)[..8]);
         let mut framed = (msg.len() as i32).to_le_bytes().to_vec();
         framed.extend_from_slice(&msg);
         s.write_all(&framed).unwrap();

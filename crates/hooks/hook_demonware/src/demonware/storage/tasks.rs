@@ -179,7 +179,10 @@ pub(super) fn upload_files(
         let _ver = r.u32();
         let priv_flag = r.bool().unwrap_or(false);
         let name = String::from_utf8_lossy(name_b).into_owned();
-        let _ = write_user_file_in(dw, owner, &name, data);
+        if write_user_file_in(dw, owner, &name, data).is_none() {
+            crate::log!("demonware storage: write_user_file_in({name}) failed");
+            continue;
+        }
         if task == 18 {
             results.push(encode_context_file_info(
                 now,

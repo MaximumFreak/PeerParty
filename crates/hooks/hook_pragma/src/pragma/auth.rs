@@ -327,8 +327,12 @@ pub fn make_jwt(
     ]);
     let h = base64url(header.to_string().as_bytes());
     let p = base64url(payload.to_string().as_bytes());
-    let sig_input = format!("peerparty.pragma.{token_kind}.{h}.{p}");
-    let sig = base64url(&crate::util::crypto::sha256(sig_input.as_bytes()));
+    let signing_key = format!("peerparty.pragma.{token_kind}");
+    let sig_input = format!("{h}.{p}");
+    let sig = base64url(&crate::util::crypto::hmac_sha256(
+        signing_key.as_bytes(),
+        sig_input.as_bytes(),
+    ));
     format!("{h}.{p}.{sig}")
 }
 

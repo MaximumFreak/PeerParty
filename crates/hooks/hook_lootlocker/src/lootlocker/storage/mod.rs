@@ -101,14 +101,31 @@ fn file_blob_path(dir: &Path, player_ulid: &str, id: u64) -> PathBuf {
         .join(format!("file_{id}.bin"))
 }
 
+fn unique_tmp_path(path: &Path) -> PathBuf {
+    static NEXT_TMP: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = NEXT_TMP.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let mut name = path.as_os_str().to_os_string();
+    name.push(format!(".{}.{seq}.tmp", std::process::id()));
+    PathBuf::from(name)
+}
+
 fn write_file_blob(dir: &Path, player_ulid: &str, id: u64, bytes: &[u8]) {
     let path = file_blob_path(dir, player_ulid, id);
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    if let Some(parent) = path.parent()
+        && let Err(e) = std::fs::create_dir_all(parent)
+    {
+        peerparty_hook_rt::log!("lootlocker storage: create_dir_all failed: {e}");
+        return;
     }
-    let tmp = path.with_extension("bin.tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    let tmp = unique_tmp_path(&path);
+    if let Err(e) = std::fs::write(&tmp, bytes) {
+        peerparty_hook_rt::log!("lootlocker storage: write blob tmp failed: {e}");
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        peerparty_hook_rt::log!("lootlocker storage: rename blob failed: {e}");
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 
@@ -386,9 +403,15 @@ fn persist_to_dir(st: &StoreState, dir: &Path, player_ulid: &str) {
     if doc.len() > MAX_STORE_FILE_BYTES {
         return;
     }
-    let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, doc.as_bytes()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    let tmp = unique_tmp_path(&path);
+    if let Err(e) = std::fs::write(&tmp, doc.as_bytes()) {
+        peerparty_hook_rt::log!("lootlocker storage: write store tmp failed: {e}");
+        let _ = std::fs::remove_file(&tmp);
+        return;
+    }
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        peerparty_hook_rt::log!("lootlocker storage: rename store failed: {e}");
+        let _ = std::fs::remove_file(&tmp);
     }
 }
 

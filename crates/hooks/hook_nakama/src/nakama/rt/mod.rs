@@ -117,8 +117,10 @@ fn register_search(sid: u64, ns: &'static str) {
         LockLevel::SdkState,
         "nakama.rt.searches",
     );
-    if searches.len() >= MAX_PENDING_SEARCHES {
-        searches.clear();
+    if searches.len() >= MAX_PENDING_SEARCHES
+        && let Some(oldest) = searches.keys().copied().min()
+    {
+        searches.remove(&oldest);
     }
     searches.insert(sid, ns);
 }

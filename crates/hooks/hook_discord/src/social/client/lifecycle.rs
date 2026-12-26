@@ -47,17 +47,20 @@ ffi_fn! {
         if client.is_null() {
             return;
         }
-        // SAFETY: Caller passed a valid non-null `Discord_Client` pointer being dropped.
-        let ptr = unsafe { (*client).opaque };
-        if ptr.is_null() {
+        // SAFETY: `client` is valid and non-null.
+        let state = unsafe {
+            let ptr = (*client).opaque;
+            ref_opaque::<ClientHandle>(ptr).map(|h| h.0.clone())
+        };
+        // SAFETY: `client.opaque` was created by `box_opaque::<ClientHandle>` in
+        // `init_client_common`; `drop_opaque` removes it from `LIVE_OPAQUES`, nulls the
+        // field, and drops the `ClientHandle` at most once.
+        unsafe { crate::social::handles::drop_opaque::<ClientHandle>(&raw mut (*client).opaque) };
+        let Some(state) = state else {
             return;
-        }
-        // SAFETY: Clearing `opaque` prevents double-free if `Drop` is called again.
-        unsafe { (*client).opaque = std::ptr::null_mut() };
-        // SAFETY: `ptr` was created by `box_opaque::<ClientHandle>` in `init_client_common`.
-        let handle = unsafe { Box::from_raw(ptr.cast::<ClientHandle>()) };
+        };
         let (lan_ids, _dropped_queue): (Vec<String>, Vec<_>) = {
-            let mut st = lock_social(&handle.0, "discord.social.drop");
+            let mut st = lock_social(&state, "discord.social.drop");
             let q = st.queue.drain(..).collect();
             let ids = st.lobbies.values().map(|l| l.lan_id.clone()).collect();
             (ids, q)
@@ -68,7 +71,7 @@ ffi_fn! {
                 let _ = lan_ref.leave(&id);
             }
         }
-        if clear_active_social_if(&handle.0) {
+        if clear_active_social_if(&state) {
             net::set_presence("discord", Vec::new());
         }
     }

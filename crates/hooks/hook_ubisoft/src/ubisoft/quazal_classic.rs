@@ -63,8 +63,10 @@ impl Classic {
             return Some(Vec::new());
         }
         if pkt.pkt_type == TYPE_SYN {
-            if self.conns.len() >= MAX_PEERS {
-                self.conns.clear();
+            if self.conns.len() >= MAX_PEERS
+                && let Some(oldest) = self.conns.keys().next().copied()
+            {
+                self.conns.remove(&oldest);
             }
             let conn = Conn {
                 checksum_key: pkt.infer_v0_checksum_key(data)?,
@@ -142,6 +144,7 @@ impl Conn {
         let mac = proof.split_off(sealed);
         if prudp::hmac_md5(&key, &proof)[..] != mac[..] {
             crate::log!("ubisoft quazal: a CONNECT signed otherwise than expected");
+            return None;
         }
         Rc4::new(&key).apply(&mut proof);
         let mut r = DdlReader::new(&proof);
@@ -291,6 +294,15 @@ pub(crate) fn unwrap(wire: &[u8]) -> Option<Vec<u8>> {
 
 /// A user's key: MD5 over the password, again and again.
 pub(super) fn user_key(pid: u32) -> [u8; 16] {
+    const MAX_KEY_CACHE: usize = 64;
+    static CACHE: OnceLock<peerparty_core::sync::traced::Mutex<HashMap<u32, [u8; 16]>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        peerparty_core::sync::traced::Mutex::new("ubisoft.quazal.user_keys", HashMap::new())
+    });
+    if let Some(&key) = cache.lock().get(&pid) {
+        return key;
+    }
     let password = if pid == TRACKING_PID {
         TRACKING_PASSWORD
     } else {
@@ -300,6 +312,13 @@ pub(super) fn user_key(pid: u32) -> [u8; 16] {
     for _ in 1..65_000 + pid % 1024 {
         key = prudp::md5(&key);
     }
+    let mut map = cache.lock();
+    if map.len() >= MAX_KEY_CACHE
+        && let Some(oldest) = map.keys().next().copied()
+    {
+        map.remove(&oldest);
+    }
+    map.insert(pid, key);
     key
 }
 

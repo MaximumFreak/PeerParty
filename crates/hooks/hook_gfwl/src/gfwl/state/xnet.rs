@@ -145,7 +145,7 @@ pub unsafe fn create_key(pxnkid: *mut u8, pxnkey: *mut u8) -> i32 {
     const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
     if !pxnkid.is_null() {
         // SAFETY: Caller guarantees non-null `pxnkid` has 8 writable bytes.
-        let _ = unsafe {
+        let status = unsafe {
             BCryptGenRandom(
                 std::ptr::null_mut(),
                 pxnkid,
@@ -153,6 +153,10 @@ pub unsafe fn create_key(pxnkid: *mut u8, pxnkey: *mut u8) -> i32 {
                 BCRYPT_USE_SYSTEM_PREFERRED_RNG,
             )
         };
+        if status < 0 {
+            crate::log!("gfwl: BCryptGenRandom(pxnkid) failed: {status:#x}");
+            return WSAEINVAL;
+        }
         // SAFETY: Same 8-byte writable `pxnkid` buffer.
         let first = unsafe { pxnkid.read() };
         // SAFETY: Same 8-byte writable `pxnkid` buffer.
@@ -160,7 +164,7 @@ pub unsafe fn create_key(pxnkid: *mut u8, pxnkey: *mut u8) -> i32 {
     }
     if !pxnkey.is_null() {
         // SAFETY: Caller guarantees non-null `pxnkey` has 16 writable bytes.
-        let _ = unsafe {
+        let status = unsafe {
             BCryptGenRandom(
                 std::ptr::null_mut(),
                 pxnkey,
@@ -168,6 +172,10 @@ pub unsafe fn create_key(pxnkid: *mut u8, pxnkey: *mut u8) -> i32 {
                 BCRYPT_USE_SYSTEM_PREFERRED_RNG,
             )
         };
+        if status < 0 {
+            crate::log!("gfwl: BCryptGenRandom(pxnkey) failed: {status:#x}");
+            return WSAEINVAL;
+        }
     }
     0
 }

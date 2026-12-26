@@ -40,25 +40,30 @@ fn slot_file_path() -> PathBuf {
     config::storage_dir().join(format!("player_data_slot{slot}.json"))
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) {
+fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
     if bytes.len() > MAX_PERSIST_BYTES {
-        return;
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "player data exceeds MAX_PERSIST_BYTES",
+        ));
     }
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)?;
     }
     let seq = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
     let mut tmp_name = path.as_os_str().to_os_string();
     tmp_name.push(format!(".{}.{seq}.tmp", std::process::id()));
     let tmp = PathBuf::from(tmp_name);
-    if std::fs::write(&tmp, bytes).is_ok() {
-        if std::fs::rename(&tmp, path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-    } else {
+    if let Err(e) = std::fs::write(&tmp, bytes) {
         let _ = std::fs::remove_file(&tmp);
+        return Err(e);
     }
+    if let Err(e) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 fn sanitize_key(raw: &str) -> Option<String> {
@@ -150,7 +155,7 @@ fn summary_json(st: &PlayerDataState) -> Json {
     ])
 }
 
-fn persist(st: &PlayerDataState) {
+fn persist(st: &PlayerDataState) -> std::io::Result<()> {
     let mut ent_pairs = Vec::new();
     for (ename, comps) in &st.entities {
         let cpairs: Vec<(String, Json)> = comps
@@ -163,7 +168,7 @@ fn persist(st: &PlayerDataState) {
         ("version", Json::int(st.version)),
         ("entities", Json::Obj(ent_pairs)),
     ]);
-    atomic_write(&slot_file_path(), root.to_string().as_bytes());
+    atomic_write(&slot_file_path(), root.to_string().as_bytes())
 }
 
 fn apply_operation(st: &mut PlayerDataState, payload: &Json) {
@@ -244,7 +249,17 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
     match rpc_type {
         "PlayerDataRpc.DoOperationV1Request" => {
             apply_operation(&mut st, payload);
-            persist(&st);
+            if let Err(e) = persist(&st) {
+                crate::log!("pragma storage: persist failed: {e}");
+                return (
+                    500,
+                    rpc_response(
+                        request_id,
+                        &resp_type,
+                        Json::obj(vec![("error", Json::str("storage write failed"))]),
+                    ),
+                );
+            }
             let sum = summary_json(&st);
             let body = Json::obj(vec![("summary", sum.clone()), ("playerDataSummary", sum)]);
             (200, rpc_response(request_id, &resp_type, body))

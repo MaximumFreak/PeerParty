@@ -283,7 +283,7 @@ fn handle_iam(
 }
 
 fn handle_basic(
-    method: &str,
+    _method: &str,
     segs: &[&str],
     req: &Request,
     query: &[(String, String)],
@@ -298,7 +298,6 @@ fn handle_basic(
     if segs.contains(&"profiles") {
         return auth::basic_profile(ns, req);
     }
-    let _ = method;
     (200, "{}".to_string())
 }
 

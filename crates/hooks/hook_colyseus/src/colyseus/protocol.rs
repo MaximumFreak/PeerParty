@@ -56,47 +56,14 @@ const REFUSED_SEGMENTS: &[&str] = &[
     "wallet",
 ];
 
-fn from_hex_digit(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
-fn percent_decode_inner(s: &str, plus_as_space: bool) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let (Some(hi), Some(lo)) =
-                (from_hex_digit(bytes[i + 1]), from_hex_digit(bytes[i + 2]))
-        {
-            out.push((hi << 4) | lo);
-            i += 3;
-            continue;
-        }
-        if plus_as_space && bytes[i] == b'+' {
-            out.push(b' ');
-        } else {
-            out.push(bytes[i]);
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
-}
-
 /// Percent-decodes a URL query component safely (`+` becomes space, lossy UTF-8).
 pub fn percent_decode(s: &str) -> String {
-    percent_decode_inner(s, true)
+    crate::util::http::url_decode(s)
 }
 
 /// Percent-decodes a URL path component safely (preserves literal `+`, lossy UTF-8).
 pub fn percent_decode_path(s: &str) -> String {
-    percent_decode_inner(s, false)
+    crate::util::http::percent_decode(s)
 }
 
 /// Largest UTF-8 character boundary `<= max_bytes` within `s`.

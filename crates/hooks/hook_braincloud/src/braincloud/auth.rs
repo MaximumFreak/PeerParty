@@ -125,39 +125,13 @@ pub fn local_player_name() -> String {
 pub fn percent_decode(input: &str) -> String {
     let mut current = input.to_string();
     for _ in 0..4 {
-        let mut out = Vec::with_capacity(current.len());
-        let bytes = current.as_bytes();
-        let mut i = 0;
-        let mut changed = false;
-        while i < bytes.len() {
-            if bytes[i] == b'%'
-                && i + 2 < bytes.len()
-                && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
-            {
-                out.push((hi << 4) | lo);
-                i += 3;
-                changed = true;
-                continue;
-            }
-            out.push(bytes[i]);
-            i += 1;
-        }
-        let next = String::from_utf8_lossy(&out).into_owned();
-        if !changed || next == current {
+        let next = crate::util::http::percent_decode(&current);
+        if next == current {
             return next;
         }
         current = next;
     }
     current
-}
-
-fn hex_val(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
 }
 
 /// Refused HTTP paths: S2S server-to-server dispatcher, admin, billing, store, IAP,
@@ -287,14 +261,7 @@ pub fn err_response(status: i64, reason_code: i64, message: &str) -> Json {
 
 /// Truncates a string safely at a UTF-8 character boundary.
 pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
-    if s.len() <= max_bytes {
-        return s;
-    }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
-    &s[..end]
+    crate::sys::ffi::truncate_utf8(s, max_bytes)
 }
 
 fn build_player_state_data(game_id: &str, session_id: &str) -> Json {

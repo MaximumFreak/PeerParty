@@ -228,7 +228,10 @@ pub fn poll_lan_events() {
     let Some(_lan) = net::lan() else {
         return;
     };
-    net::subscribe(net::Front::Gfwl);
+    static SUBSCRIBED: std::sync::Once = std::sync::Once::new();
+    SUBSCRIBED.call_once(|| {
+        net::subscribe(net::Front::Gfwl);
+    });
     let keep = |e: &Event| matches!(e, Event::SearchDone { .. });
     while let Some(Event::Invite { from, connect, .. }) = net::take_one(
         net::Front::Gfwl,

@@ -269,10 +269,6 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
                     };
                     map.insert(k.clone(), formatted);
                 }
-                // Support stringlist operations if present.
-                if let Some(ops) = parsed.get("set").as_arr().first() {
-                    let _ = ops;
-                }
                 persist_stats(&st);
             }
             (
