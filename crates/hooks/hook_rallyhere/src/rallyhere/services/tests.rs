@@ -553,6 +553,96 @@ fn recently_played_lists_the_players_met() {
 }
 
 #[test]
+fn recently_played_dedups_case_insensitively_preserves_casing_and_caps() {
+    let world = test_world(ME, "Me", &[]);
+    let mut st = State::new(None);
+    // Older match repeats players with different casing and adds a new one.
+    let (s, _) = call(
+        &world,
+        &mut st,
+        "PATCH",
+        "/match/v1/match/m-old",
+        None,
+        r#"{"players":[{"player_uuid":"SELF-ID"},{"player_uuid":"beta-id"},{"player_uuid":"ALPHA-ID"},{"player_uuid":"Gamma-Id"}]}"#,
+    );
+    assert_eq!(s, 200);
+    // Newer match establishes first-seen casing and ordering.
+    let (s, _) = call(
+        &world,
+        &mut st,
+        "PATCH",
+        "/match/v1/match/m-new",
+        None,
+        r#"{"players":[{"player_uuid":"self-id"},{"player_uuid":"Alpha-ID"},{"player_uuid":"BETA-id"},{"player_uuid":"alpha-id"}]}"#,
+    );
+    assert_eq!(s, 200);
+    let (s, b) = call(
+        &world,
+        &mut st,
+        "GET",
+        "/match/v1/player/SELF-ID/recently-played",
+        None,
+        "",
+    );
+    assert_eq!(s, 200);
+    let j = Json::parse(&b);
+    let ids: Vec<String> = j
+        .as_ref()
+        .map(|v| {
+            v.get("players")
+                .as_arr()
+                .iter()
+                .filter_map(|p| p.get("player_uuid").as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(ids, ["alpha-id", "BETA-id", "Gamma-Id"]);
+
+    // Verify 200-entry cap with mixed-case duplicates exceeding the cap.
+    let mut cap_st = State::new(None);
+    let mut players_json: Vec<String> = Vec::with_capacity(441);
+    players_json.push(r#"{"player_uuid":"self-id"}"#.to_string());
+    for i in 0..220 {
+        let upper = format!("{{\"player_uuid\":\"Peer-{i:04}-AbCd\"}}");
+        let lower = format!("{{\"player_uuid\":\"peer-{i:04}-abcd\"}}");
+        players_json.push(upper);
+        players_json.push(lower);
+    }
+    let body = format!("{{\"players\":[{}]}}", players_json.join(","));
+    let (s, _) = call(
+        &world,
+        &mut cap_st,
+        "PATCH",
+        "/match/v1/match/m-cap",
+        None,
+        &body,
+    );
+    assert_eq!(s, 200);
+    let (s, b) = call(
+        &world,
+        &mut cap_st,
+        "GET",
+        "/match/v1/player/SELF-ID/recently-played",
+        None,
+        "",
+    );
+    assert_eq!(s, 200);
+    let capped: Vec<String> = Json::parse(&b)
+        .as_ref()
+        .map(|v| {
+            v.get("players")
+                .as_arr()
+                .iter()
+                .filter_map(|p| p.get("player_uuid").as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert_eq!(capped.len(), 200);
+    assert_eq!(capped.first().map(String::as_str), Some("Peer-0000-AbCd"));
+    assert_eq!(capped.last().map(String::as_str), Some("Peer-0199-AbCd"));
+}
+
+#[test]
 fn pex_host_is_refused_and_client_is_dropped() {
     let world = test_world(ME, "Me", &[]);
     let mut st = State::new(None);
