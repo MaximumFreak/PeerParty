@@ -432,6 +432,7 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), H
     let mut got = Vec::new();
     let mut header_start = 0usize;
     let mut scan_from = 0usize;
+    let mut chunked_state: Option<ChunkedState> = None;
     let mut chunk = [0u8; 16384];
     loop {
         let Some(rem) = deadline
@@ -462,27 +463,53 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), H
         if got.len() > MAX_ANSWER {
             return Err(HttpClientError::AnswerTooLong);
         }
-        if parse_response_framed_at(&got, head_request, &mut header_start, &mut scan_from)
-            .is_some_and(|(_, _, complete, _)| complete)
+        if parse_response_framed_at(
+            &got,
+            head_request,
+            &mut header_start,
+            &mut scan_from,
+            &mut chunked_state,
+        )
+        .is_some_and(|(_, _, complete, _)| complete)
         {
             break;
         }
     }
-    let (status, body, complete, framed) =
-        parse_response_framed_at(&got, head_request, &mut header_start, &mut scan_from)
-            .ok_or(HttpClientError::NotHttp)?;
+    let (status, body, complete, framed) = parse_response_framed_at(
+        &got,
+        head_request,
+        &mut header_start,
+        &mut scan_from,
+        &mut chunked_state,
+    )
+    .ok_or(HttpClientError::NotHttp)?;
     if framed && !complete {
         return Err(HttpClientError::Truncated);
     }
     Ok((status, body))
 }
 
+/// Incremental state for chunked HTTP response bodies so each `read()` feeds only
+/// newly arrived bytes into [`Dechunk`] instead of re-parsing the full buffer ($O(n^2)$).
+struct ChunkedState {
+    status: u16,
+    dechunk: Dechunk,
+    pending: Vec<u8>,
+    fed_until: usize,
+    complete: bool,
+}
+
 /// (status, body, whether the whole body is here) of an HTTP/1.1 answer read so far.
 #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
 pub fn parse_response(got: &[u8]) -> Option<(u16, String, bool)> {
-    let (mut header_start, mut scan_from) = (0usize, 0usize);
-    let (status, body, complete, _) =
-        parse_response_framed_at(got, false, &mut header_start, &mut scan_from)?;
+    let (mut header_start, mut scan_from, mut chunked_state) = (0usize, 0usize, None);
+    let (status, body, complete, _) = parse_response_framed_at(
+        got,
+        false,
+        &mut header_start,
+        &mut scan_from,
+        &mut chunked_state,
+    )?;
     Some((status, body, complete))
 }
 
@@ -490,19 +517,39 @@ pub fn parse_response(got: &[u8]) -> Option<(u16, String, bool)> {
 /// (`framed == false` means close-delimited, so EOF completes it).
 #[cfg(test)]
 fn parse_response_framed(got: &[u8], head_request: bool) -> Option<(u16, String, bool, bool)> {
-    let (mut header_start, mut scan_from) = (0usize, 0usize);
-    parse_response_framed_at(got, head_request, &mut header_start, &mut scan_from)
+    let (mut header_start, mut scan_from, mut chunked_state) = (0usize, 0usize, None);
+    parse_response_framed_at(
+        got,
+        head_request,
+        &mut header_start,
+        &mut scan_from,
+        &mut chunked_state,
+    )
 }
 
 /// Parses an HTTP/1.1 response incrementally, advancing `header_start` past interim 1xx
 /// headers and `scan_from` to the end of already-scanned bytes so repeated calls on a
-/// growing buffer scan for `\r\n\r\n` in O(n) total time.
+/// growing buffer scan for `\r\n\r\n` and decode chunked bodies in O(n) total time.
 fn parse_response_framed_at(
     got: &[u8],
     head_request: bool,
     header_start: &mut usize,
     scan_from: &mut usize,
+    chunked_state: &mut Option<ChunkedState>,
 ) -> Option<(u16, String, bool, bool)> {
+    if let Some(st) = chunked_state.as_mut() {
+        if st.fed_until < got.len() {
+            st.pending.extend_from_slice(&got[st.fed_until..]);
+            st.fed_until = got.len();
+            st.complete = st.dechunk.feed(&mut st.pending).ok()?;
+        }
+        return Some((
+            st.status,
+            String::from_utf8_lossy(st.dechunk.body()).into(),
+            st.complete,
+            true,
+        ));
+    }
     let (end, head, status) = loop {
         let start = (*scan_from).max(*header_start);
         let Some(rel) = got
@@ -541,14 +588,18 @@ fn parse_response_framed_at(
     if is_chunked {
         // The sizes are the server's: one past anything read so far is "not yet" (the
         // read stops at MAX_ANSWER), never a sum that wraps.
-        let mut d = Dechunk::new(MAX_ANSWER);
-        let complete = d.feed(&mut rest.to_vec()).ok()?;
-        return Some((
+        let mut dechunk = Dechunk::new(MAX_ANSWER);
+        let mut pending = rest.to_vec();
+        let complete = dechunk.feed(&mut pending).ok()?;
+        let body = String::from_utf8_lossy(dechunk.body()).into();
+        *chunked_state = Some(ChunkedState {
             status,
-            String::from_utf8_lossy(d.body()).into(),
+            dechunk,
+            pending,
+            fed_until: got.len(),
             complete,
-            true,
-        ));
+        });
+        return Some((status, body, complete, true));
     }
     let content_length = head
         .split("\r\n")
@@ -701,5 +752,28 @@ mod tests {
         );
         let text = String::from_utf8(request_bytes("example.com", &r)).unwrap();
         assert!(!text.to_ascii_lowercase().contains("expect:"), "{text}");
+    }
+
+    #[test]
+    fn chunked_response_parses_incrementally_across_split_reads() {
+        let full = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+        let (mut header_start, mut scan_from, mut state) = (0usize, 0usize, None);
+        let mut got = Vec::new();
+        let mut last = None;
+        for b in full.iter().copied() {
+            got.push(b);
+            last = parse_response_framed_at(
+                &got,
+                false,
+                &mut header_start,
+                &mut scan_from,
+                &mut state,
+            );
+            if last.as_ref().is_some_and(|(_, _, done, _)| *done) {
+                break;
+            }
+        }
+        assert_eq!(last, Some((200, "hello world".into(), true, true)));
+        assert_eq!(got.len(), full.len());
     }
 }

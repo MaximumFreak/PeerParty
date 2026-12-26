@@ -1,8 +1,6 @@
 //! PEB/LDR loader walking, `LdrRegisterDllNotification`, and packed-DLL handling.
 
 use std::collections::HashMap;
-use std::ffi::OsStr;
-use std::os::windows::ffi::OsStrExt;
 use std::sync::atomic::Ordering;
 use std::{mem, ptr};
 
@@ -39,12 +37,9 @@ pub(super) fn init_loader_lock_fns() -> Option<(LdrLockFn, LdrUnlockFn)> {
 /// Asks the loader to say when a module loads. False when it can't (a Wine without
 /// `LdrRegisterDllNotification`, or one that refuses it): `poll_modules` stands in.
 pub(super) fn register_notification() -> bool {
-    let wide: Vec<u16> = OsStr::new("ntdll.dll")
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-    // SAFETY: `wide` is a NUL-terminated UTF-16 module name.
-    let ntdll = unsafe { GetModuleHandleW(wide.as_ptr()) };
+    let ntdll_name = wide("ntdll.dll");
+    // SAFETY: `ntdll_name` is a NUL-terminated UTF-16 module name.
+    let ntdll = unsafe { GetModuleHandleW(ntdll_name.as_ptr()) };
     if ntdll.is_null() {
         log!(
             "LdrRegisterDllNotification: ntdll not loaded{}",
@@ -113,19 +108,10 @@ pub(super) fn still_packed(exports: &[pe::Export]) -> bool {
 
 /// Whether every sampled export has code now.
 fn unpacked(base: usize) -> bool {
-    use windows_sys::Win32::Foundation::FreeLibrary;
+    use crate::sys::win::PinnedModule;
     use windows_sys::Win32::System::LibraryLoader::{
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW,
     };
-    struct Pinned(windows_sys::Win32::Foundation::HMODULE);
-    impl Drop for Pinned {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                // SAFETY: `self.0` was pinned via `GetModuleHandleExW` without `UNCHANGED_REFCOUNT`.
-                unsafe { FreeLibrary(self.0) };
-            }
-        }
-    }
     let _pinned = if in_loader() {
         if !crate::sys::read::readable(base, 64) {
             return false;
@@ -144,7 +130,7 @@ fn unpacked(base: usize) -> bool {
         {
             return false;
         }
-        let guard = Pinned(h);
+        let guard = PinnedModule(h);
         if h as usize != base {
             return false;
         }

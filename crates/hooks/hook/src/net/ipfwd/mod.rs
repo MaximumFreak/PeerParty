@@ -18,7 +18,7 @@
 //! for socket and pipe handles only (GetFileType says "pipe" for both).
 //! `PEERPARTY_SKIP=ipfwd` turns it off.
 
-mod addr;
+pub(super) mod addr;
 mod ext;
 mod hooks;
 mod pending;
@@ -453,7 +453,7 @@ pub fn event(ev: &Event) {
 
 fn module(name: &str) -> Option<windows_sys::Win32::Foundation::HMODULE> {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    let wide = crate::sys::win::wide(name);
     // SAFETY: `wide` is a NUL-terminated UTF-16 module name valid for the call.
     let m = unsafe { GetModuleHandleW(wide.as_ptr()) };
     (!m.is_null()).then_some(m)

@@ -8,7 +8,7 @@ pub(super) fn connect_patched_by() -> Option<String> {
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
         GetModuleFileNameW, GetModuleHandleExW, GetModuleHandleW, GetProcAddress,
     };
-    let ws2: Vec<u16> = "ws2_32.dll\0".encode_utf16().collect();
+    let ws2 = crate::sys::win::wide("ws2_32.dll");
     // SAFETY: `ws2` is a NUL-terminated UTF-16 module name.
     let module = unsafe { GetModuleHandleW(ws2.as_ptr()) };
     if module.is_null() {

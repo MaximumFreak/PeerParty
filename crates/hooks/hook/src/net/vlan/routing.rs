@@ -37,27 +37,8 @@ pub(super) unsafe fn parse_sa(sa: *const u8, len: i32) -> Option<(SocketAddrV4, 
 /// # Safety
 /// `sa` must be non-null and valid for writes of at least `len.min(28)` bytes (8 for IPv4, 24/28 for IPv6).
 pub(super) unsafe fn write_sa(sa: *mut u8, addr: SocketAddrV4, v6: bool, len: i32) {
-    let n = if v6 {
-        if len >= 28 { 28 } else { 24 }
-    } else {
-        8
-    };
-    // SAFETY: Caller guarantees `sa` is valid for writes of `n` bytes.
-    let b = unsafe { std::slice::from_raw_parts_mut(sa, n) };
-    b[2..4].copy_from_slice(&addr.port().to_be_bytes());
-    if v6 {
-        let octets = if addr.ip().is_unspecified() {
-            std::net::Ipv6Addr::UNSPECIFIED.octets()
-        } else {
-            addr.ip().to_ipv6_mapped().octets()
-        };
-        b[8..24].copy_from_slice(&octets);
-        if n >= 28 {
-            b[24..28].copy_from_slice(&0u32.to_ne_bytes());
-        }
-    } else {
-        b[4..8].copy_from_slice(&addr.ip().octets());
-    }
+    // SAFETY: Caller guarantees `sa` is valid for writes; preserves `::` for unspecified IPv6.
+    unsafe { crate::net::ipfwd::addr::put_with(sa, addr, v6, len, true) };
 }
 
 /// # Safety
@@ -68,14 +49,8 @@ pub(super) unsafe fn copy_with_addr(
     to: SocketAddrV4,
     v6: bool,
 ) -> [u8; 28] {
-    let mut buf = [0u8; 28];
-    let n = (len as usize).min(28);
-    // SAFETY: Caller guarantees `sa` is readable for `n` bytes; `buf` is a writable 28-byte array.
-    unsafe {
-        std::ptr::copy_nonoverlapping(sa, buf.as_mut_ptr(), n);
-        write_sa(buf.as_mut_ptr(), to, v6, n as i32);
-    }
-    buf
+    // SAFETY: Caller guarantees `sa` is readable for `len.min(28)` bytes; preserves `::` for unspecified IPv6.
+    unsafe { crate::net::ipfwd::addr::rewritten_with(sa, len, to, v6, true) }
 }
 
 pub(super) fn build_sa(addr: SocketAddrV4, v6: bool) -> ([u8; 28], i32) {
@@ -98,13 +73,8 @@ pub(super) fn build_sa(addr: SocketAddrV4, v6: bool) -> ([u8; 28], i32) {
 /// # Safety
 /// `s` must be a valid WinSock socket handle (or invalid, in which case `getsockopt` fails cleanly).
 pub(super) unsafe fn is_udp_socket(s: usize) -> bool {
-    let mut t = 0i32;
-    let mut n = size_of::<i32>() as i32;
-    // SAFETY: `t` is a valid writable `i32` and `n` holds its byte size.
-    unsafe {
-        getsockopt(s, SOL_SOCKET, SO_TYPE, (&mut t as *mut i32).cast(), &mut n) == 0
-            && t == SOCK_DGRAM
-    }
+    // SAFETY: Caller guarantees `s` is a valid socket handle (or invalid, handled by `getsockopt`).
+    unsafe { crate::net::ipfwd::addr::is_datagram(s) }
 }
 
 /// # Safety

@@ -317,12 +317,7 @@ fn interned(ip: String) -> Option<(&'static std::ffi::CStr, &'static [u16])> {
     }
     let cstr = std::ffi::CString::new(ip.clone()).ok()?;
     let a: &'static std::ffi::CStr = Box::leak(cstr.into_boxed_c_str());
-    let w: &'static [u16] = Box::leak(
-        ip.encode_utf16()
-            .chain(Some(0))
-            .collect::<Vec<u16>>()
-            .into_boxed_slice(),
-    );
+    let w: &'static [u16] = Box::leak(crate::sys::win::wide(&ip).into_boxed_slice());
     t.push((ip, a, w));
     Some((a, w))
 }

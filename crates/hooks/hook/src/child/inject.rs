@@ -276,7 +276,7 @@ pub(super) fn inject(pi: &ProcessInformation, image: &str) -> Result<(), InjectE
         free_remote();
         return Err(InjectError::WritePath(err));
     }
-    let k32: Vec<u16> = "kernel32.dll".encode_utf16().chain(Some(0)).collect();
+    let k32 = crate::sys::win::wide("kernel32.dll");
     // SAFETY: `k32` and the procedure name are NUL-terminated; `GetModuleHandleW` returns a valid module or null.
     let Some(load) = (unsafe {
         GetProcAddress(

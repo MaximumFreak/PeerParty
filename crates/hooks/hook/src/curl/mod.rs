@@ -459,6 +459,9 @@ fn install(
         log!("curl {module}: more than {COPIES_MAX} copies of curl; not hooked");
         return 0;
     };
+    let release_hooked = || {
+        crate::sys::lock(&STATE.hooked).retain(|a| *a != setopt && *a != cleanup && *a != reset);
+    };
     let copy = &STATE.copies[i];
     let _ = copy.what.set((kind, module.to_string()));
     let arm = |slot: &DetourSlot<Cleanup>, at: usize, detour: Cleanup, label: &str| {
@@ -466,20 +469,41 @@ fn install(
     };
     // Cleanup and reset first: by the time setopt notes a handle, its end is seen too.
     if !arm(&copy.cleanup, cleanup, CLEANUPS[i], "curl_easy_cleanup") {
-        crate::sys::lock(&STATE.hooked).retain(|a| *a != setopt && *a != cleanup && *a != reset);
+        release_hooked();
+        let _ = STATE
+            .used
+            .compare_exchange(i + 1, i, Ordering::Relaxed, Ordering::Relaxed);
         log!("curl {module}: curl_easy_cleanup couldn't be hooked; curl_easy_setopt left alone");
         return 0;
     }
-    let mut n = 1 + usize::from(arm(&copy.reset, reset, RESETS[i], "curl_easy_reset"));
+    let reset_armed = arm(&copy.reset, reset, RESETS[i], "curl_easy_reset");
     let setopt_armed = copy
         .setopt
         .try_arm_at(setopt, SETOPTS[i], "curl", "curl_easy_setopt", late)
         == Armed::Hooked;
-    if setopt_armed {
-        n += 1;
-    } else {
-        crate::sys::lock(&STATE.hooked).retain(|a| *a != setopt);
+    if !setopt_armed {
+        {
+            let _g = crate::sys::hook::hook_lock();
+            if let Some(h) = copy.cleanup.get() {
+                // SAFETY: `hook_lock()` is held and `h` was just armed by this install call.
+                let _ = unsafe { h.disable() };
+            }
+            if reset_armed && let Some(h) = copy.reset.get() {
+                // SAFETY: `hook_lock()` is held and `h` was just armed by this install call.
+                let _ = unsafe { h.disable() };
+            }
+        }
+        release_hooked();
+        // Only reclaim the slot if `cleanup` never populated its write-once `OnceLock`.
+        if !copy.cleanup.is_armed() {
+            let _ = STATE
+                .used
+                .compare_exchange(i + 1, i, Ordering::Relaxed, Ordering::Relaxed);
+        }
+        log!("curl {module}: curl_easy_setopt couldn't be hooked; rolled back cleanup/reset hooks");
+        return 0;
     }
+    let n = 2 + usize::from(reset_armed);
     let what = match kind {
         Kind::XCurl => "its calls are traced",
         _ if trace() => "PeerParty's hosts take PeerParty's certificate; calls traced",

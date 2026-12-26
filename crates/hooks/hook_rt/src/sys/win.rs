@@ -19,6 +19,20 @@ pub fn wide(s: &str) -> Vec<u16> {
     peerparty_core::wide_str(s)
 }
 
+/// RAII guard that releases a module handle pinned via `GetModuleHandleExW` on drop.
+#[cfg(windows)]
+pub struct PinnedModule(pub HMODULE);
+
+#[cfg(windows)]
+impl Drop for PinnedModule {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` was pinned via `GetModuleHandleExW` without `UNCHANGED_REFCOUNT`.
+            unsafe { windows_sys::Win32::Foundation::FreeLibrary(self.0) };
+        }
+    }
+}
+
 /// The base of the module that holds `addr` (0 when none does). The module's reference
 /// count is left alone.
 pub fn module_of(addr: usize) -> usize {

@@ -134,10 +134,7 @@ fn loaded() {
     };
     // SAFETY: `GetCurrentProcessId` has no preconditions and always succeeds.
     let pid = unsafe { GetCurrentProcessId() };
-    let name: Vec<u16> = format!("Local\\peerparty-loaded-{pid}")
-        .encode_utf16()
-        .chain(Some(0))
-        .collect();
+    let name = crate::sys::win::wide(&format!("Local\\peerparty-loaded-{pid}"));
     // SAFETY: `name` is NUL-terminated UTF-16 and lives for the duration of the call.
     let e = unsafe { OpenEventW(EVENT_MODIFY_STATE, 0, name.as_ptr()) };
     if !e.is_null() {

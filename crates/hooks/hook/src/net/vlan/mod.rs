@@ -52,9 +52,8 @@ use windows_sys::Win32::NetworkManagement::IpHelper::{
 };
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, AF_INET6, IN_ADDR, IP_ADD_MEMBERSHIP, IP_DROP_MEMBERSHIP, IP_MULTICAST_IF,
-    IP_MULTICAST_LOOP, IPPROTO_IP, IPPROTO_IPV6, IPV6_V6ONLY, SO_BROADCAST, SO_RCVBUF, SO_TYPE,
-    SOCK_DGRAM, SOCKADDR, SOCKADDR_IN, SOL_SOCKET, WSAIoctl, WSASetLastError, getsockname,
-    getsockopt, setsockopt,
+    IP_MULTICAST_LOOP, IPPROTO_IP, IPPROTO_IPV6, IPV6_V6ONLY, SO_BROADCAST, SO_RCVBUF, SOCKADDR,
+    SOCKADDR_IN, SOL_SOCKET, WSAIoctl, WSASetLastError, getsockname, getsockopt, setsockopt,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::RtlCaptureStackBackTrace;
 use windows_sys::Win32::System::LibraryLoader::{

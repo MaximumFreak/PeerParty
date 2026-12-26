@@ -595,19 +595,7 @@ unsafe extern "system" {
     ) -> *const RuntimeFunction;
 }
 
-/// Keeps a loaded module pinned outside the loader lock while scanning.
-struct Pinned(windows_sys::Win32::Foundation::HMODULE);
-
-impl Drop for Pinned {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            // SAFETY: `self.0` is an `HMODULE` acquired by `GetModuleHandleExW` and owned here.
-            unsafe { windows_sys::Win32::Foundation::FreeLibrary(self.0) };
-        }
-    }
-}
-
-fn pin_if_outside_loader(base: usize) -> Option<Option<Pinned>> {
+fn pin_if_outside_loader(base: usize) -> Option<Option<crate::sys::win::PinnedModule>> {
     use windows_sys::Win32::System::LibraryLoader::{
         GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GetModuleHandleExW,
     };
@@ -629,7 +617,7 @@ fn pin_if_outside_loader(base: usize) -> Option<Option<Pinned>> {
     {
         return None;
     }
-    let guard = Pinned(h);
+    let guard = crate::sys::win::PinnedModule(h);
     (h as usize == base).then_some(Some(guard))
 }
 

@@ -24,7 +24,7 @@ pub(super) fn foreign_overlays() -> Vec<&'static str> {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     let steam_env = steam_overlay_env_active(std::env::var_os("SteamOverlayGameId").as_deref());
     probe_foreign_overlays(false, steam_env, |n| {
-        let w: Vec<u16> = n.encode_utf16().chain(Some(0)).collect();
+        let w = crate::sys::win::wide(n);
         // SAFETY: `w` is NUL-terminated UTF-16 valid for the duration of the call.
         !unsafe { GetModuleHandleW(w.as_ptr()) }.is_null()
     })

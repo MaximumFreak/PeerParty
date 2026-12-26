@@ -500,7 +500,7 @@ fn build_sa_and_write_sa_preserve_ipv6_unspecified_wildcard() {
 #[test]
 fn ipv6_only_socket_detection_matches_winsock_bind_behavior() {
     use windows_sys::Win32::Networking::WinSock::{
-        INVALID_SOCKET, IPPROTO_UDP, closesocket, socket,
+        INVALID_SOCKET, IPPROTO_UDP, SOCK_DGRAM, closesocket, socket,
     };
 
     let _wsa = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0)).unwrap();
