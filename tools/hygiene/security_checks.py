@@ -214,6 +214,9 @@ def _strip_redact_and_safe_addr_calls(text: str) -> str:
     return out
 
 
+_SENSITIVE_ADDR_ANY_RE = re.compile(rf"\b{SENSITIVE_ADDR_VAR_NAMES}\b")
+
+
 def check_ip_redaction(
     root: pathlib.Path,
     src_dirs: list[str],
@@ -234,6 +237,9 @@ def check_ip_redaction(
         for f in sorted(src_dir.rglob("*.rs")):
             rel = f.relative_to(root).as_posix()
             if is_test_file(f, rel):
+                continue
+            raw_text = read_cached_text(f)
+            if not _SENSITIVE_ADDR_ANY_RE.search(raw_text) or not LOG_OR_NOTE_RE.search(raw_text):
                 continue
             raw_lines = read_cached_lines(f)
             prod_lines = [""] * len(raw_lines)
