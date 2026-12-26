@@ -308,6 +308,16 @@ fn raw_header_inputsink_is_rewritten_to_foreground() {
         assert!(spoof_raw_foreground(&mut r, header));
         assert_eq!(r[off], 0, "RIM_INPUT for {header}-byte header");
         assert!(!spoof_raw_foreground(&mut r, header), "already RIM_INPUT");
+
+        // Non-zero upper bytes in WPARAM must not be mistaken for RIM_INPUTSINK (1).
+        r[off] = 1;
+        r[header - 1] = 0x80;
+        assert!(
+            !spoof_raw_foreground(&mut r, header),
+            "upper non-zero byte ignored for {header}-byte header"
+        );
+        assert_eq!(r[off], 1, "original byte preserved when not RIM_INPUTSINK");
+        assert_eq!(r[header - 1], 0x80);
     }
     assert!(
         !spoof_raw_foreground(&mut [1u8; 8], 16),

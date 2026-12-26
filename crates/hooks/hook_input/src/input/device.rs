@@ -814,9 +814,9 @@ fn raw_path(dev: isize) -> Option<Vec<u16>> {
     let export: GetDeviceInfo =
         unsafe { std::mem::transmute(proc_addr(m, c"GetRawInputDeviceInfoW".as_ptr().cast())?) };
     let get = |dev: isize, cmd: u32, buf: *mut u16, len: *mut u32| -> u32 {
-        match super::real_raw_device_info_w() {
-            // SAFETY: `h` is the live detour target for `GetRawInputDeviceInfoW`.
-            Some(h) => unsafe { h.call(dev, cmd, buf.cast(), len) },
+        // SAFETY: `buf` and `len` match `GetRawInputDeviceInfoW` preconditions.
+        match unsafe { super::call_real_raw_device_info_w(dev, cmd, buf.cast(), len) } {
+            Some(ret) => ret,
             // SAFETY: `export` is the resolved `GetRawInputDeviceInfoW` function.
             None => unsafe { export(dev, cmd, buf, len) },
         }

@@ -97,10 +97,21 @@ pub(super) fn hook_raw_input() -> usize {
     n
 }
 
-/// The hook of `GetRawInputDeviceInfoW` (its `call` is the real one), once hooked:
-/// device.rs asks devices' paths, which the hook itself would ask again.
-pub(super) fn real_raw_device_info_w() -> Option<&'static GenericDetour<GetRawInputDeviceInfo>> {
-    GLOBALS.detours.raw.info_w.get()
+/// Calls the real `GetRawInputDeviceInfoW` trampoline once hooked: device.rs asks
+/// devices' paths, which the hook itself would ask again.
+///
+/// # Safety
+/// Caller guarantees `data` and `size` satisfy `GetRawInputDeviceInfoW` preconditions.
+pub(super) unsafe fn call_real_raw_device_info_w(
+    dev: isize,
+    cmd: u32,
+    data: *mut u8,
+    size: *mut u32,
+) -> Option<u32> {
+    let h = GLOBALS.detours.raw.info_w.get()?;
+    // SAFETY: `h` is the live detour trampoline for `GetRawInputDeviceInfoW`, and caller
+    // guarantees valid arguments.
+    Some(unsafe { h.call(dev, cmd, data, size) })
 }
 
 /// Picks the best `&IG_` Raw Input anchor handle for Standby mode, preferring the lowest
@@ -115,13 +126,7 @@ pub(super) fn pick_standby_ig_anchor(candidates: &[(isize, Option<u8>)]) -> Opti
 /// Raw Input's device information: another player's game controller isn't there for a
 /// split-screen copy (a handle kept from before the list left it out: not found), except
 /// for the cloaked `&IG_` standby anchor while unseated with `INPUT_FLAG_PAD_STANDBY`.
-pub(super) fn raw_device_info(
-    real: &GenericDetour<GetRawInputDeviceInfo>,
-    dev: isize,
-    cmd: u32,
-    data: *mut u8,
-    size: *mut u32,
-) -> u32 {
+fn raw_device_info_blocked(dev: isize) -> bool {
     if let Policy::Virtual(snap) = topology() {
         let is_standby_anchor = device::needs_carrier_anchor(&snap)
             && dev != 0
@@ -140,22 +145,29 @@ pub(super) fn raw_device_info(
                     windows_sys::Win32::Foundation::ERROR_INVALID_HANDLE,
                 )
             };
-            return u32::MAX;
+            return true;
         }
     }
-    // SAFETY: Forwards the caller's `GetRawInputDeviceInfo` arguments to the real export.
-    unsafe { real.call(dev, cmd, data, size) }
+    false
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn raw_device_info_w(dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
-        GLOBALS.detours.raw.info_w.call_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
+        if raw_device_info_blocked(dev) {
+            return u32::MAX;
+        }
+        // SAFETY: Forwards the caller's `GetRawInputDeviceInfoW` arguments to the real export.
+        GLOBALS.detours.raw.info_w.call_or(u32::MAX, |h| unsafe { h.call(dev, cmd, data, size) })
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn raw_device_info_a(dev: isize, cmd: u32, data: *mut u8, size: *mut u32) -> u32 {
-        GLOBALS.detours.raw.info_a.call_or(u32::MAX, |h| raw_device_info(h, dev, cmd, data, size))
+        if raw_device_info_blocked(dev) {
+            return u32::MAX;
+        }
+        // SAFETY: Forwards the caller's `GetRawInputDeviceInfoA` arguments to the real export.
+        GLOBALS.detours.raw.info_a.call_or(u32::MAX, |h| unsafe { h.call(dev, cmd, data, size) })
     }
 }
 
@@ -436,8 +448,9 @@ pub(crate) fn spoof_raw_foreground(report: &mut [u8], header: usize) -> bool {
         return false;
     }
     let wparam_off = 8 + (header - 8) / 2;
-    if report[wparam_off] == 1 {
-        report[wparam_off] = 0;
+    let wparam = &mut report[wparam_off..header];
+    if wparam[0] == 1 && wparam[1..].iter().all(|&b| b == 0) {
+        wparam[0] = 0;
         true
     } else {
         false

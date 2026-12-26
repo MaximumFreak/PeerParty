@@ -58,6 +58,21 @@ impl<T: retour::Function> DetourSlot<T> {
     }
 }
 
+/// Constructs a new `GenericDetour` for callers that manage slot assignment and locking
+/// themselves (e.g. indexed slot tables).
+///
+/// # Safety
+/// Caller guarantees `target` and `detour` are valid compatible functions and that
+/// prologue inspection is serialized by the process hook lock.
+#[inline]
+pub unsafe fn create<T: retour::Function>(
+    target: T,
+    detour: T,
+) -> retour::Result<GenericDetour<T>> {
+    // SAFETY: Caller guarantees compatible functions and hook-lock serialization.
+    unsafe { GenericDetour::new(target, detour) }
+}
+
 impl<T: retour::Function> Default for DetourSlot<T> {
     #[inline]
     fn default() -> Self {
