@@ -78,48 +78,53 @@ pub fn redirect(host: &str) -> Option<String> {
     Some(ip.to_string())
 }
 
+fn is_blocked_root_segment(s: &str) -> bool {
+    s.eq_ignore_ascii_case("platform")
+        || s.eq_ignore_ascii_case("ecommerce")
+        || s.eq_ignore_ascii_case("seasonpass")
+        || s.eq_ignore_ascii_case("inventory")
+}
+
+fn is_blocked_any_segment(s: &str) -> bool {
+    s.eq_ignore_ascii_case("entitlement")
+        || s.eq_ignore_ascii_case("entitlements")
+        || s.eq_ignore_ascii_case("order")
+        || s.eq_ignore_ascii_case("orders")
+        || s.eq_ignore_ascii_case("wallet")
+        || s.eq_ignore_ascii_case("wallets")
+        || s.eq_ignore_ascii_case("payment")
+        || s.eq_ignore_ascii_case("payments")
+        || s.eq_ignore_ascii_case("iap")
+        || s.eq_ignore_ascii_case("fulfillment")
+        || s.eq_ignore_ascii_case("fulfillments")
+        || s.eq_ignore_ascii_case("subscription")
+        || s.eq_ignore_ascii_case("subscriptions")
+        || s.eq_ignore_ascii_case("dlc")
+        || s.eq_ignore_ascii_case("checkout")
+        || s.eq_ignore_ascii_case("purchase")
+        || s.eq_ignore_ascii_case("purchases")
+        || s.eq_ignore_ascii_case("receipt")
+        || s.eq_ignore_ascii_case("receipts")
+        || s.eq_ignore_ascii_case("redeem")
+}
+
 /// Returns true for store, entitlement, wallet, order, payment, IAP, inventory, and
 /// season-pass endpoints that must be refused in local play (`LEGAL.md`).
 ///
 /// Normalizes percent-encoding, case, and duplicate slashes so variants like
 /// `//platform/...`, `/Platform/...`, or `/%70latform/...` cannot bypass refusal.
 fn is_store_or_iap_path(path: &str) -> bool {
-    let norm_segs: Vec<String> = path
-        .split('/')
+    path.split('/')
         .filter(|s| !s.is_empty())
-        .map(|s| auth::percent_decode(s).to_ascii_lowercase())
-        .collect();
-    if matches!(
-        norm_segs.first().map(String::as_str),
-        Some("platform" | "ecommerce" | "seasonpass" | "inventory" | "payment" | "payments")
-    ) {
-        return true;
-    }
-    norm_segs.iter().any(|seg| {
-        matches!(
-            seg.as_str(),
-            "entitlement"
-                | "entitlements"
-                | "order"
-                | "orders"
-                | "wallet"
-                | "wallets"
-                | "payment"
-                | "payments"
-                | "iap"
-                | "fulfillment"
-                | "fulfillments"
-                | "subscription"
-                | "subscriptions"
-                | "dlc"
-                | "checkout"
-                | "purchase"
-                | "purchases"
-                | "receipt"
-                | "receipts"
-                | "redeem"
-        )
-    })
+        .enumerate()
+        .any(|(idx, seg)| {
+            let decoded = seg
+                .as_bytes()
+                .contains(&b'%')
+                .then(|| auth::percent_decode(seg));
+            let s = decoded.as_deref().unwrap_or(seg);
+            (idx == 0 && is_blocked_root_segment(s)) || is_blocked_any_segment(s)
+        })
 }
 
 /// Dispatches AccelByte Gaming Services REST API requests.
@@ -498,5 +503,115 @@ mod tests {
         let names = cert_names();
         assert!(names.contains(&"*.accelbyte.io"));
         assert!(names.contains(&"*.prod.gamingservices.accelbyte.io"));
+    }
+
+    #[test]
+    fn is_store_or_iap_path_matches_reference_semantics() {
+        fn ref_is_store_or_iap_path(path: &str) -> bool {
+            let norm_segs: Vec<String> = path
+                .split('/')
+                .filter(|s| !s.is_empty())
+                .map(|s| auth::percent_decode(s).to_ascii_lowercase())
+                .collect();
+            let root = norm_segs.first().map(String::as_str);
+            if matches!(root, Some("platform" | "ecommerce" | "seasonpass"))
+                || matches!(root, Some("inventory" | "payment" | "payments"))
+            {
+                return true;
+            }
+            norm_segs.iter().any(|seg| {
+                matches!(
+                    seg.as_str(),
+                    "entitlement"
+                        | "entitlements"
+                        | "order"
+                        | "orders"
+                        | "wallet"
+                        | "wallets"
+                        | "payment"
+                        | "payments"
+                        | "iap"
+                        | "fulfillment"
+                        | "fulfillments"
+                        | "subscription"
+                        | "subscriptions"
+                        | "dlc"
+                        | "checkout"
+                        | "purchase"
+                        | "purchases"
+                        | "receipt"
+                        | "receipts"
+                        | "redeem"
+                )
+            })
+        }
+
+        let cases = [
+            // Empty & slash edge cases
+            ("", false),
+            ("/", false),
+            ("///", false),
+            // First-segment hits & case / slash variants
+            ("/platform/public/namespaces/ns1/items", true),
+            ("/Platform/public/namespaces/ns1/items", true),
+            ("//platform/public/namespaces/demo/stores", true),
+            ("///ECOMMERCE/v1/items", true),
+            ("seasonpass/", true),
+            ("/inventory/v1/public/namespaces/ns1/users/me", true),
+            ("/payment/v1/charge", true),
+            ("/PAYMENTS/v1/status", true),
+            // Root-only keywords in non-root position
+            ("/lobby/v1/public/platform/status", false),
+            ("/iam/v3/public/ecommerce/info", false),
+            ("/session/v1/seasonpass/meta", false),
+            ("/basic/v1/inventory/note", false),
+            // Mid-path / multi-segment hits
+            ("/iam/v3/public/namespaces/ns1/entitlement", true),
+            ("/iam/v3/public/namespaces/ns1/ENTITLEMENTS", true),
+            ("/basic/v1/order", true),
+            ("/basic/v1/orders/123", true),
+            ("/lobby/v1/wallet/usd", true),
+            ("/lobby/v1/wallets", true),
+            ("/session/v1/payment/callback", true),
+            ("/session/v1/payments", true),
+            ("/session/v1/iap/steam/sync", true),
+            ("/match2/v1/fulfillment", true),
+            ("/match2/v1/fulfillments", true),
+            ("/cloudsave/v1/subscription", true),
+            ("/cloudsave/v1/subscriptions", true),
+            ("/session/v1/public/namespaces/demo/users/me/dlc", true),
+            ("/lobby/v1/checkout/start", true),
+            ("/lobby/v1/purchase", true),
+            ("/lobby/v1/purchases/me", true),
+            ("/lobby/v1/receipt", true),
+            ("/lobby/v1/receipts/42", true),
+            ("/lobby/v1/redeem/code", true),
+            // Percent-encoding & malformed escapes
+            ("/%70latform/public/namespaces/demo/stores", true),
+            ("/%50latform/public/namespaces/demo/stores", true),
+            ("/iam/v3/%6f%72%64%65%72", true),
+            ("/iam/v3/public/%49%41%50/verify", true),
+            ("/%2Fplatform/public/namespaces/ns1", false),
+            ("/%ZZlatform/public/namespaces/ns1", false),
+            // Literal '+' preserved by percent_decode
+            ("/+platform/public/namespaces/ns1", false),
+            ("/plat+form/public/namespaces/ns1", false),
+            ("/lobby/v1/sessions+active", false),
+            // Query strings passed directly vs split
+            ("/lobby/v1/namespaces/ns1/sessions?foo=bar", false),
+            ("/Platform/public/namespaces/ns1/items?foo=bar", true),
+            // Allowed lobby/session/iam/basic/cloudsave paths
+            ("/lobby/v1/public/namespaces/ns1/sessions/active", false),
+            ("/iam/v3/public/namespaces/demo/users/me", false),
+            ("/basic/v1/public/misc/time", false),
+            ("/cloudsave/v1/namespaces/ns1/records/save1", false),
+        ];
+
+        for (path, expected) in cases {
+            let ref_out = ref_is_store_or_iap_path(path);
+            let fast_out = is_store_or_iap_path(path);
+            assert_eq!(ref_out, expected, "reference mismatch for {path}");
+            assert_eq!(fast_out, ref_out, "parity mismatch for {path}");
+        }
     }
 }
