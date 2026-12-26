@@ -245,13 +245,13 @@ static WANT_OUT: AtomicBool = AtomicBool::new(false);
 /// Monotonic generation counter paired with a `Condvar` so device loops can wait
 /// with bounded timeouts while waking immediately on state changes with no lost
 /// wakeups.
-struct WakeSignal {
+pub(super) struct WakeSignal {
     gen_lock: Mutex<u64>,
     cv: peerparty_core::sync::Condvar,
 }
 
 impl WakeSignal {
-    const fn new(name: &'static str) -> Self {
+    pub(super) const fn new(name: &'static str) -> Self {
         Self {
             gen_lock: Mutex::new(name, 0),
             cv: peerparty_core::sync::Condvar::new(),
@@ -263,7 +263,7 @@ impl WakeSignal {
         *self.gen_lock.lock()
     }
 
-    fn notify(&self) -> u64 {
+    pub(super) fn notify(&self) -> u64 {
         let mut g = self.gen_lock.lock();
         *g = g.wrapping_add(1);
         let next = *g;
@@ -685,14 +685,39 @@ fn capture_loop() {
     }
 }
 
+/// Parks while `want` stays false, invoking `on_enter_idle` once on entry and waking
+/// immediately when `wake` is notified after `want` becomes true.
+#[cfg(any(windows, test))]
+pub(super) fn park_while_unwanted(
+    want: &AtomicBool,
+    wake: &WakeSignal,
+    on_enter_idle: impl FnOnce(),
+) {
+    on_enter_idle();
+    loop {
+        let seen = wake.generation();
+        if want.load(Ordering::Relaxed) {
+            return;
+        }
+        // Long fallback timeout avoids waking every 100ms to lock an empty queue.
+        wake.wait_timeout(seen, Duration::from_secs(60));
+    }
+}
+
 #[cfg(windows)]
 fn playback_loop() {
+    let mut cleared = false;
     loop {
         if !WANT_OUT.load(Ordering::Relaxed) {
-            crate::sys::lock(&QUEUES).clear();
-            std::thread::sleep(Duration::from_millis(100));
+            park_while_unwanted(&WANT_OUT, &CAPTURE_WAKE, || {
+                if !cleared {
+                    crate::sys::lock(&QUEUES).clear();
+                    cleared = true;
+                }
+            });
             continue;
         }
+        cleared = false;
         let target = targets();
         let ev = EventHandle::new();
         let (cb, cb_flags) = ev.as_ref().map_or((0, 0), |e| (e.raw(), CALLBACK_EVENT));

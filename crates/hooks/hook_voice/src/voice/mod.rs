@@ -865,3 +865,43 @@ pub fn pump(lan: &Lan) {
 pub fn take(room: &str) -> Vec<RoomEvent> {
     with_room(room, |r| r.events.drain(..).collect()).unwrap_or_default()
 }
+
+#[cfg(test)]
+mod idle_wait_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn park_while_unwanted_runs_idle_hook_once_and_wakes_immediately() {
+        let wake = Arc::new(devices::WakeSignal::new("test.park_while_unwanted"));
+        let want = Arc::new(AtomicBool::new(false));
+        let clears = Arc::new(AtomicUsize::new(0));
+        let w = Arc::clone(&wake);
+        let flag = Arc::clone(&want);
+        let c = Arc::clone(&clears);
+        let waiter = std::thread::spawn(move || {
+            devices::park_while_unwanted(&flag, &w, || {
+                c.fetch_add(1, Ordering::Relaxed);
+            });
+        });
+
+        // Stays parked when `want` remains false without re-running the idle hook.
+        std::thread::sleep(Duration::from_millis(25));
+        assert_eq!(clears.load(Ordering::Relaxed), 1);
+        // Unrelated notify while still false must keep parking.
+        wake.notify();
+        std::thread::sleep(Duration::from_millis(15));
+        assert_eq!(clears.load(Ordering::Relaxed), 1);
+
+        let start = Instant::now();
+        want.store(true, Ordering::Relaxed);
+        wake.notify();
+        assert!(waiter.join().is_ok());
+        assert!(
+            start.elapsed() < Duration::from_millis(100),
+            "expected immediate wakeup when want flips true"
+        );
+        assert_eq!(clears.load(Ordering::Relaxed), 1);
+    }
+}

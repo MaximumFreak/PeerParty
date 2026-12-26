@@ -4,9 +4,9 @@
 //! held, for its repeat). With the window behind a game it only checks a flag.
 
 use peerparty_base::sync::Mutex;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Condvar};
 use std::time::Duration;
 
 use eframe::egui;
@@ -55,6 +55,11 @@ impl WakeRescan {
             false
         }
     }
+
+    fn next_follow_up_wait(&self) -> Option<Duration> {
+        self.post_wake_rescan
+            .map(|at| at.saturating_duration_since(std::time::Instant::now()))
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -75,6 +80,63 @@ impl WakeRescan {
     fn take_due_follow_up(&mut self) -> bool {
         false
     }
+
+    fn next_follow_up_wait(&self) -> Option<Duration> {
+        None
+    }
+}
+
+#[derive(Default)]
+struct WakeState {
+    front: bool,
+    stop: bool,
+}
+
+/// Condvar-backed idle park/unpark state shared between [`PadThread`] and its worker.
+struct PadWake {
+    state: std::sync::Mutex<WakeState>,
+    cv: Condvar,
+}
+
+impl PadWake {
+    fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(WakeState::default()),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn set_front(&self, front: bool) {
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let changed = g.front != front;
+        g.front = front;
+        if front && changed {
+            self.cv.notify_all();
+        }
+    }
+
+    fn request_stop(&self) {
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        g.stop = true;
+        self.cv.notify_all();
+    }
+
+    /// Parks while `!front && !stop`, waking after `timeout` when provided (e.g., for a
+    /// scheduled Linux post-wake Bluetooth rescan). Returns `true` if stopping.
+    fn wait_while_idle(&self, timeout: Option<Duration>) -> bool {
+        let mut g = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dur) = timeout {
+            let (next, _) = self
+                .cv
+                .wait_timeout_while(g, dur, |s| !s.front && !s.stop)
+                .unwrap_or_else(|e| e.into_inner());
+            return next.stop;
+        }
+        while !g.front && !g.stop {
+            g = self.cv.wait(g).unwrap_or_else(|e| e.into_inner());
+        }
+        g.stop
+    }
 }
 
 /// Background controller polling thread that feeds button, stick, trigger, and device updates
@@ -83,6 +145,7 @@ pub struct PadThread {
     rx: Receiver<(u32, Style, f32, u8)>,
     front: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
+    wake: Arc<PadWake>,
     haptic: Arc<AtomicU8>,
     devices: Arc<Mutex<Vec<DeviceInfo>>>,
     devices_gen: Arc<AtomicU64>,
@@ -97,7 +160,8 @@ pub struct PadThread {
 
 impl Drop for PadThread {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Release);
+        self.wake.request_stop();
     }
 }
 
@@ -107,12 +171,14 @@ impl PadThread {
         let (tx, rx) = channel();
         let front = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
+        let wake = Arc::new(PadWake::new());
         let haptic = Arc::new(AtomicU8::new(0));
         let devices = Arc::new(Mutex::new(Vec::<DeviceInfo>::new()));
         let devices_gen = Arc::new(AtomicU64::new(0));
         let device_count = Arc::new(AtomicUsize::new(0));
         let f = front.clone();
         let stop_flag = stop.clone();
+        let wake_worker = wake.clone();
         let haptic_tx = haptic.clone();
         let devs_shared = devices.clone();
         let devs_gen = devices_gen.clone();
@@ -129,12 +195,12 @@ impl PadThread {
                 let mut was_front = false;
                 let mut wake_rescan = WakeRescan::new();
                 loop {
-                    if stop_flag.load(Ordering::Relaxed) {
+                    if stop_flag.load(Ordering::Acquire) {
                         pads.stop_rumble();
                         return;
                     }
                     let woke_from_sleep = wake_rescan.poll_wake();
-                    if !f.load(Ordering::Relaxed) {
+                    if !f.load(Ordering::Acquire) {
                         was_front = false;
                         haptic_tx.store(0, Ordering::Relaxed);
                         pads.stop_rumble();
@@ -153,7 +219,10 @@ impl PadThread {
                                 return;
                             }
                         }
-                        std::thread::sleep(Duration::from_millis(200));
+                        if wake_worker.wait_while_idle(wake_rescan.next_follow_up_wait()) {
+                            pads.stop_rumble();
+                            return;
+                        }
                         continue;
                     }
                     if !was_front || woke_from_sleep {
@@ -200,6 +269,7 @@ impl PadThread {
             rx,
             front,
             stop,
+            wake,
             haptic,
             devices,
             devices_gen,
@@ -214,7 +284,8 @@ impl PadThread {
 
     /// Whether the window is in front (the thread reads controllers only then).
     pub fn set_front(&self, front: bool) {
-        self.front.store(front, Ordering::Relaxed);
+        self.front.store(front, Ordering::Release);
+        self.wake.set_front(front);
     }
 
     /// Queues a non-blocking micro-haptic pulse on the active controller (Linux / Steam Deck).
@@ -273,5 +344,58 @@ impl PadThread {
     )]
     pub fn triggers(&self) -> u8 {
         self.triggers_seen
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn pad_wake_unparks_immediately_on_front() {
+        let wake = Arc::new(PadWake::new());
+        let w = Arc::clone(&wake);
+        let waiter = std::thread::spawn(move || w.wait_while_idle(None));
+
+        std::thread::sleep(Duration::from_millis(20));
+        let start = Instant::now();
+        wake.set_front(true);
+        let stopped = waiter.join().unwrap_or(true);
+        assert!(!stopped);
+        assert!(
+            start.elapsed() < Duration::from_millis(100),
+            "expected immediate unpark on set_front(true)"
+        );
+    }
+
+    #[test]
+    fn pad_wake_unparks_immediately_on_stop() {
+        let wake = Arc::new(PadWake::new());
+        let w = Arc::clone(&wake);
+        let waiter = std::thread::spawn(move || w.wait_while_idle(None));
+
+        std::thread::sleep(Duration::from_millis(20));
+        let start = Instant::now();
+        wake.request_stop();
+        let stopped = waiter.join().unwrap_or(false);
+        assert!(stopped);
+        assert!(
+            start.elapsed() < Duration::from_millis(100),
+            "expected immediate unpark on request_stop()"
+        );
+    }
+
+    #[test]
+    fn pad_wake_respects_timeout_for_scheduled_rescan() {
+        let wake = PadWake::new();
+        let start = Instant::now();
+        let stopped = wake.wait_while_idle(Some(Duration::from_millis(25)));
+        let elapsed = start.elapsed();
+        assert!(!stopped);
+        assert!(
+            elapsed >= Duration::from_millis(15),
+            "expected timeout wait, returned early in {elapsed:?}"
+        );
     }
 }
