@@ -75,17 +75,38 @@ pub fn display_handle_of(peer: PeerId) -> String {
     format!("pp-{tail:08x}")
 }
 
+/// Decodes one ASCII hex nibble into `0..=15`.
+#[inline]
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
 /// Recovers a PeerParty [`PeerId`] from a 32-character hex or hyphenated GUID account ID.
 pub fn peer_from_account_id(id: &str) -> Option<PeerId> {
-    let hex_only: String = id.trim().chars().filter(|c| *c != '-').collect();
-    if hex_only.len() != 32 || !hex_only.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
     let mut bytes = [0u8; 16];
-    for (i, slot) in bytes.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&hex_only[i * 2..i * 2 + 2], 16).ok()?;
+    let mut nibbles = 0usize;
+    for &b in id.trim().as_bytes() {
+        if b == b'-' {
+            continue;
+        }
+        if nibbles >= 32 {
+            return None;
+        }
+        let n = hex_nibble(b)?;
+        let slot = &mut bytes[nibbles / 2];
+        if nibbles & 1 == 0 {
+            *slot = n << 4;
+        } else {
+            *slot |= n;
+        }
+        nibbles += 1;
     }
-    Some(PeerId(bytes))
+    (nibbles == 32).then_some(PeerId(bytes))
 }
 
 /// Resolves the local player's `(PeerId, account_id, user_guid, display_name)`.
@@ -136,4 +157,43 @@ pub fn resolve_display_name(account_id: &str) -> String {
         .nth(5)
         .map_or(0, |(idx, _)| idx);
     format!("Player-{}", &account_id[tail_start..])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peer_from_account_id_decodes_hex_and_guid() {
+        let expected = PeerId([
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54,
+            0x32, 0x10,
+        ]);
+        assert_eq!(
+            peer_from_account_id("0123456789AbCdEfFeDcBa9876543210"),
+            Some(expected),
+        );
+        assert_eq!(
+            peer_from_account_id("  01234567-89ab-CDEF-fedc-ba9876543210 \n\t"),
+            Some(expected),
+        );
+    }
+
+    #[test]
+    fn peer_from_account_id_rejects_invalid_inputs() {
+        // 31-char short
+        assert_eq!(peer_from_account_id("0123456789abcdef0123456789abcde"), None);
+        // 33-char long
+        assert_eq!(peer_from_account_id("0123456789abcdef0123456789abcdef0"), None);
+        // Non-hex
+        assert_eq!(peer_from_account_id("zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"), None);
+        // Sign-prefixed
+        assert_eq!(peer_from_account_id("+f23456789abcdef0123456789abcdef"), None);
+        // Empty string and whitespace
+        assert_eq!(peer_from_account_id(""), None);
+        assert_eq!(peer_from_account_id("   \n"), None);
+        // Hyphens only
+        assert_eq!(peer_from_account_id("----"), None);
+        assert_eq!(peer_from_account_id("--------------------------------"), None);
+    }
 }
