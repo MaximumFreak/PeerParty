@@ -187,11 +187,22 @@ fn read_single_raw_frame<R: Read>(
     let mut payload = vec![0u8; payload_len];
     if payload_len > 0 {
         r.read_exact(&mut payload)?;
-        for (i, b) in payload.iter_mut().enumerate() {
-            *b ^= mask[i & 3];
-        }
+        unmask_payload(&mut payload, mask);
     }
     Ok(Some((fin, opcode, payload)))
+}
+
+fn unmask_payload(payload: &mut [u8], mask: [u8; 4]) {
+    let m32 = u32::from_ne_bytes(mask);
+    let m64 = u64::from(m32) | (u64::from(m32) << 32);
+    let (chunks, rem) = payload.as_chunks_mut::<8>();
+    for chunk in chunks {
+        let word = u64::from_ne_bytes(*chunk) ^ m64;
+        *chunk = word.to_ne_bytes();
+    }
+    for (i, b) in rem.iter_mut().enumerate() {
+        *b ^= mask[i & 3];
+    }
 }
 
 enum FirstByte {
@@ -322,5 +333,54 @@ mod tests {
         }
         let mut spam_cur = Cursor::new(spam);
         assert!(read_frame(&mut spam_cur, 16).is_err());
+    }
+
+    fn unmask_reference(payload: &mut [u8], mask: [u8; 4]) {
+        for (i, b) in payload.iter_mut().enumerate() {
+            *b ^= mask[i & 3];
+        }
+    }
+
+    #[test]
+    fn unmask_payload_matches_reference_across_lengths_and_masks() {
+        let lengths = [0usize, 1, 2, 3, 4, 7, 8, 9, 15, 16, 4097, 65_536];
+        let masks = [[0x12u8, 0x34, 0x56, 0x78], [0xFF, 0x00, 0xAA, 0x55]];
+        for mask in masks {
+            for len in lengths {
+                let original: Vec<u8> = (0..len)
+                    .map(|i| (i.wrapping_mul(37).wrapping_add(13)) as u8)
+                    .collect();
+                let mut fast = original.clone();
+                let mut expected = original.clone();
+                unmask_payload(&mut fast, mask);
+                unmask_reference(&mut expected, mask);
+                assert_eq!(fast, expected, "mismatch for len={len}, mask={mask:?}");
+
+                // Roundtrip idempotence: unmask(unmask(x)) == x.
+                unmask_payload(&mut fast, mask);
+                assert_eq!(
+                    fast, original,
+                    "roundtrip failed for len={len}, mask={mask:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unmask_payload_handles_unaligned_subslices() {
+        let mask = [0x12u8, 0x34, 0x56, 0x78];
+        for offset in [1usize, 3] {
+            let mut buf: Vec<u8> = (0usize..128)
+                .map(|i| (i.wrapping_mul(53).wrapping_add(7)) as u8)
+                .collect();
+            let orig = buf.clone();
+            let mut expected = buf.clone();
+            unmask_payload(&mut buf[offset..], mask);
+            unmask_reference(&mut expected[offset..], mask);
+            assert_eq!(buf, expected, "mismatch for offset={offset}");
+
+            unmask_payload(&mut buf[offset..], mask);
+            assert_eq!(buf, orig, "roundtrip failed for offset={offset}");
+        }
     }
 }
