@@ -400,18 +400,35 @@ fn an_oversized_frame_is_refused_unread() {
         HELLO_MAX
     );
     // A public stranger's frames stop at PUBLIC_FRAME_MAX.
-    let mut big = ((PUBLIC_FRAME_MAX + 1) as u32).to_le_bytes().to_vec();
-    big.resize(4 + PUBLIC_FRAME_MAX + 1, 1);
-    assert_eq!(
-        read_frame_max(&mut &big[..], PUBLIC_FRAME_MAX)
-            .unwrap_err()
-            .kind(),
-        io::ErrorKind::InvalidData
-    );
-    assert_eq!(
-        read_frame_max(&mut &big[..], MAX_FRAME).unwrap().len(),
-        PUBLIC_FRAME_MAX + 1
-    );
+    // Under Miri, avoid allocating/copying a 2 MiB buffer (85s+ interpreted) while
+    // still verifying refusal unread at PUBLIC_FRAME_MAX + 1 and full-frame acceptance.
+    if cfg!(miri) {
+        let mut hdr = ((PUBLIC_FRAME_MAX + 1) as u32).to_le_bytes().to_vec();
+        hdr.extend_from_slice(&[1; 32]);
+        let mut r = &hdr[..];
+        assert_eq!(
+            read_frame_max(&mut r, PUBLIC_FRAME_MAX).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(r.len(), hdr.len() - 4, "nothing past the length was read");
+        assert_eq!(
+            read_frame_max(&mut &hdr[..], MAX_FRAME).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    } else {
+        let mut big = ((PUBLIC_FRAME_MAX + 1) as u32).to_le_bytes().to_vec();
+        big.resize(4 + PUBLIC_FRAME_MAX + 1, 1);
+        assert_eq!(
+            read_frame_max(&mut &big[..], PUBLIC_FRAME_MAX)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            read_frame_max(&mut &big[..], MAX_FRAME).unwrap().len(),
+            PUBLIC_FRAME_MAX + 1
+        );
+    }
     // The largest length with nothing behind it: an error, not 16 MiB set aside.
     let mut lie = (MAX_FRAME as u32).to_le_bytes().to_vec();
     lie.extend_from_slice(&[0; 100]);

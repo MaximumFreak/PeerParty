@@ -269,6 +269,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "sanitizer-plan":
         event = args.event if args.event is not None else os.environ.get("EVENT_NAME", "push")
+        try:
+            labels = set(json.loads(os.environ.get("PR_LABELS") or "[]"))
+        except Exception:
+            labels = set()
         if args.files is not None:
             changed_files: list[str] | None = list(args.files)
         else:
@@ -282,6 +286,7 @@ def main(argv: list[str] | None = None) -> int:
             graph,
             event_name=event,
             changed_files=changed_files,
+            pr_labels=labels,
         )
         if args.dry_run:
             print(json.dumps(plan, indent=2))

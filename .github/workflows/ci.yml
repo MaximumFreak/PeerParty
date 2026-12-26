@@ -136,15 +136,15 @@ jobs:
             echo "run_typos=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Restore rustfmt toolchain
+      - name: Restore pinned Linux Rust toolchain (rustfmt + clippy)
         id: rustfmt_cache
         if: needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/${{ steps.scope.outputs.rust_channel }}*
-          key: rustfmt-v2-${{ runner.os }}-${{ steps.scope.outputs.rust_channel }}
+          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.scope.outputs.rust_channel }}
 
-      - name: Install rustfmt toolchain
+      - name: Install pinned Linux Rust toolchain (rustfmt + clippy)
         if: needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true'
         env:
           CHANNEL: ${{ steps.scope.outputs.rust_channel }}
@@ -153,9 +153,9 @@ jobs:
           # Keep minimal profile so parallel cargo-deny/cargo-machete/rustfmt invocations
           # never race trying to auto-install default-profile components (clippy/rust-docs).
           rustup set profile minimal
-          if ! RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --version >/dev/null 2>&1; then
+          if ! RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --version >/dev/null 2>&1 || ! RUSTUP_TOOLCHAIN="$CHANNEL" cargo clippy --version >/dev/null 2>&1; then
             for i in 1 2 3; do
-              if rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt --no-self-update; then
+              if rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt,clippy --no-self-update; then
                 break
               fi
               if [ "$i" -eq 3 ]; then
@@ -166,13 +166,13 @@ jobs:
             done
           fi
 
-      - name: Save rustfmt toolchain
+      - name: Save pinned Linux Rust toolchain (rustfmt + clippy)
         if: github.ref == 'refs/heads/main' && (needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true') && steps.rustfmt_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/${{ steps.scope.outputs.rust_channel }}*
-          key: rustfmt-v2-${{ runner.os }}-${{ steps.scope.outputs.rust_channel }}
+          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.scope.outputs.rust_channel }}
 
       - name: Restore cargo-deny
         id: deny_cache
@@ -875,14 +875,14 @@ jobs:
           echo "channel=$channel" >> "$GITHUB_OUTPUT"
           echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
 
-      - name: Restore pinned Rust toolchain (clippy)
+      - name: Restore pinned Linux Rust toolchain (rustfmt + clippy)
         id: toolchain_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/${{ steps.rust.outputs.channel }}*
-          key: rustup-linux-clippy-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
+          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
 
-      - name: Install pinned Rust toolchain (clippy)
+      - name: Install pinned Linux Rust toolchain (rustfmt + clippy)
         if: steps.toolchain_cache.outputs.cache-hit != 'true'
         shell: bash
         env:
@@ -890,7 +890,7 @@ jobs:
         run: |
           set -euo pipefail
           for i in 1 2 3; do
-            if rustup toolchain install "$CHANNEL" --profile minimal --component clippy --no-self-update; then
+            if rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt,clippy --no-self-update; then
               break
             fi
             if [ "$i" -eq 3 ]; then
@@ -900,13 +900,13 @@ jobs:
             sleep $((i * 5))
           done
 
-      - name: Save pinned Rust toolchain (clippy)
+      - name: Save pinned Linux Rust toolchain (rustfmt + clippy)
         if: github.ref == 'refs/heads/main' && steps.toolchain_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/${{ steps.rust.outputs.channel }}*
-          key: rustup-linux-clippy-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
+          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2

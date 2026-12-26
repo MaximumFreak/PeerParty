@@ -3,6 +3,8 @@ name: Sanitizers & Coverage
 on:
   pull_request:
     branches: [main]
+    # PR runs only execute ASan/TSan (coverage runs on main push, nightly schedule,
+    # or PRs with the `coverage` label), so only trigger on sanitizer-relevant paths.
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
@@ -13,20 +15,7 @@ on:
       - "crates/core/protocol/**"
       - "crates/core/vk_proto/**"
       - "crates/core/core/**"
-      - "crates/app/companion/**"
-      - "crates/app/display/**"
-      - "crates/app/gfx/**"
-      - "crates/app/input/**"
-      - "crates/app/layout/**"
-      - "crates/app/overlay/**"
-      - "crates/app/perf/**"
-      - "crates/app/rt/**"
-      - "crates/app/scan/**"
-      - "crates/app/shell_ui/**"
-      - "crates/app/steamos/**"
-      - "crates/app/sys/**"
-      - "crates/app/ui_kit/**"
-      - "crates/hooks/**"
+      - "crates/hooks/hook_rt/**"
       - "tools/workspace_graph.py"
       - "tools/workspace_graph/**"
       - ".github/actions/install-rustup-nightly/**"
@@ -97,6 +86,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           BEFORE_SHA: ${{ github.event.before }}
           AFTER_SHA: ${{ github.sha }}
+          PR_LABELS: ${{ toJson(github.event.pull_request.labels.*.name) }}
         run: |
           set -euo pipefail
           if [ "$EVENT_NAME" = "pull_request" ]; then
@@ -130,28 +120,28 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Restore pinned nightly toolchain (with rust-src)
+      - name: Restore pinned nightly toolchain (shared)
         id: toolchain_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-sanitizers-${{ runner.os }}-nightly-2026-12-01-rust-src
+          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
 
-      - name: Install pinned nightly toolchain with rust-src
+      - name: Install pinned nightly toolchain with shared components
         if: steps.toolchain_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-rustup-nightly
         with:
           toolchain: nightly-2026-12-01
-          component: rust-src
+          component: clippy,miri,rust-src
           check-component: rust-src
 
-      - name: Save pinned nightly toolchain (with rust-src)
+      - name: Save pinned nightly toolchain (shared)
         if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.toolchain_cache.outputs.cache-hit != 'true'
         continue-on-error: true
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-sanitizers-${{ runner.os }}-nightly-2026-12-01-rust-src
+          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -192,19 +182,19 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Restore pinned nightly toolchain (with rust-src)
+      - name: Restore pinned nightly toolchain (shared)
         id: toolchain_cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
-          key: rustup-sanitizers-${{ runner.os }}-nightly-2026-12-01-rust-src
+          key: rustup-nightly-v2-${{ runner.os }}-nightly-2026-12-01
 
-      - name: Install pinned nightly toolchain with rust-src
+      - name: Install pinned nightly toolchain with shared components
         if: steps.toolchain_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-rustup-nightly
         with:
           toolchain: nightly-2026-12-01
-          component: rust-src
+          component: clippy,miri,rust-src
           check-component: rust-src
 
       - name: Cache Cargo artifacts
