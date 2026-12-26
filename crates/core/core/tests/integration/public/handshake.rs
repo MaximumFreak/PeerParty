@@ -516,9 +516,7 @@ fn hostile_mesh_messages_in_a_live_public_session() {
             &key,
             &game,
             &mine,
-            a.me(),
-            &nonce,
-            &victim.id,
+            (a.me(), &nonce, &victim.id),
             0xC0FFEE + round,
             400,
         );

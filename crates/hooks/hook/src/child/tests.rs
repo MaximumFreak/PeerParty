@@ -62,16 +62,14 @@ fn console_programs_are_told_from_windowed_ones() {
 }
 
 fn follows(image: &str, root: &str, sdk_seen: bool) -> bool {
+    let dir = norm_dir(root);
     verdict(
         &norm_path(image),
         "",
         None,
         false,
-        &[],
-        norm_dir(root).as_deref(),
-        &[],
-        sdk_seen,
-        false,
+        (&[], dir.as_deref(), &[]),
+        (sdk_seen, false),
     )
     .is_ok()
 }
@@ -164,11 +162,8 @@ fn follows_the_games_own_programs_only() {
             "",
             None,
             false,
-            &[],
-            norm_dir(root).as_deref(),
-            &[],
-            true,
-            false,
+            (&[], norm_dir(root).as_deref(), &[]),
+            (true, false),
         ),
         Ok(Follow::CompanionServer)
     );
@@ -178,11 +173,8 @@ fn follows_the_games_own_programs_only() {
             "",
             None,
             false,
-            &[],
-            norm_dir(root).as_deref(),
-            &[],
-            true,
-            false,
+            (&[], norm_dir(root).as_deref(), &[]),
+            (true, false),
         ),
         Ok(Follow::CompanionServer)
     );
@@ -193,11 +185,8 @@ fn follows_the_games_own_programs_only() {
             r#""D:\Games\Some Game\Game.exe" -server -port 7777"#,
             Some(&me),
             false,
-            &[],
-            norm_dir(root).as_deref(),
-            &[],
-            true,
-            false,
+            (&[], norm_dir(root).as_deref(), &[]),
+            (true, false),
         ),
         Ok(Follow::CompanionServer)
     );
@@ -207,11 +196,8 @@ fn follows_the_games_own_programs_only() {
             r#""D:\Games\Some Game\Game.exe" --help"#,
             Some(&me),
             false,
-            &[],
-            norm_dir(root).as_deref(),
-            &[],
-            true,
-            false,
+            (&[], norm_dir(root).as_deref(), &[]),
+            (true, false),
         )
         .is_err()
     );
@@ -222,11 +208,8 @@ fn follows_the_games_own_programs_only() {
             "",
             None,
             false,
-            &[],
-            None,
-            &[],
-            false,
-            false,
+            (&[], None, &[]),
+            (false, false),
         )
         .is_err()
     );
@@ -246,11 +229,8 @@ fn follows_bridge_launcher_even_after_sdk_and_outside_root() {
                 "",
                 None,
                 false,
-                &[],
-                root.as_deref(),
-                &[],
-                true,
-                false,
+                (&[], root.as_deref(), &[]),
+                (true, false),
             ),
             Ok(Follow::HandOver),
             "{bridge}"
@@ -261,11 +241,8 @@ fn follows_bridge_launcher_even_after_sdk_and_outside_root() {
                 "",
                 None,
                 false,
-                &[],
-                None,
-                &[],
-                true,
-                false,
+                (&[], None, &[]),
+                (true, false),
             ),
             Ok(Follow::HandOver),
             "{bridge} without root"
@@ -284,11 +261,8 @@ fn follows_bridge_launcher_even_after_sdk_and_outside_root() {
                 "",
                 None,
                 false,
-                &[],
-                root.as_deref(),
-                &[],
-                true,
-                false,
+                (&[], root.as_deref(), &[]),
+                (true, false),
             )
             .is_err(),
             "{blocked}"
@@ -308,11 +282,8 @@ fn follows_self_extracting_children_in_temp_before_sdk() {
             "",
             None,
             false,
-            &[],
-            root.as_deref(),
-            &temps,
-            false,
-            false,
+            (&[], root.as_deref(), &temps),
+            (false, false),
         ),
         Ok(Follow::HandOver)
     );
@@ -322,11 +293,8 @@ fn follows_self_extracting_children_in_temp_before_sdk() {
             "",
             None,
             false,
-            &[],
-            root.as_deref(),
-            &temps,
-            false,
-            false,
+            (&[], root.as_deref(), &temps),
+            (false, false),
         ),
         Ok(Follow::HandOver)
     );
@@ -337,11 +305,8 @@ fn follows_self_extracting_children_in_temp_before_sdk() {
             "",
             None,
             false,
-            &[],
-            root.as_deref(),
-            &temps,
-            true,
-            false,
+            (&[], root.as_deref(), &temps),
+            (true, false),
         )
         .is_err()
     );
@@ -358,11 +323,8 @@ fn follows_self_extracting_children_in_temp_before_sdk() {
                 "",
                 None,
                 false,
-                &[],
-                root.as_deref(),
-                &temps,
-                false,
-                false,
+                (&[], root.as_deref(), &temps),
+                (false, false),
             )
             .is_err(),
             "{blocked}"
@@ -375,11 +337,8 @@ fn follows_self_extracting_children_in_temp_before_sdk() {
             "",
             None,
             false,
-            &[],
-            root.as_deref(),
-            &temps,
-            false,
-            false,
+            (&[], root.as_deref(), &temps),
+            (false, false),
         )
         .is_err()
     );
@@ -391,11 +350,8 @@ fn follows_self_extracting_children_in_temp_before_sdk() {
             "",
             None,
             false,
-            &packages,
-            None,
-            &temps,
-            false,
-            false,
+            (&packages, None, &temps),
+            (false, false),
         ),
         Ok(Follow::HandOver)
     );
@@ -405,11 +361,8 @@ fn follows_self_extracting_children_in_temp_before_sdk() {
             "",
             None,
             false,
-            &[],
-            None,
-            &temps,
-            false,
-            false,
+            (&[], None, &temps),
+            (false, false),
         )
         .is_err()
     );
@@ -477,11 +430,8 @@ fn never_follows_anti_cheat_installers_or_crash_reporters() {
             "",
             None,
             true,
-            &[],
-            None,
-            &[],
-            false,
-            false,
+            (&[], None, &[]),
+            (false, false),
         )
         .is_err()
     );
@@ -491,11 +441,8 @@ fn never_follows_anti_cheat_installers_or_crash_reporters() {
             "",
             None,
             true,
-            &[],
-            None,
-            &[],
-            false,
-            false,
+            (&[], None, &[]),
+            (false, false),
         )
         .is_ok()
     );
@@ -510,11 +457,8 @@ fn packaged_games_follow_their_package() {
             "",
             None,
             false,
-            &packages,
-            None,
-            &[],
-            false,
-            false,
+            (&packages, None, &[]),
+            (false, false),
         ),
         Ok(Follow::HandOver)
     );
@@ -524,11 +468,8 @@ fn packaged_games_follow_their_package() {
             "",
             None,
             false,
-            &packages,
-            None,
-            &[],
-            true,
-            false,
+            (&packages, None, &[]),
+            (true, false),
         ),
         Ok(Follow::CompanionServer)
     );
@@ -538,11 +479,8 @@ fn packaged_games_follow_their_package() {
             "",
             None,
             false,
-            &packages,
-            None,
-            &[],
-            false,
-            false,
+            (&packages, None, &[]),
+            (false, false),
         )
         .is_err()
     );
@@ -633,11 +571,8 @@ fn companion_env_strips_ui_and_injects_server_vars() {
             "",
             None,
             false,
-            &[],
-            root.as_deref(),
-            &[],
-            false,
-            false,
+            (&[], root.as_deref(), &[]),
+            (false, false),
         ),
         Ok(Follow::HandOver)
     );
@@ -647,11 +582,8 @@ fn companion_env_strips_ui_and_injects_server_vars() {
             "",
             None,
             true,
-            &[],
-            None,
-            &[],
-            true,
-            false,
+            (&[], None, &[]),
+            (true, false),
         ),
         Ok(Follow::CompanionServer)
     );
@@ -661,11 +593,8 @@ fn companion_env_strips_ui_and_injects_server_vars() {
             "",
             None,
             true,
-            &[],
-            None,
-            &[],
-            true,
-            false,
+            (&[], None, &[]),
+            (true, false),
         ),
         Ok(Follow::HandOver)
     );
@@ -675,11 +604,8 @@ fn companion_env_strips_ui_and_injects_server_vars() {
             "",
             None,
             false,
-            &[],
-            root.as_deref(),
-            &[],
-            true,
-            false,
+            (&[], root.as_deref(), &[]),
+            (true, false),
         )
         .is_err()
     );
@@ -794,15 +720,15 @@ fn follows_java_runtime_outside_root_before_sdk_loads() {
     let java = r"c:\users\me\appdata\roaming\runtime\bin\java.exe";
 
     assert_eq!(
-        verdict(javaw, "", None, false, &[], root, &[], false, false),
+        verdict(javaw, "", None, false, (&[], root, &[]), (false, false)),
         Ok(Follow::HandOver)
     );
     assert_eq!(
-        verdict(java, "", None, false, &[], None, &[], false, false),
+        verdict(java, "", None, false, (&[], None, &[]), (false, false)),
         Ok(Follow::HandOver)
     );
     // Once a game SDK has loaded, external Java runtimes are no longer followed.
-    assert!(verdict(javaw, "", None, false, &[], root, &[], true, false).is_err());
+    assert!(verdict(javaw, "", None, false, (&[], root, &[]), (true, false)).is_err());
     // Unrelated programs outside the game's folder are still not followed.
     assert!(
         verdict(
@@ -810,11 +736,8 @@ fn follows_java_runtime_outside_root_before_sdk_loads() {
             "",
             None,
             false,
-            &[],
-            root,
-            &[],
-            false,
-            false,
+            (&[], root, &[]),
+            (false, false),
         )
         .is_err()
     );
@@ -833,11 +756,8 @@ fn follows_colocated_sdk_helpers_after_sdk_loads() {
             "",
             None,
             false,
-            &[],
-            root.as_deref(),
-            &[],
-            true,
-            true,
+            (&[], root.as_deref(), &[]),
+            (true, true),
         ),
         Ok(Follow::SdkHelper)
     );
@@ -848,11 +768,8 @@ fn follows_colocated_sdk_helpers_after_sdk_loads() {
             "",
             None,
             false,
-            &[],
-            root.as_deref(),
-            &[],
-            true,
-            false,
+            (&[], root.as_deref(), &[]),
+            (true, false),
         )
         .is_err()
     );
@@ -863,11 +780,8 @@ fn follows_colocated_sdk_helpers_after_sdk_loads() {
             "",
             None,
             false,
-            &[],
-            root.as_deref(),
-            &[],
-            false,
-            true,
+            (&[], root.as_deref(), &[]),
+            (false, true),
         ),
         Ok(Follow::HandOver)
     );
@@ -879,11 +793,8 @@ fn follows_colocated_sdk_helpers_after_sdk_loads() {
             "",
             None,
             false,
-            &packages,
-            None,
-            &[],
-            true,
-            true,
+            (&packages, None, &[]),
+            (true, true),
         ),
         Ok(Follow::SdkHelper)
     );
@@ -900,11 +811,8 @@ fn follows_colocated_sdk_helpers_after_sdk_loads() {
                 "",
                 None,
                 false,
-                &[],
-                root.as_deref(),
-                &[],
-                true,
-                true,
+                (&[], root.as_deref(), &[]),
+                (true, true),
             )
             .is_err(),
             "{blocked}"
@@ -917,11 +825,8 @@ fn follows_colocated_sdk_helpers_after_sdk_loads() {
             "",
             None,
             false,
-            &[],
-            root.as_deref(),
-            &[],
-            true,
-            true,
+            (&[], root.as_deref(), &[]),
+            (true, true),
         )
         .is_err()
     );
@@ -932,11 +837,8 @@ fn follows_colocated_sdk_helpers_after_sdk_loads() {
             "",
             None,
             false,
-            &[],
-            root.as_deref(),
-            &[],
-            true,
-            true,
+            (&[], root.as_deref(), &[]),
+            (true, true),
         ),
         Ok(Follow::CompanionServer)
     );
@@ -978,7 +880,8 @@ fn external_launcher_hands_over_to_in_tree_game_even_after_sdk() {
     let server = norm_path(r"D:\Games\Some Game\GameServer.exe");
     let pkgs = vec![norm_dir(r"C:\XboxGames\Some Game\Content").unwrap()];
     let pkg_game = norm_path(r"C:\XboxGames\Some Game\Content\game.exe");
-    let v = |p, me, pk: &[String], rt, col| verdict(p, "", Some(me), false, pk, rt, &[], true, col);
+    let v =
+        |p, me, pk: &[String], rt, col| verdict(p, "", Some(me), false, (pk, rt, &[]), (true, col));
     assert_eq!(v(&game, &ext, &[], r, true), Ok(Follow::HandOver));
     assert_eq!(v(&game, &ext, &[], r, false), Ok(Follow::HandOver));
     assert_eq!(v(&pkg_game, &ext, &pkgs, None, true), Ok(Follow::HandOver));
@@ -987,7 +890,7 @@ fn external_launcher_hands_over_to_in_tree_game_even_after_sdk() {
     let temps = vec![norm_dir(r"C:\TempRoot").unwrap()];
     let jre = norm_path(r"C:\Program Files\Java\jre\bin\javaw.exe");
     let sfx = norm_path(r"C:\TempRoot\sfx123\game.exe");
-    let vt = |p, me, col| verdict(p, "", Some(me), false, &[], r, &temps, true, col);
+    let vt = |p, me, col| verdict(p, "", Some(me), false, (&[], r, &temps), (true, col));
     assert_eq!(vt(&helper, &jre, true), Ok(Follow::SdkHelper));
     assert!(vt(&game, &jre, false).is_err());
     assert_eq!(vt(&helper, &sfx, true), Ok(Follow::SdkHelper));

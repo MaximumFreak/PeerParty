@@ -332,18 +332,12 @@ fn gl_skip_swap_enabled() -> bool {
 /// compositor to be live, pacing to be safe (either PeerParty's pacer is active or the
 /// game itself has VSync disabled), matching dimensions since the last real swap, and
 /// fewer than `KEEPALIVE_SWAP_INTERVAL - 1` consecutive skipped swaps.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "pure decision predicate takes explicit snapshot fields for unit testing"
-)]
+type SwapSizes = (Option<(u32, u32)>, Option<(u32, u32)>);
+
 pub(crate) fn should_skip_real_swap(
-    skip_enabled: bool,
-    captured_gpu: bool,
-    compositor_live: bool,
-    pacing_wanted: bool,
-    game_swap_interval: Option<i32>,
-    size: Option<(u32, u32)>,
-    last_real_swap_size: Option<(u32, u32)>,
+    (skip_enabled, captured_gpu, compositor_live): (bool, bool, bool),
+    (pacing_wanted, game_swap_interval): (bool, Option<i32>),
+    (size, last_real_swap_size): SwapSizes,
     skipped_since_real: u32,
 ) -> bool {
     if !skip_enabled || !captured_gpu || !compositor_live {
@@ -920,13 +914,9 @@ fn swap_turn(
             None
         };
         let skip = should_skip_real_swap(
-            skip_enabled,
-            captured_gpu,
-            live,
-            pacing_wanted,
-            game_interval,
-            dims,
-            c.last_real_swap_size,
+            (skip_enabled, captured_gpu, live),
+            (pacing_wanted, game_interval),
+            (dims, c.last_real_swap_size),
             c.skipped_since_real,
         );
         if skip {

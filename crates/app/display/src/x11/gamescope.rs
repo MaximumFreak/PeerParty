@@ -721,17 +721,11 @@ fn is_steam_process(pid: u32) -> bool {
 /// `w->appID = 0`. When `force_rewrite` is true (`MAP_NOTIFY`, `pane_live`, `shell_open`),
 /// rewrites `STEAM_GAME = 0` even if it already reads `Some(0)` so `PropertyNotify` is
 /// guaranteed to arrive after `steamcompmgr` has processed `map_win`.
-#[expect(clippy::too_many_arguments, reason = "window demotion predicate")]
 pub(super) fn should_demote_gamescope_window(
-    is_peer: bool,
-    is_steam_system: bool,
-    is_steam_pid: bool,
+    (is_peer, is_steam_system, is_steam_pid): (bool, bool, bool),
     steam_game: Option<u32>,
-    has_wine_hwnd_style: bool,
-    is_session_child: bool,
-    viewable: bool,
-    width: i32,
-    height: i32,
+    (has_wine_hwnd_style, is_session_child): (bool, bool),
+    (viewable, width, height): (bool, i32, i32),
     force_rewrite: bool,
 ) -> bool {
     if is_peer || is_steam_system || is_steam_pid || !viewable || width <= 1 || height <= 1 {
@@ -789,15 +783,10 @@ pub(super) unsafe fn demote_gamescope_child_window(
         (0, 0)
     };
     if !should_demote_gamescope_window(
-        false,
-        is_steam_system,
-        is_steam_pid,
+        (false, is_steam_system, is_steam_pid),
         steam_game,
-        has_wine,
-        is_session_child,
-        viewable,
-        w,
-        h,
+        (has_wine, is_session_child),
+        (viewable, w, h),
         force_rewrite,
     ) {
         return false;

@@ -112,10 +112,8 @@ impl Default for InputHub {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "public hot-path publish API keeping per-frame inputs explicit"
-)]
+type FocusTarget<'a> = (Option<usize>, Option<(i32, i32)>, PaneProjection, &'a [u64]);
+
 impl InputHub {
     /// Fires a subtle UI haptic pulse on the active controller when supported.
     pub fn rumble(&mut self, haptic: pad::Haptic) {
@@ -376,11 +374,8 @@ impl InputHub {
         &mut self,
         instances: &mut [I],
         profiles: &[InstanceInputs],
-        focus: Option<usize>,
         multi_mouse: bool,
-        focus_cursor: Option<(i32, i32)>,
-        focus_pane: PaneProjection,
-        pane_hwnds: &[u64],
+        (focus, focus_cursor, focus_pane, pane_hwnds): FocusTarget<'_>,
     ) {
         self.kbm_focus = focus;
         self.scratch_pinned_kbs.clear();
@@ -607,13 +602,9 @@ impl InputHub {
         instances: &mut [I],
         profiles: &[InstanceInputs],
         seat_map: &[Vec<usize>],
-        open: &[bool],
-        pads_held: &[bool],
-        focus: Option<usize>,
+        (open, pads_held): (&[bool], &[bool]),
         multi_mouse: bool,
-        focus_cursor: Option<(i32, i32)>,
-        focus_pane: PaneProjection,
-        pane_hwnds: &[u64],
+        (focus, focus_cursor, focus_pane, pane_hwnds): FocusTarget<'_>,
     ) {
         if !instances.iter().any(|i| i.has_input_block()) {
             return;
@@ -824,12 +815,8 @@ impl InputHub {
         let held = vec![false; instances.len()];
         self.publish_session(
             instances,
-            &open,
-            &held,
-            None,
-            None,
-            PaneProjection::default(),
-            &[],
+            (&open, &held),
+            (None, None, PaneProjection::default(), &[]),
         );
     }
 
@@ -841,12 +828,8 @@ impl InputHub {
     pub fn publish_session<I: InputInstance>(
         &mut self,
         instances: &mut [I],
-        open: &[bool],
-        pads_held: &[bool],
-        focus: Option<usize>,
-        focus_cursor: Option<(i32, i32)>,
-        focus_pane: PaneProjection,
-        pane_hwnds: &[u64],
+        (open, pads_held): (&[bool], &[bool]),
+        (focus, focus_cursor, focus_pane, pane_hwnds): FocusTarget<'_>,
     ) {
         if !instances.iter().any(|i| i.has_input_block()) {
             return;

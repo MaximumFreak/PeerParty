@@ -203,17 +203,10 @@ impl Stream {
 }
 
 /// Keeps both streams going while ticking, until `done`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "integration test helper keeping paired LAN endpoints explicit"
-)]
 fn stream_until(
-    a: &Lan,
-    ea: &mut Vec<Event>,
-    b: &Lan,
-    eb: &mut Vec<Event>,
-    ab: &mut Stream,
-    ba: &mut Stream,
+    (a, ea): (&Lan, &mut Vec<Event>),
+    (b, eb): (&Lan, &mut Vec<Event>),
+    (ab, ba): (&mut Stream, &mut Stream),
     secs: u64,
     what: &str,
     done: impl Fn(&Lan, &Lan) -> bool,
@@ -378,12 +371,9 @@ fn a_room_peer_moves_to_the_lan_without_leaving() {
     open_channel(&a, &mut ea, &b, &mut eb);
     let (mut ab, mut ba) = (Stream::new(), Stream::new());
     stream_until(
-        &a,
-        &mut ea,
-        &b,
-        &mut eb,
-        &mut ab,
-        &mut ba,
+        (&a, &mut ea),
+        (&b, &mut eb),
+        (&mut ab, &mut ba),
         5,
         "some data",
         |_, _| ab_sent_some(),
@@ -391,12 +381,9 @@ fn a_room_peer_moves_to_the_lan_without_leaving() {
     a.set_lan_discovery(true);
     b.set_lan_discovery(true);
     stream_until(
-        &a,
-        &mut ea,
-        &b,
-        &mut eb,
-        &mut ab,
-        &mut ba,
+        (&a, &mut ea),
+        (&b, &mut eb),
+        (&mut ab, &mut ba),
         40,
         "the move to the LAN",
         trust(Trust::Lan),
@@ -404,12 +391,9 @@ fn a_room_peer_moves_to_the_lan_without_leaving() {
     // Keep going a while on the new path, then everything must be there, once, in order.
     let until = Instant::now() + Duration::from_secs(2);
     stream_until(
-        &a,
-        &mut ea,
-        &b,
-        &mut eb,
-        &mut ab,
-        &mut ba,
+        (&a, &mut ea),
+        (&b, &mut eb),
+        (&mut ab, &mut ba),
         10,
         "more data",
         |_, _| Instant::now() >= until,
@@ -631,36 +615,27 @@ fn a_public_player_moves_to_a_room_without_leaving() {
     let (mut ab, mut ba) = (Stream::new(), Stream::new());
     let until = Instant::now() + Duration::from_millis(500);
     stream_until(
-        &a,
-        &mut ea,
-        &b,
-        &mut eb,
-        &mut ab,
-        &mut ba,
+        (&a, &mut ea),
+        (&b, &mut eb),
+        (&mut ab, &mut ba),
         5,
         "some data",
         |_, _| Instant::now() >= until,
     );
     gate.open.store(true, Ordering::Relaxed);
     stream_until(
-        &a,
-        &mut ea,
-        &b,
-        &mut eb,
-        &mut ab,
-        &mut ba,
+        (&a, &mut ea),
+        (&b, &mut eb),
+        (&mut ab, &mut ba),
         40,
         "the move to the room",
         trust(Trust::Room),
     );
     let until = Instant::now() + Duration::from_secs(2);
     stream_until(
-        &a,
-        &mut ea,
-        &b,
-        &mut eb,
-        &mut ab,
-        &mut ba,
+        (&a, &mut ea),
+        (&b, &mut eb),
+        (&mut ab, &mut ba),
         10,
         "more data",
         |_, _| Instant::now() >= until,
@@ -712,12 +687,9 @@ fn a_public_player_on_the_lan_moves_there_and_is_trusted() {
     let (mut ab, mut ba) = (Stream::new(), Stream::new());
     let until = Instant::now() + Duration::from_millis(500);
     stream_until(
-        &a,
-        &mut ea,
-        &b,
-        &mut eb,
-        &mut ab,
-        &mut ba,
+        (&a, &mut ea),
+        (&b, &mut eb),
+        (&mut ab, &mut ba),
         5,
         "some data",
         |_, _| Instant::now() >= until,
@@ -725,12 +697,9 @@ fn a_public_player_on_the_lan_moves_there_and_is_trusted() {
     a.set_lan_discovery(true);
     b.set_lan_discovery(true);
     stream_until(
-        &a,
-        &mut ea,
-        &b,
-        &mut eb,
-        &mut ab,
-        &mut ba,
+        (&a, &mut ea),
+        (&b, &mut eb),
+        (&mut ab, &mut ba),
         40,
         "the move to the LAN",
         trust(Trust::Lan),

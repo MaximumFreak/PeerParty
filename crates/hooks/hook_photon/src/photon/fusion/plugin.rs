@@ -119,7 +119,12 @@ impl Plugin {
                 requests,
                 ..
             } => self.handle_join(
-                sender, game_mode, peer_mode, requests, shared_v, v, unique, out, log,
+                sender,
+                (game_mode, peer_mode, requests),
+                (shared_v, v),
+                unique,
+                out,
+                log,
             ),
             Body::NetworkConfig { config, .. } => {
                 self.handle_network_config(sender, m.version, config, log);
@@ -138,7 +143,12 @@ impl Plugin {
                 crc,
                 data,
             } => self.handle_snapshot(
-                sender, shared_v, tick, network_id, kind, size, crc, data, out, log,
+                sender,
+                shared_v,
+                (tick, network_id, kind, size, crc),
+                data,
+                out,
+                log,
             ),
             Body::ChangeMasterClient { candidate } if self.topology.is_shared() => {
                 log.push(format!("photon: Fusion Shared actor {sender} asks for actor {candidate} as the master client"));
@@ -155,18 +165,11 @@ impl Plugin {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "extracted Join handler keeping message() dispatch concise"
-    )]
     fn handle_join(
         &mut self,
         sender: i32,
-        game_mode: u8,
-        peer_mode: u8,
-        requests: u32,
-        shared_v: Version,
-        v: Version,
+        (game_mode, peer_mode, requests): (u8, u8, u32),
+        (shared_v, v): (Version, Version),
         unique: &impl Fn() -> [u8; 8],
         out: &mut Out,
         log: &mut Vec<String>,
@@ -178,7 +181,12 @@ impl Plugin {
             )
         {
             self.handle_shared_join(
-                sender, game_mode, peer_mode, requests, shared_v, unique, out, log,
+                sender,
+                (game_mode, peer_mode, requests),
+                shared_v,
+                unique,
+                out,
+                log,
             );
             return;
         }
@@ -331,16 +339,10 @@ impl Plugin {
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "extracted Shared-mode Join helper"
-    )]
     fn handle_shared_join(
         &mut self,
         sender: i32,
-        game_mode: u8,
-        peer_mode: u8,
-        requests: u32,
+        (game_mode, peer_mode, requests): (u8, u8, u32),
         shared_v: Version,
         unique: &impl Fn() -> [u8; 8],
         out: &mut Out,
@@ -483,16 +485,11 @@ impl Plugin {
         }
     }
 
-    #[expect(clippy::too_many_arguments, reason = "extracted Snapshot handler")]
     fn handle_snapshot(
         &mut self,
         sender: i32,
         shared_v: Version,
-        tick: i32,
-        network_id: u32,
-        kind: u8,
-        size: i32,
-        crc: u64,
+        (tick, network_id, kind, size, crc): (i32, u32, u8, i32, u64),
         data: Option<Vec<u8>>,
         out: &mut Out,
         log: &mut Vec<String>,

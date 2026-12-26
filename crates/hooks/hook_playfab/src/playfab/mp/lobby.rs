@@ -283,9 +283,7 @@ pub(crate) fn rest_create(c: RestCreate) -> Result<String, &'static str> {
     let lobby = new_lobby(
         &id,
         lan,
-        c.max,
-        migration_of(&c.migration),
-        access_of(&c.access),
+        (c.max, migration_of(&c.migration), access_of(&c.access)),
         &c.search,
         &c.props,
         mine,
@@ -386,9 +384,7 @@ pub(crate) fn rest_join_arranged(arrangement: &str, c: RestCreate) -> Result<Str
         let lobby = new_lobby(
             &id,
             lan,
-            c.max,
-            migration_of(&c.migration),
-            access_of(&c.access),
+            (c.max, migration_of(&c.migration), access_of(&c.access)),
             &[],
             &[],
             mine.clone(),

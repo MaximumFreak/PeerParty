@@ -181,7 +181,8 @@ pub fn icon_rgba(n: usize) -> Vec<u8> {
                 };
                 for sx in 0..S {
                     let fx = (x_base + (sx as f32 + 0.5) * INV_S) * unit;
-                    if let Some(c) = sample(fx, &row, &d, &segs, node_sq, gap_sq, link_sq, inv_node)
+                    if let Some(c) =
+                        sample(fx, &row, &d, &segs, (node_sq, gap_sq, link_sq, inv_node))
                     {
                         r += c[0];
                         g += c[1];
@@ -205,19 +206,12 @@ pub fn icon_rgba(n: usize) -> Vec<u8> {
 }
 
 /// The colour at a point of the 64-unit design, `None` outside the tile.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "hot subpixel sampler takes precomputed frame geometry"
-)]
 fn sample(
     x: f32,
     row: &RowTerms,
     d: &Detail,
     segs: &[Seg; 3],
-    node_sq: f32,
-    gap_sq: f32,
-    link_sq: f32,
-    inv_node: f32,
+    (node_sq, gap_sq, link_sq, inv_node): (f32, f32, f32, f32),
 ) -> Option<Rgb> {
     let cx = x.clamp(TILE_R, TILE_MAX);
     let tile_dx = x - cx;

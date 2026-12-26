@@ -321,24 +321,13 @@ impl D3d11Egui {
 
     /// Draws one tessellated `EguiLayer` into the currently bound D3D11 render target.
     #[cfg(test)]
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "low-level D3D11 egui draw helper takes explicit pipeline state COM pointers"
-    )]
     pub fn draw(
         &mut self,
-        dev: usize,
-        ctx: usize,
-        ns: usize,
+        (dev, ctx, ns): (usize, usize, usize),
         cache: &EguiTextureCache,
         layer: &EguiLayer,
-        target_size: (u32, u32),
-        hdr: bool,
-        sdr_white: f32,
-        blend: usize,
-        raster_scissor: usize,
-        depth: usize,
-        sampler: usize,
+        (target_size, hdr, sdr_white): ((u32, u32), bool, f32),
+        (blend, raster_scissor, depth, sampler): (usize, usize, usize, usize),
     ) {
         self.draw_rev(
             dev,
@@ -679,18 +668,16 @@ mod tests {
         ctx.clear_render_target_view(&rtv, &clear);
         ctx.om_set_render_target(&rtv);
         egui_gpu.draw(
-            dev.as_raw(),
-            ctx.as_raw(),
-            0,
+            (dev.as_raw(), ctx.as_raw(), 0),
             &cache,
             &layer,
-            (128, 128),
-            false,
-            1.0,
-            blend.as_raw(),
-            raster.as_raw(),
-            depth.as_raw(),
-            sampler.as_raw(),
+            ((128, 128), false, 1.0),
+            (
+                blend.as_raw(),
+                raster.as_raw(),
+                depth.as_raw(),
+                sampler.as_raw(),
+            ),
         );
         ctx.copy_resource(&stg, &rt);
         let mapped = ctx.map(&stg, 0, 1, 0).expect("map sdr");
@@ -716,18 +703,16 @@ mod tests {
         ctx.clear_render_target_view(&hrtv, &clear);
         ctx.om_set_render_target(&hrtv);
         egui_gpu.draw(
-            dev.as_raw(),
-            ctx.as_raw(),
-            0,
+            (dev.as_raw(), ctx.as_raw(), 0),
             &cache,
             &layer,
-            (128, 128),
-            true,
-            2.5,
-            blend.as_raw(),
-            raster.as_raw(),
-            depth.as_raw(),
-            sampler.as_raw(),
+            ((128, 128), true, 2.5),
+            (
+                blend.as_raw(),
+                raster.as_raw(),
+                depth.as_raw(),
+                sampler.as_raw(),
+            ),
         );
         ctx.copy_resource(&hstg, &hrt);
         let mapped = ctx.map(&hstg, 0, 1, 0).expect("map hdr");

@@ -473,17 +473,12 @@ fn handle_room_speaking(
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Odin v1 event dispatcher forwards room handle, audio format, and out-queues"
-)]
 fn handle_room_event(
     s: &mut V1State,
     handle: OdinRoomHandle,
     voice_room: &str,
     ev: RoomEvent,
-    output_rate: u32,
-    output_channels: u8,
+    (output_rate, output_channels): (u32, u8),
     pending: &mut Vec<(OdinRoomHandle, CallbackSlot, OwnedEvent)>,
     hellos: &mut Vec<(String, PeerId, Vec<u8>)>,
 ) {
@@ -593,8 +588,7 @@ fn pump_once(lan: &Lan) {
                     handle,
                     &voice_room,
                     ev,
-                    output_rate,
-                    output_channels,
+                    (output_rate, output_channels),
                     &mut pending,
                     &mut hellos,
                 );

@@ -203,17 +203,11 @@ fn framed(m: &Msg) -> Vec<u8> {
 /// owner snapshots, closes and kicks, oversized attributes and presence, channel
 /// traffic for sockets nobody opened, a second hello), most mutated while still
 /// decoding, and last a frame that doesn't decode.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "test fixture helper exposing all fuzzing parameters directly"
-)]
 pub fn hostile_mesh_stream(
     key: &public::IdentityKey,
     game: &str,
     nonce: &[u8; 16],
-    owner: PeerId,
-    owner_nonce: &[u8; 16],
-    victim: &str,
+    (owner, owner_nonce, victim): (PeerId, &[u8; 16], &str),
     seed: u64,
     n: usize,
 ) -> Vec<u8> {

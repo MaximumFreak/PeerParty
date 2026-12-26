@@ -210,12 +210,8 @@ fn publish_session_preserves_per_pane_compositor_hwnds() {
     };
     hub.publish_session(
         &mut instances,
-        &[false; 3],
-        &[false; 3],
-        Some(0),
-        None,
-        focus_pane,
-        &pane_hwnds,
+        (&[false; 3], &[false; 3]),
+        (Some(0), None, focus_pane, &pane_hwnds),
     );
     let read_pane = |inst: &InstanceConn| {
         inst.input
@@ -249,12 +245,8 @@ fn publish_session_preserves_per_pane_compositor_hwnds() {
     };
     hub.publish_session(
         &mut instances,
-        &[false; 3],
-        &[false; 3],
-        None,
-        None,
-        shell_pane,
-        &pane_hwnds,
+        (&[false; 3], &[false; 3]),
+        (None, None, shell_pane, &pane_hwnds),
     );
     assert_eq!(read_pane(&instances[0]).compositor_hwnd, 0x1111_0001);
     assert_eq!(read_pane(&instances[1]).compositor_hwnd, 0x2222_0002);
@@ -267,12 +259,8 @@ fn publish_session_preserves_per_pane_compositor_hwnds() {
     };
     hub.publish_session(
         &mut instances,
-        &[false; 3],
-        &[false; 3],
-        None,
-        None,
-        fallback_pane,
-        &[0, 0x2222_0002, 0],
+        (&[false; 3], &[false; 3]),
+        (None, None, fallback_pane, &[0, 0x2222_0002, 0]),
     );
     assert_eq!(read_pane(&instances[0]).compositor_hwnd, 0xaaaa_0000);
     assert_eq!(read_pane(&instances[1]).compositor_hwnd, 0x2222_0002);
@@ -284,12 +272,8 @@ fn publish_session_preserves_per_pane_compositor_hwnds() {
     };
     hub.publish_session(
         &mut instances,
-        &[false; 3],
-        &[false; 3],
-        None,
-        None,
-        empty_fallback,
-        &[],
+        (&[false; 3], &[false; 3]),
+        (None, None, empty_fallback, &[]),
     );
     assert_eq!(read_pane(&instances[0]).compositor_hwnd, 0xbbbb_0000);
     assert_eq!(read_pane(&instances[1]).compositor_hwnd, 0xbbbb_0000);
@@ -352,13 +336,9 @@ fn publish_profiles_and_kbm_preserve_per_pane_compositor_hwnds() {
         &mut instances,
         &profiles,
         &seat_map,
-        &[false; 3],
-        &[false; 3],
-        Some(0),
+        (&[false; 3], &[false; 3]),
         false,
-        None,
-        focus_pane_0,
-        &pane_hwnds,
+        (Some(0), None, focus_pane_0, &pane_hwnds),
     );
     assert_eq!(read_snap(&instances[0]).pane, focus_pane_0);
     assert_eq!(
@@ -379,11 +359,8 @@ fn publish_profiles_and_kbm_preserve_per_pane_compositor_hwnds() {
     hub.publish_kbm_profiles(
         &mut instances,
         &profiles,
-        Some(0),
         false,
-        None,
-        focus_pane_0,
-        &pane_hwnds,
+        (Some(0), None, focus_pane_0, &pane_hwnds),
     );
     assert_eq!(read_snap(&instances[0]).pane, focus_pane_0);
     assert_eq!(
@@ -416,13 +393,9 @@ fn publish_profiles_and_kbm_preserve_per_pane_compositor_hwnds() {
         &mut instances,
         &profiles,
         &seat_map,
-        &[false; 3],
-        &[false; 3],
-        Some(1),
+        (&[false; 3], &[false; 3]),
         false,
-        None,
-        focus_pane_1,
-        &pane_hwnds,
+        (Some(1), None, focus_pane_1, &pane_hwnds),
     );
     assert_eq!(
         read_snap(&instances[0]).pane,
@@ -443,11 +416,8 @@ fn publish_profiles_and_kbm_preserve_per_pane_compositor_hwnds() {
     hub.publish_kbm_profiles(
         &mut instances,
         &profiles,
-        Some(1),
         false,
-        None,
-        focus_pane_1,
-        &pane_hwnds,
+        (Some(1), None, focus_pane_1, &pane_hwnds),
     );
     assert_eq!(
         read_snap(&instances[0]).pane,
@@ -475,13 +445,9 @@ fn publish_profiles_and_kbm_preserve_per_pane_compositor_hwnds() {
         &mut instances,
         &profiles,
         &seat_map,
-        &[true, false, false],
-        &[false; 3],
-        None,
+        (&[true, false, false], &[false; 3]),
         false,
-        None,
-        shell_pane,
-        &pane_hwnds,
+        (None, None, shell_pane, &pane_hwnds),
     );
     assert_eq!(read_snap(&instances[0]).mode, InputMode::BlockAll);
     assert_eq!(
@@ -510,11 +476,8 @@ fn publish_profiles_and_kbm_preserve_per_pane_compositor_hwnds() {
     hub.publish_kbm_profiles(
         &mut instances,
         &profiles,
-        None,
         false,
-        None,
-        shell_pane,
-        &pane_hwnds,
+        (None, None, shell_pane, &pane_hwnds),
     );
     assert_eq!(read_snap(&instances[0]).mode, InputMode::BlockAll);
     assert_eq!(
@@ -544,13 +507,9 @@ fn publish_profiles_and_kbm_preserve_per_pane_compositor_hwnds() {
         &mut instances,
         &profiles,
         &seat_map,
-        &[false; 3],
-        &[false; 3],
-        Some(0),
+        (&[false; 3], &[false; 3]),
         true,
-        None,
-        focus_pane_0,
-        &pane_hwnds,
+        (Some(0), None, focus_pane_0, &pane_hwnds),
     );
     assert_eq!(
         read_snap(&instances[0]).pane,
@@ -577,11 +536,8 @@ fn publish_profiles_and_kbm_preserve_per_pane_compositor_hwnds() {
     hub.publish_kbm_profiles(
         &mut instances,
         &profiles,
-        Some(0),
         true,
-        None,
-        focus_pane_0,
-        &pane_hwnds,
+        (Some(0), None, focus_pane_0, &pane_hwnds),
     );
     assert_eq!(
         read_snap(&instances[0]).pane,
@@ -642,13 +598,9 @@ fn block_all_overlay_preserves_standby_flag_for_non_watch_only_copies() {
         &mut instances,
         &profiles,
         &seat_map,
-        &[true, true],
-        &[false, false],
-        None,
+        (&[true, true], &[false, false]),
         false,
-        None,
-        PaneProjection::default(),
-        &pane_hwnds,
+        (None, None, PaneProjection::default(), &pane_hwnds),
     );
     let p0 = read_snap(&instances[0]);
     let p1 = read_snap(&instances[1]);
@@ -702,16 +654,17 @@ fn publish_pads_profiles_updates_virtual_pads_without_clobbering_kbm_or_blocked(
         &mut instances,
         &profiles,
         &seat_map,
-        &[false, true],
-        &[false, false],
-        Some(0),
+        (&[false, true], &[false, false]),
         false,
-        None,
-        PaneProjection {
-            compositor_hwnd: 0x1001,
-            ..Default::default()
-        },
-        &pane_hwnds,
+        (
+            Some(0),
+            None,
+            PaneProjection {
+                compositor_hwnd: 0x1001,
+                ..Default::default()
+            },
+            &pane_hwnds,
+        ),
     );
     let p0_before = instances[0]
         .input

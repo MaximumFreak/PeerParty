@@ -39,9 +39,7 @@ unsafe fn mp_create_and_join_impl(
     let lobby = new_lobby(
         &id,
         lan,
-        c.max_members,
-        c.migration,
-        c.access,
+        (c.max_members, c.migration, c.access),
         &search,
         &props,
         mine.clone(),
@@ -189,7 +187,7 @@ unsafe fn mp_join_impl(
     log!("pfmp-lan join lobby {id} as {} member={props:?}", entity.0);
     let mine = member_attrs(&entity, &props);
     let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
-    let h = begin_join(&mut s, lan, &id, &entity, mine, JoinKind::Join, ctx, None);
+    let h = begin_join(&mut s, lan, &id, &entity, mine, (JoinKind::Join, ctx, None));
     // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.
     unsafe { put(out, h) };
     S_OK
@@ -260,9 +258,7 @@ unsafe fn mp_connect_to_lobby_impl(
         &id,
         &entity,
         mine,
-        JoinKind::Connect,
-        ctx,
-        None,
+        (JoinKind::Connect, ctx, None),
     );
     // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.
     unsafe { put(out, h) };
@@ -344,9 +340,7 @@ unsafe fn mp_join_arranged_impl(
     let lobby = new_lobby(
         &id,
         lan,
-        c.max_members,
-        c.migration,
-        c.access,
+        (c.max_members, c.migration, c.access),
         &[],
         &[],
         mine.clone(),
@@ -387,9 +381,7 @@ unsafe fn mp_join_arranged_impl(
             &id,
             &entity,
             mine,
-            JoinKind::Arranged,
-            ctx,
-            Some(lobby),
+            (JoinKind::Arranged, ctx, Some(lobby)),
         )
     };
     // SAFETY: `put` checks for null; caller guarantees writable storage when non-null.

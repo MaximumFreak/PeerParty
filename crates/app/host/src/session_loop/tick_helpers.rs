@@ -261,13 +261,9 @@ impl SessionHost {
             &mut self.instances,
             &self.input.routing.profiles,
             &self.input.routing.seat_map,
-            &self.scratch.open,
-            &self.scratch.pads_held,
-            focus,
+            (&self.scratch.open, &self.scratch.pads_held),
             virtual_cursors,
-            focus_cursor,
-            focus_pane,
-            &self.scratch.pane_hwnds,
+            (focus, focus_cursor, focus_pane, &self.scratch.pane_hwnds),
         );
         self.companion.poll_game_rumble(
             self.compositor.as_ref(),
