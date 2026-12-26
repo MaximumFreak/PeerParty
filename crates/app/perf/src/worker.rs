@@ -1,11 +1,15 @@
 //! Background `peerparty-perf` telemetry worker thread.
 
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use crate::{
     DiagContext, PerfInstanceInput, PerfMonitor, PerfSnapshot, SAMPLE_INTERVAL, SampleMode,
 };
+
+fn lock_unpoisoned<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Input bundle sent to the background `peerparty-perf` thread only when a new sample is due.
 #[derive(Clone, Debug)]
@@ -72,20 +76,14 @@ impl BackgroundPerfMonitor {
 
     /// Returns the most recently published telemetry snapshot without blocking.
     pub fn snapshot(&self) -> Arc<PerfSnapshot> {
-        let guard = match self.shared.latest.lock() {
-            Ok(g) => g,
-            Err(e) => e.into_inner(),
-        };
+        let guard = lock_unpoisoned(&self.shared.latest);
         Arc::clone(&guard.1)
     }
 
     /// Returns `(generation, snapshot)` where `generation` increments monotonically on each
     /// completed background sample (`0` before the first sample finishes).
     pub fn snapshot_with_gen(&self) -> (u64, Arc<PerfSnapshot>) {
-        let guard = match self.shared.latest.lock() {
-            Ok(g) => g,
-            Err(e) => e.into_inner(),
-        };
+        let guard = lock_unpoisoned(&self.shared.latest);
         (guard.0, Arc::clone(&guard.1))
     }
 
@@ -133,10 +131,7 @@ impl BackgroundPerfMonitor {
             self.last_submitted_count = instance_count;
             let req = build_request();
             {
-                let mut guard = match self.shared.state.lock() {
-                    Ok(g) => g,
-                    Err(e) => e.into_inner(),
-                };
+                let mut guard = lock_unpoisoned(&self.shared.state);
                 guard.pending = Some(req);
             }
             self.shared.cvar.notify_one();
@@ -175,10 +170,7 @@ const DROP_JOIN_WAIT: Duration = Duration::from_millis(500);
 impl Drop for BackgroundPerfMonitor {
     fn drop(&mut self) {
         {
-            let mut guard = match self.shared.state.lock() {
-                Ok(g) => g,
-                Err(e) => e.into_inner(),
-            };
+            let mut guard = lock_unpoisoned(&self.shared.state);
             guard.stop = true;
             guard.pending = None;
         }
@@ -199,10 +191,7 @@ fn perf_worker_loop(shared: Arc<WorkerShared>) {
     let mut monitor = PerfMonitor::default();
     loop {
         let req = {
-            let mut guard = match shared.state.lock() {
-                Ok(g) => g,
-                Err(e) => e.into_inner(),
-            };
+            let mut guard = lock_unpoisoned(&shared.state);
             loop {
                 if guard.stop {
                     return;
@@ -210,10 +199,7 @@ fn perf_worker_loop(shared: Arc<WorkerShared>) {
                 if let Some(req) = guard.pending.take() {
                     break req;
                 }
-                guard = match shared.cvar.wait(guard) {
-                    Ok(g) => g,
-                    Err(e) => e.into_inner(),
-                };
+                guard = shared.cvar.wait(guard).unwrap_or_else(|e| e.into_inner());
             }
         };
 
@@ -229,10 +215,7 @@ fn perf_worker_loop(shared: Arc<WorkerShared>) {
                 .clone(),
         );
 
-        let mut latest = match shared.latest.lock() {
-            Ok(g) => g,
-            Err(e) => e.into_inner(),
-        };
+        let mut latest = lock_unpoisoned(&shared.latest);
         latest.0 = latest.0.wrapping_add(1);
         latest.1 = snap;
     }

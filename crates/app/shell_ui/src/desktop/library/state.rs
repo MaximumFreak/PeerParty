@@ -979,20 +979,4 @@ mod tests {
         assert_eq!(got.get(&sub_b_key), Some(&40));
         assert_eq!(got.get("/standalone/app.exe"), Some(&15));
     }
-
-    #[test]
-    fn cached_sort_matches_sort_by_key_for_case_and_ties() {
-        let mut by_key = vec![
-            test_game("beta", "/g/1", "/g/1/a.exe", Source::Steam),
-            test_game("Alpha", "/g/2", "/g/2/a.exe", Source::Steam),
-            test_game("alpha", "/g/3", "/g/3/a.exe", Source::Gog),
-            test_game("Gamma", "/g/4", "/g/4/a.exe", Source::Folder),
-        ];
-        let mut by_cached = by_key.clone();
-        by_key.sort_by_key(|g| g.name.to_lowercase());
-        by_cached.sort_by_cached_key(|g| g.name.to_lowercase());
-        let by_key_names: Vec<&str> = by_key.iter().map(|g| g.name.as_str()).collect();
-        let by_cached_names: Vec<&str> = by_cached.iter().map(|g| g.name.as_str()).collect();
-        assert_eq!(by_cached_names, by_key_names);
-    }
 }

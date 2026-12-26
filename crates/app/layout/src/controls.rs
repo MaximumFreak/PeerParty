@@ -230,12 +230,7 @@ pub(super) fn paint_specular_top(p: &egui::Painter, r: Rect, radius: f32, alpha:
     if alpha == 0 || r.width() <= radius * 2.0 {
         return;
     }
-    let inset = radius.min(r.width() * 0.25);
-    let top_hi = Rect::from_min_size(
-        r.min + vec2(inset, 1.0),
-        vec2((r.width() - inset * 2.0).max(0.0), 1.0),
-    );
-    p.rect_filled(top_hi, 0.5, Color32::from_white_alpha(alpha));
+    fx::paint_top_hairline(p, r, radius.min(r.width() * 0.25), alpha);
 }
 
 pub(super) fn edges_cursor(e: Edges) -> egui::CursorIcon {

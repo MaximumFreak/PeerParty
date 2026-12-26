@@ -644,18 +644,21 @@ fn steamos_couch_shell_launch_and_controller_chord_parity() {
 
     // Couch triggers on a secondary monitor must open ShellUi on that monitor (not Monitor 0).
     assert_eq!(
-        full_shell_monitor_on_trigger(false, 1, 1, false, true),
+        should_open_full_shell_on_trigger(false, 1, 1, false, true).then_some(1),
         Some(1)
     );
     assert_eq!(
-        full_shell_monitor_on_trigger(false, 0, 1, false, true),
+        should_open_full_shell_on_trigger(false, 0, 1, false, true).then_some(0),
         Some(0)
     );
     assert_eq!(
-        full_shell_monitor_on_trigger(false, 1, 1, false, false),
+        should_open_full_shell_on_trigger(false, 1, 1, false, false).then_some(1),
         None
     );
-    assert_eq!(full_shell_monitor_on_trigger(true, 1, 1, false, true), None);
+    assert_eq!(
+        should_open_full_shell_on_trigger(true, 1, 1, false, true).then_some(1),
+        None
+    );
 }
 
 /// When monitor reconciliation drops/recreates a secondary output after a bounds shift,

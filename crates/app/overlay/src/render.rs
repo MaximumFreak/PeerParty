@@ -318,8 +318,3 @@ pub(crate) fn telemetry_text(fps: Option<f32>, frame_ms: Option<f32>) -> Option<
         (None, None) => None,
     }
 }
-
-/// PeerParty's 3-node brand mark (shared with the launcher window).
-pub(super) fn brand(p: &egui::Painter, r: Rect) {
-    peerparty_ui_kit::shared::brand_mark(p, r);
-}
