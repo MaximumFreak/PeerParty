@@ -17,10 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use eframe::egui::epaint::{ClippedPrimitive, ImageDelta, Mesh, Primitive, Vertex};
-use eframe::egui::{
-    Color32, ColorImage, ImageData, Pos2, Rect, TextureId, TextureOptions, TexturesDelta,
-};
+use egui::epaint::{ClippedPrimitive, ImageDelta, Mesh, Primitive, Vertex};
+use egui::{Color32, ColorImage, ImageData, Pos2, Rect, TextureId, TextureOptions, TexturesDelta};
 use peerparty_gfx::gpu_egui::{EguiLayer, EguiTextureCache};
 use peerparty_gfx::ring::PixelFrames;
 use peerparty_gfx::vkblit::{

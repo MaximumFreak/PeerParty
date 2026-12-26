@@ -2,7 +2,7 @@ mod more;
 
 use super::geometry::*;
 use super::*;
-use eframe::egui::{self, Pos2, Rect, pos2, vec2};
+use egui::{self, Pos2, Rect, pos2, vec2};
 use peerparty_protocol::session::{NORM_SCALE, NormRect};
 
 pub(super) fn test_info(n: usize) -> StudioInfo {

@@ -13,12 +13,16 @@ on:
       - "crates/core/protocol/**"
       - "crates/core/vk_proto/**"
       - "crates/core/core/**"
+      - "crates/app/companion/**"
       - "crates/app/display/**"
       - "crates/app/gfx/**"
       - "crates/app/input/**"
       - "crates/app/layout/**"
+      - "crates/app/overlay/**"
+      - "crates/app/perf/**"
       - "crates/app/rt/**"
       - "crates/app/scan/**"
+      - "crates/app/shell_ui/**"
       - "crates/app/steamos/**"
       - "crates/app/sys/**"
       - "crates/app/ui_kit/**"
@@ -37,12 +41,16 @@ on:
       - "crates/core/protocol/**"
       - "crates/core/vk_proto/**"
       - "crates/core/core/**"
+      - "crates/app/companion/**"
       - "crates/app/display/**"
       - "crates/app/gfx/**"
       - "crates/app/input/**"
       - "crates/app/layout/**"
+      - "crates/app/overlay/**"
+      - "crates/app/perf/**"
       - "crates/app/rt/**"
       - "crates/app/scan/**"
+      - "crates/app/shell_ui/**"
       - "crates/app/steamos/**"
       - "crates/app/sys/**"
       - "crates/app/ui_kit/**"
@@ -111,7 +119,7 @@ jobs:
           else
             echo "sanitizers=false" >> "$GITHUB_OUTPUT"
           fi
-          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/app/(display|gfx|input|layout|rt|scan|steamos|sys|ui_kit)/|crates/hooks/|tools/workspace_graph/|vendor/|(Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/sanitizers\.yml)$)' <<< "$CHANGED"; then
+          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/app/(companion|display|gfx|input|layout|overlay|perf|rt|scan|shell_ui|steamos|sys|ui_kit)/|crates/hooks/|tools/workspace_graph/|vendor/|(Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/sanitizers\.yml)$)' <<< "$CHANGED"; then
             echo "coverage=true" >> "$GITHUB_OUTPUT"
           else
             echo "coverage=false" >> "$GITHUB_OUTPUT"
@@ -296,8 +304,10 @@ jobs:
           cargo +nightly-2026-12-01 llvm-cov --no-report --locked \
             -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core
           cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib \
-            -p peerparty_display -p peerparty_gfx -p peerparty_input -p peerparty_layout \
-            -p peerparty_rt -p peerparty_scan -p peerparty_steamos -p peerparty_sys -p peerparty_ui_kit
+            -p peerparty_companion -p peerparty_display -p peerparty_gfx -p peerparty_input \
+            -p peerparty_layout -p peerparty_overlay -p peerparty_perf -p peerparty_rt \
+            -p peerparty_scan -p peerparty_shell_ui -p peerparty_steamos -p peerparty_sys \
+            -p peerparty_ui_kit
           cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib \
             -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
           HOOK_PKGS="$(python3 - << 'EOF'
@@ -324,8 +334,9 @@ jobs:
 
       - name: Enforce minimum line coverage floor
         env:
-          # Raised from 40.0% while widening scope beyond Tier 0/1 to include pure
-          # Tier 2a crates (layout, scan, steamos, ui_kit) and LINUX_HOOK_TEST_MEMBERS.
+          # Raised from 40.0% while widening scope beyond Tier 0/1 to include all
+          # Tier 2a crates (companion, display, gfx, input, layout, overlay, perf,
+          # rt, scan, shell_ui, steamos, sys, ui_kit) and LINUX_HOOK_TEST_MEMBERS.
           MIN_LINE_COVERAGE: "45.0"
         run: |
           python3 - << 'EOF'

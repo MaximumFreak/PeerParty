@@ -298,11 +298,7 @@ fn what_was_published_is_an_empty_list() {
 /// A number of a game's own is refused, never answered as what another game calls so: here a
 /// ladder's 0x6B, the common handlers' data store.
 #[test]
-<<<<<<< HEAD
-fn a_games_own_protocol_is_not_taken_for_a_common_one() {
-=======
 fn a_games_own_protocol_is_not_taken_for_another() {
->>>>>>> origin/main
     let mut secure = Game::new(false);
     secure.connect(PLAYER, [1; 4], Vec::new());
     let conn = secure.classic.conns.values_mut().next().expect("signed in");
@@ -333,8 +329,17 @@ fn the_ladders_time_is_given() {
 #[test]
 fn an_invite_is_handed_to_the_signed_in_player() {
     use super::super::super::invites;
+    let pid = local_pid();
+    let (key, _server, inner) = open(&ticket(pid, SECURE_SERVER_PID), pid);
+    let mut proof = [pid, 1, 0xffff_ffff].map(u32::to_le_bytes).concat();
+    Rc4::new(&key).apply(&mut proof);
+    proof.extend(prudp::hmac_md5(&key, &proof));
+    let mut w = DdlWriter::new();
+    w.write_buffer(&inner);
+    w.write_buffer(&proof);
+
     let mut secure = Game::new(false);
-    secure.connect(PLAYER, [1; 4], Vec::new());
+    secure.connect(PLAYER, [1; 4], wrap(&w.into_bytes()));
     invites::tests::leave(1234);
     assert!(secure.classic.message().is_none(), "not signed in yet");
     let request = rmc::encode_rmc_request(0x24, 1, 4, &[]);

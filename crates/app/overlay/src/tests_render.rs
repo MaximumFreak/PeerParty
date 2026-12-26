@@ -1,6 +1,6 @@
 use super::tests_state::*;
 use super::*;
-use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
+use egui::{self, Color32, Pos2, Rect, Vec2};
 use peerparty_gfx::raster::Canvas;
 use peerparty_gfx::raster::Textures;
 use peerparty_protocol::ipc::HostMsg;

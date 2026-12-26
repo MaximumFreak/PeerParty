@@ -13,6 +13,7 @@ pub(crate) use peerparty_hook_rt::{log, sys, util};
 pub(crate) use peerparty_hook_rt::host::{invite, ipc, net, overlay, swap};
 
 mod discord;
+pub(crate) mod events;
 mod social;
 
 pub use discord::{NS, attach, overlay_changed};

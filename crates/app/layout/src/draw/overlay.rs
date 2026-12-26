@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2, pos2, vec2};
+use egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use peerparty_protocol::session::{NORM_SCALE, NormRect};
 
 use crate::controls::{

@@ -207,7 +207,20 @@ vtable_group! {
                 let _ = my_steam_id();
                 let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
                 if let Some((lh, lcb, lud, lserver)) = find_local_listen(&s, "ip", port as i64, None, explicit_loopback) {
-                    let h = connect_loopback(&mut s, socket, copts, a, client_server, 0, lh, lcb, lud, lserver);
+                    let h = connect_loopback(
+                        &mut s,
+                        LoopbackConnectParams {
+                            socket,
+                            client_opts: copts,
+                            addr: a,
+                            client_server,
+                            remote_id: 0,
+                            listen_h: lh,
+                            listen_cb: lcb,
+                            listen_user_data: lud,
+                            listen_server: lserver,
+                        },
+                    );
                     drop(s);
                     crate::steam::gs::note_join_activity();
                     return h;
@@ -251,7 +264,20 @@ vtable_group! {
                 let _ = my_steam_id();
                 let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
                 if let Some((lh, lcb, lud, lserver)) = find_local_listen(&s, "p2p", port as i64, Some(remote != 0), false) {
-                    let h = connect_loopback(&mut s, socket, copts, addr, client_server, remote, lh, lcb, lud, lserver);
+                    let h = connect_loopback(
+                        &mut s,
+                        LoopbackConnectParams {
+                            socket,
+                            client_opts: copts,
+                            addr,
+                            client_server,
+                            remote_id: remote,
+                            listen_h: lh,
+                            listen_cb: lcb,
+                            listen_user_data: lud,
+                            listen_server: lserver,
+                        },
+                    );
                     drop(s);
                     crate::steam::gs::note_join_activity();
                     return h;

@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
+use egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 
 use super::FrameCtx;
 use crate::{Action, DIM, LIST_ROOM, Overlay, ROW, ROW_SEL, Row, TEXT, Tone, arrow};

@@ -8,7 +8,7 @@
 //! only for as long as the motion lasts. With effects off (`theme::effects`) the lights
 //! draw nothing and the gradients stay, so the interface still reads the same.
 
-use eframe::egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
+use egui::{Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 
 use super::theme;
 
@@ -321,7 +321,7 @@ pub fn gradient_shape(rect: Rect, r: f32, vertical: bool, stops: &[(f32, Color32
 
 /// A soft drop shadow under a rounded rectangle.
 pub fn shadow(p: &Painter, rect: Rect, r: f32, blur: u8, y: i8, alpha: u8) {
-    let s = eframe::egui::Shadow {
+    let s = egui::Shadow {
         offset: [0, y],
         blur,
         spread: 0,
@@ -337,13 +337,13 @@ pub fn focus_ring(p: &Painter, rect: Rect, r: f32) {
         rect.expand(1.5),
         r + 1.5,
         Stroke::new(2.0, theme::ACCENT_HI),
-        eframe::egui::StrokeKind::Outside,
+        egui::StrokeKind::Outside,
     );
     p.rect_stroke(
         rect.expand(0.5),
         r + 0.5,
         Stroke::new(1.0, Color32::from_white_alpha(64)),
-        eframe::egui::StrokeKind::Inside,
+        egui::StrokeKind::Inside,
     );
 }
 
