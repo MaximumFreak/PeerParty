@@ -40,6 +40,33 @@ fn id_tokens_are_jwts() {
 }
 
 #[test]
+fn b64url_matches_rfc_4648_and_full_byte_range() {
+    for (plain, enc) in [
+        ("", ""),
+        ("f", "Zg"),
+        ("fo", "Zm8"),
+        ("foo", "Zm9v"),
+        ("foob", "Zm9vYg"),
+        ("fooba", "Zm9vYmE"),
+        ("foobar", "Zm9vYmFy"),
+    ] {
+        assert_eq!(b64url(plain.as_bytes()), enc);
+    }
+    let full: Vec<u8> = (0u8..=255).collect();
+    let got = b64url(&full);
+    assert!(!got.contains('='));
+    assert!(!got.contains('+'));
+    assert!(!got.contains('/'));
+    assert_eq!(
+        peerparty_hook_rt::util::encoding::base64_decode(&got),
+        Some(full)
+    );
+    assert_eq!(b64url(&[0xfb]), "-w");
+    assert_eq!(b64url(&[0xfb, 0xff]), "-_8");
+    assert_eq!(b64url(&[0xfb, 0xef, 0xff]), "--__");
+}
+
+#[test]
 fn stats_round_trip_through_their_file() {
     let dir = std::env::temp_dir().join(format!("peerparty-galaxy-stats-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

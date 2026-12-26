@@ -133,11 +133,52 @@ pub fn local_identity() -> (String, String) {
     (pid, name)
 }
 
+/// Iteratively percent-decodes (up to 4 passes), converts `\` to `/`, strips matrix
+/// parameters, collapses `//`, resolves `.`/`..` dot-segments, and lowercases `path`.
+/// Returns `(normalized_path, saw_nul)`.
+fn normalize_refusal_path(path: &str) -> (String, bool) {
+    let without_query = path.split(['?', '#']).next().unwrap_or(path);
+    let mut decoded = without_query.to_string();
+    for _ in 0..4 {
+        let next = crate::util::http::percent_decode(&decoded);
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    let has_nul = decoded.contains('\0');
+    let replaced = decoded.replace('\\', "/").to_ascii_lowercase();
+    let mut resolved: Vec<&str> = Vec::new();
+    for raw_seg in replaced.split('/') {
+        let seg = raw_seg.split(';').next().unwrap_or(raw_seg);
+        match seg {
+            "" | "." => {}
+            ".." => {
+                resolved.pop();
+            }
+            other => resolved.push(other),
+        }
+    }
+    (format!("/{}", resolved.join("/")), has_nul)
+}
+
 /// Whether `path` targets a billing, store, purchase, or entitlement endpoint that
 /// must be refused in local play.
 pub fn is_store_or_billing_path(path: &str) -> bool {
-    let lower = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
-    REFUSED_SEGMENTS.iter().any(|seg| lower.contains(seg))
+    let (normalized, has_nul) = normalize_refusal_path(path);
+    if has_nul {
+        return true;
+    }
+    if REFUSED_SEGMENTS.iter().any(|seg| normalized.contains(seg)) {
+        return true;
+    }
+    let raw_lower = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(path)
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    REFUSED_SEGMENTS.iter().any(|seg| raw_lower.contains(seg))
 }
 
 /// Builds a standard coherence Cloud error JSON body matching `RequestException`.
@@ -395,6 +436,30 @@ mod tests {
         assert!(is_store_or_billing_path("/store/purchases"));
         assert!(!is_store_or_billing_path("/login/guest"));
         assert!(!is_store_or_billing_path("/lobbies/search"));
+    }
+
+    #[test]
+    fn refuses_encoded_and_traversal_billing_bypasses() {
+        for bypass in [
+            "/v1/play/%62illing/status",
+            "/v1/play/%2562illing/status",
+            "/v1/play/health/../billing/plan",
+            "/v1/play/health/%2e%2e/%62illing",
+            "/v1/play/health/%252e%252e/billing",
+            r"/v1/play\billing\status",
+            r"/v1/play\store\purchases",
+            "/v1/play//billing///status",
+            "/v1/play/./billing/status",
+            "/v1/play/billing;v=1/status",
+            "/v1/play/billing/../health",
+            "/v1/play/billing%00/status",
+        ] {
+            assert!(
+                is_store_or_billing_path(bypass),
+                "expected billing bypass to be refused: {bypass}"
+            );
+        }
+        assert!(!is_store_or_billing_path("/v1/play/health/../lobbies"));
     }
 
     #[test]

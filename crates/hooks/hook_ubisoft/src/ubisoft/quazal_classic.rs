@@ -124,7 +124,7 @@ impl Classic {
         let ((peer, _), conn) = self
             .conns
             .iter_mut()
-            .filter(|(_, c)| c.pid != TRACKING_PID && c.last.is_some())
+            .filter(|(_, c)| c.pid != 0 && c.pid != TRACKING_PID && c.last.is_some())
             .max_by_key(|(_, c)| c.last.as_ref().map(|(at, _)| *at))?;
         let (_, last) = conn.last.clone()?;
         let request = super::super::invites::next_request(conn.calls + 1)
