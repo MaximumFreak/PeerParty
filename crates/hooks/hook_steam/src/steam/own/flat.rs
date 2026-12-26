@@ -233,10 +233,10 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-// ---- the C++ interfaces (steamobj.rs's stand-ins): the same, on the real object ----
+// ---- the C++ interfaces (`steam/obj`'s stand-ins): the same, on the real object ----
 
 /// ISteamUserStats' methods that take or give a SteamID. GetUserStat's two overloads
-/// (int32 and float: one slot each, `@N`, steamobj.rs) take the same arguments but for
+/// (int32 and float: one slot each, `@N`, `steam/obj`) take the same arguments but for
 /// the pointer, so each is mapped the same way to its own slot.
 pub fn user_stats() -> Vec<(&'static str, usize)> {
     if crate::net::skip("steamown") {

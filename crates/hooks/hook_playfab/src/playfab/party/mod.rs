@@ -1,7 +1,7 @@
 //! PeerParty's PlayFab Party layer (on in every game started through PeerParty): the game's Party networks run
 //! between copies of the game on the LAN instead of through Azure relays.
 //!
-//! Every `Party*` export of the game's Party DLL is swapped by name (swap.rs); the real
+//! Every `Party*` export of the game's Party DLL is swapped by name (`hook_rt::swap`); the real
 //! library is never initialized. A Party network is a LAN lobby (namespace
 //! `party.network`, id = the network's GUID) and its network descriptor serializes to
 //! `PP1-<guid>`. Each member's endpoint is a member attribute (its entity id), and
@@ -14,7 +14,7 @@
 //!
 //! Chat controls, text chat and voice chat are carried too (party/chat.rs): a chat
 //! control the game connects to a network is a member attribute like an endpoint,
-//! and its voice and text ride voice.rs's room `party:<guid>`. Transcription and
+//! and its voice and text ride `hook_voice`'s room `party:<guid>`. Transcription and
 //! text-to-speech report unsupported. A game that never makes a chat control sees
 //! exactly what it saw before chat existed here. Struct layouts follow Party.h as
 //! mirrored by PlayFab's open-source Unity plugin (github.com/PlayFab/PlayFabPartyUnity,

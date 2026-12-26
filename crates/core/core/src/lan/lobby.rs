@@ -239,14 +239,13 @@ impl Lan {
         s.next_search += 1;
         let id = s.next_search;
         let max = query.max_results.max(1) as usize;
-        let mut results: Vec<Lobby> = s
+        let results: Vec<Lobby> = s
             .lobbies
             .values()
             .filter(|h| h.role == Role::Hosting && crate::lobby::matches(&h.lobby, &query))
             .map(|h| h.lobby.public_view())
             .take(max)
             .collect();
-        results.truncate(max);
         // Everyone is asked, also for one player's lobbies: a lobby is answered for by
         // its owner, and the lobby a player is in is as often someone else's as theirs
         // ("join my friend's game" found nothing when the friend had joined a host).

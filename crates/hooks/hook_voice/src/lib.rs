@@ -1,5 +1,5 @@
 //! Shared voice chat engine (WASAPI capture/playback, AEC, Opus codec, device watcher)
-//! and Vivox SDK interception layer for PeerParty.
+//! and voice SDK interception layers (Vivox, Agora, and Odin) for PeerParty.
 
 #![deny(
     missing_docs,

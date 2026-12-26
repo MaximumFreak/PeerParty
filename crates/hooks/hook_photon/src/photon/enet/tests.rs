@@ -434,7 +434,7 @@ fn encrypted_datagram_round_trip_and_hmac_check() {
     let enc_key = [0x11u8; 32];
     let hmac_key = [0x22u8; 32];
     let iv = [0x33u8; 16];
-    let aes = Aes256::new(&enc_key);
+    let aes = Aes::new(&enc_key);
 
     let mut c = Cmd::new(ct::RELIABLE, 0, FLAG_RELIABLE);
     c.seq = 42;

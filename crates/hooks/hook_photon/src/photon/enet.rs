@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
-use crate::util::crypto::{Aes256, random_bytes};
+use crate::util::crypto::{Aes, random_bytes};
 
 mod wire;
 pub use wire::{CONTROL, Cmd, Header, build, build_encrypted, parse, parse_encrypted};
@@ -111,7 +111,7 @@ pub struct Delivery {
 }
 
 struct DatagramCrypto {
-    aes: Aes256,
+    aes: Aes,
     hmac_key: [u8; 32],
 }
 
@@ -276,7 +276,7 @@ impl Peer {
         randomize_seq: bool,
     ) {
         self.datagram_crypto = Some(DatagramCrypto {
-            aes: Aes256::new(&enc_key),
+            aes: Aes::new(&enc_key),
             hmac_key,
         });
         if randomize_seq {

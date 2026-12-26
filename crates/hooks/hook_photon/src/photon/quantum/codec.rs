@@ -511,22 +511,13 @@ pub(super) fn encode_verified_tick_v3(
     w.write_i32(tick);
     w.write_bool(true); // is_complete = true
 
-    // InputSetMask: all `player_count` slots present
-    let mask_a = if player_count >= 64 {
+    // InputSetMask: all `player_count` slots present (player_count is clamped to MAX_SLOTS = 64)
+    let mask_a = if player_count == 64 {
         u64::MAX
     } else {
         (1u64 << player_count) - 1
     };
-    w.write_bits(mask_a, player_count.min(64));
-    if player_count > 64 {
-        let rem = player_count - 64;
-        let mask_b = if rem >= 64 {
-            u64::MAX
-        } else {
-            (1u64 << rem) - 1
-        };
-        w.write_bits(mask_b, rem);
-    }
+    w.write_bits(mask_a, player_count);
 
     let is_absent_shortcut = |inp: &TickInput| -> bool {
         inp.flags == (FLAG_REPEATABLE | FLAG_PLAYER_NOT_PRESENT)

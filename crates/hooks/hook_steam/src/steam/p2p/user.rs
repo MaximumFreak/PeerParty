@@ -55,7 +55,7 @@ vtable_group! {
             }
             call_real!(this, "TerminateGameConnection", fn(u32, u16) -> (), (), server_ip, server_port);
         }
-        /// PeerParty's own ticket for a game whose Demonware it answers (steamlan.rs).
+        /// PeerParty's own ticket for a game whose Demonware it answers (`steam/lan`).
         "RequestEncryptedAppTicket" fn request_encrypted_app_ticket(this: usize, data: *const u8, len: i32) -> u64 {
             // SAFETY: caller guarantees `data` points to `len` readable bytes when non-null.
             match unsafe { crate::steam::lan::encrypted_ticket_requested(data, len) } {

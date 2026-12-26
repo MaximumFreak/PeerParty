@@ -25,11 +25,6 @@ pub(super) fn hand_out_details(lobby: Lobby, out: *mut usize) -> i32 {
     }
 }
 
-/// The front-end whose invite connect string EOS lobby invites publish.
-fn invite_front() -> crate::net::Front {
-    crate::net::Front::Eos
-}
-
 eos_fn! {
     pub(super) send_invite(_h: usize, o: *const abi::SendInviteOptions, cd: usize, cb: usize) => {
         let (id, target) = if o.is_null() {
@@ -41,7 +36,7 @@ eos_fn! {
         let lobby = lan().and_then(|l| l.lobby(&id));
         let r = match (lan(), lobby, target) {
             (Some(l), Some(lobby), Some(t)) => {
-                let connect = crate::invite::connect_of(invite_front());
+                let connect = crate::invite::connect_of(crate::net::Front::Eos);
                 if l.invite(Some(t), &connect, Some(&lobby)) > 0 { SUCCESS } else { NOT_FOUND }
             }
             (_, None, _) => NOT_FOUND,
@@ -518,14 +513,4 @@ eos_fn! {
         unsafe { *out = hand_out(info, Vec::new()) };
         SUCCESS
     };
-}
-
-#[cfg(test)]
-mod tests {
-    use super::invite_front;
-
-    #[test]
-    fn lobby_invites_use_eos_front() {
-        assert_eq!(invite_front(), crate::net::Front::Eos);
-    }
 }

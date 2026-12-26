@@ -11,7 +11,6 @@
 //! the process environment.
 //!
 //! - settings.rs: settings the overlay can change live.
-//! - modes.rs: per service, LAN stand-in or the official servers.
 //! - hooks.rs: the player's hooks files, for functions found by their bytes.
 
 pub mod hooks;

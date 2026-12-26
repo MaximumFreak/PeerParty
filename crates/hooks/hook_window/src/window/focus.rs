@@ -662,7 +662,7 @@ pub fn upgrade_raw_input_device(dev: &mut RawInputDevice, fallback_hwnd: isize) 
 /// `PEERPARTY_SKIP=input` takes the input layer out: background Raw Input with it, which
 /// without the layer's filtering hands every pane every player's keys and controllers.
 pub(super) fn sinks_skipped() -> bool {
-    let skipped = crate::net::skip("input") || crate::net::skip("padblock");
+    let skipped = crate::net::skip("input");
     if skipped {
         crate::log_throttled!(1, |_| {
             log!(

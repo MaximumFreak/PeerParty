@@ -25,7 +25,7 @@
 //! class's own; the copy keeps the RTTI pointer before it and every other slot as it was.
 //!
 //! A native game calling `ISteamUserStats`, `ISteamApps` or `ISteamUGC` through their
-//! C++ interfaces gets the same: those interfaces are stand-ins (steamobj.rs) whose
+//! C++ interfaces gets the same: those interfaces are stand-ins (`steam/obj`) whose
 //! methods here map the SteamID and call the real object's. Not covered: SteamIDs inside
 //! other structs those return. `PEERPARTY_SKIP=steamown` turns all of this off.
 

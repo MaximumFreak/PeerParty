@@ -56,6 +56,7 @@ pub(crate) mod wss {
             &req.headers,
             &req.body,
             &pending,
+            true,
         ) {
             peerparty_hook_photon::wss::splice(&mut tls, up);
         }
@@ -66,13 +67,14 @@ pub(crate) mod wss {
         req: &crate::https::Request,
         pending: Vec<u8>,
     ) {
-        if let Some(up) = peerparty_hook_photon::wss::connect_upstream_plain(
+        if let Some(up) = peerparty_hook_photon::wss::connect_upstream(
             req.header("Host"),
             &req.method,
             &req.path,
             &req.headers,
             &req.body,
             &pending,
+            false,
         ) {
             peerparty_hook_photon::wss::splice(&mut conn, up);
         }

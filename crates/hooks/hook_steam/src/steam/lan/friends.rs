@@ -584,7 +584,7 @@ lan_or_real_friend! {
     get_friend_steam_level -> i32 = 0 => "SteamAPI_ISteamFriends_GetFriendSteamLevel";
 }
 
-// ---- the same methods for C++ callers (steamobj.rs) ----
+// ---- the same methods for C++ callers (`steam/obj`) ----
 
 pub fn friends() -> Vec<(&'static str, usize)> {
     vec![
