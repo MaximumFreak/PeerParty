@@ -174,3 +174,29 @@ pub fn couch_target_ppp(
         ideal
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn want_couch_fullscreen_accepts_all_truthy_and_falsy_env_values() {
+        let prev = std::env::var_os(peerparty_protocol::env::COUCH);
+        for v in ["1", "true", "TRUE", "yes", "Yes", "on", " ON "] {
+            // SAFETY: Single test owns COUCH env var restoration before returning.
+            unsafe { std::env::set_var(peerparty_protocol::env::COUCH, v) };
+            assert!(want_couch_fullscreen(), "expected true for {v:?}");
+        }
+        for v in ["0", "false", "FALSE", "no", "No", "off", " OFF "] {
+            // SAFETY: Single test owns COUCH env var restoration before returning.
+            unsafe { std::env::set_var(peerparty_protocol::env::COUCH, v) };
+            assert!(!want_couch_fullscreen(), "expected false for {v:?}");
+        }
+        match prev {
+            // SAFETY: Restores original env value.
+            Some(old) => unsafe { std::env::set_var(peerparty_protocol::env::COUCH, old) },
+            // SAFETY: Restores unset env state.
+            None => unsafe { std::env::remove_var(peerparty_protocol::env::COUCH) },
+        }
+    }
+}

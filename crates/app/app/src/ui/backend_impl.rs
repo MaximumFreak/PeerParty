@@ -38,6 +38,18 @@ fn map_source(s: peerparty_scan::scan::Source) -> GameSource {
     }
 }
 
+fn unmap_source(s: GameSource) -> peerparty_scan::scan::Source {
+    use peerparty_scan::scan::Source;
+    match s {
+        GameSource::Steam => Source::Steam,
+        GameSource::Epic => Source::Epic,
+        GameSource::Gog => Source::Gog,
+        GameSource::Xbox => Source::Xbox,
+        GameSource::Folder => Source::Folder,
+        GameSource::Added => Source::Added,
+    }
+}
+
 fn map_save_kind(k: peerparty_scan::saves::SourceKind) -> SaveSourceKind {
     use peerparty_scan::saves::SourceKind;
     match k {
@@ -848,16 +860,7 @@ impl AppBackend for AppBackendImpl {
     }
 
     fn loose_game(&self, exe: &Path, source: GameSource) -> GameEntry {
-        use peerparty_scan::scan::Source;
-        let s = match source {
-            GameSource::Steam => Source::Steam,
-            GameSource::Epic => Source::Epic,
-            GameSource::Gog => Source::Gog,
-            GameSource::Xbox => Source::Xbox,
-            GameSource::Folder => Source::Folder,
-            GameSource::Added => Source::Added,
-        };
-        let g = peerparty_scan::scan::loose(exe, s);
+        let g = peerparty_scan::scan::loose(exe, unmap_source(source));
         GameEntry {
             name: g.name,
             exe: g.exe,

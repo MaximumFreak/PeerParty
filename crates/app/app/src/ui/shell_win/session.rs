@@ -372,31 +372,41 @@ pub(super) fn finish_inprocess_session(
     false
 }
 
-/// Queues `TexturesDelta` directly into `Gpu` in pass order during offscreen warm-up so
-/// font-atlas and decoded cover textures are never lost if the window minimizes or closes
-/// before the first `set_underlay`.
-fn warmup_library_underlay(env: &SessionEnv<'_>, ctx: &egui::Context, shell: &mut IdleShellUi) {
+fn prepare_library_frame(
+    env: &SessionEnv<'_>,
+    shell: &mut IdleShellUi,
+    maximized_override: Option<bool>,
+) -> ((u32, u32), f32, egui::RawInput) {
     let (cw, ch) = client_size(env.hwnd);
     let dpi_cur = win_dwm::window_dpi(env.hwnd);
     env.state.dpi.store(dpi_cur, Ordering::Release);
     let ppp = dpi_cur as f32 / 96.0;
     let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
+    let mut raw = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
+        time: Some(env.started.elapsed().as_secs_f64()),
+        focused: env.state.focused.load(Ordering::Acquire),
+        ..Default::default()
+    };
+    raw.viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .native_pixels_per_point = Some(ppp);
+    shell.desktop_mut().set_window_chrome(
+        !env.couch,
+        // SAFETY: `IsZoomed` only queries window state for `env.hwnd`.
+        maximized_override.unwrap_or_else(|| unsafe { IsZoomed(env.hwnd) != 0 }),
+    );
+    ((cw, ch), ppp, raw)
+}
+
+/// Queues `TexturesDelta` directly into `Gpu` in pass order during offscreen warm-up so
+/// font-atlas and decoded cover textures are never lost if the window minimizes or closes
+/// before the first `set_underlay`.
+fn warmup_library_underlay(env: &SessionEnv<'_>, ctx: &egui::Context, shell: &mut IdleShellUi) {
     let warm_start = Instant::now();
     for pass in 0..2 {
-        let mut raw = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
-            time: Some(env.started.elapsed().as_secs_f64()),
-            focused: env.state.focused.load(Ordering::Acquire),
-            ..Default::default()
-        };
-        raw.viewports
-            .entry(egui::ViewportId::ROOT)
-            .or_default()
-            .native_pixels_per_point = Some(ppp);
-        shell
-            .desktop_mut()
-            // SAFETY: `IsZoomed` only queries window state for `env.hwnd`.
-            .set_window_chrome(!env.couch, unsafe { IsZoomed(env.hwnd) != 0 });
+        let (_size, _ppp, raw) = prepare_library_frame(env, shell, None);
         shell.step_logic(ctx);
         let out = ctx.run_ui(raw, |ui| shell.draw_frame(ui));
         if let Some(g) = env.state.gpu.lock().as_ref() {
@@ -431,26 +441,7 @@ fn paint_library_frame(
     if unsafe { IsIconic(env.hwnd) } != 0 {
         return;
     }
-    let (cw, ch) = client_size(env.hwnd);
-    let dpi_cur = win_dwm::window_dpi(env.hwnd);
-    env.state.dpi.store(dpi_cur, Ordering::Release);
-    let ppp = dpi_cur as f32 / 96.0;
-    let screen = vec2(cw as f32 / ppp, ch as f32 / ppp);
-    let mut raw = egui::RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, screen)),
-        time: Some(env.started.elapsed().as_secs_f64()),
-        focused: env.state.focused.load(Ordering::Acquire),
-        ..Default::default()
-    };
-    raw.viewports
-        .entry(egui::ViewportId::ROOT)
-        .or_default()
-        .native_pixels_per_point = Some(ppp);
-    shell.desktop_mut().set_window_chrome(
-        !env.couch,
-        // SAFETY: `IsZoomed` only queries window state for `env.hwnd`.
-        maximized_override.unwrap_or_else(|| unsafe { IsZoomed(env.hwnd) != 0 }),
-    );
+    let ((cw, ch), ppp, raw) = prepare_library_frame(env, shell, maximized_override);
     shell.step_logic(ctx);
     let out = ctx.run_ui(raw, |ui| shell.draw_frame(ui));
     let shapes = ctx.tessellate(out.shapes, ppp);

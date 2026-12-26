@@ -497,7 +497,9 @@ pub fn note_recent(file: &Path, line: &str, keep: usize) {
     if lines.len() < keep * 2 {
         return;
     }
-    let tmp = file.with_extension(format!("tsv.{}.tmp", std::process::id()));
+    static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = file.with_extension(format!("tsv.{}.{seq}.tmp", std::process::id()));
     if fs::write(&tmp, lines[lines.len() - keep..].join("\n") + "\n").is_err()
         || fs::rename(&tmp, file).is_err()
     {
@@ -690,8 +692,40 @@ mod tests {
             lines,
             vec!["1003\tgame-3.exe", "1004\tgame-4.exe", "1005\tgame-5.exe"]
         );
-        let tmp = file.with_extension(format!("tsv.{}.tmp", std::process::id()));
-        assert!(!tmp.exists());
+        let leftovers: Vec<_> = fs::read_dir(&dir)?
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn note_recent_concurrent_trims_leave_no_temp_files() -> std::io::Result<()> {
+        let dir = temp_test_dir("recent-concurrent")?;
+        let file = dir.join("recent.tsv");
+        let threads: Vec<_> = (0..4)
+            .map(|t| {
+                let f = file.clone();
+                std::thread::spawn(move || {
+                    for i in 0..20 {
+                        note_recent(&f, &format!("{t}{i:02}\tgame-{t}-{i}.exe"), 3);
+                    }
+                })
+            })
+            .collect();
+        for handle in threads {
+            assert!(handle.join().is_ok());
+        }
+        let leftovers: Vec<_> = fs::read_dir(&dir)?
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+        let text = fs::read_to_string(&file)?;
+        assert!(!text.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
