@@ -88,46 +88,12 @@ jobs:
           lookup-only: true
           enableCrossOsArchive: true
 
-  build-hook-x64:
-    name: Nightly Windows Hook (x64)
+  build-hook:
+    name: Nightly Windows Hooks (x64 + x86)
     needs: check
     if: needs.check.outputs.should_build == 'true' && needs.check.outputs.hooks_cached != 'true'
     runs-on: windows-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Rust (Windows)
-        uses: ./.github/actions/setup-rust-win
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: ci-win-testexe-hook-x64-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Build x64 hook DLL (testexe profile)
-        uses: ./.github/actions/build-win-hook
-        with:
-          arch: x64
-          profile: testexe
-
-      - name: Upload x64 hook DLL
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: nightly-hook-x64
-          path: hook-out/peerparty_hook64.dll
-          retention-days: 1
-          if-no-files-found: error
-
-  build-hook-x86:
-    name: Nightly Windows Hook (x86)
-    needs: check
-    if: needs.check.outputs.should_build == 'true' && needs.check.outputs.hooks_cached != 'true'
-    runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Check out repository
@@ -141,8 +107,14 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-testexe-hook-x86-v2
+          shared-key: ci-win-testexe-hook-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build x64 hook DLL (testexe profile)
+        uses: ./.github/actions/build-win-hook
+        with:
+          arch: x64
+          profile: testexe
 
       - name: Build x86 hook DLL (testexe profile)
         uses: ./.github/actions/build-win-hook
@@ -150,23 +122,22 @@ jobs:
           arch: x86
           profile: testexe
 
-      - name: Upload x86 hook DLL
+      - name: Upload hook DLLs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: nightly-hook-x86
-          path: hook-out/peerparty_hook32.dll
+          name: nightly-hooks
+          path: hook-out/*
           retention-days: 1
           if-no-files-found: error
 
   build-windows:
     name: Nightly Windows (peerparty.exe)
-    needs: [check, build-hook-x64, build-hook-x86]
+    needs: [check, build-hook]
     if: >-
       always() &&
       needs.check.result == 'success' &&
       needs.check.outputs.should_build == 'true' &&
-      !contains(fromJSON('["failure", "cancelled"]'), needs.build-hook-x64.result) &&
-      !contains(fromJSON('["failure", "cancelled"]'), needs.build-hook-x86.result)
+      !contains(fromJSON('["failure", "cancelled"]'), needs.build-hook.result)
     runs-on: windows-latest
     timeout-minutes: 15
     outputs:
@@ -184,18 +155,11 @@ jobs:
           key: hooks-testexe-v4-${{ needs.check.outputs.hook_hash }}
           enableCrossOsArchive: true
 
-      - name: Download freshly built x64 hook DLL
+      - name: Download freshly built hook DLLs
         if: needs.check.outputs.hooks_cached != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: nightly-hook-x64
-          path: hook-dlls
-
-      - name: Download freshly built x86 hook DLL
-        if: needs.check.outputs.hooks_cached != 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: nightly-hook-x86
+          name: nightly-hooks
           path: hook-dlls
 
       - name: Save nightly hook DLLs to cache

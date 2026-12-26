@@ -206,7 +206,7 @@ jobs:
         with:
           tool: nextest@0.9.154
 
-      - name: Run core & shared Clippy, rustdoc, and tests
+      - name: Run core & shared Clippy and tests
         shell: pwsh
         env:
           PEERPARTY_LOOPBACK: "1"
@@ -221,14 +221,9 @@ jobs:
           if ($coreArgs.Count -eq 0) { throw "No core/shared workspace crates discovered" }
           cargo clippy --locked --no-deps --all-targets @coreArgs -- -D warnings -D dead_code -D unused_imports
           if ($LASTEXITCODE -ne 0) { throw "core/shared clippy failed" }
-          $env:RUSTDOCFLAGS = "-D warnings"
-          cargo doc --locked --no-deps @coreArgs
-          Remove-Item Env:RUSTDOCFLAGS -ErrorAction SilentlyContinue
-          if ($LASTEXITCODE -ne 0) { throw "core/shared rustdoc check failed" }
+          # Cross-platform core/shared rustdoc and doctests run in linux-ci (guaranteed whenever core_pkgs is non-empty).
           cargo nextest run --profile ci --test-threads 6 --locked @coreArgs
           if ($LASTEXITCODE -ne 0) { throw "core/shared nextest failed" }
-          cargo test --doc --locked @coreArgs
-          if ($LASTEXITCODE -ne 0) { throw "core/shared doctests failed" }
 
   win-hook:
     name: Windows Checks & Tests (hook)
@@ -272,6 +267,7 @@ jobs:
           PEERPARTY_LOOPBACK: "1"
           HOOK_PKGS: ${{ needs.changes.outputs.hook_pkgs }}
           HOOK_X86_PKGS: ${{ needs.changes.outputs.hook_x86_pkgs }}
+          LINUX_CI: ${{ needs.changes.outputs.linux_ci }}
         run: |
           $ErrorActionPreference = "Stop"
           $hookArgs = @()
@@ -281,10 +277,18 @@ jobs:
           if ($hookArgs.Count -eq 0) { throw "No hook workspace crates discovered" }
           cargo clippy --locked --no-deps --all-targets @hookArgs -- -D warnings -D dead_code -D unused_imports
           if ($LASTEXITCODE -ne 0) { throw "x64 hook clippy failed" }
-          $env:RUSTDOCFLAGS = "-D warnings"
-          cargo doc --locked --no-deps @hookArgs
-          Remove-Item Env:RUSTDOCFLAGS -ErrorAction SilentlyContinue
-          if ($LASTEXITCODE -ne 0) { throw "hook rustdoc check failed" }
+          # peerparty_hook_rt rustdoc/doctests run in linux-ci when linux_ci is true.
+          $hookDocArgs = @()
+          foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })) {
+            if ($env:LINUX_CI -eq "true" -and $pkg -eq "peerparty_hook_rt") { continue }
+            $hookDocArgs += @("-p", $pkg)
+          }
+          if ($hookDocArgs.Count -gt 0) {
+            $env:RUSTDOCFLAGS = "-D warnings"
+            cargo doc --locked --no-deps @hookDocArgs
+            Remove-Item Env:RUSTDOCFLAGS -ErrorAction SilentlyContinue
+            if ($LASTEXITCODE -ne 0) { throw "hook rustdoc check failed" }
+          }
           $x86Args = @()
           foreach ($pkg in ($env:HOOK_X86_PKGS -split '\s+' | Where-Object { $_ })) {
             $x86Args += @("-p", $pkg)
@@ -295,12 +299,13 @@ jobs:
           }
           cargo nextest run --profile ci --locked @hookArgs
           if ($LASTEXITCODE -ne 0) { throw "hook nextest failed" }
-          $hookDocArgs = @()
+          $hookDocTestArgs = @()
           foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ -and $_ -ne "peerparty_hook" })) {
-            $hookDocArgs += @("-p", $pkg)
+            if ($env:LINUX_CI -eq "true" -and $pkg -eq "peerparty_hook_rt") { continue }
+            $hookDocTestArgs += @("-p", $pkg)
           }
-          if ($hookDocArgs.Count -gt 0) {
-            cargo test --doc --locked @hookDocArgs
+          if ($hookDocTestArgs.Count -gt 0) {
+            cargo test --doc --locked @hookDocTestArgs
             if ($LASTEXITCODE -ne 0) { throw "hook doctests failed" }
           }
 
@@ -364,6 +369,7 @@ jobs:
           PEERPARTY_LOOPBACK: "1"
           PEERPARTY_NO_BUILD_SHA: "1"
           APP_PKGS: ${{ needs.changes.outputs.app_pkgs }}
+          LINUX_CI: ${{ needs.changes.outputs.linux_ci }}
         run: |
           $ErrorActionPreference = "Stop"
           $appArgs = @()
@@ -373,8 +379,16 @@ jobs:
           if ($appArgs.Count -eq 0) { throw "No app workspace crates discovered" }
           cargo clippy --locked --no-deps --all-targets @appArgs -- -D warnings -D dead_code -D unused_imports
           if ($LASTEXITCODE -ne 0) { throw "app clippy failed" }
+          # Cross-platform app library crates run rustdoc and doctests in linux-ci.
+          $linuxDocPkgs = @(
+            "peerparty_rt", "peerparty_input", "peerparty_gfx", "peerparty_sys",
+            "peerparty_ui_kit", "peerparty_display", "peerparty_layout", "peerparty_scan",
+            "peerparty_perf", "peerparty_overlay", "peerparty_steamos", "peerparty_shell_ui",
+            "peerparty_host"
+          )
           $docArgs = @()
           foreach ($pkg in (($env:APP_PKGS -split '\s+') | Where-Object { $_ })) {
+            if ($env:LINUX_CI -eq "true" -and ($linuxDocPkgs -contains $pkg)) { continue }
             $docArgs += @("-p", $pkg)
           }
           if ($docArgs.Count -gt 0) {
@@ -387,6 +401,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "app nextest failed" }
           $appDocTestArgs = @()
           foreach ($pkg in ($env:APP_PKGS -split '\s+' | Where-Object { $_ -and $_ -ne "peerparty" })) {
+            if ($env:LINUX_CI -eq "true" -and ($linuxDocPkgs -contains $pkg)) { continue }
             $appDocTestArgs += @("-p", $pkg)
           }
           if ($appDocTestArgs.Count -gt 0) {
@@ -394,46 +409,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "app doctests failed" }
           }
 
-  win-build-hook-x64:
-    name: Windows Hook Build (x64)
+  win-build-hook:
+    name: Windows Hook Builds (x64 + x86)
     needs: changes
     if: needs.changes.outputs.win_full_build == 'true' && needs.changes.outputs.hooks_cached != 'true'
     runs-on: windows-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Rust (Windows)
-        uses: ./.github/actions/setup-rust-win
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: ci-win-testexe-hook-x64-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Build and verify x64 hook DLL
-        uses: ./.github/actions/build-win-hook
-        with:
-          arch: x64
-          profile: testexe
-
-      - name: Upload x64 hook DLL
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ci-hook-x64
-          path: hook-out/peerparty_hook64.dll
-          retention-days: 1
-          if-no-files-found: error
-
-  win-build-hook-x86:
-    name: Windows Hook Build (x86)
-    needs: changes
-    if: needs.changes.outputs.win_full_build == 'true' && needs.changes.outputs.hooks_cached != 'true'
-    runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Check out repository
@@ -447,8 +428,14 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-testexe-hook-x86-v2
+          shared-key: ci-win-testexe-hook-v3
           save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build and verify x64 hook DLL
+        uses: ./.github/actions/build-win-hook
+        with:
+          arch: x64
+          profile: testexe
 
       - name: Build and verify x86 hook DLL
         uses: ./.github/actions/build-win-hook
@@ -456,23 +443,22 @@ jobs:
           arch: x86
           profile: testexe
 
-      - name: Upload x86 hook DLL
+      - name: Upload hook DLLs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ci-hook-x86
-          path: hook-out/peerparty_hook32.dll
+          name: ci-hooks
+          path: hook-out/*
           retention-days: 1
           if-no-files-found: error
 
   win-build-app:
     name: Windows Build (peerparty.exe)
-    needs: [changes, win-build-hook-x64, win-build-hook-x86]
+    needs: [changes, win-build-hook]
     if: >-
       always() &&
       needs.changes.result == 'success' &&
       needs.changes.outputs.win_full_build == 'true' &&
-      !contains(fromJSON('["failure", "cancelled"]'), needs.win-build-hook-x64.result) &&
-      !contains(fromJSON('["failure", "cancelled"]'), needs.win-build-hook-x86.result)
+      !contains(fromJSON('["failure", "cancelled"]'), needs.win-build-hook.result)
     runs-on: windows-latest
     timeout-minutes: 15
 
@@ -489,18 +475,11 @@ jobs:
           key: hooks-testexe-v4-${{ needs.changes.outputs.hook_hash }}
           enableCrossOsArchive: true
 
-      - name: Download freshly built x64 hook DLL
+      - name: Download freshly built hook DLLs
         if: needs.changes.outputs.hooks_cached != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: ci-hook-x64
-          path: hook-dlls
-
-      - name: Download freshly built x86 hook DLL
-        if: needs.changes.outputs.hooks_cached != 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ci-hook-x86
+          name: ci-hooks
           path: hook-dlls
 
       - name: Save hook DLLs to content-addressed cache
@@ -980,8 +959,7 @@ jobs:
       - win-core
       - win-hook
       - win-app
-      - win-build-hook-x64
-      - win-build-hook-x86
+      - win-build-hook
       - win-build-app
     if: always()
     runs-on: ubuntu-latest
