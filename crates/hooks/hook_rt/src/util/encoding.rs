@@ -145,15 +145,31 @@ pub fn uuid() -> String {
 /// Parses a 32-hex-digit id (with optional `-` separators and surrounding whitespace)
 /// into a [`peerparty_core::PeerId`]. Rejects signed prefixes like `+1` or non-hex input.
 pub fn peer_from_hex(raw: &str) -> Option<peerparty_core::PeerId> {
-    let clean: String = raw.trim().chars().filter(|&c| c != '-').collect();
-    if clean.len() != 32 || !clean.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
+    let mut out = [0u8; 16];
+    let mut nibbles = 0usize;
+    for b in raw.trim().bytes() {
+        let nibble = match b {
+            b'-' => continue,
+            b'0'..=b'9' => b - b'0',
+            b'a'..=b'f' => b - b'a' + 10,
+            b'A'..=b'F' => b - b'A' + 10,
+            _ => return None,
+        };
+        if nibbles >= 32 {
+            return None;
+        }
+        if nibbles & 1 == 0 {
+            out[nibbles >> 1] = nibble << 4;
+        } else {
+            out[nibbles >> 1] |= nibble;
+        }
+        nibbles += 1;
     }
-    let mut b = [0u8; 16];
-    for (i, slot) in b.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&clean[i * 2..i * 2 + 2], 16).ok()?;
+    if nibbles == 32 {
+        Some(peerparty_core::PeerId(out))
+    } else {
+        None
     }
-    Some(peerparty_core::PeerId(b))
 }
 
 /// Random text from `alphabet`.
@@ -261,12 +277,41 @@ mod tests {
 
     #[test]
     fn peer_from_hex_parses_uuids_and_rejects_bad_input() {
-        let p = peer_from_hex("  01020304-0506-0708-090a-0b0c0d0e0f10 \n").unwrap();
-        assert_eq!(p.0, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
-        assert_eq!(peer_from_hex("0102030405060708090A0B0C0D0E0F10"), Some(p));
+        let bytes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+        let expected = peerparty_core::PeerId(bytes);
+        let zeros = peerparty_core::PeerId([0u8; 16]);
+        let ones = peerparty_core::PeerId([0xffu8; 16]);
+        assert_eq!(peer_from_hex("  01020304-0506-0708-090a-0b0c0d0e0f10 \n"), Some(expected));
+        assert_eq!(peer_from_hex("\t01020304-0506-0708-090a-0b0c0d0e0f10\r\n"), Some(expected));
+        assert_eq!(
+            peer_from_hex("\u{00a0}01020304-0506-0708-090a-0b0c0d0e0f10\u{00a0}"),
+            Some(expected)
+        );
+        assert_eq!(peer_from_hex("0102030405060708090a0b0c0d0e0f10"), Some(expected));
+        assert_eq!(peer_from_hex("0102030405060708090A0B0C0D0E0F10"), Some(expected));
+        assert_eq!(peer_from_hex("01020304-0506-0708-090A-0b0C0d0E0f10"), Some(expected));
+        assert_eq!(peer_from_hex("--01020304-0506-0708-090a-0b0c0d0e0f10--"), Some(expected));
+        assert_eq!(peer_from_hex("00000000-0000-0000-0000-000000000000"), Some(zeros));
+        assert_eq!(peer_from_hex("ffffffff-ffff-ffff-ffff-ffffffffffff"), Some(ones));
+        assert_eq!(peer_from_hex("FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF"), Some(ones));
+
+        // Braced UUIDs are rejected because only '-' separators are skipped.
+        assert_eq!(peer_from_hex("{01020304-0506-0708-090a-0b0c0d0e0f10}"), None);
+        assert_eq!(peer_from_hex(""), None);
+        assert_eq!(peer_from_hex("   "), None);
+        assert_eq!(peer_from_hex("--------------------------------"), None);
         assert_eq!(peer_from_hex("+102030405060708090a0b0c0d0e0f10"), None);
         assert_eq!(peer_from_hex("01020304"), None);
+        assert_eq!(peer_from_hex("0102030405060708090a0b0c0d0e0f1"), None);
+        assert_eq!(peer_from_hex("0102030405060708090a0b0c0d0e0f100"), None);
+        assert_eq!(peer_from_hex("0102030405060708090a0b0c0d0e0f1000"), None);
         assert_eq!(peer_from_hex("zz02030405060708090a0b0c0d0e0f10"), None);
+        assert_eq!(peer_from_hex("01020304-0506-0708-090g-0b0c0d0e0f10"), None);
+        assert_eq!(peer_from_hex("01020304-0506-0708-090G-0b0c0d0e0f10"), None);
+        assert_eq!(peer_from_hex("01020304 05060708090a0b0c0d0e0f10"), None);
+        assert_eq!(peer_from_hex("01020304\t05060708090a0b0c0d0e0f10"), None);
+        assert_eq!(peer_from_hex("0102é304-0506-0708-090a-0b0c0d0e0f10"), None);
+        assert_eq!(peer_from_hex("01020304-0506-0708-090a-0b0c0d0e0f1🦀"), None);
     }
 
     #[test]
