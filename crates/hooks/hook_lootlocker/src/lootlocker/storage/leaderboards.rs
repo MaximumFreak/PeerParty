@@ -216,6 +216,31 @@ fn progression_json(p: &ProgressionEntry) -> Json {
     ])
 }
 
+fn progressions_list_json(st: &StoreState) -> (u16, String) {
+    let mut keys: Vec<&String> = st.progressions.keys().collect();
+    keys.sort_unstable();
+    let items: Vec<Json> = keys
+        .into_iter()
+        .filter_map(|k| st.progressions.get(k).map(progression_json))
+        .collect();
+    let total = items.len() as u64;
+    (
+        200,
+        Json::obj(vec![
+            (
+                "pagination",
+                Json::obj(vec![
+                    ("total", Json::u64(total)),
+                    ("next_cursor", Json::Null),
+                    ("previous_cursor", Json::Null),
+                ]),
+            ),
+            ("items", Json::Arr(items)),
+        ])
+        .to_string(),
+    )
+}
+
 /// Handles `/game/player/progressions*`, `/game/v1/player/progressions*`, and `/game/progressions`.
 pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, String) {
     let me = local_identity();
@@ -223,28 +248,7 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
     ensure_loaded(&mut st, &me.player_ulid);
 
     if clean_path == "/game/progressions" || clean_path == "/game/v1/progressions" {
-        let mut keys: Vec<&String> = st.progressions.keys().collect();
-        keys.sort_unstable();
-        let items: Vec<Json> = keys
-            .into_iter()
-            .filter_map(|k| st.progressions.get(k).map(progression_json))
-            .collect();
-        let total = items.len() as u64;
-        return (
-            200,
-            Json::obj(vec![
-                (
-                    "pagination",
-                    Json::obj(vec![
-                        ("total", Json::u64(total)),
-                        ("next_cursor", Json::Null),
-                        ("previous_cursor", Json::Null),
-                    ]),
-                ),
-                ("items", Json::Arr(items)),
-            ])
-            .to_string(),
-        );
+        return progressions_list_json(&st);
     }
 
     let tail = clean_path
@@ -259,30 +263,7 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
         parts.get(1).copied(),
         parts.get(2).copied(),
     ) {
-        ("GET", None, None, None) => {
-            let mut keys: Vec<&String> = st.progressions.keys().collect();
-            keys.sort_unstable();
-            let items: Vec<Json> = keys
-                .into_iter()
-                .filter_map(|k| st.progressions.get(k).map(progression_json))
-                .collect();
-            let total = items.len() as u64;
-            (
-                200,
-                Json::obj(vec![
-                    (
-                        "pagination",
-                        Json::obj(vec![
-                            ("total", Json::u64(total)),
-                            ("next_cursor", Json::Null),
-                            ("previous_cursor", Json::Null),
-                        ]),
-                    ),
-                    ("items", Json::Arr(items)),
-                ])
-                .to_string(),
-            )
-        }
+        ("GET", None, None, None) => progressions_list_json(&st),
         ("GET", Some(raw_key), None, None) => {
             let key = clamp_key(raw_key);
             match st.progressions.get(&key) {

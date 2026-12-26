@@ -151,13 +151,7 @@ fn persist_snapshot(snapshot: String) {
     }
     let _guard = lock_ordered(disk_lock(), LockLevel::SdkState, "braincloud.storage.disk");
     let path = disk_path();
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let tmp = path.with_extension(format!("json.{}.tmp", next_id()));
-    if std::fs::write(&tmp, snapshot.as_bytes()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    }
+    let _ = crate::util::local_store::write_atomic(&path, snapshot.as_bytes());
 }
 
 fn serialize_state(st: &StorageState) -> String {

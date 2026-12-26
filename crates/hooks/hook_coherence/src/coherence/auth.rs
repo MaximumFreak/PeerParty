@@ -80,26 +80,10 @@ pub fn player_id_of(peer: PeerId) -> String {
 
 /// Reverses a 32-character hex coherence `PlayerAccountId` back into a `PeerId`.
 pub fn peer_from_player_id(id: &str) -> Option<PeerId> {
-    let bytes = id.as_bytes();
-    if bytes.len() != 32 {
+    if id.len() != 32 {
         return None;
     }
-    let mut out = [0u8; 16];
-    for (i, slot) in out.iter_mut().enumerate() {
-        let hi = from_hex_nibble(bytes[i * 2])?;
-        let lo = from_hex_nibble(bytes[i * 2 + 1])?;
-        *slot = (hi << 4) | lo;
-    }
-    Some(PeerId(out))
-}
-
-fn from_hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
+    crate::util::encoding::peer_from_hex(id)
 }
 
 /// Returns `(player_id, display_name)` for the local player.

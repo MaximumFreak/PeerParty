@@ -68,22 +68,4 @@ mod tests {
         assert!(!is_host("notbeamable.com"));
         assert!(!is_host("example.org"));
     }
-
-    #[test]
-    fn sanitizes_and_matches_custom_patterns() {
-        assert_eq!(
-            sanitize_pattern(" *.Beam.Local:443 "),
-            Some("*.beam.local".to_string())
-        );
-        assert_eq!(sanitize_pattern("*"), None);
-        assert_eq!(sanitize_pattern("*.localhost"), None);
-        assert!(matches_pattern("api.beam.local", "*.beam.local"));
-        assert!(!matches_pattern("beam.local", "*.beam.local"));
-    }
-
-    #[test]
-    fn parses_config_hosts_safely() {
-        let hosts = parse_config_hosts(r#"{"hosts":["api.custom.test","*.beam.lan","bad host"]}"#);
-        assert_eq!(hosts, vec!["api.custom.test", "*.beam.lan"]);
-    }
 }

@@ -279,7 +279,6 @@ pub fn serve_plain(conn: TcpStream, req: &Request, initial: Vec<u8>) {
 mod tests {
     use super::*;
     use crate::util::ws::OP_PING;
-    use std::io;
 
     #[test]
     fn handles_rtt_connect_and_heartbeat() {
@@ -307,27 +306,7 @@ mod tests {
         assert!(handle_rtt_text_frame(r#"{"service":"rtt","operation":"NO_SUCH_OP"}"#).is_none());
     }
 
-    struct DuplexMock {
-        read_buf: std::io::Cursor<Vec<u8>>,
-        written: Vec<u8>,
-    }
-
-    impl Read for DuplexMock {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.read_buf.read(buf)
-        }
-    }
-
-    impl Write for DuplexMock {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.written.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
+    use crate::util::ws::DuplexMock;
 
     #[test]
     fn serve_stream_handles_refused_path_missing_key_and_upgrade_roundtrip() {

@@ -7,19 +7,20 @@ use crate::util::json::Json;
 use super::super::auth::{error_json, iso_utc, local_identity, unix_secs};
 use super::{
     LobbyPlayerRec, LobbyRec, MAX_DATA_ENTRIES, MAX_LOBBIES, MAX_TAGS, PASSCODE_ALPHABET,
-    discover_all_lobbies, emit_lobby_event, join_lobby_by_rec, parse_query_param, parse_tags,
-    publish_lobby_to_lan, remove_player_from_lobby, state, sync_lobby_lan_id,
+    discover_all_lobbies, emit_lobby_event, join_lobby_by_rec, parse_tags, publish_lobby_to_lan,
+    remove_player_from_lobby, state, sync_lobby_lan_id,
 };
 
 fn list_lobbies(query: Option<&str>) -> (u16, String) {
-    let skip = parse_query_param(query, "Skip")
+    let params = query.map(crate::util::http::parse_form).unwrap_or_default();
+    let skip = crate::util::http::query_one_ignore_case(&params, "Skip")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(0);
-    let limit = parse_query_param(query, "Limit")
+    let limit = crate::util::http::query_one_ignore_case(&params, "Limit")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(50)
         .clamp(1, 100);
-    let match_type = parse_query_param(query, "MatchType").unwrap_or("");
+    let match_type = crate::util::http::query_one_ignore_case(&params, "MatchType").unwrap_or("");
     let list: Vec<Json> = discover_all_lobbies()
         .into_iter()
         .filter(|l| l.restriction != "Closed")

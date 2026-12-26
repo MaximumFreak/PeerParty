@@ -305,36 +305,18 @@ fn detects_ws_upgrade_and_responds_with_rfc6455_pong_and_close() {
 
     let mut inbound = frame(OP_PING, b"hi");
     inbound.extend_from_slice(&frame(OP_CLOSE, &[]));
-    struct MemIo {
-        input: Cursor<Vec<u8>>,
-        output: Vec<u8>,
-    }
-    impl std::io::Read for MemIo {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            self.input.read(buf)
-        }
-    }
-    impl std::io::Write for MemIo {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.output.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-    let mut io = MemIo {
-        input: Cursor::new(Vec::new()),
-        output: Vec::new(),
+    let mut io = crate::util::ws::DuplexMock {
+        read_buf: Cursor::new(Vec::new()),
+        written: Vec::new(),
     };
     ws::serve_stream(&mut io, &ws_req, inbound, |_, _: Option<Duration>| {});
     let hs_end = io
-        .output
+        .written
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .expect("handshake end")
         + 4;
-    let rest = &io.output[hs_end..];
+    let rest = &io.written[hs_end..];
     let (_, op1, p1, used1) = parse_frame(rest).expect("pong frame");
     assert_eq!((op1, p1.as_slice()), (OP_PONG, b"hi".as_slice()));
     let (_, op2, _, _) = parse_frame(&rest[used1..]).expect("close frame");

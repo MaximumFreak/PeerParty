@@ -124,16 +124,6 @@ def other_id(role, plat, secs=20):
     text = open(path).read().strip()
     return fn("EOS_ProductUserId_FromString", C.c_void_p, C.c_char_p)(text.encode())
 
-def wait_for_peer(plat, secs=15):
-    """Until the LAN engine has met the other copy (its friend list has it)."""
-    time.sleep(0)  # the other copy's id file is the signal; P2P to it needs the mesh up
-    end = time.time() + secs
-    while time.time() < end:
-        TICK(plat)
-        time.sleep(0.05)
-        if time.time() + secs - 3 > end:  # ~3 s for discovery
-            break
-
 RESULTS = []
 def check(name, ok, detail=""):
     RESULTS.append((name, bool(ok)))

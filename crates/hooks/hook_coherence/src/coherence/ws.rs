@@ -266,7 +266,6 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
 mod tests {
     use super::*;
     use crate::util::ws::OP_PING;
-    use std::io;
 
     #[test]
     fn ws_text_frame_routes_login_and_returns_response_meta() {
@@ -337,27 +336,7 @@ mod tests {
         );
     }
 
-    struct DuplexMock {
-        read_buf: std::io::Cursor<Vec<u8>>,
-        written: Vec<u8>,
-    }
-
-    impl Read for DuplexMock {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.read_buf.read(buf)
-        }
-    }
-
-    impl Write for DuplexMock {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.written.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
+    use crate::util::ws::DuplexMock;
 
     #[test]
     fn serve_stream_upgrades_and_echoes_ping_and_rpc() {

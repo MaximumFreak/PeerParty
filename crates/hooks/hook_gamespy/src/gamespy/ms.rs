@@ -273,20 +273,6 @@ fn serve_v1_conn(mut stream: TcpStream) {
     }
 }
 
-/// Returns the bound Master Server V2 TCP port.
-#[cfg(test)]
-#[expect(dead_code, reason = "test-only port helper")]
-pub(crate) fn ms_v2_port() -> u16 {
-    MS_V2_PORT.load(Ordering::Relaxed)
-}
-
-/// Returns the bound Master Server V1 TCP port.
-#[cfg(test)]
-#[expect(dead_code, reason = "test-only port helper")]
-pub(crate) fn ms_v1_port() -> u16 {
-    MS_V1_PORT.load(Ordering::Relaxed)
-}
-
 /// Starts Master Server Browser V2 (TCP 28910) and V1 (TCP 28900) on `ip`.
 pub(crate) fn ensure_tcp_servers(ip: Ipv4Addr) {
     static STARTED: OnceLock<()> = OnceLock::new();

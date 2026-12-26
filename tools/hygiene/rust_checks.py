@@ -164,6 +164,156 @@ def check_cross_crate_reaches(root: pathlib.Path, members: list[str]) -> list[st
     return errors
 
 
+def _check_ratchet_baseline(
+    root: pathlib.Path,
+    baseline_rel: str,
+    actual: dict[str, int],
+    *,
+    max_allowed: int,
+    headroom_slack: int,
+    baseline_path: pathlib.Path | None,
+    require_empty_baseline: bool,
+    value_label: str,
+    expected_map_desc: str,
+    stale_reason: str,
+) -> list[str]:
+    """Compare `actual` counts against a JSON ratchet baseline file."""
+    bp = baseline_path if baseline_path is not None else (root / baseline_rel)
+    if not bp.is_file():
+        if not require_empty_baseline:
+            return []
+        baseline: dict[str, object] = {}
+    else:
+        baseline = json.loads(bp.read_text(encoding="utf-8"))
+        if not isinstance(baseline, dict):
+            return [f"{bp.as_posix()}: expected JSON object mapping {expected_map_desc}"]
+
+    errors: list[str] = []
+    if require_empty_baseline and baseline:
+        entries = ", ".join(sorted(baseline.keys()))
+        errors.append(
+            f"{baseline_rel}: baseline must remain empty (0 entries; found {len(baseline)}: {entries})"
+        )
+
+    for key, count in sorted(actual.items()):
+        if count > max_allowed:
+            if key not in baseline:
+                errors.append(
+                    f"{key}: {count} {value_label} (not in {baseline_rel})"
+                )
+            elif count > int(baseline[key]):
+                errors.append(
+                    f"{key}: {count} {value_label} grew past baseline ceiling {baseline[key]}"
+                )
+
+    for key, limit in sorted(baseline.items()):
+        if key not in actual:
+            errors.append(f"{baseline_rel}: stale entry `{key}` ({stale_reason})")
+        elif actual[key] <= max_allowed:
+            errors.append(
+                f"{baseline_rel}: stale entry `{key}` ({actual[key]} <= {max_allowed}; remove it)"
+            )
+        elif not isinstance(limit, int) or limit <= max_allowed:
+            errors.append(f"{baseline_rel}: invalid ceiling for `{key}`: {limit!r}")
+        elif limit - actual[key] > headroom_slack:
+            errors.append(
+                f"{baseline_rel}: stale headroom for `{key}` "
+                f"(actual={actual[key]}, ceiling={limit}; run `python3 tools/hygiene_check.py --tighten-baseline`)"
+            )
+    return errors
+
+
+def _tighten_ratchet_baseline(
+    root: pathlib.Path,
+    baseline_rel: str,
+    values: dict[str, int],
+    *,
+    baseline_path: pathlib.Path | None = None,
+) -> int:
+    """Write a sorted JSON ratchet baseline file and return the entry count."""
+    bp = baseline_path if baseline_path is not None else (root / baseline_rel)
+    bp.parent.mkdir(parents=True, exist_ok=True)
+    bp.write_text(json.dumps(values, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return len(values)
+
+
+def iter_fn_scopes(
+    path: pathlib.Path,
+    *,
+    mask_literals: bool = False,
+) -> tuple[list[tuple[str, int, int, list[tuple[int, str]]]], list[tuple[int, str]]]:
+    """Scan production lines into per-function scopes and module-level lines.
+
+    Returns `(fn_scopes, module_lines)` where each entry in `fn_scopes` is
+    `(fn_name, start_line, end_line, [(line_no, code_or_masked), ...])`.
+    """
+    depth = 0
+    pending: list[object] | None = None  # [name, start_line, paren_depth]
+    active: list[list[object]] = []  # [name, start_line, outer_depth, lines_list]
+    scopes: list[tuple[str, int, int, list[tuple[int, str]]]] = []
+    module_lines: list[tuple[int, str]] = []
+
+    for line_no, _raw, code, delims in _iter_prod_lines_with_delims(path):
+        line_text = _mask_rust_literals(code) if mask_literals else code
+        if pending is None:
+            m = FN_START_RE.match(code)
+            if m:
+                pending = [m.group(1), line_no, 0]
+        target_lines: list[tuple[int, str]] = active[-1][3] if active else module_lines  # type: ignore[assignment]
+        opened_fn_lines: list[tuple[int, str]] | None = None
+        for ch in delims:
+            if pending is not None:
+                pdepth = int(pending[2])  # type: ignore[arg-type]
+                if ch in "([":
+                    pending[2] = pdepth + 1
+                elif ch in ")]":
+                    pending[2] = max(0, pdepth - 1)
+                elif pdepth == 0 and ch == "{":
+                    fn_lines_new: list[tuple[int, str]] = []
+                    active.append([pending[0], pending[1], depth, fn_lines_new])
+                    if opened_fn_lines is None:
+                        opened_fn_lines = fn_lines_new
+                    pending = None
+                    depth += 1
+                    continue
+                elif pdepth == 0 and ch == ";":
+                    pending = None
+                    continue
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                while active and depth <= int(active[-1][2]):  # type: ignore[arg-type]
+                    name, start_line, _, fn_lines = active.pop()
+                    scopes.append(
+                        (str(name), int(start_line), line_no, fn_lines)  # type: ignore[arg-type]
+                    )
+        if opened_fn_lines is not None:
+            opened_fn_lines.append((line_no, line_text))
+        else:
+            target_lines.append((line_no, line_text))
+
+    while active:
+        name, start_line, _, fn_lines = active.pop()
+        end_line = fn_lines[-1][0] if fn_lines else int(start_line)  # type: ignore[arg-type]
+        scopes.append(
+            (str(name), int(start_line), end_line, fn_lines)  # type: ignore[arg-type]
+        )
+    return scopes, module_lines
+
+
+def _collect_file_sizes(root: pathlib.Path, members: list[str]) -> dict[str, int]:
+    actual: dict[str, int] = {}
+    for member in sorted(members):
+        src = root / member / "src"
+        if not src.is_dir():
+            continue
+        for f in sorted(src.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            actual[rel] = len(read_cached_lines(f))
+    return actual
+
+
 def check_file_sizes(
     root: pathlib.Path,
     members: list[str],
@@ -174,56 +324,19 @@ def check_file_sizes(
     require_empty_baseline: bool = False,
 ) -> list[str]:
     """Ratchet oversized `.rs` files under `<member>/src` against `file_size_baseline.json`."""
-    bp = baseline_path if baseline_path is not None else (root / FILE_SIZE_BASELINE_REL)
-    if not bp.is_file():
-        if not require_empty_baseline:
-            return []
-        baseline: dict[str, object] = {}
-    else:
-        baseline = json.loads(bp.read_text(encoding="utf-8"))
-        if not isinstance(baseline, dict):
-            return [f"{bp.as_posix()}: expected JSON object mapping path -> max_lines"]
-
-    errors: list[str] = []
-    if require_empty_baseline and baseline:
-        entries = ", ".join(sorted(baseline.keys()))
-        errors.append(
-            f"{FILE_SIZE_BASELINE_REL}: baseline must remain empty (0 entries; found {len(baseline)}: {entries})"
-        )
-    actual: dict[str, int] = {}
-    for member in sorted(members):
-        src = root / member / "src"
-        if not src.is_dir():
-            continue
-        for f in sorted(src.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            count = len(read_cached_lines(f))
-            actual[rel] = count
-            if count > max_lines:
-                if rel not in baseline:
-                    errors.append(
-                        f"{rel}: {count} lines exceeds {max_lines} (not in {FILE_SIZE_BASELINE_REL})"
-                    )
-                elif count > int(baseline[rel]):
-                    errors.append(
-                        f"{rel}: {count} lines grew past baseline ceiling {baseline[rel]}"
-                    )
-
-    for rel, limit in sorted(baseline.items()):
-        if rel not in actual:
-            errors.append(f"{FILE_SIZE_BASELINE_REL}: stale entry `{rel}` (file missing)")
-        elif actual[rel] <= max_lines:
-            errors.append(
-                f"{FILE_SIZE_BASELINE_REL}: stale entry `{rel}` ({actual[rel]} <= {max_lines}; remove it)"
-            )
-        elif not isinstance(limit, int) or limit <= max_lines:
-            errors.append(f"{FILE_SIZE_BASELINE_REL}: invalid ceiling for `{rel}`: {limit!r}")
-        elif limit - actual[rel] > headroom_slack:
-            errors.append(
-                f"{FILE_SIZE_BASELINE_REL}: stale headroom for `{rel}` "
-                f"(actual={actual[rel]}, ceiling={limit}; run `python3 tools/hygiene_check.py --tighten-baseline`)"
-            )
-    return errors
+    actual = _collect_file_sizes(root, members)
+    return _check_ratchet_baseline(
+        root,
+        FILE_SIZE_BASELINE_REL,
+        actual,
+        max_allowed=max_lines,
+        headroom_slack=headroom_slack,
+        baseline_path=baseline_path,
+        require_empty_baseline=require_empty_baseline,
+        value_label=f"lines exceeds {max_lines}",
+        expected_map_desc="path -> max_lines",
+        stale_reason="file missing",
+    )
 
 
 def tighten_file_size_baseline(
@@ -234,20 +347,14 @@ def tighten_file_size_baseline(
     baseline_path: pathlib.Path | None = None,
 ) -> int:
     """Rewrite `file_size_baseline.json` with exact current line counts for files > `max_lines`."""
-    bp = baseline_path if baseline_path is not None else (root / FILE_SIZE_BASELINE_REL)
-    tightened: dict[str, int] = {}
-    for member in sorted(members):
-        src = root / member / "src"
-        if not src.is_dir():
-            continue
-        for f in sorted(src.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            count = len(f.read_text(encoding="utf-8").splitlines())
-            if count > max_lines:
-                tightened[rel] = count
-    bp.parent.mkdir(parents=True, exist_ok=True)
-    bp.write_text(json.dumps(tightened, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return len(tightened)
+    tightened = {
+        rel: count
+        for rel, count in _collect_file_sizes(root, members).items()
+        if count > max_lines
+    }
+    return _tighten_ratchet_baseline(
+        root, FILE_SIZE_BASELINE_REL, tightened, baseline_path=baseline_path
+    )
 
 
 def count_undocumented_unsafe(path: pathlib.Path, *, rel: str | None = None) -> int:
@@ -266,6 +373,18 @@ def count_undocumented_unsafe(path: pathlib.Path, *, rel: str | None = None) -> 
     return count
 
 
+def _collect_undocumented_unsafe(root: pathlib.Path, members: list[str]) -> dict[str, int]:
+    actual: dict[str, int] = {}
+    for member in sorted(members):
+        src = root / member / "src"
+        if not src.is_dir():
+            continue
+        for f in sorted(src.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            actual[rel] = count_undocumented_unsafe(f, rel=rel)
+    return actual
+
+
 def check_unsafe_safety(
     root: pathlib.Path,
     members: list[str],
@@ -275,60 +394,19 @@ def check_unsafe_safety(
     require_empty_baseline: bool = False,
 ) -> list[str]:
     """Ratchet undocumented production `unsafe {` blocks against `unsafe_safety_baseline.json`."""
-    bp = baseline_path if baseline_path is not None else (root / UNSAFE_SAFETY_BASELINE_REL)
-    if not bp.is_file():
-        if not require_empty_baseline:
-            return []
-        baseline: dict[str, object] = {}
-    else:
-        baseline = json.loads(bp.read_text(encoding="utf-8"))
-        if not isinstance(baseline, dict):
-            return [f"{bp.as_posix()}: expected JSON object mapping path -> max_undocumented"]
-
-    errors: list[str] = []
-    if require_empty_baseline and baseline:
-        entries = ", ".join(sorted(baseline.keys()))
-        errors.append(
-            f"{UNSAFE_SAFETY_BASELINE_REL}: baseline must remain empty (0 entries; found {len(baseline)}: {entries})"
-        )
-    actual: dict[str, int] = {}
-    for member in sorted(members):
-        src = root / member / "src"
-        if not src.is_dir():
-            continue
-        for f in sorted(src.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            count = count_undocumented_unsafe(f, rel=rel)
-            actual[rel] = count
-            if count > 0:
-                if rel not in baseline:
-                    errors.append(
-                        f"{rel}: {count} undocumented unsafe block(s) "
-                        f"(not in {UNSAFE_SAFETY_BASELINE_REL})"
-                    )
-                elif count > int(baseline[rel]):
-                    errors.append(
-                        f"{rel}: {count} undocumented unsafe block(s) grew past baseline ceiling "
-                        f"{baseline[rel]}"
-                    )
-
-    for rel, limit in sorted(baseline.items()):
-        if rel not in actual:
-            errors.append(f"{UNSAFE_SAFETY_BASELINE_REL}: stale entry `{rel}` (file missing)")
-        elif actual[rel] == 0:
-            errors.append(
-                f"{UNSAFE_SAFETY_BASELINE_REL}: stale entry `{rel}` (0 undocumented; remove it)"
-            )
-        elif not isinstance(limit, int) or limit <= 0:
-            errors.append(
-                f"{UNSAFE_SAFETY_BASELINE_REL}: invalid ceiling for `{rel}`: {limit!r}"
-            )
-        elif limit - actual[rel] > headroom_slack:
-            errors.append(
-                f"{UNSAFE_SAFETY_BASELINE_REL}: stale headroom for `{rel}` "
-                f"(actual={actual[rel]}, ceiling={limit}; run `python3 tools/hygiene_check.py --tighten-baseline`)"
-            )
-    return errors
+    actual = _collect_undocumented_unsafe(root, members)
+    return _check_ratchet_baseline(
+        root,
+        UNSAFE_SAFETY_BASELINE_REL,
+        actual,
+        max_allowed=0,
+        headroom_slack=headroom_slack,
+        baseline_path=baseline_path,
+        require_empty_baseline=require_empty_baseline,
+        value_label="undocumented unsafe block(s)",
+        expected_map_desc="path -> max_undocumented",
+        stale_reason="file missing",
+    )
 
 
 def tighten_unsafe_safety_baseline(
@@ -338,20 +416,14 @@ def tighten_unsafe_safety_baseline(
     baseline_path: pathlib.Path | None = None,
 ) -> int:
     """Rewrite `unsafe_safety_baseline.json` with exact undocumented `unsafe {` counts."""
-    bp = baseline_path if baseline_path is not None else (root / UNSAFE_SAFETY_BASELINE_REL)
-    tightened: dict[str, int] = {}
-    for member in sorted(members):
-        src = root / member / "src"
-        if not src.is_dir():
-            continue
-        for f in sorted(src.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            count = count_undocumented_unsafe(f, rel=rel)
-            if count > 0:
-                tightened[rel] = count
-    bp.parent.mkdir(parents=True, exist_ok=True)
-    bp.write_text(json.dumps(tightened, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return len(tightened)
+    tightened = {
+        rel: count
+        for rel, count in _collect_undocumented_unsafe(root, members).items()
+        if count > 0
+    }
+    return _tighten_ratchet_baseline(
+        root, UNSAFE_SAFETY_BASELINE_REL, tightened, baseline_path=baseline_path
+    )
 
 
 def scan_long_fns(
@@ -364,42 +436,29 @@ def scan_long_fns(
     rel_posix = rel if rel is not None else path.as_posix()
     if is_test_file(path, rel_posix):
         return {}
-    depth = 0
-    pending: list[object] | None = None  # [name, start_line, paren_depth]
-    active: list[list[object]] = []  # [name, start_line, outer_depth]
+    fn_scopes, _ = iter_fn_scopes(path)
     results: dict[str, int] = {}
-    for line_no, _raw, code, delims in _iter_prod_lines_with_delims(path):
-        if pending is None:
-            m = FN_START_RE.match(code)
-            if m:
-                pending = [m.group(1), line_no, 0]
-        for ch in delims:
-            if pending is not None:
-                pdepth = int(pending[2])  # type: ignore[arg-type]
-                if ch in "([":
-                    pending[2] = pdepth + 1
-                elif ch in ")]":
-                    pending[2] = max(0, pdepth - 1)
-                elif pdepth == 0 and ch == "{":
-                    active.append([pending[0], pending[1], depth])
-                    pending = None
-                    depth += 1
-                    continue
-                elif pdepth == 0 and ch == ";":
-                    pending = None
-                    continue
-            if ch == "{":
-                depth += 1
-            elif ch == "}":
-                depth -= 1
-                while active and depth <= int(active[-1][2]):  # type: ignore[arg-type]
-                    name, start_line, _ = active.pop()
-                    length = line_no - int(start_line) + 1  # type: ignore[arg-type]
-                    if length > max_lines:
-                        key = f"{rel_posix}::{name}"
-                        if length > results.get(key, 0):
-                            results[key] = length
+    for name, start_line, end_line, _ in fn_scopes:
+        length = end_line - start_line + 1
+        if length > max_lines:
+            key = f"{rel_posix}::{name}"
+            if length > results.get(key, 0):
+                results[key] = length
     return results
+
+
+def _collect_long_fns(
+    root: pathlib.Path, members: list[str], max_lines: int
+) -> dict[str, int]:
+    actual: dict[str, int] = {}
+    for member in sorted(members):
+        src = root / member / "src"
+        if not src.is_dir():
+            continue
+        for f in sorted(src.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            actual.update(scan_long_fns(f, rel=rel, max_lines=max_lines))
+    return actual
 
 
 def check_fn_sizes(
@@ -412,54 +471,19 @@ def check_fn_sizes(
     require_empty_baseline: bool = False,
 ) -> list[str]:
     """Ratchet oversized production functions against `fn_size_baseline.json`."""
-    bp = baseline_path if baseline_path is not None else (root / FN_SIZE_BASELINE_REL)
-    if not bp.is_file():
-        if not require_empty_baseline:
-            return []
-        baseline: dict[str, object] = {}
-    else:
-        baseline = json.loads(bp.read_text(encoding="utf-8"))
-        if not isinstance(baseline, dict):
-            return [f"{bp.as_posix()}: expected JSON object mapping path::fn -> max_lines"]
-
-    errors: list[str] = []
-    if require_empty_baseline and baseline:
-        entries = ", ".join(sorted(baseline.keys()))
-        errors.append(
-            f"{FN_SIZE_BASELINE_REL}: baseline must remain empty (0 entries; found {len(baseline)}: {entries})"
-        )
-    actual: dict[str, int] = {}
-    for member in sorted(members):
-        src = root / member / "src"
-        if not src.is_dir():
-            continue
-        for f in sorted(src.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            for key, length in scan_long_fns(f, rel=rel, max_lines=max_lines).items():
-                actual[key] = length
-                if key not in baseline:
-                    errors.append(
-                        f"{key}: {length} lines exceeds {max_lines} "
-                        f"(not in {FN_SIZE_BASELINE_REL})"
-                    )
-                elif length > int(baseline[key]):
-                    errors.append(
-                        f"{key}: {length} lines grew past baseline ceiling {baseline[key]}"
-                    )
-
-    for key, limit in sorted(baseline.items()):
-        if key not in actual:
-            errors.append(
-                f"{FN_SIZE_BASELINE_REL}: stale entry `{key}` (missing or <= {max_lines}; remove it)"
-            )
-        elif not isinstance(limit, int) or limit <= max_lines:
-            errors.append(f"{FN_SIZE_BASELINE_REL}: invalid ceiling for `{key}`: {limit!r}")
-        elif limit - actual[key] > headroom_slack:
-            errors.append(
-                f"{FN_SIZE_BASELINE_REL}: stale headroom for `{key}` "
-                f"(actual={actual[key]}, ceiling={limit}; run `python3 tools/hygiene_check.py --tighten-baseline`)"
-            )
-    return errors
+    actual = _collect_long_fns(root, members, max_lines)
+    return _check_ratchet_baseline(
+        root,
+        FN_SIZE_BASELINE_REL,
+        actual,
+        max_allowed=max_lines,
+        headroom_slack=headroom_slack,
+        baseline_path=baseline_path,
+        require_empty_baseline=require_empty_baseline,
+        value_label=f"lines exceeds {max_lines}",
+        expected_map_desc="path::fn -> max_lines",
+        stale_reason=f"missing or <= {max_lines}; remove it",
+    )
 
 
 def tighten_fn_size_baseline(
@@ -470,18 +494,10 @@ def tighten_fn_size_baseline(
     baseline_path: pathlib.Path | None = None,
 ) -> int:
     """Rewrite `fn_size_baseline.json` with exact spans for prod functions > `max_lines`."""
-    bp = baseline_path if baseline_path is not None else (root / FN_SIZE_BASELINE_REL)
-    tightened: dict[str, int] = {}
-    for member in sorted(members):
-        src = root / member / "src"
-        if not src.is_dir():
-            continue
-        for f in sorted(src.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            tightened.update(scan_long_fns(f, rel=rel, max_lines=max_lines))
-    bp.parent.mkdir(parents=True, exist_ok=True)
-    bp.write_text(json.dumps(tightened, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    return len(tightened)
+    tightened = _collect_long_fns(root, members, max_lines)
+    return _tighten_ratchet_baseline(
+        root, FN_SIZE_BASELINE_REL, tightened, baseline_path=baseline_path
+    )
 
 
 def check_unsafe_policy(root: pathlib.Path, members: list[str]) -> list[str]:

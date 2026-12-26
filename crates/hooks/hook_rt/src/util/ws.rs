@@ -302,6 +302,30 @@ fn unmask(payload: &mut [u8], mask: [u8; 4]) {
     }
 }
 
+/// In-memory duplex stream mock for unit-testing WebSocket handlers.
+#[doc(hidden)]
+pub struct DuplexMock {
+    pub read_buf: io::Cursor<Vec<u8>>,
+    pub written: Vec<u8>,
+}
+
+impl Read for DuplexMock {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.read_buf.read(buf)
+    }
+}
+
+impl Write for DuplexMock {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.written.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,28 +382,6 @@ mod tests {
             parse_frame(&f).is_none(),
             "the length plus the header overflows"
         );
-    }
-
-    struct DuplexMock {
-        read_buf: io::Cursor<Vec<u8>>,
-        written: Vec<u8>,
-    }
-
-    impl Read for DuplexMock {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.read_buf.read(buf)
-        }
-    }
-
-    impl Write for DuplexMock {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.written.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
     }
 
     #[test]
