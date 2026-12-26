@@ -236,3 +236,132 @@ fn stale_cached_nodes_dont_crowd_out_seeds_and_are_evicted() {
     assert_eq!(d.good_nodes().len(), 200 - MAX_CACHED_LOOKUP + 1);
     assert_eq!(d.good_nodes().last().map(|(_, a)| *a), Some(seed_addr));
 }
+
+fn test_node_id(i: u16) -> [u8; 20] {
+    let mut id = [0u8; 20];
+    let bytes = i.to_be_bytes();
+    id[18] = bytes[0];
+    id[19] = bytes[1];
+    id
+}
+
+fn test_node_addr(i: u16) -> SocketAddr {
+    SocketAddr::from(([10, 0, (i / 250) as u8 + 1, (i % 250) as u8 + 1], 10000 + i))
+}
+
+fn reply_with_id(query: &[u8], node_id: [u8; 20]) -> Option<Vec<u8>> {
+    let decoded = B::decode(query)?;
+    let t = decoded.get("t")?.bytes()?.to_vec();
+    let reply = dict(vec![
+        ("r", dict(vec![("id", bytes(&node_id))])),
+        ("t", B::Bytes(t)),
+        ("y", bytes(b"r")),
+    ]);
+    Some(reply.to_vec())
+}
+
+#[test]
+fn nodes_fifo_evicts_oldest_at_capacity() {
+    let cached: Vec<([u8; 20], SocketAddr)> = (0..MAX_NODES as u16)
+        .map(|i| (test_node_id(i), test_node_addr(i)))
+        .collect();
+    let mut expected = cached.clone();
+    let seed_1 = SocketAddr::from(([10, 0, 99, 1], 6881));
+    let seed_2 = SocketAddr::from(([10, 0, 99, 2], 6881));
+    let id_1 = [0xE1; 20];
+    let id_2 = [0xE2; 20];
+
+    let mut d = Dht::new(vec![seed_1, seed_2], cached);
+    d.allow_private = true;
+    let now = Instant::now();
+    let lookup_id = d.lookup([0u8; 20], None, now);
+
+    for (addr, node_id) in [(seed_1, id_1), (seed_2, id_2)] {
+        d.query(
+            addr,
+            "get_peers",
+            vec![("info_hash", bytes(&[0u8; 20]))],
+            lookup_id,
+            now,
+        );
+        let out = d.drain_out();
+        assert_eq!(out.len(), 1);
+        let (to, q) = &out[0];
+        let reply = reply_with_id(q, node_id);
+        assert!(reply.is_some());
+        if let Some(r) = reply {
+            assert!(d.handle(*to, &r));
+        }
+        expected.remove(0);
+        expected.push((node_id, addr));
+
+        assert_eq!(d.good_node_count(), MAX_NODES);
+        assert_eq!(d.good_nodes(), expected);
+    }
+}
+
+#[test]
+fn nodes_dedup_updates_id_and_moves_to_back() {
+    let initial: Vec<([u8; 20], SocketAddr)> = (0..3u16)
+        .map(|i| (test_node_id(i), test_node_addr(i)))
+        .collect();
+    let target_addr = initial[0].1;
+    let updated_id = [0xAA; 20];
+
+    let mut d = Dht::new(vec![target_addr], initial.clone());
+    d.allow_private = true;
+    let now = Instant::now();
+    let lookup_id = d.lookup([0u8; 20], None, now);
+
+    d.query(
+        target_addr,
+        "get_peers",
+        vec![("info_hash", bytes(&[0u8; 20]))],
+        lookup_id,
+        now,
+    );
+    let out = d.drain_out();
+    assert_eq!(out.len(), 1);
+    let (to, q) = &out[0];
+    let reply = reply_with_id(q, updated_id);
+    assert!(reply.is_some());
+    if let Some(r) = reply {
+        assert!(d.handle(*to, &r));
+    }
+
+    assert_eq!(d.good_node_count(), 3);
+    assert_eq!(
+        d.good_nodes(),
+        vec![initial[1], initial[2], (updated_id, target_addr)]
+    );
+
+    // At full capacity, updating an existing node does not evict a second entry.
+    let full: Vec<([u8; 20], SocketAddr)> = (0..MAX_NODES as u16)
+        .map(|i| (test_node_id(i), test_node_addr(i)))
+        .collect();
+    let existing_addr = full[0].1;
+    let mut expected_full = full[1..].to_vec();
+    expected_full.push((updated_id, existing_addr));
+
+    let mut d_full = Dht::new(vec![existing_addr], full);
+    d_full.allow_private = true;
+    let lookup_id_full = d_full.lookup([0u8; 20], None, now);
+    d_full.query(
+        existing_addr,
+        "get_peers",
+        vec![("info_hash", bytes(&[0u8; 20]))],
+        lookup_id_full,
+        now,
+    );
+    let out_full = d_full.drain_out();
+    assert_eq!(out_full.len(), 1);
+    let (to, q) = &out_full[0];
+    let reply = reply_with_id(q, updated_id);
+    assert!(reply.is_some());
+    if let Some(r) = reply {
+        assert!(d_full.handle(*to, &r));
+    }
+
+    assert_eq!(d_full.good_node_count(), MAX_NODES);
+    assert_eq!(d_full.good_nodes(), expected_full);
+}
