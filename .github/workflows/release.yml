@@ -169,44 +169,11 @@ jobs:
           cargo nextest run --profile ci --locked --lib @x86Args --target i686-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { throw "x86 release unit tests failed" }
 
-  build-hook-x64:
-    name: Release Windows Hook (x64)
+  build-hook:
+    name: Release Windows Hooks (x64 + x86)
     needs: prepare
     runs-on: windows-latest
-    timeout-minutes: 25
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Rust (Windows)
-        uses: ./.github/actions/setup-rust-win
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: release-win-lto-hook-x64
-          save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
-
-      - name: Build shipping x64 hook DLL
-        uses: ./.github/actions/build-win-hook
-        with:
-          arch: x64
-          profile: release
-
-      - name: Upload x64 hook DLL
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-hook-x64
-          path: hook-out/peerparty_hook64.dll
-          retention-days: 1
-          if-no-files-found: error
-
-  build-hook-x86:
-    name: Release Windows Hook (x86)
-    needs: prepare
-    runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Check out repository
@@ -220,8 +187,14 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: release-win-lto-hook-x86
+          shared-key: release-win-lto-hook-v2
           save-if: ${{ github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/') }}
+
+      - name: Build shipping x64 hook DLL
+        uses: ./.github/actions/build-win-hook
+        with:
+          arch: x64
+          profile: release
 
       - name: Build shipping x86 hook DLL
         uses: ./.github/actions/build-win-hook
@@ -229,17 +202,17 @@ jobs:
           arch: x86
           profile: release
 
-      - name: Upload x86 hook DLL
+      - name: Upload hook DLLs
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-hook-x86
-          path: hook-out/peerparty_hook32.dll
+          name: release-hooks
+          path: hook-out/*
           retention-days: 1
           if-no-files-found: error
 
   build-windows:
     name: Build Windows (peerparty.exe)
-    needs: [prepare, build-hook-x64, build-hook-x86]
+    needs: [prepare, build-hook]
     runs-on: windows-latest
     timeout-minutes: 25
     outputs:
@@ -254,13 +227,7 @@ jobs:
       - name: Download shipping hook DLLs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-hook-x64
-          path: hook-dlls
-
-      - name: Download shipping x86 hook DLL
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-hook-x86
+          name: release-hooks
           path: hook-dlls
 
       - name: Setup Rust (Windows)
