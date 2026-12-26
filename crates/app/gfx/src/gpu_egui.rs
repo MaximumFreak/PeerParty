@@ -12,8 +12,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use eframe::egui;
-pub use eframe::egui::TexturesDelta;
+pub use egui::TexturesDelta;
 
 static NEXT_TEXTURE_CACHE_ID: AtomicU64 = AtomicU64::new(1);
 

@@ -1,6 +1,4 @@
-use eframe::egui::{
-    self, Color32, Rect, Response, RichText, Sense, Stroke, StrokeKind, pos2, vec2,
-};
+use egui::{self, Color32, Rect, Response, RichText, Sense, Stroke, StrokeKind, pos2, vec2};
 
 use crate::fx;
 use crate::theme::{self, BAD, CARD, FIELD, TEXT, TEXT2, WARN};

@@ -1,4 +1,4 @@
-use eframe::egui::{self, Color32, Rect, Stroke, pos2, vec2};
+use egui::{self, Color32, Rect, Stroke, pos2, vec2};
 use peerparty_protocol::session::{NORM_SCALE, PaneSlot};
 
 use super::geometry::*;

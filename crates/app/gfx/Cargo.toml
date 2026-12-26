@@ -8,7 +8,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-eframe = { workspace = true }
+egui = { workspace = true }
 peerparty_base = { path = "../../core/base" }
 peerparty_rt = { path = "../rt" }
 peerparty_protocol = { path = "../../core/protocol" }

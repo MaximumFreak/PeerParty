@@ -9,7 +9,6 @@
 
 use std::collections::HashMap;
 
-use eframe::egui;
 use egui::epaint::{ClippedPrimitive, Primitive, TextureId};
 
 /// Premultiplied BGRA, one u32 per pixel (B in the low byte), top row first.

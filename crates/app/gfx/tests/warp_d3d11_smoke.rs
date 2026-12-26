@@ -12,7 +12,6 @@
 
 use std::ffi::{CStr, c_void};
 
-use eframe::egui;
 use peerparty_gfx::gpu::system_proc_pub;
 use peerparty_gfx::gpu_egui::{D3d11Egui, EguiLayer, EguiTextureCache};
 

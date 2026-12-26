@@ -5,9 +5,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{
-    self, Color32, Rect, Stroke, StrokeKind, TextureHandle, TextureOptions, pos2, vec2,
-};
+use egui::{self, Color32, Rect, Stroke, StrokeKind, TextureHandle, TextureOptions, pos2, vec2};
 
 use crate::fx;
 use crate::theme::{self, ACCENT, CARD_HI, FIELD, TEXT3, VIOLET};

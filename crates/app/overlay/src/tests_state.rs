@@ -1,6 +1,5 @@
 use super::tests_render::draw;
 use super::*;
-use eframe::egui;
 use peerparty_gfx::raster::Textures;
 use peerparty_protocol::ipc::HostMsg;
 use peerparty_rt::store::Prefs;
