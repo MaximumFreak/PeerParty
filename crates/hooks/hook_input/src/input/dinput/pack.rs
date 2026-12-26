@@ -240,28 +240,30 @@ pub(super) fn pack_mouse_state(
     cur
 }
 
+/// Caller-supplied `DIDEVICEOBJECTDATA` buffer metadata for synthetic buffered events.
+pub(super) struct EventBuffer {
+    pub(super) data: *mut u8,
+    pub(super) sz: usize,
+    pub(super) room: u32,
+    pub(super) at: u32,
+}
+
 /// Writes synthetic buffered DirectInput joystick events (`DIDEVICEOBJECTDATA`) diffing
-/// `pad` (or the rest state when `pad` is `None`) against `prev`, up to `room` events of
-/// `sz` bytes (`sz >= EVENT_MIN`). Returns `(events_written, next_last)` so the caller
+/// `pad` (or the rest state when `pad` is `None`) against `prev`, up to `buf.room` events of
+/// `buf.sz` bytes (`buf.sz >= EVENT_MIN`). Returns `(events_written, next_last)` so the caller
 /// can update `Dev::last` when not peeking.
 ///
 /// # Safety
-/// `data` must be valid for writes of `room as usize * sz` bytes, and `sz` must be at least 16 bytes.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "low-level DirectInput buffered event emitter takes caller buffer, format, and diff state"
-)]
+/// `buf.data` must be valid for writes of `buf.room as usize * buf.sz` bytes, and `buf.sz` must be at least 16 bytes.
 pub(super) unsafe fn emit_joystick_events(
-    data: *mut u8,
-    sz: usize,
-    room: u32,
+    buf: EventBuffer,
     f: &Format,
     ranges: &[Option<(i32, i32)>],
     pad: Option<&VirtualPad>,
     prev: Option<&[u8]>,
-    at: u32,
     mut next_seq: impl FnMut() -> u32,
 ) -> (u32, Vec<u8>) {
+    let EventBuffer { data, sz, room, at } = buf;
     let mut now = vec![0u8; f.size as usize];
     pack(f, ranges, &mut now, pad);
     let mut given = match prev {
@@ -363,21 +365,15 @@ pub(super) unsafe fn emit_pinned_keyboard_events(
 /// `None` during `Policy::BlockAll` so re-activation never produces a spurious delta jump).
 ///
 /// # Safety
-/// `data` must be valid for writes of `room as usize * sz` bytes, and `sz` must be at least 16 bytes.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "low-level DirectInput buffered mouse emitter takes caller buffer, deltas, and diff state"
-)]
+/// `buf.data` must be valid for writes of `buf.room as usize * buf.sz` bytes, and `buf.sz` must be at least 16 bytes.
 pub(super) unsafe fn emit_pinned_mouse_events(
-    data: *mut u8,
-    sz: usize,
-    room: u32,
+    buf: EventBuffer,
     active: Option<(i32, i32, i32, u32)>,
     inactive_deltas: Option<(i32, i32, i32)>,
     prev: Option<MouseLast>,
-    at: u32,
     mut next_seq: impl FnMut() -> u32,
 ) -> (u32, MouseLast) {
+    let EventBuffer { data, sz, room, at } = buf;
     let mut w = 0u32;
     let mut emit = |ofs: u32, val: u32| -> bool {
         if w < room {
