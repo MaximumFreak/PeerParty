@@ -81,6 +81,7 @@ pub fn fnv1a32(bytes: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use std::hash::{Hash, Hasher};
 
     use super::{Fnv1a64, fnv1a32, fnv1a64};
 
@@ -104,5 +105,9 @@ mod tests {
         h.write_bytes(b"foo");
         h.write_bytes(b"bar");
         assert_eq!(h.finish_u64(), fnv1a64(b"foobar"));
+
+        let mut std_h = Fnv1a64::default();
+        b"foobar".hash(&mut std_h);
+        assert_ne!(std_h.finish(), 0);
     }
 }

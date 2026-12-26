@@ -7,7 +7,7 @@ use crate::video::com;
 use super::fit::{RESIZE_SETTLE, STRETCH_SETTLE};
 use super::output::{OUTPUT_HOOKS, OutputDesc, closest_in_pane, install_dxgi_output};
 use super::state::STATE;
-use super::swapchain::{finish_create, made_swap};
+use super::swapchain::{ALLOW_MODE_SWITCH, finish_create, made_swap};
 use super::*;
 
 /// Serializes unit tests that mutate process-global `STATE`.
@@ -82,6 +82,13 @@ fn state_reset_clears_consolidated_fullscreen_state() {
     assert_eq!(exclusive_size(), None);
     assert_eq!(stretched_size(), None);
     assert!(!has_pending_resize());
+}
+
+#[test]
+fn allow_mode_switch_is_stripped_only_when_kept_windowed() {
+    let flags = ALLOW_MODE_SWITCH | 0x40 | 0x800;
+    assert_eq!(keep_flags(flags, true), 0x40 | 0x800);
+    assert_eq!(keep_flags(flags, false), flags);
 }
 
 #[test]

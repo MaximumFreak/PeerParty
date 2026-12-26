@@ -193,7 +193,9 @@ unsafe fn entity_in(p: *const EntityKey) -> Option<(String, String)> {
 
 // ---- helpers ----
 
-pub(super) use crate::playfab::cstring;
+fn cstring(s: &str) -> CString {
+    CString::new(s.replace('\0', "")).unwrap_or_default()
+}
 
 /// # Safety
 ///

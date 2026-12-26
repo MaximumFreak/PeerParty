@@ -139,8 +139,45 @@ pub(super) fn read_tcp(sock: usize, from: SocketAddr, mut s: TcpStream, tx: mpsc
     let _ = tx.send(Input::TcpClosed(sock, from));
 }
 
-fn read_ws_head(s: &mut TcpStream) -> io::Result<Vec<u8>> {
-    ws::read_head_tcp(s)
+struct PrefixedStream<'a> {
+    head: io::Cursor<Vec<u8>>,
+    stream: &'a mut TcpStream,
+}
+
+impl Read for PrefixedStream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.head.read(buf)?;
+        if n > 0 {
+            return Ok(n);
+        }
+        self.stream.read(buf)
+    }
+}
+
+impl Write for PrefixedStream<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.stream.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+fn read_ws_head(s: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut head = Vec::new();
+    let mut b = [0u8; 1];
+    while !head.ends_with(b"\r\n\r\n") {
+        if head.len() > 16 << 10 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "handshake too long",
+            ));
+        }
+        s.read_exact(&mut b)?;
+        head.push(b[0]);
+    }
+    Ok(head)
 }
 
 pub(super) fn has_wss_header(head: &[u8]) -> bool {
@@ -206,7 +243,11 @@ pub(super) fn read_ws(
     } else {
         WS_BASE + role
     };
-    let Ok(hs) = ws::accept_head(&head, &mut s) else {
+    let mut prefixed = PrefixedStream {
+        head: io::Cursor::new(head),
+        stream: &mut s,
+    };
+    let Ok(hs) = ws::accept(&mut prefixed) else {
         return;
     };
     let _ = s.set_read_timeout(None);

@@ -548,18 +548,16 @@ fn wrap(real: usize, iface: Iface) -> usize {
     }) else {
         return real;
     };
-    let boxed = Box::new(Proxy { vtable, real });
-    let proxy = {
+    let proxy = Box::leak(Box::new(Proxy { vtable, real })) as *const Proxy as usize;
+    {
         // One stand-in per object, even when two threads wrap it at once.
         let mut proxies = crate::sys::lock(&PROXIES);
         if let Some(p) = proxies.get(&(real, iface)) {
             return *p;
         }
-        let proxy = Box::leak(boxed) as *const Proxy as usize;
         proxies.insert((real, iface), proxy);
         crate::sys::lock(&REALS).insert(proxy, (real, iface));
-        proxy
-    };
+    }
     log!(
         "galaxy {}: peerparty answers {ours} of its {} methods",
         iface.class(),

@@ -426,12 +426,11 @@ impl Beacon {
         if r.u16()? != VERSION {
             return None;
         }
-        let beacon = Beacon {
+        Some(Beacon {
             game: r.str()?,
             id: r.id()?,
             port: r.u16()?,
-        };
-        (r.p == b.len() - 4).then_some(beacon)
+        })
     }
 }
 

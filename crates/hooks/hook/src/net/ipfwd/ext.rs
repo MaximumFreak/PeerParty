@@ -6,7 +6,7 @@ use super::hooks::{
 use super::pending::{PENDING, Pending, completion_shim, ov_event};
 use super::state::STATE;
 use super::ws2::{
-    ConnectPlan, UdpSend, UdpSendKind, dispatch_udp_send, gather_wsabufs, gather_wsabufs_any,
+    ConnectPlan, UdpSendKind, dispatch_udp_send, gather_wsabufs, gather_wsabufs_any,
     plan_connect_with, resolve_udp_own_in_detour,
 };
 use crate::sys::win::LastErrorGuard;
@@ -305,18 +305,16 @@ crate::sys::ffi::ffi_fn! {
         // SAFETY: Forwarding validated `WSASendMsg` pointers and buffers through `dispatch_udp_send`.
         unsafe {
             dispatch_udp_send(
-                UdpSend {
-                    socket: s,
-                    to,
-                    len,
-                    own_udp,
-                    kind: UdpSendKind::Wsa {
-                        sent,
-                        ov,
-                        done,
-                        bufs,
-                        count,
-                    },
+                s,
+                to,
+                len,
+                own_udp,
+                UdpSendKind::Wsa {
+                    sent,
+                    ov,
+                    done,
+                    bufs,
+                    count,
                 },
                 |max, allow_empty| {
                     if allow_empty {

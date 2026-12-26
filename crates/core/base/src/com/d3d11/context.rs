@@ -456,7 +456,7 @@ pub trait ID3D11DeviceContextExt {
 impl ID3D11DeviceContextExt for ComPtr<ID3D11DeviceContext> {
     #[inline]
     fn draw(&self, vertex_count: u32, start_vertex_location: u32) {
-        // SAFETY: `self.ptr` is a valid `ID3D11DeviceContext` whose vtable slot 13 is `Draw`, and all borrowed arguments/out-pointers stay valid for the call.
+        // SAFETY: `self.ptr` is a valid `ID3D11DeviceContext` whose vtable slot 110 is `ClearState`, and all borrowed arguments/out-pointers stay valid for the call.
         unsafe {
             let f: unsafe extern "system" fn(usize, u32, u32) -> () =
                 std::mem::transmute(self.vtable_slot(13));

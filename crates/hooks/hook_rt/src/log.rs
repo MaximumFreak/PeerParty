@@ -688,6 +688,16 @@ mod tests {
     }
 
     #[test]
+    fn gap_static_fires_once() {
+        static SEEN_TEST: AtomicBool = AtomicBool::new(false);
+        assert!(!SEEN_TEST.load(Ordering::Relaxed));
+        gap_static(&SEEN_TEST, "test-layer", "test-gap");
+        assert!(SEEN_TEST.load(Ordering::Relaxed));
+        gap_static(&SEEN_TEST, "test-layer", "test-gap");
+        assert!(SEEN_TEST.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn gap_hash_deduplicates_and_caps_at_limit() {
         let seen: Mutex<HashSet<u64>> = Mutex::new(HashSet::new());
         assert!(record_gap_hash(&seen, 1, 2));

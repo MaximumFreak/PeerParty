@@ -315,6 +315,24 @@ fn d3d9on12_frames_are_shared_same_frame() {
 }
 
 #[test]
+fn early_guard_restores_nested_reentrancy_flag() {
+    assert!(!EARLY.with(|e| e.get()));
+    {
+        let _outer = enter_early();
+        assert!(EARLY.with(|e| e.get()));
+        {
+            let _inner = enter_early();
+            assert!(EARLY.with(|e| e.get()));
+        }
+        assert!(
+            EARLY.with(|e| e.get()),
+            "outer guard still active after inner drop"
+        );
+    }
+    assert!(!EARLY.with(|e| e.get()), "flag cleared after outer drop");
+}
+
+#[test]
 fn dxvk_is_found_by_setting() {
     let arch = if cfg!(target_pointer_width = "64") {
         "x64"
@@ -373,15 +391,9 @@ fn capture_slot_tracks_failed_keys_and_pitch_validation() {
     );
 
     let buf = [0u8; 32];
-    assert_eq!(
-        super::super::valid_locked_pitch(std::ptr::null(), 32, 4),
-        None
-    );
-    assert_eq!(super::super::valid_locked_pitch(buf.as_ptr(), 0, 4), None);
-    assert_eq!(super::super::valid_locked_pitch(buf.as_ptr(), -4, 4), None);
-    assert_eq!(super::super::valid_locked_pitch(buf.as_ptr(), 12, 4), None);
-    assert_eq!(
-        super::super::valid_locked_pitch(buf.as_ptr(), 16, 4),
-        Some(16)
-    );
+    assert_eq!(valid_readback_pitch(std::ptr::null(), 32, 4), None);
+    assert_eq!(valid_readback_pitch(buf.as_ptr(), 0, 4), None);
+    assert_eq!(valid_readback_pitch(buf.as_ptr(), -4, 4), None);
+    assert_eq!(valid_readback_pitch(buf.as_ptr(), 12, 4), None);
+    assert_eq!(valid_readback_pitch(buf.as_ptr(), 16, 4), Some(16));
 }

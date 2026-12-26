@@ -10,13 +10,18 @@ use windows_sys::Win32::System::Threading::{
 
 // --- Shared-memory board operations ---------------------------------------------------
 
+pub(super) fn fnv1a_hex(s: &str) -> String {
+    format!("{:016x}", peerparty_core::hash::fnv1a64(s.as_bytes()))
+}
+
+pub(super) fn wide(s: &str) -> Vec<u16> {
+    peerparty_core::wide_str(s)
+}
+
 pub(super) fn open_board(game_key: &str) -> Option<BoardMapping> {
-    let tag = format!(
-        "{:016x}",
-        peerparty_core::hash::fnv1a64(game_key.as_bytes())
-    );
-    let shm_name = peerparty_core::wide_str(&format!("Local\\peerparty-vlan-{tag}"));
-    let mtx_name = peerparty_core::wide_str(&format!("Local\\peerparty-vlan-mtx-{tag}"));
+    let tag = fnv1a_hex(game_key);
+    let shm_name = wide(&format!("Local\\peerparty-vlan-{tag}"));
+    let mtx_name = wide(&format!("Local\\peerparty-vlan-mtx-{tag}"));
     // SAFETY: `mtx_name` is a NUL-terminated UTF-16 string valid for the call.
     let mutex = unsafe { CreateMutexW(std::ptr::null(), 0, mtx_name.as_ptr()) };
     if mutex.is_null() || mutex == INVALID_HANDLE_VALUE {

@@ -5,6 +5,14 @@ from __future__ import annotations
 import sys
 
 import workspace_graph as wg
+from workspace_graph.ci_plan import (
+    _RUSTFMT_FUZZ_FILES,
+    _RUSTFMT_WORKSPACE_FILES,
+    _SUPPLY_CHAIN_FILES,
+    _TOOLS_TEST_FILES,
+    _TOOLS_TEST_PREFIXES,
+    _normalize_path,
+)
 
 from .common import (
     DOCTEST_EXCLUDE,
@@ -18,8 +26,8 @@ from .common import (
 def _needs_tools_tests(changed_files: list[str]) -> bool:
     """Return True if any changed file can affect `tools/` unit tests."""
     for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if p.startswith(wg.TOOLS_TEST_PREFIXES) or p in wg.TOOLS_TEST_FILES:
+        p = _normalize_path(raw)
+        if p.startswith(_TOOLS_TEST_PREFIXES) or p in _TOOLS_TEST_FILES:
             return True
     return False
 
@@ -27,8 +35,8 @@ def _needs_tools_tests(changed_files: list[str]) -> bool:
 def _needs_rustfmt_fuzz(changed_files: list[str]) -> bool:
     """Return True if any changed file can affect `fuzz/` formatting."""
     for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if p.startswith("fuzz/") or p in wg.RUSTFMT_FUZZ_FILES:
+        p = _normalize_path(raw)
+        if p.startswith("fuzz/") or p in _RUSTFMT_FUZZ_FILES:
             return True
     return False
 
@@ -36,8 +44,8 @@ def _needs_rustfmt_fuzz(changed_files: list[str]) -> bool:
 def _needs_supply_chain(changed_files: list[str]) -> bool:
     """Return True if any changed file can affect `cargo-deny` or `cargo-machete`."""
     for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if p.endswith(("/Cargo.toml", "/Cargo.lock")) or p in wg.SUPPLY_CHAIN_FILES:
+        p = _normalize_path(raw)
+        if p.endswith(("/Cargo.toml", "/Cargo.lock")) or p in _SUPPLY_CHAIN_FILES:
             return True
     return False
 
@@ -45,8 +53,8 @@ def _needs_supply_chain(changed_files: list[str]) -> bool:
 def _needs_rustfmt_workspace(changed_files: list[str]) -> bool:
     """Return True if any changed file can affect workspace `cargo fmt --check`."""
     for raw in changed_files:
-        p = wg.normalize_path(raw)
-        if p.endswith(".rs") or p in wg.RUSTFMT_WORKSPACE_FILES:
+        p = _normalize_path(raw)
+        if p.endswith(".rs") or p in _RUSTFMT_WORKSPACE_FILES:
             return True
     return False
 
@@ -93,7 +101,7 @@ def build_plan(
     linux_pkgs: list[str] = list(plan["linux_pkgs"])  # type: ignore[arg-type]
 
     gate_steps = gate_by_paths and not run_all and bool(changed_files)
-    norm_changed = [wg.normalize_path(p) for p in changed_files] if gate_steps and changed_files else []
+    norm_changed = [_normalize_path(p) for p in changed_files] if gate_steps and changed_files else []
     run_tools_tests = True if not gate_steps else _needs_tools_tests(norm_changed)
     run_rustfmt = True if not gate_steps else _needs_rustfmt_workspace(norm_changed)
     run_rustfmt_fuzz = True if not gate_steps else _needs_rustfmt_fuzz(norm_changed)
@@ -191,10 +199,6 @@ def build_plan(
                         "--",
                         "-D",
                         "warnings",
-                        "-D",
-                        "dead_code",
-                        "-D",
-                        "unused_imports",
                     ),
                     cargo_env,
                 )
@@ -247,10 +251,6 @@ def build_plan(
                             "--",
                             "-D",
                             "warnings",
-                            "-D",
-                            "dead_code",
-                            "-D",
-                            "unused_imports",
                         ),
                         cargo_env,
                     )

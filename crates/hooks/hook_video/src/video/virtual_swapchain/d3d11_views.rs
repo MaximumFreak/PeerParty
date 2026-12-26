@@ -19,7 +19,7 @@ use peerparty_base::sync::traced::Mutex;
 use crate::sys::detour::DetourSlot;
 use crate::video::com::{self, RtvDesc};
 
-use crate::video::E_FAIL;
+const E_FAIL: i32 = 0x8000_4005u32 as i32;
 const DXGI_FORMAT_UNKNOWN: u32 = 0;
 const D3D11_DIMENSION_TEXTURE2D: u32 = 4;
 const D3D11_DIMENSION_TEXTURE2DMS: u32 = 6;

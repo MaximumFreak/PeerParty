@@ -562,8 +562,10 @@ ffi_fn! {
 
 ffi_fn! {
     pub unsafe extern "C" fn Discord_Client_IsAuthenticated(client: *mut Discord_Client) -> bool {
-        client_state(client)
-            .is_some_and(|s| lock_social(&s, "discord.social.auth").authenticated)
+        client_state(client).is_some_and(|s| {
+            let st = lock_social(&s, "discord.social.auth");
+            st.authenticated || st.status == CLIENT_STATUS_READY
+        })
     }
 }
 

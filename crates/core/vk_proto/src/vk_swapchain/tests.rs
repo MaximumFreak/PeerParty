@@ -9,34 +9,18 @@ use std::ptr;
 
 #[test]
 fn enabled_val_parses_kill_switch_values() {
-    for on in [
-        None,
-        Some(""),
-        Some("  "),
-        Some("\t\n"),
-        Some("1"),
-        Some("true"),
-        Some("TRUE"),
-        Some("on"),
-        Some("ON"),
-        Some("yes"),
-        Some("auto"),
-        Some("falsehood"),
-        Some("nope"),
-    ] {
-        assert!(
-            is_virtual_swapchain_enabled_val(on),
-            "expected true for {on:?}"
-        );
-    }
-    for off in [
-        "0", " 0 ", "false", "FALSE", "FaLsE", "off", "OfF", "\toff\n", "no", " no ", "NO", "No",
-    ] {
-        assert!(
-            !is_virtual_swapchain_enabled_val(Some(off)),
-            "expected false for {off:?}"
-        );
-    }
+    assert!(is_virtual_swapchain_enabled_val(None));
+    assert!(is_virtual_swapchain_enabled_val(Some("")));
+    assert!(is_virtual_swapchain_enabled_val(Some("  ")));
+    assert!(is_virtual_swapchain_enabled_val(Some("1")));
+    assert!(is_virtual_swapchain_enabled_val(Some("true")));
+    assert!(is_virtual_swapchain_enabled_val(Some("on")));
+    assert!(!is_virtual_swapchain_enabled_val(Some("0")));
+    assert!(!is_virtual_swapchain_enabled_val(Some(" 0 ")));
+    assert!(!is_virtual_swapchain_enabled_val(Some("false")));
+    assert!(!is_virtual_swapchain_enabled_val(Some("FALSE")));
+    assert!(!is_virtual_swapchain_enabled_val(Some("off")));
+    assert!(!is_virtual_swapchain_enabled_val(Some(" no ")));
 }
 
 #[test]

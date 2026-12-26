@@ -60,10 +60,6 @@ impl BitWriter {
     pub fn bit_len(&self) -> usize {
         self.bits
     }
-    /// Sets the bit cursor when truncating `data` in place.
-    pub(super) fn set_bit_len(&mut self, bits: usize) {
-        self.bits = bits;
-    }
     pub fn bits(&mut self, value: u64, n: usize) {
         for i in 0..n {
             if self.bits.is_multiple_of(8) {

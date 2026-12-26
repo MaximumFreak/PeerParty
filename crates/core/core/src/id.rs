@@ -273,7 +273,10 @@ impl Identity {
     pub fn ids_on_this_pc(dir: &Path) -> Vec<PeerId> {
         let mut out = Vec::new();
         for e in fs::read_dir(dir).into_iter().flatten().flatten() {
-            if !is_identity_key_file_name(&e.file_name()) {
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            let slot_file = (name.starts_with("slot-") || name.starts_with("server-"))
+                && name.ends_with(".ed25519");
+            if !slot_file {
                 continue;
             }
             let key = fs::read_to_string(e.path())
@@ -437,23 +440,6 @@ fn retire_old_id(dir: &Path, slot: u32, now: PeerId) {
     {
         let _ = fs::remove_file(&path);
     }
-}
-
-/// Returns whether a directory entry name matches `slot-*.ed25519` or `server-*.ed25519`
-/// (ASCII case-insensitive), matching the previous `starts_with` / `ends_with` check
-/// without allocating a lowercased `String`.
-fn is_identity_key_file_name(name: &std::ffi::OsStr) -> bool {
-    let bytes = name.as_encoded_bytes();
-    let has_prefix = bytes
-        .first_chunk::<5>()
-        .is_some_and(|p| p.eq_ignore_ascii_case(b"slot-"))
-        || bytes
-            .first_chunk::<7>()
-            .is_some_and(|p| p.eq_ignore_ascii_case(b"server-"));
-    has_prefix
-        && bytes
-            .last_chunk::<8>()
-            .is_some_and(|s| s.eq_ignore_ascii_case(b".ed25519"))
 }
 
 #[cfg(test)]

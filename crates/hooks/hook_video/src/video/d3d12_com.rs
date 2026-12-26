@@ -40,7 +40,12 @@ const fn base_guid(g: com::Guid) -> Guid {
     Guid(g.0, g.1, g.2, g.3)
 }
 
-const IID_ID3D11TEXTURE2D: Guid = base_guid(com::IID_ID3D11TEXTURE2D);
+const IID_ID3D11TEXTURE2D: Guid = Guid(
+    0x6f15aaf2,
+    0xd208,
+    0x4e89,
+    [0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c],
+);
 
 // --- Interface marker types ---
 

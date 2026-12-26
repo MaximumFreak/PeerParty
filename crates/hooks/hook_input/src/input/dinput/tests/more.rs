@@ -243,18 +243,16 @@ fn pinned_mouse_events_flush_buttons_and_sync_deltas_without_jump() {
     // SAFETY: `buf` is a live mutable array holding 8 records of 20 bytes each.
     let (w, last) = unsafe {
         emit_pinned_mouse_events(
-            EventBuffer {
-                data: buf.as_mut_ptr(),
-                sz: 20,
-                room: 8,
-                at: 100,
-            },
+            buf.as_mut_ptr(),
+            20,
+            8,
             Some((10, 20, 0, 0b11)),
             None,
             Some(MouseLast {
                 deltas: Some((10, 20, 0)),
                 buttons: 0,
             }),
+            100,
             &mut next_seq,
         )
     };
@@ -272,15 +270,13 @@ fn pinned_mouse_events_flush_buttons_and_sync_deltas_without_jump() {
     // SAFETY: `buf` is a live mutable array holding 8 records of 20 bytes each.
     let (w, last) = unsafe {
         emit_pinned_mouse_events(
-            EventBuffer {
-                data: buf.as_mut_ptr(),
-                sz: 20,
-                room: 8,
-                at: 200,
-            },
+            buf.as_mut_ptr(),
+            20,
+            8,
             None,
             Some((510, 620, 120)),
             Some(last),
+            200,
             &mut next_seq,
         )
     };
@@ -303,15 +299,13 @@ fn pinned_mouse_events_flush_buttons_and_sync_deltas_without_jump() {
     // SAFETY: `buf` is a live mutable array holding 8 records of 20 bytes each.
     let (w, last) = unsafe {
         emit_pinned_mouse_events(
-            EventBuffer {
-                data: buf.as_mut_ptr(),
-                sz: 20,
-                room: 8,
-                at: 300,
-            },
+            buf.as_mut_ptr(),
+            20,
+            8,
             Some((515, 620, 120, 0)),
             None,
             Some(last),
+            300,
             &mut next_seq,
         )
     };
@@ -345,15 +339,13 @@ fn pinned_mouse_block_all_flushes_buttons_and_rebaselines_without_jump() {
     // SAFETY: `buf` is a live mutable array holding 4 records of 20 bytes each (room=1 fits).
     let (w, after_one) = unsafe {
         emit_pinned_mouse_events(
-            EventBuffer {
-                data: buf.as_mut_ptr(),
-                sz: 20,
-                room: 1,
-                at: 100,
-            },
+            buf.as_mut_ptr(),
+            20,
+            1,
             None,
             None,
             Some(held),
+            100,
             &mut next_seq,
         )
     };
@@ -368,15 +360,13 @@ fn pinned_mouse_block_all_flushes_buttons_and_rebaselines_without_jump() {
     // SAFETY: `buf` is a live mutable array holding 4 records of 20 bytes each.
     let (w, after_two) = unsafe {
         emit_pinned_mouse_events(
-            EventBuffer {
-                data: buf.as_mut_ptr(),
-                sz: 20,
-                room: 4,
-                at: 101,
-            },
+            buf.as_mut_ptr(),
+            20,
+            4,
             None,
             None,
             Some(after_one),
+            101,
             &mut next_seq,
         )
     };
@@ -394,15 +384,13 @@ fn pinned_mouse_block_all_flushes_buttons_and_rebaselines_without_jump() {
     // SAFETY: `buf` is a live mutable array holding 4 records of 20 bytes each.
     let (w, resumed) = unsafe {
         emit_pinned_mouse_events(
-            EventBuffer {
-                data: buf.as_mut_ptr(),
-                sz: 20,
-                room: 4,
-                at: 200,
-            },
+            buf.as_mut_ptr(),
+            20,
+            4,
             Some((50_000, -40_000, 360, 0b01)),
             None,
             Some(after_two),
+            200,
             &mut next_seq,
         )
     };
@@ -484,16 +472,14 @@ fn buffered_joystick_emits_release_events_on_transition_to_rest() {
     // SAFETY: `buf` is a live mutable array holding 16 records of 20 bytes each.
     let (w, after_press) = unsafe {
         emit_joystick_events(
-            EventBuffer {
-                data: buf.as_mut_ptr(),
-                sz: 20,
-                room: 16,
-                at: 100,
-            },
+            buf.as_mut_ptr(),
+            20,
+            16,
             &f,
             &[],
             Some(&pressed),
             None,
+            100,
             &mut next_seq,
         )
     };
@@ -506,16 +492,14 @@ fn buffered_joystick_emits_release_events_on_transition_to_rest() {
     // SAFETY: `rest_buf` is a live mutable array holding 16 records of 20 bytes each.
     let (w_rest, after_rest) = unsafe {
         emit_joystick_events(
-            EventBuffer {
-                data: rest_buf.as_mut_ptr(),
-                sz: 20,
-                room: 16,
-                at: 200,
-            },
+            rest_buf.as_mut_ptr(),
+            20,
+            16,
             &f,
             &[],
             None,
             Some(&after_press),
+            200,
             &mut next_seq,
         )
     };
@@ -533,16 +517,14 @@ fn buffered_joystick_emits_release_events_on_transition_to_rest() {
     // SAFETY: `rest_buf` is a live mutable array holding 16 records of 20 bytes each.
     let (w_again, _) = unsafe {
         emit_joystick_events(
-            EventBuffer {
-                data: rest_buf.as_mut_ptr(),
-                sz: 20,
-                room: 16,
-                at: 300,
-            },
+            rest_buf.as_mut_ptr(),
+            20,
+            16,
             &f,
             &[],
             None,
             Some(&after_rest),
+            300,
             &mut next_seq,
         )
     };

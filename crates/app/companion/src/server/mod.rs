@@ -432,7 +432,7 @@ fn handle_connection(stream: TcpStream, identity: Arc<SelfSignedIdentity>, ctx: 
         MaybeTlsStream::Plain(stream)
     };
 
-    let (req, leftover) = match http::read_request_buffered(&mut conn) {
+    let req = match http::read_request(&mut conn) {
         Ok(r) => r,
         Err(e) => {
             log_shared(&ctx.shared, &format!("companion: HTTP read failed: {e}"));
@@ -447,7 +447,7 @@ fn handle_connection(stream: TcpStream, identity: Arc<SelfSignedIdentity>, ctx: 
         if http::write_ws_upgrade(&mut conn, ws_key).is_err() {
             return;
         }
-        session::run_ws_session(conn, leftover, ctx);
+        session::run_ws_session(conn, ctx);
     } else {
         serve_http_asset(&mut conn, &req, &ctx.shared);
     }

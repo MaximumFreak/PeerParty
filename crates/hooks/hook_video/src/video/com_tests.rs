@@ -5,7 +5,7 @@ use peerparty_base::com::{ComIid, ComPtr, Guid as BaseGuid};
 use super::com_slot_ext;
 
 const S_OK: i32 = 0;
-use crate::video::E_FAIL;
+const E_FAIL: i32 = -2147467259; // 0x80004005
 const E_INVALIDARG: i32 = -2147024809; // 0x80070057
 
 const TEST_IID: BaseGuid = BaseGuid(
@@ -211,6 +211,20 @@ fn com_call_out_and_sret_populate_outputs_and_propagate_hr() {
     );
     assert_eq!(com_call_out_opt!(raw, 6, (0 => u32) => [u32; 2]), None);
     assert_eq!(com_call_sret!(raw, 7 => [u32; 2]), [0x1234, 5]);
+}
+
+#[test]
+fn iid_unwrapped_object_matches_reshade_guid() {
+    let g = super::IID_UNWRAPPED_OBJECT;
+    assert_eq!(
+        (g.0, g.1, g.2, g.3),
+        (
+            0x7F2C9A11,
+            0x3B4E,
+            0x4D6A,
+            [0x81, 0x2F, 0x5E, 0x9C, 0xD3, 0x7A, 0x1B, 0x42],
+        )
+    );
 }
 
 #[test]

@@ -47,7 +47,7 @@ pub mod users;
 mod voip;
 
 use peerparty_core::sync::traced::Mutex;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
 
 use config::Config;
@@ -382,20 +382,15 @@ impl State {
     fn save_matches(&self) {
         let Some(dir) = &self.dir else { return };
         let text = Json::Arr(self.matches.clone()).to_string();
-        if let Err(e) =
-            crate::util::local_store::write_atomic(&dir.join("matches.json"), text.as_bytes())
-        {
+        if let Err(e) = write_atomic(&dir.join("matches.json"), &text) {
             log!("rallyhere: the matches could not be kept: {e}");
         }
     }
 }
 
-/// Inserts or updates `key` in a JSON object's key-value list.
-pub(super) fn set_json_field(pairs: &mut Vec<(String, Json)>, key: &str, value: Json) {
-    match pairs.iter_mut().find(|(k, _)| k == key) {
-        Some(e) => e.1 = value,
-        None => pairs.push((key.to_string(), value)),
-    }
+/// Writes `text` to `path` via [`crate::util::local_store::write_atomic`].
+pub(super) fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    crate::util::local_store::write_atomic(path, text.as_bytes())
 }
 
 static STATE: LazyLock<Mutex<State>> =
@@ -459,6 +454,15 @@ pub fn now_iso() -> String {
     format!("{}000Z", t.trim_end_matches('Z'))
 }
 
+/// `%xx` (and `+` as a space, when `plus`) decoded; a bad escape stays as it is.
+fn url_decode(s: &str, plus: bool) -> String {
+    if plus {
+        crate::util::http::url_decode(s)
+    } else {
+        crate::util::http::percent_decode(s)
+    }
+}
+
 /// The decoded query of a request path.
 pub fn query(path: &str) -> Vec<(String, String)> {
     let Some((_, q)) = path.split_once('?') else {
@@ -469,10 +473,7 @@ pub fn query(path: &str) -> Vec<(String, String)> {
         .take(32)
         .map(|p| {
             let (k, v) = p.split_once('=').unwrap_or((p, ""));
-            (
-                crate::util::http::url_decode(k),
-                crate::util::http::url_decode(v),
-            )
+            (url_decode(k, true), url_decode(v, true))
         })
         .collect()
 }
@@ -482,7 +483,7 @@ fn segments(path: &str) -> Vec<String> {
     let bare = path.split('?').next().unwrap_or_default();
     bare.split('/')
         .filter(|s| !s.is_empty())
-        .map(crate::util::http::percent_decode)
+        .map(|s| url_decode(s, false))
         .collect()
 }
 

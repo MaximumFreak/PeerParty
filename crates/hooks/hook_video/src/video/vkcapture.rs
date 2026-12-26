@@ -823,19 +823,6 @@ impl VkCapture {
                     // SAFETY: `invalidate` is `vkInvalidateMappedMemoryRanges`.
                     unsafe { std::mem::transmute(invalidate) }
                 });
-                let invalidate_if_non_coherent = |mem: u64, coherent: bool| {
-                    if !coherent && let Some(inv) = invalidate {
-                        let range = MappedMemoryRange {
-                            s_type: 6,
-                            next: 0,
-                            memory: mem,
-                            offset: 0,
-                            size: u64::MAX,
-                        };
-                        // SAFETY: `mem` is mapped readback memory on `dev`.
-                        unsafe { inv(dev, 1, &range) };
-                    }
-                };
                 for job in rx {
                     loop {
                         // SAFETY: `dev` and `job.fence` remain alive while jobs are processed.
@@ -852,7 +839,17 @@ impl VkCapture {
                                     coherent,
                                     file,
                                 } => {
-                                    invalidate_if_non_coherent(*mem, *coherent);
+                                    if !*coherent && let Some(inv) = invalidate {
+                                        let range = MappedMemoryRange {
+                                            s_type: 6,
+                                            next: 0,
+                                            memory: *mem,
+                                            offset: 0,
+                                            size: u64::MAX,
+                                        };
+                                        // SAFETY: `*mem` is mapped readback memory on `dev`.
+                                        unsafe { inv(dev, 1, &range) };
+                                    }
                                     // SAFETY: Fence signalled; mapped buffer remains live until `end_thread`.
                                     unsafe {
                                         file.deliver_slot(*bits as *const u8, *stride as usize)
@@ -866,7 +863,17 @@ impl VkCapture {
                                     coherent,
                                     frames,
                                 } => {
-                                    invalidate_if_non_coherent(*mem, *coherent);
+                                    if !*coherent && let Some(inv) = invalidate {
+                                        let range = MappedMemoryRange {
+                                            s_type: 6,
+                                            next: 0,
+                                            memory: *mem,
+                                            offset: 0,
+                                            size: u64::MAX,
+                                        };
+                                        // SAFETY: `*mem` is mapped readback memory on `dev`.
+                                        unsafe { inv(dev, 1, &range) };
+                                    }
                                     let mut f = crate::sys::lock(frames);
                                     // SAFETY: Fence signalled; mapped buffer remains live until `end_thread`.
                                     unsafe {

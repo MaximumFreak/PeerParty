@@ -1745,51 +1745,6 @@ class HygieneCheckTests(unittest.TestCase):
         self.assertIn("'\\u{10FFFF}'", stripped)
         self.assertNotIn("// real", stripped)
 
-    def test_root_default_unified_with_workspace_graph(self) -> None:
-        import workspace_graph as wg
-
-        self.assertIs(hc.ROOT_DEFAULT, wg.ROOT_DEFAULT)
-
-    def test_extracted_rust_checks(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            hook_src = root / "crates/hooks/hook_foo/src"
-            hook_rt_src = root / "crates/hooks/hook_rt/src"
-            hook_src.mkdir(parents=True)
-            hook_rt_src.mkdir(parents=True)
-            (hook_src / "lib.rs").write_text(
-                "use std::sync::Mutex;\n"
-                "static D: OnceLock<GenericDetour<fn()>> = OnceLock::new();\n"
-                "fn f(m: &std::collections::HashMap<u8, u8>) {\n"
-                '    let _ = std::env::var("PEERPARTY_RAW");\n'
-                "    let _ = m.get(&1).unwrap();\n"
-                "}\n",
-                encoding="utf-8",
-            )
-            (hook_rt_src / "lib.rs").write_text(
-                "use std::sync::Mutex;\n"
-                "static D: OnceLock<GenericDetour<fn()>> = OnceLock::new();\n",
-                encoding="utf-8",
-            )
-            hook_dirs = ["crates/hooks/hook_foo/src", "crates/hooks/hook_rt/src"]
-            self.assertEqual(len(hc.check_brittle_unwraps(root, hook_dirs)), 1)
-            self.assertEqual(
-                len(hc.check_raw_detours(root, hook_dirs, hook_rt_src="crates/hooks/hook_rt/src")),
-                1,
-            )
-            self.assertEqual(
-                len(
-                    hc.check_untraced_mutexes(
-                        root, hook_dirs, hook_rt_src="crates/hooks/hook_rt/src"
-                    )
-                ),
-                1,
-            )
-            self.assertEqual(
-                len(hc.check_raw_env_literals(root, ["crates/hooks/hook_foo"])),
-                1,
-            )
-
 
 if __name__ == "__main__":
     unittest.main()

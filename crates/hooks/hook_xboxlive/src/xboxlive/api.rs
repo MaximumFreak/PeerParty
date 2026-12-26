@@ -55,7 +55,36 @@ impl Directory {
     }
 }
 
-pub(super) use crate::util::http::percent_decode;
+fn hex(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+pub(super) fn percent_decode(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_string();
+    }
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(hi), Some(lo)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
 
 /// `xuid(123)` (including percent-encoded `xuid%28123%29`) -> 123.
 pub fn parse_xuid(seg: &str) -> Option<u64> {
@@ -421,14 +450,6 @@ fn presence_batch(dir: &Directory, body: &Json) -> Json {
     )
 }
 
-fn is_communicate_using_permission(permission: &str) -> bool {
-    const PREFIX: &[u8] = b"communicateusing";
-    permission
-        .as_bytes()
-        .get(..PREFIX.len())
-        .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
-}
-
 /// One permission check's answer as far as PeerParty knows: everything is allowed but
 /// speech and text (the `CommunicateUsing*` permissions) with a public player while the
 /// player has voice and chat with strangers off. A game that carries its own chat asks
@@ -436,7 +457,9 @@ fn is_communicate_using_permission(permission: &str) -> bool {
 /// lists, account limits; real.rs) is merged in by `merge_privacy`.
 fn allowed(dir: &Directory, target: u64, permission: &str, with_reasons: bool) -> Json {
     let quiet = target != 0
-        && is_communicate_using_permission(permission)
+        && permission
+            .to_ascii_lowercase()
+            .starts_with("communicateusing")
         && dir.peers.iter().any(|p| p.xuid == target && p.quiet);
     let mut out = vec![("isAllowed", Json::Bool(!quiet))];
     if quiet || with_reasons {

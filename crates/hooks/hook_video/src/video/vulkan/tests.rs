@@ -645,6 +645,22 @@ fn virtual_swapchain_image_count_honors_min_images() {
 }
 
 #[test]
+fn obs_coexistence_disables_default_but_respects_explicit_override() {
+    use super::virtual_swapchain::virtual_swapchain_allowed_val;
+
+    assert!(virtual_swapchain_allowed_val(None, false));
+    assert!(!virtual_swapchain_allowed_val(None, true));
+    assert!(!virtual_swapchain_allowed_val(Some(""), true));
+    assert!(!virtual_swapchain_allowed_val(Some("  "), true));
+    assert!(virtual_swapchain_allowed_val(Some("1"), true));
+    assert!(virtual_swapchain_allowed_val(Some("true"), true));
+    assert!(virtual_swapchain_allowed_val(Some("ON"), true));
+    assert!(!virtual_swapchain_allowed_val(Some("0"), false));
+    assert!(!virtual_swapchain_allowed_val(Some("0"), true));
+    assert!(!virtual_swapchain_allowed_val(Some("false"), true));
+}
+
+#[test]
 fn virtual_swapchain_ffi_struct_layouts() {
     use std::mem::{offset_of, size_of};
     // VkAcquireNextImageInfoKHR layout.

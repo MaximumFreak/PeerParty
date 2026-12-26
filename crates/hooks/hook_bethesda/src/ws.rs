@@ -1,14 +1,17 @@
 //! Bethesda.net notification WebSocket gateway (`/notification/v1/system` and
-//! `*-notification-websocket.bethesda.net`).
+//! `*-notification-websocket.bethesda.net`) and `Front::Bethesda` LAN event pump.
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use crate::https::Request;
-use crate::util::ws::{OP_CLOSE, OP_PING, OP_PONG, frame, parse_frame};
+use crate::net::Front;
+use crate::util::ws::{OP_CLOSE, OP_PING, OP_PONG, accept_key, frame, parse_frame};
 
 const POLL: Duration = Duration::from_millis(25);
+const PUMP_POLL: Duration = Duration::from_millis(50);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 const MAX_FRAME_BYTES: usize = 1 << 20;
 const MAX_CONTROL_PAYLOAD: usize = 125;
@@ -27,7 +30,51 @@ pub fn is_ws_request(req: &Request) -> bool {
 
 /// Builds the RFC 6455 `101 Switching Protocols` response for a WebSocket upgrade.
 pub fn handshake_response(req: &Request) -> Option<Vec<u8>> {
-    crate::util::ws::handshake_response(req, true).map(String::into_bytes)
+    let key = req.header("sec-websocket-key")?;
+    let accept = accept_key(key);
+    let proto_hdr = req
+        .header("sec-websocket-protocol")
+        .and_then(|v| v.split(',').next())
+        .map(str::trim)
+        .filter(|p| !p.is_empty() && !p.contains(['\r', '\n']))
+        .map(|p| format!("Sec-WebSocket-Protocol: {p}\r\n"))
+        .unwrap_or_default();
+    let head = format!(
+        "HTTP/1.1 101 Switching Protocols\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Accept: {accept}\r\n\
+         {proto_hdr}\r\n"
+    );
+    Some(head.into_bytes())
+}
+
+/// Starts the background `Front::Bethesda` LAN event pump once.
+pub fn ensure_pump_started() {
+    static PUMP: OnceLock<()> = OnceLock::new();
+    PUMP.get_or_init(|| {
+        if let Err(err) = std::thread::Builder::new()
+            .name("bethesda-lan-pump".into())
+            .spawn(pump_loop)
+        {
+            crate::log!("bethesda: failed to spawn bethesda-lan-pump thread: {err}");
+        }
+    });
+}
+
+fn pump_loop() {
+    crate::net::subscribe(Front::Bethesda);
+    loop {
+        let mut had_work = false;
+        if crate::net::lan_if_started().is_some() {
+            for _ev in crate::net::take(Front::Bethesda) {
+                had_work = true;
+            }
+        }
+        if !had_work {
+            crate::net::wait_events(Front::Bethesda, PUMP_POLL);
+        }
+    }
 }
 
 fn run_ws_loop<S: Read + Write>(
@@ -36,6 +83,7 @@ fn run_ws_loop<S: Read + Write>(
     mut buf: Vec<u8>,
     set_timeout: impl Fn(&S, Option<Duration>),
 ) {
+    ensure_pump_started();
     if super::auth::is_refused_path(&req.path) {
         let (_, body) = super::auth::commerce_unavailable();
         let body_str = body.to_string();

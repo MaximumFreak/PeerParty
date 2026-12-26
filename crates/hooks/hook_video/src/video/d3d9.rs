@@ -200,7 +200,7 @@ impl D3d9State {
 static HOOKS: D3d9Hooks = D3d9Hooks::new();
 static STATE: D3d9State = D3d9State::new();
 
-use super::E_FAIL;
+const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 const D3DERR_DEVICELOST: i32 = 0x8876_0868_u32 as i32;
 const D3DERR_DEVICENOTRESET: i32 = 0x8876_0869_u32 as i32;
 
@@ -267,7 +267,7 @@ fn drop_texture() {
     drop(tex);
 }
 
-pub(super) fn valid_locked_pitch(bits: *const u8, pitch: i32, width: u32) -> Option<usize> {
+fn valid_locked_pitch(bits: *const u8, pitch: i32, width: u32) -> Option<usize> {
     if bits.is_null() || pitch <= 0 {
         return None;
     }

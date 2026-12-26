@@ -371,7 +371,7 @@ fn handle_normal_mode(tend: TendHeader, normal_payload: &[u8], sender_cid: Optio
         return;
     };
 
-    let room_uid = {
+    let (room_uid, local_targets) = {
         let mut st = lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs");
         let Some(sender) = st.clients.get_mut(&cid) else {
             return;
@@ -420,8 +420,9 @@ fn handle_normal_mode(tend: TendHeader, normal_payload: &[u8], sender_cid: Optio
         for (target_sink, pkt) in &targets {
             send_to_sink(st.udp_socket.as_ref(), target_sink, pkt);
         }
-        room_uid
+        (room_uid, targets.len())
     };
+    let _ = local_targets;
 
     // Relay across PeerParty LAN P2P channel to remote peers.
     if let Some(lan) = crate::net::lan_if_started() {

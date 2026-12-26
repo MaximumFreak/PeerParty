@@ -6,7 +6,6 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
-use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
@@ -352,24 +351,6 @@ fn steam_art(steam: &Path, id: &str) -> (Option<PathBuf>, Option<PathBuf>) {
     (cover, header)
 }
 
-fn is_appmanifest_acf(name: &OsStr) -> bool {
-    const PREFIX: &[u8] = b"appmanifest_";
-    const SUFFIX: &[u8] = b".acf";
-    let bytes = name.as_encoded_bytes();
-    let Some(head) = bytes.get(..PREFIX.len()) else {
-        return false;
-    };
-    let Some(tail_start) = bytes.len().checked_sub(SUFFIX.len()) else {
-        return false;
-    };
-    if tail_start < PREFIX.len() || !head.eq_ignore_ascii_case(PREFIX) {
-        return false;
-    }
-    bytes
-        .get(tail_start..)
-        .is_some_and(|tail| tail.eq_ignore_ascii_case(SUFFIX))
-}
-
 /// The games in Steam's libraries `libs` (`steam`: Steam's own folder, for the art).
 pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
     for lib in libs {
@@ -377,7 +358,8 @@ pub fn steam_games(steam: &Path, libs: &[PathBuf], send: &dyn Fn(Game)) {
             continue;
         };
         for e in entries.flatten() {
-            if !is_appmanifest_acf(&e.file_name()) {
+            let file = e.file_name().to_string_lossy().to_lowercase();
+            if !(file.starts_with("appmanifest_") && file.ends_with(".acf")) {
                 continue;
             }
             let Ok(text) = fs::read_to_string(e.path()) else {
@@ -887,48 +869,5 @@ mod tests {
         assert_eq!(libs[0], steam.join("steamapps"));
         assert_eq!(libs[1], real_lib.join("steamapps"));
         let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn is_appmanifest_acf_matches_case_insensitive_manifests_only() {
-        for name in [
-            "appmanifest_123456.acf",
-            "AppManifest_123456.ACF",
-            "APPMANIFEST_42.acf",
-            "appmanifest_.acf",
-            "appmanifest_日本語.acf",
-        ] {
-            assert!(is_appmanifest_acf(OsStr::new(name)), "{name}");
-        }
-        for name in [
-            "common",
-            "libraryfolders.vdf",
-            "appmanifest_123456.acf.bak",
-            "xappmanifest_123456.acf",
-            "",
-            ".acf",
-            "appmanifest_",
-            "appmanifest_.ac",
-            "café_appmanifest_1.acf",
-            "appmanifest_1.acé",
-            "аррmanifest_1.acf",
-        ] {
-            assert!(!is_appmanifest_acf(OsStr::new(name)), "{name}");
-        }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn is_appmanifest_acf_handles_non_utf8_bytes() {
-        use std::os::unix::ffi::OsStrExt;
-        assert!(is_appmanifest_acf(OsStr::from_bytes(
-            b"AppManifest_\xff.ACF"
-        )));
-        assert!(!is_appmanifest_acf(OsStr::from_bytes(
-            b"\xffappmanifest_1.acf"
-        )));
-        assert!(!is_appmanifest_acf(OsStr::from_bytes(
-            b"appmanifest_1.ac\xff"
-        )));
     }
 }

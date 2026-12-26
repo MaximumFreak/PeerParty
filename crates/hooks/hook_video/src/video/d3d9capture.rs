@@ -41,7 +41,7 @@ use super::d3d9_com::{
 use crate::log;
 use crate::sys::detour::DetourSlot;
 
-use super::E_FAIL;
+const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 
 const D3DFMT_A8R8G8B8: u32 = 21;
 const DXGI_B8G8R8A8: u32 = 87;
@@ -392,14 +392,14 @@ impl D3d9Capture {
                 (Way::Readback { frames }, InFlightOther::Readback(sys)) => {
                     // IDirect3DSurface9::LockRect (13), D3DLOCK_READONLY; UnlockRect (14).
                     if let Some(lr) = sys.lock_rect(0x10) {
-                        if let Some(pitch) = super::valid_locked_pitch(lr.bits, lr.pitch, w) {
+                        if let Some(pitch) = valid_readback_pitch(lr.bits, lr.pitch, w) {
                             let kind = Kind {
                                 width: w,
                                 height: h,
                                 format: DXGI_B8G8R8A8,
                                 color_space: 0,
                             };
-                            // SAFETY: `sys.lock_rect` succeeded and `valid_locked_pitch` verified
+                            // SAFETY: `sys.lock_rect` succeeded and `valid_readback_pitch` verified
                             // `lr.bits` is non-null and `pitch >= width * 4` for all `h` rows.
                             unsafe { frames.deliver(kind, lr.bits, pitch) };
                         }
@@ -620,6 +620,16 @@ impl D3d9CaptureState {
 
 static HOOKS: D3d9CaptureHooks = D3d9CaptureHooks::new();
 static STATE: D3d9CaptureState = D3d9CaptureState::new();
+
+/// The row pitch a locked surface gave, when it holds a whole row of `width` pixels.
+fn valid_readback_pitch(bits: *const u8, pitch: i32, width: u32) -> Option<usize> {
+    if bits.is_null() || pitch <= 0 {
+        return None;
+    }
+    let min_pitch = (width as usize).checked_mul(4)?;
+    let pitch = pitch as usize;
+    (pitch >= min_pitch).then_some(pitch)
+}
 
 #[cfg(test)]
 fn capture(device: usize) {

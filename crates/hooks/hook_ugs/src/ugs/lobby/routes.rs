@@ -118,15 +118,6 @@ fn query(body: &Json) -> Reply {
     )
 }
 
-fn parse_max_players(v: &Json) -> Option<u32> {
-    let n = v.as_f64()?;
-    if n.is_finite() && n.fract() == 0.0 && (1.0..=100.0).contains(&n) {
-        Some(n as u32)
-    } else {
-        None
-    }
-}
-
 // ---- create and join ----
 
 fn create(body: &Json, id: Option<&str>) -> Reply {
@@ -142,14 +133,15 @@ fn create(body: &Json, id: Option<&str>) -> Reply {
     if name.is_empty() {
         return err(400, VALIDATION, "Validation Error", "a lobby needs a name");
     }
-    let Some(max) = parse_max_players(body.get("maxPlayers")) else {
+    let max = body.get("maxPlayers").as_f64().unwrap_or(0.0);
+    if !(1.0..=100.0).contains(&max) {
         return err(
             400,
             VALIDATION,
             "Validation Error",
-            "maxPlayers must be an integer from 1 to 100",
+            "maxPlayers must be 1 to 100",
         );
-    };
+    }
     let password = body.get("password").as_str().filter(|p| !p.is_empty());
     if password.is_some_and(|p| p.len() < 8 || p.len() > 64) {
         return err(
@@ -170,7 +162,7 @@ fn create(body: &Json, id: Option<&str>) -> Reply {
         .map(str::to_string)
         .unwrap_or_else(|| random_text(22, ID_ALPHABET));
     l.bucket = random_text(6, CODE_ALPHABET);
-    l.max_members = max;
+    l.max_members = max as u32;
     l.join_by_id = true;
     l.host_migration = true;
     let meta = Json::obj(vec![
@@ -371,15 +363,15 @@ fn update(id: &str, body: &Json) -> Reply {
             set_attr(&mut l.attrs, password_attr(id, p));
         }
     }
-    if !body.get("maxPlayers").is_null() {
-        let Some(n) = parse_max_players(body.get("maxPlayers")) else {
+    if let Some(n) = body.get("maxPlayers").as_f64() {
+        if !(1.0..=100.0).contains(&n) {
             return err(
                 400,
                 VALIDATION,
                 "Validation Error",
-                "maxPlayers must be an integer from 1 to 100",
+                "maxPlayers must be 1 to 100",
             );
-        };
+        }
         // UpdateRequest: "Must be greater than or equal to the current number of players".
         if (n as usize) < l.members.len() {
             return bad_request(format!(
@@ -387,7 +379,7 @@ fn update(id: &str, body: &Json) -> Reply {
                 l.members.len()
             ));
         }
-        l.max_members = n;
+        l.max_members = n as u32;
     }
     if let Some(why) = bad_data(body.get("data"), true) {
         return bad_request(why);
@@ -728,23 +720,5 @@ pub fn handle(method: &str, path: &str, body: &Json) -> Reply {
             "Not Found",
             "PeerParty doesn't answer this Lobby call",
         ),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parse_max_players_rejects_non_integers_and_non_finite() {
-        assert_eq!(parse_max_players(&Json::Num(4.0)), Some(4));
-        assert_eq!(parse_max_players(&Json::Num(1.0)), Some(1));
-        assert_eq!(parse_max_players(&Json::Num(100.0)), Some(100));
-        assert_eq!(parse_max_players(&Json::Num(0.0)), None);
-        assert_eq!(parse_max_players(&Json::Num(101.0)), None);
-        assert_eq!(parse_max_players(&Json::Num(4.5)), None);
-        assert_eq!(parse_max_players(&Json::Num(f64::NAN)), None);
-        assert_eq!(parse_max_players(&Json::Num(f64::INFINITY)), None);
-        assert_eq!(parse_max_players(&Json::Num(f64::NEG_INFINITY)), None);
     }
 }

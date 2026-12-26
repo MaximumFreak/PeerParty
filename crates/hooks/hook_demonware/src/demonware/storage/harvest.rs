@@ -2,7 +2,7 @@ use peerparty_base::sync::traced;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 use crate::log;
@@ -16,6 +16,7 @@ pub(crate) struct StorageState {
     /// Previously copied LPC files: lowercase filename -> (len, mtime secs).
     harvested: traced::Mutex<HashMap<String, (u64, u32)>>,
     sweep_pending: AtomicBool,
+    pub(super) tmp_seq: AtomicU64,
 }
 
 impl StorageState {
@@ -23,6 +24,7 @@ impl StorageState {
         Self {
             harvested: traced::Mutex::new("demonware.storage.harvested", HashMap::new()),
             sweep_pending: AtomicBool::new(false),
+            tmp_seq: AtomicU64::new(0),
         }
     }
 
@@ -63,7 +65,7 @@ impl StorageState {
             return false;
         }
         let dst = dst_dir.join(&safe);
-        if !write_atomic_seq(&dst_dir, &safe, &bytes) {
+        if !write_atomic_seq(&dst_dir, &safe, &bytes, &self.tmp_seq) {
             return false;
         }
         lock_sdk(&self.harvested, "demonware.storage.harvested").insert(key, stamp);

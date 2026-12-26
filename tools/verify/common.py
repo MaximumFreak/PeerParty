@@ -13,9 +13,25 @@ import workspace_graph as wg
 
 ROOT_DEFAULT = wg.ROOT_DEFAULT
 
-DOCTEST_EXCLUDE = wg.DOCTEST_EXCLUDE
-linux_doc_crates = wg.linux_doc_crates
-DOC_CRATES_LINUX: frozenset[str] = wg.DOC_CRATES_LINUX
+DOCTEST_EXCLUDE = frozenset({
+    "peerparty",
+})
+
+
+def linux_doc_crates(graph: wg.WorkspaceGraph) -> frozenset[str]:
+    """Derive Linux rustdoc/doctest package names dynamically from the workspace graph."""
+    members: list[str] = [
+        *graph.shared_members,
+        *graph.linux_only_members,
+        *graph.app_members,
+    ]
+    hook_rt = graph.find_member("hook_rt")
+    if hook_rt is not None:
+        members.append(hook_rt)
+    return frozenset(p for p in graph.pkgs_for(members) if p not in DOCTEST_EXCLUDE)
+
+
+DOC_CRATES_LINUX: frozenset[str] = linux_doc_crates(wg.load_workspace(ROOT_DEFAULT))
 
 
 @dataclasses.dataclass(frozen=True)

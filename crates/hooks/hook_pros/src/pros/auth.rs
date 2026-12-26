@@ -43,6 +43,7 @@ const PROVIDER_HYDRA: i32 = 100;
 
 struct AuthState {
     title_id: String,
+    kernel_session_id: String,
     provider: i32,
 }
 
@@ -50,6 +51,7 @@ impl Default for AuthState {
     fn default() -> Self {
         Self {
             title_id: "peerparty-pros".to_string(),
+            kernel_session_id: "pp-ksiva-local".to_string(),
             provider: PROVIDER_STEAM,
         }
     }
@@ -334,9 +336,11 @@ pub fn handle_authorization(method: &str, body: &[u8]) -> Vec<u8> {
         note_title_id(tid);
     }
     let provider = provider_for_method(method);
+    let ksiva = format!("pp-{}", &user_id[..user_id.len().min(8)]);
     {
         let mut st = lock_ordered(auth_state(), LockLevel::SdkState, "pros.auth");
         st.provider = provider;
+        st.kernel_session_id = ksiva;
     }
 
     let title_id = active_title_id();

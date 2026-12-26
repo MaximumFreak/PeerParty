@@ -316,7 +316,42 @@ impl Server {
             }
         ));
         self.publish_room(gk);
-        self.finish_actor_leave(gk, nr, fusion_out, quantum_out, true, false);
+        let Some(g) = self.games.get_mut(gk) else {
+            return;
+        };
+        let mut p = vec![
+            (key::ACTOR_NR, Value::Int(nr)),
+            (key::ACTOR_LIST, Value::Ints(g.actor_ids())),
+            (key::IS_INACTIVE, Value::Bool(true)),
+        ];
+        let master_changed = g.master == nr;
+        if master_changed
+            && let Some(m) = g
+                .actors
+                .iter()
+                .filter(|a| a.inactive_until.is_none())
+                .map(|a| a.nr)
+                .min()
+        {
+            g.master = m;
+            p.push((key::MASTER_CLIENT_ID, Value::Int(m)));
+        }
+        if g.flags & flag::SUPPRESS_ROOM_EVENTS == 0 || master_changed {
+            self.deliver(
+                gk,
+                0,
+                Receivers::All,
+                &EventMsg {
+                    code: ev::LEAVE,
+                    params: p,
+                },
+                0,
+                true,
+            );
+        }
+        self.send_fusion_protocol(gk, fusion_out);
+        self.send_quantum(gk, quantum_out);
+        self.list_changed(gk);
     }
 
     /// Luxon `Game::remove_actor` (+ the cache cleanup Luxon gates on the wrong flag).
@@ -365,28 +400,10 @@ impl Server {
             self.list_changed(gk);
             return;
         }
-        self.finish_actor_leave(gk, nr, fusion_out, quantum_out, false, true);
-    }
-
-    fn finish_actor_leave(
-        &mut self,
-        gk: &GameKey,
-        nr: i32,
-        fusion_out: super::super::fusion::Out,
-        quantum_out: super::super::quantum::Out,
-        is_inactive: bool,
-        allow_any_master: bool,
-    ) {
-        let Some(g) = self.games.get_mut(gk) else {
-            return;
-        };
         let mut p = vec![
             (key::ACTOR_NR, Value::Int(nr)),
             (key::ACTOR_LIST, Value::Ints(g.actor_ids())),
         ];
-        if is_inactive {
-            p.push((key::IS_INACTIVE, Value::Bool(true)));
-        }
         let master_changed = g.master == nr;
         if master_changed {
             let active = g
@@ -395,14 +412,9 @@ impl Server {
                 .filter(|a| a.inactive_until.is_none())
                 .map(|a| a.nr)
                 .min();
-            let next = if allow_any_master {
-                active.or_else(|| g.actors.iter().map(|a| a.nr).min())
-            } else {
-                active
-            };
-            if let Some(m) = next {
-                g.master = m;
-                p.push((key::MASTER_CLIENT_ID, Value::Int(m)));
+            if let Some(next) = active.or_else(|| g.actors.iter().map(|a| a.nr).min()) {
+                g.master = next;
+                p.push((key::MASTER_CLIENT_ID, Value::Int(g.master)));
             }
         }
         if g.flags & flag::SUPPRESS_ROOM_EVENTS == 0 || master_changed {

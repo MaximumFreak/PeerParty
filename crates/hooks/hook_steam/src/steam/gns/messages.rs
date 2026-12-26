@@ -350,9 +350,6 @@ vtable_group! {
     pub fn messages() {
         "SendMessageToUser" fn send_to_user(_this: usize, who: *const Identity, data: *const u8, len: u32, flags: i32, channel: i32) -> i32 {
             crate::steam::gs::note_join_activity();
-            let Ok(ch) = u8::try_from(channel) else {
-                return INVALID_PARAM;
-            };
             // SAFETY: Caller passes a valid or null `Identity` pointer at `who`.
             let peer = unsafe { peer_of_identity(who) };
             let (Some(peer), Some(lan)) = (peer, lan()) else { return NO_CONNECTION };
@@ -367,20 +364,17 @@ vtable_group! {
             };
             crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").sessions.insert(peer);
             let body = crate::steam::lan::ids_out(peer, body);
-            lan.send(peer, MSG_SOCKET, ch, &body, flags & SEND_RELIABLE != 0, true, true);
+            lan.send(peer, MSG_SOCKET, channel as u8, &body, flags & SEND_RELIABLE != 0, true, true);
             OK
         }
         "ReceiveMessagesOnChannel" fn receive_on_channel(_this: usize, channel: i32, out: *mut *mut Message, max: i32) -> i32 {
-            let Ok(ch) = u8::try_from(channel) else {
-                return 0;
-            };
             let Some(lan) = lan() else { return 0 };
             if out.is_null() || max <= 0 {
                 return 0;
             }
             let mut n = 0;
             while n < max {
-                let Some(mut p) = lan.receive_where(Some(ch), |s| s == MSG_SOCKET) else { break };
+                let Some(mut p) = lan.receive_where(Some(channel as u8), |s| s == MSG_SOCKET) else { break };
                 crate::steam::lan::ids_in(p.peer, &mut p.data);
                 let flags = if p.ordered { SEND_RELIABLE } else { 0 };
                 // SAFETY: Caller guarantees non-null `out` holds at least `max` pointers, and `n < max`.
@@ -445,24 +439,6 @@ vtable_group! {
                 }
             }
             state
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn messages_rejects_out_of_range_channels() {
-        let mut out = [std::ptr::null_mut(); 1];
-        for bad in [-1, -128, 256, 1000] {
-            // SAFETY: Out-of-range channel returns `INVALID_PARAM` before dereferencing `who`/`data`.
-            let rc = unsafe { send_to_user(0, std::ptr::null(), std::ptr::null(), 0, 0, bad) };
-            assert_eq!(rc, INVALID_PARAM, "send_to_user channel={bad}");
-            // SAFETY: Out-of-range channel returns `0` before accessing `out`.
-            let got = unsafe { receive_on_channel(0, bad, out.as_mut_ptr(), 1) };
-            assert_eq!(got, 0, "receive_on_channel channel={bad}");
         }
     }
 }

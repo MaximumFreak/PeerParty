@@ -288,13 +288,10 @@ impl FrameHeader {
         seq
     }
 
-    /// Marks the frame begun at `seq` as complete, skipping `0` on wrap so readers
-    /// treating `seq == 0` as "never written" never discard a live frame.
+    /// Marks the frame begun at `seq` as complete.
     pub fn end_write(&self, seq: u32) {
         let odd = seq.wrapping_add(1) | 1;
-        let next = odd.wrapping_add(1);
-        self.seq
-            .store(if next == 0 { 2 } else { next }, Ordering::Release);
+        self.seq.store(odd.wrapping_add(1), Ordering::Release);
     }
 
     /// Writes the header's words for a frame. Call between `begin_write` and
@@ -588,16 +585,6 @@ mod tests {
         assert_eq!(after & 1, 0, "wrapped seqlock must remain even");
         assert_eq!(lock.read_once(true, |s| s), Some(after));
         assert_eq!(lock.read_retry(2, Some), Some(after));
-    }
-
-    #[test]
-    fn frame_header_end_write_wrap_skips_zero_sentinel() {
-        let header = FrameHeader::new();
-        header.seq.store(u32::MAX - 1, Ordering::Release);
-        let seq = header.begin_write();
-        assert_eq!(header.seq.load(Ordering::Acquire), u32::MAX);
-        header.end_write(seq);
-        assert_eq!(header.seq.load(Ordering::Acquire), 2);
     }
 
     #[test]

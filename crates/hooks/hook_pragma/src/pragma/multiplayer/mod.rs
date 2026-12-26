@@ -2,7 +2,7 @@
 //! backed by PeerParty LAN lobbies (`pragma.party`, `pragma.game`) and P2P
 //! invite packets (`pragma:invite`).
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -317,45 +317,11 @@ impl GameInstanceRec {
 #[derive(Default)]
 struct MpState {
     parties: HashMap<String, PartyRec>,
-    party_order: VecDeque<String>,
     current_party_id: Option<String>,
     invites: HashMap<String, InviteRec>,
     games: HashMap<String, GameInstanceRec>,
-    game_order: VecDeque<String>,
     current_game_id: Option<String>,
     matchmaking_id: Option<String>,
-}
-
-impl MpState {
-    fn insert_party(&mut self, party: PartyRec) {
-        let key = party.party_id.clone();
-        if !self.parties.contains_key(&key) {
-            while self.parties.len() >= MAX_PARTIES {
-                let Some(old_key) = self.party_order.pop_front() else {
-                    break;
-                };
-                self.parties.remove(&old_key);
-            }
-            self.party_order.push_back(key.clone());
-        }
-        self.current_party_id = Some(key.clone());
-        self.parties.insert(key, party);
-    }
-
-    fn insert_game(&mut self, game: GameInstanceRec) {
-        let key = game.game_instance_id.clone();
-        if !self.games.contains_key(&key) {
-            while self.games.len() >= MAX_GAMES {
-                let Some(old_key) = self.game_order.pop_front() else {
-                    break;
-                };
-                self.games.remove(&old_key);
-            }
-            self.game_order.push_back(key.clone());
-        }
-        self.current_game_id = Some(key.clone());
-        self.games.insert(key, game);
-    }
 }
 
 fn state() -> &'static Mutex<MpState> {
@@ -547,9 +513,6 @@ pub fn on_lan_lobby_updated(lobby: &Lobby) {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
         let is_current = st.current_party_id.as_deref() == Some(party.party_id.as_str());
         if st.parties.len() < MAX_PARTIES || st.parties.contains_key(&party.party_id) {
-            if !st.parties.contains_key(&party.party_id) {
-                st.party_order.push_back(party.party_id.clone());
-            }
             st.parties.insert(party.party_id.clone(), party.clone());
         }
         drop(st);
@@ -560,9 +523,6 @@ pub fn on_lan_lobby_updated(lobby: &Lobby) {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
         let is_current = st.current_game_id.as_deref() == Some(game.game_instance_id.as_str());
         if st.games.len() < MAX_GAMES || st.games.contains_key(&game.game_instance_id) {
-            if !st.games.contains_key(&game.game_instance_id) {
-                st.game_order.push_back(game.game_instance_id.clone());
-            }
             st.games.insert(game.game_instance_id.clone(), game.clone());
         }
         drop(st);
@@ -617,7 +577,14 @@ fn join_party_by_id(
     publish_party_to_lan(&mut party);
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-        st.insert_party(party.clone());
+        if st.parties.len() >= MAX_PARTIES
+            && !st.parties.contains_key(&party.party_id)
+            && let Some(old_key) = st.parties.keys().next().cloned()
+        {
+            st.parties.remove(&old_key);
+        }
+        st.current_party_id = Some(party.party_id.clone());
+        st.parties.insert(party.party_id.clone(), party.clone());
     }
     broadcast_party_update(&party);
     Some(party)

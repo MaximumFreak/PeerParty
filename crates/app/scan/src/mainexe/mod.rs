@@ -22,9 +22,11 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use std::time::SystemTime;
 
 use crate::lnk::norm_path;
+use peerparty_ui_kit::pattern::Pattern;
 
 /// Maximum directory depth searched below a game root for candidate executables.
 pub const MAX_DEPTH: usize = 6;
@@ -42,6 +44,9 @@ const STUB_SHARE: u64 = 4;
 /// Two copies of one build differ in size by less than this share of the bigger, so a
 /// program and its tool linked in the same second aren't taken for copies.
 const COPY_SHARE: u64 = 8;
+
+const RENDERER_TAGS: &[&str] = &[r"(dx|d3d)(9|10|11|12)", r"vulkan", r"vk"];
+const OLD_RENDERER_TAGS: &[&str] = &[r"(dx|d3d)(9|10|11)"];
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
@@ -349,124 +354,35 @@ fn is_tool(stem: &str) -> bool {
     false
 }
 
-/// Matches `(dx|d3d)(9|10|11|12)` (or without `12` when `allow_12` is false) or
-/// `vulkan|vk` (when `allow_vulkan` is true) at `pos`, ASCII case-insensitive.
-/// Returns the byte offset immediately after the tag body (before the trailing separator).
-fn match_renderer_tag_at(
-    bytes: &[u8],
-    pos: usize,
-    allow_12: bool,
-    allow_vulkan: bool,
-) -> Option<usize> {
-    let rest = bytes.get(pos..)?;
-    let first = rest.first()?.to_ascii_lowercase();
-    let tag_len = match first {
-        b'd' => {
-            let after_prefix = match rest.get(1)?.to_ascii_lowercase() {
-                b'x' => 2,
-                b'3' if rest.get(2)?.eq_ignore_ascii_case(&b'd') => 3,
-                _ => return None,
-            };
-            let ver = rest.get(after_prefix..)?;
-            match *ver.first()? {
-                b'9' => after_prefix + 1,
-                b'1' => match *ver.get(1)? {
-                    b'0' | b'1' => after_prefix + 2,
-                    b'2' if allow_12 => after_prefix + 2,
-                    _ => return None,
-                },
-                _ => return None,
-            }
-        }
-        b'v' if allow_vulkan => {
-            if rest
-                .get(..6)
-                .is_some_and(|s| s.eq_ignore_ascii_case(b"vulkan"))
-            {
-                6
-            } else if rest.get(1).is_some_and(|b| b.eq_ignore_ascii_case(&b'k')) {
-                2
-            } else {
-                return None;
-            }
-        }
-        _ => return None,
-    };
-    let end = pos + tag_len;
-    if end == bytes.len() || bytes.get(end).is_some_and(|&b| is_lang_sep(b)) {
-        Some(end)
-    } else {
-        None
-    }
+/// A renderer tag at the end of a name or before a separator. (The C# original uses a
+/// lookahead for the separator; here it's matched and put back, `without_tags`.)
+fn tag(tags: &[&str]) -> Pattern {
+    Pattern::new(&format!(
+        r"(?i)[ _.-]?({})(?P<sep>$|[ _.-])",
+        tags.join("|")
+    ))
 }
 
-/// Whether `name` contains an old renderer tag (`dx`/`d3d` 9, 10, or 11) before
-/// end-of-string or a separator (` `, `_`, `.`, `-`), ASCII case-insensitive.
-fn has_old_renderer_tag(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if (b == b'd' || b == b'D') && match_renderer_tag_at(bytes, i, false, false).is_some() {
-            return true;
-        }
-    }
-    false
-}
-
-/// Finds the leftmost renderer tag in `bytes[from..]` matching
-/// `(?i)[ _.-]?((dx|d3d)(9|10|11|12)|vulkan|vk)($|[ _.-])`.
-/// Returns `(start, end)` covering the optional leading separator and the trailing
-/// separator (when present).
-fn find_renderer_tag(bytes: &[u8], from: usize) -> Option<(usize, usize)> {
-    for (offset, &b) in bytes.get(from..)?.iter().enumerate() {
-        if !matches!(b, b'd' | b'D' | b'v' | b'V') {
-            continue;
-        }
-        let i = from + offset;
-        if let Some(tag_end) = match_renderer_tag_at(bytes, i, true, true) {
-            let start = if i > from && is_lang_sep(bytes[i - 1]) {
-                i - 1
-            } else {
-                i
-            };
-            let end = if tag_end < bytes.len() {
-                tag_end + 1
-            } else {
-                tag_end
-            };
-            return Some((start, end));
-        }
-    }
-    None
-}
-
-/// `name` with each renderer tag taken out (its trailing separator kept).
-fn without_tags(name: &str) -> String {
-    let bytes = name.as_bytes();
-    let mut from = 0;
-    let Some((mut start, mut end)) = find_renderer_tag(bytes, from) else {
-        return name.to_owned();
-    };
+/// `name` with each renderer tag taken out (its separator kept).
+fn without_tags(tags: &Pattern, name: &str) -> String {
     let mut out = String::with_capacity(name.len());
-    loop {
+    let mut from = 0;
+    while let Some((start, end)) = tags.find(name, from) {
         out.push_str(&name[from..start]);
         // The match ends with the separator after the tag, or at the end of the name
         // (a tag never ends in a separator character).
-        let last = bytes[end - 1];
-        if is_lang_sep(last) {
+        let last = name.as_bytes()[end - 1];
+        if b" _.-".contains(&last) {
             out.push(last as char);
         }
         from = end;
-        match find_renderer_tag(bytes, from) {
-            Some(next) => {
-                start = next.0;
-                end = next.1;
-            }
-            None => break,
-        }
     }
     out.push_str(&name[from..]);
     out
 }
+
+static RENDERER_TAG: LazyLock<Pattern> = LazyLock::new(|| tag(RENDERER_TAGS));
+static OLD_RENDERER_TAG: LazyLock<Pattern> = LazyLock::new(|| tag(OLD_RENDERER_TAGS));
 
 /// The game's main program, or None if the folder has none.
 pub fn find(folder: &Path) -> Option<PathBuf> {
@@ -746,12 +662,12 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
             compat: dirs.iter().any(|d| is_compat_dir(d)),
             depth: parts.len(),
             sort_key: parts.join("/").to_lowercase(),
-            base: without_tags(&stem).to_lowercase(),
+            base: without_tags(&RENDERER_TAG, &stem).to_lowercase(),
             tool: is_tool(&stem),
             bin: BinaryFlags {
                 x64: b.is_some_and(|b| b.machine == IMAGE_FILE_MACHINE_AMD64),
                 unity: dir.join(format!("{stem}_Data")).is_dir(),
-                old_renderer: has_old_renderer_tag(&stem),
+                old_renderer: OLD_RENDERER_TAG.is_match(&stem),
                 named: names_folder(&stem, &folder_name),
             },
             dir,

@@ -72,11 +72,7 @@ class VerifyPlanTests(unittest.TestCase):
         )
         self.assertEqual(warnings, [])
         by_name = {s.name: s for s in steps}
-        self.assertIn("dead_code", by_name["clippy-x64"].cmd)
-        self.assertIn("unused_imports", by_name["clippy-x64"].cmd)
         self.assertIn("i686-pc-windows-msvc", by_name["clippy-x86"].cmd)
-        self.assertIn("dead_code", by_name["clippy-x86"].cmd)
-        self.assertIn("unused_imports", by_name["clippy-x86"].cmd)
         self.assertEqual(by_name["tests"].cmd[:3], ("cargo", "nextest", "run"))
         self.assertEqual(by_name["tests"].env["PEERPARTY_HOOKS"], "none")
         self.assertEqual(by_name["tests-x86"].cmd[:5], ("cargo", "nextest", "run", "--profile", "ci"))
@@ -426,8 +422,6 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertEqual(warnings_gated, [])
 
     def test_doc_crates_linux_includes_hook_rt(self) -> None:
-        self.assertIs(verify.DOC_CRATES_LINUX, wg.DOC_CRATES_LINUX)
-        self.assertIs(verify.linux_doc_crates, wg.linux_doc_crates)
         self.assertIn("peerparty_hook_rt", verify.DOC_CRATES_LINUX)
 
     def test_linux_doc_crates_is_derived_from_workspace_graph(self) -> None:

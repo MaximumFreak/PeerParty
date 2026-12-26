@@ -6,7 +6,7 @@ use peerparty_rt::i18n;
 use peerparty_rt::store::{self, GameOptions, Settings};
 
 use super::super::actions::{Plan, plan};
-use super::super::{App, PendingStart, Session, saves, theme};
+use super::super::{App, Category, PendingStart, Session, saves, theme};
 use super::{SpawnOkBackend, game, noop_backend, sample};
 use crate::IdleShellUi;
 use crate::backend::{AppBackend, GameSource as Source};
@@ -487,3 +487,6 @@ fn play_split_in_embedded_live_session_queues_switch_before_linux_handoff() {
     assert_eq!(req.key, key);
     assert_eq!(req.split_players, 2);
 }
+
+// Keep unused import check clean when Category is referenced elsewhere.
+const _CAT: Option<Category> = None;

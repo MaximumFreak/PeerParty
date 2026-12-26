@@ -311,7 +311,7 @@ crate::sys::ffi::ffi_fn! {
         // SAFETY: Forwards the caller's `DllGetClassObject` arguments to the real export.
         let hr = DETOURS.class_object.call_or(E_NOTFOUND, |h| unsafe { h.call(clsid, iid, out) });
         // SAFETY: `out` and `clsid` are non-null and `DllGetClassObject` succeeded.
-        if hr >= 0 && !clsid.is_null() && !out.is_null() && unsafe { *out } != 0 && unsafe { &*clsid } == &CLSID_MM_ENUMERATOR && !DETOURS.create.is_armed() {
+        if hr >= 0 && !clsid.is_null() && !out.is_null() && unsafe { *out } != 0 && unsafe { &*clsid }.same(&CLSID_MM_ENUMERATOR) && !DETOURS.create.is_armed() {
             // SAFETY: `out` is non-null and holds a live `IClassFactory` pointer.
             let factory = unsafe { *out };
             // IClassFactory::CreateInstance is slot 3.

@@ -7,7 +7,7 @@
 //!   encoding, and immediately wake PeerParty's `InputHub`.
 //! - The video capture/encode/write loop paces frames smoothly without blocking on socket reads.
 
-use std::io::{self, Read, Write};
+use std::io::Write;
 use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -24,7 +24,7 @@ use crate::protocol::{
     ClientHello, ClientMsg, ClientResize, MAX_CLIENT_MSG_BYTES, ServerStateMsg, VideoPacketHeader,
     decode_client_msg, encode_pong, encode_rumble, encode_server_state, encode_video_packet,
 };
-use crate::tls::{MaybeTlsStream, MaybeTlsWriter, constant_time_eq};
+use crate::tls::{MaybeTlsReader, MaybeTlsStream, MaybeTlsWriter, constant_time_eq};
 use crate::ws;
 
 use super::encoder::SessionEncoder;
@@ -106,24 +106,11 @@ fn authenticate(shared: &Arc<Mutex<SharedState>>, candidate: &str) -> bool {
     ok
 }
 
-fn read_initial_hello(
-    conn: &mut MaybeTlsStream<TcpStream>,
-    leftover: &mut Vec<u8>,
-) -> Option<ClientHello> {
+fn read_initial_hello(conn: &mut MaybeTlsStream<TcpStream>) -> Option<ClientHello> {
     let _ = conn
         .get_ref()
         .set_read_timeout(Some(Duration::from_secs(4)));
-    let frame = if leftover.is_empty() {
-        ws::read_frame(conn, MAX_CLIENT_MSG_BYTES)
-    } else {
-        let mut cursor = io::Cursor::new(leftover.as_slice());
-        let mut chained = (&mut cursor).chain(&mut *conn);
-        let res = ws::read_frame(&mut chained, MAX_CLIENT_MSG_BYTES);
-        let consumed = cursor.position() as usize;
-        leftover.drain(..consumed);
-        res
-    };
-    match frame {
+    match ws::read_frame(conn, MAX_CLIENT_MSG_BYTES) {
         Ok(Some(frame)) if frame.opcode == ws::OP_BINARY => match decode_client_msg(&frame.payload)
         {
             Some(ClientMsg::Hello(h)) => Some(h),
@@ -133,11 +120,7 @@ fn read_initial_hello(
     }
 }
 
-pub(super) fn run_ws_session(
-    mut conn: MaybeTlsStream<TcpStream>,
-    mut leftover: Vec<u8>,
-    ctx: SessionCtx,
-) {
+pub(super) fn run_ws_session(mut conn: MaybeTlsStream<TcpStream>, ctx: SessionCtx) {
     let SessionCtx {
         stop,
         shared,
@@ -147,7 +130,7 @@ pub(super) fn run_ws_session(
         source_ack_cv,
         session_wake,
     } = ctx;
-    let Some(hello) = read_initial_hello(&mut conn, &mut leftover) else {
+    let Some(hello) = read_initial_hello(&mut conn) else {
         return;
     };
     if !authenticate(&shared, &hello.token) {
@@ -259,7 +242,7 @@ pub(super) fn run_ws_session(
     let rx_closed = Arc::new(AtomicBool::new(false));
     let mailbox = Arc::new(Mutex::new(ReaderMailbox::default()));
     let Some(rx_thread) = spawn_reader_thread(
-        io::Cursor::new(leftover).chain(reader),
+        reader,
         Arc::clone(&stop),
         Arc::clone(&rx_closed),
         Arc::clone(&input),
@@ -345,8 +328,8 @@ fn send_server_state(writer: &mut MaybeTlsWriter, st: &SessionLoopState) -> bool
     ws::write_frame(writer, ws::OP_BINARY, &msg).is_ok()
 }
 
-fn spawn_reader_thread<R: Read + Send + 'static>(
-    mut reader: R,
+fn spawn_reader_thread(
+    mut reader: MaybeTlsReader,
     stop: Arc<AtomicBool>,
     rx_closed: Arc<AtomicBool>,
     input: Arc<CompanionInputState>,

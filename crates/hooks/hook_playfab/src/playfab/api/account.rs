@@ -20,7 +20,15 @@ pub(super) fn title_id_of(req: &Request, body: &Json) -> String {
     {
         return id.to_string();
     }
-    let host = crate::util::baas::normalize_host(req.header("Host").unwrap_or_default());
+    let host = req
+        .header("Host")
+        .unwrap_or_default()
+        .trim()
+        .split(':')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
     host.strip_suffix(super::super::HOST_SUFFIX)
         .filter(|sub| !sub.is_empty() && !sub.contains('.'))
         .map(str::to_ascii_uppercase)

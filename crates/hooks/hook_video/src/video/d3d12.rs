@@ -517,6 +517,12 @@ pub fn forget_device(device: usize) {
     }
 }
 
+/// The queue an overlay for `swap` on `device` submits on (as `Renderer::new` picks it),
+/// AddRef'd while holding the map lock: released when the guard drops.
+fn acquire_queue(device: usize, swap: usize) -> Option<QueueRef> {
+    swap_queue(swap).or_else(|| queue_of(device))
+}
+
 /// The first direct queue of `device` the game submitted on, AddRef'd while holding
 /// `queues`.
 pub fn queue_of(device: usize) -> Option<QueueRef> {
@@ -556,7 +562,7 @@ impl Renderer {
     /// first direct queue the game submitted on), so the overlay is ordered with the
     /// game's frame and its present.
     pub fn new(device: usize, swap: usize) -> Option<Renderer> {
-        let queue_ref = swap_queue(swap).or_else(|| queue_of(device))?;
+        let queue_ref = acquire_queue(device, swap)?;
         Self::new_on_queue(device, queue_ref.raw())
     }
 
@@ -661,21 +667,6 @@ impl Renderer {
         self.wrap_resource(i, &res)
     }
 
-    fn draw_wrapped(&mut self, idx: usize, w: u32, h: u32, f: &Frame, hdr10: bool) -> bool {
-        let Some(buf) = self.buffers[idx].as_ref() else {
-            return false;
-        };
-        let Some(rtv) = buf.rtv.as_ref() else {
-            return false;
-        };
-        self.on12.acquire_wrapped_resources(&buf.tex);
-        self.d11.hdr10 = hdr10;
-        self.d11.draw_rtv(rtv, w, h, f);
-        self.on12.release_wrapped_resources(&buf.tex);
-        self.d11.flush();
-        true
-    }
-
     /// Draws `f` directly into backbuffer `resource` at slot `index` (used by the virtual
     /// DXGI swapchain without re-entering its own COM methods).
     pub fn draw_resource(
@@ -694,7 +685,18 @@ impl Renderer {
         let Some(idx) = self.wrap_resource(index, &res_ref) else {
             return false;
         };
-        self.draw_wrapped(idx, w, h, f, hdr10)
+        let Some(buf) = self.buffers[idx].as_ref() else {
+            return false;
+        };
+        let Some(rtv) = buf.rtv.as_ref() else {
+            return false;
+        };
+        self.on12.acquire_wrapped_resources(&buf.tex);
+        self.d11.hdr10 = hdr10;
+        self.d11.draw_rtv(rtv, w, h, f);
+        self.on12.release_wrapped_resources(&buf.tex);
+        self.d11.flush();
+        true
     }
 
     /// Draws `f` into the buffer `swap` presents next (`hdr10`: in HDR10's colour space).
@@ -711,7 +713,18 @@ impl Renderer {
             return false;
         };
         drop(swap3);
-        self.draw_wrapped(idx, w, h, f, hdr10)
+        let Some(buf) = self.buffers[idx].as_ref() else {
+            return false;
+        };
+        let Some(rtv) = buf.rtv.as_ref() else {
+            return false;
+        };
+        self.on12.acquire_wrapped_resources(&buf.tex);
+        self.d11.hdr10 = hdr10;
+        self.d11.draw_rtv(rtv, w, h, f);
+        self.on12.release_wrapped_resources(&buf.tex);
+        self.d11.flush();
+        true
     }
 
     pub fn release_buffers(&mut self) {

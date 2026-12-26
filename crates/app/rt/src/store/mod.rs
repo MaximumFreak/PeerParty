@@ -10,7 +10,7 @@
 //! once each keep the other's changes. The lock orders the writers that take it; nothing
 //! waits on it to read.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
@@ -402,12 +402,7 @@ pub fn recent() -> Vec<Recent> {
     let Ok(text) = fs::read_to_string(data_dir().join("recent.tsv")) else {
         return Vec::new();
     };
-    parse_recent(&text)
-}
-
-fn parse_recent(text: &str) -> Vec<Recent> {
     let mut out: Vec<Recent> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
     for line in text.lines().rev() {
         let mut parts = line.split('\t');
         let (Some(when), Some(exe)) = (parts.next(), parts.next()) else {
@@ -415,7 +410,7 @@ fn parse_recent(text: &str) -> Vec<Recent> {
         };
         let Ok(when) = when.parse() else { continue };
         let exe = PathBuf::from(exe);
-        if !seen.insert(key_of(&exe)) {
+        if out.iter().any(|r| key_of(&r.exe) == key_of(&exe)) {
             continue;
         }
         out.push(Recent { when, exe });

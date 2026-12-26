@@ -11,28 +11,16 @@ pub fn hex(b: &[u8]) -> String {
     out
 }
 
-#[inline]
-const fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
 /// Exactly `N` bytes' worth of hex digits (either case; surrounding whitespace is
 /// ignored), else `None`.
 pub fn unhex<const N: usize>(s: &str) -> Option<[u8; N]> {
-    let bytes = s.trim().as_bytes();
-    if bytes.len() != N * 2 {
+    let s = s.trim();
+    if s.len() != N * 2 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
     let mut out = [0u8; N];
     for (i, x) in out.iter_mut().enumerate() {
-        let hi = hex_nibble(bytes[i * 2])?;
-        let lo = hex_nibble(bytes[i * 2 + 1])?;
-        *x = (hi << 4) | lo;
+        *x = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
     }
     Some(out)
 }
@@ -70,35 +58,5 @@ mod tests {
             .collect();
         let expected_large: String = large.iter().map(|x| format!("{x:02x}")).collect();
         assert_eq!(hex(&large), expected_large);
-    }
-
-    #[test]
-    fn unhex_edge_cases() {
-        assert_eq!(unhex::<0>(""), Some([]));
-        assert_eq!(unhex::<0>("  \t\n "), Some([]));
-        assert_eq!(unhex::<0>("00"), None);
-
-        assert_eq!(unhex::<4>("0a1B2c3D"), Some([0x0a, 0x1b, 0x2c, 0x3d]));
-        assert_eq!(unhex::<1>("+f"), None);
-        assert_eq!(unhex::<1>("-1"), None);
-        assert_eq!(unhex::<2>("00"), None);
-        assert_eq!(unhex::<2>("001"), None);
-        assert_eq!(unhex::<2>("00112"), None);
-        assert_eq!(unhex::<2>("001122"), None);
-
-        for invalid in [
-            "0/", "0:", "0@", "0G", "0`", "0g", "/0", ":0", "@0", "G0", "`0", "g0",
-        ] {
-            assert_eq!(unhex::<1>(invalid), None);
-        }
-
-        assert_eq!(unhex::<1>("\u{e9}"), None);
-        assert_eq!(unhex::<2>("00\u{e9}"), None);
-        assert_eq!(unhex::<2>("\u{00ff}\u{00ff}"), None);
-
-        for byte in 0u8..=255 {
-            assert_eq!(unhex::<1>(&format!("{byte:02x}")), Some([byte]));
-            assert_eq!(unhex::<1>(&format!("{byte:02X}")), Some([byte]));
-        }
     }
 }

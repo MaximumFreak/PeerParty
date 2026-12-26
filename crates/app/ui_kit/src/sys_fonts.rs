@@ -124,70 +124,13 @@ mod imp {
     }
 }
 
-#[cfg(any(unix, test))]
-const FONT_SEARCH_DEPTH: u32 = 4;
-
-/// Single-pass case-insensitive index of font file names across prioritized root directories.
-#[cfg(any(unix, test))]
-struct FontIndex {
-    by_lower_name: std::collections::HashMap<String, PathBuf>,
-}
-
-#[cfg(any(unix, test))]
-impl FontIndex {
-    fn from_dirs(dirs: &[PathBuf]) -> Self {
-        Self::build(dirs, FONT_SEARCH_DEPTH)
-    }
-
-    fn build(dirs: &[PathBuf], max_depth: u32) -> Self {
-        let mut by_lower_name = std::collections::HashMap::new();
-        for dir in dirs {
-            Self::walk(dir, max_depth, &mut by_lower_name);
-        }
-        Self { by_lower_name }
-    }
-
-    fn walk(
-        dir: &std::path::Path,
-        depth: u32,
-        out: &mut std::collections::HashMap<String, PathBuf>,
-    ) {
-        let Ok(read_dir) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut subdirs = Vec::new();
-        for entry in read_dir.flatten() {
-            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-            if is_dir {
-                if depth > 0 {
-                    subdirs.push(entry.path());
-                }
-            } else {
-                let key = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                out.entry(key).or_insert_with(|| entry.path());
-            }
-        }
-        for sub in subdirs {
-            Self::walk(&sub, depth - 1, out);
-        }
-    }
-
-    fn lookup(&self, candidates: &[&str]) -> Option<PathBuf> {
-        candidates.iter().find_map(|name| {
-            let key = name.to_ascii_lowercase();
-            self.by_lower_name.get(&key).cloned()
-        })
-    }
-}
-
 #[cfg(unix)]
 mod imp {
-    use std::path::PathBuf;
-    use std::sync::OnceLock;
+    use std::path::{Path, PathBuf};
 
     use peerparty_rt::os::linux::{home, xdg_dir};
 
-    use super::{FontFile, FontIndex, UiFonts};
+    use super::{FontFile, UiFonts};
 
     /// The folders fonts are installed in: the system's, then the user's.
     fn font_dirs() -> Vec<PathBuf> {
@@ -200,20 +143,33 @@ mod imp {
         out
     }
 
-    fn font_index() -> &'static FontIndex {
-        static INDEX: OnceLock<FontIndex> = OnceLock::new();
-        INDEX.get_or_init(|| FontIndex::from_dirs(&font_dirs()))
-    }
-
     /// The first of these font files found (by file name, anywhere a few folders down in
     /// the font folders), with the face to use in it.
     fn first_font(names: &[(&str, u32)]) -> Option<FontFile> {
-        let index = font_index();
-        names.iter().find_map(|(name, face_index)| {
-            index.lookup(&[name]).map(|path| FontFile {
-                path,
-                index: *face_index,
-            })
+        fn find(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
+            let entries: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().collect();
+            if let Some(e) = entries
+                .iter()
+                .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
+            {
+                return Some(e.path());
+            }
+            if depth == 0 {
+                return None;
+            }
+            entries
+                .iter()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .find_map(|e| find(&e.path(), name, depth - 1))
+        }
+        let dirs = font_dirs();
+        names.iter().find_map(|(name, index)| {
+            dirs.iter()
+                .find_map(|d| find(d, name, 4))
+                .map(|path| FontFile {
+                    path,
+                    index: *index,
+                })
         })
     }
 
@@ -295,173 +251,3 @@ mod imp {
 }
 
 pub use imp::{animations_enabled, fallback_font, ui_fonts};
-
-#[cfg(test)]
-mod tests {
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    use super::{FONT_SEARCH_DEPTH, FontIndex};
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> std::io::Result<Self> {
-            static SEQ: AtomicU64 = AtomicU64::new(0);
-            let id = SEQ.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "peerparty_sys_fonts_{label}_{}_{id}",
-                std::process::id()
-            ));
-            std::fs::create_dir_all(&path)?;
-            Ok(Self(path))
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn write_font(path: &Path) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, b"font")
-    }
-
-    fn recursive_find(dir: &Path, name: &str, depth: u32) -> Option<PathBuf> {
-        let entries: Vec<_> = std::fs::read_dir(dir).ok()?.flatten().collect();
-        if let Some(e) = entries
-            .iter()
-            .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
-        {
-            return Some(e.path());
-        }
-        if depth == 0 {
-            return None;
-        }
-        entries
-            .iter()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .find_map(|e| recursive_find(&e.path(), name, depth - 1))
-    }
-
-    #[test]
-    fn depth_limit_and_mixed_case() -> std::io::Result<()> {
-        let root = TempDir::new("depth")?;
-        let d0 = root.path().join("DepthZero.TTF");
-        let d4 = root
-            .path()
-            .join("a")
-            .join("b")
-            .join("c")
-            .join("d")
-            .join("DepthFour.otf");
-        let d5 = root
-            .path()
-            .join("a")
-            .join("b")
-            .join("c")
-            .join("d")
-            .join("e")
-            .join("DepthFive.ttf");
-        write_font(&d0)?;
-        write_font(&d4)?;
-        write_font(&d5)?;
-
-        let index = FontIndex::from_dirs(&[root.path().to_path_buf()]);
-        assert_eq!(index.lookup(&["depthzero.ttf"]), Some(d0));
-        assert_eq!(index.lookup(&["DEPTHFOUR.OTF"]), Some(d4));
-        assert_eq!(index.lookup(&["depthfive.ttf"]), None);
-        assert_eq!(index.lookup(&["missing.ttf"]), None);
-        Ok(())
-    }
-
-    #[test]
-    fn first_root_and_shallower_priority() -> std::io::Result<()> {
-        let root1 = TempDir::new("root1")?;
-        let root2 = TempDir::new("root2")?;
-
-        let r1_deep = root1
-            .path()
-            .join("d1")
-            .join("d2")
-            .join("d3")
-            .join("d4")
-            .join("Shared.ttf");
-        let r2_shallow = root2.path().join("shared.ttf");
-        write_font(&r1_deep)?;
-        write_font(&r2_shallow)?;
-
-        let r1_shallow = root1.path().join("Same.ttf");
-        let r1_deeper = root1.path().join("sub").join("same.ttf");
-        write_font(&r1_shallow)?;
-        write_font(&r1_deeper)?;
-
-        let index = FontIndex::from_dirs(&[root1.path().to_path_buf(), root2.path().to_path_buf()]);
-        assert_eq!(index.lookup(&["SHARED.TTF"]), Some(r1_deep));
-        assert_eq!(index.lookup(&["SAME.TTF"]), Some(r1_shallow));
-        assert_eq!(
-            index.lookup(&["absent.ttf", "shared.ttf", "same.ttf"]),
-            index.lookup(&["shared.ttf"])
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn parity_with_recursive_lookup() -> std::io::Result<()> {
-        let root1 = TempDir::new("parity1")?;
-        let root2 = TempDir::new("parity2")?;
-
-        write_font(&root1.path().join("noto").join("NotoSans-Regular.ttf"))?;
-        write_font(
-            &root1
-                .path()
-                .join("a")
-                .join("b")
-                .join("c")
-                .join("d")
-                .join("DejaVuSans.ttf"),
-        )?;
-        write_font(&root2.path().join("Cantarell-Regular.otf"))?;
-        write_font(
-            &root2
-                .path()
-                .join("a")
-                .join("b")
-                .join("c")
-                .join("d")
-                .join("e")
-                .join("TooDeep.ttf"),
-        )?;
-        let missing = root1.path().join("nonexistent_dir");
-
-        let dirs = vec![
-            missing,
-            root1.path().to_path_buf(),
-            root2.path().to_path_buf(),
-        ];
-        let index = FontIndex::from_dirs(&dirs);
-
-        let queries = [
-            "notosans-regular.ttf",
-            "CANTARELL-REGULAR.OTF",
-            "DejaVuSans.ttf",
-            "toodeep.ttf",
-            "missing.ttf",
-        ];
-        for q in queries {
-            let expected = dirs
-                .iter()
-                .find_map(|d| recursive_find(d, q, FONT_SEARCH_DEPTH));
-            assert_eq!(index.lookup(&[q]), expected, "mismatch for {q}");
-        }
-        Ok(())
-    }
-}

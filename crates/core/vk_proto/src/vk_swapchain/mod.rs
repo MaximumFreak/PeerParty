@@ -114,12 +114,10 @@ const INLINE_WAIT_STAGES: usize = 16;
 pub fn is_virtual_swapchain_enabled_val(val: Option<&str>) -> bool {
     match val.map(str::trim) {
         None | Some("") => true,
-        Some(v) => {
-            !(v == "0"
-                || v.eq_ignore_ascii_case("false")
-                || v.eq_ignore_ascii_case("off")
-                || v.eq_ignore_ascii_case("no"))
-        }
+        Some(v) => !matches!(
+            v.to_ascii_lowercase().as_str(),
+            "0" | "false" | "off" | "no"
+        ),
     }
 }
 

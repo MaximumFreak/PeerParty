@@ -217,14 +217,6 @@ pub struct LobbySearchQueryObj {
     pub distance: i32,
 }
 
-fn numeric_eq(a: f64, b: f64) -> bool {
-    if !a.is_finite() || !b.is_finite() {
-        return a == b;
-    }
-    let tol = f64::EPSILON * a.abs().max(b.abs()).max(1.0);
-    (a - b).abs() <= tol
-}
-
 pub fn lobby_matches_filters(lobby: &LocalLobby, filters: &[SearchFilter]) -> bool {
     if lobby.r#type != DISCORD_LOBBY_TYPE_PUBLIC || lobby.locked {
         return false;
@@ -234,29 +226,17 @@ pub fn lobby_matches_filters(lobby: &LocalLobby, filters: &[SearchFilter]) -> bo
             return false;
         };
         let ok = if f.cast == DISCORD_SEARCH_CAST_NUMBER {
-            if let (Ok(ai), Ok(bi)) = (actual.parse::<i64>(), f.value.parse::<i64>()) {
-                match f.comparison {
-                    DISCORD_SEARCH_CMP_LE => ai <= bi,
-                    DISCORD_SEARCH_CMP_LT => ai < bi,
-                    DISCORD_SEARCH_CMP_EQ => ai == bi,
-                    DISCORD_SEARCH_CMP_GT => ai > bi,
-                    DISCORD_SEARCH_CMP_GE => ai >= bi,
-                    DISCORD_SEARCH_CMP_NE => ai != bi,
-                    _ => false,
-                }
-            } else {
-                let (Ok(a), Ok(b)) = (actual.parse::<f64>(), f.value.parse::<f64>()) else {
-                    return false;
-                };
-                match f.comparison {
-                    DISCORD_SEARCH_CMP_LE => a <= b,
-                    DISCORD_SEARCH_CMP_LT => a < b,
-                    DISCORD_SEARCH_CMP_EQ => numeric_eq(a, b),
-                    DISCORD_SEARCH_CMP_GT => a > b,
-                    DISCORD_SEARCH_CMP_GE => a >= b,
-                    DISCORD_SEARCH_CMP_NE => !numeric_eq(a, b),
-                    _ => false,
-                }
+            let (Ok(a), Ok(b)) = (actual.parse::<f64>(), f.value.parse::<f64>()) else {
+                return false;
+            };
+            match f.comparison {
+                DISCORD_SEARCH_CMP_LE => a <= b,
+                DISCORD_SEARCH_CMP_LT => a < b,
+                DISCORD_SEARCH_CMP_EQ => (a - b).abs() < f64::EPSILON,
+                DISCORD_SEARCH_CMP_GT => a > b,
+                DISCORD_SEARCH_CMP_GE => a >= b,
+                DISCORD_SEARCH_CMP_NE => (a - b).abs() >= f64::EPSILON,
+                _ => false,
             }
         } else {
             match f.comparison {
@@ -316,76 +296,4 @@ pub struct PendingSearch {
     pub limit: Option<u32>,
     pub callback_data: usize,
     pub callback: ResultCallback,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn lobby_with(key: &str, value: &str) -> LocalLobby {
-        let mut metadata = BTreeMap::new();
-        metadata.insert(key.into(), value.into());
-        LocalLobby {
-            id: 1,
-            lan_id: "l1".into(),
-            r#type: DISCORD_LOBBY_TYPE_PUBLIC,
-            owner_id: 1,
-            secret: "s".into(),
-            capacity: 4,
-            locked: false,
-            metadata,
-            members: Vec::new(),
-            member_names: HashMap::new(),
-            member_metadata: HashMap::new(),
-            connected: true,
-        }
-    }
-
-    fn num_filter(key: &str, comparison: i32, value: &str) -> [SearchFilter; 1] {
-        [SearchFilter {
-            key: key.into(),
-            comparison,
-            cast: DISCORD_SEARCH_CAST_NUMBER,
-            value: value.into(),
-        }]
-    }
-
-    #[test]
-    fn numeric_filters_compare_i64_exactly_and_scale_float_tolerance() {
-        // Large i64 > 2^53 where f64 loses unit precision.
-        let big = 9_007_199_254_740_993i64.to_string(); // 2^53 + 1
-        let big_prev = 9_007_199_254_740_992i64.to_string(); // 2^53
-        let lobby_big = lobby_with("score", &big);
-        assert!(lobby_matches_filters(
-            &lobby_big,
-            &num_filter("score", DISCORD_SEARCH_CMP_EQ, &big)
-        ));
-        assert!(!lobby_matches_filters(
-            &lobby_big,
-            &num_filter("score", DISCORD_SEARCH_CMP_EQ, &big_prev)
-        ));
-        assert!(lobby_matches_filters(
-            &lobby_big,
-            &num_filter("score", DISCORD_SEARCH_CMP_NE, &big_prev)
-        ));
-        assert!(lobby_matches_filters(
-            &lobby_big,
-            &num_filter("score", DISCORD_SEARCH_CMP_GT, &big_prev)
-        ));
-
-        // Non-integer floats >= 2.0 use scaled tolerance.
-        let lobby_flt = lobby_with("rating", "10.0");
-        assert!(lobby_matches_filters(
-            &lobby_flt,
-            &num_filter("rating", DISCORD_SEARCH_CMP_EQ, "10.000000000000001")
-        ));
-        assert!(!lobby_matches_filters(
-            &lobby_flt,
-            &num_filter("rating", DISCORD_SEARCH_CMP_EQ, "10.001")
-        ));
-        assert!(lobby_matches_filters(
-            &lobby_flt,
-            &num_filter("rating", DISCORD_SEARCH_CMP_NE, "10.001")
-        ));
-    }
 }

@@ -27,13 +27,41 @@ const REFUSED_PREFIXES: &[&str] = &[
     "/wallet/user_wallets",
 ];
 
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_once(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Normalizes a request path for refusal checks and routing: strips query/fragment,
 /// iteratively percent-decodes (up to 3 passes), converts backslashes to `/`, resolves
 /// `.` and `..` dot-segments, collapses repeated slashes, and lowercases ASCII.
 pub(crate) fn normalize_path(path: &str) -> String {
     let mut s = path.split(['?', '#']).next().unwrap_or(path).to_string();
     for _ in 0..3 {
-        let decoded = crate::util::http::percent_decode(&s);
+        let decoded = percent_decode_once(&s);
         if decoded == s {
             break;
         }
@@ -71,17 +99,13 @@ pub(crate) fn strip_beam_prefix(clean: &str) -> &str {
     }
 }
 
-/// Returns `true` when an already-normalized, prefix-stripped path touches refused routes.
-pub(crate) fn is_refused_clean_path(clean: &str) -> bool {
-    REFUSED_PREFIXES
-        .iter()
-        .any(|p| clean == *p || clean.starts_with(&format!("{p}/")))
-}
-
 /// Returns `true` when a path touches entitlements, fulfillment, wallet, or DLC checks.
 pub fn is_refused_path(path: &str) -> bool {
     let normalized = normalize_path(path);
-    is_refused_clean_path(strip_beam_prefix(&normalized))
+    let clean = strip_beam_prefix(&normalized);
+    REFUSED_PREFIXES
+        .iter()
+        .any(|p| clean == *p || clean.starts_with(&format!("{p}/")))
 }
 
 /// Standard `503 Service Unavailable` response for refused commerce/entitlement routes.

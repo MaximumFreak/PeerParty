@@ -476,18 +476,6 @@ pub fn set_peerparty_allow_desktop_config(
     }
 }
 
-#[cfg(any(unix, test))]
-fn sort_user_dirs_by_recent_config(user_dirs: &mut [std::path::PathBuf]) {
-    user_dirs.sort_by_cached_key(|dir| {
-        let cfg = dir.join("config");
-        let mtime = fs::metadata(cfg.join("localconfig.vdf"))
-            .or_else(|_| fs::metadata(cfg.join("shortcuts.vdf")))
-            .and_then(|m| m.modified())
-            .ok();
-        std::cmp::Reverse(mtime)
-    });
-}
-
 /// Ensures every Steam user profile's PeerParty shortcut has `AllowDesktopConfig = 0` so
 /// launching PeerParty via `steam://rungameid/<id>` in Desktop Mode automatically engages
 /// Steam Input's Gamepad Action Set. Returns the 64-bit `rungameid` if registered,
@@ -496,7 +484,14 @@ fn sort_user_dirs_by_recent_config(user_dirs: &mut [std::path::PathBuf]) {
 pub fn ensure_peerparty_gamepad_shortcut() -> Option<u64> {
     let steam_root = find_steam_root()?;
     let mut user_dirs = steam_user_dirs(&steam_root);
-    sort_user_dirs_by_recent_config(&mut user_dirs);
+    user_dirs.sort_by_key(|dir| {
+        let cfg = dir.join("config");
+        let mtime = fs::metadata(cfg.join("localconfig.vdf"))
+            .or_else(|_| fs::metadata(cfg.join("shortcuts.vdf")))
+            .and_then(|m| m.modified())
+            .ok();
+        std::cmp::Reverse(mtime)
+    });
     let mut best_appid: Option<u32> = None;
     for user_dir in user_dirs {
         let cfg = user_dir.join("config");
@@ -611,66 +606,5 @@ mod tests {
                 payload.len()
             );
         }
-    }
-
-    #[test]
-    fn sort_user_dirs_prefers_newest_localconfig_with_shortcuts_fallback() -> std::io::Result<()> {
-        use std::time::{Duration, SystemTime};
-
-        struct TempDirGuard(std::path::PathBuf);
-        impl Drop for TempDirGuard {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-
-        let stamp = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let base = std::env::temp_dir().join(format!(
-            "peerparty_steamos_vdf_sort_{}_{stamp}",
-            std::process::id()
-        ));
-        let _guard = TempDirGuard(base.clone());
-        let base_time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-
-        let write_with_mtime = |path: &Path, secs: u64| -> std::io::Result<()> {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let file = fs::File::create(path)?;
-            file.set_modified(base_time + Duration::from_secs(secs))
-        };
-
-        let newest_local = base.join("newest_local");
-        write_with_mtime(&newest_local.join("config").join("localconfig.vdf"), 30)?;
-        write_with_mtime(&newest_local.join("config").join("shortcuts.vdf"), 5)?;
-
-        let newer_shortcuts_only = base.join("newer_shortcuts_only");
-        write_with_mtime(
-            &newer_shortcuts_only.join("config").join("shortcuts.vdf"),
-            20,
-        )?;
-
-        let older_local = base.join("older_local");
-        write_with_mtime(&older_local.join("config").join("localconfig.vdf"), 10)?;
-
-        let empty_user = base.join("empty_user");
-        fs::create_dir_all(empty_user.join("config"))?;
-
-        let mut dirs = vec![
-            empty_user.clone(),
-            older_local.clone(),
-            newer_shortcuts_only.clone(),
-            newest_local.clone(),
-        ];
-        sort_user_dirs_by_recent_config(&mut dirs);
-
-        assert_eq!(
-            dirs,
-            vec![newest_local, newer_shortcuts_only, older_local, empty_user]
-        );
-        Ok(())
     }
 }

@@ -22,7 +22,7 @@
 //!   and FindUser, for LAN players.
 //!
 //! Every method here has the newest SDK's signature; a slot whose signature differs in
-//! an older SDK (`name~args` in vt.rs) stays with Galaxy.
+//! an older SDK (`name~args` in galaxyvt.rs) stays with Galaxy.
 
 use peerparty_core::sync::traced::Mutex;
 use std::collections::{BTreeMap, HashMap};

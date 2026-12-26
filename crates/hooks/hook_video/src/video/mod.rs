@@ -37,9 +37,6 @@ use crate::log;
 
 pub(super) use overlay::{Frame, frame};
 
-/// Standard COM `E_FAIL` HRESULT shared across video submodules.
-pub(super) const E_FAIL: i32 = 0x8000_4005_u32 as i32;
-
 struct Pace {
     since: Instant,
     last: Instant,

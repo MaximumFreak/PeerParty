@@ -162,6 +162,7 @@ impl QrCode {
         let (base, is_func) = build_function_matrix(spec, size);
         let unmasked = place_data_bits(base, &is_func, size, &codewords);
 
+        let mut best_mask = 0u8;
         let mut best_score = u32::MAX;
         let mut best_modules = Vec::new();
 
@@ -171,9 +172,11 @@ impl QrCode {
             let score = penalty_score(&m, size);
             if score < best_score {
                 best_score = score;
+                best_mask = mask;
                 best_modules = m;
             }
         }
+        let _ = best_mask;
         Some(Self {
             size,
             modules: best_modules,

@@ -157,18 +157,22 @@ impl Server {
         let started = self.core.started_ms.unwrap_or(now);
         let tick_ms = self.tick_ms();
         let c = self.conns.get_mut(&actor)?;
-        record_packet_timing(
-            &mut c.input_tick,
-            &mut c.input_offset,
-            &mut c.packet_interval,
-            &mut c.last_packet_ms,
-            ticks.into_iter().filter(|&t| t > 0),
-            PacketClock {
-                started_ms: started,
-                tick_ms,
-                now,
-            },
-        );
+        for t in ticks {
+            if t > 0 && (t > c.input_tick || c.input_tick.saturating_sub(t) > 8) {
+                c.input_tick = t;
+                let due = started as f64 + f64::from(t - 1) * tick_ms;
+                c.input_offset.add((due - now as f64) / 1000.0);
+            }
+        }
+        if let Some(last) = c.last_packet_ms {
+            let dt = now - last;
+            if (10..=500).contains(&dt) {
+                c.packet_interval.add(dt as f64 / 1000.0);
+            }
+        }
+        if c.last_packet_ms.is_none_or(|l| now - l >= 10) {
+            c.last_packet_ms = Some(now);
+        }
         Some(())
     }
 
@@ -473,9 +477,21 @@ impl Server {
         }
         let raw = c.raw_player();
         let mut sent = Vec::new();
+        let cursor = c.object_cursor.max(INTERNAL_STATE);
+        let reserved = self.objects.range(..=INTERNAL_STATE);
+        let tail = self.objects.range((
+            std::ops::Bound::Excluded(cursor),
+            std::ops::Bound::Unbounded,
+        ));
+        let head = (cursor > INTERNAL_STATE).then(|| {
+            self.objects.range((
+                std::ops::Bound::Excluded(INTERNAL_STATE),
+                std::ops::Bound::Included(cursor),
+            ))
+        });
         let mut hit_budget = false;
         let mut last_dynamic = c.object_cursor;
-        for (id, o) in rotating_objects(&self.objects, INTERNAL_STATE, c.object_cursor) {
+        for (id, o) in reserved.chain(tail).chain(head.into_iter().flatten()) {
             if w.bit_len() >= OBJECT_BITS {
                 hit_budget = true;
                 break;
@@ -594,18 +610,18 @@ impl Server {
 
 /// Drops everything written after bit `at`.
 pub(super) fn truncate(w: &mut BitWriter, at: usize) {
-    if at >= w.bit_len() {
-        return;
+    let mut keep = BitWriter::default();
+    let mut r = BitReader::new(&w.data);
+    let mut left = at.min(w.bit_len());
+    while left > 0 {
+        let n = left.min(64);
+        let Some(v) = r.bits(n) else {
+            break;
+        };
+        keep.bits(v, n);
+        left -= n;
     }
-    let bytes = at.div_ceil(8);
-    w.data.truncate(bytes);
-    let rem = at % 8;
-    if rem != 0
-        && let Some(last) = w.data.last_mut()
-    {
-        *last &= (1u8 << rem) - 1;
-    }
-    w.set_bit_len(at);
+    *w = keep;
 }
 
 /// Accepted (NetCommandAccepted, 32 bytes with its padding).

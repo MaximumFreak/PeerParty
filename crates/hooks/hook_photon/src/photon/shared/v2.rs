@@ -52,7 +52,6 @@ mod reliable;
 #[cfg(test)]
 mod tests;
 
-use super::conn::{PacketClock, record_packet_timing};
 use super::*;
 pub(super) use reliable::ReliableSlice;
 
@@ -404,18 +403,20 @@ impl Server {
         let Some(c) = self.conns.get_mut(&actor) else {
             return;
         };
-        record_packet_timing(
-            &mut c.input_tick,
-            &mut c.input_offset,
-            &mut c.packet_interval,
-            &mut c.last_packet_ms,
-            std::iter::once(tick),
-            PacketClock {
-                started_ms: started,
-                tick_ms: client_tick_ms,
-                now,
-            },
-        );
+        if tick > c.input_tick || c.input_tick.saturating_sub(tick) > 8 {
+            c.input_tick = tick;
+            let due = started as f64 + f64::from(tick - 1) * client_tick_ms;
+            c.input_offset.add((due - now as f64) / 1000.0);
+        }
+        if let Some(last) = c.last_packet_ms {
+            let dt = now - last;
+            if (10..=500).contains(&dt) {
+                c.packet_interval.add(dt as f64 / 1000.0);
+            }
+        }
+        if c.last_packet_ms.is_none_or(|l| now - l >= 10) {
+            c.last_packet_ms = Some(now);
+        }
     }
 
     fn state_v2(
@@ -717,9 +718,21 @@ impl Server {
         let state_at = wr.bit_len();
         let mut sent = Vec::new();
         let mut prev_id: i64 = 0;
+        let cursor = c.object_cursor.max(MAX_RESERVED_ID);
+        let reserved = self.objects.range(..=MAX_RESERVED_ID);
+        let tail = self.objects.range((
+            std::ops::Bound::Excluded(cursor),
+            std::ops::Bound::Unbounded,
+        ));
+        let head_iter = (cursor > MAX_RESERVED_ID).then(|| {
+            self.objects.range((
+                std::ops::Bound::Excluded(MAX_RESERVED_ID),
+                std::ops::Bound::Included(cursor),
+            ))
+        });
         let mut hit_budget = false;
         let mut last_dynamic = c.object_cursor;
-        for (id, o) in rotating_objects(&self.objects, MAX_RESERVED_ID, c.object_cursor) {
+        for (id, o) in reserved.chain(tail).chain(head_iter.into_iter().flatten()) {
             if sent.len() >= PER_PACKET || wr.bit_len() - state_at >= OBJECT_BITS {
                 hit_budget = true;
                 break;

@@ -569,7 +569,11 @@ pub(super) fn register_device_detours() -> [RegisterDevice; 8] {
         (this: usize, device: usize, kind: u32, status_filter: u32, enum_kind: u32, context: usize, callback: usize, token: *mut u64) -> i32)
 }
 
-struct DeviceCallbackReg {
+#[expect(
+    clippy::too_many_arguments,
+    reason = "shared registration helper for GameInput v0-v4 device callback detours"
+)]
+fn register_device_common(
     this: usize,
     kind: u32,
     status_filter: u32,
@@ -577,22 +581,9 @@ struct DeviceCallbackReg {
     callback: usize,
     context: usize,
     token: *mut u64,
-}
-
-fn register_device_common(
-    reg: DeviceCallbackReg,
     passthrough: impl FnOnce() -> i32,
     with_relay: impl FnOnce(usize) -> i32,
 ) -> i32 {
-    let DeviceCallbackReg {
-        this,
-        kind,
-        status_filter,
-        is_v4,
-        callback,
-        context,
-        token,
-    } = reg;
     if callback == 0 {
         return passthrough();
     }
@@ -689,15 +680,13 @@ fn register_device(
         return NOT_FOUND;
     };
     register_device_common(
-        DeviceCallbackReg {
-            this,
-            kind,
-            status_filter,
-            is_v4: false,
-            callback,
-            context,
-            token,
-        },
+        this,
+        kind,
+        status_filter,
+        false,
+        callback,
+        context,
+        token,
         // SAFETY: Forwards the caller's original `RegisterDeviceCallback` arguments.
         || unsafe {
             h.call(
@@ -745,15 +734,13 @@ fn register_device_v4(
         return NOT_FOUND;
     };
     register_device_common(
-        DeviceCallbackReg {
-            this,
-            kind,
-            status_filter: DEVICE_CONNECTED,
-            is_v4: true,
-            callback,
-            context,
-            token,
-        },
+        this,
+        kind,
+        DEVICE_CONNECTED,
+        true,
+        callback,
+        context,
+        token,
         // SAFETY: Forwards the caller's original `RegisterDeviceCallback` (v4) arguments.
         || unsafe { h.call(this, device, kind, context, callback, token) },
         // SAFETY: Substitutes our `device_relay_v4` trampoline and `DeviceRelay` Arc pointer as context.

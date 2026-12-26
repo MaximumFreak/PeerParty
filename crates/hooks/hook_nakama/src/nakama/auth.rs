@@ -194,12 +194,8 @@ pub fn authenticate(req: &Request, query: &[(String, String)]) -> (u16, String) 
         prof = p.clone();
     }
 
-    mint_session_response(&uid, &prof.username)
-}
-
-fn mint_session_response(uid: &str, username: &str) -> (u16, String) {
-    let token = mint_jwt(uid, username, TOKEN_TTL_SECS);
-    let refresh_token = mint_jwt(uid, username, REFRESH_TTL_SECS);
+    let token = mint_jwt(&uid, &prof.username, TOKEN_TTL_SECS);
+    let refresh_token = mint_jwt(&uid, &prof.username, REFRESH_TTL_SECS);
     let out = Json::obj(vec![
         ("created", Json::Bool(false)),
         ("token", Json::str(token)),
@@ -212,7 +208,14 @@ fn mint_session_response(uid: &str, username: &str) -> (u16, String) {
 pub fn refresh_session() -> (u16, String) {
     let (uid, default_name) = local_identity();
     let prof = ensure_profile(&default_name);
-    mint_session_response(&uid, &prof.username)
+    let token = mint_jwt(&uid, &prof.username, TOKEN_TTL_SECS);
+    let refresh_token = mint_jwt(&uid, &prof.username, REFRESH_TTL_SECS);
+    let out = Json::obj(vec![
+        ("created", Json::Bool(false)),
+        ("token", Json::str(token)),
+        ("refresh_token", Json::str(refresh_token)),
+    ]);
+    (200, out.to_string())
 }
 
 /// `GET /v2/account`

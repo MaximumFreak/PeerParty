@@ -69,7 +69,12 @@ pub fn now_ms() -> i64 {
 
 /// Short deterministic hex representation of a PeerParty `PeerId`.
 pub fn peer_hex(peer_id: PeerId) -> String {
-    crate::util::encoding::hex(&peer_id.0[..8])
+    let mut s = String::with_capacity(16);
+    for b in &peer_id.0[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut s, "{b:02x}");
+    }
+    s
 }
 
 /// Local PeerParty LAN peer ID (or deterministic fallback in unit tests).

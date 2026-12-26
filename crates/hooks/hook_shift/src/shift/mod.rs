@@ -95,7 +95,14 @@ pub enum Subdomain {
 }
 
 /// Normalises a `Host` header or hostname (strips `:port`, trailing `.`, lowercases).
-pub(crate) use crate::util::baas::normalize_host;
+pub(crate) fn normalize_host(host: &str) -> String {
+    host.split(':')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
 
 /// Whether `host` is a Gearbox SHiFT backend host (`*.services.gearboxsoftware.com` or
 /// `*.services.gearbox.com`). User-facing web portals (`shift.gearboxsoftware.com`,

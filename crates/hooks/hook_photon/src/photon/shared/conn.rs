@@ -27,46 +27,6 @@ impl Ema {
     }
 }
 
-/// Clock parameters for computing incoming packet timing offsets.
-pub(super) struct PacketClock {
-    pub(super) started_ms: i64,
-    pub(super) tick_ms: f64,
-    pub(super) now: i64,
-}
-
-/// Updates input-offset and packet-interval EMAs from incoming client tick(s).
-pub(super) fn record_packet_timing(
-    input_tick: &mut i32,
-    input_offset: &mut Ema,
-    packet_interval: &mut Ema,
-    last_packet_ms: &mut Option<i64>,
-    ticks: impl IntoIterator<Item = i32>,
-    clock: PacketClock,
-) {
-    let PacketClock {
-        started_ms,
-        tick_ms,
-        now,
-    } = clock;
-    for t in ticks {
-        if t > *input_tick || input_tick.saturating_sub(t) > 8 {
-            *input_tick = t;
-            let due = started_ms as f64 + f64::from(t - 1) * tick_ms;
-            input_offset.add((due - now as f64) / 1000.0);
-        }
-    }
-    if let Some(last) = *last_packet_ms {
-        let dt = now - last;
-        // Ignore long scene-load stalls so they don't inflate the client's buffer delay.
-        if (10..=500).contains(&dt) {
-            packet_interval.add(dt as f64 / 1000.0);
-        }
-    }
-    if last_packet_ms.is_none_or(|l| now - l >= 10) {
-        *last_packet_ms = Some(now);
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(in crate::photon) struct Sent {
     pub(super) tick: i32,

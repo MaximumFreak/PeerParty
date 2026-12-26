@@ -97,7 +97,18 @@ const D3D11_BIND_UNORDERED_ACCESS: u32 = 0x80;
 static OBS_FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
 static RESHADE_FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
 
-pub(crate) use crate::video::virtual_swapchain::virtual_swapchain_allowed_val;
+/// Pure policy helper: returns `true` when virtual Vulkan swapchain should be enabled
+/// given `PEERPARTY_VK_VIRTUAL_SWAPCHAIN` and whether a conflicting hook (OBS or ReShade)
+/// is loaded.
+/// Explicit `0`/`false`/`off`/`no` always disables; explicit `1`/`true`/`on`/`yes`
+/// forces it on even when a conflicting hook is loaded; unset/default auto-disables when
+/// one is loaded.
+pub(crate) fn virtual_swapchain_allowed_val(val: Option<&str>, conflict_hook_loaded: bool) -> bool {
+    if !is_virtual_swapchain_enabled_val(val) {
+        return false;
+    }
+    !conflict_hook_loaded || val.and_then(peerparty_protocol::env::parse_bool) == Some(true)
+}
 
 /// Fast gate before checking device/descriptor eligibility.
 pub(super) fn should_try() -> bool {

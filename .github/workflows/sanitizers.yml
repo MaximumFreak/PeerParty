@@ -234,7 +234,7 @@ jobs:
             -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
 
   coverage:
-    name: Coverage (Tier 0/1 + Tier 2a + Linux hooks; vk_layer in ci.yml)
+    name: Coverage (Tier 0/1 + Tier 2a + Linux hooks)
     needs: changes
     if: needs.changes.outputs.coverage == 'true'
     runs-on: ubuntu-latest
@@ -313,7 +313,7 @@ jobs:
           HOOK_PKGS="$(python3 - << 'EOF'
           import sys
           sys.path.insert(0, "tools")
-          from workspace_graph import LINUX_HOOK_TEST_MEMBERS
+          from workspace_graph.graph import LINUX_HOOK_TEST_MEMBERS
           print(" ".join(f"-p peerparty_{m}" for m in sorted(LINUX_HOOK_TEST_MEMBERS) if m != "hook_rt"))
           EOF
           )"
@@ -325,8 +325,6 @@ jobs:
           cargo +nightly-2026-12-01 llvm-cov report --summary-only > coverage/summary.txt
           {
             echo "## Tier 0/1, Tier 2a & Linux Hook Coverage Summary"
-            echo ""
-            echo "_Note: \`vk_layer\` is probed separately in \`ci.yml\`._"
             echo ""
             echo '```'
             cat coverage/summary.txt

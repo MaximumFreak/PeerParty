@@ -373,6 +373,36 @@ mod tests {
     use std::net::Ipv4Addr;
 
     #[test]
+    fn overlapped_layout_and_completion() {
+        // 32-bit XOVERLAPPED is 7 u32s (28 bytes) with hEvent at [3] and dwExtendedError at [6].
+        let mut ov = [0xDEAD_BEEFu32; 8];
+        ov[3] = 0; // null hEvent
+        ov[4] = 0; // null pCompletionRoutine
+        // SAFETY: `ov` holds a valid 28-byte writable `XOVERLAPPED` buffer with null event and APC routine.
+        let rc =
+            unsafe { state::complete_overlapped(ov.as_mut_ptr().cast(), state::ERROR_SUCCESS, 42) };
+        assert_eq!(rc, state::ERROR_IO_PENDING);
+        assert_eq!(ov[0], state::ERROR_SUCCESS);
+        assert_eq!(ov[1], 42);
+        assert_eq!(ov[3], 0);
+        assert_eq!(ov[6], state::ERROR_SUCCESS);
+        // Guard word past the 28-byte struct must never be touched.
+        assert_eq!(ov[7], 0xDEAD_BEEF);
+        let mut count = 0u32;
+        assert_eq!(
+            // SAFETY: `ov` and `count` are valid writable stack locals matching `XOVERLAPPED` / `u32`.
+            unsafe { state::overlapped_result(ov.as_mut_ptr().cast(), &mut count) },
+            state::ERROR_SUCCESS
+        );
+        assert_eq!(count, 42);
+        assert_eq!(
+            // SAFETY: `ov` is a valid readable 28-byte `XOVERLAPPED` buffer.
+            unsafe { state::overlapped_extended_error(ov.as_mut_ptr().cast()) },
+            state::ERROR_SUCCESS
+        );
+    }
+
+    #[test]
     fn xnet_xnaddr_round_trips() {
         let mut xnaddr = [0u8; 36];
         state::fill_xnaddr(

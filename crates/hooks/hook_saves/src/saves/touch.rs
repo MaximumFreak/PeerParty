@@ -234,6 +234,16 @@ fn contains_ascii_ci<T: Copy>(
     false
 }
 
+fn contains_ascii_ci_u16(hay: &[u16], needle_lower: &[u8]) -> bool {
+    contains_ascii_ci(hay, needle_lower, |h| {
+        (h <= 0x7f).then(|| (h as u8).to_ascii_lowercase())
+    })
+}
+
+fn contains_ascii_ci_u8(hay: &[u8], needle_lower: &[u8]) -> bool {
+    contains_ascii_ci(hay, needle_lower, |h| Some(h.to_ascii_lowercase()))
+}
+
 fn is_abs_win_u16(s: &[u16]) -> bool {
     (s.len() >= 3
         && s[0] <= 0x7f
@@ -250,48 +260,6 @@ fn is_abs_win_u8(s: &[u8]) -> bool {
         || (s.len() >= 2 && (s[0] == b'\\' || s[0] == b'/') && (s[1] == b'\\' || s[1] == b'/'))
 }
 
-unsafe fn might_match_raw<T: Copy + Default + PartialEq>(
-    name: *const T,
-    check_align: bool,
-    is_abs: fn(&[T]) -> bool,
-    to_ascii_lower: fn(T) -> Option<u8>,
-) -> bool {
-    if (name as usize) < 0x10000 {
-        return false;
-    }
-    if check_align && !name.is_aligned() {
-        return true;
-    }
-    let Some(end) = crate::sys::win::readable_end(name as usize) else {
-        return false;
-    };
-    let max_len = (end.saturating_sub(name as usize) / std::mem::size_of::<T>()).min(32768);
-    let zero = T::default();
-    let mut len = 0usize;
-    // SAFETY: `len < max_len` stays inside the readable region reported by `readable_end`.
-    while len < max_len && unsafe { *name.add(len) } != zero {
-        len += 1;
-    }
-    if len == 0 || len == max_len {
-        return false;
-    }
-    // SAFETY: The loop above verified `name[..len]` is mapped and readable (and aligned if required).
-    let s = unsafe { std::slice::from_raw_parts(name, len) };
-    if !is_abs(s) {
-        return true;
-    }
-    let pairs = STATE.pairs.read();
-    if pairs
-        .iter()
-        .any(|p| contains_ascii_ci(s, p.ours_lower.as_bytes(), to_ascii_lower))
-    {
-        return true;
-    }
-    STATE.unmatched_shown.load(Ordering::Relaxed) < 40
-        && (contains_ascii_ci(s, b"savegame", to_ascii_lower)
-            || contains_ascii_ci(s, b"my games", to_ascii_lower))
-}
-
 /// Fast zero-allocation pre-filter for `touch`: skips `read::wstr` (`VirtualQuery`),
 /// `GetFullPathNameW`, and all string allocations for absolute paths that contain none
 /// of `PAIRS`'s ids (and no save-like hint while `UNMATCHED_SHOWN < 40`). Relative paths
@@ -301,12 +269,38 @@ unsafe fn might_match_raw<T: Copy + Default + PartialEq>(
 /// `name` may be any pointer; low/null pointers are rejected before reading and reads are
 /// bounded by `readable_end`.
 pub(super) unsafe fn might_match_w(name: *const u16) -> bool {
-    // SAFETY: Caller guarantees `might_match_w` safety contract.
-    unsafe {
-        might_match_raw(name, true, is_abs_win_u16, |h| {
-            (h <= 0x7f).then(|| (h as u8).to_ascii_lowercase())
-        })
+    if (name as usize) < 0x10000 {
+        return false;
     }
+    if !name.is_aligned() {
+        return true;
+    }
+    let Some(end) = crate::sys::win::readable_end(name as usize) else {
+        return false;
+    };
+    let max_len = (end.saturating_sub(name as usize) / std::mem::size_of::<u16>()).min(32768);
+    let mut len = 0usize;
+    // SAFETY: `len < max_len` stays inside the readable region reported by `readable_end`, and `name` is aligned.
+    while len < max_len && unsafe { *name.add(len) } != 0 {
+        len += 1;
+    }
+    if len == 0 || len == max_len {
+        return false;
+    }
+    // SAFETY: The loop above verified `name[..len]` is aligned and readable without NUL terminators.
+    let s = unsafe { std::slice::from_raw_parts(name, len) };
+    if !is_abs_win_u16(s) {
+        return true;
+    }
+    let pairs = STATE.pairs.read();
+    if pairs
+        .iter()
+        .any(|p| contains_ascii_ci_u16(s, p.ours_lower.as_bytes()))
+    {
+        return true;
+    }
+    STATE.unmatched_shown.load(Ordering::Relaxed) < 40
+        && (contains_ascii_ci_u16(s, b"savegame") || contains_ascii_ci_u16(s, b"my games"))
 }
 
 /// As `might_match_w`, for an ANSI (`*const u8`) path.
@@ -315,8 +309,35 @@ pub(super) unsafe fn might_match_w(name: *const u16) -> bool {
 /// `name` may be any pointer; low/null pointers are rejected before reading and reads are
 /// bounded by `readable_end`.
 pub(super) unsafe fn might_match_a(name: *const u8) -> bool {
-    // SAFETY: Caller guarantees `might_match_a` safety contract.
-    unsafe { might_match_raw(name, false, is_abs_win_u8, |h| Some(h.to_ascii_lowercase())) }
+    if (name as usize) < 0x10000 {
+        return false;
+    }
+    let Some(end) = crate::sys::win::readable_end(name as usize) else {
+        return false;
+    };
+    let max_len = end.saturating_sub(name as usize).min(32768);
+    let mut len = 0usize;
+    // SAFETY: `len < max_len` stays inside the readable region reported by `readable_end`.
+    while len < max_len && unsafe { *name.add(len) } != 0 {
+        len += 1;
+    }
+    if len == 0 || len == max_len {
+        return false;
+    }
+    // SAFETY: The loop above verified `name[..len]` is mapped and readable.
+    let s = unsafe { std::slice::from_raw_parts(name, len) };
+    if !is_abs_win_u8(s) {
+        return true;
+    }
+    let pairs = STATE.pairs.read();
+    if pairs
+        .iter()
+        .any(|p| contains_ascii_ci_u8(s, p.ours_lower.as_bytes()))
+    {
+        return true;
+    }
+    STATE.unmatched_shown.load(Ordering::Relaxed) < 40
+        && (contains_ascii_ci_u8(s, b"savegame") || contains_ascii_ci_u8(s, b"my games"))
 }
 
 /// Called with every path the game opens or probes.

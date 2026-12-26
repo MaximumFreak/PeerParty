@@ -626,15 +626,13 @@ pub fn answer_restart_check(exports: &[Export]) -> Option<usize> {
             .find(|e| e.name == "EOS_Platform_CheckForLauncherAndRestart")?;
         // SAFETY: Export address resolves to `EOS_Platform_CheckForLauncherAndRestart` in the EOS DLL.
         let target: RestartCheckFn = unsafe { std::mem::transmute(e.addr) };
-        DETOURS
-            .restart_check
-            .arm(
-                target,
-                detour_restart_check,
-                "eos-lan",
-                "EOS_Platform_CheckForLauncherAndRestart",
-            )
-            .then_some(e.addr as usize)
+        arm(
+            &DETOURS.restart_check,
+            target,
+            detour_restart_check,
+            "EOS_Platform_CheckForLauncherAndRestart",
+        )
+        .then_some(e.addr as usize)
     }
 }
 
@@ -643,6 +641,14 @@ crate::sys::ffi::ffi_fn! {
         DETOURS.logged_restart_check.call_once(|| log!("eos: the game asked to restart through Epic's launcher; told to carry on (PeerParty started it)"));
         abi::result::NO_CHANGE
     }
+}
+
+#[cfg(windows)]
+fn arm<T>(slot: &DetourSlot<T>, target: T, detour: T, label: &str) -> bool
+where
+    T: retour::Function + Copy + Send + Sync + 'static,
+{
+    slot.arm(target, detour, "eos-lan", label)
 }
 
 /// The game's EOS SDK just loaded. Returns the exports hooked here, which the generic
@@ -658,10 +664,12 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
     if let Some(e) = exports.iter().find(|e| e.name == "EOS_Platform_Create") {
         // SAFETY: Export address resolves to `EOS_Platform_Create` in the EOS DLL.
         let target: PlatformCreateFn = unsafe { std::mem::transmute(e.addr) };
-        if DETOURS
-            .create
-            .arm(target, detour_create, "eos-lan", "EOS_Platform_Create")
-        {
+        if arm(
+            &DETOURS.create,
+            target,
+            detour_create,
+            "EOS_Platform_Create",
+        ) {
             skip.insert(e.addr as usize);
         }
     }
@@ -669,10 +677,7 @@ pub fn attach(base: usize, module_name: &str, exports: &[Export]) -> HashSet<usi
     if let Some(e) = exports.iter().find(|e| e.name == "EOS_Platform_Tick") {
         // SAFETY: Export address resolves to `EOS_Platform_Tick` in the EOS DLL.
         let target: PlatformTickFn = unsafe { std::mem::transmute(e.addr) };
-        if DETOURS
-            .tick
-            .arm(target, detour_tick, "eos-lan", "EOS_Platform_Tick")
-        {
+        if arm(&DETOURS.tick, target, detour_tick, "EOS_Platform_Tick") {
             skip.insert(e.addr as usize);
         }
     }

@@ -623,7 +623,7 @@ impl RelayServer {
                     return None;
                 }
                 let src_key = (room_tag, src);
-                let src_entry = self.regs.get(&src_key)?;
+                let src_entry = self.regs.get_mut(&src_key)?;
                 if now.duration_since(src_entry.last_seen) >= REG_TTL {
                     self.remove_reg(src_key);
                     return None;
@@ -631,6 +631,7 @@ impl RelayServer {
                 if src_entry.addr != from {
                     return None;
                 }
+                src_entry.last_seen = now;
                 let dst_key = (room_tag, dst);
                 let dst_entry = self.regs.get(&dst_key)?;
                 if now.duration_since(dst_entry.last_seen) >= REG_TTL {
@@ -638,9 +639,6 @@ impl RelayServer {
                     return None;
                 }
                 let dst_addr = dst_entry.addr;
-                if let Some(src_entry) = self.regs.get_mut(&src_key) {
-                    src_entry.last_seen = now;
-                }
                 let len = encode_forward_into(&room_tag, &src, &dst, payload, out_buf)?;
                 Some((dst_addr, len))
             }

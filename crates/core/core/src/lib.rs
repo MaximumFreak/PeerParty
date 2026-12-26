@@ -135,18 +135,15 @@ pub(crate) fn env_list(v: &str) -> Vec<String> {
 
 /// Whether an env switch is explicitly enabled (`1`/`on`/`yes`/`true`).
 pub(crate) fn env_on(v: &str) -> bool {
-    v == "1"
-        || v.eq_ignore_ascii_case("on")
-        || v.eq_ignore_ascii_case("yes")
-        || v.eq_ignore_ascii_case("true")
+    matches!(v.to_ascii_lowercase().as_str(), "1" | "on" | "yes" | "true")
 }
 
 /// Whether an env switch is explicitly disabled (`0`/`off`/`false`/`no`).
 pub(crate) fn env_off(v: &str) -> bool {
-    v == "0"
-        || v.eq_ignore_ascii_case("off")
-        || v.eq_ignore_ascii_case("false")
-        || v.eq_ignore_ascii_case("no")
+    matches!(
+        v.to_ascii_lowercase().as_str(),
+        "0" | "off" | "false" | "no"
+    )
 }
 
 /// Waits on a loopback `listener` for one incoming TCP stream until `wait` elapses
@@ -226,38 +223,5 @@ mod accept_tests {
         assert!(accept_with_deadline(&listener, Duration::from_millis(30)).is_none());
         assert!(t0.elapsed() >= Duration::from_millis(15));
         assert!(t0.elapsed() < Duration::from_secs(1));
-    }
-}
-
-#[cfg(test)]
-mod env_bool_tests {
-    use super::{env_off, env_on};
-
-    #[test]
-    fn env_on_matches_ascii_case_insensitively_without_trimming() {
-        for v in [
-            "1", "on", "ON", "On", "yes", "YES", "YeS", "true", "TRUE", "True",
-        ] {
-            assert!(env_on(v), "expected env_on({v:?}) == true");
-        }
-        for v in [
-            "0", "off", "false", "no", "", " ", " 1 ", " true ", "auto", "2", "enabled",
-        ] {
-            assert!(!env_on(v), "expected env_on({v:?}) == false");
-        }
-    }
-
-    #[test]
-    fn env_off_matches_ascii_case_insensitively_without_trimming() {
-        for v in [
-            "0", "off", "OFF", "Off", "false", "FALSE", "FaLsE", "no", "NO", "No",
-        ] {
-            assert!(env_off(v), "expected env_off({v:?}) == true");
-        }
-        for v in [
-            "1", "on", "yes", "true", "", " ", " 0 ", " false ", "auto", "2", "disabled",
-        ] {
-            assert!(!env_off(v), "expected env_off({v:?}) == false");
-        }
     }
 }

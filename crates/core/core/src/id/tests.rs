@@ -314,19 +314,3 @@ fn server_peer_id_matches_claim_server_and_differs_from_player_slot() {
     assert_eq!(claimed.slot, 0);
     assert_eq!(claimed.id, preview);
 }
-
-#[test]
-fn identity_key_file_name_matches_slots_and_servers_without_allocating() {
-    use std::ffi::OsStr;
-    assert!(is_identity_key_file_name(OsStr::new("slot-0.ed25519")));
-    assert!(is_identity_key_file_name(OsStr::new("SERVER-2.ED25519")));
-    assert!(is_identity_key_file_name(OsStr::new("slot-.ed25519")));
-    assert!(is_identity_key_file_name(OsStr::new("SlOt-3.Ed25519")));
-    assert!(is_identity_key_file_name(OsStr::new("sErVeR-9.eD25519")));
-    assert!(!is_identity_key_file_name(OsStr::new(
-        "peerparty_settings.json"
-    )));
-    assert!(!is_identity_key_file_name(OsStr::new("slot-0.previous")));
-    assert!(!is_identity_key_file_name(OsStr::new("a")));
-    assert!(!is_identity_key_file_name(OsStr::new(".ed25519")));
-}

@@ -14,7 +14,7 @@ use crate::video::com::{
 
 use super::{S_OK, arm};
 
-use crate::video::E_FAIL;
+const E_FAIL: i32 = 0x8000_4005_u32 as i32;
 
 type OutputGetDesc = unsafe extern "system" fn(usize, *mut OutputDesc) -> i32;
 type GetDisplayModeList =

@@ -18,12 +18,8 @@
 use super::message::Proto;
 use super::value::{Msg, Response, Value};
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
 
 const MAX_MESSAGE: usize = super::enet::MAX_MESSAGE;
-pub(crate) const MAX_HEAD: usize = 16 << 10;
-const HEAD_PEEK_CHUNK: usize = 1024;
-const HEAD_INIT_CAP: usize = 512;
 
 pub use crate::util::ws::{OP_BINARY, OP_CLOSE, OP_PING, OP_PONG, frame};
 
@@ -53,100 +49,21 @@ fn plain_param<'a>(query: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-fn handshake_too_long() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "handshake too long")
-}
-
-/// Finds how many bytes from `chunk` complete `\r\n\r\n` when appended to `accum`.
-/// Handles `\r\n\r\n` split across the boundary between `accum` and `chunk`.
-fn find_header_end_in_chunk(accum: &[u8], chunk: &[u8]) -> Option<usize> {
-    let tail = &accum[accum.len().saturating_sub(3)..];
-    for i in 1..=chunk.len().min(3) {
-        if tail.len() + i < 4 {
-            continue;
-        }
-        let mut window = [0u8; 4];
-        let from_tail = 4 - i;
-        window[..from_tail].copy_from_slice(&tail[tail.len() - from_tail..]);
-        window[from_tail..].copy_from_slice(&chunk[..i]);
-        if &window == b"\r\n\r\n" {
-            return Some(i);
-        }
-    }
-    chunk
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .map(|pos| pos + 4)
-}
-
-/// Reads an HTTP handshake header terminated by `\r\n\r\n` using `peek` to inspect
-/// up to `HEAD_PEEK_CHUNK` bytes at a time and `read_exact` to consume only the header
-/// bytes, leaving any pipelined frame bytes unread in the stream.
-fn read_head_with_peek<S>(
-    stream: &mut S,
-    mut peek: impl FnMut(&S, &mut [u8]) -> io::Result<usize>,
-    mut read_exact: impl FnMut(&mut S, &mut [u8]) -> io::Result<()>,
-) -> io::Result<Vec<u8>> {
-    let mut head = Vec::with_capacity(HEAD_INIT_CAP);
-    let mut chunk = [0u8; HEAD_PEEK_CHUNK];
-    loop {
-        if head.len() > MAX_HEAD {
-            return Err(handshake_too_long());
-        }
-        let limit = (MAX_HEAD + 1 - head.len()).min(HEAD_PEEK_CHUNK);
-        let n = match peek(stream, &mut chunk[..limit]) {
-            Ok(0) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "failed to fill whole buffer",
-                ));
-            }
-            Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        if let Some(take) = find_header_end_in_chunk(&head, &chunk[..n]) {
-            let start = head.len();
-            head.resize(start + take, 0);
-            read_exact(stream, &mut head[start..])?;
-            return Ok(head);
-        }
-        let start = head.len();
-        head.resize(start + n, 0);
-        read_exact(stream, &mut head[start..])?;
-    }
-}
-
-/// Reads a WebSocket HTTP upgrade header from a `TcpStream` via `peek` + exact consume,
-/// preserving any pipelined WebSocket frame bytes in the OS socket buffer.
-pub(crate) fn read_head_tcp(s: &mut TcpStream) -> io::Result<Vec<u8>> {
-    read_head_with_peek(s, TcpStream::peek, Read::read_exact)
-}
-
-#[cfg(test)]
-fn read_head_exact(s: &mut impl Read) -> io::Result<Vec<u8>> {
-    let mut head = Vec::with_capacity(HEAD_INIT_CAP);
+/// Reads the client's upgrade request and answers it (101). Err when it isn't one.
+pub fn accept(s: &mut (impl Read + Write)) -> io::Result<Handshake> {
+    let mut head = Vec::new();
     let mut b = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
-        if head.len() > MAX_HEAD {
-            return Err(handshake_too_long());
+        if head.len() > 16 << 10 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "handshake too long",
+            ));
         }
         s.read_exact(&mut b)?;
         head.push(b[0]);
     }
-    Ok(head)
-}
-
-/// Reads the client's upgrade request and answers it (101). Err when it isn't one.
-#[cfg(test)]
-pub fn accept(s: &mut (impl Read + Write)) -> io::Result<Handshake> {
-    let head = read_head_exact(s)?;
-    accept_head(&head, s)
-}
-
-/// Answers an already-read WebSocket upgrade request header on `s` (101).
-pub(crate) fn accept_head(head: &[u8], s: &mut impl Write) -> io::Result<Handshake> {
-    let text = String::from_utf8_lossy(head).into_owned();
+    let text = String::from_utf8_lossy(&head).into_owned();
     let mut lines = text.split("\r\n");
     let target = lines
         .next()
@@ -392,165 +309,5 @@ mod tests {
             .unwrap();
         fd_ping[0] = 0xFD;
         assert!(matches!(sort(fd_ping, Proto::V18, 42), Message::Ping(_)));
-    }
-
-    struct FakePeekStream {
-        data: Vec<u8>,
-        pos: usize,
-        max_chunk: usize,
-    }
-
-    impl FakePeekStream {
-        fn new(data: Vec<u8>, max_chunk: usize) -> Self {
-            Self {
-                data,
-                pos: 0,
-                max_chunk,
-            }
-        }
-
-        fn peek(&self, buf: &mut [u8]) -> io::Result<usize> {
-            let avail = self.data.len().saturating_sub(self.pos);
-            let n = avail.min(buf.len()).min(self.max_chunk);
-            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
-            Ok(n)
-        }
-
-        fn read_exact(&mut self, buf: &mut [u8]) -> io::Result<()> {
-            let end = self.pos + buf.len();
-            if end > self.data.len() {
-                return Err(io::Error::new(
-                    io::ErrorKind::UnexpectedEof,
-                    "failed to fill whole buffer",
-                ));
-            }
-            buf.copy_from_slice(&self.data[self.pos..end]);
-            self.pos = end;
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn read_head_with_peek_handles_normal_and_pipelined_frames() -> io::Result<()> {
-        let req = b"GET /?app=myapp HTTP/1.1\r\nHost: ns\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
-        let trailing_frame = frame(OP_BINARY, b"hello-ws");
-        let mut wire = req.to_vec();
-        wire.extend_from_slice(&trailing_frame);
-
-        let mut stream = FakePeekStream::new(wire, HEAD_PEEK_CHUNK);
-        let head = read_head_with_peek(
-            &mut stream,
-            FakePeekStream::peek,
-            FakePeekStream::read_exact,
-        )?;
-        assert_eq!(head, req);
-        assert_eq!(&stream.data[stream.pos..], trailing_frame.as_slice());
-        Ok(())
-    }
-
-    #[test]
-    fn read_head_with_peek_handles_split_terminator_boundaries() -> io::Result<()> {
-        let req = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n";
-        let trailing = b"\x82\x03abc";
-        let mut wire = req.to_vec();
-        wire.extend_from_slice(trailing);
-
-        for chunk_size in [1usize, 2, 3, 4, 5, 7, 13, 24, 25, 26, 27] {
-            let mut stream = FakePeekStream::new(wire.clone(), chunk_size);
-            let head = read_head_with_peek(
-                &mut stream,
-                FakePeekStream::peek,
-                FakePeekStream::read_exact,
-            )?;
-            assert_eq!(head, req, "chunk_size={chunk_size}");
-            assert_eq!(
-                &stream.data[stream.pos..],
-                trailing.as_slice(),
-                "chunk_size={chunk_size}"
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn read_head_with_peek_retries_interrupted() -> io::Result<()> {
-        let req = b"GET / HTTP/1.1\r\nHost: a\r\n\r\n";
-        let mut calls = 0usize;
-        let mut stream = FakePeekStream::new(req.to_vec(), HEAD_PEEK_CHUNK);
-        let head = read_head_with_peek(
-            &mut stream,
-            |s, buf| {
-                calls += 1;
-                if calls == 1 {
-                    return Err(io::Error::from(io::ErrorKind::Interrupted));
-                }
-                s.peek(buf)
-            },
-            FakePeekStream::read_exact,
-        )?;
-        assert_eq!(head, req);
-        assert_eq!(calls, 2);
-        Ok(())
-    }
-
-    #[test]
-    fn read_head_with_peek_rejects_oversized_and_eof() {
-        let oversized = vec![b'A'; MAX_HEAD + 16];
-        let mut stream = FakePeekStream::new(oversized, HEAD_PEEK_CHUNK);
-        let err = read_head_with_peek(
-            &mut stream,
-            FakePeekStream::peek,
-            FakePeekStream::read_exact,
-        )
-        .err();
-        assert_eq!(err.map(|e| e.kind()), Some(io::ErrorKind::InvalidData));
-
-        let truncated = b"GET / HTTP/1.1\r\nHost: a\r\n".to_vec();
-        let mut stream = FakePeekStream::new(truncated, HEAD_PEEK_CHUNK);
-        let err = read_head_with_peek(
-            &mut stream,
-            FakePeekStream::peek,
-            FakePeekStream::read_exact,
-        )
-        .err();
-        assert_eq!(err.map(|e| e.kind()), Some(io::ErrorKind::UnexpectedEof));
-    }
-
-    #[test]
-    fn read_head_tcp_preserves_pipelined_ws_frame() -> io::Result<()> {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let addr = listener.local_addr()?;
-        let req = b"GET /?app=testapp HTTP/1.1\r\nHost: ns\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
-        let payload = b"pipelined-frame-payload";
-        let ws_frame = frame(OP_BINARY, payload);
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-
-        let writer = std::thread::spawn(move || -> io::Result<()> {
-            let mut client = TcpStream::connect(addr)?;
-            let mut combined = req.to_vec();
-            combined.extend_from_slice(&ws_frame);
-            client.write_all(&combined)?;
-            client.flush()?;
-            // Keep the client socket open until the server finishes writing 101 and
-            // reading the pipelined frame; dropping early causes WSAECONNABORTED (10053)
-            // on Windows TCP loopback after the server writes to the closed peer.
-            let _ = done_rx.recv();
-            Ok(())
-        });
-
-        let (mut server, _) = listener.accept()?;
-        server.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
-        let head = read_head_tcp(&mut server)?;
-        assert_eq!(head, req);
-        let _hs = accept_head(&head, &mut server)?;
-        let (fin, op, got) = read_frame(&mut server)?;
-        let _ = done_tx.send(());
-        assert!(fin);
-        assert_eq!(op, OP_BINARY);
-        assert_eq!(got, payload);
-        writer
-            .join()
-            .map_err(|_| io::Error::other("writer thread panicked"))??;
-        Ok(())
     }
 }

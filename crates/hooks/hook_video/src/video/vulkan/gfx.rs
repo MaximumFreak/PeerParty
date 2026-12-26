@@ -99,15 +99,14 @@ pub(super) fn made(r: i32, out: &mut u64) -> bool {
     r == 0
 }
 
-/// Creates a mapped buffer using `pick_mem(memory_type_bits) -> Option<(type_index, extra)>`.
-/// Cleans up on any failure so nothing leaks.
-fn create_mapped_buffer<T: Copy>(
+/// A host-visible, coherent, mapped buffer; nothing left behind when it can't be made.
+pub(super) fn host_buffer(
     fx: &Funcs,
     dev: usize,
+    phys: usize,
     size: usize,
     usage: u32,
-    pick_mem: impl FnOnce(u32) -> Option<(u32, T)>,
-) -> Option<(u64, u64, *mut u8, T)> {
+) -> Option<(u64, u64, *mut u8)> {
     let bi = BufferInfo {
         s_type: 12,
         next: 0,
@@ -129,8 +128,8 @@ fn create_mapped_buffer<T: Copy>(
     unsafe { (fx.buffer_reqs)(dev, buf, &mut reqs) };
     let mut mem = 0u64;
     let mut ptr = std::ptr::null_mut();
-    let picked = pick_mem(reqs[2] as u32);
-    let ok = picked.as_ref().is_some_and(|&(type_index, _)| {
+    // HOST_VISIBLE | HOST_COHERENT
+    let ok = memory_type(fx, phys, reqs[2], 0x2 | 0x4).is_some_and(|type_index| {
         let ma = MemAlloc {
             s_type: 5,
             next: 0,
@@ -151,29 +150,13 @@ fn create_mapped_buffer<T: Copy>(
         unsafe { (fx.map)(dev, mem, 0, u64::MAX, 0, &mut ptr) == 0 }
     });
     if !ok {
-        // SAFETY: Destroying our failed/unreturned buffer and freeing memory (0 is a no-op).
+        // SAFETY: Destroying our failed/unreturned buffer and freeing memory (0 is a no-op in Vulkan).
         unsafe {
             (fx.destroy_buffer)(dev, buf, 0);
             (fx.free_mem)(dev, mem, 0);
         }
         return None;
     }
-    let (_, extra) = picked?;
-    Some((buf, mem, ptr, extra))
-}
-
-/// A host-visible, coherent, mapped buffer; nothing left behind when it can't be made.
-pub(super) fn host_buffer(
-    fx: &Funcs,
-    dev: usize,
-    phys: usize,
-    size: usize,
-    usage: u32,
-) -> Option<(u64, u64, *mut u8)> {
-    // HOST_VISIBLE | HOST_COHERENT
-    let (buf, mem, ptr, ()) = create_mapped_buffer(fx, dev, size, usage, |bits| {
-        memory_type(fx, phys, u64::from(bits), 0x2 | 0x4).map(|idx| (idx, ()))
-    })?;
     Some((buf, mem, ptr))
 }
 
@@ -187,12 +170,62 @@ pub(super) fn readback_buffer(
     size: usize,
     usage: u32,
 ) -> Option<(u64, u64, *mut u8, bool)> {
+    let bi = BufferInfo {
+        s_type: 12,
+        next: 0,
+        flags: 0,
+        size: size as u64,
+        usage,
+        sharing: 0,
+        family_count: 0,
+        families: 0,
+    };
+    let mut buf = 0u64;
+    // SAFETY: `dev` is a valid `VkDevice` and `bi`/`buf` point to initialized locals.
+    let rc = unsafe { (fx.create_buffer)(dev, &bi, 0, &mut buf) };
+    if !made(rc, &mut buf) {
+        return None;
+    }
+    let mut reqs = [0u64; 3]; // size, alignment, memoryTypeBits
+    // SAFETY: `buf` is a live `VkBuffer` on `dev`.
+    unsafe { (fx.buffer_reqs)(dev, buf, &mut reqs) };
+    let mut mem = 0u64;
+    let mut ptr = std::ptr::null_mut();
     // Prefer HOST_VISIBLE | HOST_COHERENT | HOST_CACHED (0xE) so CPU reads hit cached RAM
     // at 15-30 GB/s instead of uncached Write-Combined VRAM BAR (~100-400 MB/s).
     let mem_props = query_mem_props(fx, phys);
-    create_mapped_buffer(fx, dev, size, usage, |bits| {
-        peerparty_vk_proto::vk_swapchain::find_readback_memory_type(&mem_props, bits)
-    })
+    let picked =
+        peerparty_vk_proto::vk_swapchain::find_readback_memory_type(&mem_props, reqs[2] as u32);
+    let coherent = picked.map(|(_, c)| c).unwrap_or(true);
+    let ok = picked.is_some_and(|(type_index, _)| {
+        let ma = MemAlloc {
+            s_type: 5,
+            next: 0,
+            size: reqs[0],
+            type_index,
+        };
+        // SAFETY: `ma` describes valid allocation requirements from `vkGetBufferMemoryRequirements`.
+        let r = unsafe { (fx.alloc_mem)(dev, &ma, 0, &mut mem) };
+        if !made(r, &mut mem) {
+            return false;
+        }
+        // SAFETY: `buf` and `mem` are live handles on `dev` with compatible size/alignment.
+        let bind = unsafe { (fx.bind_buffer)(dev, buf, mem, 0) };
+        if bind != 0 {
+            return false;
+        }
+        // SAFETY: `mem` is host-visible and not currently mapped; `ptr` receives the mapping.
+        unsafe { (fx.map)(dev, mem, 0, u64::MAX, 0, &mut ptr) == 0 }
+    });
+    if !ok {
+        // SAFETY: Destroying our failed/unreturned buffer and freeing memory (0 is a no-op in Vulkan).
+        unsafe {
+            (fx.destroy_buffer)(dev, buf, 0);
+            (fx.free_mem)(dev, mem, 0);
+        }
+        return None;
+    }
+    Some((buf, mem, ptr, coherent))
 }
 
 impl Gfx {

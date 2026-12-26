@@ -10,9 +10,9 @@ use super::super::auth::{
 use super::game_instance::create_or_join_match_game_instance;
 use super::{
     INVITE_CODE_ALPHABET, INVITE_CODE_LEN, INVITE_SOCK, InviteRec, MAX_EXT_LEN, MAX_INVITES,
-    MAX_ZONES, PARTY_NS, PartyPlayerRec, PartyRec, broadcast_game_ready, broadcast_party_update,
-    clamp_str, join_party_by_id, publish_party_to_lan, search_lan_lobbies, state,
-    sync_party_to_lan, ws,
+    MAX_PARTIES, MAX_ZONES, PARTY_NS, PartyPlayerRec, PartyRec, broadcast_game_ready,
+    broadcast_party_update, clamp_str, join_party_by_id, publish_party_to_lan, search_lan_lobbies,
+    state, sync_party_to_lan, ws,
 };
 
 fn party_create(
@@ -60,7 +60,13 @@ fn party_create(
     publish_party_to_lan(&mut party);
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-        st.insert_party(party.clone());
+        if st.parties.len() >= MAX_PARTIES
+            && let Some(old_key) = st.parties.keys().next().cloned()
+        {
+            st.parties.remove(&old_key);
+        }
+        st.current_party_id = Some(party.party_id.clone());
+        st.parties.insert(party.party_id.clone(), party.clone());
     }
     broadcast_party_update(&party);
     let body = Json::obj(vec![("party", party.to_json())]);
@@ -131,7 +137,14 @@ fn party_join_with_code(
     publish_party_to_lan(&mut party);
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-        st.insert_party(party.clone());
+        if st.parties.len() >= MAX_PARTIES
+            && !st.parties.contains_key(&party.party_id)
+            && let Some(old_key) = st.parties.keys().next().cloned()
+        {
+            st.parties.remove(&old_key);
+        }
+        st.current_party_id = Some(party.party_id.clone());
+        st.parties.insert(party.party_id.clone(), party.clone());
     }
     broadcast_party_update(&party);
     (
@@ -352,7 +365,6 @@ fn party_leave_or_kick(
         };
         cur.and_then(|pid| {
             let mut party = st.parties.remove(&pid)?;
-            st.party_order.retain(|k| k != &pid);
             party.players.retain(|p| p.player_id != target);
             if !party.players.is_empty() {
                 if !party.players.iter().any(|p| p.is_leader)
@@ -361,7 +373,6 @@ fn party_leave_or_kick(
                     first.is_leader = true;
                 }
                 party.version += 1;
-                st.party_order.push_back(pid.clone());
                 st.parties.insert(pid, party.clone());
             }
             Some(party)

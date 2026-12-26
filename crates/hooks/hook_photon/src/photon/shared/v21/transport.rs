@@ -1,4 +1,3 @@
-use super::super::rotating_objects;
 use super::super::{Out, distance};
 use super::codec::*;
 use super::state::*;
@@ -273,9 +272,21 @@ impl Server {
         // rotating cursor so large spawns/late joins can't starve higher-id objects.
         let start = b.len();
         let mut sent = Vec::new();
+        let cursor = c.object_cursor.max(MAX_RESERVED_ID);
+        let reserved = self.objects.range(..=MAX_RESERVED_ID);
+        let tail = self.objects.range((
+            std::ops::Bound::Excluded(cursor),
+            std::ops::Bound::Unbounded,
+        ));
+        let head = (cursor > MAX_RESERVED_ID).then(|| {
+            self.objects.range((
+                std::ops::Bound::Excluded(MAX_RESERVED_ID),
+                std::ops::Bound::Included(cursor),
+            ))
+        });
         let mut hit_budget = false;
         let mut last_dynamic = c.object_cursor;
-        for (id, o) in rotating_objects(&self.objects, MAX_RESERVED_ID, c.object_cursor) {
+        for (id, o) in reserved.chain(tail).chain(head.into_iter().flatten()) {
             if b.len() - start >= OBJECT_BYTES {
                 hit_budget = true;
                 break;

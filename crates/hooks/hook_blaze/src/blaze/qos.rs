@@ -183,8 +183,13 @@ fn xml_ok(xml: String) -> HttpResponse {
 }
 
 fn query_param(query: &str, key: &str) -> Option<String> {
-    let pairs = peerparty_hook_rt::util::http::parse_form(query);
-    peerparty_hook_rt::util::http::query_one_ignore_case(&pairs, key)
-        .filter(|v| !v.is_empty())
-        .map(str::to_string)
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k.eq_ignore_ascii_case(key)
+            && !v.is_empty()
+        {
+            return Some(v.to_string());
+        }
+    }
+    None
 }

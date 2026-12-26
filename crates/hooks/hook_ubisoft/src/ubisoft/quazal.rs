@@ -141,10 +141,26 @@ pub fn pid_from_peer(peer: PeerId) -> u32 {
 
 /// Derives a deterministic UUID string from a PeerParty `PeerId`.
 pub fn uuid_from_peer(peer: PeerId) -> String {
-    let mut b = peer.0;
-    b[6] = (b[6] & 0x0F) | 0x40;
-    b[8] = (b[8] & 0x3F) | 0x80;
-    crate::util::encoding::guid(&b)
+    let b = peer.0;
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0],
+        b[1],
+        b[2],
+        b[3],
+        b[4],
+        b[5],
+        (b[6] & 0x0F) | 0x40,
+        b[7],
+        (b[8] & 0x3F) | 0x80,
+        b[9],
+        b[10],
+        b[11],
+        b[12],
+        b[13],
+        b[14],
+        b[15]
+    )
 }
 
 /// Returns the local player's stable Quazal PID.

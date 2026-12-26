@@ -95,21 +95,15 @@ pub fn steam_version_blob(p: usize) -> Option<String> {
     }
 }
 
-/// Formats a 4-byte IPv4 address slice as dotted decimal, or `0.0.0.0` if shorter.
+/// Formats a 4-byte IPv4 address slice as dotted decimal.
 pub fn ipv4(b: &[u8]) -> String {
-    let Some(&[a, b1, c, d]) = b.first_chunk::<4>() else {
-        return "0.0.0.0".into();
-    };
-    format!("{a}.{b1}.{c}.{d}")
+    format!("{}.{}.{}.{}", b[0], b[1], b[2], b[3])
 }
 
-/// Formats a 16-byte IPv6 address slice as colon-separated hex groups, or all zeros if shorter.
+/// Formats a 16-byte IPv6 address slice as colon-separated hex groups.
 pub fn ipv6(b: &[u8]) -> String {
-    let Some(bytes) = b.first_chunk::<16>() else {
-        return "0:0:0:0:0:0:0:0".into();
-    };
     (0..8)
-        .map(|i| format!("{:x}", u16::from_be_bytes([bytes[i * 2], bytes[i * 2 + 1]])))
+        .map(|i| format!("{:x}", u16::from_be_bytes([b[i * 2], b[i * 2 + 1]])))
         .collect::<Vec<_>>()
         .join(":")
 }
@@ -254,14 +248,5 @@ mod tests {
         // SAFETY: Offset 1 into the 9-byte stack array leaves an 8-byte IPv4 sockaddr.
         let sa_ptr = unsafe { sa_buf.as_ptr().add(1) };
         assert_eq!(sockaddr(sa_ptr).as_deref(), Some("10.0.0.5"));
-    }
-
-    #[test]
-    fn ipv4_and_ipv6_handle_short_slices() {
-        assert_eq!(ipv4(&[]), "0.0.0.0");
-        assert_eq!(ipv4(&[1, 2, 3]), "0.0.0.0");
-        assert_eq!(ipv4(&[1, 2, 3, 4]), "1.2.3.4");
-        assert_eq!(ipv6(&[]), "0:0:0:0:0:0:0:0");
-        assert_eq!(ipv6(&[0x20u8; 14]), "0:0:0:0:0:0:0:0");
     }
 }

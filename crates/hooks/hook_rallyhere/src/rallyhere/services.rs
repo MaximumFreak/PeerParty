@@ -288,7 +288,12 @@ const PLAYER_FIELDS: [&str; 10] = [
     "player_uuid",
 ];
 
-use super::set_json_field as set;
+fn set(o: &mut Vec<(String, Json)>, key: &str, v: Json) {
+    match o.iter_mut().find(|(k, _)| k == key) {
+        Some(slot) => slot.1 = v,
+        None => o.push((key.to_string(), v)),
+    }
+}
 
 fn field<'a>(o: &'a [(String, Json)], key: &str) -> Option<&'a Json> {
     o.iter().find(|(k, _)| k == key).map(|(_, v)| v)

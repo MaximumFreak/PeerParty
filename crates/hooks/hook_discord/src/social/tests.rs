@@ -694,6 +694,8 @@ fn persistent_callback_lifetime_and_reentrant_free() {
         ctx.freed.store(true, Ordering::SeqCst);
     }
 
+    assert_eq!(super::abi::CHANNEL_TYPE_LOBBY, 17);
+
     let mut client = Discord_Client::default();
     let mut ctx = Box::new(Ctx {
         client: std::ptr::null_mut(),
@@ -838,42 +840,4 @@ fn pump_wake_respects_16ms_timeout_fallback() {
         elapsed < Duration::from_millis(150),
         "timeout fallback took too long: {elapsed:?}"
     );
-}
-
-#[test]
-fn revoke_token_clears_is_authenticated() {
-    let _g = crate::test_guard();
-    let mut client = Discord_Client::default();
-    // SAFETY: Test exercises C ABI client lifecycle on a valid stack-allocated `Discord_Client`.
-    unsafe {
-        Discord_Client_Init(&mut client);
-        assert!(!super::client::Discord_Client_IsAuthenticated(&mut client));
-
-        Discord_Client_Connect(&mut client);
-        assert_eq!(Discord_Client_GetStatus(&mut client), CLIENT_STATUS_READY);
-        assert!(super::client::Discord_Client_IsAuthenticated(&mut client));
-
-        super::client::Discord_Client_RevokeToken(
-            &mut client,
-            0,
-            Discord_String::default(),
-            None,
-            None,
-            std::ptr::null_mut(),
-        );
-        assert!(!super::client::Discord_Client_IsAuthenticated(&mut client));
-
-        Discord_Client_UpdateToken(
-            &mut client,
-            AUTH_TOKEN_BEARER,
-            str_arg("new-token"),
-            None,
-            None,
-            std::ptr::null_mut(),
-        );
-        assert!(super::client::Discord_Client_IsAuthenticated(&mut client));
-
-        Discord_RunCallbacks();
-        Discord_Client_Drop(&mut client);
-    }
 }

@@ -11,9 +11,8 @@ use super::device_hooks::{background_level, shared_level};
 use super::format::{is_keyboard_format, is_mouse_format, parse_format, standard_joystick};
 use super::hooks::{allow_dinput_carrier_anchor, is_enum_joystick_candidate};
 use super::pack::{
-    EventBuffer, apply_keyboard_state, buttons_down, emit_joystick_events,
-    emit_pinned_keyboard_events, emit_pinned_mouse_events, keep_events, middle, pack,
-    pack_keyboard, pack_mouse_state,
+    apply_keyboard_state, buttons_down, emit_joystick_events, emit_pinned_keyboard_events,
+    emit_pinned_mouse_events, keep_events, middle, pack, pack_keyboard, pack_mouse_state,
 };
 use super::state::{
     COUNTERS, Dev, Kind, MouseLast, Obj, STATE, What, allow_standby_guid, probe_dev,

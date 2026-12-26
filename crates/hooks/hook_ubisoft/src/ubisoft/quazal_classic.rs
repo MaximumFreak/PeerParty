@@ -52,19 +52,9 @@ struct Conn {
 #[derive(Default)]
 pub(super) struct Classic {
     conns: HashMap<(SocketAddr, u8), Conn>,
-    conn_order: VecDeque<(SocketAddr, u8)>,
 }
 
 impl Classic {
-    fn evict_oldest_conn(&mut self) {
-        while self.conns.len() >= MAX_PEERS {
-            let Some(oldest) = self.conn_order.pop_front() else {
-                break;
-            };
-            self.conns.remove(&oldest);
-        }
-    }
-
     /// The replies to a datagram of these games; `None` for any other, which is not ours.
     pub(super) fn handle(
         &mut self,
@@ -82,10 +72,10 @@ impl Classic {
             return Some(Vec::new());
         }
         if pkt.pkt_type == TYPE_SYN {
-            let key = (peer, id);
-            if !self.conns.contains_key(&key) {
-                self.evict_oldest_conn();
-                self.conn_order.push_back(key);
+            if self.conns.len() >= MAX_PEERS
+                && let Some(oldest) = self.conns.keys().next().copied()
+            {
+                self.conns.remove(&oldest);
             }
             let conn = Conn {
                 checksum_key: pkt.infer_v0_checksum_key(data)?,
@@ -98,7 +88,7 @@ impl Classic {
                 calls: 0,
             };
             let ack = conn.ack(&pkt, &conn_sig_for(pkt.version, 0x42), Vec::new());
-            self.conns.insert(key, conn);
+            self.conns.insert((peer, id), conn);
             return Some(vec![ack]);
         }
         let conn = self.conns.get_mut(&(peer, id))?;
@@ -122,7 +112,6 @@ impl Classic {
             TYPE_DISCONNECT => {
                 let ack = conn.ack(&pkt, &[], Vec::new());
                 self.conns.remove(&(peer, id));
-                self.conn_order.retain(|k| *k != (peer, id));
                 vec![ack]
             }
             _ => vec![conn.ack(&pkt, &[], Vec::new())],
@@ -340,16 +329,12 @@ pub(crate) fn unwrap(wire: &[u8]) -> Option<Vec<u8>> {
 /// A user's key: MD5 over the password, again and again.
 pub(super) fn user_key(pid: u32) -> [u8; 16] {
     const MAX_KEY_CACHE: usize = 64;
-    #[derive(Default)]
-    struct KeyCache {
-        keys: HashMap<u32, [u8; 16]>,
-        order: VecDeque<u32>,
-    }
-    static CACHE: OnceLock<peerparty_core::sync::traced::Mutex<KeyCache>> = OnceLock::new();
+    static CACHE: OnceLock<peerparty_core::sync::traced::Mutex<HashMap<u32, [u8; 16]>>> =
+        OnceLock::new();
     let cache = CACHE.get_or_init(|| {
-        peerparty_core::sync::traced::Mutex::new("ubisoft.quazal.user_keys", KeyCache::default())
+        peerparty_core::sync::traced::Mutex::new("ubisoft.quazal.user_keys", HashMap::new())
     });
-    if let Some(&key) = cache.lock().keys.get(&pid) {
+    if let Some(&key) = cache.lock().get(&pid) {
         return key;
     }
     let password = if pid == TRACKING_PID {
@@ -361,17 +346,13 @@ pub(super) fn user_key(pid: u32) -> [u8; 16] {
     for _ in 1..65_000 + pid % 1024 {
         key = prudp::md5(&key);
     }
-    let mut c = cache.lock();
-    if !c.keys.contains_key(&pid) {
-        while c.keys.len() >= MAX_KEY_CACHE {
-            let Some(oldest) = c.order.pop_front() else {
-                break;
-            };
-            c.keys.remove(&oldest);
-        }
-        c.order.push_back(pid);
+    let mut map = cache.lock();
+    if map.len() >= MAX_KEY_CACHE
+        && let Some(oldest) = map.keys().next().copied()
+    {
+        map.remove(&oldest);
     }
-    c.keys.insert(pid, key);
+    map.insert(pid, key);
     key
 }
 

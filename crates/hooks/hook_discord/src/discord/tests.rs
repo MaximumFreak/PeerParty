@@ -5,14 +5,15 @@ use std::ffi::{CStr, CString, c_char, c_void};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicUsize, Ordering};
 
 use super::abi::{
-    DISCORD_LOBBY_TYPE_PRIVATE, DISCORD_LOBBY_TYPE_PUBLIC, DISCORD_RESULT_INSUFFICIENT_BUFFER,
-    DISCORD_RESULT_INVALID_FILENAME, DISCORD_RESULT_INVALID_LOBBY_SECRET,
-    DISCORD_RESULT_INVALID_PAYLOAD, DISCORD_RESULT_INVALID_VERSION, DISCORD_RESULT_NOT_FOUND,
-    DISCORD_RESULT_OK, DISCORD_RESULT_SERVICE_UNAVAILABLE, DISCORD_SEARCH_CAST_NUMBER,
-    DISCORD_SEARCH_CAST_STRING, DISCORD_SEARCH_CMP_EQ, DISCORD_SEARCH_CMP_GE, DISCORD_VERSION_2,
-    DISCORD_VERSION_3, DiscordActivityV2, DiscordActivityV3, DiscordCreateParams, DiscordFileStat,
-    DiscordInputMode, DiscordLobby, DiscordLobbyId, DiscordRelationshipV2, DiscordRelationshipV3,
-    DiscordUser, DiscordUserAchievement, IDiscordActivityEvents, IDiscordCore, IDiscordLobbyEvents,
+    DISCORD_ACTIVITY_ACTION_JOIN, DISCORD_LOBBY_TYPE_PRIVATE, DISCORD_LOBBY_TYPE_PUBLIC,
+    DISCORD_RESULT_INSUFFICIENT_BUFFER, DISCORD_RESULT_INVALID_FILENAME,
+    DISCORD_RESULT_INVALID_LOBBY_SECRET, DISCORD_RESULT_INVALID_PAYLOAD,
+    DISCORD_RESULT_INVALID_VERSION, DISCORD_RESULT_NOT_FOUND, DISCORD_RESULT_OK,
+    DISCORD_RESULT_SERVICE_UNAVAILABLE, DISCORD_SEARCH_CAST_NUMBER, DISCORD_SEARCH_CAST_STRING,
+    DISCORD_SEARCH_CMP_EQ, DISCORD_SEARCH_CMP_GE, DISCORD_VERSION_2, DISCORD_VERSION_3,
+    DiscordActivityV2, DiscordActivityV3, DiscordCreateParams, DiscordFileStat, DiscordInputMode,
+    DiscordLobby, DiscordLobbyId, DiscordRelationshipV2, DiscordRelationshipV3, DiscordUser,
+    DiscordUserAchievement, IDiscordActivityEvents, IDiscordCore, IDiscordLobbyEvents,
     IDiscordNetworkEvents, IDiscordOverlayEvents, IDiscordRelationshipEvents, IDiscordUserEvents,
 };
 use super::state::{
@@ -564,6 +565,9 @@ fn storage_voice_and_achievements() {
         assert_eq!(((*nm).open_channel)(nm, pid, 0, true), DISCORD_RESULT_OK);
         assert_eq!(((*nm).close_channel)(nm, pid, 0), DISCORD_RESULT_OK);
         assert_eq!(((*nm).close_peer)(nm, pid), DISCORD_RESULT_OK);
+
+        // Overlay invite dialog action constant sanity
+        assert_eq!(DISCORD_ACTIVITY_ACTION_JOIN, 1);
 
         ((*core).destroy)(core);
     }

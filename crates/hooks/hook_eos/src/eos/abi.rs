@@ -842,6 +842,13 @@ mod common_tests {
             assert!(CREATELOBBY_LOBBY_ID < CREATELOBBY_JOIN_BY_ID);
             assert!(SENDPACKET_RELIABILITY < SENDPACKET_DISABLE_AUTO_ACCEPT);
         }
+        assert_eq!(P2P_MAX_PACKET_SIZE, 1170);
+        assert_eq!(SOCKET_NAME_SIZE, 33);
+        assert_eq!(result::SUCCESS, 0);
+        assert_eq!(result::NO_CHANGE, 20);
+        assert_eq!(result::DUPLICATE_NOT_ALLOWED, 24);
+        assert_ne!(result::INVALID_PARAMETERS, result::LIMIT_EXCEEDED);
+        assert_ne!(result::NOT_FOUND, result::NO_CONNECTION);
         assert_eq!(
             std::mem::offset_of!(ConnectVerifyIdTokenInfo, ResultCode),
             0

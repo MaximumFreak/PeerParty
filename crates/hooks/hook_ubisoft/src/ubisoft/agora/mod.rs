@@ -87,7 +87,9 @@ fn random<const N: usize>() -> [u8; N] {
     out
 }
 
-pub(super) use crate::util::encoding::hex;
+fn hex(data: &[u8]) -> String {
+    data.iter().map(|b| format!("{b:02x}")).collect()
+}
 
 fn traced() -> bool {
     crate::config::HookConfig::global().log.ubisoft_trace
