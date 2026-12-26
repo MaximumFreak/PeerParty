@@ -430,6 +430,8 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), H
         .get(..5)
         .is_some_and(|p| p.eq_ignore_ascii_case(b"HEAD "));
     let mut got = Vec::new();
+    let mut header_start = 0usize;
+    let mut scan_from = 0usize;
     let mut chunk = [0u8; 16384];
     loop {
         let Some(rem) = deadline
@@ -460,12 +462,15 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), H
         if got.len() > MAX_ANSWER {
             return Err(HttpClientError::AnswerTooLong);
         }
-        if parse_response_framed(&got, head_request).is_some_and(|(_, _, complete, _)| complete) {
+        if parse_response_framed_at(&got, head_request, &mut header_start, &mut scan_from)
+            .is_some_and(|(_, _, complete, _)| complete)
+        {
             break;
         }
     }
     let (status, body, complete, framed) =
-        parse_response_framed(&got, head_request).ok_or(HttpClientError::NotHttp)?;
+        parse_response_framed_at(&got, head_request, &mut header_start, &mut scan_from)
+            .ok_or(HttpClientError::NotHttp)?;
     if framed && !complete {
         return Err(HttpClientError::Truncated);
     }
@@ -475,22 +480,48 @@ pub fn exchange(host: &str, raw: &[u8], waits: Waits) -> Result<(u16, String), H
 /// (status, body, whether the whole body is here) of an HTTP/1.1 answer read so far.
 #[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
 pub fn parse_response(got: &[u8]) -> Option<(u16, String, bool)> {
-    let (status, body, complete, _) = parse_response_framed(got, false)?;
+    let (mut header_start, mut scan_from) = (0usize, 0usize);
+    let (status, body, complete, _) =
+        parse_response_framed_at(got, false, &mut header_start, &mut scan_from)?;
     Some((status, body, complete))
 }
 
 /// Like `parse_response`, also reporting whether the response has explicit framing
 /// (`framed == false` means close-delimited, so EOF completes it).
-fn parse_response_framed(mut got: &[u8], head_request: bool) -> Option<(u16, String, bool, bool)> {
+#[cfg(test)]
+fn parse_response_framed(got: &[u8], head_request: bool) -> Option<(u16, String, bool, bool)> {
+    let (mut header_start, mut scan_from) = (0usize, 0usize);
+    parse_response_framed_at(got, head_request, &mut header_start, &mut scan_from)
+}
+
+/// Parses an HTTP/1.1 response incrementally, advancing `header_start` past interim 1xx
+/// headers and `scan_from` to the end of already-scanned bytes so repeated calls on a
+/// growing buffer scan for `\r\n\r\n` in O(n) total time.
+fn parse_response_framed_at(
+    got: &[u8],
+    head_request: bool,
+    header_start: &mut usize,
+    scan_from: &mut usize,
+) -> Option<(u16, String, bool, bool)> {
     let (end, head, status) = loop {
-        let end = got.windows(4).position(|w| w == b"\r\n\r\n")?;
-        let head = std::str::from_utf8(&got[..end]).ok()?;
+        let start = (*scan_from).max(*header_start);
+        let Some(rel) = got
+            .get(start..)
+            .and_then(|s| s.windows(4).position(|w| w == b"\r\n\r\n"))
+        else {
+            *scan_from = got.len().saturating_sub(3).max(*header_start);
+            return None;
+        };
+        let end = start + rel;
+        let head = std::str::from_utf8(got.get(*header_start..end)?).ok()?;
         let status: u16 = head.split("\r\n").next()?.split(' ').nth(1)?.parse().ok()?;
         // Skip interim 1xx responses (e.g. 100 Continue, 103 Early Hints), keeping 101.
         if (100..200).contains(&status) && status != 101 {
-            got = &got[end + 4..];
+            *header_start = end + 4;
+            *scan_from = *header_start;
             continue;
         }
+        *scan_from = end;
         break (end, head, status);
     };
     if head_request || status == 101 || status == 204 || status == 304 {

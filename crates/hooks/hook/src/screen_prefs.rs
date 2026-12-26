@@ -232,15 +232,16 @@ fn patch(name: Option<String>, kind: *const u32, data: *mut u8, len: *const u32)
     if data.is_null()
         || len.is_null()
         // SAFETY: `len` was just checked non-null and points to the Win32 output byte count.
-        || unsafe { *len } < 4
-        // SAFETY: `kind` is checked non-null and points to the Win32 output value type.
+        || (unsafe { *len } as usize) < size_of::<u32>()
+        // SAFETY: `kind` is only dereferenced when non-null and points to the Win32 output type.
         || (!kind.is_null() && unsafe { *kind } != REG_DWORD)
     {
         return;
     }
-    // SAFETY: `data` is non-null with `*len >= 4` and type `REG_DWORD`.
+    // SAFETY: `data` is non-null with `*len >= size_of::<u32>()` and caller verified `ERROR_SUCCESS`
+    // (and `REG_DWORD` when `kind` is non-null).
     let saved = unsafe { (data as *const u32).read_unaligned() };
-    // SAFETY: `data` is non-null and writable for at least 4 bytes.
+    // SAFETY: `data` is non-null and writable for at least `size_of::<u32>()` bytes.
     unsafe { (data as *mut u32).write_unaligned(v) };
     if saved != v {
         match which {

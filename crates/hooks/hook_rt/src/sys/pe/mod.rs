@@ -36,32 +36,32 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
     // SAFETY: Caller guarantees `base` points to a mapped PE image; all header, section,
     // and export-table reads are bounds-checked against `image_size` via `inside`.
     unsafe {
-        if base.is_null() || u16_at(base, 0)? != 0x5a4d {
+        if base.is_null() || u16_at(base, 0) != 0x5a4d {
             return Err("not a PE");
         }
-        let lfanew = u32_at(base, 0x3c)? as usize;
-        if lfanew > 0x1000 || u32_at(base, lfanew)? != 0x4550 {
+        let lfanew = u32_at(base, 0x3c) as usize;
+        if lfanew > 0x1000 || u32_at(base, lfanew) != 0x4550 {
             return Err("not a PE");
         }
         let coff = lfanew + 4;
-        let sections_n = u16_at(base, coff + 2)? as usize;
-        let opt_size = u16_at(base, coff + 16)? as usize;
+        let sections_n = u16_at(base, coff + 2) as usize;
+        let opt_size = u16_at(base, coff + 16) as usize;
         let opt = coff + 20;
         if opt_size < 60 {
             return Err("unknown optional header");
         }
         // The data directories start at 96 in PE32 (x86) and 112 in PE32+ (x64).
-        let (dirs_off, num_dirs_off) = match u16_at(base, opt)? {
+        let (dirs_off, num_dirs_off) = match u16_at(base, opt) {
             0x20b => (112, opt + 108),
             0x10b => (96, opt + 92),
             _ => return Err("unknown optional header"),
         };
         let dirs = opt + dirs_off;
-        let image_size = u32_at(base, opt + 56)? as usize;
+        let image_size = u32_at(base, opt + 56) as usize;
         let inside =
             |rva: usize, len: usize| rva.checked_add(len).is_some_and(|end| end <= image_size);
         let num_dirs = if opt_size >= dirs_off && inside(num_dirs_off, 4) {
-            u32_at(base, num_dirs_off)?
+            u32_at(base, num_dirs_off)
         } else {
             0
         };
@@ -69,7 +69,7 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
             if num_dirs == 0 || opt_size < dirs_off + 8 || !inside(dirs, 8) {
                 (0, 0)
             } else {
-                (u32_at(base, dirs)?, u32_at(base, dirs + 4)?)
+                (u32_at(base, dirs), u32_at(base, dirs + 4))
             };
         if sections_n > 96 {
             return Err("too many sections");
@@ -81,10 +81,10 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
         let mut sections = Vec::with_capacity(sections_n);
         for i in 0..sections_n {
             let o = sec_off + i * 40;
-            let va = u32_at(base, o + 12)?;
-            let vsize = u32_at(base, o + 8)?;
-            let raw = u32_at(base, o + 16)?;
-            let exec = u32_at(base, o + 36)? & SCN_MEM_EXECUTE != 0;
+            let va = u32_at(base, o + 12);
+            let vsize = u32_at(base, o + 8);
+            let raw = u32_at(base, o + 16);
+            let exec = u32_at(base, o + 36) & SCN_MEM_EXECUTE != 0;
             sections.push(Section {
                 va,
                 size: vsize.max(raw).max(1),
@@ -104,15 +104,15 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
             return Err("export directory outside the image");
         }
         let dir = base.add(export_rva as usize);
-        let n_funcs = u32_at(dir, 20)?;
-        let n_names = u32_at(dir, 24)?;
+        let n_funcs = u32_at(dir, 20);
+        let n_names = u32_at(dir, 24);
         if n_names > 100_000 || n_funcs > 100_000 {
             return Err("export table too large");
         }
         let (funcs_rva, names_rva, ords_rva) = (
-            u32_at(dir, 28)? as usize,
-            u32_at(dir, 32)? as usize,
-            u32_at(dir, 36)? as usize,
+            u32_at(dir, 28) as usize,
+            u32_at(dir, 32) as usize,
+            u32_at(dir, 36) as usize,
         );
         if !inside(funcs_rva, n_funcs as usize * 4)
             || !inside(names_rva, n_names as usize * 4)
@@ -128,18 +128,18 @@ pub unsafe fn exports(base: *const u8) -> Result<ExportTable, &'static str> {
         let mut forwarders = 0usize;
         let mut skipped = 0usize;
         for i in 0..n_names as usize {
-            let name_rva = u32_at(names, i * 4)?;
+            let name_rva = u32_at(names, i * 4);
             if name_rva as usize >= image_size {
                 skipped += 1;
                 continue;
             }
             let name = read_name(base, name_rva as usize, image_size);
-            let ord = u16_at(ords, i * 2)? as u32;
+            let ord = u16_at(ords, i * 2) as u32;
             if ord >= n_funcs {
                 skipped += 1;
                 continue;
             }
-            let func_rva = u32_at(funcs, ord as usize * 4)?;
+            let func_rva = u32_at(funcs, ord as usize * 4);
             if func_rva == 0 {
                 skipped += 1;
                 continue;
@@ -178,21 +178,21 @@ pub unsafe fn code_ranges(base: *const u8) -> Result<Vec<(usize, usize)>, &'stat
     // SAFETY: Caller guarantees `base` points to a mapped PE image; all header and section
     // reads are bounds-checked against `image_size` via `inside`.
     unsafe {
-        if base.is_null() || u16_at(base, 0)? != 0x5a4d {
+        if base.is_null() || u16_at(base, 0) != 0x5a4d {
             return Err("not a PE");
         }
-        let lfanew = u32_at(base, 0x3c)? as usize;
-        if lfanew > 0x1000 || u32_at(base, lfanew)? != 0x4550 {
+        let lfanew = u32_at(base, 0x3c) as usize;
+        if lfanew > 0x1000 || u32_at(base, lfanew) != 0x4550 {
             return Err("not a PE");
         }
         let coff = lfanew + 4;
-        let sections_n = u16_at(base, coff + 2)? as usize;
-        let opt_size = u16_at(base, coff + 16)? as usize;
+        let sections_n = u16_at(base, coff + 2) as usize;
+        let opt_size = u16_at(base, coff + 16) as usize;
         let opt = coff + 20;
-        if opt_size < 60 || !matches!(u16_at(base, opt)?, 0x10b | 0x20b) {
+        if opt_size < 60 || !matches!(u16_at(base, opt), 0x10b | 0x20b) {
             return Err("unknown optional header");
         }
-        let image_size = u32_at(base, opt + 56)? as usize;
+        let image_size = u32_at(base, opt + 56) as usize;
         let inside =
             |rva: usize, len: usize| rva.checked_add(len).is_some_and(|end| end <= image_size);
         if sections_n > 96 {
@@ -205,11 +205,11 @@ pub unsafe fn code_ranges(base: *const u8) -> Result<Vec<(usize, usize)>, &'stat
         let mut out = Vec::new();
         for i in 0..sections_n {
             let o = sec_off + i * 40;
-            if u32_at(base, o + 36)? & SCN_MEM_EXECUTE == 0 {
+            if u32_at(base, o + 36) & SCN_MEM_EXECUTE == 0 {
                 continue;
             }
-            let va = u32_at(base, o + 12)? as usize;
-            let size = (u32_at(base, o + 8)? as usize).max(u32_at(base, o + 16)? as usize);
+            let va = u32_at(base, o + 12) as usize;
+            let size = (u32_at(base, o + 8) as usize).max(u32_at(base, o + 16) as usize);
             let end = va.saturating_add(size).min(image_size);
             if end > va
                 && let Some(start) = (base as usize).checked_add(va)
@@ -232,21 +232,21 @@ pub unsafe fn data_ranges(base: *const u8) -> Result<Vec<(usize, usize)>, &'stat
     // SAFETY: Caller guarantees `base` points to a mapped PE image; all header and section
     // reads are bounds-checked against `image_size` via `inside`.
     unsafe {
-        if base.is_null() || u16_at(base, 0)? != 0x5a4d {
+        if base.is_null() || u16_at(base, 0) != 0x5a4d {
             return Err("not a PE");
         }
-        let lfanew = u32_at(base, 0x3c)? as usize;
-        if lfanew > 0x1000 || u32_at(base, lfanew)? != 0x4550 {
+        let lfanew = u32_at(base, 0x3c) as usize;
+        if lfanew > 0x1000 || u32_at(base, lfanew) != 0x4550 {
             return Err("not a PE");
         }
         let coff = lfanew + 4;
-        let sections_n = u16_at(base, coff + 2)? as usize;
-        let opt_size = u16_at(base, coff + 16)? as usize;
+        let sections_n = u16_at(base, coff + 2) as usize;
+        let opt_size = u16_at(base, coff + 16) as usize;
         let opt = coff + 20;
-        if opt_size < 60 || !matches!(u16_at(base, opt)?, 0x10b | 0x20b) {
+        if opt_size < 60 || !matches!(u16_at(base, opt), 0x10b | 0x20b) {
             return Err("unknown optional header");
         }
-        let image_size = u32_at(base, opt + 56)? as usize;
+        let image_size = u32_at(base, opt + 56) as usize;
         let inside =
             |rva: usize, len: usize| rva.checked_add(len).is_some_and(|end| end <= image_size);
         if sections_n > 96 {
@@ -259,12 +259,12 @@ pub unsafe fn data_ranges(base: *const u8) -> Result<Vec<(usize, usize)>, &'stat
         let mut out = Vec::new();
         for i in 0..sections_n {
             let o = sec_off + i * 40;
-            let chars = u32_at(base, o + 36)?;
+            let chars = u32_at(base, o + 36);
             if chars & SCN_MEM_READ == 0 || chars & SCN_MEM_DISCARDABLE != 0 {
                 continue;
             }
-            let va = u32_at(base, o + 12)? as usize;
-            let size = (u32_at(base, o + 8)? as usize).max(u32_at(base, o + 16)? as usize);
+            let va = u32_at(base, o + 12) as usize;
+            let size = (u32_at(base, o + 8) as usize).max(u32_at(base, o + 16) as usize);
             let end = va.saturating_add(size).min(image_size);
             if end > va
                 && let Some(start) = (base as usize).checked_add(va)
@@ -287,38 +287,38 @@ pub unsafe fn file_version(base: *const u8) -> Option<String> {
     // SAFETY: Caller guarantees `base` points to a mapped PE image; all header, directory,
     // and version-resource reads are bounds-checked against `image_size` via `inside`.
     unsafe {
-        if base.is_null() || u16_at(base, 0).ok()? != 0x5a4d {
+        if base.is_null() || u16_at(base, 0) != 0x5a4d {
             return None;
         }
-        let lfanew = u32_at(base, 0x3c).ok()? as usize;
-        if lfanew > 0x1000 || u32_at(base, lfanew).ok()? != 0x4550 {
+        let lfanew = u32_at(base, 0x3c) as usize;
+        if lfanew > 0x1000 || u32_at(base, lfanew) != 0x4550 {
             return None;
         }
         let coff = lfanew + 4;
-        let opt_size = u16_at(base, coff + 16).ok()? as usize;
+        let opt_size = u16_at(base, coff + 16) as usize;
         let opt = coff + 20;
         if opt_size < 60 {
             return None;
         }
-        let (dirs_off, num_dirs_off) = match u16_at(base, opt).ok()? {
+        let (dirs_off, num_dirs_off) = match u16_at(base, opt) {
             0x20b => (112, opt + 108),
             0x10b => (96, opt + 92),
             _ => return None,
         };
         let dirs = opt + dirs_off;
-        let image_size = u32_at(base, opt + 56).ok()? as usize;
+        let image_size = u32_at(base, opt + 56) as usize;
         let inside = |rva: usize, len: usize| {
             rva != 0 && rva.checked_add(len).is_some_and(|end| end <= image_size)
         };
         if opt_size < dirs_off + 24 || !inside(num_dirs_off, 4) {
             return None;
         }
-        let num_dirs = u32_at(base, num_dirs_off).ok()?;
+        let num_dirs = u32_at(base, num_dirs_off);
         if num_dirs <= 2 || !inside(dirs + 16, 8) {
             return None;
         }
         // The resource directory is the third data directory.
-        let root = u32_at(base, dirs + 16).ok()? as usize;
+        let root = u32_at(base, dirs + 16) as usize;
         if !inside(root, 16) {
             return None;
         }
@@ -329,15 +329,15 @@ pub unsafe fn file_version(base: *const u8) -> Option<String> {
             if !inside(dir_rva, 16) {
                 return None;
             }
-            let named = u16_at(base, dir_rva + 12).ok()? as usize;
-            let ids = u16_at(base, dir_rva + 14).ok()? as usize;
+            let named = u16_at(base, dir_rva + 12) as usize;
+            let ids = u16_at(base, dir_rva + 14) as usize;
             for i in 0..(named + ids).min(4096) {
                 let e = dir_rva.checked_add(16 + i * 8)?;
                 if !inside(e, 8) {
                     return None;
                 }
-                let name = u32_at(base, e).ok()?;
-                let to = u32_at(base, e + 4).ok()?;
+                let name = u32_at(base, e);
+                let to = u32_at(base, e + 4);
                 if id.is_none_or(|id| name == id) {
                     return Some(((to & 0x7fff_ffff) as usize, to & 0x8000_0000 != 0));
                 }
@@ -358,8 +358,8 @@ pub unsafe fn file_version(base: *const u8) -> Option<String> {
             return None;
         }
         let (rva, size) = (
-            u32_at(base, data_rva).ok()? as usize,
-            u32_at(base, data_rva + 4).ok()? as usize,
+            u32_at(base, data_rva) as usize,
+            u32_at(base, data_rva + 4) as usize,
         );
         if !inside(rva, size) {
             return None;
@@ -368,9 +368,9 @@ pub unsafe fn file_version(base: *const u8) -> Option<String> {
         // on a 4-byte boundary, which starts with its signature.
         let at = (0..size.min(128).saturating_sub(16))
             .step_by(4)
-            .find(|o| u32_at(base, rva + o).ok() == Some(0xFEEF_04BD))?;
-        let ms = u32_at(base, rva + at + 8).ok()?;
-        let ls = u32_at(base, rva + at + 12).ok()?;
+            .find(|o| u32_at(base, rva + o) == 0xFEEF_04BD)?;
+        let ms = u32_at(base, rva + at + 8);
+        let ls = u32_at(base, rva + at + 12);
         Some(format!(
             "{}.{}.{}.{}",
             ms >> 16,
@@ -413,55 +413,41 @@ pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImp
     // SAFETY: Caller guarantees `base` points to a mapped PE image; every descriptor and
     // thunk read is bounds-checked against `SizeOfImage` via `inside`.
     unsafe {
-        let Ok(lfanew) = u32_at(base, 0x3c) else {
-            return out;
-        };
-        let lfanew = lfanew as usize;
-        if u16_at(base, 0).ok() != Some(0x5a4d)
-            || lfanew > 0x1000
-            || u32_at(base, lfanew).ok() != Some(0x4550)
-        {
+        let lfanew = u32_at(base, 0x3c) as usize;
+        if u16_at(base, 0) != 0x5a4d || lfanew > 0x1000 || u32_at(base, lfanew) != 0x4550 {
             return out;
         }
         let coff = lfanew + 4;
-        let Ok(opt_size) = u16_at(base, coff + 16).map(|s| s as usize) else {
-            return out;
-        };
+        let opt_size = u16_at(base, coff + 16) as usize;
         let opt = coff + 20;
         if opt_size < 60 {
             return out;
         }
         let (dirs_off, num_dirs_off, wide) = match u16_at(base, opt) {
-            Ok(0x20b) => (112, opt + 108, true),
-            Ok(0x10b) => (96, opt + 92, false),
+            0x20b => (112, opt + 108, true),
+            0x10b => (96, opt + 92, false),
             _ => return out,
         };
         let dirs = opt + dirs_off;
         if wide != cfg!(target_pointer_width = "64") {
             return out;
         }
-        let Ok(size) = u32_at(base, opt + 56).map(|s| s as usize) else {
-            return out;
-        };
+        let size = u32_at(base, opt + 56) as usize;
         let inside = |rva: usize, len: usize| {
             rva != 0 && rva.checked_add(len).is_some_and(|end| end <= size)
         };
         if opt_size < dirs_off || !inside(num_dirs_off, 4) {
             return out;
         }
-        let Ok(num_dirs) = u32_at(base, num_dirs_off) else {
-            return out;
-        };
+        let num_dirs = u32_at(base, num_dirs_off);
         let dirs_len = (num_dirs as usize).min(16) * 8;
         if num_dirs <= 1 || opt_size < dirs_off + dirs_len || !inside(dirs, dirs_len) {
             return out;
         }
-        if num_dirs > 14 && u32_at(base, dirs + 14 * 8).is_ok_and(|r| r != 0) {
+        if num_dirs > 14 && u32_at(base, dirs + 14 * 8) != 0 {
             return out;
         }
-        let Ok(rva) = u32_at(base, dirs + 8) else {
-            return out;
-        };
+        let rva = u32_at(base, dirs + 8);
         if !inside(rva as usize, 20) {
             return out;
         }
@@ -472,11 +458,7 @@ pub unsafe fn ordinal_imports(base: *const u8, dll_name: &str) -> Vec<OrdinalImp
                 break;
             }
             let desc = base.add(desc_rva);
-            let (Ok(oft), Ok(name_rva), Ok(ft)) =
-                (u32_at(desc, 0), u32_at(desc, 12), u32_at(desc, 16))
-            else {
-                break;
-            };
+            let (oft, name_rva, ft) = (u32_at(desc, 0), u32_at(desc, 12), u32_at(desc, 16));
             if name_rva == 0 {
                 break;
             }
@@ -547,27 +529,19 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
     // SAFETY: Caller guarantees `base` points to a mapped PE image; every descriptor and
     // thunk read is bounds-checked against `SizeOfImage` via `inside`.
     unsafe {
-        let Ok(lfanew) = u32_at(base, 0x3c) else {
-            return out;
-        };
-        let lfanew = lfanew as usize;
-        if u16_at(base, 0).ok() != Some(0x5a4d)
-            || lfanew > 0x1000
-            || u32_at(base, lfanew).ok() != Some(0x4550)
-        {
+        let lfanew = u32_at(base, 0x3c) as usize;
+        if u16_at(base, 0) != 0x5a4d || lfanew > 0x1000 || u32_at(base, lfanew) != 0x4550 {
             return out;
         }
         let coff = lfanew + 4;
-        let Ok(opt_size) = u16_at(base, coff + 16).map(|s| s as usize) else {
-            return out;
-        };
+        let opt_size = u16_at(base, coff + 16) as usize;
         let opt = coff + 20;
         if opt_size < 60 {
             return out;
         }
         let (dirs_off, num_dirs_off, wide) = match u16_at(base, opt) {
-            Ok(0x20b) => (112, opt + 108, true),
-            Ok(0x10b) => (96, opt + 92, false),
+            0x20b => (112, opt + 108, true),
+            0x10b => (96, opt + 92, false),
             _ => return out,
         };
         let dirs = opt + dirs_off;
@@ -576,29 +550,23 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
         if wide != cfg!(target_pointer_width = "64") {
             return out;
         }
-        let Ok(size) = u32_at(base, opt + 56).map(|s| s as usize) else {
-            return out;
-        };
+        let size = u32_at(base, opt + 56) as usize;
         let inside = |rva: usize, len: usize| {
             rva != 0 && rva.checked_add(len).is_some_and(|end| end <= size)
         };
         if opt_size < dirs_off || !inside(num_dirs_off, 4) {
             return out;
         }
-        let Ok(num_dirs) = u32_at(base, num_dirs_off) else {
-            return out;
-        };
+        let num_dirs = u32_at(base, num_dirs_off);
         let dirs_len = (num_dirs as usize).min(16) * 8;
         if num_dirs <= 1 || opt_size < dirs_off + dirs_len || !inside(dirs, dirs_len) {
             return out;
         }
         // IMAGE_DIRECTORY_ENTRY_COM_DESCRIPTOR (14): a .NET image.
-        if num_dirs > 14 && u32_at(base, dirs + 14 * 8).is_ok_and(|r| r != 0) {
+        if num_dirs > 14 && u32_at(base, dirs + 14 * 8) != 0 {
             return out;
         }
-        let Ok(rva) = u32_at(base, dirs + 8) else {
-            return out;
-        };
+        let rva = u32_at(base, dirs + 8);
         if !inside(rva as usize, 20) {
             return out;
         }
@@ -609,11 +577,7 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
                 break;
             }
             let desc = base.add(desc_rva);
-            let (Ok(oft), Ok(name_rva), Ok(ft)) =
-                (u32_at(desc, 0), u32_at(desc, 12), u32_at(desc, 16))
-            else {
-                break;
-            };
+            let (oft, name_rva, ft) = (u32_at(desc, 0), u32_at(desc, 12), u32_at(desc, 16));
             if name_rva == 0 {
                 break;
             }
@@ -732,14 +696,14 @@ unsafe fn read_name(base: *const u8, rva: usize, size: usize) -> String {
     }
 }
 
-unsafe fn u16_at(p: *const u8, off: usize) -> Result<u16, &'static str> {
+unsafe fn u16_at(p: *const u8, off: usize) -> u16 {
     // SAFETY: Caller verified `off + 2` stays within the mapped PE image.
-    unsafe { Ok(p.add(off).cast::<u16>().read_unaligned()) }
+    unsafe { p.add(off).cast::<u16>().read_unaligned() }
 }
 
-unsafe fn u32_at(p: *const u8, off: usize) -> Result<u32, &'static str> {
+unsafe fn u32_at(p: *const u8, off: usize) -> u32 {
     // SAFETY: Caller verified `off + 4` stays within the mapped PE image.
-    unsafe { Ok(p.add(off).cast::<u32>().read_unaligned()) }
+    unsafe { p.add(off).cast::<u32>().read_unaligned() }
 }
 
 #[cfg(test)]
