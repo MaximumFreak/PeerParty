@@ -232,23 +232,31 @@ fn refresh() {
         };
         let (input, output) = (side(e, CAPTURE), side(e, RENDER));
         release(e);
-        let mut s = crate::sys::lock(&SNAP);
-        if TAKEN.load(Ordering::Relaxed) == 0 || s.input != input || s.output != output {
-            let version = s.version + 1;
-            if TAKEN.load(Ordering::Relaxed) > 0 {
-                log!(
-                    "voice: Windows' sound devices changed ({} microphones, {} speakers)",
-                    input.list.len(),
-                    output.list.len()
-                );
+        let changed = {
+            let mut s = crate::sys::lock(&SNAP);
+            if TAKEN.load(Ordering::Relaxed) == 0 || s.input != input || s.output != output {
+                let version = s.version + 1;
+                if TAKEN.load(Ordering::Relaxed) > 0 {
+                    log!(
+                        "voice: Windows' sound devices changed ({} microphones, {} speakers)",
+                        input.list.len(),
+                        output.list.len()
+                    );
+                }
+                *s = Arc::new(Snapshot {
+                    input,
+                    output,
+                    version,
+                });
+                true
+            } else {
+                false
             }
-            *s = Arc::new(Snapshot {
-                input,
-                output,
-                version,
-            });
-        }
+        };
         TAKEN.fetch_add(1, Ordering::Relaxed);
+        if changed {
+            super::devices::wake_devices();
+        }
     }
 }
 
@@ -296,13 +304,21 @@ pub fn snapshot() -> Arc<Snapshot> {
 }
 
 pub fn choose(output: bool, c: Choice) {
-    let mut ch = crate::sys::lock(&CHOICE);
-    if ch[output as usize] != c {
-        log!(
-            "voice: {} set to {c:?}",
-            if output { "speakers" } else { "microphone" }
-        );
-        ch[output as usize] = c;
+    let changed = {
+        let mut ch = crate::sys::lock(&CHOICE);
+        if ch[output as usize] != c {
+            log!(
+                "voice: {} set to {c:?}",
+                if output { "speakers" } else { "microphone" }
+            );
+            ch[output as usize] = c;
+            true
+        } else {
+            false
+        }
+    };
+    if changed {
+        super::devices::wake_devices();
     }
 }
 

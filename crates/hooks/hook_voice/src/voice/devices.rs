@@ -241,6 +241,89 @@ fn format(channels: u16) -> WaveFormatEx {
 
 static WANT_IN: AtomicBool = AtomicBool::new(false);
 static WANT_OUT: AtomicBool = AtomicBool::new(false);
+
+/// Monotonic generation counter paired with a `Condvar` so device loops can wait
+/// with bounded timeouts while waking immediately on state changes with no lost
+/// wakeups.
+struct WakeSignal {
+    gen_lock: Mutex<u64>,
+    cv: peerparty_core::sync::Condvar,
+}
+
+impl WakeSignal {
+    const fn new(name: &'static str) -> Self {
+        Self {
+            gen_lock: Mutex::new(name, 0),
+            cv: peerparty_core::sync::Condvar::new(),
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    fn generation(&self) -> u64 {
+        *self.gen_lock.lock()
+    }
+
+    fn notify(&self) -> u64 {
+        let mut g = self.gen_lock.lock();
+        *g = g.wrapping_add(1);
+        let next = *g;
+        self.cv.notify_all();
+        next
+    }
+
+    /// Waits until the generation differs from `seen` or `timeout` elapses.
+    /// Returns `(current_generation, timed_out)`.
+    #[cfg(any(windows, test))]
+    fn wait_timeout(&self, seen: u64, timeout: Duration) -> (u64, bool) {
+        let guard = self.gen_lock.lock();
+        if *guard != seen {
+            return (*guard, false);
+        }
+        let (guard, res) = guard.wait_timeout_while(&self.cv, timeout, |g| *g == seen);
+        (*guard, res.timed_out())
+    }
+}
+
+static CAPTURE_WAKE: WakeSignal = WakeSignal::new("voice.capture_wake");
+
+/// Wakes device loops after a device selection or endpoint snapshot change.
+pub(super) fn wake_devices() {
+    CAPTURE_WAKE.notify();
+}
+
+/// Waits up to `timeout` for `wake` to advance and satisfy `on_wake()`.
+/// Checks `quick_exit()` before sleeping and runs `on_wake()` only when `wake`
+/// advances, avoiding lock/clone work on normal timeout ticks.
+/// Unrelated notifications resume waiting for the remaining deadline without busy-spinning.
+#[cfg(any(windows, test))]
+fn wait_until_exit(
+    wake: &WakeSignal,
+    timeout: Duration,
+    mut quick_exit: impl FnMut() -> bool,
+    mut on_wake: impl FnMut() -> bool,
+) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let seen = wake.generation();
+        if quick_exit() {
+            return true;
+        }
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            return false;
+        };
+        if remaining.is_zero() {
+            return false;
+        }
+        let (next, timed_out) = wake.wait_timeout(seen, remaining);
+        if next != seen && on_wake() {
+            return true;
+        }
+        if timed_out {
+            return quick_exit();
+        }
+    }
+}
+
 #[cfg(windows)]
 static STARTED: std::sync::Once = std::sync::Once::new();
 type SpeakerQueues = Mutex<HashMap<(String, PeerId), VecDeque<[i16; 2]>>>;
@@ -260,8 +343,11 @@ pub(super) fn update() {
             s.rooms.values().any(|r| r.device_out),
         )
     };
-    WANT_IN.store(want_in, Ordering::Relaxed);
-    WANT_OUT.store(want_out, Ordering::Relaxed);
+    let prev_in = WANT_IN.swap(want_in, Ordering::Relaxed);
+    let prev_out = WANT_OUT.swap(want_out, Ordering::Relaxed);
+    if prev_in != want_in || prev_out != want_out {
+        CAPTURE_WAKE.notify();
+    }
     let active = want_in || want_out;
     endpoints::set_active(active);
     if active {
@@ -413,7 +499,14 @@ fn capture_with_aec(gate: &mut Gate, target: &[Option<Endpoint>; 2]) -> bool {
             at += FRAME;
         }
         pending.drain(..at);
-        std::thread::sleep(Duration::from_millis(10));
+        if wait_until_exit(
+            &CAPTURE_WAKE,
+            Duration::from_millis(10),
+            || !WANT_IN.load(Ordering::Relaxed),
+            || !WANT_IN.load(Ordering::Relaxed) || targets() != *target,
+        ) {
+            break;
+        }
     }
     drop(cap);
     log!("voice: microphone closed");
@@ -424,7 +517,11 @@ fn capture_with_aec(gate: &mut Gate, target: &[Option<Endpoint>; 2]) -> bool {
 #[cfg(windows)]
 fn wait_while_unchanged(want: &AtomicBool, target: &[Option<Endpoint>; 2]) {
     while want.load(Ordering::Relaxed) && targets() == *target {
-        std::thread::sleep(Duration::from_millis(500));
+        let seen = CAPTURE_WAKE.generation();
+        if !want.load(Ordering::Relaxed) || targets() != *target {
+            break;
+        }
+        CAPTURE_WAKE.wait_timeout(seen, Duration::from_millis(500));
     }
 }
 
@@ -447,7 +544,10 @@ fn capture_loop() {
     let mut aec_failed_for: Option<[Option<Endpoint>; 2]> = None;
     loop {
         if !WANT_IN.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(100));
+            let seen = CAPTURE_WAKE.generation();
+            if !WANT_IN.load(Ordering::Relaxed) {
+                CAPTURE_WAKE.wait_timeout(seen, Duration::from_millis(100));
+            }
             continue;
         }
         let target = targets();
@@ -698,5 +798,173 @@ fn playback_loop() {
         if failed {
             std::thread::sleep(Duration::from_secs(1));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn wake_signal_wakes_immediately_before_long_timeout() {
+        let wake = Arc::new(WakeSignal::new("test.wake_immediate"));
+        let seen = wake.generation();
+        let w = Arc::clone(&wake);
+        let notifier = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            w.notify();
+        });
+        let start = Instant::now();
+        let (next, timed_out) = wake.wait_timeout(seen, Duration::from_millis(500));
+        let elapsed = start.elapsed();
+        let _ = notifier.join();
+
+        assert!(!timed_out);
+        assert_ne!(next, seen);
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "expected immediate wakeup, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn wake_signal_prevents_lost_wakeup_when_notified_before_wait() {
+        let wake = WakeSignal::new("test.wake_no_lost");
+        let seen = wake.generation();
+        // Notify fires after reading `seen` but before `wait_timeout` acquires the lock.
+        let notified = wake.notify();
+        let start = Instant::now();
+        let (next, timed_out) = wake.wait_timeout(seen, Duration::from_millis(500));
+        let elapsed = start.elapsed();
+
+        assert!(!timed_out);
+        assert_eq!(next, notified);
+        assert!(
+            elapsed < Duration::from_millis(50),
+            "expected instant return on stale generation, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn wake_signal_times_out_when_no_state_change_occurs() {
+        let wake = WakeSignal::new("test.wake_timeout");
+        let seen = wake.generation();
+        let start = Instant::now();
+        let (next, timed_out) = wake.wait_timeout(seen, Duration::from_millis(30));
+        let elapsed = start.elapsed();
+
+        assert!(timed_out);
+        assert_eq!(next, seen);
+        assert!(
+            elapsed >= Duration::from_millis(20),
+            "expected timeout wait, returned early in {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn wait_until_exit_skips_on_wake_on_timeout_and_ignores_unrelated_notifies() {
+        let wake = Arc::new(WakeSignal::new("test.wait_until_exit"));
+        let exit = Arc::new(AtomicBool::new(false));
+        let wake_checks = AtomicUsize::new(0);
+
+        // Normal timeout with no notification must not call `on_wake`.
+        let exited = wait_until_exit(
+            &wake,
+            Duration::from_millis(20),
+            || exit.load(Ordering::Relaxed),
+            || {
+                wake_checks.fetch_add(1, Ordering::Relaxed);
+                exit.load(Ordering::Relaxed)
+            },
+        );
+        assert!(!exited);
+        assert_eq!(wake_checks.load(Ordering::Relaxed), 0);
+
+        // Unrelated notifications must not cause early exit or busy-spin before deadline.
+        let w = Arc::clone(&wake);
+        let noise = std::thread::spawn(move || {
+            for _ in 0..3 {
+                std::thread::sleep(Duration::from_millis(5));
+                w.notify();
+            }
+        });
+        let start = Instant::now();
+        let exited = wait_until_exit(
+            &wake,
+            Duration::from_millis(40),
+            || exit.load(Ordering::Relaxed),
+            || {
+                wake_checks.fetch_add(1, Ordering::Relaxed);
+                exit.load(Ordering::Relaxed)
+            },
+        );
+        let noise_elapsed = start.elapsed();
+        let _ = noise.join();
+        assert!(!exited);
+        assert!(wake_checks.load(Ordering::Relaxed) >= 1);
+        assert!(
+            noise_elapsed >= Duration::from_millis(30),
+            "unrelated notifies should wait out remaining deadline, took {noise_elapsed:?}"
+        );
+
+        // State change with notify wakes immediately well under timeout.
+        let w = Arc::clone(&wake);
+        let e = Arc::clone(&exit);
+        let trigger = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            e.store(true, Ordering::Relaxed);
+            w.notify();
+        });
+        let start = Instant::now();
+        let exited = wait_until_exit(
+            &wake,
+            Duration::from_millis(500),
+            || exit.load(Ordering::Relaxed),
+            || exit.load(Ordering::Relaxed),
+        );
+        let wake_elapsed = start.elapsed();
+        let _ = trigger.join();
+        assert!(exited);
+        assert!(
+            wake_elapsed < Duration::from_millis(100),
+            "expected immediate exit wakeup, took {wake_elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn wake_signal_rapid_toggling_completes_without_deadlock() {
+        let wake = Arc::new(WakeSignal::new("test.wake_rapid"));
+        let done = Arc::new(AtomicBool::new(false));
+        let ready = Arc::new(std::sync::Barrier::new(2));
+        let w = Arc::clone(&wake);
+        let d = Arc::clone(&done);
+        let r = Arc::clone(&ready);
+        let waiter = std::thread::spawn(move || {
+            let mut seen = w.generation();
+            let mut wakes = 0u32;
+            r.wait();
+            loop {
+                let is_done = d.load(Ordering::Relaxed);
+                let (next, _) = w.wait_timeout(seen, Duration::from_millis(50));
+                if next != seen {
+                    seen = next;
+                    wakes = wakes.saturating_add(1);
+                } else if is_done {
+                    break;
+                }
+            }
+            wakes
+        });
+        ready.wait();
+        for _ in 0..50 {
+            wake.notify();
+            std::thread::yield_now();
+        }
+        done.store(true, Ordering::Relaxed);
+        wake.notify();
+        let wakes = waiter.join().unwrap_or(0);
+        assert!(wakes >= 1);
     }
 }
