@@ -38,6 +38,10 @@ pub struct OverlayRenderer {
     /// What the notifications last drawn showed, and where: drawn again only when it
     /// changes (or they were hidden meanwhile), not every tick.
     toast_key: Option<ToastKey>,
+    /// Cached pixel origin `(x0, y0)` of `toast_canvas` from the last
+    /// `rasterize_toast_for_pane` render so cache hits skip egui/rasterization.
+    #[cfg(any(unix, test))]
+    toast_origin: (i32, i32),
     /// Canonical CPU texture cache for GPU Layer 2 compositing so switching between
     /// Compact Overlay, Full Shell, or monitors always syncs the font atlas cleanly.
     pub(crate) gpu_tex_cache: super::gpu_egui::EguiTextureCache,
@@ -49,6 +53,8 @@ enum ToastTarget {
     InGame,
     #[cfg(windows)]
     Compositor,
+    #[cfg(any(unix, test))]
+    PaneCanvas,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -101,6 +107,8 @@ impl OverlayRenderer {
             dirty: true,
             cursor_icon: egui::CursorIcon::Default,
             toast_key: None,
+            #[cfg(any(unix, test))]
+            toast_origin: (0, 0),
             gpu_tex_cache: super::gpu_egui::EguiTextureCache::default(),
         }
     }
@@ -365,6 +373,8 @@ impl OverlayRenderer {
     /// dedicated `toast_ctx` and `toast_textures`, returning `(x0, y0, &canvas)` when any
     /// toast is visible. Keeping CPU toast rendering on `toast_ctx` avoids consuming
     /// `self.ctx`'s font-atlas `TexturesDelta` before GPU overlay rendering runs.
+    /// Caches the rendered canvas and origin keyed by `ToastKey` so unchanged frames skip
+    /// egui layout, tessellation, and software rasterization.
     #[cfg(any(unix, test))]
     pub(crate) fn rasterize_toast_for_pane(
         &mut self,
@@ -375,26 +385,44 @@ impl OverlayRenderer {
         time: f64,
     ) -> Option<(i32, i32, &raster::Canvas)> {
         if width == 0 || height == 0 {
+            self.toast_key = None;
             return None;
         }
-        self.fonts();
+        let toasts = overlay.toast_list();
+        if toasts.is_empty() {
+            self.toast_key = None;
+            return None;
+        }
         let (w, h) = (width as f32, height as f32);
         let ppp = scale_for(h, overlay_scale);
+        let key = ToastKey {
+            toasts,
+            rect: (0, 0, width as i32, height as i32),
+            size: (width, height),
+            ppp: (ppp * 1000.0) as u32,
+            target: ToastTarget::PaneCanvas,
+        };
+        if self.toast_key.as_ref() == Some(&key) {
+            return Some((self.toast_origin.0, self.toast_origin.1, &self.toast_canvas));
+        }
+        self.fonts();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(w / ppp, h / ppp));
         let input = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(
-                egui::Pos2::ZERO,
-                egui::vec2(w / ppp, h / ppp),
-            )),
+            screen_rect: Some(screen),
             time: Some(time),
             ..Default::default()
         };
         self.toast_ctx.set_pixels_per_point(ppp);
         let mut area = None;
-        let out = self
-            .toast_ctx
-            .run_ui(input, |ui| area = overlay.toasts_frame(ui));
+        let out = self.toast_ctx.run_ui(input, |ui| {
+            let mut pane_ui = ui.new_child(egui::UiBuilder::new().max_rect(screen));
+            area = overlay.toasts_frame(&mut pane_ui);
+        });
         self.toast_textures.apply(out.textures_delta);
-        let area = area?;
+        let Some(area) = area else {
+            self.toast_key = None;
+            return None;
+        };
         let prims = self.toast_ctx.tessellate(out.shapes, out.pixels_per_point);
         let x0 = (area.min.x * ppp).floor().max(0.0);
         let y0 = (area.min.y * ppp).floor().max(0.0);
@@ -408,7 +436,9 @@ impl OverlayRenderer {
             out.pixels_per_point,
             (x0, y0),
         );
-        Some((x0 as i32, y0 as i32, &self.toast_canvas))
+        self.toast_origin = (x0 as i32, y0 as i32);
+        self.toast_key = Some(key);
+        Some((self.toast_origin.0, self.toast_origin.1, &self.toast_canvas))
     }
 
     /// Renders `overlay` directly for GPU Layer 2 compositing (zero CPU rasterization,
@@ -667,5 +697,135 @@ mod tests {
             has_font_atlas,
             "first draw_gpu after CPU toast must still emit the font atlas texture delta"
         );
+    }
+
+    #[test]
+    fn rasterize_toast_caches_steady_state_and_skips_redraw() {
+        let mut r = OverlayRenderer::new();
+        let mut ov = Overlay::new("Sample Game".into());
+        ov.toast("Controller connected", "Assigned to Player 1");
+        let (ox1, oy1, w1, h1) = {
+            let (ox, oy, c) = r
+                .rasterize_toast_for_pane(&mut ov, 1280, 720, 1.0, 1.0)
+                .expect("first render produces toast canvas");
+            (ox, oy, c.w, c.h)
+        };
+        assert!(ox1 >= 0 && oy1 >= 0 && w1 > 0 && h1 > 0);
+        // Mark a sentinel pixel to prove a cache hit returns the existing canvas without
+        // clearing or re-rasterizing.
+        let sentinel = 0xDEADBEEF_u32;
+        r.toast_canvas.px[0] = sentinel;
+        let (ox2, oy2, c2) = r
+            .rasterize_toast_for_pane(&mut ov, 1280, 720, 1.0, 1.5)
+            .expect("cached render returns toast canvas");
+        assert_eq!((ox2, oy2, c2.w, c2.h), (ox1, oy1, w1, h1));
+        assert_eq!(
+            c2.px[0], sentinel,
+            "steady-state cache hit must skip clear/draw"
+        );
+    }
+
+    #[test]
+    fn rasterize_toast_lifecycle_transitions_and_expiry() {
+        let mut r = OverlayRenderer::new();
+        let mut ov = Overlay::new("Sample Game".into());
+        assert!(
+            r.rasterize_toast_for_pane(&mut ov, 1280, 720, 1.0, 1.0)
+                .is_none(),
+            "empty toast list returns None"
+        );
+        assert!(r.toast_key.is_none());
+
+        ov.toast("Controller connected", "Assigned to Player 1");
+        let (ox1, oy1) = {
+            let (ox, oy, c) = r
+                .rasterize_toast_for_pane(&mut ov, 1280, 720, 1.0, 1.0)
+                .expect("added toast rasterizes");
+            assert!(c.w > 0 && c.h > 0);
+            (ox, oy)
+        };
+        assert!(r.toast_key.is_some());
+
+        // Changing toast content must invalidate the cache and overwrite a sentinel pixel.
+        let sentinel = 0xCAFEBABE_u32;
+        r.toast_canvas.px[0] = sentinel;
+        ov.toasts.clear();
+        ov.toast("Controller disconnected", "Player 1 left");
+        let (_, _, c_changed) = r
+            .rasterize_toast_for_pane(&mut ov, 1280, 720, 1.0, 1.2)
+            .expect("changed toast rasterizes");
+        assert_ne!(
+            c_changed.px[0], sentinel,
+            "changed toast content must redraw canvas"
+        );
+
+        // Clearing/expiring all toasts returns None and clears the cache key.
+        ov.toasts.clear();
+        assert!(
+            r.rasterize_toast_for_pane(&mut ov, 1280, 720, 1.0, 1.4)
+                .is_none(),
+            "expired/cleared toasts return None"
+        );
+        assert!(r.toast_key.is_none());
+
+        // Re-adding the original toast text after clearing must redraw properly.
+        r.toast_canvas.px[0] = sentinel;
+        ov.toast("Controller connected", "Assigned to Player 1");
+        let (ox3, oy3, c_readded) = r
+            .rasterize_toast_for_pane(&mut ov, 1280, 720, 1.0, 1.6)
+            .expect("re-added toast redraws after empty");
+        assert_eq!((ox3, oy3), (ox1, oy1));
+        assert_ne!(
+            c_readded.px[0], sentinel,
+            "re-added toast after clear must redraw canvas"
+        );
+    }
+
+    #[test]
+    fn rasterize_toast_invalidates_on_resize_and_scale_change() {
+        let mut r = OverlayRenderer::new();
+        let mut ov = Overlay::new("Sample Game".into());
+        ov.toast("Controller connected", "Assigned to Player 1");
+        let (ox1, oy1, w1, h1) = {
+            let (ox, oy, c) = r
+                .rasterize_toast_for_pane(&mut ov, 1280, 720, 1.0, 1.0)
+                .expect("initial 1280x720 toast renders");
+            (ox, oy, c.w, c.h)
+        };
+
+        // Narrower pane must invalidate cache and update origin x0.
+        let sentinel = 0x12345678_u32;
+        r.toast_canvas.px[0] = sentinel;
+        let (ox2, oy2, w2, h2) = {
+            let (ox, oy, c) = r
+                .rasterize_toast_for_pane(&mut ov, 960, 540, 1.0, 1.1)
+                .expect("resized 960x540 toast renders");
+            assert_ne!(c.px[0], sentinel, "pane resize must invalidate cache");
+            (ox, oy, c.w, c.h)
+        };
+        assert_ne!((ox2, oy2, w2, h2), (ox1, oy1, w1, h1));
+        assert!(ox2 < ox1, "narrower pane shifts toast origin left");
+
+        // Changing overlay_scale (ppp) mid-toast must invalidate cache and scale canvas.
+        r.toast_canvas.px[0] = sentinel;
+        let (w3, h3) = {
+            let (_, _, c) = r
+                .rasterize_toast_for_pane(&mut ov, 960, 540, 1.5, 1.2)
+                .expect("rescaled toast renders");
+            assert_ne!(c.px[0], sentinel, "scale change must invalidate cache");
+            (c.w, c.h)
+        };
+        assert!(
+            w3 > w2 && h3 > h2,
+            "higher overlay_scale enlarges rasterized toast canvas ({w2}x{h2} -> {w3}x{h3})"
+        );
+
+        // Zero-sized pane returns None and clears cached key.
+        assert!(
+            r.rasterize_toast_for_pane(&mut ov, 0, 540, 1.5, 1.3)
+                .is_none(),
+            "zero-width pane returns None"
+        );
+        assert!(r.toast_key.is_none());
     }
 }
