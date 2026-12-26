@@ -280,3 +280,50 @@ fn layout_error_lists_all_supported_layouts() {
         );
     }
 }
+
+#[test]
+fn validates_audio_outputs_count() {
+    let valid_outputs = (1..=SplitScreen::MAX_INSTANCES)
+        .map(|i| format!("sink{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let Command::Launch { launch, .. } =
+        parse(args(&["--audio-outputs", &valid_outputs, "game.exe"])).unwrap()
+    else {
+        panic!("expected Launch");
+    };
+    let outputs = launch.split.unwrap().audio_outputs;
+    assert_eq!(outputs.len(), SplitScreen::MAX_INSTANCES as usize);
+    assert_eq!(outputs.first().map(String::as_str), Some("sink1"));
+    assert_eq!(
+        outputs.last().map(String::as_str),
+        Some(format!("sink{}", SplitScreen::MAX_INSTANCES).as_str())
+    );
+
+    let too_many_outputs = (1..=SplitScreen::MAX_INSTANCES + 1)
+        .map(|i| format!("sink{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let err = match parse(args(&["--audio-outputs", &too_many_outputs, "game.exe"])) {
+        Err(e) => e.to_string(),
+        Ok(_) => panic!("expected error for too many --audio-outputs entries"),
+    };
+    assert!(
+        err.contains("--audio-outputs"),
+        "expected --audio-outputs in error: {err}"
+    );
+}
+
+#[test]
+fn guards_relay_server_optional_bind_arg() {
+    let default_bind = format!("0.0.0.0:{}", peerparty_core::inet::relay::DEFAULT_PORT);
+    assert!(
+        matches!(parse(args(&["--relay-server"])), Ok(Command::RelayServer(ref b)) if b == &default_bind)
+    );
+    assert!(
+        matches!(parse(args(&["--relay-server", "127.0.0.1:3479"])), Ok(Command::RelayServer(ref b)) if b == "127.0.0.1:3479")
+    );
+    assert!(
+        matches!(parse(args(&["--relay-server", "--help"])), Ok(Command::RelayServer(ref b)) if b == &default_bind)
+    );
+}
