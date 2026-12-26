@@ -196,7 +196,8 @@ fn send_close<S: Write>(stream: &mut S, code: Option<u16>) {
 /// Runs an RFC 6455 server frame loop until close, error, or [`FrameAction::Stop`].
 ///
 /// Owns outgoing queue draining via `write_out`, `OP_PING`/`OP_PONG`/`OP_CLOSE` handling,
-/// fragmentation reassembly (closing with `1002` on orphan continuation frames), `1009` close
+/// fragmentation reassembly (closing with `1002` on orphan continuation or interleaved data
+/// frames), `1009` close
 /// with `flush()` on oversize messages or read buffers (`> max_msg_bytes`), and
 /// `WouldBlock`/`TimedOut`/`Interrupted` read retries.
 pub fn serve_frames<S, Out, W, M>(
@@ -237,7 +238,7 @@ pub fn serve_frames<S, Out, W, M>(
                 }
                 OP_PONG => {}
                 0 | OP_TEXT | OP_BINARY => {
-                    if opcode == 0 && frag_op == 0 {
+                    if (opcode == 0 && frag_op == 0) || (opcode != 0 && frag_op != 0) {
                         send_close(stream, Some(1002));
                         return;
                     }
@@ -426,6 +427,30 @@ mod tests {
         serve_frames(
             &mut stream,
             orphan,
+            &rx,
+            1024,
+            |s, text| write_text_frame(s, &text),
+            |_, _, _| FrameAction::Continue,
+        );
+        let (fin, op, payload, _) = parse_frame(&stream.written).unwrap();
+        assert!(fin);
+        assert_eq!(op, OP_CLOSE);
+        assert_eq!(payload, 1002u16.to_be_bytes());
+    }
+
+    #[test]
+    fn serve_frames_rejects_interleaved_data_frame_with_1002() {
+        let (_tx, rx) = std::sync::mpsc::channel::<String>();
+        let mut stream = DuplexMock {
+            read_buf: io::Cursor::new(Vec::new()),
+            written: Vec::new(),
+        };
+        let mut pending = vec![OP_TEXT, 3]; // FIN=0, OP_TEXT
+        pending.extend_from_slice(b"abc");
+        pending.extend_from_slice(&frame(OP_BINARY, b"interleaved"));
+        serve_frames(
+            &mut stream,
+            pending,
             &rx,
             1024,
             |s, text| write_text_frame(s, &text),

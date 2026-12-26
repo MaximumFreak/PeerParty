@@ -185,9 +185,9 @@ pub fn long_poll(me: &str, player: &str, query: &[(String, String)]) -> Reply {
                 break;
             }
         }
-        // Guard in case the queue was evicted when all `MAX_PLAYERS` slots had active waiters.
+        // Guard in case the queue was evicted (or recreated by `push()`) while waiting.
         if let Some(q) = all.get_mut(&key) {
-            q.waiting -= 1;
+            q.waiting = q.waiting.saturating_sub(1);
         }
     }
     // Oldest first, at most a page; ms are unique in a queue, so the rest comes next poll.
@@ -602,5 +602,27 @@ mod tests {
         assert_eq!(all.len(), MAX_PLAYERS);
         assert!(!all.contains_key("p-0"));
         assert!(all.contains_key("new-active-evict"));
+    }
+
+    #[test]
+    fn waking_waiter_after_queue_eviction_and_recreation_does_not_underflow() {
+        let p = player();
+        let since = format!("{}-0", now_ms());
+        let (p2, since2) = (p.clone(), since.clone());
+        let waiter = std::thread::spawn(move || {
+            poll(&p2, &[("exclude_before", &since2), ("deadline", "5")])
+        });
+        while waiting(&p) == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Simulate eviction and recreation by `push()` with `waiting == 0`.
+        {
+            let mut all = crate::sys::lock(&QUEUES.0);
+            all.insert(p.to_ascii_lowercase(), Queue::default());
+        }
+        one(&p, SESSION_UPDATED, "s", "after-evict", None);
+        let j = waiter.join().unwrap();
+        assert_eq!(etags(&j), ["after-evict"]);
+        assert_eq!(waiting(&p), 0);
     }
 }
