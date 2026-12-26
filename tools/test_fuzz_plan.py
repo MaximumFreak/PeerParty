@@ -1,0 +1,101 @@
+"""Unit tests for tools/fuzz_plan.py."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import unittest
+
+_TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+import fuzz_plan as fp
+import workspace_graph as wg
+
+
+class FuzzPlanTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.graph = wg.load_workspace()
+
+    def test_every_fuzz_target_maps_to_workspace_crates(self) -> None:
+        closures = fp.discover_fuzz_target_closures(self.graph)
+        self.assertGreaterEqual(len(closures), 20)
+        for target, members in closures.items():
+            self.assertTrue(members, f"Fuzz target `{target}` resolved no workspace crate dependencies")
+
+    def test_single_hook_crate_pr_scopes_to_one_target_and_one_shard(self) -> None:
+        plan = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["crates/hooks/hook_photon/src/photon/ws.rs"],
+        )
+        self.assertFalse(plan["run_all"])
+        self.assertTrue(plan["run_fuzz"])
+        self.assertEqual(plan["targets"], ["photon_proto"])
+        self.assertEqual(plan["shard_count"], 1)
+        self.assertEqual(plan["shards"], [0])
+
+    def test_app_rt_change_scopes_to_scan_parsers(self) -> None:
+        plan = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["crates/app/rt/src/store/mod.rs"],
+        )
+        self.assertFalse(plan["run_all"])
+        self.assertTrue(plan["run_fuzz"])
+        self.assertEqual(plan["targets"], ["scan_parsers"])
+        self.assertEqual(plan["shards"], [0])
+
+    def test_core_base_change_fans_out_transitively(self) -> None:
+        plan = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["crates/core/base/src/hex.rs"],
+        )
+        self.assertFalse(plan["run_all"])
+        self.assertTrue(plan["run_fuzz"])
+        self.assertIn("core_wire", plan["targets"])
+        self.assertIn("photon_proto", plan["targets"])
+        self.assertEqual(plan["shard_count"], 4)
+        self.assertEqual(plan["shards"], [0, 1, 2, 3])
+
+    def test_direct_fuzz_target_edit_runs_only_that_target(self) -> None:
+        plan = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["fuzz/fuzz_targets/core_wire.rs"],
+        )
+        self.assertFalse(plan["run_all"])
+        self.assertEqual(plan["targets"], ["core_wire"])
+        self.assertEqual(plan["shards"], [0])
+
+    def test_agents_md_inside_crate_skips_fuzzing(self) -> None:
+        plan = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["crates/hooks/hook_photon/AGENTS.md"],
+        )
+        self.assertFalse(plan["run_all"])
+        self.assertFalse(plan["run_fuzz"])
+        self.assertEqual(plan["targets"], [])
+        self.assertEqual(plan["shards"], [])
+
+    def test_root_config_and_push_fail_open_to_all_targets(self) -> None:
+        all_targets = sorted(fp.discover_fuzz_target_closures(self.graph))
+        for event, files in [
+            ("push", None),
+            ("schedule", None),
+            ("pull_request", ["Cargo.lock"]),
+            ("pull_request", [".github/workflows/fuzz.yml"]),
+            ("pull_request", ["fuzz/Cargo.toml"]),
+        ]:
+            plan = fp.compute_fuzz_plan(self.graph, event_name=event, changed_files=files)
+            self.assertTrue(plan["run_all"], f"{event} {files}")
+            self.assertTrue(plan["run_fuzz"])
+            self.assertEqual(plan["targets"], all_targets)
+            self.assertEqual(plan["shards"], [0, 1, 2, 3])
+
+
+if __name__ == "__main__":
+    unittest.main()
