@@ -415,10 +415,21 @@ def check_repo(
                 "Register socket with peerparty_base::own::tcp() / own::udp() and hold guard for its lifetime",
             )
             app_src_dirs = sorted(f"{m}/src" for m in members if m.startswith("crates/app/"))
+            core_extra_src_dirs = [
+                f"{m}/src"
+                for m in (
+                    "crates/core/base",
+                    "crates/core/protocol",
+                    "crates/core/vk_proto",
+                )
+            ]
             record(
                 "ip-redaction",
                 "Unredacted peer address/IP in log!/note()/eprintln!/tracing::* (use redact::*)",
-                check_ip_redaction(root, [f"{core_member}/src", *hook_src_dirs, *app_src_dirs]),
+                check_ip_redaction(
+                    root,
+                    [f"{core_member}/src", *core_extra_src_dirs, *hook_src_dirs, *app_src_dirs],
+                ),
                 "Redact peer address/IP with peerparty_base::redact::* before logging",
             )
             record(

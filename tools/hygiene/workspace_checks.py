@@ -26,6 +26,33 @@ from .common import (  # noqa: E402
 )
 
 
+def _collect_doc_files(
+    root: pathlib.Path, members: list[str] | None = None
+) -> list[pathlib.Path]:
+    """Return all repo Markdown docs scanned by `check_doc_paths` and `check_doc_links`."""
+    doc_files: list[pathlib.Path] = []
+    for name in ROOT_DOC_FILES:
+        p = root / name
+        if p.is_file():
+            doc_files.append(p)
+    if members is not None:
+        for member in sorted(members):
+            p = root / member / "AGENTS.md"
+            if p.is_file():
+                doc_files.append(p)
+    else:
+        doc_files.extend(
+            sorted(p for p in root.glob("crates/*/*/AGENTS.md") if p.is_file())
+        )
+    docs_dir = root / "docs"
+    if docs_dir.is_dir():
+        doc_files.extend(sorted(p for p in docs_dir.rglob("*.md") if p.is_file()))
+    github_dir = root / ".github"
+    if github_dir.is_dir():
+        doc_files.extend(sorted(p for p in github_dir.rglob("*.md") if p.is_file()))
+    return doc_files
+
+
 def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
     """Verify repo-relative and shorthand crate paths in Markdown docs exist."""
     leaf_to_member: dict[str, str] = {}
@@ -51,21 +78,7 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
                 return True
         return False
 
-    doc_files: list[pathlib.Path] = []
-    for name in ROOT_DOC_FILES:
-        p = root / name
-        if p.is_file():
-            doc_files.append(p)
-    for member in sorted(members):
-        p = root / member / "AGENTS.md"
-        if p.is_file():
-            doc_files.append(p)
-    docs_dir = root / "docs"
-    if docs_dir.is_dir():
-        doc_files.extend(sorted(docs_dir.rglob("*.md")))
-    github_dir = root / ".github"
-    if github_dir.is_dir():
-        doc_files.extend(sorted(p for p in github_dir.rglob("*.md") if p.is_file()))
+    doc_files = _collect_doc_files(root, members)
 
     def _scan_lines(rel_doc: str, lines: list[tuple[int, str]], errors: list[str]) -> None:
         for ln, line in lines:
@@ -131,7 +144,7 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
 _MD_FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 _MD_INLINE_CODE_RE = re.compile(r"`+[^`]*`+")
 _MD_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
-_MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
+_MD_LINK_RE = re.compile(r"\[[^\]]*\]\((<[^>]+>|[^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
 _EXTERNAL_URL_RE = re.compile(r"^(?:https?|mailto|ftp|data|tel):", re.IGNORECASE)
 _GITHUB_TAB_REL_RE = re.compile(
     r"^(?:\.\./){2,}(?:issues|releases|pulls|actions|discussions|wiki)(?:[/?#].*)?$"
@@ -178,16 +191,11 @@ def _extract_heading_slugs(md_path: pathlib.Path) -> set[str]:
     return slugs
 
 
-def check_doc_links(root: pathlib.Path) -> list[str]:
-    """Verify relative Markdown links and `#heading` anchors in root and `docs/` Markdown files."""
-    doc_files: list[pathlib.Path] = []
-    for name in ("README.md", "AGENTS.md", "CONTRIBUTING.md"):
-        p = root / name
-        if p.is_file():
-            doc_files.append(p)
-    docs_dir = root / "docs"
-    if docs_dir.is_dir():
-        doc_files.extend(sorted(p for p in docs_dir.rglob("*.md") if p.is_file()))
+def check_doc_links(
+    root: pathlib.Path, members: list[str] | None = None
+) -> list[str]:
+    """Verify relative Markdown links and `#heading` anchors across repo docs."""
+    doc_files = _collect_doc_files(root, members)
 
     slug_cache: dict[pathlib.Path, set[str]] = {}
     errors: list[str] = []
@@ -211,10 +219,10 @@ def check_doc_links(root: pathlib.Path) -> list[str]:
             scrubbed = _MD_INLINE_CODE_RE.sub("", line)
             for lm in _MD_LINK_RE.finditer(scrubbed):
                 raw_target = lm.group(1).strip()
-                if not raw_target or _EXTERNAL_URL_RE.match(raw_target):
-                    continue
                 if raw_target.startswith("<") and raw_target.endswith(">"):
                     raw_target = raw_target[1:-1].strip()
+                if not raw_target or _EXTERNAL_URL_RE.match(raw_target):
+                    continue
                 # Skip fork-safe GitHub repo-tab links (e.g. `../../issues` from README.md).
                 if _GITHUB_TAB_REL_RE.match(raw_target):
                     continue

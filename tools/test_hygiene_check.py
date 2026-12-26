@@ -1860,6 +1860,7 @@ class HygieneCheckTests(unittest.TestCase):
                 '    eprint!("b {remote_addr}");\n'
                 '    write!(buf, "c {peer_addr}");\n'
                 '    info!(peer_addr = %redact::addr(peer_addr), "ok");\n'
+                '    tracing::info!(peer_addr = redact::addr(peer_addr), "{peer_addr}");\n'
                 '    tracing::info!(port = peer_addr.port(), "ok");\n'
                 '    write!(buf, "ok {}", redact::addr(peer_addr));\n'
                 "}\n",
@@ -1871,7 +1872,7 @@ class HygieneCheckTests(unittest.TestCase):
                     any(f"tracing_cases.rs:{ln}" in e for e in errs),
                     (ln, errs),
                 )
-            for ln in range(8, 11):
+            for ln in range(8, 12):
                 self.assertFalse(
                     any(f"tracing_cases.rs:{ln}" in e for e in errs),
                     (ln, errs),
@@ -1913,6 +1914,39 @@ class HygieneCheckTests(unittest.TestCase):
                     "README.md:6: broken link `docs/missing.md`",
                     "README.md:7: broken anchor `docs/guide.md#not-a-heading`",
                     "README.md:8: broken anchor `#does-not-exist`",
+                ],
+            )
+
+    def test_check_doc_links_scans_all_doc_sets_and_angle_bracket_spaces(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs").mkdir()
+            (root / "docs" / "my file.md").write_text("# My File\n", encoding="utf-8")
+            (root / "SECURITY.md").write_text(
+                "Valid [space](<docs/my file.md#my-file>).\n"
+                "Broken [sec](docs/no_sec.md).\n",
+                encoding="utf-8",
+            )
+            crate_dir = root / "crates" / "core" / "demo"
+            crate_dir.mkdir(parents=True)
+            (crate_dir / "AGENTS.md").write_text(
+                "Valid [space](<../../../docs/my file.md>).\n"
+                "Broken [missing](<../../../docs/no file.md>).\n",
+                encoding="utf-8",
+            )
+            gh_dir = root / ".github"
+            gh_dir.mkdir()
+            (gh_dir / "PULL_REQUEST_TEMPLATE.md").write_text(
+                "Broken [gh](../docs/no_gh.md).\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_links(root)
+            self.assertEqual(
+                errs,
+                [
+                    "SECURITY.md:2: broken link `docs/no_sec.md`",
+                    "crates/core/demo/AGENTS.md:2: broken link `../../../docs/no file.md`",
+                    ".github/PULL_REQUEST_TEMPLATE.md:1: broken link `../docs/no_gh.md`",
                 ],
             )
 
