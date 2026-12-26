@@ -680,6 +680,8 @@ fn on_present(swap: usize, lower: bool) {
         let removed =
             lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states").remove(swap);
         if let Some(removed) = removed {
+            let generations = collect_generations(std::slice::from_ref(&removed));
+            capture::clear_surface_for(&generations);
             drop(removed);
             log!(
                 "video: this swap chain's frames go through Vulkan underneath (a translation layer): drawn into and copied there; this side's drawing and copying let go"

@@ -495,30 +495,86 @@ crate::sys::ffi::ffi_fn! {
 /// the real driver's `vkDestroySwapchainKHR`).
 pub(in crate::video::vulkan) fn forget_swapchain(dev: usize, swap: u64) -> bool {
     forget_window(&[swap]);
-    let mut w = crate::sys::lock(&STATE.world);
-    let world = &mut *w;
-    let vsc = world.virtual_swaps.remove(&swap);
-    let was_virtual = vsc.is_some();
-    if was_virtual {
-        virtual_swapchain::sync_has_virtual_swapchain(world);
+    let (was_virtual, vsc, s, wait_fences_fn, cap_fences, cap_busy, pool_fences) = {
+        let mut w = crate::sys::lock(&STATE.world);
+        let world = &mut *w;
+        let vsc = world.virtual_swaps.remove(&swap);
+        let was_virtual = vsc.is_some();
+        if was_virtual {
+            virtual_swapchain::sync_has_virtual_swapchain(world);
+        }
+        let s = world.swaps.remove(&swap);
+        let (wait_fences_fn, cap_fences, cap_busy, pool_fences) =
+            if let Some(d) = world.devices.get(&dev) {
+                let (cap_fences, cap_busy) = d
+                    .capture
+                    .as_ref()
+                    .map(vkcapture::VkCapture::pending_for_idle)
+                    .unwrap_or_default();
+                let pool_fences: Vec<u64> = d
+                    .pools
+                    .values()
+                    .flat_map(|p| p.1.iter().map(|r| r.1))
+                    .collect();
+                (
+                    d.funcs.as_ref().map(|fx| fx.wait_fences),
+                    cap_fences,
+                    cap_busy,
+                    pool_fences,
+                )
+            } else {
+                (None, Vec::new(), Vec::new(), Vec::new())
+            };
+        (
+            was_virtual,
+            vsc,
+            s,
+            wait_fences_fn,
+            cap_fences,
+            cap_busy,
+            pool_fences,
+        )
+    };
+    let mut done_cap_fences = Vec::new();
+    let start = std::time::Instant::now();
+    if let Some(wait_fences) = wait_fences_fn {
+        for fence in cap_fences {
+            let rem_ns = 1_000_000_000u64.saturating_sub(start.elapsed().as_nanos() as u64);
+            // SAFETY: `wait_fences` and `fence` were snapshotted from live `dev` before releasing `STATE.world`.
+            let r = unsafe { wait_fences(dev, 1, &fence, 1, rem_ns) };
+            if r <= 0 {
+                done_cap_fences.push(fence);
+            } else {
+                break;
+            }
+        }
+        if !pool_fences.is_empty() {
+            // SAFETY: `wait_fences` is valid for `dev` and `pool_fences` is a valid slice.
+            unsafe {
+                wait_fences(
+                    dev,
+                    pool_fences.len() as u32,
+                    pool_fences.as_ptr(),
+                    1,
+                    1_000_000_000,
+                )
+            };
+        }
     }
-    let s = world.swaps.remove(&swap);
-    if let Some(d) = world.devices.get_mut(&dev) {
-        if let Some(c) = d.capture.as_mut() {
-            c.idle(d.funcs.as_ref(), dev);
+    while cap_busy.iter().any(|b| b.load(Ordering::Acquire)) {
+        if start.elapsed().as_millis() >= 1000 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let mut w = crate::sys::lock(&STATE.world);
+    if let Some(d) = w.devices.get_mut(&dev) {
+        if let Some(c) = d.capture.as_mut()
+            && !done_cap_fences.is_empty()
+        {
+            c.mark_idle_completed(&done_cap_fences);
         }
         if let Some(fx) = d.funcs.as_ref() {
-            let fences: Vec<u64> = d
-                .pools
-                .values()
-                .flat_map(|p| p.1.iter().map(|r| r.1))
-                .collect();
-            if !fences.is_empty() {
-                // SAFETY: `fx.wait_fences` is valid for `dev` and `fences` is a valid slice.
-                unsafe {
-                    (fx.wait_fences)(dev, fences.len() as u32, fences.as_ptr(), 1, 1_000_000_000)
-                };
-            }
             if let Some(s) = s {
                 destroy_targets(fx, dev, s.targets);
             }

@@ -23,13 +23,24 @@ pub(in crate::video::vulkan) fn ensure_images(
     }
 }
 
-/// Draws the overlay over the image `present` is about to show. Returns the semaphore
-/// the present must wait on instead of the game's, or None to present untouched.
-pub(in crate::video::vulkan) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
-    let f = frame()?;
-    if info.swap_count == 0 || info.swaps.is_null() || info.indices.is_null() {
-        return None;
-    }
+struct DrawWait {
+    dev: usize,
+    family: u32,
+    swap_id: u64,
+    index: usize,
+    at: usize,
+    cmd: usize,
+    fence: u64,
+    sem: u64,
+    wait_fences_fn: unsafe extern "system" fn(usize, u32, *const u64, u32, u64) -> i32,
+    all_fences: Vec<u64>,
+}
+
+fn prepare_draw_wait(
+    queue: usize,
+    info: &PresentInfo,
+    f: &crate::video::Frame,
+) -> Option<DrawWait> {
     let mut w = crate::sys::lock(&STATE.world);
     let (dev, family) = *w.queues.get(&queue)?;
     // SAFETY: `info.swap_count > 0` and `info.swaps` / `info.indices` are checked non-null.
@@ -57,33 +68,74 @@ pub(in crate::video::vulkan) fn draw(queue: usize, info: &PresentInfo) -> Option
     }
     let fx = d.funcs.as_ref()?;
     ensure_images(fx, dev, swap_id, swap);
-    let image = *swap.images.get(index)?;
-    let (sw, sh) = (swap.width, swap.height);
+    let _image = *swap.images.get(index)?;
     // Command pool and ring for this queue family.
     if let std::collections::hash_map::Entry::Vacant(e) = d.pools.entry(family) {
         let ring = command_ring(fx, dev, family, RING, true)?;
         e.insert(ring);
     }
-    // Wait on the next ring slot's own fence up front so its staging buffer can be
-    // written without draining unrelated in-flight frames on other slots.
     let (at, cmd, fence, sem) = {
         let (_, ring, next) = d.pools.get(&family)?;
         let at = *next;
         let (cmd, fence, sem) = ring[at];
         (at, cmd, fence, sem)
     };
-    // SAFETY: `fence` is a valid `VkFence` belonging to `dev`.
-    unsafe { (fx.wait_fences)(dev, 1, &fence, 1, 1_000_000_000) };
-    // Listed only when a full drain is needed (resize or texture recreation), not every frame.
-    let wait = || {
-        let all_fences: Vec<u64> = d
-            .pools
+    let enc = encoding(swap.format, swap.color_space);
+    let want_srgb = enc == Encoding::Plain && srgb(swap.format);
+    let need_drain = d
+        .gfx
+        .as_ref()
+        .is_some_and(|g| g.needs_full_drain(f, at, want_srgb));
+    let all_fences = if need_drain {
+        d.pools
             .values()
             .flat_map(|p| p.1.iter().map(|r| r.1))
-            .collect();
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Some(DrawWait {
+        dev,
+        family,
+        swap_id,
+        index,
+        at,
+        cmd,
+        fence,
+        sem,
+        wait_fences_fn: fx.wait_fences,
+        all_fences,
+    })
+}
+
+/// Draws the overlay over the image `present` is about to show. Returns the semaphore
+/// the present must wait on instead of the game's, or None to present untouched.
+pub(in crate::video::vulkan) fn draw(queue: usize, info: &PresentInfo) -> Option<u64> {
+    let f = frame()?;
+    if info.swap_count == 0 || info.swaps.is_null() || info.indices.is_null() {
+        return None;
+    }
+    // Wait on the next ring slot's fence (and all fences when a full drain is needed)
+    // outside `STATE.world` so other threads are never blocked for up to 1s.
+    let DrawWait {
+        dev,
+        family,
+        swap_id,
+        index,
+        at,
+        cmd,
+        fence,
+        sem,
+        wait_fences_fn,
+        all_fences,
+    } = prepare_draw_wait(queue, info, &f)?;
+    let drained = !all_fences.is_empty();
+    // SAFETY: `fence` is a valid `VkFence` belonging to `dev`.
+    unsafe { (wait_fences_fn)(dev, 1, &fence, 1, 1_000_000_000) };
+    if drained {
         // SAFETY: All collected handles are live `VkFence`s belonging to `dev`.
         unsafe {
-            (fx.wait_fences)(
+            (wait_fences_fn)(
                 dev,
                 all_fences.len() as u32,
                 all_fences.as_ptr(),
@@ -91,16 +143,46 @@ pub(in crate::video::vulkan) fn draw(queue: usize, info: &PresentInfo) -> Option
                 1_000_000_000,
             );
         }
-    };
+    }
+    let mut w = crate::sys::lock(&STATE.world);
+    let (recheck_dev, recheck_family) = *w.queues.get(&queue)?;
+    if recheck_dev != dev || recheck_family != family {
+        return None;
+    }
+    let world = &mut *w;
+    let swap = world.swaps.get_mut(&swap_id)?;
+    if !swap.drawable {
+        return None;
+    }
+    let image = *swap.images.get(index)?;
+    let (sw, sh) = (swap.width, swap.height);
+    let d = world.devices.get_mut(&dev)?;
+    {
+        let (_, ring, next) = d.pools.get(&family)?;
+        if *next != at || ring.get(at).copied() != Some((cmd, fence, sem)) {
+            return None;
+        }
+    }
+    let fx = d.funcs.as_ref()?;
+    let enc = encoding(swap.format, swap.color_space);
+    let want_srgb = enc == Encoding::Plain && srgb(swap.format);
+    if !drained
+        && d.gfx
+            .as_ref()
+            .is_some_and(|g| g.needs_full_drain(&f, at, want_srgb))
+    {
+        // Format/size changed while unlocked; skip this frame and drain outside the lock next frame.
+        return None;
+    }
     if d.gfx.is_none() {
         d.gfx = Gfx::new(fx, dev, d.phys);
     }
     let g = d.gfx.as_mut()?;
+    let wait = || {};
     if !g.stage(fx, dev, &f, at, &wait) || !g.ensure_frame_objects(fx, dev, f.w, f.h, &wait) {
         return None;
     }
-    let enc = encoding(swap.format, swap.color_space);
-    g.bind_view(fx, dev, enc == Encoding::Plain && srgb(swap.format), &wait);
+    g.bind_view(fx, dev, want_srgb, &wait);
     let pass = g.pass(fx, dev, swap.format, PRESENT_SRC, enc)?;
     // A view and framebuffer per swap chain image, made the first time it's drawn into.
     let target = swap.targets.get_mut(index)?;

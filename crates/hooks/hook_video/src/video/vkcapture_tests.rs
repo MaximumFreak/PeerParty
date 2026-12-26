@@ -471,3 +471,52 @@ fn capture_ignores_null_swapchain_or_index_pointers() {
     assert_eq!(capture(0xdead_0004, &null_indices, None), None);
     assert_eq!(capture(0xdead_0004, &null_swaps, None), None);
 }
+
+#[test]
+fn drop_joins_worker_thread_before_returning() {
+    let mut cap = VkCapture::new(None, true, true);
+    let exited = Arc::new(AtomicBool::new(false));
+    let exited_worker = Arc::clone(&exited);
+    let stop = Arc::clone(&cap.stop);
+    cap.thread = Some(std::thread::spawn(move || {
+        while !stop.load(Ordering::Acquire) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        exited_worker.store(true, Ordering::Release);
+    }));
+    drop(cap);
+    assert!(
+        exited.load(Ordering::Acquire),
+        "VkCapture::drop must join its worker thread before returning"
+    );
+}
+
+#[test]
+fn pending_for_idle_and_mark_completed_track_gpu_entries() {
+    let mut cap = VkCapture::new(None, true, true);
+    let busy = Arc::new(AtomicBool::new(true));
+    let idle = Arc::new(AtomicBool::new(false));
+    cap.entries.push(Entry {
+        cmd: 1,
+        fence: 101,
+        sem: 201,
+        busy: Arc::clone(&busy),
+        gpu_pending: true,
+    });
+    cap.entries.push(Entry {
+        cmd: 2,
+        fence: 102,
+        sem: 202,
+        busy: Arc::clone(&idle),
+        gpu_pending: false,
+    });
+    let (fences, busy_flags) = cap.pending_for_idle();
+    assert_eq!(fences, vec![101]);
+    assert_eq!(busy_flags.len(), 1);
+    assert!(busy_flags[0].load(Ordering::Acquire));
+
+    cap.mark_idle_completed(&[101]);
+    let (fences_after, _) = cap.pending_for_idle();
+    assert!(fences_after.is_empty());
+}

@@ -638,6 +638,26 @@ impl Blitter {
         }
     }
 
+    /// Waits for every in-flight submission; if a fence times out, falls back to
+    /// `vkDeviceWaitIdle` so callers can tell whether GPU handles are safe to destroy.
+    pub fn wait_all_idle(&mut self) -> bool {
+        self.wait();
+        if self.in_flight.iter().any(|&f| f) {
+            // SAFETY: `self.dev` is a valid Vulkan device handle.
+            if unsafe { (self.fx.device_idle)(self.dev) } == 0 {
+                for s in 0..FRAMES {
+                    if self.in_flight[s] {
+                        self.in_flight[s] = false;
+                        #[cfg(unix)]
+                        self.finish_slot_dmabuf(s);
+                        self.finish_slot_egui(s);
+                    }
+                }
+            }
+        }
+        !self.in_flight.iter().any(|&f| f)
+    }
+
     /// Pane `i`'s images go (its copy left, or it's shown another way).
     pub fn forget(&mut self, i: usize) {
         let has_px = self.panes.get(i).is_some_and(Option::is_some);
@@ -646,12 +666,16 @@ impl Blitter {
         #[cfg(not(unix))]
         let has_dma = false;
         if has_px || has_dma {
-            self.wait();
-            if let Some(p) = self.panes.get_mut(i).and_then(Option::take) {
+            let idle = self.wait_all_idle();
+            if let Some(p) = self.panes.get_mut(i).and_then(Option::take)
+                && idle
+            {
                 self.drop_pane(p);
             }
             #[cfg(unix)]
-            if let Some(dp) = self.dmabuf_panes.get_mut(i).and_then(Option::take) {
+            if let Some(dp) = self.dmabuf_panes.get_mut(i).and_then(Option::take)
+                && idle
+            {
                 self.drop_dmabuf_pane(dp);
             }
         }
@@ -666,9 +690,12 @@ impl Blitter {
     }
 
     /// Copies `image` (BGRA, `w x h`, in TRANSFER_SRC) into `buffer` (integration/unit tests).
+    /// Returns `false` if waiting on the current slot or final drain times out.
     #[doc(hidden)]
-    pub fn read_back(&mut self, image: u64, w: u32, h: u32, buffer: u64) {
-        self.wait_slot();
+    pub fn read_back(&mut self, image: u64, w: u32, h: u32, buffer: u64) -> bool {
+        if !self.wait_slot() {
+            return false;
+        }
         let cmd = self.cmds[self.slot];
         // SAFETY: `cmd` belongs to the waited slot; `image` and `buffer` are caller-provided valid handles.
         unsafe {
@@ -679,6 +706,7 @@ impl Blitter {
         }
         self.submit(0, 0);
         self.wait();
+        !self.in_flight.iter().any(|&f| f)
     }
 
     /// Destroys a test-allocated `VkImage` and its backing `VkDeviceMemory` (integration tests).

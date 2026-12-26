@@ -620,6 +620,31 @@ impl Gfx {
         Some((pass, pipeline))
     }
 
+    /// Whether staging `f` into `slot`, ensuring frame objects, or binding `srgb` will
+    /// replace a GPU-referenced resource and therefore requires a full fence drain first.
+    pub(super) fn needs_full_drain(
+        &self,
+        f: &super::super::Frame,
+        slot: usize,
+        srgb: bool,
+    ) -> bool {
+        let Some(row) = (f.w as usize).checked_mul(4) else {
+            return false;
+        };
+        let Some(need) = row.checked_mul(f.h as usize).filter(|&n| n > 0) else {
+            return false;
+        };
+        let stage_replace = self.staged.is_none_or(|(seq, _)| seq != f.seq)
+            && self.staging[slot].is_some_and(|s| s.3 < need);
+        let tex_replace = self.tex.is_none_or(|t| (t.2, t.3) != (f.w, f.h));
+        let quad_replace = self.quad.is_none_or(|q| q.3 != (f.w, f.h));
+        let view_replace = self
+            .tex
+            .as_ref()
+            .is_some_and(|t| t.6 != Some(usize::from(srgb)));
+        stage_replace || tex_replace || quad_replace || view_replace
+    }
+
     /// The texture (frame-sized, BGRA, viewable as UNORM or sRGB) and the quad's vertices.
     /// `wait` is called before anything the GPU may still be reading is replaced.
     pub(super) fn ensure_frame_objects(
