@@ -142,20 +142,57 @@ fn kscreen_doctor_args_and_handoff_predicates() {
     assert!(!needs_gamescope_handoff(true, true, 2, false, 2));
     assert!(!needs_gamescope_handoff(true, true, 2, true, 1));
 
-    // Companion Screen stays inside Gaming Mode (no Plasma handoff) even on a docked
-    // Steam Deck unless the user explicitly anchors to physical monitor 2+ or uses a
-    // 3-display custom layout targeting monitor index >= 2.
-    assert!(!companion_suppresses_handoff(false, "monitors", "", 0, 2));
-    assert!(companion_suppresses_handoff(true, "monitors", "", 0, 2));
-    assert!(companion_suppresses_handoff(true, "horizontal", "", 0, 2));
+    // Companion Screen stays inside Gaming Mode (no Plasma handoff) on a docked Steam Deck
+    // (`drm_n = 2`: Deck=0, TV=1, Companion=2) for 2-player "monitors" or custom layouts
+    // that only target Deck (0) and Companion (2), while still handing off to Plasma for:
+    // - 3-4 player "monitors" (needs Deck + TV + Companion)
+    // - explicit physical anchor `split_monitor >= 2`
+    // - custom layouts targeting any secondary physical display (`1..drm_n`).
+    assert!(!companion_suppresses_handoff(
+        false, "monitors", "", 0, 2, 2
+    ));
+    assert!(companion_suppresses_handoff(true, "monitors", "", 0, 2, 2));
+    assert!(!companion_suppresses_handoff(true, "monitors", "", 0, 3, 2));
+    assert!(!companion_suppresses_handoff(true, "monitors", "", 0, 4, 2));
     assert!(companion_suppresses_handoff(
+        true,
+        "horizontal",
+        "",
+        0,
+        2,
+        2
+    ));
+    assert!(!companion_suppresses_handoff(true, "monitors", "", 2, 2, 2));
+
+    // Docked (`drm_n = 2`): custom P1=Deck(0), P2=TV(1) -> targets secondary physical TV -> handoff!
+    assert!(!companion_suppresses_handoff(
         true,
         "custom",
         &custom_multi,
         0,
+        2,
         2
     ));
-    assert!(!companion_suppresses_handoff(true, "monitors", "", 2, 2));
+    // Docked (`drm_n = 2`): custom P1=Deck(0), P2=Companion(2) -> no secondary physical display -> stay in Gaming Mode!
+    let slot_on = |monitor: u8| peerparty_protocol::session::PaneSlot {
+        monitor,
+        ..peerparty_protocol::session::PaneSlot::new(peerparty_protocol::session::NormRect::FULL)
+    };
+    let custom_deck_and_companion =
+        peerparty_protocol::session::LayoutPreset::format_slots(&[slot_on(0), slot_on(2)]);
+    assert!(
+        peerparty_protocol::session::LayoutPreset::parse_slots(&custom_deck_and_companion)
+            .is_some()
+    );
+    assert!(companion_suppresses_handoff(
+        true,
+        "custom",
+        &custom_deck_and_companion,
+        0,
+        2,
+        2
+    ));
+    // Docked (`drm_n = 2`): custom 3-display P1=Deck(0), P2=TV(1), P3=Companion(2) -> handoff!
     let custom_three_mon = peerparty_protocol::session::LayoutPreset::format_slots(
         &peerparty_rt::launch_types::SplitScreen::layout_named("monitors")
             .unwrap()
@@ -166,6 +203,27 @@ fn kscreen_doctor_args_and_handoff_predicates() {
         "custom",
         &custom_three_mon,
         0,
+        3,
+        2
+    ));
+    // 3 physical displays (`drm_n = 3`, Companion=3): P1=Deck(0), P2=Companion(3) stays in Gaming Mode,
+    // while P1=Deck(0), P2=physical M3(2) hands off to Plasma.
+    let custom_deck_and_mon3 =
+        peerparty_protocol::session::LayoutPreset::format_slots(&[slot_on(0), slot_on(3)]);
+    assert!(companion_suppresses_handoff(
+        true,
+        "custom",
+        &custom_deck_and_mon3,
+        0,
+        2,
+        3
+    ));
+    assert!(!companion_suppresses_handoff(
+        true,
+        "custom",
+        &custom_deck_and_companion,
+        0,
+        2,
         3
     ));
 
