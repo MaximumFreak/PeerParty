@@ -506,20 +506,37 @@ pub(crate) fn apply_shell_action(host: &mut crate::SessionHost, act: crate::shel
                     }
                 }
             } else {
+                let was_on_companion = host
+                    .compositor
+                    .as_ref()
+                    .is_some_and(|c| c.is_companion_monitor(host.shell.ui.studio.active_monitor));
                 host.companion.stop(host.compositor.as_mut());
                 host.input.hub.set_remote_overlay(None);
                 host.lifecycle.panes_stale = true;
                 host.shell.bump_external_view();
-                if let Some(c) = host.compositor.as_ref() {
+                if let Some(c) = host.compositor.as_mut() {
                     let mon_count = c.monitors().len();
                     host.shell.ui.studio.set_slots(c.slots().to_vec());
-                    host.shell.ui.studio.active_monitor = host
+                    let host_mon = host
                         .shell
-                        .ui
-                        .studio
-                        .active_monitor
+                        .monitor
+                        .unwrap_or(0)
                         .min(mon_count.saturating_sub(1));
+                    let next_mon =
+                        if was_on_companion || host.shell.ui.studio.active_monitor >= mon_count {
+                            host_mon
+                        } else {
+                            host.shell.ui.studio.active_monitor
+                        };
+                    host.shell.ui.studio.active_monitor = next_mon;
                     host.shell.ui.studio.sync_selected_to_monitor(mon_count);
+                    if host.shell.ui.is_visible() {
+                        c.set_stage_monitor_on(
+                            host_mon,
+                            (next_mon != host_mon).then_some(next_mon),
+                            &host.instances,
+                        );
+                    }
                 }
                 host.shell.ui.show_toast(
                     peerparty_rt::t!("companion.toast_stopped"),

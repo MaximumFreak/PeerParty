@@ -896,3 +896,47 @@ fn companion_monitor_redirects_shell_and_compact_overlay_to_monitor_0() {
             .conflicting_pane_overlays(1, host.compositor.as_ref().unwrap(), None, None);
     assert!(to_hide.contains(&1));
 }
+
+/// Stopping Companion Screen via `ShellAction::ToggleCompanion(false)` while `ShellUi` on
+/// Monitor 0 is previewing the Companion Screen (`cm = 2`) on a 2-physical-monitor setup
+/// must reset `studio.active_monitor` back to the host monitor (`0`) rather than clamping
+/// to Monitor `1` while `stage_monitor` reverted to `None`.
+#[test]
+fn toggle_companion_off_resets_active_monitor_to_shell_host_on_multi_monitor() {
+    let mut host = multi_monitor_session();
+    host.shell.monitor = Some(0);
+    let init_slots = host.compositor.as_ref().unwrap().slots().to_vec();
+    host.shell.ui.open(
+        shell_ui::ShellTab::Layout,
+        init_slots,
+        StudioSync::Full,
+        false,
+        (1920, 1080),
+        1.0,
+        1.0,
+        None,
+        0,
+        true,
+    );
+
+    session_companion::apply_shell_action(&mut host, shell_ui::ShellAction::ToggleCompanion(true));
+    let cm = host
+        .compositor
+        .as_ref()
+        .unwrap()
+        .companion_monitor()
+        .expect("companion monitor attached");
+    assert_eq!(cm, 2);
+
+    // Preview the virtual Companion monitor (`cm = 2`) on Monitor 0.
+    let mon_count = host.compositor.as_ref().unwrap().monitors().len();
+    host.shell
+        .retarget_layout_monitor(cm, mon_count, host.compositor.as_mut(), &host.instances);
+    assert_eq!(host.shell.ui.studio.active_monitor, cm);
+
+    // Stopping Companion must return `active_monitor` to Monitor 0 (matching cleared stage preview),
+    // NOT clamp `2 -> 1` (which would overlay M2's slots onto M1's live stage).
+    session_companion::apply_shell_action(&mut host, shell_ui::ShellAction::ToggleCompanion(false));
+    assert_eq!(host.compositor.as_ref().unwrap().companion_monitor(), None);
+    assert_eq!(host.shell.ui.studio.active_monitor, 0);
+}

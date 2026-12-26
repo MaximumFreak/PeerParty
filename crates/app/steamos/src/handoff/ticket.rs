@@ -253,26 +253,37 @@ pub fn needs_gamescope_handoff(
     in_gamescope && can_handoff && split_players >= 2 && uses_multi_monitor && connected_drm >= 2
 }
 
-/// Returns true when Companion Screen satisfies the requested 2-display layout inside
-/// SteamOS Gaming Mode (Gamescope + virtual Companion display) so PeerParty should stay
-/// in Gaming Mode instead of triggering a Plasma Desktop Mode handoff.
+/// Returns true when Companion Screen satisfies the requested layout inside SteamOS
+/// Gaming Mode (Gamescope + virtual Companion display) without needing a second physical
+/// display, so PeerParty should stay in Gaming Mode instead of handing off to Plasma.
+///
+/// In the launcher's multi-monitor preview (`players.rs`), connected physical displays
+/// occupy indices `0..connected_drm` and the virtual Companion Screen is appended at
+/// index `connected_drm`. Any secondary physical display therefore sits at
+/// `1..connected_drm`.
 pub fn companion_suppresses_handoff(
     split_companion: bool,
     layout: &str,
     custom_layout: &str,
     split_monitor: u8,
     players: u8,
+    connected_drm: usize,
 ) -> bool {
     if !split_companion || split_monitor >= 2 {
         return false;
     }
+    if layout.eq_ignore_ascii_case("monitors") {
+        // Gamescope (1 physical display) + Companion (1 virtual display) covers 2 players;
+        // 3-4 players on "monitors" with 2+ physical displays still need Plasma.
+        return players <= 2;
+    }
     if layout.eq_ignore_ascii_case("custom")
         && let Some(slots) = peerparty_protocol::session::LayoutPreset::parse_slots(custom_layout)
     {
-        return !slots
-            .iter()
-            .take(usize::from(players.max(2)))
-            .any(|s| s.monitor >= 2);
+        return !slots.iter().take(usize::from(players.max(2))).any(|s| {
+            let m = usize::from(s.monitor);
+            m >= 1 && m < connected_drm
+        });
     }
     true
 }
