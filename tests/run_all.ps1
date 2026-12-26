@@ -554,14 +554,45 @@ try {
     # The room code is stamped on after --new-room. LAN discovery stays off.
     $inet = @('PEERPARTY_INTERNET=1', 'PEERPARTY_LAN_DISCOVERY=0', 'PEERPARTY_INET_DHT=0', 'PEERPARTY_INET_STUN=0', 'PEERPARTY_INET_PORTMAP=0', 'PEERPARTY_IPV6=0')
     $pairs = @(
+        # Schedule the slowest SDK-free headless probes first (Longest Processing Time first)
+        # so multi-worker CI runs don't leave a 30s probe trailing at the tail of the pool.
+        # One peerparty, two copies, a starter in each that hands over to the game, then
+        # Close all. The test starts peerparty itself; the session window stays hidden.
+        # No SDK DLL.
+        @{ Name = 'split_screen'; Py = 'split_screen_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
+        # Headless WARP D3D12/DXGI GPU capture probe (virtual DXGI swapchain + D3d12Capture
+        # copy-capture, resize handling, shared-ring delivery, and clean teardown).
+        @{ Name = 'warp_d3d12_capture'; Py = 'warp_d3d12_capture_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
+        # Headless WARP D3D11/DXGI GPU capture probe (virtual DXGI swapchain + copy-capture,
+        # resize handling, shared-ring delivery, and clean teardown). No hardware GPU or SDK DLL.
+        @{ Name = 'warp_capture'; Py = 'warp_capture_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
+        @{ Name = 'party_chat'; Py = 'party_chat_test.py'; Var = 'PPTEST_PARTY_DLL'; Files = @('PartyWin.dll'); File = $true; OptionalDll = $true; Env = @('PEERPARTY_VOICE=0') },
+        @{ Name = 'ugs'; Py = 'ugs_test.py'; Var = $null; Files = @(); File = $false; Env = @('PEERPARTY_UGS=1') },
+        @{ Name = 'pf_rest'; Py = 'pf_rest_test.py'; Var = $null; Files = @(); File = $false; Env = @('PEERPARTY_PLAYFAB=1') },
+        # A starter that starts the game, with a room code set: the game, not the starter,
+        # is this PC's first player. Only loads the DLL: no Steam client needed. Each with
+        # a room of its own (the two run side by side).
+        @{ Name = 'starter'; Dlls = 'steam_own_id'; Py = 'starter_test.py'; Var = 'PPTEST_STARTER_DLL'; Files = @('steam_api64.dll'); File = $true; OptionalDll = $true; Env = @("PEERPARTY_ROOM=starter-$RunId-1", 'PEERPARTY_INET_DHT=0', 'PEERPARTY_INET_STUN=0', 'PEERPARTY_INET_PORTMAP=0'); Roles = @('A') },
+        # Headless hook_saves isolation probe (concurrent APPDATA/LOCALAPPDATA writes,
+        # GetFileAttributesW/FindFirstFileW/MoveFileExW/DeleteFileW/INI isolation, on-disk
+        # per-slot persistence, and clean teardown). No hardware GPU or SDK DLL.
+        @{ Name = 'saves_isolation'; Py = 'saves_isolation_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
+        # Headless Win32 window/input runtime probe (focus/foreground spoofing, WM_CAPTURECHANGED
+        # suppression, WH_KEYBOARD_LL/WH_MOUSE_LL interception, and ClipCursor containment).
+        @{ Name = 'window_input_probe'; Py = 'window_input_probe_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
+        # The same with a menu first (5 s): the starter starts its LAN, then gives it up.
+        @{ Name = 'starter_menu'; Dlls = 'steam_own_id'; Py = 'starter_test.py'; Var = 'PPTEST_STARTER_DLL'; Files = @('steam_api64.dll'); File = $true; OptionalDll = $true; Env = @("PEERPARTY_ROOM=starter-$RunId-2", 'PEERPARTY_INET_DHT=0', 'PEERPARTY_INET_STUN=0', 'PEERPARTY_INET_PORTMAP=0', 'PPTEST_STARTER_MENU=5'); Roles = @('A') },
+        # Headless software GDI OpenGL capture probe (opengl32.dll SwapBuffers hook, readback
+        # into the shared-memory frame ring, resize handling, and clean teardown).
+        @{ Name = 'opengl_capture'; Py = 'opengl_capture_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
+        # ipfwd tests typed-IP internet stand-in (198.18/15) forwarding between two copies
+        # simulating separate PCs, so skip same-PC virtual LAN (10.240/12).
+        @{ Name = 'ipfwd'; Py = 'ipfwd_test.py'; Var = $null; Files = @(); File = $false; Env = @($inet + 'PEERPARTY_SKIP=vlan' + "PPTEST_IPFWD_PORT=$($p1 + 2)"); NeedsRoom = $true; RoleEnv = @("A:PEERPARTY_INET_PORT=$p1", "B:PEERPARTY_INET_PORT=$($p1 + 1)", "B:PEERPARTY_INET_PEERS=127.0.0.1:$p1") },
         @{ Name = 'eos_rtc'; Py = 'eos_rtc_test.py'; Var = 'PPTEST_EOS_DLL'; Files = @($eos); File = $true; Env = @('PEERPARTY_VOICE=0'); Probe = $true; ProbeOf = 'eos' },
         @{ Name = 'eos_rtc_lobby'; Py = 'eos_rtc_lobby_test.py'; Var = 'PPTEST_EOS_DLL'; Files = @($eos); File = $true; Env = @('PEERPARTY_VOICE=0'); Probe = $true; ProbeOf = 'eos' },
         @{ Name = 'eos_custominvites'; Py = 'eos_custominvites_test.py'; Var = 'PPTEST_EOS_DLL'; Files = @($eos); File = $true; Env = @('PEERPARTY_INVITES=auto'); Probe = $true; ProbeOf = 'eos' },
-        @{ Name = 'party_chat'; Py = 'party_chat_test.py'; Var = 'PPTEST_PARTY_DLL'; Files = @('PartyWin.dll'); File = $true; OptionalDll = $true; Env = @('PEERPARTY_VOICE=0') },
         @{ Name = 'pf_core'; Py = 'pf_core_test.py'; Var = 'PPTEST_PFCORE_DIR'; Files = @('libHttpClient.Win32.dll', 'PlayFabCore.Win32.dll'); File = $false; Env = @(); Roles = @('A') },
-        @{ Name = 'ugs'; Py = 'ugs_test.py'; Var = $null; Files = @(); File = $false; Env = @('PEERPARTY_UGS=1') },
         @{ Name = 'vivox'; Py = 'vivox_test.py'; Var = 'PPTEST_VIVOX_DIR'; Files = @('VivoxNative.dll', 'vivoxsdk.dll'); File = $false; Env = @('PEERPARTY_VIVOX=1', 'PEERPARTY_VOICE=0') },
-        @{ Name = 'pf_rest'; Py = 'pf_rest_test.py'; Var = $null; Files = @(); File = $false; Env = @('PEERPARTY_PLAYFAB=1') },
         @{ Name = 'galaxy'; Py = 'galaxy_test.py'; Var = 'PPTEST_GALAXY_DLL'; Files = @('Galaxy64.dll'); File = $true; Env = @() },
         # Needs the Steam client running and PPTEST_STEAM_APPID = a game the account owns.
         # Its own probe key: a different DLL and script from steam_own_id. Runs after the pool.
@@ -574,36 +605,7 @@ try {
         # steam_api64.dll from an older SDK (with any files it reads kept beside it). Its
         # lobby's LobbyCreated_t must reach the game. No Steam client needed when the DLL
         # doesn't ask for one.
-        @{ Name = 'steam_legacy'; Py = 'steam_legacy_test.py'; Var = 'PPTEST_STEAM_LEGACY_DLL'; Files = @('steam_api64.dll'); File = $true; Env = @('SteamAppId=480'); Roles = @('A') },
-        # A starter that starts the game, with a room code set: the game, not the starter,
-        # is this PC's first player. Only loads the DLL: no Steam client needed. Each with
-        # a room of its own (the two run side by side).
-        @{ Name = 'starter'; Dlls = 'steam_own_id'; Py = 'starter_test.py'; Var = 'PPTEST_STARTER_DLL'; Files = @('steam_api64.dll'); File = $true; OptionalDll = $true; Env = @("PEERPARTY_ROOM=starter-$RunId-1", 'PEERPARTY_INET_DHT=0', 'PEERPARTY_INET_STUN=0', 'PEERPARTY_INET_PORTMAP=0'); Roles = @('A') },
-        # The same with a menu first (5 s): the starter starts its LAN, then gives it up.
-        @{ Name = 'starter_menu'; Dlls = 'steam_own_id'; Py = 'starter_test.py'; Var = 'PPTEST_STARTER_DLL'; Files = @('steam_api64.dll'); File = $true; OptionalDll = $true; Env = @("PEERPARTY_ROOM=starter-$RunId-2", 'PEERPARTY_INET_DHT=0', 'PEERPARTY_INET_STUN=0', 'PEERPARTY_INET_PORTMAP=0', 'PPTEST_STARTER_MENU=5'); Roles = @('A') },
-        # One peerparty, two copies, a starter in each that hands over to the game, then
-        # Close all. The test starts peerparty itself; the session window stays hidden.
-        # No SDK DLL.
-        @{ Name = 'split_screen'; Py = 'split_screen_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
-        # Headless WARP D3D11/DXGI GPU capture probe (virtual DXGI swapchain + copy-capture,
-        # resize handling, shared-ring delivery, and clean teardown). No hardware GPU or SDK DLL.
-        @{ Name = 'warp_capture'; Py = 'warp_capture_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
-        # Headless WARP D3D12/DXGI GPU capture probe (virtual DXGI swapchain + D3d12Capture
-        # copy-capture, resize handling, shared-ring delivery, and clean teardown).
-        @{ Name = 'warp_d3d12_capture'; Py = 'warp_d3d12_capture_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
-        # Headless Win32 window/input runtime probe (focus/foreground spoofing, WM_CAPTURECHANGED
-        # suppression, WH_KEYBOARD_LL/WH_MOUSE_LL interception, and ClipCursor containment).
-        @{ Name = 'window_input_probe'; Py = 'window_input_probe_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
-        # Headless software GDI OpenGL capture probe (opengl32.dll SwapBuffers hook, readback
-        # into the shared-memory frame ring, resize handling, and clean teardown).
-        @{ Name = 'opengl_capture'; Py = 'opengl_capture_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
-        # Headless hook_saves isolation probe (concurrent APPDATA/LOCALAPPDATA writes,
-        # GetFileAttributesW/FindFirstFileW/MoveFileExW/DeleteFileW/INI isolation, on-disk
-        # per-slot persistence, and clean teardown). No hardware GPU or SDK DLL.
-        @{ Name = 'saves_isolation'; Py = 'saves_isolation_test.py'; Var = $null; Files = @(); File = $false; Env = @(); Roles = @('A'); Direct = $true },
-        # ipfwd tests typed-IP internet stand-in (198.18/15) forwarding between two copies
-        # simulating separate PCs, so skip same-PC virtual LAN (10.240/12).
-        @{ Name = 'ipfwd'; Py = 'ipfwd_test.py'; Var = $null; Files = @(); File = $false; Env = @($inet + 'PEERPARTY_SKIP=vlan' + "PPTEST_IPFWD_PORT=$($p1 + 2)"); NeedsRoom = $true; RoleEnv = @("A:PEERPARTY_INET_PORT=$p1", "B:PEERPARTY_INET_PORT=$($p1 + 1)", "B:PEERPARTY_INET_PEERS=127.0.0.1:$p1") }
+        @{ Name = 'steam_legacy'; Py = 'steam_legacy_test.py'; Var = 'PPTEST_STEAM_LEGACY_DLL'; Files = @('steam_api64.dll'); File = $true; Env = @('SteamAppId=480'); Roles = @('A') }
     )
     foreach ($p in $pairs) {
         if (-not (Want $p.Name)) { continue }
