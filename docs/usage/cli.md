@@ -3,14 +3,23 @@
 Back to [Using PeerParty](../usage.md).
 
 ```
-peerparty [--room CODE] [--log-dir DIR] [--multi-instance] [--copy-saves] [--player N] [--set key=value]... <game.exe> [args...]
-peerparty --new-room
-peerparty --net-test
+peerparty [--room CODE] [--public] [--relay HOST:PORT] [--set key=value]... [--log-dir DIR] [--multi-instance] [--copy-saves] [--player N] [--why] [--hosted] [--split-screen [--instances N] [--layout horizontal|vertical|top2|bottom2|grid|monitors|slots:...] [--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|1/2|1/3|15..240] [--render-scale auto|33..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--audio-per-display] [--audio-outputs AUTO|SINK,...] [--companion] [--names A,B,...] [--monitor N]] <game.exe> [args...]
 peerparty --saves <game.exe>
 peerparty --copy-save FROM TO <game.exe>
 peerparty --swap-saves A B <game.exe>
 peerparty --reset-save N <game.exe>
 peerparty --restore-save N BACKUP <game.exe>
+peerparty --invite
+peerparty --new-room
+peerparty --net-test
+peerparty --relay-server [BIND_ADDR]
+peerparty --upload-logs
+peerparty --pads
+peerparty --firewall <game.exe>
+peerparty --fix-firewall <game.exe> [--public]
+peerparty --remove-firewall
+peerparty --blocked | --block FINGERPRINT | --unblock FINGERPRINT|all
+peerparty --friends | --friend FINGERPRINT | --unfriend FINGERPRINT|all
 ```
 
 The PeerParty window's settings (`%LOCALAPPDATA%\peerparty\ui.json`: global ones and
@@ -31,6 +40,25 @@ both.
   It says so, or fails (exit code 1) when no game took it. The window's "Invite local
   players" asks the game that was last in front.
   Bind it to a hotkey for games without an invite button.
+- `--room CODE`, `--public`, `--relay HOST:PORT`: play over the internet with a room
+  code, as a public session, or via a specific zero-knowledge UDP relay server.
+- `--why`: print structured exit reason lines to `stderr` when the game exits or fails
+  to start.
+- `--hosted`: mark a split-screen launch as hosted inside the unified shell.
+- `peerparty --new-room`: generate a room code for internet play.
+- `peerparty --net-test`: check this PC's internet path (STUN, NAT type, and the DHT).
+- `peerparty --relay-server [BIND_ADDR]`: run a zero-knowledge UDP relay for symmetric
+  NAT / CGNAT peers (default `0.0.0.0:3479`).
+- `peerparty --upload-logs`: upload recent redacted logs as a secret GitHub Gist via
+  Device Flow.
+- `peerparty --pads`: list the controllers the overlay reads and their buttons.
+- `peerparty --firewall <game.exe>`, `peerparty --fix-firewall <game.exe> [--public]`,
+  `peerparty --remove-firewall`: check, allow (private/domain, or public too with
+  `--public`, as administrator), or remove Windows Firewall rules added by PeerParty.
+- `peerparty --blocked | --block FINGERPRINT | --unblock FINGERPRINT|all`: manage
+  public players you have blocked.
+- `peerparty --friends | --friend FINGERPRINT | --unfriend FINGERPRINT|all`: manage
+  friends allowed when `PEERPARTY_PUBLIC_FRIENDS_ONLY=1`.
 - `PEERPARTY_INVITES=auto`: invites from other players are accepted at once. The
   default is `ask`: the game hears an invite arrived (where its SDK has
   that event), a notification appears, and the player accepts or declines in the

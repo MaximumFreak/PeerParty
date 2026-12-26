@@ -38,7 +38,6 @@ from .cli import main
 from .graph import (
     APP_MEMBERS,
     DOCTEST_EXCLUDE,
-    DOC_CRATES_LINUX,
     HOOK_ROOT_FILES,
     LINUX_HOOK_TEST_MEMBERS,
     LINUX_ONLY_MEMBERS,
@@ -51,6 +50,14 @@ from .graph import (
     member_name,
 )
 from .toml_fallback import load_toml
+
+
+def __getattr__(name: str) -> object:
+    if name == "DOC_CRATES_LINUX":
+        from . import graph as _graph
+
+        return _graph.DOC_CRATES_LINUX
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
     "APP_MEMBERS",

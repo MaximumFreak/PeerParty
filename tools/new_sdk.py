@@ -19,7 +19,11 @@ import pathlib
 import re
 import sys
 
-ROOT_DEFAULT = pathlib.Path(__file__).resolve().parent.parent
+_TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+from workspace_graph import ROOT_DEFAULT  # noqa: E402
 SLUG_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 
 

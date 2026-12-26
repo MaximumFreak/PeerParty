@@ -15,7 +15,12 @@ ROOT_DEFAULT = wg.ROOT_DEFAULT
 
 DOCTEST_EXCLUDE = wg.DOCTEST_EXCLUDE
 linux_doc_crates = wg.linux_doc_crates
-DOC_CRATES_LINUX: frozenset[str] = wg.DOC_CRATES_LINUX
+
+
+def __getattr__(name: str) -> object:
+    if name == "DOC_CRATES_LINUX":
+        return wg.DOC_CRATES_LINUX
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 @dataclasses.dataclass(frozen=True)

@@ -98,6 +98,8 @@ def build_plan(
     run_rustfmt = True if not gate_steps else _needs_rustfmt_workspace(norm_changed)
     run_rustfmt_fuzz = True if not gate_steps else _needs_rustfmt_fuzz(norm_changed)
     run_supply_chain = True if not gate_steps else _needs_supply_chain(norm_changed)
+    has_rs = True if not gate_steps else any(p.endswith(".rs") for p in norm_changed)
+    run_machete = True if not gate_steps else (run_supply_chain or has_rs)
 
     cargo_env = _cargo_env()
     hygiene_cmd = (
@@ -145,6 +147,23 @@ def build_plan(
                     ),
                 )
             )
+            steps.append(
+                Step(
+                    "cargo-deny-fuzz",
+                    (
+                        "cargo",
+                        "deny",
+                        "check",
+                        "advisories",
+                        "sources",
+                        "--config",
+                        "deny.toml",
+                        "--locked",
+                        "--manifest-path",
+                        "fuzz/Cargo.toml",
+                    ),
+                )
+            )
         else:
             msg = (
                 "Missing required optional tool `cargo-deny` (--strict)."
@@ -152,8 +171,9 @@ def build_plan(
                 else "Skipping cargo-deny: `cargo-deny` is not installed on PATH."
             )
             warnings.append(msg)
+        steps.append(Step("check-notices", (python_exe, "tools/check_notices.py")))
 
-    if run_supply_chain and not skip_machete:
+    if run_machete and not skip_machete:
         if has_cargo_machete:
             steps.append(Step("cargo-machete", ("cargo", "machete")))
         else:
@@ -291,27 +311,28 @@ def build_plan(
                         {**cargo_env, "RUSTDOCFLAGS": "-D warnings"},
                     )
                 )
-            steps.append(
-                Step(
-                    "bin-check",
-                    (
-                        "cargo",
-                        "rustc",
-                        "--locked",
-                        "-p",
-                        "peerparty",
-                        "--bin",
-                        "peerparty",
-                        *msg_fmt,
-                        "--",
-                        "-D",
-                        "dead_code",
-                        "-D",
-                        "unused_imports",
-                    ),
-                    cargo_env,
+            if "peerparty" in app_pkgs:
+                steps.append(
+                    Step(
+                        "bin-check",
+                        (
+                            "cargo",
+                            "rustc",
+                            "--locked",
+                            "-p",
+                            "peerparty",
+                            "--bin",
+                            "peerparty",
+                            *msg_fmt,
+                            "--",
+                            "-D",
+                            "dead_code",
+                            "-D",
+                            "unused_imports",
+                        ),
+                        cargo_env,
+                    )
                 )
-            )
         if not skip_tests:
             test_pkgs = [*core_pkgs, *hook_pkgs, *app_pkgs]
             if test_pkgs:
@@ -403,6 +424,22 @@ def build_plan(
                     cargo_env,
                 )
             )
+        for crate in ("peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"):
+            if crate in core_pkgs:
+                steps.append(
+                    Step(
+                        f"feature-check-no-default-{crate}",
+                        ("cargo", "check", "--locked", "-p", crate, "--no-default-features", *msg_fmt),
+                        cargo_env,
+                    )
+                )
+                steps.append(
+                    Step(
+                        f"feature-check-all-{crate}",
+                        ("cargo", "check", "--locked", "-p", crate, "--all-features", *msg_fmt),
+                        cargo_env,
+                    )
+                )
         if not skip_tests and pkgs:
             steps.append(
                 Step(

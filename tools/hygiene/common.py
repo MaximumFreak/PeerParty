@@ -41,6 +41,7 @@ REQUIRED_FILES = (
     "LEGAL.md",
     "README.md",
     "SECURITY.md",
+    "CONTRIBUTING.md",
     "AGENTS.md",
     "THIRD-PARTY-NOTICES.md",
     "crates/hooks/hook_photon/src/photon/LICENSE-Luxon",

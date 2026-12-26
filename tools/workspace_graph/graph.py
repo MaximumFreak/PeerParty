@@ -326,4 +326,13 @@ def linux_doc_crates(graph: WorkspaceGraph) -> frozenset[str]:
     return frozenset(p for p in graph.pkgs_for(members) if p not in DOCTEST_EXCLUDE)
 
 
-DOC_CRATES_LINUX: frozenset[str] = linux_doc_crates(load_workspace(ROOT_DEFAULT))
+_DOC_CRATES_LINUX_CACHE: frozenset[str] | None = None
+
+
+def __getattr__(name: str) -> object:
+    global _DOC_CRATES_LINUX_CACHE
+    if name == "DOC_CRATES_LINUX":
+        if _DOC_CRATES_LINUX_CACHE is None:
+            _DOC_CRATES_LINUX_CACHE = linux_doc_crates(load_workspace(ROOT_DEFAULT))
+        return _DOC_CRATES_LINUX_CACHE
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

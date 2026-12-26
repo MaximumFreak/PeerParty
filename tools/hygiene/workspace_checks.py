@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pathlib
 import re
-import sys
 import tomllib
+
+import workspace_graph as wg
 
 from .common import (
     CI_IMAGE_TAG_RE,
@@ -455,11 +456,6 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
 
 def check_architecture_map(root: pathlib.Path) -> list[str]:
     """Verify docs/architecture-map.md matches workspace_graph.render_architecture_map()."""
-    tools_dir = str(pathlib.Path(__file__).resolve().parent.parent)
-    if tools_dir not in sys.path:
-        sys.path.insert(0, tools_dir)
-    import workspace_graph as wg
-
     map_path = root / wg.ARCHITECTURE_MAP_REL
     if not map_path.is_file():
         return [
@@ -498,11 +494,6 @@ def check_agents_guide_sync(root: pathlib.Path) -> list[str]:
 
 def check_workspace_parity(root: pathlib.Path, members: list[str]) -> list[str]:
     """Verify workspace_graph classification sets and build_support/workspace.rs stay in sync."""
-    tools_dir = str(pathlib.Path(__file__).resolve().parent.parent)
-    if tools_dir not in sys.path:
-        sys.path.insert(0, tools_dir)
-    import workspace_graph as wg
-
     errors: list[str] = []
     member_names = {m.rsplit("/", 1)[-1] for m in members}
     stale_app = sorted(wg.APP_MEMBERS - member_names)
