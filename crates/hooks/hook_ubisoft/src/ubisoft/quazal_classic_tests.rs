@@ -298,7 +298,11 @@ fn what_was_published_is_an_empty_list() {
 /// A number of a game's own is refused, never answered as what another game calls so: here a
 /// ladder's 0x6B, the common handlers' data store.
 #[test]
+<<<<<<< HEAD
+fn a_games_own_protocol_is_not_taken_for_a_common_one() {
+=======
 fn a_games_own_protocol_is_not_taken_for_another() {
+>>>>>>> origin/main
     let mut secure = Game::new(false);
     secure.connect(PLAYER, [1; 4], Vec::new());
     let conn = secure.classic.conns.values_mut().next().expect("signed in");
@@ -322,4 +326,38 @@ fn the_ladders_time_is_given() {
     let said = secure.ask(PLAYER, 2, &request, [1; 4]);
     let time = u32::from_le_bytes(said.try_into().expect("four bytes"));
     assert!(time > 1_700_000_000, "{time}");
+}
+
+/// An invite reaches the game as a request on the player's connection, once the player has made
+/// one of its own.
+#[test]
+fn an_invite_is_handed_to_the_signed_in_player() {
+    use super::super::super::invites;
+    let mut secure = Game::new(false);
+    secure.connect(PLAYER, [1; 4], Vec::new());
+    invites::tests::leave(1234);
+    assert!(secure.classic.message().is_none(), "not signed in yet");
+    let request = rmc::encode_rmc_request(0x24, 1, 4, &[]);
+    secure.ask(PLAYER, 2, &request, [1; 4]);
+    let (_, packets) = secure.classic.message().expect("the message");
+    let packet = PrudpPacket::parse(&packets[0]).expect("a packet");
+    assert_eq!((packet.pkt_type, packet.signature), (TYPE_DATA, vec![1; 4]));
+    let said = rmc::parse_rmc_request(&unwrap(&packet.payload).unwrap()).expect("a request");
+    assert_eq!(
+        (said.protocol_id, said.method_id),
+        (invites::PROTO_MESSAGE_DELIVERY, invites::DELIVER_MESSAGE)
+    );
+    assert!(secure.classic.message().is_none(), "once");
+}
+
+/// A number that went through a float, as a game's menus send a friend's back.
+#[test]
+fn a_players_number_survives_a_float() {
+    for first in [[0x0c, 0x39, 0x8a, 0xa9], [0xff; 4], [0; 4]] {
+        let mut id = [7; 16];
+        id[..4].copy_from_slice(&first);
+        let pid = pid_from_peer(PeerId(id));
+        assert_eq!(pid as f32 as u32, pid);
+        assert!(pid >= 1000, "not one of the servers' own");
+    }
 }

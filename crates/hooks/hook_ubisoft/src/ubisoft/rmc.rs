@@ -293,7 +293,6 @@ impl<'a> DdlReader<'a> {
     }
 
     /// Reads a little-endian `u64`.
-    #[cfg(test)]
     pub fn read_u64(&mut self) -> Option<u64> {
         let slice = self.buf.get(self.pos..self.pos + 8)?;
         self.pos += 8;
@@ -366,7 +365,6 @@ impl DdlWriter {
     }
 
     /// Appends a little-endian `u64`.
-    #[cfg(test)]
     pub fn write_u64(&mut self, v: u64) {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }

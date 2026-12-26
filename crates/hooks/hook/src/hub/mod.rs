@@ -87,6 +87,7 @@ pub static INVITES: &[&InviteCarrier] = &[
     &crate::playfab::mp::INVITES,
     &crate::galaxy::INVITES,
     &crate::discord::INVITES,
+    &crate::ubisoft::INVITES,
 ];
 
 pub(crate) static OTHER_LOBBIES: &[&str] = &[

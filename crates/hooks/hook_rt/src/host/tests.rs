@@ -376,6 +376,7 @@ fn front_catalog_metadata_matches_protocol() {
             net::Front::Steam,
             net::Front::PfLobby,
             net::Front::Galaxy,
+            net::Front::Ubisoft,
             net::Front::Discord,
         ]
     );
