@@ -319,3 +319,52 @@ fn exact_publisher_list_skips_ignored_files_and_user_list_skips_temps() {
         _ => panic!("expected filtered user file list"),
     }
 }
+
+#[test]
+fn publisher_list_sorts_case_insensitively_with_priority_tie_break() {
+    let env = TempEnv::new("sort-cached");
+    let lpc = env.dir.join("game").join("LPC");
+    let Some(game) = local_store::game_name() else {
+        panic!("expected game name");
+    };
+    let vault = env.dir.join("dw").join("publisher").join(&game);
+    assert!(fs::create_dir_all(&lpc).is_ok());
+    assert!(fs::create_dir_all(&vault).is_ok());
+
+    assert!(fs::write(lpc.join("Zeta.bin"), b"lpc-z").is_ok());
+    assert!(fs::write(lpc.join("alpha.bin"), b"lpc-a").is_ok());
+    assert!(fs::write(lpc.join("Beta.bin"), b"lpc-beta-old").is_ok());
+    assert!(fs::write(lpc.join("GAMMA.bin"), b"lpc-g").is_ok());
+    // Higher-priority vault entry with different casing wins on case-insensitive tie.
+    assert!(fs::write(vault.join("beta.bin"), b"vault-b").is_ok());
+
+    let listed = list_publisher_files_in(&env.storage, "*", 10, 0);
+    let parsed: Vec<(u32, String)> = listed
+        .iter()
+        .map(|res| {
+            let mut r = Reader::new(res);
+            let Some(sz) = r.u32() else {
+                panic!("expected size");
+            };
+            assert!(r.u64().is_some());
+            assert!(r.u32().is_some());
+            assert!(r.u32().is_some());
+            assert!(r.bool().is_some());
+            assert!(r.u64().is_some());
+            let Some(name_bytes) = r.string() else {
+                panic!("expected filename");
+            };
+            (sz, String::from_utf8_lossy(name_bytes).into_owned())
+        })
+        .collect();
+
+    assert_eq!(
+        parsed,
+        vec![
+            (5, "alpha.bin".to_string()),
+            (7, "beta.bin".to_string()),
+            (5, "GAMMA.bin".to_string()),
+            (5, "Zeta.bin".to_string()),
+        ]
+    );
+}

@@ -397,7 +397,7 @@ fn list_publisher_files_in(
             entries.push((name, meta.len() as u32, ts));
         }
     }
-    entries.sort_by_key(|a| a.0.to_ascii_lowercase());
+    entries.sort_by_cached_key(|a| a.0.to_ascii_lowercase());
     entries
         .into_iter()
         .skip(offset)
