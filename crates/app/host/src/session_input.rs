@@ -245,17 +245,17 @@ impl InputRoutingState {
         let game_hide = active
             && (multi_mouse || (!*self.kbm_off && (hidden_show || hidden_shape || recentering)));
         let idle_hide = active && (*self.kbm_off || focused_has_pad);
-        let pointer_changed = c.update_pointer(
-            f,
-            lock.then_some(f),
+        let pointer_changed = c.update_pointer(crate::compositor::PointerUpdate {
+            focus: f,
+            confine: lock.then_some(f),
             clip_norm,
             overlay_owns_mask,
             game_hide,
             idle_hide,
-            shape.unwrap_or(0),
+            shape: shape.unwrap_or(0),
             shape_gen,
             cursor_bmp,
-        );
+        });
         c.set_shell_cursor_on(
             shell_mon,
             (hw_shell_cursor && shell_ptr_visible).then(|| shell.ui.cursor_icon()),

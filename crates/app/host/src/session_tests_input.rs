@@ -316,15 +316,17 @@ fn open_layout_studio_retargets_cross_monitor_and_toggles_same_monitor() {
     let slots = host.compositor.as_ref().unwrap().slots().to_vec();
     host.shell.ui.open(
         shell_ui::ShellTab::Players,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        None,
-        0,
-        true,
+        shell_ui::ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     host.shell.monitor = Some(0);
     host.shell.ui.studio.active_monitor = 0;

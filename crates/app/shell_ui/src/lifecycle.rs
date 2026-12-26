@@ -23,35 +23,35 @@ pub(super) struct EscDismissFlags {
     pub(super) push_release: bool,
 }
 
+/// Parameters for [`ShellUi::open`] and [`ShellUi::open_launching`].
+pub struct ShellOpenArgs {
+    /// Initial layout pane slots.
+    pub slots: Vec<PaneSlot>,
+    /// Initial Layout Studio synchronization mode.
+    pub sync: StudioSync,
+    /// Whether zoom/glide animations are enabled.
+    pub animations: bool,
+    /// Host monitor client size in physical pixels.
+    pub screen_px: (u32, u32),
+    /// Host monitor DPI scaling factor.
+    pub dpi_scale: f32,
+    /// User overlay scaling multiplier.
+    pub overlay_scale: f32,
+    /// Cursor position relative to the host monitor in physical pixels.
+    pub cursor_rel_px: Option<(i32, i32)>,
+    /// Initially held controller buttons bitmask.
+    pub initial_pad: u32,
+    /// Whether to show the pointer cursor on open.
+    pub show_pointer: bool,
+}
+
 impl ShellUi {
     /// Opens the unified shell immediately in framed `Players` launch mode (`stage_t = 1.0`,
     /// zero jump from the desktop launching bridge) and arms automatic zoom-in once the
     /// live game panes start rendering.
-    #[expect(clippy::too_many_arguments, reason = "shell launch opener entry point")]
-    pub fn open_launching(
-        &mut self,
-        slots: Vec<PaneSlot>,
-        sync: StudioSync,
-        animations: bool,
-        screen_px: (u32, u32),
-        dpi_scale: f32,
-        overlay_scale: f32,
-        cursor_rel_px: Option<(i32, i32)>,
-        initial_pad: u32,
-        show_pointer: bool,
-    ) {
-        self.open(
-            ShellTab::Players,
-            slots,
-            sync,
-            animations,
-            screen_px,
-            dpi_scale,
-            overlay_scale,
-            cursor_rel_px,
-            initial_pad,
-            show_pointer,
-        );
+    pub fn open_launching(&mut self, args: ShellOpenArgs) {
+        let screen_px = args.screen_px;
+        self.open(ShellTab::Players, args);
         self.stage_t = 1.0;
         let w = screen_px.0.max(1);
         let h = screen_px.1.max(1);
@@ -75,20 +75,18 @@ impl ShellUi {
     }
 
     /// Opens the unified shell on `tab` and starts the zoom-out animation.
-    #[expect(clippy::too_many_arguments, reason = "shell opener entry point")]
-    pub fn open(
-        &mut self,
-        tab: ShellTab,
-        slots: Vec<PaneSlot>,
-        sync: StudioSync,
-        animations: bool,
-        screen_px: (u32, u32),
-        dpi_scale: f32,
-        overlay_scale: f32,
-        cursor_rel_px: Option<(i32, i32)>,
-        initial_pad: u32,
-        show_pointer: bool,
-    ) {
+    pub fn open(&mut self, tab: ShellTab, args: ShellOpenArgs) {
+        let ShellOpenArgs {
+            slots,
+            sync,
+            animations,
+            screen_px,
+            dpi_scale,
+            overlay_scale,
+            cursor_rel_px,
+            initial_pad,
+            show_pointer,
+        } = args;
         self.mode = ShellMode::Session;
         self.tab = if self.tabs().contains(&tab) {
             tab

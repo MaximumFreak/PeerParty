@@ -21,6 +21,7 @@ pub use idle::{
     IdleBottomBarFocus, IdleBottomBarModals, IdleBottomBarState, IdlePendingLaunch,
     IdleShortcutResult, IdleTopBarOutput, IdleTopBarState,
 };
+pub use lifecycle::ShellOpenArgs;
 use peerparty_gfx::render;
 #[cfg(test)]
 use peerparty_input::input_hub::{KbmDeviceInfo, KbmKind};
@@ -37,7 +38,7 @@ use peerparty_perf::PerfSnapshot;
 use peerparty_rt::launch_types::InstanceInputs;
 #[cfg(test)]
 use peerparty_ui_kit::shell_chrome::TOP_BAR_H;
-pub use tick::PreparedTick;
+pub use tick::{PreparedTick, ShellFinishTickArgs, ShellPrepareTickArgs, ShellTickArgs};
 
 #[cfg(unix)]
 use peerparty_display::unix::input;

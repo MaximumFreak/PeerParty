@@ -356,6 +356,50 @@ pub struct LaunchArgsRequest<'a> {
     pub app_id: Option<u32>,
 }
 
+/// Parameters for [`AppBackend::analyze_run_logs`].
+#[derive(Clone, Copy)]
+pub struct RunLogAnalysisRequest<'a> {
+    /// Path to the game executable.
+    pub exe: &'a Path,
+    /// Wall-clock start time of the session.
+    pub started: SystemTime,
+    /// Total duration of the session.
+    pub dur: Duration,
+    /// Exit code reported by the game process, if available.
+    pub code: Option<i32>,
+    /// Captured stderr output.
+    pub stderr: &'a str,
+    /// Whether official-server mode was enabled.
+    pub official_servers: bool,
+    /// Whether the user closed the session manually.
+    pub user_closed: bool,
+}
+
+/// Parameters for [`AppBackend::linux_check_and_run_handoff`].
+#[derive(Clone, Copy)]
+pub struct LinuxHandoffRequest<'a> {
+    /// Display name of the game.
+    pub game_name: &'a str,
+    /// Library discovery source of the game.
+    pub source: GameSource,
+    /// Whether official-server mode was enabled.
+    pub official_servers: bool,
+    /// Path to the target executable.
+    pub exe: &'a Path,
+    /// Launch command-line arguments.
+    pub args: &'a [String],
+    /// Selected split-screen layout preset name.
+    pub split_layout: &'a str,
+    /// Custom split-screen layout definition.
+    pub split_custom_layout: &'a str,
+    /// Target monitor index for split-screen.
+    pub split_monitor: u8,
+    /// Whether companion mode is enabled.
+    pub split_companion: bool,
+    /// Number of split-screen players.
+    pub players: u8,
+}
+
 /// Narrow backend interface implemented by the `app` binary crate so `ShellUi`
 /// owns all desktop & in-game UI panels without depending on `peerparty_scan`,
 /// `peerparty_steamos`, `image`, `rfd`, or OS launch/update internals.
@@ -624,20 +668,7 @@ pub trait AppBackend: Send + Sync + 'static {
     fn sign_out_log_upload(&self) {}
 
     /// Analyzes logs from a finished run to produce an optional diagnosis.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "AppBackend run-log analysis hook"
-    )]
-    fn analyze_run_logs(
-        &self,
-        _exe: &Path,
-        _started: SystemTime,
-        _dur: Duration,
-        _code: Option<i32>,
-        _stderr: &str,
-        _official_servers: bool,
-        _user_closed: bool,
-    ) -> Option<RunDiagnosis> {
+    fn analyze_run_logs(&self, _req: RunLogAnalysisRequest<'_>) -> Option<RunDiagnosis> {
         None
     }
 
@@ -703,19 +734,9 @@ pub trait AppBackend: Send + Sync + 'static {
         false
     }
     /// Attempts to hand off a split-screen launch to a Plasma desktop session.
-    #[expect(clippy::too_many_arguments, reason = "AppBackend Plasma handoff hook")]
     fn linux_check_and_run_handoff(
         &self,
-        _game_name: &str,
-        _source: GameSource,
-        _official_servers: bool,
-        _exe: &Path,
-        _args: &[String],
-        _split_layout: &str,
-        _split_custom_layout: &str,
-        _split_monitor: u8,
-        _split_companion: bool,
-        _players: u8,
+        _req: LinuxHandoffRequest<'_>,
     ) -> Result<bool, BackendError> {
         Ok(false)
     }

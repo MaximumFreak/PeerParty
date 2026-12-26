@@ -448,16 +448,7 @@ fn play_split_in_embedded_live_session_queues_switch_before_linux_handoff() {
     impl AppBackend for HandoffSpyBackend {
         fn linux_check_and_run_handoff(
             &self,
-            _game_name: &str,
-            _source: crate::backend::GameSource,
-            _official_servers: bool,
-            _exe: &std::path::Path,
-            _args: &[String],
-            _split_layout: &str,
-            _split_custom_layout: &str,
-            _split_monitor: u8,
-            _split_companion: bool,
-            _players: u8,
+            _req: crate::backend::LinuxHandoffRequest<'_>,
         ) -> Result<bool, crate::backend::BackendError> {
             self.0.store(true, Ordering::SeqCst);
             Ok(true)

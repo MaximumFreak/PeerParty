@@ -16,6 +16,28 @@ struct UnixMouseButton {
     down: bool,
 }
 
+/// Parameters for [`CompositorWindow::update_pointer`].
+pub struct PointerUpdate<'a> {
+    /// Focused pane index.
+    pub focus: usize,
+    /// Optional pane index to confine the cursor within.
+    pub confine: Option<usize>,
+    /// Optional normalized clip rectangle `[left, top, right, bottom]`.
+    pub clip_norm: Option<[f32; 4]>,
+    /// Bitmask of monitors where an overlay or shell renders its own cursor.
+    pub overlay_owns_mask: u64,
+    /// Whether the active game requests hiding the cursor.
+    pub game_hide: bool,
+    /// Whether the cursor is hidden due to idle timeout.
+    pub idle_hide: bool,
+    /// Platform cursor shape handle.
+    pub shape: u64,
+    /// Monotonic cursor shape generation counter.
+    pub shape_gen: u32,
+    /// Optional software cursor bitmap slot.
+    pub cursor_bmp: Option<&'a peerparty_protocol::input_shm::CursorBitmapSlot>,
+}
+
 impl CompositorWindow {
     /// Where the player last clicked across any output: `(monitor_idx, client_x, client_y)`.
     pub fn take_click_with_monitor(&mut self) -> Option<(usize, i32, i32)> {
@@ -186,19 +208,18 @@ impl CompositorWindow {
     /// updates hardware/native pointer state across all active outputs, scoping overlay
     /// pointer ownership per monitor via `overlay_owns_mask` (bit `m` = monitor `m` hides
     /// the native OS cursor because an overlay or shell renders its own cursor there).
-    #[expect(clippy::too_many_arguments, reason = "compositor pointer update")]
-    pub fn update_pointer(
-        &mut self,
-        focus: usize,
-        confine: Option<usize>,
-        clip_norm: Option<[f32; 4]>,
-        overlay_owns_mask: u64,
-        game_hide: bool,
-        idle_hide: bool,
-        shape: u64,
-        shape_gen: u32,
-        cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>,
-    ) -> bool {
+    pub fn update_pointer(&mut self, update: PointerUpdate<'_>) -> bool {
+        let PointerUpdate {
+            focus,
+            confine,
+            clip_norm,
+            overlay_owns_mask,
+            game_hide,
+            idle_hide,
+            shape,
+            shape_gen,
+            cursor_bmp,
+        } = update;
         let owns = |m: usize| m < 64 && (overlay_owns_mask & (1u64 << m)) != 0;
         let fm = self.pane_monitor(focus);
         for (m, w) in self.outputs.iter_mut().enumerate() {

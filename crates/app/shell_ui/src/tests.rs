@@ -52,15 +52,17 @@ fn shell_ui_renders_all_six_unified_tabs_and_animates_open_close() {
     let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
     shell.open(
         ShellTab::Performance,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        Some((600, 400)),
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: Some((600, 400)),
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     assert!(shell.is_visible());
     assert_eq!(shell.stage_t, 1.0);
@@ -96,19 +98,19 @@ fn shell_ui_renders_all_six_unified_tabs_and_animates_open_close() {
     assert_eq!(ShellTab::ALL.len(), 6);
     for tab in ShellTab::ALL {
         shell.tab = tab;
-        let (_, layer, stage_px) = shell.tick(
-            (1920, 1080),
-            1.0,
-            1.0,
-            1.0,
-            StudioPad::default(),
-            &info,
-            &view,
-            &perf,
-            true,
-            0,
-            true,
-        );
+        let (_, layer, stage_px) = shell.tick(ShellTickArgs {
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            time: 1.0,
+            pad: StudioPad::default(),
+            studio_info: &info,
+            view: &view,
+            perf: &perf,
+            gpu_mode: true,
+            hwnd: 0,
+            accept_input: true,
+        });
         assert!(layer.is_some(), "tab {tab:?} should emit a GPU layer");
         assert!(stage_px.is_some(), "tab {tab:?} should emit a stage rect");
         if let Some((_, mut td)) = layer {
@@ -139,15 +141,17 @@ fn players_tab_renders_live_session_overlay_features_and_room_settings() {
     ];
     shell.open(
         ShellTab::Players,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        Some((900, 400)),
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: Some((900, 400)),
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     let info = StudioInfo {
         screen: (1920, 1080),
@@ -236,19 +240,19 @@ fn players_tab_renders_live_session_overlay_features_and_room_settings() {
     };
     assert!(view.has_alerts());
     let perf = PerfSnapshot::default();
-    let (_, layer, stage_px) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, stage_px) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     assert!(layer.is_some());
     assert!(stage_px.is_some());
     if let Some((_, mut td)) = layer {
@@ -271,15 +275,17 @@ fn players_tab_command_centre_deduplicates_local_peers_and_tracks_multi_copy_ale
     ];
     shell.open(
         ShellTab::Players,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        Some((900, 400)),
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: Some((900, 400)),
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     let info = StudioInfo {
         screen: (1920, 1080),
@@ -356,19 +362,19 @@ fn players_tab_command_centre_deduplicates_local_peers_and_tracks_multi_copy_ale
         "alerts on copy 1 must surface via has_alerts()"
     );
     let perf = PerfSnapshot::default();
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     assert!(layer.is_some());
     assert_eq!(
         shell.players_tab.active_copy, 1,
@@ -384,17 +390,17 @@ fn launch_mode_starts_framed_on_players_tab_and_cancels_auto_zoom_on_tab_switch(
     let _input_guard = input::TEST_LOCK.lock();
     let mut shell = ShellUi::new(true);
     let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
-    shell.open_launching(
+    shell.open_launching(ShellOpenArgs {
         slots,
-        StudioSync::Full,
-        true,
-        (1920, 1080),
-        1.0,
-        1.0,
-        Some((600, 400)),
-        0,
-        true,
-    );
+        sync: StudioSync::Full,
+        animations: true,
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        cursor_rel_px: Some((600, 400)),
+        initial_pad: 0,
+        show_pointer: true,
+    });
     assert!(shell.is_visible());
     assert_eq!(shell.tab, ShellTab::Players);
     assert_eq!(shell.stage_t, 1.0);
@@ -431,19 +437,19 @@ fn launch_mode_starts_framed_on_players_tab_and_cancels_auto_zoom_on_tab_switch(
     let perf = PerfSnapshot::default();
     // Switching away from Session cancels auto-zoom so user stays in the shell uninterrupted.
     shell.tab = ShellTab::Layout;
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     assert!(!shell.is_auto_zoom_pending());
     if let Some((_, mut td)) = layer {
         td.clear();
@@ -455,17 +461,17 @@ fn unfocused_shell_ignores_input_and_syncs_cursor_on_return() {
     let _input_guard = input::TEST_LOCK.lock();
     let mut shell = ShellUi::new(true);
     let slots = vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)];
-    shell.open_launching(
+    shell.open_launching(ShellOpenArgs {
         slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        Some((200, 150)),
-        0,
-        true,
-    );
+        sync: StudioSync::Full,
+        animations: false,
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        cursor_rel_px: Some((200, 150)),
+        initial_pad: 0,
+        show_pointer: true,
+    });
     let info = StudioInfo {
         screen: (1920, 1080),
         monitor_count: 1,
@@ -499,19 +505,19 @@ fn unfocused_shell_ignores_input_and_syncs_cursor_on_return() {
         buttons: peerparty_input::pad::BACK,
         ..StudioPad::default()
     };
-    let (acts, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.0,
-        b_pad,
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        false,
-    );
+    let (acts, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: b_pad,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: false,
+    });
     assert!(acts.is_empty());
     assert!(shell.is_visible());
     assert!(shell.is_opening());

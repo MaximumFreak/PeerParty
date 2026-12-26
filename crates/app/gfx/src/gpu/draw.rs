@@ -90,19 +90,25 @@ impl Renderer {
         // Layer 0: GPU `egui` underlay / launcher shell.
         if let (Some(egui), Some(layer)) = (self.egui.as_mut(), underlay) {
             egui.draw_rev(
-                self.dev.as_raw(),
-                self.ctx.as_raw(),
-                0,
+                crate::gpu_egui::D3d11DrawContext {
+                    dev: self.dev.as_raw(),
+                    ctx: self.ctx.as_raw(),
+                    ns: 0,
+                },
                 underlay_cache,
                 layer,
                 ui_rev,
-                self.size,
-                self.display.hdr,
-                self.display.sdr_white,
-                self.cursor_blend.as_raw(),
-                self.raster_scissor.as_raw(),
-                self.depth.as_raw(),
-                self.sampler.as_raw(),
+                crate::gpu_egui::D3d11DrawTarget {
+                    target_size: self.size,
+                    hdr: self.display.hdr,
+                    sdr_white: self.display.sdr_white,
+                },
+                crate::gpu_egui::D3d11PipelineState {
+                    blend: self.cursor_blend.as_raw(),
+                    raster_scissor: self.raster_scissor.as_raw(),
+                    depth: self.depth.as_raw(),
+                    sampler: self.sampler.as_raw(),
+                },
             );
         }
         // Layer 1: Bind our own blend, depth-stencil, rasterizer, scissor and empty GS/HS/DS on
@@ -189,19 +195,25 @@ impl Renderer {
         // Layer 2: GPU `egui` overlay / Layout Studio / Input Stage (native HDR-aware).
         if let (Some(egui), Some(layer)) = (self.egui.as_mut(), overlay) {
             egui.draw_rev(
-                self.dev.as_raw(),
-                self.ctx.as_raw(),
-                1,
+                crate::gpu_egui::D3d11DrawContext {
+                    dev: self.dev.as_raw(),
+                    ctx: self.ctx.as_raw(),
+                    ns: 1,
+                },
                 overlay_cache,
                 layer,
                 ui_rev,
-                self.size,
-                self.display.hdr,
-                self.display.sdr_white,
-                self.cursor_blend.as_raw(),
-                self.raster_scissor.as_raw(),
-                self.depth.as_raw(),
-                self.sampler.as_raw(),
+                crate::gpu_egui::D3d11DrawTarget {
+                    target_size: self.size,
+                    hdr: self.display.hdr,
+                    sdr_white: self.display.sdr_white,
+                },
+                crate::gpu_egui::D3d11PipelineState {
+                    blend: self.cursor_blend.as_raw(),
+                    raster_scissor: self.raster_scissor.as_raw(),
+                    depth: self.depth.as_raw(),
+                    sampler: self.sampler.as_raw(),
+                },
             );
             // Restore quad VS/topology/layout before cursor pass.
             self.ctx.ia_clear_input_layout();

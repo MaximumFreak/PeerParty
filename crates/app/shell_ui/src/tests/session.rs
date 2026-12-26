@@ -12,15 +12,17 @@ fn prepare_tick_gates_idle_view_construction_until_dirty() {
     let slots = peerparty_protocol::session::LayoutPreset::Horizontal.to_slots(2);
     shell.open(
         ShellTab::Players,
-        slots,
-        StudioSync::Full,
-        false,
-        (1280, 800),
-        1.0,
-        1.0,
-        None,
-        0,
-        false,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1280, 800),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: false,
+        },
     );
     let info = StudioInfo {
         screen: (1280, 800),
@@ -51,8 +53,24 @@ fn prepare_tick_gates_idle_view_construction_until_dirty() {
     let mut t = 1.0;
     let mut rendered = false;
     for _ in 0..8 {
-        if let Some(prep) = shell.prepare_tick((1280, 800), 1.0, 1.0, pad, 1, 1, true) {
-            let (_, layer, _) = shell.finish_tick(prep, t, &info, &view, &perf, true, 0);
+        if let Some(prep) = shell.prepare_tick(ShellPrepareTickArgs {
+            screen_px: (1280, 800),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            pad,
+            view_gen: 1,
+            perf_gen: 1,
+            accept_input: true,
+        }) {
+            let (_, layer, _) = shell.finish_tick(ShellFinishTickArgs {
+                prepared: prep,
+                time: t,
+                studio_info: &info,
+                view: &view,
+                perf: &perf,
+                gpu_mode: true,
+                hwnd: 0,
+            });
             if let Some((_, mut td)) = layer {
                 td.clear();
                 rendered = true;
@@ -69,38 +87,94 @@ fn prepare_tick_gates_idle_view_construction_until_dirty() {
     // Idle tick with unchanged (view_gen=1, perf_gen=1) must return None so host skips cloning.
     assert!(
         shell
-            .prepare_tick((1280, 800), 1.0, 1.0, pad, 1, 1, true)
+            .prepare_tick(ShellPrepareTickArgs {
+                screen_px: (1280, 800),
+                dpi_scale: 1.0,
+                overlay_scale: 1.0,
+                pad,
+                view_gen: 1,
+                perf_gen: 1,
+                accept_input: true,
+            })
             .is_none(),
         "idle tick with unchanged generations must skip view construction"
     );
 
     // Bumping view_gen wakes prepare_tick immediately.
     let prep = shell
-        .prepare_tick((1280, 800), 1.0, 1.0, pad, 2, 1, true)
+        .prepare_tick(ShellPrepareTickArgs {
+            screen_px: (1280, 800),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            pad,
+            view_gen: 2,
+            perf_gen: 1,
+            accept_input: true,
+        })
         .expect("view_gen bump must wake prepare_tick");
-    let (_, layer, _) = shell.finish_tick(prep, t, &info, &view, &perf, true, 0);
+    let (_, layer, _) = shell.finish_tick(ShellFinishTickArgs {
+        prepared: prep,
+        time: t,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
     // Identical data short-circuits redraw and records view_gen=2, so next idle tick is None again.
     assert!(
         shell
-            .prepare_tick((1280, 800), 1.0, 1.0, pad, 2, 1, true)
+            .prepare_tick(ShellPrepareTickArgs {
+                screen_px: (1280, 800),
+                dpi_scale: 1.0,
+                overlay_scale: 1.0,
+                pad,
+                view_gen: 2,
+                perf_gen: 1,
+                accept_input: true,
+            })
             .is_none(),
         "subsequent idle tick at view_gen=2 must skip view construction"
     );
 
     // Bumping perf_gen wakes prepare_tick.
     let prep = shell
-        .prepare_tick((1280, 800), 1.0, 1.0, pad, 2, 2, true)
+        .prepare_tick(ShellPrepareTickArgs {
+            screen_px: (1280, 800),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            pad,
+            view_gen: 2,
+            perf_gen: 2,
+            accept_input: true,
+        })
         .expect("perf_gen bump must wake prepare_tick");
-    let (_, layer, _) = shell.finish_tick(prep, t + 0.1, &info, &view, &perf, true, 0);
+    let (_, layer, _) = shell.finish_tick(ShellFinishTickArgs {
+        prepared: prep,
+        time: t + 0.1,
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
     assert!(
         shell
-            .prepare_tick((1280, 800), 1.0, 1.0, pad, 2, 2, true)
+            .prepare_tick(ShellPrepareTickArgs {
+                screen_px: (1280, 800),
+                dpi_scale: 1.0,
+                overlay_scale: 1.0,
+                pad,
+                view_gen: 2,
+                perf_gen: 2,
+                accept_input: true,
+            })
             .is_none()
     );
 
@@ -112,7 +186,15 @@ fn prepare_tick_gates_idle_view_construction_until_dirty() {
     };
     assert!(
         shell
-            .prepare_tick((1280, 800), 1.0, 1.0, pad_down, 2, 2, true)
+            .prepare_tick(ShellPrepareTickArgs {
+                screen_px: (1280, 800),
+                dpi_scale: 1.0,
+                overlay_scale: 1.0,
+                pad: pad_down,
+                view_gen: 2,
+                perf_gen: 2,
+                accept_input: true,
+            })
             .is_some(),
         "pad button change must wake prepare_tick"
     );
@@ -121,7 +203,15 @@ fn prepare_tick_gates_idle_view_construction_until_dirty() {
     shell.tab = ShellTab::Performance;
     assert!(
         shell
-            .prepare_tick((1280, 800), 1.0, 1.0, pad, 2, 2, true)
+            .prepare_tick(ShellPrepareTickArgs {
+                screen_px: (1280, 800),
+                dpi_scale: 1.0,
+                overlay_scale: 1.0,
+                pad,
+                view_gen: 2,
+                perf_gen: 2,
+                accept_input: true,
+            })
             .is_some(),
         "tab switch must wake prepare_tick"
     );
@@ -163,15 +253,17 @@ fn idle_and_session_mode_transitions_and_tab_clamping() {
     // Opening a session switches to Session mode and unlocks all 6 tabs.
     shell.open(
         ShellTab::Layout,
-        vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)],
-        StudioSync::default(),
-        false,
-        (1280, 800),
-        1.0,
-        1.0,
-        None,
-        0,
-        true,
+        ShellOpenArgs {
+            slots: vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)],
+            sync: StudioSync::default(),
+            animations: false,
+            screen_px: (1280, 800),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     assert_eq!(shell.mode(), ShellMode::Session);
     assert_eq!(shell.tab, ShellTab::Layout);
@@ -189,15 +281,17 @@ fn idle_and_session_mode_transitions_and_tab_clamping() {
     // Exiting session from a shared tab (Settings) preserves it.
     shell.open(
         ShellTab::Settings,
-        vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)],
-        StudioSync::default(),
-        false,
-        (1280, 800),
-        1.0,
-        1.0,
-        None,
-        0,
-        true,
+        ShellOpenArgs {
+            slots: vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)],
+            sync: StudioSync::default(),
+            animations: false,
+            screen_px: (1280, 800),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     shell.exit_session();
     assert_eq!(shell.mode(), ShellMode::Idle);
@@ -598,32 +692,34 @@ fn losing_accept_input_releases_pointer_and_cancels_active_drag() {
     let (slots, info, view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        f32::NAN,
-        f32::INFINITY,
-        Some((1500, 300)),
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: f32::NAN,
+            overlay_scale: f32::INFINITY,
+            cursor_rel_px: Some((1500, 300)),
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     assert!(shell.ppp.is_finite() && shell.ppp >= 0.75);
     shell.stage_t = 1.0;
     let perf = PerfSnapshot::default();
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -646,19 +742,19 @@ fn losing_accept_input_releases_pointer_and_cancels_active_drag() {
 
     // System overlay takes input focus (`accept_input = false`): pointer.down must reset
     // and active input_drag must cancel without accidentally assigning to P2.
-    let (actions, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.1,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        false,
-    );
+    let (actions, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.1,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: false,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -708,31 +804,33 @@ fn losing_accept_input_releases_primary_and_secondary_without_clicking() {
     let (slots, info, view) = sample_inputs_view();
     shell.open(
         ShellTab::Inputs,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        Some((400, 300)),
-        0,
-        true,
+        ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: Some((400, 300)),
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     shell.stage_t = 1.0;
     let perf = PerfSnapshot::default();
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.0,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.0,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -740,19 +838,19 @@ fn losing_accept_input_releases_primary_and_secondary_without_clicking() {
     // Press both primary and secondary mouse buttons while input is accepted.
     push_btn(true, true);
     push_btn(false, true);
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.05,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        true,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.05,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: true,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -769,19 +867,19 @@ fn losing_accept_input_releases_primary_and_secondary_without_clicking() {
     );
 
     // Dropping accept_input must release both buttons without generating a click.
-    let (_, layer, _) = shell.tick(
-        (1920, 1080),
-        1.0,
-        1.0,
-        1.1,
-        StudioPad::default(),
-        &info,
-        &view,
-        &perf,
-        true,
-        0,
-        false,
-    );
+    let (_, layer, _) = shell.tick(ShellTickArgs {
+        screen_px: (1920, 1080),
+        dpi_scale: 1.0,
+        overlay_scale: 1.0,
+        time: 1.1,
+        pad: StudioPad::default(),
+        studio_info: &info,
+        view: &view,
+        perf: &perf,
+        gpu_mode: true,
+        hwnd: 0,
+        accept_input: false,
+    });
     if let Some((_, mut td)) = layer {
         td.clear();
     }
@@ -828,15 +926,17 @@ fn one_copy_session_has_no_layout_tab() {
     // Opening directly on Layout in single-copy mode clamps to Players.
     shell.open(
         ShellTab::Layout,
-        vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)],
-        StudioSync::default(),
-        false,
-        (1280, 800),
-        1.0,
-        1.0,
-        None,
-        0,
-        true,
+        ShellOpenArgs {
+            slots: vec![PaneSlot::new(peerparty_protocol::session::NormRect::FULL)],
+            sync: StudioSync::default(),
+            animations: false,
+            screen_px: (1280, 800),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: true,
+        },
     );
     assert_eq!(shell.tab, ShellTab::Players);
 }

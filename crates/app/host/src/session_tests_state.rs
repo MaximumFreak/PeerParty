@@ -397,15 +397,17 @@ fn platform_boundary_shell_zoom_out_clears_shell_state_and_overlay_owner() {
     host.set_monitor_overlay_owner(0, Some(OverlayOwner::Shell));
     host.shell.ui.open(
         shell_ui::ShellTab::Players,
-        slots,
-        StudioSync::Full,
-        false,
-        (1920, 1080),
-        1.0,
-        1.0,
-        None,
-        0,
-        false,
+        shell_ui::ShellOpenArgs {
+            slots,
+            sync: StudioSync::Full,
+            animations: false,
+            screen_px: (1920, 1080),
+            dpi_scale: 1.0,
+            overlay_scale: 1.0,
+            cursor_rel_px: None,
+            initial_pad: 0,
+            show_pointer: false,
+        },
     );
     assert!(host.shell.ui.is_visible());
 

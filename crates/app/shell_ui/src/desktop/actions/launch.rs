@@ -171,18 +171,20 @@ impl App {
         #[cfg(unix)]
         if split_players >= 2 {
             let target_exe = o.exe.as_deref().unwrap_or(&g.exe);
-            match self.backend.linux_check_and_run_handoff(
-                &g.name,
-                g.source,
-                o.official_servers,
-                target_exe,
-                &plan.now,
-                o.effective_split_layout(),
-                &o.split_custom_layout,
-                o.split_monitor,
-                o.split_companion,
-                split_players,
-            ) {
+            match self
+                .backend
+                .linux_check_and_run_handoff(crate::backend::LinuxHandoffRequest {
+                    game_name: &g.name,
+                    source: g.source,
+                    official_servers: o.official_servers,
+                    exe: target_exe,
+                    args: &plan.now,
+                    split_layout: o.effective_split_layout(),
+                    split_custom_layout: &o.split_custom_layout,
+                    split_monitor: o.split_monitor,
+                    split_companion: o.split_companion,
+                    players: split_players,
+                }) {
                 Ok(true) => {
                     self.say(t!("snack.handoff_switching", game = g.name), true);
                     return;
