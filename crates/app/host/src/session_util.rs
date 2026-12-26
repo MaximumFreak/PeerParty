@@ -26,7 +26,14 @@ pub(super) fn draws_inside(
 /// A readable name for the game: its folder's, unless that's a generic one.
 pub(super) fn game_title(exe: &Path, stem: &str) -> String {
     const GENERIC: &[&[u8]] = &[
-        b"bin", b"binaries", b"win64", b"x64", b"game", b"content", b"wingdk", b"shipping",
+        b"bin",
+        b"binaries",
+        b"win64",
+        b"x64",
+        b"game",
+        b"content",
+        b"wingdk",
+        b"shipping",
     ];
     for dir in exe.ancestors().skip(1).take(4) {
         let Some(name) = dir.file_name() else {
@@ -241,7 +248,10 @@ mod tests {
     #[test]
     fn game_title_returns_normal_folder_name() {
         assert_eq!(title("CoolGame/game.exe", "game"), "CoolGame");
-        assert_eq!(title("Studio/Awesome Title/app.exe", "app"), "Awesome Title");
+        assert_eq!(
+            title("Studio/Awesome Title/app.exe", "app"),
+            "Awesome Title"
+        );
     }
 
     #[test]
