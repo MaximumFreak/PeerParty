@@ -163,6 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.github_output:
         write_github_outputs(
             {
+                "run_all": "true" if plan["run_all"] else "false",
                 "run_fuzz": "true" if plan["run_fuzz"] else "false",
                 "targets": " ".join(plan["targets"]),
                 "shard_count": str(plan["shard_count"]),
