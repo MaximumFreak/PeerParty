@@ -61,7 +61,7 @@ impl Inner {
         // whether it's then dropped is decided below, under the same lock that counts
         // its number (see `refused`).
         let mut msg = msg;
-        let public = self.is_public(conn);
+        let public = conn.is_public();
         let refused = if public {
             let body = match &mut msg {
                 Msg::Numbered { msg, .. } => &mut **msg,
@@ -315,7 +315,7 @@ impl Inner {
             for item in items {
                 let conn = &item.conn;
                 let socket = item.socket;
-                let public = self.is_public(conn);
+                let public = conn.is_public();
                 if public {
                     if !public_voice && voice_socket(socket) {
                         drops.push((

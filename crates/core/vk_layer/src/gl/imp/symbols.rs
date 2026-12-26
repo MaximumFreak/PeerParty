@@ -82,110 +82,70 @@ unsafe fn resolve_cached_next(
     p
 }
 
-pub(super) fn next_glx_swap() -> Option<PfnGlxSwapBuffers> {
-    static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-    // SAFETY: Static C string literals are NUL-terminated and live for `'static`.
-    let p = unsafe {
-        resolve_cached_next(
-            &FN,
-            c"glXSwapBuffers",
-            glXSwapBuffers as *const (),
-            &[c"libGLX.so.0", c"libGL.so.1"],
-        )
+macro_rules! cached_next_symbol {
+    ($fn_name:ident, $ty:ty, $sym:literal, $self_fn:ident, $libs:expr) => {
+        pub(super) fn $fn_name() -> Option<$ty> {
+            static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+            // SAFETY: Static C string literals are NUL-terminated and live for `'static`.
+            let p = unsafe { resolve_cached_next(&FN, $sym, $self_fn as *const (), $libs) };
+            // SAFETY: Resolved symbol matches the requested GLX/EGL ABI function pointer type.
+            (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, $ty>(p) })
+        }
     };
-    // SAFETY: `glXSwapBuffers` symbol matches `PfnGlxSwapBuffers` per the GLX ABI.
-    (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnGlxSwapBuffers>(p) })
 }
 
-pub(super) fn next_glx_destroy_context() -> Option<PfnGlxDestroyContext> {
-    static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-    // SAFETY: Static C string literals are NUL-terminated and live for `'static`.
-    let p = unsafe {
-        resolve_cached_next(
-            &FN,
-            c"glXDestroyContext",
-            glXDestroyContext as *const (),
-            &[c"libGLX.so.0", c"libGL.so.1"],
-        )
-    };
-    // SAFETY: `glXDestroyContext` symbol matches `PfnGlxDestroyContext` per the GLX ABI.
-    (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnGlxDestroyContext>(p) })
-}
+const GLX_LIBS: &[&CStr] = &[c"libGLX.so.0", c"libGL.so.1"];
+const EGL_LIBS: &[&CStr] = &[c"libEGL.so.1"];
 
-pub(super) fn next_glx_get_proc() -> Option<PfnGlxGetProcAddress> {
-    static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-    // SAFETY: Static C string literals are NUL-terminated and live for `'static`.
-    let p = unsafe {
-        resolve_cached_next(
-            &FN,
-            c"glXGetProcAddress",
-            glXGetProcAddress as *const (),
-            &[c"libGLX.so.0", c"libGL.so.1"],
-        )
-    };
-    // SAFETY: `glXGetProcAddress` symbol matches `PfnGlxGetProcAddress` per the GLX ABI.
-    (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnGlxGetProcAddress>(p) })
-}
-
-pub(super) fn next_glx_get_proc_arb() -> Option<PfnGlxGetProcAddress> {
-    static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-    // SAFETY: Static C string literals are NUL-terminated and live for `'static`.
-    let p = unsafe {
-        resolve_cached_next(
-            &FN,
-            c"glXGetProcAddressARB",
-            glXGetProcAddressARB as *const (),
-            &[c"libGLX.so.0", c"libGL.so.1"],
-        )
-    };
-    // SAFETY: `glXGetProcAddressARB` symbol matches `PfnGlxGetProcAddress` per the GLX ABI.
-    (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnGlxGetProcAddress>(p) })
-}
-
-pub(super) fn next_egl_swap() -> Option<PfnEglSwapBuffers> {
-    static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-    // SAFETY: Static C string literals are NUL-terminated and live for `'static`.
-    let p = unsafe {
-        resolve_cached_next(
-            &FN,
-            c"eglSwapBuffers",
-            eglSwapBuffers as *const (),
-            &[c"libEGL.so.1"],
-        )
-    };
-    // SAFETY: `eglSwapBuffers` symbol matches `PfnEglSwapBuffers` per the EGL ABI.
-    (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnEglSwapBuffers>(p) })
-}
-
-pub(super) fn next_egl_destroy_context() -> Option<PfnEglDestroyContext> {
-    static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-    // SAFETY: Static C string literals are NUL-terminated and live for `'static`.
-    let p = unsafe {
-        resolve_cached_next(
-            &FN,
-            c"eglDestroyContext",
-            eglDestroyContext as *const (),
-            &[c"libEGL.so.1"],
-        )
-    };
-    // SAFETY: `eglDestroyContext` symbol matches `PfnEglDestroyContext` per the EGL ABI.
-    (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnEglDestroyContext>(p) })
-}
-
-pub(super) fn next_egl_get_proc() -> Option<PfnEglGetProcAddress> {
-    static FN: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
-    // SAFETY: Static C string literals are NUL-terminated and live for `'static`.
-    let p = unsafe {
-        resolve_cached_next(
-            &FN,
-            c"eglGetProcAddress",
-            eglGetProcAddress as *const (),
-            &[c"libEGL.so.1"],
-        )
-    };
-    // SAFETY: `eglGetProcAddress` symbol matches `PfnEglGetProcAddress` per the EGL ABI.
-    (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut c_void, PfnEglGetProcAddress>(p) })
-}
+cached_next_symbol!(
+    next_glx_swap,
+    PfnGlxSwapBuffers,
+    c"glXSwapBuffers",
+    glXSwapBuffers,
+    GLX_LIBS
+);
+cached_next_symbol!(
+    next_glx_destroy_context,
+    PfnGlxDestroyContext,
+    c"glXDestroyContext",
+    glXDestroyContext,
+    GLX_LIBS
+);
+cached_next_symbol!(
+    next_glx_get_proc,
+    PfnGlxGetProcAddress,
+    c"glXGetProcAddress",
+    glXGetProcAddress,
+    GLX_LIBS
+);
+cached_next_symbol!(
+    next_glx_get_proc_arb,
+    PfnGlxGetProcAddress,
+    c"glXGetProcAddressARB",
+    glXGetProcAddressARB,
+    GLX_LIBS
+);
+cached_next_symbol!(
+    next_egl_swap,
+    PfnEglSwapBuffers,
+    c"eglSwapBuffers",
+    eglSwapBuffers,
+    EGL_LIBS
+);
+cached_next_symbol!(
+    next_egl_destroy_context,
+    PfnEglDestroyContext,
+    c"eglDestroyContext",
+    eglDestroyContext,
+    EGL_LIBS
+);
+cached_next_symbol!(
+    next_egl_get_proc,
+    PfnEglGetProcAddress,
+    c"eglGetProcAddress",
+    eglGetProcAddress,
+    EGL_LIBS
+);
 
 pub(super) fn resolve_gl_symbol(name: &CStr, prefer_egl: bool) -> *mut c_void {
     if prefer_egl && let Some(get) = next_egl_get_proc() {
@@ -452,6 +412,27 @@ pub(super) struct EglFuncs {
     pub(super) dup_native_fence_fd: Option<PfnEglDupNativeFenceFDANDROID>,
 }
 
+unsafe fn load_sym_from_libs(name: &CStr, libs: &[&CStr]) -> *mut c_void {
+    // SAFETY: Caller supplies valid NUL-terminated symbol and library names.
+    unsafe {
+        let p = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
+        if !p.is_null() {
+            return p;
+        }
+        for lib in libs {
+            let h = libc::dlopen(lib.as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD);
+            if !h.is_null() {
+                let s = libc::dlsym(h, name.as_ptr());
+                libc::dlclose(h);
+                if !s.is_null() {
+                    return s;
+                }
+            }
+        }
+        ptr::null_mut()
+    }
+}
+
 pub(super) fn egl_funcs() -> Option<&'static EglFuncs> {
     static FN: OnceLock<EglFuncs> = OnceLock::new();
     if let Some(f) = FN.get() {
@@ -459,19 +440,7 @@ pub(super) fn egl_funcs() -> Option<&'static EglFuncs> {
     }
     // SAFETY: Symbol lookups use static NUL-terminated EGL names and transmute to matching EGL ABI function pointer types.
     let resolved = unsafe {
-        let load_sym = |name: &CStr| -> *mut c_void {
-            let p = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
-            if !p.is_null() {
-                return p;
-            }
-            let h = libc::dlopen(c"libEGL.so.1".as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD);
-            if h.is_null() {
-                return ptr::null_mut();
-            }
-            let s = libc::dlsym(h, name.as_ptr());
-            libc::dlclose(h);
-            s
-        };
+        let load_sym = |name: &CStr| load_sym_from_libs(name, EGL_LIBS);
         let get_proc = next_egl_get_proc()?;
         let load_ext = |name: &CStr| -> *mut c_void { get_proc(name.as_ptr()) };
         macro_rules! req_core {
@@ -525,29 +494,12 @@ pub(super) fn glx_funcs() -> Option<&'static GlxFuncs> {
     }
     // SAFETY: Symbol lookups use static NUL-terminated GLX/X11 names and transmute to matching ABI function pointer types.
     let resolved = unsafe {
-        let load_sym = |name: &CStr, libs: &[&CStr]| -> *mut c_void {
-            let p = libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr());
-            if !p.is_null() {
-                return p;
-            }
-            for lib in libs {
-                let h = libc::dlopen(lib.as_ptr(), libc::RTLD_LAZY | libc::RTLD_NOLOAD);
-                if !h.is_null() {
-                    let s = libc::dlsym(h, name.as_ptr());
-                    libc::dlclose(h);
-                    if !s.is_null() {
-                        return s;
-                    }
-                }
-            }
-            ptr::null_mut()
-        };
-        let cur_p = load_sym(c"glXGetCurrentContext", &[c"libGLX.so.0", c"libGL.so.1"]);
+        let cur_p = load_sym_from_libs(c"glXGetCurrentContext", GLX_LIBS);
         if cur_p.is_null() {
             return None;
         }
-        let qd_p = load_sym(c"glXQueryDrawable", &[c"libGLX.so.0", c"libGL.so.1"]);
-        let xg_p = load_sym(c"XGetGeometry", &[c"libX11.so.6"]);
+        let qd_p = load_sym_from_libs(c"glXQueryDrawable", GLX_LIBS);
+        let xg_p = load_sym_from_libs(c"XGetGeometry", &[c"libX11.so.6"]);
         GlxFuncs {
             get_current_context: std::mem::transmute::<*mut c_void, PfnGlxGetCurrentContext>(cur_p),
             query_drawable: (!qd_p.is_null())

@@ -5,37 +5,14 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::time::{Duration, Instant};
 
+use crate::common::quiet;
 use peerparty_core::fwd::{Forwarder, is_stand_in};
 use peerparty_core::*;
 
-fn quiet(_: &str) {}
-
-fn base_port(offset: u16) -> u16 {
-    // This file's own block of ports, claimed for this process from every other test
-    // on this PC (core/src/test_ports.rs).
-    static BASE: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-    assert!(
-        offset < peerparty_core::test_ports::BLOCK,
-        "port offset {offset} is past the block"
-    );
-    *BASE.get_or_init(|| peerparty_core::test_ports::claim(peerparty_core::test_ports::BLOCK))
-        + offset
-}
+define_base_port!(base_port);
 
 fn start(game: &str, port: u16, name: &str) -> Lan {
-    crate::take_turn();
-    Lan::start(Options {
-        game: game.into(),
-        identity: Identity::ephemeral(name),
-        discovery_port: port,
-        extra_targets: Vec::new(),
-        log: quiet,
-        internet: None,
-        public: None,
-        lan_discovery: true,
-        public_voice: None,
-    })
-    .expect("start")
+    crate::common::start_lan(game, port, name, quiet)
 }
 
 fn meet(a: &Lan, b: &Lan) {

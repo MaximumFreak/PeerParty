@@ -61,8 +61,8 @@ impl CursorFeedback {
 }
 
 /// Bidirectional lock-free cursor & coalesced-move channel sitting at offset 256 of the
-/// 4 KiB `InputBlock` mapping. Split across two 64-byte cache lines so host writes and
-/// hook writes never false-share.
+/// 32 KiB `InputBlock` mapping (past the 256-byte `INPUT_BLOCK_SIZE` header). Split across
+/// two 64-byte cache lines so host writes and hook writes never false-share.
 #[repr(C)]
 pub struct CursorChannel {
     // --- Cache line 0 (offset 256..320): Host writes, Hook reads ---
@@ -114,7 +114,7 @@ impl CursorChannel {
         unsafe { std::mem::zeroed() }
     }
 
-    /// Borrows the channel from the base of a 4 KiB `InputBlock` mapping.
+    /// Borrows the channel from the base of a 32 KiB `InputBlock` mapping.
     ///
     /// # Safety
     /// Same requirements as `InputHeader::from_raw`.

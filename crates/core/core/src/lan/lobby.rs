@@ -361,24 +361,28 @@ impl Lan {
             .insert(namespace.into(), check);
     }
 
-    /// Leaves a lobby. The owner leaving hands it on, or closes it.
-    pub fn leave(&self, id: &str) -> Result<(), LobbyError> {
+    fn exit_lobby(&self, id: &str, verb: &str, hand_off: bool) -> Result<(), LobbyError> {
         let me = self.inner.me;
         let mut s = self.inner.state.lock();
         let Some(held) = s.lobbies.remove(id) else {
             return Err(LobbyError::NotFound);
         };
-        self.log_links_as_left(&s, "leaves", id, &held.lobby);
+        self.log_links_as_left(&s, verb, id, &held.lobby);
         s.joins.remove(id);
         s.by_id.remove(id);
         s.join_secrets.remove(id);
         s.owner_checks.remove(id);
         s.owners_asked.remove(id);
         match held.role {
-            Role::Hosting => s.close_hosted(me, held, true),
+            Role::Hosting => s.close_hosted(me, held, hand_off),
             _ => s.tell_left(&held.lobby),
         }
         Ok(())
+    }
+
+    /// Leaves a lobby. The owner leaving hands it on, or closes it.
+    pub fn leave(&self, id: &str) -> Result<(), LobbyError> {
+        self.exit_lobby(id, "leaves", true)
     }
 
     /// The game leaves (or ends) a lobby with other members in it: how each one's link
@@ -407,22 +411,7 @@ impl Lan {
 
     /// Ends a lobby we own for everyone. For a lobby we only joined it's a leave.
     pub fn destroy(&self, id: &str) -> Result<(), LobbyError> {
-        let me = self.inner.me;
-        let mut s = self.inner.state.lock();
-        let Some(held) = s.lobbies.remove(id) else {
-            return Err(LobbyError::NotFound);
-        };
-        self.log_links_as_left(&s, "ends", id, &held.lobby);
-        s.joins.remove(id);
-        s.by_id.remove(id);
-        s.join_secrets.remove(id);
-        s.owner_checks.remove(id);
-        s.owners_asked.remove(id);
-        match held.role {
-            Role::Hosting => s.close_hosted(me, held, false),
-            _ => s.tell_left(&held.lobby),
-        }
-        Ok(())
+        self.exit_lobby(id, "ends", false)
     }
 
     /// Applies an edit. The owner may change the lobby's settings and attributes (taken

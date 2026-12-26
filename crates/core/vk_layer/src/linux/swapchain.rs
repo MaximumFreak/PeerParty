@@ -738,24 +738,20 @@ ffi_fn! {
 }
 
 #[cold]
-unsafe fn queue_submit_slow(
+unsafe fn queue_submit_slow_with<F: Copy>(
     queue: vk::VkQueue,
-    submit_count: u32,
-    p_submits: *const vk::VkSubmitInfo,
-    fence: vk::VkFence,
+    pick: impl FnOnce(&DeviceState) -> Option<F>,
+    call: impl FnOnce(F) -> vk::VkResult,
 ) -> vk::VkResult {
-    // SAFETY: Caller forwards valid Vulkan arguments from `queue_submit`.
-    unsafe {
-        let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
-            return vk::VK_ERROR_INITIALIZATION_FAILED;
-        };
-        let Some(next_submit) = state.queue_submit else {
-            return vk::VK_ERROR_INITIALIZATION_FAILED;
-        };
-        with_optional_queue_lock(&state, queue, || {
-            next_submit(queue, submit_count, p_submits, fence)
-        })
-    }
+    // SAFETY: Caller supplies a valid dispatchable Vulkan queue handle.
+    let key = unsafe { dispatch_key(queue) };
+    let Some(state) = devices().read().get(&key).cloned() else {
+        return vk::VK_ERROR_INITIALIZATION_FAILED;
+    };
+    let Some(next) = pick(&state) else {
+        return vk::VK_ERROR_INITIALIZATION_FAILED;
+    };
+    with_optional_queue_lock(&state, queue, || call(next))
 }
 
 ffi_fn! {
@@ -778,29 +774,12 @@ ffi_fn! {
                     });
                 }
             }
-            queue_submit_slow(queue, submit_count, p_submits, fence)
+            queue_submit_slow_with(
+                queue,
+                |state| state.queue_submit,
+                |f| f(queue, submit_count, p_submits, fence),
+            )
         }
-    }
-}
-
-#[cold]
-unsafe fn queue_submit2_slow(
-    queue: vk::VkQueue,
-    submit_count: u32,
-    p_submits: *const c_void,
-    fence: vk::VkFence,
-) -> vk::VkResult {
-    // SAFETY: Caller forwards valid Vulkan arguments from `queue_submit2`.
-    unsafe {
-        let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
-            return vk::VK_ERROR_INITIALIZATION_FAILED;
-        };
-        let Some(next_submit2) = state.queue_submit2 else {
-            return vk::VK_ERROR_INITIALIZATION_FAILED;
-        };
-        with_optional_queue_lock(&state, queue, || {
-            next_submit2(queue, submit_count, p_submits, fence)
-        })
     }
 }
 
@@ -824,29 +803,12 @@ ffi_fn! {
                     });
                 }
             }
-            queue_submit2_slow(queue, submit_count, p_submits, fence)
+            queue_submit_slow_with(
+                queue,
+                |state| state.queue_submit2,
+                |f| f(queue, submit_count, p_submits, fence),
+            )
         }
-    }
-}
-
-#[cold]
-unsafe fn queue_submit2_khr_slow(
-    queue: vk::VkQueue,
-    submit_count: u32,
-    p_submits: *const c_void,
-    fence: vk::VkFence,
-) -> vk::VkResult {
-    // SAFETY: Caller forwards valid Vulkan arguments from `queue_submit2_khr`.
-    unsafe {
-        let Some(state) = devices().read().get(&dispatch_key(queue)).cloned() else {
-            return vk::VK_ERROR_INITIALIZATION_FAILED;
-        };
-        let Some(next_submit2) = state.queue_submit2_khr else {
-            return vk::VK_ERROR_INITIALIZATION_FAILED;
-        };
-        with_optional_queue_lock(&state, queue, || {
-            next_submit2(queue, submit_count, p_submits, fence)
-        })
     }
 }
 
@@ -870,7 +832,11 @@ ffi_fn! {
                     });
                 }
             }
-            queue_submit2_khr_slow(queue, submit_count, p_submits, fence)
+            queue_submit_slow_with(
+                queue,
+                |state| state.queue_submit2_khr,
+                |f| f(queue, submit_count, p_submits, fence),
+            )
         }
     }
 }

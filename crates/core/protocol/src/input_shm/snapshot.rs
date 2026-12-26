@@ -68,17 +68,35 @@ pub struct VirtualPad {
     pub wgi_id: u64,
 }
 
+/// Minimal streaming 64-bit FNV-1a hasher (keeps `peerparty_protocol` std-only).
+struct Fnv1a64(u64);
+
+impl Fnv1a64 {
+    const fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        for &b in bytes {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        self.0 = h;
+    }
+
+    const fn finish_nonzero(&self) -> u64 {
+        if self.0 == 0 { 1 } else { self.0 }
+    }
+}
+
 /// A HID device's key, the same in the launcher and in the game: its vendor, product and
 /// serial number (case aside). Never 0, which means none.
 pub fn hid_key(vid: u16, pid: u16, serial: &str) -> u64 {
-    // FNV-1a, 64-bit.
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h = Fnv1a64::new();
     let text = format!("{vid:04x}:{pid:04x}:{}", serial.trim().to_lowercase());
-    for b in text.bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h.max(1)
+    h.write(text.as_bytes());
+    h.finish_nonzero()
 }
 
 /// The part of a HID device interface path (`\\?\HID#VID_054C&PID_0CE6&MI_03&Col01#8&3a1b2c&0&0001#{guid}`)
@@ -119,24 +137,18 @@ pub fn hid_instance(path: &str) -> Option<String> {
 /// launcher `WgiPads` and hook `wgi.rs`, never 0). Uses `IRawGameController2::NonRoamableId`
 /// when available, falling back to `(vid, pid, ordinal)`.
 pub fn wgi_stable_id(non_roamable_id: &str, vid: u16, pid: u16, ordinal: usize) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    let feed = |h: &mut u64, bytes: &[u8]| {
-        for &b in bytes {
-            *h ^= u64::from(b);
-            *h = h.wrapping_mul(0x0100_0000_01b3);
-        }
-    };
+    let mut h = Fnv1a64::new();
     let trimmed = non_roamable_id.trim();
     if !trimmed.is_empty() {
-        feed(&mut h, b"wgi:");
-        feed(&mut h, trimmed.as_bytes());
+        h.write(b"wgi:");
+        h.write(trimmed.as_bytes());
     } else {
-        feed(&mut h, b"wgi-ord:");
-        feed(&mut h, &vid.to_le_bytes());
-        feed(&mut h, &pid.to_le_bytes());
-        feed(&mut h, &(ordinal as u32).to_le_bytes());
+        h.write(b"wgi-ord:");
+        h.write(&vid.to_le_bytes());
+        h.write(&pid.to_le_bytes());
+        h.write(&(ordinal as u32).to_le_bytes());
     }
-    if h == 0 { 1 } else { h }
+    h.finish_nonzero()
 }
 
 /// Stable 64-bit FNV-1a key for a Raw Input keyboard or mouse device interface path
@@ -157,24 +169,19 @@ pub fn kbm_device_key(path: &str) -> u64 {
         Some(at) => &rest[..at],
         None => rest,
     };
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in b"kbm:".iter().chain(core.as_bytes()) {
-        h ^= u64::from(*b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h.max(1)
+    let mut h = Fnv1a64::new();
+    h.write(b"kbm:");
+    h.write(core.as_bytes());
+    h.finish_nonzero()
 }
 
 /// A HID device's key by where it's plugged in (`hid_instance`), for one without a
 /// serial number of its own: never equal to a serial one (`hid_key`), never 0.
 pub fn hid_instance_key(vid: u16, pid: u16, path: &str) -> Option<u64> {
     let instance = hid_instance(path)?;
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in format!("{vid:04x}:{pid:04x}@{instance}").bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    Some(h.max(1))
+    let mut h = Fnv1a64::new();
+    h.write(format!("{vid:04x}:{pid:04x}@{instance}").as_bytes());
+    Some(h.finish_nonzero())
 }
 
 impl VirtualPad {

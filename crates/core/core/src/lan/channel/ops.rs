@@ -134,20 +134,20 @@ impl Lan {
             return SendResult::Dropped;
         };
         if chan.state != ChanState::Open {
-            if !allow_delayed
-                || !chan.hold(
-                    channel,
-                    reliable,
-                    data,
-                    DELAYED_MAX_PACKETS,
-                    DELAYED_MAX_BYTES,
-                )
-            {
-                let why = if allow_delayed {
-                    "not sent: the channel isn't open yet and its hold buffer is full"
-                } else {
-                    "not sent: the channel isn't open yet"
-                };
+            let why = if !allow_delayed {
+                Some("not sent: the channel isn't open yet")
+            } else if !chan.hold(
+                channel,
+                reliable,
+                data,
+                DELAYED_MAX_PACKETS,
+                DELAYED_MAX_BYTES,
+            ) {
+                Some("not sent: the channel isn't open yet and its hold buffer is full")
+            } else {
+                None
+            };
+            if let Some(why) = why {
                 drop(s);
                 self.inner.note_drop(peer, socket, why);
                 return SendResult::Dropped;

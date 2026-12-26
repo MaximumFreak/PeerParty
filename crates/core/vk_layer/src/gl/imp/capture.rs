@@ -218,6 +218,19 @@ unsafe impl Send for GlSurfaceCapture {}
 
 impl GlSurfaceCapture {
     pub(super) unsafe fn destroy(&mut self, gl: &GlFuncs, vk_alloc: Option<&GlxVkAllocator>) {
+        // SAFETY: Caller guarantees the owning GL context is current.
+        unsafe { self.destroy_inner(Some(gl), vk_alloc) };
+    }
+
+    /// Releases all non-GL resources (`SyncFd`, `EGLImage`, headless Vulkan
+    /// images/memory/semaphores) when the owning GL context is being destroyed and may
+    /// not be current on the calling thread.
+    pub(super) unsafe fn destroy_external_only(&mut self, vk_alloc: Option<&GlxVkAllocator>) {
+        // SAFETY: Only non-GL resources are destroyed when `gl` is `None`.
+        unsafe { self.destroy_inner(None, vk_alloc) };
+    }
+
+    unsafe fn destroy_inner(&mut self, gl: Option<&GlFuncs>, vk_alloc: Option<&GlxVkAllocator>) {
         let egl = egl_funcs();
         if let Some(alloc) = vk_alloc
             && self.slots.iter().any(|s| {
@@ -237,7 +250,8 @@ impl GlSurfaceCapture {
             match slot.sync {
                 GlSlotSync::Ready => {}
                 GlSlotSync::GlSync(s) => {
-                    if !s.is_null()
+                    if let Some(gl) = gl
+                        && !s.is_null()
                         && let Some(del) = gl.delete_sync
                     {
                         // SAFETY: `s` is a live GL sync object on the current context.
@@ -251,13 +265,15 @@ impl GlSurfaceCapture {
                     }
                 }
             }
-            if slot.fbo != 0 {
-                // SAFETY: `slot.fbo` belongs to this capture on the current GL context.
-                unsafe { (gl.delete_framebuffers)(1, &slot.fbo) };
-            }
-            if slot.tex != 0 {
-                // SAFETY: `slot.tex` belongs to this capture on the current GL context.
-                unsafe { (gl.delete_textures)(1, &slot.tex) };
+            if let Some(gl) = gl {
+                if slot.fbo != 0 {
+                    // SAFETY: `slot.fbo` belongs to this capture on the current GL context.
+                    unsafe { (gl.delete_framebuffers)(1, &slot.fbo) };
+                }
+                if slot.tex != 0 {
+                    // SAFETY: `slot.tex` belongs to this capture on the current GL context.
+                    unsafe { (gl.delete_textures)(1, &slot.tex) };
+                }
             }
             match slot.backing {
                 SlotBacking::Egl { egl_dpy, egl_image } => {
@@ -275,7 +291,8 @@ impl GlSurfaceCapture {
                     sync_relay,
                 } => {
                     if let Some(relay) = sync_relay {
-                        if relay.gl_sem != 0
+                        if let Some(gl) = gl
+                            && relay.gl_sem != 0
                             && let Some(del_sems) = gl.delete_semaphores_ext
                         {
                             // SAFETY: `relay.gl_sem` is a live GL semaphore object.
@@ -291,72 +308,12 @@ impl GlSurfaceCapture {
                             }
                         }
                     }
-                    if gl_mem_obj != 0
+                    if let Some(gl) = gl
+                        && gl_mem_obj != 0
                         && let Some(del_mem) = gl.delete_memory_objects_ext
                     {
                         // SAFETY: `gl_mem_obj` is a live GL memory object.
                         unsafe { del_mem(1, &gl_mem_obj) };
-                    }
-                    if let Some(alloc) = vk_alloc {
-                        // SAFETY: `vk_image` and `vk_memory` belong to `alloc`.
-                        unsafe { alloc.free_slot(vk_image, vk_memory) };
-                    }
-                }
-            }
-        }
-    }
-
-    /// Releases all non-GL resources (`SyncFd`, `EGLImage`, headless Vulkan
-    /// images/memory/semaphores) when the owning GL context is being destroyed and may
-    /// not be current on the calling thread.
-    pub(super) unsafe fn destroy_external_only(&mut self, vk_alloc: Option<&GlxVkAllocator>) {
-        let egl = egl_funcs();
-        if let Some(alloc) = vk_alloc
-            && self.slots.iter().any(|s| {
-                matches!(
-                    s.backing,
-                    SlotBacking::VkMem {
-                        sync_relay: Some(_),
-                        ..
-                    }
-                )
-            })
-        {
-            // SAFETY: Waiting for headless Vulkan queue idle before freeing relay semaphores.
-            unsafe { alloc.wait_idle_for_relay() };
-        }
-        for slot in self.slots.drain(..) {
-            if let GlSlotSync::SyncFd(fd) = slot.sync
-                && fd >= 0
-            {
-                // SAFETY: `fd` is owned by this slot and closed once.
-                unsafe { libc::close(fd) };
-            }
-            match slot.backing {
-                SlotBacking::Egl { egl_dpy, egl_image } => {
-                    if !egl_image.is_null()
-                        && let Some(destroy_img) = egl.and_then(|e| e.destroy_image)
-                    {
-                        // SAFETY: `egl_image` was created on `egl_dpy`.
-                        unsafe { destroy_img(egl_dpy, egl_image) };
-                    }
-                }
-                SlotBacking::VkMem {
-                    vk_image,
-                    vk_memory,
-                    sync_relay,
-                    ..
-                } => {
-                    if let Some(relay) = sync_relay
-                        && let Some(alloc) = vk_alloc
-                    {
-                        // SAFETY: Queue was drained above before freeing relay semaphores.
-                        unsafe {
-                            alloc.free_sync_relay_no_wait(
-                                relay.vk_gl_to_vk_sem,
-                                relay.vk_export_sem,
-                            );
-                        }
                     }
                     if let Some(alloc) = vk_alloc {
                         // SAFETY: `vk_image` and `vk_memory` belong to `alloc`.

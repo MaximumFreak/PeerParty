@@ -207,10 +207,6 @@ unsafe fn ensure_surface_capture<'a>(
             }
         }
     }
-    if entry.capture.is_none() {
-        reset_swap_skip(entry, size);
-        return Err(GlCaptureResult::default());
-    }
     entry.capture.as_mut().ok_or_else(GlCaptureResult::default)
 }
 

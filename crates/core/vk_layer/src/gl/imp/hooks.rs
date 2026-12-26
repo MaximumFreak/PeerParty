@@ -160,6 +160,28 @@ ffi_fn! {
     }
 }
 
+unsafe fn resolve_glx_hook(proc_name: *const c_char, arb_first: bool) -> *mut c_void {
+    // SAFETY: Caller satisfies the `glXGetProcAddress*` C ABI contract; `proc_name` is read with `bounded_cstr`.
+    unsafe {
+        if gl_layer_enabled()
+            && let Some(name) = bounded_cstr(proc_name, MAX_CSTR_NAME_BYTES)
+        {
+            if name == c"glXSwapBuffers" && next_glx_swap().is_some() {
+                return glXSwapBuffers as *mut c_void;
+            }
+            if name == c"glXDestroyContext" && next_glx_destroy_context().is_some() {
+                return glXDestroyContext as *mut c_void;
+            }
+        }
+        let next = if arb_first {
+            next_glx_get_proc_arb().or_else(next_glx_get_proc)
+        } else {
+            next_glx_get_proc()
+        };
+        next.map_or(ptr::null_mut(), |f| f(proc_name))
+    }
+}
+
 ffi_fn! {
     /// Resolves intercepted GLX entry points or forwards to the underlying `glXGetProcAddress`.
     ///
@@ -168,20 +190,8 @@ ffi_fn! {
     /// `glXDestroyContext` pointers route through PeerParty's capture hooks when enabled.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn glXGetProcAddress(proc_name: *const c_char) -> *mut c_void {
-        // SAFETY: Caller satisfies the `glXGetProcAddress` C ABI contract; `proc_name` is read with `bounded_cstr`.
-        unsafe {
-            if gl_layer_enabled()
-                && let Some(name) = bounded_cstr(proc_name, MAX_CSTR_NAME_BYTES)
-            {
-                if name == c"glXSwapBuffers" && next_glx_swap().is_some() {
-                    return glXSwapBuffers as *mut c_void;
-                }
-                if name == c"glXDestroyContext" && next_glx_destroy_context().is_some() {
-                    return glXDestroyContext as *mut c_void;
-                }
-            }
-            next_glx_get_proc().map_or(ptr::null_mut(), |f| f(proc_name))
-        }
+        // SAFETY: Caller satisfies the `glXGetProcAddress` C ABI contract.
+        unsafe { resolve_glx_hook(proc_name, false) }
     }
 }
 
@@ -193,22 +203,8 @@ ffi_fn! {
     /// `glXDestroyContext` pointers route through PeerParty's capture hooks when enabled.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn glXGetProcAddressARB(proc_name: *const c_char) -> *mut c_void {
-        // SAFETY: Caller satisfies the `glXGetProcAddressARB` C ABI contract; `proc_name` is read with `bounded_cstr`.
-        unsafe {
-            if gl_layer_enabled()
-                && let Some(name) = bounded_cstr(proc_name, MAX_CSTR_NAME_BYTES)
-            {
-                if name == c"glXSwapBuffers" && next_glx_swap().is_some() {
-                    return glXSwapBuffers as *mut c_void;
-                }
-                if name == c"glXDestroyContext" && next_glx_destroy_context().is_some() {
-                    return glXDestroyContext as *mut c_void;
-                }
-            }
-            next_glx_get_proc_arb()
-                .or_else(next_glx_get_proc)
-                .map_or(ptr::null_mut(), |f| f(proc_name))
-        }
+        // SAFETY: Caller satisfies the `glXGetProcAddressARB` C ABI contract.
+        unsafe { resolve_glx_hook(proc_name, true) }
     }
 }
 

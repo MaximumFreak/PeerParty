@@ -166,22 +166,21 @@ impl SessionTx {
         let plain_len = 3 + payload_len;
         let total = ad + plain_len + 16;
         let (to, relay_tok) = self.route();
+        let fill = |buf: &mut [u8]| {
+            buf[..HEAD].copy_from_slice(&head(T_DATA));
+            buf[HEAD..ad].copy_from_slice(&c.to_le_bytes());
+            buf[ad] = F_DGRAM;
+            buf[ad + 1..ad + 3].copy_from_slice(&(payload_len as u16).to_le_bytes());
+            buf[ad + 3..ad + 3 + payload_len].copy_from_slice(&data[..payload_len]);
+        };
         let mut stack = [0u8; 2048];
         if total <= stack.len() {
-            stack[..HEAD].copy_from_slice(&head(T_DATA));
-            stack[HEAD..ad].copy_from_slice(&c.to_le_bytes());
-            stack[ad] = F_DGRAM;
-            stack[ad + 1..ad + 3].copy_from_slice(&(payload_len as u16).to_le_bytes());
-            stack[ad + 3..ad + 3 + payload_len].copy_from_slice(&data[..payload_len]);
+            fill(&mut stack);
             let n = keys.seal_in_place_slice(c, &mut stack, ad, plain_len);
             cx.send_session(to, relay_tok, &stack[..n]);
         } else {
-            let mut p = Vec::with_capacity(total);
-            p.extend_from_slice(&head(T_DATA));
-            p.extend_from_slice(&c.to_le_bytes());
-            p.push(F_DGRAM);
-            p.extend_from_slice(&(payload_len as u16).to_le_bytes());
-            p.extend_from_slice(&data[..payload_len]);
+            let mut p = vec![0u8; ad + plain_len];
+            fill(&mut p);
             keys.seal_in_place(c, &mut p, ad);
             cx.send_session(to, relay_tok, &p);
         }

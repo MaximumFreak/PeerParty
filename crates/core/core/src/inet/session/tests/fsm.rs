@@ -2,33 +2,56 @@
 
 use super::*;
 
+struct TestCtx {
+    sock: UdpSocket,
+    init_key: [u8; 32],
+    psk: [u8; 32],
+    room_id: [u8; 8],
+    me: PeerInfo,
+    tx: TxBatch,
+    dual_stack: bool,
+}
+
+impl TestCtx {
+    fn new(dual_stack: bool) -> Self {
+        let room = RoomCode::generate();
+        Self {
+            sock: UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
+            room_id: room.room_id(),
+            init_key: room.init_key(),
+            psk: room.psk(),
+            me: PeerInfo {
+                id: PeerId::random(),
+                game: "test:g".into(),
+                name: "me".into(),
+            },
+            tx: TxBatch::default(),
+            dual_stack,
+        }
+    }
+
+    fn ctx(&mut self) -> Ctx<'_> {
+        Ctx {
+            sock: &self.sock,
+            sock6: self.dual_stack.then_some(&self.sock),
+            allow_private: true,
+            room_id: self.room_id,
+            init_key: &self.init_key,
+            psk: &self.psk,
+            me: &self.me,
+            loss: 0,
+            signer: None,
+            relay: None,
+            tx: Some(&mut self.tx),
+        }
+    }
+}
+
 #[test]
 fn fsm_init_replace_quiet_guard_and_reconnect() {
     let now = Instant::now();
-    let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let room = RoomCode::generate();
-    let room_id = room.room_id();
-    let init_key = room.init_key();
-    let psk = room.psk();
-    let me = PeerInfo {
-        id: PeerId::random(),
-        game: "test:g".into(),
-        name: "me".into(),
-    };
-    let mut tx = TxBatch::default();
-    let mut cx = Ctx {
-        sock: &sock,
-        sock6: None,
-        allow_private: true,
-        room_id,
-        init_key: &init_key,
-        psk: &psk,
-        me: &me,
-        loss: 0,
-        signer: None,
-        relay: None,
-        tx: Some(&mut tx),
-    };
+    let mut env = TestCtx::new(false);
+    let mut cx = env.ctx();
 
     let peer_addr: SocketAddr = "127.0.0.1:46001".parse().unwrap();
     let peer_a = Ephemeral::new();
@@ -80,30 +103,8 @@ fn fsm_init_replace_quiet_guard_and_reconnect() {
 #[test]
 fn fsm_cookie_accepts_matching_target_and_ignores_mismatch_or_confirmed() {
     let now = Instant::now();
-    let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let room = RoomCode::generate();
-    let room_id = room.room_id();
-    let init_key = room.init_key();
-    let psk = room.psk();
-    let me = PeerInfo {
-        id: PeerId::random(),
-        game: "test:g".into(),
-        name: "me".into(),
-    };
-    let mut tx = TxBatch::default();
-    let mut cx = Ctx {
-        sock: &sock,
-        sock6: None,
-        allow_private: true,
-        room_id,
-        init_key: &init_key,
-        psk: &psk,
-        me: &me,
-        loss: 0,
-        signer: None,
-        relay: None,
-        tx: Some(&mut tx),
-    };
+    let mut env = TestCtx::new(false);
+    let mut cx = env.ctx();
 
     let peer_addr: SocketAddr = "127.0.0.1:46002".parse().unwrap();
     let mut sess = Session::new(peer_addr, 1, now, false, Mode::Public);
@@ -129,30 +130,8 @@ fn fsm_cookie_accepts_matching_target_and_ignores_mismatch_or_confirmed() {
 #[test]
 fn fsm_tick_handshake_expiry_and_nat_port_fanout() {
     let now = Instant::now();
-    let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let room = RoomCode::generate();
-    let room_id = room.room_id();
-    let init_key = room.init_key();
-    let psk = room.psk();
-    let me = PeerInfo {
-        id: PeerId::random(),
-        game: "test:g".into(),
-        name: "me".into(),
-    };
-    let mut tx = TxBatch::default();
-    let mut cx = Ctx {
-        sock: &sock,
-        sock6: None,
-        allow_private: true,
-        room_id,
-        init_key: &init_key,
-        psk: &psk,
-        me: &me,
-        loss: 0,
-        signer: None,
-        relay: None,
-        tx: Some(&mut tx),
-    };
+    let mut env = TestCtx::new(false);
+    let mut cx = env.ctx();
     let mut acts = ActBuf::default();
     let mut hooks = StubTickHooks {
         own_v6: Vec::new(),
@@ -191,30 +170,8 @@ fn fsm_tick_handshake_expiry_and_nat_port_fanout() {
 #[test]
 fn fsm_tick_liveness_keepalive_ipv6_fallback_and_bridge_finish() {
     let now = Instant::now();
-    let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let room = RoomCode::generate();
-    let room_id = room.room_id();
-    let init_key = room.init_key();
-    let psk = room.psk();
-    let me = PeerInfo {
-        id: PeerId::random(),
-        game: "test:g".into(),
-        name: "me".into(),
-    };
-    let mut tx = TxBatch::default();
-    let mut cx = Ctx {
-        sock: &sock,
-        sock6: Some(&sock),
-        allow_private: true,
-        room_id,
-        init_key: &init_key,
-        psk: &psk,
-        me: &me,
-        loss: 0,
-        signer: None,
-        relay: None,
-        tx: Some(&mut tx),
-    };
+    let mut env = TestCtx::new(true);
+    let mut cx = env.ctx();
     let mut acts = ActBuf::default();
 
     let v4: SocketAddr = "127.0.0.1:46010".parse().unwrap();
@@ -286,30 +243,9 @@ fn fsm_tick_liveness_keepalive_ipv6_fallback_and_bridge_finish() {
 #[test]
 fn fsm_data_migrates_to_ipv6_updates_alt_and_handles_close_leaving() {
     let now = Instant::now();
-    let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let room = RoomCode::generate();
-    let room_id = room.room_id();
-    let init_key = room.init_key();
-    let psk = room.psk();
-    let me = PeerInfo {
-        id: PeerId::random(),
-        game: "test:g".into(),
-        name: "me".into(),
-    };
-    let mut tx = TxBatch::default();
-    let mut cx = Ctx {
-        sock: &sock,
-        sock6: Some(&sock),
-        allow_private: true,
-        room_id,
-        init_key: &init_key,
-        psk: &psk,
-        me: &me,
-        loss: 0,
-        signer: None,
-        relay: None,
-        tx: Some(&mut tx),
-    };
+    let mut env = TestCtx::new(true);
+    let psk = env.psk;
+    let mut cx = env.ctx();
     let mut acts = ActBuf::default();
 
     let v4: SocketAddr = "127.0.0.1:46020".parse().unwrap();
