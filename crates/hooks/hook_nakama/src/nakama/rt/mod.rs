@@ -196,7 +196,7 @@ fn pump_loop() {
                 last_mm_poll = Instant::now();
             }
         }
-        std::thread::sleep(PUMP_POLL);
+        crate::net::wait_events(Front::Nakama, PUMP_POLL);
     }
 }
 

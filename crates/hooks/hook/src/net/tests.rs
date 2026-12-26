@@ -335,3 +335,180 @@ fn enqueue_routes_all_and_single_targets_in_fifo_order() {
     assert_eq!(lobbies(Front::Steam), vec!["l1", "l2"]);
     assert_eq!(lobbies(Front::Eos), vec!["l1"]);
 }
+
+fn wait_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[test]
+fn wait_events_wakes_immediately_on_push() {
+    use peerparty_core::Event;
+    use std::time::{Duration, Instant};
+
+    let _g = wait_test_guard();
+    let front = Front::XboxLive;
+    super::subscribe(front);
+    {
+        let mut q = crate::sys::lock(&super::STATE.queues);
+        if let Some(v) = q.get_mut(&front) {
+            v.clear();
+        }
+    }
+
+    let (tx_ready, rx_ready) = std::sync::mpsc::channel();
+    let (tx_pushed, rx_pushed) = std::sync::mpsc::channel();
+    let producer = std::thread::spawn(move || {
+        let _ = rx_ready.recv();
+        std::thread::sleep(Duration::from_millis(5));
+        let pushed_at = Instant::now();
+        {
+            let mut q = crate::sys::lock(&super::STATE.queues);
+            super::enqueue(
+                &mut q,
+                super::Target::One(front),
+                Event::LobbyUpdated {
+                    lobby: "wake-1".into(),
+                },
+            );
+        }
+        super::STATE.wake.notify_all();
+        let _ = tx_pushed.send(pushed_at);
+    });
+
+    let _ = tx_ready.send(());
+    super::wait_events(front, Duration::from_millis(50));
+    let woke_at = Instant::now();
+    let pushed_at = rx_pushed.recv().unwrap();
+    producer.join().unwrap();
+
+    let latency = woke_at.saturating_duration_since(pushed_at);
+    assert!(
+        latency < Duration::from_millis(10),
+        "expected immediate condvar wakeup (< 10ms), got {latency:?}"
+    );
+    let mut q = crate::sys::lock(&super::STATE.queues);
+    let drained: Vec<_> = q
+        .get_mut(&front)
+        .map(|v| v.drain(..).collect())
+        .unwrap_or_default();
+    assert_eq!(drained.len(), 1);
+}
+
+#[test]
+fn wait_events_returns_immediately_when_already_queued() {
+    use peerparty_core::Event;
+    use std::time::{Duration, Instant};
+
+    let _g = wait_test_guard();
+    let front = Front::Bethesda;
+    super::subscribe(front);
+    {
+        let mut q = crate::sys::lock(&super::STATE.queues);
+        if let Some(v) = q.get_mut(&front) {
+            v.clear();
+        }
+        super::enqueue(
+            &mut q,
+            super::Target::One(front),
+            Event::LobbyUpdated {
+                lobby: "pre-queued".into(),
+            },
+        );
+    }
+
+    let start = Instant::now();
+    super::wait_events(front, Duration::from_millis(50));
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_millis(5),
+        "expected immediate return for queued event (< 5ms), got {elapsed:?}"
+    );
+
+    let mut q = crate::sys::lock(&super::STATE.queues);
+    if let Some(v) = q.get_mut(&front) {
+        v.clear();
+    }
+}
+
+#[test]
+fn wait_events_times_out_when_idle_without_spinning() {
+    use std::time::{Duration, Instant};
+
+    let _g = wait_test_guard();
+    let front = Front::Nakama;
+    super::subscribe(front);
+    {
+        let mut q = crate::sys::lock(&super::STATE.queues);
+        if let Some(v) = q.get_mut(&front) {
+            v.clear();
+        }
+    }
+
+    let start = Instant::now();
+    super::wait_events(front, Duration::from_millis(30));
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed >= Duration::from_millis(25),
+        "expected idle wait to honor timeout (~30ms), got {elapsed:?}"
+    );
+}
+
+#[test]
+fn wait_events_handles_burst_across_multiple_fronts() {
+    use peerparty_core::Event;
+    use std::time::Duration;
+
+    let _g = wait_test_guard();
+    let fronts = [
+        Front::XboxLive,
+        Front::Bethesda,
+        Front::Nakama,
+        Front::Pragma,
+    ];
+    let burst = 120usize;
+    {
+        let mut q = crate::sys::lock(&super::STATE.queues);
+        for &f in &fronts {
+            q.entry(f).or_default().clear();
+        }
+    }
+
+    let waiters: Vec<_> = fronts
+        .iter()
+        .copied()
+        .map(|f| {
+            std::thread::spawn(move || {
+                let mut seen = 0usize;
+                while seen < burst {
+                    super::wait_events(f, Duration::from_millis(50));
+                    let mut q = crate::sys::lock(&super::STATE.queues);
+                    if let Some(v) = q.get_mut(&f) {
+                        seen += v.drain(..).count();
+                    }
+                }
+                seen
+            })
+        })
+        .collect();
+
+    for i in 0..burst {
+        {
+            let mut q = crate::sys::lock(&super::STATE.queues);
+            for &f in &fronts {
+                super::enqueue(
+                    &mut q,
+                    super::Target::One(f),
+                    Event::LobbyUpdated {
+                        lobby: format!("burst-{i}"),
+                    },
+                );
+            }
+        }
+        super::STATE.wake.notify_all();
+    }
+
+    for w in waiters {
+        assert_eq!(w.join().unwrap(), burst);
+    }
+}

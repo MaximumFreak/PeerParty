@@ -72,7 +72,7 @@ fn pump_loop() {
             }
         }
         if !had_work {
-            std::thread::sleep(PUMP_POLL);
+            crate::net::wait_events(Front::Bethesda, PUMP_POLL);
         }
     }
 }

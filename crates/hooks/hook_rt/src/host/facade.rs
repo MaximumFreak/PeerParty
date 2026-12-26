@@ -354,6 +354,16 @@ pub mod net {
         crate::host::host().and_then(|h| NetHost::take_one(h, front, &want, &others))
     }
 
+    /// Waits up to `timeout` for at least one event to be queued for `front`,
+    /// returning immediately if its queue is already non-empty.
+    pub fn wait_events(front: Front, timeout: std::time::Duration) {
+        if let Some(h) = crate::host::host() {
+            NetHost::wait_events(h, front, timeout);
+        } else {
+            std::thread::sleep(timeout);
+        }
+    }
+
     /// IP-forwarding subsystem queries.
     pub mod ipfwd {
         use std::net::SocketAddr;
