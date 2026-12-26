@@ -118,7 +118,10 @@ fn is_store_or_iap_path(path: &str) -> bool {
         .filter(|s| !s.is_empty())
         .enumerate()
         .any(|(idx, seg)| {
-            let decoded = seg.as_bytes().contains(&b'%').then(|| auth::percent_decode(seg));
+            let decoded = seg
+                .as_bytes()
+                .contains(&b'%')
+                .then(|| auth::percent_decode(seg));
             let s = decoded.as_deref().unwrap_or(seg);
             (idx == 0 && is_blocked_root_segment(s)) || is_blocked_any_segment(s)
         })
