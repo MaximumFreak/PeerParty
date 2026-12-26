@@ -76,6 +76,29 @@ fn ticket_roundtrip_ttl_and_atomic_consume() {
     assert!(!t_path.exists());
     assert!(!a_path.exists());
 
+    // Failing to write autostart_path (here a directory) must remove the ticket file.
+    let bad_autostart = dir.join("autostart-is-dir");
+    fs::create_dir_all(&bad_autostart).unwrap();
+    let orphan = HandoffTicket::new(
+        "Orphan".into(),
+        vec!["/a.exe".into()],
+        Vec::new(),
+        1_700_000_000,
+    );
+    assert!(
+        write_handoff_files(
+            &orphan,
+            &t_path,
+            &bad_autostart,
+            Path::new("/bin/peerparty")
+        )
+        .is_err()
+    );
+    assert!(
+        !t_path.exists(),
+        "ticket must be cleaned up if autostart write fails"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
 

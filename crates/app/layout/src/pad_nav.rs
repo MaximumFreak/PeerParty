@@ -551,7 +551,7 @@ impl LayoutStudio {
 
     /// Saves modified slots and returns the persistence actions (used when
     /// closing the unified shell's Layout tab).
-    pub fn save_actions(&self, _info: &StudioInfo) -> Vec<StudioAction> {
+    pub fn save_actions(&self) -> Vec<StudioAction> {
         let mut out = Vec::new();
         if self.slots != self.initial {
             out.push(StudioAction::Save(self.slots.clone()));

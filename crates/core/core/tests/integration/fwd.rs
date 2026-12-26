@@ -58,8 +58,8 @@ fn typed_ip_tcp_and_udp_cross_the_mesh() {
     );
     assert_eq!(fa.peer_at(Ipv4Addr::new(10, 0, 0, 1)), None);
 
-    // TCP: B's game listens; A's game connects to B's stand-in. 3 MiB each way exceeds
-    // the 1 MiB window, so flow control has to work.
+    // TCP: B's game listens; A's game connects to B's stand-in. Echo 512 KiB each way
+    // across multiple mesh chunks and TCP windows.
     let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let sport = server.local_addr().unwrap().port();
     let echo = std::thread::spawn(move || {

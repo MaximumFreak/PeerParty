@@ -325,13 +325,20 @@ pub fn write_handoff_files(
     })?;
 
     if let Some(parent) = autostart_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| HandoffError::io(parent, e))?;
+        fs::create_dir_all(parent).map_err(|e| {
+            let _ = fs::remove_file(ticket_path);
+            HandoffError::io(parent, e)
+        })?;
     }
     let desktop = autostart_desktop_content(exe);
     let tmp_d = autostart_path.with_extension(format!("desktop.{}.tmp", std::process::id()));
-    fs::write(&tmp_d, &desktop).map_err(|e| HandoffError::io(&tmp_d, e))?;
+    fs::write(&tmp_d, &desktop).map_err(|e| {
+        let _ = fs::remove_file(ticket_path);
+        HandoffError::io(&tmp_d, e)
+    })?;
     fs::rename(&tmp_d, autostart_path).map_err(|e| {
         let _ = fs::remove_file(&tmp_d);
+        let _ = fs::remove_file(ticket_path);
         HandoffError::io(autostart_path, e)
     })?;
     Ok(())

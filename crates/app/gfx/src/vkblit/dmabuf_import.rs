@@ -590,7 +590,13 @@ impl Blitter {
             revents: 0,
         };
         // SAFETY: `pfd` points to a single valid `pollfd` struct with an open fd for this call.
-        unsafe { libc::poll(&mut pfd, 1, 16) };
+        let rc = unsafe { libc::poll(&mut pfd, 1, 16) };
+        if rc <= 0 || (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
+            eprintln!(
+                "peerparty: vkblit: sync_fd poll did not become ready (rc={rc}, revents={:#x})",
+                pfd.revents
+            );
+        }
     }
 
     pub(super) fn prepare_dmabuf_pane(&mut self, i: usize, dmabuf: &Arc<DmabufReceiver>) -> bool {

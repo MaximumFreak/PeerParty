@@ -3,21 +3,25 @@
 
 use std::path::Path;
 
-/// The value of attribute `name` in an XML start tag: `name="..."`, not the end of
-/// another name (`xName="..."`).
+/// The value of attribute `name` in an XML start tag: `name="..."` or `name='...'`,
+/// not the end of another name (`xName="..."`).
 pub fn attr(tag: &str, name: &str) -> Option<String> {
-    let key = format!("{name}=\"");
     let mut from = 0;
-    while let Some(i) = tag[from..].find(&key).map(|i| i + from) {
-        if !tag[..i]
+    while from < tag.len() {
+        let idx = tag[from..].find(name).map(|i| from + i)?;
+        let before_ok = !tag[..idx]
             .chars()
             .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let after = &tag[idx + name.len()..];
+        if before_ok
+            && let Some(after_eq) = after.strip_prefix('=')
+            && let Some(quote) = after_eq.chars().next().filter(|&c| c == '"' || c == '\'')
         {
-            let rest = &tag[i + key.len()..];
-            return rest.find('"').map(|end| rest[..end].to_string());
+            let rest = &after_eq[1..];
+            return rest.find(quote).map(|end| rest[..end].to_string());
         }
-        from = i + key.len();
+        from = idx + name.len();
     }
     None
 }
@@ -142,6 +146,14 @@ mod tests {
             vec![("Bin\\Real.exe".to_string(), Some("Game".to_string()))]
         );
         assert_eq!(main_program(xml).as_deref(), Some("Bin\\Real.exe"));
+    }
+
+    #[test]
+    fn parses_single_and_double_quoted_attributes() {
+        let xml = "<Executable Name='Bin/Game.exe' Id=\"Main\" />";
+        assert_eq!(attr(xml, "Name").as_deref(), Some("Bin/Game.exe"));
+        assert_eq!(attr(xml, "Id").as_deref(), Some("Main"));
+        assert_eq!(attr("<Executable Name='unterminated", "Name"), None);
     }
 
     #[test]

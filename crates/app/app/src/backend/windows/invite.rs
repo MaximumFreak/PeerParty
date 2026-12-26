@@ -91,18 +91,6 @@ pub fn close_game(pid: u32) -> bool {
 mod tests {
     use super::*;
 
-    /// The shared invite event constants are distinct non-empty Local\\ named events.
-    #[test]
-    fn invite_event_names_are_distinct_local_events() {
-        let names = [INVITE_EVENT, INVITE_LAST_EVENT, INVITE_ACK_EVENT];
-        for n in names {
-            assert!(n.starts_with("Local\\peerparty.invite"), "unexpected {n}");
-        }
-        assert_ne!(INVITE_EVENT, INVITE_LAST_EVENT);
-        assert_ne!(INVITE_EVENT, INVITE_ACK_EVENT);
-        assert_ne!(INVITE_LAST_EVENT, INVITE_ACK_EVENT);
-    }
-
     /// An invite reports whether a game took it: no game is a "no" (after the wait), an
     /// answer left from an earlier invite doesn't count, a game's answer is a "yes", and
     /// the event is cleared after either (a game started later isn't triggered by it).

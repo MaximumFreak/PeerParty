@@ -233,10 +233,10 @@ impl ShellUi {
     }
 
     /// Begins zooming back into fullscreen; returns any pending Layout Studio save actions.
-    pub fn begin_close(&mut self, info: &StudioInfo) -> Vec<ShellAction> {
+    pub fn begin_close(&mut self, _info: &StudioInfo) -> Vec<ShellAction> {
         let mut out: Vec<ShellAction> = self
             .studio
-            .save_actions(info)
+            .save_actions()
             .into_iter()
             .map(ShellAction::Studio)
             .collect();

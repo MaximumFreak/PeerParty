@@ -831,7 +831,6 @@ mod tests {
         use peerparty_layout::{StudioAction, StudioSync};
 
         let mut host = multi_monitor_session();
-        let studio_info = crate::session_shell::build_studio_info(&host);
         host.shell.monitor = Some(0);
         let init_slots = host.compositor.as_ref().unwrap().slots().to_vec();
         host.shell.ui.open(
@@ -859,7 +858,7 @@ mod tests {
             .expect("companion attached");
         apply_shell_action(&mut host, ShellAction::MovePaneToCompanion(0));
         assert!(
-            host.shell.ui.studio.save_actions(&studio_info).is_empty(),
+            host.shell.ui.studio.save_actions().is_empty(),
             "session-only Companion actions must not arm ui.json save on Shell close"
         );
         assert_eq!(host.compositor.as_ref().unwrap().pane_monitor(0), cm);
@@ -906,7 +905,7 @@ mod tests {
 
         // Clean shutdown of test server.
         apply_shell_action(&mut host, ShellAction::ToggleCompanion(false));
-        assert!(host.shell.ui.studio.save_actions(&studio_info).is_empty());
+        assert!(host.shell.ui.studio.save_actions().is_empty());
 
         // 4. 4P MultiMonitor enforced with Companion still recognizes the built-in "monitors" preset.
         let mut c4 = CompositorWindow::new(LayoutPreset::MultiMonitor, mon_1080(), 4);
