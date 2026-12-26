@@ -503,13 +503,7 @@ impl State {
         Some(removed)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "completes chans mutation surface for tests and future callers"
-        )
-    )]
+    #[cfg(test)]
     pub(super) fn retain_chans(&mut self, mut f: impl FnMut(&(PeerId, String), &mut Chan) -> bool) {
         let counts = &mut self.chans_per_peer;
         self.chans.retain(|k, v| {

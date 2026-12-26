@@ -74,13 +74,12 @@ pub(crate) struct LibraryState {
     pub(crate) cache: Mutex<LibraryCache>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct EntriesSig {
     pub(crate) rev: u64,
     pub(crate) ptr: usize,
     pub(crate) len: usize,
-    pub(crate) first: u64,
-    pub(crate) last: u64,
+    pub(crate) hash: u64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -119,13 +118,18 @@ fn hash_one<T: std::hash::Hash>(val: &T) -> u64 {
 }
 
 fn entries_sig(rev: u64, entries: &[Game]) -> EntriesSig {
-    let entry_hash = |g: &Game| hash_one(&(&g.exe, &g.name, g.source));
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for g in entries {
+        g.exe.hash(&mut h);
+        g.name.hash(&mut h);
+        g.source.hash(&mut h);
+    }
     EntriesSig {
         rev,
         ptr: entries.as_ptr() as usize,
         len: entries.len(),
-        first: entries.first().map_or(0, entry_hash),
-        last: entries.last().map_or(0, entry_hash),
+        hash: h.finish(),
     }
 }
 
@@ -872,5 +876,22 @@ mod tests {
 
         // Subsequent polls after disconnect are idempotent.
         assert!(!lib.poll_scan(&settings));
+    }
+
+    #[test]
+    fn entries_sig_detects_middle_entry_mutation() {
+        let make = |n: &str| Game {
+            name: n.into(),
+            dir: PathBuf::from(format!("/games/{n}")),
+            exe: PathBuf::from(format!("/games/{n}/game.exe")),
+            source: Source::Steam,
+            cover: None,
+            art: None,
+        };
+        let mut entries = vec![make("a"), make("b"), make("c")];
+        let sig_before = entries_sig(7, &entries);
+        entries[1].name = "b-renamed".into();
+        let sig_after = entries_sig(7, &entries);
+        assert_ne!(sig_before, sig_after);
     }
 }

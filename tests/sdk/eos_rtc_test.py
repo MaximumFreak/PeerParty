@@ -116,6 +116,7 @@ if ROLE == "A":
     buf = Buffer(1, samples, 480, 48000, 1)
     payload = b"hello-rtc"
     end = time.time() + 15
+    r1 = r2 = None
     while time.time() < end and not os.path.exists(flag("B")):
         r1 = fn("EOS_RTCAudio_SendAudio", C.c_int32, C.c_void_p, C.c_void_p)(audio, C.byref(SendAudio(1, me, ROOM, C.pointer(buf))))
         r2 = fn("EOS_RTCData_SendData", C.c_int32, C.c_void_p, C.c_void_p)(

@@ -60,11 +60,10 @@ pub fn parse_edid_monitor_name(edid: &[u8]) -> Option<String> {
 
 /// Extracts the raw EDID `(manufacture_id, product_id)` pair from bytes `8..12`
 /// (matching the hex values exposed in `/proc/asound/card*/eld#*` for disambiguating
-/// identical-name HDMI/DP monitors). Note: EDID bytes `8..10` are big-endian PNP ID
-/// (same endianness as Linux's `eld` `manufacture_id` when read as little-endian u16?
-/// Linux `snd_hdmi_eld` stores `manufacture_id = get_unaligned_le16(&buf[16])` and
+/// identical-name HDMI/DP monitors). Linux `snd_hdmi_eld` stores
+/// `manufacture_id = get_unaligned_le16(&buf[16])` and
 /// `product_id = get_unaligned_le16(&buf[18])`, matching EDID bytes `8..10` and `10..12`
-/// interpreted as little-endian `u16`).
+/// interpreted as little-endian `u16`.
 pub fn parse_edid_ids(edid: &[u8]) -> Option<(u16, u16)> {
     const HEADER: [u8; 8] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
     if edid.len() < 128 || edid[..8] != HEADER {

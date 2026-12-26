@@ -284,6 +284,9 @@ fn beacon_round_trips() {
         Some((VERSION, b.game.clone(), b.id))
     );
     assert_eq!(Beacon::decode(&b.encode()), Some(b.clone()));
+    let mut trailing = b.encode();
+    trailing.push(0x00);
+    assert!(Beacon::decode(&trailing).is_none());
     assert!(Beacon::decode(b"nope").is_none());
     // Another version's: not a beacon to answer, but seen for what it is.
     let mut other = b.encode();

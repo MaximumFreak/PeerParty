@@ -513,3 +513,39 @@ fn relay_handle_packet_into_round_trip() {
         })
     );
 }
+
+#[test]
+fn relay_forward_invalid_dst_does_not_refresh_src_last_seen() {
+    let mut srv = RelayServer::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let t0 = Instant::now();
+    let t1 = t0 + Duration::from_secs(5);
+    let room = [0x99; 16];
+    let pa: SocketAddr = "198.51.100.21:40001".parse().unwrap();
+    let ta = [0x11; 16];
+    let missing_dst = [0x22; 16];
+    let expired_dst = [0x33; 16];
+    let pb: SocketAddr = "198.51.100.22:40002".parse().unwrap();
+
+    assert!(register_peer(&mut srv, pa, room, ta, [1; 8], t0));
+    assert!(register_peer(&mut srv, pb, room, expired_dst, [2; 8], t0));
+    srv.regs.get_mut(&(room, expired_dst)).unwrap().last_seen = t0;
+    srv.regs.get_mut(&(room, ta)).unwrap().last_seen = t0;
+
+    let mut buf = [0u8; MAX_RELAY_PACKET];
+    let fwd_missing = encode_forward(&room, &ta, &missing_dst, b"hi").unwrap();
+    assert!(
+        srv.handle_packet_into(pa, &fwd_missing, t1, &mut buf)
+            .is_none()
+    );
+    assert_eq!(srv.regs.get(&(room, ta)).map(|e| e.last_seen), Some(t0));
+
+    let t2 = t0 + REG_TTL + Duration::from_secs(1);
+    srv.regs.get_mut(&(room, ta)).unwrap().last_seen = t2 - Duration::from_secs(1);
+    let before = srv.regs.get(&(room, ta)).unwrap().last_seen;
+    let fwd_expired = encode_forward(&room, &ta, &expired_dst, b"hi").unwrap();
+    assert!(
+        srv.handle_packet_into(pa, &fwd_expired, t2, &mut buf)
+            .is_none()
+    );
+    assert_eq!(srv.regs.get(&(room, ta)).map(|e| e.last_seen), Some(before));
+}

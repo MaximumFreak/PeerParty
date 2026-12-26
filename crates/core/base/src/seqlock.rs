@@ -575,11 +575,7 @@ mod tests {
         shared.done.store(true, Ordering::Release);
         let total_reads: usize = readers.into_iter().map(|h| h.join().expect("reader")).sum();
         assert!(total_writes > 0);
-        assert!(total_reads > 0 || seq_written(&shared.seq));
-    }
-
-    fn seq_written(seq: &AtomicU64) -> bool {
-        seq.load(Ordering::Acquire) >= 2
+        assert!(total_reads > 0 || shared.seq.load(Ordering::Acquire) >= 2);
     }
 
     #[test]

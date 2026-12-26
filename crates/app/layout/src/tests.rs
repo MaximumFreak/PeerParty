@@ -609,41 +609,6 @@ fn clamped_monitor_slots_snap_and_swap_on_shared_monitor() {
 }
 
 #[test]
-fn external_info_change_marks_studio_dirty_immediately() {
-    peerparty_rt::i18n::set("en");
-    let mut s = LayoutStudio::new();
-    let bounds = ScreenRect {
-        left: 0,
-        top: 0,
-        right: 1280,
-        bottom: 720,
-    };
-    let idle = StudioPad {
-        connected: true,
-        style: pad::Style::Xbox,
-        ..Default::default()
-    };
-    s.open(
-        LayoutPreset::Horizontal.to_slots(2),
-        0,
-        StudioSync::Full,
-        bounds,
-        1.0,
-        idle,
-    );
-    let mut info = test_info(2);
-    s.last_info = Some(info.clone());
-    s.dirty = false;
-
-    // Simulating Sync or Mute toggled by host after tick() returned: next tick sees new info.
-    info.sync = StudioSync::Half;
-    assert_ne!(s.last_info.as_ref(), Some(&info));
-    s.last_info = Some(info.clone());
-    info.players[0].muted = true;
-    assert_ne!(s.last_info.as_ref(), Some(&info));
-}
-
-#[test]
 fn studio_renders_to_software_canvas_in_mouse_and_controller_modes() {
     peerparty_rt::i18n::set("en");
     let mut s = LayoutStudio::new();

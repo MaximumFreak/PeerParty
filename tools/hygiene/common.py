@@ -223,51 +223,22 @@ def _scan_rust_line(
             code_parts.append(" " * (i - comment_start))
             chunk_start = i
             continue
-        # Raw string literal: r"...", r#"..."#, br"...", br#"..."#, cr"...", cr#"..."#.
-        prefix_len = 0
-        if ch == "r" and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")):
-            prefix_len = 1
-        elif (
-            ch in ("b", "c")
-            and i + 1 < n
-            and line[i + 1] == "r"
-            and (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_"))
-        ):
-            prefix_len = 2
-        if prefix_len:
-            j = i + prefix_len
-            while j < n and line[j] == "#":
-                j += 1
-            if j < n and line[j] == '"':
-                hashes = j - (i + prefix_len)
-                end_tok = '"' + ("#" * hashes)
-                k = line.find(end_tok, j + 1)
-                if k != -1:
-                    i = k + len(end_tok)
-                    continue
-                raw_hashes = hashes
-                break
-        # Byte/normal string literal.
-        if ch == '"':
-            i += 1
-            while i < n:
-                if line[i] == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if line[i] == '"':
-                    i += 1
-                    break
-                i += 1
-            continue
-        # Char literal (avoid swallowing Rust lifetimes like `'a` or `'static`).
-        if ch == "'":
-            if i + 2 < n and line[i + 1] == "\\":
-                end_q = line.find("'", i + 3)
-                if end_q != -1 and end_q - i <= 11:
-                    i = end_q + 1
-                    continue
-            elif i + 2 < n and line[i + 2] == "'":
-                i += 3
+        # Raw string literal: track unclosed multi-line raw strings via `raw_hashes`.
+        raw = _raw_string_hashes(line, i)
+        if raw is not None:
+            content_start, hashes = raw
+            end_tok = '"' + ("#" * hashes)
+            k = line.find(end_tok, content_start)
+            if k != -1:
+                i = k + len(end_tok)
+                continue
+            raw_hashes = hashes
+            break
+        # Normal/byte string or char literal.
+        if ch in ('"', "'"):
+            lit_end = _skip_rust_literal(line, i)
+            if lit_end is not None:
+                i = lit_end
                 continue
         if ch == "{":
             opens += 1
@@ -453,34 +424,37 @@ def iter_prod_lines(path: pathlib.Path) -> Iterator[tuple[int, str, str]]:
         yield i, line, code
 
 
+def _raw_string_hashes(text: str, i: int) -> tuple[int, int] | None:
+    """If a Rust raw string (`r`, `br`, `cr`) starts at `i`, return `(open_end, hashes)`."""
+    n = len(text)
+    ch = text[i]
+    if i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_"):
+        return None
+    if ch == "r":
+        prefix_len = 1
+    elif ch in ("b", "c") and i + 1 < n and text[i + 1] == "r":
+        prefix_len = 2
+    else:
+        return None
+    j = i + prefix_len
+    while j < n and text[j] == "#":
+        j += 1
+    if j < n and text[j] == '"':
+        return j + 1, j - (i + prefix_len)
+    return None
+
+
 def _skip_rust_literal(text: str, i: int) -> int | None:
     """If a Rust raw/normal string or char literal starts at `i`, return index right after it."""
     n = len(text)
     ch = text[i]
     # Raw string literal: r"...", r#"..."#, br"...", br#"..."#, cr"...", cr#"..."#.
-    if ch == "r" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-        j = i + 1
-        while j < n and text[j] == "#":
-            j += 1
-        if j < n and text[j] == '"':
-            hashes = j - (i + 1)
-            end_tok = '"' + ("#" * hashes)
-            k = text.find(end_tok, j + 1)
-            return n if k == -1 else k + len(end_tok)
-    if (
-        ch in ("b", "c")
-        and i + 1 < n
-        and text[i + 1] == "r"
-        and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))
-    ):
-        j = i + 2
-        while j < n and text[j] == "#":
-            j += 1
-        if j < n and text[j] == '"':
-            hashes = j - (i + 2)
-            end_tok = '"' + ("#" * hashes)
-            k = text.find(end_tok, j + 1)
-            return n if k == -1 else k + len(end_tok)
+    raw = _raw_string_hashes(text, i)
+    if raw is not None:
+        content_start, hashes = raw
+        end_tok = '"' + ("#" * hashes)
+        k = text.find(end_tok, content_start)
+        return n if k == -1 else k + len(end_tok)
     # Normal/byte string literal.
     if ch == '"':
         j = i + 1
