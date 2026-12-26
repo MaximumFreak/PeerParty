@@ -72,9 +72,24 @@ fn sanitize_object_key(raw: &str) -> Option<String> {
 }
 
 fn blob_path_for(key: &str) -> Option<PathBuf> {
-    let safe = sanitize_object_key(key)?;
-    let flat = safe.replace('%', "%25").replace('/', "%2F");
-    Some(saves_dir().join(format!("{flat}.bin")))
+    let trimmed = key.trim().trim_start_matches('/');
+    if trimmed.is_empty() || trimmed.len() > 240 || trimmed.contains("..") || trimmed.contains('\\')
+    {
+        return None;
+    }
+    let slash_count = trimmed.bytes().filter(|&b| b == b'/').count();
+    let mut flat = String::with_capacity(trimmed.len() + slash_count * 2 + 4);
+    for c in trimmed.chars() {
+        if c == '/' {
+            flat.push_str("%2F");
+        } else if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+            flat.push(c);
+        } else {
+            flat.push('_');
+        }
+    }
+    flat.push_str(".bin");
+    Some(saves_dir().join(flat))
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) {
@@ -707,5 +722,65 @@ mod tests {
         assert_ne!(p_slash, p_under);
         assert_ne!(p_slash, p_pct);
         assert_ne!(p_under, p_pct);
+    }
+
+    #[test]
+    fn blob_path_for_handles_flat_nested_percent_special_and_empty_keys() {
+        let name = |key: &str| {
+            blob_path_for(key).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        };
+
+        // Flat keys and leading slashes / whitespace.
+        assert_eq!(name("save1.dat").as_deref(), Some("save1.dat.bin"));
+        assert_eq!(
+            name("  /save-1_a.dat ").as_deref(),
+            Some("save-1_a.dat.bin")
+        );
+
+        // Nested slashes encoded as %2F.
+        assert_eq!(
+            name("slot1/sub/save.dat").as_deref(),
+            Some("slot1%2Fsub%2Fsave.dat.bin"),
+        );
+
+        // '%' and other non-allowed chars map to '_'.
+        assert_eq!(name("a%2Fb").as_deref(), Some("a_2Fb.bin"));
+        assert_eq!(name("a b:c?d!").as_deref(), Some("a_b_c_d_.bin"));
+        assert_eq!(name("aé/b").as_deref(), Some("a_%2Fb.bin"));
+
+        // Empty, traversal, backslash, and overlong keys are rejected.
+        assert_eq!(name(""), None);
+        assert_eq!(name("   "), None);
+        assert_eq!(name("///"), None);
+        assert_eq!(name(" /  "), None);
+        assert_eq!(name("../secret"), None);
+        assert_eq!(name("a/..b"), None);
+        assert_eq!(name(r"a\b"), None);
+        let too_long = "x".repeat(241);
+        assert_eq!(name(&too_long), None);
+    }
+
+    #[test]
+    fn blob_path_for_matches_legacy_sanitize_and_replace() {
+        let cases = [
+            "flat",
+            "slot1/save.dat",
+            "///a/b/c",
+            "a%2Fb%25c",
+            "a__b",
+            "sp ce$#@",
+            "a/../b",
+            r"a\b",
+            "",
+            "   ///",
+            "café/slot",
+        ];
+        for key in cases {
+            let expected = sanitize_object_key(key).map(|safe| {
+                let flat = safe.replace('%', "%25").replace('/', "%2F");
+                saves_dir().join(format!("{flat}.bin"))
+            });
+            assert_eq!(blob_path_for(key), expected, "mismatch for key {key:?}");
+        }
     }
 }
