@@ -32,10 +32,14 @@ fn is_dialog_class<C: Copy + PartialEq + From<u8>>(class_name: *const C) -> bool
     if addr < 0x10000 {
         return addr == DIALOG_CLASS_ATOM;
     }
-    for (i, &b) in b"#32770\0".iter().enumerate() {
-        // SAFETY: `addr >= 0x10000` is a caller-supplied NUL-terminated class name pointer,
-        // and we stop immediately on the first mismatch or at the trailing NUL byte.
-        if unsafe { *class_name.add(i) } != C::from(b) {
+    const DIALOG_CLASS: &[u8] = b"#32770\0";
+    if !crate::sys::read::readable(addr, DIALOG_CLASS.len() * std::mem::size_of::<C>()) {
+        return false;
+    }
+    for (i, &b) in DIALOG_CLASS.iter().enumerate() {
+        // SAFETY: `crate::sys::read::readable` verified all `DIALOG_CLASS.len()` code units
+        // starting at `class_name` are committed and readable.
+        if unsafe { class_name.add(i).read_unaligned() } != C::from(b) {
             return false;
         }
     }

@@ -97,6 +97,37 @@ fn secondary_swapchain_only_presents_before_implicit_swapchain() {
     assert!(!should_present_swapchain(false, true));
 }
 
+#[test]
+fn implicit_presented_is_tracked_per_device() {
+    let state = D3d9State::new();
+    let dev_a = 0x1000;
+    let dev_b = 0x2000;
+
+    assert!(!state.has_implicit_presented(0));
+    state.mark_implicit_presented(0);
+    assert!(!state.has_implicit_presented(0));
+
+    state.mark_implicit_presented(dev_a);
+    assert!(state.has_implicit_presented(dev_a));
+    assert!(!state.has_implicit_presented(dev_b));
+
+    state.mark_implicit_presented(dev_b);
+    state.clear_implicit_presented(dev_a);
+    assert!(!state.has_implicit_presented(dev_a));
+    assert!(state.has_implicit_presented(dev_b));
+
+    for i in 1..=(MAX_IMPLICIT_DEVICES + 2) {
+        state.mark_implicit_presented(0x10_000 + i);
+    }
+    let len = lock_ordered(
+        &state.implicit_presented,
+        LockLevel::Video,
+        "video.d3d9.implicit_presented",
+    )
+    .len();
+    assert!(len <= MAX_IMPLICIT_DEVICES, "bounded at {len}");
+}
+
 #[cfg(target_arch = "x86")]
 #[test]
 fn fpu_guard_restores_x87_precision_control() {

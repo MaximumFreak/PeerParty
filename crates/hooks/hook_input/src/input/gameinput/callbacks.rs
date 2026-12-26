@@ -295,6 +295,7 @@ pub(super) fn wake_probe() {
             .name("peerparty-gi-probe".into())
             .spawn(probe_loop)
     {
+        STATE.probe.started.store(false, Ordering::Release);
         crate::log!("gameinput: failed to spawn peerparty-gi-probe thread: {err}");
     }
     STATE.probe.notify();

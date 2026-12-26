@@ -448,6 +448,8 @@ pub(super) fn resize_impl(
     let Some(com) = (unsafe { as_com(this) }) else {
         return E_INVALIDARG;
     };
+    let mut old_d3d12_ring: Option<SharedD3d12Ring> = None;
+    let mut old_d3d11_ring: Option<SharedD3d11Ring> = None;
     let (resolved_w, resolved_h, hwnd) = {
         let mut inner = crate::sys::lock(&com.inner);
         let new_count = if buffer_count == 0 {
@@ -529,8 +531,8 @@ pub(super) fn resize_impl(
                         d3d12::note_swap(this, q_raw);
                     }
                 }
-                // Drop old ring (waits briefly for GPU idle and retires old NT handles).
-                *ring = Some(new_ring);
+                // Swap out old ring and drop after releasing `com.inner` (wait_fence_idle can block).
+                old_d3d12_ring = ring.replace(new_ring);
             }
             Backend::D3d11 {
                 ring,
@@ -557,8 +559,8 @@ pub(super) fn resize_impl(
                 ) else {
                     return E_FAIL;
                 };
-                // Drop old ring (waits briefly for GPU idle, releases cached overlay RTVs, retires NT handles).
-                *ring = Some(new_ring);
+                // Swap out old ring and drop after releasing `com.inner` (wait_fence_idle can block).
+                old_d3d11_ring = ring.replace(new_ring);
                 *last_returned_slot = 0;
                 *has_returned_buffer = false;
                 *get_buffer_called_since_present = false;
@@ -584,6 +586,7 @@ pub(super) fn resize_impl(
         inner.ensure_reported_replacing(prev_gen);
         (rw, rh, inner.hwnd)
     };
+    drop((old_d3d12_ring, old_d3d11_ring));
 
     if width > 0 && height > 0 {
         crate::video::fullscreen::note_backbuffer_size(this, resolved_w, resolved_h);

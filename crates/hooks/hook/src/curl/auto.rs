@@ -459,7 +459,10 @@ fn handle_ssl_connect(index: usize, ssl: usize) -> i32 {
 }
 
 fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
-    let ctx = crate::sys::lock(&OSSL.tracked).ssl_to_ctx.remove(&ssl);
+    let ctx = crate::sys::lock(&OSSL.tracked)
+        .ssl_to_ctx
+        .get(&ssl)
+        .copied();
     let Some(ctx) = ctx else {
         return;
     };
@@ -485,6 +488,7 @@ fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
     let rc = unsafe { load_fn(ctx, pem_path.as_ptr(), std::ptr::null()) };
     if rc == 1 {
         let mut t = crate::sys::lock(&OSSL.tracked);
+        t.ssl_to_ctx.remove(&ssl);
         if t.peerparty_ssls.len() >= MAX_TRACKED {
             t.peerparty_ssls.clear();
         }

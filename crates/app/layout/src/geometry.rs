@@ -580,7 +580,8 @@ pub(super) fn keep_aspect(
     let shrink = (room_w / w).min(room_h / h).min(1.0);
     (w, h) = (w * shrink, h * shrink);
     let min = f32::from(NORM_MIN);
-    let grow = (min / w).max(min / h).max(1.0);
+    let max_grow = (room_w / w).min(room_h / h).max(1.0);
+    let grow = (min / w).max(min / h).max(1.0).min(max_grow);
     (w, h) = (w * grow, h * grow);
     let x = if edges.left {
         f32::from(start.right()) - w

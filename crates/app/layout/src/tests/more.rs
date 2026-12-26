@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::geometry::*;
 use crate::*;
 use egui::{self, pos2};
-use peerparty_protocol::session::NormRect;
+use peerparty_protocol::session::{NORM_SCALE, NormRect};
 
 #[cfg(unix)]
 #[test]
@@ -440,4 +440,26 @@ fn keep_aspect_ignores_non_finite_or_non_positive_aspect() {
     for bad in [f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 0.0, -1.0] {
         assert_eq!(keep_aspect(start, next, corner, bad, screen), next);
     }
+}
+
+#[test]
+fn keep_aspect_extreme_ratio_stays_within_room() {
+    let screen = (1920, 1080);
+    let start = NormRect::clamped(0, 0, 5000, 5000);
+    let corner = Edges {
+        right: true,
+        bottom: true,
+        ..Default::default()
+    };
+    // Very wide aspect ratio where growing `h` to `NORM_MIN` would push `w` past `NORM_SCALE`.
+    let wide = keep_aspect(
+        start,
+        NormRect::clamped(0, 0, 4000, 200),
+        corner,
+        20.0,
+        screen,
+    );
+    assert!(wide.right() <= NORM_SCALE, "{wide:?}");
+    assert!(wide.bottom() <= NORM_SCALE, "{wide:?}");
+    assert!(wide.w <= NORM_SCALE, "{wide:?}");
 }
