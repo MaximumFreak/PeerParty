@@ -3,6 +3,8 @@
 
 use super::*;
 use std::borrow::Borrow;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 use std::hash::{Hash, Hasher};
 
 mod ops;
@@ -398,7 +400,8 @@ impl Inbox {
     }
 
     /// Drains up to `limit` packets on `(channel, socket)` pairs `want` accepts into `out`
-    /// in arrival order. Fast-paths the common case where only one matching queue is non-empty.
+    /// in arrival order. Fast-paths the common case where only one matching queue is non-empty,
+    /// and uses an indexed min-heap when multiple queues match to avoid O(limit * Q) rescans.
     pub(super) fn take_batch_where(
         &mut self,
         limit: usize,
@@ -410,53 +413,89 @@ impl Inbox {
         }
         let start = out.len();
         let mut sole: Option<(u8, Arc<str>)> = None;
-        let mut matches = 0usize;
+        let mut sole_seq = 0u64;
+        let mut keys: Vec<(u8, Arc<str>)> = Vec::new();
+        let mut heap: BinaryHeap<Reverse<(u64, usize)>> = BinaryHeap::new();
+        let mut total_avail = 0usize;
         for ((ch, socket), q) in &self.queues {
-            if !q.is_empty() && want(*ch, socket) {
-                matches += 1;
-                if matches == 1 {
-                    sole = Some((*ch, Arc::clone(socket)));
+            let Some((n, _)) = q.front() else {
+                continue;
+            };
+            if !want(*ch, socket) {
+                continue;
+            }
+            total_avail += q.len();
+            if heap.is_empty() {
+                if let Some(first) = sole.take() {
+                    keys.push(first);
+                    keys.push((*ch, Arc::clone(socket)));
+                    heap.push(Reverse((sole_seq, 0)));
+                    heap.push(Reverse((*n, 1)));
                 } else {
-                    break;
+                    sole = Some((*ch, Arc::clone(socket)));
+                    sole_seq = *n;
                 }
+            } else {
+                let idx = keys.len();
+                keys.push((*ch, Arc::clone(socket)));
+                heap.push(Reverse((*n, idx)));
             }
         }
-        match matches {
-            0 => 0,
-            1 => {
-                let Some(key) = sole else { return 0 };
-                let many = self.queues.len() > KEPT_EMPTY_QUEUES;
-                let mut emptied = false;
-                if let Some(q) = self.queues.get_mut(&key) {
-                    let take_n = limit.min(q.len());
-                    out.reserve(take_n);
-                    for _ in 0..take_n {
-                        let Some((_, p)) = q.pop_front() else {
-                            break;
-                        };
-                        out.push(p);
-                    }
-                    emptied = q.is_empty();
-                }
-                if emptied && many {
-                    self.queues.remove(&key);
-                }
-                let drained = out.len() - start;
-                for p in &out[start..] {
-                    self.forget(p);
-                }
-                drained
-            }
-            _ => {
-                for _ in 0..limit {
-                    let Some(p) = self.take_where(&want) else {
+        if let Some(key) = sole {
+            let many = self.queues.len() > KEPT_EMPTY_QUEUES;
+            let mut emptied = false;
+            if let Some(q) = self.queues.get_mut(&key) {
+                let take_n = limit.min(q.len());
+                out.reserve(take_n);
+                for _ in 0..take_n {
+                    let Some((_, p)) = q.pop_front() else {
                         break;
                     };
                     out.push(p);
                 }
-                out.len() - start
+                emptied = q.is_empty();
+            }
+            if emptied && many {
+                self.queues.remove(&key);
+            }
+            let drained = out.len() - start;
+            for p in &out[start..] {
+                self.forget(p);
+            }
+            return drained;
+        }
+        if heap.is_empty() {
+            return 0;
+        }
+        out.reserve(limit.min(total_avail));
+        while out.len() - start < limit {
+            let Some(Reverse((_, idx))) = heap.pop() else {
+                break;
+            };
+            let key = &keys[idx];
+            let mut next_seq = None;
+            let mut emptied = false;
+            if let Some(q) = self.queues.get_mut(key) {
+                if let Some((_, p)) = q.pop_front() {
+                    out.push(p);
+                }
+                if let Some((n, _)) = q.front() {
+                    next_seq = Some(*n);
+                } else {
+                    emptied = true;
+                }
+            }
+            if let Some(n) = next_seq {
+                heap.push(Reverse((n, idx)));
+            } else if emptied && self.queues.len() > KEPT_EMPTY_QUEUES {
+                self.queues.remove(key);
             }
         }
+        let drained = out.len() - start;
+        for p in &out[start..] {
+            self.forget(p);
+        }
+        drained
     }
 
     /// Drains up to `limit` packets on sockets `want` accepts into `out` in arrival order.

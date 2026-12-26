@@ -452,3 +452,219 @@ fn loopback_channel_delivers_held_and_live_packets() {
         SendResult::Held
     );
 }
+
+#[test]
+fn inbox_take_batch_where_high_queue_counts_preserve_strict_arrival_order() {
+    for q in [64usize, 256] {
+        let mut inbox = Inbox::default();
+        let sockets: Vec<Arc<str>> = (0..q).map(|i| Arc::from(format!("sock:{i}"))).collect();
+        let total = q * 6;
+        let mut expected_bytes = 0usize;
+        for seq in 0..total {
+            let peer = PeerId([(seq % 7) as u8; 16]);
+            let socket = Arc::clone(&sockets[(seq * 37) % q]);
+            let ch = (seq % 3) as u8;
+            let mut data = (seq as u32).to_le_bytes().to_vec();
+            data.resize(4 + (seq % 11), seq as u8);
+            expected_bytes += data.len();
+            inbox.push_quiet(Packet {
+                peer,
+                socket,
+                channel: ch,
+                data,
+                ordered: false,
+            });
+        }
+        assert_eq!(inbox.len, total);
+        assert_eq!(inbox.bytes, expected_bytes);
+
+        let mut drained_all = Vec::with_capacity(total);
+        let mut batch = Vec::new();
+        while inbox.len > 0 {
+            batch.clear();
+            let n = inbox.take_batch_where(512, |_, _| true, &mut batch);
+            assert!(n > 0);
+            assert_eq!(n, batch.len());
+            drained_all.append(&mut batch);
+        }
+
+        assert_eq!(drained_all.len(), total);
+        for (expected_seq, pkt) in drained_all.iter().enumerate() {
+            let seq = u32::from_le_bytes([pkt.data[0], pkt.data[1], pkt.data[2], pkt.data[3]]);
+            assert_eq!(seq as usize, expected_seq, "Q={q} broke global FIFO order");
+        }
+        assert_eq!(inbox.len, 0);
+        assert_eq!(inbox.bytes, 0);
+        assert!(inbox.per_peer.is_empty());
+        assert!(inbox.queues.len() <= KEPT_EMPTY_QUEUES);
+    }
+}
+
+#[test]
+fn inbox_take_batch_where_accounts_correctly_under_eviction_and_bursts() {
+    let mut inbox = Inbox::default();
+    let max_n = 128usize;
+    let max_bytes = 4096usize;
+    let sockets: Vec<Arc<str>> = (0..16).map(|i| Arc::from(format!("burst:{i}"))).collect();
+    let mut out = Vec::new();
+
+    for round in 0..8usize {
+        for i in 0..80usize {
+            let seq = (round * 80 + i) as u32;
+            let peer = PeerId([((i + round) % 5) as u8; 16]);
+            let len = 32 + ((i * 19) % 160);
+            let mut data = seq.to_le_bytes().to_vec();
+            data.resize(len, round as u8);
+            inbox.push_capped(
+                Packet {
+                    peer,
+                    socket: Arc::clone(&sockets[i % sockets.len()]),
+                    channel: (i % 4) as u8,
+                    data,
+                    ordered: false,
+                },
+                max_n,
+                max_bytes,
+            );
+        }
+        // Drain a partial batch across multiple queues.
+        out.clear();
+        let n = inbox.take_batch_where(23, |ch, _| ch != 3, &mut out);
+        assert_eq!(n, out.len());
+        let mut prev_seq = None;
+        for pkt in &out {
+            let seq = u32::from_le_bytes([pkt.data[0], pkt.data[1], pkt.data[2], pkt.data[3]]);
+            if let Some(prev) = prev_seq {
+                assert!(seq > prev, "non-ascending seq {seq} after {prev}");
+            }
+            prev_seq = Some(seq);
+        }
+        // Verify exact accounting invariants against raw queues.
+        let mut raw_len = 0usize;
+        let mut raw_bytes = 0usize;
+        let mut raw_peer: HashMap<PeerId, (usize, usize)> = HashMap::new();
+        for (_, p) in inbox.queues.values().flatten() {
+            raw_len += 1;
+            raw_bytes += p.data.len();
+            let e = raw_peer.entry(p.peer).or_default();
+            e.0 += 1;
+            e.1 += p.data.len();
+        }
+        assert_eq!(inbox.len, raw_len);
+        assert_eq!(inbox.bytes, raw_bytes);
+        assert_eq!(inbox.per_peer, raw_peer);
+    }
+
+    assert!(inbox.dropped > 0);
+    // Final full drain leaves zeroed counters and no negative/underflow artifacts.
+    out.clear();
+    inbox.take_batch_where(1024, |_, _| true, &mut out);
+    assert_eq!(inbox.len, 0);
+    assert_eq!(inbox.bytes, 0);
+    assert!(inbox.per_peer.is_empty());
+}
+
+#[test]
+fn inbox_take_batch_where_respects_kept_empty_queues_and_mid_drain_emptying() {
+    let mut inbox = Inbox::default();
+    let peer = PeerId([3; 16]);
+    // Insert KEPT_EMPTY_QUEUES + 12 distinct queues, some with 1 packet, some with 3,
+    // and pre-populate some empty queues.
+    let total_queues = KEPT_EMPTY_QUEUES + 12;
+    for i in 0..total_queues {
+        let sock: Arc<str> = Arc::from(format!("q:{i}"));
+        let count = if i % 5 == 0 {
+            0
+        } else if i % 2 == 0 {
+            1
+        } else {
+            3
+        };
+        if count == 0 {
+            inbox.queues.insert((0, sock), VecDeque::new());
+            continue;
+        }
+        for j in 0..count {
+            let seq = (i * 10 + j) as u32;
+            inbox.push_quiet(Packet {
+                peer,
+                socket: Arc::clone(&sock),
+                channel: 0,
+                data: seq.to_le_bytes().to_vec(),
+                ordered: false,
+            });
+        }
+    }
+
+    // Drain everything in small batches so many queues empty mid-drain.
+    let mut out = Vec::new();
+    let expected_len = inbox.len;
+    let mut prev_seq = None;
+    let mut total_drained = 0usize;
+    while inbox.len > 0 {
+        out.clear();
+        let n = inbox.take_batch_where(7, |_, _| true, &mut out);
+        assert!(n > 0);
+        for pkt in &out {
+            let seq = u32::from_le_bytes([pkt.data[0], pkt.data[1], pkt.data[2], pkt.data[3]]);
+            if let Some(prev) = prev_seq {
+                assert!(seq > prev);
+            }
+            prev_seq = Some(seq);
+        }
+        total_drained += n;
+    }
+
+    assert_eq!(total_drained, expected_len);
+    assert_eq!(inbox.len, 0);
+    assert_eq!(inbox.bytes, 0);
+    assert!(inbox.per_peer.is_empty());
+    // Should prune excess queues down to KEPT_EMPTY_QUEUES without dangling non-empty ones.
+    assert_eq!(live_queues(&inbox), 0);
+    assert!(
+        inbox.queues.len() <= KEPT_EMPTY_QUEUES,
+        "expected <= {KEPT_EMPTY_QUEUES} kept empty queues, got {}",
+        inbox.queues.len()
+    );
+}
+
+#[test]
+fn inbox_take_batch_where_handles_dropped_peer_mid_drain() {
+    let mut inbox = Inbox::default();
+    let p_keep = PeerId([1; 16]);
+    let p_drop = PeerId([2; 16]);
+    for seq in 0..40u32 {
+        let peer = if seq % 2 == 0 { p_keep } else { p_drop };
+        let sock: Arc<str> = Arc::from(format!("peer:{}", seq % 8));
+        inbox.push_quiet(Packet {
+            peer,
+            socket: sock,
+            channel: 0,
+            data: seq.to_le_bytes().to_vec(),
+            ordered: false,
+        });
+    }
+
+    // Drain first 10 packets, then simulate dropping p_drop via retain, then drain the rest.
+    let mut out = Vec::new();
+    assert_eq!(inbox.take_batch_where(10, |_, _| true, &mut out), 10);
+    inbox.retain(|p| p.peer != p_drop);
+    assert_eq!(inbox.per_peer.len(), 1);
+    assert!(inbox.per_peer.contains_key(&p_keep));
+
+    out.clear();
+    let rest = inbox.take_batch_where(100, |_, _| true, &mut out);
+    assert_eq!(rest, 15);
+    assert_eq!(inbox.len, 0);
+    assert_eq!(inbox.bytes, 0);
+    assert!(inbox.per_peer.is_empty());
+    let mut prev = None;
+    for pkt in &out {
+        let seq = u32::from_le_bytes([pkt.data[0], pkt.data[1], pkt.data[2], pkt.data[3]]);
+        assert_eq!(seq % 2, 0);
+        if let Some(p) = prev {
+            assert!(seq > p);
+        }
+        prev = Some(seq);
+    }
+}
