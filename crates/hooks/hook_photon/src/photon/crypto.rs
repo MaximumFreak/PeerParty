@@ -22,24 +22,25 @@ const OAKLEY768: [u8; 96] = [
     0x4F, 0xE1, 0x35, 0x6D, 0x6D, 0x51, 0xC2, 0x45, 0xE4, 0x85, 0xB5, 0x76, 0x62, 0x5E, 0x7E, 0xC6,
     0xF4, 0x4C, 0x42, 0xE9, 0xA6, 0x3A, 0x36, 0x20, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
 ];
-const GENERATOR: u32 = 22;
+const GENERATOR: u64 = 22;
 
 // ---------------------------------------------------------------- big integers
 
-/// Little-endian 32-bit limbs.
-type Big = Vec<u32>;
+/// 12 little-endian 64-bit limbs (768 bits, matching `OAKLEY768`).
+const LIMBS: usize = 12;
+type Big = [u64; LIMBS];
 
-fn from_be(bytes: &[u8], limbs: usize) -> Big {
-    let mut out = vec![0u32; limbs];
+fn from_be(bytes: &[u8]) -> Big {
+    let mut out = [0u64; LIMBS];
     for (i, b) in bytes.iter().rev().enumerate() {
-        if i / 4 < limbs {
-            out[i / 4] |= (*b as u32) << (8 * (i % 4));
+        if i / 8 < LIMBS {
+            out[i / 8] |= (*b as u64) << (8 * (i % 8));
         }
     }
     out
 }
 
-fn to_be_trimmed(x: &[u32]) -> Vec<u8> {
+fn to_be_trimmed(x: &Big) -> Vec<u8> {
     let mut out: Vec<u8> = x.iter().rev().flat_map(|l| l.to_be_bytes()).collect();
     let first = out.iter().position(|b| *b != 0).unwrap_or(out.len());
     out.drain(..first);
@@ -49,7 +50,7 @@ fn to_be_trimmed(x: &[u32]) -> Vec<u8> {
     out
 }
 
-fn geq(a: &[u32], b: &[u32]) -> bool {
+fn geq(a: &[u64], b: &[u64]) -> bool {
     for i in (0..a.len().max(b.len())).rev() {
         let x = a.get(i).copied().unwrap_or(0);
         let y = b.get(i).copied().unwrap_or(0);
@@ -60,91 +61,86 @@ fn geq(a: &[u32], b: &[u32]) -> bool {
     true
 }
 
-fn sub_in_place(a: &mut [u32], b: &[u32]) {
-    let mut borrow = 0i64;
+fn sub_in_place(a: &mut [u64], b: &[u64]) {
+    let mut borrow = 0u64;
     for (i, ai) in a.iter_mut().enumerate() {
-        let v = *ai as i64 - b.get(i).copied().unwrap_or(0) as i64 - borrow;
-        if v < 0 {
-            *ai = (v + (1i64 << 32)) as u32;
-            borrow = 1;
-        } else {
-            *ai = v as u32;
-            borrow = 0;
-        }
+        let bi = b.get(i).copied().unwrap_or(0);
+        let (d1, b1) = ai.overflowing_sub(bi);
+        let (d2, b2) = d1.overflowing_sub(borrow);
+        *ai = d2;
+        borrow = u64::from(b1 || b2);
     }
 }
 
 struct Mont {
     n: Big,
-    ninv: u32,
+    ninv: u64,
     r2: Big,
 }
 
 impl Mont {
     fn new(n: Big) -> Self {
-        // -n^-1 mod 2^32 by Newton's iteration.
-        let mut inv: u32 = 1;
-        for _ in 0..5 {
-            inv = inv.wrapping_mul(2u32.wrapping_sub(n[0].wrapping_mul(inv)));
+        // -n^-1 mod 2^64 by 6 Newton-Raphson iterations.
+        let mut inv: u64 = 1;
+        for _ in 0..6 {
+            inv = inv.wrapping_mul(2u64.wrapping_sub(n[0].wrapping_mul(inv)));
         }
         let ninv = inv.wrapping_neg();
-        // R^2 mod n, R = 2^(32 * limbs), by doubling 1 that many times.
-        let s = n.len();
-        let mut x = vec![0u32; s + 1];
+        // R^2 mod n, R = 2^(64 * LIMBS), by doubling 1 that many times.
+        let mut x = [0u64; LIMBS + 1];
         x[0] = 1;
-        for _ in 0..(64 * s) {
-            let mut carry = 0;
-            for l in x.iter_mut() {
-                let v = (*l as u64) << 1 | carry;
-                *l = v as u32;
-                carry = v >> 32;
+        for _ in 0..(128 * LIMBS) {
+            let mut carry = 0u64;
+            for l in &mut x {
+                let next_carry = *l >> 63;
+                *l = (*l << 1) | carry;
+                carry = next_carry;
             }
             if geq(&x, &n) {
                 sub_in_place(&mut x, &n);
             }
         }
-        x.truncate(s);
-        Mont { n, ninv, r2: x }
+        let mut r2 = [0u64; LIMBS];
+        r2.copy_from_slice(&x[..LIMBS]);
+        Mont { n, ninv, r2 }
     }
 
-    fn mul(&self, a: &[u32], b: &[u32]) -> Big {
-        let s = self.n.len();
+    fn mul(&self, a: &Big, b: &Big) -> Big {
         let n = &self.n;
-        let mut t = vec![0u32; s + 2];
-        for &bi in &b[..s] {
-            let mut c = 0u64;
-            for j in 0..s {
-                let x = t[j] as u64 + a[j] as u64 * bi as u64 + c;
-                t[j] = x as u32;
-                c = x >> 32;
+        let mut t = [0u64; LIMBS + 2];
+        for &bi in b {
+            let mut c = 0u128;
+            for (tj, &aj) in t[..LIMBS].iter_mut().zip(a.iter()) {
+                let x = *tj as u128 + aj as u128 * bi as u128 + c;
+                *tj = x as u64;
+                c = x >> 64;
             }
-            let x = t[s] as u64 + c;
-            t[s] = x as u32;
-            t[s + 1] = (x >> 32) as u32;
+            let x = t[LIMBS] as u128 + c;
+            t[LIMBS] = x as u64;
+            t[LIMBS + 1] = (x >> 64) as u64;
             let m = t[0].wrapping_mul(self.ninv);
-            let x = t[0] as u64 + m as u64 * n[0] as u64;
-            let mut c = x >> 32;
-            for j in 1..s {
-                let x = t[j] as u64 + m as u64 * n[j] as u64 + c;
-                t[j - 1] = x as u32;
-                c = x >> 32;
+            let mut c = (t[0] as u128 + m as u128 * n[0] as u128) >> 64;
+            for (j, &nj) in n.iter().enumerate().skip(1) {
+                let x = t[j] as u128 + m as u128 * nj as u128 + c;
+                t[j - 1] = x as u64;
+                c = x >> 64;
             }
-            let x = t[s] as u64 + c;
-            t[s - 1] = x as u32;
-            t[s] = t[s + 1] + (x >> 32) as u32;
-            t[s + 1] = 0;
+            let x = t[LIMBS] as u128 + c;
+            t[LIMBS - 1] = x as u64;
+            t[LIMBS] = t[LIMBS + 1] + (x >> 64) as u64;
+            t[LIMBS + 1] = 0;
         }
         if geq(&t, n) {
             sub_in_place(&mut t, n);
         }
-        t.truncate(s);
-        t
+        let mut out = [0u64; LIMBS];
+        out.copy_from_slice(&t[..LIMBS]);
+        out
     }
 
     /// base^exp mod n; `base` must be below n.
-    fn pow(&self, base: &[u32], exp: &[u8]) -> Big {
-        let s = self.n.len();
-        let mut one = vec![0u32; s];
+    fn pow(&self, base: &Big, exp: &[u8]) -> Big {
+        let mut one = [0u64; LIMBS];
         one[0] = 1;
         let bm = self.mul(base, &self.r2);
         let mut acc = self.mul(&one, &self.r2);
@@ -163,7 +159,7 @@ impl Mont {
 fn group() -> &'static Mont {
     use std::sync::OnceLock;
     static G: OnceLock<Mont> = OnceLock::new();
-    G.get_or_init(|| Mont::new(from_be(&OAKLEY768, 24)))
+    G.get_or_init(|| Mont::new(from_be(&OAKLEY768)))
 }
 
 /// One side of the key exchange.
@@ -182,7 +178,7 @@ impl Dh {
 
     pub fn with_secret(secret: Vec<u8>) -> Self {
         let g = group();
-        let mut base = vec![0u32; 24];
+        let mut base = [0u64; LIMBS];
         base[0] = GENERATOR;
         let public = to_be_trimmed(&g.pow(&base, &secret));
         Dh { secret, public }
@@ -195,11 +191,11 @@ impl Dh {
         if peer_public.is_empty() || peer_public.len() > 96 {
             return None;
         }
-        let y = from_be(peer_public, 24);
+        let y = from_be(peer_public);
         // 1 < y < p - 1, or the "shared secret" is predictable.
-        let mut p_minus_1 = g.n.clone();
+        let mut p_minus_1 = g.n;
         p_minus_1[0] -= 1;
-        let mut two = vec![0u32; 24];
+        let mut two = [0u64; LIMBS];
         two[0] = 2;
         if geq(&y, &p_minus_1) || !geq(&y, &two) {
             return None;
@@ -229,7 +225,7 @@ mod tests {
         let d = Dh::with_secret(vec![5]);
         assert_eq!(
             d.public,
-            to_be_trimmed(&from_be(&(22u64.pow(5)).to_be_bytes(), 3))
+            to_be_trimmed(&from_be(&(22u64.pow(5)).to_be_bytes()))
         );
         // 22^(2^200) mod p, computed independently with Python's pow().
         let mut e = vec![1u8];
@@ -239,6 +235,13 @@ mod tests {
             hex(&d.public),
             "e467249761b66261f2df461ed0a39411f92b8ee41322811b2d60ce9460a5f14d039993d278eada5fb20f5acc6b05bef7d598245563bcc07c5ebfd3bacfba87404e2c60532ea16d61c6c55bd6f50bf795c28c551d0789f920760616b0cdc456db"
         );
+        // (p - 1)^2 mod p == 1.
+        let mut p_minus_1 = OAKLEY768;
+        p_minus_1[95] -= 1;
+        let sq = group().pow(&from_be(&p_minus_1), &[2]);
+        let mut one = [0u64; LIMBS];
+        one[0] = 1;
+        assert_eq!(sq, one);
     }
 
     #[test]
@@ -246,10 +249,25 @@ mod tests {
         let a = Dh::new();
         let b = Dh::new();
         assert_ne!(a.public, b.public);
-        let ka = a.derive(&b.public).unwrap();
-        let kb = b.derive(&a.public).unwrap();
+        let (Some(ka), Some(kb)) = (a.derive(&b.public), b.derive(&a.public)) else {
+            panic!("valid DH peer public keys should derive a shared key");
+        };
         assert_eq!(ka, kb);
+    }
+
+    #[test]
+    fn derive_rejects_boundary_and_invalid_inputs() {
+        let a = Dh::new();
+        assert!(a.derive(&[]).is_none());
+        assert!(a.derive(&[0]).is_none());
         assert!(a.derive(&[1]).is_none());
+        let mut p_minus_1 = OAKLEY768;
+        p_minus_1[95] -= 1;
+        assert!(a.derive(&p_minus_1).is_none());
         assert!(a.derive(&OAKLEY768).is_none());
+        let p_plus_1 = [0xFFu8; 96];
+        assert!(a.derive(&p_plus_1).is_none());
+        let too_long = [1u8; 97];
+        assert!(a.derive(&too_long).is_none());
     }
 }
