@@ -60,9 +60,9 @@ CROSS_CRATE_WATCH_DIRS = (
     "docs/examples/rallyhere",
 )
 
-# Predicates kept in sync with `tools/verify/plan.py`.
-_TOOLS_TEST_PREFIXES = ("tools/", ".github/", "docs/")
-_TOOLS_TEST_FILES = frozenset(
+# Predicates shared with `tools/verify/plan.py` via `workspace_graph`.
+TOOLS_TEST_PREFIXES = ("tools/", ".github/", "docs/")
+TOOLS_TEST_FILES = frozenset(
     {
         "Cargo.toml",
         "AGENTS.md",
@@ -70,8 +70,8 @@ _TOOLS_TEST_FILES = frozenset(
         "THIRD-PARTY-NOTICES.md",
     }
 )
-_RUSTFMT_FUZZ_FILES = frozenset({"rustfmt.toml", "rust-toolchain.toml"})
-_SUPPLY_CHAIN_FILES = frozenset(
+RUSTFMT_FUZZ_FILES = frozenset({"rustfmt.toml", "rust-toolchain.toml"})
+SUPPLY_CHAIN_FILES = frozenset(
     {
         "Cargo.toml",
         "Cargo.lock",
@@ -81,10 +81,10 @@ _SUPPLY_CHAIN_FILES = frozenset(
         "rust-toolchain.toml",
     }
 )
-_RUSTFMT_WORKSPACE_FILES = frozenset({"rustfmt.toml", "rust-toolchain.toml", "Cargo.toml"})
+RUSTFMT_WORKSPACE_FILES = frozenset({"rustfmt.toml", "rust-toolchain.toml", "Cargo.toml"})
 
 
-def _normalize_path(path: str) -> str:
+def normalize_path(path: str) -> str:
     """Normalize a repository-relative path to POSIX form without leading `./`."""
     norm = path.replace("\\", "/")
     while norm.startswith("./"):
@@ -208,17 +208,17 @@ def compute_ci_plan(
         win_full_build = ("build-exe" in pr_labels) or win_dll_check
         linux_full_build = "build-exe" in pr_labels
 
-        norm_files = [_normalize_path(f) for f in files]
+        norm_files = [normalize_path(f) for f in files]
         has_rs = any(p.endswith(".rs") for p in norm_files)
-        run_fmt = has_rs or any(p in _RUSTFMT_WORKSPACE_FILES for p in norm_files)
-        run_fmt_fuzz = any(p.startswith("fuzz/") or p in _RUSTFMT_FUZZ_FILES for p in norm_files)
+        run_fmt = has_rs or any(p in RUSTFMT_WORKSPACE_FILES for p in norm_files)
+        run_fmt_fuzz = any(p.startswith("fuzz/") or p in RUSTFMT_FUZZ_FILES for p in norm_files)
         run_deny = any(
-            p.endswith(("/Cargo.toml", "/Cargo.lock")) or p in _SUPPLY_CHAIN_FILES
+            p.endswith(("/Cargo.toml", "/Cargo.lock")) or p in SUPPLY_CHAIN_FILES
             for p in norm_files
         )
         run_machete = run_deny or has_rs
         run_tools_tests = any(
-            p.startswith(_TOOLS_TEST_PREFIXES) or p in _TOOLS_TEST_FILES
+            p.startswith(TOOLS_TEST_PREFIXES) or p in TOOLS_TEST_FILES
             for p in norm_files
         )
 

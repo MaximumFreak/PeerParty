@@ -8,9 +8,12 @@ import re
 import sys
 
 from .common import (
+    BRITTLE_UNWRAP_RE,
     CROSS_CRATE_REACH_RE,
     DEFAULT_MAX_FILE_LINES,
     DEFAULT_MAX_FN_LINES,
+    ENV_ALLOWLIST,
+    ENV_LIT_RE,
     FFI_ALLOWLIST,
     FFI_FN_PREFIX_RE,
     FILE_SIZE_BASELINE_REL,
@@ -19,8 +22,11 @@ from .common import (
     HEADROOM_SLACK,
     RAW_COM_REFCOUNT_ALLOWLIST,
     RAW_COM_REFCOUNT_RE,
+    RAW_DETOUR_RE,
+    TRACED_GROUP_RE,
     UNSAFE_BLOCK_RE,
     UNSAFE_SAFETY_BASELINE_REL,
+    UNTRACED_MUTEX_RE,
     _iter_prod_lines_with_delims,
     _mask_rust_literals,
     is_test_file,
@@ -515,3 +521,109 @@ def check_unsafe_policy(root: pathlib.Path, members: list[str]) -> list[str]:
                 "deny(clippy::undocumented_unsafe_blocks, ...))"
             )
     return errors
+
+
+def check_brittle_unwraps(root: pathlib.Path, src_dirs: list[str]) -> list[str]:
+    """Reject brittle map/option/collection `.unwrap()` calls in production code."""
+    hits: list[str] = []
+    for src_rel in src_dirs:
+        src_dir = root / src_rel
+        if not src_dir.is_dir():
+            continue
+        for f in sorted(src_dir.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            if is_test_file(f, rel):
+                continue
+            for i, line, code in iter_prod_lines(f):
+                if BRITTLE_UNWRAP_RE.search(code):
+                    hits.append(f"{rel}:{i} {line.strip()}")
+    return hits
+
+
+def check_raw_detours(
+    root: pathlib.Path,
+    hook_src_dirs: list[str],
+    *,
+    hook_rt_src: str | None = None,
+) -> list[str]:
+    """Ban raw detour types in production hook*/src/ outside hook_rt/src/."""
+    hits: list[str] = []
+    for src_rel in hook_src_dirs:
+        if src_rel == hook_rt_src:
+            continue
+        src_dir = root / src_rel
+        if not src_dir.is_dir():
+            continue
+        for f in sorted(src_dir.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            if is_test_file(f, rel):
+                continue
+            for i, line, code in iter_prod_lines(f):
+                if RAW_DETOUR_RE.search(code):
+                    hits.append(f"{rel}:{i} {line.strip()}")
+    return hits
+
+
+def check_untraced_mutexes(
+    root: pathlib.Path,
+    hook_src_dirs: list[str],
+    *,
+    hook_rt_src: str | None = None,
+) -> list[str]:
+    """Ban raw std::sync::Mutex and untraced peerparty_{core,base}::sync::Mutex outside hook_rt/src/."""
+    hits: list[str] = []
+    for src_rel in hook_src_dirs:
+        if src_rel == hook_rt_src:
+            continue
+        src_dir = root / src_rel
+        if not src_dir.is_dir():
+            continue
+        for f in sorted(src_dir.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            if is_test_file(f, rel):
+                continue
+            buf_start = None
+            buf_parts: list[str] = []
+            for i, line, code in iter_prod_lines(f):
+                if buf_start is not None:
+                    buf_parts.append(code.strip())
+                    if ";" in code:
+                        joined = " ".join(buf_parts)
+                        if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", joined)):
+                            hits.append(f"{rel}:{buf_start} {joined}")
+                        buf_start = None
+                        buf_parts = []
+                    continue
+                stripped = code.lstrip()
+                if (
+                    stripped.startswith(("use ", "pub use ", "pub(crate) use ", "pub(super) use "))
+                    and ";" not in code
+                ):
+                    buf_start = i
+                    buf_parts = [code.strip()]
+                    continue
+                if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", code)):
+                    hits.append(f"{rel}:{i} {line.strip()}")
+    return hits
+
+
+def check_raw_env_literals(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    allowlist: frozenset[str] = ENV_ALLOWLIST,
+) -> list[str]:
+    """Enforce centralized PEERPARTY_* environment variable constants outside protocol/src/env.rs."""
+    hits: list[str] = []
+    for member in members:
+        src_dir = root / member / "src"
+        if not src_dir.is_dir():
+            continue
+        for f in sorted(src_dir.rglob("*.rs")):
+            rel = f.relative_to(root).as_posix()
+            if rel in allowlist or is_test_file(f, rel):
+                continue
+            for i, line, code in iter_prod_lines(f):
+                if ENV_LIT_RE.search(code):
+                    hits.append(f"{rel}:{i} {line.strip()}")
+    return hits

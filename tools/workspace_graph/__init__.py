@@ -26,7 +26,13 @@ from .ci_plan import (
     NON_CODE_DIRS,
     NON_CODE_FILES,
     NON_CODE_RE,
+    RUSTFMT_FUZZ_FILES,
+    RUSTFMT_WORKSPACE_FILES,
+    SUPPLY_CHAIN_FILES,
+    TOOLS_TEST_FILES,
+    TOOLS_TEST_PREFIXES,
     compute_ci_plan,
+    normalize_path,
 )
 from .cli import main
 from .graph import (
@@ -62,9 +68,14 @@ __all__ = [
     "NON_CODE_FILES",
     "NON_CODE_RE",
     "ROOT_DEFAULT",
+    "RUSTFMT_FUZZ_FILES",
+    "RUSTFMT_WORKSPACE_FILES",
+    "SUPPLY_CHAIN_FILES",
     "TIER0_MEMBERS",
     "TIER1_MEMBERS",
     "TIER3_MEMBERS",
+    "TOOLS_TEST_FILES",
+    "TOOLS_TEST_PREFIXES",
     "WorkspaceGraph",
     "check_tier_direction",
     "compute_ci_plan",
@@ -76,5 +87,6 @@ __all__ = [
     "load_workspace",
     "main",
     "member_name",
+    "normalize_path",
     "render_architecture_map",
 ]

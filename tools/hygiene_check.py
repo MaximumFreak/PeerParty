@@ -68,6 +68,7 @@ from hygiene import (  # noqa: E402, F401
     check_agents_guide_sync,
     check_architecture_map,
     check_bare_ffi,
+    check_brittle_unwraps,
     check_catalog_sync,
     check_ci_image_tags,
     check_cross_crate_reaches,
@@ -82,10 +83,13 @@ from hygiene import (  # noqa: E402, F401
     check_nightly_pins,
     check_own_socket_registration,
     check_raw_com_refcount,
+    check_raw_detours,
+    check_raw_env_literals,
     check_script_paths,
     check_stale_doc_comments,
     check_unsafe_policy,
     check_unsafe_safety,
+    check_untraced_mutexes,
     check_workspace_parity,
     count_undocumented_unsafe,
     file_cache,
@@ -264,85 +268,26 @@ def check_repo(
             )
 
             # Reject brittle map/option/collection `.unwrap()` calls in production code.
-            brittle_unwraps = []
-            for src_rel in all_src_dirs:
-                src_dir = root / src_rel
-                if not src_dir.is_dir():
-                    continue
-                for f in sorted(src_dir.rglob("*.rs")):
-                    rel = f.relative_to(root).as_posix()
-                    if is_test_file(f, rel):
-                        continue
-                    for i, line, code in iter_prod_lines(f):
-                        if BRITTLE_UNWRAP_RE.search(code):
-                            brittle_unwraps.append(f"{rel}:{i} {line.strip()}")
             record(
                 "brittle-unwrap",
                 "Brittle map/option .unwrap() in workspace production code",
-                brittle_unwraps,
+                check_brittle_unwraps(root, all_src_dirs),
                 "Replace .unwrap() on fallible lookup with if let Some(...), ?, or unwrap_or_else",
             )
 
             # Ban raw detour types in production hook*/src/ outside hook_rt/src/.
-            raw_detours = []
-            for src_rel in hook_src_dirs:
-                if src_rel == hook_rt_src:
-                    continue
-                src_dir = root / src_rel
-                if not src_dir.is_dir():
-                    continue
-                for f in sorted(src_dir.rglob("*.rs")):
-                    rel = f.relative_to(root).as_posix()
-                    if is_test_file(f, rel):
-                        continue
-                    for i, line, code in iter_prod_lines(f):
-                        if RAW_DETOUR_RE.search(code):
-                            raw_detours.append(f"{rel}:{i} {line.strip()}")
             record(
                 "raw-detour",
                 "Raw detour types outside hook_rt/src (use DetourSlot)",
-                raw_detours,
+                check_raw_detours(root, hook_src_dirs, hook_rt_src=hook_rt_src),
                 "Use DetourSlot (hook_rt::sys::detour) instead of raw detour types",
             )
 
             # Ban raw std::sync::Mutex and untraced peerparty_{core,base}::sync::Mutex outside hook_rt/src/.
-            untraced_mutexes = []
-            for src_rel in hook_src_dirs:
-                if src_rel == hook_rt_src:
-                    continue
-                src_dir = root / src_rel
-                if not src_dir.is_dir():
-                    continue
-                for f in sorted(src_dir.rglob("*.rs")):
-                    rel = f.relative_to(root).as_posix()
-                    if is_test_file(f, rel):
-                        continue
-                    buf_start = None
-                    buf_parts: list[str] = []
-                    for i, line, code in iter_prod_lines(f):
-                        if buf_start is not None:
-                            buf_parts.append(code.strip())
-                            if ";" in code:
-                                joined = " ".join(buf_parts)
-                                if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", joined)):
-                                    untraced_mutexes.append(f"{rel}:{buf_start} {joined}")
-                                buf_start = None
-                                buf_parts = []
-                            continue
-                        stripped = code.lstrip()
-                        if (
-                            stripped.startswith(("use ", "pub use ", "pub(crate) use ", "pub(super) use "))
-                            and ";" not in code
-                        ):
-                            buf_start = i
-                            buf_parts = [code.strip()]
-                            continue
-                        if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", code)):
-                            untraced_mutexes.append(f"{rel}:{i} {line.strip()}")
             record(
                 "untraced-mutex",
                 "Untraced Mutex in hook*/src/ outside hook_rt/src (use traced::Mutex)",
-                untraced_mutexes,
+                check_untraced_mutexes(root, hook_src_dirs, hook_rt_src=hook_rt_src),
                 "Use peerparty_base::sync::traced::Mutex with lock_ordered()",
             )
 
@@ -370,22 +315,10 @@ def check_repo(
                 missing_env_allowlist,
                 "Remove stale path from ENV_ALLOWLIST in tools/hygiene/common.py",
             )
-            raw_env_lits = []
-            for member in members:
-                src_dir = root / member / "src"
-                if not src_dir.is_dir():
-                    continue
-                for f in sorted(src_dir.rglob("*.rs")):
-                    rel = f.relative_to(root).as_posix()
-                    if rel in ENV_ALLOWLIST or is_test_file(f, rel):
-                        continue
-                    for i, line, code in iter_prod_lines(f):
-                        if ENV_LIT_RE.search(code):
-                            raw_env_lits.append(f"{rel}:{i} {line.strip()}")
             record(
                 "raw-env-literal",
                 "Raw PEERPARTY_* string literals outside protocol/src/env.rs (use peerparty_protocol::env::*)",
-                raw_env_lits,
+                check_raw_env_literals(root, members),
                 'Use peerparty_protocol::env::* constant instead of raw "PEERPARTY_*" literal',
             )
 

@@ -7,9 +7,14 @@ import contextvars
 import dataclasses
 import pathlib
 import re
+import sys
 from typing import Iterator
 
-ROOT_DEFAULT = pathlib.Path(__file__).resolve().parent.parent.parent
+_TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent.parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+from workspace_graph import ROOT_DEFAULT  # noqa: E402, F401
 FILE_SIZE_BASELINE_REL = "tools/file_size_baseline.json"
 UNSAFE_SAFETY_BASELINE_REL = "tools/unsafe_safety_baseline.json"
 FN_SIZE_BASELINE_REL = "tools/fn_size_baseline.json"
