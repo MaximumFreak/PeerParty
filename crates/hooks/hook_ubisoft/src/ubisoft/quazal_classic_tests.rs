@@ -298,11 +298,7 @@ fn what_was_published_is_an_empty_list() {
 /// A number of a game's own is refused, never answered as what another game calls so: here a
 /// ladder's 0x6B, the common handlers' data store.
 #[test]
-<<<<<<< HEAD
-fn a_games_own_protocol_is_not_taken_for_a_common_one() {
-=======
 fn a_games_own_protocol_is_not_taken_for_another() {
->>>>>>> origin/main
     let mut secure = Game::new(false);
     secure.connect(PLAYER, [1; 4], Vec::new());
     let conn = secure.classic.conns.values_mut().next().expect("signed in");
@@ -335,6 +331,9 @@ fn an_invite_is_handed_to_the_signed_in_player() {
     use super::super::super::invites;
     let mut secure = Game::new(false);
     secure.connect(PLAYER, [1; 4], Vec::new());
+    if let Some(conn) = secure.classic.conns.values_mut().next() {
+        conn.pid = local_pid();
+    }
     invites::tests::leave(1234);
     assert!(secure.classic.message().is_none(), "not signed in yet");
     let request = rmc::encode_rmc_request(0x24, 1, 4, &[]);
