@@ -76,6 +76,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       sanitizers: ${{ steps.filter.outputs.sanitizers }}
+      sanitizer_core_pkgs: ${{ steps.filter.outputs.sanitizer_core_pkgs }}
+      sanitizer_hook_rt: ${{ steps.filter.outputs.sanitizer_hook_rt }}
       coverage: ${{ steps.filter.outputs.coverage }}
     steps:
       - name: Check out repository
@@ -102,28 +104,76 @@ jobs:
             fi
           elif [ "$EVENT_NAME" = "push" ]; then
             if [ -z "${BEFORE_SHA:-}" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-              echo "sanitizers=true" >> "$GITHUB_OUTPUT"
-              echo "coverage=true" >> "$GITHUB_OUTPUT"
+              {
+                echo "sanitizers=true"
+                echo "sanitizer_core_pkgs=peerparty_base peerparty_protocol peerparty_vk_proto peerparty_core"
+                echo "sanitizer_hook_rt=true"
+                echo "coverage=true"
+              } >> "$GITHUB_OUTPUT"
               exit 0
             fi
             CHANGED="$(git diff --name-only "${BEFORE_SHA}...${AFTER_SHA}")"
-          else
-            echo "sanitizers=true" >> "$GITHUB_OUTPUT"
-            echo "coverage=true" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" != "pull_request" ]; then
+            {
+              echo "sanitizers=true"
+              echo "sanitizer_core_pkgs=peerparty_base peerparty_protocol peerparty_vk_proto peerparty_core"
+              echo "sanitizer_hook_rt=true"
+              echo "coverage=true"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "Changed files:"
           echo "$CHANGED"
-          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/hooks/hook_rt/|vendor/|(Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/sanitizers\.yml)$)' <<< "$CHANGED"; then
-            echo "sanitizers=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "sanitizers=false" >> "$GITHUB_OUTPUT"
-          fi
-          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/app/(companion|display|gfx|input|layout|overlay|perf|rt|scan|shell_ui|steamos|sys|ui_kit)/|crates/hooks/|tools/workspace_graph/|vendor/|(Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/sanitizers\.yml)$)' <<< "$CHANGED"; then
-            echo "coverage=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "coverage=false" >> "$GITHUB_OUTPUT"
-          fi
+          CHANGED="$CHANGED" EVENT_NAME="$EVENT_NAME" python3 - << 'EOF'
+          import os, re, sys
+          sys.path.insert(0, "tools")
+          from workspace_graph import NON_CODE_RE, load_workspace
+
+          ALL_CORE = ["peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"]
+          CORE_MAP = {
+              "crates/core/base": "peerparty_base",
+              "crates/core/protocol": "peerparty_protocol",
+              "crates/core/vk_proto": "peerparty_vk_proto",
+              "crates/core/core": "peerparty_core",
+          }
+          FULL_RE = re.compile(
+              r"^(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|vendor/|\.github/workflows/sanitizers\.yml)$"
+          )
+          COV_RE = re.compile(
+              r"^(?:crates/core/(?:base|protocol|vk_proto|core)/|"
+              r"crates/app/(?:companion|display|gfx|input|layout|overlay|perf|rt|scan|shell_ui|steamos|sys|ui_kit)/|"
+              r"crates/hooks/|tools/workspace_graph/|vendor/|"
+              r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/sanitizers\.yml)$)"
+          )
+
+          files = [l.strip() for l in os.environ.get("CHANGED", "").splitlines() if l.strip()]
+          coverage = any(COV_RE.match(f) for f in files)
+          full = any(FULL_RE.match(f) for f in files)
+          if full:
+              core_pkgs = list(ALL_CORE)
+              hook_rt = True
+          else:
+              graph = load_workspace()
+              members_by_len = sorted(graph.members, key=len, reverse=True)
+              changed_members = set()
+              for f in files:
+                  if NON_CODE_RE.match(f):
+                      continue
+                  owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)
+                  if owner is not None:
+                      changed_members.add(owner)
+              affected = graph.affected_members(changed_members)
+              core_pkgs = [pkg for m, pkg in CORE_MAP.items() if m in affected]
+              hook_rt = "crates/hooks/hook_rt" in affected
+
+          sanitizers = bool(core_pkgs or hook_rt)
+          print(f"Sanitizers plan: sanitizers={sanitizers} core={core_pkgs} hook_rt={hook_rt} coverage={coverage}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"sanitizers={'true' if sanitizers else 'false'}\n")
+              fh.write(f"sanitizer_core_pkgs={' '.join(core_pkgs)}\n")
+              fh.write(f"sanitizer_hook_rt={'true' if hook_rt else 'false'}\n")
+              fh.write(f"coverage={'true' if coverage else 'false'}\n")
+          EOF
 
   asan:
     name: ASan (base, protocol, vk_proto, core, hook_rt)
@@ -135,8 +185,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Cache pinned nightly toolchain (with rust-src)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore pinned nightly toolchain (with rust-src)
+        id: toolchain_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
           key: rustup-sanitizers-${{ runner.os }}-nightly-2026-12-01-rust-src
@@ -161,6 +212,14 @@ jobs:
               ;;
           esac
 
+      - name: Save pinned nightly toolchain (with rust-src)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.toolchain_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/nightly-2026-12-01*
+          key: rustup-sanitizers-${{ runner.os }}-nightly-2026-12-01-rust-src
+
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -174,11 +233,21 @@ jobs:
           # static/OnceLock allocations trigger false positives under ASan.
           ASAN_OPTIONS: "detect_leaks=0"
           RUSTFLAGS: "-Zsanitizer=address"
+          CORE_PKGS: ${{ needs.changes.outputs.sanitizer_core_pkgs }}
+          RUN_HOOK_RT: ${{ needs.changes.outputs.sanitizer_hook_rt }}
         run: |
-          cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib \
-            -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core
-          cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib \
-            -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
+          set -euo pipefail
+          CORE_ARGS=()
+          for pkg in $CORE_PKGS; do
+            CORE_ARGS+=(-p "$pkg")
+          done
+          if [ "${#CORE_ARGS[@]}" -gt 0 ]; then
+            cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib "${CORE_ARGS[@]}"
+          fi
+          if [ "$RUN_HOOK_RT" = "true" ]; then
+            cargo +nightly-2026-12-01 test --locked --target x86_64-unknown-linux-gnu --lib \
+              -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
+          fi
 
   tsan:
     name: TSan (base, protocol, vk_proto, core, hook_rt)
@@ -190,8 +259,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Cache pinned nightly toolchain (with rust-src)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore pinned nightly toolchain (with rust-src)
+        id: toolchain_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.rustup/toolchains/nightly-2026-12-01*
           key: rustup-sanitizers-${{ runner.os }}-nightly-2026-12-01-rust-src
@@ -227,11 +297,21 @@ jobs:
           PEERPARTY_LOOPBACK: "1"
           TSAN_OPTIONS: "halt_on_error=1"
           RUSTFLAGS: "-Zsanitizer=thread"
+          CORE_PKGS: ${{ needs.changes.outputs.sanitizer_core_pkgs }}
+          RUN_HOOK_RT: ${{ needs.changes.outputs.sanitizer_hook_rt }}
         run: |
-          cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
-            -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core
-          cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
-            -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
+          set -euo pipefail
+          CORE_ARGS=()
+          for pkg in $CORE_PKGS; do
+            CORE_ARGS+=(-p "$pkg")
+          done
+          if [ "${#CORE_ARGS[@]}" -gt 0 ]; then
+            cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib "${CORE_ARGS[@]}"
+          fi
+          if [ "$RUN_HOOK_RT" = "true" ]; then
+            cargo +nightly-2026-12-01 test -Z build-std --locked --target x86_64-unknown-linux-gnu --lib \
+              -p peerparty_hook_rt -- sys::pe::tests util::ws::tests util::http::tests
+          fi
 
   coverage:
     name: Coverage (Tier 0/1 + Tier 2a + Linux hooks; vk_layer in ci.yml)
@@ -249,8 +329,9 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Cache pinned nightly toolchain (with llvm-tools)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore pinned nightly toolchain (with llvm-tools)
+        id: cov_toolchain_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /usr/local/rustup/toolchains/nightly-2026-12-01*
           key: rustup-cov-${{ runner.os }}-nightly-2026-12-01
@@ -275,15 +356,23 @@ jobs:
               ;;
           esac
 
+      - name: Save pinned nightly toolchain (with llvm-tools)
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.cov_toolchain_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /usr/local/rustup/toolchains/nightly-2026-12-01*
+          key: rustup-cov-${{ runner.os }}-nightly-2026-12-01
+
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: sanitizers-cov-v2
           save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
-      - name: Cache cargo-llvm-cov
+      - name: Restore cargo-llvm-cov
         id: llvm_cov_cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /usr/local/cargo/bin/cargo-llvm-cov
           key: tool-cargo-llvm-cov-v1-${{ runner.os }}-${{ runner.arch }}
@@ -293,6 +382,14 @@ jobs:
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: cargo-llvm-cov
+
+      - name: Save cargo-llvm-cov
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.llvm_cov_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /usr/local/cargo/bin/cargo-llvm-cov
+          key: tool-cargo-llvm-cov-v1-${{ runner.os }}-${{ runner.arch }}
 
       - name: Run cargo-llvm-cov summary and LCOV report
         shell: bash
