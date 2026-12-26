@@ -98,7 +98,11 @@ impl Adapter {
 }
 
 /// Reads one TCP client's frames and pings until it closes.
-pub(super) fn read_tcp(sock: usize, from: SocketAddr, mut s: TcpStream, tx: mpsc::Sender<Input>) {
+pub(super) fn read_tcp(sock: usize, from: SocketAddr, s: TcpStream, tx: mpsc::Sender<Input>) {
+    read_tcp_from(sock, from, io::BufReader::new(s), &tx);
+}
+
+fn read_tcp_from(sock: usize, from: SocketAddr, mut s: impl Read, tx: &mpsc::Sender<Input>) {
     let mut first = [0u8; 1];
     loop {
         if s.read_exact(&mut first).is_err() {
@@ -384,5 +388,142 @@ impl Allowed {
         let ok = (self.allow)(from);
         self.seen.insert(from.ip(), (ok, Instant::now()));
         ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::{Ipv4Addr, SocketAddrV4};
+
+    fn test_addr() -> SocketAddr {
+        SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5055))
+    }
+
+    fn encode_frame(channel: u8, mode: u8, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(payload.len() + 7);
+        out.push(0xFB);
+        out.extend_from_slice(&((payload.len() + 7) as u32).to_be_bytes());
+        out.push(channel);
+        out.push(mode);
+        out.extend_from_slice(payload);
+        out
+    }
+
+    struct ChunkedReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        chunk: usize,
+    }
+
+    impl Read for ChunkedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.pos >= self.data.len() {
+                return Ok(0);
+            }
+            let n = buf.len().min(self.chunk).min(self.data.len() - self.pos);
+            buf[..n].copy_from_slice(&self.data[self.pos..self.pos + n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn read_tcp_from_handles_back_to_back_frames_and_pings() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&encode_frame(0, 1, b"first"));
+        bytes.extend_from_slice(&[0xF0, 0x11, 0x22, 0x33, 0x44]);
+        bytes.extend_from_slice(&encode_frame(2, 0, b"second"));
+        bytes.extend_from_slice(&encode_frame(1, 3, b""));
+        bytes.extend_from_slice(&[0xF0, 0xAA, 0xBB, 0xCC, 0xDD]);
+
+        let (tx, rx) = mpsc::channel();
+        read_tcp_from(7, test_addr(), io::BufReader::new(bytes.as_slice()), &tx);
+        drop(tx);
+        let events: Vec<Input> = rx.into_iter().collect();
+        assert_eq!(events.len(), 6);
+        assert!(matches!(
+            &events[0],
+            Input::TcpFrame(7, _, 0, true, msg) if msg == b"first"
+        ));
+        assert!(matches!(
+            &events[1],
+            Input::TcpPing(7, _, [0x11, 0x22, 0x33, 0x44])
+        ));
+        assert!(matches!(
+            &events[2],
+            Input::TcpFrame(7, _, 2, false, msg) if msg == b"second"
+        ));
+        assert!(matches!(
+            &events[3],
+            Input::TcpFrame(7, _, 1, true, msg) if msg.is_empty()
+        ));
+        assert!(matches!(
+            &events[4],
+            Input::TcpPing(7, _, [0xAA, 0xBB, 0xCC, 0xDD])
+        ));
+        assert!(matches!(&events[5], Input::TcpClosed(7, _)));
+    }
+
+    #[test]
+    fn read_tcp_from_handles_split_chunked_reads() {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&[0xF0, 1, 2, 3, 4]);
+        bytes.extend_from_slice(&encode_frame(3, 1, b"chunked-payload"));
+        bytes.extend_from_slice(&encode_frame(4, 2, b"tail"));
+
+        let reader = ChunkedReader {
+            data: &bytes,
+            pos: 0,
+            chunk: 1,
+        };
+        let (tx, rx) = mpsc::channel();
+        read_tcp_from(9, test_addr(), io::BufReader::new(reader), &tx);
+        drop(tx);
+        let events: Vec<Input> = rx.into_iter().collect();
+        assert_eq!(events.len(), 4);
+        assert!(matches!(&events[0], Input::TcpPing(9, _, [1, 2, 3, 4])));
+        assert!(matches!(
+            &events[1],
+            Input::TcpFrame(9, _, 3, true, msg) if msg == b"chunked-payload"
+        ));
+        assert!(matches!(
+            &events[2],
+            Input::TcpFrame(9, _, 4, false, msg) if msg == b"tail"
+        ));
+        assert!(matches!(&events[3], Input::TcpClosed(9, _)));
+    }
+
+    #[test]
+    fn read_tcp_from_rejects_short_and_oversized_frames() {
+        let mut short = vec![0xFB];
+        short.extend_from_slice(&6u32.to_be_bytes());
+        short.extend_from_slice(&[0, 1]);
+        let (tx, rx) = mpsc::channel();
+        read_tcp_from(1, test_addr(), io::BufReader::new(short.as_slice()), &tx);
+        drop(tx);
+        let events: Vec<Input> = rx.into_iter().collect();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], Input::TcpClosed(1, _)));
+
+        let mut oversized = vec![0xFB];
+        oversized.extend_from_slice(&((enet::MAX_MESSAGE + 8) as u32).to_be_bytes());
+        oversized.extend_from_slice(&[0, 1]);
+        let (tx, rx) = mpsc::channel();
+        read_tcp_from(2, test_addr(), io::BufReader::new(oversized.as_slice()), &tx);
+        drop(tx);
+        let events: Vec<Input> = rx.into_iter().collect();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], Input::TcpClosed(2, _)));
+    }
+
+    #[test]
+    fn read_tcp_from_handles_clean_eof() {
+        let (tx, rx) = mpsc::channel();
+        read_tcp_from(5, test_addr(), io::BufReader::new(&[][..]), &tx);
+        drop(tx);
+        let events: Vec<Input> = rx.into_iter().collect();
+        assert_eq!(events.len(), 1);
+        assert!(matches!(&events[0], Input::TcpClosed(5, _)));
     }
 }
