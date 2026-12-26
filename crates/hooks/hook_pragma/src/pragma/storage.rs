@@ -22,7 +22,7 @@ pub const MAX_KEY_LEN: usize = 128;
 pub const MAX_VALUE_LEN: usize = 16 * 1024;
 pub const MAX_PERSIST_BYTES: usize = 2 * 1024 * 1024;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct PlayerDataState {
     loaded: bool,
     version: i64,
@@ -248,8 +248,9 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
 
     match rpc_type {
         "PlayerDataRpc.DoOperationV1Request" => {
-            apply_operation(&mut st, payload);
-            if let Err(e) = persist(&st) {
+            let mut next = st.clone();
+            apply_operation(&mut next, payload);
+            if let Err(e) = persist(&next) {
                 crate::log!("pragma storage: persist failed: {e}");
                 return (
                     500,
@@ -260,6 +261,7 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
                     ),
                 );
             }
+            *st = next;
             let sum = summary_json(&st);
             let body = Json::obj(vec![("summary", sum.clone()), ("playerDataSummary", sum)]);
             (200, rpc_response(request_id, &resp_type, body))
