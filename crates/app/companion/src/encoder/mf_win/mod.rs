@@ -597,9 +597,17 @@ mod tests {
             for (x, y_out) in y_row.iter_mut().enumerate().take(w) {
                 let o = x * 4;
                 let (r, g, b) = if is_bgra {
-                    (i32::from(row[o + 2]), i32::from(row[o + 1]), i32::from(row[o]))
+                    (
+                        i32::from(row[o + 2]),
+                        i32::from(row[o + 1]),
+                        i32::from(row[o]),
+                    )
                 } else {
-                    (i32::from(row[o]), i32::from(row[o + 1]), i32::from(row[o + 2]))
+                    (
+                        i32::from(row[o]),
+                        i32::from(row[o + 1]),
+                        i32::from(row[o + 2]),
+                    )
                 };
                 *y_out = (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16).clamp(16, 235) as u8;
             }
@@ -657,7 +665,10 @@ mod tests {
                 let mut want = vec![0x5Au8; nv12_len];
                 rgba_to_nv12_bt709(&src, stride, w, h, is_bgra, &mut got);
                 rgba_to_nv12_bt709_ref(&src, stride, w, h, is_bgra, &mut want);
-                assert_eq!(got, want, "mismatch for w={w} h={h} stride={stride} bgra={is_bgra}");
+                assert_eq!(
+                    got, want,
+                    "mismatch for w={w} h={h} stride={stride} bgra={is_bgra}"
+                );
             }
         }
     }
