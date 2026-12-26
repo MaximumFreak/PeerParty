@@ -223,8 +223,15 @@ impl FrameTap {
         {
             if let Some(dmabuf) = source.dmabuf.as_ref()
                 && dmabuf.surface().is_some()
+                && let Some((width, height)) = self.grab_dmabuf(ring, dmabuf, source.owns_pane)
             {
-                return self.grab_dmabuf(ring, dmabuf, source.owns_pane);
+                return Some(CapturedFrameRef {
+                    pixels: &self.scratch,
+                    stride: width as usize * 4,
+                    width,
+                    height,
+                    is_bgra: true,
+                });
             }
             let pf = source.pixels.as_ref()?;
             if pf.generation != self.last_generation {
@@ -302,7 +309,7 @@ impl FrameTap {
         ring: &Arc<RingBlock>,
         dmabuf: &Arc<peerparty_gfx::dmabuf::DmabufReceiver>,
         owns_pane: bool,
-    ) -> Option<CapturedFrameRef<'_>> {
+    ) -> Option<(u32, u32)> {
         use std::os::fd::AsRawFd;
 
         let set = dmabuf.surface()?;
@@ -428,13 +435,7 @@ impl FrameTap {
             ring.header().presented();
             ring.signal_pace();
         }
-        Some(CapturedFrameRef {
-            pixels: &self.scratch,
-            stride: w * 4,
-            width: s.width,
-            height: s.height,
-            is_bgra: true,
-        })
+        Some((s.width, s.height))
     }
 }
 

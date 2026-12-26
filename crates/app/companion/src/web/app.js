@@ -204,6 +204,7 @@
     sendBinary(buf);
   }
   function sendPli(force = false) {
+    if (!force && videoDecoder && videoDecoder.state !== 'configured') return;
     const now = performance.now();
     if (!force && now - lastPliSentAt < 350) return;
     lastPliSentAt = now;

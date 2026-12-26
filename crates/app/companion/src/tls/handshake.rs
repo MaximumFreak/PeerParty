@@ -53,6 +53,12 @@ pub(super) fn read_plaintext_handshake<R: Read>(r: &mut R) -> io::Result<Vec<u8>
                 "expected TLS handshake record",
             ));
         }
+        if hdr[1] != 0x03 || !matches!(hdr[2], 0x01..=0x03) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid TLS legacy_record_version",
+            ));
+        }
         let len = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
         if len == 0 {
             return Err(io::Error::new(
@@ -270,7 +276,10 @@ pub(super) fn parse_client_hello(body: &[u8]) -> io::Result<ParsedClientHello> {
     if !supports_tls13 {
         return Err(inv("client does not support TLS 1.3"));
     }
-    if saw_sig_algs && !supports_ecdsa_p256 {
+    if !saw_sig_algs {
+        return Err(inv("client did not offer signature_algorithms"));
+    }
+    if !supports_ecdsa_p256 {
         return Err(inv("client does not offer ecdsa_secp256r1_sha256"));
     }
     let Some(x25519_key) = x25519_key else {

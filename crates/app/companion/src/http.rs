@@ -52,16 +52,6 @@ pub fn read_request_buffered<R: Read>(stream: &mut R) -> io::Result<(HttpRequest
     Ok((req, leftover))
 }
 
-/// Reads and parses a single HTTP/1.1 request header block from `stream`.
-///
-/// Prefer [`read_request_buffered`] when the caller will continue reading from
-/// `stream` (e.g., an HTTP body or pipelined WebSocket frames) so any bytes
-/// read past `\r\n\r\n` are preserved.
-pub fn read_request<R: Read>(stream: &mut R) -> io::Result<HttpRequest> {
-    let (raw, _leftover) = read_header_bytes(stream)?;
-    parse_request_headers(&raw)
-}
-
 fn read_header_bytes<R: Read>(stream: &mut R) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let mut raw = Vec::with_capacity(1024);
     let mut buf = [0u8; 2048];
@@ -233,7 +223,8 @@ mod tests {
     fn parses_get_and_ws_upgrade_requests() {
         let raw = b"GET /ws?foo=1 HTTP/1.1\r\nHost: 192.168.1.5:37890\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nAccept-Encoding: gzip, br\r\n\r\n";
         let mut cur = Cursor::new(raw.as_slice());
-        let req = read_request(&mut cur).expect("parse");
+        let (req, leftover) = read_request_buffered(&mut cur).expect("parse");
+        assert!(leftover.is_empty());
         assert_eq!(req.method, "GET");
         assert_eq!(req.path, "/ws");
         assert_eq!(req.query, "foo=1");

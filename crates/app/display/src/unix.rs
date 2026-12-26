@@ -12,40 +12,7 @@ pub mod input {
     use peerparty_base::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
-    /// Input event delivered to the captured overlay or shell UI queue on Unix.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    pub enum Input {
-        /// Keyboard key transition.
-        Key {
-            /// Windows virtual-key code (`VK_*`).
-            vk: u32,
-            /// `true` on press, `false` on release.
-            down: bool,
-        },
-        /// Relative pointer movement delta in pixels.
-        Move {
-            /// Horizontal delta in pixels.
-            dx: i32,
-            /// Vertical delta in pixels.
-            dy: i32,
-        },
-        /// Absolute desktop pointer position in pixels.
-        Pos {
-            /// Horizontal coordinate in pixels.
-            x: i32,
-            /// Vertical coordinate in pixels.
-            y: i32,
-        },
-        /// Mouse button transition.
-        Button {
-            /// `true` for primary (left) button, `false` for secondary (right).
-            left: bool,
-            /// `true` on press, `false` on release.
-            down: bool,
-        },
-        /// Vertical scroll wheel delta in egui wheel steps.
-        Wheel(f32),
-    }
+    pub use peerparty_input::Input;
 
     static CAPTURED: AtomicBool = AtomicBool::new(false);
     /// Monitor index currently owning captured input (`usize::MAX` = any monitor).

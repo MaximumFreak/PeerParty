@@ -44,6 +44,7 @@ impl PadGate {
         if !front {
             self.front_since = None;
             self.axis_latched = false;
+            self.trig_latched = 0;
             self.trig_prev = 0;
             self.prev = 0;
             return (0, 0);

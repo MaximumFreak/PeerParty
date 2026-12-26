@@ -423,7 +423,7 @@ fn play_solo_queues_switch_game_during_embedded_live_session() {
     let key = app.lib.entry_key(0).to_string();
     app.shell.embedded_live_session = true;
 
-    app.saves_op(&ctx, &key, saves::Op::PlaySolo(1));
+    app.saves_op(&key, saves::Op::PlaySolo(1));
 
     assert!(
         app.sessions.sessions.is_empty(),

@@ -426,13 +426,14 @@ pub fn register_with(ui: &Ui, resp: &Response, flags: NavFlags) {
     let st_arc = state_for(ctx);
     let pass_nr = ctx.cumulative_pass_nr();
     let layer = ui.layer_id();
-    let popup_open = egui::Popup::is_any_open(ctx);
+    let is_popup_layer = egui::Popup::is_id_open(ctx, layer.id);
     let mut st = st_arc.lock();
     rotate_if_new_pass(&mut st, pass_nr);
     // Modals and top bars push an explicit scope; open popups render in their own
-    // Foreground layer with an empty scope stack.
+    // Foreground layer with an empty scope stack. Match the specific layer ID so
+    // non-popup Foreground widgets (such as toast close buttons) are not misclassified.
     let is_popup =
-        st.scope_stack.is_empty() && layer.order == egui::Order::Foreground && popup_open;
+        st.scope_stack.is_empty() && layer.order == egui::Order::Foreground && is_popup_layer;
     let (scope, trapped) = if is_popup {
         (layer.id, true)
     } else if let Some(&top) = st.scope_stack.last() {

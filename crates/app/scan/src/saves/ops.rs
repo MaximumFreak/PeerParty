@@ -163,7 +163,7 @@ impl GameSaves {
                 let from = layout::sandbox_path(&snap.join("fs"), zone, &rel);
                 let to = PathBuf::from(&real);
                 remove_any(&to).map_err(|e| io("replacing", &to, e))?;
-                report.files += copy_tree(&from, &to, &mut u64::MAX.clone(), &real)?;
+                report.files += copy_tree(&from, &to, &mut { u64::MAX }, &real)?;
                 if is_new {
                     known.push(Discovered::Files { zone, rel, real });
                     known_changed = true;
@@ -201,7 +201,7 @@ impl GameSaves {
                     report.files += copy_tree(
                         &snap.join(part),
                         &dir.join(part),
-                        &mut u64::MAX.clone(),
+                        &mut { u64::MAX },
                         &format!("player {}'s saves", slot + 1),
                     )?;
                 }
@@ -221,12 +221,8 @@ impl GameSaves {
         }
         let stores = snap.join("stores");
         if stores.exists() {
-            report.files += copy_tree(
-                &stores,
-                &self.data,
-                &mut u64::MAX.clone(),
-                "PeerParty's stores",
-            )?;
+            report.files +=
+                copy_tree(&stores, &self.data, &mut { u64::MAX }, "PeerParty's stores")?;
         }
         Ok(())
     }
@@ -345,7 +341,7 @@ impl GameSaves {
         let mut report = Report::default();
         let staged = self
             .capture(a, &sa, &mut report)
-            .and_then(|()| self.capture(b, &sb, &mut Report::default()))
+            .and_then(|()| self.capture(b, &sb, &mut report))
             .and_then(|()| self.remap(&sa, a, b))
             .and_then(|_| self.remap(&sb, b, a));
         let cleanup = || {
@@ -356,13 +352,20 @@ impl GameSaves {
             cleanup();
             return Err(e);
         }
-        let ba = self.backup(a, &format!("before-swap-with-p{}", b + 1));
-        let bb = self.backup(b, &format!("before-swap-with-p{}", a + 1));
-        let (Ok(ba), Ok(bb)) = (ba, bb) else {
-            cleanup();
-            return Err(SaveError::Io(
-                "the players' saves couldn't be backed up; nothing was swapped".into(),
-            ));
+        let ba = match self.backup(a, &format!("before-swap-with-p{}", b + 1)) {
+            Ok(id) => id,
+            Err(e) => {
+                cleanup();
+                return Err(e);
+            }
+        };
+        let bb = match self.backup(b, &format!("before-swap-with-p{}", a + 1)) {
+            Ok(id) => id,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(self.player_dir(a).join(layout::BACKUPS).join(&ba));
+                cleanup();
+                return Err(e);
+            }
         };
         let mut put = Report::default();
         let done = self
@@ -403,7 +406,7 @@ impl GameSaves {
         // Copied out first: the backup made next may rotate this one away.
         let stage = self.staging("restore");
         let mut report = Report::default();
-        if let Err(e) = copy_tree(&src, &stage, &mut u64::MAX.clone(), id) {
+        if let Err(e) = copy_tree(&src, &stage, &mut { u64::MAX }, id) {
             let _ = std::fs::remove_dir_all(&stage);
             return Err(e);
         }
