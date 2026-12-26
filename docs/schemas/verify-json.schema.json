@@ -131,10 +131,13 @@
     },
     "DryRunPlan": {
       "type": "object",
-      "required": ["platform", "run_all", "changed_files", "warnings", "plan", "steps"],
+      "required": ["platform", "run_all", "base", "strict", "fix", "changed_files", "warnings", "plan", "steps"],
       "properties": {
         "platform": { "type": "string" },
         "run_all": { "type": "boolean" },
+        "base": { "type": "string" },
+        "strict": { "type": "boolean" },
+        "fix": { "type": "boolean" },
         "changed_files": {
           "type": ["array", "null"],
           "items": { "type": "string" }

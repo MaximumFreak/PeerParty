@@ -6,14 +6,21 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - ".cargo/config.toml"
       - "rust-toolchain.toml"
+      - "vendor/**"
       - "crates/core/base/**"
       - "crates/core/protocol/**"
       - "crates/core/vk_proto/**"
       - "crates/core/core/**"
+      - "crates/app/display/**"
+      - "crates/app/gfx/**"
+      - "crates/app/input/**"
       - "crates/app/layout/**"
+      - "crates/app/rt/**"
       - "crates/app/scan/**"
       - "crates/app/steamos/**"
+      - "crates/app/sys/**"
       - "crates/app/ui_kit/**"
       - "crates/hooks/**"
       - "tools/workspace_graph/**"
@@ -23,14 +30,21 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
+      - ".cargo/config.toml"
       - "rust-toolchain.toml"
+      - "vendor/**"
       - "crates/core/base/**"
       - "crates/core/protocol/**"
       - "crates/core/vk_proto/**"
       - "crates/core/core/**"
+      - "crates/app/display/**"
+      - "crates/app/gfx/**"
+      - "crates/app/input/**"
       - "crates/app/layout/**"
+      - "crates/app/rt/**"
       - "crates/app/scan/**"
       - "crates/app/steamos/**"
+      - "crates/app/sys/**"
       - "crates/app/ui_kit/**"
       - "crates/hooks/**"
       - "tools/workspace_graph/**"
@@ -88,12 +102,12 @@ jobs:
           fi
           echo "Changed files:"
           echo "$CHANGED"
-          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/hooks/hook_rt/|(Cargo\.(toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml)$)' <<< "$CHANGED"; then
+          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/hooks/hook_rt/|vendor/|(Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/sanitizers\.yml)$)' <<< "$CHANGED"; then
             echo "sanitizers=true" >> "$GITHUB_OUTPUT"
           else
             echo "sanitizers=false" >> "$GITHUB_OUTPUT"
           fi
-          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/app/(layout|scan|steamos|ui_kit)/|crates/hooks/|tools/workspace_graph/|(Cargo\.(toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml)$)' <<< "$CHANGED"; then
+          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/app/(display|gfx|input|layout|rt|scan|steamos|sys|ui_kit)/|crates/hooks/|tools/workspace_graph/|vendor/|(Cargo\.(toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/sanitizers\.yml)$)' <<< "$CHANGED"; then
             echo "coverage=true" >> "$GITHUB_OUTPUT"
           else
             echo "coverage=false" >> "$GITHUB_OUTPUT"

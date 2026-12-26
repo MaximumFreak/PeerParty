@@ -17,6 +17,7 @@ if TOOLS_DIR not in sys.path:
     sys.path.insert(0, TOOLS_DIR)
 
 import verify  # noqa: E402
+from hygiene.common import _make_violation  # noqa: E402
 
 VALID_SCHEMA_TYPES = frozenset({"object", "array", "string", "integer", "number", "boolean", "null"})
 SUPPORTED_DRAFT = "https://json-schema.org/draft/2020-12/schema"
@@ -280,6 +281,19 @@ class SchemaValidationTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         dry_run = json.loads(buf.getvalue())
         self.assertEqual(validate_json_schema(dry_run, schema), [])
+        self.assertEqual(dry_run["base"], "origin/main")
+        self.assertIs(dry_run["strict"], False)
+        self.assertIs(dry_run["fix"], False)
+
+        # DryRunPlan must require base, strict, and fix.
+        for key in ("base", "strict", "fix"):
+            missing_flag = json.loads(json.dumps(dry_run))
+            del missing_flag[key]
+            self.assertTrue(validate_json_schema(missing_flag, schema), key)
+
+        bad_flag_type = json.loads(json.dumps(dry_run))
+        bad_flag_type["strict"] = "yes"
+        self.assertTrue(validate_json_schema(bad_flag_type, schema))
 
         # DryRunPlan.plan must match the strict CiPlan schema.
         missing_plan_key = json.loads(json.dumps(dry_run))
@@ -346,14 +360,8 @@ class SchemaValidationTests(unittest.TestCase):
         err_out = json.loads(buf.getvalue())
         self.assertEqual(validate_json_schema(err_out, schema), [])
 
-        # 5. StepResult.violations must match the 5-field Violation schema
-        valid_violation = {
-            "rule": "doc-paths",
-            "file": "README.md",
-            "line": 12,
-            "message": "broken path",
-            "fix_cmd": "Fix it",
-        }
+        # 5. StepResult.violations must match the 5-field Violation schema produced by _make_violation().
+        valid_violation = _make_violation("doc-paths", "README.md:12: broken path", "Fix it")
         violation_run = {
             "ok": False,
             "platform": "linux",

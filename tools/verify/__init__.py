@@ -170,6 +170,9 @@ def main(argv: list[str] | None = None) -> int:
                     {
                         "platform": target_platform,
                         "run_all": run_all,
+                        "base": args.base,
+                        "strict": bool(args.strict),
+                        "fix": bool(args.fix),
                         "changed_files": changed_files,
                         "warnings": warnings,
                         "plan": plan,

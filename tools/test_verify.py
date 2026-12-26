@@ -312,6 +312,9 @@ class VerifyPlanTests(unittest.TestCase):
             data = json.loads(buf.getvalue())
             self.assertEqual(data["platform"], "linux")
             self.assertTrue(data["run_all"])
+            self.assertEqual(data["base"], "origin/main")
+            self.assertIs(data["strict"], False)
+            self.assertIs(data["fix"], False)
             names = [s["name"] for s in data["steps"]]
             self.assertEqual(
                 names,
@@ -455,6 +458,9 @@ class VerifyPlanTests(unittest.TestCase):
         mock_deny.assert_not_called()
         mock_machete.assert_not_called()
         data = json.loads(buf.getvalue())
+        self.assertEqual(data["base"], "origin/main")
+        self.assertIs(data["strict"], False)
+        self.assertIs(data["fix"], True)
         self.assertEqual(
             [s["name"] for s in data["steps"]],
             ["fix-map", "hygiene", "tools-tests"],
@@ -715,6 +721,9 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("--strict has no effect with --no-cargo", err_buf.getvalue())
         data = json.loads(out_buf.getvalue())
+        self.assertEqual(data["base"], "origin/main")
+        self.assertIs(data["strict"], True)
+        self.assertIs(data["fix"], False)
         self.assertEqual([s["name"] for s in data["steps"]], ["hygiene", "tools-tests"])
 
     def test_build_plan_json_passes_message_format_json_to_cargo_steps(self) -> None:
