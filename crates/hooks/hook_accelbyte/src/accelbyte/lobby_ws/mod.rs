@@ -145,12 +145,20 @@ pub fn parse_lobby_message(text: &str) -> HashMap<String, String> {
 
 /// Encodes `(key, value)` pairs into AccelByte's `key: value\n` wire format.
 pub fn encode_lobby_message(fields: &[(&str, &str)]) -> String {
-    let mut out = String::new();
+    let cap = fields.iter().map(|(k, v)| k.len() + v.len() + 3).sum();
+    let mut out = String::with_capacity(cap);
     for (k, v) in fields {
-        let clean: String = v.chars().filter(|c| *c != '\r' && *c != '\n').collect();
         out.push_str(k);
         out.push_str(": ");
-        out.push_str(&clean);
+        if v.as_bytes().iter().any(|&b| b == b'\r' || b == b'\n') {
+            for c in v.chars() {
+                if c != '\r' && c != '\n' {
+                    out.push(c);
+                }
+            }
+        } else {
+            out.push_str(v);
+        }
         out.push('\n');
     }
     out

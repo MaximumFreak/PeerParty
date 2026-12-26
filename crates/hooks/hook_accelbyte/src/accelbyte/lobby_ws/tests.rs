@@ -191,3 +191,49 @@ fn broadcast_raw_shares_arc_across_max_sockets_and_skips_dropped() {
         st.sockets.remove(&id);
     }
 }
+
+#[test]
+fn encode_lobby_message_handles_clean_dirty_utf8_and_empty() {
+    assert_eq!(encode_lobby_message(&[]), "");
+
+    let clean = encode_lobby_message(&[
+        ("type", "messageNotif"),
+        ("id", "req-100"),
+        ("topic", "OnSessionMembersChanged"),
+        ("payload", "eyJvayI6dHJ1ZX0="),
+        ("sentAt", "2026-12-26T16:26:33Z"),
+        ("code", "0"),
+    ]);
+    assert_eq!(
+        clean,
+        concat!(
+            "type: messageNotif\n",
+            "id: req-100\n",
+            "topic: OnSessionMembersChanged\n",
+            "payload: eyJvayI6dHJ1ZX0=\n",
+            "sentAt: 2026-12-26T16:26:33Z\n",
+            "code: 0\n",
+        ),
+    );
+    assert_eq!(clean.capacity(), clean.len());
+
+    let dirty = encode_lobby_message(&[
+        ("cr", "ab\rcd"),
+        ("lf", "ef\ngh"),
+        ("crlf", "ij\r\nkl"),
+        ("only", "\r\n\r\n"),
+    ]);
+    assert_eq!(dirty, "cr: abcd\nlf: efgh\ncrlf: ijkl\nonly: \n");
+
+    let utf8 = encode_lobby_message(&[
+        ("clean_utf8", "caf\u{00e9} \u{65e5}\u{672c}\u{8a9e}"),
+        ("dirty_utf8", "h\u{00e9}\r\nllo \u{1f389}\rworld\n!"),
+    ]);
+    assert_eq!(
+        utf8,
+        concat!(
+            "clean_utf8: caf\u{00e9} \u{65e5}\u{672c}\u{8a9e}\n",
+            "dirty_utf8: h\u{00e9}llo \u{1f389}world!\n",
+        ),
+    );
+}
