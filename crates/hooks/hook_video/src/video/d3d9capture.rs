@@ -550,9 +550,13 @@ impl CaptureSlot {
         self.failed_for = Some(key);
     }
 
-    fn clear_active(&mut self) -> bool {
+    fn clear_active_gen(&mut self) -> Option<u32> {
         self.failed_for = None;
-        self.active.take().is_some()
+        self.active.take().and_then(|c| c.generation())
+    }
+
+    fn clear_active(&mut self) -> bool {
+        self.clear_active_gen().is_some()
     }
 }
 
@@ -674,8 +678,11 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
         .is_some_and(D3d9Capture::is_device_removed)
     {
         log!("video: Direct3D 9 capture's sharing device was removed; recreating");
-        slot.active = None;
-        slot.failed_for = None;
+        let stale_gen = slot.clear_active_gen();
+        drop(slot);
+        if let Some(g) = stale_gen {
+            super::super::capture::clear_surface_for(&[g]);
+        }
         return;
     }
     if let Some(c) = slot.active.as_mut() {

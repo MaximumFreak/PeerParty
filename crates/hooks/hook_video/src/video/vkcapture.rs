@@ -610,6 +610,32 @@ impl VkCapture {
         }
     }
 
+    /// Snapshots pending GPU fences and worker busy flags so callers can wait outside `STATE.world`.
+    pub(super) fn pending_for_idle(&self) -> (Vec<u64>, Vec<Arc<AtomicBool>>) {
+        let fences = self
+            .entries
+            .iter()
+            .filter(|e| e.gpu_pending)
+            .map(|e| e.fence)
+            .collect();
+        let busy = self
+            .entries
+            .iter()
+            .filter(|e| e.busy.load(Ordering::Acquire))
+            .map(|e| e.busy.clone())
+            .collect();
+        (fences, busy)
+    }
+
+    /// Marks entries whose fences finished or returned device-lost while waiting outside the lock.
+    pub(super) fn mark_idle_completed(&mut self, completed_fences: &[u64]) {
+        for e in &mut self.entries {
+            if e.gpu_pending && completed_fences.contains(&e.fence) {
+                e.gpu_pending = false;
+            }
+        }
+    }
+
     /// Waits (a second at most) for every copy in flight, so images can go: false when
     /// some are still going.
     pub(super) fn idle(&mut self, fx: Option<&Funcs>, dev: usize) -> bool {
@@ -877,10 +903,9 @@ impl VkCapture {
 
 impl Drop for VkCapture {
     fn drop(&mut self) {
-        // Its Vulkan objects went with `destroy`, or go with the device; the thread is
-        // told to stop and ends on its own.
-        self.stop.store(true, Ordering::Release);
-        self.tx = None;
+        // Ensure the worker thread stops and exits before releasing `tx`/`ring` so it
+        // cannot wait on destroyed fences or read unmapped memory.
+        self.end_thread();
         self.ring = None;
     }
 }
