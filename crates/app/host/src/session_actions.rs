@@ -720,6 +720,61 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
     }
 }
 
+/// When a Layout Studio `Commit` or `Save` moves a pane onto the single-stream Companion
+/// Screen (`cm`) while another pane was already there, swaps the previous Companion pane(s)
+/// onto the newly moved pane's old monitor so moving any pane (including higher indices)
+/// succeeds cleanly instead of being evicted back by `enforce_single_companion_pane`.
+fn resolve_companion_commit_slots(
+    old_slots: &[PaneSlot],
+    slots: &mut [PaneSlot],
+    cm: usize,
+    mon_count: usize,
+) {
+    if mon_count < 2 || cm >= mon_count {
+        return;
+    }
+    let newly_on_cm = (0..slots.len()).find(|&i| {
+        usize::from(slots[i].monitor).min(mon_count - 1) == cm
+            && old_slots
+                .get(i)
+                .is_some_and(|o| usize::from(o.monitor).min(mon_count - 1) != cm)
+    });
+    let Some(moved) = newly_on_cm else {
+        return;
+    };
+    let old_mon = old_slots
+        .get(moved)
+        .map_or(0, |o| usize::from(o.monitor).min(mon_count - 1));
+    let evict_dest = if old_mon != cm { old_mon } else { 0 };
+    let prev_on_cm: Vec<usize> = (0..slots.len())
+        .filter(|&i| i != moved && usize::from(slots[i].monitor).min(mon_count - 1) == cm)
+        .collect();
+    for other in prev_on_cm {
+        peerparty_layout::move_pane_to_monitor(slots, other, evict_dest, mon_count);
+    }
+}
+
+/// Syncs post-enforcement compositor slots back into Layout Studio UI state whenever the
+/// compositor adjusted them (e.g. Companion single-pane enforcement on `Commit`/`Preset`).
+fn sync_studio_slots_from_compositor(host: &mut SessionHost) {
+    let Some((synced, mon_count)) = host
+        .compositor
+        .as_ref()
+        .map(|c| (c.slots().to_vec(), c.monitors().len()))
+    else {
+        return;
+    };
+    if host.shell.ui.studio.slots != synced {
+        host.shell.ui.studio.set_slots(synced.clone());
+        host.shell.ui.studio.sync_selected_to_monitor(mon_count);
+        host.shell.ui.mark_dirty();
+    }
+    if host.shell.studio.active && host.shell.studio.slots != synced {
+        host.shell.studio.set_slots(synced);
+        host.shell.studio.sync_selected_to_monitor(mon_count);
+    }
+}
+
 pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) {
     match action {
         StudioAction::Preview(slots) => {
@@ -727,13 +782,19 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
                 c.preview_slots(slots, &host.instances);
             }
         }
-        StudioAction::Commit(slots) => {
+        StudioAction::Commit(mut slots) => {
             let host_mon = host.shell.monitor.unwrap_or(0);
             let mut affected = Vec::new();
             if let Some(c) = host.compositor.as_mut() {
                 let old_slots = c.slots().to_vec();
-                let multi_mon = c.monitors().len() > 1;
-                if multi_mon {
+                let mon_count = c.monitors().len();
+                if let Some(cm) = c.companion_monitor() {
+                    resolve_companion_commit_slots(&old_slots, &mut slots, cm, mon_count);
+                }
+                c.set_zoomed(false);
+                c.set_layout(LayoutPreset::Slots(slots));
+                let final_slots = c.slots();
+                if mon_count > 1 {
                     for (i, inst) in host
                         .instances
                         .iter()
@@ -744,7 +805,7 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
                             continue;
                         }
                         let old_s = old_slots.get(i).copied();
-                        let new_s = slots.get(i).copied();
+                        let new_s = final_slots.get(i).copied();
                         if old_s != new_s
                             && (old_s.is_some_and(|s| s.monitor as usize != host_mon)
                                 || new_s.is_some_and(|s| s.monitor as usize != host_mon))
@@ -753,9 +814,8 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
                         }
                     }
                 }
-                c.set_zoomed(false);
-                c.set_layout(LayoutPreset::Slots(slots));
             }
+            sync_studio_slots_from_compositor(host);
             host.reconcile_pane_overlay_monitors();
             host.update_capture();
             if host.prefs.ui.toasts {
@@ -773,6 +833,7 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
                 c.set_zoomed(false);
                 c.set_layout(preset);
             }
+            sync_studio_slots_from_compositor(host);
             host.reconcile_pane_overlay_monitors();
             host.update_capture();
             host.sync_audio_monitors();
@@ -820,15 +881,25 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
             );
             host.shell.studio.dirty = true;
         }
-        StudioAction::Save(slots) => {
+        StudioAction::Save(mut slots) => {
             if let Some(c) = host.compositor.as_mut() {
+                let old_slots = c.slots().to_vec();
+                let mon_count = c.monitors().len();
+                if let Some(cm) = c.companion_monitor() {
+                    resolve_companion_commit_slots(&old_slots, &mut slots, cm, mon_count);
+                }
                 c.set_zoomed(false);
                 c.set_layout(LayoutPreset::Slots(slots.clone()));
             }
+            let saved_slots = host
+                .compositor
+                .as_ref()
+                .map(|c| c.slots().to_vec())
+                .unwrap_or(slots);
             host.reconcile_pane_overlay_monitors();
             host.update_capture();
             session_shell::save_custom_layout(
-                &slots,
+                &saved_slots,
                 &host.prefs.key,
                 host.compositor.as_ref(),
                 host.cur(),

@@ -512,7 +512,7 @@ pub(crate) fn apply_shell_action(host: &mut crate::SessionHost, act: crate::shel
                         host.lifecycle.panes_stale = true;
                         host.shell.bump_external_view();
                         if let Some(c) = host.compositor.as_ref() {
-                            host.shell.ui.studio.set_slots(c.slots().to_vec());
+                            host.shell.ui.studio.sync_external_slots(c.slots().to_vec());
                         }
                         host.shell.ui.show_toast(
                             peerparty_rt::t!("companion.toast_started", pin = st.pin),
@@ -534,7 +534,7 @@ pub(crate) fn apply_shell_action(host: &mut crate::SessionHost, act: crate::shel
                 host.shell.bump_external_view();
                 if let Some(c) = host.compositor.as_mut() {
                     let mon_count = c.monitors().len();
-                    host.shell.ui.studio.set_slots(c.slots().to_vec());
+                    host.shell.ui.studio.sync_external_slots(c.slots().to_vec());
                     let host_mon = host
                         .shell
                         .monitor
@@ -587,7 +587,7 @@ pub(crate) fn apply_shell_action(host: &mut crate::SessionHost, act: crate::shel
                 host.lifecycle.panes_stale = true;
                 host.shell.bump_external_view();
                 if let Some(c) = host.compositor.as_ref() {
-                    host.shell.ui.studio.set_slots(c.slots().to_vec());
+                    host.shell.ui.studio.sync_external_slots(c.slots().to_vec());
                 }
                 host.shell.ui.show_toast(
                     peerparty_rt::t!("companion.toast_moved", n = pane + 1),
@@ -603,7 +603,7 @@ pub(crate) fn apply_shell_action(host: &mut crate::SessionHost, act: crate::shel
                 host.lifecycle.panes_stale = true;
                 host.shell.bump_external_view();
                 if let Some(c) = host.compositor.as_ref() {
-                    host.shell.ui.studio.set_slots(c.slots().to_vec());
+                    host.shell.ui.studio.sync_external_slots(c.slots().to_vec());
                 }
             }
         }
@@ -794,5 +794,122 @@ mod tests {
             resolve_initial_launch_layout(&LayoutPreset::Slots(vec![p1, p2]), &phys, 2, true);
         assert_eq!(slots_c[0].monitor, 1);
         assert_eq!(slots_c[1].monitor, 0);
+    }
+
+    #[test]
+    fn recompute_syncs_slots_layout_so_detach_keeps_evicted_pane_on_physical_m1() {
+        // 3P on 2 physical monitors (M0, M1) + Companion (cm=2):
+        // Slots([P1@0, P2@2, P3@2]) -> recompute evicts P3 onto physical M1 (least populated).
+        // Detaching Companion must rescue only P2 to M0 and leave P3 intact on physical M1.
+        let m0 = mon_1080();
+        let m1 = MonitorBounds {
+            x: 1920,
+            ..mon_1080()
+        };
+        let s0 = PaneSlot::new(NormRect::FULL);
+        let mut s1 = PaneSlot::new(NormRect::FULL);
+        s1.monitor = 2;
+        let mut s2 = PaneSlot::new(NormRect::FULL);
+        s2.monitor = 2;
+        let mut c =
+            CompositorWindow::new_multi(LayoutPreset::Slots(vec![s0, s1, s2]), vec![m0, m1], 3);
+        let cm = c.attach_companion_monitor(companion_virtual_bounds(1920, 1080), 60);
+        assert_eq!(cm, 2);
+        assert_eq!(c.pane_monitor(0), 0);
+        assert_eq!(c.pane_monitor(1), 2);
+        assert_eq!(c.pane_monitor(2), 1, "P3 evicted to physical M1");
+
+        assert!(c.detach_companion_monitor());
+        assert_eq!(c.pane_monitor(0), 0);
+        assert_eq!(c.pane_monitor(1), 0, "P2 rescued from Companion to M0");
+        assert_eq!(
+            c.pane_monitor(2),
+            1,
+            "P3 on physical M1 must not be falsely rescued to M0"
+        );
+    }
+
+    #[test]
+    fn studio_commit_and_preset_sync_companion_swap_and_players_tab_never_arms_save() {
+        use crate::session_actions;
+        use crate::session_tests::multi_monitor_session;
+        use crate::shell_ui::{ShellAction, ShellTab};
+        use peerparty_layout::{StudioAction, StudioSync};
+
+        let mut host = multi_monitor_session();
+        let studio_info = crate::session_shell::build_studio_info(&host);
+        host.shell.monitor = Some(0);
+        let init_slots = host.compositor.as_ref().unwrap().slots().to_vec();
+        host.shell.ui.open(
+            ShellTab::Players,
+            init_slots,
+            StudioSync::Full,
+            false,
+            (1920, 1080),
+            1.0,
+            1.0,
+            None,
+            0,
+            true,
+        );
+
+        // 1. Toggling Companion ON and moving P1 in the Players tab must NOT arm StudioAction::Save.
+        apply_shell_action(&mut host, ShellAction::ToggleCompanion(true));
+        let cm = host
+            .compositor
+            .as_ref()
+            .unwrap()
+            .companion_monitor()
+            .expect("companion attached");
+        apply_shell_action(&mut host, ShellAction::MovePaneToCompanion(0));
+        assert!(
+            host.shell.ui.studio.save_actions(&studio_info).is_empty(),
+            "session-only Companion actions must not arm ui.json save on Shell close"
+        );
+        assert_eq!(host.compositor.as_ref().unwrap().pane_monitor(0), cm);
+
+        // 2. In Layout Studio, moving higher-index P2 (pane 1) onto `cm` while P1 (pane 0) is on `cm`
+        // must swap P1 off `cm` onto P2's old monitor AND sync Studio's slots to match compositor.
+        let mut studio_slots = host.compositor.as_ref().unwrap().slots().to_vec();
+        let p2_old_mon = host.compositor.as_ref().unwrap().pane_monitor(1);
+        peerparty_layout::move_pane_to_monitor(
+            &mut studio_slots,
+            1,
+            cm,
+            host.compositor.as_ref().unwrap().monitors().len(),
+        );
+        host.shell.ui.studio.set_slots(studio_slots.clone());
+        session_actions::apply_studio_action(&mut host, StudioAction::Commit(studio_slots));
+        let c = host.compositor.as_ref().unwrap();
+        assert_eq!(
+            c.pane_monitor(1),
+            cm,
+            "higher-index P2 must land on Companion"
+        );
+        assert_eq!(
+            c.pane_monitor(0),
+            p2_old_mon,
+            "previous P1 swapped to P2's old monitor"
+        );
+        assert_eq!(c.slots()[1].rect, NormRect::FULL);
+        assert_eq!(
+            host.shell.ui.studio.slots,
+            c.slots(),
+            "Layout Studio slots stay synced with enforced compositor slots"
+        );
+
+        // 3. Applying MultiMonitor preset syncs enforced slots back into Layout Studio.
+        session_actions::apply_studio_action(
+            &mut host,
+            StudioAction::Preset(LayoutPreset::MultiMonitor),
+        );
+        assert_eq!(
+            host.shell.ui.studio.slots,
+            host.compositor.as_ref().unwrap().slots()
+        );
+
+        // Clean shutdown of test server.
+        apply_shell_action(&mut host, ShellAction::ToggleCompanion(false));
+        assert!(host.shell.ui.studio.save_actions(&studio_info).is_empty());
     }
 }
