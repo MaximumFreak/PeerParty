@@ -15,7 +15,47 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use peerparty_base::own;
-use peerparty_base::sync::Mutex;
+use peerparty_base::sync::{Condvar, Mutex};
+
+/// Coalesced event-driven wakeup primitive for the active companion session writer loop.
+///
+/// Pairs a generation counter under a `Mutex` with a `Condvar` so producers
+/// (`ReaderMailbox` pushes, rumble updates, `set_source`, `disconnect_client`, and stop)
+/// cannot lose a wakeup between the writer's check and `wait_timeout`.
+pub(super) struct SessionWake {
+    seq: Mutex<u64>,
+    cv: Condvar,
+}
+
+impl SessionWake {
+    pub(super) const fn new() -> Self {
+        Self {
+            seq: Mutex::new(0),
+            cv: Condvar::new(),
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> u64 {
+        *self.seq.lock()
+    }
+
+    pub(super) fn notify(&self) {
+        let mut g = self.seq.lock();
+        *g = g.wrapping_add(1);
+        self.cv.notify_all();
+    }
+
+    pub(super) fn wait_since(&self, seen: u64, timeout: Duration) {
+        if timeout.is_zero() {
+            return;
+        }
+        let g = self.seq.lock();
+        if *g != seen {
+            return;
+        }
+        let _ = self.cv.wait_timeout(g, timeout);
+    }
+}
 
 const MAX_CONCURRENT_CONNS: usize = 16;
 /// Callback invoked for diagnostic companion server notes.
@@ -71,13 +111,27 @@ pub(super) struct SharedState {
     pub(super) logger: Option<LogFn>,
 }
 
+#[derive(Clone)]
+pub(super) struct SessionCtx {
+    pub(super) stop: Arc<AtomicBool>,
+    pub(super) shared: Arc<Mutex<SharedState>>,
+    pub(super) input: Arc<CompanionInputState>,
+    pub(super) active_session: Arc<Mutex<()>>,
+    pub(super) source_ack: Arc<AtomicU64>,
+    pub(super) source_ack_cv: Arc<Condvar>,
+    pub(super) session_wake: Arc<SessionWake>,
+}
+
 /// Running Companion Screen streaming server owned by `SessionHost`.
 pub struct CompanionServer {
+    port: u16,
     stop: Arc<AtomicBool>,
     shared: Arc<Mutex<SharedState>>,
     input: Arc<CompanionInputState>,
     active_session: Arc<Mutex<()>>,
     source_ack: Arc<AtomicU64>,
+    source_ack_cv: Arc<Condvar>,
+    session_wake: Arc<SessionWake>,
     listener_thread: Option<JoinHandle<()>>,
     _own_tcp: Option<own::Held>,
 }
@@ -89,7 +143,6 @@ impl CompanionServer {
         let listener = bind_listener(config.port)?;
         let port = listener.local_addr()?.port();
         let own_tcp = own::tcp(port);
-        listener.set_nonblocking(true)?;
 
         let lan_ips = discover_lan_ipv4s();
         let primary_ip = lan_ips.first().copied().unwrap_or_else(primary_lan_ipv4);
@@ -135,24 +188,36 @@ impl CompanionServer {
         }));
         let active_session = Arc::new(Mutex::new(()));
         let source_ack = Arc::new(AtomicU64::new(0));
+        let source_ack_cv = Arc::new(Condvar::new());
+        let session_wake = Arc::new(SessionWake::new());
 
-        let t_stop = Arc::clone(&stop);
-        let t_shared = Arc::clone(&shared);
-        let t_input = Arc::clone(&input);
-        let t_sess = Arc::clone(&active_session);
-        let t_ack = Arc::clone(&source_ack);
+        let r_wake = Arc::clone(&session_wake);
+        input.set_rumble_wake(Some(Arc::new(move || r_wake.notify())));
+
+        let ctx = SessionCtx {
+            stop: Arc::clone(&stop),
+            shared: Arc::clone(&shared),
+            input: Arc::clone(&input),
+            active_session: Arc::clone(&active_session),
+            source_ack: Arc::clone(&source_ack),
+            source_ack_cv: Arc::clone(&source_ack_cv),
+            session_wake: Arc::clone(&session_wake),
+        };
         let listener_thread = thread::Builder::new()
             .name("peerparty-companion".into())
             .spawn(move || {
-                accept_loop(listener, identity, t_stop, t_shared, t_input, t_sess, t_ack);
+                accept_loop(listener, identity, ctx);
             })?;
 
         Ok(Self {
+            port,
             stop,
             shared,
             input,
             active_session,
             source_ack,
+            source_ack_cv,
+            session_wake,
             listener_thread: Some(listener_thread),
             _own_tcp: Some(own_tcp),
         })
@@ -189,13 +254,19 @@ impl CompanionServer {
             g.source_rev = g.source_rev.wrapping_add(1);
             (g.source_rev, g.status.connected)
         };
+        self.session_wake.notify();
         if is_clear && connected {
             let deadline = Instant::now() + Duration::from_millis(200);
-            while self.source_ack.load(Ordering::Acquire) != rev
-                && self.shared.lock().status.connected
-                && Instant::now() < deadline
-            {
-                thread::sleep(Duration::from_millis(1));
+            let mut g = self.shared.lock();
+            while self.source_ack.load(Ordering::Acquire) != rev && g.status.connected {
+                let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                    break;
+                };
+                let (ng, res) = self.source_ack_cv.wait_timeout(g, rem);
+                g = ng;
+                if res.timed_out() {
+                    break;
+                }
             }
         }
     }
@@ -212,6 +283,8 @@ impl CompanionServer {
         let mut g = self.shared.lock();
         g.config.preset = preset;
         g.status.preset = preset;
+        drop(g);
+        self.session_wake.notify();
     }
 
     /// Enables or disables remote companion input forwarding into `InputHub`.
@@ -220,6 +293,8 @@ impl CompanionServer {
         let mut g = self.shared.lock();
         g.config.input_enabled = enabled;
         g.status.input_enabled = enabled;
+        drop(g);
+        self.session_wake.notify();
     }
 
     /// Registers an optional wakeup callback fired whenever remote Companion input arrives
@@ -241,6 +316,7 @@ impl CompanionServer {
             g.disconnect_gen = g.disconnect_gen.wrapping_add(1);
             g.active_sock.take()
         };
+        self.session_wake.notify();
         if let Some(s) = old_sock {
             let _ = s.shutdown(std::net::Shutdown::Both);
         }
@@ -250,7 +326,12 @@ impl CompanionServer {
 impl Drop for CompanionServer {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        self.session_wake.notify();
         self.disconnect_client();
+        self.input.set_rumble_wake(None);
+        // Self-connect wakes the blocking `TcpListener::accept()` immediately.
+        let wake_addr = SocketAddrV4::new(Ipv4Addr::LOCALHOST, self.port).into();
+        let _ = TcpStream::connect_timeout(&wake_addr, Duration::from_millis(100));
         if let Some(h) = self.listener_thread.take() {
             let _ = h.join();
         }
@@ -284,19 +365,15 @@ fn log_shared(shared: &Arc<Mutex<SharedState>>, msg: &str) {
     }
 }
 
-fn accept_loop(
-    listener: TcpListener,
-    identity: Arc<SelfSignedIdentity>,
-    stop: Arc<AtomicBool>,
-    shared: Arc<Mutex<SharedState>>,
-    input: Arc<CompanionInputState>,
-    active_session: Arc<Mutex<()>>,
-    source_ack: Arc<AtomicU64>,
-) {
+fn accept_loop(listener: TcpListener, identity: Arc<SelfSignedIdentity>, ctx: SessionCtx) {
     let active_conns = Arc::new(AtomicUsize::new(0));
-    while !stop.load(Ordering::Acquire) {
+    while !ctx.stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _addr)) => {
+                if ctx.stop.load(Ordering::Acquire) {
+                    drop(stream);
+                    break;
+                }
                 // Enforce a strict concurrency cap so a LAN flood cannot exhaust OS threads.
                 let prev = active_conns.fetch_add(1, Ordering::AcqRel);
                 if prev >= MAX_CONCURRENT_CONNS {
@@ -308,16 +385,12 @@ fn accept_loop(
                     active: Arc::clone(&active_conns),
                 };
                 let id = Arc::clone(&identity);
-                let st = Arc::clone(&stop);
-                let sh = Arc::clone(&shared);
-                let inp = Arc::clone(&input);
-                let sess = Arc::clone(&active_session);
-                let ack = Arc::clone(&source_ack);
+                let conn_ctx = ctx.clone();
                 if thread::Builder::new()
                     .name("peerparty-companion-conn".into())
                     .spawn(move || {
                         let _slot = guard;
-                        handle_connection(stream, id, st, sh, inp, sess, ack);
+                        handle_connection(stream, id, conn_ctx);
                     })
                     .is_err()
                 {
@@ -325,7 +398,7 @@ fn accept_loop(
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(20));
+                thread::sleep(Duration::from_millis(250));
             }
             Err(_) => {
                 thread::sleep(Duration::from_millis(50));
@@ -334,15 +407,7 @@ fn accept_loop(
     }
 }
 
-fn handle_connection(
-    stream: TcpStream,
-    identity: Arc<SelfSignedIdentity>,
-    stop: Arc<AtomicBool>,
-    shared: Arc<Mutex<SharedState>>,
-    input: Arc<CompanionInputState>,
-    active_session: Arc<Mutex<()>>,
-    source_ack: Arc<AtomicU64>,
-) {
+fn handle_connection(stream: TcpStream, identity: Arc<SelfSignedIdentity>, ctx: SessionCtx) {
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -356,7 +421,10 @@ fn handle_connection(
         match TlsServerStream::accept(stream, &identity) {
             Ok(tls) => MaybeTlsStream::Tls(Box::new(tls)),
             Err(e) => {
-                log_shared(&shared, &format!("companion: TLS handshake failed: {e}"));
+                log_shared(
+                    &ctx.shared,
+                    &format!("companion: TLS handshake failed: {e}"),
+                );
                 return;
             }
         }
@@ -367,7 +435,7 @@ fn handle_connection(
     let req = match http::read_request(&mut conn) {
         Ok(r) => r,
         Err(e) => {
-            log_shared(&shared, &format!("companion: HTTP read failed: {e}"));
+            log_shared(&ctx.shared, &format!("companion: HTTP read failed: {e}"));
             return;
         }
     };
@@ -379,9 +447,9 @@ fn handle_connection(
         if http::write_ws_upgrade(&mut conn, ws_key).is_err() {
             return;
         }
-        session::run_ws_session(conn, stop, shared, input, active_session, source_ack);
+        session::run_ws_session(conn, ctx);
     } else {
-        serve_http_asset(&mut conn, &req, &shared);
+        serve_http_asset(&mut conn, &req, &ctx.shared);
     }
 }
 
@@ -507,6 +575,103 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn session_wake_wakes_immediately_and_coalesces_early_notify() {
+        let wake = Arc::new(SessionWake::new());
+
+        // Pre-wait notification must not be lost.
+        let seen = wake.snapshot();
+        wake.notify();
+        let t0 = Instant::now();
+        wake.wait_since(seen, Duration::from_secs(2));
+        assert!(
+            t0.elapsed() < Duration::from_millis(100),
+            "expected immediate return after pre-wait notify"
+        );
+
+        // Mid-wait notification must wake well before the timeout.
+        let seen = wake.snapshot();
+        let w = Arc::clone(&wake);
+        let notifier = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            w.notify();
+        });
+        let t1 = Instant::now();
+        wake.wait_since(seen, Duration::from_secs(2));
+        notifier.join().expect("join notifier");
+        assert!(
+            t1.elapsed() < Duration::from_millis(500),
+            "expected prompt wakeup from notify, took {:?}",
+            t1.elapsed()
+        );
+    }
+
+    #[test]
+    fn drop_shuts_down_idle_listener_promptly() {
+        let cfg = CompanionConfig {
+            port: 0,
+            game_title: "Shutdown Test".into(),
+            ..Default::default()
+        };
+        let srv = CompanionServer::start(cfg).expect("start server");
+        assert!(srv.status().port > 0);
+        let t0 = Instant::now();
+        drop(srv);
+        assert!(
+            t0.elapsed() < Duration::from_millis(500),
+            "idle server drop took too long: {:?}",
+            t0.elapsed()
+        );
+    }
+
+    #[test]
+    fn set_source_clear_acks_promptly_while_connected() {
+        let cfg = CompanionConfig {
+            port: 0,
+            game_title: "SourceAck Test".into(),
+            ..Default::default()
+        };
+        let token = cfg.token.clone();
+        let srv = CompanionServer::start(cfg).expect("start server");
+        let port = srv.status().port;
+
+        let mut ws_sock = TcpStream::connect(("127.0.0.1", port)).expect("connect ws");
+        ws_sock
+            .write_all(
+                b"GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
+            )
+            .expect("write upgrade");
+        let mut hdr_buf = [0u8; 256];
+        let n = ws_sock.read(&mut hdr_buf).expect("read 101");
+        assert!(String::from_utf8_lossy(&hdr_buf[..n]).contains("101 Switching Protocols"));
+
+        let hello = serde_json::json!({
+            "token": token,
+            "device": "AckTest Device",
+            "width": 1280,
+            "height": 720,
+            "refresh_hz": 60,
+            "renderer": "WebGPU"
+        });
+        let mut payload = vec![crate::protocol::MSG_HELLO];
+        payload.extend_from_slice(&serde_json::to_vec(&hello).expect("json"));
+        write_masked_client_ws(&mut ws_sock, &payload);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && !srv.status().connected {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(srv.status().connected);
+
+        let t0 = Instant::now();
+        srv.set_source(None);
+        assert!(
+            t0.elapsed() < Duration::from_millis(150),
+            "set_source(None) waited too long: {:?}",
+            t0.elapsed()
+        );
     }
 
     fn write_masked_client_ws(s: &mut TcpStream, payload: &[u8]) {
