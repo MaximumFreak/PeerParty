@@ -890,21 +890,22 @@ def _docs_already_in_sync(root: pathlib.Path, slug: str, *, dry_run: bool) -> se
             m = re.search(r"\((\d+) Tier 2b crates total\b", design_text)
             if m and int(m.group(1)) == actual_count:
                 in_sync.add("docs/design.md")
-    tools_dir = str(pathlib.Path(__file__).resolve().parent)
-    if tools_dir not in sys.path:
-        sys.path.insert(0, tools_dir)
-    import workspace_graph as wg
+    if not dry_run:
+        tools_dir = str(pathlib.Path(__file__).resolve().parent)
+        if tools_dir not in sys.path:
+            sys.path.insert(0, tools_dir)
+        import workspace_graph as wg
 
-    map_path = root / wg.ARCHITECTURE_MAP_REL
-    if cargo_path.is_file() and map_path.is_file():
-        try:
-            expected = wg.render_architecture_map(wg.load_workspace(root))
-        except (AssertionError, FileNotFoundError, KeyError, ValueError):
-            expected = None
-        if expected is not None:
-            actual = map_path.read_text(encoding="utf-8").replace("\r\n", "\n")
-            if actual == expected:
-                in_sync.add("docs/architecture-map.md")
+        map_path = root / wg.ARCHITECTURE_MAP_REL
+        if cargo_path.is_file() and map_path.is_file():
+            try:
+                expected = wg.render_architecture_map(wg.load_workspace(root))
+            except (AssertionError, FileNotFoundError, KeyError, ValueError):
+                expected = None
+            if expected is not None:
+                actual = map_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+                if actual == expected:
+                    in_sync.add("docs/architecture-map.md")
     return in_sync
 
 
