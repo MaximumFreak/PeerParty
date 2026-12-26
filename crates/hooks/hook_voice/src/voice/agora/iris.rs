@@ -2,7 +2,7 @@
 
 #![expect(non_snake_case, reason = "mirrors Agora Iris C ABI export names")]
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{c_char, c_int, c_void};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::voice::{self, Frame};
@@ -68,14 +68,16 @@ pub struct IrisSpatialAudioZone {
     pub audio_attenuation: f32,
 }
 
-fn write_result_buf(dst: *mut c_char, text: &str) {
+pub(super) fn write_result_buf(dst: *mut c_char, text: &str) {
     if dst.is_null() {
         return;
     }
     let bytes = text.as_bytes();
     let n = bytes.len().min(IRIS_RESULT_BUF_CAP - 1);
-    // SAFETY: Caller allocated `IrisRtcCApiParam.result` (65536 bytes in Agora's C#
-    // wrapper) before calling `CallIrisApi`.
+    if !crate::sys::win::writable(dst as usize, n + 1) {
+        return;
+    }
+    // SAFETY: `dst` was verified non-null and writable for `n + 1` bytes (payload + NUL).
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), dst as *mut u8, n);
         *(dst as *mut u8).add(n) = 0;
@@ -177,6 +179,74 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+pub(super) fn call_iris_api_inner(
+    engine_ptr: *mut c_void,
+    api_param: *mut IrisRtcCApiParam,
+) -> c_int {
+    if api_param.is_null()
+        || !crate::sys::read::readable(api_param as usize, std::mem::size_of::<IrisRtcCApiParam>())
+    {
+        return -2; // ERR_INVALID_ARGUMENT
+    }
+    // SAFETY: Checked non-null and readable for `size_of::<IrisRtcCApiParam>()` bytes;
+    // `read_unaligned` avoids UB if the caller did not align the struct.
+    let param = unsafe { api_param.read_unaligned() };
+    let event_owned = if param.event.is_null() {
+        None
+    } else {
+        crate::sys::read::utf8(param.event as usize, 1024)
+    };
+    let event_str = event_owned.as_deref().unwrap_or("");
+    let data_owned = if param.data.is_null() {
+        None
+    } else {
+        crate::sys::read::utf8(param.data as usize, IRIS_RESULT_BUF_CAP)
+    };
+    let data_str = data_owned.as_deref().unwrap_or("");
+    let count = (param.buffer_count as usize).min(16);
+    let buffers_len = count.checked_mul(std::mem::size_of::<*mut c_void>());
+    let buffers: &[*mut c_void] = if count > 0
+        && !param.buffer.is_null()
+        && param.buffer.is_aligned()
+        && buffers_len.is_some_and(|n| crate::sys::read::readable(param.buffer as usize, n))
+    {
+        // SAFETY: Caller supplies `count` aligned, readable pointers in `param.buffer`.
+        unsafe { std::slice::from_raw_parts(param.buffer, count) }
+    } else {
+        &[]
+    };
+    let lengths_len = count.checked_mul(std::mem::size_of::<u32>());
+    let lengths: &[u32] = if count > 0
+        && !param.length.is_null()
+        && param.length.is_aligned()
+        && lengths_len.is_some_and(|n| crate::sys::read::readable(param.length as usize, n))
+    {
+        // SAFETY: Caller supplies `count` aligned, readable `u32` lengths in `param.length`.
+        unsafe { std::slice::from_raw_parts(param.length, count) }
+    } else {
+        &[]
+    };
+
+    let (ret, result_json, callbacks, pending) = {
+        let mut st = crate::sys::lock(&STATE);
+        let (ret, res, evs) = handle_call(
+            &mut st,
+            engine_ptr as usize,
+            event_str,
+            data_str,
+            buffers,
+            lengths,
+        );
+        (ret, res, st.active_callbacks(), evs)
+    };
+
+    write_result_buf(param.result, &result_json);
+    for ev in pending {
+        dispatch_event(&callbacks, ev);
+    }
+    ret
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn CallIrisApi(
         engine_ptr: *mut c_void,
@@ -193,55 +263,7 @@ crate::sys::ffi::ffi_fn! {
             }
             return -1;
         }
-        if api_param.is_null() {
-            return -2; // ERR_INVALID_ARGUMENT
-        }
-        // SAFETY: Checked non-null; `api_param` is caller-owned for the call duration.
-        let param = unsafe { &*api_param };
-        let event_str = if param.event.is_null() {
-            ""
-        } else {
-            // SAFETY: `param.event` is a NUL-terminated C string supplied by the caller.
-            unsafe { CStr::from_ptr(param.event) }.to_str().unwrap_or("")
-        };
-        let data_str = if param.data.is_null() {
-            ""
-        } else {
-            // SAFETY: `param.data` is a NUL-terminated JSON C string supplied by the caller.
-            unsafe { CStr::from_ptr(param.data) }.to_str().unwrap_or("")
-        };
-        let count = (param.buffer_count as usize).min(16);
-        let buffers: &[*mut c_void] = if count > 0 && !param.buffer.is_null() {
-            // SAFETY: Caller supplies `buffer_count` pointers in `param.buffer`.
-            unsafe { std::slice::from_raw_parts(param.buffer, count) }
-        } else {
-            &[]
-        };
-        let lengths: &[u32] = if count > 0 && !param.length.is_null() {
-            // SAFETY: Caller supplies `buffer_count` lengths in `param.length`.
-            unsafe { std::slice::from_raw_parts(param.length, count) }
-        } else {
-            &[]
-        };
-
-        let (ret, result_json, callbacks, pending) = {
-            let mut st = crate::sys::lock(&STATE);
-            let (ret, res, evs) = handle_call(
-                &mut st,
-                engine_ptr as usize,
-                event_str,
-                data_str,
-                buffers,
-                lengths,
-            );
-            (ret, res, st.active_callbacks(), evs)
-        };
-
-        write_result_buf(param.result, &result_json);
-        for ev in pending {
-            dispatch_event(&callbacks, ev);
-        }
-        ret
+        call_iris_api_inner(engine_ptr, api_param)
     }
 }
 
@@ -549,53 +571,110 @@ crate::sys::ffi::ffi_fn! {
 
 // --- IMediaEngine C exports (custom PCM push/pull) ---
 
+pub(super) fn push_audio_frame_inner(frame: *mut IrisAudioFrame) -> c_int {
+    if frame.is_null()
+        || !crate::sys::read::readable(frame as usize, std::mem::size_of::<IrisAudioFrame>())
+    {
+        return -2;
+    }
+    // SAFETY: Checked non-null and readable for `size_of::<IrisAudioFrame>()` bytes.
+    let f = unsafe { frame.read_unaligned() };
+    if f.buffer.is_null()
+        || f.samples_per_channel <= 0
+        || f.channels <= 0
+        || f.samples_per_sec <= 0
+        || f.bytes_per_sample != 2
+    {
+        return 0;
+    }
+    let Some(sample_count) = (f.samples_per_channel as usize)
+        .checked_mul(f.channels as usize)
+        .map(|n| n.min(96_000))
+    else {
+        return -2;
+    };
+    let Some(byte_len) = sample_count.checked_mul(std::mem::size_of::<i16>()) else {
+        return -2;
+    };
+    if !crate::sys::read::readable(f.buffer as usize, byte_len) {
+        return -2;
+    }
+    let mut samples = vec![0i16; sample_count];
+    // SAFETY: `f.buffer` was verified readable for `byte_len` bytes; copying as
+    // raw bytes avoids UB if `f.buffer` is not 2-byte aligned.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            f.buffer as *const u8,
+            samples.as_mut_ptr() as *mut u8,
+            byte_len,
+        );
+    }
+    let rooms: Vec<String> = {
+        let st = crate::sys::lock(&STATE);
+        st.channels.values().map(|c| c.room_name.clone()).collect()
+    };
+    let voice_frame = Frame {
+        rate: f.samples_per_sec as u32,
+        channels: f.channels as u32,
+        samples,
+    };
+    for room in rooms {
+        if let Some(lan) = crate::net::lan() {
+            voice::send_audio(lan, &room, &voice_frame);
+        }
+    }
+    0
+}
+
+pub(super) fn pull_audio_frame_inner(frame: *mut IrisAudioFrame) -> c_int {
+    if frame.is_null()
+        || !crate::sys::read::readable(frame as usize, std::mem::size_of::<IrisAudioFrame>())
+    {
+        return -2;
+    }
+    // SAFETY: Checked non-null and readable for `size_of::<IrisAudioFrame>()` bytes.
+    let f = unsafe { frame.read_unaligned() };
+    if f.buffer.is_null()
+        || f.samples_per_channel <= 0
+        || f.channels <= 0
+        || f.bytes_per_sample != 2
+    {
+        return 0;
+    }
+    let Some(sample_count) = (f.samples_per_channel as usize)
+        .checked_mul(f.channels as usize)
+        .map(|n| n.min(96_000))
+    else {
+        return -2;
+    };
+    let Some(byte_len) = sample_count.checked_mul(std::mem::size_of::<i16>()) else {
+        return -2;
+    };
+    if !crate::sys::win::writable(f.buffer as usize, byte_len) {
+        return -2;
+    }
+    let mut out = vec![0i16; sample_count];
+    {
+        let mut st = crate::sys::lock(&STATE);
+        for slot in out.iter_mut() {
+            *slot = st.pull_ring.pop_front().unwrap_or(0);
+        }
+    }
+    // SAFETY: `f.buffer` was verified writable for `byte_len` bytes; copying as
+    // raw bytes avoids UB if `f.buffer` is not 2-byte aligned.
+    unsafe {
+        std::ptr::copy_nonoverlapping(out.as_ptr() as *const u8, f.buffer as *mut u8, byte_len);
+    }
+    0
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn IMediaEngine_PushAudioFrame(
         _engine: *mut c_void,
         frame: *mut IrisAudioFrame,
         _track_id: u32,
     ) -> c_int {
-        if frame.is_null() {
-            return -2;
-        }
-        // SAFETY: Checked non-null pointer to `IrisAudioFrame`.
-        let f = unsafe { &*frame };
-        if f.buffer.is_null()
-            || f.samples_per_channel <= 0
-            || f.channels <= 0
-            || f.samples_per_sec <= 0
-            || f.bytes_per_sample != 2
-        {
-            return 0;
-        }
-        let sample_count = (f.samples_per_channel as usize)
-            .saturating_mul(f.channels as usize)
-            .min(96_000);
-        let mut samples = vec![0i16; sample_count];
-        // SAFETY: Caller supplies `sample_count * 2` bytes of 16-bit PCM; copying as
-        // raw bytes avoids UB if `f.buffer` is not 2-byte aligned.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                f.buffer as *const u8,
-                samples.as_mut_ptr() as *mut u8,
-                sample_count * 2,
-            );
-        }
-        let rooms: Vec<String> = {
-            let st = crate::sys::lock(&STATE);
-            st.channels.values().map(|c| c.room_name.clone()).collect()
-        };
-        let voice_frame = Frame {
-            rate: f.samples_per_sec as u32,
-            channels: f.channels as u32,
-            samples,
-        };
-        for room in rooms {
-            if let Some(lan) = crate::net::lan() {
-                voice::send_audio(lan, &room, &voice_frame);
-            }
-        }
-        0
+        push_audio_frame_inner(frame)
     }
 }
 
@@ -604,38 +683,7 @@ crate::sys::ffi::ffi_fn! {
         _engine: *mut c_void,
         frame: *mut IrisAudioFrame,
     ) -> c_int {
-        if frame.is_null() {
-            return -2;
-        }
-        // SAFETY: Checked non-null pointer to `IrisAudioFrame`.
-        let f = unsafe { &*frame };
-        if f.buffer.is_null()
-            || f.samples_per_channel <= 0
-            || f.channels <= 0
-            || f.bytes_per_sample != 2
-        {
-            return 0;
-        }
-        let sample_count = (f.samples_per_channel as usize)
-            .saturating_mul(f.channels as usize)
-            .min(96_000);
-        let mut out = vec![0i16; sample_count];
-        {
-            let mut st = crate::sys::lock(&STATE);
-            for slot in out.iter_mut() {
-                *slot = st.pull_ring.pop_front().unwrap_or(0);
-            }
-        }
-        // SAFETY: Caller supplies writable buffer for `sample_count * 2` bytes; copying
-        // as raw bytes avoids UB if `f.buffer` is not 2-byte aligned.
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                out.as_ptr() as *const u8,
-                f.buffer as *mut u8,
-                sample_count * 2,
-            );
-        }
-        0
+        pull_audio_frame_inner(frame)
     }
 }
 

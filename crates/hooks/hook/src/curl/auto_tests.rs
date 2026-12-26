@@ -131,3 +131,37 @@ fn connect_guard_clears_and_restores_app_verify_and_handles_reentrancy() {
     assert_eq!(slot, 0xDEAD_BEEF, "outer drop must restore callback");
     assert_eq!(CONNECT_CTX.get(), (false, 0));
 }
+
+#[test]
+fn connect_guard_skips_unwritable_and_invalid_slots() {
+    // Code page is aligned and readable, but not writable; clearing it would AV.
+    static READONLY_SLOT: usize = 0xCAFE_BABE;
+    let ro_addr = (&raw const READONLY_SLOT) as usize;
+    let code_addr = find_all_bytes as *const () as usize;
+    let aligned_code_addr = code_addr & !(std::mem::align_of::<usize>() - 1);
+    assert!(crate::sys::read::readable(
+        aligned_code_addr,
+        std::mem::size_of::<usize>()
+    ));
+    assert!(!crate::sys::win::writable(
+        aligned_code_addr,
+        std::mem::size_of::<usize>()
+    ));
+    // SAFETY: `aligned_code_addr` was just verified readable for `size_of::<usize>()` bytes.
+    let code_word = unsafe { (aligned_code_addr as *const usize).read() };
+    let expected = if code_word == 0 { 1 } else { code_word };
+    {
+        let g = ConnectGuard::enter(true, 0x9999, Some((aligned_code_addr, expected)));
+        assert_eq!(g.cleared_app_verify, None);
+    }
+    assert_eq!(CONNECT_CTX.get(), (false, 0));
+
+    // Null and unaligned addresses must also be skipped safely.
+    {
+        let g_null = ConnectGuard::enter(true, 0x1, Some((0, 0xDEAD_BEEF)));
+        assert_eq!(g_null.cleared_app_verify, None);
+        let g_unaligned = ConnectGuard::enter(true, 0x2, Some((ro_addr + 1, 0xDEAD_BEEF)));
+        assert_eq!(g_unaligned.cleared_app_verify, None);
+    }
+    assert_eq!(CONNECT_CTX.get(), (false, 0));
+}

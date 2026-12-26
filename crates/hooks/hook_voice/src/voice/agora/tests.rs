@@ -224,3 +224,86 @@ fn iris_exports_resolve_and_struct_sizes_match_abi() {
     assert_eq!(std::mem::size_of::<IrisSpatialAudioZone>(), 68);
     assert!(std::mem::size_of::<IrisAudioFrame>() >= 56);
 }
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn iris_ffi_rejects_null_unreadable_and_unwritable_pointers() {
+    use super::iris::{
+        IrisAudioFrame, IrisRtcCApiParam, call_iris_api_inner, pull_audio_frame_inner,
+        push_audio_frame_inner, write_result_buf,
+    };
+
+    let bad_ptr = 0x1000usize;
+    let code_ro_ptr = call_iris_api_inner as *const () as usize;
+
+    // write_result_buf ignores null and read-only destination pointers.
+    write_result_buf(std::ptr::null_mut(), r#"{"result":0}"#);
+    write_result_buf(
+        std::ptr::without_provenance_mut(code_ro_ptr),
+        r#"{"result":0}"#,
+    );
+
+    let mut out = [0u8; 64];
+    write_result_buf(out.as_mut_ptr().cast(), r#"{"ok":true}"#);
+    let end = out.iter().position(|&b| b == 0).expect("nul terminator");
+    assert_eq!(&out[..end], br#"{"ok":true}"#);
+
+    // CallIrisApi rejects null and unreadable api_param structs.
+    assert_eq!(
+        call_iris_api_inner(std::ptr::null_mut(), std::ptr::null_mut()),
+        -2
+    );
+    assert_eq!(
+        call_iris_api_inner(
+            std::ptr::null_mut(),
+            std::ptr::without_provenance_mut(bad_ptr),
+        ),
+        -2
+    );
+
+    // Unreadable event/data/buffer/length pointers and read-only result must not fault.
+    let mut param = IrisRtcCApiParam {
+        event: std::ptr::without_provenance(bad_ptr),
+        data: std::ptr::without_provenance(bad_ptr),
+        data_size: 16,
+        result: std::ptr::without_provenance_mut(code_ro_ptr),
+        buffer: std::ptr::without_provenance_mut(bad_ptr),
+        length: std::ptr::without_provenance_mut(bad_ptr),
+        buffer_count: 4,
+    };
+    let _ = call_iris_api_inner(std::ptr::null_mut(), &raw mut param);
+
+    // Audio frame push/pull reject null/unreadable frame pointers and bad buffers.
+    assert_eq!(push_audio_frame_inner(std::ptr::null_mut()), -2);
+    assert_eq!(
+        push_audio_frame_inner(std::ptr::without_provenance_mut(bad_ptr)),
+        -2
+    );
+    assert_eq!(pull_audio_frame_inner(std::ptr::null_mut()), -2);
+    assert_eq!(
+        pull_audio_frame_inner(std::ptr::without_provenance_mut(bad_ptr)),
+        -2
+    );
+
+    let mut bad_push = IrisAudioFrame {
+        frame_type: 0,
+        samples_per_channel: 480,
+        bytes_per_sample: 2,
+        channels: 1,
+        samples_per_sec: 48_000,
+        buffer: std::ptr::without_provenance_mut(bad_ptr),
+        render_time_ms: 0,
+        avsync_type: 0,
+        presentation_ms: 0,
+        audio_track_number: 0,
+        rtp_timestamp: 0,
+    };
+    assert_eq!(push_audio_frame_inner(&raw mut bad_push), -2);
+
+    // Pull must reject a readable-but-unwritable code pointer.
+    let mut ro_pull = IrisAudioFrame {
+        buffer: std::ptr::without_provenance_mut(code_ro_ptr),
+        ..bad_push
+    };
+    assert_eq!(pull_audio_frame_inner(&raw mut ro_pull), -2);
+}
