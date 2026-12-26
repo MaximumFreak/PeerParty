@@ -500,3 +500,28 @@ fn percent_encoded_queries_and_empty_presence_batch() {
         2
     );
 }
+
+#[test]
+fn communicate_using_permission_prefix_check() {
+    for (perm, expected) in [
+        ("CommunicateUsingVoice", true),
+        ("COMMUNICATEUSINGTEXT", true),
+        ("communicateusing", true),
+        ("PlayMultiplayer", false),
+        ("short", false),
+        ("", false),
+        ("Communicate\u{00e9}1234", false),
+        ("x\u{0130}mmunicateusing", false),
+        ("CommunicateUsing\u{00e9}", true),
+        (
+            "\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}\u{00e9}",
+            false,
+        ),
+    ] {
+        assert_eq!(
+            is_communicate_using_permission(perm),
+            expected,
+            "permission={perm:?}"
+        );
+    }
+}

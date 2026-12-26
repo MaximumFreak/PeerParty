@@ -421,6 +421,14 @@ fn presence_batch(dir: &Directory, body: &Json) -> Json {
     )
 }
 
+fn is_communicate_using_permission(permission: &str) -> bool {
+    const PREFIX: &[u8] = b"communicateusing";
+    permission
+        .as_bytes()
+        .get(..PREFIX.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(PREFIX))
+}
+
 /// One permission check's answer as far as PeerParty knows: everything is allowed but
 /// speech and text (the `CommunicateUsing*` permissions) with a public player while the
 /// player has voice and chat with strangers off. A game that carries its own chat asks
@@ -428,9 +436,7 @@ fn presence_batch(dir: &Directory, body: &Json) -> Json {
 /// lists, account limits; real.rs) is merged in by `merge_privacy`.
 fn allowed(dir: &Directory, target: u64, permission: &str, with_reasons: bool) -> Json {
     let quiet = target != 0
-        && permission
-            .to_ascii_lowercase()
-            .starts_with("communicateusing")
+        && is_communicate_using_permission(permission)
         && dir.peers.iter().any(|p| p.xuid == target && p.quiet);
     let mut out = vec![("isAllowed", Json::Bool(!quiet))];
     if quiet || with_reasons {
