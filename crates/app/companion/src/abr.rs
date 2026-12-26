@@ -117,13 +117,18 @@ impl AbrController {
     /// Returns `true` when enough time has elapsed since the previous encoded frame to
     /// match the companion's refresh cadence without piling frames into Wi-Fi buffers.
     pub fn ready_for_frame(&self, now: Instant) -> bool {
+        self.next_frame_wait(now).is_zero()
+    }
+
+    /// Returns how long until the next encoded frame slot opens (`Duration::ZERO` if ready now).
+    pub fn next_frame_wait(&self, now: Instant) -> Duration {
         let Some(last) = self.last_frame_sent else {
-            return true;
+            return Duration::ZERO;
         };
         // Allow 10% phase slack so game VBlanks slightly faster than nominal Hz don't drop every other frame.
         let min_gap =
             Duration::from_micros((900_000 / u64::from(self.target_fps.max(1))).max(4_000));
-        now.saturating_duration_since(last) >= min_gap
+        min_gap.saturating_sub(now.saturating_duration_since(last))
     }
 
     /// Records a completed encode + wire transmit and updates smoothed encode/throughput metrics.

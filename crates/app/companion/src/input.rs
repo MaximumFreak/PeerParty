@@ -90,6 +90,7 @@ struct Inner {
     keyboard: VirtualKeyboard,
     pending_rumble: Option<RumbleCommand>,
     wake: Option<WakeFn>,
+    rumble_wake: Option<WakeFn>,
 }
 
 /// Lock-light shared remote input state updated by the Companion WebSocket reader thread
@@ -120,6 +121,12 @@ impl CompanionInputState {
     /// (e.g. `desktop::notify_input()` so the host loop wakes in <1 ms).
     pub fn set_wake(&self, wake: Option<WakeFn>) {
         self.inner.lock().wake = wake;
+    }
+
+    /// Registers or clears a wakeup callback invoked whenever a host rumble command is queued
+    /// so the active companion writer thread transmits it immediately without polling.
+    pub fn set_rumble_wake(&self, wake: Option<WakeFn>) {
+        self.inner.lock().rumble_wake = wake;
     }
 
     fn fire_wake(&self) {
@@ -270,7 +277,14 @@ impl CompanionInputState {
 
     /// Queues a controller rumble command to send to the connected companion client.
     pub fn push_rumble(&self, cmd: RumbleCommand) {
-        self.inner.lock().pending_rumble = Some(cmd);
+        let cb = {
+            let mut g = self.inner.lock();
+            g.pending_rumble = Some(cmd);
+            g.rumble_wake.clone()
+        };
+        if let Some(f) = cb {
+            f();
+        }
     }
 
     /// Takes any pending rumble command to transmit over the WebSocket.

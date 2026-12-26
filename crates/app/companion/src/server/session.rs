@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use peerparty_base::sync::Mutex;
+use peerparty_base::sync::{Condvar, Mutex};
 
 use crate::abr::{AbrController, TelemetryInput};
 use crate::capture::{CompanionSource, FrameTap};
@@ -28,7 +28,13 @@ use crate::tls::{MaybeTlsReader, MaybeTlsStream, MaybeTlsWriter, constant_time_e
 use crate::ws;
 
 use super::encoder::SessionEncoder;
-use super::{CompanionEvent, SharedState};
+use super::{CompanionEvent, SessionCtx, SessionWake, SharedState};
+
+/// Maximum wait while a capture source is attached and the ABR frame slot is already open
+/// (balances smooth video capture latency against CPU wakeups when a game is paused).
+const ACTIVE_SOURCE_POLL_INTERVAL: Duration = Duration::from_millis(4);
+/// Periodic telemetry/status snapshot interval and max sleep for idle/no-source sessions.
+const STATUS_PUSH_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Write-time threshold above which we proactively signal ABR send backpressure so bitrate
 /// steps down before TCP congestion ever hits the hard socket write timeout.
@@ -114,14 +120,16 @@ fn read_initial_hello(conn: &mut MaybeTlsStream<TcpStream>) -> Option<ClientHell
     }
 }
 
-pub(super) fn run_ws_session(
-    mut conn: MaybeTlsStream<TcpStream>,
-    stop: Arc<AtomicBool>,
-    shared: Arc<Mutex<SharedState>>,
-    input: Arc<CompanionInputState>,
-    active_session: Arc<Mutex<()>>,
-    source_ack: Arc<AtomicU64>,
-) {
+pub(super) fn run_ws_session(mut conn: MaybeTlsStream<TcpStream>, ctx: SessionCtx) {
+    let SessionCtx {
+        stop,
+        shared,
+        input,
+        active_session,
+        source_ack,
+        source_ack_cv,
+        session_wake,
+    } = ctx;
     let Some(hello) = read_initial_hello(&mut conn) else {
         return;
     };
@@ -195,7 +203,7 @@ pub(super) fn run_ws_session(
     // immediately rather than risking a half-written WebSocket frame or TLS 1.3 record.
     let Ok((reader, mut writer)) = conn.into_split() else {
         input.clear_all();
-        finish_session(&shared, my_gen);
+        finish_session(&shared, &source_ack_cv, my_gen);
         return;
     };
     let _ = reader.get_ref().set_read_timeout(None);
@@ -227,7 +235,7 @@ pub(super) fn run_ws_session(
     if !send_server_state(&mut writer, &st) {
         let _ = writer.get_ref().shutdown(Shutdown::Both);
         input.clear_all();
-        finish_session(&shared, my_gen);
+        finish_session(&shared, &source_ack_cv, my_gen);
         return;
     }
 
@@ -239,16 +247,18 @@ pub(super) fn run_ws_session(
         Arc::clone(&rx_closed),
         Arc::clone(&input),
         Arc::clone(&mailbox),
+        Arc::clone(&session_wake),
         start_epoch,
     ) else {
         let _ = writer.get_ref().shutdown(Shutdown::Both);
         input.clear_all();
-        finish_session(&shared, my_gen);
+        finish_session(&shared, &source_ack_cv, my_gen);
         return;
     };
 
     while !stop.load(Ordering::Acquire) && !rx_closed.load(Ordering::Acquire) {
-        if !sync_host_changes(&shared, &source_ack, &mut st) {
+        let wake_seq = session_wake.snapshot();
+        if !sync_host_changes(&shared, &source_ack, &source_ack_cv, &mut st) {
             break;
         }
         if !drain_mailbox(&mut writer, &shared, &mailbox, &mut st) {
@@ -266,8 +276,9 @@ pub(super) fn run_ws_session(
         if st.enc.take_codec_changed() && !send_server_state(&mut writer, &st) {
             break;
         }
-        if st.last_status_push.elapsed() >= Duration::from_millis(250) {
-            st.last_status_push = Instant::now();
+        let now = Instant::now();
+        if now.saturating_duration_since(st.last_status_push) >= STATUS_PUSH_INTERVAL {
+            st.last_status_push = now;
             let tel = st.abr.telemetry();
             let mut g = shared.lock();
             if g.disconnect_gen == st.my_gen {
@@ -276,7 +287,20 @@ pub(super) fn run_ws_session(
                 g.status.encoder_name = st.enc.backend_name().to_string();
             }
         }
-        thread::sleep(Duration::from_millis(1));
+        let status_rem =
+            STATUS_PUSH_INTERVAL.saturating_sub(now.saturating_duration_since(st.last_status_push));
+        let wait_dur = if st.cached_source.is_some() {
+            let frame_wait = st.abr.next_frame_wait(now);
+            let target = if frame_wait.is_zero() {
+                ACTIVE_SOURCE_POLL_INTERVAL
+            } else {
+                frame_wait
+            };
+            target.min(status_rem)
+        } else {
+            status_rem
+        };
+        session_wake.wait_since(wake_seq, wait_dur);
     }
 
     // Release active ring flags, join the reader, and unconditionally clear stale remote
@@ -286,8 +310,7 @@ pub(super) fn run_ws_session(
     let _ = writer.get_ref().shutdown(Shutdown::Both);
     let _ = rx_thread.join();
     input.clear_all();
-    source_ack.store(shared.lock().source_rev, Ordering::Release);
-    finish_session(&shared, my_gen);
+    finish_session_with_ack(&shared, &source_ack, &source_ack_cv, my_gen);
 }
 
 fn send_server_state(writer: &mut MaybeTlsWriter, st: &SessionLoopState) -> bool {
@@ -311,6 +334,7 @@ fn spawn_reader_thread(
     rx_closed: Arc<AtomicBool>,
     input: Arc<CompanionInputState>,
     mailbox: Arc<Mutex<ReaderMailbox>>,
+    session_wake: Arc<SessionWake>,
     start_epoch: Instant,
 ) -> Option<thread::JoinHandle<()>> {
     thread::Builder::new()
@@ -324,11 +348,13 @@ fn spawn_reader_thread(
                             let mut mb = mailbox.lock();
                             if mb.ws_pongs.len() < 8 {
                                 mb.ws_pongs.push(frame.payload);
+                                drop(mb);
+                                session_wake.notify();
                             }
                         }
                         ws::OP_BINARY => {
                             if let Some(msg) = decode_client_msg(&frame.payload) {
-                                dispatch_rx_msg(msg, &input, &mailbox, start_epoch);
+                                dispatch_rx_msg(msg, &input, &mailbox, &session_wake, start_epoch);
                             }
                         }
                         _ => {}
@@ -338,6 +364,7 @@ fn spawn_reader_thread(
                 }
             }
             rx_closed.store(true, Ordering::Release);
+            session_wake.notify();
         })
         .ok()
 }
@@ -346,6 +373,7 @@ fn dispatch_rx_msg(
     msg: ClientMsg,
     input: &Arc<CompanionInputState>,
     mailbox: &Arc<Mutex<ReaderMailbox>>,
+    session_wake: &SessionWake,
     start_epoch: Instant,
 ) {
     match msg {
@@ -395,6 +423,8 @@ fn dispatch_rx_msg(
             let mut mb = mailbox.lock();
             if mb.pongs.len() < 8 {
                 mb.pongs.push((client_send_us, recv_us));
+                drop(mb);
+                session_wake.notify();
             }
         }
         ClientMsg::Telemetry {
@@ -419,15 +449,20 @@ fn dispatch_rx_msg(
                     decode_queue,
                     rx_kbps,
                 });
+                drop(mb);
+                session_wake.notify();
             }
         }
         ClientMsg::Pli { .. } => {
             mailbox.lock().pli_requested = true;
+            session_wake.notify();
         }
         ClientMsg::Resize(r) => {
             let mut mb = mailbox.lock();
             if mb.resizes.len() < 8 {
                 mb.resizes.push(r);
+                drop(mb);
+                session_wake.notify();
             }
         }
         ClientMsg::Hello(_) => {}
@@ -437,6 +472,7 @@ fn dispatch_rx_msg(
 fn sync_host_changes(
     shared: &Arc<Mutex<SharedState>>,
     source_ack: &AtomicU64,
+    source_ack_cv: &Condvar,
     st: &mut SessionLoopState,
 ) -> bool {
     let g = shared.lock();
@@ -450,6 +486,7 @@ fn sync_host_changes(
         st.tap.reset();
         st.abr.request_keyframe();
         source_ack.store(st.last_source_rev, Ordering::Release);
+        source_ack_cv.notify_all();
     }
     if g.config.preset != st.last_preset {
         st.last_preset = g.config.preset;
@@ -592,7 +629,7 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
     true
 }
 
-fn finish_session(shared: &Arc<Mutex<SharedState>>, my_gen: u64) {
+fn finish_session(shared: &Arc<Mutex<SharedState>>, source_ack_cv: &Condvar, my_gen: u64) {
     let mut g = shared.lock();
     if g.disconnect_gen == my_gen {
         g.active_sock = None;
@@ -603,4 +640,25 @@ fn finish_session(shared: &Arc<Mutex<SharedState>>, my_gen: u64) {
         g.status.telemetry = Default::default();
         g.events.push(CompanionEvent::Disconnected);
     }
+    source_ack_cv.notify_all();
+}
+
+fn finish_session_with_ack(
+    shared: &Arc<Mutex<SharedState>>,
+    source_ack: &AtomicU64,
+    source_ack_cv: &Condvar,
+    my_gen: u64,
+) {
+    let mut g = shared.lock();
+    source_ack.store(g.source_rev, Ordering::Release);
+    if g.disconnect_gen == my_gen {
+        g.active_sock = None;
+        g.status.connected = false;
+        g.status.device_name.clear();
+        g.status.client_renderer.clear();
+        g.status.codec = ActiveCodec::Idle;
+        g.status.telemetry = Default::default();
+        g.events.push(CompanionEvent::Disconnected);
+    }
+    source_ack_cv.notify_all();
 }
