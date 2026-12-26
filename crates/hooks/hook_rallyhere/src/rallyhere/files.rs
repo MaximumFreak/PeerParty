@@ -9,6 +9,8 @@
 //! wrong type refuses the whole file. Unknown keys and keys starting with `_` (notes) are
 //! ignored.
 
+use std::collections::HashSet;
+
 use crate::util::json::Json;
 
 /// Validation or I/O error returned while reading or parsing RallyHere config files.
@@ -363,14 +365,16 @@ fn string_map(v: &Json, what: &str, max: usize) -> Result<Vec<(String, String)>,
     let Json::Obj(pairs) = v else {
         return Err(ConfigError::field(what, "expected an object of strings"));
     };
-    let mut out: Vec<(String, String)> = Vec::new();
+    let cap = pairs.len().min(max);
+    let mut seen: HashSet<&str> = HashSet::with_capacity(cap);
+    let mut out: Vec<(String, String)> = Vec::with_capacity(cap);
     for (k, s) in pairs.iter().filter(|(k, _)| !k.starts_with('_')) {
         if out.len() >= max {
             return Err(ConfigError::field(what, format!("more than {max} entries")));
         }
         bounded(k, what)?;
         let s = string(s, what)?;
-        if !out.iter().any(|(n, _)| n == k) {
+        if seen.insert(k.as_str()) {
             out.push((k.clone(), s.to_string()));
         }
     }
@@ -557,4 +561,51 @@ fn platform_template(what: &str, v: &Json) -> Result<Json, ConfigError> {
         ));
     }
     Ok(Json::Obj(out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn string_map_dedups_preserves_order_and_skips_notes() {
+        let input = Json::Obj(vec![
+            ("_note".into(), Json::str("skip")),
+            ("b".into(), Json::str("first_b")),
+            ("a".into(), Json::str("first_a")),
+            ("b".into(), Json::str("second_b")),
+            ("_tail".into(), Json::str("skip")),
+            ("c".into(), Json::str("first_c")),
+            ("a".into(), Json::str("second_a")),
+        ]);
+        let res = string_map(&input, "test", MAX_KV);
+        assert_eq!(
+            res,
+            Ok(vec![
+                ("b".into(), "first_b".into()),
+                ("a".into(), "first_a".into()),
+                ("c".into(), "first_c".into()),
+            ])
+        );
+    }
+
+    #[test]
+    fn string_map_enforces_max_kv_cap() {
+        let exact_pairs: Vec<(String, Json)> = (0..MAX_KV)
+            .map(|i| (format!("k{i}"), Json::str("v")))
+            .collect();
+        let exact = Json::Obj(exact_pairs.clone());
+        let ok = string_map(&exact, "test", MAX_KV);
+        assert_eq!(ok.as_ref().map(Vec::len), Ok(MAX_KV));
+
+        let mut dup_over_pairs = exact_pairs.clone();
+        dup_over_pairs.push(("k0".into(), Json::str("dup")));
+        let dup_over = Json::Obj(dup_over_pairs);
+        assert!(string_map(&dup_over, "test", MAX_KV).is_err());
+
+        let mut unique_over_pairs = exact_pairs;
+        unique_over_pairs.push((format!("k{MAX_KV}"), Json::str("v")));
+        let unique_over = Json::Obj(unique_over_pairs);
+        assert!(string_map(&unique_over, "test", MAX_KV).is_err());
+    }
 }
