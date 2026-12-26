@@ -523,14 +523,9 @@ fn sync_game_to_lan(game: &LocalGame) {
 
 fn search_lan_lobbies(lan: &Lan) -> Vec<Lobby> {
     let search_id = lan.search(Query::new(NS));
-    let deadline = Instant::now() + SEARCH_WAIT;
-    while Instant::now() < deadline {
-        if let Some((_, found)) = hub().search_results.lock().remove(&search_id) {
-            return found;
-        }
-        std::thread::sleep(Duration::from_millis(15));
-    }
-    lan.my_lobbies(NS)
+    hub()
+        .wait_search_result(search_id, SEARCH_WAIT)
+        .unwrap_or_else(|| lan.my_lobbies(NS))
 }
 
 fn join_existing_lan_game(want_gid: Option<i64>) -> Option<LocalGame> {
@@ -552,22 +547,12 @@ fn join_existing_lan_game(want_gid: Option<i64>) -> Option<LocalGame> {
     if target.owner != lan.me() {
         hub().join_results.lock().remove(&target.id);
         let _ = lan.join(&target);
-        let deadline = Instant::now() + JOIN_WAIT;
-        let mut joined = false;
-        while Instant::now() < deadline {
-            if let Some((_, res)) = hub().join_results.lock().remove(&target.id) {
-                if !matches!(res, JoinResult::Ok) {
-                    return None;
-                }
-                joined = true;
-                break;
-            }
-            if lan.lobby(&target.id).is_some() {
-                joined = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
+        let joined = match hub()
+            .wait_join_result(&target.id, JOIN_WAIT, || lan.lobby(&target.id).is_some())
+        {
+            Some(res) => matches!(res, JoinResult::Ok),
+            None => lan.lobby(&target.id).is_some(),
+        };
         if !joined {
             return None;
         }

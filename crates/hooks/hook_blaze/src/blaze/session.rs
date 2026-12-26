@@ -13,6 +13,7 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use peerparty_core::sync::Condvar;
 use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Event, JoinResult, Lan, Lobby, Member, MemberStatus, PeerId};
 
@@ -237,8 +238,30 @@ pub(super) struct BlazeHub {
     pub(super) user_settings: Mutex<BTreeMap<String, String>>,
     pub(super) net_info: Mutex<NetInfo>,
     pub(super) search_results: Mutex<HashMap<u64, (Instant, Vec<Lobby>)>>,
+    search_cv: Condvar,
     pub(super) join_results: Mutex<HashMap<String, (Instant, JoinResult)>>,
+    join_cv: Condvar,
+    join_epoch: AtomicU64,
     pub(super) messages: Mutex<VecDeque<(i64, i64, String)>>,
+}
+
+fn insert_bounded<K: Eq + std::hash::Hash + Clone, V>(
+    map: &mut HashMap<K, (Instant, V)>,
+    key: K,
+    val: V,
+    now: Instant,
+) {
+    map.retain(|_, (ts, _)| now.saturating_duration_since(*ts) < STALE_RESULT_AGE);
+    if map.len() >= MAX_PENDING_RESULTS
+        && !map.contains_key(&key)
+        && let Some(oldest) = map
+            .iter()
+            .min_by_key(|(_, (ts, _))| *ts)
+            .map(|(k, _)| k.clone())
+    {
+        map.remove(&oldest);
+    }
+    map.insert(key, (now, val));
 }
 
 impl BlazeHub {
@@ -249,8 +272,80 @@ impl BlazeHub {
             user_settings: Mutex::new("blaze.user_settings", BTreeMap::new()),
             net_info: Mutex::new("blaze.net_info", NetInfo::default()),
             search_results: Mutex::new("blaze.search_results", HashMap::new()),
+            search_cv: Condvar::new(),
             join_results: Mutex::new("blaze.join_results", HashMap::new()),
+            join_cv: Condvar::new(),
+            join_epoch: AtomicU64::new(0),
             messages: Mutex::new("blaze.messages", VecDeque::new()),
+        }
+    }
+
+    pub(super) fn complete_search(&self, search_id: u64, results: Vec<Lobby>) {
+        let now = Instant::now();
+        let mut map = self.search_results.lock();
+        insert_bounded(&mut map, search_id, results, now);
+        self.search_cv.notify_all();
+    }
+
+    pub(super) fn wait_search_result(
+        &self,
+        search_id: u64,
+        timeout: Duration,
+    ) -> Option<Vec<Lobby>> {
+        let deadline = Instant::now() + timeout;
+        let mut map = self.search_results.lock();
+        loop {
+            if let Some((_, found)) = map.remove(&search_id) {
+                return Some(found);
+            }
+            let remaining = deadline.checked_duration_since(Instant::now())?;
+            if remaining.is_zero() {
+                return None;
+            }
+            map = map.wait_timeout(&self.search_cv, remaining);
+        }
+    }
+
+    pub(super) fn complete_join(&self, lobby: String, result: JoinResult) {
+        let now = Instant::now();
+        let mut map = self.join_results.lock();
+        insert_bounded(&mut map, lobby, result, now);
+        self.join_cv.notify_all();
+    }
+
+    pub(super) fn notify_join_waiters(&self) {
+        self.join_epoch.fetch_add(1, Ordering::Release);
+        let _guard = self.join_results.lock();
+        self.join_cv.notify_all();
+    }
+
+    pub(super) fn wait_join_result(
+        &self,
+        lobby_id: &str,
+        timeout: Duration,
+        mut already_joined: impl FnMut() -> bool,
+    ) -> Option<JoinResult> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let seen = self.join_epoch.load(Ordering::Acquire);
+            if already_joined() {
+                return Some(JoinResult::Ok);
+            }
+            let remaining = deadline.checked_duration_since(Instant::now())?;
+            if remaining.is_zero() {
+                return None;
+            }
+            let mut map = self.join_results.lock();
+            if let Some((_, res)) = map.remove(lobby_id) {
+                return Some(res);
+            }
+            if self.join_epoch.load(Ordering::Acquire) != seen {
+                continue;
+            }
+            map = map.wait_timeout(&self.join_cv, remaining);
+            if let Some((_, res)) = map.remove(lobby_id) {
+                return Some(res);
+            }
         }
     }
 
@@ -348,31 +443,22 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
             ));
         }
         Event::SearchDone { search, results } => {
-            let now = Instant::now();
-            let mut map = hub().search_results.lock();
-            map.retain(|_, (ts, _)| now.saturating_duration_since(*ts) < STALE_RESULT_AGE);
-            if map.len() >= MAX_PENDING_RESULTS {
-                map.clear();
-            }
-            map.insert(search, (now, results));
+            hub().complete_search(search, results);
         }
         Event::JoinDone { lobby, result } => {
             if !lobby.starts_with("blaze-") {
                 return;
             }
-            let now = Instant::now();
-            let mut map = hub().join_results.lock();
-            map.retain(|_, (ts, _)| now.saturating_duration_since(*ts) < STALE_RESULT_AGE);
-            if map.len() >= MAX_PENDING_RESULTS {
-                map.clear();
-            }
-            map.insert(lobby, (now, result));
+            hub().complete_join(lobby, result);
         }
         Event::MemberStatus {
             lobby,
             member,
             status,
         } => {
+            if lobby.starts_with("blaze-") && matches!(status, MemberStatus::Joined) {
+                hub().notify_join_waiters();
+            }
             let gid = game_id_from_lobby(&lobby);
             if !hub().games.lock().contains_key(&gid) {
                 return;
@@ -650,5 +736,139 @@ pub fn dispatch_rpc(
             });
             (FireFrame::response(req, Vec::new()), Vec::new())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_search_result_wakes_immediately_on_completion() {
+        let test_hub = Arc::new(BlazeHub::new());
+        let h = Arc::clone(&test_hub);
+        let producer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            h.complete_search(77, vec![Lobby::new(NS)]);
+        });
+        let start = Instant::now();
+        let got = test_hub.wait_search_result(77, Duration::from_millis(400));
+        let elapsed = start.elapsed();
+        let _ = producer.join();
+
+        assert_eq!(got.map(|v| v.len()), Some(1));
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "expected immediate search wakeup, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn wait_search_result_handles_precompleted_without_lost_wakeup() {
+        let test_hub = BlazeHub::new();
+        test_hub.complete_search(88, vec![Lobby::new(NS)]);
+        let start = Instant::now();
+        let got = test_hub.wait_search_result(88, Duration::from_millis(400));
+        let elapsed = start.elapsed();
+
+        assert_eq!(got.map(|v| v.len()), Some(1));
+        assert!(
+            elapsed < Duration::from_millis(50),
+            "expected instant return for precompleted search, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn wait_search_result_times_out_when_no_completion() {
+        let test_hub = BlazeHub::new();
+        let start = Instant::now();
+        let got = test_hub.wait_search_result(99, Duration::from_millis(30));
+        let elapsed = start.elapsed();
+
+        assert!(got.is_none());
+        assert!(
+            elapsed >= Duration::from_millis(20),
+            "expected timeout wait, returned early in {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn wait_join_result_wakes_immediately_and_avoids_lost_wakeup() {
+        let test_hub = Arc::new(BlazeHub::new());
+        let h = Arc::clone(&test_hub);
+        let producer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            h.complete_join("blaze-42".to_string(), JoinResult::Ok);
+        });
+        let start = Instant::now();
+        let got = test_hub.wait_join_result("blaze-42", Duration::from_millis(500), || false);
+        let elapsed = start.elapsed();
+        let _ = producer.join();
+
+        assert_eq!(got, Some(JoinResult::Ok));
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "expected immediate join wakeup, took {elapsed:?}"
+        );
+
+        // Pre-completed result returns immediately without waiting.
+        test_hub.complete_join("blaze-43".to_string(), JoinResult::Full);
+        let start = Instant::now();
+        let pre = test_hub.wait_join_result("blaze-43", Duration::from_millis(500), || false);
+        let pre_elapsed = start.elapsed();
+        assert_eq!(pre, Some(JoinResult::Full));
+        assert!(
+            pre_elapsed < Duration::from_millis(50),
+            "expected instant return for precompleted join, took {pre_elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn wait_join_result_wakes_promptly_when_already_joined_after_notify() {
+        let test_hub = Arc::new(BlazeHub::new());
+        let joined = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let h = Arc::clone(&test_hub);
+        let j = Arc::clone(&joined);
+        let producer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            j.store(true, Ordering::Release);
+            h.notify_join_waiters();
+        });
+        let start = Instant::now();
+        let got = test_hub.wait_join_result("blaze-99", Duration::from_millis(500), || {
+            joined.load(Ordering::Acquire)
+        });
+        let elapsed = start.elapsed();
+        let _ = producer.join();
+
+        assert_eq!(got, Some(JoinResult::Ok));
+        assert!(
+            elapsed < Duration::from_millis(100),
+            "expected immediate early-exit wakeup, took {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn insert_bounded_evicts_single_oldest_entry_preserving_newer_entries() {
+        let mut map: HashMap<u64, (Instant, u64)> = HashMap::new();
+        let base = Instant::now();
+        for i in 0..MAX_PENDING_RESULTS as u64 {
+            let ts = base + Duration::from_millis(i);
+            insert_bounded(&mut map, i, i, ts);
+        }
+        assert_eq!(map.len(), MAX_PENDING_RESULTS);
+
+        // Inserting one more must evict only key 0 (oldest) and keep keys 1..MAX_PENDING_RESULTS.
+        let newest_key = MAX_PENDING_RESULTS as u64;
+        let newest_ts = base + Duration::from_millis(newest_key);
+        insert_bounded(&mut map, newest_key, newest_key, newest_ts);
+
+        assert_eq!(map.len(), MAX_PENDING_RESULTS);
+        assert!(!map.contains_key(&0), "oldest entry should be evicted");
+        assert!(map.contains_key(&1), "second-oldest entry must remain");
+        assert!(
+            map.contains_key(&newest_key),
+            "newest entry must be inserted"
+        );
     }
 }
