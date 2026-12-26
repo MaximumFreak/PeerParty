@@ -50,12 +50,7 @@ fn next_conn_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// Broadcasts a text frame to all active Normcore Matcher WebSocket connections.
-pub fn broadcast(text: &str) {
-    let senders: Vec<Sender<Arc<str>>> = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-        st.sockets.values().cloned().collect()
-    };
+fn broadcast_to_sockets(senders: &[Sender<Arc<str>>], text: &str) {
     if senders.is_empty() {
         return;
     }
@@ -63,6 +58,15 @@ pub fn broadcast(text: &str) {
     for tx in senders {
         let _ = tx.send(Arc::clone(&payload));
     }
+}
+
+/// Broadcasts a text frame to all active Normcore Matcher WebSocket connections.
+pub fn broadcast(text: &str) {
+    let senders: Vec<Sender<Arc<str>>> = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
+        st.sockets.values().cloned().collect()
+    };
+    broadcast_to_sockets(&senders, text);
 }
 
 /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
@@ -289,7 +293,6 @@ mod tests {
 
     #[test]
     fn refuses_commerce_paths_on_websocket_upgrade() {
-        let _guard = broadcast_test_lock();
         let mut stream = MockStream::new(Vec::new());
         let req = ws_request("/v1/billing/ws");
         serve_stream(&mut stream, &req, Vec::new());
@@ -300,7 +303,6 @@ mod tests {
 
     #[test]
     fn processes_pipelined_initial_and_fragmented_ws_frames() {
-        let _guard = broadcast_test_lock();
         let msg = br#"{"requestGUID":"frag-1","action":"GetRegionsList"}"#;
         let split = msg.len() / 2;
         let initial = client_frame(false, OP_TEXT, &msg[..split]);
@@ -330,42 +332,23 @@ mod tests {
         assert!(text.contains("\"responseType\":\"RegionsList\""));
     }
 
-    fn broadcast_test_lock() -> std::sync::MutexGuard<'static, ()> {
-        static TEST_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
-        TEST_LOCK
-            .get_or_init(|| std::sync::Mutex::new(()))
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     #[test]
     fn broadcast_with_no_sockets_is_a_noop() {
-        let _guard = broadcast_test_lock();
-        {
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-            st.sockets.clear();
-        }
         let payload = "x".repeat(4096);
-        broadcast(&payload);
-        broadcast("");
+        broadcast_to_sockets(&[], &payload);
+        broadcast_to_sockets(&[], "");
     }
 
     #[test]
     fn broadcast_delivers_large_bursts_to_max_sockets_via_shared_arc() {
-        let _guard = broadcast_test_lock();
-        let mut ids = Vec::with_capacity(MAX_SOCKETS);
+        let mut sockets = BTreeMap::new();
         let mut rxs = Vec::with_capacity(MAX_SOCKETS);
-        {
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-            st.sockets.clear();
-            for _ in 0..MAX_SOCKETS {
-                let id = next_conn_id();
-                let (tx, rx) = mpsc::channel();
-                st.sockets.insert(id, tx);
-                ids.push(id);
-                rxs.push(rx);
-            }
+        for i in 0..MAX_SOCKETS {
+            let (tx, rx) = mpsc::channel();
+            sockets.insert(i as u64, tx);
+            rxs.push(rx);
         }
+        let senders: Vec<Sender<Arc<str>>> = sockets.values().cloned().collect();
 
         let room_msg = Json::obj(vec![
             ("event", Json::str("RoomUpdated")),
@@ -380,7 +363,7 @@ mod tests {
 
         for _ in 0..8 {
             for payload in &payloads {
-                broadcast(payload);
+                broadcast_to_sockets(&senders, payload);
                 let mut first: Option<Arc<str>> = None;
                 for rx in &rxs {
                     let msg = rx.try_recv().expect("expected broadcast message");
@@ -393,38 +376,27 @@ mod tests {
                 }
             }
         }
-
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-        for id in ids {
-            st.sockets.remove(&id);
-        }
     }
 
     #[test]
     fn broadcast_handles_dropped_clients_without_affecting_active_sockets() {
-        let _guard = broadcast_test_lock();
         let total = 8usize;
-        let mut ids = Vec::with_capacity(total);
+        let mut sockets = BTreeMap::new();
         let mut active_rxs = Vec::with_capacity(total / 2);
-        {
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-            st.sockets.clear();
-            for idx in 0..total {
-                let id = next_conn_id();
-                let (tx, rx) = mpsc::channel();
-                st.sockets.insert(id, tx);
-                ids.push(id);
-                if idx % 2 == 0 {
-                    active_rxs.push(rx);
-                } else {
-                    drop(rx);
-                }
+        for idx in 0..total {
+            let (tx, rx) = mpsc::channel();
+            sockets.insert(idx as u64, tx);
+            if idx % 2 == 0 {
+                active_rxs.push(rx);
+            } else {
+                drop(rx);
             }
         }
+        let senders: Vec<Sender<Arc<str>>> = sockets.values().cloned().collect();
 
         let payloads = ["c".repeat(4096), "d".repeat(65_536)];
         for payload in &payloads {
-            broadcast(payload);
+            broadcast_to_sockets(&senders, payload);
             let mut delivered = Vec::with_capacity(active_rxs.len());
             for rx in &active_rxs {
                 let msg = rx.try_recv().expect("active socket should receive msg");
@@ -456,10 +428,5 @@ mod tests {
         assert!(fin);
         assert_eq!(op, OP_TEXT);
         assert_eq!(frame_payload, expected.as_bytes());
-
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
-        for id in ids {
-            st.sockets.remove(&id);
-        }
     }
 }
