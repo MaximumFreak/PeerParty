@@ -1,12 +1,9 @@
 //! Desktop clipboard, URL-opening, and keyboard-text helpers shared by UI crates.
 
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::HWND;
-
+use peerparty_rt::os::windows::wide;
 #[cfg(windows)]
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
+use windows_sys::Win32::Foundation::HWND;
 
 /// Reads UTF-16 text from the Windows clipboard for window handle `hwnd`.
 #[cfg(windows)]

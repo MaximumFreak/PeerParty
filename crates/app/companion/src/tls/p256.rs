@@ -275,14 +275,7 @@ impl U256 {
         if m == N {
             return Self::reduce_n(self.mul_wide(other));
         }
-        let mut acc = ZERO;
-        for i in (0..256).rev() {
-            acc = acc.add_mod(acc, m);
-            if other.bit(i) {
-                acc = acc.add_mod(self, m);
-            }
-        }
-        acc
+        unreachable!("p256::mul_mod only supports curve moduli P and N")
     }
 
     fn pow_mod(self, exp: Self, m: Self) -> Self {

@@ -18,9 +18,7 @@ impl Drop for H {
     }
 }
 
-fn w(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
+use peerparty_rt::os::windows::wide as w;
 
 pub use crate::HttpError;
 
@@ -117,7 +115,7 @@ fn open_https_request(
     // RAII closing; all UTF-16 string slices, `redirect_policy`, `code`, `len`, and `body`
     // remain alive and valid for the synchronous WinHTTP calls.
     unsafe {
-        let agent = w(&format!("PeerParty/{}", env!("CARGO_PKG_VERSION")));
+        let agent = w(format!("PeerParty/{}", env!("CARGO_PKG_VERSION")));
         let session = H(WinHttpOpen(
             agent.as_ptr(),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
