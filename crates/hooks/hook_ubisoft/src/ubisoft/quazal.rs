@@ -663,6 +663,6 @@ fn pump_loop() {
                 _ => {}
             }
         }
-        std::thread::sleep(Duration::from_millis(50));
+        crate::net::wait_events(Front::Ubisoft, Duration::from_millis(50));
     }
 }

@@ -372,7 +372,19 @@ fn lan_search_lobbies(lan: &peerparty_core::Lan) -> Vec<Lobby> {
         {
             return results;
         }
-        std::thread::sleep(Duration::from_millis(20));
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let before = Instant::now();
+        crate::host::net::wait_events(Front::Shift, left);
+        if before.elapsed() < Duration::from_millis(1) {
+            let backoff =
+                Duration::from_millis(5).min(deadline.saturating_duration_since(Instant::now()));
+            if !backoff.is_zero() {
+                std::thread::sleep(backoff);
+            }
+        }
     }
     lan.my_lobbies(NS)
 }
@@ -398,7 +410,19 @@ fn lan_join_lobby(lan: &peerparty_core::Lan, id: &str) -> Option<Lobby> {
                 .then(|| lan.lobby(id))
                 .flatten();
         }
-        std::thread::sleep(Duration::from_millis(20));
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let before = Instant::now();
+        crate::host::net::wait_events(Front::Shift, left);
+        if before.elapsed() < Duration::from_millis(1) {
+            let backoff =
+                Duration::from_millis(5).min(deadline.saturating_duration_since(Instant::now()));
+            if !backoff.is_zero() {
+                std::thread::sleep(backoff);
+            }
+        }
     }
     lan.lobby(id)
 }
