@@ -34,7 +34,13 @@ const MAPPING_PREFIX: &str = r"Local\";
 
 /// Random bytes as a token (the caller has the random source).
 pub fn token_from_bytes(random: &[u8]) -> String {
-    random.iter().map(|b| format!("{b:02x}")).collect()
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(random.len() * 2);
+    for &b in random {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /// Whether a token is one PeerParty would make: hex digits, long enough to guess never.
@@ -582,5 +588,17 @@ mod tests {
         drop(opened);
         made.remove().unwrap();
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn token_from_bytes_matches_lowercase_edges_and_all_bytes() {
+        assert_eq!(token_from_bytes(&[]), "");
+        assert_eq!(
+            token_from_bytes(&[0x00, 0x0f, 0x10, 0xab, 0xff]),
+            "000f10abff"
+        );
+        let all_bytes: Vec<u8> = (0u8..=255).collect();
+        let expected: String = all_bytes.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(token_from_bytes(&all_bytes), expected);
     }
 }

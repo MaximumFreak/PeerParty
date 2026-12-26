@@ -3,12 +3,7 @@
 /// Computes an RFC 1321 MD5 digest and returns it as 32 lowercase hexadecimal characters.
 pub(crate) fn md5_hex(input: &[u8]) -> String {
     let digest = md5(input);
-    let mut out = String::with_capacity(32);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
+    peerparty_core::hex(&digest)
 }
 
 /// Computes an RFC 1321 16-byte MD5 digest.
@@ -434,5 +429,19 @@ impl EnctypeX {
         self.enc[259] = plain;
         self.enc[260] = cipher;
         plain
+    }
+}
+
+#[cfg(test)]
+mod hex_tests {
+    use super::{md5, md5_hex};
+
+    #[test]
+    fn md5_hex_matches_rfc1321_and_lowercase_format() {
+        assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
+        assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
+        let all_bytes: Vec<u8> = (0u8..=255).collect();
+        let expected: String = md5(&all_bytes).iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(md5_hex(&all_bytes), expected);
     }
 }
