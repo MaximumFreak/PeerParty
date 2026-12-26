@@ -8,12 +8,12 @@ import ctypes as C, os, sys, time
 DLL = os.environ["PPTEST_EOS_DLL"]
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
-eos = C.CDLL(DLL)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from _common import Harness  # noqa: E402
 
-def log(*a):
-    # peerparty starts the copy without inheriting handles, so output goes to a file.
-    with open(os.path.join(DIR, f"{ROLE}.log"), "a") as fh:
-        fh.write(" ".join(str(x) for x in a) + "\n")
+eos = C.CDLL(DLL)
+_H = Harness(DIR, ROLE)
+log = _H.log
 
 class InitOpts(C.Structure):
     _fields_ = [("ApiVersion", C.c_int32), ("Alloc", C.c_void_p), ("Realloc", C.c_void_p), ("Release", C.c_void_p),
@@ -126,14 +126,14 @@ def other_id(role, plat, secs=20):
 
 RESULTS = []
 def check(name, ok, detail=""):
-    RESULTS.append((name, bool(ok)))
-    log("PASS" if ok else "FAIL", name, detail)
+    RESULTS.append((name, _H.check(name, ok, detail)))
 
 def finish():
     bad = [n for n, ok in RESULTS if not ok]
-    log("RESULT", "ok" if not bad else "failed: " + ", ".join(bad))
-    with open(os.path.join(DIR, f"{ROLE}.result"), "w") as fh:
-        fh.write("ok" if not bad else "failed: " + ", ".join(bad))
+    res = "ok" if not bad else "failed: " + ", ".join(bad)
+    log("RESULT", res)
+    with open(os.path.join(DIR, f"{ROLE}.result"), "w", encoding="utf-8") as fh:
+        fh.write(res)
     sys.exit(0 if not bad else 1)
 
 if ROLE == "probe":

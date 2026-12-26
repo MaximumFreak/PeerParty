@@ -33,6 +33,18 @@ import traceback
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
 HERE = os.path.abspath(__file__)
+sys.path.insert(0, os.path.dirname(HERE))
+from _win32_capture import (  # noqa: E402
+    MSG,
+    POINT,
+    RECT,
+    WNDCLASSEXW,
+    WNDPROC,
+    interpreter,
+    pump_messages,
+    read_own_log,
+)
+
 NO_WINDOW = 0x08000000
 
 WM_ACTIVATE = 0x0006
@@ -47,85 +59,12 @@ WH_MOUSE_LL = 14
 SYNTH_HOOK_BASE = -0x50500000
 
 
-def interpreter():
-    """pythonw beside python: no console window of its own on screen."""
-    w = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-    return w if os.path.exists(w) else sys.executable
-
-
-WNDPROC = ctypes.WINFUNCTYPE(
-    ctypes.c_ssize_t,
-    ctypes.c_void_p,
-    ctypes.c_uint32,
-    ctypes.c_size_t,
-    ctypes.c_ssize_t,
-)
-
 HOOKPROC = ctypes.WINFUNCTYPE(
     ctypes.c_ssize_t,
     ctypes.c_int,
     ctypes.c_size_t,
     ctypes.c_ssize_t,
 )
-
-
-class WNDCLASSEXW(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", ctypes.c_uint32),
-        ("style", ctypes.c_uint32),
-        ("lpfnWndProc", WNDPROC),
-        ("cbClsExtra", ctypes.c_int),
-        ("cbWndExtra", ctypes.c_int),
-        ("hInstance", ctypes.c_void_p),
-        ("hIcon", ctypes.c_void_p),
-        ("hCursor", ctypes.c_void_p),
-        ("hbrBackground", ctypes.c_void_p),
-        ("lpszMenuName", ctypes.c_wchar_p),
-        ("lpszClassName", ctypes.c_wchar_p),
-        ("hIconSm", ctypes.c_void_p),
-    ]
-
-
-class POINT(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-
-
-class RECT(ctypes.Structure):
-    _fields_ = [
-        ("left", ctypes.c_long),
-        ("top", ctypes.c_long),
-        ("right", ctypes.c_long),
-        ("bottom", ctypes.c_long),
-    ]
-
-
-class MSG(ctypes.Structure):
-    _fields_ = [
-        ("hwnd", ctypes.c_void_p),
-        ("message", ctypes.c_uint32),
-        ("wParam", ctypes.c_size_t),
-        ("lParam", ctypes.c_ssize_t),
-        ("time", ctypes.c_uint32),
-        ("pt", POINT),
-    ]
-
-
-def read_own_log(log_dir):
-    out = []
-    for path in glob.glob(os.path.join(log_dir, f"*-{os.getpid()}.log")):
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                out.append(fh.read())
-        except OSError:
-            pass
-    return "".join(out)
-
-
-def pump_messages(user32):
-    msg = MSG()
-    while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
-        user32.TranslateMessage(ctypes.byref(msg))
-        user32.DispatchMessageW(ctypes.byref(msg))
 
 
 def run_window_input_probe():
@@ -433,6 +372,10 @@ if not pp or not os.path.exists(pp):
 
 GAME = os.path.join(DIR, "window_input_probe_game.py")
 shutil.copyfile(HERE, GAME)
+shutil.copyfile(
+    os.path.join(os.path.dirname(HERE), "_win32_capture.py"),
+    os.path.join(DIR, "_win32_capture.py"),
+)
 
 ACTIVE_SESSIONS = []
 

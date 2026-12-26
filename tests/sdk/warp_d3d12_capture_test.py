@@ -28,6 +28,20 @@ import traceback
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
 HERE = os.path.abspath(__file__)
+sys.path.insert(0, os.path.dirname(HERE))
+from _win32_capture import (  # noqa: E402
+    GUID,
+    MSG,
+    POINT,
+    WNDCLASSEXW,
+    WNDPROC,
+    com_method,
+    com_release,
+    interpreter,
+    pump_messages,
+    read_own_log,
+)
+
 NO_WINDOW = 0x08000000
 
 D3D_FEATURE_LEVEL_11_0 = 0xB000
@@ -46,21 +60,6 @@ BUFFER_COUNT = 2
 INIT_W, INIT_H = 320, 240
 RESIZE_W, RESIZE_H = 480, 360
 FRAMES_PER_PHASE = 15
-
-
-def interpreter():
-    """pythonw beside python: no console window of its own on screen."""
-    w = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-    return w if os.path.exists(w) else sys.executable
-
-
-class GUID(ctypes.Structure):
-    _fields_ = [
-        ("Data1", ctypes.c_uint32),
-        ("Data2", ctypes.c_uint16),
-        ("Data3", ctypes.c_uint16),
-        ("Data4", ctypes.c_ubyte * 8),
-    ]
 
 
 IID_IDXGIFACTORY4 = GUID(
@@ -167,76 +166,6 @@ class D3D12_RESOURCE_BARRIER(ctypes.Structure):
         ("StateBefore", ctypes.c_uint32),
         ("StateAfter", ctypes.c_uint32),
     ]
-
-
-WNDPROC = ctypes.WINFUNCTYPE(
-    ctypes.c_ssize_t,
-    ctypes.c_void_p,
-    ctypes.c_uint32,
-    ctypes.c_size_t,
-    ctypes.c_ssize_t,
-)
-
-
-class WNDCLASSEXW(ctypes.Structure):
-    _fields_ = [
-        ("cbSize", ctypes.c_uint32),
-        ("style", ctypes.c_uint32),
-        ("lpfnWndProc", WNDPROC),
-        ("cbClsExtra", ctypes.c_int),
-        ("cbWndExtra", ctypes.c_int),
-        ("hInstance", ctypes.c_void_p),
-        ("hIcon", ctypes.c_void_p),
-        ("hCursor", ctypes.c_void_p),
-        ("hbrBackground", ctypes.c_void_p),
-        ("lpszMenuName", ctypes.c_wchar_p),
-        ("lpszClassName", ctypes.c_wchar_p),
-        ("hIconSm", ctypes.c_void_p),
-    ]
-
-
-class POINT(ctypes.Structure):
-    _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
-
-
-class MSG(ctypes.Structure):
-    _fields_ = [
-        ("hwnd", ctypes.c_void_p),
-        ("message", ctypes.c_uint32),
-        ("wParam", ctypes.c_size_t),
-        ("lParam", ctypes.c_ssize_t),
-        ("time", ctypes.c_uint32),
-        ("pt", POINT),
-    ]
-
-
-def com_method(ptr, slot, restype, *argtypes):
-    vtbl = ctypes.cast(ctypes.c_void_p(ptr), ctypes.POINTER(ctypes.c_void_p))[0]
-    fn_ptr = ctypes.cast(ctypes.c_void_p(vtbl), ctypes.POINTER(ctypes.c_void_p))[slot]
-    return ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(fn_ptr)
-
-
-def com_release(ptr):
-    if ptr:
-        com_method(ptr, 2, ctypes.c_uint32)(ctypes.c_void_p(ptr))
-
-
-def read_own_log(log_dir):
-    out = []
-    for path in glob.glob(os.path.join(log_dir, f"*-{os.getpid()}.log")):
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                out.append(fh.read())
-        except OSError:
-            pass
-    return "".join(out)
-
-
-def pump_messages(user32):
-    msg = MSG()
-    while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
-        user32.TranslateMessage(ctypes.byref(msg))
-        user32.DispatchMessageW(ctypes.byref(msg))
 
 
 def run_warp_d3d12_game():
@@ -852,6 +781,10 @@ if not pp or not os.path.exists(pp):
 # Copy the script into the work folder so player 2's save redirection never hides it.
 GAME = os.path.join(DIR, "warp_d3d12_capture_game.py")
 shutil.copyfile(HERE, GAME)
+shutil.copyfile(
+    os.path.join(os.path.dirname(HERE), "_win32_capture.py"),
+    os.path.join(DIR, "_win32_capture.py"),
+)
 
 ACTIVE_SESSIONS = []
 

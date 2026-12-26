@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 import json
 import pathlib
 import re
@@ -43,6 +44,39 @@ from .common import (  # noqa: E402
 )
 
 
+def _iter_member_rs_files(
+    root: pathlib.Path,
+    members: list[str],
+    *,
+    sort_members: bool = True,
+) -> Iterator[tuple[pathlib.Path, str]]:
+    """Yield `(path, repo_relative_posix)` for every `.rs` file under `<member>/src`."""
+    iterable = sorted(members) if sort_members else members
+    for member in iterable:
+        src = root / member / "src"
+        if not src.is_dir():
+            continue
+        for f in sorted(src.rglob("*.rs")):
+            yield f, f.relative_to(root).as_posix()
+
+
+def _iter_src_rs_files(
+    root: pathlib.Path,
+    src_dirs: list[str],
+    *,
+    exclude_src: str | None = None,
+) -> Iterator[tuple[pathlib.Path, str]]:
+    """Yield `(path, repo_relative_posix)` for every `.rs` file under `src_dirs`."""
+    for src_rel in src_dirs:
+        if exclude_src is not None and src_rel == exclude_src:
+            continue
+        src_dir = root / src_rel
+        if not src_dir.is_dir():
+            continue
+        for f in sorted(src_dir.rglob("*.rs")):
+            yield f, f.relative_to(root).as_posix()
+
+
 def check_bare_ffi(
     root: pathlib.Path,
     src_dirs: list[str],
@@ -52,32 +86,27 @@ def check_bare_ffi(
     """Find production extern FFI entry points outside ffi_fn! (including below #[cfg(test)])."""
     bare_ffi: list[str] = []
     pat = r'(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?extern\s+"[^"]+"\s+fn\s+(\w+)'
-    for src_rel in src_dirs:
-        src_dir = root / src_rel
-        if not src_dir.is_dir():
+    for f, rel in _iter_src_rs_files(root, src_dirs):
+        if is_test_file(f, rel):
             continue
-        for f in sorted(src_dir.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            if is_test_file(f, rel):
+        raw_text = read_cached_text(f)
+        if "extern" not in raw_text:
+            continue
+        raw_lines = read_cached_lines(f)
+        prod_lines = [""] * len(raw_lines)
+        for line_no, raw_line, _ in iter_prod_lines(f):
+            prod_lines[line_no - 1] = raw_line
+        prod = "\n".join(prod_lines)
+        for m in re.finditer(pat, prod):
+            if (rel, m.group(1)) in ffi_allowlist:
                 continue
-            raw_text = read_cached_text(f)
-            if "extern" not in raw_text:
+            if FFI_FN_PREFIX_RE.search(prod[:m.start()]):
                 continue
-            raw_lines = read_cached_lines(f)
-            prod_lines = [""] * len(raw_lines)
-            for line_no, raw_line, _ in iter_prod_lines(f):
-                prod_lines[line_no - 1] = raw_line
-            prod = "\n".join(prod_lines)
-            for m in re.finditer(pat, prod):
-                if (rel, m.group(1)) in ffi_allowlist:
-                    continue
-                if FFI_FN_PREFIX_RE.search(prod[:m.start()]):
-                    continue
-                snip = prod[m.end():m.end() + 300]
-                semi, brace = snip.find(";"), snip.find("{")
-                if brace != -1 and (semi == -1 or brace < semi):
-                    ln = prod[:m.start()].count("\n") + 1
-                    bare_ffi.append(f"{rel}:{ln} {m.group(1)}")
+            snip = prod[m.end():m.end() + 300]
+            semi, brace = snip.find(";"), snip.find("{")
+            if brace != -1 and (semi == -1 or brace < semi):
+                ln = prod[:m.start()].count("\n") + 1
+                bare_ffi.append(f"{rel}:{ln} {m.group(1)}")
     return bare_ffi
 
 
@@ -89,22 +118,17 @@ def check_raw_com_refcount(
 ) -> list[str]:
     """Flag manual `.AddRef()` / `.Release()` calls outside `crates/core/base/src/com.rs`."""
     hits: list[str] = []
-    for src_rel in src_dirs:
-        src_dir = root / src_rel
-        if not src_dir.is_dir():
+    for f, rel in _iter_src_rs_files(root, src_dirs):
+        if rel in allowlist or is_test_file(f, rel):
             continue
-        for f in sorted(src_dir.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            if rel in allowlist or is_test_file(f, rel):
+        raw_text = read_cached_text(f)
+        if "AddRef" not in raw_text and "Release" not in raw_text:
+            continue
+        for line_no, line, code in iter_prod_lines(f):
+            if "AddRef" not in code and "Release" not in code:
                 continue
-            raw_text = read_cached_text(f)
-            if "AddRef" not in raw_text and "Release" not in raw_text:
-                continue
-            for line_no, line, code in iter_prod_lines(f):
-                if "AddRef" not in code and "Release" not in code:
-                    continue
-                if RAW_COM_REFCOUNT_RE.search(_mask_rust_literals(code)):
-                    hits.append(f"{rel}:{line_no} {line.strip()}")
+            if RAW_COM_REFCOUNT_RE.search(_mask_rust_literals(code)):
+                hits.append(f"{rel}:{line_no} {line.strip()}")
     return hits
 
 
@@ -123,24 +147,19 @@ def check_last_error_guard(
 ) -> list[str]:
     """Flag `LastErrorGuard::new()`/`default()` dropped immediately (`let _ = ...;`, `drop(...)`, or bare statement)."""
     hits: list[str] = []
-    for src_rel in hook_src_dirs:
-        src_dir = root / src_rel
-        if not src_dir.is_dir():
+    for f, rel in _iter_src_rs_files(root, hook_src_dirs):
+        if is_test_file(f, rel):
             continue
-        for f in sorted(src_dir.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            if is_test_file(f, rel):
+        if "LastErrorGuard" not in read_cached_text(f):
+            continue
+        for line_no, line, code in iter_prod_lines(f):
+            if "LastErrorGuard" not in code:
                 continue
-            if "LastErrorGuard" not in read_cached_text(f):
-                continue
-            for line_no, line, code in iter_prod_lines(f):
-                if "LastErrorGuard" not in code:
-                    continue
-                masked = _mask_rust_literals(code).strip()
-                if _DROPPED_LAST_ERROR_GUARD_RE.search(masked):
-                    hits.append(
-                        f"{rel}:{line_no}: LastErrorGuard dropped immediately (bind to a named guard like `let _g = LastErrorGuard::new();`): {line.strip()}"
-                    )
+            masked = _mask_rust_literals(code).strip()
+            if _DROPPED_LAST_ERROR_GUARD_RE.search(masked):
+                hits.append(
+                    f"{rel}:{line_no}: LastErrorGuard dropped immediately (bind to a named guard like `let _g = LastErrorGuard::new();`): {line.strip()}"
+                )
     return hits
 
 
@@ -337,15 +356,10 @@ def iter_fn_scopes(
 
 
 def _collect_file_sizes(root: pathlib.Path, members: list[str]) -> dict[str, int]:
-    actual: dict[str, int] = {}
-    for member in sorted(members):
-        src = root / member / "src"
-        if not src.is_dir():
-            continue
-        for f in sorted(src.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            actual[rel] = len(read_cached_lines(f))
-    return actual
+    return {
+        rel: len(read_cached_lines(f))
+        for f, rel in _iter_member_rs_files(root, members)
+    }
 
 
 def check_file_sizes(
@@ -410,15 +424,10 @@ def count_undocumented_unsafe(path: pathlib.Path, *, rel: str | None = None) -> 
 
 
 def _collect_undocumented_unsafe(root: pathlib.Path, members: list[str]) -> dict[str, int]:
-    actual: dict[str, int] = {}
-    for member in sorted(members):
-        src = root / member / "src"
-        if not src.is_dir():
-            continue
-        for f in sorted(src.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            actual[rel] = count_undocumented_unsafe(f, rel=rel)
-    return actual
+    return {
+        rel: count_undocumented_unsafe(f, rel=rel)
+        for f, rel in _iter_member_rs_files(root, members)
+    }
 
 
 def check_unsafe_safety(
@@ -489,13 +498,8 @@ def _collect_long_fns(
     root: pathlib.Path, members: list[str], max_lines: int
 ) -> dict[str, int]:
     actual: dict[str, int] = {}
-    for member in sorted(members):
-        src = root / member / "src"
-        if not src.is_dir():
-            continue
-        for f in sorted(src.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            actual.update(scan_long_fns(f, rel=rel, max_lines=max_lines))
+    for f, rel in _iter_member_rs_files(root, members):
+        actual.update(scan_long_fns(f, rel=rel, max_lines=max_lines))
     return actual
 
 
@@ -554,19 +558,14 @@ def check_unsafe_policy(root: pathlib.Path, members: list[str]) -> list[str]:
 def check_brittle_unwraps(root: pathlib.Path, src_dirs: list[str]) -> list[str]:
     """Reject brittle map/option/collection `.unwrap()` calls in production code."""
     hits: list[str] = []
-    for src_rel in src_dirs:
-        src_dir = root / src_rel
-        if not src_dir.is_dir():
+    for f, rel in _iter_src_rs_files(root, src_dirs):
+        if is_test_file(f, rel):
             continue
-        for f in sorted(src_dir.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            if is_test_file(f, rel):
-                continue
-            if ".unwrap" not in read_cached_text(f):
-                continue
-            for i, line, code in iter_prod_lines(f):
-                if ".unwrap" in code and BRITTLE_UNWRAP_RE.search(code):
-                    hits.append(f"{rel}:{i} {line.strip()}")
+        if ".unwrap" not in read_cached_text(f):
+            continue
+        for i, line, code in iter_prod_lines(f):
+            if ".unwrap" in code and BRITTLE_UNWRAP_RE.search(code):
+                hits.append(f"{rel}:{i} {line.strip()}")
     return hits
 
 
@@ -578,22 +577,15 @@ def check_raw_detours(
 ) -> list[str]:
     """Ban raw detour types in production hook*/src/ outside hook_rt/src/."""
     hits: list[str] = []
-    for src_rel in hook_src_dirs:
-        if src_rel == hook_rt_src:
+    for f, rel in _iter_src_rs_files(root, hook_src_dirs, exclude_src=hook_rt_src):
+        if is_test_file(f, rel):
             continue
-        src_dir = root / src_rel
-        if not src_dir.is_dir():
+        raw_text = read_cached_text(f)
+        if "Detour" not in raw_text and "static_detour" not in raw_text:
             continue
-        for f in sorted(src_dir.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            if is_test_file(f, rel):
-                continue
-            raw_text = read_cached_text(f)
-            if "Detour" not in raw_text and "static_detour" not in raw_text:
-                continue
-            for i, line, code in iter_prod_lines(f):
-                if RAW_DETOUR_RE.search(code):
-                    hits.append(f"{rel}:{i} {line.strip()}")
+        for i, line, code in iter_prod_lines(f):
+            if RAW_DETOUR_RE.search(code):
+                hits.append(f"{rel}:{i} {line.strip()}")
     return hits
 
 
@@ -605,40 +597,33 @@ def check_untraced_mutexes(
 ) -> list[str]:
     """Ban raw std::sync::Mutex and untraced peerparty_{core,base}::sync::Mutex outside hook_rt/src/."""
     hits: list[str] = []
-    for src_rel in hook_src_dirs:
-        if src_rel == hook_rt_src:
+    for f, rel in _iter_src_rs_files(root, hook_src_dirs, exclude_src=hook_rt_src):
+        if is_test_file(f, rel):
             continue
-        src_dir = root / src_rel
-        if not src_dir.is_dir():
+        if "Mutex" not in read_cached_text(f):
             continue
-        for f in sorted(src_dir.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            if is_test_file(f, rel):
+        buf_start = None
+        buf_parts: list[str] = []
+        for i, line, code in iter_prod_lines(f):
+            if buf_start is not None:
+                buf_parts.append(code.strip())
+                if ";" in code:
+                    joined = " ".join(buf_parts)
+                    if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", joined)):
+                        hits.append(f"{rel}:{buf_start} {joined}")
+                    buf_start = None
+                    buf_parts = []
                 continue
-            if "Mutex" not in read_cached_text(f):
+            stripped = code.lstrip()
+            if (
+                stripped.startswith(("use ", "pub use ", "pub(crate) use ", "pub(super) use "))
+                and ";" not in code
+            ):
+                buf_start = i
+                buf_parts = [code.strip()]
                 continue
-            buf_start = None
-            buf_parts: list[str] = []
-            for i, line, code in iter_prod_lines(f):
-                if buf_start is not None:
-                    buf_parts.append(code.strip())
-                    if ";" in code:
-                        joined = " ".join(buf_parts)
-                        if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", joined)):
-                            hits.append(f"{rel}:{buf_start} {joined}")
-                        buf_start = None
-                        buf_parts = []
-                    continue
-                stripped = code.lstrip()
-                if (
-                    stripped.startswith(("use ", "pub use ", "pub(crate) use ", "pub(super) use "))
-                    and ";" not in code
-                ):
-                    buf_start = i
-                    buf_parts = [code.strip()]
-                    continue
-                if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", code)):
-                    hits.append(f"{rel}:{i} {line.strip()}")
+            if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", code)):
+                hits.append(f"{rel}:{i} {line.strip()}")
     return hits
 
 
@@ -650,17 +635,12 @@ def check_raw_env_literals(
 ) -> list[str]:
     """Enforce centralized PEERPARTY_* environment variable constants outside protocol/src/env.rs."""
     hits: list[str] = []
-    for member in members:
-        src_dir = root / member / "src"
-        if not src_dir.is_dir():
+    for f, rel in _iter_member_rs_files(root, members, sort_members=False):
+        if rel in allowlist or is_test_file(f, rel):
             continue
-        for f in sorted(src_dir.rglob("*.rs")):
-            rel = f.relative_to(root).as_posix()
-            if rel in allowlist or is_test_file(f, rel):
-                continue
-            if "PEERPARTY_" not in read_cached_text(f):
-                continue
-            for i, line, code in iter_prod_lines(f):
-                if "PEERPARTY_" in code and ENV_LIT_RE.search(code):
-                    hits.append(f"{rel}:{i} {line.strip()}")
+        if "PEERPARTY_" not in read_cached_text(f):
+            continue
+        for i, line, code in iter_prod_lines(f):
+            if "PEERPARTY_" in code and ENV_LIT_RE.search(code):
+                hits.append(f"{rel}:{i} {line.strip()}")
     return hits
