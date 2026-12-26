@@ -5,8 +5,9 @@ use super::super::mm::Reader;
 use super::{
     MAX_FILE_SIZE, MAX_LIST, NO_FILE, StorageDirs, StorageReply, account_for,
     encode_context_file_info, encode_file_data, encode_file_info, encode_file2,
-    encode_query_result, list_publisher_files_in, log_missing_publisher_hint_in,
-    read_publisher_file_in, read_user_file_in, unix_now, user_dir_in, write_user_file_in,
+    encode_query_result, is_ignored_cache_file, list_publisher_files_in,
+    log_missing_publisher_hint_in, read_publisher_file_in, read_user_file_in, unix_now,
+    user_dir_in, write_user_file_in,
 };
 
 pub(super) fn set_user_file(dw: Option<&std::path::Path>, r: &mut Reader<'_>) -> StorageReply {
@@ -79,7 +80,7 @@ pub(super) fn get_user_file_list(dw: Option<&std::path::Path>, r: &mut Reader<'_
                     return None;
                 }
                 let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with(".tmp-") {
+                if is_ignored_cache_file(&name) {
                     return None;
                 }
                 let ts = meta

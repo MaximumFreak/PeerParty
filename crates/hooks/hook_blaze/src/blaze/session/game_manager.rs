@@ -135,6 +135,19 @@ fn handle_gm_destroy_game(
     ));
 }
 
+fn update_game(gid: i64, f: impl FnOnce(&mut LocalGame)) {
+    let updated = {
+        let mut games = hub().games.lock();
+        games.get_mut(&gid).map(|game| {
+            f(game);
+            game.clone()
+        })
+    };
+    if let Some(game) = updated {
+        sync_game_to_lan(&game);
+    }
+}
+
 fn handle_gm_advance_state(fields: &[(TdfTag, TdfValue)], notifs: &mut Vec<FireFrame>) {
     let gid = find_field(fields, "GID")
         .and_then(TdfValue::as_i64)
@@ -142,16 +155,9 @@ fn handle_gm_advance_state(fields: &[(TdfTag, TdfValue)], notifs: &mut Vec<FireF
     let state = find_field(fields, "GSTA")
         .and_then(TdfValue::as_i64)
         .unwrap_or(GAME_STATE_PRE_GAME);
-    let updated = {
-        let mut games = hub().games.lock();
-        games.get_mut(&gid).map(|game| {
-            game.state = state;
-            game.clone()
-        })
-    };
-    if let Some(game) = updated {
-        sync_game_to_lan(&game);
-    }
+    update_game(gid, |game| {
+        game.state = state;
+    });
     let mut nw = TdfWriter::new();
     nw.int("GID", gid);
     nw.int("GSTA", state);
@@ -169,16 +175,9 @@ fn handle_gm_set_settings(fields: &[(TdfTag, TdfValue)], notifs: &mut Vec<FireFr
     let settings = find_field(fields, "GSET")
         .and_then(TdfValue::as_i64)
         .unwrap_or(0);
-    let updated = {
-        let mut games = hub().games.lock();
-        games.get_mut(&gid).map(|game| {
-            game.settings = settings;
-            game.clone()
-        })
-    };
-    if let Some(game) = updated {
-        sync_game_to_lan(&game);
-    }
+    update_game(gid, |game| {
+        game.settings = settings;
+    });
     let mut nw = TdfWriter::new();
     nw.int("ATTR", settings);
     nw.int("GID", gid);
@@ -202,16 +201,9 @@ fn handle_gm_set_capacity(fields: &[(TdfTag, TdfValue)]) {
             _ => None,
         })
         .unwrap_or(8);
-    let updated = {
-        let mut games = hub().games.lock();
-        games.get_mut(&gid).map(|game| {
-            game.max_players = cap.clamp(1, 64);
-            game.clone()
-        })
-    };
-    if let Some(game) = updated {
-        sync_game_to_lan(&game);
-    }
+    update_game(gid, |game| {
+        game.max_players = cap.clamp(1, 64);
+    });
 }
 
 fn handle_gm_set_game_attrs(fields: &[(TdfTag, TdfValue)]) {
@@ -219,18 +211,11 @@ fn handle_gm_set_game_attrs(fields: &[(TdfTag, TdfValue)]) {
         .and_then(TdfValue::as_i64)
         .unwrap_or(0);
     if let Some(attrs) = find_field(fields, "ATTR").map(TdfValue::as_string_map) {
-        let updated = {
-            let mut games = hub().games.lock();
-            games.get_mut(&gid).map(|game| {
-                for (k, v) in attrs {
-                    game.attrs.insert(k, v);
-                }
-                game.clone()
-            })
-        };
-        if let Some(game) = updated {
-            sync_game_to_lan(&game);
-        }
+        update_game(gid, |game| {
+            for (k, v) in attrs {
+                game.attrs.insert(k, v);
+            }
+        });
     }
 }
 
