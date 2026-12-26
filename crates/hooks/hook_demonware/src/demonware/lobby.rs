@@ -805,7 +805,10 @@ mod tests {
         assert_eq!(whole3, frame(&[MARK, ENCRYPTED, 1, 2, 3]));
 
         let eof = read_message(&mut reader);
-        assert_eq!(eof.err().map(|e| e.kind()), Some(io::ErrorKind::UnexpectedEof));
+        assert_eq!(
+            eof.err().map(|e| e.kind()),
+            Some(io::ErrorKind::UnexpectedEof)
+        );
         Ok(())
     }
 
