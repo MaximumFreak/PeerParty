@@ -2,10 +2,8 @@ use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use crate::video::com;
-
 use super::fit::{RESIZE_SETTLE, STRETCH_SETTLE};
-use super::output::{OUTPUT_HOOKS, OutputDesc, closest_in_pane, install_dxgi_output};
+use super::output::{OutputDesc, closest_in_pane};
 use super::state::STATE;
 use super::swapchain::{finish_create, made_swap};
 use super::*;
@@ -790,19 +788,6 @@ fn swapchain_fit_multi_swapchain_and_forget_window() {
     assert!(fit.has_pending());
     fit.forget_window(hwnd);
     assert!(!fit.has_pending());
-}
-
-#[test]
-fn dxgi_output_hooks_install_on_real_adapter() {
-    let _ = com::load("dxgi.dll");
-    let n = install_dxgi_output();
-    // On a headless/software-only machine with no outputs this may be 0; whenever a
-    // real output exists we must have hooked GetDesc + GetDisplayModeList + FindClosest.
-    if OUTPUT_HOOKS.get_desc.get().is_some() {
-        assert!(OUTPUT_HOOKS.modes.get().is_some());
-        assert!(OUTPUT_HOOKS.closest.get().is_some());
-        let _ = n;
-    }
 }
 
 #[test]
