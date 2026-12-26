@@ -623,20 +623,23 @@ def _insert_catalog_entries(text: str, slug: str, display: str) -> str | None:
     return new_text if changed else None
 
 
-def _sync_agents_crate_count(text: str, crate_count: int) -> str:
-    """Set workspace crate counts in root `AGENTS.md` to `crate_count`."""
-    updated = re.sub(
-        r"(The workspace has )(\d+)( crates\b)",
-        lambda cm: f"{cm.group(1)}{crate_count}{cm.group(3)}",
-        text,
-        count=1,
-    )
-    return re.sub(
-        r"(Scoped subsystem guides \()(\d+)( crates;)",
-        lambda cm: f"{cm.group(1)}{crate_count}{cm.group(3)}",
-        updated,
-        count=1,
-    )
+_AGENTS_CRATE_COUNT_PATTERNS = (
+    r"(The workspace has )(\d+)( crates\b)",
+    r"(Scoped subsystem guides \()(\d+)( crates;)",
+)
+
+
+def _sync_agents_crate_count(text: str, crate_count: int | None) -> str:
+    """Update workspace crate counts in root `AGENTS.md` to `crate_count` (or `+1` if None)."""
+    updated = text
+    for pattern in _AGENTS_CRATE_COUNT_PATTERNS:
+        updated = re.sub(
+            pattern,
+            lambda cm: f"{cm.group(1)}{crate_count if crate_count is not None else int(cm.group(2)) + 1}{cm.group(3)}",
+            updated,
+            count=1,
+        )
+    return updated
 
 
 def _insert_agents_guide(
@@ -677,21 +680,7 @@ def _insert_agents_guide(
     new_block = "\n".join(lines) + "\n"
     updated = text[: m.start()] + new_block + text[m.end() :]
     # Set crate counts from Cargo.toml when available, falling back to +1 for standalone calls.
-    if crate_count is not None:
-        return _sync_agents_crate_count(updated, crate_count)
-    updated = re.sub(
-        r"(The workspace has )(\d+)( crates\b)",
-        lambda cm: f"{cm.group(1)}{int(cm.group(2)) + 1}{cm.group(3)}",
-        updated,
-        count=1,
-    )
-    updated = re.sub(
-        r"(Scoped subsystem guides \()(\d+)( crates;)",
-        lambda cm: f"{cm.group(1)}{int(cm.group(2)) + 1}{cm.group(3)}",
-        updated,
-        count=1,
-    )
-    return updated
+    return _sync_agents_crate_count(updated, crate_count)
 
 
 def _insert_env_vars_doc(text: str, slug: str, display: str) -> str | None:

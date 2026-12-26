@@ -40,6 +40,9 @@ import uuid
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
 HERE = os.path.abspath(__file__)
+sys.path.insert(0, os.path.dirname(HERE))
+from _win32_capture import interpreter, read_own_log  # noqa: E402
+
 NO_WINDOW = 0x08000000
 
 GENERIC_READ = 0x80000000
@@ -50,12 +53,6 @@ FILE_ATTRIBUTE_NORMAL = 0x80
 INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 INVALID_FILE_ATTRIBUTES = 0xFFFFFFFF
 MOVEFILE_REPLACE_EXISTING = 0x1
-
-
-def interpreter():
-    """pythonw beside python: no console window of its own on screen."""
-    w = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-    return w if os.path.exists(w) else sys.executable
 
 
 class FILETIME(ctypes.Structure):
@@ -78,17 +75,6 @@ class WIN32_FIND_DATAW(ctypes.Structure):
         ("cFileName", ctypes.c_wchar * 260),
         ("cAlternateFileName", ctypes.c_wchar * 14),
     ]
-
-
-def read_own_log(log_dir):
-    out = []
-    for path in glob.glob(os.path.join(log_dir, f"*-{os.getpid()}.log")):
-        try:
-            with open(path, encoding="utf-8", errors="replace") as fh:
-                out.append(fh.read())
-        except OSError:
-            pass
-    return "".join(out)
 
 
 def barrier(phase_dir, name, slot, timeout=30.0):
@@ -563,6 +549,10 @@ LOCAL_DIR = os.path.join(LOCAL_ROOT, "Saved")
 
 GAME = os.path.join(DIR, "saves_isolation_game.py")
 shutil.copyfile(HERE, GAME)
+shutil.copyfile(
+    os.path.join(os.path.dirname(HERE), "_win32_capture.py"),
+    os.path.join(DIR, "_win32_capture.py"),
+)
 
 phase_dir = os.path.join(DIR, "phase-saves")
 logs = os.path.join(phase_dir, "logs")
