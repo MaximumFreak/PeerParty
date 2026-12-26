@@ -542,6 +542,9 @@ impl Peer {
         let reliable = c.reliable();
         let unseq = c.unsequenced();
         if !reliable && unseq {
+            if c.ch != CONTROL && c.ch >= self.channel_count {
+                return false;
+            }
             // Unsequenced groups: a 128-wide window of seen group numbers. Compared as
             // distances, so the numbers can wrap: up to half the number space ahead is
             // newer, the rest behind is old.
