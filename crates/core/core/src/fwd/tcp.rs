@@ -495,8 +495,17 @@ impl Forwarder {
             }
         }
         if opener {
-            self.lan
-                .send(peer, &socket, CONTROL, &[OPEN], true, true, true);
+            self.lan.send(
+                peer,
+                &socket,
+                CONTROL,
+                &[OPEN],
+                crate::SendOpts {
+                    reliable: true,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
+            );
         } else {
             self.lan.accept(peer, &socket);
         }
@@ -508,11 +517,31 @@ impl Forwarder {
                 .spawn(move || {
                     let mut w = write_half;
                     match run_tcp_writer(&mut w, &rx, &t.queued, |m| {
-                        lan.send(t.peer, &t.socket, CONTROL, &m, true, true, false);
+                        lan.send(
+                            t.peer,
+                            &t.socket,
+                            CONTROL,
+                            &m,
+                            crate::SendOpts {
+                                reliable: true,
+                                allow_delayed: true,
+                                auto_accept: false,
+                            },
+                        );
                     }) {
                         TcpWriteOutcome::Eof => {
                             let _ = w.shutdown(Shutdown::Write);
-                            lan.send(t.peer, &t.socket, CONTROL, &[DONE], true, true, false);
+                            lan.send(
+                                t.peer,
+                                &t.socket,
+                                CONTROL,
+                                &[DONE],
+                                crate::SendOpts {
+                                    reliable: true,
+                                    allow_delayed: true,
+                                    auto_accept: false,
+                                },
+                            );
                         }
                         TcpWriteOutcome::WriteErr => t.kill(),
                         TcpWriteOutcome::Disconnected => {}
@@ -555,16 +584,32 @@ impl Forwarder {
             let n = match r.read(&mut buf) {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Ok(0) | Err(_) => {
-                    self.lan
-                        .send(peer, &socket, CONTROL, &[EOF], true, true, false);
+                    self.lan.send(
+                        peer,
+                        &socket,
+                        CONTROL,
+                        &[EOF],
+                        crate::SendOpts {
+                            reliable: true,
+                            allow_delayed: true,
+                            auto_accept: false,
+                        },
+                    );
                     break;
                 }
                 Ok(n) => n,
             };
-            match self
-                .lan
-                .send(peer, &socket, DATA, &buf[..n], true, true, false)
-            {
+            match self.lan.send(
+                peer,
+                &socket,
+                DATA,
+                &buf[..n],
+                crate::SendOpts {
+                    reliable: true,
+                    allow_delayed: true,
+                    auto_accept: false,
+                },
+            ) {
                 SendResult::Sent | SendResult::Held => {
                     sent += n as u64;
                     t.flow.lock().sent = sent;

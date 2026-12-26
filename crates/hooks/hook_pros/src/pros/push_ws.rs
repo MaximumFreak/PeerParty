@@ -498,7 +498,17 @@ fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
                     } else if let Some(target_peer) = peer_from_user_id(&target_uid)
                         && let Some(lan) = crate::net::lan()
                     {
-                        let _ = lan.send(target_peer, SIG_SOCK, 0, &patched, true, true, true);
+                        let _ = lan.send(
+                            target_peer,
+                            SIG_SOCK,
+                            0,
+                            &patched,
+                            peerparty_core::SendOpts {
+                                reliable: true,
+                                allow_delayed: true,
+                                auto_accept: true,
+                            },
+                        );
                     }
                 }
             }

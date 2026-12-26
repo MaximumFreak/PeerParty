@@ -212,7 +212,17 @@ pub fn handle_messaging(method: &str, body: &[u8]) -> Vec<u8> {
                     wire.push(0);
                     wire.extend_from_slice(text.as_bytes());
                     for (peer_id, _) in lan.peers() {
-                        let _ = lan.send(peer_id, CHAT_SOCK, 0, &wire, true, true, true);
+                        let _ = lan.send(
+                            peer_id,
+                            CHAT_SOCK,
+                            0,
+                            &wire,
+                            peerparty_core::SendOpts {
+                                reliable: true,
+                                allow_delayed: true,
+                                auto_accept: true,
+                            },
+                        );
                     }
                 }
             }

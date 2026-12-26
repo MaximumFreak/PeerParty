@@ -518,7 +518,17 @@ pub fn invite_session(ns: &str, session_id: &str, is_party: bool, req: &Request)
             ),
         ])
         .to_string();
-        let _ = lan.send(peer, NOTIF_SOCK, 0, notif.as_bytes(), true, true, true);
+        let _ = lan.send(
+            peer,
+            NOTIF_SOCK,
+            0,
+            notif.as_bytes(),
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        );
     }
     (204, String::new())
 }

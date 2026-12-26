@@ -229,7 +229,17 @@ fn handle_play(id: &str) -> (u16, String) {
         let me = lan.me();
         for (peer, _) in lan.peers() {
             if peer != me {
-                let _ = lan.send(peer, SIG_SOCK, 0, push.as_bytes(), true, true, true);
+                let _ = lan.send(
+                    peer,
+                    SIG_SOCK,
+                    0,
+                    push.as_bytes(),
+                    peerparty_core::SendOpts {
+                        reliable: true,
+                        allow_delayed: true,
+                        auto_accept: true,
+                    },
+                );
             }
         }
     }
@@ -259,7 +269,17 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
                 let me = lan.me();
                 for (peer, _) in lan.peers() {
                     if peer != me {
-                        let _ = lan.send(peer, CHAT_SOCK, 0, push.as_bytes(), true, true, true);
+                        let _ = lan.send(
+                            peer,
+                            CHAT_SOCK,
+                            0,
+                            push.as_bytes(),
+                            peerparty_core::SendOpts {
+                                reliable: true,
+                                allow_delayed: true,
+                                auto_accept: true,
+                            },
+                        );
                     }
                 }
             }
@@ -299,9 +319,11 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
                     INVITE_SOCK,
                     0,
                     push.as_bytes(),
-                    true,
-                    true,
-                    true,
+                    peerparty_core::SendOpts {
+                        reliable: true,
+                        allow_delayed: true,
+                        auto_accept: true,
+                    },
                 );
             }
             (200, "{}".to_string())

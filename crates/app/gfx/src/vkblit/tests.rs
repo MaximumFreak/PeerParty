@@ -230,15 +230,19 @@ fn gpu_compositor_rotates_panes_and_blends_overlay() {
     b.wait_slot();
     assert_eq!(
         b.record_with_overlay_fmt(
-            target,
-            (w, h),
-            B8G8R8A8_UNORM,
-            true,
-            UNDEFINED,
-            TRANSFER_SRC,
+            BlitTarget {
+                target,
+                size: (w, h),
+                format: B8G8R8A8_UNORM,
+                can_render_target: true,
+                layout: UNDEFINED,
+                final_layout: TRANSFER_SRC,
+            },
             &panes,
-            Some(&ov),
-            1
+            OverlayBlit {
+                pixels: Some(&ov),
+                rev: 1,
+            },
         ),
         vec![0]
     );
@@ -252,15 +256,19 @@ fn gpu_compositor_rotates_panes_and_blends_overlay() {
     assert_eq!(b.frame_slot(), 1);
     assert_eq!(
         b.record_with_overlay_fmt(
-            target,
-            (w, h),
-            B8G8R8A8_UNORM,
-            true,
-            TRANSFER_SRC,
-            TRANSFER_SRC,
+            BlitTarget {
+                target,
+                size: (w, h),
+                format: B8G8R8A8_UNORM,
+                can_render_target: true,
+                layout: TRANSFER_SRC,
+                final_layout: TRANSFER_SRC,
+            },
             &panes,
-            Some(&ov),
-            1
+            OverlayBlit {
+                pixels: Some(&ov),
+                rev: 1,
+            },
         ),
         vec![0]
     );
@@ -363,15 +371,19 @@ fn steam_deck_resolution_gpu_compositor_beats_cpu_fallback() {
     let warm = make_panes(1);
     b.wait_slot();
     b.record_with_overlay_fmt(
-        target,
-        (w, h),
-        B8G8R8A8_UNORM,
-        true,
-        UNDEFINED,
-        TRANSFER_SRC,
+        BlitTarget {
+            target,
+            size: (w, h),
+            format: B8G8R8A8_UNORM,
+            can_render_target: true,
+            layout: UNDEFINED,
+            final_layout: TRANSFER_SRC,
+        },
         &warm,
-        Some(&ov),
-        1,
+        OverlayBlit {
+            pixels: Some(&ov),
+            rev: 1,
+        },
     );
     b.submit(0, 0);
     b.wait();
@@ -382,15 +394,19 @@ fn steam_deck_resolution_gpu_compositor_beats_cpu_fallback() {
         let panes = make_panes(10 + i);
         b.wait_slot();
         b.record_with_overlay_fmt(
-            target,
-            (w, h),
-            B8G8R8A8_UNORM,
-            true,
-            TRANSFER_SRC,
-            TRANSFER_SRC,
+            BlitTarget {
+                target,
+                size: (w, h),
+                format: B8G8R8A8_UNORM,
+                can_render_target: true,
+                layout: TRANSFER_SRC,
+                final_layout: TRANSFER_SRC,
+            },
             &panes,
-            Some(&ov),
-            1,
+            OverlayBlit {
+                pixels: Some(&ov),
+                rev: 1,
+            },
         );
         assert!(b.submit(0, 0));
     }
@@ -403,15 +419,19 @@ fn steam_deck_resolution_gpu_compositor_beats_cpu_fallback() {
         let panes = make_panes(100 + i);
         b.wait_slot();
         b.record_with_overlay_fmt(
-            target,
-            (w, h),
-            B8G8R8A8_UNORM,
-            false,
-            TRANSFER_SRC,
-            TRANSFER_SRC,
+            BlitTarget {
+                target,
+                size: (w, h),
+                format: B8G8R8A8_UNORM,
+                can_render_target: false,
+                layout: TRANSFER_SRC,
+                final_layout: TRANSFER_SRC,
+            },
             &panes,
-            Some(&ov),
-            1,
+            OverlayBlit {
+                pixels: Some(&ov),
+                rev: 1,
+            },
         );
         assert!(b.submit(0, 0));
     }

@@ -692,7 +692,17 @@ pub fn on_lan_packet(from: PeerId, raw: &[u8]) {
         && let Some(lan) = crate::net::lan()
     {
         for pkt in sync_replies {
-            let _ = lan.send(from, DATA_SOCK, 0, &pkt, true, true, true);
+            let _ = lan.send(
+                from,
+                DATA_SOCK,
+                0,
+                &pkt,
+                peerparty_core::SendOpts {
+                    reliable: true,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
+            );
         }
     }
 }
@@ -710,7 +720,17 @@ fn broadcast_to_room_peers(lan_id: &str, channel: u8, pkt: &[u8], reliable: bool
     };
     for member in &lobby.members {
         if member.id != me {
-            let _ = lan.send(member.id, DATA_SOCK, channel, pkt, reliable, true, true);
+            let _ = lan.send(
+                member.id,
+                DATA_SOCK,
+                channel,
+                pkt,
+                peerparty_core::SendOpts {
+                    reliable,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
+            );
         }
     }
 }

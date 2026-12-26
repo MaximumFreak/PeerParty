@@ -352,7 +352,17 @@ pub(super) fn send(
     data: &[u8],
     reliable: bool,
 ) -> SendResult {
-    lan.send(peer, &socket(room), ch, data, reliable, reliable, true)
+    lan.send(
+        peer,
+        &socket(room),
+        ch,
+        data,
+        peerparty_core::SendOpts {
+            reliable,
+            allow_delayed: reliable,
+            auto_accept: true,
+        },
+    )
 }
 
 /// Joins `room` and tells every LAN player; the ones in it answer.

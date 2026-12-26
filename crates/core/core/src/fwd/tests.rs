@@ -548,7 +548,17 @@ fn start_lan_pair(tag: &str) -> (Lan, Lan, Arc<Forwarder>, Arc<Forwarder>) {
         }),
         "engines didn't meet"
     );
-    a.send(b.me(), UDP_SOCKET, CONTROL, &[0], false, true, true);
+    a.send(
+        b.me(),
+        UDP_SOCKET,
+        CONTROL,
+        &[0],
+        crate::SendOpts {
+            reliable: false,
+            allow_delayed: true,
+            auto_accept: true,
+        },
+    );
     let mut opened = false;
     assert!(
         wait_until(Duration::from_secs(10), || {

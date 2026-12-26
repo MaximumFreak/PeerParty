@@ -231,7 +231,17 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
     // Party game data, both ways (reliable and not).
     let game_sock = "party:6a1f2c3d-0000-4000-8000-000000000001";
     assert_ne!(
-        a.send(idb, game_sock, 0, b"\x01host says hi", true, true, true),
+        a.send(
+            idb,
+            game_sock,
+            0,
+            b"\x01host says hi",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Dropped
     );
     assert_eq!(
@@ -239,7 +249,17 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
         Some(&b"\x01host says hi"[..])
     );
     assert_ne!(
-        b.send(ida, game_sock, 0, b"\x01client says hi", true, true, true),
+        b.send(
+            ida,
+            game_sock,
+            0,
+            b"\x01client says hi",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Dropped
     );
     assert_eq!(
@@ -247,7 +267,17 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
         Some(&b"\x01client says hi"[..])
     );
     assert_eq!(
-        b.send(ida, game_sock, 0, b"\x00datagram", false, true, true),
+        b.send(
+            ida,
+            game_sock,
+            0,
+            b"\x00datagram",
+            peerparty_core::SendOpts {
+                reliable: false,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Sent
     );
     assert_eq!(
@@ -258,11 +288,31 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
     // Voice (PlayFab Party chat's room): not as things start, at either end.
     let voice_sock = "rtc:party:6a1f2c3d-0000-4000-8000-000000000001";
     assert_eq!(
-        a.send(idb, "rtc:early", 1, b"early", true, true, true),
+        a.send(
+            idb,
+            "rtc:early",
+            1,
+            b"early",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Dropped
     );
     a.set_public_voice(true);
-    let _ = a.send(idb, "rtc:early", 1, b"early", true, true, true);
+    let _ = a.send(
+        idb,
+        "rtc:early",
+        1,
+        b"early",
+        peerparty_core::SendOpts {
+            reliable: true,
+            allow_delayed: true,
+            auto_accept: true,
+        },
+    );
     assert_eq!(
         arrives(&lans, 1, "rtc:early", 2),
         None,
@@ -271,7 +321,17 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
     // Both turn it on.
     b.set_public_voice(true);
     assert_ne!(
-        a.send(idb, voice_sock, 1, b"audio", true, true, true),
+        a.send(
+            idb,
+            voice_sock,
+            1,
+            b"audio",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Dropped
     );
     assert_eq!(
@@ -282,7 +342,17 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
     // Voice off at B: B sends none and takes none, on open channels or new ones.
     b.set_public_voice(false);
     assert_eq!(
-        b.send(ida, voice_sock, 1, b"mine", true, true, true),
+        b.send(
+            ida,
+            voice_sock,
+            1,
+            b"mine",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Dropped
     );
     assert_eq!(
@@ -291,17 +361,39 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
             "rtc:lobby:peerparty-voice",
             1,
             b"mine",
-            true,
-            true,
-            true
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
         ),
         SendResult::Dropped
     );
     assert_eq!(
-        a.send(idb, voice_sock, 1, b"more audio", true, true, true),
+        a.send(
+            idb,
+            voice_sock,
+            1,
+            b"more audio",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Sent
     );
-    let _ = a.send(idb, "rtc:other-room", 1, b"new room", true, true, true);
+    let _ = a.send(
+        idb,
+        "rtc:other-room",
+        1,
+        b"new room",
+        peerparty_core::SendOpts {
+            reliable: true,
+            allow_delayed: true,
+            auto_accept: true,
+        },
+    );
     assert_eq!(
         arrives(&lans, 1, voice_sock, 3),
         None,
@@ -314,7 +406,17 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
     );
     // ... while game data still flows both ways.
     assert_eq!(
-        a.send(idb, game_sock, 0, b"\x01still here", true, true, true),
+        a.send(
+            idb,
+            game_sock,
+            0,
+            b"\x01still here",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Sent
     );
     assert_eq!(
@@ -322,7 +424,17 @@ fn public_players_get_party_game_data_and_voice_unless_voice_is_off() {
         Some(&b"\x01still here"[..])
     );
     assert_eq!(
-        b.send(ida, game_sock, 0, b"\x01me too", true, true, true),
+        b.send(
+            ida,
+            game_sock,
+            0,
+            b"\x01me too",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Sent
     );
     assert_eq!(
@@ -377,7 +489,17 @@ fn a_public_players_messages_stop_at_the_public_frame_size() {
     let sock = "test:big";
     let big = vec![7u8; 1 << 20];
     assert_ne!(
-        a.send(idb, sock, 0, &big, true, true, true),
+        a.send(
+            idb,
+            sock,
+            0,
+            &big,
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Dropped
     );
     assert_eq!(
@@ -385,9 +507,29 @@ fn a_public_players_messages_stop_at_the_public_frame_size() {
         Some(big.len()),
         "a 1 MiB message didn't arrive"
     );
-    let _ = a.send(idb, sock, 0, &vec![8u8; 3 << 20], true, true, true);
+    let _ = a.send(
+        idb,
+        sock,
+        0,
+        &vec![8u8; 3 << 20],
+        peerparty_core::SendOpts {
+            reliable: true,
+            allow_delayed: true,
+            auto_accept: true,
+        },
+    );
     assert_ne!(
-        a.send(idb, sock, 0, b"after", true, true, true),
+        a.send(
+            idb,
+            sock,
+            0,
+            b"after",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Dropped
     );
     let got = arrives(&lans, 1, sock, 30);

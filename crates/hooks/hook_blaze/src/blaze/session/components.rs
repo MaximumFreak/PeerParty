@@ -533,7 +533,17 @@ pub(super) fn handle_messaging(
             if let Some(lan) = crate::net::lan_if_started() {
                 for (peer, _) in lan.peers() {
                     if peer != me && blaze_id(peer) == target_uid {
-                        let _ = lan.send(peer, MSG_SOCK, 0, body.as_bytes(), true, true, true);
+                        let _ = lan.send(
+                            peer,
+                            MSG_SOCK,
+                            0,
+                            body.as_bytes(),
+                            peerparty_core::SendOpts {
+                                reliable: true,
+                                allow_delayed: true,
+                                auto_accept: true,
+                            },
+                        );
                         delivered_remote = true;
                         break;
                     }

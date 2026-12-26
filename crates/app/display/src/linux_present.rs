@@ -13,7 +13,9 @@ use crate::x11::{
     effective_overlay, lock, pane_became_live, present_mode_name, should_detach_old_ring,
 };
 use peerparty_gfx::gpu_egui::{EguiLayer, EguiTextureCache};
-use peerparty_gfx::vkblit::{BlitPane, Blitter, OverlayPixels, PRESENT_SRC, UNDEFINED};
+use peerparty_gfx::vkblit::{
+    BlitPane, BlitTarget, Blitter, OverlayBlit, OverlayPixels, PRESENT_SRC, UNDEFINED,
+};
 
 mod pacing;
 #[cfg(test)]
@@ -667,15 +669,19 @@ impl PresentLoop {
             self.toast_seen << 1
         };
         let drawn = b.record_with_egui_fmt(
-            target,
-            swap_size,
-            swap_format,
-            can_render_target,
-            target_layout,
-            PRESENT_SRC,
+            BlitTarget {
+                target,
+                size: swap_size,
+                format: swap_format,
+                can_render_target,
+                layout: target_layout,
+                final_layout: PRESENT_SRC,
+            },
             &self.panes_buf,
-            active_overlay,
-            active_overlay_rev,
+            OverlayBlit {
+                pixels: active_overlay,
+                rev: active_overlay_rev,
+            },
             active_egui,
         );
         if !b.submit(acq_sem, rendered) {

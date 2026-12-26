@@ -22,7 +22,8 @@ use egui::{Color32, ColorImage, ImageData, Pos2, Rect, TextureId, TextureOptions
 use peerparty_gfx::gpu_egui::{EguiLayer, EguiTextureCache};
 use peerparty_gfx::ring::PixelFrames;
 use peerparty_gfx::vkblit::{
-    B8G8R8A8_UNORM, BlitPane, Blitter, OverlayPixels, TRANSFER_SRC, UNDEFINED,
+    B8G8R8A8_UNORM, BlitPane, BlitTarget, Blitter, OverlayBlit, OverlayPixels, TRANSFER_SRC,
+    UNDEFINED,
 };
 use peerparty_protocol::frame_ring::{pixels_size, slot_bytes};
 use peerparty_protocol::ipc::SurfaceMsg;
@@ -375,15 +376,19 @@ fn lavapipe_cpu_fallback_blits_and_blends_overlay() {
     assert!(b.wait_slot());
     assert_eq!(
         b.record_with_overlay_fmt(
-            target,
-            (w, h),
-            B8G8R8A8_UNORM,
-            false,
-            UNDEFINED,
-            TRANSFER_SRC,
+            BlitTarget {
+                target,
+                size: (w, h),
+                format: B8G8R8A8_UNORM,
+                can_render_target: false,
+                layout: UNDEFINED,
+                final_layout: TRANSFER_SRC,
+            },
             &panes,
-            Some(&ov),
-            1,
+            OverlayBlit {
+                pixels: Some(&ov),
+                rev: 1,
+            },
         ),
         vec![0]
     );
@@ -481,15 +486,19 @@ fn lavapipe_vulkan_egui_renders_scissored_mesh_and_texture_update() {
 
     assert!(b.wait_slot());
     b.record_with_egui_fmt(
-        target,
-        (w, h),
-        B8G8R8A8_UNORM,
-        true,
-        UNDEFINED,
-        TRANSFER_SRC,
+        BlitTarget {
+            target,
+            size: (w, h),
+            format: B8G8R8A8_UNORM,
+            can_render_target: true,
+            layout: UNDEFINED,
+            final_layout: TRANSFER_SRC,
+        },
         &[],
-        None,
-        0,
+        OverlayBlit {
+            pixels: None,
+            rev: 0,
+        },
         Some((&layer, 1, &cache)),
     );
     assert!(b.submit(0, 0));
@@ -535,15 +544,19 @@ fn lavapipe_vulkan_egui_renders_scissored_mesh_and_texture_update() {
     // `read_back` submits its own command buffer, advancing the 2-slot ring back to 0.
     assert_eq!(b.frame_slot(), 0);
     b.record_with_egui_fmt(
-        target,
-        (w, h),
-        B8G8R8A8_UNORM,
-        true,
-        TRANSFER_SRC,
-        TRANSFER_SRC,
+        BlitTarget {
+            target,
+            size: (w, h),
+            format: B8G8R8A8_UNORM,
+            can_render_target: true,
+            layout: TRANSFER_SRC,
+            final_layout: TRANSFER_SRC,
+        },
         &[],
-        None,
-        0,
+        OverlayBlit {
+            pixels: None,
+            rev: 0,
+        },
         Some((&layer2, 2, &cache)),
     );
     assert!(b.submit(0, 0));

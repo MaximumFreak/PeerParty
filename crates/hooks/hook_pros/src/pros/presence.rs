@@ -470,7 +470,17 @@ fn handle_party_send_invite(body: &[u8]) -> Vec<u8> {
         && let Some(lan) = crate::net::lan()
         && let Some((id, _)) = active_lobby(lan, PARTY_NS)
     {
-        let _ = lan.send(peer, INVITE_SOCK, 0, id.as_bytes(), true, true, true);
+        let _ = lan.send(
+            peer,
+            INVITE_SOCK,
+            0,
+            id.as_bytes(),
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        );
     }
     Vec::new()
 }

@@ -168,7 +168,17 @@ fn a_public_player_cant_send_datagrams_as_another() {
     // Ben and Ann talk on a channel of the game's.
     let sock = "game:forged";
     assert_ne!(
-        b.send(ida, sock, 0, b"really Ben", true, true, true),
+        b.send(
+            ida,
+            sock,
+            0,
+            b"really Ben",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Dropped
     );
     assert_eq!(
@@ -205,7 +215,17 @@ fn a_public_player_cant_send_datagrams_as_another() {
     );
     // Ben is still heard.
     assert_ne!(
-        b.send(ida, sock, 0, b"still Ben", true, true, true),
+        b.send(
+            ida,
+            sock,
+            0,
+            b"still Ben",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Dropped
     );
     assert_eq!(

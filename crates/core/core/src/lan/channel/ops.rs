@@ -2,24 +2,34 @@
 
 use super::*;
 
+/// Delivery and channel-handshake flags for [`Lan::send`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SendOpts {
+    /// Send over the reliable ordered stream instead of unreliable datagrams.
+    pub reliable: bool,
+    /// Hold the packet in the channel's buffer until the channel opens.
+    pub allow_delayed: bool,
+    /// Automatically request/open the channel when none exists yet.
+    pub auto_accept: bool,
+}
+
 impl Lan {
     // ---- channels ----
 
-    /// Sends `data` to `peer` on `(socket, channel)`.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "public send API keeping delivery flags explicit at call sites"
-    )]
+    /// Sends `data` to `peer` on `(socket, channel)` with delivery flags in `opts`.
     pub fn send(
         &self,
         peer: PeerId,
         socket: &str,
         channel: u8,
         data: &[u8],
-        reliable: bool,
-        allow_delayed: bool,
-        auto_accept: bool,
+        opts: SendOpts,
     ) -> SendResult {
+        let SendOpts {
+            reliable,
+            allow_delayed,
+            auto_accept,
+        } = opts;
         // Pre-encode reliable channel data outside `state.lock()` in a single buffer so
         // the critical section only stamps the sequence number and enqueues a shared Arc.
         let mut pre_encoded = if reliable

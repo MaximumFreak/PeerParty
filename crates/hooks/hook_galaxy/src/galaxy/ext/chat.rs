@@ -89,7 +89,17 @@ vtable_group! {
                 (Some(lan), Some(peer)) => {
                     let mut packet = room.to_le_bytes().to_vec();
                     packet.extend_from_slice(text.as_bytes());
-                    let r = lan.send(peer, IM, 0, &packet, true, true, true);
+                    let r = lan.send(
+                        peer,
+                        IM,
+                        0,
+                        &packet,
+                        peerparty_core::SendOpts {
+                            reliable: true,
+                            allow_delayed: true,
+                            auto_accept: true,
+                        },
+                    );
                     crate::log_throttled!(4, |n| log!("galaxy chat message n={n} to {} -> {r:?}", to.unwrap_or(0)));
                     !matches!(r, peerparty_core::SendResult::Dropped | peerparty_core::SendResult::NoChannel)
                 }

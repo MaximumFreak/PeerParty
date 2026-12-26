@@ -146,9 +146,11 @@ crate::sys::ffi::ffi_fn! {
             &socket,
             channel,
             data,
-            reliable,
-            allow_delayed != 0,
-            auto_accept,
+            peerparty_core::SendOpts {
+                reliable,
+                allow_delayed: allow_delayed != 0,
+                auto_accept,
+            },
         );
         trace("EOS_P2P_SendPacket", || {
             format!("{remote} {socket}/{} {}B {r:?}", channel, data.len())
