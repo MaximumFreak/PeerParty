@@ -164,12 +164,7 @@ pub fn encode_lobby_message(fields: &[(&str, &str)]) -> String {
     out
 }
 
-/// Broadcasts a raw AccelByte Lobby text message to all connected WebSockets.
-pub fn broadcast_raw(msg: String) {
-    let txs: Vec<Sender<Out>> = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-        st.sockets.values().cloned().collect()
-    };
+fn broadcast_to_sockets(txs: &[Sender<Out>], msg: String) {
     if txs.is_empty() {
         return;
     }
@@ -177,6 +172,15 @@ pub fn broadcast_raw(msg: String) {
     for tx in txs {
         let _ = tx.send(Out::Text(Arc::clone(&msg)));
     }
+}
+
+/// Broadcasts a raw AccelByte Lobby text message to all connected WebSockets.
+pub fn broadcast_raw(msg: String) {
+    let txs: Vec<Sender<Out>> = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+        st.sockets.values().cloned().collect()
+    };
+    broadcast_to_sockets(&txs, msg);
 }
 
 /// Pushes an AccelByte `messageNotif` (used by Session v1 and Match2 v1 notifications)

@@ -62,12 +62,7 @@ pub fn format_notification(context: &str, message_full: &str) -> String {
     .to_string()
 }
 
-/// Broadcasts a Beamable notification event to all connected local WebSocket clients.
-pub fn broadcast_notification(context: &str, message_full: &str) {
-    let txs: Vec<Sender<Arc<str>>> = {
-        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
-        st.sockets.values().cloned().collect()
-    };
+fn broadcast_to_sockets(txs: &[Sender<Arc<str>>], context: &str, message_full: &str) {
     if txs.is_empty() {
         return;
     }
@@ -75,6 +70,15 @@ pub fn broadcast_notification(context: &str, message_full: &str) {
     for tx in txs {
         let _ = tx.send(Arc::clone(&text));
     }
+}
+
+/// Broadcasts a Beamable notification event to all connected local WebSocket clients.
+pub fn broadcast_notification(context: &str, message_full: &str) {
+    let txs: Vec<Sender<Arc<str>>> = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
+        st.sockets.values().cloned().collect()
+    };
+    broadcast_to_sockets(&txs, context, message_full);
 }
 
 /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
@@ -270,45 +274,26 @@ mod tests {
         assert!(resp_no_proto.ends_with("\r\n\r\n"));
     }
 
-    fn broadcast_test_lock() -> std::sync::MutexGuard<'static, ()> {
-        static TEST_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
-        TEST_LOCK
-            .get_or_init(|| std::sync::Mutex::new(()))
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
     #[test]
     fn broadcast_notification_with_no_sockets_is_a_noop() {
-        let _guard = broadcast_test_lock();
-        {
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
-            st.sockets.clear();
-        }
-        broadcast_notification("lobby.update", &"x".repeat(4096));
-        broadcast_notification("lobby.update", "");
+        broadcast_to_sockets(&[], "lobby.update", &"x".repeat(4096));
+        broadcast_to_sockets(&[], "lobby.update", "");
     }
 
     #[test]
     fn broadcast_notification_shares_arc_across_max_sockets_and_skips_dropped() {
-        let _guard = broadcast_test_lock();
-        let mut ids = Vec::with_capacity(MAX_SOCKETS);
+        let mut sockets = HashMap::with_capacity(MAX_SOCKETS);
         let mut rxs = Vec::with_capacity(MAX_SOCKETS);
-        {
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
-            st.sockets.clear();
-            for _ in 0..MAX_SOCKETS {
-                let id = next_conn_id();
-                let (tx, rx) = mpsc::channel();
-                st.sockets.insert(id, tx);
-                ids.push(id);
-                rxs.push(rx);
-            }
+        for i in 0..MAX_SOCKETS {
+            let (tx, rx) = mpsc::channel();
+            sockets.insert(i as u64, tx);
+            rxs.push(rx);
         }
+        let txs: Vec<Sender<Arc<str>>> = sockets.values().cloned().collect();
 
         let body = "a".repeat(4096);
         let expected = format_notification("lobby.update", &body);
-        broadcast_notification("lobby.update", &body);
+        broadcast_to_sockets(&txs, "lobby.update", &body);
         let mut first: Option<Arc<str>> = None;
         for rx in &rxs {
             let msg = rx.try_recv().expect("expected broadcast message");
@@ -329,7 +314,7 @@ mod tests {
             .collect();
         let body2 = "b".repeat(4096);
         let expected2 = format_notification("lobby.update", &body2);
-        broadcast_notification("lobby.update", &body2);
+        broadcast_to_sockets(&txs, "lobby.update", &body2);
         let mut delivered = Vec::with_capacity(kept.len());
         for rx in &kept {
             let msg = rx.try_recv().expect("active socket should receive msg");
@@ -339,11 +324,6 @@ mod tests {
         if let Some(f) = delivered.first() {
             assert_eq!(Arc::strong_count(f), kept.len());
             assert!(delivered.iter().all(|m| Arc::ptr_eq(f, m)));
-        }
-
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
-        for id in ids {
-            st.sockets.remove(&id);
         }
     }
 }
