@@ -31,8 +31,9 @@ from workspace_graph.cli import fetch_pr_files, write_github_outputs  # noqa: E4
 
 _CRATE_REF_RE = re.compile(r"\b(peerparty_[a-z0-9_]+)\b")
 _FULL_TRIGGER_RE = re.compile(
-    r"^(?:Cargo\.(?:toml|lock)|\.cargo/config\.toml|rust-toolchain\.toml|"
-    r"vendor/|fuzz/Cargo\.(?:toml|lock)|\.github/workflows/fuzz\.yml|"
+    r"^(?:Cargo\.(?:toml|lock)|\.cargo/|rust-toolchain\.toml|"
+    r"vendor/|fuzz/Cargo\.(?:toml|lock)|\.github/actions/install-rustup-nightly/|"
+    r"\.github/workflows/fuzz\.yml|"
     r"tools/fuzz_plan\.py|tools/workspace_graph/)"
 )
 

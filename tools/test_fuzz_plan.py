@@ -87,6 +87,8 @@ class FuzzPlanTests(unittest.TestCase):
             ("push", None),
             ("schedule", None),
             ("pull_request", ["Cargo.lock"]),
+            ("pull_request", [".cargo/other.toml"]),
+            ("pull_request", [".github/actions/install-rustup-nightly/action.yml"]),
             ("pull_request", [".github/workflows/fuzz.yml"]),
             ("pull_request", ["fuzz/Cargo.toml"]),
         ]:

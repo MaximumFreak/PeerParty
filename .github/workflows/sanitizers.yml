@@ -6,7 +6,7 @@ on:
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
-      - ".cargo/config.toml"
+      - ".cargo/**"
       - "rust-toolchain.toml"
       - "vendor/**"
       - "crates/core/base/**"
@@ -28,13 +28,14 @@ on:
       - "crates/app/ui_kit/**"
       - "crates/hooks/**"
       - "tools/workspace_graph/**"
+      - ".github/actions/install-rustup-nightly/**"
       - ".github/workflows/sanitizers.yml"
   push:
     branches: [main]
     paths:
       - "Cargo.toml"
       - "Cargo.lock"
-      - ".cargo/config.toml"
+      - ".cargo/**"
       - "rust-toolchain.toml"
       - "vendor/**"
       - "crates/core/base/**"
@@ -56,6 +57,7 @@ on:
       - "crates/app/ui_kit/**"
       - "crates/hooks/**"
       - "tools/workspace_graph/**"
+      - ".github/actions/install-rustup-nightly/**"
       - ".github/workflows/sanitizers.yml"
   schedule:
     - cron: "0 5 * * *"

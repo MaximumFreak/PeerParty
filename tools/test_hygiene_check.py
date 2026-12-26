@@ -1846,6 +1846,76 @@ class HygieneCheckTests(unittest.TestCase):
                 1,
             )
 
+    def test_check_ip_redaction_structured_tracing_and_print_eprint_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "core" / "src"
+            src.mkdir(parents=True)
+            (src / "tracing_cases.rs").write_text(
+                "fn f(peer_addr: SocketAddr, remote_addr: SocketAddr, buf: &mut String) {\n"
+                '    info!(peer_addr = %peer_addr, "connected");\n'
+                '    tracing::warn!(remote_addr = ?remote_addr, "drop");\n'
+                "    tracing::info!(?peer_addr);\n"
+                '    print!("a {peer_addr}");\n'
+                '    eprint!("b {remote_addr}");\n'
+                '    write!(buf, "c {peer_addr}");\n'
+                '    info!(peer_addr = %redact::addr(peer_addr), "ok");\n'
+                '    tracing::info!(port = peer_addr.port(), "ok");\n'
+                '    write!(buf, "ok {}", redact::addr(peer_addr));\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ip_redaction(root, ["core/src"], allowlist=frozenset())
+            for ln in range(2, 8):
+                self.assertTrue(
+                    any(f"tracing_cases.rs:{ln}" in e for e in errs),
+                    (ln, errs),
+                )
+            for ln in range(8, 11):
+                self.assertFalse(
+                    any(f"tracing_cases.rs:{ln}" in e for e in errs),
+                    (ln, errs),
+                )
+
+    def test_check_doc_links_valid_missing_anchor_and_fences(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs" / "sub").mkdir(parents=True)
+            (root / "docs" / "guide.md").write_text(
+                "# Title\n\n"
+                "## Repeated\n\n"
+                "## Repeated\n\n"
+                "## Code `fn` & Stuff!\n\n"
+                "```\n"
+                "## Not A Heading\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(
+                "Valid [guide](docs/guide.md#repeated-1).\n"
+                "Valid [code](docs/guide.md#code-fn--stuff).\n"
+                "Valid [ext](https://example.com/nope#bad).\n"
+                "Valid [same](#local-section).\n"
+                "Inline `[ignored](docs/missing.md)`.\n"
+                "Missing [file](docs/missing.md).\n"
+                "Broken [anchor](docs/guide.md#not-a-heading).\n"
+                "Broken [same](#does-not-exist).\n"
+                "```\n"
+                "[fenced](docs/missing.md#bad)\n"
+                "```\n\n"
+                "## Local Section\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_links(root)
+            self.assertEqual(
+                errs,
+                [
+                    "README.md:6: broken link `docs/missing.md`",
+                    "README.md:7: broken anchor `docs/guide.md#not-a-heading`",
+                    "README.md:8: broken anchor `#does-not-exist`",
+                ],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
