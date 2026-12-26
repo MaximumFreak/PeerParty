@@ -45,6 +45,22 @@ pub enum PatternParseError {
     TooFewFixedBytes(usize),
 }
 
+/// Finds the first occurrence of `needle` in `haystack` using a safe `u64` SWAR zero-byte scan.
+fn find_byte_swar(haystack: &[u8], needle: u8) -> Option<usize> {
+    let mask = u64::from_le_bytes([needle; 8]);
+    let (chunks, rem) = haystack.as_chunks::<8>();
+    for (ci, chunk) in chunks.iter().enumerate() {
+        let x = u64::from_le_bytes(*chunk) ^ mask;
+        let has_zero = x.wrapping_sub(0x0101_0101_0101_0101) & !x & 0x8080_8080_8080_8080;
+        if has_zero != 0 {
+            return Some(ci * 8 + (has_zero.trailing_zeros() / 8) as usize);
+        }
+    }
+    rem.iter()
+        .position(|&b| b == needle)
+        .map(|i| chunks.len() * 8 + i)
+}
+
 impl Pattern {
     /// Parses a whitespace-separated hex pattern with `?` / `??` wildcards.
     pub fn parse(text: &str) -> Result<Pattern, PatternParseError> {
@@ -84,7 +100,7 @@ impl Pattern {
         while from <= last_start && out.len() < max {
             // The anchor byte's next place, then the whole pattern there.
             let window = &hay[from + self.anchor..=last_start + self.anchor];
-            let Some(i) = window.iter().position(|&b| b == first) else {
+            let Some(i) = find_byte_swar(window, first) else {
                 break;
             };
             let start = from + i;
@@ -265,5 +281,97 @@ mod tests {
         assert_eq!(find(0, &p), Found::Nowhere);
         assert_eq!(find(0x1_0000, &p), Found::Nowhere, "unmapped address");
         assert_eq!(find(base + 0x1000, &p), Found::Nowhere, "not a module base");
+    }
+
+    #[test]
+    fn find_byte_swar_edges_and_offsets() {
+        assert_eq!(find_byte_swar(&[], 0x00), None);
+        assert_eq!(find_byte_swar(&[], 0xFF), None);
+
+        for len in 1..8 {
+            let mut buf = vec![0xAA; len];
+            assert_eq!(find_byte_swar(&buf, 0x55), None);
+            for pos in 0..len {
+                buf[pos] = 0x55;
+                assert_eq!(find_byte_swar(&buf, 0x55), Some(pos));
+                buf[pos] = 0xAA;
+            }
+        }
+
+        let needles = [0x00u8, 0x01, 0x7F, 0x80, 0xFF];
+        for &needle in &needles {
+            let filler = needle.wrapping_add(1);
+            let mut buf = vec![filler; 24];
+            assert_eq!(find_byte_swar(&buf, needle), None);
+
+            // Verify adjacent and high-bit-flipped bytes produce no SWAR false positives.
+            let near = [
+                needle.wrapping_add(1),
+                needle.wrapping_sub(1),
+                needle ^ 0x80,
+                needle.wrapping_add(1),
+                needle.wrapping_sub(1),
+                needle ^ 0x80,
+                needle.wrapping_add(1),
+                needle.wrapping_sub(1),
+            ];
+            let mut near_buf = Vec::with_capacity(24);
+            for _ in 0..3 {
+                near_buf.extend_from_slice(&near);
+            }
+            assert_eq!(find_byte_swar(&near_buf, needle), None);
+
+            for pos in 0..24 {
+                buf[pos] = needle;
+                assert_eq!(find_byte_swar(&buf, needle), Some(pos));
+                buf[pos] = filler;
+            }
+        }
+
+        // Multiple matches in the same 8-byte word return the earliest offset.
+        let multi = [0x11, 0x22, 0x33, 0x55, 0x44, 0x55, 0x66, 0x55];
+        assert_eq!(find_byte_swar(&multi, 0x55), Some(3));
+    }
+
+    #[test]
+    fn pattern_matches_repeated_false_anchors_and_parity() {
+        let Ok(p) = Pattern::parse("?? 48 83 EC 20 8B ?? D9") else {
+            panic!("valid pattern failed to parse");
+        };
+        let mut hay = vec![0x48u8; 257];
+        // Non-overlapping 8-byte placements spanning mod-8 boundaries (0, 7, 0, 1, 6, 7, 0, 1).
+        let expected = [0usize, 15, 24, 33, 46, 63, 128, 249];
+        for &off in &expected {
+            hay[off..off + 8].copy_from_slice(&[0x90, 0x48, 0x83, 0xEC, 0x20, 0x8B, 0x00, 0xD9]);
+        }
+
+        let got = p.matches(&hay, expected.len() + 1);
+        assert_eq!(got, expected);
+        assert_eq!(p.matches(&hay, 3), &expected[..3]);
+        assert_eq!(p.matches(&hay, 0), Vec::<usize>::new());
+
+        // Verify exact parity with a naive byte-by-byte anchor scan.
+        let Some(first) = p.bytes[p.anchor] else {
+            panic!("pattern missing anchor byte");
+        };
+        let mut naive = Vec::new();
+        let last_start = hay.len() - p.bytes.len();
+        let mut from = 0;
+        while from <= last_start {
+            let window = &hay[from + p.anchor..=last_start + p.anchor];
+            let Some(i) = window.iter().position(|&b| b == first) else {
+                break;
+            };
+            let start = from + i;
+            if p.bytes
+                .iter()
+                .zip(&hay[start..])
+                .all(|(pat, h)| pat.is_none_or(|b| b == *h))
+            {
+                naive.push(start);
+            }
+            from = start + 1;
+        }
+        assert_eq!(got, naive);
     }
 }
