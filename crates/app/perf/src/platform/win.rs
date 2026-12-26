@@ -41,12 +41,8 @@ pub(crate) fn query_copy_stats(
     proc_threads: &mut HashMap<u32, u32>,
     _proc_groups: &HashMap<u32, (u64, u32, u32, Vec<u32>)>,
 ) -> (Option<u64>, u32, u32, Option<f32>, Option<u32>) {
-    let (cpu, ram, st_t) = crate::win::query_process_cpu_ram_threads(stat_pid);
-    let thr = if st_t > 0 {
-        st_t
-    } else {
-        proc_threads.remove(&stat_pid).unwrap_or(0)
-    };
+    let (cpu, ram) = crate::win::query_process_cpu_ram(stat_pid);
+    let thr = proc_threads.remove(&stat_pid).unwrap_or(0);
     (
         Some(cpu),
         ram,

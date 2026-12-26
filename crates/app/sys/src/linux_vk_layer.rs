@@ -385,14 +385,14 @@ fn is_obs_glcapture_preload_token(token: &str) -> bool {
     file_name.starts_with("libobs_glcapture") && file_name.contains(".so")
 }
 
-/// Removes MangoHud preload libraries (`libMangoHud*.so*`) from an `LD_PRELOAD`
-/// value, splitting on `:` and ASCII whitespace as `ld.so` does and preserving
-/// all other entries in order. Returns `None` if no entries remain.
-pub fn strip_mangohud_ld_preload(existing: Option<&str>) -> Option<String> {
+fn strip_ld_preload_matching(
+    existing: Option<&str>,
+    should_strip: impl Fn(&str) -> bool,
+) -> Option<String> {
     let prev = existing?;
     let kept: Vec<&str> = prev
         .split(|c: char| c == ':' || c.is_ascii_whitespace())
-        .filter(|entry| !entry.is_empty() && !is_mangohud_preload_token(entry))
+        .filter(|entry| !entry.is_empty() && !should_strip(entry))
         .collect();
     if kept.is_empty() {
         None
@@ -401,20 +401,18 @@ pub fn strip_mangohud_ld_preload(existing: Option<&str>) -> Option<String> {
     }
 }
 
+/// Removes MangoHud preload libraries (`libMangoHud*.so*`) from an `LD_PRELOAD`
+/// value, splitting on `:` and ASCII whitespace as `ld.so` does and preserving
+/// all other entries in order. Returns `None` if no entries remain.
+pub fn strip_mangohud_ld_preload(existing: Option<&str>) -> Option<String> {
+    strip_ld_preload_matching(existing, is_mangohud_preload_token)
+}
+
 /// Removes `obs-vkcapture` OpenGL preload libraries (`libobs_glcapture*.so*`) from an
 /// `LD_PRELOAD` value, splitting on `:` and ASCII whitespace as `ld.so` does and
 /// preserving all other entries in order. Returns `None` if no entries remain.
 pub fn strip_obs_glcapture_ld_preload(existing: Option<&str>) -> Option<String> {
-    let prev = existing?;
-    let kept: Vec<&str> = prev
-        .split(|c: char| c == ':' || c.is_ascii_whitespace())
-        .filter(|entry| !entry.is_empty() && !is_obs_glcapture_preload_token(entry))
-        .collect();
-    if kept.is_empty() {
-        None
-    } else {
-        Some(kept.join(":"))
-    }
+    strip_ld_preload_matching(existing, is_obs_glcapture_preload_token)
 }
 
 /// Returns `true` when an `LD_PRELOAD` value contains GameMode's auto-preload library

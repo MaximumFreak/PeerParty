@@ -182,17 +182,6 @@ impl SavePlayerInfo {
     }
 }
 
-/// Aggregated save inspection result for a game.
-#[derive(Clone, Debug)]
-pub struct GameSavesData {
-    /// Canonical game identifier.
-    pub id: String,
-    /// Identity path used for save scoping.
-    pub identity: PathBuf,
-    /// Per-player save summaries.
-    pub players: Vec<SavePlayerInfo>,
-}
-
 /// Errors produced by save management operations.
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum SaveOpError {

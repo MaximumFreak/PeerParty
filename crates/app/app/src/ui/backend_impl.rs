@@ -16,16 +16,9 @@ use peerparty_shell_ui::backend::{
 };
 use peerparty_sys::diagnostics::RunDiagnosis;
 
+#[derive(Default)]
 pub struct AppBackendImpl {
     last_release: Mutex<Option<crate::update::Release>>,
-}
-
-impl Default for AppBackendImpl {
-    fn default() -> Self {
-        Self {
-            last_release: Mutex::new(None),
-        }
-    }
 }
 
 pub(crate) fn backend() -> Arc<dyn AppBackend> {

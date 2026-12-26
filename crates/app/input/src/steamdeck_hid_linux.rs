@@ -109,10 +109,6 @@ const HIDIOCSFEATURE_65: libc::c_ulong =
     (3 << 30) | (65 << 16) | ((b'H' as libc::c_ulong) << 8) | 0x06;
 const POLL_MS: libc::c_int = 120;
 
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    peerparty_base::hash::fnv1a64(bytes)
-}
-
 static PROBE_LOGGED: AtomicBool = AtomicBool::new(false);
 
 fn log_probe_once(msg: &str) {
@@ -334,7 +330,7 @@ pub(crate) fn scan(list: &Arc<Mutex<Vec<Hid>>>, threads: &Arc<Threads>) {
     let state = Arc::new(Mutex::new(State::default()));
     let alive = Arc::new(AtomicBool::new(true));
     let blender = Arc::new(Mutex::new(DeckInputBlender::default()));
-    let inst_key = fnv1a64(hid_path.as_bytes());
+    let inst_key = peerparty_base::hash::fnv1a64(hid_path.as_bytes());
     {
         let mut bridge = DECK_BRIDGE.lock();
         *bridge = Some(DeckBridge {

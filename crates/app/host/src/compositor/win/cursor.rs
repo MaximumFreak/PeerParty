@@ -9,9 +9,9 @@ use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use super::state::{
-    CONFINED_POINTER, FORCE_HIDE_POINTER, HIDE_POINTER, HostWindow, IDLE_HIDE_MS, LAST_MOUSE_MS,
-    POINTER_CHANGED, PointerChange, STILL_MOVES, WindowData, client_size, in_dpi_of, input_queue,
-    mono_ms, pointer_over_focused, set_pointer_change,
+    CONFINED_POINTER, HIDE_POINTER, HostWindow, IDLE_HIDE_MS, LAST_MOUSE_MS, POINTER_CHANGED,
+    PointerChange, STILL_MOVES, WindowData, client_size, in_dpi_of, input_queue, mono_ms,
+    pointer_over_focused, set_pointer_change,
 };
 use crate::compositor::HIDDEN;
 
@@ -361,7 +361,6 @@ pub(super) fn reset_session_pointer_statics_with(
 ) {
     HIDE_POINTER.store(false, Ordering::Relaxed);
     CONFINED_POINTER.store(false, Ordering::Relaxed);
-    FORCE_HIDE_POINTER.store(false, Ordering::Relaxed);
     let borrowed = has_borrowed_window();
     if let Some(old) = take_game_cursor(0, 0, None) {
         if borrowed {
@@ -559,7 +558,6 @@ impl HostWindow {
         CONFINED_POINTER.store(i.is_some(), Ordering::Relaxed);
 
         let force_hide = overlay_owns || game_hide;
-        FORCE_HIDE_POINTER.store(force_hide, Ordering::Relaxed);
         let d = self.data();
         let prev_overlay = d.overlay_owns_pointer.swap(overlay_owns, Ordering::Relaxed);
         d.lifecycle.transition(

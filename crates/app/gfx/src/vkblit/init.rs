@@ -6,6 +6,31 @@ use super::dmabuf_import::*;
 use super::ffi::*;
 use crate::vkfn;
 
+type QueueFamiliesFn = unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
+
+fn enumerate_physical_devices(vk: &Vk, instance: usize) -> Option<(Vec<usize>, QueueFamiliesFn)> {
+    type Enumerate = unsafe extern "system" fn(usize, *mut u32, *mut usize) -> i32;
+    let enumerate = vkfn!(
+        vk.instance_fn(instance, c"vkEnumeratePhysicalDevices"),
+        Enumerate
+    )?;
+    let families = vkfn!(
+        vk.instance_fn(instance, c"vkGetPhysicalDeviceQueueFamilyProperties"),
+        QueueFamiliesFn
+    )?;
+    let mut n = 0u32;
+    // SAFETY: `instance` is valid and a null output buffer queries the physical device count.
+    unsafe { enumerate(instance, &mut n, std::ptr::null_mut()) };
+    if n == 0 {
+        return None;
+    }
+    let mut physs = vec![0usize; n as usize];
+    // SAFETY: `physs` has length `n` matching the queried physical device count.
+    unsafe { enumerate(instance, &mut n, physs.as_mut_ptr()) };
+    physs.truncate(n as usize);
+    Some((physs, families))
+}
+
 #[cfg(unix)]
 pub(super) struct ProbedDmabufExts {
     pub(super) ext_flags: DmabufExt,
@@ -145,26 +170,8 @@ pub fn probe_host_dmabuf_caps() -> Option<peerparty_vk_proto::dmabuf::DmabufHost
         destroy: destroy_instance,
     };
 
-    type Enumerate = unsafe extern "system" fn(usize, *mut u32, *mut usize) -> i32;
-    type Families = unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
-    let enumerate = vkfn!(
-        vk.instance_fn(instance, c"vkEnumeratePhysicalDevices"),
-        Enumerate
-    )?;
-    let families = vkfn!(
-        vk.instance_fn(instance, c"vkGetPhysicalDeviceQueueFamilyProperties"),
-        Families
-    )?;
-    let mut n = 0u32;
-    // SAFETY: `instance` is valid and a null output buffer queries the physical device count.
-    unsafe { enumerate(instance, &mut n, std::ptr::null_mut()) };
-    if n == 0 {
-        return None;
-    }
-    let mut physs = vec![0usize; n as usize];
-    // SAFETY: `physs` has length `n` matching the queried physical device count.
-    unsafe { enumerate(instance, &mut n, physs.as_mut_ptr()) };
-    let phys = physs.iter().take(n as usize).copied().find(|&p| {
+    let (physs, families) = enumerate_physical_devices(&vk, instance)?;
+    let phys = physs.into_iter().find(|&p| {
         let mut fc = 0u32;
         // SAFETY: `p` is a valid physical device and a null output buffer queries the queue family count.
         unsafe { families(p, &mut fc, std::ptr::null_mut()) };
@@ -202,23 +209,8 @@ impl Blitter {
         surface: u64,
         can_present: &impl Fn(&Vk, usize, usize, u32, u64) -> bool,
     ) -> Option<(usize, u32)> {
-        type Enumerate = unsafe extern "system" fn(usize, *mut u32, *mut usize) -> i32;
-        type Families = unsafe extern "system" fn(usize, *mut u32, *mut [u32; 6]);
-        let enumerate = vkfn!(
-            vk.instance_fn(instance, c"vkEnumeratePhysicalDevices"),
-            Enumerate
-        )?;
-        let families = vkfn!(
-            vk.instance_fn(instance, c"vkGetPhysicalDeviceQueueFamilyProperties"),
-            Families
-        )?;
-        let mut n = 0u32;
-        // SAFETY: `instance` is valid and a null output buffer queries the physical device count.
-        unsafe { enumerate(instance, &mut n, std::ptr::null_mut()) };
-        let mut physs = vec![0usize; n as usize];
-        // SAFETY: `physs` has length `n` matching the queried physical device count.
-        unsafe { enumerate(instance, &mut n, physs.as_mut_ptr()) };
-        physs.iter().take(n as usize).find_map(|&p| {
+        let (physs, families) = enumerate_physical_devices(vk, instance)?;
+        physs.into_iter().find_map(|p| {
             let mut fc = 0u32;
             // SAFETY: `p` is a valid physical device and a null output buffer queries the queue family count.
             unsafe { families(p, &mut fc, std::ptr::null_mut()) };
@@ -263,7 +255,7 @@ impl Blitter {
         };
         #[cfg(not(unix))]
         let exts = base_exts;
-        let di = DeviceInfo {
+        let make_device_info = |exts: &[*const c_char]| DeviceInfo {
             s_type: 3,
             next: 0,
             flags: 0,
@@ -275,6 +267,7 @@ impl Blitter {
             exts: exts.as_ptr(),
             features: 0,
         };
+        let di = make_device_info(&exts);
         type CreateDevice =
             unsafe extern "system" fn(usize, *const DeviceInfo, usize, *mut usize) -> i32;
         let create_device = vkfn!(vk.instance_fn(instance, c"vkCreateDevice"), CreateDevice)?;
@@ -286,18 +279,7 @@ impl Blitter {
                 exts = base_exts;
                 dmabuf_ext = DmabufExt::default();
                 want_ext_sem_fd = false;
-                let di_base = DeviceInfo {
-                    s_type: 3,
-                    next: 0,
-                    flags: 0,
-                    queue_count: 1,
-                    queues: &qi,
-                    layer_count: 0,
-                    layers: 0,
-                    ext_count: exts.len() as u32,
-                    exts: exts.as_ptr(),
-                    features: 0,
-                };
+                let di_base = make_device_info(&exts);
                 // SAFETY: `phys` is valid and `di_base` / `qi` / `exts` remain valid for this retry.
                 if unsafe { create_device(phys, &di_base, 0, &mut dev) } != 0 || dev == 0 {
                     return None;

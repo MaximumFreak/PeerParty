@@ -4,9 +4,11 @@ use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use peerparty_base::hash::fnv1a64;
+
 use super::super::{
     ABS_HAT0X, ABS_HAT0Y, ABS_RX, ABS_RY, ABS_RZ, ABS_X, ABS_Y, ABS_Z, AbsRange, BTN_SOUTH,
-    EVENT_SIZE, EvdevReadStep, Event, Ranges, Translate, classify_evdev_read, events, fnv1a64,
+    EVENT_SIZE, EvdevReadStep, Event, Ranges, Translate, classify_evdev_read, events,
     publish_state, uses_xbox_labels,
 };
 #[cfg(target_os = "linux")]

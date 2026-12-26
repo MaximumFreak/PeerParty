@@ -69,11 +69,11 @@ pub fn query_system_ram_mib() -> (u32, u32) {
     (total.saturating_sub(avail), total)
 }
 
-pub fn query_process_cpu_ram_threads(pid: u32) -> (u64, u32, u32) {
+pub fn query_process_cpu_ram(pid: u32) -> (u64, u32) {
     // SAFETY: `OpenProcess` takes plain integer flags and returns NULL on failure.
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {
-        return (0, 0, 0);
+        return (0, 0);
     }
     // SAFETY: `FILETIME` is a plain pair of `u32` integers for which zero is valid.
     let mut create: FILETIME = unsafe { std::mem::zeroed() };
@@ -121,7 +121,7 @@ pub fn query_process_cpu_ram_threads(pid: u32) -> (u64, u32, u32) {
     }
     // SAFETY: `h` is a valid owned handle returned by `OpenProcess` above.
     unsafe { CloseHandle(h) };
-    (cpu, ram_mib, 0)
+    (cpu, ram_mib)
 }
 
 pub fn query_thread_counts() -> HashMap<u32, u32> {

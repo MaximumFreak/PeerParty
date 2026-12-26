@@ -39,11 +39,6 @@ pub fn reset_close_asked() {
     CLOSE_ASKED.store(false, Ordering::Release);
 }
 
-/// Checks whether a close-session request is pending without clearing it.
-pub fn is_close_asked() -> bool {
-    CLOSE_ASKED.load(Ordering::Acquire)
-}
-
 /// Marks whether `SessionHost` is running inside the unified GPU shell process.
 pub fn set_unified_shell_mode(on: bool) {
     UNIFIED_SHELL_MODE.store(on, Ordering::Release);

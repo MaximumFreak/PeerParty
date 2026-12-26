@@ -72,7 +72,7 @@ fn first_run_viewport_starts_maximized_and_preserves_saved_place() {
 
 #[test]
 fn handheld_zoom_and_steam_osk_rules() {
-    assert_eq!(handheld_zoom_for(false, 1920.0, None), 1.0);
+    assert_eq!(couch_target_ppp(false, 1920.0, 1080.0, None), 1.0);
     assert_eq!(couch_target_ppp(true, 1280.0, 800.0, None), 1.0);
     assert_eq!(couch_target_ppp(true, 1280.0, 720.0, None), 1.0);
     assert_eq!(couch_target_ppp(true, 1920.0, 1080.0, None), 1.2);

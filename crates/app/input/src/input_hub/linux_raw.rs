@@ -22,11 +22,6 @@ pub(crate) const REL_Y: u16 = 0x01;
 pub(crate) const REL_WHEEL: u16 = 0x08;
 pub(crate) const REL_WHEEL_HI_RES: u16 = 0x0B;
 
-/// Stable 64-bit FNV-1a hash matching `backend::linux::pads::list_kbm_devices()`.
-fn fnv1a64(bytes: &[u8]) -> u64 {
-    peerparty_base::hash::fnv1a64(bytes)
-}
-
 /// Returns true for Steam Input's virtual `uinput` Desktop-Config keyboard/mouse
 /// (`BUS_VIRTUAL = 0x06`) and the Steam Deck's built-in lizard-mode HID keyboard/mouse
 /// (`28de:1205` / `28de:11ff`). Filtering these out prevents Steam Desktop Config
@@ -59,7 +54,7 @@ pub(crate) fn kbm_device_keys(
     is_kb: bool,
     is_mouse: bool,
 ) -> (Option<u64>, Option<u64>) {
-    let key = fnv1a64(seed.as_bytes()).max(1);
+    let key = peerparty_base::hash::fnv1a64(seed.as_bytes()).max(1);
     let kb = is_kb.then_some(key);
     let ms = is_mouse.then(|| {
         if is_kb {
