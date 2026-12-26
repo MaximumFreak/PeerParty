@@ -107,7 +107,7 @@ RAW_BIND_RE = re.compile(r"\b(TcpListener|UdpSocket)::bind\s*\(")
 OWN_REG_TCP_RE = re.compile(r"\bown::tcp\s*\(")
 OWN_REG_UDP_RE = re.compile(r"\bown::udp\s*\(")
 LOG_OR_NOTE_RE = re.compile(
-    r"(?:\b(?:log|eprintln)!\s*[\(\[\{]|\btracing::[A-Za-z_][A-Za-z0-9_]*!\s*[\(\[\{]|\bnote\s*\()"
+    r"(?:\b(?:log|println|eprintln|writeln|dbg|info|warn|error|debug|trace)!\s*[\(\[\{]|\btracing::[A-Za-z_][A-Za-z0-9_]*!\s*[\(\[\{]|\bnote\s*\()"
 )
 SENSITIVE_ADDR_VAR_NAMES = (
     r"(?:peer_addr|remote_addr|src_addr|dst_addr|from_addr|client_addr|socket_addr|"

@@ -35,7 +35,7 @@ where clicking a player tile moves them to the next monitor, and a primary monit
 from a prompt:
 
 ```
-peerparty --split-screen [--instances 1..16] [--layout L] [--monitor N] [--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|display|1/2|1/3|15..240] [--render-scale auto|33..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--audio-per-display] [--audio-outputs AUTO|SINK,...] [--companion] [--names A,B,...] <game.exe> [args...]
+peerparty --split-screen [--instances 1..16] [--layout L] [--monitor N] [--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|display|1/2|half|1/3|third|15..240] [--render-scale auto|33..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--audio-per-display] [--audio-outputs AUTO|SINK,...] [--companion] [--names A,B,...] <game.exe> [args...]
 ```
 
 - `--instances N`: how many copies (1–16, default 2).

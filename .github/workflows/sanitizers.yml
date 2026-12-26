@@ -134,6 +134,7 @@ jobs:
           key: rustup-sanitizers-${{ runner.os }}-nightly-2026-12-01-rust-src
 
       - name: Install pinned nightly toolchain with rust-src
+        if: steps.toolchain_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-rustup-nightly
         with:
           toolchain: nightly-2026-12-01
@@ -195,6 +196,7 @@ jobs:
           key: rustup-sanitizers-${{ runner.os }}-nightly-2026-12-01-rust-src
 
       - name: Install pinned nightly toolchain with rust-src
+        if: steps.toolchain_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-rustup-nightly
         with:
           toolchain: nightly-2026-12-01
@@ -252,6 +254,7 @@ jobs:
           key: rustup-cov-${{ runner.os }}-nightly-2026-12-01
 
       - name: Install pinned nightly toolchain with llvm-tools
+        if: steps.cov_toolchain_cache.outputs.cache-hit != 'true'
         uses: ./.github/actions/install-rustup-nightly
         with:
           toolchain: nightly-2026-12-01
@@ -277,13 +280,13 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /usr/local/cargo/bin/cargo-llvm-cov
-          key: tool-cargo-llvm-cov-v1-${{ runner.os }}-${{ runner.arch }}
+          key: tool-cargo-llvm-cov-0.9.4-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install cargo-llvm-cov
         if: steps.llvm_cov_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          tool: cargo-llvm-cov
+          tool: cargo-llvm-cov@0.9.4
 
       - name: Save cargo-llvm-cov
         if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.llvm_cov_cache.outputs.cache-hit != 'true'
@@ -291,7 +294,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /usr/local/cargo/bin/cargo-llvm-cov
-          key: tool-cargo-llvm-cov-v1-${{ runner.os }}-${{ runner.arch }}
+          key: tool-cargo-llvm-cov-0.9.4-${{ runner.os }}-${{ runner.arch }}
 
       - name: Run cargo-llvm-cov summary and LCOV report
         shell: bash

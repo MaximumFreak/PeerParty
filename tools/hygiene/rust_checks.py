@@ -36,6 +36,7 @@ from .common import (  # noqa: E402
     _iter_prod_lines_with_delims,
     _mask_rust_literals,
     _scan_rust_line,
+    _skip_rust_literal,
     is_test_file,
     iter_prod_lines,
     read_cached_lines,
@@ -391,8 +392,50 @@ def tighten_file_size_baseline(
     )
 
 
+def _has_safety_comment(lines: list[str], line_no: int) -> bool:
+    """Return True if a Rust comment in the 4 preceding lines or `line_no` contains `SAFETY:`."""
+    lo = max(0, line_no - 5)
+    hi = min(len(lines), line_no)
+    block_depth = 0
+    for idx in range(lo, hi):
+        line = lines[idx]
+        i = 0
+        n = len(line)
+        while i < n:
+            if block_depth > 0:
+                start = i
+                while i < n and block_depth > 0:
+                    c = line[i]
+                    if c == "/" and i + 1 < n and line[i + 1] == "*":
+                        block_depth += 1
+                        i += 2
+                    elif c == "*" and i + 1 < n and line[i + 1] == "/":
+                        block_depth -= 1
+                        i += 2
+                    else:
+                        i += 1
+                if "SAFETY:" in line[start:i]:
+                    return True
+                continue
+            ch = line[i]
+            if ch == "/" and i + 1 < n and line[i + 1] == "/":
+                if "SAFETY:" in line[i + 2:]:
+                    return True
+                break
+            if ch == "/" and i + 1 < n and line[i + 1] == "*":
+                block_depth = 1
+                i += 2
+                continue
+            lit_end = _skip_rust_literal(line, i)
+            if lit_end is not None:
+                i = lit_end
+                continue
+            i += 1
+    return False
+
+
 def count_undocumented_unsafe(path: pathlib.Path, *, rel: str | None = None) -> int:
-    """Count production `unsafe {` blocks lacking a nearby `SAFETY:` comment."""
+    """Count production `unsafe {` blocks lacking a preceding `SAFETY:` comment."""
     rel_posix = rel if rel is not None else path.as_posix()
     if is_test_file(path, rel_posix):
         return 0
@@ -402,9 +445,7 @@ def count_undocumented_unsafe(path: pathlib.Path, *, rel: str | None = None) -> 
     count = 0
     for line_no, _raw, code in iter_prod_lines(path):
         if UNSAFE_BLOCK_RE.search(code):
-            lo = max(0, line_no - 5)
-            hi = min(len(lines), line_no + 1)
-            if not any("SAFETY:" in lines[idx] for idx in range(lo, hi)):
+            if not _has_safety_comment(lines, line_no):
                 count += 1
     return count
 

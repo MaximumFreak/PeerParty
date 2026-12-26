@@ -379,6 +379,62 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertEqual(hc.count_undocumented_unsafe(f, rel="base/src/mem.rs"), 1)
             self.assertEqual(hc.count_undocumented_unsafe(f, rel="base/src/tests/mem.rs"), 0)
 
+    def test_count_undocumented_unsafe_rejects_trailing_and_string_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "base" / "src"
+            src.mkdir(parents=True)
+            f = src / "strict.rs"
+            f.write_text(
+                "fn after_line() {\n"
+                "    unsafe {}\n"
+                "    // SAFETY: on the line after unsafe must not count\n"
+                "}\n"
+                "\n"
+                "\n"
+                "\n"
+                "\n"
+                "fn string_literal() {\n"
+                '    let _ = "SAFETY: not a comment";\n'
+                "    unsafe {}\n"
+                "}\n"
+                "fn block_comment_ok() {\n"
+                "    /*\n"
+                "     * SAFETY: multiline block comment\n"
+                "     */\n"
+                "    unsafe {}\n"
+                "}\n"
+                "fn same_line_comment_before_unsafe() {\n"
+                "    /* SAFETY: before */ unsafe {}\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.count_undocumented_unsafe(f, rel="base/src/strict.rs"), 2)
+
+    def test_check_ip_redaction_covers_println_writeln_dbg_and_unqualified_log_macros(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "core" / "src"
+            src.mkdir(parents=True)
+            (src / "macros.rs").write_text(
+                "fn f(peer_addr: SocketAddr, remote_ip: IpAddr, dst: &mut String) {\n"
+                '    println!("a {peer_addr}");\n'
+                '    writeln!(dst, "b {remote_ip}");\n'
+                "    dbg!(peer_addr);\n"
+                '    info!("c {peer_addr}");\n'
+                '    warn!("d {remote_ip}");\n'
+                '    error!("e {peer_addr}");\n'
+                '    debug!("f {remote_ip}");\n'
+                '    trace!("g {peer_addr}");\n'
+                '    println!("ok {}", redact::addr(peer_addr));\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ip_redaction(root, ["core/src"], allowlist=frozenset())
+            for ln in range(2, 10):
+                self.assertTrue(any(f"macros.rs:{ln}" in e for e in errs), (ln, errs))
+            self.assertFalse(any("macros.rs:10" in e for e in errs), errs)
+
     def test_check_unsafe_safety_ratchet_and_tighten(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)

@@ -255,6 +255,7 @@ def check_ip_redaction(
                 ln = prod[:m.start()].count("\n") + 1
                 open_idx = m.end() - 1
                 is_note = m.group(0).lstrip().startswith("note")
+                is_dbg = m.group(0).lstrip().startswith("dbg!")
                 args_str, end_pos = _extract_balanced_call(prod, open_idx)
                 pos = end_pos
                 top_args = _split_top_level_args(args_str)
@@ -275,14 +276,19 @@ def check_ip_redaction(
                         break
                 # 2. Bare variable arguments outside string literals and outside redact::*(...).
                 if flagged_var is None:
-                    if len(top_args) == 1 and is_note and not _is_bare_string_literal(top_args[0]):
+                    if (
+                        len(top_args) == 1
+                        and (is_note or is_dbg)
+                        and not _is_bare_string_literal(top_args[0])
+                    ):
                         sanitized = _strip_redact_and_safe_addr_calls(_mask_rust_literals(top_args[0]))
                         am = ARG_RAW_ADDR_RE.search(sanitized)
                         if am:
                             flagged_var = am.group(1)
                     elif len(top_args) > 1:
+                        args_to_check = top_args if is_dbg else top_args[1:]
                         rest_parts = []
-                        for arg in top_args[1:]:
+                        for arg in args_to_check:
                             masked_arg = _mask_rust_literals(arg)
                             sanitized_arg = _strip_redact_and_safe_addr_calls(masked_arg)
                             sanitized_arg = re.sub(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*=", "", sanitized_arg)
