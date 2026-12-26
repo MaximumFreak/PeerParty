@@ -202,19 +202,26 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// Stores an `i32` field extracted from a caller-provided EOS options pointer into `slot`.
+///
+/// # Safety
+/// If `o` is non-null, it must be valid for reads of `T`.
+unsafe fn store_i32_opt<T>(slot: &AtomicI32, o: *const T, read: impl FnOnce(&T) -> i32) -> i32 {
+    // SAFETY: Caller guarantees non-null `o` is valid for reads of `T`.
+    let Some(opts) = (unsafe { o.as_ref() }) else {
+        return INVALID_PARAMETERS;
+    };
+    slot.store(read(opts), Ordering::Relaxed);
+    SUCCESS
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_display_preference(
         _h: usize,
         o: *const DisplayPreferenceOptions,
     ) -> i32 {
-        if o.is_null() {
-            return INVALID_PARAMETERS;
-        }
-        STATE
-            .notification_location
-            // SAFETY: `o` is non-null and points to a caller-provided `DisplayPreferenceOptions` struct.
-            .store(unsafe { (*o).NotificationLocation }, Ordering::Relaxed);
-        SUCCESS
+        // SAFETY: Forwarded from the EOS caller.
+        unsafe { store_i32_opt(&STATE.notification_location, o, |x| x.NotificationLocation) }
     }
 }
 
@@ -226,14 +233,8 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn set_toggle_key(_h: usize, o: *const KeyCombinationOptions) -> i32 {
-        if o.is_null() {
-            return INVALID_PARAMETERS;
-        }
-        STATE
-            .toggle_key
-            // SAFETY: `o` is non-null and points to a caller-provided `KeyCombinationOptions` struct.
-            .store(unsafe { (*o).KeyCombination }, Ordering::Relaxed);
-        SUCCESS
+        // SAFETY: Forwarded from the EOS caller.
+        unsafe { store_i32_opt(&STATE.toggle_key, o, |x| x.KeyCombination) }
     }
 }
 
@@ -248,14 +249,8 @@ crate::sys::ffi::ffi_fn! {
         _h: usize,
         o: *const ButtonCombinationOptions,
     ) -> i32 {
-        if o.is_null() {
-            return INVALID_PARAMETERS;
-        }
-        STATE
-            .toggle_button
-            // SAFETY: `o` is non-null and points to a caller-provided `ButtonCombinationOptions` struct.
-            .store(unsafe { (*o).ButtonCombination }, Ordering::Relaxed);
-        SUCCESS
+        // SAFETY: Forwarded from the EOS caller.
+        unsafe { store_i32_opt(&STATE.toggle_button, o, |x| x.ButtonCombination) }
     }
 }
 

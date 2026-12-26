@@ -192,7 +192,7 @@ eos_fn! {
             }
             let mut cancelled_cbs = Vec::new();
             let mut cancelled_ids = Vec::new();
-            h.joins.retain(|id, waiters| {
+            let mut cancel_waiters = |id: &str, waiters: &mut Vec<PendingJoin>| {
                 let before = waiters.len();
                 let mut kept = Vec::with_capacity(before);
                 for entry in std::mem::take(waiters) {
@@ -205,33 +205,16 @@ eos_fn! {
                 *waiters = kept;
                 if waiters.is_empty() {
                     if before > 0 {
-                        cancelled_ids.push(id.clone());
+                        cancelled_ids.push(id.to_owned());
                     }
                     false
                 } else {
                     true
                 }
-            });
-            h.delivering.retain(|_, (id, waiters)| {
-                let before = waiters.len();
-                let mut kept = Vec::with_capacity(before);
-                for entry in std::mem::take(waiters) {
-                    if entry.name == name {
-                        cancelled_cbs.push((entry.cb, entry.cd));
-                    } else {
-                        kept.push(entry);
-                    }
-                }
-                *waiters = kept;
-                if waiters.is_empty() {
-                    if before > 0 {
-                        cancelled_ids.push(id.clone());
-                    }
-                    false
-                } else {
-                    true
-                }
-            });
+            };
+            h.joins.retain(|id, waiters| cancel_waiters(id, waiters));
+            h.delivering
+                .retain(|_, (id, waiters)| cancel_waiters(id, waiters));
             (s, cancelled_cbs, cancelled_ids)
         };
         let had_pending = !cancelled_cbs.is_empty();

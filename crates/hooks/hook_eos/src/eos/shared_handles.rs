@@ -87,19 +87,9 @@ impl InviteQueue {
         let Some(id) = self.invites.get(i).map(|(id, _, _)| id.clone()) else {
             return NOT_FOUND;
         };
-        let need = id.len() as i32 + 1;
         // SAFETY: `len` was checked non-null and caller guarantees `buf` holds at least `need`
         // writable bytes when non-null and `*len >= need`.
-        unsafe {
-            if buf.is_null() || *len < need {
-                *len = need;
-                return LIMIT_EXCEEDED;
-            }
-            std::ptr::copy_nonoverlapping(id.as_ptr(), buf as *mut u8, id.len());
-            *buf.add(id.len()) = 0;
-            *len = need;
-        }
-        SUCCESS
+        unsafe { super::ids::copy_cstr_i32(&id, buf, len) }
     }
 }
 

@@ -332,7 +332,7 @@ fn metadata(store: Store, name: &str) -> Option<usize> {
     let mut keep = Vec::new();
     let md5 = owned_str(&mut keep, &md5_hex(&data));
     let filename = owned_str(&mut keep, name);
-    let size = data.len() as u32;
+    let size = u32::try_from(data.len()).ok()?;
     Some(match store {
         Store::Title => hand_out(
             TitleMetadata {
@@ -727,26 +727,8 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn request_filename(h: usize, size: u32, out: *mut c_char, out_len: *mut i32) -> i32 {
         let Some(r) = request(h) else { return INVALID_PARAMETERS };
-        let bytes = r.filename.as_bytes();
-        let Some(need_usize) = bytes.len().checked_add(1) else {
-            return LIMIT_EXCEEDED;
-        };
-        let Ok(need_i32) = i32::try_from(need_usize) else {
-            return LIMIT_EXCEEDED;
-        };
-        if !out_len.is_null() {
-            // SAFETY: `out_len` was checked non-null above.
-            unsafe { *out_len = need_i32 };
-        }
-        if out.is_null() || (size as usize) < need_usize {
-            return LIMIT_EXCEEDED;
-        }
-        // SAFETY: `out` is non-null and `size >= bytes.len() + 1` leaves room for the NUL terminator.
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), out as *mut u8, bytes.len());
-            *out.add(bytes.len()) = 0;
-        }
-        SUCCESS
+        // SAFETY: Caller upholds `ids::copy_cstr_sized`'s buffer/length contract.
+        unsafe { super::ids::copy_cstr_sized(&r.filename, size, out, out_len) }
     }
 }
 

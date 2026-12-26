@@ -347,6 +347,27 @@ ffi_fn! {
     }
 }
 
+fn complete_token_exchange(
+    client: *mut Discord_Client,
+    application_id: u64,
+    scopes: String,
+    cb: TokenExchangeCb,
+    free: Discord_FreeFn,
+    ud: *mut c_void,
+) {
+    let boxed = CallbackBox::new(cb, free, ud);
+    if let Some(state) = client_state(client) {
+        let mut st = lock_social(&state, "discord.social.token");
+        if application_id != 0 {
+            st.application_id = application_id;
+        }
+        st.authenticated = true;
+        st.push_cb(move || call_token_exchange_cb(boxed, scopes));
+    } else {
+        call_token_exchange_cb(boxed, scopes);
+    }
+}
+
 ffi_fn! {
     pub unsafe extern "C" fn Discord_Client_GetToken(
         client: *mut Discord_Client,
@@ -358,17 +379,7 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            let mut st = lock_social(&state, "discord.social.token");
-            if application_id != 0 {
-                st.application_id = application_id;
-            }
-            st.authenticated = true;
-            st.push_cb(move || call_token_exchange_cb(boxed, String::new()));
-        } else {
-            call_token_exchange_cb(boxed, String::new());
-        }
+        complete_token_exchange(client, application_id, String::new(), cb, free, ud);
     }
 }
 
@@ -386,14 +397,7 @@ ffi_fn! {
             .flatten()
             .map(|a| a.scopes.clone())
             .unwrap_or_default();
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            let mut st = lock_social(&state, "discord.social.token");
-            st.authenticated = true;
-            st.push_cb(move || call_token_exchange_cb(boxed, scopes));
-        } else {
-            call_token_exchange_cb(boxed, scopes);
-        }
+        complete_token_exchange(client, 0, scopes, cb, free, ud);
     }
 }
 
@@ -407,17 +411,7 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            let mut st = lock_social(&state, "discord.social.token");
-            if application_id != 0 {
-                st.application_id = application_id;
-            }
-            st.authenticated = true;
-            st.push_cb(move || call_token_exchange_cb(boxed, String::new()));
-        } else {
-            call_token_exchange_cb(boxed, String::new());
-        }
+        complete_token_exchange(client, application_id, String::new(), cb, free, ud);
     }
 }
 
@@ -434,17 +428,7 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            let mut st = lock_social(&state, "discord.social.token");
-            if application_id != 0 {
-                st.application_id = application_id;
-            }
-            st.authenticated = true;
-            st.push_cb(move || call_token_exchange_cb(boxed, String::new()));
-        } else {
-            call_token_exchange_cb(boxed, String::new());
-        }
+        complete_token_exchange(client, application_id, String::new(), cb, free, ud);
     }
 }
 
@@ -458,14 +442,7 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            let mut st = lock_social(&state, "discord.social.token");
-            st.authenticated = true;
-            st.push_cb(move || call_token_exchange_cb(boxed, String::new()));
-        } else {
-            call_token_exchange_cb(boxed, String::new());
-        }
+        complete_token_exchange(client, 0, String::new(), cb, free, ud);
     }
 }
 
@@ -478,17 +455,7 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let boxed = CallbackBox::new(cb, free, ud);
-        if let Some(state) = client_state(client) {
-            let mut st = lock_social(&state, "discord.social.token");
-            if application_id != 0 {
-                st.application_id = application_id;
-            }
-            st.authenticated = true;
-            st.push_cb(move || call_token_exchange_cb(boxed, String::new()));
-        } else {
-            call_token_exchange_cb(boxed, String::new());
-        }
+        complete_token_exchange(client, application_id, String::new(), cb, free, ud);
     }
 }
 

@@ -338,7 +338,11 @@ ffi_fn! {
             unsafe { write_handle(out, ch, |dst, p| dst.opaque = p) };
             return true;
         }
-        if let Some(msg) = st.messages.iter().find(|m| m.channel_id == channel_id) {
+        if let Some(msg) = st
+            .messages
+            .iter()
+            .find(|m| m.lobby_id.is_none() && m.channel_id == channel_id)
+        {
             let ch = ChannelData {
                 id: channel_id,
                 name: String::new(),
@@ -351,6 +355,25 @@ ffi_fn! {
         }
         false
     }
+}
+
+fn collect_tail_messages(
+    client: *mut Discord_Client,
+    limit: i32,
+    pred: impl Fn(&MessageData) -> bool,
+) -> Vec<MessageData> {
+    let cap = limit.max(0) as usize;
+    client_state(client)
+        .map(|s| {
+            let st = lock_social(&s, "discord.social.msgs");
+            let mut v: Vec<MessageData> = st.messages.iter().filter(|m| pred(m)).cloned().collect();
+            if v.len() > cap {
+                let start = v.len() - cap;
+                v.drain(0..start);
+            }
+            v
+        })
+        .unwrap_or_default()
 }
 
 pub(super) fn deliver_messages_cb(
@@ -400,23 +423,7 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let cap = limit.max(0) as usize;
-        let msgs: Vec<MessageData> = client_state(client)
-            .map(|s| {
-                let st = lock_social(&s, "discord.social.msgs");
-                let mut v: Vec<MessageData> = st
-                    .messages
-                    .iter()
-                    .filter(|m| m.lobby_id == Some(lobby_id))
-                    .cloned()
-                    .collect();
-                if v.len() > cap {
-                    let start = v.len() - cap;
-                    v.drain(0..start);
-                }
-                v
-            })
-            .unwrap_or_default();
+        let msgs = collect_tail_messages(client, limit, |m| m.lobby_id == Some(lobby_id));
         deliver_messages_cb(client, msgs, cb, free, ud);
     }
 }
@@ -430,24 +437,10 @@ ffi_fn! {
         free: Discord_FreeFn,
         ud: *mut c_void,
     ) {
-        let cap = limit.max(0) as usize;
         let chan = dm_channel_id(my_social_user_id(), recipient_id);
-        let msgs: Vec<MessageData> = client_state(client)
-            .map(|s| {
-                let st = lock_social(&s, "discord.social.msgs");
-                let mut v: Vec<MessageData> = st
-                    .messages
-                    .iter()
-                    .filter(|m| m.lobby_id.is_none() && m.channel_id == chan)
-                    .cloned()
-                    .collect();
-                if v.len() > cap {
-                    let start = v.len() - cap;
-                    v.drain(0..start);
-                }
-                v
-            })
-            .unwrap_or_default();
+        let msgs = collect_tail_messages(client, limit, |m| {
+            m.lobby_id.is_none() && m.channel_id == chan
+        });
         deliver_messages_cb(client, msgs, cb, free, ud);
     }
 }

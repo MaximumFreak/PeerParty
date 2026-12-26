@@ -115,21 +115,28 @@ pub unsafe fn text(p: *const c_char) -> Option<String> {
     crate::sys::read::utf8(p as usize, MAX_TEXT_BYTES)
 }
 
-/// `EOS_*_ToString`: writes the id's hex into the caller's buffer.
+/// Copies `text` bytes followed by a NUL terminator into `buf`.
+///
+/// # Safety
+/// `buf` must be non-null and valid for writes of `text.len() + 1` bytes.
+unsafe fn write_cstr(text: &str, buf: *mut c_char) {
+    // SAFETY: Caller guarantees `buf` is non-null and has room for `text.len() + 1` bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(text.as_ptr(), buf as *mut u8, text.len());
+        *buf.add(text.len()) = 0;
+    }
+}
+
+/// Writes `text` plus a NUL terminator into `buf` using an `i32` byte-count in/out parameter.
 ///
 /// # Safety
 /// If `len` is non-null, it must be valid for reads and writes of `i32`. If `buf` is non-null
-/// and `*len` is large enough for the formatted string plus NUL terminator, `buf` must be valid
-/// for writes of `*len` bytes.
-pub unsafe fn to_string(kind: Kind, id: usize, buf: *mut c_char, len: *mut i32) -> i32 {
+/// and `*len >= text.len() + 1`, `buf` must be valid for writes of `text.len() + 1` bytes.
+pub(crate) unsafe fn copy_cstr_i32(text: &str, buf: *mut c_char, len: *mut i32) -> i32 {
     use super::abi::result::*;
-    let Some(peer) = peer(kind, id) else {
-        return INVALID_PARAMETERS;
-    };
     if len.is_null() {
         return INVALID_PARAMETERS;
     }
-    let text = id_text(peer);
     let Some(need) = text
         .len()
         .checked_add(1)
@@ -144,11 +151,87 @@ pub unsafe fn to_string(kind: Kind, id: usize, buf: *mut c_char, len: *mut i32) 
             *len = need;
             return LIMIT_EXCEEDED;
         }
-        std::ptr::copy_nonoverlapping(text.as_ptr(), buf as *mut u8, text.len());
-        *buf.add(text.len()) = 0;
+        write_cstr(text, buf);
         *len = need;
     }
     SUCCESS
+}
+
+/// Writes `text` plus a NUL terminator into `buf` using a `u32` byte-count in/out parameter.
+///
+/// # Safety
+/// If `len` is non-null, it must be valid for reads and writes of `u32`. If `buf` is non-null
+/// and `*len >= text.len() + 1`, `buf` must be valid for writes of `text.len() + 1` bytes.
+pub(crate) unsafe fn copy_cstr_u32(text: &str, buf: *mut c_char, len: *mut u32) -> i32 {
+    use super::abi::result::*;
+    if len.is_null() {
+        return INVALID_PARAMETERS;
+    }
+    let Some(need) = text
+        .len()
+        .checked_add(1)
+        .and_then(|n| u32::try_from(n).ok())
+    else {
+        return LIMIT_EXCEEDED;
+    };
+    // SAFETY: Caller guarantees `len` is valid for reads/writes and `buf` has at least `need`
+    // writable bytes when non-null and `*len >= need`.
+    unsafe {
+        if buf.is_null() || *len < need {
+            *len = need;
+            return LIMIT_EXCEEDED;
+        }
+        write_cstr(text, buf);
+        *len = need;
+    }
+    SUCCESS
+}
+
+/// Writes `text` plus a NUL terminator into `out` when caller-supplied `capacity` fits,
+/// optionally reporting the required length through `out_len`.
+///
+/// # Safety
+/// If `out_len` is non-null, it must be valid for writes of `i32`. If `out` is non-null and
+/// `capacity >= text.len() + 1`, `out` must be valid for writes of `text.len() + 1` bytes.
+pub(crate) unsafe fn copy_cstr_sized(
+    text: &str,
+    capacity: u32,
+    out: *mut c_char,
+    out_len: *mut i32,
+) -> i32 {
+    use super::abi::result::*;
+    let Some(need_usize) = text.len().checked_add(1) else {
+        return LIMIT_EXCEEDED;
+    };
+    let Ok(need_i32) = i32::try_from(need_usize) else {
+        return LIMIT_EXCEEDED;
+    };
+    if !out_len.is_null() {
+        // SAFETY: `out_len` was checked non-null above.
+        unsafe { *out_len = need_i32 };
+    }
+    if out.is_null() || (capacity as usize) < need_usize {
+        return LIMIT_EXCEEDED;
+    }
+    // SAFETY: `out` is non-null and `capacity >= text.len() + 1` leaves room for the NUL byte.
+    unsafe { write_cstr(text, out) };
+    SUCCESS
+}
+
+/// `EOS_*_ToString`: writes the id's hex into the caller's buffer.
+///
+/// # Safety
+/// If `len` is non-null, it must be valid for reads and writes of `i32`. If `buf` is non-null
+/// and `*len` is large enough for the formatted string plus NUL terminator, `buf` must be valid
+/// for writes of `*len` bytes.
+pub unsafe fn to_string(kind: Kind, id: usize, buf: *mut c_char, len: *mut i32) -> i32 {
+    use super::abi::result::*;
+    let Some(peer) = peer(kind, id) else {
+        return INVALID_PARAMETERS;
+    };
+    let text = id_text(peer);
+    // SAFETY: Caller upholds `copy_cstr_i32`'s buffer/length contract.
+    unsafe { copy_cstr_i32(&text, buf, len) }
 }
 
 /// `EOS_*_FromString`.
@@ -350,5 +433,72 @@ mod tests {
         assert_eq!(unsafe { text(stripped) }.as_deref(), Some("alphabeta"));
         assert_eq!(intern("alpha\0beta"), stripped);
         assert_ne!(intern("unique-a"), intern("unique-b"));
+    }
+
+    #[test]
+    fn copy_cstr_helpers_report_size_and_copy_safely() {
+        use super::super::abi::result::{INVALID_PARAMETERS, LIMIT_EXCEEDED, SUCCESS};
+
+        // Null length pointer returns INVALID_PARAMETERS.
+        assert_eq!(
+            // SAFETY: Null `len` is rejected before dereferencing.
+            unsafe { copy_cstr_i32("abc", std::ptr::null_mut(), std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
+        assert_eq!(
+            // SAFETY: Null `len` is rejected before dereferencing.
+            unsafe { copy_cstr_u32("abc", std::ptr::null_mut(), std::ptr::null_mut()) },
+            INVALID_PARAMETERS
+        );
+
+        // Undersized i32 buffer reports required length including NUL.
+        let mut len_i32: i32 = 2;
+        let mut buf = [0i8; 4];
+        assert_eq!(
+            // SAFETY: `buf` and `len_i32` are valid stack locals.
+            unsafe { copy_cstr_i32("abc", buf.as_mut_ptr(), &mut len_i32) },
+            LIMIT_EXCEEDED
+        );
+        assert_eq!(len_i32, 4);
+        // Exact-fit i32 copy writes text and NUL terminator.
+        assert_eq!(
+            // SAFETY: `buf` holds 4 bytes, matching `len_i32`.
+            unsafe { copy_cstr_i32("abc", buf.as_mut_ptr(), &mut len_i32) },
+            SUCCESS
+        );
+        assert_eq!(len_i32, 4);
+        assert_eq!(buf, [b'a' as i8, b'b' as i8, b'c' as i8, 0]);
+
+        // Undersized and exact-fit u32 copy.
+        let mut len_u32: u32 = 0;
+        let mut buf_u32 = [0i8; 4];
+        assert_eq!(
+            // SAFETY: Null output buffer is rejected after updating `len_u32`.
+            unsafe { copy_cstr_u32("abc", std::ptr::null_mut(), &mut len_u32) },
+            LIMIT_EXCEEDED
+        );
+        assert_eq!(len_u32, 4);
+        assert_eq!(
+            // SAFETY: `buf_u32` holds 4 bytes, matching `len_u32`.
+            unsafe { copy_cstr_u32("abc", buf_u32.as_mut_ptr(), &mut len_u32) },
+            SUCCESS
+        );
+        assert_eq!(buf_u32, [b'a' as i8, b'b' as i8, b'c' as i8, 0]);
+
+        // Sized copy (storage filename style).
+        let mut out_len: i32 = 0;
+        let mut buf_sized = [0i8; 4];
+        assert_eq!(
+            // SAFETY: `buf_sized` and `out_len` are valid stack locals.
+            unsafe { copy_cstr_sized("abc", 3, buf_sized.as_mut_ptr(), &mut out_len) },
+            LIMIT_EXCEEDED
+        );
+        assert_eq!(out_len, 4);
+        assert_eq!(
+            // SAFETY: `buf_sized` holds 4 bytes.
+            unsafe { copy_cstr_sized("abc", 4, buf_sized.as_mut_ptr(), &mut out_len) },
+            SUCCESS
+        );
+        assert_eq!(buf_sized, [b'a' as i8, b'b' as i8, b'c' as i8, 0]);
     }
 }

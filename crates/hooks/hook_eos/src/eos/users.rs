@@ -527,18 +527,8 @@ crate::sys::ffi::ffi_fn! {
 /// `len` must be valid to read and write an `i32`. If `buf` is non-null and `*len >= text.len() + 1`,
 /// `buf` must be writable for `text.len() + 1` bytes.
 unsafe fn copy_text(text: &str, buf: *mut c_char, len: *mut i32) -> i32 {
-    let need = text.len() as i32 + 1;
-    // SAFETY: Caller guarantees `len` is valid and `buf` has at least `*len` writable bytes when non-null.
-    unsafe {
-        if buf.is_null() || *len < need {
-            *len = need;
-            return LIMIT_EXCEEDED;
-        }
-        std::ptr::copy_nonoverlapping(text.as_ptr(), buf as *mut u8, text.len());
-        *buf.add(text.len()) = 0;
-        *len = need;
-    }
-    SUCCESS
+    // SAFETY: Caller upholds `ids::copy_cstr_i32`'s buffer/length contract.
+    unsafe { ids::copy_cstr_i32(text, buf, len) }
 }
 
 crate::sys::ffi::ffi_fn! {
