@@ -47,6 +47,8 @@ pub(crate) use datagram::datagram_is_from;
 pub(crate) use datagram::unreliable_datagram;
 pub(crate) use sink::{ChanDataItem, Sink};
 pub(crate) use types::Config;
+#[cfg(test)]
+pub(crate) use types::WireFrame;
 
 use crate::sync::Mutex;
 use std::collections::{HashMap, HashSet};

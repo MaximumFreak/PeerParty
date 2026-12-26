@@ -349,11 +349,25 @@ pub fn encode_numbered_chan_data_unnumbered(
 }
 
 /// Stamps the sequence number `n` into a frame produced by
-/// `encode_numbered_chan_data_unnumbered`.
+/// `encode_numbered_chan_data_unnumbered` or `encode_numbered_state_unnumbered`.
 pub fn stamp_numbered_frame(frame: &mut [u8], n: u64) {
     if frame.len() >= 9 {
         frame[1..9].copy_from_slice(&n.to_le_bytes());
     }
+}
+
+/// Encodes `Msg::Numbered { n: 0, msg: Msg::State { lobby, secret } }` in one allocation
+/// without cloning `lobby`. Call `stamp_numbered_frame` once the session sequence number
+/// is assigned.
+pub(crate) fn encode_numbered_state_unnumbered(lobby: &Lobby, secret: [u8; 32]) -> Vec<u8> {
+    let cap = 128usize
+        .saturating_add(lobby.attrs.len().saturating_mul(48))
+        .saturating_add(lobby.members.len().saturating_mul(128));
+    let mut w = W(Msg::numbered_head(0, cap));
+    w.u8(6);
+    w.lobby(lobby);
+    w.0.extend_from_slice(&secret);
+    w.0
 }
 
 /// Zero-allocation decode for `Msg::ChanData`, borrowing `socket` and `data` directly
