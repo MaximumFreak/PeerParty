@@ -3,7 +3,6 @@
 //! Zero `super::` imports so `storage` and `storage::harvest` both depend downward on `common`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
 
 use crate::util::local_store;
 
@@ -41,6 +40,6 @@ pub(super) fn is_ignored_cache_file(name: &str) -> bool {
     name.is_empty() || name.starts_with('.') || name.to_ascii_lowercase().ends_with(".tmp")
 }
 
-pub(super) fn write_atomic_seq(dir: &Path, safe: &str, data: &[u8], _tmp_seq: &AtomicU64) -> bool {
+pub(super) fn write_atomic_seq(dir: &Path, safe: &str, data: &[u8]) -> bool {
     local_store::write_atomic(&dir.join(safe), data).is_ok()
 }

@@ -106,13 +106,13 @@ fn handshake_response_echoes_sec_websocket_protocol() {
         ],
         body: Vec::new(),
     };
-    let resp = handshake_response(&req).unwrap();
+    let resp = crate::util::ws::handshake_response(&req, true).unwrap();
     assert!(resp.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
     assert!(resp.contains("Sec-WebSocket-Protocol: v1.lobby\r\n"));
     assert!(resp.ends_with("\r\n\r\n"));
 
     req.headers.pop();
-    let resp_no_proto = handshake_response(&req).unwrap();
+    let resp_no_proto = crate::util::ws::handshake_response(&req, true).unwrap();
     assert!(!resp_no_proto.contains("Sec-WebSocket-Protocol"));
     assert!(resp_no_proto.ends_with("\r\n\r\n"));
 }

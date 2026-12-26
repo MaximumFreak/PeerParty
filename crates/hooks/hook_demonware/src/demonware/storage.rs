@@ -182,7 +182,7 @@ fn user_file_path_in(dw: Option<&Path>, owner: u64, name: &str) -> Option<PathBu
 }
 
 fn write_atomic(dir: &Path, safe: &str, data: &[u8]) -> bool {
-    write_atomic_seq(dir, safe, data, &super::state().storage.tmp_seq)
+    write_atomic_seq(dir, safe, data)
 }
 
 fn write_user_file_in(dw: Option<&Path>, owner: u64, name: &str, data: &[u8]) -> Option<PathBuf> {

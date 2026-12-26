@@ -353,32 +353,10 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
         ("GET", "/basic/cloudsaving") => (200, manifest_json(&st, tag).to_string()),
         (
             "POST",
-            "/basic/cloudsaving/data/uploadURL" | "/basic/cloudsaving/data/uploadURLFromPortal",
-        ) => {
-            let mut urls = Vec::new();
-            if let Some(parsed) = Json::parse(body) {
-                for req in parsed.get("request").as_arr() {
-                    if let Some(key) = req.get_str("objectKey")
-                        && let Some(clean_key) = sanitize_object_key(key)
-                    {
-                        urls.push(Json::obj(vec![
-                            ("objectKey", Json::str(&clean_key)),
-                            (
-                                "url",
-                                Json::str(format!("https://{clean_host}/pp-cloudsave/{clean_key}")),
-                            ),
-                        ]));
-                    }
-                }
-            }
-            (
-                200,
-                Json::obj(vec![("response", Json::Arr(urls))]).to_string(),
-            )
-        }
-        (
-            "POST",
-            "/basic/cloudsaving/data/downloadURL" | "/basic/cloudsaving/data/downloadURLFromPortal",
+            "/basic/cloudsaving/data/uploadURL"
+            | "/basic/cloudsaving/data/uploadURLFromPortal"
+            | "/basic/cloudsaving/data/downloadURL"
+            | "/basic/cloudsaving/data/downloadURLFromPortal",
         ) => {
             let mut urls = Vec::new();
             if let Some(parsed) = Json::parse(body) {

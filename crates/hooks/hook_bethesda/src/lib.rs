@@ -42,7 +42,6 @@ pub fn redirect(host: &str) -> Option<String> {
         return None;
     }
     let ip = crate::https::server()?;
-    ws::ensure_pump_started();
     if !ACTIVE.swap(true, Ordering::AcqRel) {
         crate::log!("bethesda stand-in active on {ip} (host {host})");
     }
@@ -109,7 +108,7 @@ fn handle_auxiliary(clean_path: &str) -> Option<(u16, Json)> {
 fn dispatch(method: &str, path: &str, req: &Request, body: &Json) -> (u16, Json) {
     let normalized = auth::normalize_path(path);
     let clean = auth::strip_beam_prefix(&normalized);
-    if auth::is_refused_path(clean) {
+    if auth::is_refused_clean_path(clean) {
         return auth::commerce_unavailable();
     }
 
@@ -141,7 +140,6 @@ fn dispatch(method: &str, path: &str, req: &Request, body: &Json) -> (u16, Json)
 
 /// Top-level HTTPS/HTTP request handler for Bethesda.net endpoints.
 pub fn handle(req: &Request) -> HttpResponse {
-    ws::ensure_pump_started();
     let method = req.method.to_ascii_uppercase();
     let host = req.header("host").unwrap_or("api.bethesda.net");
     let has_tok = sdk_config::read_access_token(req).is_some();
