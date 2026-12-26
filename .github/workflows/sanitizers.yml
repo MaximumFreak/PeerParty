@@ -4,6 +4,9 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
       - "crates/core/base/**"
       - "crates/core/protocol/**"
       - "crates/core/vk_proto/**"
@@ -18,6 +21,9 @@ on:
   push:
     branches: [main]
     paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
       - "crates/core/base/**"
       - "crates/core/protocol/**"
       - "crates/core/vk_proto/**"
@@ -82,12 +88,12 @@ jobs:
           fi
           echo "Changed files:"
           echo "$CHANGED"
-          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/hooks/hook_rt/|\.github/workflows/sanitizers\.yml$)' <<< "$CHANGED"; then
+          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/hooks/hook_rt/|Cargo\.(toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml$)' <<< "$CHANGED"; then
             echo "sanitizers=true" >> "$GITHUB_OUTPUT"
           else
             echo "sanitizers=false" >> "$GITHUB_OUTPUT"
           fi
-          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/app/(layout|scan|steamos|ui_kit)/|crates/hooks/|tools/workspace_graph/|\.github/workflows/sanitizers\.yml$)' <<< "$CHANGED"; then
+          if grep -qE '^(crates/core/(base|protocol|vk_proto|core)/|crates/app/(layout|scan|steamos|ui_kit)/|crates/hooks/|tools/workspace_graph/|Cargo\.(toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml$)' <<< "$CHANGED"; then
             echo "coverage=true" >> "$GITHUB_OUTPUT"
           else
             echo "coverage=false" >> "$GITHUB_OUTPUT"
@@ -114,7 +120,19 @@ jobs:
           toolchains="$(rustup toolchain list 2>/dev/null || true)"
           case "$toolchains" in
             *nightly-2026-12-01*) ;;
-            *) rustup toolchain install nightly-2026-12-01 --profile minimal ;;
+            *)
+              attempt=1
+              until rustup toolchain install nightly-2026-12-01 --profile minimal; do
+                if [ "$attempt" -ge 3 ]; then
+                  echo "rustup toolchain install failed after $attempt attempts" >&2
+                  exit 1
+                fi
+                delay=$((attempt * 10))
+                echo "rustup toolchain install failed (attempt $attempt/3); retrying in ${delay}s..." >&2
+                sleep "$delay"
+                attempt=$((attempt + 1))
+              done
+              ;;
           esac
 
       - name: Cache Cargo artifacts
@@ -156,7 +174,19 @@ jobs:
           installed="$(rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null || true)"
           case "$installed" in
             *rust-src*) ;;
-            *) rustup toolchain install nightly-2026-12-01 --component rust-src --profile minimal ;;
+            *)
+              attempt=1
+              until rustup toolchain install nightly-2026-12-01 --component rust-src --profile minimal; do
+                if [ "$attempt" -ge 3 ]; then
+                  echo "rustup toolchain install failed after $attempt attempts" >&2
+                  exit 1
+                fi
+                delay=$((attempt * 10))
+                echo "rustup toolchain install failed (attempt $attempt/3); retrying in ${delay}s..." >&2
+                sleep "$delay"
+                attempt=$((attempt + 1))
+              done
+              ;;
           esac
 
       - name: Cache Cargo artifacts
@@ -202,7 +232,19 @@ jobs:
           installed="$(rustup component list --toolchain nightly-2026-12-01 --installed 2>/dev/null || true)"
           case "$installed" in
             *llvm-tools*) ;;
-            *) rustup toolchain install nightly-2026-12-01 --component llvm-tools-preview --profile minimal ;;
+            *)
+              attempt=1
+              until rustup toolchain install nightly-2026-12-01 --component llvm-tools-preview --profile minimal; do
+                if [ "$attempt" -ge 3 ]; then
+                  echo "rustup toolchain install failed after $attempt attempts" >&2
+                  exit 1
+                fi
+                delay=$((attempt * 10))
+                echo "rustup toolchain install failed (attempt $attempt/3); retrying in ${delay}s..." >&2
+                sleep "$delay"
+                attempt=$((attempt + 1))
+              done
+              ;;
           esac
 
       - name: Cache Cargo artifacts

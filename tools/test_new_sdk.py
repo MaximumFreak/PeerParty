@@ -413,17 +413,45 @@ class NewSdkTests(unittest.TestCase):
             self.assertEqual(rc_rerun, 0)
             rerun_payload = json.loads(buf_rerun.getvalue())
             self.assertEqual(rerun_payload["wired_files"], [])
+            self.assertNotIn("docs/env-vars.md:", rerun_payload["checklist"])
+            self.assertNotIn("AGENTS.md:", rerun_payload["checklist"])
             self.assertNotIn("docs/design.md:", rerun_payload["checklist"])
+            self.assertIn("python3 tools/verify.py", rerun_payload["checklist"])
+
+            in_sync = new_sdk._docs_already_in_sync(root, "beta", dry_run=False)
+            self.assertIn("docs/env-vars.md", in_sync)
+            self.assertIn("AGENTS.md", in_sync)
+            self.assertIn("docs/design.md", in_sync)
 
             # format_remaining_checklist also suppresses docs/architecture-map.md when in_sync.
             suppressed = new_sdk.format_remaining_checklist(
                 "beta",
                 "Beta SDK",
                 [],
-                in_sync={"docs/design.md", "docs/architecture-map.md"},
+                in_sync={"docs/env-vars.md", "AGENTS.md", "docs/design.md", "docs/architecture-map.md"},
             )
+            self.assertNotIn("docs/env-vars.md:", suppressed)
+            self.assertNotIn("AGENTS.md:", suppressed)
             self.assertNotIn("docs/design.md:", suppressed)
             self.assertNotIn("docs/architecture-map.md:", suppressed)
+
+    def test_wire_derives_agents_crate_count_from_cargo_toml(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            self._make_wiring_repo(root)
+            agents_path = root / "AGENTS.md"
+            agents_path.write_text(
+                agents_path.read_text(encoding="utf-8")
+                .replace("The workspace has 3 crates", "The workspace has 99 crates")
+                .replace("Scoped subsystem guides (3 crates;", "Scoped subsystem guides (99 crates;"),
+                encoding="utf-8",
+            )
+            wired = new_sdk.wire_workspace(root, "beta", "Beta SDK")
+            self.assertIn("AGENTS.md", wired)
+            agents_text = agents_path.read_text(encoding="utf-8")
+            self.assertIn("The workspace has 4 crates", agents_text)
+            self.assertIn("Scoped subsystem guides (4 crates;", agents_text)
+            self.assertNotIn("100 crates", agents_text)
 
     def test_wire_dry_run_keeps_architecture_map_in_checklist(self) -> None:
         import json

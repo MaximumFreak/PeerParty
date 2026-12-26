@@ -58,7 +58,17 @@ jobs:
 
       - name: Install nightly Rust with Miri
         run: |
-          rustup toolchain install nightly-2026-12-01 --component miri --profile minimal
+          attempt=1
+          until rustup toolchain install nightly-2026-12-01 --component miri --profile minimal; do
+            if [ "$attempt" -ge 3 ]; then
+              echo "rustup toolchain install failed after $attempt attempts" >&2
+              exit 1
+            fi
+            delay=$((attempt * 10))
+            echo "rustup toolchain install failed (attempt $attempt/3); retrying in ${delay}s..." >&2
+            sleep "$delay"
+            attempt=$((attempt + 1))
+          done
           rustup +nightly-2026-12-01 component add rust-src
           cargo +nightly-2026-12-01 miri setup
 
