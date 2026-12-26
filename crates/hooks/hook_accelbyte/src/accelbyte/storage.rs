@@ -2,7 +2,8 @@
 //! achievements, leaderboards, and telemetry stubs.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use peerparty_core::sync::traced::Mutex;
@@ -23,12 +24,40 @@ const MAX_STORE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum key/namespace length.
 const MAX_KEY_LEN: usize = 256;
 
+/// A JSON payload guaranteed to be valid JSON syntax by construction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ValidatedJson(String);
+
+impl ValidatedJson {
+    fn from_json(v: &Json) -> Self {
+        Self(v.to_string())
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    #[cfg(test)]
+    fn parse_or_empty(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if Json::parse(trimmed).is_some() {
+            Self(trimmed.to_string())
+        } else {
+            Self("{}".to_string())
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Record {
     key: String,
     namespace: String,
     user_id: String,
-    value_json: String,
+    value_json: ValidatedJson,
     is_public: bool,
     created_at: String,
     updated_at: String,
@@ -93,7 +122,7 @@ fn ensure_loaded(st: &mut Store) {
             continue;
         };
         let uid = item.get_str("user_id").unwrap_or("").to_string();
-        let val = item.get("value").to_string();
+        let val = ValidatedJson::from_json(item.get("value"));
         let rec = Record {
             key: key.to_string(),
             namespace: ns.to_string(),
@@ -108,45 +137,94 @@ fn ensure_loaded(st: &mut Store) {
     }
 }
 
-fn persist_snapshot(rev: u64, snapshot: Vec<Record>) {
-    let Some(path) = store_path() else {
-        return;
-    };
-    let mut last_rev = lock_ordered(
-        persist_lock(),
-        LockLevel::SdkState,
-        "accelbyte.storage.persist",
-    );
+/// Appends an RFC 8259 JSON-escaped string literal matching `peerparty_protocol::json`.
+fn push_json_str(out: &mut String, s: &str) {
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Serializes `snapshot` directly into a pre-sized buffer without re-parsing each
+/// record's already-validated `value_json` into a `Json` AST.
+fn serialize_snapshot(snapshot: &[Record]) -> String {
+    let mut cap: usize = 14; // `{"records":[` + `]}`
+    for r in snapshot {
+        let rec_bytes = r
+            .namespace
+            .len()
+            .saturating_add(r.user_id.len())
+            .saturating_add(r.key.len())
+            .saturating_add(r.value_json.len())
+            .saturating_add(r.created_at.len())
+            .saturating_add(r.updated_at.len())
+            .saturating_add(128);
+        cap = cap.saturating_add(rec_bytes);
+    }
+    cap = cap.min(MAX_STORE_FILE_BYTES as usize);
+    let mut out = String::with_capacity(cap);
+    out.push_str(r#"{"records":["#);
+    for (i, r) in snapshot.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(r#"{"namespace":"#);
+        push_json_str(&mut out, &r.namespace);
+        out.push_str(r#","user_id":"#);
+        push_json_str(&mut out, &r.user_id);
+        out.push_str(r#","key":"#);
+        push_json_str(&mut out, &r.key);
+        out.push_str(r#","value":"#);
+        out.push_str(r.value_json.as_str());
+        out.push_str(r#","is_public":"#);
+        out.push_str(if r.is_public { "true" } else { "false" });
+        out.push_str(r#","created_at":"#);
+        push_json_str(&mut out, &r.created_at);
+        out.push_str(r#","updated_at":"#);
+        push_json_str(&mut out, &r.updated_at);
+        out.push('}');
+    }
+    out.push_str("]}");
+    out
+}
+
+fn persist_snapshot_to(path: &Path, lock: &Mutex<u64>, rev: u64, snapshot: &[Record]) -> bool {
+    let mut last_rev = lock_ordered(lock, LockLevel::SdkState, "accelbyte.storage.persist");
     if rev <= *last_rev {
-        return;
+        return false;
     }
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let items: Vec<Json> = snapshot
-        .into_iter()
-        .map(|r| {
-            let val = Json::parse(&r.value_json).unwrap_or_else(|| Json::obj(vec![]));
-            Json::obj(vec![
-                ("namespace", Json::str(&r.namespace)),
-                ("user_id", Json::str(&r.user_id)),
-                ("key", Json::str(&r.key)),
-                ("value", val),
-                ("is_public", Json::Bool(r.is_public)),
-                ("created_at", Json::str(&r.created_at)),
-                ("updated_at", Json::str(&r.updated_at)),
-            ])
-        })
-        .collect();
-    let payload = Json::obj(vec![("records", Json::Arr(items))]).to_string();
+    let payload = serialize_snapshot(snapshot);
     let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, payload).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+    if std::fs::write(&tmp, payload).is_ok() && std::fs::rename(&tmp, path).is_ok() {
         *last_rev = rev;
+        return true;
     }
+    false
+}
+
+fn persist_snapshot(rev: u64, snapshot: Vec<Record>) {
+    let Some(path) = store_path() else {
+        return;
+    };
+    let _ = persist_snapshot_to(&path, persist_lock(), rev, &snapshot);
 }
 
 fn record_to_json(r: &Record) -> Json {
-    let value = Json::parse(&r.value_json).unwrap_or_else(|| Json::obj(vec![]));
+    let value = Json::parse(r.value_json.as_str()).unwrap_or_else(|| Json::obj(vec![]));
     let mut fields = vec![
         ("key", Json::str(&r.key)),
         ("namespace", Json::str(&r.namespace)),
@@ -266,7 +344,7 @@ fn handle_record_inner(
                         key: key.to_string(),
                         namespace: ns.to_string(),
                         user_id: scope_uid.to_string(),
-                        value_json: parsed.to_string(),
+                        value_json: ValidatedJson::from_json(&parsed),
                         is_public,
                         created_at,
                         updated_at: now,
@@ -501,5 +579,166 @@ mod tests {
         assert_eq!(code, 204);
         let (code, _) = handle_player_record("testns", "u1", "profile", false, &get_req);
         assert_eq!(code, 404);
+    }
+
+    fn serialize_via_ast(snapshot: &[Record]) -> String {
+        let items: Vec<Json> = snapshot
+            .iter()
+            .map(|r| {
+                let val = Json::parse(r.value_json.as_str()).unwrap_or_else(|| Json::obj(vec![]));
+                Json::obj(vec![
+                    ("namespace", Json::str(&r.namespace)),
+                    ("user_id", Json::str(&r.user_id)),
+                    ("key", Json::str(&r.key)),
+                    ("value", val),
+                    ("is_public", Json::Bool(r.is_public)),
+                    ("created_at", Json::str(&r.created_at)),
+                    ("updated_at", Json::str(&r.updated_at)),
+                ])
+            })
+            .collect();
+        Json::obj(vec![("records", Json::Arr(items))]).to_string()
+    }
+
+    fn make_test_record(key: &str, ns: &str, uid: &str, val: &str, is_public: bool) -> Record {
+        Record {
+            key: key.to_string(),
+            namespace: ns.to_string(),
+            user_id: uid.to_string(),
+            value_json: ValidatedJson::parse_or_empty(val),
+            is_public,
+            created_at: "2026-12-26T00:00:00Z".to_string(),
+            updated_at: "2026-12-26T00:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn snapshot_serialization_matches_ast_and_handles_large_accounts() {
+        let pad = "x".repeat(2048);
+        let payload = format!(
+            r#"{{"level":42,"class":"ranger","items":[1,2,3,4,5],"meta":{{"note":"{pad}"}}}}"#
+        );
+        let mut records = Vec::with_capacity(MAX_RECORDS);
+        for i in 0..MAX_RECORDS {
+            records.push(make_test_record(
+                &format!("record_{i:04}"),
+                "testns",
+                "0123456789abcdef0123456789abcdef",
+                &payload,
+                i % 2 == 0,
+            ));
+        }
+
+        let direct = serialize_snapshot(&records);
+        let ast = serialize_via_ast(&records);
+        assert_eq!(direct, ast);
+
+        let parsed = Json::parse(&direct).expect("512-record snapshot parses");
+        let arr = parsed.get("records").as_arr();
+        assert_eq!(arr.len(), MAX_RECORDS);
+        assert_eq!(arr[0].get_str("key"), Some("record_0000"));
+        assert_eq!(arr[MAX_RECORDS - 1].get_str("key"), Some("record_0511"));
+        assert_eq!(arr[0].get("value").get("level").as_i64(), Some(42));
+
+        // Simulate rapid PUT/DELETE bursts on the snapshot and verify reload integrity.
+        let mut burst = records;
+        for i in 0..64 {
+            burst.pop();
+            burst.push(make_test_record(
+                &format!("burst_{i:03}"),
+                "testns",
+                "u1",
+                &format!(r#"{{"seq":{i}}}"#),
+                true,
+            ));
+        }
+        for _ in 0..16 {
+            burst.pop();
+        }
+        let burst_json = serialize_snapshot(&burst);
+        let burst_parsed = Json::parse(&burst_json).expect("burst snapshot parses");
+        assert_eq!(burst_parsed.get("records").as_arr().len(), MAX_RECORDS - 16);
+    }
+
+    #[test]
+    fn snapshot_escaping_handles_special_chars_and_defensive_fallback() {
+        let special = "a\"b\\c\nd\re\tf\x00g\x08h\x0ci\x1fjé😀";
+        let malformed_inputs = ["", "   \n\t ", "not-json", "{bad}", "{},{}", "\"a\",\"b\""];
+        let mut records = vec![make_test_record(
+            special,
+            special,
+            special,
+            r#"{"ok":true}"#,
+            true,
+        )];
+        for (idx, bad) in malformed_inputs.iter().enumerate() {
+            records.push(make_test_record(
+                &format!("bad_{idx}"),
+                "ns",
+                "u1",
+                bad,
+                false,
+            ));
+        }
+
+        let direct = serialize_snapshot(&records);
+        let ast = serialize_via_ast(&records);
+        assert_eq!(direct, ast);
+
+        let parsed = Json::parse(&direct).expect("escaped snapshot parses");
+        let arr = parsed.get("records").as_arr();
+        assert_eq!(arr.len(), 1 + malformed_inputs.len());
+        assert_eq!(arr[0].get_str("key"), Some(special));
+        assert_eq!(arr[0].get_str("namespace"), Some(special));
+        assert_eq!(arr[0].get_str("user_id"), Some(special));
+        for (idx, rec) in arr[1..].iter().enumerate() {
+            assert_eq!(
+                rec.get("value").as_obj().len(),
+                0,
+                "malformed input {idx} ({:?}) did not fall back to empty object",
+                malformed_inputs[idx]
+            );
+            assert_eq!(records[idx + 1].value_json.as_str(), "{}");
+        }
+    }
+
+    #[test]
+    fn persist_snapshot_enforces_rev_monotonicity() {
+        let dir =
+            std::env::temp_dir().join(format!("pp_accelbyte_storage_rev_{}", std::process::id()));
+        let path = dir.join("cloudsave.json");
+        let lock = Mutex::new("test.accelbyte.persist", 0u64);
+
+        let snap_v2 = vec![make_test_record("k", "ns", "u1", r#"{"rev":2}"#, true)];
+        let snap_v1 = vec![make_test_record("k", "ns", "u1", r#"{"rev":1}"#, true)];
+        let snap_v3 = vec![make_test_record("k", "ns", "u1", r#"{"rev":3}"#, true)];
+
+        assert!(persist_snapshot_to(&path, &lock, 2, &snap_v2));
+        // Stale or duplicate revisions must be rejected without overwriting disk.
+        assert!(!persist_snapshot_to(&path, &lock, 1, &snap_v1));
+        assert!(!persist_snapshot_to(&path, &lock, 2, &snap_v1));
+
+        let on_disk = std::fs::read_to_string(&path).expect("read rev 2 file");
+        let parsed = Json::parse(&on_disk).expect("parse rev 2 file");
+        assert_eq!(
+            parsed.get("records").as_arr()[0]
+                .get("value")
+                .get("rev")
+                .as_i64(),
+            Some(2)
+        );
+
+        assert!(persist_snapshot_to(&path, &lock, 3, &snap_v3));
+        let on_disk = std::fs::read_to_string(&path).expect("read rev 3 file");
+        let parsed = Json::parse(&on_disk).expect("parse rev 3 file");
+        assert_eq!(
+            parsed.get("records").as_arr()[0]
+                .get("value")
+                .get("rev")
+                .as_i64(),
+            Some(3)
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
