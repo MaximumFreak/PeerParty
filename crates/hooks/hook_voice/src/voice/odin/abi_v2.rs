@@ -195,7 +195,7 @@ fn start_pump_thread(stop: Arc<AtomicBool>) -> Option<std::thread::JoinHandle<()
                 if let Some(lan) = net::lan() {
                     pump_once(lan);
                 }
-                std::thread::sleep(Duration::from_millis(15));
+                net::wait_events(Front::Odin, Duration::from_millis(15));
             }
         })
         .ok()

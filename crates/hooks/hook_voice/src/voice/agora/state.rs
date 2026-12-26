@@ -476,12 +476,13 @@ pub fn stop_pump() {
 }
 
 fn pump_loop(generation: u64) {
+    crate::net::subscribe(Front::Agora);
     while PUMP_RUNNING.load(Ordering::Acquire) && PUMP_GEN.load(Ordering::Acquire) == generation {
         let (callbacks, events) = pump_once();
         for ev in events {
             dispatch_event(&callbacks, ev);
         }
-        std::thread::sleep(Duration::from_millis(20));
+        crate::net::wait_events(Front::Agora, Duration::from_millis(20));
     }
 }
 
