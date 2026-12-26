@@ -228,7 +228,7 @@ pub fn serve_ws<S: Read + Write>(
                     return;
                 }
                 0 | OP_TEXT | OP_BINARY => {
-                    if opcode == 0 && frag_op == 0 {
+                    if (opcode == 0 && frag_op == 0) || (opcode != 0 && frag_op != 0) {
                         send_ws_close(&mut stream, Some(1002));
                         return;
                     }
@@ -824,5 +824,24 @@ mod ws_tests {
         let (fin2, op2, _, _) = parse_frame(&sock.tx[head_end + n1..]).expect("close");
         assert!(fin2);
         assert_eq!(op2, OP_CLOSE);
+    }
+
+    #[test]
+    fn interleaved_data_frame_closes_with_1002_and_flushes() {
+        let mut pending = vec![0x01, 3]; // FIN=0, OP_TEXT
+        pending.extend_from_slice(b"abc");
+        pending.extend_from_slice(&frame(OP_BINARY, b"interleaved"));
+        let mut sock = Duplex {
+            rx: io::Cursor::new(Vec::new()),
+            tx: Vec::new(),
+            flushes: 0,
+        };
+        serve_ws(&mut sock, &ws_req(), pending, |_, _| {});
+        assert!(sock.flushes >= 2);
+        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
+        let (fin, op, payload, _) = parse_frame(&sock.tx[head_end..]).expect("close");
+        assert!(fin);
+        assert_eq!(op, OP_CLOSE);
+        assert_eq!(payload, 1002u16.to_be_bytes());
     }
 }
