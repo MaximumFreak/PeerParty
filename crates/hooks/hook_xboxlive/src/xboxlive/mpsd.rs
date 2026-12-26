@@ -271,7 +271,7 @@ pub(crate) fn merge_json(target: &mut Json, patch: &Json) {
 }
 
 fn peer_device_token(peer: PeerId) -> String {
-    let hex: String = peer.0[..8].iter().map(|b| format!("{b:02x}")).collect();
+    let hex = peerparty_core::hex(&peer.0[..8]);
     format!("{hex}0000000000000000")
 }
 

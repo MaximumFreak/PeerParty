@@ -105,10 +105,7 @@ fn system_proc(dll: &str, name: &std::ffi::CStr) -> Option<usize> {
 
 /// A random suffix for the names nothing should guess.
 fn token() -> String {
-    peerparty_base::random_array::<8>()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    peerparty_base::hex(&peerparty_base::random_array::<8>())
 }
 
 // --- What the session and its copies' hooks share -------------------------------------
