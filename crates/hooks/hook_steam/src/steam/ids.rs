@@ -386,39 +386,33 @@ pub fn rewrite(data: &mut [u8], swaps: &[(u64, u64)], accounts: bool) -> Swapped
 /// `PEERPARTY_STEAM_DUMP` diagnostic: `"<id> <encoding>@<offset>"`.
 pub fn find_ids(data: &[u8], ids: &[u64]) -> Vec<String> {
     let mut out = Vec::new();
-    let mut look = |what: String, pat: Vec<u8>| {
+    let mut look = |what: &str, pat: &[u8]| {
         if pat.is_empty() || pat.len() > data.len() {
             return;
         }
         for i in 0..=data.len() - pat.len() {
-            if data[i..].starts_with(&pat) {
+            if data[i..].starts_with(pat) {
                 out.push(format!("{what}@{i}"));
             }
         }
     };
     for &id in ids.iter().filter(|&&id| id != 0) {
         let acc = id as u32;
-        look(format!("{id} u64le"), id.to_le_bytes().to_vec());
-        look(format!("{id} u64be"), id.to_be_bytes().to_vec());
-        look(format!("{id} dec"), id.to_string().into_bytes());
-        look(format!("{id} dec16"), utf16(&id.to_string()));
-        look(format!("{id} hex"), format!("{id:016x}").into_bytes());
-        look(format!("{id} HEX"), format!("{id:016X}").into_bytes());
-        look(format!("{id} acc u32le"), acc.to_le_bytes().to_vec());
-        look(format!("{id} acc u32be"), acc.to_be_bytes().to_vec());
+        look(&format!("{id} u64le"), &id.to_le_bytes());
+        look(&format!("{id} u64be"), &id.to_be_bytes());
+        look(&format!("{id} dec"), id.to_string().as_bytes());
+        look(&format!("{id} dec16"), &utf16(&id.to_string()));
+        look(&format!("{id} hex"), format!("{id:016x}").as_bytes());
+        look(&format!("{id} HEX"), format!("{id:016X}").as_bytes());
+        look(&format!("{id} acc u32le"), &acc.to_le_bytes());
+        look(&format!("{id} acc u32be"), &acc.to_be_bytes());
         if acc >= 1000 {
-            look(format!("{id} acc dec"), acc.to_string().into_bytes());
-            look(format!("{id} acc dec16"), utf16(&acc.to_string()));
+            look(&format!("{id} acc dec"), acc.to_string().as_bytes());
+            look(&format!("{id} acc dec16"), &utf16(&acc.to_string()));
         }
         if (0x100..=0xffff).contains(&acc) {
-            look(
-                format!("{id} acc u16le"),
-                (acc as u16).to_le_bytes().to_vec(),
-            );
-            look(
-                format!("{id} acc u16be"),
-                (acc as u16).to_be_bytes().to_vec(),
-            );
+            look(&format!("{id} acc u16le"), &(acc as u16).to_le_bytes());
+            look(&format!("{id} acc u16be"), &(acc as u16).to_be_bytes());
         }
         let mut v = Vec::new();
         let mut x = id;
@@ -431,19 +425,22 @@ pub fn find_ids(data: &[u8], ids: &[u64]) -> Vec<String> {
             }
             v.push(b | 0x80);
         }
-        look(format!("{id} varint"), v);
+        look(&format!("{id} varint"), &v);
     }
     out
 }
 
 /// The first `max` bytes of `data` as hex.
 pub fn hex_head(data: &[u8], max: usize) -> String {
-    let mut s: String = data
-        .iter()
-        .take(max)
-        .map(|b| format!("{b:02x}"))
-        .collect::<Vec<_>>()
-        .join(" ");
+    use std::fmt::Write;
+    let take = data.len().min(max);
+    let mut s = String::with_capacity(take.saturating_mul(3) + 3);
+    for (i, b) in data[..take].iter().enumerate() {
+        if i > 0 {
+            s.push(' ');
+        }
+        let _ = write!(s, "{b:02x}");
+    }
     if data.len() > max {
         s.push_str(" ..");
     }

@@ -185,7 +185,7 @@ fn put_done(container: &str, name: &str, data: Option<&[u8]>, listener: usize) {
 /// Everything `read` hands out, or None when it fails.
 fn read_all(param: usize, read: usize) -> Option<Vec<u8>> {
     if read == 0 {
-        return Some(Vec::new());
+        return None;
     }
     // SAFETY: `read` is a non-null `ICloudStorage::ReadFunc` supplied by the caller.
     let read: ReadFunc = unsafe { std::mem::transmute(read) };
@@ -378,4 +378,14 @@ legacy_forward! {
     fn cloud_put_buffer_7(this: usize, container: *const c_char, name: *const c_char, buf: *const u8, len: u32, listener: usize, _a: usize, _b: usize) => cloud_put_buffer(this, container, name, buf, len, listener, 0, 0, std::ptr::null());
     fn cloud_put_func_8(this: usize, container: *const c_char, name: *const c_char, param: usize, read: usize, rewind_f: usize, listener: usize, _a: usize, _b: usize) => cloud_put_func(this, container, name, param, read, rewind_f, listener, 0, 0, std::ptr::null());
     fn cloud_delete_3(this: usize, container: *const c_char, name: *const c_char, listener: usize) => cloud_delete(this, container, name, listener, std::ptr::null());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_all_rejects_null_read_func() {
+        assert!(read_all(0, 0).is_none());
+    }
 }

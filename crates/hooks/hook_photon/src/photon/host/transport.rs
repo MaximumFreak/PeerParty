@@ -143,10 +143,6 @@ fn read_tcp_from(sock: usize, from: SocketAddr, mut s: impl Read, tx: &mpsc::Sen
     let _ = tx.send(Input::TcpClosed(sock, from));
 }
 
-fn read_ws_head(s: &mut TcpStream) -> io::Result<Vec<u8>> {
-    ws::read_head_tcp(s)
-}
-
 pub(super) fn has_wss_header(head: &[u8]) -> bool {
     let text = String::from_utf8_lossy(head);
     text.split("\r\n").skip(1).any(|line| {
@@ -202,7 +198,7 @@ pub(super) fn read_ws(
     start: Instant,
 ) {
     let _ = s.set_read_timeout(Some(WRITE_TIMEOUT));
-    let Ok(head) = read_ws_head(&mut s) else {
+    let Ok(head) = ws::read_head_tcp(&mut s) else {
         return;
     };
     let sock = if has_wss_header(&head) {

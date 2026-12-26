@@ -290,10 +290,10 @@ crate::sys::ffi::ffi_fn! {
 /// A LAN friend's rich presence, without PeerParty's own keys.
 pub(super) fn presence_of(id: u64) -> Option<Vec<(String, String)>> {
     let peer = lan_peer(id)?;
-    let mut kv = net::lan().map(|l| l.presence(peer)).unwrap_or_default();
-    kv.retain(|(k, _)| !k.starts_with(KEY_PREFIX));
+    let kv = net::lan().map(|l| l.presence(peer)).unwrap_or_default();
     Some(
         kv.into_iter()
+            .filter(|(k, _)| !k.starts_with(KEY_PREFIX))
             .map(|(k, v)| (k, ids_in_text(peer, v)))
             .collect(),
     )

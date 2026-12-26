@@ -802,24 +802,36 @@ pub(super) fn received_message(lobby: u64, sender: u64, body: Vec<u8>) {
     });
 }
 
+pub(super) fn read_lobby_message(
+    lobby: u64,
+    msg: u32,
+    sender: *mut u64,
+    buf: *mut c_char,
+    len: u32,
+) -> u32 {
+    let st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+    let Some((from, body)) = st.messages.get(lobby, msg) else {
+        return 0;
+    };
+    if !sender.is_null() {
+        // SAFETY: caller provides a writable `GalaxyID` out-pointer when non-null.
+        unsafe { *sender = *from };
+    }
+    if buf.is_null() || len == 0 {
+        return body.len() as u32;
+    }
+    let n = body.len().min(len as usize);
+    if n > 0 {
+        // SAFETY: `buf` is non-null with caller-guaranteed capacity `len >= n`; `body` is a valid slice held under `st`.
+        unsafe { std::ptr::copy_nonoverlapping(body.as_ptr(), buf as *mut u8, n) };
+    }
+    n as u32
+}
+
 vmethod! {
     fn get_lobby_message(_this: usize, lobby: Gid, msg: u32, sender: *mut u64, buf: *mut c_char, len: u32) -> u32 {
         ours();
-        let st = crate::galaxy::lock_sdk(&S, "galaxy.s");
-        let Some((from, body)) = st.messages.get(gid(lobby), msg) else { return 0 };
-        if !sender.is_null() {
-            // SAFETY: caller provides a writable `GalaxyID` out-pointer when non-null.
-            unsafe { *sender = *from };
-        }
-        if buf.is_null() || len == 0 {
-            return 0;
-        }
-        let n = body.len().min(len as usize);
-        if n > 0 {
-            // SAFETY: `buf` is non-null with caller-guaranteed capacity `len >= n`; `body` is a valid slice held under `st`.
-            unsafe { std::ptr::copy_nonoverlapping(body.as_ptr(), buf as *mut u8, n) };
-        }
-        n as u32
+        read_lobby_message(gid(lobby), msg, sender, buf, len)
     }
 }
 
