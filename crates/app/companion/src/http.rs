@@ -149,14 +149,32 @@ pub fn gzip_bytes(input: &[u8]) -> Vec<u8> {
     out
 }
 
+const CRC32_IEEE_POLY: u32 = 0xEDB8_8320;
+
+const CRC32_TABLE: [u32; 256] = make_crc32_table();
+
+const fn make_crc32_table() -> [u32; 256] {
+    let mut table = [0u32; 256];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut j = 0;
+        while j < 8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (CRC32_IEEE_POLY & mask);
+            j += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+}
+
 fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in data {
-        crc ^= u32::from(b);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
-        }
+        let idx = usize::from((crc as u8) ^ b);
+        crc = (crc >> 8) ^ CRC32_TABLE[idx];
     }
     !crc
 }
@@ -165,6 +183,18 @@ fn crc32_ieee(data: &[u8]) -> u32 {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    fn crc32_ieee_reference(data: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in data {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                let mask = (crc & 1).wrapping_neg();
+                crc = (crc >> 1) ^ (CRC32_IEEE_POLY & mask);
+            }
+        }
+        !crc
+    }
 
     #[test]
     fn parses_get_and_ws_upgrade_requests() {
@@ -185,6 +215,65 @@ mod tests {
         assert_eq!(&gz[..3], &[0x1F, 0x8B, 0x08]);
         let inflated = miniz_oxide::inflate::decompress_to_vec(&gz[10..gz.len() - 8])
             .expect("valid deflate body");
+        assert_eq!(inflated, src);
+    }
+
+    #[test]
+    fn crc32_ieee_matches_known_rfc1952_vector() {
+        assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32_ieee(b""), 0x0000_0000);
+    }
+
+    #[test]
+    fn crc32_ieee_matches_reference_across_sizes_and_patterns() {
+        let binary: Vec<u8> = (0..1024usize)
+            .map(|i| ((i.wrapping_mul(131)).wrapping_add(i >> 3) ^ 0xA5) as u8)
+            .collect();
+        let make_payload = |len: usize| -> Vec<u8> {
+            (0..len)
+                .map(|i| ((i.wrapping_mul(251)).wrapping_add(0x80)) as u8)
+                .collect()
+        };
+        let cases = [
+            Vec::new(),
+            vec![0x00],
+            vec![0x01, 0x80, 0xFF],
+            (0..15u8)
+                .map(|i| i.wrapping_mul(17).wrapping_add(0xC3))
+                .collect(),
+            binary,
+            make_payload(4 * 1024),
+            make_payload(64 * 1024),
+            make_payload(256 * 1024),
+        ];
+        for (idx, payload) in cases.iter().enumerate() {
+            assert_eq!(
+                crc32_ieee(payload),
+                crc32_ieee_reference(payload),
+                "crc32 mismatch on case {idx} (len={})",
+                payload.len()
+            );
+        }
+    }
+
+    #[test]
+    fn gzip_bytes_handles_1mb_payload_with_valid_rfc1952_header_and_trailer() {
+        let len = 1024usize * 1024;
+        let src: Vec<u8> = (0..len)
+            .map(|i| ((i.wrapping_mul(37)).wrapping_add(i >> 8) ^ 0x5A) as u8)
+            .collect();
+        let gz = gzip_bytes(&src);
+        assert!(gz.len() >= 18);
+        assert_eq!(&gz[..2], &[0x1F, 0x8B]);
+        assert_eq!(gz[2], 0x08);
+        let trailer = &gz[gz.len() - 8..];
+        let crc = u32::from_le_bytes([trailer[0], trailer[1], trailer[2], trailer[3]]);
+        let isize = u32::from_le_bytes([trailer[4], trailer[5], trailer[6], trailer[7]]);
+        assert_eq!(crc, crc32_ieee_reference(&src));
+        assert_eq!(isize, src.len() as u32);
+        let inflated = miniz_oxide::inflate::decompress_to_vec(&gz[10..gz.len() - 8])
+            .expect("valid deflate body");
+        assert_eq!(inflated.len(), src.len());
         assert_eq!(inflated, src);
     }
 }
