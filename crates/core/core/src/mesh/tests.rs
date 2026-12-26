@@ -594,3 +594,150 @@ fn direct_tunnel_ignores_os_udp_datagrams() {
     assert_eq!(sink.msgs.load(Ordering::Relaxed), 1);
     mesh.stop();
 }
+
+#[test]
+fn wanted_large_session_enforces_4096_cap_and_lazy_expiry() {
+    struct UpgradeSink;
+    impl Sink for UpgradeSink {
+        fn connected(&self, _: &Arc<Conn>, _: String) -> bool {
+            true
+        }
+        fn message(&self, _: &Arc<Conn>, _: Msg, _: bool) {}
+        fn disconnected(&self, _: &Arc<Conn>) {}
+        fn knows(&self, _: PeerId) -> bool {
+            true
+        }
+        fn upgradable(&self, _: PeerId) -> bool {
+            true
+        }
+        fn conn(&self, _: PeerId) -> Option<Arc<Conn>> {
+            None
+        }
+        fn other_version(&self, _: PeerId, _: u16) {}
+        fn log(&self, _: &str) {}
+    }
+
+    let make_id = |i: u32| {
+        let mut b = [0u8; 16];
+        b[0..4].copy_from_slice(&i.to_be_bytes());
+        PeerId(b)
+    };
+    let key = Arc::new(crate::identity_key::IdentityKey::generate());
+    let cfg = Config {
+        game: "test:wanted-cap".into(),
+        me: make_id(0),
+        key,
+        name: "me".into(),
+        discovery_port: 0,
+        extra_targets: Vec::new(),
+        lan_discovery: AtomicBool::new(false),
+        handshake_timeout: HANDSHAKE_TIMEOUT,
+        lan_upgrade_every: Duration::from_secs(60),
+    };
+    let sink: Arc<dyn Sink> = Arc::new(UpgradeSink);
+    let upgrades = Upgrades::default();
+
+    // Fill to the strict 4,096 cap with active entries.
+    for i in 1..=4096u32 {
+        assert!(super::wanted(make_id(i), &cfg, &sink, &upgrades));
+    }
+    assert_eq!(upgrades.last.lock().len(), 4096);
+
+    // A 4,097th peer is rejected while all 4,096 entries are active.
+    let overflow = make_id(9000);
+    assert!(!super::wanted(overflow, &cfg, &sink, &upgrades));
+    assert_eq!(upgrades.last.lock().len(), 4096);
+
+    // Backdate 100 entries past lan_upgrade_every.
+    let stale = Instant::now() - Duration::from_secs(120);
+    {
+        let mut last = upgrades.last.lock();
+        for i in 1..=100u32 {
+            last.insert(make_id(i), stale);
+        }
+    }
+
+    // Re-checking a single stale peer lazily expires only that key (no full sweep).
+    assert!(super::wanted(make_id(1), &cfg, &sink, &upgrades));
+    assert_eq!(upgrades.last.lock().len(), 4096);
+    assert!(upgrades.last.lock().contains_key(&make_id(2)));
+
+    // A brand-new peer at capacity triggers retain, evicting the remaining 99 stale entries.
+    assert!(super::wanted(overflow, &cfg, &sink, &upgrades));
+    assert_eq!(upgrades.last.lock().len(), 4096 - 99 + 1);
+    assert!(!upgrades.last.lock().contains_key(&make_id(2)));
+    assert!(upgrades.last.lock().contains_key(&overflow));
+}
+
+#[test]
+fn wanted_nat_churn_backoff_and_immediate_retry_after_expiry() {
+    struct UpgradeSink;
+    impl Sink for UpgradeSink {
+        fn connected(&self, _: &Arc<Conn>, _: String) -> bool {
+            true
+        }
+        fn message(&self, _: &Arc<Conn>, _: Msg, _: bool) {}
+        fn disconnected(&self, _: &Arc<Conn>) {}
+        fn knows(&self, _: PeerId) -> bool {
+            true
+        }
+        fn upgradable(&self, _: PeerId) -> bool {
+            true
+        }
+        fn conn(&self, _: PeerId) -> Option<Arc<Conn>> {
+            None
+        }
+        fn other_version(&self, _: PeerId, _: u16) {}
+        fn log(&self, _: &str) {}
+    }
+
+    let make_id = |i: u32| {
+        let mut b = [0u8; 16];
+        b[0..4].copy_from_slice(&i.to_be_bytes());
+        PeerId(b)
+    };
+    let key = Arc::new(crate::identity_key::IdentityKey::generate());
+    let interval = Duration::from_millis(40);
+    let cfg = Config {
+        game: "test:wanted-churn".into(),
+        me: make_id(10),
+        key,
+        name: "me".into(),
+        discovery_port: 0,
+        extra_targets: Vec::new(),
+        lan_discovery: AtomicBool::new(false),
+        handshake_timeout: HANDSHAKE_TIMEOUT,
+        lan_upgrade_every: interval,
+    };
+    let sink: Arc<dyn Sink> = Arc::new(UpgradeSink);
+    let upgrades = Upgrades::default();
+
+    // Lower peer ID never initiates upgrade from our side.
+    assert!(!super::wanted(make_id(5), &cfg, &sink, &upgrades));
+
+    // Pre-populate unrelated stale entries below the 4,096 cap.
+    let stale = Instant::now() - Duration::from_secs(60);
+    {
+        let mut last = upgrades.last.lock();
+        for i in 100..612u32 {
+            last.insert(make_id(i), stale);
+        }
+    }
+    let peer = make_id(20);
+    assert!(super::wanted(peer, &cfg, &sink, &upgrades));
+    assert_eq!(upgrades.tries.load(Ordering::Relaxed), 1);
+
+    // Continuous beacons inside the backoff window are suppressed without sweeping.
+    for _ in 0..50 {
+        assert!(!super::wanted(peer, &cfg, &sink, &upgrades));
+    }
+    assert_eq!(upgrades.tries.load(Ordering::Relaxed), 1);
+    assert_eq!(upgrades.last.lock().len(), 513);
+
+    // Once lan_upgrade_every expires, retry is allowed immediately without a full sweep.
+    thread::sleep(interval + Duration::from_millis(20));
+    assert!(super::wanted(peer, &cfg, &sink, &upgrades));
+    assert_eq!(upgrades.tries.load(Ordering::Relaxed), 2);
+    assert_eq!(upgrades.last.lock().len(), 513);
+    assert!(!super::wanted(peer, &cfg, &sink, &upgrades));
+}
