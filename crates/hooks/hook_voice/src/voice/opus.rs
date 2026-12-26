@@ -159,22 +159,104 @@ pub fn pan_gains(pan: f32) -> [f32; 2] {
     if p < 0.0 { [1.0, far] } else { [far, 1.0] }
 }
 
+#[inline]
+fn lerp_q32(a: i16, b: i16, frac: u32) -> i16 {
+    let diff = (b as i32 - a as i32) as i64;
+    let delta = (diff * frac as i64 + (1i64 << 31)) >> 32;
+    let v = (a as i64) + delta;
+    v.clamp(i16::MIN as i64, i16::MAX as i64) as i16
+}
+
+#[inline]
+fn step_q32(src_rate: u32, dst_rate: u32) -> u64 {
+    (((src_rate as u64) << 32) + (dst_rate as u64) / 2) / dst_rate as u64
+}
+
+fn resample_mono_q32(src: &[i16], src_rate: u32, dst_rate: u32) -> Vec<i16> {
+    if src.is_empty() || src_rate == 0 || dst_rate == 0 {
+        return Vec::new();
+    }
+    if src_rate == dst_rate {
+        return src.to_vec();
+    }
+    let n = (src.len() as u64 * dst_rate as u64 / src_rate as u64) as usize;
+    if n == 0 {
+        return Vec::new();
+    }
+    let step = step_q32(src_rate, dst_rate);
+    let last = src.len() - 1;
+    let mut out = Vec::with_capacity(n);
+    let mut pos_q32 = 0u64;
+    for _ in 0..n {
+        let a = ((pos_q32 >> 32) as usize).min(last);
+        let b = (a + 1).min(last);
+        let frac = pos_q32 as u32;
+        out.push(lerp_q32(src[a], src[b], frac));
+        pos_q32 = pos_q32.saturating_add(step);
+    }
+    out
+}
+
 /// A frame as 16 kHz stereo: its first two channels, or a mono frame on both sides.
 pub fn to_stereo(f: &Frame) -> Vec<[i16; 2]> {
-    let ch = f.channels.max(1) as usize;
-    if ch < 2 {
-        return to_device(f).into_iter().map(|s| [s, s]).collect();
+    if f.rate == 0 || f.samples.is_empty() {
+        return Vec::new();
     }
-    let side = |i: usize| Frame {
-        rate: f.rate,
-        channels: 1,
-        samples: f.samples.iter().skip(i).step_by(ch).copied().collect(),
-    };
-    let (l, r) = (
-        resample(&side(0), DEVICE_RATE),
-        resample(&side(1), DEVICE_RATE),
-    );
-    l.into_iter().zip(r).map(|(l, r)| [l, r]).collect()
+    let ch = f.channels.max(1) as usize;
+    if ch == 1 {
+        if f.rate == DEVICE_RATE {
+            return f.samples.iter().map(|&s| [s, s]).collect();
+        }
+        let n = (f.samples.len() as u64 * DEVICE_RATE as u64 / f.rate as u64) as usize;
+        if n == 0 {
+            return Vec::new();
+        }
+        let step = step_q32(f.rate, DEVICE_RATE);
+        let last = f.samples.len() - 1;
+        let mut out = Vec::with_capacity(n);
+        let mut pos_q32 = 0u64;
+        for _ in 0..n {
+            let a = ((pos_q32 >> 32) as usize).min(last);
+            let b = (a + 1).min(last);
+            let frac = pos_q32 as u32;
+            let s = lerp_q32(f.samples[a], f.samples[b], frac);
+            out.push([s, s]);
+            pos_q32 = pos_q32.saturating_add(step);
+        }
+        return out;
+    }
+    if f.samples.len() < 2 {
+        return Vec::new();
+    }
+    let frames = (f.samples.len() - 2) / ch + 1;
+    if f.rate == DEVICE_RATE {
+        let mut out = Vec::with_capacity(frames);
+        for i in 0..frames {
+            let base = i * ch;
+            out.push([f.samples[base], f.samples[base + 1]]);
+        }
+        return out;
+    }
+    let n = (frames as u64 * DEVICE_RATE as u64 / f.rate as u64) as usize;
+    if n == 0 {
+        return Vec::new();
+    }
+    let step = step_q32(f.rate, DEVICE_RATE);
+    let last = frames - 1;
+    let mut out = Vec::with_capacity(n);
+    let mut pos_q32 = 0u64;
+    for _ in 0..n {
+        let a = ((pos_q32 >> 32) as usize).min(last);
+        let b = (a + 1).min(last);
+        let frac = pos_q32 as u32;
+        let base_a = a * ch;
+        let base_b = b * ch;
+        let l = lerp_q32(f.samples[base_a], f.samples[base_b], frac);
+        let r = lerp_q32(f.samples[base_a + 1], f.samples[base_b + 1], frac);
+        out.push([l, r]);
+        pos_q32 = pos_q32.saturating_add(step);
+    }
+    out
 }
 
 pub(super) fn encode_audio(f: &Frame) -> Vec<u8> {
@@ -229,28 +311,22 @@ pub fn to_device(f: &Frame) -> Vec<i16> {
 
 /// Interleaved samples at any rate and channel count, as mono at `rate` (linear).
 pub fn resample(f: &Frame, rate: u32) -> Vec<i16> {
-    let ch = f.channels.max(1) as usize;
-    let mono: Vec<i32> = f
-        .samples
-        .chunks(ch)
-        .map(|c| c.iter().map(|s| *s as i32).sum::<i32>() / c.len() as i32)
-        .collect();
-    if mono.is_empty() || f.rate == 0 {
+    if f.samples.is_empty() || f.rate == 0 || rate == 0 {
         return Vec::new();
     }
-    if f.rate == rate {
-        return mono.iter().map(|s| *s as i16).collect();
+    let ch = f.channels.max(1) as usize;
+    if ch == 1 {
+        return resample_mono_q32(&f.samples, f.rate, rate);
     }
-    let n = (mono.len() as u64 * rate as u64 / f.rate as u64) as usize;
-    (0..n)
-        .map(|i| {
-            let pos = i as f64 * f.rate as f64 / rate as f64;
-            let a = pos.floor() as usize;
-            let b = (a + 1).min(mono.len() - 1);
-            let t = pos - a as f64;
-            (mono[a.min(mono.len() - 1)] as f64 * (1.0 - t) + mono[b] as f64 * t) as i16
-        })
-        .collect()
+    let mono: Vec<i16> = f
+        .samples
+        .chunks(ch)
+        .map(|c| (c.iter().map(|s| *s as i32).sum::<i32>() / c.len() as i32) as i16)
+        .collect();
+    if f.rate == rate {
+        return mono;
+    }
+    resample_mono_q32(&mono, f.rate, rate)
 }
 
 /// The microphone's frame, sent to every room PeerParty does the devices for.
@@ -298,5 +374,271 @@ impl Gate {
             return false;
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resample_f64_ref(f: &Frame, rate: u32) -> Vec<i16> {
+        let ch = f.channels.max(1) as usize;
+        let mono: Vec<i32> = f
+            .samples
+            .chunks(ch)
+            .map(|c| c.iter().map(|s| *s as i32).sum::<i32>() / c.len() as i32)
+            .collect();
+        if mono.is_empty() || f.rate == 0 || rate == 0 {
+            return Vec::new();
+        }
+        if f.rate == rate {
+            return mono.iter().map(|s| *s as i16).collect();
+        }
+        let n = (mono.len() as u64 * rate as u64 / f.rate as u64) as usize;
+        (0..n)
+            .map(|i| {
+                let pos = i as f64 * f.rate as f64 / rate as f64;
+                let a = pos.floor() as usize;
+                let b = (a + 1).min(mono.len() - 1);
+                let t = pos - a as f64;
+                (mono[a.min(mono.len() - 1)] as f64 * (1.0 - t) + mono[b] as f64 * t) as i16
+            })
+            .collect()
+    }
+
+    fn to_stereo_f64_ref(f: &Frame) -> Vec<[i16; 2]> {
+        let ch = f.channels.max(1) as usize;
+        if ch < 2 {
+            return resample_f64_ref(f, DEVICE_RATE)
+                .into_iter()
+                .map(|s| [s, s])
+                .collect();
+        }
+        let side = |i: usize| Frame {
+            rate: f.rate,
+            channels: 1,
+            samples: f.samples.iter().skip(i).step_by(ch).copied().collect(),
+        };
+        let (l, r) = (
+            resample_f64_ref(&side(0), DEVICE_RATE),
+            resample_f64_ref(&side(1), DEVICE_RATE),
+        );
+        l.into_iter().zip(r).map(|(l, r)| [l, r]).collect()
+    }
+
+    fn synth_samples(frames: usize, ch: usize) -> Vec<i16> {
+        let mut out = Vec::with_capacity(frames * ch);
+        for i in 0..frames {
+            for c in 0..ch {
+                let phase = (i as f64) * 0.13 * (c + 1) as f64 + (c as f64) * 0.7;
+                out.push((phase.sin() * 28_000.0) as i16);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn to_stereo_and_resample_match_f64_reference_within_one_lsb() {
+        // Exact bit-for-bit match at same rate (16 kHz for to_stereo; 48 kHz for resample).
+        for ch in [1u32, 2, 6] {
+            let f16 = Frame {
+                rate: DEVICE_RATE,
+                channels: ch,
+                samples: synth_samples(320, ch as usize),
+            };
+            assert_eq!(
+                to_stereo(&f16),
+                to_stereo_f64_ref(&f16),
+                "exact same-rate to_stereo mismatch ch={ch}"
+            );
+
+            let f48 = Frame {
+                rate: 48_000,
+                channels: ch,
+                samples: synth_samples(960, ch as usize),
+            };
+            assert_eq!(
+                resample(&f48, 48_000),
+                resample_f64_ref(&f48, 48_000),
+                "exact same-rate resample mismatch ch={ch}"
+            );
+        }
+
+        // Resampled to_stereo parity (<= 1 LSB) across rates and channel counts.
+        for rate in [8_000u32, 12_000, 24_000, 44_100, 48_000, 96_000] {
+            for ch in [0u32, 1, 2, 6] {
+                let eff_ch = ch.max(1) as usize;
+                let frames = (rate as usize / 50).max(1);
+                let f = Frame {
+                    rate,
+                    channels: ch,
+                    samples: synth_samples(frames, eff_ch),
+                };
+                let got = to_stereo(&f);
+                let want = to_stereo_f64_ref(&f);
+                assert_eq!(got.len(), want.len(), "to_stereo len rate={rate} ch={ch}");
+                for (idx, (g, w)) in got.iter().zip(&want).enumerate() {
+                    let dl = (g[0] as i32 - w[0] as i32).abs();
+                    let dr = (g[1] as i32 - w[1] as i32).abs();
+                    assert!(
+                        dl <= 1 && dr <= 1,
+                        "to_stereo rate={rate} ch={ch} idx={idx}: got={g:?} want={w:?}"
+                    );
+                }
+            }
+        }
+
+        // Resample upsampling (16k -> 48k, 44.1k -> 48k) and downsampling (96k -> 48k).
+        for (src_rate, dst_rate) in [(16_000u32, 48_000u32), (44_100, 48_000), (96_000, 48_000)] {
+            for ch in [1u32, 2, 6] {
+                let f = Frame {
+                    rate: src_rate,
+                    channels: ch,
+                    samples: synth_samples(src_rate as usize / 50, ch as usize),
+                };
+                let got = resample(&f, dst_rate);
+                let want = resample_f64_ref(&f, dst_rate);
+                assert_eq!(
+                    got.len(),
+                    want.len(),
+                    "resample len {src_rate}->{dst_rate} ch={ch}"
+                );
+                for (idx, (g, w)) in got.iter().zip(&want).enumerate() {
+                    let diff = (*g as i32 - *w as i32).abs();
+                    assert!(
+                        diff <= 1,
+                        "resample {src_rate}->{dst_rate} ch={ch} idx={idx}: got={g} want={w}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn to_stereo_and_resample_edge_cases_and_extremes() {
+        // Empty PCM and zero sample rate.
+        for ch in [0u32, 1, 2, 6] {
+            let empty = Frame {
+                rate: 48_000,
+                channels: ch,
+                samples: Vec::new(),
+            };
+            assert!(to_stereo(&empty).is_empty());
+            assert!(resample(&empty, 48_000).is_empty());
+            assert!(resample(&empty, 16_000).is_empty());
+
+            let zero_rate = Frame {
+                rate: 0,
+                channels: ch,
+                samples: vec![100; 12],
+            };
+            assert!(to_stereo(&zero_rate).is_empty());
+            assert!(resample(&zero_rate, 16_000).is_empty());
+        }
+        let valid = Frame {
+            rate: 48_000,
+            channels: 2,
+            samples: vec![100; 12],
+        };
+        assert!(resample(&valid, 0).is_empty());
+
+        // channels == 0 treated as mono (matches ch.max(1)).
+        let ch0 = Frame {
+            rate: DEVICE_RATE,
+            channels: 0,
+            samples: vec![12, -34, 56],
+        };
+        assert_eq!(to_stereo(&ch0), vec![[12, 12], [-34, -34], [56, 56]]);
+        assert_eq!(resample(&ch0, DEVICE_RATE), vec![12, -34, 56]);
+
+        // Single-frame inputs (same rate and resampled).
+        for ch in [1u32, 2, 6] {
+            let single_same = Frame {
+                rate: DEVICE_RATE,
+                channels: ch,
+                samples: (0..ch as i16).map(|i| (i + 1) * 100).collect(),
+            };
+            assert_eq!(to_stereo(&single_same), to_stereo_f64_ref(&single_same));
+            assert_eq!(
+                resample(&single_same, DEVICE_RATE),
+                resample_f64_ref(&single_same, DEVICE_RATE)
+            );
+
+            let single_up = Frame {
+                rate: 8_000,
+                channels: ch,
+                samples: (0..ch as i16).map(|i| (i + 1) * -150).collect(),
+            };
+            assert_eq!(to_stereo(&single_up), to_stereo_f64_ref(&single_up));
+            assert_eq!(
+                resample(&single_up, 48_000),
+                resample_f64_ref(&single_up, 48_000)
+            );
+        }
+
+        // Trailing partial frames (len not a multiple of channels).
+        for (ch, samples) in [
+            (2u32, vec![100i16]),
+            (2, vec![100, -100, 200]),
+            (6, vec![10, 20, 30]),
+            (6, vec![10, 20, 30, 40, 50, 60, 70]),
+            (6, vec![10, 20, 30, 40, 50, 60, 70, 80]),
+        ] {
+            let f_same = Frame {
+                rate: DEVICE_RATE,
+                channels: ch,
+                samples: samples.clone(),
+            };
+            assert_eq!(
+                to_stereo(&f_same),
+                to_stereo_f64_ref(&f_same),
+                "partial same-rate to_stereo ch={ch} len={}",
+                samples.len()
+            );
+            assert_eq!(
+                resample(&f_same, DEVICE_RATE),
+                resample_f64_ref(&f_same, DEVICE_RATE),
+                "partial same-rate resample ch={ch} len={}",
+                samples.len()
+            );
+
+            let f_up = Frame {
+                rate: 8_000,
+                channels: ch,
+                samples,
+            };
+            assert_eq!(to_stereo(&f_up).len(), to_stereo_f64_ref(&f_up).len());
+            assert_eq!(
+                resample(&f_up, 48_000).len(),
+                resample_f64_ref(&f_up, 48_000).len()
+            );
+        }
+
+        // Extreme i16::MIN / i16::MAX alternation (no overflow or panic).
+        for rate in [8_000u32, 16_000, 44_100, 48_000, 96_000] {
+            for ch in [1u32, 2, 6] {
+                let samples: Vec<i16> = (0..60 * ch as usize)
+                    .map(|i| if i % 2 == 0 { i16::MIN } else { i16::MAX })
+                    .collect();
+                let f = Frame {
+                    rate,
+                    channels: ch,
+                    samples,
+                };
+                let st = to_stereo(&f);
+                let want_st = to_stereo_f64_ref(&f);
+                assert_eq!(st.len(), want_st.len());
+                for (g, w) in st.iter().zip(&want_st) {
+                    assert!((g[0] as i32 - w[0] as i32).abs() <= 1);
+                    assert!((g[1] as i32 - w[1] as i32).abs() <= 1);
+                }
+                let r = resample(&f, 48_000);
+                let want_r = resample_f64_ref(&f, 48_000);
+                assert_eq!(r.len(), want_r.len());
+                for (g, w) in r.iter().zip(&want_r) {
+                    assert!((*g as i32 - *w as i32).abs() <= 1);
+                }
+            }
+        }
     }
 }
