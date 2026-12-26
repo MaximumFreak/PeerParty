@@ -15,6 +15,7 @@ if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
 import new_sdk  # noqa: E402
+import workspace_graph as wg  # noqa: E402
 
 
 class NewSdkTests(unittest.TestCase):
@@ -486,8 +487,6 @@ class NewSdkTests(unittest.TestCase):
             self._make_wiring_repo(root)
             map_path = root / "docs" / "architecture-map.md"
             map_path.write_text("# current map\n", encoding="utf-8")
-
-            import workspace_graph as wg
 
             with (
                 mock.patch.object(wg, "load_workspace", return_value={}),

@@ -303,6 +303,8 @@ def build_plan(
         if has_nextest
         else ("cargo", "test", "--locked")
     )
+    # Cap nextest concurrency when core_pkgs is in the combined local test step
+    # to avoid port/timing contention in core loopback and socket tests.
     core_test_runner = (
         ("cargo", "nextest", "run", "--profile", "ci", "--test-threads", "6", "--locked")
         if has_nextest and core_pkgs

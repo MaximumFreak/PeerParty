@@ -256,11 +256,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.files is not None:
             changed_files: list[str] | None = list(args.files)
         else:
-            changed_files = [
-                line.strip()
-                for line in os.environ.get("CHANGED", "").splitlines()
-                if line.strip()
-            ]
+            raw_changed = os.environ.get("CHANGED", "")
+            lines = [line.strip() for line in raw_changed.splitlines() if line.strip()]
+            if event == "pull_request" and not lines:
+                changed_files = None
+            else:
+                changed_files = lines
         plan = compute_sanitizer_plan(
             graph,
             event_name=event,

@@ -10,6 +10,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import hygiene_check as hc  # noqa: E402
+import workspace_graph as wg  # noqa: E402
 
 
 class HygieneCheckTests(unittest.TestCase):
@@ -188,7 +189,10 @@ class HygieneCheckTests(unittest.TestCase):
                 "mod sibling;\n"
                 'const OK: &str = include_str!("../../../docs/examples/sample.json");\n'
                 'const BAD: &str = include_str!("../../../beta/src/shared.rs");\n'
-                'const COMMENTED: &str = "http://example.com"; // include_str!("../../../beta/src/shared.rs")\n',
+                'const COMMENTED: &str = "http://example.com"; // include_str!("../../../beta/src/shared.rs")\n'
+                'const RAW_DOC: &str = r#"\n'
+                'include_str!("../../../beta/src/shared.rs")\n'
+                '"#;\n',
                 encoding="utf-8",
             )
             errs = hc.check_cross_crate_reaches(root, ["alpha", "beta"])
@@ -1748,8 +1752,6 @@ class HygieneCheckTests(unittest.TestCase):
         self.assertNotIn("// real", stripped)
 
     def test_root_default_unified_with_workspace_graph(self) -> None:
-        import workspace_graph as wg
-
         self.assertIs(hc.ROOT_DEFAULT, wg.ROOT_DEFAULT)
 
     def test_extracted_rust_checks(self) -> None:
