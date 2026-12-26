@@ -90,7 +90,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="Fail instead of warning when optional tools (cargo-deny, cargo-machete) are missing",
+        help=(
+            "Fail instead of warning when optional tools "
+            "(cargo-deny, cargo-machete, actionlint, shellcheck, ruff, typos) are missing"
+        ),
     )
     parser.add_argument("--fix", action="store_true", help="Auto-format and regenerate architecture map before checks")
     parser.add_argument("--keep-going", action="store_true", help="Run all remaining verification steps even after a failure")

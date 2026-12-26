@@ -42,7 +42,7 @@ Flags (run `python3 tools/verify.py --help` for argparse details):
 - `--skip-deny`: skip the optional `cargo-deny` check.
 - `--skip-machete`: skip the optional `cargo-machete` check.
 - `--skip-tests`: skip Rust test execution.
-- `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`) are missing (no effect with `--no-cargo`).
+- `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `typos`) are missing (no effect with `--no-cargo`).
 - `--fix`: auto-format code and regenerate `docs/architecture-map.md` before checks.
 - `--keep-going`: run all remaining verification steps even after a failure.
 - `--dry-run`: preview the planned steps without running them.

@@ -7,7 +7,7 @@ _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent.parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
-from .common import (
+from .common import (  # noqa: E402
     ARG_RAW_ADDR_RE,
     BANNED_EXTENSIONS,
     BLOCK_KW_RE,

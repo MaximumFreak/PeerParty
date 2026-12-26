@@ -787,7 +787,7 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertTrue(data["warnings"])
         self.assertTrue(any("cargo-deny" in w for w in data["warnings"]))
 
-    def test_strict_with_no_cargo_warns_to_stderr(self) -> None:
+    def test_strict_with_no_cargo_warns_once(self) -> None:
         out_buf = io.StringIO()
         err_buf = io.StringIO()
         with (

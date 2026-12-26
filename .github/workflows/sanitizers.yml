@@ -104,22 +104,12 @@ jobs:
             fi
           elif [ "$EVENT_NAME" = "push" ]; then
             if [ -z "${BEFORE_SHA:-}" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
-              {
-                echo "sanitizers=true"
-                echo "sanitizer_core_pkgs=peerparty_base peerparty_protocol peerparty_vk_proto peerparty_core"
-                echo "sanitizer_hook_rt=true"
-                echo "coverage=true"
-              } >> "$GITHUB_OUTPUT"
+              EVENT_NAME=push python3 tools/workspace_graph.py sanitizer-plan --github-output
               exit 0
             fi
             CHANGED="$(git diff --name-only "${BEFORE_SHA}...${AFTER_SHA}")"
           elif [ "$EVENT_NAME" != "pull_request" ]; then
-            {
-              echo "sanitizers=true"
-              echo "sanitizer_core_pkgs=peerparty_base peerparty_protocol peerparty_vk_proto peerparty_core"
-              echo "sanitizer_hook_rt=true"
-              echo "coverage=true"
-            } >> "$GITHUB_OUTPUT"
+            EVENT_NAME=push python3 tools/workspace_graph.py sanitizer-plan --github-output
             exit 0
           fi
           echo "Changed files:"

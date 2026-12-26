@@ -264,8 +264,8 @@ SANITIZER_CORE_MAP = (
     ("crates/core/core", "peerparty_core"),
 )
 SANITIZER_FULL_RE = re.compile(
-    r"^(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|vendor/|"
-    r"\.github/workflows/sanitizers\.yml)$"
+    r"^(?:vendor/|tools/workspace_graph/|"
+    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/sanitizers\.yml)$)"
 )
 SANITIZER_COV_RE = re.compile(
     r"^(?:crates/core/(?:base|protocol|vk_proto|core)/|"

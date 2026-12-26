@@ -13,12 +13,13 @@ if _TOOLS_DIR not in sys.path:
 
 import workspace_graph as wg  # noqa: E402
 
-from .common import (
+from .common import (  # noqa: E402
     CI_IMAGE_TAG_RE,
     DOC_PATH_EXT_RE,
     ROOT_DOC_FILES,
     STALE_SCRIPT_PATH_RE,
     _extract_rust_block,
+    _scan_rust_line,
     _strip_rust_line_comments,
     read_cached_lines,
 )
@@ -304,8 +305,15 @@ def _parse_hub_modules(hub_text: str, table_name: str) -> list[str]:
     body = _extract_rust_block(hub_text[m.end() - 1:], "[")
     if body is None:
         return []
-    code = _strip_rust_line_comments(body)
-    return re.findall(r"&crate::([a-z_][a-z0-9_]*)::", code)
+    block_depth = 0
+    raw_hashes: int | None = None
+    code_lines: list[str] = []
+    for line in body.splitlines():
+        code, _, _, _, block_depth, raw_hashes = _scan_rust_line(
+            line, block_depth, raw_hashes
+        )
+        code_lines.append(code)
+    return re.findall(r"&crate::([a-z_][a-z0-9_]*)::", "\n".join(code_lines))
 
 
 def check_catalog_sync(root: pathlib.Path) -> list[str]:
@@ -365,7 +373,7 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
         errors.append(f"protocol/src/catalog.rs: duplicate SDKS ids: {', '.join(dups)}")
 
     # Verify hook/src/hub/mod.rs tables against catalog.rs.
-    hub_text = _strip_rust_line_comments(hub_path.read_text(encoding="utf-8"))
+    hub_text = hub_path.read_text(encoding="utf-8")
     hub_https = set(_parse_hub_modules(hub_text, "HTTPS"))
     hub_dns = set(_parse_hub_modules(hub_text, "DNS"))
     hub_schannel = set(_parse_hub_modules(hub_text, "SCHANNEL"))
