@@ -33,21 +33,6 @@ pub struct Foreground {
     pub dialog: bool,
 }
 
-/// The `(width, height)` of a mode line such as `1280x800`, landscape (the Steam Deck's
-/// panel is a portrait one turned on its side).
-#[cfg(test)]
-pub fn landscape_mode(line: &str) -> Option<(i32, i32)> {
-    let (w, h) = line.trim().split_once('x')?;
-    let (w, h): (i32, i32) = (
-        w.trim().parse().ok()?,
-        h.trim()
-            .trim_end_matches(|c: char| !c.is_ascii_digit())
-            .parse()
-            .ok()?,
-    );
-    (w > 0 && h > 0).then_some((w.max(h), w.min(h)))
-}
-
 #[cfg(windows)]
 pub use win::*;
 
@@ -584,6 +569,20 @@ mod unix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The `(width, height)` of a mode line such as `1280x800`, landscape (the Steam Deck's
+    /// panel is a portrait one turned on its side).
+    fn landscape_mode(line: &str) -> Option<(i32, i32)> {
+        let (w, h) = line.trim().split_once('x')?;
+        let (w, h): (i32, i32) = (
+            w.trim().parse().ok()?,
+            h.trim()
+                .trim_end_matches(|c: char| !c.is_ascii_digit())
+                .parse()
+                .ok()?,
+        );
+        (w > 0 && h > 0).then_some((w.max(h), w.min(h)))
+    }
 
     #[test]
     fn display_modes_read_landscape() {

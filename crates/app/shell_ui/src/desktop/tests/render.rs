@@ -83,7 +83,9 @@ fn window_renders() {
             Box::new(|a: &mut App| {
                 let w = a.modals.welcome.as_mut().unwrap();
                 w.step = welcome::WelcomeStep::Who;
-                w.preview_choices(true, true, false);
+                w.split = true;
+                w.friends = true;
+                w.public = false;
             }),
         ),
         (
