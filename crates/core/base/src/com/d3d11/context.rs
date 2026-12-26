@@ -207,7 +207,7 @@ impl ComPtr<ID3D11DeviceContext> {
     /// `ID3D11DeviceContext::GSSetShader(NULL, NULL, 0)` (slot 23).
     #[inline]
     pub fn gs_clear_shader(&self) {
-        // SAFETY: `self.ptr` is a valid `ID3D11DeviceContext` whose vtable slot 19 is `IASetIndexBuffer`, and all borrowed arguments/out-pointers stay valid for the call.
+        // SAFETY: `self.ptr` is a valid `ID3D11DeviceContext` whose vtable slot 23 is `GSSetShader`, and all borrowed arguments/out-pointers stay valid for the call.
         unsafe {
             let f: unsafe extern "system" fn(usize, usize, usize, u32) -> () =
                 std::mem::transmute(self.vtable_slot(23));
@@ -413,7 +413,7 @@ impl ComPtr<ID3D11DeviceContext> {
     /// `ID3D11DeviceContext::HSSetShader(NULL, NULL, 0)` (slot 60).
     #[inline]
     pub fn hs_clear_shader(&self) {
-        // SAFETY: `self.ptr` is a valid `ID3D11DeviceContext` whose vtable slot 57 is `ResolveSubresource`, and all borrowed arguments/out-pointers stay valid for the call.
+        // SAFETY: `self.ptr` is a valid `ID3D11DeviceContext` whose vtable slot 60 is `HSSetShader`, and all borrowed arguments/out-pointers stay valid for the call.
         unsafe {
             let f: unsafe extern "system" fn(usize, usize, usize, u32) -> () =
                 std::mem::transmute(self.vtable_slot(60));
@@ -424,7 +424,7 @@ impl ComPtr<ID3D11DeviceContext> {
     /// `ID3D11DeviceContext::DSSetShader(NULL, NULL, 0)` (slot 64).
     #[inline]
     pub fn ds_clear_shader(&self) {
-        // SAFETY: `self.ptr` is a valid `ID3D11DeviceContext` whose vtable slot 57 is `ResolveSubresource`, and all borrowed arguments/out-pointers stay valid for the call.
+        // SAFETY: `self.ptr` is a valid `ID3D11DeviceContext` whose vtable slot 64 is `DSSetShader`, and all borrowed arguments/out-pointers stay valid for the call.
         unsafe {
             let f: unsafe extern "system" fn(usize, usize, usize, u32) -> () =
                 std::mem::transmute(self.vtable_slot(64));

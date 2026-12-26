@@ -10,6 +10,9 @@ pub(in crate::lan) struct IncomingChanData<'a> {
     pub(in crate::lan) ordered: bool,
 }
 
+/// Maximum number of closed channels with unread packets retained within `CLOSED_KEEP`.
+const MAX_CLOSED_UNREAD: usize = 256;
+
 impl State {
     /// Every TRAFFIC_EVERY, a line for each peer whose channels carried anything since
     /// the last one or that has packets waiting unread: what went each way by socket,
@@ -215,6 +218,20 @@ impl State {
                 if let Some((_, at)) = self.closed_unread.iter_mut().find(|(k, _)| *k == key) {
                     *at = now;
                 } else {
+                    if self.closed_unread.len() >= MAX_CLOSED_UNREAD
+                        && let Some((idx, _)) = self
+                            .closed_unread
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, (_, at))| *at)
+                    {
+                        let (evicted, _) = self.closed_unread.swap_remove(idx);
+                        if !self.chans.contains_key(&evicted) {
+                            self.inbox.retain(|p| {
+                                !(p.peer == evicted.0 && p.socket.as_ref() == evicted.1.as_str())
+                            });
+                        }
+                    }
                     self.closed_unread.push((key.clone(), now));
                 }
             }
