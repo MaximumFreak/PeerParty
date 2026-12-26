@@ -506,46 +506,7 @@ mod tests {
     }
 
     #[test]
-    fn is_store_or_iap_path_matches_reference_semantics() {
-        fn ref_is_store_or_iap_path(path: &str) -> bool {
-            let norm_segs: Vec<String> = path
-                .split('/')
-                .filter(|s| !s.is_empty())
-                .map(|s| auth::percent_decode(s).to_ascii_lowercase())
-                .collect();
-            let root = norm_segs.first().map(String::as_str);
-            if matches!(root, Some("platform" | "ecommerce" | "seasonpass"))
-                || matches!(root, Some("inventory" | "payment" | "payments"))
-            {
-                return true;
-            }
-            norm_segs.iter().any(|seg| {
-                matches!(
-                    seg.as_str(),
-                    "entitlement"
-                        | "entitlements"
-                        | "order"
-                        | "orders"
-                        | "wallet"
-                        | "wallets"
-                        | "payment"
-                        | "payments"
-                        | "iap"
-                        | "fulfillment"
-                        | "fulfillments"
-                        | "subscription"
-                        | "subscriptions"
-                        | "dlc"
-                        | "checkout"
-                        | "purchase"
-                        | "purchases"
-                        | "receipt"
-                        | "receipts"
-                        | "redeem"
-                )
-            })
-        }
-
+    fn is_store_or_iap_path_classifies_store_and_allowed_paths() {
         let cases = [
             // Empty & slash edge cases
             ("", false),
@@ -608,10 +569,7 @@ mod tests {
         ];
 
         for (path, expected) in cases {
-            let ref_out = ref_is_store_or_iap_path(path);
-            let fast_out = is_store_or_iap_path(path);
-            assert_eq!(ref_out, expected, "reference mismatch for {path}");
-            assert_eq!(fast_out, ref_out, "parity mismatch for {path}");
+            assert_eq!(is_store_or_iap_path(path), expected, "mismatch for {path}");
         }
     }
 }

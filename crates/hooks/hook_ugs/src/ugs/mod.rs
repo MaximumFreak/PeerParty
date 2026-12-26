@@ -228,18 +228,14 @@ pub(crate) struct Waits {
 
 impl Waits {
     fn record_search(&mut self, search: u64, results: Vec<Lobby>) {
-        if self.searches.contains_key(&search) {
-            self.search_order.retain(|k| *k != search);
-        } else {
-            while self.searches.len() >= MAX_WAITS {
-                let Some(oldest) = self.search_order.pop_front() else {
-                    break;
-                };
-                self.searches.remove(&oldest);
-            }
-        }
-        self.searches.insert(search, results);
-        self.search_order.push_back(search);
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.searches,
+            &mut self.search_order,
+            search,
+            results,
+            MAX_WAITS,
+            true,
+        );
     }
 
     fn take_search(&mut self, search: u64) -> Option<Vec<Lobby>> {
@@ -249,18 +245,14 @@ impl Waits {
     }
 
     fn record_join(&mut self, lobby: String, result: JoinResult) {
-        if self.joins.contains_key(&lobby) {
-            self.join_order.retain(|k| k != &lobby);
-        } else {
-            while self.joins.len() >= MAX_WAITS {
-                let Some(oldest) = self.join_order.pop_front() else {
-                    break;
-                };
-                self.joins.remove(&oldest);
-            }
-        }
-        self.join_order.push_back(lobby.clone());
-        self.joins.insert(lobby, result);
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.joins,
+            &mut self.join_order,
+            lobby,
+            result,
+            MAX_WAITS,
+            true,
+        );
     }
 
     fn take_join(&mut self, lobby: &str) -> Option<JoinResult> {

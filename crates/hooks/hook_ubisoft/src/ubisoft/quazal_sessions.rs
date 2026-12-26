@@ -110,31 +110,25 @@ impl SessionStore {
     }
 
     pub(super) fn register_url(&mut self, pid: u32, url: String) {
-        if !self.registered_urls.contains_key(&pid) {
-            while self.registered_urls.len() >= MAX_PEERS {
-                if let Some(old) = self.url_order.pop_front() {
-                    self.registered_urls.remove(&old);
-                } else {
-                    break;
-                }
-            }
-            self.url_order.push_back(pid);
-        }
-        self.registered_urls.insert(pid, url);
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.registered_urls,
+            &mut self.url_order,
+            pid,
+            url,
+            MAX_PEERS,
+            false,
+        );
     }
 
     pub(super) fn store_session_key(&mut self, pid: u32, key: [u8; 16]) {
-        if !self.session_keys.contains_key(&pid) {
-            while self.session_keys.len() >= MAX_PEERS {
-                if let Some(old) = self.key_order.pop_front() {
-                    self.session_keys.remove(&old);
-                } else {
-                    break;
-                }
-            }
-            self.key_order.push_back(pid);
-        }
-        self.session_keys.insert(pid, key);
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.session_keys,
+            &mut self.key_order,
+            pid,
+            key,
+            MAX_PEERS,
+            false,
+        );
     }
 }
 

@@ -143,7 +143,11 @@ fn write_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String)
     };
     let (my_uid, _) = local_identity();
     let now = now_iso();
-    let mut acks = Vec::new();
+    // Phase 1: validate every object in the batch before creating directories or writing
+    // any file so a failed item never leaves a partial batch committed on disk.
+    let mut staged: Vec<(std::path::PathBuf, StoredRecord, Json)> = Vec::new();
+    let mut seen_versions: std::collections::HashMap<std::path::PathBuf, String> =
+        std::collections::HashMap::new();
     for item in body
         .get("objects")
         .as_arr()
@@ -170,17 +174,19 @@ fn write_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String)
             );
         };
         let expected_version = item.get_str("version").unwrap_or_default();
-        let existing = read_record(&path);
-        if expected_version == "*" && existing.is_some() {
+        let disk_existing = read_record(&path);
+        let current_version = seen_versions
+            .get(&path)
+            .map(String::as_str)
+            .or_else(|| disk_existing.as_ref().map(|r| r.version.as_str()));
+        if expected_version == "*" && current_version.is_some() {
             return (
                 400,
                 r#"{"code":3,"message":"storage object already exists"}"#.to_string(),
             );
         }
         if !expected_version.is_empty() && expected_version != "*" {
-            let matches = existing
-                .as_ref()
-                .is_some_and(|r| r.version == expected_version);
+            let matches = current_version.is_some_and(|v| v == expected_version);
             if !matches {
                 return (
                     400,
@@ -189,7 +195,7 @@ fn write_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String)
             }
         }
         let version = version_hash(value.as_bytes());
-        let create_time = existing
+        let create_time = disk_existing
             .as_ref()
             .map(|r| r.create_time.clone())
             .unwrap_or_else(|| now.clone());
@@ -204,6 +210,19 @@ fn write_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String)
             create_time,
             update_time: now.clone(),
         };
+        let ack = Json::obj(vec![
+            ("collection", Json::str(col)),
+            ("key", Json::str(key)),
+            ("version", Json::str(&version)),
+            ("user_id", Json::str(&my_uid)),
+        ]);
+        seen_versions.insert(path.clone(), version);
+        staged.push((path, rec, ack));
+    }
+
+    // Phase 2: commit all validated records atomically per file.
+    let mut acks = Vec::with_capacity(staged.len());
+    for (path, rec, ack) in staged {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -213,12 +232,7 @@ fn write_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String)
                 r#"{"code":13,"message":"failed to persist storage object"}"#.to_string(),
             );
         }
-        acks.push(Json::obj(vec![
-            ("collection", Json::str(col)),
-            ("key", Json::str(key)),
-            ("version", Json::str(version)),
-            ("user_id", Json::str(&my_uid)),
-        ]));
+        acks.push(ack);
     }
     (200, Json::obj(vec![("acks", Json::Arr(acks))]).to_string())
 }
@@ -387,6 +401,53 @@ mod tests {
                 .get("objects")
                 .as_arr()
                 .is_empty()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_write_validates_all_objects_before_committing() {
+        let dir =
+            std::env::temp_dir().join(format!("peerparty_nakama_batch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
+
+        // First object is valid, second object fails optimistic-concurrency version check.
+        let bad_batch = req_json(
+            "PUT",
+            "/v2/storage",
+            r#"{"objects":[{"collection":"saves","key":"first","value":"{\"ok\":true}"},{"collection":"saves","key":"second","value":"{\"x\":1}","version":"does-not-exist"}]}"#,
+        );
+        let (status, _) = write_objects_in(&bad_batch, Some(&dir));
+        assert_eq!(status, 400);
+
+        let (_, list_resp) = list_objects_in("saves", &[], Some(&dir));
+        assert!(
+            Json::parse(&list_resp)
+                .unwrap()
+                .get("objects")
+                .as_arr()
+                .is_empty(),
+            "first object must not be written when a later item fails validation"
+        );
+
+        // First object is valid, second object exceeds MAX_VALUE_BYTES.
+        let big = "x".repeat(MAX_VALUE_BYTES + 1);
+        let big_body = format!(
+            r#"{{"objects":[{{"collection":"saves","key":"first","value":"{{}}"}},{{"collection":"saves","key":"big","value":"{big}"}}]}}"#
+        );
+        let big_req = req_json("PUT", "/v2/storage", &big_body);
+        assert_eq!(write_objects_in(&big_req, Some(&dir)).0, 400);
+
+        let (_, list_after) = list_objects_in("saves", &[], Some(&dir));
+        assert!(
+            Json::parse(&list_after)
+                .unwrap()
+                .get("objects")
+                .as_arr()
+                .is_empty(),
+            "first object must not be written when a later item exceeds MAX_VALUE_BYTES"
         );
 
         let _ = std::fs::remove_dir_all(&dir);
