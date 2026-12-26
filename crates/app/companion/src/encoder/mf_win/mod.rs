@@ -467,6 +467,105 @@ fn set_bt709_colorimetry(mt: &RawCom) {
     let _ = mf_attr_set_u32(mt, &MF_MT_VIDEO_NOMINAL_RANGE, MF_NOMINAL_RANGE_16_235);
 }
 
+/// Fast single-pass BT.709 RGBA/BGRA -> NV12 converter for Media Foundation encoder input.
+pub(super) fn rgba_to_nv12_bt709(
+    src: &[u8],
+    stride: usize,
+    w: usize,
+    h: usize,
+    is_bgra: bool,
+    dst: &mut [u8],
+) {
+    if is_bgra {
+        rgba_to_nv12_bt709_inner::<true>(src, stride, w, h, dst);
+    } else {
+        rgba_to_nv12_bt709_inner::<false>(src, stride, w, h, dst);
+    }
+}
+
+#[inline(always)]
+fn load_rgb<const BGRA: bool>(p: [u8; 4]) -> (i32, i32, i32) {
+    if BGRA {
+        (i32::from(p[2]), i32::from(p[1]), i32::from(p[0]))
+    } else {
+        (i32::from(p[0]), i32::from(p[1]), i32::from(p[2]))
+    }
+}
+
+#[inline(always)]
+fn rgb_to_y_bt709(r: i32, g: i32, b: i32) -> u8 {
+    (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16).clamp(16, 235) as u8
+}
+
+fn rgba_to_nv12_bt709_inner<const BGRA: bool>(
+    src: &[u8],
+    stride: usize,
+    w: usize,
+    h: usize,
+    dst: &mut [u8],
+) {
+    if w == 0 || h == 0 {
+        return;
+    }
+    let row_bytes = w * 4;
+    let (y_plane, uv_plane) = dst.split_at_mut(w * h);
+    let pairs = h / 2;
+    let (y_pairs, y_tail) = y_plane.split_at_mut(pairs * 2 * w);
+    for (cy, (y_pair, uv_row)) in y_pairs
+        .chunks_exact_mut(2 * w)
+        .zip(uv_plane.chunks_exact_mut(w))
+        .enumerate()
+    {
+        let (y0, y1) = y_pair.split_at_mut(w);
+        let r0 = &src[(cy * 2) * stride..(cy * 2) * stride + row_bytes];
+        let r1 = &src[(cy * 2 + 1) * stride..(cy * 2 + 1) * stride + row_bytes];
+        let (r0_chunks, r0_rem) = r0.as_chunks::<8>();
+        let (r1_chunks, r1_rem) = r1.as_chunks::<8>();
+        let (y0_chunks, y0_rem) = y0.as_chunks_mut::<2>();
+        let (y1_chunks, y1_rem) = y1.as_chunks_mut::<2>();
+        let (uv_chunks, _) = uv_row.as_chunks_mut::<2>();
+        for ((((s0, s1), y0_out), y1_out), uv_out) in r0_chunks
+            .iter()
+            .zip(r1_chunks.iter())
+            .zip(y0_chunks.iter_mut())
+            .zip(y1_chunks.iter_mut())
+            .zip(uv_chunks.iter_mut())
+        {
+            let (r00, g00, b00) = load_rgb::<BGRA>([s0[0], s0[1], s0[2], s0[3]]);
+            let (r01, g01, b01) = load_rgb::<BGRA>([s0[4], s0[5], s0[6], s0[7]]);
+            let (r10, g10, b10) = load_rgb::<BGRA>([s1[0], s1[1], s1[2], s1[3]]);
+            let (r11, g11, b11) = load_rgb::<BGRA>([s1[4], s1[5], s1[6], s1[7]]);
+            y0_out[0] = rgb_to_y_bt709(r00, g00, b00);
+            y0_out[1] = rgb_to_y_bt709(r01, g01, b01);
+            y1_out[0] = rgb_to_y_bt709(r10, g10, b10);
+            y1_out[1] = rgb_to_y_bt709(r11, g11, b11);
+            let r = (r00 + r01 + r10 + r11) >> 2;
+            let g = (g00 + g01 + g10 + g11) >> 2;
+            let b = (b00 + b01 + b10 + b11) >> 2;
+            uv_out[0] = (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128).clamp(16, 240) as u8;
+            uv_out[1] = (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128).clamp(16, 240) as u8;
+        }
+        if let (Some(p0), Some(p1), Some(o0), Some(o1)) = (
+            r0_rem.as_chunks::<4>().0.first(),
+            r1_rem.as_chunks::<4>().0.first(),
+            y0_rem.first_mut(),
+            y1_rem.first_mut(),
+        ) {
+            let (r0t, g0t, b0t) = load_rgb::<BGRA>(*p0);
+            let (r1t, g1t, b1t) = load_rgb::<BGRA>(*p1);
+            *o0 = rgb_to_y_bt709(r0t, g0t, b0t);
+            *o1 = rgb_to_y_bt709(r1t, g1t, b1t);
+        }
+    }
+    if h & 1 == 1 {
+        let last_row = &src[(h - 1) * stride..(h - 1) * stride + row_bytes];
+        for (p, y_out) in last_row.as_chunks::<4>().0.iter().zip(y_tail.iter_mut()) {
+            let (r, g, b) = load_rgb::<BGRA>(*p);
+            *y_out = rgb_to_y_bt709(r, g, b);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,5 +580,85 @@ mod tests {
         assert!(has_idr_nal(&h264_idr, HwCodec::H264));
         // HEVC IDR_W_RADL (nal_type = 19 -> b0 = 19 << 1 = 0x26)
         assert!(has_idr_nal(&h264_non_idr, HwCodec::Hevc));
+    }
+
+    fn rgba_to_nv12_bt709_ref(
+        src: &[u8],
+        stride: usize,
+        w: usize,
+        h: usize,
+        is_bgra: bool,
+        dst: &mut [u8],
+    ) {
+        let (y_plane, uv_plane) = dst.split_at_mut(w * h);
+        for y in 0..h {
+            let row = &src[y * stride..y * stride + w * 4];
+            let y_row = &mut y_plane[y * w..(y + 1) * w];
+            for (x, y_out) in y_row.iter_mut().enumerate().take(w) {
+                let o = x * 4;
+                let (r, g, b) = if is_bgra {
+                    (i32::from(row[o + 2]), i32::from(row[o + 1]), i32::from(row[o]))
+                } else {
+                    (i32::from(row[o]), i32::from(row[o + 1]), i32::from(row[o + 2]))
+                };
+                *y_out = (((47 * r + 157 * g + 16 * b + 128) >> 8) + 16).clamp(16, 235) as u8;
+            }
+        }
+        for cy in 0..(h / 2) {
+            let r0 = &src[(cy * 2) * stride..(cy * 2) * stride + w * 4];
+            let r1 = &src[(cy * 2 + 1) * stride..(cy * 2 + 1) * stride + w * 4];
+            let uv_row = &mut uv_plane[cy * w..(cy + 1) * w];
+            for cx in 0..(w / 2) {
+                let o0 = (cx * 2) * 4;
+                let o1 = o0 + 4;
+                let (mut sr, mut sg, mut sb) = (0i32, 0i32, 0i32);
+                for (row, off) in [(r0, o0), (r0, o1), (r1, o0), (r1, o1)] {
+                    if is_bgra {
+                        sr += i32::from(row[off + 2]);
+                        sg += i32::from(row[off + 1]);
+                        sb += i32::from(row[off]);
+                    } else {
+                        sr += i32::from(row[off]);
+                        sg += i32::from(row[off + 1]);
+                        sb += i32::from(row[off + 2]);
+                    }
+                }
+                let (r, g, b) = (sr >> 2, sg >> 2, sb >> 2);
+                uv_row[cx * 2] =
+                    (((-26 * r - 87 * g + 112 * b + 128) >> 8) + 128).clamp(16, 240) as u8;
+                uv_row[cx * 2 + 1] =
+                    (((112 * r - 102 * g - 10 * b + 128) >> 8) + 128).clamp(16, 240) as u8;
+            }
+        }
+    }
+
+    #[test]
+    fn rgba_to_nv12_bt709_matches_reference_bit_for_bit() {
+        let cases = [
+            (0usize, 0usize, 0usize),
+            (1, 1, 4),
+            (2, 2, 8),
+            (3, 3, 12),
+            (4, 4, 16),
+            (17, 13, 17 * 4 + 28),
+            (16, 10, 16 * 4 + 16),
+        ];
+        for (w, h, stride) in cases {
+            let mut src = vec![0xAAu8; stride * h];
+            for y in 0..h {
+                for x in 0..(w * 4) {
+                    src[y * stride + x] =
+                        ((x.wrapping_mul(37) ^ y.wrapping_mul(91) ^ (x + y)) & 0xFF) as u8;
+                }
+            }
+            let nv12_len = w * h + (h / 2) * w;
+            for is_bgra in [false, true] {
+                let mut got = vec![0x5Au8; nv12_len];
+                let mut want = vec![0x5Au8; nv12_len];
+                rgba_to_nv12_bt709(&src, stride, w, h, is_bgra, &mut got);
+                rgba_to_nv12_bt709_ref(&src, stride, w, h, is_bgra, &mut want);
+                assert_eq!(got, want, "mismatch for w={w} h={h} stride={stride} bgra={is_bgra}");
+            }
+        }
     }
 }
