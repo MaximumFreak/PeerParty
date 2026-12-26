@@ -174,7 +174,17 @@ fn handle_chat_or_signal(
                 && let Some(lan) = crate::net::lan()
             {
                 for (peer, _) in lan.peers() {
-                    let _ = lan.send(peer, CHAT_SOCK, 0, pkt.as_bytes(), true, true, true);
+                    let _ = lan.send(
+                        peer,
+                        CHAT_SOCK,
+                        0,
+                        pkt.as_bytes(),
+                        peerparty_core::SendOpts {
+                            reliable: true,
+                            allow_delayed: true,
+                            auto_accept: true,
+                        },
+                    );
                 }
             }
             Some(encode_lobby_message(&[
@@ -195,7 +205,17 @@ fn handle_chat_or_signal(
                 && let Some(target) = peer_from_user_id(to)
                 && let Some(lan) = crate::net::lan()
             {
-                let _ = lan.send(target, CHAT_SOCK, 0, pkt.as_bytes(), true, true, true);
+                let _ = lan.send(
+                    target,
+                    CHAT_SOCK,
+                    0,
+                    pkt.as_bytes(),
+                    peerparty_core::SendOpts {
+                        reliable: true,
+                        allow_delayed: true,
+                        auto_accept: true,
+                    },
+                );
             }
             Some(encode_lobby_message(&[
                 ("type", "personalChatResponse"),
@@ -214,7 +234,17 @@ fn handle_chat_or_signal(
                 && let Some(lan) = crate::net::lan()
             {
                 for (peer, _) in lan.peers() {
-                    let _ = lan.send(peer, CHAT_SOCK, 0, pkt.as_bytes(), true, true, true);
+                    let _ = lan.send(
+                        peer,
+                        CHAT_SOCK,
+                        0,
+                        pkt.as_bytes(),
+                        peerparty_core::SendOpts {
+                            reliable: true,
+                            allow_delayed: true,
+                            auto_accept: true,
+                        },
+                    );
                 }
             }
             Some(encode_lobby_message(&[
@@ -234,7 +264,17 @@ fn handle_chat_or_signal(
                 && let Some(target) = peer_from_user_id(dest)
                 && let Some(lan) = crate::net::lan()
             {
-                let _ = lan.send(target, SIG_SOCK, 0, pkt.as_bytes(), true, true, true);
+                let _ = lan.send(
+                    target,
+                    SIG_SOCK,
+                    0,
+                    pkt.as_bytes(),
+                    peerparty_core::SendOpts {
+                        reliable: true,
+                        allow_delayed: true,
+                        auto_accept: true,
+                    },
+                );
             }
             None
         }

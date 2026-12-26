@@ -86,7 +86,17 @@ fn broadcast_lan(room_id: &str, payload: &[u8]) {
         if peer_id == me {
             continue;
         }
-        let _ = lan.send(peer_id, ROOM_SOCK, 0, &relayed, true, true, true);
+        let _ = lan.send(
+            peer_id,
+            ROOM_SOCK,
+            0,
+            &relayed,
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        );
     }
 }
 

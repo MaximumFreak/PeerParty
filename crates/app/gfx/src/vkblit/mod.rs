@@ -60,6 +60,7 @@ use gfx::*;
 use init::CreatedDevice;
 #[cfg(unix)]
 pub use init::probe_host_dmabuf_caps;
+pub use render::{BlitTarget, OverlayBlit};
 
 /// A pane's image and double-buffered staging buffers, for frames of one generation.
 pub(super) struct PaneImage {

@@ -10,6 +10,7 @@ use std::hash::{Hash, Hasher};
 mod ops;
 mod state;
 
+pub use ops::SendOpts;
 pub(in crate::lan) use state::IncomingChanData;
 
 /// A `(T, String)` map key looked up as `(T, &str)` (`by`): channels and inbox queues

@@ -33,8 +33,8 @@ mod tests;
 mod tick;
 mod types;
 
-pub use channel::ChanState;
 use channel::*;
+pub use channel::{ChanState, SendOpts};
 use config::*;
 pub use config::{Options, choose_internet, internet_wanted};
 #[cfg(any(test, feature = "test-util"))]

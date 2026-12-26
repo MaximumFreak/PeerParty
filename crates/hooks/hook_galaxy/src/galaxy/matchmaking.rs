@@ -763,7 +763,17 @@ vmethod! {
         let mut packet = id.to_le_bytes().to_vec();
         packet.extend_from_slice(&body);
         for m in l.members.iter().filter(|m| m.id != lan.me()) {
-            lan.send(m.id, CHAT, 0, &packet, true, true, true);
+            lan.send(
+                m.id,
+                CHAT,
+                0,
+                &packet,
+                peerparty_core::SendOpts {
+                    reliable: true,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
+            );
         }
         // The sender hears its own message too.
         received_message(id, my_id(), body);

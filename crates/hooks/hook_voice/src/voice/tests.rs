@@ -248,7 +248,17 @@ fn a_stranger_is_in_a_room_only_while_vouched_for() {
         (CH_AUDIO, audio.clone(), false),
         (CH_DATA, vec![DATA, 1], true),
     ] {
-        them.send(me.me(), &sock, ch, &msg, reliable, reliable, true);
+        them.send(
+            me.me(),
+            &sock,
+            ch,
+            &msg,
+            peerparty_core::SendOpts {
+                reliable,
+                allow_delayed: reliable,
+                auto_accept: true,
+            },
+        );
     }
     wait_quiet(Duration::from_millis(1500), &mut got, &mut turn);
     assert!(
@@ -270,7 +280,17 @@ fn a_stranger_is_in_a_room_only_while_vouched_for() {
     wait("the room to be announced", &mut got, &mut turn, &|g| {
         g.iter().any(|m| m == &[JOIN])
     });
-    them.send(me.me(), &sock, CH_CTRL, &[HERE], true, true, true);
+    them.send(
+        me.me(),
+        &sock,
+        CH_CTRL,
+        &[HERE],
+        peerparty_core::SendOpts {
+            reliable: true,
+            allow_delayed: true,
+            auto_accept: true,
+        },
+    );
     wait("the stranger to be a member", &mut got, &mut turn, &|_| {
         members(&room) == [them.me()]
     });
@@ -307,7 +327,17 @@ fn a_stranger_is_in_a_room_only_while_vouched_for() {
             samples: vec![3; 320],
         },
     );
-    them.send(me.me(), &sock, CH_AUDIO, &audio, false, false, true);
+    them.send(
+        me.me(),
+        &sock,
+        CH_AUDIO,
+        &audio,
+        peerparty_core::SendOpts {
+            reliable: false,
+            allow_delayed: false,
+            auto_accept: true,
+        },
+    );
     wait_quiet(Duration::from_millis(1000), &mut got, &mut turn);
     assert!(
         got.is_empty() && members(&room).is_empty(),

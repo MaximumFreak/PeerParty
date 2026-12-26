@@ -64,7 +64,17 @@ pub(super) fn close_conn(s: &mut State, h: u32, reason: i32, debug: &str) -> boo
         if c.state == CONNECTED || c.state == CONNECTING {
             let mut why = reason.to_le_bytes().to_vec();
             why.extend_from_slice(debug.as_bytes());
-            lan.send(p, &c.socket, CONTROL, &why, true, false, false);
+            lan.send(
+                p,
+                &c.socket,
+                CONTROL,
+                &why,
+                peerparty_core::SendOpts {
+                    reliable: true,
+                    allow_delayed: false,
+                    auto_accept: false,
+                },
+            );
         }
         lan.close(p, Some(&c.socket));
         lan.clear(Some(p), Some(&c.socket));

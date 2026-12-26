@@ -253,7 +253,17 @@ ffi_fn! {
                 if uid != me
                     && let Some(peer) = peer_of_user(&mut st, uid)
                 {
-                    lan.send(peer, SOCK_LOBBY_CHAT, 0, &framed, true, true, true);
+                    lan.send(
+                        peer,
+                        SOCK_LOBBY_CHAT,
+                        0,
+                        &framed,
+                        peerparty_core::SendOpts {
+                            reliable: true,
+                            allow_delayed: true,
+                            auto_accept: true,
+                        },
+                    );
                 }
             }
         }
@@ -533,7 +543,17 @@ ffi_fn! {
             let mut framed = Vec::with_capacity(8 + payload.len());
             framed.extend_from_slice(&lobby_id.to_le_bytes());
             framed.extend_from_slice(payload);
-            lan.send(peer, SOCK_LOBBY_NET, channel_id, &framed, reliable, true, true);
+            lan.send(
+                peer,
+                SOCK_LOBBY_NET,
+                channel_id,
+                &framed,
+                peerparty_core::SendOpts {
+                    reliable,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
+            );
         }
         DISCORD_RESULT_OK
     }

@@ -50,7 +50,17 @@ pub(super) fn send_lobby_message_impl(
                 continue;
             }
             if let Some(peer) = st.peer_of_user(m.id) {
-                let _ = lan_ref.send(peer, SOCK_SOCIAL_LOBBY_MSG, 0, &payload, true, true, true);
+                let _ = lan_ref.send(
+                    peer,
+                    SOCK_SOCIAL_LOBBY_MSG,
+                    0,
+                    &payload,
+                    peerparty_core::SendOpts {
+                        reliable: true,
+                        allow_delayed: true,
+                        auto_accept: true,
+                    },
+                );
             }
         }
     }
@@ -108,7 +118,17 @@ pub(super) fn send_user_message_impl(
     if let Some(peer) = st.peer_of_user(recipient_id)
         && let Some(lan_ref) = lan()
     {
-        let _ = lan_ref.send(peer, SOCK_SOCIAL_DM, 0, &payload, true, true, true);
+        let _ = lan_ref.send(
+            peer,
+            SOCK_SOCIAL_DM,
+            0,
+            &payload,
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        );
     }
     let recipient = st.find_user(recipient_id);
     let msg = MessageData {

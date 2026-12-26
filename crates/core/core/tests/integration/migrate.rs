@@ -98,7 +98,17 @@ fn wait_event(lan: &Lan, seen: &mut Vec<Event>, secs: u64, want: impl Fn(&Event)
 /// Opens channel "game" from b to a (both ways usable afterwards).
 fn open_channel(a: &Lan, ea: &mut Vec<Event>, b: &Lan, eb: &mut Vec<Event>) {
     assert_eq!(
-        b.send(a.me(), "game", 1, b"hello", true, true, true),
+        b.send(
+            a.me(),
+            "game",
+            1,
+            b"hello",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Held
     );
     wait_event(a, ea, 10, |e| {
@@ -137,7 +147,17 @@ impl Stream {
             let mut m = self.sent.to_le_bytes().to_vec();
             m.resize(2000, (self.sent % 251) as u8);
             assert_eq!(
-                from.send(to.me(), "game", 2, &m, true, true, true),
+                from.send(
+                    to.me(),
+                    "game",
+                    2,
+                    &m,
+                    peerparty_core::SendOpts {
+                        reliable: true,
+                        allow_delayed: true,
+                        auto_accept: true,
+                    },
+                ),
                 SendResult::Sent,
                 "message {}",
                 self.sent

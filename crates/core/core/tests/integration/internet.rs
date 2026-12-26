@@ -50,7 +50,17 @@ fn receive(lan: &Lan, chan: u8, secs: u64) -> Packet {
 /// Opens channel "game" from b to a and returns once both sides have it.
 fn open_channel(a: &Lan, ea: &mut Vec<Event>, b: &Lan, eb: &mut Vec<Event>) {
     assert_eq!(
-        b.send(a.me(), "game", 1, b"hello", true, true, true),
+        b.send(
+            a.me(),
+            "game",
+            1,
+            b"hello",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Held
     );
     wait(a, ea, 20, |e| {
@@ -125,7 +135,17 @@ fn two_copies_meet_over_the_tunnel_lobby_and_talk() {
     let big: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
     for chunk in big.chunks(60_000) {
         assert_eq!(
-            b.send(a.me(), "game", 2, chunk, true, true, true),
+            b.send(
+                a.me(),
+                "game",
+                2,
+                chunk,
+                peerparty_core::SendOpts {
+                    reliable: true,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
+            ),
             SendResult::Sent
         );
     }
@@ -149,7 +169,17 @@ fn two_copies_meet_over_the_tunnel_lobby_and_talk() {
     );
     for i in 0..5u8 {
         assert_eq!(
-            a.send(b.me(), "game", 0, &[b'u', i], false, false, true),
+            a.send(
+                b.me(),
+                "game",
+                0,
+                &[b'u', i],
+                peerparty_core::SendOpts {
+                    reliable: false,
+                    allow_delayed: false,
+                    auto_accept: true,
+                },
+            ),
             SendResult::Sent
         );
     }
@@ -220,7 +250,17 @@ fn a_direct_ipv6_path_is_preferred() {
     let big: Vec<u8> = (0..200_000u32).map(|i| (i % 239) as u8).collect();
     for chunk in big.chunks(50_000) {
         assert_eq!(
-            b.send(a.me(), "game", 2, chunk, true, true, true),
+            b.send(
+                a.me(),
+                "game",
+                2,
+                chunk,
+                peerparty_core::SendOpts {
+                    reliable: true,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
+            ),
             SendResult::Sent
         );
     }
@@ -272,7 +312,17 @@ fn an_ipv6_peer_address_connects_directly() {
     );
     open_channel(&a, &mut ea, &b, &mut eb);
     assert_eq!(
-        b.send(a.me(), "game", 2, b"over six", true, true, true),
+        b.send(
+            a.me(),
+            "game",
+            2,
+            b"over six",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Sent
     );
     assert_eq!(receive(&a, 2, 10).data, b"over six");
@@ -305,7 +355,17 @@ fn ipv6_off_on_one_side_stays_on_ipv4() {
     }
     assert!(!on_ipv6(&a, b.me()) && !on_ipv6(&b, a.me()));
     assert_eq!(
-        a.send(b.me(), "game", 2, b"still here", true, true, true),
+        a.send(
+            b.me(),
+            "game",
+            2,
+            b"still here",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Sent
     );
     assert_eq!(receive(&b, 2, 10).data, b"still here");
@@ -331,7 +391,17 @@ fn a_lossy_path_still_carries_everything() {
     let big: Vec<u8> = (0..200_000u32).map(|i| (i % 241) as u8).collect();
     for chunk in big.chunks(20_000) {
         assert_eq!(
-            b.send(a.me(), "game", 2, chunk, true, true, true),
+            b.send(
+                a.me(),
+                "game",
+                2,
+                chunk,
+                peerparty_core::SendOpts {
+                    reliable: true,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
+            ),
             SendResult::Sent
         );
     }
@@ -552,7 +622,17 @@ fn direct_bridge_delivers_unreliable_sequenced_datagrams_and_clean_eof() {
     for i in 0..8u8 {
         let payload = [0xA0, i, 0x55];
         assert_eq!(
-            a.send(b.me(), "game", 2, &payload, false, false, false),
+            a.send(
+                b.me(),
+                "game",
+                2,
+                &payload,
+                peerparty_core::SendOpts {
+                    reliable: false,
+                    allow_delayed: false,
+                    auto_accept: false,
+                },
+            ),
             SendResult::Sent
         );
         let p = receive(&b, 2, 5);
@@ -560,7 +640,17 @@ fn direct_bridge_delivers_unreliable_sequenced_datagrams_and_clean_eof() {
 
         let reply = [0xB0, i, 0xAA];
         assert_eq!(
-            b.send(a.me(), "game", 2, &reply, false, false, false),
+            b.send(
+                a.me(),
+                "game",
+                2,
+                &reply,
+                peerparty_core::SendOpts {
+                    reliable: false,
+                    allow_delayed: false,
+                    auto_accept: false,
+                },
+            ),
             SendResult::Sent
         );
         let p = receive(&a, 2, 5);

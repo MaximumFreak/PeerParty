@@ -727,7 +727,17 @@ fn handle_message(state: &mut SessionState, xml: &str) -> String {
     if let Some(peer) = resolve_peer_by_jid(&to) {
         if let Some(lan) = crate::host::net::lan() {
             lan.accept(peer, XMPP_SOCKET);
-            let _ = lan.send(peer, XMPP_SOCKET, 0, outgoing.as_bytes(), true, true, true);
+            let _ = lan.send(
+                peer,
+                XMPP_SOCKET,
+                0,
+                outgoing.as_bytes(),
+                peerparty_core::SendOpts {
+                    reliable: true,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
+            );
         }
     } else if !to.is_empty() {
         // Fallback: broadcast when the peer JID format differs (e.g., session resource alias).
@@ -746,7 +756,17 @@ fn broadcast_to_lan(payload: &[u8]) {
     for (peer, _) in lan.peers().into_iter().take(64) {
         if lan.knows(peer) {
             lan.accept(peer, XMPP_SOCKET);
-            let _ = lan.send(peer, XMPP_SOCKET, 0, payload, true, true, true);
+            let _ = lan.send(
+                peer,
+                XMPP_SOCKET,
+                0,
+                payload,
+                peerparty_core::SendOpts {
+                    reliable: true,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
+            );
         }
     }
 }
@@ -830,7 +850,17 @@ fn sync_peer_presence(state: &mut SessionState, lan: &peerparty_core::Lan) -> St
                 xml_escape(&state.full_jid)
             ));
             if let Some(ref own) = state.last_presence {
-                let _ = lan.send(peer, XMPP_SOCKET, 0, own.as_bytes(), true, true, true);
+                let _ = lan.send(
+                    peer,
+                    XMPP_SOCKET,
+                    0,
+                    own.as_bytes(),
+                    peerparty_core::SendOpts {
+                        reliable: true,
+                        allow_delayed: true,
+                        auto_accept: true,
+                    },
+                );
             }
         }
     }

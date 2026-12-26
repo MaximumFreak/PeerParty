@@ -442,7 +442,17 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
                     ("invitedBy", Json::str(&local_pid)),
                 ])
                 .to_string();
-                let _ = lan.send(peer, INVITE_SOCK, 0, wire.as_bytes(), true, true, true);
+                let _ = lan.send(
+                    peer,
+                    INVITE_SOCK,
+                    0,
+                    wire.as_bytes(),
+                    peerparty_core::SendOpts {
+                        reliable: true,
+                        allow_delayed: true,
+                        auto_accept: true,
+                    },
+                );
             }
             emit_party_event("PlayerInvited", id);
             (200, "{}".to_string())
@@ -891,8 +901,17 @@ pub fn handle_chat(method: &str, path: &str, body: &str) -> (u16, String) {
             if let Some(lan) = crate::net::lan_if_started() {
                 for (peer_id, _) in lan.peers() {
                     if peer_id != lan.me() {
-                        let _ =
-                            lan.send(peer_id, CHAT_SOCK, 0, msg_str.as_bytes(), true, true, true);
+                        let _ = lan.send(
+                            peer_id,
+                            CHAT_SOCK,
+                            0,
+                            msg_str.as_bytes(),
+                            peerparty_core::SendOpts {
+                                reliable: true,
+                                allow_delayed: true,
+                                auto_accept: true,
+                            },
+                        );
                     }
                 }
             }

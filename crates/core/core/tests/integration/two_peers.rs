@@ -145,7 +145,17 @@ fn two_copies_meet_lobby_and_talk() {
 
     // B opens a channel by sending; the packet waits until A accepts.
     assert_eq!(
-        b.send(a.me(), "game", 1, b"hello", true, true, true),
+        b.send(
+            a.me(),
+            "game",
+            1,
+            b"hello",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Held
     );
     wait(&a, &mut ea, |e| {
@@ -171,7 +181,17 @@ fn two_copies_meet_lobby_and_talk() {
     );
     for i in 0..5u8 {
         assert_eq!(
-            a.send(b.me(), "game", 0, &[b'u', i], false, false, true),
+            a.send(
+                b.me(),
+                "game",
+                0,
+                &[b'u', i],
+                peerparty_core::SendOpts {
+                    reliable: false,
+                    allow_delayed: false,
+                    auto_accept: true,
+                },
+            ),
             SendResult::Sent
         );
     }
@@ -192,7 +212,17 @@ fn two_copies_meet_lobby_and_talk() {
     // On a channel of its own, B sends a last message and closes at once: A still
     // reads it after the close.
     assert_eq!(
-        b.send(a.me(), "last", 2, b"first", true, true, true),
+        b.send(
+            a.me(),
+            "last",
+            2,
+            b"first",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Held
     );
     wait(&a, &mut ea, |e| {
@@ -208,7 +238,17 @@ fn two_copies_meet_lobby_and_talk() {
         |e| matches!(e, Event::ChanOpen { socket, .. } if socket == "last"),
     );
     assert_eq!(
-        b.send(a.me(), "last", 2, b"bye", true, true, true),
+        b.send(
+            a.me(),
+            "last",
+            2,
+            b"bye",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Sent
     );
     b.close_socket("last");
@@ -403,7 +443,17 @@ fn an_id_cant_be_claimed_without_its_key() {
     );
     assert_eq!(a.peers().len(), 1);
     assert_ne!(
-        b.send(a.me(), "game:x", 0, b"still ben", true, true, true),
+        b.send(
+            a.me(),
+            "game:x",
+            0,
+            b"still ben",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Dropped
     );
     let got = super::wait_for(Duration::from_secs(10), || {
@@ -537,9 +587,11 @@ fn member_searches_abandoned_joins_and_channels_asked_for_early() {
             "game:early",
             0,
             b"sent while away",
-            true,
-            true,
-            true
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
         ),
         SendResult::Held
     );

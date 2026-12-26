@@ -531,7 +531,17 @@ fn two_copies_on_one_shared_account_see_each_other_and_route() {
         "A goes as its network SteamID; B's SHARED is left for A"
     );
     assert_eq!(&out[0..8], &SHARED.to_le_bytes());
-    b.send(to, "steam.p2p", 0, &out, true, true, true);
+    b.send(
+        to,
+        "steam.p2p",
+        0,
+        &out,
+        peerparty_core::SendOpts {
+            reliable: true,
+            allow_delayed: true,
+            auto_accept: true,
+        },
+    );
     let mut got = None;
     pump(&[&a, &b], &mut ev, "the packet", |e| {
         if e[0].iter().any(|x| matches!(x, Event::ChanRequest { peer, socket } if *peer == b.me() && socket == "steam.p2p")) {

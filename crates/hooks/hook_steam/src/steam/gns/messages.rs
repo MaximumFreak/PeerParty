@@ -322,9 +322,11 @@ pub(super) fn send(h: u32, data: &[u8], flags: i32, lane: u16) -> (i32, i64) {
                 &socket,
                 lane as u8,
                 &data,
-                flags & SEND_RELIABLE != 0,
-                true,
-                false,
+                peerparty_core::SendOpts {
+                    reliable: flags & SEND_RELIABLE != 0,
+                    allow_delayed: true,
+                    auto_accept: false,
+                },
             );
             (OK, number)
         }
@@ -367,7 +369,17 @@ vtable_group! {
             };
             crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").sessions.insert(peer);
             let body = crate::steam::lan::ids_out(peer, body);
-            lan.send(peer, MSG_SOCKET, ch, &body, flags & SEND_RELIABLE != 0, true, true);
+            lan.send(
+                peer,
+                MSG_SOCKET,
+                ch,
+                &body,
+                peerparty_core::SendOpts {
+                    reliable: flags & SEND_RELIABLE != 0,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
+            );
             OK
         }
         "ReceiveMessagesOnChannel" fn receive_on_channel(_this: usize, channel: i32, out: *mut *mut Message, max: i32) -> i32 {

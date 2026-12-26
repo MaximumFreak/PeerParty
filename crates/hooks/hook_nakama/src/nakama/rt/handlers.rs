@@ -238,7 +238,17 @@ fn handle_match_envelope(
             };
             let pkt = encode_match_packet(match_id, op_code, reliable, &raw_data);
             for peer in targets {
-                let _ = lan.send(peer, MATCH_SOCK, 0, &pkt, reliable, true, true);
+                let _ = lan.send(
+                    peer,
+                    MATCH_SOCK,
+                    0,
+                    &pkt,
+                    peerparty_core::SendOpts {
+                        reliable,
+                        allow_delayed: true,
+                        auto_accept: true,
+                    },
+                );
             }
         }
         return Some(cid.map(|c| reply_with(Some(c), None)));
@@ -421,7 +431,17 @@ fn handle_party_envelope(
             let pkt = encode_party_packet(party_id, op_code, &raw_data);
             for m in &lobby.members {
                 if m.id != lan.me() {
-                    let _ = lan.send(m.id, PARTY_SOCK, 0, &pkt, true, true, true);
+                    let _ = lan.send(
+                        m.id,
+                        PARTY_SOCK,
+                        0,
+                        &pkt,
+                        peerparty_core::SendOpts {
+                            reliable: true,
+                            allow_delayed: true,
+                            auto_accept: true,
+                        },
+                    );
                 }
             }
         }
@@ -686,7 +706,17 @@ fn handle_channel_envelope(
         if content.len() <= MAX_RELAY_PAYLOAD {
             let pkt = encode_chat_packet(channel_id, &message_id, content);
             for (peer, _) in lan.peers() {
-                let _ = lan.send(peer, CHAT_SOCK, 0, &pkt, true, true, true);
+                let _ = lan.send(
+                    peer,
+                    CHAT_SOCK,
+                    0,
+                    &pkt,
+                    peerparty_core::SendOpts {
+                        reliable: true,
+                        allow_delayed: true,
+                        auto_accept: true,
+                    },
+                );
             }
             let local_msg = Json::obj(vec![
                 ("channel_id", Json::str(channel_id)),

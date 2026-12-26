@@ -706,7 +706,17 @@ crate::sys::ffi::ffi_fn! {
         let mut sent = 0;
         for p in peers {
             // Held counts as sent: it goes as soon as the channel opens.
-            match lan.send(p, &socket, 0, &data, ordered, true, true) {
+            match lan.send(
+                p,
+                &socket,
+                0,
+                &data,
+                peerparty_core::SendOpts {
+                    reliable: ordered,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
+            ) {
                 SendResult::Sent | SendResult::Held => sent += 1,
                 SendResult::Dropped | SendResult::NoChannel => s.traffic.not_sent += 1,
             }

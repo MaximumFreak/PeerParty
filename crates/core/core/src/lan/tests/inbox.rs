@@ -380,20 +380,50 @@ fn loopback_channel_delivers_held_and_live_packets() {
 
     // auto_accept = false does not open a new loopback channel.
     assert_eq!(
-        lan.send(me, "steam:p2p:gs", 0, b"nope", true, true, false),
+        lan.send(
+            me,
+            "steam:p2p:gs",
+            0,
+            b"nope",
+            crate::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: false,
+            },
+        ),
         SendResult::NoChannel
     );
 
     // Oversized loopback payload is dropped cleanly.
     let huge = vec![0u8; crate::wire::MAX_FRAME];
     assert_eq!(
-        lan.send(me, "steam:p2p:gs", 0, &huge, true, true, true),
+        lan.send(
+            me,
+            "steam:p2p:gs",
+            0,
+            &huge,
+            crate::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Dropped
     );
 
     // Client -> in-process game server: first packet holds and emits ChanRequest.
     assert_eq!(
-        lan.send(me, "steam:p2p:gs", 0, b"hello-gs", true, true, true),
+        lan.send(
+            me,
+            "steam:p2p:gs",
+            0,
+            b"hello-gs",
+            crate::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Held
     );
     assert!(
@@ -417,7 +447,17 @@ fn loopback_channel_delivers_held_and_live_packets() {
 
     // Subsequent sends deliver immediately (reliable and unreliable).
     assert_eq!(
-        lan.send(me, "steam:p2p:gs", 0, b"ping", false, true, true),
+        lan.send(
+            me,
+            "steam:p2p:gs",
+            0,
+            b"ping",
+            crate::SendOpts {
+                reliable: false,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Sent
     );
     let pkt2 = lan
@@ -433,7 +473,17 @@ fn loopback_channel_delivers_held_and_live_packets() {
     // Receiver pre-accepting before sender's first packet opens immediately on send.
     lan.accept(me, "steam:p2p:gc");
     assert_eq!(
-        lan.send(me, "steam:p2p:gc", 0, b"reply-gc", true, true, true),
+        lan.send(
+            me,
+            "steam:p2p:gc",
+            0,
+            b"reply-gc",
+            crate::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Sent
     );
     let reply = lan
@@ -446,7 +496,17 @@ fn loopback_channel_delivers_held_and_live_packets() {
     lan.close(me, Some("steam:p2p:gs"));
     assert!(lan.channel_info(me, "steam:p2p:gs").is_none());
     assert_eq!(
-        lan.send(me, "steam:p2p:gs", 0, b"reopen", true, true, true),
+        lan.send(
+            me,
+            "steam:p2p:gs",
+            0,
+            b"reopen",
+            crate::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Held
     );
 }

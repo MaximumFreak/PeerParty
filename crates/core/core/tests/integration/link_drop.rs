@@ -125,7 +125,17 @@ fn three_in_a_lobby(tag: &str) -> (Lan, Lan, Lan, Vec<Vec<Event>>, String) {
         },
     );
     assert_eq!(
-        b.send(a.me(), "game", 0, b"open", true, true, true),
+        b.send(
+            a.me(),
+            "game",
+            0,
+            b"open",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Held
     );
     let open = Event::ChanOpen {
@@ -173,7 +183,17 @@ fn a_dropped_connection_picks_up_where_it_left() {
     let mut send = |n: u32| {
         for _ in 0..n {
             assert_ne!(
-                b.send(a.me(), "game", 0, &sent.to_le_bytes(), true, true, true),
+                b.send(
+                    a.me(),
+                    "game",
+                    0,
+                    &sent.to_le_bytes(),
+                    peerparty_core::SendOpts {
+                        reliable: true,
+                        allow_delayed: true,
+                        auto_accept: true,
+                    },
+                ),
                 SendResult::Dropped
             );
             sent += 1;
@@ -245,7 +265,17 @@ fn a_connection_cut_mid_stream_again_and_again_loses_nothing() {
     for _ in 0..6 {
         for _ in 0..40 {
             assert_ne!(
-                b.send(a.me(), "game", 0, &sent.to_le_bytes(), true, true, true),
+                b.send(
+                    a.me(),
+                    "game",
+                    0,
+                    &sent.to_le_bytes(),
+                    peerparty_core::SendOpts {
+                        reliable: true,
+                        allow_delayed: true,
+                        auto_accept: true,
+                    },
+                ),
                 SendResult::Dropped
             );
             sent += 1;
@@ -346,7 +376,17 @@ fn a_member_cut_off_from_the_owner_alone_stays_through_another_member() {
     };
     for i in 0..30u32 {
         let msg = format!("m{i}").into_bytes();
-        b.send(a.me(), "game", 0, &msg, true, true, true);
+        b.send(
+            a.me(),
+            "game",
+            0,
+            &msg,
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        );
         sent.push(msg);
         let until = Instant::now() + Duration::from_millis(30);
         pump(&[&a, &b, &c], &mut seen, 1, "a moment", |_| {
@@ -397,7 +437,17 @@ fn a_member_cut_off_from_the_owner_alone_stays_through_another_member() {
         assert_eq!((x.owner, x.members.len()), (a.me(), 3));
     }
     assert_eq!(
-        b.send(a.me(), "game", 0, b"after", true, true, true),
+        b.send(
+            a.me(),
+            "game",
+            0,
+            b"after",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Sent
     );
     let mut last = Vec::new();
@@ -417,7 +467,17 @@ fn a_member_cut_off_from_the_owner_alone_stays_through_another_member() {
         !a.peer_is_relayed(b.me()) && !b.peer_is_relayed(a.me())
     });
     assert_eq!(
-        b.send(a.me(), "game", 0, b"direct", true, true, true),
+        b.send(
+            a.me(),
+            "game",
+            0,
+            b"direct",
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        ),
         SendResult::Sent
     );
     let mut last = Vec::new();
@@ -474,7 +534,17 @@ fn one_side_notices(lower_notices: bool) {
     };
     for i in 0..20u32 {
         let msg = format!("m{i}").into_bytes();
-        b.send(a.me(), "game", 0, &msg, true, true, true);
+        b.send(
+            a.me(),
+            "game",
+            0,
+            &msg,
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        );
         sent.push(msg);
         let until = Instant::now() + Duration::from_millis(30);
         pump(&[&a, &b, &c], &mut seen, 1, "a moment", |_| {

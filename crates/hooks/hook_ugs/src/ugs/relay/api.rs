@@ -471,7 +471,17 @@ fn ask_host(
     m.extend_from_slice(code.as_bytes());
     let (lock, cv) = &super::super::state().relay.answers;
     crate::sys::lock(lock).insert(ask, (host, None));
-    lan.send(host, SOCKET, CH_ASK, &m, true, true, true);
+    lan.send(
+        host,
+        SOCKET,
+        CH_ASK,
+        &m,
+        peerparty_core::SendOpts {
+            reliable: true,
+            allow_delayed: true,
+            auto_accept: true,
+        },
+    );
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut w = crate::sys::lock(lock);
     loop {
@@ -507,7 +517,17 @@ pub fn serve(lan: &peerparty_core::Lan) {
             reply.extend_from_slice(&id);
             reply.extend_from_slice(&key);
         }
-        lan.send(p.peer, SOCKET, CH_ANSWER, &reply, true, true, true);
+        lan.send(
+            p.peer,
+            SOCKET,
+            CH_ANSWER,
+            &reply,
+            peerparty_core::SendOpts {
+                reliable: true,
+                allow_delayed: true,
+                auto_accept: true,
+            },
+        );
     }
     while let Some(p) = lan.receive_where(Some(CH_ANSWER), |s| s == SOCKET) {
         let Some(ask) = p

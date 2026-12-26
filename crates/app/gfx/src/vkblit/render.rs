@@ -71,6 +71,32 @@ pub(super) struct RecordFallbackArgs<'a> {
     pub(super) valid_ov: Option<&'a OverlayPixels>,
 }
 
+/// Swapchain or offscreen target image parameters for a Vulkan blit/composite pass.
+#[derive(Clone, Copy, Debug)]
+pub struct BlitTarget {
+    /// Target `VkImage` handle.
+    pub target: u64,
+    /// Target dimensions `(width, height)` in pixels.
+    pub size: (u32, u32),
+    /// Vulkan image format (`B8G8R8A8_UNORM` or `R8G8B8A8_UNORM`).
+    pub format: u32,
+    /// Whether the target image supports `COLOR_ATTACHMENT` for the GPU render pass.
+    pub can_render_target: bool,
+    /// Initial `VkImageLayout` of `target` before recording.
+    pub layout: u32,
+    /// Final `VkImageLayout` to leave `target` in after recording.
+    pub final_layout: u32,
+}
+
+/// Optional premultiplied RGBA8 overlay and its monotonic revision for upload deduplication.
+#[derive(Clone, Copy)]
+pub struct OverlayBlit<'a> {
+    /// Premultiplied RGBA8 overlay pixels to composite above all panes.
+    pub pixels: Option<&'a OverlayPixels>,
+    /// Monotonic revision key; unchanged revisions reuse the uploaded GPU texture.
+    pub rev: u64,
+}
+
 impl Blitter {
     /// Stages pane `i`'s newest frame into the current slot's staging buffer (`self.slot`).
     /// When the full-GPU shader compositor is active, copies raw game pixels via `memcpy`
@@ -288,103 +314,78 @@ impl Blitter {
         final_layout: u32,
         panes: &[BlitPane],
     ) -> Vec<usize> {
-        self.record_with_overlay(target, size, layout, final_layout, panes, None, false)
+        self.record_with_overlay(
+            BlitTarget {
+                target,
+                size,
+                format: B8G8R8A8_UNORM,
+                can_render_target: true,
+                layout,
+                final_layout,
+            },
+            panes,
+            None,
+        )
     }
 
     /// Same as `record`, plus optional premultiplied RGBA8 UI overlay (`OverlayPixels`)
     /// alpha-composited on top of all panes (enabling Layout Studio & Overlay on Linux/SteamOS).
-    /// When `target_is_rgba` is true (`VK_FORMAT_R8G8B8A8_UNORM`), uses `R8G8B8A8_UNORM` on the
-    /// GPU path and swizzles the CPU staging buffer from BGRA to RGBA before `vkCmdCopyBufferToImage`
+    /// When `target.format` is `R8G8B8A8_UNORM`, uses `R8G8B8A8_UNORM` on the GPU path and
+    /// swizzles the CPU staging buffer from BGRA to RGBA before `vkCmdCopyBufferToImage`
     /// on the fallback path.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "public Vulkan compositor entry point takes explicit swapchain target, layouts, and overlay"
-    )]
     pub fn record_with_overlay(
         &mut self,
-        target: u64,
-        size: (u32, u32),
-        layout: u32,
-        final_layout: u32,
+        target: BlitTarget,
         panes: &[BlitPane],
         overlay: Option<&OverlayPixels>,
-        target_is_rgba: bool,
     ) -> Vec<usize> {
-        let fmt = if target_is_rgba {
-            R8G8B8A8_UNORM
-        } else {
-            B8G8R8A8_UNORM
-        };
         self.record_with_overlay_fmt(
             target,
-            size,
-            fmt,
-            true,
-            layout,
-            final_layout,
             panes,
-            overlay,
-            0,
+            OverlayBlit {
+                pixels: overlay,
+                rev: 0,
+            },
         )
     }
 
     /// Full-control entry point used by `x11.rs` / `wayland.rs`: specifies the swapchain's
-    /// `target_format`, whether the target supports `COLOR_ATTACHMENT`, and the monotonic
-    /// `overlay_rev` so static overlays never re-upload across game frames.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "public Vulkan compositor entry point takes explicit swapchain format, layouts, and overlay"
-    )]
+    /// [`BlitTarget`] and [`OverlayBlit`] so static overlays never re-upload across game frames.
     pub fn record_with_overlay_fmt(
         &mut self,
-        target: u64,
-        size: (u32, u32),
-        target_format: u32,
-        can_render_target: bool,
-        layout: u32,
-        final_layout: u32,
+        target: BlitTarget,
         panes: &[BlitPane],
-        overlay: Option<&OverlayPixels>,
-        overlay_rev: u64,
+        overlay: OverlayBlit<'_>,
     ) -> Vec<usize> {
-        self.record_with_egui_fmt(
-            target,
-            size,
-            target_format,
-            can_render_target,
-            layout,
-            final_layout,
-            panes,
-            overlay,
-            overlay_rev,
-            None,
-        )
+        self.record_with_egui_fmt(target, panes, overlay, None)
     }
 
     /// Same as `record_with_overlay_fmt`, plus an optional native GPU `egui` UI layer
     /// `(layer, layer_rev, tex_cache)` rendered directly inside the Vulkan render pass
     /// without CPU software rasterization or full-screen texture uploads.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "public Vulkan compositor entry point takes explicit swapchain format, overlay, and egui layer"
-    )]
     pub fn record_with_egui_fmt(
         &mut self,
-        target: u64,
-        size: (u32, u32),
-        target_format: u32,
-        can_render_target: bool,
-        layout: u32,
-        final_layout: u32,
+        target: BlitTarget,
         panes: &[BlitPane],
-        overlay: Option<&OverlayPixels>,
-        overlay_rev: u64,
+        overlay: OverlayBlit<'_>,
         egui_layer: Option<(
             &super::super::gpu_egui::EguiLayer,
             u64,
             &super::super::gpu_egui::EguiTextureCache,
         )>,
     ) -> Vec<usize> {
+        let BlitTarget {
+            target,
+            size,
+            format: target_format,
+            can_render_target,
+            layout,
+            final_layout,
+        } = target;
+        let OverlayBlit {
+            pixels: overlay,
+            rev: overlay_rev,
+        } = overlay;
         let valid_ov = overlay.filter(|ov| {
             ov.width > 0
                 && ov.height > 0

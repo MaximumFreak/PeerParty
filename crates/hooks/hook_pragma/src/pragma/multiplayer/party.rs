@@ -201,9 +201,11 @@ fn party_send_invite(
                 INVITE_SOCK,
                 0,
                 wire.as_bytes(),
-                true,
-                true,
-                true,
+                peerparty_core::SendOpts {
+                    reliable: true,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
             );
         }
     }

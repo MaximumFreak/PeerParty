@@ -515,8 +515,17 @@ fn run_udp_reactor(
                     a.local,
                     &mut bufs,
                     |pkt| {
-                        me.lan
-                            .send(a.peer, UDP_SOCKET, DATA, pkt, false, true, true);
+                        me.lan.send(
+                            a.peer,
+                            UDP_SOCKET,
+                            DATA,
+                            pkt,
+                            crate::SendOpts {
+                                reliable: false,
+                                allow_delayed: true,
+                                auto_accept: true,
+                            },
+                        );
                     },
                 ) {
                     a.touch();
@@ -632,8 +641,17 @@ impl Forwarder {
         };
         self.last_bcast_local.store(local, Ordering::Relaxed);
         for &peer in &peers[..n_peers] {
-            self.lan
-                .send(peer, UDP_SOCKET, DATA, framed, false, true, true);
+            self.lan.send(
+                peer,
+                UDP_SOCKET,
+                DATA,
+                framed,
+                crate::SendOpts {
+                    reliable: false,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
+            );
         }
     }
 

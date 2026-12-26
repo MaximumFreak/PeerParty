@@ -742,7 +742,17 @@ fn handle_send_signal(data: &Json) -> Json {
         let self_id = lan.me();
         for (peer_id, _) in lan.peers() {
             if peer_id != self_id {
-                let _ = lan.send(peer_id, SIGNAL_SOCK, 0, raw.as_bytes(), true, true, true);
+                let _ = lan.send(
+                    peer_id,
+                    SIGNAL_SOCK,
+                    0,
+                    raw.as_bytes(),
+                    peerparty_core::SendOpts {
+                        reliable: true,
+                        allow_delayed: true,
+                        auto_accept: true,
+                    },
+                );
             }
         }
     }

@@ -264,7 +264,17 @@ vtable_group! {
             let data = data.to_vec();
             let me = lan.me();
             for m in l.members.iter().filter(|m| m.id != me) {
-                lan.send(m.id, &chat_socket(lobby), 0, &crate::steam::lan::ids_out(m.id, &data), true, true, true);
+                lan.send(
+                    m.id,
+                    &chat_socket(lobby),
+                    0,
+                    &crate::steam::lan::ids_out(m.id, &data),
+                    peerparty_core::SendOpts {
+                        reliable: true,
+                        allow_delayed: true,
+                        auto_accept: true,
+                    },
+                );
             }
             add_chat(lobby, crate::steam::lan::my_steam_id(), data);
             true

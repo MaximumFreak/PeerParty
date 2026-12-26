@@ -330,7 +330,17 @@ fn p2p_send<const SERVER: bool>(
     used(SERVER, remote, chan);
     let body = crate::steam::lan::ids_out(peer, body);
     let (wire_chan, wire_body) = encode_channel_packet(chan, &body);
-    let r = lan.send(peer, socket, wire_chan, &wire_body, reliable, true, true);
+    let r = lan.send(
+        peer,
+        socket,
+        wire_chan,
+        &wire_body,
+        peerparty_core::SendOpts {
+            reliable,
+            allow_delayed: true,
+            auto_accept: true,
+        },
+    );
     crate::log_throttled!(4, |n| {
         if SERVER {
             log!(

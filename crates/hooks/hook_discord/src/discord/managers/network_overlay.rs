@@ -155,7 +155,17 @@ ffi_fn! {
             return DISCORD_RESULT_NOT_FOUND;
         };
         if let Some(lan) = lan() {
-            lan.send(peer, SOCK_NET, channel_id, payload, reliable, true, true);
+            lan.send(
+                peer,
+                SOCK_NET,
+                channel_id,
+                payload,
+                peerparty_core::SendOpts {
+                    reliable,
+                    allow_delayed: true,
+                    auto_accept: true,
+                },
+            );
         }
         DISCORD_RESULT_OK
     }

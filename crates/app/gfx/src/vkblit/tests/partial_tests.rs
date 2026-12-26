@@ -182,15 +182,19 @@ fn vulkan_egui_renders_meshes_scissors_and_texture_updates() {
 
     b.wait_slot();
     b.record_with_egui_fmt(
-        target,
-        (w, h),
-        B8G8R8A8_UNORM,
-        true,
-        UNDEFINED,
-        TRANSFER_SRC,
+        BlitTarget {
+            target,
+            size: (w, h),
+            format: B8G8R8A8_UNORM,
+            can_render_target: true,
+            layout: UNDEFINED,
+            final_layout: TRANSFER_SRC,
+        },
         &[],
-        None,
-        0,
+        OverlayBlit {
+            pixels: None,
+            rev: 0,
+        },
         Some((&layer1, 1, &cache)),
     );
     assert!(b.submit(0, 0));
@@ -257,15 +261,19 @@ fn vulkan_egui_renders_meshes_scissors_and_texture_updates() {
     // `read_back` submits its own command buffer, advancing the 2-slot ring back to 0.
     assert_eq!(b.frame_slot(), 0);
     b.record_with_egui_fmt(
-        target,
-        (w, h),
-        B8G8R8A8_UNORM,
-        true,
-        TRANSFER_SRC,
-        TRANSFER_SRC,
+        BlitTarget {
+            target,
+            size: (w, h),
+            format: B8G8R8A8_UNORM,
+            can_render_target: true,
+            layout: TRANSFER_SRC,
+            final_layout: TRANSFER_SRC,
+        },
         &[],
-        None,
-        0,
+        OverlayBlit {
+            pixels: None,
+            rev: 0,
+        },
         Some((&layer2, 2, &cache)),
     );
     assert!(b.submit(0, 0));
