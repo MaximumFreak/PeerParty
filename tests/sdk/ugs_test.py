@@ -12,6 +12,7 @@ CertOpenStore) and verifies the chain with its own library (OpenSSL; Unity's is
 MbedTLS), so this passes only if the hook lists PeerParty's certificate in the ROOT store
 this process sees. Set PPTEST_UNVERIFIED=1 to skip that check."""
 import base64, http.client, json, os, socket, ssl, struct, sys, time
+from _common import Harness
 
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
@@ -21,28 +22,10 @@ else:
     CTX = ssl.create_default_context()  # Windows' ROOT store, as this process sees it
     # MbedTLS doesn't apply OpenSSL's extra X509_STRICT rules (newer Pythons set them).
     CTX.verify_flags &= ~getattr(ssl, "VERIFY_X509_STRICT", 0)
-RESULTS = []
 
-def _crash(kind, value, tb):
-    import traceback
-    log("FAIL exception", "".join(traceback.format_exception(kind, value, tb)))
-    open(os.path.join(DIR, f"{ROLE}.result"), "w").write("failed")
-    os._exit(1)
-sys.excepthook = _crash
-
-def log(*a):
-    with open(os.path.join(DIR, f"{ROLE}.log"), "a", encoding="utf-8") as fh:
-        fh.write(" ".join(str(x) for x in a) + "\n")
-
-def check(name, ok, detail=""):
-    RESULTS.append(bool(ok)); log("PASS" if ok else "FAIL", name, detail)
-    return ok
-
-def finish():
-    res = "ok" if RESULTS and all(RESULTS) else "failed"
-    log("RESULT", res)
-    open(os.path.join(DIR, f"{ROLE}.result"), "w").write(res)
-    os._exit(0)
+_H = Harness(DIR, ROLE)
+_H.install_excepthook()
+log, check, finish = _H.log, _H.check, _H.finish
 
 TOKEN = None
 def call(host, method, path, body=None):

@@ -14,31 +14,15 @@ fires), leaderboards fail as offline, IUtils, IStorage, ICloudStorage, telemetry
 and tickets, custom networking fails through its listener. Then A and B find each other
 (FindUser) and chat through IChat."""
 import ctypes as C, os, re, sys, time
+from _common import Harness
 
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ["PEERPARTY_GALAXY_DIR"] = os.path.join(DIR, f"galaxy-{ROLE}")
 
-
-def log(*a):
-    with open(os.path.join(DIR, f"{ROLE}.log"), "a") as fh:
-        fh.write(" ".join(str(x) for x in a) + "\n")
-
-
-RESULTS = []
-
-
-def check(name, ok, detail=""):
-    RESULTS.append(bool(ok))
-    log("PASS" if ok else "FAIL", name, detail)
-
-
-def done():
-    res = "ok" if RESULTS and all(RESULTS) else "failed"
-    log("RESULT", res)
-    open(os.path.join(DIR, f"{ROLE}.result"), "w").write(res)
-    os._exit(0)
+_H = Harness(DIR, ROLE)
+log, check, done = _H.log, _H.check, _H.finish
 
 
 # ---- layouts from galaxyvt.rs, for the DLL's version ----

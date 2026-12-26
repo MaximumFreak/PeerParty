@@ -16,7 +16,8 @@ Checks, with steam_api's SteamID read from PeerParty's log (`steamown:` line):
   steam_api's; classic dispatch's registered object answers the same way.
 
 Role `probe`, run without peerparty: only starts the SDK and reads the SteamID."""
-import ctypes as C, glob, os, re, shutil, sys, time
+import ctypes as C, glob, os, shutil, sys, time
+from _common import Harness
 
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
@@ -26,25 +27,8 @@ U64 = C.c_uint64
 USER_STATS_RECEIVED = 1101
 CALL_COMPLETED = 703
 
-
-def log(*a):
-    with open(os.path.join(DIR, f"{ROLE}.log"), "a") as fh:
-        fh.write(" ".join(str(x) for x in a) + "\n")
-
-
-RESULTS = []
-
-
-def check(name, ok, detail=""):
-    RESULTS.append(bool(ok))
-    log("PASS" if ok else "FAIL", name, detail)
-
-
-def done():
-    res = "ok" if RESULTS and all(RESULTS) else "failed"
-    log("RESULT", res)
-    open(os.path.join(DIR, f"{ROLE}.result"), "w").write(res)
-    os._exit(0)
+_H = Harness(DIR, ROLE)
+log, check, done, skip = _H.log, _H.check, _H.finish, _H.skip
 
 
 api = C.CDLL(os.environ["PPTEST_STEAM_OWN_DLL"])
@@ -69,8 +53,7 @@ NEEDED = ["SteamAPI_ISteamUser_GetSteamID", "SteamAPI_ISteamUserStats_RequestUse
           "SteamAPI_ManualDispatch_Init", "SteamAPI_RegisterCallback", "SteamAPI_RegisterCallResult"]
 missing = [n for n in NEEDED if getattr(api, n, None) is None]
 if missing:
-    log("SKIP no flat API:", ", ".join(missing))
-    done()
+    skip("no flat API:", ", ".join(missing))
 
 if fn("SteamAPI_InitFlat", C.c_int, C.c_char_p):
     err = C.create_string_buffer(1024)
@@ -98,17 +81,8 @@ if ROLE == "probe":
 
 def from_log(pattern):
     """The first group of `pattern` in PeerParty's log, once it's there."""
-    for _ in range(50):
-        for path in glob.glob(os.path.join(DIR, "logs", "**", "*.log"), recursive=True):
-            try:
-                text = open(path, encoding="utf-8", errors="replace").read()
-            except OSError:
-                continue
-            m = re.search(pattern, text)
-            if m:
-                return int(m.group(1))
-        time.sleep(0.1)
-    return None
+    m = _H.from_log(pattern, wait=5.0)
+    return int(m.group(1)) if m else None
 
 
 old = from_log(rf"our SteamID is {me} \(this PC's own, account \d+; steam_api's is (\d+)\)")

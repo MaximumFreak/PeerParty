@@ -58,7 +58,7 @@ def fn(name, res=C.c_int32, *args):
         # An older SDK without this interface: the test has nothing to run on it.
         log("SKIP not in this SDK:", name)
         with open(os.path.join(DIR, f"{ROLE}.result"), "w") as fh:
-            fh.write("ok")
+            fh.write("skipped")
         os._exit(0)
     f.restype = res
     f.argtypes = list(args)

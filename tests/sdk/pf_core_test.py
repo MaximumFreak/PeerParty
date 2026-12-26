@@ -4,15 +4,13 @@ libHttpClient.Win32.dll and PlayFabCore.Win32.dll, under `peerparty`.
 The SDK's own HTTP stack (libHttpClient on WinHTTP) makes the calls; peerparty only
 redirects the host and answers. API per github.com/PlayFab/PlayFabCSdk (PFCore.h,
 PFAuthentication.h, PFEntity.h) and libHttpClient's XAsync.h."""
-import ctypes as C, os, sys, time
+import ctypes as C, os, sys
+from _common import Harness
+
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
-def log(*a):
-    with open(os.path.join(DIR, f"{ROLE}.log"), "a") as fh:
-        fh.write(" ".join(str(x) for x in a) + "\n")
-RESULTS = []
-def check(name, ok, detail=""):
-    RESULTS.append(bool(ok)); log("PASS" if ok else "FAIL", name, detail)
+_H = Harness(DIR, ROLE)
+log, check, finish = _H.log, _H.check, _H.finish
 
 d = os.environ["PPTEST_PFCORE_DIR"]
 os.add_dll_directory(d)
@@ -78,7 +76,4 @@ if entity.value:
         C.byref(ab2), tsize, tbuf, C.byref(tp), None)
     check("entity token", hr == 0 and st == 0 and hr2 == 0 and tp and tp.contents.token.startswith(b"peerparty-"),
           tp.contents.token if (hr2 == 0 and tp) else (hex(hr & 0xffffffff), hex(st & 0xffffffff), hex(hr2 & 0xffffffff)))
-res = "ok" if all(RESULTS) else "failed"
-log("RESULT", res)
-open(os.path.join(DIR, f"{ROLE}.result"), "w").write(res)
-os._exit(0)
+finish()
