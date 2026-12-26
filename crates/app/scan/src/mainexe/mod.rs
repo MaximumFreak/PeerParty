@@ -32,103 +32,6 @@ use peerparty_ui_kit::pattern::Pattern;
 pub const MAX_DEPTH: usize = 6;
 const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
 
-/// Programs that are never the game. Whole names, case ignored, no ".exe".
-const UTILITY_NAMES: &[&str] = &[
-    r"unins\d*",
-    r"uninstall.*",
-    r".*crash[ _-]?(handler|report|pad|uploader|sender|dump|rpt).*",
-    r"dxsetup",
-    r"dxwebsetup",
-    r"dsetup",
-    r"vc_?redist.*",
-    r"vcredist.*",
-    r"dotnet.*",
-    r"ndp\d.*",
-    r"netfx.*",
-    r"windowsdesktop-runtime.*",
-    r"physx.*",
-    r"oalinst",
-    r"ue[345]?prereqsetup.*",
-    r"easyanticheat_(eos_)?setup",
-    r"7z.*",
-    r"dosbox.*",
-];
-
-/// Never the main program of an installed game, on top of UTILITY_NAMES.
-const MAIN_NOT_EXTRA: &[&str] = &[
-    r"(.*[ _-])?(setup|installer)([ _-].*)?",
-    r"(.*[ _-])?(updater|patcher)(64)?",
-    r".*redist.*",
-    r"directx.*",
-    r"visualc.*",
-    r"xnafx.*",
-    r"crs-.*",
-    r".*breakpad.*",
-    r".*language[ ._-]?(changer|select(or)?|setup).*",
-    r".*selector",
-    r".*webhelper.*",
-    r".*subprocess.*",
-    r".*overlay.*",
-    r".*injector.*",
-    r".*bootstrap.*",
-    r".*mod ?manager.*",
-    r".*artbook.*",
-    r"pbsvc.*",
-    r"eacoreserver",
-    r"eaproxyinstaller",
-    r"eaappinstaller.*",
-    r"activationui",
-    r"cleanup",
-    r"touchup",
-    r"battle\.net-setup.*",
-    r"blizzardbrowser",
-    r"ubisoftgamelauncher.*",
-    r"ubisoftconnectinstaller.*",
-    r"uplaybrowser",
-    r"installermessage",
-    r"patchprogress",
-    r"dxwnd.*",
-    r"gamingrepair.*",
-    r"netimguiserver",
-    r"cdb",
-];
-
-/// Folders whose programs are never the game.
-const REDIST_DIRS: &[&str] = &[
-    r"_?commonredist",
-    r"redist",
-    r"redistributables?",
-    r"_redist",
-    r"_?redsit",
-    r"directx",
-    r"vcredist",
-    r"vc_?redist",
-    r"dotnet",
-    r"\.net",
-    r"physx",
-    r"prerequisites",
-    r"prereqs?",
-    r"support",
-    r"__installer",
-    r"installers?",
-    r"_installer",
-    r"__macosx",
-    r"artbook",
-    r"gamingrepair",
-];
-
-/// Subdirectories holding fallback compatibility or legacy builds; ranked after normal
-/// builds rather than excluded, so a sibling `x64/` build beats `compat/` instead of
-/// losing alphabetically.
-const COMPAT_DIRS: &[&str] = &[r"compat(ibility)?", r"legacy"];
-
-/// Programs that come with a game and aren't it. Whole names, case ignored, no ".exe";
-/// ranked last rather than left out, since a game's own name may end in one of these.
-const TOOL_NAMES: &[&str] = &[
-    r".*(editor|toolkit|tools?|packager|packer|unpacker|modkit|devkit|sdk|uploader|converter|compiler|configurator|config|settings|benchmark|server)([ _-]?(64|32|x64|x86))?",
-    r".*(map|level|world)[ _-]?(maker|builder)([ _-]?(64|32|x64|x86))?",
-];
-
 /// Words of a program's name that say how it was built, not what it is.
 const BUILD_WORDS: &[&str] = &[
     "win64", "win32", "x64", "x86", "64", "32", "shipping", "release", "final",
@@ -145,9 +48,310 @@ const COPY_SHARE: u64 = 8;
 const RENDERER_TAGS: &[&str] = &[r"(dx|d3d)(9|10|11|12)", r"vulkan", r"vk"];
 const OLD_RENDERER_TAGS: &[&str] = &[r"(dx|d3d)(9|10|11)"];
 
-fn whole(names: &[&[&str]], suffix: &str) -> Pattern {
-    let all: Vec<&str> = names.iter().flat_map(|n| n.iter().copied()).collect();
-    Pattern::new(&format!("(?i)^({}){suffix}$", all.join("|")))
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    find_bytes(haystack, needle).is_some()
+}
+
+fn is_sep(b: u8) -> bool {
+    matches!(b, b' ' | b'_' | b'-')
+}
+
+fn is_lang_sep(b: u8) -> bool {
+    matches!(b, b' ' | b'.' | b'_' | b'-')
+}
+
+fn starts_with_any(s: &[u8], prefixes: &[&[u8]]) -> bool {
+    prefixes.iter().any(|p| s.starts_with(p))
+}
+
+fn matches_bounded_word(s: &[u8], word: &[u8]) -> bool {
+    let mut offset = 0;
+    while let Some(pos) = find_bytes(&s[offset..], word) {
+        let start = offset + pos;
+        let end = start + word.len();
+        let before_ok = start == 0 || is_sep(s[start - 1]);
+        let after_ok = end == s.len() || is_sep(s[end]);
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = start + 1;
+    }
+    false
+}
+
+fn matches_crash(s: &[u8]) -> bool {
+    const TAILS: &[&[u8]] = &[
+        b"handler",
+        b"report",
+        b"pad",
+        b"uploader",
+        b"sender",
+        b"dump",
+        b"rpt",
+    ];
+    let mut offset = 0;
+    while let Some(pos) = find_bytes(&s[offset..], b"crash") {
+        let mut rest = &s[offset + pos + b"crash".len()..];
+        if let Some(&first) = rest.first()
+            && is_sep(first)
+        {
+            rest = &rest[1..];
+        }
+        if starts_with_any(rest, TAILS) {
+            return true;
+        }
+        offset += pos + 1;
+    }
+    false
+}
+
+fn matches_language(s: &[u8]) -> bool {
+    const TAILS: &[&[u8]] = &[b"changer", b"selector", b"select", b"setup"];
+    let mut offset = 0;
+    while let Some(pos) = find_bytes(&s[offset..], b"language") {
+        let mut rest = &s[offset + pos + b"language".len()..];
+        if let Some(&first) = rest.first()
+            && is_lang_sep(first)
+        {
+            rest = &rest[1..];
+        }
+        if starts_with_any(rest, TAILS) {
+            return true;
+        }
+        offset += pos + 1;
+    }
+    false
+}
+
+/// Programs that are never the game (whole `.exe` name, ASCII case ignored).
+fn is_main_not(name: &str) -> bool {
+    let raw = name.as_bytes();
+    if raw.len() < 4 || !raw[raw.len() - 4..].eq_ignore_ascii_case(b".exe") {
+        return false;
+    }
+    let stem = &raw[..raw.len() - 4];
+    if stem.contains(&b'\n') {
+        return false;
+    }
+    let lower = stem.to_ascii_lowercase();
+    let s = lower.as_slice();
+
+    const EXACT: &[&[u8]] = &[
+        b"dxsetup",
+        b"dxwebsetup",
+        b"dsetup",
+        b"oalinst",
+        b"easyanticheat_setup",
+        b"easyanticheat_eos_setup",
+        b"eacoreserver",
+        b"eaproxyinstaller",
+        b"activationui",
+        b"cleanup",
+        b"touchup",
+        b"blizzardbrowser",
+        b"uplaybrowser",
+        b"installermessage",
+        b"patchprogress",
+        b"netimguiserver",
+        b"cdb",
+    ];
+    if EXACT.contains(&s) {
+        return true;
+    }
+
+    const PREFIXES: &[&[u8]] = &[
+        b"uninstall",
+        b"vcredist",
+        b"vc_redist",
+        b"dotnet",
+        b"netfx",
+        b"windowsdesktop-runtime",
+        b"physx",
+        b"7z",
+        b"dosbox",
+        b"directx",
+        b"visualc",
+        b"xnafx",
+        b"crs-",
+        b"pbsvc",
+        b"eaappinstaller",
+        b"battle.net-setup",
+        b"ubisoftgamelauncher",
+        b"ubisoftconnectinstaller",
+        b"dxwnd",
+        b"gamingrepair",
+    ];
+    if starts_with_any(s, PREFIXES) {
+        return true;
+    }
+
+    const SUBSTRINGS: &[&[u8]] = &[
+        b"redist",
+        b"breakpad",
+        b"webhelper",
+        b"subprocess",
+        b"overlay",
+        b"injector",
+        b"bootstrap",
+        b"modmanager",
+        b"mod manager",
+        b"artbook",
+    ];
+    if SUBSTRINGS.iter().any(|sub| contains_bytes(s, sub)) {
+        return true;
+    }
+
+    if s.ends_with(b"selector") {
+        return true;
+    }
+
+    if let Some(rest) = s.strip_prefix(b"unins")
+        && rest.iter().all(u8::is_ascii_digit)
+    {
+        return true;
+    }
+
+    if let Some(rest) = s.strip_prefix(b"ndp")
+        && rest.first().is_some_and(u8::is_ascii_digit)
+    {
+        return true;
+    }
+
+    if let Some(rest) = s.strip_prefix(b"ue") {
+        let after_ver = rest
+            .strip_prefix(b"3")
+            .or_else(|| rest.strip_prefix(b"4"))
+            .or_else(|| rest.strip_prefix(b"5"))
+            .unwrap_or(rest);
+        if after_ver.starts_with(b"prereqsetup") {
+            return true;
+        }
+    }
+
+    let base = s.strip_suffix(b"64").unwrap_or(s);
+    for word in [b"updater".as_slice(), b"patcher"] {
+        if let Some(prefix) = base.strip_suffix(word)
+            && (prefix.is_empty() || is_sep(prefix[prefix.len() - 1]))
+        {
+            return true;
+        }
+    }
+
+    matches_bounded_word(s, b"setup")
+        || matches_bounded_word(s, b"installer")
+        || matches_crash(s)
+        || matches_language(s)
+}
+
+/// Folders whose programs are never the game (whole name, ASCII case ignored).
+fn is_not_game_dir(name: &str) -> bool {
+    const DIRS: &[&[u8]] = &[
+        b"commonredist",
+        b"_commonredist",
+        b"redist",
+        b"redistributable",
+        b"redistributables",
+        b"_redist",
+        b"redsit",
+        b"_redsit",
+        b"directx",
+        b"vcredist",
+        b"vc_redist",
+        b"dotnet",
+        b".net",
+        b"physx",
+        b"prerequisites",
+        b"prereq",
+        b"prereqs",
+        b"support",
+        b"__installer",
+        b"installer",
+        b"installers",
+        b"_installer",
+        b"__macosx",
+        b"artbook",
+        b"gamingrepair",
+    ];
+    let lower = name.as_bytes().to_ascii_lowercase();
+    DIRS.contains(&lower.as_slice())
+}
+
+/// Subdirectories holding fallback compatibility or legacy builds.
+fn is_compat_dir(name: &str) -> bool {
+    name.eq_ignore_ascii_case("compat")
+        || name.eq_ignore_ascii_case("compatibility")
+        || name.eq_ignore_ascii_case("legacy")
+}
+
+fn matches_tool_base(base: &[u8]) -> bool {
+    const SUFFIXES: &[&[u8]] = &[
+        b"editor",
+        b"toolkit",
+        b"tools",
+        b"tool",
+        b"packager",
+        b"packer",
+        b"unpacker",
+        b"modkit",
+        b"devkit",
+        b"sdk",
+        b"uploader",
+        b"converter",
+        b"compiler",
+        b"configurator",
+        b"config",
+        b"settings",
+        b"benchmark",
+        b"server",
+    ];
+    if SUFFIXES.iter().any(|w| base.ends_with(w)) {
+        return true;
+    }
+    for tail in [b"maker".as_slice(), b"builder"] {
+        if let Some(rest) = base.strip_suffix(tail) {
+            let trimmed = rest
+                .strip_suffix(b" ")
+                .or_else(|| rest.strip_suffix(b"_"))
+                .or_else(|| rest.strip_suffix(b"-"))
+                .unwrap_or(rest);
+            if trimmed.ends_with(b"map")
+                || trimmed.ends_with(b"level")
+                || trimmed.ends_with(b"world")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Programs that come with a game and aren't it (whole stem, no ".exe", ASCII case ignored).
+fn is_tool(stem: &str) -> bool {
+    let raw = stem.as_bytes();
+    if raw.contains(&b'\n') {
+        return false;
+    }
+    let lower = raw.to_ascii_lowercase();
+    if matches_tool_base(&lower) {
+        return true;
+    }
+    for suffix in [b"x64".as_slice(), b"x86", b"64", b"32"] {
+        if let Some(rest) = lower.strip_suffix(suffix) {
+            let trimmed = rest
+                .strip_suffix(b" ")
+                .or_else(|| rest.strip_suffix(b"_"))
+                .or_else(|| rest.strip_suffix(b"-"))
+                .unwrap_or(rest);
+            if matches_tool_base(trimmed) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// A renderer tag at the end of a name or before a separator. (The C# original uses a
@@ -177,11 +381,6 @@ fn without_tags(tags: &Pattern, name: &str) -> String {
     out
 }
 
-static MAIN_NOT: LazyLock<Pattern> =
-    LazyLock::new(|| whole(&[UTILITY_NAMES, MAIN_NOT_EXTRA], r"\.exe"));
-static TOOL: LazyLock<Pattern> = LazyLock::new(|| whole(&[TOOL_NAMES], ""));
-static NOT_GAME_DIR: LazyLock<Pattern> = LazyLock::new(|| whole(&[REDIST_DIRS], ""));
-static COMPAT_DIR: LazyLock<Pattern> = LazyLock::new(|| whole(&[COMPAT_DIRS], ""));
 static RENDERER_TAG: LazyLock<Pattern> = LazyLock::new(|| tag(RENDERER_TAGS));
 static OLD_RENDERER_TAG: LazyLock<Pattern> = LazyLock::new(|| tag(OLD_RENDERER_TAGS));
 
@@ -275,7 +474,7 @@ pub fn executables(folder: &Path) -> Vec<PathBuf> {
             let path = e.path();
             if ft.is_dir() {
                 let name = e.file_name().to_string_lossy().to_string();
-                if depth < MAX_DEPTH && !NOT_GAME_DIR.is_match(&name) {
+                if depth < MAX_DEPTH && !is_not_game_dir(&name) {
                     stack.push((path, depth + 1));
                 }
             } else if path
@@ -436,10 +635,7 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
         let Some((file, dirs)) = parts.split_last() else {
             continue;
         };
-        if dirs.len() > MAX_DEPTH
-            || dirs.iter().any(|d| NOT_GAME_DIR.is_match(d))
-            || MAIN_NOT.is_match(file)
-        {
+        if dirs.len() > MAX_DEPTH || dirs.iter().any(|d| is_not_game_dir(d)) || is_main_not(file) {
             continue;
         }
         let Ok(meta) = fs::metadata(exe) else {
@@ -463,11 +659,11 @@ fn rank(folder: &Path, exes: &[PathBuf], shortcuts: Option<&HashSet<String>>) ->
             build: b,
             shortcut,
             superseded: false,
-            compat: dirs.iter().any(|d| COMPAT_DIR.is_match(d)),
+            compat: dirs.iter().any(|d| is_compat_dir(d)),
             depth: parts.len(),
             sort_key: parts.join("/").to_lowercase(),
             base: without_tags(&RENDERER_TAG, &stem).to_lowercase(),
-            tool: TOOL.is_match(&stem),
+            tool: is_tool(&stem),
             bin: BinaryFlags {
                 x64: b.is_some_and(|b| b.machine == IMAGE_FILE_MACHINE_AMD64),
                 unity: dir.join(format!("{stem}_Data")).is_dir(),
@@ -549,5 +745,7 @@ fn changed_copy_of(copy: &Candidate, of: &Candidate) -> bool {
     matches!((copy.modified, of.modified), (Some(c), Some(o)) if c > o)
 }
 
+#[cfg(test)]
+mod equiv_tests;
 #[cfg(test)]
 mod tests;

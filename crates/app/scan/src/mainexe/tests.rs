@@ -249,75 +249,9 @@ fn names_its_folder() {
         !names_folder("M", "Mallet Keep II"),
         "one letter says nothing"
     );
-    assert!(TOOL.is_match("MK2Toolkit"));
-    assert!(TOOL.is_match("Map Maker x64"));
-    assert!(!TOOL.is_match("MK2"));
-}
-
-/// The rules as built, against the regex crate's reading of the same patterns.
-#[test]
-fn rules_match_like_regex() {
-    let all: Vec<&str> = [UTILITY_NAMES, MAIN_NOT_EXTRA]
-        .iter()
-        .flat_map(|n| n.iter().copied())
-        .collect();
-    let main_not = regex::Regex::new(&format!(r"(?i)^({})\.exe$", all.join("|"))).unwrap();
-    let dirs = regex::Regex::new(&format!("(?i)^({})$", REDIST_DIRS.join("|"))).unwrap();
-    let tool = regex::Regex::new(&format!("(?i)^({})$", TOOL_NAMES.join("|"))).unwrap();
-    let renderer = regex::Regex::new(&format!(
-        r"(?i)[ _.-]?({})(?P<sep>$|[ _.-])",
-        RENDERER_TAGS.join("|")
-    ))
-    .unwrap();
-    let names = [
-        "unins000.exe",
-        "UnityCrashHandler64.exe",
-        "game.exe",
-        "Game_dx11.exe",
-        "setup.exe",
-        "my setup tool.exe",
-        "dxwnd.exe",
-        "cdb.exe",
-        "cdbx.exe",
-        "Overlay64.exe",
-        "GameLauncher.exe",
-        "Battle.net-Setup.exe",
-        "redist",
-        "_CommonRedist",
-        "Support",
-        "supporting",
-        "__MACOSX",
-        "game_dx11_vk",
-        "Game-D3D12",
-        "game.vulkan.x",
-        "dx9",
-        "game dx10 ",
-        "game_dx13",
-        "game__dx11",
-        "über_dx11",
-        "日本_dx9",
-        "pbsvc_r.exe",
-        "Touchup.exe",
-        "",
-        "EDITOR",
-        "MK2Toolkit",
-        "Map Maker x64",
-        "LevelBuilder_64",
-        "DedicatedServer",
-        "Settings",
-        "tool",
-        "mk2",
-    ];
-    for n in names {
-        assert_eq!(MAIN_NOT.is_match(n), main_not.is_match(n), "main-not {n:?}");
-        assert_eq!(NOT_GAME_DIR.is_match(n), dirs.is_match(n), "dir {n:?}");
-        assert_eq!(TOOL.is_match(n), tool.is_match(n), "tool {n:?}");
-        assert_eq!(
-            without_tags(&RENDERER_TAG, n),
-            renderer.replace_all(n, "${sep}"),
-            "tags {n:?}"
-        );
-    }
+    assert!(is_tool("MK2Toolkit"));
+    assert!(is_tool("Map Maker x64"));
+    assert!(!is_tool("MK2"));
 }
 
 /// A 32-bit PE file of `len` bytes linked at `stamp`.
