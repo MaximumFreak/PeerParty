@@ -482,7 +482,7 @@ impl Server {
         self.log(&format!(
             "photon: {} client {} {why}",
             c.role().label(),
-            c.addr
+            peerparty_core::redact::RedactedLanAddr::new(c.addr)
         ));
         if let Some(t) = c.token.as_ref().and_then(|t| self.tokens.get_mut(t)) {
             t.refs = t.refs.saturating_sub(1);
@@ -561,7 +561,10 @@ impl Server {
                 c.enet.send(channel, &bytes, reliable, false);
             }
             Err(e) => {
-                let s = format!("photon: couldn't encode a message for {}: {e}", c.addr);
+                let s = format!(
+                    "photon: couldn't encode a message for {}: {e}",
+                    peerparty_core::redact::RedactedLanAddr::new(c.addr)
+                );
                 self.log(&s);
             }
         }

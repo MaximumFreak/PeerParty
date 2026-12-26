@@ -1,10 +1,11 @@
 use super::*;
+use peerparty_core::redact::RedactedLanAddr;
 
 impl Server {
     // ------------------------------------------------------------ game server
 
     pub(super) fn gs_fail(&mut self, id: u64, code: u8, ret: i16, why: &str) {
-        let addr = self.conns[&id].addr;
+        let addr = RedactedLanAddr::new(self.conns[&id].addr);
         self.log(&format!(
             "photon: game server {addr} op {code} failed: {why}"
         ));
@@ -183,7 +184,8 @@ impl Server {
         }
         self.publish_room(&gk);
         self.log(&format!(
-            "photon: {addr} ({user}) {} room '{}' as actor {nr} ({count}/{} players)",
+            "photon: {} ({user}) {} room '{}' as actor {nr} ({count}/{} players)",
+            RedactedLanAddr::new(addr),
             if create {
                 "created"
             } else if rejoin {

@@ -1,5 +1,6 @@
 use super::super::sql;
 use super::*;
+use peerparty_core::redact::RedactedLanAddr;
 
 impl Server {
     // ------------------------------------------------------------ master server
@@ -101,7 +102,7 @@ impl Server {
         };
         c.lobby = Some(lk.clone());
         c.pending_list.clear();
-        let addr = c.addr;
+        let addr = RedactedLanAddr::new(c.addr);
         self.log(&format!(
             "photon: {addr} joined lobby '{}' (type {})",
             lk.1, lk.2
@@ -315,7 +316,7 @@ impl Server {
             .and_then(Value::as_strs)
             .unwrap_or_default();
         let fail = |s: &mut Server, ret: i16, why: &str| {
-            let addr = s.conns[&id].addr;
+            let addr = RedactedLanAddr::new(s.conns[&id].addr);
             s.log(&format!(
                 "photon: {addr} matchmaking op {code} failed: {why}"
             ));
@@ -478,7 +479,7 @@ impl Server {
             }
         };
         if gk.0.1 != app.1 {
-            let addr = self.conns[&id].addr;
+            let addr = RedactedLanAddr::new(self.conns[&id].addr);
             self.log(&format!(
                 "photon: {addr} ({user}) matched room '{}' across app versions ('{}' -> '{}')",
                 gk.1, app.1, gk.0.1
@@ -497,7 +498,7 @@ impl Server {
             p.invite = Some(gk);
         }
         let gs = self.address(&self.conns[&id], Role::Game);
-        let addr = self.conns[&id].addr;
+        let addr = RedactedLanAddr::new(self.conns[&id].addr);
         let verb = match code {
             op::CREATE_GAME => "create",
             op::JOIN_GAME => "join",
