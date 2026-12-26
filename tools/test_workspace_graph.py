@@ -936,7 +936,31 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         )
         self.assertTrue(plan_proto["sanitizers"])
         self.assertIn("peerparty_vk_proto", plan_proto["sanitizer_core_pkgs"])
-        self.assertTrue(plan_proto["coverage"])
+        self.assertFalse(plan_proto["coverage"])
+
+        plan_proto_labeled = wg.compute_sanitizer_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["crates/core/vk_proto/src/lib.rs"],
+            pr_labels={"coverage"},
+        )
+        self.assertTrue(plan_proto_labeled["coverage"])
+
+        plan_win_hook_push = wg.compute_sanitizer_plan(
+            self.graph,
+            event_name="push",
+            changed_files=["crates/hooks/hook_video/src/lib.rs"],
+        )
+        self.assertFalse(plan_win_hook_push["sanitizers"])
+        self.assertFalse(plan_win_hook_push["coverage"])
+
+        plan_linux_hook_push = wg.compute_sanitizer_plan(
+            self.graph,
+            event_name="push",
+            changed_files=["crates/hooks/hook_photon/src/lib.rs"],
+        )
+        self.assertFalse(plan_linux_hook_push["sanitizers"])
+        self.assertTrue(plan_linux_hook_push["coverage"])
 
         plan_full = wg.compute_sanitizer_plan(
             self.graph,
@@ -962,7 +986,7 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
             ["peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"],
         )
         self.assertTrue(plan_wg["sanitizer_hook_rt"])
-        self.assertTrue(plan_wg["coverage"])
+        self.assertFalse(plan_wg["coverage"])
 
     def test_cli_sanitizer_plan_empty_changed_fails_safe(self) -> None:
         for env in ({}, {"CHANGED": ""}, {"CHANGED": "   \n\n  "}):
@@ -972,6 +996,7 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
                 contextlib.redirect_stdout(buf),
             ):
                 os.environ.pop("CHANGED", None) if not env else None
+                os.environ.pop("PR_LABELS", None)
                 rc = wg.main(["sanitizer-plan", "--event", "pull_request", "--dry-run"])
             self.assertEqual(rc, 0)
             data = json.loads(buf.getvalue())
@@ -981,7 +1006,7 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
                 ["peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"],
             )
             self.assertTrue(data["sanitizer_hook_rt"])
-            self.assertTrue(data["coverage"])
+            self.assertFalse(data["coverage"])
 
     def test_miri_plan_scoped_and_full(self) -> None:
         plan_docs = wg.compute_miri_plan(
@@ -1037,7 +1062,7 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
                 full_path,
             )
             self.assertTrue(san_full["sanitizer_hook_rt"], full_path)
-            self.assertTrue(san_full["coverage"], full_path)
+            self.assertFalse(san_full["coverage"], full_path)
 
     def test_cli_doctest_crates(self) -> None:
         with tempfile.TemporaryDirectory() as td:
