@@ -50,12 +50,10 @@ pub(super) fn close_conn(s: &mut State, h: u32, reason: i32, debug: &str) -> boo
         return false;
     };
     if let Some(other) = c.pair {
-        if s.conns.contains_key(&other) {
-            if let Some(o) = s.conns.get_mut(&other) {
-                o.pair = None;
-                o.end_reason = reason;
-                o.end_debug = debug.into();
-            }
+        if let Some(o) = s.conns.get_mut(&other) {
+            o.pair = None;
+            o.end_reason = reason;
+            o.end_debug = debug.into();
             set_state(s, other, CLOSED_BY_PEER);
         }
         return true;
