@@ -164,18 +164,7 @@ fn parse_room_id(raw_path: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-fn write_http_error<S: Write>(stream: &mut S, status: &str, body: &str) {
-    let resp = format!(
-        "HTTP/1.1 {status}\r\n\
-         Content-Type: application/json\r\n\
-         Content-Length: {}\r\n\
-         Connection: close\r\n\r\n{}",
-        body.len(),
-        body
-    );
-    let _ = stream.write_all(resp.as_bytes());
-    let _ = stream.flush();
-}
+use crate::util::http::write_http_error;
 
 fn write_upgrade_response<S: Write>(stream: &mut S, req: &Request) -> bool {
     let Some(resp) = ws::handshake_response(req, true) else {

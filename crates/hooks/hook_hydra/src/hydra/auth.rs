@@ -57,8 +57,11 @@ const REFUSED_SSC_TOKENS: &[&str] = &[
 
 /// Returns `true` when an HTTP path touches store, purchase, or entitlement endpoints.
 pub fn is_refused_path(path: &str) -> bool {
-    let no_query = path.split_once('?').map_or(path, |(p, _)| p);
-    let trimmed = no_query.trim_start_matches('/').as_bytes();
+    let (clean, has_nul) = crate::util::http::normalize_refusal_path(path);
+    if has_nul {
+        return true;
+    }
+    let trimmed = clean.trim_start_matches('/').as_bytes();
     if REFUSED_PREFIXES.iter().any(|p| {
         let prefix = &p.as_bytes()[1..];
         trimmed.len() >= prefix.len()

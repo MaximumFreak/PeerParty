@@ -112,35 +112,6 @@ pub fn error_json(status: u16, code: &str, detail: &str) -> String {
     .to_string()
 }
 
-/// Iteratively percent-decodes (up to 4 passes), converts `\` to `/`, strips matrix
-/// parameters, collapses `//`, resolves `.`/`..` dot-segments, and lowercases `path`.
-/// Returns `(normalized_path, saw_nul)`.
-fn normalize_refusal_path(path: &str) -> (String, bool) {
-    let without_query = path.split(['?', '#']).next().unwrap_or(path);
-    let mut decoded = without_query.to_string();
-    for _ in 0..4 {
-        let next = crate::util::http::percent_decode(&decoded);
-        if next == decoded {
-            break;
-        }
-        decoded = next;
-    }
-    let has_nul = decoded.contains('\0');
-    let replaced = decoded.replace('\\', "/").to_ascii_lowercase();
-    let mut resolved: Vec<&str> = Vec::new();
-    for raw_seg in replaced.split('/') {
-        let seg = raw_seg.split(';').next().unwrap_or(raw_seg);
-        match seg {
-            "" | "." => {}
-            ".." => {
-                resolved.pop();
-            }
-            other => resolved.push(other),
-        }
-    }
-    (format!("/{}", resolved.join("/")), has_nul)
-}
-
 fn matches_commerce_path(clean: &str) -> bool {
     if REFUSED_PATH_PREFIXES.iter().any(|p| clean.starts_with(p)) {
         return true;
@@ -157,7 +128,7 @@ fn matches_commerce_path(clean: &str) -> bool {
 /// Whether `path` targets a payment, commerce, store, or entitlement endpoint that
 /// must be refused in local play (`403`).
 pub fn is_commerce_or_payment_path(path: &str) -> bool {
-    let (normalized, has_nul) = normalize_refusal_path(path);
+    let (normalized, has_nul) = crate::util::http::normalize_refusal_path(path);
     if has_nul {
         return true;
     }

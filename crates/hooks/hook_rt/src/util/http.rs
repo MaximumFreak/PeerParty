@@ -281,6 +281,49 @@ pub fn percent_decode(raw: &str) -> String {
     decode_percent_inner(raw, false)
 }
 
+/// Iteratively percent-decodes (up to 4 passes), converts `\` to `/`, strips matrix
+/// parameters (`;...`), collapses `//`, resolves `.`/`..` dot-segments, and lowercases
+/// `path`. Returns `(normalized_path, saw_nul)`.
+pub fn normalize_refusal_path(path: &str) -> (String, bool) {
+    let without_query = path.split(['?', '#']).next().unwrap_or(path);
+    let mut decoded = without_query.to_string();
+    for _ in 0..4 {
+        let next = percent_decode(&decoded);
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    let has_nul = decoded.contains('\0');
+    let replaced = decoded.replace('\\', "/").to_ascii_lowercase();
+    let mut resolved: Vec<&str> = Vec::new();
+    for raw_seg in replaced.split('/') {
+        let seg = raw_seg.split(';').next().unwrap_or(raw_seg);
+        match seg {
+            "" | "." => {}
+            ".." => {
+                resolved.pop();
+            }
+            other => resolved.push(other),
+        }
+    }
+    (format!("/{}", resolved.join("/")), has_nul)
+}
+
+/// Writes a closed HTTP/1.1 JSON error response (e.g., `status = "403 Forbidden"`).
+pub fn write_http_error<S: io::Write>(stream: &mut S, status: &str, body: &str) {
+    let resp = format!(
+        "HTTP/1.1 {status}\r\n\
+         Content-Type: application/json\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let _ = stream.write_all(resp.as_bytes());
+    let _ = stream.flush();
+}
+
 /// Decodes a `%XX` / `+` `application/x-www-form-urlencoded` component (lossy UTF-8).
 pub fn url_decode(raw: &str) -> String {
     decode_percent_inner(raw, true)
@@ -470,5 +513,48 @@ mod tests {
         assert_eq!(query_one_ignore_case(&pairs, "username"), Some("foo bar"));
         assert_eq!(query_one(&pairs, "empty"), Some(""));
         assert_eq!(query_one(&pairs, "flag"), Some(""));
+    }
+
+    #[test]
+    fn normalize_refusal_path_decodes_traversal_and_backslashes() {
+        assert_eq!(
+            normalize_refusal_path("/%63ommerce"),
+            ("/commerce".to_string(), false)
+        );
+        assert_eq!(
+            normalize_refusal_path("/foo/../commerce"),
+            ("/commerce".to_string(), false)
+        );
+        assert_eq!(
+            normalize_refusal_path("/%2550ros"),
+            ("/pros".to_string(), false)
+        );
+        assert_eq!(
+            normalize_refusal_path(r"/v1\store\purchases"),
+            ("/v1/store/purchases".to_string(), false)
+        );
+        assert_eq!(
+            normalize_refusal_path("/v1/play/health/%252e%252e/%62illing;v=1?x=1#frag"),
+            ("/v1/play/billing".to_string(), false)
+        );
+        assert_eq!(
+            normalize_refusal_path("/v1/billing%00/status"),
+            ("/v1/billing\0/status".to_string(), true)
+        );
+        assert_eq!(
+            normalize_refusal_path("/a/./b//../c"),
+            ("/a/c".to_string(), false)
+        );
+    }
+
+    #[test]
+    fn write_http_error_formats_valid_http_response() {
+        let mut out = Vec::new();
+        write_http_error(&mut out, "403 Forbidden", r#"{"error":"denied"}"#);
+        let text = String::from_utf8(out).expect("utf8");
+        assert!(text.starts_with("HTTP/1.1 403 Forbidden\r\n"));
+        assert!(text.contains("Content-Type: application/json\r\n"));
+        assert!(text.contains("Content-Length: 18\r\n"));
+        assert!(text.ends_with("\r\n\r\n{\"error\":\"denied\"}"));
     }
 }

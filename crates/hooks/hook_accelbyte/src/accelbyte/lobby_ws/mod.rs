@@ -815,6 +815,11 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
                 }
                 OP_PONG => {}
                 OP_TEXT | OP_BINARY | 0 => {
+                    if opcode == 0 && frag_op == 0 {
+                        let _ = tls.write_all(&frame(OP_CLOSE, &1002u16.to_be_bytes()));
+                        cleanup_socket(conn_id);
+                        return;
+                    }
                     if opcode != 0 {
                         frag_buf.clear();
                         frag_op = opcode;

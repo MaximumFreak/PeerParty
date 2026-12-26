@@ -516,7 +516,9 @@ fn game_from_lobby(lan: &Lan, lobby: &Lobby) -> LocalGame {
 
 fn sync_game_to_lan(game: &LocalGame) {
     if let Some(lan) = crate::net::lan_if_started() {
-        let edited = lobby_from_game(game, lan.me());
+        let existing_owner = lan.lobby(&game.lobby_id).map(|l| l.owner);
+        let owner = existing_owner.unwrap_or_else(|| lan.me());
+        let edited = lobby_from_game(game, owner);
         let _ = lan.update(&game.lobby_id, Some(&edited), &[], &[]);
     }
 }

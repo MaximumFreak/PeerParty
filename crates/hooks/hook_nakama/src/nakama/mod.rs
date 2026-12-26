@@ -11,7 +11,7 @@ pub mod config;
 pub mod rt;
 pub(crate) mod storage;
 
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::net::Ipv4Addr;
 use std::sync::OnceLock;
 
 use peerparty_core::PeerId;
@@ -77,23 +77,15 @@ pub fn wanted() -> bool {
 /// TLS vs plain HTTP/WS and registered with `peerparty_core::own::tcp`.
 pub fn ensure_port_7350(ip: Ipv4Addr) {
     static BOUND: OnceLock<()> = OnceLock::new();
-    BOUND.get_or_init(
-        || match TcpListener::bind(SocketAddrV4::new(ip, NAKAMA_PORT)) {
-            Ok(listener) => {
-                if crate::https::spawn_auto_listener(
-                    listener,
-                    "peerparty-nakama-7350-accept",
-                    "peerparty-nakama-7350-conn",
-                ) {
-                    peerparty_core::own::tcp(NAKAMA_PORT).forever();
-                    crate::log!("nakama service on {ip}:{NAKAMA_PORT} (HTTP/HTTPS + WS/WSS)");
-                }
-            }
-            Err(e) => {
-                crate::log!("nakama service could not listen on {ip}:{NAKAMA_PORT}: {e}");
-            }
-        },
-    );
+    BOUND.get_or_init(|| {
+        crate::util::baas::bind_auto_listener(
+            ip,
+            NAKAMA_PORT,
+            "nakama",
+            "peerparty-nakama-7350-accept",
+            "peerparty-nakama-7350-conn",
+        );
+    });
 }
 
 /// Redirects Nakama hosts to PeerParty's local loopback HTTPS/HTTP/7350 server.
