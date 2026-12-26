@@ -290,8 +290,15 @@ pub fn serve_frames<S, Out, W, M>(
 }
 
 fn unmask(payload: &mut [u8], mask: [u8; 4]) {
-    for (i, b) in payload.iter_mut().enumerate() {
-        *b ^= mask[i % 4];
+    let mask64 = u64::from_ne_bytes([
+        mask[0], mask[1], mask[2], mask[3], mask[0], mask[1], mask[2], mask[3],
+    ]);
+    let (chunks, rem) = payload.as_chunks_mut::<8>();
+    for chunk in chunks {
+        *chunk = (u64::from_ne_bytes(*chunk) ^ mask64).to_ne_bytes();
+    }
+    for (i, b) in rem.iter_mut().enumerate() {
+        *b ^= mask[i & 3];
     }
 }
 
@@ -468,5 +475,74 @@ mod tests {
         assert!(fin2);
         assert_eq!(op2, OP_CLOSE);
         assert_eq!(payload2, 1009u16.to_be_bytes());
+    }
+
+    #[test]
+    fn unmask_matches_byte_loop_across_lengths_alignments_and_masks() {
+        fn unmask_ref(payload: &mut [u8], mask: [u8; 4]) {
+            for (i, b) in payload.iter_mut().enumerate() {
+                *b ^= mask[i % 4];
+            }
+        }
+
+        let masks = [
+            [0x00, 0x00, 0x00, 0x00],
+            [0xff, 0xff, 0xff, 0xff],
+            [0x37, 0xfa, 0x21, 0x3d],
+            [0x12, 0x34, 0x56, 0x78],
+        ];
+        let lengths = [0usize, 1, 2, 3, 4, 7, 8, 9, 15, 16, 4096];
+
+        for mask in masks {
+            for len in lengths {
+                let original: Vec<u8> = (0..len).map(|i| ((i * 31 + 17) & 0xff) as u8).collect();
+                let mut got = original.clone();
+                let mut expected = original.clone();
+
+                unmask(&mut got, mask);
+                unmask_ref(&mut expected, mask);
+                assert_eq!(got, expected, "parity failed for len={len}, mask={mask:?}");
+
+                if mask == [0x00; 4] {
+                    assert_eq!(got, original, "zero mask must be identity for len={len}");
+                }
+                if mask == [0xff; 4] {
+                    let inverted: Vec<u8> = original.iter().map(|b| !b).collect();
+                    assert_eq!(got, inverted, "0xff mask must invert for len={len}");
+                }
+
+                // Double-unmask identity
+                unmask(&mut got, mask);
+                assert_eq!(
+                    got, original,
+                    "double unmask must restore original for len={len}, mask={mask:?}"
+                );
+            }
+        }
+
+        // Unaligned sub-slice starts: &mut buf[1..] and &mut buf[3..]
+        let mask = [0xab, 0xcd, 0xef, 0x01];
+        for offset in [1usize, 3] {
+            for len in [0usize, 1, 4, 7, 8, 9, 15, 16, 65] {
+                let base: Vec<u8> = (0..(len + offset))
+                    .map(|i| ((i * 53 + 7) & 0xff) as u8)
+                    .collect();
+                let mut got = base.clone();
+                let mut expected = base.clone();
+
+                unmask(&mut got[offset..], mask);
+                unmask_ref(&mut expected[offset..], mask);
+                assert_eq!(
+                    got, expected,
+                    "unaligned parity failed for offset={offset}, len={len}"
+                );
+
+                unmask(&mut got[offset..], mask);
+                assert_eq!(
+                    got, base,
+                    "unaligned double unmask failed for offset={offset}, len={len}"
+                );
+            }
+        }
     }
 }
