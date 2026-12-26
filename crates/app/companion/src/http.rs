@@ -44,21 +44,52 @@ impl HttpRequest {
     }
 }
 
+/// Reads and parses a single HTTP/1.1 request header block from `stream` using
+/// buffered reads, returning any unread bytes received past `\r\n\r\n`.
+pub fn read_request_buffered<R: Read>(stream: &mut R) -> io::Result<(HttpRequest, Vec<u8>)> {
+    let (raw, leftover) = read_header_bytes(stream)?;
+    let req = parse_request_headers(&raw)?;
+    Ok((req, leftover))
+}
+
 /// Reads and parses a single HTTP/1.1 request header block from `stream`.
+///
+/// Prefer [`read_request_buffered`] when the caller will continue reading from
+/// `stream` (e.g., an HTTP body or pipelined WebSocket frames) so any bytes
+/// read past `\r\n\r\n` are preserved.
 pub fn read_request<R: Read>(stream: &mut R) -> io::Result<HttpRequest> {
+    let (raw, _leftover) = read_header_bytes(stream)?;
+    parse_request_headers(&raw)
+}
+
+fn read_header_bytes<R: Read>(stream: &mut R) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let mut raw = Vec::with_capacity(1024);
-    let mut byte = [0u8; 1];
+    let mut buf = [0u8; 2048];
     loop {
-        let n = stream.read(&mut byte)?;
+        let n = stream.read(&mut buf)?;
         if n == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "connection closed before HTTP headers",
             ));
         }
-        raw.push(byte[0]);
-        if raw.ends_with(b"\r\n\r\n") {
-            break;
+        let search_start = raw.len().saturating_sub(3);
+        raw.extend_from_slice(&buf[..n]);
+        if let Some(rel) = raw[search_start..]
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+        {
+            let header_end = search_start + rel;
+            let total_header_len = header_end + 4;
+            if total_header_len > MAX_HTTP_HEADER_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "HTTP header too large",
+                ));
+            }
+            let leftover = raw.split_off(total_header_len);
+            raw.truncate(header_end);
+            return Ok((raw, leftover));
         }
         if raw.len() > MAX_HTTP_HEADER_BYTES {
             return Err(io::Error::new(
@@ -67,8 +98,10 @@ pub fn read_request<R: Read>(stream: &mut R) -> io::Result<HttpRequest> {
             ));
         }
     }
-    let header_end = raw.len().saturating_sub(4);
-    let text = std::str::from_utf8(&raw[..header_end])
+}
+
+fn parse_request_headers(header_bytes: &[u8]) -> io::Result<HttpRequest> {
+    let text = std::str::from_utf8(header_bytes)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF8 HTTP header"))?;
     let mut lines = text.split("\r\n");
     let req_line = lines
@@ -275,5 +308,150 @@ mod tests {
             .expect("valid deflate body");
         assert_eq!(inflated.len(), src.len());
         assert_eq!(inflated, src);
+    }
+
+    struct OneByteReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+    }
+
+    impl Read for OneByteReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.pos >= self.data.len() || buf.is_empty() {
+                return Ok(0);
+            }
+            buf[0] = self.data[self.pos];
+            self.pos += 1;
+            Ok(1)
+        }
+    }
+
+    struct CountingReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+        calls: usize,
+    }
+
+    impl Read for CountingReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.calls += 1;
+            let remaining = &self.data[self.pos..];
+            let n = remaining.len().min(buf.len());
+            buf[..n].copy_from_slice(&remaining[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn read_request_buffered_reads_in_single_call() {
+        let raw =
+            b"GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:37890\r\nAccept-Encoding: gzip\r\n\r\n";
+        let mut reader = CountingReader {
+            data: raw,
+            pos: 0,
+            calls: 0,
+        };
+        let res = read_request_buffered(&mut reader);
+        assert!(res.is_ok());
+        if let Ok((req, leftover)) = res {
+            assert_eq!(req.method, "GET");
+            assert_eq!(req.path, "/api/info");
+            assert!(req.accepts_gzip());
+            assert!(leftover.is_empty());
+        }
+        assert_eq!(reader.calls, 1);
+    }
+
+    #[test]
+    fn read_request_buffered_handles_fragmented_one_byte_reader() {
+        let raw = b"GET /ws?token=abc HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n\x81\x02hi";
+        let mut reader = OneByteReader { data: raw, pos: 0 };
+        let res = read_request_buffered(&mut reader);
+        assert!(res.is_ok());
+        if let Ok((req, leftover)) = res {
+            assert_eq!(req.method, "GET");
+            assert_eq!(req.path, "/ws");
+            assert_eq!(req.query, "token=abc");
+            assert!(req.is_ws_upgrade());
+            assert!(leftover.is_empty());
+        }
+        let mut trailing = Vec::new();
+        let read_res = reader.read_to_end(&mut trailing);
+        assert!(read_res.is_ok());
+        assert_eq!(trailing, b"\x81\x02hi");
+    }
+
+    #[test]
+    fn read_request_buffered_preserves_pipelined_trailing_bytes() {
+        let headers = b"GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nSec-WebSocket-Key: abc==\r\n\r\n";
+        let pipelined = b"\x82\x84\x01\x02\x03\x04payload-after-upgrade";
+        let mut wire = Vec::with_capacity(headers.len() + pipelined.len());
+        wire.extend_from_slice(headers);
+        wire.extend_from_slice(pipelined);
+
+        let mut cur = Cursor::new(wire.as_slice());
+        let res = read_request_buffered(&mut cur);
+        assert!(res.is_ok());
+        if let Ok((req, leftover)) = res {
+            assert_eq!(req.path, "/ws");
+            assert!(req.is_ws_upgrade());
+            assert_eq!(leftover.as_slice(), pipelined.as_slice());
+        }
+    }
+
+    #[test]
+    fn read_request_buffered_enforces_max_header_bytes() {
+        let prefix = b"GET / HTTP/1.1\r\nX-Pad: ";
+        let suffix = b"\r\n\r\n";
+        // Exact limit should succeed.
+        let exact_pad = MAX_HTTP_HEADER_BYTES - prefix.len() - suffix.len();
+        let mut exact = Vec::with_capacity(MAX_HTTP_HEADER_BYTES + 3);
+        exact.extend_from_slice(prefix);
+        exact.resize(exact.len() + exact_pad, b'a');
+        exact.extend_from_slice(suffix);
+        exact.extend_from_slice(b"xyz");
+        let mut cur_ok = Cursor::new(exact.as_slice());
+        let ok_res = read_request_buffered(&mut cur_ok);
+        assert!(ok_res.is_ok());
+        if let Ok((req, leftover)) = ok_res {
+            assert_eq!(req.path, "/");
+            let mut remaining = Vec::new();
+            let read_res = io::Cursor::new(leftover)
+                .chain(&mut cur_ok)
+                .read_to_end(&mut remaining);
+            assert!(read_res.is_ok());
+            assert_eq!(remaining, b"xyz");
+        }
+
+        // One byte over limit should fail with InvalidData.
+        let mut too_big = Vec::with_capacity(MAX_HTTP_HEADER_BYTES + 1);
+        too_big.extend_from_slice(prefix);
+        too_big.resize(too_big.len() + exact_pad + 1, b'a');
+        too_big.extend_from_slice(suffix);
+        let mut cur_err = Cursor::new(too_big.as_slice());
+        let err_res = read_request_buffered(&mut cur_err);
+        assert!(err_res.is_err());
+        if let Err(err) = err_res {
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }
+    }
+
+    #[test]
+    fn read_request_buffered_reports_early_eof() {
+        let partial = b"GET / HTTP/1.1\r\nHost: localhost\r\n";
+        let mut cur = Cursor::new(partial.as_slice());
+        let res = read_request_buffered(&mut cur);
+        assert!(res.is_err());
+        if let Err(err) = res {
+            assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        }
+
+        let mut empty = Cursor::new([].as_slice());
+        let empty_res = read_request_buffered(&mut empty);
+        assert!(empty_res.is_err());
+        if let Err(err) = empty_res {
+            assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+        }
     }
 }
