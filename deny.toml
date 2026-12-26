@@ -11,7 +11,7 @@ unmaintained = "workspace"
 unsound = "workspace"
 yanked = "warn"
 ignore = [
-    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 AVX-512 backend is only compiled on nightly; PeerParty builds on pinned stable rustc" },
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.1.3 AVX-512 backend is only compiled on nightly with the AVX-512 feature/target; production builds use pinned stable rustc and nightly CI does not enable the AVX-512 backend" },
 ]
 
 [licenses]

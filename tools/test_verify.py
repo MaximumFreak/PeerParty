@@ -126,6 +126,7 @@ class VerifyPlanTests(unittest.TestCase):
                 "tools-tests",
                 "rustfmt",
                 "rustfmt-fuzz",
+                "check-notices",
                 "clippy-x64",
                 "clippy-lib",
                 "doc-check",
@@ -167,6 +168,7 @@ class VerifyPlanTests(unittest.TestCase):
                 "tools-tests",
                 "rustfmt",
                 "rustfmt-fuzz",
+                "check-notices",
                 "clippy-linux",
                 "doc-check",
                 "bin-check",
@@ -315,6 +317,10 @@ class VerifyPlanTests(unittest.TestCase):
                 mock.patch.object(verify, "detect_nextest", return_value=False),
                 mock.patch.object(verify, "detect_cargo_deny", return_value=False),
                 mock.patch.object(verify, "detect_cargo_machete", return_value=False),
+                mock.patch.object(verify, "detect_actionlint", return_value=False),
+                mock.patch.object(verify, "detect_shellcheck", return_value=False),
+                mock.patch.object(verify, "detect_ruff", return_value=False),
+                mock.patch.object(verify, "detect_typos", return_value=False),
                 mock.patch.object(verify, "detect_i686_target") as mock_i686,
                 contextlib.redirect_stdout(buf),
             ):
@@ -357,9 +363,11 @@ class VerifyPlanTests(unittest.TestCase):
                     "doctests",
                 ],
             )
-            self.assertEqual(len(data["warnings"]), 2)
+            self.assertEqual(len(data["warnings"]), 6)
             self.assertTrue(any("cargo-deny" in w for w in data["warnings"]))
             self.assertTrue(any("cargo-machete" in w for w in data["warnings"]))
+            for linter in ("actionlint", "shellcheck", "ruff", "typos"):
+                self.assertTrue(any(linter in w for w in data["warnings"]), linter)
 
     def test_no_cargo_plan_and_fix_steps(self) -> None:
         _, steps, warnings = verify.build_plan(
@@ -664,8 +672,8 @@ class VerifyPlanTests(unittest.TestCase):
         )
         by_name = {s.name: s for s in steps}
         self.assertEqual(
-            by_name["tests"].cmd[:6],
-            ("cargo", "nextest", "run", "--profile", "ci", "--locked"),
+            by_name["tests"].cmd[:8],
+            ("cargo", "nextest", "run", "--profile", "ci", "--test-threads", "6", "--locked"),
         )
 
     def test_build_plan_json_passes_json_to_hygiene(self) -> None:
@@ -762,6 +770,10 @@ class VerifyPlanTests(unittest.TestCase):
             mock.patch.object(verify, "detect_nextest", return_value=False),
             mock.patch.object(verify, "detect_cargo_deny", return_value=False),
             mock.patch.object(verify, "detect_cargo_machete", return_value=False),
+            mock.patch.object(verify, "detect_actionlint", return_value=False),
+            mock.patch.object(verify, "detect_shellcheck", return_value=False),
+            mock.patch.object(verify, "detect_ruff", return_value=False),
+            mock.patch.object(verify, "detect_typos", return_value=False),
             mock.patch.object(verify, "run_steps") as mock_run_steps,
             contextlib.redirect_stdout(buf),
         ):
@@ -772,6 +784,8 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertFalse(data["ok"])
         self.assertIn("cargo-deny", data["error"])
         self.assertIn("cargo-machete", data["error"])
+        self.assertTrue(data["warnings"])
+        self.assertTrue(any("cargo-deny" in w for w in data["warnings"]))
 
     def test_strict_with_no_cargo_warns_to_stderr(self) -> None:
         out_buf = io.StringIO()
@@ -782,7 +796,8 @@ class VerifyPlanTests(unittest.TestCase):
         ):
             rc = verify.main(["--strict", "--no-cargo", "--dry-run", "--json"])
         self.assertEqual(rc, 0)
-        self.assertIn("--strict has no effect with --no-cargo", err_buf.getvalue())
+        # In --json mode, warnings are emitted only in JSON `warnings` (not duplicated to stderr).
+        self.assertEqual(err_buf.getvalue(), "")
         data = json.loads(out_buf.getvalue())
         self.assertTrue(
             any("--strict has no effect with --no-cargo" in w for w in data["warnings"])
@@ -797,6 +812,18 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertIs(data["fix"], False)
         self.assertIs(data["keep_going"], False)
         self.assertEqual([s["name"] for s in data["steps"]], ["hygiene", "tools-tests"])
+
+        # In text mode, the warning appears exactly once.
+        txt_out = io.StringIO()
+        txt_err = io.StringIO()
+        with (
+            contextlib.redirect_stdout(txt_out),
+            contextlib.redirect_stderr(txt_err),
+        ):
+            rc = verify.main(["--strict", "--no-cargo", "--dry-run"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(txt_err.getvalue(), "")
+        self.assertEqual(txt_out.getvalue().count("--strict has no effect with --no-cargo"), 1)
 
     def test_main_dry_run_json_emits_all_boolean_flags(self) -> None:
         buf = io.StringIO()

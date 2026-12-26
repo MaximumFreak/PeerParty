@@ -43,9 +43,10 @@ APP_MEMBERS = frozenset({
 # core/hook CI jobs, though still tested in Linux CI and `cargo test --workspace`).
 LINUX_ONLY_MEMBERS = frozenset({"vk_layer"})
 
-# Crates excluded from rustdoc/doctests in `linux-ci` (binary crate).
+# Crates excluded from rustdoc/doctests (binary and cdylib DLL crates).
 DOCTEST_EXCLUDE = frozenset({
     "peerparty",
+    "peerparty_hook",
 })
 
 # Hook crates (plus `hook_rt`) whose unit tests compile and pass natively on Linux.

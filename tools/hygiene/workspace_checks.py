@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import pathlib
 import re
+import sys
 import tomllib
 
-import workspace_graph as wg
+_TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent.parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+import workspace_graph as wg  # noqa: E402
 
 from .common import (
     CI_IMAGE_TAG_RE,
@@ -299,7 +304,7 @@ def _parse_hub_modules(hub_text: str, table_name: str) -> list[str]:
     body = _extract_rust_block(hub_text[m.end() - 1:], "[")
     if body is None:
         return []
-    code = re.sub(r"//[^\n]*", "", body)
+    code = _strip_rust_line_comments(body)
     return re.findall(r"&crate::([a-z_][a-z0-9_]*)::", code)
 
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 
 import workspace_graph as wg
@@ -13,6 +14,40 @@ from .common import (
     _pkg_args,
     linux_doc_crates,
 )
+
+_TYPOS_RE = re.compile(
+    r"^(?:\.github/|\.githooks/|crates/|docs/|fuzz/|tests/|tools/|"
+    r"README\.md$|AGENTS\.md$|CONTRIBUTING\.md$|LEGAL\.md$|SECURITY\.md$|CHANGELOG\.md$|"
+    r"(?:\.|_)?typos\.toml$)"
+)
+
+
+def _needs_actionlint(changed_files: list[str]) -> bool:
+    """Return True if any changed file can affect `actionlint`."""
+    return any(wg.normalize_path(raw).startswith(".github/") for raw in changed_files)
+
+
+def _needs_shellcheck(changed_files: list[str]) -> bool:
+    """Return True if any changed file can affect `shellcheck`."""
+    for raw in changed_files:
+        p = wg.normalize_path(raw)
+        if p.startswith(".githooks/") or p.endswith(".sh") or p == ".github/workflows/ci.yml":
+            return True
+    return False
+
+
+def _needs_ruff(changed_files: list[str]) -> bool:
+    """Return True if any changed file can affect `ruff`."""
+    for raw in changed_files:
+        p = wg.normalize_path(raw)
+        if p.endswith(".py") or p.startswith(("tools/", "tests/")) or p == ".github/workflows/ci.yml":
+            return True
+    return False
+
+
+def _needs_typos(changed_files: list[str]) -> bool:
+    """Return True if any changed file can affect `typos`."""
+    return any(_TYPOS_RE.match(wg.normalize_path(raw)) for raw in changed_files)
 
 
 def _needs_tools_tests(changed_files: list[str]) -> bool:
@@ -70,14 +105,21 @@ def build_plan(
     as_json: bool = False,
     python_exe: str = sys.executable,
     gate_by_paths: bool = True,
+    has_actionlint: bool = False,
+    has_shellcheck: bool = False,
+    has_ruff: bool = False,
+    has_typos: bool = False,
+    shellcheck_files: tuple[str, ...] = (),
+    check_linters: bool = False,
 ) -> tuple[dict[str, object], list[Step], list[str]]:
     """Build the ordered CI-parity verification step list without executing anything.
 
     When ``gate_by_paths=True`` (default) and ``run_all=False`` with a non-empty
     ``changed_files`` list, unrelated checks (``tools-tests``, ``rustfmt``,
-    ``rustfmt-fuzz``, ``cargo-deny``, ``cargo-machete``) are skipped based on
-    normalized POSIX paths. Pass ``run_all=True`` or ``gate_by_paths=False`` to
-    run all checks regardless of changed paths.
+    ``rustfmt-fuzz``, ``cargo-deny``, ``cargo-machete``, ``actionlint``,
+    ``shellcheck``, ``ruff``, ``typos``) are skipped based on normalized POSIX
+    paths. Pass ``run_all=True`` or ``gate_by_paths=False`` to run all checks
+    regardless of changed paths.
     """
     event_name = "push" if run_all else "pull_request"
     plan = wg.compute_ci_plan(
@@ -100,6 +142,10 @@ def build_plan(
     run_supply_chain = True if not gate_steps else _needs_supply_chain(norm_changed)
     has_rs = True if not gate_steps else any(p.endswith(".rs") for p in norm_changed)
     run_machete = True if not gate_steps else (run_supply_chain or has_rs)
+    run_actionlint = True if not gate_steps else _needs_actionlint(norm_changed)
+    run_shellcheck = True if not gate_steps else _needs_shellcheck(norm_changed)
+    run_ruff = True if not gate_steps else _needs_ruff(norm_changed)
+    run_typos = True if not gate_steps else _needs_typos(norm_changed)
 
     cargo_env = _cargo_env()
     hygiene_cmd = (
@@ -171,6 +217,7 @@ def build_plan(
                 else "Skipping cargo-deny: `cargo-deny` is not installed on PATH."
             )
             warnings.append(msg)
+    if run_supply_chain:
         steps.append(Step("check-notices", (python_exe, "tools/check_notices.py")))
 
     if run_machete and not skip_machete:
@@ -184,12 +231,82 @@ def build_plan(
             )
             warnings.append(msg)
 
+    if check_linters:
+        if run_actionlint:
+            if has_actionlint:
+                steps.append(Step("actionlint", ("actionlint",)))
+            else:
+                msg = (
+                    "Missing required optional tool `actionlint` (--strict)."
+                    if strict
+                    else "Skipping actionlint: `actionlint` is not installed on PATH."
+                )
+                warnings.append(msg)
+        if run_shellcheck:
+            if has_shellcheck:
+                if shellcheck_files:
+                    steps.append(Step("shellcheck", ("shellcheck", *shellcheck_files)))
+            else:
+                msg = (
+                    "Missing required optional tool `shellcheck` (--strict)."
+                    if strict
+                    else "Skipping shellcheck: `shellcheck` is not installed on PATH."
+                )
+                warnings.append(msg)
+        if run_ruff:
+            if has_ruff:
+                steps.append(
+                    Step("ruff", ("ruff", "check", "--select", "E9,F63,F7,F82", "tools", "tests"))
+                )
+            else:
+                msg = (
+                    "Missing required optional tool `ruff` (--strict)."
+                    if strict
+                    else "Skipping ruff: `ruff` is not installed on PATH."
+                )
+                warnings.append(msg)
+        if run_typos:
+            if has_typos:
+                steps.append(
+                    Step(
+                        "typos",
+                        (
+                            "typos",
+                            ".github/",
+                            ".githooks/",
+                            "crates/",
+                            "docs/",
+                            "fuzz/",
+                            "tests/",
+                            "tools/",
+                            "README.md",
+                            "AGENTS.md",
+                            "CONTRIBUTING.md",
+                            "LEGAL.md",
+                            "SECURITY.md",
+                            "CHANGELOG.md",
+                        ),
+                    )
+                )
+            else:
+                msg = (
+                    "Missing required optional tool `typos` (--strict)."
+                    if strict
+                    else "Skipping typos: `typos` is not installed on PATH."
+                )
+                warnings.append(msg)
+
     is_windows = platform_name.startswith("win")
     is_linux = platform_name.startswith("linux")
     test_runner = (
         ("cargo", "nextest", "run", "--profile", "ci", "--locked")
         if has_nextest
         else ("cargo", "test", "--locked")
+    )
+    core_test_runner = (
+        ("cargo", "nextest", "run", "--profile", "ci", "--test-threads", "6", "--locked")
+        if has_nextest and core_pkgs
+        else test_runner
     )
 
     if is_windows:
@@ -339,7 +456,7 @@ def build_plan(
                 steps.append(
                     Step(
                         "tests",
-                        (*test_runner, *_pkg_args(test_pkgs)),
+                        (*core_test_runner, *_pkg_args(test_pkgs)),
                         cargo_env,
                     )
                 )
@@ -424,8 +541,8 @@ def build_plan(
                     cargo_env,
                 )
             )
-        for crate in ("peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"):
-            if crate in core_pkgs:
+        if core_pkgs:
+            for crate in ("peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"):
                 steps.append(
                     Step(
                         f"feature-check-no-default-{crate}",
@@ -444,7 +561,7 @@ def build_plan(
             steps.append(
                 Step(
                     "tests",
-                    (*test_runner, *_pkg_args(pkgs)),
+                    (*core_test_runner, *_pkg_args(pkgs)),
                     cargo_env,
                 )
             )

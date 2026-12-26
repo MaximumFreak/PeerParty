@@ -29,11 +29,15 @@ from .common import (  # noqa: E402, F401
     _format_cmd,
     _git_lines,
     _pkg_args,
+    detect_actionlint,
     detect_cargo_deny,
     detect_cargo_machete,
     detect_changed_files,
     detect_i686_target,
     detect_nextest,
+    detect_ruff,
+    detect_shellcheck,
+    detect_typos,
     linux_doc_crates,
     resolve_target_platform,
 )
@@ -121,6 +125,11 @@ def main(argv: list[str] | None = None) -> int:
         has_i686 = False
         has_cargo_deny = False
         has_cargo_machete = False
+        has_actionlint = False
+        has_shellcheck = False
+        has_ruff = False
+        has_typos = False
+        shellcheck_files: tuple[str, ...] = ()
     else:
         has_nextest = detect_nextest()
         has_i686 = (
@@ -128,6 +137,15 @@ def main(argv: list[str] | None = None) -> int:
         ) and detect_i686_target()
         has_cargo_deny = False if args.skip_deny else detect_cargo_deny()
         has_cargo_machete = False if args.skip_machete else detect_cargo_machete()
+        has_actionlint = detect_actionlint()
+        has_shellcheck = detect_shellcheck()
+        has_ruff = detect_ruff()
+        has_typos = detect_typos()
+        shellcheck_files = (
+            tuple(_git_lines(root, ["ls-files", ".githooks/*", "*.sh"])[1])
+            if has_shellcheck
+            else ()
+        )
 
     plan, steps, warnings = build_plan(
         graph,
@@ -145,11 +163,15 @@ def main(argv: list[str] | None = None) -> int:
         skip_machete=args.skip_machete,
         strict=args.strict,
         as_json=args.as_json,
+        has_actionlint=has_actionlint,
+        has_shellcheck=has_shellcheck,
+        has_ruff=has_ruff,
+        has_typos=has_typos,
+        shellcheck_files=shellcheck_files,
+        check_linters=not args.no_cargo,
     )
     if args.strict and args.no_cargo:
-        msg = "--strict has no effect with --no-cargo (optional Cargo tool checks skipped)"
-        warnings.append(msg)
-        print(f"WARN: {msg}", file=sys.stderr)
+        warnings.append("--strict has no effect with --no-cargo (optional Cargo tool checks skipped)")
     elif args.strict and not args.no_cargo:
         strict_errors = [w for w in warnings if "(--strict)" in w]
         if strict_errors:
@@ -157,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
                 " ".join(strict_errors),
                 platform_name=target_platform,
                 as_json=args.as_json,
+                warnings=warnings,
             )
     if args.fix:
         steps = [*build_fix_steps(no_cargo=args.no_cargo), *steps]
@@ -218,11 +241,15 @@ __all__ = [
     "build_fix_steps",
     "build_plan",
     "build_wsl_command",
+    "detect_actionlint",
     "detect_cargo_deny",
     "detect_cargo_machete",
     "detect_changed_files",
     "detect_i686_target",
     "detect_nextest",
+    "detect_ruff",
+    "detect_shellcheck",
+    "detect_typos",
     "dispatch_to_wsl",
     "linux_doc_crates",
     "main",

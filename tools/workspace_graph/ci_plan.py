@@ -255,3 +255,126 @@ def compute_ci_plan(
         "run_machete": run_machete,
         "run_tools_tests": run_tools_tests,
     }
+
+
+SANITIZER_CORE_MAP = (
+    ("crates/core/base", "peerparty_base"),
+    ("crates/core/protocol", "peerparty_protocol"),
+    ("crates/core/vk_proto", "peerparty_vk_proto"),
+    ("crates/core/core", "peerparty_core"),
+)
+SANITIZER_FULL_RE = re.compile(
+    r"^(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|vendor/|"
+    r"\.github/workflows/sanitizers\.yml)$"
+)
+SANITIZER_COV_RE = re.compile(
+    r"^(?:crates/core/(?:base|protocol|vk_proto|core)/|"
+    r"crates/app/(?:companion|display|gfx|input|layout|overlay|perf|rt|scan|shell_ui|steamos|sys|ui_kit)/|"
+    r"crates/hooks/|tools/workspace_graph/|vendor/|"
+    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/sanitizers\.yml)$)"
+)
+MIRI_ALL_SHARDS = (
+    "base",
+    "protocol",
+    "vk_proto",
+    "hook_rt",
+    "core-wire",
+    "core-crypto",
+    "core-net",
+)
+MIRI_FULL_RE = re.compile(
+    r"^(?:Cargo\.(?:toml|lock)|\.cargo/config\.toml|rust-toolchain\.toml|vendor/|"
+    r"\.github/workflows/miri\.yml)$"
+)
+
+
+def compute_sanitizer_plan(
+    graph: WorkspaceGraph,
+    *,
+    event_name: str,
+    changed_files: list[str] | None,
+) -> dict[str, object]:
+    """Compute affected ASan/TSan/coverage targets for `.github/workflows/sanitizers.yml`."""
+    all_core = [pkg for _, pkg in SANITIZER_CORE_MAP]
+    if event_name != "pull_request" or changed_files is None:
+        return {
+            "sanitizers": True,
+            "sanitizer_core_pkgs": all_core,
+            "sanitizer_hook_rt": True,
+            "coverage": True,
+        }
+
+    norm_files = [normalize_path(f) for f in changed_files if f.strip()]
+    coverage = any(SANITIZER_COV_RE.match(f) for f in norm_files)
+    full = any(SANITIZER_FULL_RE.match(f) for f in norm_files)
+    if full:
+        core_pkgs = list(all_core)
+        hook_rt = True
+    else:
+        members_by_len = sorted(graph.members, key=len, reverse=True)
+        changed_members: set[str] = set()
+        for f in norm_files:
+            if NON_CODE_RE.match(f):
+                continue
+            owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)
+            if owner is not None:
+                changed_members.add(owner)
+        affected = graph.affected_members(changed_members)
+        core_pkgs = [pkg for m, pkg in SANITIZER_CORE_MAP if m in affected]
+        hook_rt = "crates/hooks/hook_rt" in affected
+
+    return {
+        "sanitizers": bool(core_pkgs or hook_rt),
+        "sanitizer_core_pkgs": core_pkgs,
+        "sanitizer_hook_rt": hook_rt,
+        "coverage": coverage,
+    }
+
+
+def compute_miri_plan(
+    graph: WorkspaceGraph,
+    *,
+    event_name: str,
+    changed_files: list[str] | None,
+) -> dict[str, object]:
+    """Compute affected Miri matrix shards for `.github/workflows/miri.yml`."""
+    run_all = event_name != "pull_request" or changed_files is None
+    if not run_all:
+        norm_files = [normalize_path(f) for f in changed_files if f.strip()]
+        members_by_len = sorted(graph.members, key=len, reverse=True)
+        changed_members: set[str] = set()
+        for f in norm_files:
+            if MIRI_FULL_RE.match(f):
+                run_all = True
+                break
+            if NON_CODE_RE.match(f):
+                continue
+            owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)
+            if owner is not None:
+                changed_members.add(owner)
+            else:
+                run_all = True
+                break
+
+    if run_all:
+        shards = list(MIRI_ALL_SHARDS)
+    else:
+        affected = graph.affected_members(changed_members)
+        shards = []
+        if "crates/core/base" in affected:
+            shards.append("base")
+        if "crates/core/protocol" in affected:
+            shards.append("protocol")
+        if "crates/core/vk_proto" in affected:
+            shards.append("vk_proto")
+        if "crates/hooks/hook_rt" in affected:
+            shards.append("hook_rt")
+        if "crates/core/core" in affected:
+            shards.extend(["core-wire", "core-crypto", "core-net"])
+
+    return {
+        "run_all": run_all,
+        "run_miri": bool(shards),
+        "shards": shards,
+        "first_shard": shards[0] if shards else "",
+    }

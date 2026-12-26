@@ -52,14 +52,90 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertIn("rustfmt", names)
         self.assertIn("clippy-linux", names)
         self.assertIn("cargo-machete", names)
-        self.assertIn("feature-check-no-default-peerparty_base", names)
-        self.assertIn("feature-check-all-peerparty_base", names)
+        for crate in ("peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"):
+            self.assertIn(f"feature-check-no-default-{crate}", names)
+            self.assertIn(f"feature-check-all-{crate}", names)
         self.assertNotIn("tools-tests", names)
         self.assertNotIn("rustfmt-fuzz", names)
         self.assertNotIn("cargo-deny", names)
         self.assertNotIn("cargo-deny-fuzz", names)
         self.assertNotIn("check-notices", names)
         self.assertEqual(warnings, [])
+
+    def test_skip_deny_still_runs_check_notices(self) -> None:
+        _, steps, warnings = vp.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["Cargo.toml"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=True,
+            has_i686_target=False,
+            has_cargo_deny=True,
+            has_cargo_machete=True,
+            skip_deny=True,
+            python_exe="python3",
+        )
+        names = [s.name for s in steps]
+        self.assertNotIn("cargo-deny", names)
+        self.assertNotIn("cargo-deny-fuzz", names)
+        self.assertIn("check-notices", names)
+        self.assertEqual(warnings, [])
+
+    def test_linter_parity_path_gating_and_strict_warnings(self) -> None:
+        _, steps_py, warnings_py = vp.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=["tools/verify/plan.py"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=True,
+            has_i686_target=False,
+            has_actionlint=True,
+            has_shellcheck=True,
+            has_ruff=True,
+            has_typos=True,
+            shellcheck_files=(".githooks/pre-push",),
+            check_linters=True,
+            python_exe="python3",
+        )
+        names_py = [s.name for s in steps_py]
+        self.assertIn("ruff", names_py)
+        self.assertIn("typos", names_py)
+        self.assertNotIn("actionlint", names_py)
+        self.assertNotIn("shellcheck", names_py)
+        self.assertEqual(warnings_py, [])
+        ruff_step = next(s for s in steps_py if s.name == "ruff")
+        self.assertEqual(
+            ruff_step.cmd,
+            ("ruff", "check", "--select", "E9,F63,F7,F82", "tools", "tests"),
+        )
+
+        _, steps_wf, warnings_wf = vp.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=[".github/workflows/ci.yml"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=True,
+            has_i686_target=False,
+            has_actionlint=False,
+            has_shellcheck=False,
+            has_ruff=False,
+            has_typos=False,
+            strict=True,
+            check_linters=True,
+            python_exe="python3",
+        )
+        self.assertEqual(len(warnings_wf), 4)
+        for tool in ("actionlint", "shellcheck", "ruff", "typos"):
+            self.assertTrue(
+                any(tool in w and "(--strict)" in w for w in warnings_wf),
+                tool,
+            )
 
     def test_rust_only_pr_warns_missing_machete_only(self) -> None:
         names, warnings = self._plan(

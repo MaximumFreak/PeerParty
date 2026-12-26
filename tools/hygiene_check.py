@@ -493,8 +493,9 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     root = args.root.resolve()
     if args.tighten_baseline:
-        ws = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))
-        members = ws.get("workspace", {}).get("members", [])
+        ws = _wg.load_toml(root / "Cargo.toml")
+        ws_tbl = ws.get("workspace", {})
+        members = ws_tbl.get("members", []) if isinstance(ws_tbl, dict) else []
         if not members:
             raise SystemExit("Cargo.toml: empty [workspace].members")
         size_count = tighten_file_size_baseline(root, members)

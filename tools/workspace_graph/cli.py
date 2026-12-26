@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 from .arch_map import ARCHITECTURE_MAP_REL, render_architecture_map
-from .ci_plan import compute_ci_plan
+from .ci_plan import compute_ci_plan, compute_miri_plan, compute_sanitizer_plan
 from .graph import ROOT_DEFAULT, compute_hook_hash, linux_doc_crates, load_workspace
 
 
@@ -75,6 +75,18 @@ def main(argv: list[str] | None = None) -> int:
     p_plan.add_argument("--event", default=None, help="GitHub event name (defaults to $EVENT_NAME)")
     p_plan.add_argument("--file", action="append", dest="files", help="Simulate a changed file (repeatable)")
     p_plan.add_argument("--label", action="append", dest="labels", help="Simulate a PR label (repeatable)")
+
+    p_san = sub.add_parser("sanitizer-plan", help="Compute ASan/TSan/coverage plan for sanitizers.yml")
+    p_san.add_argument("--github-output", action="store_true", help="Write outputs to $GITHUB_OUTPUT")
+    p_san.add_argument("--dry-run", action="store_true", help="Print plan as JSON without writing outputs")
+    p_san.add_argument("--event", default=None, help="GitHub event name (defaults to $EVENT_NAME)")
+    p_san.add_argument("--file", action="append", dest="files", help="Simulate a changed file (repeatable)")
+
+    p_miri = sub.add_parser("miri-plan", help="Compute Miri shard matrix for miri.yml")
+    p_miri.add_argument("--github-output", action="store_true", help="Write outputs to $GITHUB_OUTPUT")
+    p_miri.add_argument("--dry-run", action="store_true", help="Print plan as JSON without writing outputs")
+    p_miri.add_argument("--event", default=None, help="GitHub event name (defaults to $EVENT_NAME)")
+    p_miri.add_argument("--file", action="append", dest="files", help="Simulate a changed file (repeatable)")
 
     p_sum = sub.add_parser("summary", help="Print workspace graph summary")
     p_sum.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON")
@@ -236,6 +248,71 @@ def main(argv: list[str] | None = None) -> int:
             f"run_tools_tests={plan['run_tools_tests']} "
             f"labels={sorted(labels)} hook_hash={str(plan['hook_hash'])[:12]} "
             f"({plan['hook_file_count']} files)"
+        )
+        return 0
+
+    if args.cmd == "sanitizer-plan":
+        event = args.event if args.event is not None else os.environ.get("EVENT_NAME", "push")
+        if args.files is not None:
+            changed_files: list[str] | None = list(args.files)
+        else:
+            changed_files = [
+                line.strip()
+                for line in os.environ.get("CHANGED", "").splitlines()
+                if line.strip()
+            ]
+        plan = compute_sanitizer_plan(
+            graph,
+            event_name=event,
+            changed_files=changed_files,
+        )
+        if args.dry_run:
+            print(json.dumps(plan, indent=2))
+            return 0
+        if args.github_output:
+            _write_github_outputs(
+                {
+                    "sanitizers": "true" if plan["sanitizers"] else "false",
+                    "sanitizer_core_pkgs": " ".join(plan["sanitizer_core_pkgs"]),
+                    "sanitizer_hook_rt": "true" if plan["sanitizer_hook_rt"] else "false",
+                    "coverage": "true" if plan["coverage"] else "false",
+                }
+            )
+        print(
+            f"Sanitizers plan: sanitizers={plan['sanitizers']} "
+            f"core={plan['sanitizer_core_pkgs']} hook_rt={plan['sanitizer_hook_rt']} "
+            f"coverage={plan['coverage']}"
+        )
+        return 0
+
+    if args.cmd == "miri-plan":
+        event = args.event if args.event is not None else os.environ.get("EVENT_NAME", "push")
+        if args.files is not None:
+            changed_files = list(args.files)
+        elif event == "pull_request":
+            pr_num = os.environ.get("PR_NUMBER", "")
+            repo = os.environ.get("REPO", "")
+            changed_files = _fetch_pr_files(repo, pr_num) if (pr_num and repo) else None
+        else:
+            changed_files = None
+        plan = compute_miri_plan(
+            graph,
+            event_name=event,
+            changed_files=changed_files,
+        )
+        if args.dry_run:
+            print(json.dumps(plan, indent=2))
+            return 0
+        if args.github_output:
+            _write_github_outputs(
+                {
+                    "run_miri": "true" if plan["run_miri"] else "false",
+                    "shards": json.dumps(plan["shards"]),
+                    "first_shard": str(plan["first_shard"]),
+                }
+            )
+        print(
+            f"Miri plan: event={event} run_all={plan['run_all']} shards={plan['shards']}"
         )
         return 0
 

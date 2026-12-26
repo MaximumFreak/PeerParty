@@ -1,4 +1,11 @@
-"""Minimal Cargo.toml parser fallback for Python 3.10 (stdlib only)."""
+"""Minimal Cargo.toml parser fallback for Python 3.10 (stdlib only).
+
+Full developer tooling (`tools/verify.py`, `tools/hygiene_check.py`,
+`tools/check_notices.py`) requires Python 3.11+ for stdlib `tomllib`.
+This fallback exists so CI planners (`tools/workspace_graph.py ci-plan`,
+`sanitizer-plan`, `miri-plan`) can parse `Cargo.toml` manifests on Python 3.10
+runners (e.g., Ubuntu 22.04) without third-party dependencies.
+"""
 
 from __future__ import annotations
 
