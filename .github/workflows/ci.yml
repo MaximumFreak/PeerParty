@@ -164,18 +164,20 @@ jobs:
         run: python3 tools/check_notices.py
 
   win-core:
-    name: Windows Tests (core)
+    name: Windows Checks & Tests (core)
     needs: changes
     if: needs.changes.outputs.test_core == 'true' && needs.changes.outputs.core_pkgs != ''
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Setup Rust (Windows)
+      - name: Setup Rust (Windows, clippy)
         uses: ./.github/actions/setup-rust-win
+        with:
+          component: clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -188,7 +190,7 @@ jobs:
         with:
           tool: nextest
 
-      - name: Run core & shared crate tests
+      - name: Run core & shared Clippy, rustdoc, and tests
         shell: pwsh
         env:
           PEERPARTY_LOOPBACK: "1"
@@ -201,65 +203,23 @@ jobs:
             $coreArgs += @("-p", $pkg)
           }
           if ($coreArgs.Count -eq 0) { throw "No core/shared workspace crates discovered" }
+          cargo clippy --locked --no-deps --all-targets @coreArgs -- -D warnings -D dead_code -D unused_imports
+          if ($LASTEXITCODE -ne 0) { throw "core/shared clippy failed" }
+          $env:RUSTDOCFLAGS = "-D warnings"
+          cargo doc --locked --no-deps @coreArgs
+          Remove-Item Env:RUSTDOCFLAGS -ErrorAction SilentlyContinue
+          if ($LASTEXITCODE -ne 0) { throw "core/shared rustdoc check failed" }
           cargo nextest run --profile ci --test-threads 6 --locked @coreArgs
           if ($LASTEXITCODE -ne 0) { throw "core/shared nextest failed" }
           cargo test --doc --locked @coreArgs
           if ($LASTEXITCODE -ne 0) { throw "core/shared doctests failed" }
 
   win-hook:
-    name: Windows Tests (hook)
+    name: Windows Checks & Tests (hook)
     needs: changes
     if: needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != ''
     runs-on: windows-latest
-    timeout-minutes: 15
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Rust (Windows)
-        uses: ./.github/actions/setup-rust-win
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          shared-key: ci-win-dev-hook-v2
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
-        with:
-          tool: nextest
-
-      - name: Run hook crate tests
-        shell: pwsh
-        env:
-          PEERPARTY_LOOPBACK: "1"
-          HOOK_PKGS: ${{ needs.changes.outputs.hook_pkgs }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          $hookArgs = @()
-          foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })) {
-            $hookArgs += @("-p", $pkg)
-          }
-          if ($hookArgs.Count -eq 0) { throw "No hook workspace crates discovered" }
-          cargo nextest run --profile ci --locked @hookArgs
-          if ($LASTEXITCODE -ne 0) { throw "hook nextest failed" }
-          $hookDocArgs = @()
-          foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ -and $_ -ne "peerparty_hook" })) {
-            $hookDocArgs += @("-p", $pkg)
-          }
-          if ($hookDocArgs.Count -gt 0) {
-            cargo test --doc --locked @hookDocArgs
-            if ($LASTEXITCODE -ne 0) { throw "hook doctests failed" }
-          }
-
-  win-clippy:
-    name: Windows Clippy (x64 & x86)
-    needs: changes
-    if: (needs.changes.outputs.test_core == 'true' && needs.changes.outputs.core_pkgs != '') || (needs.changes.outputs.test_hook == 'true' && needs.changes.outputs.hook_pkgs != '')
-    runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Check out repository
@@ -274,37 +234,33 @@ jobs:
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: ci-win-clippy
+          shared-key: ci-win-dev-hook-v2
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Run Clippy (core & hook x64/x86)
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: nextest
+
+      - name: Run hook Clippy, rustdoc, and tests
         shell: pwsh
         env:
-          CORE_PKGS: ${{ needs.changes.outputs.core_pkgs }}
+          PEERPARTY_LOOPBACK: "1"
           HOOK_PKGS: ${{ needs.changes.outputs.hook_pkgs }}
           HOOK_X86_PKGS: ${{ needs.changes.outputs.hook_x86_pkgs }}
         run: |
           $ErrorActionPreference = "Stop"
-          $pkgs = @()
-          foreach ($pkg in (($env:CORE_PKGS + " " + $env:HOOK_PKGS) -split '\s+' | Where-Object { $_ })) {
-            $pkgs += @("-p", $pkg)
+          $hookArgs = @()
+          foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ })) {
+            $hookArgs += @("-p", $pkg)
           }
-          if ($pkgs.Count -eq 0) { throw "No core/hook workspace crates discovered" }
-
-          cargo clippy --locked --no-deps --all-targets @pkgs -- -D warnings -D dead_code -D unused_imports
-          if ($LASTEXITCODE -ne 0) { throw "x64 core/hook clippy failed" }
-
-          $docArgs = @()
-          foreach ($pkg in (($env:CORE_PKGS + " " + $env:HOOK_PKGS) -split '\s+' | Where-Object { $_ })) {
-            $docArgs += @("-p", $pkg)
-          }
-          if ($docArgs.Count -gt 0) {
-            $env:RUSTDOCFLAGS = "-D warnings"
-            cargo doc --locked --no-deps @docArgs
-            Remove-Item Env:RUSTDOCFLAGS -ErrorAction SilentlyContinue
-            if ($LASTEXITCODE -ne 0) { throw "foundational rustdoc check failed" }
-          }
-
+          if ($hookArgs.Count -eq 0) { throw "No hook workspace crates discovered" }
+          cargo clippy --locked --no-deps --all-targets @hookArgs -- -D warnings -D dead_code -D unused_imports
+          if ($LASTEXITCODE -ne 0) { throw "x64 hook clippy failed" }
+          $env:RUSTDOCFLAGS = "-D warnings"
+          cargo doc --locked --no-deps @hookArgs
+          Remove-Item Env:RUSTDOCFLAGS -ErrorAction SilentlyContinue
+          if ($LASTEXITCODE -ne 0) { throw "hook rustdoc check failed" }
           $x86Args = @()
           foreach ($pkg in ($env:HOOK_X86_PKGS -split '\s+' | Where-Object { $_ })) {
             $x86Args += @("-p", $pkg)
@@ -313,12 +269,16 @@ jobs:
             cargo clippy --locked --no-deps --all-targets @x86Args --target i686-pc-windows-msvc -- -D warnings -D dead_code -D unused_imports
             if ($LASTEXITCODE -ne 0) { throw "x86 hook clippy failed" }
           }
-
-      - name: Install cargo-nextest
-        if: needs.changes.outputs.hook_x86_pkgs != ''
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
-        with:
-          tool: nextest
+          cargo nextest run --profile ci --locked @hookArgs
+          if ($LASTEXITCODE -ne 0) { throw "hook nextest failed" }
+          $hookDocArgs = @()
+          foreach ($pkg in ($env:HOOK_PKGS -split '\s+' | Where-Object { $_ -and $_ -ne "peerparty_hook" })) {
+            $hookDocArgs += @("-p", $pkg)
+          }
+          if ($hookDocArgs.Count -gt 0) {
+            cargo test --doc --locked @hookDocArgs
+            if ($LASTEXITCODE -ne 0) { throw "hook doctests failed" }
+          }
 
       - name: Run 32-bit (i686) unit tests
         if: needs.changes.outputs.hook_x86_pkgs != ''
@@ -885,6 +845,7 @@ jobs:
               echo "run_actionlint=true"
               echo "run_shellcheck=true"
               echo "run_ruff=true"
+              echo "run_typos=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -894,6 +855,7 @@ jobs:
               echo "run_actionlint=true"
               echo "run_shellcheck=true"
               echo "run_ruff=true"
+              echo "run_typos=true"
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -914,6 +876,12 @@ jobs:
           else
             echo "No Python/tools/tests files changed; skipping ruff."
             echo "run_ruff=false" >> "$GITHUB_OUTPUT"
+          fi
+          if grep -qE '^(\.github/|\.githooks/|crates/|docs/|fuzz/|tests/|tools/|README\.md$|AGENTS\.md$|CONTRIBUTING\.md$|LEGAL\.md$|SECURITY\.md$|CHANGELOG\.md$|(\.|_)?typos\.toml$)' <<< "$changed"; then
+            echo "run_typos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No typo-checked files changed; skipping typos."
+            echo "run_typos=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Run actionlint
@@ -944,6 +912,7 @@ jobs:
         run: ruff check --select E9,F63,F7,F82 tools tests
 
       - name: Run typos
+        if: steps.scope.outputs.run_typos == 'true'
         uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
         with:
           files: |
@@ -970,7 +939,6 @@ jobs:
       - lint-scripts
       - win-core
       - win-hook
-      - win-clippy
       - win-app
       - win-build-hook-x64
       - win-build-hook-x86
