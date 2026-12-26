@@ -175,12 +175,12 @@ fn is_entitlement_path_normalized(path_lc: &str) -> bool {
         || path_lc.contains("/license")
 }
 
-fn is_store_or_key_path(path: &str) -> bool {
+fn matches_path(path: &str, reject_nul: bool, pred: fn(&str) -> bool) -> bool {
     let (normalized, has_nul) = peerparty_hook_rt::util::http::normalize_refusal_path(path);
-    if has_nul {
+    if reject_nul && has_nul {
         return true;
     }
-    if is_store_or_key_path_normalized(&normalized) {
+    if pred(&normalized) {
         return true;
     }
     let raw_lower = path
@@ -189,21 +189,15 @@ fn is_store_or_key_path(path: &str) -> bool {
         .unwrap_or(path)
         .replace('\\', "/")
         .to_ascii_lowercase();
-    is_store_or_key_path_normalized(&raw_lower)
+    pred(&raw_lower)
+}
+
+fn is_store_or_key_path(path: &str) -> bool {
+    matches_path(path, true, is_store_or_key_path_normalized)
 }
 
 fn is_entitlement_path(path: &str) -> bool {
-    let (normalized, _has_nul) = peerparty_hook_rt::util::http::normalize_refusal_path(path);
-    if is_entitlement_path_normalized(&normalized) {
-        return true;
-    }
-    let raw_lower = path
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(path)
-        .replace('\\', "/")
-        .to_ascii_lowercase();
-    is_entitlement_path_normalized(&raw_lower)
+    matches_path(path, false, is_entitlement_path_normalized)
 }
 
 /// Dispatches HTTP / HTTPS requests routed to the GameSpy stand-in (MOTD & Sake).

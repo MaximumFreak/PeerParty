@@ -8,10 +8,9 @@
 //! `UbiAccountManagement` (`0x76`).
 
 use std::collections::{HashMap, VecDeque};
-use std::hash::{BuildHasher, RandomState};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::net::Front;
@@ -86,7 +85,6 @@ static SECURE_UDP_PORT: AtomicU16 = AtomicU16::new(SECURE_PORT_DEFAULT);
 static NEXT_SESSION_ID: AtomicU32 = AtomicU32::new(1000);
 static NEXT_CONN_ID: AtomicU32 = AtomicU32::new(1);
 static NEXT_PEER_PID: AtomicU32 = AtomicU32::new(50_000);
-static NEXT_KEY_NONCE: AtomicU64 = AtomicU64::new(1);
 
 /// Returns the bound Quazal Auth UDP port (or default before start).
 pub fn auth_port() -> u16 {
@@ -120,15 +118,9 @@ pub fn decode_session_ticket(ticket: &[u8]) -> Option<(u32, [u8; 16])> {
 }
 
 fn generate_session_rc4_key() -> [u8; 16] {
-    let nonce = NEXT_KEY_NONCE.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0u128, |d| d.as_nanos());
-    let h1 = RandomState::new().hash_one((nonce, nanos, 0xA5A5_u32));
-    let h2 = RandomState::new().hash_one((nonce.wrapping_mul(31), nanos ^ 0x5A5A, 0xC3C3_u32));
+    let bytes = peerparty_hook_rt::util::crypto::random_bytes(16);
     let mut out = [0u8; 16];
-    out[0..8].copy_from_slice(&h1.to_le_bytes());
-    out[8..16].copy_from_slice(&h2.to_le_bytes());
+    out.copy_from_slice(&bytes);
     out
 }
 

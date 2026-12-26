@@ -17,7 +17,6 @@ pub(crate) mod sessions;
 #[cfg(test)]
 mod tests;
 
-use std::hash::{BuildHasher, RandomState};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::OnceLock;
 
@@ -80,10 +79,8 @@ fn my_id() -> u64 {
 
 fn random<const N: usize>() -> [u8; N] {
     let mut out = [0; N];
-    for (i, part) in out.chunks_mut(8).enumerate() {
-        let r = RandomState::new().hash_one(i).to_le_bytes();
-        part.copy_from_slice(&r[..part.len()]);
-    }
+    let bytes = peerparty_hook_rt::util::crypto::random_bytes(N);
+    out.copy_from_slice(&bytes);
     out
 }
 

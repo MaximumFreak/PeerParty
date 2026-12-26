@@ -441,7 +441,7 @@ mod hex_tests {
         assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
         assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
         let all_bytes: Vec<u8> = (0u8..=255).collect();
-        let expected: String = md5(&all_bytes).iter().map(|b| format!("{b:02x}")).collect();
+        let expected = peerparty_core::hex(&md5(&all_bytes));
         assert_eq!(md5_hex(&all_bytes), expected);
     }
 }

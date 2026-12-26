@@ -50,6 +50,8 @@ struct Handles {
     hosts_order: VecDeque<usize>,
     /// Request -> "VERB https://host/path".
     requests: HashMap<usize, String>,
+    /// FIFO insertion order for `requests` eviction at `KEEP`.
+    requests_order: VecDeque<usize>,
 }
 
 /// Per-instance WinHTTP connection/request trace handle registry.
@@ -97,24 +99,35 @@ impl WinHttpState {
         match s.hosts.get(&conn).cloned() {
             Some(host) => Some(host),
             None => {
-                s.requests.remove(&req);
+                if s.requests.remove(&req).is_some() {
+                    s.requests_order.retain(|&k| k != req);
+                }
                 None
             }
         }
     }
 
     fn remove_request(&self, req: usize) {
-        super::lock_sdk(&self.handles, "xboxlive.winhttp.h")
-            .requests
-            .remove(&req);
+        let mut s = super::lock_sdk(&self.handles, "xboxlive.winhttp.h");
+        if s.requests.remove(&req).is_some() {
+            s.requests_order.retain(|&k| k != req);
+        }
     }
 
     fn note_request(&self, req: usize, call: String) {
         let mut s = super::lock_sdk(&self.handles, "xboxlive.winhttp.h");
-        if s.requests.len() >= KEEP {
-            s.requests.clear();
+        if s.requests.contains_key(&req) {
+            s.requests_order.retain(|&k| k != req);
+        } else {
+            while s.requests.len() >= KEEP {
+                let Some(oldest) = s.requests_order.pop_front() else {
+                    break;
+                };
+                s.requests.remove(&oldest);
+            }
         }
         s.requests.insert(req, call);
+        s.requests_order.push_back(req);
     }
 
     fn request_call(&self, req: usize) -> Option<String> {

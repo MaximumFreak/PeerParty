@@ -363,14 +363,13 @@ pub unsafe fn session_search_filtered(
     } else {
         search_lan_sessions(query_limit)
     };
+    let lobby_sid = |l: &Lobby| {
+        l.attr("gfwl_sid")
+            .and_then(|a| u64::from_str_radix(a.value.text().trim(), 16).ok())
+            .unwrap_or_else(|| peer_xuid(l.owner))
+    };
     if let Some(want_sid) = filter_sid {
-        lobbies.retain(|l| {
-            let sid = l
-                .attr("gfwl_sid")
-                .and_then(|a| u64::from_str_radix(a.value.text().trim(), 16).ok())
-                .unwrap_or_else(|| peer_xuid(l.owner));
-            sid == want_sid
-        });
+        lobbies.retain(|l| lobby_sid(l) == want_sid);
     }
     let count = lobbies.len().min(capped);
     let Some(needed) = count
@@ -397,10 +396,7 @@ pub unsafe fn session_search_filtered(
         });
         for (idx, lobby) in lobbies.iter().take(count).enumerate() {
             let entry = base.add(8 + idx * SEARCH_RESULT_SIZE);
-            let sid = lobby
-                .attr("gfwl_sid")
-                .and_then(|a| u64::from_str_radix(a.value.text().trim(), 16).ok())
-                .unwrap_or_else(|| peer_xuid(lobby.owner));
+            let sid = lobby_sid(lobby);
             let ip = peer_v4(lobby.owner);
             // XSESSION_INFO: +0 sessionID (8), +8 hostAddress XNADDR (36), +44 keyExchangeKey (16)
             std::ptr::copy_nonoverlapping(sid.to_le_bytes().as_ptr(), entry, 8);
