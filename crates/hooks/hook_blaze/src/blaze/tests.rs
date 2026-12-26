@@ -511,3 +511,79 @@ fn demangler_rejects_malformed_query_params() {
     assert_eq!(resp.status, 200);
     assert!(qos::udp_port_or_default() > 0);
 }
+
+#[test]
+fn blaze_hub_broadcast_shares_frame_across_large_session() {
+    use std::sync::{Arc, mpsc};
+
+    const CLIENTS: usize = 36;
+    for payload_len in [4 * 1024usize, 64 * 1024usize] {
+        let hub = session::BlazeHub::new();
+        let mut rxs = Vec::with_capacity(CLIENTS);
+        for id in 1..=(CLIENTS as u64) {
+            let (tx, rx) = mpsc::channel();
+            hub.clients.lock().insert(id, tx);
+            rxs.push(rx);
+        }
+
+        let payload: Vec<u8> = (0..payload_len)
+            .map(|i| ((i * 31 + 7) & 0xFF) as u8)
+            .collect();
+        hub.broadcast(FireFrame::notify(COMP_GAMEMANAGER, 0x0014, payload.clone()));
+
+        let first = rxs[0].try_recv().expect("client 0 frame");
+        assert_eq!(first.component, COMP_GAMEMANAGER);
+        assert_eq!(first.command, 0x0014);
+        assert_eq!(first.msg_type, MsgType::Notify);
+        assert_eq!(first.payload, payload);
+
+        for (idx, rx) in rxs.iter().enumerate().skip(1) {
+            let got = rx
+                .try_recv()
+                .unwrap_or_else(|e| panic!("client {idx} missing frame: {e}"));
+            assert!(
+                Arc::ptr_eq(&first, &got),
+                "client {idx} received a cloned allocation instead of shared Arc"
+            );
+            assert_eq!(got.payload, payload);
+        }
+        assert_eq!(hub.clients.lock().len(), CLIENTS);
+    }
+}
+
+#[test]
+fn blaze_hub_broadcast_prunes_dropped_receivers() {
+    use std::sync::{Arc, mpsc};
+
+    let hub = session::BlazeHub::new();
+    let mut alive = Vec::new();
+    for id in 1..=8u64 {
+        let (tx, rx) = mpsc::channel();
+        hub.clients.lock().insert(id, tx);
+        if id.is_multiple_of(2) {
+            alive.push((id, rx));
+        } else {
+            drop(rx);
+        }
+    }
+
+    let payload = vec![0x5Au8; 4096];
+    hub.broadcast(FireFrame::notify(COMP_GAMEMANAGER, 0x0015, payload.clone()));
+
+    let remaining = hub.clients.lock();
+    assert_eq!(remaining.len(), alive.len());
+    for (id, _) in &alive {
+        assert!(remaining.contains_key(id), "surviving client {id} pruned");
+    }
+    drop(remaining);
+
+    let first = alive[0].1.try_recv().expect("first surviving client");
+    assert_eq!(first.payload, payload);
+    for (id, rx) in alive.iter().skip(1) {
+        let got = rx
+            .try_recv()
+            .unwrap_or_else(|e| panic!("surviving client {id} missing frame: {e}"));
+        assert!(Arc::ptr_eq(&first, &got));
+        assert_eq!(got.payload, payload);
+    }
+}
