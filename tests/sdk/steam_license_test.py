@@ -22,6 +22,7 @@ stand-ins, so this is the path a game's own calls take.
 Role `probe`, run without peerparty: only starts the SDK and gets the interfaces, to tell
 a build that can't start on this PC at all from one peerparty breaks."""
 import ctypes as C, os, re, sys, time
+from _common import Harness
 
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
@@ -30,29 +31,13 @@ APP = int(os.environ["SteamAppId"])
 NO_AUTH = 2
 NOBODY = 0x0110000100000000 | 0x7A5E1D  # an individual SteamID in the public universe
 
-
-def log(*a):
-    # peerparty starts the copy without inheriting handles, so output goes to a file.
-    with open(os.path.join(DIR, f"{ROLE}.log"), "a") as fh:
-        fh.write(" ".join(str(x) for x in a) + "\n")
-
-
-RESULTS = []
-
-
-def check(name, ok, detail=""):
-    RESULTS.append(bool(ok))
-    log("PASS" if ok else "FAIL", name, detail)
+_H = Harness(DIR, ROLE)
+log, check, skip = _H.log, _H.check, _H.skip
 
 
 def done(shutdown=False):
-    res = "ok" if RESULTS and all(RESULTS) else "failed"
-    log("RESULT", res)
-    open(os.path.join(DIR, f"{ROLE}.result"), "w").write(res)
-    if shutdown:
-        # After the result: some builds end the process in SteamAPI_Shutdown.
-        api.SteamAPI_Shutdown()
-    os._exit(0)
+    # After the result: some builds end the process in SteamAPI_Shutdown.
+    _H.finish(before_exit=api.SteamAPI_Shutdown if shutdown else None)
 
 
 def mark(name, value=""):
@@ -87,8 +72,7 @@ NEEDED = ["SteamAPI_ISteamUser_GetSteamID", "SteamAPI_ISteamUser_UserHasLicenseF
 missing = [n for n in NEEDED if fn(n, None) is None]
 if missing:
     # Before the flat API: games call the C++ interfaces only.
-    log("SKIP no flat API:", ", ".join(missing))
-    done()
+    skip("no flat API:", ", ".join(missing))
 
 if fn("SteamAPI_InitFlat", C.c_int, C.c_char_p):
     err = C.create_string_buffer(1024)

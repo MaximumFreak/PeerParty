@@ -14,7 +14,8 @@ Checks:
   SteamAPI_RunCallbacks, naming that lobby, and LobbyEnter_t reaches the registered
   callback: a game waiting on them ("Creating session...") goes on.
 - PeerParty's log says the game dispatches classically, and nothing waits undelivered."""
-import ctypes as C, glob, os, re, sys, time
+import ctypes as C, os, sys, time
+from _common import Harness
 
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
@@ -25,45 +26,9 @@ LOBBY_CREATED = 513
 # ISteamMatchmaking's CreateLobby slot in the versions where it takes (type, max members).
 CREATE_LOBBY = {"SteamMatchMaking007": 10, "SteamMatchMaking008": 12, "SteamMatchMaking009": 13}
 
-
-def log(*a):
-    with open(os.path.join(DIR, f"{ROLE}.log"), "a", encoding="utf-8") as fh:
-        fh.write(" ".join(str(x) for x in a) + "\n")
-
-
-RESULTS = []
-
-
-def check(name, ok, detail=""):
-    RESULTS.append(bool(ok))
-    log("PASS" if ok else "FAIL", name, detail)
-
-
-def done():
-    res = "ok" if RESULTS and all(RESULTS) else "failed"
-    log("RESULT", res)
-    open(os.path.join(DIR, f"{ROLE}.result"), "w").write(res)
-    os._exit(0)
-
-
-def peerparty_log():
-    out = ""
-    for path in glob.glob(os.path.join(DIR, "logs", "**", "*.log"), recursive=True):
-        try:
-            out += open(path, encoding="utf-8", errors="replace").read()
-        except OSError:
-            pass
-    return out
-
-
-def from_log(pattern, wait=5.0):
-    """`pattern`'s match in PeerParty's log, once it's there."""
-    end = time.time() + wait
-    while True:
-        m = re.search(pattern, peerparty_log())
-        if m or time.time() >= end:
-            return m
-        time.sleep(0.1)
+_H = Harness(DIR, ROLE)
+log, check, done, skip = _H.log, _H.check, _H.finish, _H.skip
+peerparty_log, from_log = _H.peerparty_log, _H.from_log
 
 
 api = C.CDLL(os.environ["PPTEST_STEAM_LEGACY_DLL"])
@@ -79,8 +44,7 @@ def fn(name, restype, *argtypes):
 needed = ["SteamAPI_Init", "SteamMatchmaking", "SteamAPI_RunCallbacks", "SteamAPI_RegisterCallback", "SteamAPI_RegisterCallResult"]
 missing = [n for n in needed if getattr(api, n, None) is None]
 if missing:
-    log("SKIP not an older SDK's steam_api:", ", ".join(missing))
-    done()
+    skip("not an older SDK's steam_api:", ", ".join(missing))
 
 check("init", fn("SteamAPI_Init", C.c_bool)())
 mm = fn("SteamMatchmaking", VP)()
@@ -91,8 +55,7 @@ taken = from_log(r"steam-lan SteamMatchmaking: .*taken as (SteamMatchMaking\d+)|
 version = (taken.group(1) or taken.group(2)) if taken else None
 check("peerparty wraps it", taken is not None, version or peerparty_log()[-2000:])
 if version not in CREATE_LOBBY:
-    log("SKIP CreateLobby isn't (type, max members) in", version)
-    done()
+    skip("CreateLobby isn't (type, max members) in", version)
 
 RUN = C.CFUNCTYPE(None, VP, VP)
 RUN_RESULT = C.CFUNCTYPE(None, VP, VP, C.c_bool, U64)

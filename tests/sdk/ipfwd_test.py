@@ -20,41 +20,16 @@ stand-in, collects the answer that way, and checks it came from A's stand-in, no
 a loopback address."""
 import ctypes, glob, os, re, socket, sys, time
 from ctypes import wintypes
+from _common import Harness
 
 DIR = os.environ["PPTEST_DIR"]
 ROLE = sys.argv[1]
 # A's game port: one the run claimed (another run's copy of this test may be going).
 PORT = int(os.environ.get("PPTEST_IPFWD_PORT", "47913"))
-RESULTS = []
 
-
-def _crash(kind, value, tb):
-    import traceback
-
-    log("FAIL exception", "".join(traceback.format_exception(kind, value, tb)))
-    open(os.path.join(DIR, f"{ROLE}.result"), "w").write("failed")
-    os._exit(1)
-
-
-sys.excepthook = _crash
-
-
-def log(*a):
-    with open(os.path.join(DIR, f"{ROLE}.log"), "a", encoding="utf-8") as fh:
-        fh.write(" ".join(str(x) for x in a) + "\n")
-
-
-def check(name, ok, detail=""):
-    RESULTS.append(bool(ok))
-    log("PASS" if ok else "FAIL", name, detail)
-    return ok
-
-
-def finish():
-    res = "ok" if RESULTS and all(RESULTS) else "failed"
-    log("RESULT", res)
-    open(os.path.join(DIR, f"{ROLE}.result"), "w").write(res)
-    os._exit(0)
+_H = Harness(DIR, ROLE)
+_H.install_excepthook()
+log, check, finish = _H.log, _H.check, _H.finish
 
 
 def is_stand_in(ip):

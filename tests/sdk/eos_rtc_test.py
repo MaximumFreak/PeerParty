@@ -142,4 +142,3 @@ else:
     check("A stops speaking after its last frame", (oid, 0) in ev["speaking"], ev["speaking"])
     tick_until(plat, lambda: False, 2, "")
 finish()
-os._exit(0)

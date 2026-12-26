@@ -206,7 +206,11 @@ def _check_ratchet_baseline(
                 errors.append(
                     f"{key}: {count} {value_label} (not in {baseline_rel})"
                 )
-            elif count > int(baseline[key]):
+            elif (
+                isinstance(baseline[key], int)
+                and not isinstance(baseline[key], bool)
+                and count > baseline[key]
+            ):
                 errors.append(
                     f"{key}: {count} {value_label} grew past baseline ceiling {baseline[key]}"
                 )
@@ -218,7 +222,7 @@ def _check_ratchet_baseline(
             errors.append(
                 f"{baseline_rel}: stale entry `{key}` ({actual[key]} <= {max_allowed}; remove it)"
             )
-        elif not isinstance(limit, int) or limit <= max_allowed:
+        elif isinstance(limit, bool) or not isinstance(limit, int) or limit <= max_allowed:
             errors.append(f"{baseline_rel}: invalid ceiling for `{key}`: {limit!r}")
         elif limit - actual[key] > headroom_slack:
             errors.append(
