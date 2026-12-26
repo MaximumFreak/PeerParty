@@ -63,22 +63,6 @@ pub(crate) fn lan() -> Option<&'static Lan> {
 
 type Later = Box<dyn FnOnce() + Send>;
 
-fn init_listeners() -> Mutex<BTreeMap<u64, Listener>> {
-    Mutex::new("eos.listeners", BTreeMap::new())
-}
-
-fn init_owned() -> Mutex<BTreeMap<usize, Owned>> {
-    Mutex::new("eos.owned", BTreeMap::new())
-}
-
-fn init_ours() -> Mutex<std::collections::HashMap<String, bool>> {
-    Mutex::new("eos.ours", std::collections::HashMap::new())
-}
-
-fn init_noted() -> Mutex<HashSet<String>> {
-    Mutex::new("eos.noted", HashSet::new())
-}
-
 /// Process-global EOS LAN runtime state (callback queues, listeners, owned handles, and
 /// export-resolution caches).
 ///
@@ -107,12 +91,12 @@ impl EosState {
         Self {
             later: Mutex::new("eos.later", Vec::new()),
             due: Mutex::new("eos.due", Vec::new()),
-            listeners: LazyLock::new(init_listeners),
-            owned: LazyLock::new(init_owned),
+            listeners: LazyLock::new(|| Mutex::new("eos.listeners", BTreeMap::new())),
+            owned: LazyLock::new(|| Mutex::new("eos.owned", BTreeMap::new())),
             ticks: AtomicU32::new(0),
             product: OnceLock::new(),
-            ours: LazyLock::new(init_ours),
-            noted: LazyLock::new(init_noted),
+            ours: LazyLock::new(|| Mutex::new("eos.ours", std::collections::HashMap::new())),
+            noted: LazyLock::new(|| Mutex::new("eos.noted", HashSet::new())),
         }
     }
 }

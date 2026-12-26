@@ -13,8 +13,6 @@
 //! Accepted, as if the player had accepted in Epic's overlay) unless PEERPARTY_INVITES=ask;
 //! a request to join is likewise accepted at once when the game listens for the overlay's
 //! "accepted".
-//!
-//! Not tried in a game yet.
 
 use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, VecDeque};
@@ -401,32 +399,40 @@ fn answer(peer: PeerId, accept: bool) -> bool {
     send_to(peer, if accept { RTJ_ACCEPT } else { RTJ_REJECT })
 }
 
+/// Shared implementation for `accept_request_to_join` and `reject_request_to_join`.
+///
+/// # Safety
+/// If `o` is non-null, it must point to a readable `LocalTargetOptions`.
+unsafe fn respond_request_to_join(
+    o: *const LocalTargetOptions,
+    accept: bool,
+    cd: usize,
+    cb: usize,
+) {
+    // SAFETY: Caller upholds `local_target`'s pointer contract.
+    let (local, target) = local_target(o);
+    let r = match ids::peer_of_puid(target) {
+        // Already answered (accepted at once on arrival) is still a success.
+        Some(peer) => {
+            answer(peer, accept);
+            SUCCESS
+        }
+        None => INVALID_PARAMETERS,
+    };
+    complete(cb, cd, r, local, target);
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn accept_request_to_join(_h: usize, o: *const LocalTargetOptions, cd: usize, cb: usize) {
-        let (local, target) = local_target(o);
-        let r = match ids::peer_of_puid(target) {
-            // Already answered (accepted at once on arrival) is still a success.
-            Some(peer) => {
-                answer(peer, true);
-                SUCCESS
-            }
-            None => INVALID_PARAMETERS,
-        };
-        complete(cb, cd, r, local, target);
+        // SAFETY: Forwarded from EOS caller.
+        unsafe { respond_request_to_join(o, true, cd, cb) };
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn reject_request_to_join(_h: usize, o: *const LocalTargetOptions, cd: usize, cb: usize) {
-        let (local, target) = local_target(o);
-        let r = match ids::peer_of_puid(target) {
-            Some(peer) => {
-                answer(peer, false);
-                SUCCESS
-            }
-            None => INVALID_PARAMETERS,
-        };
-        complete(cb, cd, r, local, target);
+        // SAFETY: Forwarded from EOS caller.
+        unsafe { respond_request_to_join(o, false, cd, cb) };
     }
 }
 

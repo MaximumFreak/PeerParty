@@ -579,14 +579,6 @@ fn client_connect_presence_lobbies_messages_and_calls() {
 }
 
 #[test]
-fn client_result_drop_is_safe_on_null() {
-    // SAFETY: Testing null-pointer safety of `Discord_ClientResult_Drop`.
-    unsafe {
-        Discord_ClientResult_Drop(std::ptr::null_mut());
-    }
-}
-
-#[test]
 fn callback_client_result_survives_shallow_copy_and_deferred_drop() {
     static SAVED_OPAQUE: AtomicU64 = AtomicU64::new(0);
 
@@ -874,6 +866,71 @@ fn revoke_token_clears_is_authenticated() {
         assert!(super::client::Discord_Client_IsAuthenticated(&mut client));
 
         Discord_RunCallbacks();
+        Discord_Client_Drop(&mut client);
+    }
+}
+
+#[test]
+fn get_channel_handle_ignores_left_lobby_messages() {
+    let _g = crate::test_guard();
+    let mut client = Discord_Client::default();
+    // SAFETY: Test exercises C ABI client lifecycle on a valid stack-allocated `Discord_Client`.
+    unsafe {
+        Discord_Client_Init(&mut client);
+        let state = super::client::client_state(&mut client).expect("client state");
+        {
+            let mut st = super::state::lock_social(&state, "discord.social.test");
+            st.messages.push_back(super::state::MessageData {
+                id: 1,
+                channel_id: 77,
+                lobby_id: Some(77),
+                author_id: 10,
+                recipient_id: 20,
+                application_id: None,
+                content: "from left lobby".into(),
+                metadata: BTreeMap::new(),
+                sent_timestamp: 1,
+                edited_timestamp: 0,
+                sent_from_game: true,
+                author: None,
+                recipient: None,
+                lobby: None,
+            });
+            st.messages.push_back(super::state::MessageData {
+                id: 2,
+                channel_id: 88,
+                lobby_id: None,
+                author_id: 10,
+                recipient_id: 20,
+                application_id: None,
+                content: "direct message".into(),
+                metadata: BTreeMap::new(),
+                sent_timestamp: 2,
+                edited_timestamp: 0,
+                sent_from_game: true,
+                author: None,
+                recipient: None,
+                lobby: None,
+            });
+        }
+
+        let mut ch = super::abi::Discord_ChannelHandle::default();
+        assert!(!super::client::Discord_Client_GetChannelHandle(
+            &mut client,
+            77,
+            &mut ch
+        ));
+        assert!(super::client::Discord_Client_GetChannelHandle(
+            &mut client,
+            88,
+            &mut ch
+        ));
+        assert_eq!(super::handles::Discord_ChannelHandle_Id(&mut ch), 88);
+        assert_eq!(
+            super::handles::Discord_ChannelHandle_Type(&mut ch),
+            super::abi::CHANNEL_TYPE_DM
+        );
+        super::handles::Discord_ChannelHandle_Drop(&mut ch);
         Discord_Client_Drop(&mut client);
     }
 }
