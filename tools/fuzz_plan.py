@@ -14,14 +14,20 @@ import json
 import os
 import pathlib
 import re
-import subprocess
 import sys
 
 _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
-from workspace_graph import NON_CODE_RE, ROOT_DEFAULT, WorkspaceGraph, load_workspace  # noqa: E402
+from workspace_graph import (  # noqa: E402
+    NON_CODE_RE,
+    ROOT_DEFAULT,
+    WorkspaceGraph,
+    load_workspace,
+    normalize_path,
+)
+from workspace_graph.cli import _fetch_pr_files, _write_github_outputs  # noqa: E402
 
 _CRATE_REF_RE = re.compile(r"\b(peerparty_[a-z0-9_]+)\b")
 _FULL_TRIGGER_RE = re.compile(
@@ -29,13 +35,6 @@ _FULL_TRIGGER_RE = re.compile(
     r"vendor/|fuzz/Cargo\.(?:toml|lock)|\.github/workflows/fuzz\.yml|"
     r"tools/fuzz_plan\.py|tools/workspace_graph/)"
 )
-
-
-def _normalize_path(path: str) -> str:
-    norm = path.replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
-    return norm
 
 
 def discover_fuzz_target_closures(
@@ -86,7 +85,7 @@ def compute_fuzz_plan(
     if not run_all:
         changed_members: set[str] = set()
         for raw in changed_files or []:
-            f = _normalize_path(raw)
+            f = normalize_path(raw)
             if _FULL_TRIGGER_RE.match(f):
                 run_all = True
                 break
@@ -132,38 +131,6 @@ def compute_fuzz_plan(
         "shard_count": shard_count,
         "shards": shards,
     }
-
-
-def _fetch_pr_files(repo: str, pr_num: str) -> list[str] | None:
-    res = subprocess.run(
-        [
-            "gh",
-            "api",
-            "--paginate",
-            f"repos/{repo}/pulls/{pr_num}/files",
-            "--jq",
-            ".[] | .filename, (.previous_filename // empty)",
-        ],
-        capture_output=True,
-        text=True,
-    )
-    if res.returncode != 0 or not res.stdout.strip():
-        print(f"Could not list PR files (rc={res.returncode}); running all fuzz targets.", file=sys.stderr)
-        return None
-    files = [line.strip() for line in res.stdout.splitlines() if line.strip()]
-    if len(files) >= 3000:
-        print("PR touches >=3000 files; running all fuzz targets.", file=sys.stderr)
-        return None
-    return files
-
-
-def _write_github_outputs(pairs: dict[str, str]) -> None:
-    out_path = os.environ.get("GITHUB_OUTPUT")
-    if not out_path:
-        sys.exit("--github-output requires GITHUB_OUTPUT environment variable")
-    with open(out_path, "a", encoding="utf-8") as fh:
-        for k, v in pairs.items():
-            fh.write(f"{k}={v}\n")
 
 
 def main(argv: list[str] | None = None) -> int:

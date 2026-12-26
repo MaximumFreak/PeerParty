@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import os
 import pathlib
 import sys
 import tempfile
 import textwrap
 import tomllib
 import unittest
+from unittest import mock
 
 _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
@@ -964,12 +969,6 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         self.assertTrue(plan_wg["coverage"])
 
     def test_cli_sanitizer_plan_empty_changed_fails_safe(self) -> None:
-        import contextlib
-        import io
-        import json
-        import os
-        from unittest import mock
-
         for env in ({}, {"CHANGED": ""}, {"CHANGED": "   \n\n  "}):
             buf = io.StringIO()
             with (
@@ -1009,14 +1008,54 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         self.assertEqual(plan_core["shards"], ["hook_rt", "core-wire", "core-crypto", "core-net"])
         self.assertEqual(plan_core["first_shard"], "hook_rt")
 
-        plan_full = wg.compute_miri_plan(
-            self.graph,
-            event_name="pull_request",
-            changed_files=["Cargo.toml"],
-        )
-        self.assertTrue(plan_full["run_all"])
-        self.assertEqual(plan_full["shards"], list(wg.MIRI_ALL_SHARDS))
-        self.assertEqual(plan_full["first_shard"], "base")
+        for full_path in (
+            "Cargo.toml",
+            "vendor/retour/src/lib.rs",
+            "tools/workspace_graph/ci_plan.py",
+        ):
+            plan_full = wg.compute_miri_plan(
+                self.graph,
+                event_name="pull_request",
+                changed_files=[full_path],
+            )
+            self.assertTrue(plan_full["run_all"], full_path)
+            self.assertTrue(plan_full["run_miri"], full_path)
+            self.assertEqual(plan_full["shards"], list(wg.MIRI_ALL_SHARDS), full_path)
+            self.assertEqual(plan_full["first_shard"], "base", full_path)
+
+    def test_cli_doctest_crates(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["with_doc", "no_doc"]\n',
+                encoding="utf-8",
+            )
+            for name, src in (
+                ("with_doc", "/// ```\n/// let x = 1;\n/// ```\npub fn f() {}\n"),
+                ("no_doc", "/// Plain doc without code fence.\npub fn g() {}\n"),
+            ):
+                d = root / name / "src"
+                d.mkdir(parents=True)
+                (root / name / "Cargo.toml").write_text(
+                    f'[package]\nname = "peerparty_{name}"\n',
+                    encoding="utf-8",
+                )
+                (d / "lib.rs").write_text(src, encoding="utf-8")
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = wg.main(
+                    [
+                        "--root",
+                        str(root),
+                        "doctest-crates",
+                        "peerparty_with_doc",
+                        "peerparty_no_doc",
+                        "peerparty_unknown",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertEqual(buf.getvalue().strip(), "peerparty_with_doc")
 
     def test_cli_sanitizer_and_miri_dry_run(self) -> None:
         import contextlib

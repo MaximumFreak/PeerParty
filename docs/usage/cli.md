@@ -3,7 +3,7 @@
 Back to [Using PeerParty](../usage.md).
 
 ```
-peerparty [--room CODE] [--public] [--relay HOST:PORT] [--set key=value]... [--log-dir DIR] [--multi-instance] [--copy-saves] [--player N] [--why] [--hosted] [--split-screen [--instances N] [--layout horizontal|vertical|top2|bottom2|grid|monitors|slots:...] [--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|1/2|1/3|15..240] [--render-scale auto|33..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--audio-per-display] [--audio-outputs AUTO|SINK,...] [--companion] [--names A,B,...] [--monitor N]] <game.exe> [args...]
+peerparty [--room CODE] [--public] [--relay HOST:PORT] [--set key=value]... [--log-dir DIR] [--multi-instance] [--copy-saves] [--player N] [--why] [--hosted] [--split-screen [--instances N] [--layout horizontal|vertical|top2|bottom2|grid|monitors|slots:...] [--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|1/2|1/3|15..240 (or half|third)] [--render-scale auto|33..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--audio-per-display] [--audio-outputs AUTO|SINK,...] [--companion] [--names A,B,...] [--monitor N]] <game.exe> [args...]
 peerparty --saves <game.exe>
 peerparty --copy-save FROM TO <game.exe>
 peerparty --swap-saves A B <game.exe>

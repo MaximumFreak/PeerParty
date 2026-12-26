@@ -39,7 +39,7 @@ Flags (run `python3 tools/verify.py --help` for argparse details):
 - `--platform {auto,win32,linux}`: target platform for planning or verification (default: `auto`; mutually exclusive with `--linux`).
 - `--no-x86`: skip `i686-pc-windows-msvc` clippy.
 - `--no-cargo`: run only non-Cargo hygiene checks, Python tool unit tests, and fixes without invoking Cargo.
-- `--skip-deny`: skip the optional `cargo-deny` check.
+- `--skip-deny`: skip optional `cargo-deny` checks (workspace and fuzz).
 - `--skip-machete`: skip the optional `cargo-machete` check.
 - `--skip-tests`: skip Rust test execution.
 - `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `typos`) are missing (no effect with `--no-cargo`).

@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 
@@ -68,6 +69,12 @@ def main(argv: list[str] | None = None) -> int:
     p_win.add_argument("--cargo-args", action="store_true", help="Format as `-p <pkg>` arguments")
 
     sub.add_parser("doc-crates-linux", help="List Linux rustdoc/doctest workspace package names")
+
+    p_doc = sub.add_parser(
+        "doctest-crates",
+        help="Filter candidate package names to those containing doc-code blocks",
+    )
+    p_doc.add_argument("pkgs", nargs="*", help="Candidate package names to scan")
 
     p_plan = sub.add_parser("ci-plan", help="Compute CI change plan and hook cache hash")
     p_plan.add_argument("--github-output", action="store_true", help="Write outputs to $GITHUB_OUTPUT")
@@ -146,6 +153,21 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "doc-crates-linux":
         print(" ".join(sorted(linux_doc_crates(graph))))
+        return 0
+
+    if args.cmd == "doctest-crates":
+        rev = {v: k for k, v in graph.pkg_name.items()}
+        pat = re.compile(r"(?m)^\s*(?:///|//!)\s*```")
+        matched = [
+            p
+            for p in args.pkgs
+            if p in rev
+            and any(
+                pat.search(f.read_text(encoding="utf-8", errors="ignore"))
+                for f in (graph.root / rev[p] / "src").rglob("*.rs")
+            )
+        ]
+        print(" ".join(matched))
         return 0
 
     if args.cmd == "summary":

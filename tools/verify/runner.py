@@ -29,6 +29,7 @@ _PARALLEL_PRE_CARGO_STEPS = frozenset(
         "rustfmt",
         "rustfmt-fuzz",
         "cargo-deny",
+        "cargo-deny-fuzz",
         "check-notices",
         "cargo-machete",
         "actionlint",

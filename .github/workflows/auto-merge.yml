@@ -9,6 +9,8 @@ on:
     - cron: "17 */6 * * *"
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
   auto-merge:
     name: Enable Auto-Merge
@@ -48,6 +50,9 @@ jobs:
     name: Close Linked Issues for Merged PRs
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    concurrency:
+      group: close-linked-issues
+      cancel-in-progress: false
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     permissions:
       issues: write

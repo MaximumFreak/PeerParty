@@ -179,6 +179,8 @@ def _scan_rust_line(
         if k == -1:
             return line, 0, 0, "", 0, raw_hashes
         i = k + len(end_tok)
+        code_parts = [" " * i]
+        chunk_start = i
         raw_hashes = None
 
     while i < n:
