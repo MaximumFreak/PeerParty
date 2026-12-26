@@ -72,7 +72,9 @@ Scoped subsystem guides (54 crates; enforced by `agents-sync` in `tools/hygiene_
   `--platform {auto,win32,linux}`) to target the Linux CI-parity plan (dispatches via WSL
   on Windows when not `--dry-run`), `--fix` to format and regenerate
   `docs/architecture-map.md` first, `--strict` to fail if optional tools (`cargo-deny`,
-  `cargo-machete`) are missing, or `--json` for structured step results.
+  `cargo-machete`) are missing, or `--json` for structured step results. See
+  [CONTRIBUTING.md](CONTRIBUTING.md#development--verification) for the full 16-flag
+  reference.
 - On non-Cargo environments, run `python3 tools/verify.py --no-cargo` for fast local hygiene checks.
 - Windows with the MSVC Rust toolchain and `rustup target add i686-pc-windows-msvc`.
   `tests\unit.ps1` (or `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`) must

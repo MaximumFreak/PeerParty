@@ -334,9 +334,10 @@ jobs:
 
       - name: Enforce minimum line coverage floor
         env:
-          # Raised from 40.0% while widening scope beyond Tier 0/1 to include all
-          # Tier 2a crates (companion, display, gfx, input, layout, overlay, perf,
-          # rt, scan, shell_ui, steamos, sys, ui_kit) and LINUX_HOOK_TEST_MEMBERS.
+          # Raised from 40.0% while widening scope beyond Tier 0/1 core crates to
+          # include Tier 1 `rt`, all 12 Tier 2a crates (companion, display, gfx,
+          # input, layout, overlay, perf, scan, shell_ui, steamos, sys, ui_kit),
+          # and LINUX_HOOK_TEST_MEMBERS.
           MIN_LINE_COVERAGE: "45.0"
         run: |
           python3 - << 'EOF'
@@ -364,7 +365,7 @@ jobs:
       - name: Upload coverage report artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: tier0-1-coverage
+          name: workspace-coverage
           path: coverage/
           retention-days: ${{ github.event_name == 'pull_request' && 3 || 14 }}
           if-no-files-found: error

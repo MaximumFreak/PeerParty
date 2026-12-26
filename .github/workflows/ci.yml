@@ -384,7 +384,7 @@ jobs:
             "peerparty_rt", "peerparty_input", "peerparty_gfx", "peerparty_sys",
             "peerparty_ui_kit", "peerparty_display", "peerparty_layout", "peerparty_scan",
             "peerparty_perf", "peerparty_overlay", "peerparty_steamos", "peerparty_shell_ui",
-            "peerparty_host"
+            "peerparty_companion", "peerparty_host"
           )
           $docArgs = @()
           foreach ($pkg in (($env:APP_PKGS -split '\s+') | Where-Object { $_ })) {
@@ -636,7 +636,7 @@ jobs:
           DOC_ARGS=()
           for pkg in $CORE_PKGS $LINUX_PKGS; do
             case "$pkg" in
-              peerparty_base|peerparty_core|peerparty_protocol|peerparty_vk_proto|peerparty_vk_layer|peerparty_rt|peerparty_input|peerparty_gfx|peerparty_sys|peerparty_ui_kit|peerparty_display|peerparty_layout|peerparty_scan|peerparty_perf|peerparty_overlay|peerparty_steamos|peerparty_shell_ui|peerparty_host|peerparty_hook_rt)
+              peerparty_base|peerparty_core|peerparty_protocol|peerparty_vk_proto|peerparty_vk_layer|peerparty_rt|peerparty_input|peerparty_gfx|peerparty_sys|peerparty_ui_kit|peerparty_display|peerparty_layout|peerparty_scan|peerparty_perf|peerparty_overlay|peerparty_steamos|peerparty_shell_ui|peerparty_companion|peerparty_host|peerparty_hook_rt)
                 DOC_ARGS+=(-p "$pkg")
                 ;;
             esac

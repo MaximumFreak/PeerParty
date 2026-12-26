@@ -62,19 +62,9 @@ from hygiene import (  # noqa: E402, F401
     UNSAFE_BLOCK_RE,
     UNSAFE_SAFETY_BASELINE_REL,
     UNTRACED_MUTEX_RE,
-    _extract_balanced_call,
-    _extract_rust_block,
-    _is_bare_string_literal,
     _make_violation,
-    _mask_rust_literals,
-    _parse_hub_modules,
     _scan_code_line,
     _scan_fn_delims,
-    _scan_own_socket_counts,
-    _skip_rust_literal,
-    _split_top_level_args,
-    _strip_redact_and_safe_addr_calls,
-    _strip_rust_line_comments,
     check_agents_guide_sync,
     check_architecture_map,
     check_bare_ffi,
@@ -172,365 +162,363 @@ def check_repo(
             )
 
     if members:
-      with file_cache():
-        if len(members) != len(set(members)):
-            dups = sorted({m for m in members if members.count(m) > 1})
+        with file_cache():
+            if len(members) != len(set(members)):
+                dups = sorted({m for m in members if members.count(m) > 1})
+                record(
+                    "workspace-members",
+                    "Cargo.toml: duplicate workspace members",
+                    [f"Cargo.toml: duplicate member `{m}`" for m in dups],
+                    "Remove duplicate entries from Cargo.toml [workspace].members",
+                )
+
+            member_errors: list[str] = []
+            for member in members:
+                member_dir = root / member
+                if not member_dir.is_dir():
+                    member_errors.append(f"{member}: workspace member directory missing on disk")
+                    continue
+                manifest = member_dir / "Cargo.toml"
+                if not manifest.is_file():
+                    member_errors.append(f"{member}/Cargo.toml: missing manifest on disk")
+                    continue
+                if not (member_dir / "src").is_dir():
+                    member_errors.append(f"{member}/src: missing src/ directory on disk")
+                text = manifest.read_text(encoding="utf-8")
+                if not re.search(r"(?m)^license(\.workspace)?\s*=", text):
+                    member_errors.append(f"{member}/Cargo.toml: missing license field")
             record(
                 "workspace-members",
-                "Cargo.toml: duplicate workspace members",
-                [f"Cargo.toml: duplicate member `{m}`" for m in dups],
-                "Remove duplicate entries from Cargo.toml [workspace].members",
+                "Workspace member errors",
+                member_errors,
+                "Ensure each workspace member has Cargo.toml (with license.workspace = true) and src/",
             )
 
-        member_errors: list[str] = []
-        for member in members:
-            member_dir = root / member
-            if not member_dir.is_dir():
-                member_errors.append(f"{member}: workspace member directory missing on disk")
-                continue
-            manifest = member_dir / "Cargo.toml"
-            if not manifest.is_file():
-                member_errors.append(f"{member}/Cargo.toml: missing manifest on disk")
-                continue
-            if not (member_dir / "src").is_dir():
-                member_errors.append(f"{member}/src: missing src/ directory on disk")
-            text = manifest.read_text(encoding="utf-8")
-            if not re.search(r"(?m)^license(\.workspace)?\s*=", text):
-                member_errors.append(f"{member}/Cargo.toml: missing license field")
-        record(
-            "workspace-members",
-            "Workspace member errors",
-            member_errors,
-            "Ensure each workspace member has Cargo.toml (with license.workspace = true) and src/",
-        )
+            disk_crates = sorted(
+                {
+                    *(p.parent.relative_to(root).as_posix() for p in root.glob("*/Cargo.toml")),
+                    *(p.parent.relative_to(root).as_posix() for p in root.glob("crates/*/*/Cargo.toml")),
+                }
+            )
+            ws_tbl = ws.get("workspace", {})
+            excludes = set(ws_tbl.get("exclude", [])) if isinstance(ws_tbl, dict) else set()
+            orphan_crates = sorted(set(disk_crates) - set(members) - excludes)
+            record(
+                "orphan-crates",
+                "Workspace crate directories missing from Cargo.toml [workspace].members",
+                orphan_crates,
+                "Add crate path to Cargo.toml [workspace].members or [workspace].exclude",
+            )
 
-        disk_crates = sorted(
-            {
-                *(p.parent.relative_to(root).as_posix() for p in root.glob("*/Cargo.toml")),
-                *(p.parent.relative_to(root).as_posix() for p in root.glob("crates/*/*/Cargo.toml")),
+            def _mname(m: str) -> str:
+                return m.rsplit("/", 1)[-1]
+
+            hook_members = sorted(m for m in members if _mname(m) == "hook" or _mname(m).startswith("hook_"))
+            hook_src_dirs = [f"{m}/src" for m in hook_members]
+            all_src_dirs = sorted(f"{m}/src" for m in members)
+
+            core_member = next((m for m in members if _mname(m) == "core"), "crates/core/core")
+            hook_rt_src = next((f"{m}/src" for m in hook_members if _mname(m) == "hook_rt"), None)
+
+            expected_scan_names = {"base", "core", "protocol", "vk_proto"}
+            expected_scan_crates = {
+                *(m for m in members if _mname(m) in expected_scan_names),
+                *hook_members,
             }
-        )
-        ws_tbl = ws.get("workspace", {})
-        excludes = set(ws_tbl.get("exclude", [])) if isinstance(ws_tbl, dict) else set()
-        orphan_crates = sorted(set(disk_crates) - set(members) - excludes)
-        record(
-            "orphan-crates",
-            "Workspace crate directories missing from Cargo.toml [workspace].members",
-            orphan_crates,
-            "Add crate path to Cargo.toml [workspace].members or [workspace].exclude",
-        )
-
-        def _mname(m: str) -> str:
-            return m.rsplit("/", 1)[-1]
-
-        hook_members = sorted(m for m in members if _mname(m) == "hook" or _mname(m).startswith("hook_"))
-        hook_src_dirs = [f"{m}/src" for m in hook_members]
-        vk_members = [m for m in members if _mname(m) == "vk_layer"]
-        vk_src_dirs = [f"{m}/src" for m in vk_members]
-        all_src_dirs = sorted(f"{m}/src" for m in members)
-
-        core_member = next((m for m in members if _mname(m) == "core"), "crates/core/core")
-        hook_rt_src = next((f"{m}/src" for m in hook_members if _mname(m) == "hook_rt"), None)
-
-        expected_scan_names = {"base", "core", "protocol", "vk_proto"}
-        expected_scan_crates = {
-            *(m for m in members if _mname(m) in expected_scan_names),
-            *hook_members,
-        }
-        missing_unwrap_coverage = sorted(
-            m for m in expected_scan_crates if f"{m}/src" not in all_src_dirs
-        )
-        record(
-            "unwrap-coverage",
-            "Workspace crates missing from brittle .unwrap() hygiene scan",
-            missing_unwrap_coverage,
-            "Ensure crate src/ directory is registered in Cargo.toml [workspace].members",
-        )
-        if hook_rt_src is None or hook_rt_src not in hook_src_dirs:
+            missing_unwrap_coverage = sorted(
+                m for m in expected_scan_crates if f"{m}/src" not in all_src_dirs
+            )
             record(
                 "unwrap-coverage",
-                "hook_rt/src missing from hook_src_dirs hygiene scan list",
-                ["hook_rt/src missing from hook_src_dirs hygiene scan list"],
-                "Ensure crates/hooks/hook_rt is in Cargo.toml [workspace].members",
+                "Workspace crates missing from brittle .unwrap() hygiene scan",
+                missing_unwrap_coverage,
+                "Ensure crate src/ directory is registered in Cargo.toml [workspace].members",
+            )
+            if hook_rt_src is None or hook_rt_src not in hook_src_dirs:
+                record(
+                    "unwrap-coverage",
+                    "hook_rt/src missing from hook_src_dirs hygiene scan list",
+                    ["hook_rt/src missing from hook_src_dirs hygiene scan list"],
+                    "Ensure crates/hooks/hook_rt is in Cargo.toml [workspace].members",
+                )
+
+            stale_ffi: list[str] = []
+            for rel, fn_name in sorted(FFI_ALLOWLIST):
+                p = root / rel
+                if not p.is_file():
+                    stale_ffi.append(f"{rel}: stale ffi_allowlist path (file missing)")
+                elif not re.search(rf"\bfn\s+{re.escape(fn_name)}\b", p.read_text(encoding="utf-8")):
+                    stale_ffi.append(f"{rel}: stale ffi_allowlist symbol `{fn_name}` not found")
+            record(
+                "ffi-allowlist",
+                "Stale FFI allowlist entries",
+                stale_ffi,
+                "Remove stale entry from FFI_ALLOWLIST in tools/hygiene/common.py",
             )
 
-        stale_ffi: list[str] = []
-        for rel, fn_name in sorted(FFI_ALLOWLIST):
-            p = root / rel
-            if not p.is_file():
-                stale_ffi.append(f"{rel}: stale ffi_allowlist path (file missing)")
-            elif not re.search(rf"\bfn\s+{re.escape(fn_name)}\b", p.read_text(encoding="utf-8")):
-                stale_ffi.append(f"{rel}: stale ffi_allowlist symbol `{fn_name}` not found")
-        record(
-            "ffi-allowlist",
-            "Stale FFI allowlist entries",
-            stale_ffi,
-            "Remove stale entry from FFI_ALLOWLIST in tools/hygiene/common.py",
-        )
+            record(
+                "bare-ffi",
+                "Bare extern FFI entry points in workspace crate src/ (wrap in ffi_fn!)",
+                check_bare_ffi(root, all_src_dirs, []),
+                "Wrap extern fn in ffi_fn! { ... } (hook_rt::sys::ffi / vk_layer::ffi)",
+            )
 
-        record(
-            "bare-ffi",
-            "Bare extern FFI entry points in workspace crate src/ (wrap in ffi_fn!)",
-            check_bare_ffi(root, all_src_dirs, []),
-            "Wrap extern fn in ffi_fn! { ... } (hook_rt::sys::ffi / vk_layer::ffi)",
-        )
-
-        # Reject brittle map/option/collection `.unwrap()` calls in production code.
-        brittle_unwraps = []
-        for src_rel in all_src_dirs:
-            src_dir = root / src_rel
-            if not src_dir.is_dir():
-                continue
-            for f in sorted(src_dir.rglob("*.rs")):
-                rel = f.relative_to(root).as_posix()
-                if is_test_file(f, rel):
+            # Reject brittle map/option/collection `.unwrap()` calls in production code.
+            brittle_unwraps = []
+            for src_rel in all_src_dirs:
+                src_dir = root / src_rel
+                if not src_dir.is_dir():
                     continue
-                for i, line, code in iter_prod_lines(f):
-                    if BRITTLE_UNWRAP_RE.search(code):
-                        brittle_unwraps.append(f"{rel}:{i} {line.strip()}")
-        record(
-            "brittle-unwrap",
-            "Brittle map/option .unwrap() in workspace production code",
-            brittle_unwraps,
-            "Replace .unwrap() on fallible lookup with if let Some(...), ?, or unwrap_or_else",
-        )
-
-        # Ban raw detour types in production hook*/src/ outside hook_rt/src/.
-        raw_detours = []
-        for src_rel in hook_src_dirs:
-            if src_rel == hook_rt_src:
-                continue
-            src_dir = root / src_rel
-            if not src_dir.is_dir():
-                continue
-            for f in sorted(src_dir.rglob("*.rs")):
-                rel = f.relative_to(root).as_posix()
-                if is_test_file(f, rel):
-                    continue
-                for i, line, code in iter_prod_lines(f):
-                    if RAW_DETOUR_RE.search(code):
-                        raw_detours.append(f"{rel}:{i} {line.strip()}")
-        record(
-            "raw-detour",
-            "Raw detour types outside hook_rt/src (use DetourSlot)",
-            raw_detours,
-            "Use DetourSlot (hook_rt::sys::detour) instead of raw detour types",
-        )
-
-        # Ban raw std::sync::Mutex and untraced peerparty_{core,base}::sync::Mutex outside hook_rt/src/.
-        untraced_mutexes = []
-        for src_rel in hook_src_dirs:
-            if src_rel == hook_rt_src:
-                continue
-            src_dir = root / src_rel
-            if not src_dir.is_dir():
-                continue
-            for f in sorted(src_dir.rglob("*.rs")):
-                rel = f.relative_to(root).as_posix()
-                if is_test_file(f, rel):
-                    continue
-                buf_start = None
-                buf_parts: list[str] = []
-                for i, line, code in iter_prod_lines(f):
-                    if buf_start is not None:
-                        buf_parts.append(code.strip())
-                        if ";" in code:
-                            joined = " ".join(buf_parts)
-                            if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", joined)):
-                                untraced_mutexes.append(f"{rel}:{buf_start} {joined}")
-                            buf_start = None
-                            buf_parts = []
+                for f in sorted(src_dir.rglob("*.rs")):
+                    rel = f.relative_to(root).as_posix()
+                    if is_test_file(f, rel):
                         continue
-                    stripped = code.lstrip()
-                    if (
-                        stripped.startswith(("use ", "pub use ", "pub(crate) use ", "pub(super) use "))
-                        and ";" not in code
-                    ):
-                        buf_start = i
-                        buf_parts = [code.strip()]
-                        continue
-                    if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", code)):
-                        untraced_mutexes.append(f"{rel}:{i} {line.strip()}")
-        record(
-            "untraced-mutex",
-            "Untraced Mutex in hook*/src/ outside hook_rt/src (use traced::Mutex)",
-            untraced_mutexes,
-            "Use peerparty_base::sync::traced::Mutex with lock_ordered()",
-        )
+                    for i, line, code in iter_prod_lines(f):
+                        if BRITTLE_UNWRAP_RE.search(code):
+                            brittle_unwraps.append(f"{rel}:{i} {line.strip()}")
+            record(
+                "brittle-unwrap",
+                "Brittle map/option .unwrap() in workspace production code",
+                brittle_unwraps,
+                "Replace .unwrap() on fallible lookup with if let Some(...), ?, or unwrap_or_else",
+            )
 
-        # Ban manual COM .AddRef() / .Release() calls outside crates/core/base/src/com.rs.
-        record(
-            "raw-com-refcount",
-            "Manual COM .AddRef()/.Release() outside crates/core/base/src/com.rs (use ComPtr)",
-            check_raw_com_refcount(root, all_src_dirs),
-            "Use ComPtr<T> / ComRef<'a, T> (peerparty_base::com) instead of manual AddRef/Release",
-        )
-
-        # Ban immediately dropped LastErrorGuard temporaries (`let _ = ...;` or bare statement).
-        record(
-            "last-error-guard",
-            "Immediately dropped LastErrorGuard in hook*/src/ (bind to a named guard)",
-            check_last_error_guard(root, hook_src_dirs),
-            "Bind LastErrorGuard::new() to a named variable (e.g. `let _g = LastErrorGuard::new();`)",
-        )
-
-        # Enforce centralized PEERPARTY_* environment variable constants.
-        missing_env_allowlist = [rel for rel in sorted(ENV_ALLOWLIST) if not (root / rel).is_file()]
-        record(
-            "env-allowlist",
-            "Stale env_allowlist paths (missing on disk)",
-            missing_env_allowlist,
-            "Remove stale path from ENV_ALLOWLIST in tools/hygiene/common.py",
-        )
-        raw_env_lits = []
-        for member in members:
-            src_dir = root / member / "src"
-            if not src_dir.is_dir():
-                continue
-            for f in sorted(src_dir.rglob("*.rs")):
-                rel = f.relative_to(root).as_posix()
-                if rel in ENV_ALLOWLIST or is_test_file(f, rel):
+            # Ban raw detour types in production hook*/src/ outside hook_rt/src/.
+            raw_detours = []
+            for src_rel in hook_src_dirs:
+                if src_rel == hook_rt_src:
                     continue
-                for i, line, code in iter_prod_lines(f):
-                    if ENV_LIT_RE.search(code):
-                        raw_env_lits.append(f"{rel}:{i} {line.strip()}")
-        record(
-            "raw-env-literal",
-            "Raw PEERPARTY_* string literals outside protocol/src/env.rs (use peerparty_protocol::env::*)",
-            raw_env_lits,
-            'Use peerparty_protocol::env::* constant instead of raw "PEERPARTY_*" literal',
-        )
+                src_dir = root / src_rel
+                if not src_dir.is_dir():
+                    continue
+                for f in sorted(src_dir.rglob("*.rs")):
+                    rel = f.relative_to(root).as_posix()
+                    if is_test_file(f, rel):
+                        continue
+                    for i, line, code in iter_prod_lines(f):
+                        if RAW_DETOUR_RE.search(code):
+                            raw_detours.append(f"{rel}:{i} {line.strip()}")
+            record(
+                "raw-detour",
+                "Raw detour types outside hook_rt/src (use DetourSlot)",
+                raw_detours,
+                "Use DetourSlot (hook_rt::sys::detour) instead of raw detour types",
+            )
 
-        record(
-            "ci-image-tag",
-            "CI Linux image tag drift",
-            check_ci_image_tags(root),
-            "Update peerparty-ci-linux:<tag> in .github/workflows/*.yml to match rust-toolchain.toml",
-        )
-        record(
-            "nightly-pins",
-            "Pinned nightly toolchain drift across fuzz/miri/sanitizers workflows",
-            check_nightly_pins(root),
-            "Keep nightly-YYYY-MM-DD identical across .github/workflows/{fuzz,miri,sanitizers}.yml",
-        )
-        record(
-            "doc-paths",
-            "Broken file paths in Markdown docs",
-            check_doc_paths(root, members),
-            "Fix or remove broken path reference in Markdown documentation",
-        )
-        record(
-            "env-vars-doc",
-            "Missing or stale PEERPARTY_* constants in docs/env-vars.md",
-            check_env_vars_doc(root),
-            "Sync docs/env-vars.md with crates/core/protocol/src/env.rs",
-        )
-        record(
-            "script-paths",
-            "Stale retired launcher path references in tools scripts",
-            check_script_paths(root),
-            "Update stale launcher/ path reference to crates/app/app/",
-        )
-        record(
-            "stale-doc-comments",
-            "Stale retired launcher path references in //! doc comments under crates/",
-            check_stale_doc_comments(root),
-            "Update stale launcher/ path reference in //! doc comment to its crates/ path",
-        )
-        record(
-            "locale-sync",
-            "Locale key drift across crates/app/rt/locales/*.txt",
-            check_locale_sync(root),
-            "Sync missing/extra/duplicate keys in crates/app/rt/locales/*.txt against en.txt",
-        )
-        record(
-            "empty-src-dirs",
-            "Empty directories under workspace src/ trees",
-            check_empty_src_dirs(root, members),
-            "Remove empty directory under src/",
-        )
-        record(
-            "cross-crate-reach",
-            "Cross-crate filesystem reaches detected",
-            check_cross_crate_reaches(root, members),
-            "Depend on the owning crate instead of using ../ in #[path]/include_str!/include_bytes!",
-        )
-        record(
-            "file-size",
-            "File size ratchet violations",
-            check_file_sizes(root, members, require_empty_baseline=True),
-            "python3 tools/hygiene_check.py --tighten-baseline",
-        )
-        record(
-            "unsafe-safety",
-            "Undocumented unsafe block ratchet violations",
-            check_unsafe_safety(root, members, require_empty_baseline=True),
-            "python3 tools/hygiene_check.py --tighten-baseline",
-        )
-        record(
-            "unsafe-policy",
-            "Unsafe-code policy violations",
-            check_unsafe_policy(root, members),
-            "Add crate-root #![forbid(unsafe_code)], #![deny(unsafe_code)], or #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]",
-        )
-        record(
-            "fn-size",
-            "Function size ratchet violations",
-            check_fn_sizes(root, members, require_empty_baseline=True),
-            "python3 tools/hygiene_check.py --tighten-baseline",
-        )
-        record(
-            "own-socket",
-            "Unregistered sockets in hook*/src/ (register with own::tcp/udp)",
-            check_own_socket_registration(root, hook_src_dirs),
-            "Register socket with peerparty_base::own::tcp() / own::udp() and hold guard for its lifetime",
-        )
-        app_src_dirs = sorted(f"{m}/src" for m in members if m.startswith("crates/app/"))
-        record(
-            "ip-redaction",
-            "Unredacted peer address/IP in log!/note()/eprintln!/tracing::* (use redact::*)",
-            check_ip_redaction(root, [f"{core_member}/src", *hook_src_dirs, *app_src_dirs]),
-            "Redact peer address/IP with peerparty_base::redact::* before logging",
-        )
-        record(
-            "catalog-sync",
-            "Catalog sync violations",
-            check_catalog_sync(root),
-            "Keep protocol/src/{catalog,detect}.rs, hook/src/{hub/mod,watch/sdk}.rs, and docs/design/front-ends/*.md in sync",
-        )
-        record(
-            "workspace-parity",
-            "Workspace membership / watch-list parity violations",
-            check_workspace_parity(root, members),
-            "Sync tools/workspace_graph.py and crates/app/app/build_support/workspace.rs with Cargo.toml",
-        )
-        record(
-            "agents-sync",
-            "Root AGENTS.md scoped-guide list drift",
-            check_agents_guide_sync(root),
-            "Update root AGENTS.md scoped-guide list to match all crates/*/*/AGENTS.md files",
-        )
-        import workspace_graph as _wg
+            # Ban raw std::sync::Mutex and untraced peerparty_{core,base}::sync::Mutex outside hook_rt/src/.
+            untraced_mutexes = []
+            for src_rel in hook_src_dirs:
+                if src_rel == hook_rt_src:
+                    continue
+                src_dir = root / src_rel
+                if not src_dir.is_dir():
+                    continue
+                for f in sorted(src_dir.rglob("*.rs")):
+                    rel = f.relative_to(root).as_posix()
+                    if is_test_file(f, rel):
+                        continue
+                    buf_start = None
+                    buf_parts: list[str] = []
+                    for i, line, code in iter_prod_lines(f):
+                        if buf_start is not None:
+                            buf_parts.append(code.strip())
+                            if ";" in code:
+                                joined = " ".join(buf_parts)
+                                if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", joined)):
+                                    untraced_mutexes.append(f"{rel}:{buf_start} {joined}")
+                                buf_start = None
+                                buf_parts = []
+                            continue
+                        stripped = code.lstrip()
+                        if (
+                            stripped.startswith(("use ", "pub use ", "pub(crate) use ", "pub(super) use "))
+                            and ";" not in code
+                        ):
+                            buf_start = i
+                            buf_parts = [code.strip()]
+                            continue
+                        if UNTRACED_MUTEX_RE.search(TRACED_GROUP_RE.sub("", code)):
+                            untraced_mutexes.append(f"{rel}:{i} {line.strip()}")
+            record(
+                "untraced-mutex",
+                "Untraced Mutex in hook*/src/ outside hook_rt/src (use traced::Mutex)",
+                untraced_mutexes,
+                "Use peerparty_base::sync::traced::Mutex with lock_ordered()",
+            )
 
-        try:
-            _graph = _wg.load_workspace(root)
-            _tier_errors = _wg.check_tier_direction(_graph)
-        except (AssertionError, FileNotFoundError, KeyError, ValueError) as exc:
-            _tier_errors = [
-                f"workspace_graph tier-direction check failed: {type(exc).__name__}: {exc}"
-            ]
-        record(
-            "tier-direction",
-            "Workspace architecture tier-direction violations",
-            _tier_errors,
-            "Move shared dependency to a lower tier or invert dependency (0 -> 1 -> 2a/2b -> 3)",
-        )
-        record(
-            "architecture-map",
-            "Architecture map drift",
-            check_architecture_map(root),
-            "python3 tools/workspace_graph.py map --write",
-        )
+            # Ban manual COM .AddRef() / .Release() calls outside crates/core/base/src/com.rs.
+            record(
+                "raw-com-refcount",
+                "Manual COM .AddRef()/.Release() outside crates/core/base/src/com.rs (use ComPtr)",
+                check_raw_com_refcount(root, all_src_dirs),
+                "Use ComPtr<T> / ComRef<'a, T> (peerparty_base::com) instead of manual AddRef/Release",
+            )
+
+            # Ban immediately dropped LastErrorGuard temporaries (`let _ = ...;` or bare statement).
+            record(
+                "last-error-guard",
+                "Immediately dropped LastErrorGuard in hook*/src/ (bind to a named guard)",
+                check_last_error_guard(root, hook_src_dirs),
+                "Bind LastErrorGuard::new() to a named variable (e.g. `let _g = LastErrorGuard::new();`)",
+            )
+
+            # Enforce centralized PEERPARTY_* environment variable constants.
+            missing_env_allowlist = [rel for rel in sorted(ENV_ALLOWLIST) if not (root / rel).is_file()]
+            record(
+                "env-allowlist",
+                "Stale env_allowlist paths (missing on disk)",
+                missing_env_allowlist,
+                "Remove stale path from ENV_ALLOWLIST in tools/hygiene/common.py",
+            )
+            raw_env_lits = []
+            for member in members:
+                src_dir = root / member / "src"
+                if not src_dir.is_dir():
+                    continue
+                for f in sorted(src_dir.rglob("*.rs")):
+                    rel = f.relative_to(root).as_posix()
+                    if rel in ENV_ALLOWLIST or is_test_file(f, rel):
+                        continue
+                    for i, line, code in iter_prod_lines(f):
+                        if ENV_LIT_RE.search(code):
+                            raw_env_lits.append(f"{rel}:{i} {line.strip()}")
+            record(
+                "raw-env-literal",
+                "Raw PEERPARTY_* string literals outside protocol/src/env.rs (use peerparty_protocol::env::*)",
+                raw_env_lits,
+                'Use peerparty_protocol::env::* constant instead of raw "PEERPARTY_*" literal',
+            )
+
+            record(
+                "ci-image-tag",
+                "CI Linux image tag drift",
+                check_ci_image_tags(root),
+                "Update peerparty-ci-linux:<tag> in .github/workflows/*.yml to match rust-toolchain.toml",
+            )
+            record(
+                "nightly-pins",
+                "Pinned nightly toolchain drift across fuzz/miri/sanitizers workflows",
+                check_nightly_pins(root),
+                "Keep nightly-YYYY-MM-DD identical across .github/workflows/{fuzz,miri,sanitizers}.yml",
+            )
+            record(
+                "doc-paths",
+                "Broken file paths in Markdown docs",
+                check_doc_paths(root, members),
+                "Fix or remove broken path reference in Markdown documentation",
+            )
+            record(
+                "env-vars-doc",
+                "Missing or stale PEERPARTY_* constants in docs/env-vars.md",
+                check_env_vars_doc(root),
+                "Sync docs/env-vars.md with crates/core/protocol/src/env.rs",
+            )
+            record(
+                "script-paths",
+                "Stale retired launcher path references in tools scripts",
+                check_script_paths(root),
+                "Update stale launcher/ path reference to crates/app/app/",
+            )
+            record(
+                "stale-doc-comments",
+                "Stale retired launcher path references in //! doc comments under crates/",
+                check_stale_doc_comments(root),
+                "Update stale launcher/ path reference in //! doc comment to its crates/ path",
+            )
+            record(
+                "locale-sync",
+                "Locale key drift across crates/app/rt/locales/*.txt",
+                check_locale_sync(root),
+                "Sync missing/extra/duplicate keys in crates/app/rt/locales/*.txt against en.txt",
+            )
+            record(
+                "empty-src-dirs",
+                "Empty directories under workspace src/ trees",
+                check_empty_src_dirs(root, members),
+                "Remove empty directory under src/",
+            )
+            record(
+                "cross-crate-reach",
+                "Cross-crate filesystem reaches detected",
+                check_cross_crate_reaches(root, members),
+                "Depend on the owning crate instead of using ../ in #[path]/include_str!/include_bytes!",
+            )
+            record(
+                "file-size",
+                "File size ratchet violations",
+                check_file_sizes(root, members, require_empty_baseline=True),
+                "python3 tools/hygiene_check.py --tighten-baseline",
+            )
+            record(
+                "unsafe-safety",
+                "Undocumented unsafe block ratchet violations",
+                check_unsafe_safety(root, members, require_empty_baseline=True),
+                "python3 tools/hygiene_check.py --tighten-baseline",
+            )
+            record(
+                "unsafe-policy",
+                "Unsafe-code policy violations",
+                check_unsafe_policy(root, members),
+                "Add crate-root #![forbid(unsafe_code)], #![deny(unsafe_code)], or #![deny(clippy::undocumented_unsafe_blocks, clippy::missing_safety_doc)]",
+            )
+            record(
+                "fn-size",
+                "Function size ratchet violations",
+                check_fn_sizes(root, members, require_empty_baseline=True),
+                "python3 tools/hygiene_check.py --tighten-baseline",
+            )
+            record(
+                "own-socket",
+                "Unregistered sockets in hook*/src/ (register with own::tcp/udp)",
+                check_own_socket_registration(root, hook_src_dirs),
+                "Register socket with peerparty_base::own::tcp() / own::udp() and hold guard for its lifetime",
+            )
+            app_src_dirs = sorted(f"{m}/src" for m in members if m.startswith("crates/app/"))
+            record(
+                "ip-redaction",
+                "Unredacted peer address/IP in log!/note()/eprintln!/tracing::* (use redact::*)",
+                check_ip_redaction(root, [f"{core_member}/src", *hook_src_dirs, *app_src_dirs]),
+                "Redact peer address/IP with peerparty_base::redact::* before logging",
+            )
+            record(
+                "catalog-sync",
+                "Catalog sync violations",
+                check_catalog_sync(root),
+                "Keep protocol/src/{catalog,detect}.rs, hook/src/{hub/mod,watch/sdk}.rs, and docs/design/front-ends/*.md in sync",
+            )
+            record(
+                "workspace-parity",
+                "Workspace membership / watch-list parity violations",
+                check_workspace_parity(root, members),
+                "Sync tools/workspace_graph.py and crates/app/app/build_support/workspace.rs with Cargo.toml",
+            )
+            record(
+                "agents-sync",
+                "Root AGENTS.md scoped-guide list drift",
+                check_agents_guide_sync(root),
+                "Update root AGENTS.md scoped-guide list to match all crates/*/*/AGENTS.md files",
+            )
+            import workspace_graph as _wg
+
+            try:
+                _graph = _wg.load_workspace(root)
+                _tier_errors = _wg.check_tier_direction(_graph)
+            except (AssertionError, FileNotFoundError, KeyError, ValueError) as exc:
+                _tier_errors = [
+                    f"workspace_graph tier-direction check failed: {type(exc).__name__}: {exc}"
+                ]
+            record(
+                "tier-direction",
+                "Workspace architecture tier-direction violations",
+                _tier_errors,
+                "Move shared dependency to a lower tier or invert dependency (0 -> 1 -> 2a/2b -> 3)",
+            )
+            record(
+                "architecture-map",
+                "Architecture map drift",
+                check_architecture_map(root),
+                "python3 tools/workspace_graph.py map --write",
+            )
 
     if as_json:
         print(
