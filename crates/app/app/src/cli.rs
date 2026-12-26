@@ -364,11 +364,13 @@ fn parse_split_flag(
                 .ok_or_else(usage)?
                 .to_string_lossy()
                 .into_owned();
-            let outputs: Vec<String> = list
-                .split(',')
-                .take(SplitScreen::MAX_INSTANCES as usize)
-                .map(|s| s.trim().to_string())
-                .collect();
+            let outputs: Vec<String> = list.split(',').map(|s| s.trim().to_string()).collect();
+            if outputs.len() > SplitScreen::MAX_INSTANCES as usize {
+                return Err(CliError(format!(
+                    "bad --audio-outputs {list:?} (expected up to {} entries, comma-separated)",
+                    SplitScreen::MAX_INSTANCES
+                )));
+            }
             launch
                 .split
                 .get_or_insert_with(SplitScreen::default)
@@ -490,7 +492,7 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
             Some("--relay-server") => {
                 args.next();
                 let bind = args
-                    .next()
+                    .next_if(|a| !a.to_string_lossy().starts_with('-'))
                     .map(|a| a.to_string_lossy().into_owned())
                     .unwrap_or_else(|| {
                         format!("0.0.0.0:{}", peerparty_core::inet::relay::DEFAULT_PORT)
