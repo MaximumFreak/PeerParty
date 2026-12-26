@@ -241,7 +241,12 @@ mod tests {
 
     #[test]
     fn rejects_typos_and_junk() {
-        let c = RoomCode::generate();
+        let c = RoomCode {
+            secret: [
+                0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x10, 0x32, 0x54, 0x76, 0x98, 0xba,
+                0xdc,
+            ],
+        };
         let s = c.to_string();
         let mut misses = 0;
         // Change each data character in turn: the check catches nearly all of them.
@@ -257,7 +262,7 @@ mod tests {
                 misses += 1;
             }
         }
-        assert!(misses <= 1, "{misses} typos got through");
+        assert_eq!(misses, 0, "{misses} typos got through");
         assert!(
             RoomCode::parse(&s.replacen("PP1", "LB1", 1)).is_some(),
             "the earlier prefix"
