@@ -20,11 +20,15 @@ impl B {
     /// Appends the bencoded representation of `self` to `out`.
     pub fn encode(&self, out: &mut Vec<u8>) {
         match self {
-            B::Int(i) => out.extend_from_slice(format!("i{i}e").as_bytes()),
-            B::Bytes(b) => {
-                out.extend_from_slice(format!("{}:", b.len()).as_bytes());
-                out.extend_from_slice(b);
+            B::Int(i) => {
+                out.push(b'i');
+                if *i < 0 {
+                    out.push(b'-');
+                }
+                push_u64(i.unsigned_abs(), out);
+                out.push(b'e');
             }
+            B::Bytes(b) => push_bytes(b, out),
             B::List(l) => {
                 out.push(b'l');
                 for v in l {
@@ -35,7 +39,7 @@ impl B {
             B::Dict(d) => {
                 out.push(b'd');
                 for (k, v) in d {
-                    B::Bytes(k.clone()).encode(out);
+                    push_bytes(k, out);
                     v.encode(out);
                 }
                 out.push(b'e');
@@ -156,4 +160,116 @@ pub fn to_compact(addr: SocketAddrV4) -> [u8; 6] {
 /// Whether a DHT packet: a bencoded dictionary.
 pub fn is_dht(d: &[u8]) -> bool {
     d.first() == Some(&b'd') && d.last() == Some(&b'e')
+}
+
+fn push_u64(mut n: u64, out: &mut Vec<u8>) {
+    let mut buf = [0u8; 20];
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    out.extend_from_slice(&buf[i..]);
+}
+
+fn push_usize(n: usize, out: &mut Vec<u8>) {
+    push_u64(n as u64, out);
+}
+
+fn push_bytes(b: &[u8], out: &mut Vec<u8>) {
+    push_usize(b.len(), out);
+    out.push(b':');
+    out.extend_from_slice(b);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ref_encode(b: &B, out: &mut Vec<u8>) {
+        match b {
+            B::Int(i) => out.extend_from_slice(format!("i{i}e").as_bytes()),
+            B::Bytes(data) => {
+                out.extend_from_slice(format!("{}:", data.len()).as_bytes());
+                out.extend_from_slice(data);
+            }
+            B::List(l) => {
+                out.push(b'l');
+                for v in l {
+                    ref_encode(v, out);
+                }
+                out.push(b'e');
+            }
+            B::Dict(d) => {
+                out.push(b'd');
+                for (k, v) in d {
+                    ref_encode(&B::Bytes(k.clone()), out);
+                    ref_encode(v, out);
+                }
+                out.push(b'e');
+            }
+        }
+    }
+
+    fn assert_parity_and_roundtrip(val: &B) {
+        let mut got = Vec::new();
+        val.encode(&mut got);
+        let mut expected = Vec::new();
+        ref_encode(val, &mut expected);
+        assert_eq!(got, expected);
+        assert_eq!(B::decode(&got).as_ref(), Some(val));
+    }
+
+    #[test]
+    fn encode_ints_edge_cases() {
+        for i in [
+            i64::MIN,
+            i64::MIN + 1,
+            -1,
+            0,
+            1,
+            9,
+            10,
+            99,
+            100,
+            i64::MAX - 1,
+            i64::MAX,
+        ] {
+            assert_parity_and_roundtrip(&B::Int(i));
+        }
+    }
+
+    #[test]
+    fn encode_empty_containers_and_bytes() {
+        assert_parity_and_roundtrip(&B::Bytes(Vec::new()));
+        assert_parity_and_roundtrip(&B::List(Vec::new()));
+        assert_parity_and_roundtrip(&B::Dict(BTreeMap::new()));
+        assert_parity_and_roundtrip(&B::Bytes(b"hello world".to_vec()));
+        assert_parity_and_roundtrip(&B::Bytes(vec![0u8; 256]));
+    }
+
+    #[test]
+    fn encode_nested_dicts_depth_32() {
+        let mut v = B::Int(42);
+        for d in 0..32 {
+            let mut m = BTreeMap::new();
+            m.insert(format!("k{d}").into_bytes(), v);
+            v = B::Dict(m);
+        }
+        assert_parity_and_roundtrip(&v);
+    }
+
+    #[test]
+    fn encode_append_preserves_existing_prefix() {
+        let mut out = b"prefix:".to_vec();
+        let val = dict(vec![("a", B::Int(-1)), ("b", bytes(b"xyz"))]);
+        val.encode(&mut out);
+        let mut expected = b"prefix:".to_vec();
+        ref_encode(&val, &mut expected);
+        assert_eq!(out, expected);
+    }
 }
