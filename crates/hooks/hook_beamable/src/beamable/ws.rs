@@ -6,9 +6,9 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
@@ -36,7 +36,7 @@ const EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct WsState {
-    sockets: HashMap<u64, Sender<String>>,
+    sockets: HashMap<u64, Sender<Arc<str>>>,
     search_waiters: HashMap<u64, Sender<Vec<Lobby>>>,
     early_searches: HashMap<u64, (Instant, Vec<Lobby>)>,
 }
@@ -62,13 +62,16 @@ pub fn format_notification(context: &str, message_full: &str) -> String {
 
 /// Broadcasts a Beamable notification event to all connected local WebSocket clients.
 pub fn broadcast_notification(context: &str, message_full: &str) {
-    let text = format_notification(context, message_full);
-    let txs: Vec<Sender<String>> = {
+    let txs: Vec<Sender<Arc<str>>> = {
         let st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
         st.sockets.values().cloned().collect()
     };
+    if txs.is_empty() {
+        return;
+    }
+    let text: Arc<str> = Arc::from(format_notification(context, message_full));
     for tx in txs {
-        let _ = tx.send(text.clone());
+        let _ = tx.send(Arc::clone(&text));
     }
 }
 
@@ -227,7 +230,7 @@ fn handle_lan_packet(sock: &str, data: &[u8]) {
     }
 }
 
-fn drain_outgoing<S: Write>(tls: &mut S, rx: &Receiver<String>) -> bool {
+fn drain_outgoing<S: Write>(tls: &mut S, rx: &Receiver<Arc<str>>) -> bool {
     loop {
         match rx.try_recv() {
             Ok(text) => {
@@ -275,7 +278,7 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
     }
 
     let conn_id = next_conn_id();
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::channel::<Arc<str>>();
 
     let registered = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
@@ -335,7 +338,7 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
                     && let Ok(text) = std::str::from_utf8(&frag_buf)
                     && text.trim().eq_ignore_ascii_case("ping")
                 {
-                    let _ = tx.send("pong".to_string());
+                    let _ = tx.send(Arc::from("pong"));
                 }
                 frag_buf.clear();
                 frag_op = 0;
@@ -408,5 +411,82 @@ mod tests {
         let resp_no_proto = handshake_response(&req).expect("handshake");
         assert!(!resp_no_proto.contains("Sec-WebSocket-Protocol"));
         assert!(resp_no_proto.ends_with("\r\n\r\n"));
+    }
+
+    fn broadcast_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static TEST_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+        TEST_LOCK
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[test]
+    fn broadcast_notification_with_no_sockets_is_a_noop() {
+        let _guard = broadcast_test_lock();
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
+            st.sockets.clear();
+        }
+        broadcast_notification("lobby.update", &"x".repeat(4096));
+        broadcast_notification("lobby.update", "");
+    }
+
+    #[test]
+    fn broadcast_notification_shares_arc_across_max_sockets_and_skips_dropped() {
+        let _guard = broadcast_test_lock();
+        let mut ids = Vec::with_capacity(MAX_SOCKETS);
+        let mut rxs = Vec::with_capacity(MAX_SOCKETS);
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
+            st.sockets.clear();
+            for _ in 0..MAX_SOCKETS {
+                let id = next_conn_id();
+                let (tx, rx) = mpsc::channel();
+                st.sockets.insert(id, tx);
+                ids.push(id);
+                rxs.push(rx);
+            }
+        }
+
+        let body = "a".repeat(4096);
+        let expected = format_notification("lobby.update", &body);
+        broadcast_notification("lobby.update", &body);
+        let mut first: Option<Arc<str>> = None;
+        for rx in &rxs {
+            let msg = rx.try_recv().expect("expected broadcast message");
+            assert_eq!(&*msg, expected.as_str());
+            if let Some(f) = &first {
+                assert!(Arc::ptr_eq(f, &msg));
+            } else {
+                first = Some(msg);
+            }
+        }
+        drop(first);
+
+        // Drop half the receivers and verify active sockets still receive shared Arc<str>.
+        let kept: Vec<_> = rxs
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, rx)| if i % 2 == 0 { Some(rx) } else { None })
+            .collect();
+        let body2 = "b".repeat(4096);
+        let expected2 = format_notification("lobby.update", &body2);
+        broadcast_notification("lobby.update", &body2);
+        let mut delivered = Vec::with_capacity(kept.len());
+        for rx in &kept {
+            let msg = rx.try_recv().expect("active socket should receive msg");
+            assert_eq!(&*msg, expected2.as_str());
+            delivered.push(msg);
+        }
+        if let Some(f) = delivered.first() {
+            assert_eq!(Arc::strong_count(f), kept.len());
+            assert!(delivered.iter().all(|m| Arc::ptr_eq(f, m)));
+        }
+
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
+        for id in ids {
+            st.sockets.remove(&id);
+        }
     }
 }

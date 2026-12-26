@@ -13,9 +13,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
@@ -76,8 +76,8 @@ const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 /// messages (`PushMessageHeader` + payload, or handshake `PushToken` + config) are
 /// sent together in `Batch` so concurrent broadcasters can never interleave frames.
 enum Out {
-    Single(Vec<u8>),
-    Batch(Vec<Vec<u8>>),
+    Single(Arc<[u8]>),
+    Batch(Vec<Arc<[u8]>>),
 }
 
 #[derive(Default)]
@@ -135,18 +135,21 @@ pub fn encode_push_config(heartbeat_secs: i64) -> Vec<u8> {
 /// Broadcasts a two-part Hydra Push server notification (`header` frame followed by
 /// optional `payload` frame) to all connected Push WebSocket clients.
 pub fn broadcast_push(msg_type: i32, payload: Option<&[u8]>) {
-    let (uid, _) = local_identity();
-    let token = encode_push_token(1, &uid);
-    let header = encode_push_header(&token, msg_type, 1);
-
     let txs: Vec<Sender<Out>> = {
         let st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
         st.sockets.values().cloned().collect()
     };
+    if txs.is_empty() {
+        return;
+    }
+    let (uid, _) = local_identity();
+    let token = encode_push_token(1, &uid);
+    let header: Arc<[u8]> = Arc::from(encode_push_header(&token, msg_type, 1));
+    let body: Option<Arc<[u8]>> = payload.map(Arc::from);
     for tx in txs {
-        let msg = match payload {
-            Some(body) => Out::Batch(vec![header.clone(), body.to_vec()]),
-            None => Out::Single(header.clone()),
+        let msg = match &body {
+            Some(body) => Out::Batch(vec![Arc::clone(&header), Arc::clone(body)]),
+            None => Out::Single(Arc::clone(&header)),
         };
         let _ = tx.send(msg);
     }
@@ -492,7 +495,11 @@ fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
         let token = encode_push_token(1, &uid);
         let header = encode_push_header(&token, PUSH_MSG_CONFIGURATION, 1);
         let cfg = encode_push_config(15);
-        let _ = tx.send(Out::Batch(vec![token, header, cfg]));
+        let _ = tx.send(Out::Batch(vec![
+            Arc::from(token),
+            Arc::from(header),
+            Arc::from(cfg),
+        ]));
         return;
     }
 
@@ -526,7 +533,7 @@ fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
         CLIENT_MSG_HEARTBEAT => {
             let token = encode_push_token(1, &uid);
             let header = encode_push_header(&token, PUSH_MSG_SERVER_PONG, 1);
-            let _ = tx.send(Out::Single(header));
+            let _ = tx.send(Out::Single(Arc::from(header)));
         }
         CLIENT_MSG_SIGNALING => {
             if let Some(sig) = signal_bytes
@@ -538,7 +545,7 @@ fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
                     if target_uid == uid {
                         let token = encode_push_token(1, &uid);
                         let header = encode_push_header(&token, PUSH_MSG_SIGNALING, 1);
-                        let _ = tx.send(Out::Batch(vec![header, patched]));
+                        let _ = tx.send(Out::Batch(vec![Arc::from(header), Arc::from(patched)]));
                     } else if let Some(target_peer) = peer_from_user_id(&target_uid)
                         && let Some(lan) = crate::net::lan()
                     {
@@ -763,5 +770,95 @@ mod tests {
             signaling_target_user_id(&raw).as_deref(),
             Some("0123456789abcdef0123456789abcdef")
         );
+    }
+
+    fn broadcast_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static TEST_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+        TEST_LOCK
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[test]
+    fn broadcast_push_with_no_sockets_is_a_noop() {
+        let _guard = broadcast_test_lock();
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+            st.sockets.clear();
+        }
+        let body = vec![0xabu8; 4096];
+        broadcast_push(PUSH_MSG_SIGNALING, Some(&body));
+        broadcast_push(PUSH_MSG_SERVER_PONG, None);
+    }
+
+    #[test]
+    fn broadcast_push_shares_arc_across_max_sockets_and_skips_dropped() {
+        let _guard = broadcast_test_lock();
+        let mut ids = Vec::with_capacity(MAX_SOCKETS);
+        let mut rxs = Vec::with_capacity(MAX_SOCKETS);
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+            st.sockets.clear();
+            for _ in 0..MAX_SOCKETS {
+                let id = next_id();
+                let (tx, rx) = mpsc::channel();
+                st.sockets.insert(id, tx);
+                ids.push(id);
+                rxs.push(rx);
+            }
+        }
+
+        let body = vec![0x42u8; 4096];
+        broadcast_push(PUSH_MSG_SIGNALING, Some(&body));
+        let mut first_hdr: Option<Arc<[u8]>> = None;
+        let mut first_body: Option<Arc<[u8]>> = None;
+        for rx in &rxs {
+            let Out::Batch(frames) = rx.try_recv().expect("expected batch push") else {
+                panic!("expected Batch for push with payload");
+            };
+            assert_eq!(frames.len(), 2);
+            assert_eq!(&*frames[1], body.as_slice());
+            if let (Some(fh), Some(fb)) = (&first_hdr, &first_body) {
+                assert!(Arc::ptr_eq(fh, &frames[0]));
+                assert!(Arc::ptr_eq(fb, &frames[1]));
+            } else {
+                first_hdr = Some(Arc::clone(&frames[0]));
+                first_body = Some(Arc::clone(&frames[1]));
+            }
+        }
+        drop(first_hdr);
+        drop(first_body);
+
+        // Drop half the receivers and verify active sockets still receive shared Arc<[u8]>.
+        let kept: Vec<_> = rxs
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, rx)| if i % 2 == 0 { Some(rx) } else { None })
+            .collect();
+        let body2 = vec![0x99u8; 4096];
+        broadcast_push(PUSH_MSG_SIGNALING, Some(&body2));
+        let mut delivered_hdrs = Vec::with_capacity(kept.len());
+        let mut delivered_bodies = Vec::with_capacity(kept.len());
+        for rx in &kept {
+            let Out::Batch(frames) = rx.try_recv().expect("active socket should receive push")
+            else {
+                panic!("expected Batch for push with payload");
+            };
+            assert_eq!(&*frames[1], body2.as_slice());
+            delivered_hdrs.push(Arc::clone(&frames[0]));
+            delivered_bodies.push(Arc::clone(&frames[1]));
+        }
+        if let (Some(fh), Some(fb)) = (delivered_hdrs.first(), delivered_bodies.first()) {
+            assert_eq!(Arc::strong_count(fh), kept.len());
+            assert_eq!(Arc::strong_count(fb), kept.len());
+            assert!(delivered_hdrs.iter().all(|h| Arc::ptr_eq(fh, h)));
+            assert!(delivered_bodies.iter().all(|b| Arc::ptr_eq(fb, b)));
+        }
+
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+        for id in ids {
+            st.sockets.remove(&id);
+        }
     }
 }

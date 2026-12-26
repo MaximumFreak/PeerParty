@@ -117,3 +117,78 @@ fn handshake_response_echoes_sec_websocket_protocol() {
     assert!(!resp_no_proto.contains("Sec-WebSocket-Protocol"));
     assert!(resp_no_proto.ends_with("\r\n\r\n"));
 }
+
+fn broadcast_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static TEST_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+    TEST_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[test]
+fn broadcast_raw_with_no_sockets_is_a_noop() {
+    let _guard = broadcast_test_lock();
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+        st.sockets.clear();
+    }
+    broadcast_raw("x".repeat(4096));
+    broadcast_raw(String::new());
+}
+
+#[test]
+fn broadcast_raw_shares_arc_across_max_sockets_and_skips_dropped() {
+    let _guard = broadcast_test_lock();
+    let mut ids = Vec::with_capacity(MAX_SOCKETS);
+    let mut active_rxs = Vec::with_capacity(MAX_SOCKETS);
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+        st.sockets.clear();
+        for _ in 0..MAX_SOCKETS {
+            let id = next_conn_id();
+            let (tx, rx) = mpsc::channel();
+            st.sockets.insert(id, tx);
+            ids.push(id);
+            active_rxs.push(rx);
+        }
+    }
+
+    let payload = format!("type: testNotif\npayload: {}\n", "a".repeat(4096));
+    broadcast_raw(payload.clone());
+    let mut first: Option<Arc<str>> = None;
+    for rx in &active_rxs {
+        let Out::Text(msg) = rx.try_recv().expect("expected broadcast message");
+        assert_eq!(&*msg, payload.as_str());
+        if let Some(f) = &first {
+            assert!(Arc::ptr_eq(f, &msg));
+        } else {
+            first = Some(msg);
+        }
+    }
+    drop(first);
+
+    // Drop half the receivers and verify active sockets still receive shared Arc<str>.
+    let kept: Vec<_> = active_rxs
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, rx)| if i % 2 == 0 { Some(rx) } else { None })
+        .collect();
+    let payload2 = format!("type: testNotif\npayload: {}\n", "b".repeat(4096));
+    broadcast_raw(payload2.clone());
+    let mut delivered = Vec::with_capacity(kept.len());
+    for rx in &kept {
+        let Out::Text(msg) = rx.try_recv().expect("active socket should receive message");
+        assert_eq!(&*msg, payload2.as_str());
+        delivered.push(msg);
+    }
+    if let Some(f) = delivered.first() {
+        assert_eq!(Arc::strong_count(f), kept.len());
+        assert!(delivered.iter().all(|m| Arc::ptr_eq(f, m)));
+    }
+
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+    for id in ids {
+        st.sockets.remove(&id);
+    }
+}

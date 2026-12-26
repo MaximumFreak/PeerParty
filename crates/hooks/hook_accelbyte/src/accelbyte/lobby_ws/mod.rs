@@ -3,9 +3,9 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Read, Write};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
@@ -53,7 +53,7 @@ const MAX_FRIENDS: usize = 256;
 const CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
 enum Out {
-    Text(String),
+    Text(Arc<str>),
 }
 
 /// Active AccelByte Match2 ticket tracked in local lobby state.
@@ -165,8 +165,12 @@ pub fn broadcast_raw(msg: String) {
         let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
         st.sockets.values().cloned().collect()
     };
+    if txs.is_empty() {
+        return;
+    }
+    let msg: Arc<str> = Arc::from(msg);
     for tx in txs {
-        let _ = tx.send(Out::Text(msg.clone()));
+        let _ = tx.send(Out::Text(Arc::clone(&msg)));
     }
 }
 
