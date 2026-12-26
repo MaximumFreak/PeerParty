@@ -43,7 +43,8 @@ image = { version = "0.25", default-features = false }
 libc = "0.2"
 miniz_oxide = "0.9"
 png = "0.18"
-regex = "1"
+# Only used in dev-dependencies (rt/scan/ui_kit unit tests).
+regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
 retour = "0.3.1"
 rfd = "0.17"
 serde = { version = "1", features = ["derive"] }

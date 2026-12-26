@@ -36,3 +36,12 @@ pub fn normalized(p: &Path) -> PathBuf {
     }
     out
 }
+
+/// Writes `bytes` to `path` only when `path` does not exist or its contents differ,
+/// preserving mtimes so downstream steps (`rc.exe`, `embed`) stay up to date.
+pub fn write_if_changed(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if std::fs::read(path).ok().as_deref() == Some(bytes) {
+        return Ok(());
+    }
+    std::fs::write(path, bytes)
+}
