@@ -102,12 +102,12 @@ fn ensure_loaded(st: &mut StorageState, player_id: &str) {
     }
 }
 
-fn persist(st: &StorageState, player_id: &str) {
+fn persist(st: &StorageState, player_id: &str) -> Result<(), String> {
     let Some(path) = store_path(player_id) else {
-        return;
+        return Ok(());
     };
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
     }
     let objs: Vec<Json> = st
         .objects
@@ -131,9 +131,10 @@ fn persist(st: &StorageState, player_id: &str) {
     ])
     .to_string();
     if doc.len() > MAX_STORE_FILE_BYTES {
-        return;
+        return Err("storage document exceeds size limit".to_string());
     }
-    let _ = crate::util::local_store::write_atomic(&path, doc.as_bytes());
+    crate::util::local_store::write_atomic(&path, doc.as_bytes())
+        .map_err(|e| format!("write_atomic: {e}"))
 }
 
 /// Returns the player's current legacy KV store pairs as a JSON array of
@@ -167,8 +168,11 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
                 changed = true;
             }
         }
-        if changed {
-            persist(&st, &player_id);
+        if changed && let Err(e) = persist(&st, &player_id) {
+            return (
+                500,
+                error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
+            );
         }
         return (200, "{}".to_string());
     }
@@ -222,8 +226,11 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
             );
             changed = true;
         }
-        if changed {
-            persist(&st, &player_id);
+        if changed && let Err(e) = persist(&st, &player_id) {
+            return (
+                500,
+                error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
+            );
         }
         return (200, "{}".to_string());
     }
@@ -264,8 +271,11 @@ pub fn handle_kv(body: &str) -> (u16, String) {
             changed = true;
         }
     }
-    if changed {
-        persist(&st, &player_id);
+    if changed && let Err(e) = persist(&st, &player_id) {
+        return (
+            500,
+            error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
+        );
     }
 
     let pairs: Vec<Json> = st

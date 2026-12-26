@@ -324,6 +324,7 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
             (200, "{}".to_string())
         }
         "owner" => {
+            let (local_pid, _) = local_identity();
             let new_owner = parsed
                 .get_str("owner_id")
                 .or_else(|| parsed.get_str("player_id"))
@@ -332,8 +333,23 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
             let Some(lobby) = st.lobbies.get_mut(id) else {
                 return (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found"));
             };
+            if lobby.owner_id != local_pid {
+                return (
+                    403,
+                    error_json(
+                        "ERR_LOBBY_ACTION_NOT_ALLOWED",
+                        "only owner can transfer ownership",
+                    ),
+                );
+            }
             if new_owner.is_empty() {
                 return (400, error_json("ERR_INVALID_INPUT", "owner_id required"));
+            }
+            if !lobby.players.iter().any(|p| p.player_id == new_owner) {
+                return (
+                    400,
+                    error_json("ERR_INVALID_INPUT", "new owner must be in lobby"),
+                );
             }
             lobby.owner_id = new_owner.to_string();
             let push = Json::obj(vec![

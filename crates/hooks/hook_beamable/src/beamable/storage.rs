@@ -92,8 +92,8 @@ fn blob_path_for(key: &str) -> Option<PathBuf> {
     Some(saves_dir().join(flat))
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) {
-    let _ = crate::util::local_store::write_atomic(path, bytes);
+fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    crate::util::local_store::write_atomic(path, bytes)
 }
 
 fn ensure_stats_loaded(st: &mut StorageState) {
@@ -118,7 +118,7 @@ fn ensure_stats_loaded(st: &mut StorageState) {
     }
 }
 
-fn persist_stats(st: &StorageState) {
+fn persist_stats(st: &StorageState) -> std::io::Result<()> {
     let mut top = Vec::new();
     for (obj_id, map) in &st.stats {
         let pairs: Vec<(String, Json)> =
@@ -126,7 +126,7 @@ fn persist_stats(st: &StorageState) {
         top.push((obj_id.clone(), Json::Obj(pairs)));
     }
     let bytes = Json::Obj(top).to_string();
-    atomic_write(&stats_file_path(), bytes.as_bytes());
+    atomic_write(&stats_file_path(), bytes.as_bytes())
 }
 
 fn ensure_saves_loaded(st: &mut StorageState) {
@@ -183,9 +183,9 @@ fn manifest_json(st: &StorageState, player_id: i64) -> Json {
     ])
 }
 
-fn persist_saves_manifest(st: &StorageState, player_id: i64) {
+fn persist_saves_manifest(st: &StorageState, player_id: i64) -> std::io::Result<()> {
     let bytes = manifest_json(st, player_id).to_string();
-    atomic_write(&saves_dir().join("manifest.json"), bytes.as_bytes());
+    atomic_write(&saves_dir().join("manifest.json"), bytes.as_bytes())
 }
 
 fn extract_tag_from_object_id(object_id: &str, fallback: i64) -> i64 {
@@ -273,7 +273,12 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
                     };
                     map.insert(k.clone(), formatted);
                 }
-                persist_stats(&st);
+                if let Err(e) = persist_stats(&st) {
+                    return (
+                        500,
+                        error_json(500, "ERR_STORAGE_IO", &format!("stats persist failed: {e}")),
+                    );
+                }
             }
             (
                 200,
@@ -289,7 +294,12 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
                         map.remove(k);
                     }
                 }
-                persist_stats(&st);
+                if let Err(e) = persist_stats(&st) {
+                    return (
+                        500,
+                        error_json(500, "ERR_STORAGE_IO", &format!("stats persist failed: {e}")),
+                    );
+                }
             }
             (
                 200,
@@ -433,7 +443,16 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                         );
                     }
                 }
-                persist_saves_manifest(&st, tag);
+                if let Err(e) = persist_saves_manifest(&st, tag) {
+                    return (
+                        500,
+                        error_json(
+                            500,
+                            "ERR_STORAGE_IO",
+                            &format!("manifest persist failed: {e}"),
+                        ),
+                    );
+                }
             }
             (200, manifest_json(&st, tag).to_string())
         }
@@ -449,7 +468,16 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                         }
                     }
                 }
-                persist_saves_manifest(&st, tag);
+                if let Err(e) = persist_saves_manifest(&st, tag) {
+                    return (
+                        500,
+                        error_json(
+                            500,
+                            "ERR_STORAGE_IO",
+                            &format!("manifest persist failed: {e}"),
+                        ),
+                    );
+                }
             }
             (200, manifest_json(&st, tag).to_string())
         }
@@ -489,7 +517,13 @@ pub fn handle_cloudsave_blob(method: &str, key: &str, body: &[u8]) -> (u16, Vec<
                     error_json(413, "ERR_TOO_LARGE", "cloudsave blob exceeds limit").into_bytes(),
                 );
             }
-            atomic_write(&path, body);
+            if let Err(e) = atomic_write(&path, body) {
+                return (
+                    500,
+                    error_json(500, "ERR_STORAGE_IO", &format!("blob write failed: {e}"))
+                        .into_bytes(),
+                );
+            }
             let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
             ensure_saves_loaded(&mut st);
             let now = unix_secs();
@@ -503,7 +537,17 @@ pub fn handle_cloudsave_blob(method: &str, key: &str, body: &[u8]) -> (u16, Vec<
                         etag: format!("etag-{now}"),
                     },
                 );
-                persist_saves_manifest(&st, tag);
+                if let Err(e) = persist_saves_manifest(&st, tag) {
+                    return (
+                        500,
+                        error_json(
+                            500,
+                            "ERR_STORAGE_IO",
+                            &format!("manifest persist failed: {e}"),
+                        )
+                        .into_bytes(),
+                    );
+                }
             }
             (200, Vec::new())
         }

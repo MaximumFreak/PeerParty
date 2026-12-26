@@ -19,7 +19,7 @@ pub mod ws;
 
 pub use native::attach_native;
 
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::net::Ipv4Addr;
 use std::sync::OnceLock;
 
 use crate::config::HookConfig;
@@ -76,23 +76,15 @@ pub fn wanted() -> bool {
 /// auto-detecting TLS vs plain HTTP/WS and registered with `peerparty_core::own::tcp`.
 fn ensure_port_3000(ip: Ipv4Addr) {
     static BOUND: OnceLock<()> = OnceLock::new();
-    BOUND.get_or_init(
-        || match TcpListener::bind(SocketAddrV4::new(ip, NORMCORE_PORT)) {
-            Ok(listener) => {
-                if crate::https::spawn_auto_listener(
-                    listener,
-                    "peerparty-normcore-3000-accept",
-                    "peerparty-normcore-3000-conn",
-                ) {
-                    peerparty_core::own::tcp(NORMCORE_PORT).forever();
-                    crate::log!("normcore service on {ip}:{NORMCORE_PORT} (HTTP/HTTPS + WS/WSS)");
-                }
-            }
-            Err(e) => {
-                crate::log!("normcore service could not listen on {ip}:{NORMCORE_PORT}: {e}");
-            }
-        },
-    );
+    BOUND.get_or_init(|| {
+        crate::util::baas::bind_auto_listener(
+            ip,
+            NORMCORE_PORT,
+            "normcore",
+            "peerparty-normcore-3000-accept",
+            "peerparty-normcore-3000-conn",
+        );
+    });
 }
 
 /// Whether DNS lookups for Normcore hosts should redirect to PeerParty's local server.

@@ -109,11 +109,6 @@ pub fn kernel_session_id() -> String {
     format!("pp-{short}")
 }
 
-/// Percent-decodes ASCII `%XX` sequences in a URL path segment.
-pub fn percent_decode(s: &str) -> String {
-    crate::util::http::percent_decode(s)
-}
-
 /// Shared commerce/entitlement keyword denylist (`LEGAL.md`).
 fn is_blocked_commerce_name(lower: &str) -> bool {
     lower.contains("entitlement")
@@ -143,8 +138,10 @@ fn is_blocked_commerce_name(lower: &str) -> bool {
 /// `/./Pros.Api.Entitlement...`, or method-level entitlement/offer RPCs cannot bypass
 /// refusal.
 pub fn is_store_or_entitlement_path(path: &str) -> bool {
-    let path_no_query = path.split('?').next().unwrap_or(path);
-    let decoded = percent_decode(path_no_query).to_ascii_lowercase();
+    let (decoded, has_nul) = crate::util::http::normalize_refusal_path(path);
+    if has_nul {
+        return true;
+    }
     decoded
         .split('/')
         .filter(|s| !s.is_empty())

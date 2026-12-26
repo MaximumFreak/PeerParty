@@ -311,6 +311,7 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, mut pending: Vec<u8>) {
     log!("ugs wire: socket {conn} open");
     let (tx, rx): (Sender<Out>, Receiver<Out>) = mpsc::channel();
     let mut message: Vec<u8> = Vec::new();
+    let mut in_frag = false;
     let mut chunk = [0u8; 16384];
     let result: io::Result<()> = (|| loop {
         loop {
@@ -325,6 +326,13 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, mut pending: Vec<u8>) {
             match opcode {
                 // A continuation (0), text or binary frame.
                 0 | OP_TEXT | OP_BINARY => {
+                    if opcode == 0 && !in_frag {
+                        let _ = tls.write_all(&frame(OP_CLOSE, &1002u16.to_be_bytes()));
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "orphan continuation frame",
+                        ));
+                    }
                     if !append_frame(&mut message, &payload) {
                         let _ = tls.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
                         return Err(io::Error::new(
@@ -333,11 +341,14 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, mut pending: Vec<u8>) {
                         ));
                     }
                     if fin {
+                        in_frag = false;
                         let text = String::from_utf8_lossy(&message).to_string();
                         message.clear();
                         for r in commands(&text, conn, &tx) {
                             tls.write_all(&frame(OP_TEXT, r.as_bytes()))?;
                         }
+                    } else {
+                        in_frag = true;
                     }
                 }
                 OP_CLOSE => {

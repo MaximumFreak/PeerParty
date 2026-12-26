@@ -30,6 +30,8 @@
 //! - session.rs: sessions as LAN lobbies, their templates, and the thread that keeps the
 //!   LAN going for this layer; it tells each member's copy of every change.
 //! - notify.rs: the notification queue per player and its long-poll.
+//! - platform.rs: linking and joining sessions by platform session id.
+//! - voip.rs: local voice room join tokens.
 //!
 //! Any other route gets RallyHere's error envelope with `not_implemented` and a `gap:` line
 //! in the log, so a game fails fast instead of waiting.

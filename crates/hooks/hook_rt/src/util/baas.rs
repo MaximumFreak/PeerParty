@@ -204,6 +204,28 @@ pub fn exe_dir_has_sdk(sdk: DetectedSdk) -> bool {
         .unwrap_or(false)
 }
 
+/// Binds a TCP listener on `<ip>:<port>`, auto-detects TLS vs plain HTTP/WS, and
+/// registers the port with `peerparty_core::own::tcp`.
+pub fn bind_auto_listener(
+    ip: std::net::Ipv4Addr,
+    port: u16,
+    label: &str,
+    accept_name: &'static str,
+    conn_name: &'static str,
+) {
+    match std::net::TcpListener::bind(std::net::SocketAddrV4::new(ip, port)) {
+        Ok(listener) => {
+            if crate::host::https::spawn_auto_listener(listener, accept_name, conn_name) {
+                peerparty_core::own::tcp(port).forever();
+                crate::log!("{label} service on {ip}:{port} (HTTP/HTTPS + WS/WSS)");
+            }
+        }
+        Err(e) => {
+            crate::log!("{label} service could not listen on {ip}:{port}: {e}");
+        }
+    }
+}
+
 /// Default maximum number of pending `Event::SearchDone` waiters per [`SearchHub`].
 pub const DEFAULT_MAX_PENDING_SEARCHES: usize = 128;
 /// Default maximum number of buffered early `Event::SearchDone` results per [`SearchHub`].

@@ -151,35 +151,6 @@ pub fn redirect(host: &str) -> Option<String> {
     Some(ip.to_string())
 }
 
-/// Iteratively percent-decodes (up to 4 passes), converts `\` to `/`, strips matrix
-/// parameters, collapses `//`, resolves `.`/`..` dot-segments, and lowercases `path`.
-/// Returns `(normalized_path, saw_nul)`.
-fn normalize_refusal_path(path: &str) -> (String, bool) {
-    let without_query = path.split(['?', '#']).next().unwrap_or(path);
-    let mut decoded = without_query.to_string();
-    for _ in 0..4 {
-        let next = peerparty_hook_rt::util::http::percent_decode(&decoded);
-        if next == decoded {
-            break;
-        }
-        decoded = next;
-    }
-    let has_nul = decoded.contains('\0');
-    let replaced = decoded.replace('\\', "/").to_ascii_lowercase();
-    let mut resolved: Vec<&str> = Vec::new();
-    for raw_seg in replaced.split('/') {
-        let seg = raw_seg.split(';').next().unwrap_or(raw_seg);
-        match seg {
-            "" | "." => {}
-            ".." => {
-                resolved.pop();
-            }
-            other => resolved.push(other),
-        }
-    }
-    (format!("/{}", resolved.join("/")), has_nul)
-}
-
 fn is_store_or_key_path_normalized(path_lc: &str) -> bool {
     path_lc.contains("/store")
         || path_lc.contains("/purchase")
@@ -205,7 +176,7 @@ fn is_entitlement_path_normalized(path_lc: &str) -> bool {
 }
 
 fn is_store_or_key_path(path: &str) -> bool {
-    let (normalized, has_nul) = normalize_refusal_path(path);
+    let (normalized, has_nul) = peerparty_hook_rt::util::http::normalize_refusal_path(path);
     if has_nul {
         return true;
     }
@@ -222,7 +193,7 @@ fn is_store_or_key_path(path: &str) -> bool {
 }
 
 fn is_entitlement_path(path: &str) -> bool {
-    let (normalized, _has_nul) = normalize_refusal_path(path);
+    let (normalized, _has_nul) = peerparty_hook_rt::util::http::normalize_refusal_path(path);
     if is_entitlement_path_normalized(&normalized) {
         return true;
     }
@@ -244,7 +215,7 @@ pub fn handle(req: &Request) -> (u16, String) {
         .unwrap_or(Ipv4Addr::LOCALHOST);
     ensure_servers(ip);
 
-    let (path_lc, has_nul) = normalize_refusal_path(&req.path);
+    let (path_lc, has_nul) = peerparty_hook_rt::util::http::normalize_refusal_path(&req.path);
 
     if has_nul || is_store_or_key_path(&req.path) {
         return (403, r#"{"error":"forbidden"}"#.to_string());

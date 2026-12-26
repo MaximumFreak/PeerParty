@@ -29,13 +29,12 @@ static INVENTORY: LazyLock<Mutex<Inventory>> =
 /// Answers one `/inventory/` request: (HTTP status, JSON body). `path` carries the query,
 /// `body` is the request's JSON (`Json::Null` when it has none), `player` is the caller's
 /// player uuid.
-pub fn handle(method: &str, path: &str, body: &Json, player: &str) -> (u16, String) {
+pub fn handle(method: &str, path: &str, body: &Json, _player: &str) -> (u16, String) {
     handle_in(
         &mut super::lock_sdk(&INVENTORY, "rallyhere.inventory"),
         method,
         path,
         body,
-        player,
     )
 }
 
@@ -43,13 +42,7 @@ fn ok(status: u16, j: Json) -> (u16, String) {
     (status, j.to_string())
 }
 
-fn handle_in(
-    inv: &mut Inventory,
-    method: &str,
-    path: &str,
-    body: &Json,
-    _player: &str,
-) -> (u16, String) {
+fn handle_in(inv: &mut Inventory, method: &str, path: &str, body: &Json) -> (u16, String) {
     let bare = path.split('?').next().unwrap_or_default();
     let segs: Vec<&str> = bare.trim_matches('/').split('/').collect();
     // inventory / v2 / player / {uuid} / <what> [/ <id>]
@@ -201,7 +194,6 @@ mod tests {
             method,
             &format!("{P}{what}"),
             &Json::parse(body).unwrap_or(Json::Null),
-            "me",
         );
         (s, Json::parse(&b).unwrap_or(Json::Null))
     }

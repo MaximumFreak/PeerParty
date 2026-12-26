@@ -98,10 +98,9 @@ pub fn redact_path(path: &str) -> String {
             out.push('&');
         }
         match pair.split_once('=') {
-            Some((k, v)) if is_sensitive_key(k) => {
+            Some((k, _)) if is_sensitive_key(k) => {
                 out.push_str(&sanitize_inline(k));
                 out.push_str("=[redacted]");
-                let _ = v;
             }
             Some((k, v)) => {
                 out.push_str(&sanitize_inline(k));

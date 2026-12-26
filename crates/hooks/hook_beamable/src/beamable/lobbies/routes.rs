@@ -103,11 +103,26 @@ fn create_lobby(local_pid: String, parsed: &Json) -> (u16, String) {
     (200, resp)
 }
 
-fn update_lobby_metadata(id: &str, parsed: &Json) -> (u16, String) {
+fn update_lobby_metadata(id: &str, local_pid: &str, parsed: &Json) -> (u16, String) {
     let mut updated: Option<LobbyRec> = None;
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
         if let Some(lobby) = st.lobbies.get_mut(id) {
+            if lobby.host != local_pid {
+                return (
+                    403,
+                    error_json(403, "ERR_FORBIDDEN", "only lobby host can update metadata"),
+                );
+            }
+            if let Some(nh) = parsed.get_str("newHost")
+                && !nh.is_empty()
+                && !lobby.players.iter().any(|p| p.player_id == nh)
+            {
+                return (
+                    400,
+                    error_json(400, "ERR_INVALID_INPUT", "newHost must be in lobby"),
+                );
+            }
             if let Some(n) = parsed.get_str("name") {
                 lobby.name = n.to_string();
             }
@@ -274,7 +289,9 @@ pub fn handle_lobbies(method: &str, path: &str, body: &str) -> (u16, String) {
                 .to_string();
             remove_player_from_lobby(id, &target_pid, target_pid != local_pid)
         }
-        ("PUT", ["api", "lobbies", id, "metadata"]) => update_lobby_metadata(id, &parsed),
+        ("PUT", ["api", "lobbies", id, "metadata"]) => {
+            update_lobby_metadata(id, &local_pid, &parsed)
+        }
         ("PUT", ["api", "lobbies", id, "tags"]) => {
             update_lobby_tags(id, &local_pid, &parsed, false)
         }

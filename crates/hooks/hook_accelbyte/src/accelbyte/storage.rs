@@ -199,28 +199,32 @@ fn serialize_snapshot(snapshot: &[Record]) -> String {
     out
 }
 
-fn persist_snapshot_to(path: &Path, lock: &Mutex<u64>, rev: u64, snapshot: &[Record]) -> bool {
+fn persist_snapshot_to(
+    path: &Path,
+    lock: &Mutex<u64>,
+    rev: u64,
+    snapshot: &[Record],
+) -> std::io::Result<bool> {
     let mut last_rev = lock_ordered(lock, LockLevel::SdkState, "accelbyte.storage.persist");
     if rev <= *last_rev {
-        return false;
+        return Ok(false);
     }
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        std::fs::create_dir_all(parent)?;
     }
     let payload = serialize_snapshot(snapshot);
     let tmp = path.with_extension("json.tmp");
-    if std::fs::write(&tmp, payload).is_ok() && std::fs::rename(&tmp, path).is_ok() {
-        *last_rev = rev;
-        return true;
-    }
-    false
+    std::fs::write(&tmp, payload)?;
+    std::fs::rename(&tmp, path)?;
+    *last_rev = rev;
+    Ok(true)
 }
 
-fn persist_snapshot(rev: u64, snapshot: Vec<Record>) {
+fn persist_snapshot(rev: u64, snapshot: Vec<Record>) -> std::io::Result<bool> {
     let Some(path) = store_path() else {
-        return;
+        return Ok(false);
     };
-    let _ = persist_snapshot_to(&path, persist_lock(), rev, &snapshot);
+    persist_snapshot_to(&path, persist_lock(), rev, &snapshot)
 }
 
 fn record_to_json(r: &Record) -> Json {
@@ -355,8 +359,20 @@ fn handle_record_inner(
                     (Some(rec), Some((st.rev, snap)))
                 }
             };
-            if let Some((rev, snap)) = snapshot {
-                persist_snapshot(rev, snap);
+            if let Some((rev, snap)) = snapshot
+                && let Err(e) = persist_snapshot(rev, snap)
+            {
+                return (
+                    500,
+                    Json::obj(vec![
+                        ("errorCode", Json::int(20000)),
+                        (
+                            "errorMessage",
+                            Json::str(format!("storage write failed: {e}")),
+                        ),
+                    ])
+                    .to_string(),
+                );
             }
             match rec {
                 Some(r) => {
@@ -375,8 +391,20 @@ fn handle_record_inner(
                     (st.rev, st.records.values().cloned().collect::<Vec<_>>())
                 })
             };
-            if let Some((rev, snap)) = snapshot {
-                persist_snapshot(rev, snap);
+            if let Some((rev, snap)) = snapshot
+                && let Err(e) = persist_snapshot(rev, snap)
+            {
+                return (
+                    500,
+                    Json::obj(vec![
+                        ("errorCode", Json::int(20000)),
+                        (
+                            "errorMessage",
+                            Json::str(format!("storage write failed: {e}")),
+                        ),
+                    ])
+                    .to_string(),
+                );
             }
             (204, String::new())
         }
@@ -713,10 +741,10 @@ mod tests {
         let snap_v1 = vec![make_test_record("k", "ns", "u1", r#"{"rev":1}"#, true)];
         let snap_v3 = vec![make_test_record("k", "ns", "u1", r#"{"rev":3}"#, true)];
 
-        assert!(persist_snapshot_to(&path, &lock, 2, &snap_v2));
+        assert!(persist_snapshot_to(&path, &lock, 2, &snap_v2).expect("rev 2 persist"));
         // Stale or duplicate revisions must be rejected without overwriting disk.
-        assert!(!persist_snapshot_to(&path, &lock, 1, &snap_v1));
-        assert!(!persist_snapshot_to(&path, &lock, 2, &snap_v1));
+        assert!(!persist_snapshot_to(&path, &lock, 1, &snap_v1).expect("rev 1 skipped"));
+        assert!(!persist_snapshot_to(&path, &lock, 2, &snap_v1).expect("rev 2 dup skipped"));
 
         let on_disk = std::fs::read_to_string(&path).expect("read rev 2 file");
         let parsed = Json::parse(&on_disk).expect("parse rev 2 file");
@@ -728,7 +756,7 @@ mod tests {
             Some(2)
         );
 
-        assert!(persist_snapshot_to(&path, &lock, 3, &snap_v3));
+        assert!(persist_snapshot_to(&path, &lock, 3, &snap_v3).expect("rev 3 persist"));
         let on_disk = std::fs::read_to_string(&path).expect("read rev 3 file");
         let parsed = Json::parse(&on_disk).expect("parse rev 3 file");
         assert_eq!(
