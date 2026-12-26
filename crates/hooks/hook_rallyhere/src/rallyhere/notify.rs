@@ -67,16 +67,17 @@ fn now_ms() -> i64 {
     crate::util::time::millis(SystemTime::now())
 }
 
-/// The queue of `player`, made when missing; with too many players, one nobody waits
-/// on is dropped first.
+/// The queue of `player`, made when missing; with too many players, the least recently
+/// used idle one (nobody waiting) is dropped first, else the least recently used overall.
 fn queue<'a>(all: &'a mut HashMap<String, Queue>, player: &str) -> &'a mut Queue {
     if !all.contains_key(player) && all.len() >= MAX_PLAYERS {
-        let idle = all
+        let evict = all
             .iter()
             .filter(|(_, q)| q.waiting == 0)
             .min_by_key(|(_, q)| q.used)
+            .or_else(|| all.iter().min_by_key(|(_, q)| q.used))
             .map(|(k, _)| k.clone());
-        if let Some(k) = idle {
+        if let Some(k) = evict {
             all.remove(&k);
         }
     }
@@ -184,7 +185,7 @@ pub fn long_poll(me: &str, player: &str, query: &[(String, String)]) -> Reply {
                 break;
             }
         }
-        // A queue with a waiter is never dropped, so it is still there.
+        // Guard in case the queue was evicted when all `MAX_PLAYERS` slots had active waiters.
         if let Some(q) = all.get_mut(&key) {
             q.waiting -= 1;
         }
@@ -570,5 +571,36 @@ mod tests {
         // Any case of our own is ours.
         one(&me, SESSION_UPDATED, "s", "mine", Some(10));
         assert_eq!(long_poll(&me, &me.to_uppercase(), &[]).status, 200);
+    }
+
+    #[test]
+    fn queue_enforces_max_players_even_when_all_waiting() {
+        let mut all = HashMap::new();
+        let base = Instant::now();
+        for i in 0..MAX_PLAYERS {
+            let mut q = Queue {
+                waiting: 1,
+                used: Some(base + Duration::from_millis(i as u64)),
+                ..Queue::default()
+            };
+            if i == 5 {
+                q.waiting = 0;
+            }
+            all.insert(format!("p-{i}"), q);
+        }
+        // Prefer evicting the idle entry first.
+        queue(&mut all, "new-idle-evict");
+        assert_eq!(all.len(), MAX_PLAYERS);
+        assert!(!all.contains_key("p-5"));
+        assert!(all.contains_key("p-0"));
+
+        // Mark all entries as actively waiting; adding another must still evict the LRU entry.
+        for q in all.values_mut() {
+            q.waiting = 1;
+        }
+        queue(&mut all, "new-active-evict");
+        assert_eq!(all.len(), MAX_PLAYERS);
+        assert!(!all.contains_key("p-0"));
+        assert!(all.contains_key("new-active-evict"));
     }
 }

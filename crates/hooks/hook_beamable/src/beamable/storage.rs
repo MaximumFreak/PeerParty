@@ -73,7 +73,7 @@ fn sanitize_object_key(raw: &str) -> Option<String> {
 
 fn blob_path_for(key: &str) -> Option<PathBuf> {
     let safe = sanitize_object_key(key)?;
-    let flat = safe.replace('/', "__");
+    let flat = safe.replace('%', "%25").replace('/', "%2F");
     Some(saves_dir().join(format!("{flat}.bin")))
 }
 
@@ -719,5 +719,15 @@ mod tests {
         let (c2, got) = handle_cloudsave_blob("GET", "slot_bin/save.bin", &[]);
         assert_eq!(c2, 200);
         assert_eq!(got, raw);
+    }
+
+    #[test]
+    fn blob_path_for_does_not_collide_slash_and_double_underscore() {
+        let p_slash = blob_path_for("a/b").expect("slash path");
+        let p_under = blob_path_for("a__b").expect("underscore path");
+        let p_pct = blob_path_for("a%2Fb").expect("percent path");
+        assert_ne!(p_slash, p_under);
+        assert_ne!(p_slash, p_pct);
+        assert_ne!(p_under, p_pct);
     }
 }

@@ -110,8 +110,18 @@ impl MpaState {
             .insert((activity.title_id, xuid), activity);
     }
 
+    #[cfg(test)]
     pub(crate) fn clear(&self, title_id: u32, xuid: u64) {
         super::lock_sdk(&self.local, "xboxlive.mpa.local").remove(&(title_id, xuid));
+    }
+
+    pub(crate) fn clear_and_remaining(&self, title_id: u32, xuid: u64) -> Option<Activity> {
+        let mut local = super::lock_sdk(&self.local, "xboxlive.mpa.local");
+        local.remove(&(title_id, xuid));
+        local
+            .values()
+            .max_by_key(|a| (a.sequence_number, a.title_id))
+            .cloned()
     }
 
     pub(crate) fn get(&self, title_id: u32, xuid: u64) -> Option<Activity> {
@@ -204,8 +214,12 @@ pub fn handle(method: &str, path_and_query: &str, body: &Json) -> (u16, String) 
             let Some(xuid) = parse_user_id(user_seg) else {
                 return (400, String::new());
             };
-            super::state().mpa.clear(title_id, xuid);
-            net::set_presence("xboxlive.mpa", Vec::new());
+            let entries = super::state()
+                .mpa
+                .clear_and_remaining(title_id, xuid)
+                .map(|act| vec![(MPA_PRESENCE_KEY.into(), act.to_json().to_string())])
+                .unwrap_or_default();
+            net::set_presence("xboxlive.mpa", entries);
             log!("xboxlive mpa: cleared activity for xuid {xuid} title {title_id}");
             (204, String::new())
         }
@@ -321,5 +335,40 @@ mod tests {
             parse_user_id("xuid(2533274800000001)"),
             Some(2533274800000001)
         );
+    }
+
+    #[test]
+    fn clear_and_remaining_preserves_other_title_activities() {
+        let state = MpaState::new();
+        let xuid = 2533274800000001;
+        let a1 = Activity {
+            title_id: 100,
+            connection_string: "join://t1".into(),
+            join_restriction: "public".into(),
+            max_players: 4,
+            current_players: 1,
+            group_id: "g1".into(),
+            platform: "WindowsOneCore".into(),
+            sequence_number: 1,
+        };
+        let a2 = Activity {
+            title_id: 200,
+            connection_string: "join://t2".into(),
+            join_restriction: "public".into(),
+            max_players: 4,
+            current_players: 1,
+            group_id: "g2".into(),
+            platform: "WindowsOneCore".into(),
+            sequence_number: 2,
+        };
+        state.set(xuid, a1.clone());
+        state.set(xuid, a2);
+
+        let rem = state.clear_and_remaining(200, xuid);
+        assert_eq!(rem, Some(a1));
+        assert!(state.get(200, xuid).is_none());
+        assert!(state.get(100, xuid).is_some());
+
+        assert_eq!(state.clear_and_remaining(100, xuid), None);
     }
 }
