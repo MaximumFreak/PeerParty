@@ -72,7 +72,11 @@ class VerifyPlanTests(unittest.TestCase):
         )
         self.assertEqual(warnings, [])
         by_name = {s.name: s for s in steps}
+        self.assertIn("dead_code", by_name["clippy-x64"].cmd)
+        self.assertIn("unused_imports", by_name["clippy-x64"].cmd)
         self.assertIn("i686-pc-windows-msvc", by_name["clippy-x86"].cmd)
+        self.assertIn("dead_code", by_name["clippy-x86"].cmd)
+        self.assertIn("unused_imports", by_name["clippy-x86"].cmd)
         self.assertEqual(by_name["tests"].cmd[:3], ("cargo", "nextest", "run"))
         self.assertEqual(by_name["tests"].env["PEERPARTY_HOOKS"], "none")
         self.assertEqual(by_name["tests-x86"].cmd[:5], ("cargo", "nextest", "run", "--profile", "ci"))
