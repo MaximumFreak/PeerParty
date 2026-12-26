@@ -263,10 +263,12 @@ def check_ip_redaction(
                 for sm in re.finditer(r'"((?:\\.|[^"\\])*)"', args_str):
                     for fm in INLINE_RAW_ADDR_FMT_RE.finditer(sm.group(1)):
                         var = fm.group(1)
-                        # Skip `{var}` only when a top-level argument binds it to `redact::...`.
+                        # Skip `{var}` only when a format-arg after the format string binds it
+                        # to `redact::...`. In `tracing::*!`, leading `var = redact::...` fields
+                        # do NOT shadow `{var}` in the format string (it captures the raw local).
                         if any(
                             re.match(rf"^\s*{re.escape(var)}\s*=\s*redact::", arg)
-                            for arg in top_args
+                            for arg in top_args[1:]
                         ):
                             continue
                         flagged_var = var
