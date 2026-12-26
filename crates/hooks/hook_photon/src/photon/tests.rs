@@ -830,3 +830,26 @@ fn wait_for_peer_host_polls_without_holding_state_lock() {
     });
     assert_eq!(none, None);
 }
+
+#[test]
+fn is_photon_host_matches_exact_and_subdomains_without_false_positives() {
+    for d in [
+        "exitgames.com",
+        "exitgamescloud.com",
+        "exitgames.net",
+        "photonengine.io",
+        "photonengine.com",
+        "photonengine.cn",
+    ] {
+        assert!(super::is_photon_host(d), "exact {d}");
+        assert!(super::is_photon_host(&format!("{d}.")), "trailing dot {d}");
+    }
+    assert!(super::is_photon_host("NS.PhotonEngine.IO."));
+    assert!(super::is_photon_host("us.exitgamescloud.com"));
+    assert!(super::is_photon_host("ns.photonengine.cn..."));
+    assert!(!super::is_photon_host("notphotonengine.io"));
+    assert!(!super::is_photon_host("exitgames.com.evil.test"));
+    assert!(!super::is_photon_host("example.com"));
+    assert!(!super::is_photon_host("localhost"));
+    assert!(!super::is_photon_host(""));
+}

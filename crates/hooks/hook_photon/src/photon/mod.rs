@@ -89,7 +89,7 @@ const SPLIT_SCREEN_HOST_WAIT: Duration = Duration::from_secs(2);
 /// Whether `host` is one of Photon Cloud's (name server, regional masters and game
 /// servers, and the China cloud).
 pub fn is_photon_host(host: &str) -> bool {
-    let h = host.trim_end_matches('.').to_ascii_lowercase();
+    let h = host.trim_end_matches('.').as_bytes();
     [
         "exitgames.com",
         "exitgamescloud.com",
@@ -99,7 +99,12 @@ pub fn is_photon_host(host: &str) -> bool {
         "photonengine.cn",
     ]
     .iter()
-    .any(|d| h == *d || h.ends_with(&format!(".{d}")))
+    .any(|d| {
+        let db = d.as_bytes();
+        h.len() >= db.len()
+            && h[h.len() - db.len()..].eq_ignore_ascii_case(db)
+            && (h.len() == db.len() || h[h.len() - db.len() - 1] == b'.')
+    })
 }
 
 pub(crate) fn lock_sdk<'a, L: crate::sys::Lockable + ?Sized>(
