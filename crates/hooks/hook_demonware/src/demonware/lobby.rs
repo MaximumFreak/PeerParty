@@ -396,7 +396,7 @@ fn read_burst(conn: &mut TcpStream) -> io::Result<Vec<u8>> {
 }
 
 /// Reads one length-prefixed message: (its length bytes and all, its body).
-fn read_message(conn: &mut TcpStream) -> io::Result<(Vec<u8>, Vec<u8>)> {
+fn read_message(conn: &mut impl Read) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let mut len = [0u8; 4];
     conn.read_exact(&mut len)?;
     let n = i32::from_le_bytes(len);
@@ -448,8 +448,9 @@ fn run(conn: &mut TcpStream, c: &mut Conn) -> io::Result<()> {
     c.transcript.extend_from_slice(&challenge);
     conn.write_all(&challenge)?;
 
+    let mut reader = io::BufReader::new(conn.try_clone()?);
     loop {
-        let (whole, body) = read_message(conn)?;
+        let (whole, body) = read_message(&mut reader)?;
         if body.is_empty() {
             // A keep-alive: answered with one.
             conn.write_all(&[0, 0, 0, 0])?;
@@ -756,5 +757,112 @@ mod tests {
         auth.extend_from_slice(&[0x77; 24]);
         auth.extend_from_slice(SERVER_TICKET_MARK);
         assert_eq!(session_key_in(&auth), Some([0x77; 24]));
+    }
+
+    struct OneByteReader<'a> {
+        data: &'a [u8],
+        pos: usize,
+    }
+
+    impl Read for OneByteReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some(&byte) = self.data.get(self.pos) else {
+                return Ok(0);
+            };
+            let Some(slot) = buf.first_mut() else {
+                return Ok(0);
+            };
+            *slot = byte;
+            self.pos += 1;
+            Ok(1)
+        }
+    }
+
+    fn frame(body: &[u8]) -> Vec<u8> {
+        let mut out = (body.len() as i32).to_le_bytes().to_vec();
+        out.extend_from_slice(body);
+        out
+    }
+
+    #[test]
+    fn read_message_reads_back_to_back_messages_through_bufreader() -> io::Result<()> {
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&frame(b"hello"));
+        wire.extend_from_slice(&frame(&[]));
+        wire.extend_from_slice(&frame(&[MARK, ENCRYPTED, 1, 2, 3]));
+        let mut reader = io::BufReader::new(io::Cursor::new(wire));
+
+        let (whole1, body1) = read_message(&mut reader)?;
+        assert_eq!(body1, b"hello");
+        assert_eq!(whole1, frame(b"hello"));
+
+        let (whole2, body2) = read_message(&mut reader)?;
+        assert!(body2.is_empty());
+        assert_eq!(whole2, vec![0, 0, 0, 0]);
+
+        let (whole3, body3) = read_message(&mut reader)?;
+        assert_eq!(body3, &[MARK, ENCRYPTED, 1, 2, 3]);
+        assert_eq!(whole3, frame(&[MARK, ENCRYPTED, 1, 2, 3]));
+
+        let eof = read_message(&mut reader);
+        assert_eq!(eof.err().map(|e| e.kind()), Some(io::ErrorKind::UnexpectedEof));
+        Ok(())
+    }
+
+    #[test]
+    fn read_message_handles_one_byte_chunked_reads() -> io::Result<()> {
+        let mut wire = frame(b"abc");
+        wire.extend_from_slice(&frame(b"defg"));
+        let mut reader = io::BufReader::new(OneByteReader {
+            data: &wire,
+            pos: 0,
+        });
+
+        let (whole1, body1) = read_message(&mut reader)?;
+        assert_eq!(body1, b"abc");
+        assert_eq!(whole1, frame(b"abc"));
+
+        let (whole2, body2) = read_message(&mut reader)?;
+        assert_eq!(body2, b"defg");
+        assert_eq!(whole2, frame(b"defg"));
+        Ok(())
+    }
+
+    #[test]
+    fn read_message_rejects_oversized_and_negative_lengths() {
+        let too_big = (MAX_MESSAGE as i32 + 1).to_le_bytes();
+        let mut reader = io::BufReader::new(io::Cursor::new(too_big));
+        assert_eq!(
+            read_message(&mut reader).err().map(|e| e.kind()),
+            Some(io::ErrorKind::InvalidData)
+        );
+
+        let negative = (-1i32).to_le_bytes();
+        let mut reader = io::BufReader::new(io::Cursor::new(negative));
+        assert_eq!(
+            read_message(&mut reader).err().map(|e| e.kind()),
+            Some(io::ErrorKind::InvalidData)
+        );
+    }
+
+    #[test]
+    fn read_message_returns_unexpected_eof_on_clean_eof() {
+        let mut empty = io::BufReader::new(io::Cursor::new(Vec::<u8>::new()));
+        assert_eq!(
+            read_message(&mut empty).err().map(|e| e.kind()),
+            Some(io::ErrorKind::UnexpectedEof)
+        );
+
+        let mut short_len = io::BufReader::new(io::Cursor::new([1u8, 0, 0]));
+        assert_eq!(
+            read_message(&mut short_len).err().map(|e| e.kind()),
+            Some(io::ErrorKind::UnexpectedEof)
+        );
+
+        let mut short_body = io::BufReader::new(io::Cursor::new([4u8, 0, 0, 0, 0xAA, 0xBB]));
+        assert_eq!(
+            read_message(&mut short_body).err().map(|e| e.kind()),
+            Some(io::ErrorKind::UnexpectedEof)
+        );
     }
 }
