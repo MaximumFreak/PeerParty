@@ -115,24 +115,31 @@ pub(super) fn resolve_udp_own_in_detour(s: usize, to: *const u8) -> bool {
     }
 }
 
+pub(super) struct UdpSend {
+    pub(super) socket: usize,
+    pub(super) to: *const u8,
+    pub(super) len: i32,
+    pub(super) own_udp: bool,
+    pub(super) kind: UdpSendKind,
+}
+
 /// Shared UDP VLAN/forwarder/broadcast dispatch for `WSASendMsg`, `sendto`, and `WSASendTo`.
 ///
 /// # Safety
-/// `s` must be a valid Winsock socket handle; `to` (when non-null with `len >= 16`) must be readable for `len.min(28)` bytes; `UdpSendKind::Wsa` pointers must be valid for the duration of the call.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shared Winsock UDP send detour helper"
-)]
+/// `send.socket` must be a valid Winsock socket handle; `send.to` (when non-null with `send.len >= 16`) must be readable for `send.len.min(28)` bytes; `UdpSendKind::Wsa` pointers must be valid for the duration of the call.
 pub(super) unsafe fn dispatch_udp_send(
-    s: usize,
-    to: *const u8,
-    len: i32,
-    own_udp: bool,
-    kind: UdpSendKind,
+    send: UdpSend,
     gather: impl Fn(usize, bool) -> Option<Vec<u8>>,
     send_to: impl Fn(*const u8, i32, *mut u32, *mut u8, *mut u8) -> i32,
     send_orig: impl FnOnce() -> i32,
 ) -> i32 {
+    let UdpSend {
+        socket: s,
+        to,
+        len,
+        own_udp,
+        kind,
+    } = send;
     let (wsa_sent, wsa_ov, wsa_done) = match kind {
         UdpSendKind::Sync { .. } => (
             std::ptr::null_mut(),
@@ -699,11 +706,13 @@ crate::sys::ffi::ffi_fn! {
         // SAFETY: Forwarding caller's `sendto` pointers and buffer length through `dispatch_udp_send`.
         unsafe {
             dispatch_udp_send(
-                s,
-                to,
-                len,
-                own_udp,
-                UdpSendKind::Sync { len: n },
+                UdpSend {
+                    socket: s,
+                    to,
+                    len,
+                    own_udp,
+                    kind: UdpSendKind::Sync { len: n },
+                },
                 |max, allow_empty| {
                     if allow_empty {
                         (n >= 0 && (n as usize) <= max && (!data.is_null() || n == 0)).then(|| {
@@ -746,16 +755,18 @@ crate::sys::ffi::ffi_fn! {
         // SAFETY: Forwarding caller's `WSASendTo` pointers and WSABUFs through `dispatch_udp_send`.
         unsafe {
             dispatch_udp_send(
-                s,
-                to,
-                len,
-                own_udp,
-                UdpSendKind::Wsa {
-                    sent,
-                    ov,
-                    done,
-                    bufs,
-                    count,
+                UdpSend {
+                    socket: s,
+                    to,
+                    len,
+                    own_udp,
+                    kind: UdpSendKind::Wsa {
+                        sent,
+                        ov,
+                        done,
+                        bufs,
+                        count,
+                    },
                 },
                 |max, allow_empty| {
                     if allow_empty {

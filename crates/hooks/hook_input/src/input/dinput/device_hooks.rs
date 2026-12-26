@@ -12,8 +12,9 @@ use super::format::{
     format_of, is_keyboard_format, is_mouse_format, parse_format, ranges_for, standard_joystick,
 };
 use super::pack::{
-    apply_keyboard_state, buttons_down, emit_joystick_events, emit_pinned_keyboard_events,
-    emit_pinned_mouse_events, keep_events, pack, pack_keyboard, pack_mouse_state,
+    EventBuffer, apply_keyboard_state, buttons_down, emit_joystick_events,
+    emit_pinned_keyboard_events, emit_pinned_mouse_events, keep_events, pack, pack_keyboard,
+    pack_mouse_state,
 };
 use super::state::{
     COUNTERS, DETOURS, Dev, Kind, MouseLast, STATE, dev, remove_dev, unbind_dev, update_dev,
@@ -286,9 +287,13 @@ unsafe fn dev_data_mouse(
             let at = tick_count();
             // SAFETY: Caller guarantees `data` has space for `room` records of `sz` bytes.
             let (w, given) = unsafe {
-                emit_pinned_mouse_events(data, sz, room, Some(cur), None, d.last_mouse, at, || {
-                    COUNTERS.next_sequence()
-                })
+                emit_pinned_mouse_events(
+                    EventBuffer { data, sz, room, at },
+                    Some(cur),
+                    None,
+                    d.last_mouse,
+                    || COUNTERS.next_sequence(),
+                )
             };
             if flags & DIGDD_PEEK == 0 {
                 update_dev(this, |k| k.last_mouse = Some(given));
@@ -314,13 +319,10 @@ unsafe fn dev_data_mouse(
         // SAFETY: Caller guarantees `data` has space for `room` records of `sz` bytes.
         let (w, given) = unsafe {
             emit_pinned_mouse_events(
-                data,
-                sz,
-                room,
+                EventBuffer { data, sz, room, at },
                 None,
                 inactive_deltas,
                 d.last_mouse,
-                at,
                 || COUNTERS.next_sequence(),
             )
         };
@@ -364,9 +366,14 @@ unsafe fn dev_data_joystick(
         let at = tick_count();
         // SAFETY: Caller guarantees `data` has space for `room` records of `sz` bytes.
         let (w, given) = unsafe {
-            emit_joystick_events(data, sz, room, f, &r, pad, d.last.as_deref(), at, || {
-                COUNTERS.next_sequence()
-            })
+            emit_joystick_events(
+                EventBuffer { data, sz, room, at },
+                f,
+                &r,
+                pad,
+                d.last.as_deref(),
+                || COUNTERS.next_sequence(),
+            )
         };
         // SAFETY: Caller guarantees `count` is non-null and writable.
         unsafe { *count = w };
