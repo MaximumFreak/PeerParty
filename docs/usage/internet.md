@@ -62,8 +62,9 @@ tunnel. Off unless a code is set. How it works and its limits: [docs/internet-dh
   says "your room"), but their PCs still see it at the network level. Games that connect
   by typed IP address use the stand-in shown on the overlay's Network > Connection details, and the hook
   carries that traffic through the tunnel. Each member's player id is its key's hash,
-  so one member can't pass as another. Both sides on symmetric NATs
-  can't connect without a forwarded port (there's no relay).
+  so one member can't pass as another. Direct P2P is used by default; when both sides
+  are behind strict symmetric NATs, either forward a UDP port or use the opt-in
+  zero-knowledge UDP relay (`--relay` / `--relay-server`).
 
 ## Public sessions
 

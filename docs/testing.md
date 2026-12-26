@@ -174,7 +174,7 @@ a game whose online play is protected by anti-cheat.
 The automated tests above don't run a game. To try a RallyHere title, use one PC with two copies:
 
 1. Give the game's libcurl a patterns file if it is linked into the exe (or into a DLL that
-   doesn't export it), as described in [A game's own libcurl](usage.md#a-games-own-libcurl).
+   doesn't export it), as described in [A game's own libcurl](usage/libcurl.md).
 2. Write the title's config in `%LOCALAPPDATA%\peerparty\rallyhere\<exe stem, lowercase>\config.json`,
    starting from [docs/examples/rallyhere](examples/rallyhere). Put in config.json the API host
    the game calls (the host of its RallyHere requests), and in `config` beside it, the session

@@ -180,13 +180,13 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-deny
-          key: tool-cargo-deny-v1-${{ runner.os }}-${{ runner.arch }}
+          key: tool-cargo-deny-0.22.3-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install cargo-deny
         if: needs.changes.outputs.run_deny == 'true' && steps.deny_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          tool: cargo-deny
+          tool: cargo-deny@0.22.3
 
       - name: Save cargo-deny
         if: github.ref == 'refs/heads/main' && needs.changes.outputs.run_deny == 'true' && steps.deny_cache.outputs.cache-hit != 'true'
@@ -194,7 +194,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-deny
-          key: tool-cargo-deny-v1-${{ runner.os }}-${{ runner.arch }}
+          key: tool-cargo-deny-0.22.3-${{ runner.os }}-${{ runner.arch }}
 
       - name: Restore cargo-machete
         id: machete_cache
@@ -202,13 +202,13 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-machete
-          key: tool-cargo-machete-v1-${{ runner.os }}-${{ runner.arch }}
+          key: tool-cargo-machete-0.10.1-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install cargo-machete
         if: needs.changes.outputs.run_machete == 'true' && steps.machete_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          tool: cargo-machete
+          tool: cargo-machete@0.10.1
 
       - name: Save cargo-machete
         if: github.ref == 'refs/heads/main' && needs.changes.outputs.run_machete == 'true' && steps.machete_cache.outputs.cache-hit != 'true'
@@ -216,7 +216,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/cargo-machete
-          key: tool-cargo-machete-v1-${{ runner.os }}-${{ runner.arch }}
+          key: tool-cargo-machete-0.10.1-${{ runner.os }}-${{ runner.arch }}
 
       - name: Restore ruff
         id: ruff_cache
@@ -246,13 +246,13 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/typos
-          key: tool-typos-v1-${{ runner.os }}-${{ runner.arch }}
+          key: tool-typos-1.53.0-${{ runner.os }}-${{ runner.arch }}
 
       - name: Install typos
         if: steps.scope.outputs.run_typos == 'true' && steps.typos_cache.outputs.cache-hit != 'true'
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
-          tool: typos
+          tool: typos@1.53.0
 
       - name: Save typos
         if: github.ref == 'refs/heads/main' && steps.scope.outputs.run_typos == 'true' && steps.typos_cache.outputs.cache-hit != 'true'
@@ -260,7 +260,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cargo/bin/typos
-          key: tool-typos-v1-${{ runner.os }}-${{ runner.arch }}
+          key: tool-typos-1.53.0-${{ runner.os }}-${{ runner.arch }}
 
       - name: Restore actionlint
         id: actionlint_cache

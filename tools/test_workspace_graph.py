@@ -8,6 +8,8 @@ import json
 import os
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -200,9 +202,6 @@ class LiveWorkspaceTests(unittest.TestCase):
             )
 
     def test_workspace_rs_matches_workspace_graph(self) -> None:
-        import shutil
-        import subprocess
-
         g = wg.load_workspace()
         ws_rs = (g.root / "crates" / "app" / "app" / "build_support" / "workspace.rs").read_text(encoding="utf-8")
         m = re.search(r"const ROOT_WATCH_FILES: &\[&str\] = &\[(.*?)\];", ws_rs, re.S)
@@ -789,6 +788,7 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             self.assertFalse(p_dll["linux_full_build"])
 
             for rel in (
+                "tools/workspace_graph/__init__.py",
                 "tools/workspace_graph/ci_plan.py",
                 "tools/workspace_graph/cli.py",
                 "tools/workspace_graph/graph.py",
