@@ -17,60 +17,73 @@ use super::{
 use crate::log;
 use crate::video::capture::{self, Kind};
 
+pub(super) struct SharedImageDesc {
+    pub handle: usize,
+    pub w: u32,
+    pub h: u32,
+    pub format: u32,
+}
+
+pub(in crate::video) struct ImportImageDesc<'a> {
+    pub handle: usize,
+    pub w: u32,
+    pub h: u32,
+    pub format: u32,
+    pub flags: u32,
+    pub usage: u32,
+    pub sharing: u32,
+    pub queue_families: &'a [u32],
+    pub view_formats: &'a [u32],
+}
+
 /// An image of `w x h` in `format` on the memory of the Direct3D 11 texture `handle`.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "thin wrapper forwarding Vulkan image import parameters to import_image"
-)]
 pub(super) fn import(
     fx: &Funcs,
     more: &More,
     dev: usize,
     phys: usize,
-    handle: usize,
-    w: u32,
-    h: u32,
-    format: u32,
+    desc: SharedImageDesc,
 ) -> Option<(u64, u64)> {
     import_image(
         fx,
         more,
         dev,
         phys,
-        handle,
-        w,
-        h,
-        format,
-        0,
-        0x1 | 0x2,
-        0,
-        &[],
-        &[],
+        ImportImageDesc {
+            handle: desc.handle,
+            w: desc.w,
+            h: desc.h,
+            format: desc.format,
+            flags: 0,
+            usage: 0x1 | 0x2,
+            sharing: 0,
+            queue_families: &[],
+            view_formats: &[],
+        },
     )
 }
 
 /// Imports a shared Direct3D 11 texture NT `handle` into `dev` as a `VkImage` with the
 /// requested `flags`, `format`, `usage`, `sharing` mode, concurrent `queue_families`, and
 /// optional `view_formats` (`VkImageFormatListCreateInfo`).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "mirrors VkImageCreateInfo and external memory import parameters"
-)]
 pub(in crate::video) fn import_image(
     fx: &Funcs,
     more: &More,
     dev: usize,
     phys: usize,
-    handle: usize,
-    w: u32,
-    h: u32,
-    format: u32,
-    flags: u32,
-    usage: u32,
-    sharing: u32,
-    queue_families: &[u32],
-    view_formats: &[u32],
+    desc: ImportImageDesc<'_>,
 ) -> Option<(u64, u64)> {
+    let ImportImageDesc {
+        handle,
+        w,
+        h,
+        format,
+        flags,
+        usage,
+        sharing,
+        queue_families,
+        view_formats,
+    } = desc;
     let format_list = (!view_formats.is_empty()).then_some(super::super::ImageFormatListInfo {
         s_type: super::super::VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
         next: 0,
@@ -304,7 +317,19 @@ pub(in crate::video) fn capture(
             unsafe { gdpa.call(dev, n.as_ptr()) }
         });
     }
-    if !c.ensure(fx, dev, phys, swap_id, sw, sh, format, space) || !c.ensure_pool(fx, dev, family) {
+    if !c.ensure(
+        fx,
+        dev,
+        phys,
+        super::SwapchainTarget {
+            swap: swap_id,
+            w: sw,
+            h: sh,
+            format,
+            color_space: space,
+        },
+    ) || !c.ensure_pool(fx, dev, family)
+    {
         return None;
     }
     let content_sem = c.content_sem;

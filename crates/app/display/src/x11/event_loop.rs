@@ -19,9 +19,9 @@ use super::ffi::{
 };
 use super::focus::{PEER_FOCUSED, PeerXidGuard, should_hide_x11_cursor};
 use super::gamescope::{
-    GAMESCOPE_NON_STEAM_GAME_ID, GamescopeAtoms, parse_host_pid, raise_compositor_window,
-    resolve_gamescope_steam_game_id, set_gamescope_pid_window_focus, should_reclaim_stacking,
-    sweep_gamescope_windows,
+    GAMESCOPE_NON_STEAM_GAME_ID, GamescopeAtoms, PidFocusRequest, RaiseCompositorRequest,
+    SweepRequest, parse_host_pid, raise_compositor_window, resolve_gamescope_steam_game_id,
+    set_gamescope_pid_window_focus, should_reclaim_stacking, sweep_gamescope_windows,
 };
 use super::swapchain::{SwapFns, drop_swap, make_swap};
 use super::{
@@ -240,11 +240,13 @@ impl X11Win {
                         x,
                         dpy,
                         root_win,
-                        win,
                         gs,
-                        self.self_pid_u32,
-                        false,
-                        Some("compositor_mapped"),
+                        SweepRequest {
+                            comp_win: win,
+                            self_pid: self.self_pid_u32,
+                            force_rewrite: false,
+                            dump_reason: Some("compositor_mapped"),
+                        },
                     );
                 }
             }
@@ -352,23 +354,27 @@ impl X11Win {
                     self.x,
                     self.dpy,
                     self.root_win,
-                    self.win,
                     gs,
-                    self.self_pid_u32,
-                    force_sweep,
-                    sweep_tag,
+                    SweepRequest {
+                        comp_win: self.win,
+                        self_pid: self.self_pid_u32,
+                        force_rewrite: force_sweep,
+                        dump_reason: sweep_tag,
+                    },
                 );
             }
             raise_compositor_window(
                 self.x,
                 self.dpy,
                 self.root_win,
-                self.win,
-                self.net_active_window,
-                self.net_wm_state,
-                self.above_atom,
-                self.in_gs,
-                force_activate,
+                RaiseCompositorRequest {
+                    win: self.win,
+                    net_active_window: self.net_active_window,
+                    net_wm_state: self.net_wm_state,
+                    above: self.above_atom,
+                    in_gs: self.in_gs,
+                    reclaim_focus: force_activate,
+                },
             );
         }
     }
@@ -520,9 +526,11 @@ impl X11Win {
                     self.root_win,
                     gs,
                     self.net_active_window,
-                    host_pid,
-                    true,
-                    app_id,
+                    PidFocusRequest {
+                        target_pid: host_pid,
+                        active: true,
+                        app_id,
+                    },
                 );
             }
             (self.x.destroy)(self.dpy, self.win);

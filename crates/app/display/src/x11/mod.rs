@@ -11,6 +11,7 @@ mod event_loop;
 mod ffi;
 mod focus;
 mod gamescope;
+mod gamescope_types;
 mod input;
 mod swapchain;
 #[cfg(test)]

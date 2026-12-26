@@ -12,6 +12,33 @@ use crate::vk;
 
 use super::super::{SyncRelayOutcome, classify_sync_fd_export};
 
+#[cfg(test)]
+pub(in crate::gl) struct TestSyncRelayFuncs {
+    pub queue_submit: vk::PfnVkQueueSubmit,
+    pub create_semaphore: vk::PfnVkCreateSemaphore,
+    pub destroy_semaphore: vk::PfnVkDestroySemaphore,
+    pub get_semaphore_fd: vk::PfnVkGetSemaphoreFdKHR,
+    pub device_wait_idle: vk::PfnVkDeviceWaitIdle,
+}
+
+#[cfg(test)]
+pub(in crate::gl) struct TestImageFuncs {
+    pub destroy_instance: vk::PfnVkDestroyInstance,
+    pub destroy_device: vk::PfnVkDestroyDevice,
+    pub create_image: vk::PfnVkCreateImage,
+    pub destroy_image: vk::PfnVkDestroyImage,
+    pub get_image_memory_requirements: vk::PfnVkGetImageMemoryRequirements,
+}
+
+#[cfg(test)]
+pub(in crate::gl) struct TestMemoryFuncs {
+    pub get_image_subresource_layout: vk::PfnVkGetImageSubresourceLayout,
+    pub allocate_memory: vk::PfnVkAllocateMemory,
+    pub free_memory: vk::PfnVkFreeMemory,
+    pub bind_image_memory: vk::PfnVkBindImageMemory,
+    pub get_memory_fd: vk::PfnVkGetMemoryFdKHR,
+}
+
 #[path = "vk_alloc_init.rs"]
 mod init;
 
@@ -352,64 +379,34 @@ impl GlxVkAllocator {
 
     #[cfg(test)]
     pub(in crate::gl) fn new_for_test(
-        (queue_submit, create_semaphore, destroy_semaphore, get_semaphore_fd, device_wait_idle): (
-            vk::PfnVkQueueSubmit,
-            vk::PfnVkCreateSemaphore,
-            vk::PfnVkDestroySemaphore,
-            vk::PfnVkGetSemaphoreFdKHR,
-            vk::PfnVkDeviceWaitIdle,
-        ),
-        (
-            destroy_instance,
-            destroy_device,
-            create_image,
-            destroy_image,
-            get_image_memory_requirements,
-        ): (
-            vk::PfnVkDestroyInstance,
-            vk::PfnVkDestroyDevice,
-            vk::PfnVkCreateImage,
-            vk::PfnVkDestroyImage,
-            vk::PfnVkGetImageMemoryRequirements,
-        ),
-        (
-            get_image_subresource_layout,
-            allocate_memory,
-            free_memory,
-            bind_image_memory,
-            get_memory_fd,
-        ): (
-            vk::PfnVkGetImageSubresourceLayout,
-            vk::PfnVkAllocateMemory,
-            vk::PfnVkFreeMemory,
-            vk::PfnVkBindImageMemory,
-            vk::PfnVkGetMemoryFdKHR,
-        ),
+        sync: TestSyncRelayFuncs,
+        img: TestImageFuncs,
+        mem: TestMemoryFuncs,
     ) -> Self {
         Self {
             _lib: ptr::null_mut(),
             instance: ptr::null_mut(),
             device: ptr::null_mut(),
             mem_props: vk::VkPhysicalDeviceMemoryProperties::default(),
-            destroy_instance,
-            destroy_device,
-            create_image,
-            destroy_image,
-            get_image_memory_requirements,
-            get_image_subresource_layout,
+            destroy_instance: img.destroy_instance,
+            destroy_device: img.destroy_device,
+            create_image: img.create_image,
+            destroy_image: img.destroy_image,
+            get_image_memory_requirements: img.get_image_memory_requirements,
+            get_image_subresource_layout: mem.get_image_subresource_layout,
             get_image_drm_format_modifier_properties: None,
-            allocate_memory,
-            free_memory,
-            bind_image_memory,
-            get_memory_fd,
+            allocate_memory: mem.allocate_memory,
+            free_memory: mem.free_memory,
+            bind_image_memory: mem.bind_image_memory,
+            get_memory_fd: mem.get_memory_fd,
             local_modifiers: None,
             sync_relay: Some(VkSyncRelayFuncs {
                 queue: ptr::null_mut(),
-                queue_submit,
-                create_semaphore,
-                destroy_semaphore,
-                get_semaphore_fd,
-                device_wait_idle,
+                queue_submit: sync.queue_submit,
+                create_semaphore: sync.create_semaphore,
+                destroy_semaphore: sync.destroy_semaphore,
+                get_semaphore_fd: sync.get_semaphore_fd,
+                device_wait_idle: sync.device_wait_idle,
             }),
         }
     }
