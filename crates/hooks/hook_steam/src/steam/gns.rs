@@ -435,8 +435,8 @@ pub(super) use connect::{
     Listener, choose_listener, is_local_ip_with, lists_port, resolve_online_peer,
 };
 pub(super) use connect::{
-    connect, connect_loopback, find_ip_listener, find_local_listen, ip_listener_server,
-    is_local_ip, ports_presence, retry_waiting,
+    LoopbackConnectParams, connect, connect_loopback, find_ip_listener, find_local_listen,
+    ip_listener_server, is_local_ip, ports_presence, retry_waiting,
 };
 pub use messages::messages;
 pub use sockets::sockets;

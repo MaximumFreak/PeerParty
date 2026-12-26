@@ -94,7 +94,16 @@ fn socket_pairs_carry_messages_between_their_ends() {
         let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
         let c = s.conns.get_mut(&b).unwrap();
         let (data, lane, flags) = c.local.pop_front().unwrap();
-        out[0] = hand_out(data, b, 0, 0, 1, 0, lane, flags);
+        out[0] = hand_out(OutgoingMessage {
+            data,
+            conn: b,
+            peer: 0,
+            channel: 0,
+            number: 1,
+            user: 0,
+            lane,
+            flags,
+        });
         1
     };
     assert_eq!(n, 1);
@@ -317,15 +326,17 @@ fn server_shutdown_cleans_up_server_listens_and_connections() {
     );
     let hc = connect_loopback(
         &mut s,
-        format!("{PREFIX}ip:33540:test"),
-        CreateOpts::default(),
-        IpAddr::default(),
-        false,
-        0,
-        ls,
-        0,
-        None,
-        true,
+        LoopbackConnectParams {
+            socket: format!("{PREFIX}ip:33540:test"),
+            client_opts: CreateOpts::default(),
+            addr: IpAddr::default(),
+            client_server: false,
+            remote_id: 0,
+            listen_h: ls,
+            listen_cb: 0,
+            listen_user_data: None,
+            listen_server: true,
+        },
     );
     let hs = s.conns[&hc].pair.unwrap();
     assert!(cleanup_server(&mut s));

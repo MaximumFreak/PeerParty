@@ -15,6 +15,28 @@ use super::{
     EguiDrawBatch, EguiLayer, EguiTextureCache, EguiVertex, build_egui_batches, egui_mesh_cache_hit,
 };
 
+#[cfg(test)]
+pub struct D3d11DrawContext {
+    pub dev: usize,
+    pub ctx: usize,
+    pub ns: usize,
+}
+
+#[cfg(test)]
+pub struct D3d11DrawTarget {
+    pub target_size: (u32, u32),
+    pub hdr: bool,
+    pub sdr_white: f32,
+}
+
+#[cfg(test)]
+pub struct D3d11PipelineState {
+    pub blend: usize,
+    pub raster_scissor: usize,
+    pub depth: usize,
+    pub sampler: usize,
+}
+
 const EGUI_HLSL: &str = r#"
 cbuffer EguiParams : register(b0) {
     float2 screen_size;
@@ -322,26 +344,26 @@ impl D3d11Egui {
     #[cfg(test)]
     pub fn draw(
         &mut self,
-        (dev, ctx, ns): (usize, usize, usize),
+        dc: D3d11DrawContext,
         cache: &EguiTextureCache,
         layer: &EguiLayer,
-        (target_size, hdr, sdr_white): ((u32, u32), bool, f32),
-        (blend, raster_scissor, depth, sampler): (usize, usize, usize, usize),
+        target: D3d11DrawTarget,
+        state: D3d11PipelineState,
     ) {
         self.draw_rev(
-            dev,
-            ctx,
-            ns,
+            dc.dev,
+            dc.ctx,
+            dc.ns,
             cache,
             layer,
             0,
-            target_size,
-            hdr,
-            sdr_white,
-            blend,
-            raster_scissor,
-            depth,
-            sampler,
+            target.target_size,
+            target.hdr,
+            target.sdr_white,
+            state.blend,
+            state.raster_scissor,
+            state.depth,
+            state.sampler,
         );
     }
 
@@ -667,16 +689,24 @@ mod tests {
         ctx.clear_render_target_view(&rtv, &clear);
         ctx.om_set_render_target(&rtv);
         egui_gpu.draw(
-            (dev.as_raw(), ctx.as_raw(), 0),
+            D3d11DrawContext {
+                dev: dev.as_raw(),
+                ctx: ctx.as_raw(),
+                ns: 0,
+            },
             &cache,
             &layer,
-            ((128, 128), false, 1.0),
-            (
-                blend.as_raw(),
-                raster.as_raw(),
-                depth.as_raw(),
-                sampler.as_raw(),
-            ),
+            D3d11DrawTarget {
+                target_size: (128, 128),
+                hdr: false,
+                sdr_white: 1.0,
+            },
+            D3d11PipelineState {
+                blend: blend.as_raw(),
+                raster_scissor: raster.as_raw(),
+                depth: depth.as_raw(),
+                sampler: sampler.as_raw(),
+            },
         );
         ctx.copy_resource(&stg, &rt);
         let mapped = ctx.map(&stg, 0, 1, 0).expect("map sdr");
@@ -702,16 +732,24 @@ mod tests {
         ctx.clear_render_target_view(&hrtv, &clear);
         ctx.om_set_render_target(&hrtv);
         egui_gpu.draw(
-            (dev.as_raw(), ctx.as_raw(), 0),
+            D3d11DrawContext {
+                dev: dev.as_raw(),
+                ctx: ctx.as_raw(),
+                ns: 0,
+            },
             &cache,
             &layer,
-            ((128, 128), true, 2.5),
-            (
-                blend.as_raw(),
-                raster.as_raw(),
-                depth.as_raw(),
-                sampler.as_raw(),
-            ),
+            D3d11DrawTarget {
+                target_size: (128, 128),
+                hdr: true,
+                sdr_white: 2.5,
+            },
+            D3d11PipelineState {
+                blend: blend.as_raw(),
+                raster_scissor: raster.as_raw(),
+                depth: depth.as_raw(),
+                sampler: sampler.as_raw(),
+            },
         );
         ctx.copy_resource(&hstg, &hrt);
         let mapped = ctx.map(&hstg, 0, 1, 0).expect("map hdr");
