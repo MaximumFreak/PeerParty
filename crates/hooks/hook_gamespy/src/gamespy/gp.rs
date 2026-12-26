@@ -2,6 +2,7 @@
 //! and GameStats (`gstats` TCP 29920) local LAN stand-ins.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::OnceLock;
@@ -320,11 +321,7 @@ impl GpcmSession {
         blk.pair("blk", "0").pair("list", "");
         replies.push(blk.finish());
 
-        let buddy_list = buddies
-            .iter()
-            .map(u32::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
+        let buddy_list = format_buddy_list(&buddies);
         let mut bdy = KvBuilder::new();
         bdy.pair("bdy", &buddies.len().to_string())
             .pair("list", &buddy_list);
@@ -831,6 +828,17 @@ fn serve_gstats_conn(mut stream: TcpStream) {
             }
         }
     }
+}
+
+pub(crate) fn format_buddy_list(buddies: &[u32]) -> String {
+    let mut out = String::with_capacity(buddies.len().saturating_mul(11));
+    for (i, id) in buddies.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{id}");
+    }
+    out
 }
 
 /// Starts GPCM (29900), GPSP (29901), and GameStats (29920) TCP servers on `ip`.
