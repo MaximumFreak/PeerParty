@@ -58,6 +58,7 @@ fn main() {
     }
     build_support::hooks::prepare_hooks(&root, &out);
     build_support::version::emit_build_sha(&root);
+    build_support::icon::emit_icon_rerun_directives(&root);
     build_support::icon::emit_icon_png(&root);
     build_support::version::emit_version_resource(&root, &out);
     build_support::icon::emit_linux_icon(&root, &out);
