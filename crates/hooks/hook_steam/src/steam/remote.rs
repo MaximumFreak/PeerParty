@@ -131,16 +131,6 @@ impl RemoteState {
             names: LazyLock::new(init_names),
         }
     }
-
-    #[cfg(test)]
-    #[expect(dead_code, reason = "test-only reset helper")]
-    fn reset(&self) {
-        self.told.store(false, Ordering::Relaxed);
-        self.noted.store(false, Ordering::Relaxed);
-        crate::steam::lock_sdk(&self.reads, "steam.remote.reads").clear();
-        crate::steam::lock_sdk(&self.streams, "steam.remote.streams").clear();
-        crate::steam::lock_sdk(&self.names, "steam.remote.names").clear();
-    }
 }
 
 static STATE: RemoteState = RemoteState::new();

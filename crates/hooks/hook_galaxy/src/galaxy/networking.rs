@@ -65,8 +65,11 @@ pub(super) fn hold_packet(
     from: u64,
     data: Vec<u8>,
 ) -> usize {
-    let mut held: usize = packets.values().map(VecDeque::len).sum();
     let len = data.len();
+    if len > P2P_HELD_BYTES {
+        return 1;
+    }
+    let mut held: usize = packets.values().map(VecDeque::len).sum();
     let mut dropped = 0;
     while held + 1 > P2P_HELD_PACKETS || *bytes + len > P2P_HELD_BYTES {
         let from_channel = if packets.get(&channel).is_some_and(|q| !q.is_empty()) {

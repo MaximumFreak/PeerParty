@@ -290,8 +290,12 @@ eos_fn! {
 // ---- details & active sessions ----
 
 fn with_details<R>(h: usize, missing: R, f: impl FnOnce(&Lobby) -> R) -> R {
-    match super::super::lock_sdk(&H, "eos.sessions.h").details.get(&h) {
-        Some(l) => f(l),
+    let l = super::super::lock_sdk(&H, "eos.sessions.h")
+        .details
+        .get(&h)
+        .map(|l| (**l).clone());
+    match l {
+        Some(l) => f(&l),
         None => missing,
     }
 }
@@ -367,7 +371,7 @@ fn hand_out_info(l: &Lobby) -> (DetailsInfo, Settings, Vec<CString>) {
         AllowedPlatformIds: std::ptr::null(),
         AllowedPlatformIdsCount: 0,
     };
-    let taken = registered(l).len().max(1) as u32;
+    let taken = players_of(l).len().max(1) as u32;
     let info = DetailsInfo {
         ApiVersion: 2,
         SessionId: owned_str(&mut keep, &l.id),

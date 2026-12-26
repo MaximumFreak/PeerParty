@@ -188,16 +188,18 @@ fn evict_swap_nonblocking(swap: usize) {
         STATE.queue_pending_evict(swap);
         (None, None)
     };
-    if STATE.has_color_spaces.load(Ordering::Acquire)
-        && let Some(mut table) = STATE.color_spaces.try_lock()
-    {
-        table.forget(swap);
-        if STATE.cs_last_swap.load(Ordering::Relaxed) == swap {
-            STATE.write_cs_cache(0, 0);
+    if STATE.has_color_spaces.load(Ordering::Acquire) {
+        if let Some(mut table) = STATE.color_spaces.try_lock() {
+            table.forget(swap);
+            if STATE.cs_last_swap.load(Ordering::Relaxed) == swap {
+                STATE.write_cs_cache(0, 0);
+            }
+            STATE
+                .has_color_spaces
+                .store(!table.is_empty(), Ordering::Release);
+        } else {
+            STATE.queue_pending_evict(swap);
         }
-        STATE
-            .has_color_spaces
-            .store(!table.is_empty(), Ordering::Release);
     }
     if let Some(s) = removed {
         let generations = collect_generations(std::slice::from_ref(&s));

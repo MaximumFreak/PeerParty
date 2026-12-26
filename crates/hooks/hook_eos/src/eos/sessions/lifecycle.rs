@@ -285,6 +285,15 @@ eos_fn! {
                 });
                 return;
             }
+            if let Some((_, waiting)) = h.delivering.values_mut().find(|(id, _)| *id == target.id) {
+                waiting.push(PendingJoin {
+                    name,
+                    presence,
+                    cb,
+                    cd,
+                });
+                return;
+            }
             match lan.join(&target) {
                 Ok(()) => {
                     h.joins.entry(target.id).or_default().push(PendingJoin {

@@ -16,6 +16,7 @@ pub(super) const DXGI_ERROR_DEVICE_REMOVED: i32 = 0x887A_0005u32 as i32;
 pub(super) const DXGI_ERROR_DEVICE_RESET: i32 = 0x887A_0007u32 as i32;
 pub(super) const MAX_COLOR_SPACES: usize = 8;
 pub(super) const MAX_STATES: usize = 4;
+const PENDING_EVICT_CAP: usize = 32;
 
 pub(super) fn is_device_removed_hr(hr: i32) -> bool {
     matches!(hr, DXGI_ERROR_DEVICE_REMOVED | DXGI_ERROR_DEVICE_RESET)
@@ -225,7 +226,8 @@ pub(super) struct DxgiState {
     pub(super) cs_last_swap: AtomicUsize,
     cs_last_space: AtomicU32,
     pub(super) states: Mutex<SwapStateTable<State>>,
-    pending_evicts: [AtomicUsize; MAX_STATES],
+    pending_evicts: [AtomicUsize; PENDING_EVICT_CAP],
+    pending_evict_cursor: AtomicUsize,
     has_pending_evicts: AtomicBool,
 }
 
@@ -240,7 +242,8 @@ impl DxgiState {
             cs_last_swap: AtomicUsize::new(0),
             cs_last_space: AtomicU32::new(0),
             states: Mutex::new("video.dxgi.states", SwapStateTable::new()),
-            pending_evicts: [const { AtomicUsize::new(0) }; MAX_STATES],
+            pending_evicts: [const { AtomicUsize::new(0) }; PENDING_EVICT_CAP],
+            pending_evict_cursor: AtomicUsize::new(0),
             has_pending_evicts: AtomicBool::new(false),
         }
     }
@@ -264,7 +267,8 @@ impl DxgiState {
                 return;
             }
         }
-        self.pending_evicts[0].store(swap, Ordering::Release);
+        let idx = self.pending_evict_cursor.fetch_add(1, Ordering::Relaxed) % PENDING_EVICT_CAP;
+        self.pending_evicts[idx].store(swap, Ordering::Release);
         self.has_pending_evicts.store(true, Ordering::Release);
     }
 
@@ -272,7 +276,7 @@ impl DxgiState {
         if !self.has_pending_evicts.swap(false, Ordering::AcqRel) {
             return Vec::new();
         }
-        let mut out = Vec::with_capacity(MAX_STATES);
+        let mut out = Vec::with_capacity(PENDING_EVICT_CAP);
         for slot in &self.pending_evicts {
             let swap = slot.swap(0, Ordering::AcqRel);
             if swap != 0 {

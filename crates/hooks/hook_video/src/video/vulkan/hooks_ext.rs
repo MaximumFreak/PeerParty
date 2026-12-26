@@ -457,11 +457,12 @@ crate::sys::ffi::ffi_fn! {
                 let sleep_info = unsafe { *info };
                 if sleep_info.signal_semaphore != 0 {
                     let signal_fn = std::panic::catch_unwind(|| {
-                        crate::sys::lock(&STATE.world)
-                            .devices
-                            .get(&dev)
-                            .and_then(|d| d.funcs.as_ref())
-                            .and_then(|fx| fx.signal_semaphore)
+                        let mut world = crate::sys::lock(&STATE.world);
+                        let d = world.devices.get_mut(&dev)?;
+                        if d.funcs.is_none() {
+                            d.funcs = super::funcs(dev);
+                        }
+                        d.funcs.as_ref()?.signal_semaphore
                     })
                     .ok()
                     .flatten();

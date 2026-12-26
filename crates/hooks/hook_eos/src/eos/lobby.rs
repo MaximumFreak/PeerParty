@@ -268,9 +268,6 @@ crate::sys::ffi::ffi_fn! {
         } else {
             0
         };
-        if rtc {
-            super::rtc::lobby_voice(rtc_options);
-        }
         // What LobbyDetails_CopyInfo says back, on every member's PC: kept with the lobby.
         let presence = v >= abi::CREATELOBBY_PRESENCE
             // SAFETY: `v >= CREATELOBBY_PRESENCE` guarantees `bPresenceEnabled` is in bounds.
@@ -286,6 +283,7 @@ crate::sys::ffi::ffi_fn! {
         match lan.create_lobby(spec) {
             Ok(l) => {
                 if rtc {
+                    super::rtc::lobby_voice(rtc_options);
                     super::rtc::lobby_voice_for(&l.id, rtc_options);
                 }
                 trace("EOS_Lobby_CreateLobby", || format!("v={v} id={} bucket={} max={}", l.id, l.bucket, l.max_members));

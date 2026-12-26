@@ -26,6 +26,22 @@ fn unread_packets_are_held_within_the_lans_limits() {
     assert!(bytes <= P2P_HELD_BYTES);
 }
 
+#[test]
+fn oversized_packet_is_dropped_without_evicting_existing_packets() {
+    let (mut q, mut bytes) = (HashMap::new(), 0usize);
+    assert_eq!(hold_packet(&mut q, &mut bytes, 1, 7, vec![1; 16]), 0);
+    assert_eq!(hold_packet(&mut q, &mut bytes, 2, 8, vec![2; 32]), 0);
+    assert_eq!(bytes, 48);
+    assert_eq!(
+        hold_packet(&mut q, &mut bytes, 3, 9, vec![3; P2P_HELD_BYTES + 1]),
+        1
+    );
+    assert_eq!(bytes, 48);
+    assert_eq!(q[&1].len(), 1);
+    assert_eq!(q[&2].len(), 1);
+    assert!(!q.contains_key(&3));
+}
+
 /// A player's GalaxyID comes from its peer id, whatever it publishes.
 #[test]
 fn a_published_galaxy_id_is_not_taken() {
