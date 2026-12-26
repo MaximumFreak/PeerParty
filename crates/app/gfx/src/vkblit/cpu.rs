@@ -138,8 +138,7 @@ pub(super) fn swizzle_bgra_to_rgba_in_place(pixels: &mut [u8]) {
     }
     for px in rem.as_chunks_mut::<4>().0 {
         let v = u32::from_le_bytes(*px);
-        let swizzled =
-            (v & 0xFF00_FF00) | ((v & 0x00FF_0000) >> 16) | ((v & 0x0000_00FF) << 16);
+        let swizzled = (v & 0xFF00_FF00) | ((v & 0x00FF_0000) >> 16) | ((v & 0x0000_00FF) << 16);
         *px = swizzled.to_le_bytes();
     }
 }
@@ -290,8 +289,30 @@ mod tests {
     #[test]
     fn blit_bgra_cpu_odd_dimensions_and_empty_bounds() {
         let odd_cases = [
-            (1, 1, 1, 1, PaneRect { x: 0, y: 0, width: 1, height: 1 }),
-            (3, 5, 5, 3, PaneRect { x: 0, y: 0, width: 5, height: 3 }),
+            (
+                1,
+                1,
+                1,
+                1,
+                PaneRect {
+                    x: 0,
+                    y: 0,
+                    width: 1,
+                    height: 1,
+                },
+            ),
+            (
+                3,
+                5,
+                5,
+                3,
+                PaneRect {
+                    x: 0,
+                    y: 0,
+                    width: 5,
+                    height: 3,
+                },
+            ),
             (
                 17,
                 13,
@@ -311,13 +332,90 @@ mod tests {
 
         // Empty / zero-size / offscreen bounds must leave destination untouched.
         let empty_cases = [
-            (0, 4, 4, 4, PaneRect { x: 0, y: 0, width: 4, height: 4 }),
-            (4, 0, 4, 4, PaneRect { x: 0, y: 0, width: 4, height: 4 }),
-            (4, 4, 0, 4, PaneRect { x: 0, y: 0, width: 4, height: 4 }),
-            (4, 4, 4, 0, PaneRect { x: 0, y: 0, width: 4, height: 4 }),
-            (4, 4, 4, 4, PaneRect { x: 0, y: 0, width: 0, height: 4 }),
-            (4, 4, 4, 4, PaneRect { x: 0, y: 0, width: 4, height: 0 }),
-            (4, 4, 4, 4, PaneRect { x: 10, y: 0, width: 4, height: 4 }),
+            (
+                0,
+                4,
+                4,
+                4,
+                PaneRect {
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 4,
+                },
+            ),
+            (
+                4,
+                0,
+                4,
+                4,
+                PaneRect {
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 4,
+                },
+            ),
+            (
+                4,
+                4,
+                0,
+                4,
+                PaneRect {
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 4,
+                },
+            ),
+            (
+                4,
+                4,
+                4,
+                0,
+                PaneRect {
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 4,
+                },
+            ),
+            (
+                4,
+                4,
+                4,
+                4,
+                PaneRect {
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 4,
+                },
+            ),
+            (
+                4,
+                4,
+                4,
+                4,
+                PaneRect {
+                    x: 0,
+                    y: 0,
+                    width: 4,
+                    height: 0,
+                },
+            ),
+            (
+                4,
+                4,
+                4,
+                4,
+                PaneRect {
+                    x: 10,
+                    y: 0,
+                    width: 4,
+                    height: 4,
+                },
+            ),
         ];
         for (sw, sh, dw, dh, dest) in empty_cases {
             assert_blit_matches_ref(sw, sh, dw, dh, dest, [0.0, 0.0, 1.0, 1.0], 0);
