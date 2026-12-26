@@ -562,9 +562,10 @@ pub(crate) fn uses_compositor_overlay(
     shell_monitor: Option<usize>,
     i: usize,
 ) -> bool {
-    compositor
-        .filter(|c| c.hwnd() != 0)
-        .is_some_and(|c| shell_monitor != Some(c.pane_monitor(i)))
+    compositor.filter(|c| c.hwnd() != 0).is_some_and(|c| {
+        let mon = c.pane_monitor(i);
+        shell_monitor != Some(mon) && !c.is_companion_monitor(mon)
+    })
 }
 
 pub(crate) fn needs_software_recomposite(host: &SessionHost, i: usize) -> bool {

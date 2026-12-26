@@ -180,6 +180,7 @@ impl App {
                 o.effective_split_layout(),
                 &o.split_custom_layout,
                 o.split_monitor,
+                o.split_companion,
                 split_players,
             ) {
                 Ok(true) => {

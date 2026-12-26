@@ -839,3 +839,60 @@ fn apply_monitor_remap_tracks_surviving_monitor_and_closes_vanished_shell() {
     );
     assert_eq!(host.shell.last_gpu_mon, None);
 }
+
+/// Opening the Unified Shell or Layout Studio targeting the headless virtual Companion
+/// Screen (`cm`) must always host `ShellUi` on Monitor 0 (never `cm`), and calling
+/// `show()` for a pane on `cm` must redirect to Monitor 0's `ShellUi` instead of
+/// opening an invisible off-screen compact overlay.
+#[test]
+fn companion_monitor_redirects_shell_and_compact_overlay_to_monitor_0() {
+    let mut host = multi_monitor_session();
+    let cm = {
+        let c = host.compositor.as_mut().unwrap();
+        let cm = c.attach_companion_monitor(
+            MonitorBounds {
+                x: 16_384,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                dpi: 96,
+            },
+            60,
+        );
+        let mut slots = c.slots().to_vec();
+        peerparty_layout::move_pane_to_monitor(&mut slots, 1, cm, c.monitors().len());
+        c.set_layout(peerparty_protocol::session::LayoutPreset::Slots(slots));
+        cm
+    };
+    assert_eq!(host.compositor.as_ref().unwrap().pane_monitor(1), cm);
+
+    // 1. Opening Players tab targeting `cm` redirects ShellUi host and studio to Monitor 0.
+    let c = host.compositor.as_ref().unwrap();
+    assert_eq!(
+        session_shell::resolve_shell_open_monitors(c, cm, shell_ui::ShellTab::Players),
+        (0, 0)
+    );
+
+    // 2. Opening Layout Studio targeting `cm` hosts ShellUi on Monitor 0 while previewing `cm`.
+    assert_eq!(
+        session_shell::resolve_shell_open_monitors(c, cm, shell_ui::ShellTab::Layout),
+        (0, cm)
+    );
+
+    // Physical monitor 1 continues hosting ShellUi directly on Monitor 1.
+    assert_eq!(
+        session_shell::resolve_shell_open_monitors(c, 1, shell_ui::ShellTab::Players),
+        (1, 1)
+    );
+
+    // 3. `show()` for a pane on `cm` never opens an invisible off-screen compact overlay.
+    host.show(1, Page::Players, false, "Shift+Tab");
+    assert!(!host.overlay.panes[1].visible);
+
+    // 4. Any compact overlay whose pane is on `cm` is flagged as conflicting by reconciliation.
+    host.overlay.panes[1].visible = true;
+    let to_hide =
+        host.overlay
+            .conflicting_pane_overlays(1, host.compositor.as_ref().unwrap(), None, None);
+    assert!(to_hide.contains(&1));
+}

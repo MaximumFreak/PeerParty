@@ -733,10 +733,20 @@ impl AppBackend for AppBackendImpl {
         split_layout: &str,
         split_custom_layout: &str,
         split_monitor: u8,
+        split_companion: bool,
         players: u8,
     ) -> Result<bool, BackendError> {
         #[cfg(unix)]
         {
+            if crate::backend::linux::handoff::companion_suppresses_handoff(
+                split_companion,
+                split_layout,
+                split_custom_layout,
+                split_monitor,
+                players,
+            ) {
+                return Ok(false);
+            }
             let in_gs = crate::backend::linux::display::in_gamescope();
             let can_ho = crate::backend::linux::handoff::can_handoff_to_plasma();
             let drm_n = if in_gs && can_ho {
@@ -790,6 +800,7 @@ impl AppBackend for AppBackendImpl {
                 split_layout,
                 split_custom_layout,
                 split_monitor,
+                split_companion,
                 players,
             );
             Ok(false)

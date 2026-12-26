@@ -238,18 +238,31 @@ impl CompanionInputState {
             return;
         }
         let vk = usize::from(vk);
-        let word = vk / 32;
-        let bit = 1u32 << (vk % 32);
-        if word >= KEY_WORDS {
+        if vk / 32 >= KEY_WORDS {
             return;
         }
         {
             let mut g = self.inner.lock();
             g.keyboard.active = true;
-            if down {
-                g.keyboard.keys[word] |= bit;
-            } else {
-                g.keyboard.keys[word] &= !bit;
+            set_key_bit(&mut g.keyboard.keys, vk, down);
+            // Mirror sided Shift/Ctrl/Alt (`VK_LSHIFT..=VK_RMENU`, `0xA0..=0xA5`) into the
+            // generic modifier VK (`VK_SHIFT=0x10`, `VK_CONTROL=0x11`, `VK_MENU=0x12`),
+            // matching `Kbm::apply` so both sided Win32/DirectInput queries and generic
+            // modifier queries work, and generic stays held while either side is down.
+            if matches!(vk, 0xA0..=0xA5) {
+                let left = vk & !1;
+                let generic = 0x10 + (vk - 0xA0) / 2;
+                let either = key_bit_down(&g.keyboard.keys, left)
+                    || key_bit_down(&g.keyboard.keys, left + 1);
+                set_key_bit(&mut g.keyboard.keys, generic, either);
+            } else if matches!(vk, 0x10..=0x12) {
+                // Backwards-compatible fallback for clients sending generic `0x10..=0x12`:
+                // mirror onto the left-side VK on press and clear both sides on release.
+                let left = 0xA0 + (vk - 0x10) * 2;
+                set_key_bit(&mut g.keyboard.keys, left, down);
+                if !down {
+                    set_key_bit(&mut g.keyboard.keys, left + 1, false);
+                }
             }
         }
         self.fire_wake();
@@ -328,6 +341,24 @@ pub fn merge_into_snapshot(
             dst.mouse.buttons |= remote.mouse.buttons;
         }
     }
+}
+
+fn set_key_bit(keys: &mut [u32; KEY_WORDS], vk: usize, down: bool) {
+    let word = vk / 32;
+    let bit = 1u32 << (vk % 32);
+    if word < KEY_WORDS {
+        if down {
+            keys[word] |= bit;
+        } else {
+            keys[word] &= !bit;
+        }
+    }
+}
+
+fn key_bit_down(keys: &[u32; KEY_WORDS], vk: usize) -> bool {
+    let word = vk / 32;
+    let bit = 1u32 << (vk % 32);
+    word < KEY_WORDS && (keys[word] & bit) != 0
 }
 
 fn merge_pad(dst: &mut VirtualPad, src: &VirtualPad) {
@@ -411,5 +442,46 @@ mod tests {
         let after = st.snapshot();
         assert!(!after.any_active);
         assert!(!after.pad.connected);
+    }
+
+    #[test]
+    fn sided_modifiers_mirror_generic_and_survive_single_side_release() {
+        let st = CompanionInputState::new(true);
+        // Press LShift (0xA0) -> both LShift (0xA0) and generic Shift (0x10) are down.
+        st.apply_key(true, 0xA0);
+        let s1 = st.snapshot();
+        assert!(key_bit_down(&s1.keyboard.keys, 0xA0));
+        assert!(!key_bit_down(&s1.keyboard.keys, 0xA1));
+        assert!(key_bit_down(&s1.keyboard.keys, 0x10));
+
+        // Press RShift (0xA1) as well, then release LShift (0xA0): RShift & generic stay down.
+        st.apply_key(true, 0xA1);
+        st.apply_key(false, 0xA0);
+        let s2 = st.snapshot();
+        assert!(!key_bit_down(&s2.keyboard.keys, 0xA0));
+        assert!(key_bit_down(&s2.keyboard.keys, 0xA1));
+        assert!(key_bit_down(&s2.keyboard.keys, 0x10));
+
+        // Release RShift -> both RShift and generic Shift clear.
+        st.apply_key(false, 0xA1);
+        let s3 = st.snapshot();
+        assert!(!key_bit_down(&s3.keyboard.keys, 0xA1));
+        assert!(!key_bit_down(&s3.keyboard.keys, 0x10));
+
+        // Ctrl (0xA2/0xA3 -> 0x11) and Alt (0xA4/0xA5 -> 0x12).
+        st.apply_key(true, 0xA3);
+        st.apply_key(true, 0xA4);
+        let s4 = st.snapshot();
+        assert!(key_bit_down(&s4.keyboard.keys, 0xA3));
+        assert!(key_bit_down(&s4.keyboard.keys, 0x11));
+        assert!(key_bit_down(&s4.keyboard.keys, 0xA4));
+        assert!(key_bit_down(&s4.keyboard.keys, 0x12));
+
+        // Legacy generic VK_CONTROL (0x11) release clears both sides.
+        st.apply_key(false, 0x11);
+        let s5 = st.snapshot();
+        assert!(!key_bit_down(&s5.keyboard.keys, 0x11));
+        assert!(!key_bit_down(&s5.keyboard.keys, 0xA2));
+        assert!(!key_bit_down(&s5.keyboard.keys, 0xA3));
     }
 }

@@ -505,12 +505,10 @@ fn open_shell_from_compact_overlay(
     i: usize,
     tab: shell_ui::ShellTab,
 ) -> bool {
-    let Some(target_mon) = host
-        .compositor
-        .as_ref()
-        .filter(|c| c.hwnd() != 0)
-        .map(|c| c.pane_monitor(i))
-    else {
+    let Some(target_mon) = host.compositor.as_ref().filter(|c| c.hwnd() != 0).map(|c| {
+        let m = c.pane_monitor(i);
+        if c.is_companion_monitor(m) { 0 } else { m }
+    }) else {
         return false;
     };
     if host.shell_active() && host.shell.monitor.is_some_and(|m| m != target_mon) {

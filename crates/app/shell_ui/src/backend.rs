@@ -714,6 +714,7 @@ pub trait AppBackend: Send + Sync + 'static {
         _split_layout: &str,
         _split_custom_layout: &str,
         _split_monitor: u8,
+        _split_companion: bool,
         _players: u8,
     ) -> Result<bool, BackendError> {
         Ok(false)
