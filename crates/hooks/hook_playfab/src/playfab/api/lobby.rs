@@ -44,11 +44,29 @@ pub(super) fn member_of(body: &Json) -> (EntityKey, MemberData) {
     ((id, ty), data)
 }
 
+fn opt_non_neg_int_u32(v: &Json) -> Option<u32> {
+    let n = v.as_f64()?;
+    if n.is_finite() && n >= 0.0 && n.fract() == 0.0 && n <= u32::MAX as f64 {
+        Some(n as u32)
+    } else {
+        None
+    }
+}
+
+fn page_size_requested(v: &Json) -> usize {
+    match v.as_f64() {
+        Some(n) if n.is_finite() && n >= 0.0 && n.fract() == 0.0 => {
+            (n.min(200.0) as usize).clamp(1, 200)
+        }
+        _ => 50,
+    }
+}
+
 pub(super) fn create_settings(body: &Json) -> crate::playfab::mp::RestCreate {
     let (member, member_data) = member_of(body);
     crate::playfab::mp::RestCreate {
         member,
-        max: body.get("MaxPlayers").as_f64().map_or(8, |n| n as u32),
+        max: opt_non_neg_int_u32(body.get("MaxPlayers")).unwrap_or(8),
         access: body
             .get("AccessPolicy")
             .as_str()
@@ -284,7 +302,7 @@ pub(super) fn get_lobby(body: &Json) -> (u16, String) {
 pub(super) fn update_lobby(body: &Json) -> (u16, String) {
     let id = body.get("LobbyId").as_str().unwrap_or_default();
     let u = crate::playfab::mp::RestUpdate {
-        max: body.get("MaxPlayers").as_f64().map(|n| n as u32),
+        max: opt_non_neg_int_u32(body.get("MaxPlayers")),
         access: body.get("AccessPolicy").as_str().map(str::to_string),
         locked: body.get("MembershipLock").as_str().map(|l| l == "Locked"),
         search: changes(body.get("SearchData"), body.get("SearchDataToDelete")),
@@ -307,12 +325,7 @@ pub(super) fn find_lobbies(body: &Json) -> (u16, String) {
     };
     let filter = body.get("Filter").as_str().unwrap_or_default();
     let sort = body.get("OrderBy").as_str().unwrap_or_default();
-    let count = body
-        .get("Pagination")
-        .get("PageSizeRequested")
-        .as_f64()
-        .map_or(50, |n| n as usize)
-        .clamp(1, 200);
+    let count = page_size_requested(body.get("Pagination").get("PageSizeRequested"));
     let found = crate::playfab::mp::summaries(
         lan_lobbies(lan, crate::playfab::mp::NS),
         lan.me(),
@@ -349,4 +362,27 @@ pub(super) fn find_lobbies(body: &Json) -> (u16, String) {
             Json::obj(vec![("TotalMatchedLobbyCount", Json::Num(total as f64))]),
         ),
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_max_players_and_page_size() {
+        assert_eq!(opt_non_neg_int_u32(&Json::Num(8.0)), Some(8));
+        assert_eq!(opt_non_neg_int_u32(&Json::Num(0.0)), Some(0));
+        assert_eq!(opt_non_neg_int_u32(&Json::Num(-1.0)), None);
+        assert_eq!(opt_non_neg_int_u32(&Json::Num(3.5)), None);
+        assert_eq!(opt_non_neg_int_u32(&Json::Num(f64::NAN)), None);
+        assert_eq!(opt_non_neg_int_u32(&Json::Num(f64::INFINITY)), None);
+
+        assert_eq!(page_size_requested(&Json::Num(25.0)), 25);
+        assert_eq!(page_size_requested(&Json::Num(0.0)), 1);
+        assert_eq!(page_size_requested(&Json::Num(999.0)), 200);
+        assert_eq!(page_size_requested(&Json::Num(-5.0)), 50);
+        assert_eq!(page_size_requested(&Json::Num(10.5)), 50);
+        assert_eq!(page_size_requested(&Json::Num(f64::NAN)), 50);
+        assert_eq!(page_size_requested(&Json::Num(f64::INFINITY)), 50);
+    }
 }

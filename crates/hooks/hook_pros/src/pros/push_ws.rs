@@ -11,7 +11,7 @@
 //! 4. Server pushes `PresencePartyUpdate`, `PresenceSessionUpdate`, `PresenceUserUpdate`,
 //!    `FriendsUpdate`, and `MessagingUserUpdate` frames as LAN lobbies/peers change.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -82,6 +82,7 @@ enum Out {
 struct PushState {
     sockets: HashMap<u64, Sender<Out>>,
     join_waiters: HashMap<String, Vec<(u64, Sender<JoinResult>)>>,
+    join_waiter_order: VecDeque<String>,
     joined_sessions: HashSet<String>,
     joined_parties: HashSet<String>,
     user_static_data: String,
@@ -177,6 +178,7 @@ impl Drop for JoinWaiter {
             list.retain(|(tok, _)| *tok != self.token);
             if list.is_empty() {
                 st.join_waiters.remove(&self.lobby_id);
+                st.join_waiter_order.retain(|k| k != &self.lobby_id);
             }
         }
     }
@@ -187,11 +189,14 @@ pub fn register_join_waiter(lobby_id: &str) -> JoinWaiter {
     let token = next_id();
     let (tx, rx) = mpsc::channel();
     let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
-    if st.join_waiters.len() >= MAX_PENDING_JOINS
-        && !st.join_waiters.contains_key(lobby_id)
-        && let Some(first) = st.join_waiters.keys().next().cloned()
-    {
-        st.join_waiters.remove(&first);
+    if !st.join_waiters.contains_key(lobby_id) {
+        while st.join_waiters.len() >= MAX_PENDING_JOINS {
+            let Some(oldest) = st.join_waiter_order.pop_front() else {
+                break;
+            };
+            st.join_waiters.remove(&oldest);
+        }
+        st.join_waiter_order.push_back(lobby_id.to_string());
     }
     let list = st.join_waiters.entry(lobby_id.to_string()).or_default();
     if list.len() >= MAX_WAITERS_PER_LOBBY {
@@ -322,6 +327,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
         Event::JoinDone { lobby, result } => {
             let waiters = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+                st.join_waiter_order.retain(|k| k != &lobby);
                 st.join_waiters.remove(&lobby)
             };
             if let Some(list) = waiters {
@@ -804,5 +810,30 @@ mod tests {
             crate::util::ws::parse_frame(&sock.tx[head_end..]).expect("token frame");
         assert!(fin);
         assert_eq!(op, OP_BINARY);
+    }
+
+    #[test]
+    fn register_join_waiter_evicts_oldest_in_fifo_order() {
+        let _guard = broadcast_test_lock();
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+            st.join_waiters.clear();
+            st.join_waiter_order.clear();
+        }
+        let mut guards = Vec::with_capacity(MAX_PENDING_JOINS + 1);
+        for i in 0..=MAX_PENDING_JOINS {
+            guards.push(register_join_waiter(&format!("fifo-lobby-{i}")));
+        }
+        {
+            let st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+            assert_eq!(st.join_waiters.len(), MAX_PENDING_JOINS);
+            assert!(!st.join_waiters.contains_key("fifo-lobby-0"));
+            assert!(st.join_waiters.contains_key("fifo-lobby-1"));
+            assert!(
+                st.join_waiters
+                    .contains_key(&format!("fifo-lobby-{MAX_PENDING_JOINS}"))
+            );
+        }
+        drop(guards);
     }
 }

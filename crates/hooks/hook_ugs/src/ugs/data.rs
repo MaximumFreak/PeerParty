@@ -407,7 +407,7 @@ pub fn remote_config(method: &str, path: &str) -> Reply {
 
 fn remote_config_in(base: Option<&Path>, method: &str, path: &str) -> Reply {
     let route = path.split('?').next().unwrap_or_default();
-    if !route.contains("settings") {
+    if !route.split('/').any(|seg| seg == "settings") {
         crate::log::gap(
             "ugs",
             &format!("{method} config.unity3d.com{route} (not carried, 404)"),
@@ -592,6 +592,16 @@ mod tests {
                 Some(2.0)
             );
             assert_eq!(r.get("settings").get("motd").as_str(), Some("hi"));
+            assert_eq!(
+                remote_config_in(Some(dir), "GET", "/v1/projects/p/environments/e/settings").0,
+                200
+            );
+            assert_eq!(remote_config_in(Some(dir), "GET", "/v1/my-settings").0, 404);
+            assert_eq!(
+                remote_config_in(Some(dir), "GET", "/v1/settings-backup").0,
+                404
+            );
+            assert_eq!(remote_config_in(Some(dir), "GET", "/v1/other").0, 404);
         });
     }
 

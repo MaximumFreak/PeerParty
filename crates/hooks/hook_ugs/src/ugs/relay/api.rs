@@ -187,16 +187,24 @@ pub(super) fn allocation(
     Json::obj(a)
 }
 
+fn parse_max_connections(v: &Json) -> Option<u16> {
+    let n = v.as_f64()?;
+    if n.is_finite() && n.fract() == 0.0 && (1.0..=100.0).contains(&n) {
+        Some(n as u16)
+    } else {
+        None
+    }
+}
+
 fn allocate(body: &Json) -> Reply {
-    let max = body.get("maxConnections").as_f64().unwrap_or(0.0);
-    if !(1.0..=100.0).contains(&max) {
+    let Some(max) = parse_max_connections(body.get("maxConnections")) else {
         return err(
             400,
             15001,
             "Invalid Request",
-            "maxConnections must be 1 to 100",
+            "maxConnections must be an integer from 1 to 100",
         );
-    }
+    };
     let Some(r) = relay() else {
         return err(
             503,
@@ -207,10 +215,10 @@ fn allocate(body: &Json) -> Reply {
     };
     let id: AllocId = random_array();
     let key = new_key();
-    let data = connection_data(&id, true, max as u16);
+    let data = connection_data(&id, true, max);
     super::super::lock_sdk(&r.server, "ugs.relay.server").add_host(
         id,
-        max as u16,
+        max,
         key.clone(),
         Instant::now(),
     );
@@ -559,5 +567,22 @@ pub fn handle(method: &str, path: &str, body: &Json) -> Reply {
             "Not Found",
             "PeerParty doesn't answer this Relay call",
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_max_connections_rejects_non_integers_and_non_finite() {
+        assert_eq!(parse_max_connections(&Json::Num(8.0)), Some(8));
+        assert_eq!(parse_max_connections(&Json::Num(1.0)), Some(1));
+        assert_eq!(parse_max_connections(&Json::Num(100.0)), Some(100));
+        assert_eq!(parse_max_connections(&Json::Num(0.0)), None);
+        assert_eq!(parse_max_connections(&Json::Num(101.0)), None);
+        assert_eq!(parse_max_connections(&Json::Num(2.75)), None);
+        assert_eq!(parse_max_connections(&Json::Num(f64::NAN)), None);
+        assert_eq!(parse_max_connections(&Json::Num(f64::INFINITY)), None);
     }
 }

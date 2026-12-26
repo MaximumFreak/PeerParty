@@ -45,13 +45,7 @@ fn create_game_instance(
     publish_game_to_lan(&mut game);
 
     let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-    if st.games.len() >= MAX_GAMES
-        && let Some(old_key) = st.games.keys().next().cloned()
-    {
-        st.games.remove(&old_key);
-    }
-    st.current_game_id = Some(game.game_instance_id.clone());
-    st.games.insert(game.game_instance_id.clone(), game.clone());
+    st.insert_game(game.clone());
     game
 }
 
@@ -71,14 +65,7 @@ pub(super) fn create_or_join_match_game_instance(
                 let _ = lan.join(&lob);
             }
             let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-            if st.games.len() >= MAX_GAMES
-                && !st.games.contains_key(&game.game_instance_id)
-                && let Some(old_key) = st.games.keys().next().cloned()
-            {
-                st.games.remove(&old_key);
-            }
-            st.games.insert(game.game_instance_id.clone(), game.clone());
-            st.current_game_id = Some(game.game_instance_id.clone());
+            st.insert_game(game.clone());
             return game;
         }
     }
@@ -194,14 +181,7 @@ pub(super) fn handle_game_instance_rpc(
             }
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-                if st.games.len() >= MAX_GAMES
-                    && !st.games.contains_key(&game.game_instance_id)
-                    && let Some(old_key) = st.games.keys().next().cloned()
-                {
-                    st.games.remove(&old_key);
-                }
-                st.current_game_id = Some(game.game_instance_id.clone());
-                st.games.insert(game.game_instance_id.clone(), game.clone());
+                st.insert_game(game.clone());
             }
             broadcast_game_ready(&game);
             let body = Json::obj(vec![
@@ -268,7 +248,10 @@ pub(super) fn handle_game_instance_rpc(
                 if st.current_game_id == target {
                     st.current_game_id = None;
                 }
-                target.and_then(|gid| st.games.remove(&gid))
+                target.and_then(|gid| {
+                    st.game_order.retain(|k| k != &gid);
+                    st.games.remove(&gid)
+                })
             };
             if let Some(g) = left
                 && let Some(lan_id) = g.lan_id.as_deref()

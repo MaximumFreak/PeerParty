@@ -5,7 +5,7 @@
 //! Updates to LAN lobbies are strictly guarded by `lan.is_owner`, and leaving a
 //! multi-player room invokes `lan.leave`.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -217,6 +217,23 @@ impl RoomRec {
 #[derive(Default)]
 struct RoomState {
     rooms: HashMap<String, RoomRec>,
+    room_order: VecDeque<String>,
+}
+
+impl RoomState {
+    fn insert_room(&mut self, rec: RoomRec) {
+        let key = rec.room_name.clone();
+        if !self.rooms.contains_key(&key) {
+            while self.rooms.len() >= MAX_ROOMS {
+                let Some(oldest_key) = self.room_order.pop_front() else {
+                    break;
+                };
+                self.rooms.remove(&oldest_key);
+            }
+            self.room_order.push_back(key.clone());
+        }
+        self.rooms.insert(key, rec);
+    }
 }
 
 fn state() -> &'static Mutex<RoomState> {
@@ -329,11 +346,11 @@ pub fn discover_rooms() -> Vec<RoomRec> {
             }
             prune_stale_remote_rooms(&mut by_name, &live_ids, |id| lan.is_owner(id));
             let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.room");
+            let st = &mut *st;
             prune_stale_remote_rooms(&mut st.rooms, &live_ids, |id| lan.is_owner(id));
+            st.room_order.retain(|k| st.rooms.contains_key(k));
             for rec in refreshed {
-                if st.rooms.len() < MAX_ROOMS || st.rooms.contains_key(&rec.room_name) {
-                    st.rooms.insert(rec.room_name.clone(), rec);
-                }
+                st.insert_room(rec);
             }
         }
     }
@@ -431,13 +448,7 @@ fn connect_to_room_in(
 
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.room");
-        if st.rooms.len() >= MAX_ROOMS
-            && !st.rooms.contains_key(&rec.room_name)
-            && let Some(oldest_key) = st.rooms.keys().next().cloned()
-        {
-            st.rooms.remove(&oldest_key);
-        }
-        st.rooms.insert(rec.room_name.clone(), rec.clone());
+        st.insert_room(rec.clone());
     }
 
     Ok((rec, local_cid))
@@ -547,6 +558,7 @@ pub fn leave_room(room_name: &str) -> bool {
         };
         rec.members.retain(|m| *m != local_cid);
         if rec.members.is_empty() {
+            st.room_order.retain(|k| k != room_name);
             st.rooms.remove(room_name)
         } else {
             let mut copy = rec.clone();
@@ -560,6 +572,7 @@ pub fn leave_room(room_name: &str) -> bool {
                 let _ = lan.leave(&lan_id);
             }
             let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.room");
+            st.room_order.retain(|k| k != room_name);
             st.rooms.remove(room_name);
             return true;
         }
@@ -728,5 +741,31 @@ mod tests {
         assert!(rooms.contains_key("live-remote"));
         assert!(rooms.contains_key("local-only"));
         assert!(!rooms.contains_key("dead-remote"));
+    }
+
+    #[test]
+    fn insert_room_evicts_oldest_in_fifo_order() {
+        let mut st = RoomState::default();
+        let make = |name: &str| RoomRec {
+            room_name: name.into(),
+            region: "us".into(),
+            app_key: "app".into(),
+            quickmatch_group: String::new(),
+            quickmatch_code: String::new(),
+            capacity: 4,
+            created_at: 1,
+            members: vec![1],
+            lan_id: None,
+            lan_lobby: None,
+            owner_client_id: 1,
+        };
+        for i in 0..MAX_ROOMS {
+            st.insert_room(make(&format!("room-{i}")));
+        }
+        st.insert_room(make("room-overflow"));
+        assert_eq!(st.rooms.len(), MAX_ROOMS);
+        assert!(!st.rooms.contains_key("room-0"));
+        assert!(st.rooms.contains_key("room-1"));
+        assert!(st.rooms.contains_key("room-overflow"));
     }
 }

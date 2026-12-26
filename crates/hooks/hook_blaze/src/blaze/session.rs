@@ -180,11 +180,7 @@ pub fn game_id_from_lobby(lobby_id: &str) -> i64 {
     {
         return n;
     }
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in lobby_id.as_bytes() {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
+    let h = peerparty_core::hash::fnv1a64(lobby_id.as_bytes());
     let id = (h & 0x7FFF_FFFF) as i64;
     if id == 0 { 1 } else { id }
 }
