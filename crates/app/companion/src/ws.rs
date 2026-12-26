@@ -233,34 +233,40 @@ fn read_first_byte<R: Read>(r: &mut R, out: &mut u8) -> io::Result<FirstByte> {
 
 fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = if chunk.len() > 1 {
-            u32::from(chunk[1])
-        } else {
-            0
-        };
-        let b2 = if chunk.len() > 2 {
-            u32::from(chunk[2])
-        } else {
-            0
-        };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(n & 63) as usize] as char
-        } else {
-            '='
-        });
+    let (chunks, rem) = bytes.as_chunks::<3>();
+    let cap = (chunks.len() + usize::from(!rem.is_empty())) * 4;
+    let mut out = Vec::with_capacity(cap);
+    for &[a, b, c] in chunks {
+        let n = (u32::from(a) << 16) | (u32::from(b) << 8) | u32::from(c);
+        out.extend_from_slice(&[
+            TABLE[(n >> 18) as usize & 63],
+            TABLE[(n >> 12) as usize & 63],
+            TABLE[(n >> 6) as usize & 63],
+            TABLE[n as usize & 63],
+        ]);
     }
-    out
+    match *rem {
+        [a] => {
+            let n = u32::from(a) << 16;
+            out.extend_from_slice(&[
+                TABLE[(n >> 18) as usize & 63],
+                TABLE[(n >> 12) as usize & 63],
+                b'=',
+                b'=',
+            ]);
+        }
+        [a, b] => {
+            let n = (u32::from(a) << 16) | (u32::from(b) << 8);
+            out.extend_from_slice(&[
+                TABLE[(n >> 18) as usize & 63],
+                TABLE[(n >> 12) as usize & 63],
+                TABLE[(n >> 6) as usize & 63],
+                b'=',
+            ]);
+        }
+        _ => {}
+    }
+    String::from_utf8(out).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -274,6 +280,58 @@ mod tests {
             accept_key("dGhlIHNhbXBsZSBub25jZQ=="),
             "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
         );
+    }
+
+    #[test]
+    fn base64_encode_matches_rfc_4648_and_full_byte_range() {
+        let legacy = |bytes: &[u8]| {
+            const TABLE: &[u8; 64] =
+                b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+            for chunk in bytes.chunks(3) {
+                let b0 = u32::from(chunk[0]);
+                let b1 = if chunk.len() > 1 {
+                    u32::from(chunk[1])
+                } else {
+                    0
+                };
+                let b2 = if chunk.len() > 2 {
+                    u32::from(chunk[2])
+                } else {
+                    0
+                };
+                let n = (b0 << 16) | (b1 << 8) | b2;
+                out.push(TABLE[((n >> 18) & 63) as usize] as char);
+                out.push(TABLE[((n >> 12) & 63) as usize] as char);
+                out.push(if chunk.len() > 1 {
+                    TABLE[((n >> 6) & 63) as usize] as char
+                } else {
+                    '='
+                });
+                out.push(if chunk.len() > 2 {
+                    TABLE[(n & 63) as usize] as char
+                } else {
+                    '='
+                });
+            }
+            out
+        };
+        for (plain, enc) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64_encode(plain.as_bytes()), enc);
+        }
+        assert_eq!(base64_encode(&[0xfb]), "+w==");
+        assert_eq!(base64_encode(&[0xfb, 0xff]), "+/8=");
+        assert_eq!(base64_encode(&[0xfb, 0xef, 0xff]), "++//");
+        let full: Vec<u8> = (0u8..=255).collect();
+        assert_eq!(base64_encode(&full), legacy(&full));
     }
 
     #[test]
