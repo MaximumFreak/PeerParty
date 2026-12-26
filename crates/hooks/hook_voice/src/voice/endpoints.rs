@@ -175,11 +175,57 @@ pub enum Choice {
     Device(String),
 }
 
+const FIRST_SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(2);
+
+struct ReadySignal {
+    lock: Mutex<bool>,
+    cv: Condvar,
+}
+
+impl ReadySignal {
+    fn new(name: &'static str) -> Self {
+        Self {
+            lock: Mutex::new(name, false),
+            cv: Condvar::new(),
+        }
+    }
+
+    fn mark_ready(&self) {
+        let mut ready = self.lock.lock();
+        if !*ready {
+            *ready = true;
+            self.cv.notify_all();
+        }
+    }
+
+    fn wait(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self.lock.lock();
+        while !*guard {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let (next, result) = guard.wait_timeout_while(&self.cv, remaining, |ready| !*ready);
+            guard = next;
+            if *guard {
+                return true;
+            }
+            if result.timed_out() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
 static SNAP: LazyLock<Mutex<Arc<Snapshot>>> =
     LazyLock::new(|| Mutex::new("voice.endpoints.snap", Default::default()));
 static STARTED: Once = Once::new();
 /// Snapshots taken so far (0: none yet).
 static TAKEN: AtomicU64 = AtomicU64::new(0);
+static FIRST_SNAPSHOT: LazyLock<ReadySignal> =
+    LazyLock::new(|| ReadySignal::new("voice.endpoints.first_snapshot"));
 /// [input, output].
 static CHOICE: LazyLock<Mutex<[Choice; 2]>> = LazyLock::new(|| {
     Mutex::new(
@@ -215,19 +261,21 @@ fn side(enumerator: usize, flow: u32) -> Side {
 fn refresh() {
     #[cfg(not(windows))]
     {
-        TAKEN.fetch_add(1, Ordering::Relaxed);
+        TAKEN.fetch_add(1, Ordering::Release);
+        FIRST_SNAPSHOT.mark_ready();
     }
     #[cfg(windows)]
     {
         let Some(e) = com::enumerator() else {
             // No device list to be had (an audio stack without MMDevice, as under some
             // Wine setups): that's the look, so nobody waits for one that never comes.
-            if TAKEN.fetch_add(1, Ordering::Relaxed) == 0 {
+            if TAKEN.fetch_add(1, Ordering::Release) == 0 {
                 log!(
                     "voice: Windows won't list its sound devices{}; voice uses the default devices",
                     crate::sys::wine::tag()
                 );
             }
+            FIRST_SNAPSHOT.mark_ready();
             return;
         };
         let (input, output) = (side(e, CAPTURE), side(e, RENDER));
@@ -253,7 +301,8 @@ fn refresh() {
                 false
             }
         };
-        TAKEN.fetch_add(1, Ordering::Relaxed);
+        TAKEN.fetch_add(1, Ordering::Release);
+        FIRST_SNAPSHOT.mark_ready();
         if changed {
             super::devices::wake_devices();
         }
@@ -296,9 +345,8 @@ pub fn version() -> u64 {
 /// The devices as last seen (waits briefly for the first look).
 pub fn snapshot() -> Arc<Snapshot> {
     start();
-    let until = Instant::now() + Duration::from_secs(2);
-    while TAKEN.load(Ordering::Relaxed) == 0 && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(5));
+    if TAKEN.load(Ordering::Acquire) == 0 {
+        FIRST_SNAPSHOT.wait(FIRST_SNAPSHOT_TIMEOUT);
     }
     crate::sys::lock(&SNAP).clone()
 }
@@ -464,6 +512,38 @@ mod tests {
             "{} microphones, {} speakers",
             s.input.list.len(),
             s.output.list.len()
+        );
+    }
+
+    #[test]
+    fn ready_signal_wakes_immediately_when_marked() {
+        let signal = Arc::new(ReadySignal::new("voice.endpoints.test_wake"));
+        let producer = Arc::clone(&signal);
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1));
+            producer.mark_ready();
+        });
+        let start = Instant::now();
+        assert!(signal.wait(Duration::from_secs(2)));
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "expected fast wakeup, took {elapsed:?}"
+        );
+        assert!(handle.join().is_ok());
+        // Already ready: subsequent waits return immediately.
+        assert!(signal.wait(Duration::from_millis(1)));
+    }
+
+    #[test]
+    fn ready_signal_times_out_when_unmarked() {
+        let signal = ReadySignal::new("voice.endpoints.test_timeout");
+        let start = Instant::now();
+        assert!(!signal.wait(Duration::from_millis(25)));
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(500),
+            "expected bounded timeout, took {elapsed:?}"
         );
     }
 }
