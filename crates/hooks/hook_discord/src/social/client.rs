@@ -40,10 +40,11 @@ pub(super) use super::handles::{box_opaque, ref_opaque, write_handle};
 pub(super) use super::state::{
     ActivityData, ActivityInviteData, AudioDeviceData, AuthCodeChallengeData, AuthCodeVerifierData,
     CallHandleData, CallInner, ChannelData, ClientHandle, ClientResultData, FREE_THREADED,
-    GuildVoiceSnapshotData, KEY_SOCIAL_SECRET, MessageData, PendingLobbyOp, SOCK_SOCIAL_DM,
-    SOCK_SOCIAL_LOBBY_MSG, SocialLobbyData, SocialState, UserMessageSummaryData, active_social,
-    clear_active_social_if, decode_wire_message, dm_channel_id, encode_wire_message, lock_social,
-    my_social_user_id, now_unix_ms, set_active_social, social_lobby_id, social_user_id,
+    GuildVoiceSnapshotData, KEY_SOCIAL_SECRET, MessageData, PUMP_WAKE, PendingLobbyOp,
+    SOCK_SOCIAL_DM, SOCK_SOCIAL_LOBBY_MSG, SocialLobbyData, SocialState, UserMessageSummaryData,
+    active_social, clear_active_social_if, decode_wire_message, dm_channel_id, encode_wire_message,
+    lock_social, my_social_user_id, notify_pump_wake, now_unix_ms, set_active_social,
+    social_lobby_id, social_user_id,
 };
 
 mod lifecycle;
@@ -143,15 +144,25 @@ ffi_fn! {
             let res = std::thread::Builder::new()
                 .name("peerparty-dsoc".into())
                 .spawn(|| {
+                    let mut seen = PUMP_WAKE.current();
                     while FREE_THREADED.load(Ordering::Acquire) {
                         if let Some(state) = active_social() {
                             pump_social(&state);
                         }
-                        std::thread::sleep(std::time::Duration::from_millis(16));
+                        if !FREE_THREADED.load(Ordering::Acquire) {
+                            break;
+                        }
+                        let (next, _) = PUMP_WAKE.wait(
+                            seen,
+                            &FREE_THREADED,
+                            super::state::FREE_THREADED_POLL_INTERVAL,
+                        );
+                        seen = next;
                     }
                 });
             if let Err(e) = res {
                 FREE_THREADED.store(false, Ordering::Release);
+                notify_pump_wake();
                 crate::log!("discord social: failed to spawn callback pump: {e}");
             }
         }
@@ -162,6 +173,7 @@ ffi_fn! {
     #[expect(non_snake_case, reason = "vendor C ABI PascalCase naming")]
     pub unsafe extern "C" fn Discord_ResetCallbacks() {
         FREE_THREADED.store(false, Ordering::Release);
+        notify_pump_wake();
         if let Some(state) = active_social() {
             let _dropped: Vec<_> = lock_social(&state, "discord.social.reset")
                 .queue

@@ -727,3 +727,95 @@ fn resolve_maps_client_handles_and_rejects_unknown() {
     assert!(super::resolve("Discord_VoiceStateHandle_SelfMute").is_some_and(|addr| addr != 0));
     assert_eq!(super::resolve("Discord_NonExistent_Export"), None);
 }
+
+#[test]
+fn pump_wake_immediate_on_notify() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let wake = Arc::new(super::state::PumpWake::new());
+    let running = Arc::new(AtomicBool::new(true));
+    let seen = wake.current();
+
+    let w = Arc::clone(&wake);
+    let notifier = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1));
+        w.notify();
+    });
+
+    let start = Instant::now();
+    let (next, timed_out) = wake.wait(seen, &running, Duration::from_millis(250));
+    let elapsed = start.elapsed();
+    let _ = notifier.join();
+
+    assert!(!timed_out);
+    assert_ne!(next, seen);
+    assert!(
+        elapsed < Duration::from_millis(100),
+        "expected immediate notify wakeup, took {elapsed:?}"
+    );
+}
+
+#[test]
+fn pump_wake_immediate_on_stop_without_lost_wakeup() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    let wake = Arc::new(super::state::PumpWake::new());
+    let running = Arc::new(AtomicBool::new(true));
+    let seen = wake.current();
+
+    let w = Arc::clone(&wake);
+    let r = Arc::clone(&running);
+    let stopper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1));
+        r.store(false, Ordering::Release);
+        w.notify();
+    });
+
+    let start = Instant::now();
+    let (_next, timed_out) = wake.wait(seen, &running, Duration::from_millis(250));
+    let elapsed = start.elapsed();
+    let _ = stopper.join();
+
+    assert!(!timed_out);
+    assert!(!running.load(Ordering::Acquire));
+    assert!(
+        elapsed < Duration::from_millis(100),
+        "expected immediate stop wakeup, took {elapsed:?}"
+    );
+
+    // Pre-signaled notify before wait returns immediately (no lost wakeup).
+    running.store(true, Ordering::Release);
+    let pre_seen = wake.current();
+    wake.notify();
+    let pre_start = Instant::now();
+    let (after_pre, pre_timed_out) = wake.wait(pre_seen, &running, Duration::from_millis(250));
+    assert!(!pre_timed_out);
+    assert_ne!(after_pre, pre_seen);
+    assert!(pre_start.elapsed() < Duration::from_millis(50));
+}
+
+#[test]
+fn pump_wake_respects_16ms_timeout_fallback() {
+    use std::time::{Duration, Instant};
+
+    let wake = super::state::PumpWake::new();
+    let running = AtomicBool::new(true);
+    let seen = wake.current();
+
+    let start = Instant::now();
+    let (next, timed_out) = wake.wait(seen, &running, super::state::FREE_THREADED_POLL_INTERVAL);
+    let elapsed = start.elapsed();
+
+    assert!(timed_out);
+    assert_eq!(next, seen);
+    assert!(
+        elapsed >= Duration::from_millis(10),
+        "expected bounded ~16ms fallback wait, returned after {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_millis(150),
+        "timeout fallback took too long: {elapsed:?}"
+    );
+}

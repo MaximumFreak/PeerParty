@@ -3,10 +3,10 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use peerparty_core::sync::traced::Mutex;
+use peerparty_core::sync::{Condvar, traced::Mutex};
 use peerparty_core::{Attr, Lobby, PeerId, Permission, Value};
 
 use crate::discord::NS;
@@ -34,8 +34,53 @@ static ACTIVE_SOCIAL: Mutex<Option<Arc<Mutex<SocialState>>>> =
     Mutex::new("discord.social.active", None);
 pub static FREE_THREADED: AtomicBool = AtomicBool::new(false);
 
+pub(crate) const FREE_THREADED_POLL_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Condition-variable wakeup signal for the free-threaded callback pump.
+pub(crate) struct PumpWake {
+    epoch: Mutex<u64>,
+    cv: Condvar,
+}
+
+impl PumpWake {
+    pub(crate) const fn new() -> Self {
+        Self {
+            epoch: Mutex::new("discord.social.wake", 0),
+            cv: Condvar::new(),
+        }
+    }
+
+    pub(crate) fn current(&self) -> u64 {
+        *self.epoch.lock()
+    }
+
+    pub(crate) fn notify(&self) {
+        let mut g = self.epoch.lock();
+        *g = g.wrapping_add(1);
+        drop(g);
+        self.cv.notify_all();
+    }
+
+    /// Waits until `epoch != seen`, `running` becomes `false`, or `timeout` elapses.
+    /// Returns `(new_seen, timed_out)`.
+    pub(crate) fn wait(&self, seen: u64, running: &AtomicBool, timeout: Duration) -> (u64, bool) {
+        let guard = self.epoch.lock();
+        let (guard, result) = guard.wait_timeout_while(&self.cv, timeout, |g| {
+            *g == seen && running.load(Ordering::Acquire)
+        });
+        (*guard, result.timed_out())
+    }
+}
+
+pub(crate) static PUMP_WAKE: PumpWake = PumpWake::new();
+
+pub(crate) fn notify_pump_wake() {
+    PUMP_WAKE.notify();
+}
+
 pub fn set_active_social(state: Arc<Mutex<SocialState>>) {
     *ACTIVE_SOCIAL.lock() = Some(state);
+    notify_pump_wake();
 }
 
 pub fn clear_active_social_if(state: &Arc<Mutex<SocialState>>) -> bool {
@@ -287,6 +332,7 @@ impl SocialState {
 
     pub fn push_cb(&mut self, f: impl FnOnce() + Send + 'static) {
         self.queue.push_back(Box::new(f));
+        notify_pump_wake();
     }
 
     pub fn next_message_id(&mut self) -> u64 {
