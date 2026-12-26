@@ -528,3 +528,39 @@ fn title_data_is_read_per_resource_from_the_first_folder_that_has_it() {
     assert!(all().regions.is_empty());
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn blank_map_dedups_preserves_order_and_enforces_cap() {
+    let pairs = vec![
+        ("b".into(), Json::str("one")),
+        ("a".into(), Json::str("two")),
+        ("b".into(), Json::str("three")),
+        ("c".into(), Json::str("four")),
+        ("a".into(), Json::str("five")),
+    ];
+    let res = blank_map(&pairs);
+    let expected = Json::Obj(vec![
+        ("b".into(), Json::str("")),
+        ("a".into(), Json::str("")),
+        ("c".into(), Json::str("")),
+    ]);
+    assert_eq!(res, Ok(expected));
+    if let Ok(obj) = &res {
+        assert_eq!(obj.get("b").as_str(), Some(""));
+        assert_eq!(obj.get("a").as_str(), Some(""));
+        assert_eq!(obj.get("c").as_str(), Some(""));
+    }
+
+    let exact: Vec<(String, Json)> = (0..config::MAX_KV)
+        .map(|i| (format!("k{i}"), Json::str("v")))
+        .collect();
+    let ok = blank_map(&exact);
+    assert!(matches!(&ok, Ok(Json::Obj(v)) if v.len() == config::MAX_KV));
+
+    let mut over = exact;
+    over.push(("k0".into(), Json::str("dup")));
+    assert_eq!(
+        blank_map(&over),
+        Err(HarvestError::TooManyEntries(config::MAX_KV))
+    );
+}

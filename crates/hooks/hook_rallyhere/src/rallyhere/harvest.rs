@@ -28,6 +28,7 @@
 //! from these files (`title_data`).
 
 use peerparty_core::sync::traced::Mutex;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -421,9 +422,10 @@ fn blank_map(m: &[(String, Json)]) -> Result<Json, HarvestError> {
     if m.len() > config::MAX_KV {
         return Err(HarvestError::TooManyEntries(config::MAX_KV));
     }
-    let mut out: Vec<(String, Json)> = Vec::new();
+    let mut seen: HashSet<&str> = HashSet::with_capacity(m.len());
+    let mut out: Vec<(String, Json)> = Vec::with_capacity(m.len());
     for (k, _) in m.iter().filter(|(k, _)| shape_key(k)) {
-        if !out.iter().any(|(n, _)| n == k) {
+        if seen.insert(k.as_str()) {
             out.push((k.clone(), Json::str("")));
         }
     }
