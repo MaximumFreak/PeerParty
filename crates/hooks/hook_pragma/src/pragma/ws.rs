@@ -4,9 +4,9 @@
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use peerparty_core::sync::traced::Mutex;
@@ -36,7 +36,7 @@ const EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
 
 #[derive(Default)]
 struct WsState {
-    sockets: HashMap<u64, Sender<String>>,
+    sockets: HashMap<u64, Sender<Arc<str>>>,
     search_waiters: HashMap<u64, Sender<Vec<Lobby>>>,
     early_searches: HashMap<u64, (Instant, Vec<Lobby>)>,
 }
@@ -77,13 +77,16 @@ pub fn extract_ws_token(req: &Request) -> Option<String> {
 
 /// Broadcasts a Pragma JSON-RPC notification to all connected local WebSocket clients.
 pub fn broadcast_notification(notif_type: &str, payload: Json) {
-    let text = rpc_notification(notif_type, payload);
-    let txs: Vec<Sender<String>> = {
+    let txs: Vec<Sender<Arc<str>>> = {
         let st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
         st.sockets.values().cloned().collect()
     };
+    if txs.is_empty() {
+        return;
+    }
+    let text: Arc<str> = Arc::from(rpc_notification(notif_type, payload));
     for tx in txs {
-        let _ = tx.send(text.clone());
+        let _ = tx.send(Arc::clone(&text));
     }
 }
 
@@ -229,7 +232,7 @@ pub fn handle_ws_text_frame(text: &str, host: &str) -> String {
     resp
 }
 
-fn drain_outgoing<S: Write>(stream: &mut S, rx: &Receiver<String>) -> bool {
+fn drain_outgoing<S: Write>(stream: &mut S, rx: &Receiver<Arc<str>>) -> bool {
     loop {
         match rx.try_recv() {
             Ok(text) => {
@@ -280,7 +283,7 @@ pub fn serve_stream<S: Read + Write>(
     }
 
     let conn_id = next_conn_id();
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::channel::<Arc<str>>();
 
     let registered = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
@@ -344,7 +347,7 @@ pub fn serve_stream<S: Read + Write>(
                     && let Ok(text) = std::str::from_utf8(&frag_buf)
                 {
                     let reply = handle_ws_text_frame(text, &host);
-                    let _ = tx.send(reply);
+                    let _ = tx.send(Arc::from(reply));
                 }
                 frag_buf.clear();
                 frag_op = 0;
@@ -447,5 +450,92 @@ mod tests {
             body: Vec::new(),
         };
         assert_eq!(extract_ws_token(&req_q).as_deref(), Some("tok-query"));
+    }
+
+    fn broadcast_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static TEST_LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+        TEST_LOCK
+            .get_or_init(|| std::sync::Mutex::new(()))
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[test]
+    fn broadcast_notification_with_no_sockets_is_a_noop() {
+        let _guard = broadcast_test_lock();
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
+            st.sockets.clear();
+        }
+        broadcast_notification("TestNotif", Json::str("x".repeat(4096)));
+        broadcast_notification("TestNotif", Json::obj(Vec::new()));
+    }
+
+    #[test]
+    fn broadcast_notification_shares_arc_across_max_sockets_and_skips_dropped() {
+        let _guard = broadcast_test_lock();
+        let mut ids = Vec::with_capacity(MAX_SOCKETS);
+        let mut rxs = Vec::with_capacity(MAX_SOCKETS);
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
+            st.sockets.clear();
+            for _ in 0..MAX_SOCKETS {
+                let id = next_conn_id();
+                let (tx, rx) = mpsc::channel();
+                st.sockets.insert(id, tx);
+                ids.push(id);
+                rxs.push(rx);
+            }
+        }
+
+        let data = "a".repeat(4096);
+        let payload = Json::obj(vec![("data", Json::str(data.clone()))]);
+        broadcast_notification("PartyUpdate", payload);
+        let mut first: Option<Arc<str>> = None;
+        for rx in &rxs {
+            let msg = rx.try_recv().expect("expected broadcast message");
+            let j = Json::parse(&msg).expect("valid notification json");
+            assert_eq!(j.get("notification").get_str("type"), Some("PartyUpdate"));
+            assert_eq!(
+                j.get("notification").get("payload").get_str("data"),
+                Some(data.as_str())
+            );
+            if let Some(f) = &first {
+                assert!(Arc::ptr_eq(f, &msg));
+            } else {
+                first = Some(msg);
+            }
+        }
+        drop(first);
+
+        // Drop half the receivers and verify active sockets still receive shared Arc<str>.
+        let kept: Vec<_> = rxs
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, rx)| if i % 2 == 0 { Some(rx) } else { None })
+            .collect();
+        let data2 = "b".repeat(4096);
+        let payload2 = Json::obj(vec![("data", Json::str(data2.clone()))]);
+        broadcast_notification("PartyUpdate", payload2);
+        let mut delivered = Vec::with_capacity(kept.len());
+        for rx in &kept {
+            let msg = rx.try_recv().expect("active socket should receive msg");
+            let j = Json::parse(&msg).expect("valid notification json");
+            assert_eq!(j.get("notification").get_str("type"), Some("PartyUpdate"));
+            assert_eq!(
+                j.get("notification").get("payload").get_str("data"),
+                Some(data2.as_str())
+            );
+            delivered.push(msg);
+        }
+        if let Some(f) = delivered.first() {
+            assert_eq!(Arc::strong_count(f), kept.len());
+            assert!(delivered.iter().all(|m| Arc::ptr_eq(f, m)));
+        }
+
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
+        for id in ids {
+            st.sockets.remove(&id);
+        }
     }
 }
