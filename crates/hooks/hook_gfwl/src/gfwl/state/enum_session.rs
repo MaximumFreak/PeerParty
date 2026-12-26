@@ -303,7 +303,19 @@ fn search_lan_sessions(max_results: u32) -> Vec<Lobby> {
         {
             return results;
         }
-        std::thread::sleep(Duration::from_millis(15));
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let before = Instant::now();
+        net::wait_events(net::Front::Gfwl, left);
+        if before.elapsed() < Duration::from_millis(1) {
+            let backoff =
+                Duration::from_millis(5).min(deadline.saturating_duration_since(Instant::now()));
+            if !backoff.is_zero() {
+                std::thread::sleep(backoff);
+            }
+        }
     }
     lan.my_lobbies("gfwl.session")
 }

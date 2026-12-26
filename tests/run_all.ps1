@@ -87,10 +87,18 @@ Get-ChildItem -LiteralPath $work -Directory -ErrorAction SilentlyContinue |
 "run ${RunId}: $RunDir ($Jobs jobs at a time)"
 
 # Where cargo builds: CARGO_TARGET_DIR, else what .cargo/config.toml says (cargo knows).
+$script:TargetDir = $null
 function Get-TargetDir {
-    if ($env:CARGO_TARGET_DIR) { return [IO.Path]::GetFullPath((Join-Path $root $env:CARGO_TARGET_DIR)) }
+    if ($script:TargetDir) { return $script:TargetDir }
+    if ($env:CARGO_TARGET_DIR) {
+        $script:TargetDir = [IO.Path]::GetFullPath((Join-Path $root $env:CARGO_TARGET_DIR))
+        return $script:TargetDir
+    }
     Push-Location $root
-    try { return (cargo metadata --format-version 1 --no-deps 2>$null | ConvertFrom-Json).target_directory }
+    try {
+        $script:TargetDir = (cargo metadata --format-version 1 --no-deps --offline 2>$null | ConvertFrom-Json).target_directory
+        return $script:TargetDir
+    }
     finally { Pop-Location }
 }
 if ($Exe) {
