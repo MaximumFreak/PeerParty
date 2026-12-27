@@ -240,6 +240,44 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+fn read_ring_into(ring: &mut VecDeque<f32>, out: &mut [f32]) -> usize {
+    let n = ring.len().min(out.len());
+    if n > 0 {
+        let (s1, s2) = ring.as_slices();
+        let c1 = s1.len().min(n);
+        out[..c1].copy_from_slice(&s1[..c1]);
+        let c2 = n - c1;
+        if c2 > 0 {
+            out[c1..n].copy_from_slice(&s2[..c2]);
+        }
+        ring.drain(..n);
+    }
+    out[n..].fill(0.0);
+    n
+}
+
+fn write_matching_positions(
+    positions: &BTreeMap<u64, OdinPosition>,
+    channel_mask: u64,
+    out_positions: *mut OdinPosition,
+    cap: usize,
+) -> (usize, bool) {
+    let mut count = 0usize;
+    let mut fits = !out_positions.is_null();
+    for (&mask, &pos) in positions {
+        if (mask & channel_mask) != 0 {
+            if fits && count < cap {
+                // SAFETY: Caller guarantees `out_positions` is writable for `cap` elements when non-null.
+                unsafe { out_positions.add(count).write(pos) };
+            } else {
+                fits = false;
+            }
+            count += 1;
+        }
+    }
+    (count, fits)
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn odin_decoder_pop(
         decoder: *mut OdinDecoder,
@@ -278,13 +316,7 @@ crate::sys::ffi::ffi_fn! {
         else {
             return err(OdinError::ArgumentOutOfBounds, "invalid out_samples slice");
         };
-        let avail = dec.pcm_out.len().min(count);
-        for slot in &mut out[..avail] {
-            *slot = dec.pcm_out.pop_front().unwrap_or(0.0);
-        }
-        for slot in &mut out[avail..] {
-            *slot = 0.0;
-        }
+        let avail = read_ring_into(&mut dec.pcm_out, out);
         let silent = avail == 0 || dec.is_silent;
         if !out_is_silent.is_null() {
             // SAFETY: `out_is_silent` was verified non-null above.
@@ -354,22 +386,14 @@ crate::sys::ffi::ffi_fn! {
         let Some(dec) = s.decoders.get(&id) else {
             return err(OdinError::ArgumentInvalidHandle, "invalid decoder handle");
         };
-        let matched: Vec<OdinPosition> = dec
-            .positions
-            .iter()
-            .filter_map(|(&mask, &pos)| ((mask & channel_mask) != 0).then_some(pos))
-            .collect();
         // SAFETY: `out_positions_length` was verified non-null above.
         let cap = unsafe { *out_positions_length } as usize;
-        if out_positions.is_null() || cap < matched.len() {
-            // SAFETY: `out_positions_length` was verified non-null above.
-            unsafe { out_positions_length.write(matched.len() as u32) };
+        let (count, fits) =
+            write_matching_positions(&dec.positions, channel_mask, out_positions, cap);
+        // SAFETY: `out_positions_length` was verified non-null above.
+        unsafe { out_positions_length.write(count as u32) };
+        if !fits {
             return err(OdinError::ArgumentTooSmall, "positions buffer too small");
-        }
-        // SAFETY: `out_positions` is non-null with capacity >= `matched.len()` and `out_positions_length` is non-null.
-        unsafe {
-            std::ptr::copy_nonoverlapping(matched.as_ptr(), out_positions, matched.len());
-            out_positions_length.write(matched.len() as u32);
         }
         OdinError::Success
     }
@@ -891,5 +915,77 @@ crate::sys::ffi::ffi_fn! {
         }
         // SAFETY: `encoder` was allocated by `Box::into_raw` in `create_encoder_impl`.
         drop(unsafe { Box::from_raw(encoder) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_ring_into_handles_wrap_around_partial_and_zero_pads() {
+        let mut ring = VecDeque::with_capacity(4);
+        ring.push_back(99.0);
+        ring.push_back(99.0);
+        ring.pop_front();
+        ring.pop_front();
+        for v in [0.1, 0.2, 0.3, 0.4] {
+            ring.push_back(v);
+        }
+        let (s1, s2) = ring.as_slices();
+        assert!(!s1.is_empty() && !s2.is_empty());
+
+        let mut first = [0.0f32; 3];
+        assert_eq!(read_ring_into(&mut ring, &mut first), 3);
+        assert_eq!(first, [0.1, 0.2, 0.3]);
+
+        let mut rest = [9.0f32; 3];
+        assert_eq!(read_ring_into(&mut ring, &mut rest), 1);
+        assert_eq!(rest, [0.4, 0.0, 0.0]);
+        assert!(ring.is_empty());
+    }
+
+    #[test]
+    fn write_matching_positions_counts_writes_and_reports_overflow() {
+        let p1 = OdinPosition {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        };
+        let p2 = OdinPosition {
+            x: 4.0,
+            y: 5.0,
+            z: 6.0,
+        };
+        let mut positions = BTreeMap::new();
+        positions.insert(0b0001, p1);
+        positions.insert(0b0010, OdinPosition::default());
+        positions.insert(0b0100, p2);
+
+        // Null buffer reports exact count with fits = false (even on 0 matches).
+        assert_eq!(
+            write_matching_positions(&positions, 0b0101, std::ptr::null_mut(), 4),
+            (2, false)
+        );
+        assert_eq!(
+            write_matching_positions(&positions, 0b1000, std::ptr::null_mut(), 0),
+            (0, false)
+        );
+
+        // Overflow writes up to cap and reports total count with fits = false.
+        let mut small = [OdinPosition::default(); 1];
+        assert_eq!(
+            write_matching_positions(&positions, 0b0101, small.as_mut_ptr(), small.len()),
+            (2, false)
+        );
+        assert_eq!(small[0], p1);
+
+        // Exact fit writes all matching entries with fits = true.
+        let mut exact = [OdinPosition::default(); 2];
+        assert_eq!(
+            write_matching_positions(&positions, 0b0101, exact.as_mut_ptr(), exact.len()),
+            (2, true)
+        );
+        assert_eq!(exact, [p1, p2]);
     }
 }
