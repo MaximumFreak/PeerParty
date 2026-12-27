@@ -9,6 +9,7 @@ member data change, keeps statistics and user data (on disk), sees B in its frie
 list and its own score on a leaderboard, and deletes the lobby once B has left.
 B: signs in, finds the lobby with a filter, joins it by connection string, changes its
 member data, then leaves."""
+
 import http.client, json, os, socket, ssl, sys, time
 from _common import Harness
 
@@ -68,19 +69,34 @@ def read_file(name):
     return open(p).read() if os.path.exists(p) else None
 
 
-st, login = call("/Client/LoginWithCustomID", {"TitleId": "LBT01", "CustomId": f"pptest-{ROLE}", "CreateAccount": True})
+st, login = call(
+    "/Client/LoginWithCustomID",
+    {"TitleId": "LBT01", "CustomId": f"pptest-{ROLE}", "CreateAccount": True},
+)
 check("login", st == 200 and login.get("EntityToken"), st)
 TOKEN = login["EntityToken"]["EntityToken"]
 me = login["EntityToken"]["Entity"]
 put_file(f"{ROLE}.entity", me["Id"])
 
 if ROLE == "A":
-    st, made = call("/Lobby/CreateLobby", {
-        "AccessPolicy": "Public", "MaxPlayers": 4, "OwnerMigrationPolicy": "Automatic", "UseConnections": True,
-        "Owner": me, "SearchData": {"string_key1": "pptest"}, "LobbyData": {"map": "caves"},
-        "Members": [{"MemberEntity": me, "MemberData": {"ready": "0"}}],
-    })
-    check("CreateLobby", st == 200 and made.get("LobbyId") and made.get("ConnectionString"), (st, made))
+    st, made = call(
+        "/Lobby/CreateLobby",
+        {
+            "AccessPolicy": "Public",
+            "MaxPlayers": 4,
+            "OwnerMigrationPolicy": "Automatic",
+            "UseConnections": True,
+            "Owner": me,
+            "SearchData": {"string_key1": "pptest"},
+            "LobbyData": {"map": "caves"},
+            "Members": [{"MemberEntity": me, "MemberData": {"ready": "0"}}],
+        },
+    )
+    check(
+        "CreateLobby",
+        st == 200 and made.get("LobbyId") and made.get("ConnectionString"),
+        (st, made),
+    )
     lobby = made["LobbyId"]
     put_file("lobby", lobby)
 
@@ -88,24 +104,57 @@ if ROLE == "A":
         st, got = call("/Lobby/GetLobby", {"LobbyId": lobby})
         return got.get("Lobby", {}).get("Members", []) if st == 200 else []
 
-    other = wait_for(lambda: next((m for m in members() if m["MemberEntity"]["Id"] != me["Id"]), None), 60)
+    other = wait_for(
+        lambda: next((m for m in members() if m["MemberEntity"]["Id"] != me["Id"]), None), 60
+    )
     check("B joined", other is not None)
     st, got = call("/Lobby/GetLobby", {"LobbyId": lobby})
     lob = got.get("Lobby", {})
-    check("lobby data and owner", lob.get("LobbyData", {}).get("map") == "caves" and lob.get("Owner", {}).get("Id") == me["Id"], lob)
-    ready = wait_for(lambda: next((m for m in members() if m["MemberEntity"]["Id"] != me["Id"] and m.get("MemberData", {}).get("ready") == "1"), None))
+    check(
+        "lobby data and owner",
+        lob.get("LobbyData", {}).get("map") == "caves"
+        and lob.get("Owner", {}).get("Id") == me["Id"],
+        lob,
+    )
+    ready = wait_for(
+        lambda: next(
+            (
+                m
+                for m in members()
+                if m["MemberEntity"]["Id"] != me["Id"]
+                and m.get("MemberData", {}).get("ready") == "1"
+            ),
+            None,
+        )
+    )
     check("B's member data came through", ready is not None)
     put_file("a_saw_ready", "1")
 
     # Statistics, leaderboard, user data, friends.
-    st, _ = call("/Client/UpdatePlayerStatistics", {"Statistics": [{"StatisticName": "score", "Value": 42}]})
+    st, _ = call(
+        "/Client/UpdatePlayerStatistics", {"Statistics": [{"StatisticName": "score", "Value": 42}]}
+    )
     st2, stats = call("/Client/GetPlayerStatistics", {"StatisticNames": ["score"]})
-    check("statistics kept", st == 200 and stats.get("Statistics", [{}])[0].get("Value") == 42, stats)
-    st, board = call("/Client/GetLeaderboard", {"StatisticName": "score", "StartPosition": 0, "MaxResultsCount": 10})
-    check("leaderboard has our score", st == 200 and board.get("Leaderboard", [{}])[0].get("StatValue") == 42, board)
+    check(
+        "statistics kept", st == 200 and stats.get("Statistics", [{}])[0].get("Value") == 42, stats
+    )
+    st, board = call(
+        "/Client/GetLeaderboard",
+        {"StatisticName": "score", "StartPosition": 0, "MaxResultsCount": 10},
+    )
+    check(
+        "leaderboard has our score",
+        st == 200 and board.get("Leaderboard", [{}])[0].get("StatValue") == 42,
+        board,
+    )
     st, _ = call("/Client/UpdateUserData", {"Data": {"level": "3", "gold": "100"}})
     st2, data = call("/Client/GetUserData", {"Keys": ["level"]})
-    check("user data kept", data.get("Data", {}).get("level", {}).get("Value") == "3" and "gold" not in data.get("Data", {}), data)
+    check(
+        "user data kept",
+        data.get("Data", {}).get("level", {}).get("Value") == "3"
+        and "gold" not in data.get("Data", {}),
+        data,
+    )
     saved = os.path.join(os.environ["PEERPARTY_PLAYFAB_DIR"], me["Id"] + ".json")
     check("player data on disk", os.path.isfile(saved) and '"score"' in open(saved).read())
     st, fr = call("/Client/GetFriendsList", {})
@@ -119,16 +168,36 @@ if ROLE == "A":
     check("lobby gone", st == 404, st)
 else:
     want = wait_for(lambda: read_file("lobby"), 60)
-    found = wait_for(lambda: next((l for l in call("/Lobby/FindLobbies", {"Filter": "string_key1 eq 'pptest'"})[1].get("Lobbies", [])
-                                   if l["LobbyId"] == want), None), 30)
+    found = wait_for(
+        lambda: next(
+            (
+                l
+                for l in call("/Lobby/FindLobbies", {"Filter": "string_key1 eq 'pptest'"})[1].get(
+                    "Lobbies", []
+                )
+                if l["LobbyId"] == want
+            ),
+            None,
+        ),
+        30,
+    )
     check("FindLobbies with a filter", found is not None, found)
     if not found:
         finish()
-    st, joined = call("/Lobby/JoinLobby", {"ConnectionString": found["ConnectionString"], "MemberEntity": me, "MemberData": {"ready": "0"}})
+    st, joined = call(
+        "/Lobby/JoinLobby",
+        {
+            "ConnectionString": found["ConnectionString"],
+            "MemberEntity": me,
+            "MemberData": {"ready": "0"},
+        },
+    )
     check("JoinLobby", st == 200 and joined.get("LobbyId") == want, (st, joined))
     st, got = call("/Lobby/GetLobby", {"LobbyId": want})
     check("two members", len(got.get("Lobby", {}).get("Members", [])) == 2, got)
-    st, _ = call("/Lobby/UpdateLobby", {"LobbyId": want, "MemberEntity": me, "MemberData": {"ready": "1"}})
+    st, _ = call(
+        "/Lobby/UpdateLobby", {"LobbyId": want, "MemberEntity": me, "MemberData": {"ready": "1"}}
+    )
     check("UpdateLobby member data", st == 200, st)
     st, _ = call("/Lobby/UpdateLobby", {"LobbyId": want, "LobbyData": {"map": "mine"}})
     check("only the owner changes lobby data", st == 400, st)

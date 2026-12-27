@@ -332,14 +332,13 @@ jobs:
 
       - name: Enforce minimum line coverage floor
         env:
-          # Raised from 40.0% while widening scope beyond Tier 0/1 core crates to
-          # include Tier 1 `rt`, all 12 Tier 2a crates (companion, display, gfx,
-          # input, layout, overlay, perf, scan, shell_ui, steamos, sys, ui_kit),
+          # Ratcheted from 45.0% after measuring 67.43% overall workspace line coverage
+          # (run 52163496661), covering Tier 0/1 core, Tier 1 `rt`, all 12 Tier 2a crates,
           # and LINUX_HOOK_TEST_MEMBERS.
-          MIN_LINE_COVERAGE: "45.0"
-          # Conservative initial floor for Tier 0/1 core crates (`peerparty_base`,
-          # `peerparty_protocol`, `peerparty_vk_proto`, `peerparty_core`).
-          MIN_TIER01_LINE_COVERAGE: "55.0"
+          MIN_LINE_COVERAGE: "60.0"
+          # Ratcheted from 55.0% after measuring 89.71% line coverage on Tier 0/1 core crates
+          # (`peerparty_base`, `peerparty_protocol`, `peerparty_vk_proto`, `peerparty_core`).
+          MIN_TIER01_LINE_COVERAGE: "80.0"
         run: |
           python3 - << 'EOF'
           import json, os, pathlib, re, sys

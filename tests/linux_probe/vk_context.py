@@ -108,7 +108,9 @@ def create_instance(load_inst: Any) -> tuple[ctypes.c_void_p, str]:
 
 def load_instance_procs(load_inst: Any, inst: ctypes.c_void_p, surface_mode: str) -> dict[str, Any]:
     procs: dict[str, Any] = {
-        "destroy_inst": load_inst(inst, b"vkDestroyInstance", None, [ctypes.c_void_p, ctypes.c_void_p]),
+        "destroy_inst": load_inst(
+            inst, b"vkDestroyInstance", None, [ctypes.c_void_p, ctypes.c_void_p]
+        ),
         "enum_phys": load_inst(
             inst,
             b"vkEnumeratePhysicalDevices",
@@ -130,7 +132,11 @@ def load_instance_procs(load_inst: Any, inst: ctypes.c_void_p, surface_mode: str
             inst,
             b"vkGetPhysicalDeviceQueueFamilyProperties",
             None,
-            [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(VkQueueFamilyProperties)],
+            [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_uint32),
+                ctypes.POINTER(VkQueueFamilyProperties),
+            ],
         ),
         "destroy_surface": load_inst(
             inst, b"vkDestroySurfaceKHR", None, [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_void_p]
@@ -260,7 +266,9 @@ def create_xlib_surface(
 
 def load_device_procs(load_dev: Any, dev: ctypes.c_void_p) -> dict[str, Any]:
     return {
-        "destroy_device": load_dev(dev, b"vkDestroyDevice", None, [ctypes.c_void_p, ctypes.c_void_p]),
+        "destroy_device": load_dev(
+            dev, b"vkDestroyDevice", None, [ctypes.c_void_p, ctypes.c_void_p]
+        ),
         "dev_wait_idle": load_dev(dev, b"vkDeviceWaitIdle", ctypes.c_int32, [ctypes.c_void_p]),
         "get_queue": load_dev(
             dev,
@@ -307,7 +315,10 @@ def load_device_procs(load_dev: Any, dev: ctypes.c_void_p) -> dict[str, Any]:
             ],
         ),
         "present": load_dev(
-            dev, b"vkQueuePresentKHR", ctypes.c_int32, [ctypes.c_void_p, ctypes.POINTER(VkPresentInfoKHR)]
+            dev,
+            b"vkQueuePresentKHR",
+            ctypes.c_int32,
+            [ctypes.c_void_p, ctypes.POINTER(VkPresentInfoKHR)],
         ),
         "create_cmd_pool": load_dev(
             dev,
@@ -333,7 +344,9 @@ def load_device_procs(load_dev: Any, dev: ctypes.c_void_p) -> dict[str, Any]:
                 ctypes.POINTER(ctypes.c_void_p),
             ],
         ),
-        "reset_cb": load_dev(dev, b"vkResetCommandBuffer", ctypes.c_int32, [ctypes.c_void_p, ctypes.c_uint32]),
+        "reset_cb": load_dev(
+            dev, b"vkResetCommandBuffer", ctypes.c_int32, [ctypes.c_void_p, ctypes.c_uint32]
+        ),
         "begin_cb": load_dev(
             dev,
             b"vkBeginCommandBuffer",

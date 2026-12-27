@@ -197,7 +197,9 @@ class NewSdkTests(unittest.TestCase):
             payload = json.loads(buf.getvalue())
             self.assertEqual(set(payload.keys()), {"created_files", "checklist"})
             self.assertIn("crates/hooks/hook_acme_json/Cargo.toml", payload["created_files"])
-            self.assertIn("### Acme Json (`crates/hooks/hook_acme_json/src/acme_json/`)", payload["checklist"])
+            self.assertIn(
+                "### Acme Json (`crates/hooks/hook_acme_json/src/acme_json/`)", payload["checklist"]
+            )
 
     def _make_wiring_repo(self, root: pathlib.Path) -> None:
         (root / "Cargo.toml").write_text(
@@ -215,19 +217,16 @@ class NewSdkTests(unittest.TestCase):
         hook_lib = root / "crates" / "hooks" / "hook" / "src" / "lib.rs"
         hook_lib.parent.mkdir(parents=True)
         hook_lib.write_text(
-            "// The SDK layers.\n"
-            "mod alpha;\n"
-            "mod omega;\n\n"
-            "fn end() {}\n",
+            "// The SDK layers.\nmod alpha;\nmod omega;\n\nfn end() {}\n",
             encoding="utf-8",
         )
         env_rs = root / "crates" / "core" / "protocol" / "src" / "env.rs"
         env_rs.parent.mkdir(parents=True)
         env_rs.write_text(
             'pub const MODE_PREFIX: &str = "PEERPARTY_MODE_";\n'
-            '/// Mode override for Alpha.\n'
+            "/// Mode override for Alpha.\n"
             'pub const MODE_ALPHA: &str = "PEERPARTY_MODE_ALPHA";\n'
-            '/// Mode override for Steam player ID handling.\n'
+            "/// Mode override for Steam player ID handling.\n"
             'pub const MODE_STEAMID: &str = "PEERPARTY_MODE_STEAMID";\n',
             encoding="utf-8",
         )
@@ -235,7 +234,7 @@ class NewSdkTests(unittest.TestCase):
         catalog_rs.write_text(
             "pub const SDKS: &[SdkEntry] = &[\n"
             "    // Whether the game gets a SteamID of its own\n"
-            "    SdkEntry { ..sdk(\"steamid\", \"Steam ID\", env::MODE_STEAMID, AutoProbe::None) },\n"
+            '    SdkEntry { ..sdk("steamid", "Steam ID", env::MODE_STEAMID, AutoProbe::None) },\n'
             "];\n"
             "pub const LAYERS: &[LayerEntry] = &[\n"
             "    // The game's own SteamID for this PC\n"
@@ -293,7 +292,9 @@ class NewSdkTests(unittest.TestCase):
                 )
             self.assertEqual(rc, 0)
             self.assertEqual((root / "Cargo.toml").read_text(encoding="utf-8"), orig_cargo)
-            self.assertEqual((root / "docs" / "env-vars.md").read_text(encoding="utf-8"), orig_env_doc)
+            self.assertEqual(
+                (root / "docs" / "env-vars.md").read_text(encoding="utf-8"), orig_env_doc
+            )
             self.assertEqual((root / "AGENTS.md").read_text(encoding="utf-8"), orig_agents)
             out = buf.getvalue()
             self.assertIn("Would wire: Cargo.toml", out)
@@ -359,7 +360,9 @@ class NewSdkTests(unittest.TestCase):
             self.assertIn('..service("beta", true)', cat_text)
 
             env_doc = (root / "docs" / "env-vars.md").read_text(encoding="utf-8")
-            self.assertIn("| `MODE_BETA` | `PEERPARTY_MODE_BETA` | Mode override for Beta SDK. |", env_doc)
+            self.assertIn(
+                "| `MODE_BETA` | `PEERPARTY_MODE_BETA` | Mode override for Beta SDK. |", env_doc
+            )
             self.assertLess(env_doc.index("MODE_ALPHA"), env_doc.index("MODE_BETA"))
             self.assertLess(env_doc.index("MODE_BETA"), env_doc.index("MODE_OMEGA"))
 
@@ -401,7 +404,9 @@ class NewSdkTests(unittest.TestCase):
             agents_path.write_text(
                 agents_path.read_text(encoding="utf-8")
                 .replace("The workspace has 4 crates", "The workspace has 99 crates")
-                .replace("Scoped subsystem guides (4 crates;", "Scoped subsystem guides (99 crates;"),
+                .replace(
+                    "Scoped subsystem guides (4 crates;", "Scoped subsystem guides (99 crates;"
+                ),
                 encoding="utf-8",
             )
             self.assertNotIn(
@@ -413,7 +418,9 @@ class NewSdkTests(unittest.TestCase):
                 ["AGENTS.md"],
             )
             self.assertIn("The workspace has 4 crates", agents_path.read_text(encoding="utf-8"))
-            self.assertIn("Scoped subsystem guides (4 crates;", agents_path.read_text(encoding="utf-8"))
+            self.assertIn(
+                "Scoped subsystem guides (4 crates;", agents_path.read_text(encoding="utf-8")
+            )
 
             # Re-running main --wire --force when docs/design.md is already in sync
             # suppresses the false-positive manual checklist item.
@@ -450,7 +457,12 @@ class NewSdkTests(unittest.TestCase):
                 "beta",
                 "Beta SDK",
                 [],
-                in_sync={"docs/env-vars.md", "AGENTS.md", "docs/design.md", "docs/architecture-map.md"},
+                in_sync={
+                    "docs/env-vars.md",
+                    "AGENTS.md",
+                    "docs/design.md",
+                    "docs/architecture-map.md",
+                },
             )
             self.assertNotIn("docs/env-vars.md:", suppressed)
             self.assertNotIn("AGENTS.md:", suppressed)
@@ -465,7 +477,9 @@ class NewSdkTests(unittest.TestCase):
             agents_path.write_text(
                 agents_path.read_text(encoding="utf-8")
                 .replace("The workspace has 3 crates", "The workspace has 99 crates")
-                .replace("Scoped subsystem guides (3 crates;", "Scoped subsystem guides (99 crates;"),
+                .replace(
+                    "Scoped subsystem guides (3 crates;", "Scoped subsystem guides (99 crates;"
+                ),
                 encoding="utf-8",
             )
             wired = new_sdk.wire_workspace(root, "beta", "Beta SDK")

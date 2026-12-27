@@ -31,7 +31,11 @@ SHADERS = [
 
 HOST_SHADERS = [
     ("COMPOSITOR_VERT", "compositor.vert", "the Linux/Vulkan compositor quad vertex shader"),
-    ("COMPOSITOR_FRAG", "compositor.frag", "the Linux/Vulkan compositor tone-map and overlay fragment shader"),
+    (
+        "COMPOSITOR_FRAG",
+        "compositor.frag",
+        "the Linux/Vulkan compositor tone-map and overlay fragment shader",
+    ),
     ("EGUI_VERT", "egui.vert", "the Linux/Vulkan egui UI vertex shader"),
     ("EGUI_FRAG", "egui.frag", "the Linux/Vulkan egui UI fragment shader"),
 ]
@@ -46,7 +50,17 @@ def naga(*args):
 
 def compile_words(source: Path, out_dir: Path) -> list[int]:
     out = out_dir / (source.name + ".spv")
-    r = naga("--input-kind", "glsl", "--shader-stage", source.suffix[1:], "--spirv-version", "1.0", "--keep-coordinate-space", str(source), str(out))
+    r = naga(
+        "--input-kind",
+        "glsl",
+        "--shader-stage",
+        source.suffix[1:],
+        "--spirv-version",
+        "1.0",
+        "--keep-coordinate-space",
+        str(source),
+        str(out),
+    )
     if r.returncode != 0 or not out.exists():
         sys.exit(f"naga failed on {source.name}:\n{r.stdout}{r.stderr}")
     data = out.read_bytes()
@@ -55,15 +69,23 @@ def compile_words(source: Path, out_dir: Path) -> list[int]:
 
 
 def rust_array(name: str, words: list[int], what: str, source: str) -> str:
-    lines = [f"/// {what[0].upper()}{what[1:]} (glsl/{source}).", f"pub const {name}: [u32; {len(words)}] = ["]
+    lines = [
+        f"/// {what[0].upper()}{what[1:]} (glsl/{source}).",
+        f"pub const {name}: [u32; {len(words)}] = [",
+    ]
     for i in range(0, len(words), 8):
         lines.append("    " + ", ".join(f"0x{w:08x}" for w in words[i : i + 8]) + ",")
     lines.append("];")
     return "\n".join(lines)
 
 
-def write_target(target: Path, glsl_dir: Path, shaders: list[tuple[str, str, str]], version: str, tmp: Path):
-    blocks = [rust_array(name, compile_words(glsl_dir / src, tmp), what, src) for name, src, what in shaders]
+def write_target(
+    target: Path, glsl_dir: Path, shaders: list[tuple[str, str, str]], version: str, tmp: Path
+):
+    blocks = [
+        rust_array(name, compile_words(glsl_dir / src, tmp), what, src)
+        for name, src, what in shaders
+    ]
     text = target.read_text(encoding="utf-8")
     start, end = text.index(BEGIN), text.index(END)
     generated = f"{BEGIN}\n// {version}\n\n" + "\n\n".join(blocks) + "\n"

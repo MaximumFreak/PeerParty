@@ -26,7 +26,10 @@ class HookHashTestExclusionTests(unittest.TestCase):
             for f in sorted(files)
             if "/src/" in f
             and f.endswith(".rs")
-            and (pathlib.PurePosixPath(f).stem == "tests" or pathlib.PurePosixPath(f).stem.endswith("_tests"))
+            and (
+                pathlib.PurePosixPath(f).stem == "tests"
+                or pathlib.PurePosixPath(f).stem.endswith("_tests")
+            )
         ]
         self.assertEqual(leaked, [])
 

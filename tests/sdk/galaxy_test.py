@@ -13,6 +13,7 @@ Both copies: sign in, stats and achievements (stored to disk, the achievement li
 fires), leaderboards fail as offline, IUtils, IStorage, ICloudStorage, telemetry, tokens
 and tickets, custom networking fails through its listener. Then A and B find each other
 (FindUser) and chat through IChat."""
+
 import ctypes as C, os, re, sys, time
 from _common import Harness
 
@@ -39,18 +40,27 @@ def file_version(path):
     return (ffi[2] >> 16, ffi[2] & 0xFFFF, ffi[3] >> 16)
 
 
-vt_src = open(os.path.join(HERE, "..", "..", "crates", "hooks", "hook_galaxy", "src", "galaxy", "vt.rs"), encoding="utf-8").read()
-classes = re.findall(r'"(I\w+)"', re.search(r"pub const CLASSES: &\[&str\] = &\[(.*?)\];", vt_src).group(1))
+vt_src = open(
+    os.path.join(HERE, "..", "..", "crates", "hooks", "hook_galaxy", "src", "galaxy", "vt.rs"),
+    encoding="utf-8",
+).read()
+classes = re.findall(
+    r'"(I\w+)"', re.search(r"pub const CLASSES: &\[&str\] = &\[(.*?)\];", vt_src).group(1)
+)
 VERSION = file_version(os.environ["PPTEST_GALAXY_DLL"])
 # As the hook picks: the newest SDK in the table that isn't newer than the DLL.
-rows = [((int(a), int(b), int(c)), [int(x) for x in r.split(",")], int(lt))
-        for a, b, c, r, lt in re.findall(r"\(\((\d+), (\d+), (\d+)\), \[([-\d, ]+)\], (\d+)\)", vt_src)]
+rows = [
+    ((int(a), int(b), int(c)), [int(x) for x in r.split(",")], int(lt))
+    for a, b, c, r, lt in re.findall(r"\(\((\d+), (\d+), (\d+)\), \[([-\d, ]+)\], (\d+)\)", vt_src)
+]
 sdk, row, lt_row = [r for r in rows if r[0] <= VERSION][-1]
 log("Galaxy", ".".join(map(str, VERSION)), "layouts of", ".".join(map(str, sdk)))
 
 
 def table(const):
-    body = re.search(r"pub const %s: &\[&\[&str\]\] = &\[\n(.*?)\n\];" % const, vt_src, re.S).group(1)
+    body = re.search(r"pub const %s: &\[&\[&str\]\] = &\[\n(.*?)\n\];" % const, vt_src, re.S).group(
+        1
+    )
     return [re.findall(r'"([^"]*)"', line) for line in body.split("\n")]
 
 
@@ -67,17 +77,30 @@ def rtti_slots(cls):
     secs = []
     for i in range(count):
         sec = nt + 24 + opt + i * 40
-        secs.append((C.c_uint32.from_address(sec + 12).value, C.c_uint32.from_address(sec + 8).value, C.c_uint32.from_address(sec + 36).value))
+        secs.append(
+            (
+                C.c_uint32.from_address(sec + 12).value,
+                C.c_uint32.from_address(sec + 8).value,
+                C.c_uint32.from_address(sec + 36).value,
+            )
+        )
     data = [(r, n) for r, n, ch in secs if ch & 0x40000000 and not ch & 0x20000000]
     code = [(r, n) for r, n, ch in secs if ch & 0x20000000]
     at = img.find(f".?AV{cls}@api@galaxy@@\0".encode())
     if at < 0:
         return None
     td = at - 16
-    rd32 = lambda o: int.from_bytes(img[o:o + 4], "little")
-    rdp = lambda o: int.from_bytes(img[o:o + 8], "little")
-    col = next((o for r, n in data for o in range(r, min(r + n, len(img)) - 24, 4)
-                if rd32(o) == 1 and rd32(o + 4) == 0 and rd32(o + 12) == td and rd32(o + 20) == o), None)
+    rd32 = lambda o: int.from_bytes(img[o : o + 4], "little")
+    rdp = lambda o: int.from_bytes(img[o : o + 8], "little")
+    col = next(
+        (
+            o
+            for r, n in data
+            for o in range(r, min(r + n, len(img)) - 24, 4)
+            if rd32(o) == 1 and rd32(o + 4) == 0 and rd32(o + 12) == td and rd32(o + 20) == o
+        ),
+        None,
+    )
     if col is None:
         return None
     is_code = lambda va: any(base + r <= va < base + r + n for r, n in code)
@@ -102,10 +125,14 @@ def slots(cls):
     n = rtti_slots(cls)
     if n is not None and n != len(names):
         i = rows.index((sdk, row, lt_row))
-        same = [r for r in rows[i + 1:] + rows[:i][::-1] if r[0][:2] == sdk[:2]]
+        same = [r for r in rows[i + 1 :] + rows[:i][::-1] if r[0][:2] == sdk[:2]]
         near = [layouts[r[1][classes.index(cls)]] for r in same if r[1][classes.index(cls)] >= 0]
         names = next((l for l in near if len(l) == n), names)
-        log(cls, f"has {n} slots, the headers {len(layouts[at])}:", "a nearby layout" if len(names) == n else "no layout fits")
+        log(
+            cls,
+            f"has {n} slots, the headers {len(layouts[at])}:",
+            "a nearby layout" if len(names) == n else "no layout fits",
+        )
     return {m: i for i, m in enumerate(names)}
 
 
@@ -119,6 +146,7 @@ def has(cls, *methods):
     if missing:
         log("n/a in this SDK:", cls, ", ".join(missing))
     return not missing
+
 
 FN = C.CFUNCTYPE
 VP = C.c_void_p
@@ -151,7 +179,9 @@ class Listener:
     """A C++ listener: slot 0 the destructor, then the methods in order."""
 
     def __init__(self, *methods):
-        self.fns = [FN(None, VP)(lambda this: None)] + [FN(None, VP, *types)(f) for types, f in methods]
+        self.fns = [FN(None, VP)(lambda this: None)] + [
+            FN(None, VP, *types)(f) for types, f in methods
+        ]
         self.vt = (VP * len(self.fns))(*[C.cast(f, VP) for f in self.fns])
         self.obj = (VP * 1)(C.cast(self.vt, VP))
         self.ptr = C.cast(self.obj, VP)
@@ -183,12 +213,22 @@ def event(name, secs=10):
 
 
 class InitOptions(C.Structure):
-    _fields_ = [("clientID", C.c_char_p), ("clientSecret", C.c_char_p), ("configFilePath", C.c_char_p), ("storagePath", C.c_char_p),
-                ("galaxyAllocator", VP), ("galaxyThreadFactory", VP), ("host", C.c_char_p), ("port", C.c_uint16)]
+    _fields_ = [
+        ("clientID", C.c_char_p),
+        ("clientSecret", C.c_char_p),
+        ("configFilePath", C.c_char_p),
+        ("storagePath", C.c_char_p),
+        ("galaxyAllocator", VP),
+        ("galaxyThreadFactory", VP),
+        ("host", C.c_char_p),
+        ("port", C.c_uint16),
+    ]
 
 
 opts = InitOptions(b"peerpartytest", b"secret", b".", None, None, None, None, 0)
-FN(None, C.c_void_p)(export("?Init@api@galaxy@@YAXAEBUInitOptions@12@@Z"))(C.cast(C.pointer(opts), VP))
+FN(None, C.c_void_p)(export("?Init@api@galaxy@@YAXAEBUInitOptions@12@@Z"))(
+    C.cast(C.pointer(opts), VP)
+)
 
 user, friends, stats = accessor("User"), accessor("Friends"), accessor("Stats")
 utils, storage = accessor("Utils"), accessor("Storage")
@@ -209,12 +249,29 @@ check("GalaxyID is a user", me.value >> 56 == 2, hex(me.value))
 
 # Global listeners go in first, as games do: a chat message can arrive any time.
 msgs = Listener(([C.c_uint64, C.c_uint32, C.c_uint32], note("messages")))
-call(registrar, "IListenerRegistrar", "Register", None, (C.c_uint32, LT["CHAT_ROOM_MESSAGES_LISTENER"]), (VP, msgs.ptr))
+call(
+    registrar,
+    "IListenerRegistrar",
+    "Register",
+    None,
+    (C.c_uint32, LT["CHAT_ROOM_MESSAGES_LISTENER"]),
+    (VP, msgs.ptr),
+)
 
 # ---- IStats ----
 ach = Listener(([C.c_char_p], note("achievement")))
-call(registrar, "IListenerRegistrar", "Register", None, (C.c_uint32, LT["ACHIEVEMENT_CHANGE"]), (VP, ach.ptr))
-retrieved = Listener(([C.POINTER(C.c_uint64)], note("stats")), ([C.POINTER(C.c_uint64), C.c_uint32], note("stats_failed")))
+call(
+    registrar,
+    "IListenerRegistrar",
+    "Register",
+    None,
+    (C.c_uint32, LT["ACHIEVEMENT_CHANGE"]),
+    (VP, ach.ptr),
+)
+retrieved = Listener(
+    ([C.POINTER(C.c_uint64)], note("stats")),
+    ([C.POINTER(C.c_uint64), C.c_uint32], note("stats_failed")),
+)
 call(stats, "IStats", "RequestUserStatsAndAchievements", None, gid_arg(0), (VP, retrieved.ptr))
 check("stats retrieved", event("stats") is not None)
 call(stats, "IStats", "SetStatInt", None, (C.c_char_p, b"kills"), (C.c_int32, 5))
@@ -225,11 +282,25 @@ call(stats, "IStats", "StoreStatsAndAchievements", None, (VP, stored.ptr))
 check("stats stored", event("stored") is not None)
 got = event("achievement")
 check("achievement listener heard the unlock", got and got[1] == b"FIRST_WIN", got)
-check("GetStatInt", call(stats, "IStats", "GetStatInt", C.c_int32, (C.c_char_p, b"kills"), gid_arg(0)) == 5)
-check("GetStatFloat", call(stats, "IStats", "GetStatFloat", C.c_float, (C.c_char_p, b"distance"), gid_arg(0)) == 2.5)
+check(
+    "GetStatInt",
+    call(stats, "IStats", "GetStatInt", C.c_int32, (C.c_char_p, b"kills"), gid_arg(0)) == 5,
+)
+check(
+    "GetStatFloat",
+    call(stats, "IStats", "GetStatFloat", C.c_float, (C.c_char_p, b"distance"), gid_arg(0)) == 2.5,
+)
 unlocked, when = C.c_bool(), C.c_uint32()
-call(stats, "IStats", "GetAchievement", None, (C.c_char_p, b"FIRST_WIN"), (C.POINTER(C.c_bool), C.byref(unlocked)),
-     (C.POINTER(C.c_uint32), C.byref(when)), gid_arg(0))
+call(
+    stats,
+    "IStats",
+    "GetAchievement",
+    None,
+    (C.c_char_p, b"FIRST_WIN"),
+    (C.POINTER(C.c_bool), C.byref(unlocked)),
+    (C.POINTER(C.c_uint32), C.byref(when)),
+    gid_arg(0),
+)
 check("GetAchievement", unlocked.value and when.value > 0, (unlocked.value, when.value))
 if has("IStats", "GetAchievementsNumber"):
     check("achievement count", call(stats, "IStats", "GetAchievementsNumber", C.c_uint32) == 1)
@@ -241,56 +312,153 @@ check("leaderboard fails as offline", event("lb_failed") is not None)
 
 # ---- IUtils, IApps ----
 if has("IUtils", "GetGogServicesConnectionState"):
-    check("GOG services connected", call(utils, "IUtils", "GetGogServicesConnectionState", C.c_uint32) == 1)
+    check(
+        "GOG services connected",
+        call(utils, "IUtils", "GetGogServicesConnectionState", C.c_uint32) == 1,
+    )
 check("overlay state answered", call(utils, "IUtils", "GetOverlayState", C.c_uint32) in (1, 4))
 check("overlay not visible", not call(utils, "IUtils", "IsOverlayVisible", C.c_bool))
 
 # ---- IStorage ----
 data = b"save data " + ROLE.encode()
-call(storage, "IStorage", "FileWrite", None, (C.c_char_p, b"slot1.sav"), (C.c_char_p, data), (C.c_uint32, len(data)))
+call(
+    storage,
+    "IStorage",
+    "FileWrite",
+    None,
+    (C.c_char_p, b"slot1.sav"),
+    (C.c_char_p, data),
+    (C.c_uint32, len(data)),
+)
 check("FileExists", call(storage, "IStorage", "FileExists", C.c_bool, (C.c_char_p, b"slot1.sav")))
 buf = C.create_string_buffer(64)
-n = call(storage, "IStorage", "FileRead", C.c_uint32, (C.c_char_p, b"slot1.sav"), (VP, C.cast(buf, VP)), (C.c_uint32, 64))
+n = call(
+    storage,
+    "IStorage",
+    "FileRead",
+    C.c_uint32,
+    (C.c_char_p, b"slot1.sav"),
+    (VP, C.cast(buf, VP)),
+    (C.c_uint32, 64),
+)
 check("FileRead", buf.raw[:n] == data, buf.raw[:n])
 check("GetFileCount", call(storage, "IStorage", "GetFileCount", C.c_uint32) == 1)
-check("GetFileNameByIndex", call(storage, "IStorage", "GetFileNameByIndex", C.c_char_p, (C.c_uint32, 0)) == b"slot1.sav")
+check(
+    "GetFileNameByIndex",
+    call(storage, "IStorage", "GetFileNameByIndex", C.c_char_p, (C.c_uint32, 0)) == b"slot1.sav",
+)
 
 # ---- ICloudStorage ----
-if cloud and has("ICloudStorage", "PutFile~8@4", "GetFileList", "GetFileNameByIndex", "GetFileHashByIndex", "GetFile~5@4#1"):
-    put = Listener(([C.c_char_p, C.c_char_p], note("put")), ([C.c_char_p, C.c_char_p, C.c_uint32], note("put_failed")))
-    call(cloud, "ICloudStorage", "PutFile~8@4", None, (C.c_char_p, b"saves"), (C.c_char_p, b"cloud.sav"), (C.c_char_p, data),
-         (C.c_uint32, len(data)), (VP, put.ptr), (C.c_uint32, 3), (C.c_uint32, 0), (C.c_char_p, None))
+if cloud and has(
+    "ICloudStorage",
+    "PutFile~8@4",
+    "GetFileList",
+    "GetFileNameByIndex",
+    "GetFileHashByIndex",
+    "GetFile~5@4#1",
+):
+    put = Listener(
+        ([C.c_char_p, C.c_char_p], note("put")),
+        ([C.c_char_p, C.c_char_p, C.c_uint32], note("put_failed")),
+    )
+    call(
+        cloud,
+        "ICloudStorage",
+        "PutFile~8@4",
+        None,
+        (C.c_char_p, b"saves"),
+        (C.c_char_p, b"cloud.sav"),
+        (C.c_char_p, data),
+        (C.c_uint32, len(data)),
+        (VP, put.ptr),
+        (C.c_uint32, 3),
+        (C.c_uint32, 0),
+        (C.c_char_p, None),
+    )
     check("cloud PutFile", event("put") is not None)
-    lst = Listener(([C.c_uint32, C.c_uint32, C.c_uint32], note("list")), ([C.c_uint32], note("list_failed")))
+    lst = Listener(
+        ([C.c_uint32, C.c_uint32, C.c_uint32], note("list")), ([C.c_uint32], note("list_failed"))
+    )
     call(cloud, "ICloudStorage", "GetFileList", None, (C.c_char_p, b"saves"), (VP, lst.ptr))
     got = event("list")
     check("cloud GetFileList", got and got[1] == 1, got)
-    check("cloud file name", call(cloud, "ICloudStorage", "GetFileNameByIndex", C.c_char_p, (C.c_uint32, 0)) == b"cloud.sav")
-    check("cloud file hash is MD5", len(call(cloud, "ICloudStorage", "GetFileHashByIndex", C.c_char_p, (C.c_uint32, 0)) or b"") == 32)
-    getl = Listener(([C.c_char_p, C.c_char_p, C.c_uint32, C.c_uint32, C.c_char_p], note("get")),
-                    ([C.c_char_p, C.c_char_p, C.c_uint32], note("get_failed")))
+    check(
+        "cloud file name",
+        call(cloud, "ICloudStorage", "GetFileNameByIndex", C.c_char_p, (C.c_uint32, 0))
+        == b"cloud.sav",
+    )
+    check(
+        "cloud file hash is MD5",
+        len(call(cloud, "ICloudStorage", "GetFileHashByIndex", C.c_char_p, (C.c_uint32, 0)) or b"")
+        == 32,
+    )
+    getl = Listener(
+        ([C.c_char_p, C.c_char_p, C.c_uint32, C.c_uint32, C.c_char_p], note("get")),
+        ([C.c_char_p, C.c_char_p, C.c_uint32], note("get_failed")),
+    )
     buf = C.create_string_buffer(64)
-    call(cloud, "ICloudStorage", "GetFile~5@4#1", None, (C.c_char_p, b"saves"), (C.c_char_p, b"cloud.sav"), (VP, C.cast(buf, VP)),
-         (C.c_uint32, 64), (VP, getl.ptr))
+    call(
+        cloud,
+        "ICloudStorage",
+        "GetFile~5@4#1",
+        None,
+        (C.c_char_p, b"saves"),
+        (C.c_char_p, b"cloud.sav"),
+        (VP, C.cast(buf, VP)),
+        (C.c_uint32, 64),
+        (VP, getl.ptr),
+    )
     got = event("get")
-    check("cloud GetFile", got and buf.raw[:got[3]] == data, got)
+    check("cloud GetFile", got and buf.raw[: got[3]] == data, got)
 
 # ---- ITelemetry, IUser tokens, ICustomNetworking ----
-tel = Listener(([C.c_char_p, C.c_uint32], note("tel")), ([C.c_char_p, C.c_uint32, C.c_uint32], note("tel_failed")))
+tel = Listener(
+    ([C.c_char_p, C.c_uint32], note("tel")),
+    ([C.c_char_p, C.c_uint32, C.c_uint32], note("tel_failed")),
+)
 call(telemetry, "ITelemetry", "AddStringParam", None, (C.c_char_p, b"level"), (C.c_char_p, b"1"))
-call(telemetry, "ITelemetry", "SendTelemetryEvent", C.c_uint32, (C.c_char_p, b"game_start"), (VP, tel.ptr))
+call(
+    telemetry,
+    "ITelemetry",
+    "SendTelemetryEvent",
+    C.c_uint32,
+    (C.c_char_p, b"game_start"),
+    (VP, tel.ptr),
+)
 check("telemetry sent", event("tel") is not None)
-check("access token", (call(user, "IUser", "GetAccessToken", C.c_char_p) or b"").startswith(b"peerparty-"))
+check(
+    "access token",
+    (call(user, "IUser", "GetAccessToken", C.c_char_p) or b"").startswith(b"peerparty-"),
+)
 if has("IUser", "GetIDToken"):
-    check("ID token is a JWT", (call(user, "IUser", "GetIDToken", C.c_char_p) or b"").count(b".") == 2)
+    check(
+        "ID token is a JWT", (call(user, "IUser", "GetIDToken", C.c_char_p) or b"").count(b".") == 2
+    )
 tk = Listener(([], note("ticket")), ([C.c_uint32], note("ticket_failed")))
 call(user, "IUser", "RequestEncryptedAppTicket", None, (VP, None), (C.c_uint32, 0), (VP, tk.ptr))
 check("encrypted app ticket", event("ticket") is not None)
 tbuf, tlen = C.create_string_buffer(256), C.c_uint32()
-call(user, "IUser", "GetEncryptedAppTicket", None, (VP, C.cast(tbuf, VP)), (C.c_uint32, 256), (C.POINTER(C.c_uint32), C.byref(tlen)))
-check("ticket bytes", tlen.value > 0, tbuf.raw[:tlen.value])
-conn = Listener(([C.c_char_p, C.c_uint64], note("conn")), ([C.c_char_p, C.c_uint32], note("conn_failed")))
-call(custom, "ICustomNetworking", "OpenConnection", None, (C.c_char_p, b"tcp://example.invalid:1"), (VP, conn.ptr))
+call(
+    user,
+    "IUser",
+    "GetEncryptedAppTicket",
+    None,
+    (VP, C.cast(tbuf, VP)),
+    (C.c_uint32, 256),
+    (C.POINTER(C.c_uint32), C.byref(tlen)),
+)
+check("ticket bytes", tlen.value > 0, tbuf.raw[: tlen.value])
+conn = Listener(
+    ([C.c_char_p, C.c_uint64], note("conn")), ([C.c_char_p, C.c_uint32], note("conn_failed"))
+)
+call(
+    custom,
+    "ICustomNetworking",
+    "OpenConnection",
+    None,
+    (C.c_char_p, b"tcp://example.invalid:1"),
+    (VP, conn.ptr),
+)
 check("custom networking fails through its listener", event("conn_failed") is not None)
 
 # ---- A and B: FindUser and IChat ----
@@ -299,39 +467,78 @@ check("the other copy is a friend", other)
 if not other:
     done()
 oid = C.c_uint64()
-call(friends, "IFriends", "GetFriendByIndex", VP, (C.POINTER(C.c_uint64), C.byref(oid)), (C.c_uint32, 0))
+call(
+    friends,
+    "IFriends",
+    "GetFriendByIndex",
+    VP,
+    (C.POINTER(C.c_uint64), C.byref(oid)),
+    (C.c_uint32, 0),
+)
 oname = call(friends, "IFriends", "GetFriendPersonaName", C.c_char_p, gid_arg(oid.value))
-found = Listener(([C.c_char_p, C.POINTER(C.c_uint64)], lambda this, s, g: EVENTS.append(("found", s, g.contents.value))),
-                 ([C.c_char_p, C.c_uint32], note("not_found")))
+found = Listener(
+    (
+        [C.c_char_p, C.POINTER(C.c_uint64)],
+        lambda this, s, g: EVENTS.append(("found", s, g.contents.value)),
+    ),
+    ([C.c_char_p, C.c_uint32], note("not_found")),
+)
 call(friends, "IFriends", "FindUser", None, (C.c_char_p, oname), (VP, found.ptr))
 got = event("found")
 check("FindUser by name", got and got[2] == oid.value, (oname, got))
 
-room_l = Listener(([C.POINTER(C.c_uint64), C.c_uint64], lambda this, g, r: EVENTS.append(("room", r))),
-                  ([C.POINTER(C.c_uint64), C.c_uint32], note("room_failed")))
+room_l = Listener(
+    ([C.POINTER(C.c_uint64), C.c_uint64], lambda this, g, r: EVENTS.append(("room", r))),
+    ([C.POINTER(C.c_uint64), C.c_uint32], note("room_failed")),
+)
 call(chat, "IChat", "RequestChatRoomWithUser", None, gid_arg(oid.value), (VP, room_l.ptr))
 got = event("room")
 check("chat room with the other copy", got is not None, got)
 room = got[1] if got else 0
-sent = Listener(([C.c_uint64, C.c_uint32, C.c_uint64, C.c_uint32], note("sent")), ([C.c_uint64, C.c_uint32, C.c_uint32], note("send_failed")))
+sent = Listener(
+    ([C.c_uint64, C.c_uint32, C.c_uint64, C.c_uint32], note("sent")),
+    ([C.c_uint64, C.c_uint32, C.c_uint32], note("send_failed")),
+)
 text = f"hello from {ROLE}".encode()
 # Both copies send until the other's message arrives (the channel opens on first use).
 heard = None
 end = time.time() + 30
 while time.time() < end and not heard:
     if not any(e[0] == "sent" for e in EVENTS):
-        call(chat, "IChat", "SendChatRoomMessage", C.c_uint32, (C.c_uint64, room), (C.c_char_p, text), (VP, sent.ptr))
+        call(
+            chat,
+            "IChat",
+            "SendChatRoomMessage",
+            C.c_uint32,
+            (C.c_uint64, room),
+            (C.c_char_p, text),
+            (VP, sent.ptr),
+        )
     heard = wait_for(lambda: next((e for e in EVENTS if e[0] == "messages"), None), 1)
 check("message sent", any(e[0] == "sent" for e in EVENTS))
 check("message from the other copy arrived", heard and heard[1] == room, heard)
 if heard:
     mid, kind, sender, when = C.c_uint64(), C.c_uint32(), C.c_uint64(), C.c_uint32()
     mbuf = C.create_string_buffer(128)
-    n = call(chat, "IChat", "GetChatRoomMessageByIndex", C.c_uint32, (C.c_uint32, 0), (C.POINTER(C.c_uint64), C.byref(mid)),
-             (C.POINTER(C.c_uint32), C.byref(kind)), (C.POINTER(C.c_uint64), C.byref(sender)), (C.POINTER(C.c_uint32), C.byref(when)),
-             (VP, C.cast(mbuf, VP)), (C.c_uint32, 128))
+    n = call(
+        chat,
+        "IChat",
+        "GetChatRoomMessageByIndex",
+        C.c_uint32,
+        (C.c_uint32, 0),
+        (C.POINTER(C.c_uint64), C.byref(mid)),
+        (C.POINTER(C.c_uint32), C.byref(kind)),
+        (C.POINTER(C.c_uint64), C.byref(sender)),
+        (C.POINTER(C.c_uint32), C.byref(when)),
+        (VP, C.cast(mbuf, VP)),
+        (C.c_uint32, 128),
+    )
     want = b"hello from " + (b"B" if ROLE == "A" else b"A")
-    check("message text and sender", mbuf.value == want and sender.value == oid.value and kind.value == 1, (mbuf.value, sender.value))
+    check(
+        "message text and sender",
+        mbuf.value == want and sender.value == oid.value and kind.value == 1,
+        (mbuf.value, sender.value),
+    )
 # Let the other copy's last message arrive before leaving.
 wait_for(lambda: False, 2)
 done()

@@ -12,12 +12,16 @@ from linux_probe.vk_worker import run_headless_vk_worker
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Headless Linux runtime and Vulkan layer smoke probes")
+    parser = argparse.ArgumentParser(
+        description="Headless Linux runtime and Vulkan layer smoke probes"
+    )
     parser.add_argument("--peerparty", type=pathlib.Path, help="Path to Linux peerparty binary")
     parser.add_argument("--vk-layer", type=pathlib.Path, help="Path to libpeerparty_vk_layer.so")
     parser.add_argument("--_vk-worker", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--stages", type=str, help=argparse.SUPPRESS)
-    parser.add_argument("--expect-reject-after-stage", type=int, default=None, help=argparse.SUPPRESS)
+    parser.add_argument(
+        "--expect-reject-after-stage", type=int, default=None, help=argparse.SUPPRESS
+    )
     parser.add_argument("--ready-file", type=pathlib.Path, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--go-file", type=pathlib.Path, default=None, help=argparse.SUPPRESS)
     args = parser.parse_args()

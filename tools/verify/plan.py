@@ -32,10 +32,7 @@ _TYPOS_PATHS = (
 )
 _TYPOS_RE = re.compile(
     r"^(?:"
-    + "|".join(
-        re.escape(p) if p.endswith("/") else f"{re.escape(p)}$"
-        for p in _TYPOS_PATHS
-    )
+    + "|".join(re.escape(p) if p.endswith("/") else f"{re.escape(p)}$" for p in _TYPOS_PATHS)
     + r"|(?:\.|_)?typos\.toml$)"
 )
 
@@ -203,7 +200,10 @@ def _append_linter_steps(
             tool="ruff",
             available=has_ruff,
             strict=strict,
-            tool_steps=[Step("ruff", ("ruff", "check", "tools", "tests"))],
+            tool_steps=[
+                Step("ruff", ("ruff", "check", "tools", "tests")),
+                Step("ruff-format", ("ruff", "format", "--check", "tools", "tests")),
+            ],
         )
     if run_typos:
         _add_optional_tool(
@@ -467,7 +467,9 @@ def build_plan(
     linux_pkgs: list[str] = list(plan["linux_pkgs"])  # type: ignore[arg-type]
 
     gate_steps = gate_by_paths and not run_all and bool(changed_files)
-    norm_changed = [wg.normalize_path(p) for p in changed_files] if gate_steps and changed_files else []
+    norm_changed = (
+        [wg.normalize_path(p) for p in changed_files] if gate_steps and changed_files else []
+    )
     # Gate checks by exact path rather than compute_ci_plan() flags, since FULL_TRIGGER_RE turns them all on for CI.
     run_tools_tests = True if not gate_steps else _needs_tools_tests(norm_changed)
     run_rustfmt = True if not gate_steps else _needs_rustfmt_workspace(norm_changed)
@@ -620,7 +622,9 @@ def build_plan(
             core_test_runner=core_test_runner,
         )
     else:
-        warnings.append(f"Unsupported platform `{platform_name}`: ran hygiene, tools-tests, and rustfmt only.")
+        warnings.append(
+            f"Unsupported platform `{platform_name}`: ran hygiene, tools-tests, and rustfmt only."
+        )
 
     return plan, steps, warnings
 
@@ -629,10 +633,13 @@ def build_fix_steps(
     python_exe: str = sys.executable,
     *,
     no_cargo: bool = False,
+    has_ruff: bool = False,
 ) -> list[Step]:
     """Return auto-fix steps executed before verification when `--fix` is supplied."""
     steps: list[Step] = []
     if not no_cargo:
         steps.append(Step("fix-fmt", ("cargo", "fmt", "--all")))
+    if has_ruff:
+        steps.append(Step("fix-ruff-fmt", ("ruff", "format", "tools", "tests")))
     steps.append(Step("fix-map", (python_exe, "tools/workspace_graph.py", "map", "--write")))
     return steps

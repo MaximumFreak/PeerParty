@@ -22,64 +22,70 @@ HOOK_ROOT_FILES = (
 )
 
 # App/UI/host crates (not hooks, not shared core/protocol crates, not Linux-only).
-APP_MEMBERS = frozenset({
-    "app",
-    "companion",
-    "rt",
-    "sys",
-    "input",
-    "gfx",
-    "display",
-    "ui_kit",
-    "layout",
-    "scan",
-    "perf",
-    "overlay",
-    "steamos",
-    "shell_ui",
-    "host",
-})
+APP_MEMBERS = frozenset(
+    {
+        "app",
+        "companion",
+        "rt",
+        "sys",
+        "input",
+        "gfx",
+        "display",
+        "ui_kit",
+        "layout",
+        "scan",
+        "perf",
+        "overlay",
+        "steamos",
+        "shell_ui",
+        "host",
+    }
+)
 
 # Crates that only target Linux (not Windows-only hooks, and not part of Windows
 # core/hook CI jobs, though still tested in Linux CI and `cargo test --workspace`).
 LINUX_ONLY_MEMBERS = frozenset({"vk_layer"})
 
 # Crates excluded from rustdoc/doctests (binary and cdylib DLL crates).
-DOCTEST_EXCLUDE = frozenset({
-    "peerparty",
-    "peerparty_hook",
-})
+DOCTEST_EXCLUDE = frozenset(
+    {
+        "peerparty",
+        "peerparty_hook",
+    }
+)
 
 # Hook crates (plus `hook_rt`) whose unit tests compile and pass natively on Linux.
-LINUX_HOOK_TEST_MEMBERS = frozenset({
-    "hook_rt",
-    "hook_accelbyte",
-    "hook_beamable",
-    "hook_bethesda",
-    "hook_blaze",
-    "hook_braincloud",
-    "hook_coherence",
-    "hook_colyseus",
-    "hook_demonware",
-    "hook_discord",
-    "hook_eos",
-    "hook_galaxy",
-    "hook_gamespy",
-    "hook_hydra",
-    "hook_lootlocker",
-    "hook_nakama",
-    "hook_normcore",
-    "hook_photon",
-    "hook_playfab",
-    "hook_pragma",
-    "hook_pros",
-    "hook_rallyhere",
-    "hook_shift",
-    "hook_ubisoft",
-    "hook_ugs",
-    "hook_voice",
-    "hook_xboxlive",
-})
+LINUX_HOOK_TEST_MEMBERS = frozenset(
+    {
+        "hook_rt",
+        "hook_accelbyte",
+        "hook_beamable",
+        "hook_bethesda",
+        "hook_blaze",
+        "hook_braincloud",
+        "hook_coherence",
+        "hook_colyseus",
+        "hook_demonware",
+        "hook_discord",
+        "hook_eos",
+        "hook_galaxy",
+        "hook_gamespy",
+        "hook_hydra",
+        "hook_lootlocker",
+        "hook_nakama",
+        "hook_normcore",
+        "hook_photon",
+        "hook_playfab",
+        "hook_pragma",
+        "hook_pros",
+        "hook_rallyhere",
+        "hook_shift",
+        "hook_ubisoft",
+        "hook_ugs",
+        "hook_voice",
+        "hook_xboxlive",
+    }
+)
 
 
 def member_name(member: str) -> str:
@@ -110,7 +116,11 @@ class WorkspaceGraph:
 
     @property
     def hook_members(self) -> tuple[str, ...]:
-        return tuple(m for m in self.members if member_name(m) == "hook" or member_name(m).startswith("hook_"))
+        return tuple(
+            m
+            for m in self.members
+            if member_name(m) == "hook" or member_name(m).startswith("hook_")
+        )
 
     @property
     def app_members(self) -> tuple[str, ...]:
@@ -138,7 +148,9 @@ class WorkspaceGraph:
     def windows_test_members(self) -> tuple[str, ...]:
         return self.members
 
-    def transitive_deps(self, roots: Iterable[str], *, include_dev: bool = False) -> tuple[str, ...]:
+    def transitive_deps(
+        self, roots: Iterable[str], *, include_dev: bool = False
+    ) -> tuple[str, ...]:
         edges = self.all_deps if include_dev else self.deps
         seen: set[str] = set()
         queue = [r for r in roots if r in self.member_set]
@@ -179,13 +191,17 @@ class WorkspaceGraph:
         return affected
 
 
-def load_workspace(root: pathlib.Path = ROOT_DEFAULT, *, force_fallback: bool = False) -> WorkspaceGraph:
+def load_workspace(
+    root: pathlib.Path = ROOT_DEFAULT, *, force_fallback: bool = False
+) -> WorkspaceGraph:
     root = root.resolve()
     ws = load_toml(root / "Cargo.toml", force_fallback=force_fallback)
     ws_table = ws.get("workspace", {})
     assert isinstance(ws_table, dict), f"{root / 'Cargo.toml'}: missing [workspace] table"
     raw_members = ws_table.get("members", [])
-    assert isinstance(raw_members, list) and raw_members, f"{root / 'Cargo.toml'}: empty workspace.members"
+    assert isinstance(raw_members, list) and raw_members, (
+        f"{root / 'Cargo.toml'}: empty workspace.members"
+    )
     members = tuple(str(m) for m in raw_members)
     member_set = set(members)
 
@@ -231,7 +247,9 @@ def load_workspace(root: pathlib.Path = ROOT_DEFAULT, *, force_fallback: bool = 
     for m in members:
         data = load_toml(root / m / "Cargo.toml", force_fallback=force_fallback)
         pkg = data.get("package", {})
-        assert isinstance(pkg, dict) and isinstance(pkg.get("name"), str), f"{m}/Cargo.toml: missing package.name"
+        assert isinstance(pkg, dict) and isinstance(pkg.get("name"), str), (
+            f"{m}/Cargo.toml: missing package.name"
+        )
         pkg_name[m] = pkg["name"]
 
         collect_table(m, data.get("dependencies"), is_dev=False)

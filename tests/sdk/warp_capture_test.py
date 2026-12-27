@@ -14,6 +14,7 @@ sessions with `PEERPARTY_SESSION_HIDDEN=1` (so nothing covers the screen):
      shared-ring texture creation and reporting at 320x240 and 480x360, and clean
      teardown.
 """
+
 import atexit
 import ctypes
 import glob
@@ -255,9 +256,7 @@ def run_warp_game():
             clear_fn = com_method(
                 ctx.value, 50, None, ctypes.c_void_p, ctypes.POINTER(ctypes.c_float)
             )
-            present_fn = com_method(
-                swap.value, 8, ctypes.c_long, ctypes.c_uint32, ctypes.c_uint32
-            )
+            present_fn = com_method(swap.value, 8, ctypes.c_long, ctypes.c_uint32, ctypes.c_uint32)
             rgba = (ctypes.c_float * 4)(*color)
             ok = 0
             last_hr = 0
@@ -467,7 +466,11 @@ def run_capture_phase(label, virtual_swapchain):
         lambda: all(os.path.exists(os.path.join(phase_dir, f"warp-{s}.json")) for s in (0, 1)),
         time.time() + 45.0,
     )
-    check(f"{label}: both players completed WARP D3D11/DXGI cycle", done, sorted(os.listdir(phase_dir)))
+    check(
+        f"{label}: both players completed WARP D3D11/DXGI cycle",
+        done,
+        sorted(os.listdir(phase_dir)),
+    )
 
     reports = {}
     for s in (0, 1):
@@ -488,7 +491,9 @@ def run_capture_phase(label, virtual_swapchain):
     )
     for s in (0, 1):
         r = reports.get(s, {})
-        check(f"{label}: player {s + 1} hooks armed before swapchain", r.get("hooks_ready") is True, r)
+        check(
+            f"{label}: player {s + 1} hooks armed before swapchain", r.get("hooks_ready") is True, r
+        )
         check(
             f"{label}: player {s + 1} WARP D3D11CreateDeviceAndSwapChain succeeded",
             r.get("create_hr", -1) >= 0 and r.get("init_rtv_hr", -1) >= 0,
@@ -516,10 +521,18 @@ def run_capture_phase(label, virtual_swapchain):
     # Trigger Close all and verify clean session + child teardown.
     listened, rc, took = close_and_wait_session(k32, session, err_fh)
     check(f"{label}: session listens for Close all", listened)
-    check(f"{label}: session exited cleanly after Close all", rc is not None and took < 20, f"rc={rc} {took:.1f}s")
+    check(
+        f"{label}: session exited cleanly after Close all",
+        rc is not None and took < 20,
+        f"rc={rc} {took:.1f}s",
+    )
 
     pids = [reports[s]["pid"] for s in (0, 1) if "pid" in reports.get(s, {})]
-    check(f"{label}: both games ended after Close all", len(pids) == 2 and not any(pid_alive(k32, p) for p in pids), pids)
+    check(
+        f"{label}: both games ended after Close all",
+        len(pids) == 2 and not any(pid_alive(k32, p) for p in pids),
+        pids,
+    )
 
     session_err = open(err_path, encoding="utf-8", errors="replace").read()
     check(
@@ -561,18 +574,21 @@ def run_capture_phase(label, virtual_swapchain):
             )
         check(
             f"{label}: player {s + 1} reported {INIT_W}x{INIT_H} shared capture ring",
-            f"video: frames for the session's window in {INIT_W}x{INIT_H} textures (format {expected_ring_fmt}," in own,
+            f"video: frames for the session's window in {INIT_W}x{INIT_H} textures (format {expected_ring_fmt},"
+            in own,
             f"pid={pid}",
         )
         check(
             f"{label}: player {s + 1} reported {RESIZE_W}x{RESIZE_H} shared capture ring after resize",
-            f"video: frames for the session's window in {RESIZE_W}x{RESIZE_H} textures (format {expected_ring_fmt}," in own,
+            f"video: frames for the session's window in {RESIZE_W}x{RESIZE_H} textures (format {expected_ring_fmt},"
+            in own,
             f"pid={pid}",
         )
         check(
             f"{label}: compositor drew player {s + 1}'s {INIT_W}x{INIT_H} and {RESIZE_W}x{RESIZE_H} shared textures",
             f"session: player {s + 1}'s frames come as {INIT_W}x{INIT_H} shared textures" in own
-            and f"session: player {s + 1}'s frames come as {RESIZE_W}x{RESIZE_H} shared textures" in own,
+            and f"session: player {s + 1}'s frames come as {RESIZE_W}x{RESIZE_H} shared textures"
+            in own,
             f"pid={pid}",
         )
 

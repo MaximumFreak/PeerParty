@@ -101,12 +101,12 @@ def check_bare_ffi(
         for m in re.finditer(pat, prod):
             if (rel, m.group(1)) in ffi_allowlist:
                 continue
-            if FFI_FN_PREFIX_RE.search(prod[:m.start()]):
+            if FFI_FN_PREFIX_RE.search(prod[: m.start()]):
                 continue
-            snip = prod[m.end():m.end() + 300]
+            snip = prod[m.end() : m.end() + 300]
             semi, brace = snip.find(";"), snip.find("{")
             if brace != -1 and (semi == -1 or brace < semi):
-                ln = prod[:m.start()].count("\n") + 1
+                ln = prod[: m.start()].count("\n") + 1
                 bare_ffi.append(f"{rel}:{ln} {m.group(1)}")
     return bare_ffi
 
@@ -248,9 +248,7 @@ def _check_ratchet_baseline(
     for key, count in sorted(actual.items()):
         if count > max_allowed:
             if key not in baseline:
-                errors.append(
-                    f"{key}: {count} {value_label} (not in {baseline_rel})"
-                )
+                errors.append(f"{key}: {count} {value_label} (not in {baseline_rel})")
             elif (
                 isinstance(baseline[key], int)
                 and not isinstance(baseline[key], bool)
@@ -357,10 +355,7 @@ def iter_fn_scopes(
 
 
 def _collect_file_sizes(root: pathlib.Path, members: list[str]) -> dict[str, int]:
-    return {
-        rel: len(read_cached_lines(f))
-        for f, rel in _iter_member_rs_files(root, members)
-    }
+    return {rel: len(read_cached_lines(f)) for f, rel in _iter_member_rs_files(root, members)}
 
 
 def check_file_sizes(
@@ -397,9 +392,7 @@ def tighten_file_size_baseline(
 ) -> int:
     """Rewrite `file_size_baseline.json` with exact current line counts for files > `max_lines`."""
     tightened = {
-        rel: count
-        for rel, count in _collect_file_sizes(root, members).items()
-        if count > max_lines
+        rel: count for rel, count in _collect_file_sizes(root, members).items() if count > max_lines
     }
     return _tighten_ratchet_baseline(
         root, FILE_SIZE_BASELINE_REL, tightened, baseline_path=baseline_path
@@ -433,7 +426,7 @@ def _has_safety_comment(lines: list[str], line_no: int) -> bool:
                 continue
             ch = line[i]
             if ch == "/" and i + 1 < n and line[i + 1] == "/":
-                if "SAFETY:" in line[i + 2:]:
+                if "SAFETY:" in line[i + 2 :]:
                     return True
                 break
             if ch == "/" and i + 1 < n and line[i + 1] == "*":
@@ -535,9 +528,7 @@ def scan_long_fns(
     return results
 
 
-def _collect_long_fns(
-    root: pathlib.Path, members: list[str], max_lines: int
-) -> dict[str, int]:
+def _collect_long_fns(root: pathlib.Path, members: list[str], max_lines: int) -> dict[str, int]:
     actual: dict[str, int] = {}
     for f, rel in _iter_member_rs_files(root, members):
         actual.update(scan_long_fns(f, rel=rel, max_lines=max_lines))

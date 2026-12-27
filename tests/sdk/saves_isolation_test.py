@@ -25,6 +25,7 @@ save paths under unique ephemeral subfolders of `%APPDATA%` (Roaming) and
   - Clean `Close all` teardown (no leftover processes) and guaranteed cleanup of all
     ephemeral `%APPDATA%` / `%LOCALAPPDATA%` test folders.
 """
+
 import atexit
 import ctypes
 import glob
@@ -659,7 +660,9 @@ try:
             r,
         )
         want_marker_present = s == 0
-        got_marker_present = r.get("marker_attrs", INVALID_FILE_ATTRIBUTES) != INVALID_FILE_ATTRIBUTES
+        got_marker_present = (
+            r.get("marker_attrs", INVALID_FILE_ATTRIBUTES) != INVALID_FILE_ATTRIBUTES
+        )
         check(
             f"player {s + 1} DeleteFileW isolated across slots",
             r.get("marker_delete_ok") is True and got_marker_present is want_marker_present,
@@ -688,10 +691,16 @@ try:
         except subprocess.TimeoutExpired:
             pass
     took = time.time() - asked
-    check("session exited cleanly after Close all", rc is not None and took < 20, f"rc={rc} {took:.1f}s")
+    check(
+        "session exited cleanly after Close all",
+        rc is not None and took < 20,
+        f"rc={rc} {took:.1f}s",
+    )
 
     pids = [reports[s]["pid"] for s in (0, 1) if "pid" in reports.get(s, {})]
-    check("both games ended after Close all", len(pids) == 2 and not any(alive(p) for p in pids), pids)
+    check(
+        "both games ended after Close all", len(pids) == 2 and not any(alive(p) for p in pids), pids
+    )
 
     # On-disk persistence verification (unhooked driver view).
     r0 = reports.get(0, {})

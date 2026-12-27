@@ -80,7 +80,9 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertIn("unused_imports", by_name["clippy-x86"].cmd)
         self.assertEqual(by_name["tests"].cmd[:3], ("cargo", "nextest", "run"))
         self.assertEqual(by_name["tests"].env["PEERPARTY_HOOKS"], "none")
-        self.assertEqual(by_name["tests-x86"].cmd[:5], ("cargo", "nextest", "run", "--profile", "ci"))
+        self.assertEqual(
+            by_name["tests-x86"].cmd[:5], ("cargo", "nextest", "run", "--profile", "ci")
+        )
         self.assertIn("--lib", by_name["tests-x86"].cmd)
         self.assertIn("i686-pc-windows-msvc", by_name["tests-x86"].cmd)
         self.assertIn("peerparty_hook_shift", by_name["tests-x86"].cmd)
@@ -267,7 +269,9 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertEqual(data["steps"][0]["tail"], "")
 
         fail_steps = [
-            verify.Step("fail-step", (sys.executable, "-c", "import sys; print('boom'); sys.exit(3)")),
+            verify.Step(
+                "fail-step", (sys.executable, "-c", "import sys; print('boom'); sys.exit(3)")
+            ),
             verify.Step("skipped-step", (sys.executable, "-c", "print('never')")),
         ]
         buf = io.StringIO()
@@ -547,7 +551,9 @@ class VerifyPlanTests(unittest.TestCase):
     def test_main_linux_on_windows_dispatches_to_wsl(self) -> None:
         def fake_run(cmd, **kwargs):
             if "wslpath" in cmd:
-                return subprocess.CompletedProcess(cmd, 0, stdout="/mnt/c/repo/PeerParty\n", stderr="")
+                return subprocess.CompletedProcess(
+                    cmd, 0, stdout="/mnt/c/repo/PeerParty\n", stderr=""
+                )
             return subprocess.CompletedProcess(cmd, 0)
 
         buf = io.StringIO()
@@ -557,11 +563,15 @@ class VerifyPlanTests(unittest.TestCase):
             mock.patch.object(verify.subprocess, "run", side_effect=fake_run) as mock_run,
             contextlib.redirect_stdout(buf),
         ):
-            rc = verify.main(["--linux", "--changed", "--base", "main", "--skip-tests", "--fix", "--json"])
+            rc = verify.main(
+                ["--linux", "--changed", "--base", "main", "--skip-tests", "--fix", "--json"]
+            )
         self.assertEqual(rc, 0)
         self.assertEqual(mock_run.call_count, 2)
         wslpath_call = mock_run.call_args_list[0].args[0]
-        self.assertEqual(wslpath_call[:5], [r"C:\Windows\System32\wsl.exe", "--", "wslpath", "-a", "-u"])
+        self.assertEqual(
+            wslpath_call[:5], [r"C:\Windows\System32\wsl.exe", "--", "wslpath", "-a", "-u"]
+        )
         dispatch_call = mock_run.call_args_list[1].args[0]
         self.assertEqual(
             dispatch_call,
@@ -607,7 +617,9 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertIn("wsl", data["error"].lower())
 
     def test_main_linux_on_windows_wslpath_failure_errors_cleanly(self) -> None:
-        fake_fail = subprocess.CompletedProcess(["wsl", "wslpath"], 1, stdout="", stderr="no distro")
+        fake_fail = subprocess.CompletedProcess(
+            ["wsl", "wslpath"], 1, stdout="", stderr="no distro"
+        )
         err_buf = io.StringIO()
         with (
             mock.patch.object(verify.os, "name", "nt"),
@@ -882,7 +894,14 @@ class VerifyPlanTests(unittest.TestCase):
             python_exe="python3",
         )
         by_name = {s.name: s for s in steps}
-        for name in ("clippy-x64", "clippy-lib", "clippy-x86", "clippy-app", "doc-check", "bin-check"):
+        for name in (
+            "clippy-x64",
+            "clippy-lib",
+            "clippy-x86",
+            "clippy-app",
+            "doc-check",
+            "bin-check",
+        ):
             self.assertIn("--message-format=json", by_name[name].cmd, name)
 
         _, linux_steps, _ = verify.build_plan(
@@ -1101,7 +1120,9 @@ class VerifyPlanTests(unittest.TestCase):
         root = pathlib.Path(__file__).resolve().parent.parent
         # First step sleeps longer than the second; output order must remain deterministic.
         steps = [
-            verify.Step("hygiene", (sys.executable, "-c", "import time; time.sleep(0.15); print('h')")),
+            verify.Step(
+                "hygiene", (sys.executable, "-c", "import time; time.sleep(0.15); print('h')")
+            ),
             verify.Step("tools-tests", (sys.executable, "-c", "print('t')")),
             verify.Step("rustfmt", (sys.executable, "-c", "print('r')")),
             verify.Step("clippy-linux", (sys.executable, "-c", "print('c')")),
@@ -1144,7 +1165,9 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertLess(out.index("==> [hygiene]"), out.index("==> [rustfmt]"))
         self.assertNotIn("should-not-run", out)
 
-    def test_parallel_pre_cargo_steps_includes_cargo_deny_fuzz_and_all_pre_cargo_steps(self) -> None:
+    def test_parallel_pre_cargo_steps_includes_cargo_deny_fuzz_and_all_pre_cargo_steps(
+        self,
+    ) -> None:
         _, steps, _ = verify.build_plan(
             self.graph,
             platform_name="linux",
@@ -1172,7 +1195,9 @@ class VerifyPlanTests(unittest.TestCase):
         pre_cargo = names[:first_cargo]
         self.assertIn("cargo-deny-fuzz", pre_cargo)
         missing = [n for n in pre_cargo if n not in vr._PARALLEL_PRE_CARGO_STEPS]
-        self.assertEqual(missing, [], f"Pre-Cargo step(s) missing from _PARALLEL_PRE_CARGO_STEPS: {missing}")
+        self.assertEqual(
+            missing, [], f"Pre-Cargo step(s) missing from _PARALLEL_PRE_CARGO_STEPS: {missing}"
+        )
 
     def test_strict_dry_run_outputs_planned_steps_and_warnings(self) -> None:
         buf = io.StringIO()

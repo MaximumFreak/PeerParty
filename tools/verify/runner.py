@@ -35,6 +35,7 @@ _PARALLEL_PRE_CARGO_STEPS = frozenset(
         "actionlint",
         "shellcheck",
         "ruff",
+        "ruff-format",
         "typos",
     }
 )
@@ -146,9 +147,16 @@ def run_steps(
                     if not as_json:
                         print(f"\n==> [{s.name}] {_format_cmd(s.cmd)}", flush=True)
                         if captured_out:
-                            print(captured_out, end="" if captured_out.endswith("\n") else "\n", flush=True)
+                            print(
+                                captured_out,
+                                end="" if captured_out.endswith("\n") else "\n",
+                                flush=True,
+                            )
                         status = "PASS" if ok else f"FAIL (rc={entry['rc']})"
-                        print(f"<== [{s.name}] {status} in {float(entry['duration_s']):.1f}s", flush=True)
+                        print(
+                            f"<== [{s.name}] {status} in {float(entry['duration_s']):.1f}s",
+                            flush=True,
+                        )
                     if not ok:
                         failed_in_batch = True
                         if exit_code == 0:

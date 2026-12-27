@@ -65,7 +65,9 @@ def _extract_worker_report(res: subprocess.CompletedProcess[str], label: str) ->
     for line in reversed(res.stdout.splitlines()):
         if line.startswith("WORKER_REPORT:"):
             return json.loads(line[len("WORKER_REPORT:") :])
-    fail(f"{label} did not emit WORKER_REPORT:\nstdout:\n{res.stdout[-1500:]}\nstderr:\n{res.stderr[-1500:]}")
+    fail(
+        f"{label} did not emit WORKER_REPORT:\nstdout:\n{res.stdout[-1500:]}\nstderr:\n{res.stderr[-1500:]}"
+    )
 
 
 def _verify_host_capture(
@@ -301,7 +303,9 @@ def probe_headless_two_copy_concurrent(
             "both concurrent instances rendered and resized cleanly without collision or starvation"
         )
     else:
-        fail(f"inconsistent DMA-BUF support across 2 concurrent copies ({dmabuf_copies}/{len(copy_configs)})")
+        fail(
+            f"inconsistent DMA-BUF support across 2 concurrent copies ({dmabuf_copies}/{len(copy_configs)})"
+        )
 
 
 def probe_app_cli(peerparty_bin: pathlib.Path) -> None:
@@ -322,7 +326,9 @@ def probe_app_cli(peerparty_bin: pathlib.Path) -> None:
         fail(f"--new-room exited {res_room.returncode}: {res_room.stderr.strip()}")
     room_code = res_room.stdout.strip().splitlines()[0].strip() if res_room.stdout.strip() else ""
     if not re.fullmatch(r"PP1-[A-Z0-9-]+", room_code):
-        fail(f"--new-room produced unexpected output: stdout={res_room.stdout!r} stderr={res_room.stderr!r}")
+        fail(
+            f"--new-room produced unexpected output: stdout={res_room.stdout!r} stderr={res_room.stderr!r}"
+        )
     passed(f"launcher --new-room exits 0 and generates a valid room code ({room_code[:7]}...)")
 
 
@@ -401,7 +407,9 @@ def probe_vk_layer(vk_layer_path: pathlib.Path) -> None:
     missing = [sym for sym in REQUIRED_SYMBOLS if not hasattr(lib, sym)]
     if missing:
         fail(f"{lib_path.name} missing required exported symbols: {', '.join(missing)}")
-    passed(f"{lib_path.name} loads via dlopen(RTLD_NOW) with all {len(REQUIRED_SYMBOLS)} required ABI symbols")
+    passed(
+        f"{lib_path.name} loads via dlopen(RTLD_NOW) with all {len(REQUIRED_SYMBOLS)} required ABI symbols"
+    )
 
     vulkaninfo = shutil.which("vulkaninfo")
     if not vulkaninfo:
@@ -465,10 +473,16 @@ def probe_vk_layer(vk_layer_path: pathlib.Path) -> None:
             )
         combined_impl = res_impl.stdout + "\n" + res_impl.stderr
         if LAYER_NAME not in combined_impl:
-            fail(f"implicit layer {LAYER_NAME} not reported by Vulkan loader:\n{res_impl.stderr[-1500:]}")
+            fail(
+                f"implicit layer {LAYER_NAME} not reported by Vulkan loader:\n{res_impl.stderr[-1500:]}"
+            )
         if lib_path.name not in res_impl.stderr:
-            fail(f"Vulkan loader debug log did not load {lib_path.name}:\n{res_impl.stderr[-1500:]}")
-        passed("implicit layer loads and negotiates cleanly via XDG_DATA_HOME + PEERPARTY_VK_LAYER=1")
+            fail(
+                f"Vulkan loader debug log did not load {lib_path.name}:\n{res_impl.stderr[-1500:]}"
+            )
+        passed(
+            "implicit layer loads and negotiates cleanly via XDG_DATA_HOME + PEERPARTY_VK_LAYER=1"
+        )
 
         # 3. Explicit layer activation via VK_LAYER_PATH + VK_INSTANCE_LAYERS.
         env_expl = base_env.copy()
@@ -483,8 +497,13 @@ def probe_vk_layer(vk_layer_path: pathlib.Path) -> None:
                 f"explicit layer vulkaninfo --summary exited {res_expl.returncode}\n"
                 f"stdout:\n{res_expl.stdout[-1500:]}\nstderr:\n{res_expl.stderr[-1500:]}"
             )
-        if LAYER_NAME not in (res_expl.stdout + "\n" + res_expl.stderr) or lib_path.name not in res_expl.stderr:
-            fail(f"explicit layer {LAYER_NAME} did not load via VK_LAYER_PATH:\n{res_expl.stderr[-1500:]}")
+        if (
+            LAYER_NAME not in (res_expl.stdout + "\n" + res_expl.stderr)
+            or lib_path.name not in res_expl.stderr
+        ):
+            fail(
+                f"explicit layer {LAYER_NAME} did not load via VK_LAYER_PATH:\n{res_expl.stderr[-1500:]}"
+            )
         passed("explicit layer loads and negotiates cleanly via VK_LAYER_PATH + VK_INSTANCE_LAYERS")
 
         # 4. Disabled pass-through via DISABLE_PEERPARTY_VK_LAYER=1.
@@ -503,7 +522,9 @@ def probe_vk_layer(vk_layer_path: pathlib.Path) -> None:
             f'Insert instance layer "{LAYER_NAME}"' in res_dis.stderr
             or f"Insert instance layer {LAYER_NAME}" in res_dis.stderr
         ):
-            fail(f"layer was inserted despite DISABLE_PEERPARTY_VK_LAYER=1:\n{res_dis.stderr[-1500:]}")
+            fail(
+                f"layer was inserted despite DISABLE_PEERPARTY_VK_LAYER=1:\n{res_dis.stderr[-1500:]}"
+            )
         passed("DISABLE_PEERPARTY_VK_LAYER=1 cleanly bypasses layer insertion")
 
         # 5. LD_PRELOAD collision safety alongside libvulkan.so.1.

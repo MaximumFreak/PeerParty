@@ -1,4 +1,5 @@
 """Shared Win32 ctypes, COM, message-pump, and log helpers for headless tests/sdk/*.py probes."""
+
 import ctypes
 import glob
 import os

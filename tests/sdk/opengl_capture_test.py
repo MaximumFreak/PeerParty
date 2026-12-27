@@ -11,6 +11,7 @@ verifying that `hook_video`'s OpenGL capture path hooks `SwapBuffers`, captures 
 rendered frames into the shared-memory frame ring, delivers them to the session
 compositor across resize, and tears down cleanly on `Close all`.
 """
+
 import atexit
 import ctypes
 import glob
@@ -456,7 +457,11 @@ for s in (0, 1):
     r = reports.get(s, {})
     init_sz = r.get("init_size") or [0, 0]
     res_sz = r.get("resized_size") or [0, 0]
-    check(f"player {s + 1} OpenGL hooks armed before context creation", r.get("hooks_ready") is True, r)
+    check(
+        f"player {s + 1} OpenGL hooks armed before context creation",
+        r.get("hooks_ready") is True,
+        r,
+    )
     check(
         f"player {s + 1} software GDI OpenGL context created and made current",
         r.get("pixel_format", 0) > 0
@@ -483,10 +488,16 @@ for s in (0, 1):
 # Trigger Close all and verify clean session + child teardown.
 listened, rc, took = close_and_wait_session(k32, session, err_fh)
 check("session listens for Close all", listened)
-check("session exited cleanly after Close all", rc is not None and took < 20, f"rc={rc} {took:.1f}s")
+check(
+    "session exited cleanly after Close all", rc is not None and took < 20, f"rc={rc} {took:.1f}s"
+)
 
 pids = [reports[s]["pid"] for s in (0, 1) if "pid" in reports.get(s, {})]
-check("both games ended after Close all", len(pids) == 2 and not any(pid_alive(k32, p) for p in pids), pids)
+check(
+    "both games ended after Close all",
+    len(pids) == 2 and not any(pid_alive(k32, p) for p in pids),
+    pids,
+)
 
 session_err = open(err_path, encoding="utf-8", errors="replace").read()
 check(
@@ -511,13 +522,15 @@ for s in (0, 1):
     )
     check(
         f"player {s + 1} reported {init_w}x{init_h} OpenGL capture ring",
-        f"video: frames for the session's window in {init_w}x{init_h} textures (format {DXGI_FORMAT_B8G8R8A8_TYPELESS}," in own
+        f"video: frames for the session's window in {init_w}x{init_h} textures (format {DXGI_FORMAT_B8G8R8A8_TYPELESS},"
+        in own
         and "opengl" in own,
         f"pid={pid}",
     )
     check(
         f"player {s + 1} reported {res_w}x{res_h} OpenGL capture ring after resize",
-        f"video: frames for the session's window in {res_w}x{res_h} textures (format {DXGI_FORMAT_B8G8R8A8_TYPELESS}," in own,
+        f"video: frames for the session's window in {res_w}x{res_h} textures (format {DXGI_FORMAT_B8G8R8A8_TYPELESS},"
+        in own,
         f"pid={pid}",
     )
     check(
@@ -533,7 +546,9 @@ if any(not ok for _, ok in RESULTS):
     for f in sorted(glob.glob(os.path.join(logs, "*.log"))):
         log(f"--- {os.path.basename(f)} ---")
         text = open(f, encoding="utf-8", errors="replace").read()
-        video_lines = [ln for ln in text.splitlines() if "video:" in ln or "session:" in ln or "present:" in ln]
+        video_lines = [
+            ln for ln in text.splitlines() if "video:" in ln or "session:" in ln or "present:" in ln
+        ]
         log("\n".join(video_lines[-40:]))
 
 finish()

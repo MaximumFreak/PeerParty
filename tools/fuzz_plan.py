@@ -156,8 +156,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compute affected fuzz targets and shard matrix")
     parser.add_argument("--root", type=pathlib.Path, default=ROOT_DEFAULT)
     parser.add_argument("--event", default=None, help="GitHub event name (defaults to $EVENT_NAME)")
-    parser.add_argument("--file", action="append", dest="files", help="Simulate a changed file (repeatable)")
-    parser.add_argument("--github-output", action="store_true", help="Write outputs to $GITHUB_OUTPUT")
+    parser.add_argument(
+        "--file", action="append", dest="files", help="Simulate a changed file (repeatable)"
+    )
+    parser.add_argument(
+        "--github-output", action="store_true", help="Write outputs to $GITHUB_OUTPUT"
+    )
     parser.add_argument("--dry-run", action="store_true", help="Print plan as JSON")
     args = parser.parse_args(argv)
 
