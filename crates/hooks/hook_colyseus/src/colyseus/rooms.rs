@@ -655,6 +655,8 @@ mod tests {
 
         for (rid, sid) in created {
             release_ws_seat(&rid, &sid, true);
+        }
+    }
 
     #[test]
     fn claim_ws_seat_caps_new_rooms_while_allowing_existing_room() {
