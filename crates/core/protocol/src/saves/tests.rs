@@ -682,3 +682,60 @@ fn id_tokens_keeps_positional_alignment_across_edge_steam_ids() {
         Some(format!("save_{xuid_b:016x}.bin"))
     );
 }
+
+#[test]
+fn parse_all_preserves_first_seen_order_and_max_discovered_cap() {
+    // Exercise both the inline Vec path (< 16) and the HashSet path (>= 16) with
+    // interleaved duplicates and entries past MAX_DISCOVERED.
+    let mut lines = String::new();
+    let mut expected = Vec::new();
+    for i in 0..MAX_DISCOVERED + 25 {
+        let entry = Discovered::Registry(format!("Software\\Vendor{i}"));
+        lines.push_str(&entry.to_line());
+        lines.push('\n');
+        if expected.len() < MAX_DISCOVERED {
+            expected.push(entry);
+        }
+        // Re-emit an earlier entry at multiple points to confirm first-seen order.
+        if i % 3 == 0 {
+            let earlier = Discovered::Registry(format!("Software\\Vendor{}", i / 3));
+            lines.push_str(&earlier.to_line());
+            lines.push('\n');
+        }
+    }
+    assert_eq!(Discovered::parse_all(&lines), expected);
+    assert_eq!(expected.len(), MAX_DISCOVERED);
+
+    // Small input (< 16) with duplicates preserves exact first-seen order.
+    let small_entries = [
+        Discovered::Registry("Software\\First".into()),
+        Discovered::SteamId(42),
+        Discovered::SteamRemote,
+        Discovered::Registry("Software\\Second".into()),
+    ];
+    let small_text = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n",
+        small_entries[0].to_line(),
+        small_entries[1].to_line(),
+        small_entries[0].to_line(),
+        small_entries[2].to_line(),
+        small_entries[1].to_line(),
+        small_entries[3].to_line(),
+    );
+    assert_eq!(Discovered::parse_all(&small_text), small_entries);
+}
+
+#[test]
+fn id_tokens_hex_matches_format_for_all_byte_values() {
+    for chunk in 0u8..16 {
+        let mut peer = [0u8; 16];
+        for (idx, slot) in peer.iter_mut().enumerate() {
+            *slot = chunk * 16 + idx as u8;
+        }
+        let tokens = id_tokens(&peer, 0);
+        let expected_lower: String = peer.iter().map(|b| format!("{b:02x}")).collect();
+        let expected_upper: String = peer[..8].iter().map(|b| format!("{b:02X}")).collect();
+        assert_eq!(tokens[0], expected_lower);
+        assert_eq!(tokens[1], expected_upper);
+    }
+}
