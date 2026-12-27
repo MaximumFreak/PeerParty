@@ -248,6 +248,7 @@ struct Handles {
         reason = "Box keeps the String heap address stable for the FFI handle key"
     )]
     actives: HashMap<usize, Box<String>>,
+    actives_order: std::collections::VecDeque<usize>,
     /// core id -> waiters for a join in flight.
     joins: HashMap<String, Vec<PendingJoin>>,
     /// Join answers received from the LAN and waiting out JOIN_LATENCY before firing,

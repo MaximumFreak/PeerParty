@@ -50,7 +50,16 @@ eos_fn! {
             presence,
         });
         let k = handle_key(&*m);
-        crate::eos::lock_sdk(&H, "eos.sessions.h").mods.insert(k, m);
+        {
+            let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
+            if h.mods.len() >= crate::eos::shared_handles::MAX_EOS_HANDLES
+                && !h.mods.contains_key(&k)
+                && let Some(&oldest) = h.mods.keys().next()
+            {
+                h.mods.remove(&oldest);
+            }
+            h.mods.insert(k, m);
+        }
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = k };
         SUCCESS
@@ -64,7 +73,16 @@ eos_fn! {
         let Some(l) = session_id(&name).and_then(|id| lan()?.lobby(&id)) else { return NOT_FOUND; };
         let m = Box::new(ModObj { name, creating: false, edited: l, presence: false });
         let k = handle_key(&*m);
-        crate::eos::lock_sdk(&H, "eos.sessions.h").mods.insert(k, m);
+        {
+            let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
+            if h.mods.len() >= crate::eos::shared_handles::MAX_EOS_HANDLES
+                && !h.mods.contains_key(&k)
+                && let Some(&oldest) = h.mods.keys().next()
+            {
+                h.mods.remove(&oldest);
+            }
+            h.mods.insert(k, m);
+        }
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = k };
         SUCCESS
@@ -427,9 +445,15 @@ fn change_registration(o: *const PlayersOptions, cd: usize, cb: usize, add: bool
     if hosting {
         let _ = edit_hosted(&name, |l| set_registered(l, &list));
     } else {
-        crate::eos::lock_sdk(&H, "eos.sessions.h")
-            .registered
-            .insert(id, list);
+        const MAX_REGISTERED: usize = 256;
+        let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
+        if h.registered.len() >= MAX_REGISTERED
+            && !h.registered.contains_key(&id)
+            && let Some(oldest) = h.registered.keys().min().cloned()
+        {
+            h.registered.remove(&oldest);
+        }
+        h.registered.insert(id, list);
     }
     crate::log!(
         "eos-lan call EOS_Sessions_{}RegisterPlayers {name}: {} asked, {} registered",

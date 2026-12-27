@@ -1,0 +1,189 @@
+//! FIFO insertion-order tracking and capacity bounds for Discord Game SDK state maps.
+
+use std::collections::{BTreeMap, HashSet, VecDeque};
+
+use peerparty_core::PeerId;
+
+use super::abi::{DiscordLobbyId, DiscordNetworkPeerId, DiscordUserId};
+use super::state::{LocalLobby, PendingJoin, PendingSearch, State};
+use crate::util::baas::bounded_fifo_insert;
+
+pub(crate) const MAX_PENDING_INVITES: usize = 256;
+pub(crate) const MAX_LOBBIES: usize = 256;
+pub(crate) const MAX_PENDING_JOINS: usize = 128;
+pub(crate) const MAX_PENDING_SEARCHES: usize = 64;
+pub(crate) const MAX_CHANNELS: usize = 512;
+pub(crate) const MAX_NET_PEERS: usize = 256;
+pub(crate) const MAX_IDS: usize = 512;
+pub(crate) const MAX_ACHIEVEMENTS: usize = 1024;
+
+#[derive(Default)]
+pub(crate) struct StateOrder {
+    pub(crate) pending_invites: VecDeque<DiscordUserId>,
+    pub(crate) lobbies: VecDeque<DiscordLobbyId>,
+    pub(crate) lan_to_discord_lobby: VecDeque<String>,
+    pub(crate) pending_joins: VecDeque<String>,
+    pub(crate) pending_searches: VecDeque<u64>,
+    pub(crate) lobby_network_connected: VecDeque<DiscordLobbyId>,
+    pub(crate) lobby_channels: VecDeque<(DiscordLobbyId, u8)>,
+    pub(crate) net_peers: VecDeque<DiscordNetworkPeerId>,
+    pub(crate) ids: VecDeque<DiscordUserId>,
+    pub(crate) achievements: VecDeque<i64>,
+}
+
+fn fifo_set_insert<K: Eq + std::hash::Hash + Clone>(
+    set: &mut HashSet<K>,
+    order: &mut VecDeque<K>,
+    key: K,
+    max: usize,
+) {
+    if !set.contains(&key) {
+        while set.len() >= max {
+            let Some(oldest) = order.pop_front() else {
+                break;
+            };
+            set.remove(&oldest);
+        }
+        order.push_back(key.clone());
+    }
+    set.insert(key);
+}
+
+fn fifo_btree_insert<K: Ord + Clone, V>(
+    map: &mut BTreeMap<K, V>,
+    order: &mut VecDeque<K>,
+    key: K,
+    val: V,
+    max: usize,
+) {
+    if !map.contains_key(&key) {
+        while map.len() >= max {
+            let Some(oldest) = order.pop_front() else {
+                break;
+            };
+            map.remove(&oldest);
+        }
+        order.push_back(key.clone());
+    }
+    map.insert(key, val);
+}
+
+impl State {
+    pub(crate) fn insert_id(&mut self, user_id: DiscordUserId, peer: PeerId) {
+        bounded_fifo_insert(
+            &mut self.ids,
+            &mut self.order.ids,
+            user_id,
+            peer,
+            MAX_IDS,
+            false,
+        );
+    }
+
+    pub(crate) fn insert_pending_invite(&mut self, user_id: DiscordUserId, secret: String) {
+        bounded_fifo_insert(
+            &mut self.pending_invites,
+            &mut self.order.pending_invites,
+            user_id,
+            secret,
+            MAX_PENDING_INVITES,
+            true,
+        );
+    }
+
+    pub(crate) fn insert_lobby_map(&mut self, lan_id: String, lobby_id: DiscordLobbyId) {
+        bounded_fifo_insert(
+            &mut self.lan_to_discord_lobby,
+            &mut self.order.lan_to_discord_lobby,
+            lan_id,
+            lobby_id,
+            MAX_LOBBIES,
+            false,
+        );
+    }
+
+    pub(crate) fn insert_lobby(&mut self, lobby_id: DiscordLobbyId, lobby: LocalLobby) {
+        bounded_fifo_insert(
+            &mut self.lobbies,
+            &mut self.order.lobbies,
+            lobby_id,
+            lobby,
+            MAX_LOBBIES,
+            false,
+        );
+    }
+
+    pub(crate) fn push_pending_join(&mut self, lan_id: String, join: PendingJoin) {
+        if !self.pending_joins.contains_key(&lan_id) {
+            while self.pending_joins.len() >= MAX_PENDING_JOINS {
+                let Some(oldest) = self.order.pending_joins.pop_front() else {
+                    break;
+                };
+                self.pending_joins.remove(&oldest);
+            }
+            self.order.pending_joins.push_back(lan_id.clone());
+        }
+        self.pending_joins.entry(lan_id).or_default().push(join);
+    }
+
+    pub(crate) fn insert_pending_search(&mut self, sid: u64, search: PendingSearch) {
+        bounded_fifo_insert(
+            &mut self.pending_searches,
+            &mut self.order.pending_searches,
+            sid,
+            search,
+            MAX_PENDING_SEARCHES,
+            false,
+        );
+    }
+
+    pub(crate) fn mark_lobby_network_connected(&mut self, lobby_id: DiscordLobbyId) {
+        fifo_set_insert(
+            &mut self.lobby_network_connected,
+            &mut self.order.lobby_network_connected,
+            lobby_id,
+            MAX_LOBBIES,
+        );
+    }
+
+    pub(crate) fn open_lobby_channel(
+        &mut self,
+        lobby_id: DiscordLobbyId,
+        channel_id: u8,
+        reliable: bool,
+    ) {
+        bounded_fifo_insert(
+            &mut self.lobby_channels,
+            &mut self.order.lobby_channels,
+            (lobby_id, channel_id),
+            reliable,
+            MAX_CHANNELS,
+            false,
+        );
+    }
+
+    pub(crate) fn insert_net_peer(
+        &mut self,
+        peer_id: DiscordNetworkPeerId,
+        resolved: Option<PeerId>,
+    ) {
+        bounded_fifo_insert(
+            &mut self.net_peers,
+            &mut self.order.net_peers,
+            peer_id,
+            resolved,
+            MAX_NET_PEERS,
+            false,
+        );
+    }
+
+    pub(crate) fn insert_achievement(&mut self, id: i64, val: (u8, String)) {
+        fifo_btree_insert(
+            &mut self.achievements,
+            &mut self.order.achievements,
+            id,
+            val,
+            MAX_ACHIEVEMENTS,
+        );
+    }
+}

@@ -106,9 +106,14 @@ pub fn on_event(ev: &Event) {
                 crate::steam::inject(LOBBY_MATCH_LIST, r);
                 return;
             }
-            let wanted = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
-                .data_requests
-                .remove(search);
+            let wanted = {
+                let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
+                let w = st.data_requests.remove(search);
+                if w.is_some() {
+                    st.data_requests_order.retain(|s| s != search);
+                }
+                w
+            };
             if let Some(lobby) = wanted {
                 let found = results.iter().find(|l| steam_lobby(&l.id) == Some(lobby));
                 if let Some(l) = found {
@@ -124,10 +129,14 @@ pub fn on_event(ev: &Event) {
             let Some(lobby) = steam_lobby(core) else {
                 return;
             };
-            let call = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
-                .joins
-                .remove(core)
-                .unwrap_or(0);
+            let call = {
+                let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
+                let c = st.joins.remove(core);
+                if c.is_some() {
+                    st.joins_order.retain(|id| id != core);
+                }
+                c.unwrap_or(0)
+            };
             let response = match result {
                 JoinResult::Ok => ENTER_SUCCESS,
                 JoinResult::Full => ENTER_FULL,
@@ -184,11 +193,19 @@ pub fn on_event(ev: &Event) {
             // A game server the owner announced since we last looked.
             let Some(l) = lan.lobby(core) else { return };
             if let Some(v) = text(&l, KEY_SERVER) {
-                let new = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
-                    .servers
-                    .insert(lobby, v.clone())
-                    .as_ref()
-                    != Some(&v);
+                let new = {
+                    let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
+                    let same = st.servers.get(&lobby) == Some(&v);
+                    let st = &mut *st;
+                    super::bounded_insert(
+                        &mut st.servers,
+                        &mut st.servers_order,
+                        lobby,
+                        v.clone(),
+                        super::MAX_TRACKED_LOBBIES,
+                    );
+                    !same
+                };
                 if let (true, Some((raw_ip, port, server))) = (new, parse_server(&v)) {
                     let ip = resolve_server_ip_for_lobby(&l, raw_ip, port);
                     crate::steam::inject(
@@ -220,107 +237,107 @@ pub fn on_event(ev: &Event) {
             member,
             status,
         } => {
-            let Some(lobby) = steam_lobby(core) else {
-                return;
-            };
-            let who = steam_id(*member);
-            let owner = lan.lobby(core).map_or(who, |l| steam_id(l.owner));
-            match status {
-                MemberStatus::Joined => {
-                    if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").is_pending_enter(lobby) {
-                        let roster: Vec<PeerId> = lan
-                            .lobby(core)
-                            .map(|l| l.members.iter().map(|m| m.id).collect())
-                            .unwrap_or_default();
-                        if let Some(call) = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
-                            .finish_pending_enter(lobby, lan.me(), roster.iter().copied())
-                        {
-                            log!(
-                                "steam-lan JoinLobby {lobby}: initial roster ready ({} member(s)); delivering LobbyEnter",
-                                roster.len()
-                            );
-                            note_latest(lobby);
-                            leave_other_regular(lobby);
-                            enter_result(lobby, call, ENTER_SUCCESS);
-                            return;
-                        }
-                    }
-                    if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").on_member_joined(
-                        lobby,
-                        lan.me(),
-                        *member,
-                    ) {
-                        chat_update(lobby, who, who, ENTERED);
-                    }
-                }
-                MemberStatus::Left | MemberStatus::Disconnected if *member == lan.me() => {
-                    if let Some(call) = forget_lobby(lobby) {
-                        enter_result(lobby, call, ENTER_DOESNT_EXIST);
-                        return;
-                    }
-                    let flag = if matches!(status, MemberStatus::Left) {
-                        LEFT
-                    } else {
-                        DISCONNECTED
-                    };
-                    chat_update(lobby, who, who, flag);
-                    publish_presence();
-                }
-                MemberStatus::Left | MemberStatus::Disconnected => {
-                    if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
-                        .on_member_left(lobby, *member)
-                    {
-                        let flag = if matches!(status, MemberStatus::Left) {
-                            LEFT
-                        } else {
-                            DISCONNECTED
-                        };
-                        chat_update(lobby, who, who, flag);
-                    }
-                }
-                MemberStatus::Kicked if *member == lan.me() => {
-                    if let Some(call) = forget_lobby(lobby) {
-                        enter_result(lobby, call, ENTER_NOT_ALLOWED);
-                        return;
-                    }
-                    crate::steam::inject(
-                        LOBBY_KICKED,
-                        bytes(&LobbyKickedT {
-                            lobby,
-                            admin: owner,
-                            disconnected: 0,
-                        }),
-                    );
-                    publish_presence();
-                }
-                MemberStatus::Kicked => {
-                    if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
-                        .on_member_left(lobby, *member)
-                    {
-                        chat_update(lobby, who, owner, KICKED);
-                    }
-                }
-                MemberStatus::Promoted => {}
-                MemberStatus::Closed => {
-                    if let Some(call) = forget_lobby(lobby) {
-                        enter_result(lobby, call, ENTER_DOESNT_EXIST);
-                        return;
-                    }
-                    crate::steam::inject(
-                        LOBBY_KICKED,
-                        bytes(&LobbyKickedT {
-                            lobby,
-                            admin: 0,
-                            disconnected: 1,
-                        }),
-                    );
-                    publish_presence();
-                }
-            }
-            data_update(lobby, lobby, true);
+            on_member_status(lan, core, member, status);
         }
         _ => {}
     }
+}
+
+fn on_member_status(lan: &peerparty_core::Lan, core: &str, member: &PeerId, status: &MemberStatus) {
+    let Some(lobby) = steam_lobby(core) else {
+        return;
+    };
+    let who = steam_id(*member);
+    let owner = lan.lobby(core).map_or(who, |l| steam_id(l.owner));
+    match status {
+        MemberStatus::Joined => {
+            if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").is_pending_enter(lobby) {
+                let roster: Vec<PeerId> = lan
+                    .lobby(core)
+                    .map(|l| l.members.iter().map(|m| m.id).collect())
+                    .unwrap_or_default();
+                if let Some(call) = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
+                    .finish_pending_enter(lobby, lan.me(), roster.iter().copied())
+                {
+                    log!(
+                        "steam-lan JoinLobby {lobby}: initial roster ready ({} member(s)); delivering LobbyEnter",
+                        roster.len()
+                    );
+                    note_latest(lobby);
+                    leave_other_regular(lobby);
+                    enter_result(lobby, call, ENTER_SUCCESS);
+                    return;
+                }
+            }
+            if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").on_member_joined(
+                lobby,
+                lan.me(),
+                *member,
+            ) {
+                chat_update(lobby, who, who, ENTERED);
+            }
+        }
+        MemberStatus::Left | MemberStatus::Disconnected if *member == lan.me() => {
+            if let Some(call) = forget_lobby(lobby) {
+                enter_result(lobby, call, ENTER_DOESNT_EXIST);
+                return;
+            }
+            let flag = if matches!(status, MemberStatus::Left) {
+                LEFT
+            } else {
+                DISCONNECTED
+            };
+            chat_update(lobby, who, who, flag);
+            publish_presence();
+        }
+        MemberStatus::Left | MemberStatus::Disconnected => {
+            if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").on_member_left(lobby, *member) {
+                let flag = if matches!(status, MemberStatus::Left) {
+                    LEFT
+                } else {
+                    DISCONNECTED
+                };
+                chat_update(lobby, who, who, flag);
+            }
+        }
+        MemberStatus::Kicked if *member == lan.me() => {
+            if let Some(call) = forget_lobby(lobby) {
+                enter_result(lobby, call, ENTER_NOT_ALLOWED);
+                return;
+            }
+            crate::steam::inject(
+                LOBBY_KICKED,
+                bytes(&LobbyKickedT {
+                    lobby,
+                    admin: owner,
+                    disconnected: 0,
+                }),
+            );
+            publish_presence();
+        }
+        MemberStatus::Kicked => {
+            if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").on_member_left(lobby, *member) {
+                chat_update(lobby, who, owner, KICKED);
+            }
+        }
+        MemberStatus::Promoted => {}
+        MemberStatus::Closed => {
+            if let Some(call) = forget_lobby(lobby) {
+                enter_result(lobby, call, ENTER_DOESNT_EXIST);
+                return;
+            }
+            crate::steam::inject(
+                LOBBY_KICKED,
+                bytes(&LobbyKickedT {
+                    lobby,
+                    admin: 0,
+                    disconnected: 1,
+                }),
+            );
+            publish_presence();
+        }
+    }
+    data_update(lobby, lobby, true);
 }
 
 pub(super) fn resolve_lobby_game_server_ip(

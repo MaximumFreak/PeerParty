@@ -205,7 +205,7 @@ pub fn peer_of_user(st: &mut State, user_id: DiscordUserId) -> Option<PeerId> {
         return Some(p);
     }
     let found = lan.find_peer(|p| discord_user_id(p) == user_id)?;
-    st.ids.insert(user_id, found);
+    st.insert_id(user_id, found);
     Some(found)
 }
 
@@ -631,6 +631,7 @@ pub struct State {
     pub voice_local_volume: HashMap<i64, u8>,
     pub achievements: BTreeMap<i64, (u8, String)>,
     pub storage_dir_override: Option<PathBuf>,
+    pub(crate) order: super::state_caps::StateOrder,
 }
 
 impl State {
@@ -675,6 +676,7 @@ impl State {
             voice_local_volume: HashMap::new(),
             achievements: BTreeMap::new(),
             storage_dir_override: None,
+            order: super::state_caps::StateOrder::default(),
         }
     }
 
@@ -736,7 +738,7 @@ impl State {
             peers.sort_by_key(|(id, _)| *id);
             for (peer, name) in peers {
                 let uid = discord_user_id(peer);
-                self.ids.insert(uid, peer);
+                self.insert_id(uid, peer);
                 let kv = lan.presence(peer);
                 let act = ActivityData::from_presence_kv(&kv, self.client_id);
                 rels.push(RelationshipData {

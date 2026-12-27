@@ -551,7 +551,15 @@ vmethod! {
         q.max_results = 1;
         let search = lan.search(q);
         listener_live(listener);
-        crate::galaxy::lock_sdk(&S, "galaxy.s").data_requests.insert(search, (id, listener));
+        const MAX_DATA_REQUESTS: usize = 64;
+        let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+        if st.data_requests.len() >= MAX_DATA_REQUESTS
+            && !st.data_requests.contains_key(&search)
+            && let Some(&oldest) = st.data_requests.keys().min()
+        {
+            st.data_requests.remove(&oldest);
+        }
+        st.data_requests.insert(search, (id, listener));
     }
 }
 

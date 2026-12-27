@@ -269,7 +269,22 @@ pub struct SocialState {
     pub on_guild_voice_speaking_stopped: Option<Arc<CallbackBox<U64U64Cb>>>,
     pub on_guild_voice_channel_selected: Option<Arc<CallbackBox<U64Cb>>>,
     pub on_guild_voice_conn_status: Option<Arc<CallbackBox<StringCb>>>,
+    pub(crate) order: SocialStateOrder,
 }
+
+#[derive(Default)]
+pub(crate) struct SocialStateOrder {
+    pub(crate) ids: VecDeque<u64>,
+    pub(crate) lobbies: VecDeque<u64>,
+    pub(crate) lan_to_social_lobby: VecDeque<String>,
+    pub(crate) pending_lobby_searches: VecDeque<u64>,
+    pub(crate) calls: VecDeque<u64>,
+}
+
+pub(crate) const MAX_SOCIAL_IDS: usize = 512;
+pub(crate) const MAX_SOCIAL_LOBBIES: usize = 256;
+pub(crate) const MAX_SOCIAL_PENDING_SEARCHES: usize = 64;
+pub(crate) const MAX_SOCIAL_CALLS: usize = 128;
 
 impl SocialState {
     pub fn new() -> Self {
@@ -331,7 +346,63 @@ impl SocialState {
             on_guild_voice_speaking_stopped: None,
             on_guild_voice_channel_selected: None,
             on_guild_voice_conn_status: None,
+            order: SocialStateOrder::default(),
         }
+    }
+
+    pub(crate) fn insert_id(&mut self, user_id: u64, peer: PeerId) {
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.ids,
+            &mut self.order.ids,
+            user_id,
+            peer,
+            MAX_SOCIAL_IDS,
+            false,
+        );
+    }
+
+    pub(crate) fn insert_lobby_map(&mut self, lan_id: String, lobby_id: u64) {
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.lan_to_social_lobby,
+            &mut self.order.lan_to_social_lobby,
+            lan_id,
+            lobby_id,
+            MAX_SOCIAL_LOBBIES,
+            false,
+        );
+    }
+
+    pub(crate) fn insert_lobby(&mut self, lobby_id: u64, lobby: SocialLobbyData) {
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.lobbies,
+            &mut self.order.lobbies,
+            lobby_id,
+            lobby,
+            MAX_SOCIAL_LOBBIES,
+            false,
+        );
+    }
+
+    pub(crate) fn insert_pending_search(&mut self, search_id: u64, op: PendingLobbyOp) {
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.pending_lobby_searches,
+            &mut self.order.pending_lobby_searches,
+            search_id,
+            op,
+            MAX_SOCIAL_PENDING_SEARCHES,
+            false,
+        );
+    }
+
+    pub(crate) fn insert_call(&mut self, channel_id: u64, call: Arc<Mutex<CallInner>>) {
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.calls,
+            &mut self.order.calls,
+            channel_id,
+            call,
+            MAX_SOCIAL_CALLS,
+            false,
+        );
     }
 
     pub fn push_cb(&mut self, f: impl FnOnce() + Send + 'static) {
@@ -399,7 +470,7 @@ impl SocialState {
             peers.sort_by_key(|(id, _)| *id);
             for (peer, name) in peers {
                 let uid = social_user_id(peer);
-                self.ids.insert(uid, peer);
+                self.insert_id(uid, peer);
                 let kv = lan_ref.presence(peer);
                 let act = ActivityData::from_presence_kv(&kv, self.application_id);
                 rels.push(UserData::peer(uid, &name, act));
@@ -417,7 +488,7 @@ impl SocialState {
             return Some(p);
         }
         let found = lan_ref.find_peer(|p| social_user_id(p) == user_id)?;
-        self.ids.insert(user_id, found);
+        self.insert_id(user_id, found);
         Some(found)
     }
 
@@ -473,10 +544,10 @@ impl SocialState {
                         .collect();
                     let _ = lan_ref.update(&created.id, None, &mattrs, &[]);
                 }
-                self.lan_to_social_lobby.insert(created.id, lobby_id);
+                self.insert_lobby_map(created.id, lobby_id);
             }
         }
-        self.lobbies.insert(lobby_id, local.clone());
+        self.insert_lobby(lobby_id, local.clone());
         local
     }
 }

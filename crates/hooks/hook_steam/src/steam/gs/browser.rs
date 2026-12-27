@@ -211,20 +211,30 @@ pub(super) fn start_query(kind: QueryKind, ip: u32, port: u16, response: usize) 
         return -1;
     }
     let Some(lan) = lan() else { return -1 };
-    let id = STATE.atomics.next_query.fetch_add(1, Ordering::Relaxed) as i32;
     let search = lan.search(Query::new(NS));
-    crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner")
-        .queries
-        .insert(
-            id,
-            ServerQuery {
-                kind,
-                ip,
-                port,
-                response,
-                search,
-            },
-        );
+    let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner");
+    let mut id = 0i32;
+    for _ in 0..=MAX_BROWSER_QUERIES {
+        let raw = STATE.atomics.next_query.fetch_add(1, Ordering::Relaxed) & 0x7fff_ffff;
+        let cand = i32::try_from(raw).unwrap_or(0);
+        if cand > 0 && !st.queries.contains_key(&cand) {
+            id = cand;
+            break;
+        }
+    }
+    if id == 0 {
+        return -1;
+    }
+    st.record_query(
+        id,
+        ServerQuery {
+            kind,
+            ip,
+            port,
+            response,
+            search,
+        },
+    );
     id
 }
 
@@ -248,7 +258,7 @@ vmethod! {
 }
 vmethod! {
     fn cancel_server_query(_this: usize, query: i32) {
-        crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner").queries.remove(&query);
+        crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner").remove_query(query);
         // Cancelled from inside one of its own answers: the rest of them don't go.
         crate::sys::lock(&STATE.delivering).retain(|q| *q != query);
     }
@@ -380,7 +390,7 @@ pub fn on_event(ev: &Event) {
             // another player's server.
             let sid: u64 = num(l, "sid");
             if sid != 0 && hosted_by(sid, l.owner) {
-                st.hosts.insert(sid, l.owner);
+                st.record_host(sid, l.owner);
             }
         }
     }
@@ -447,7 +457,7 @@ pub fn on_event(ev: &Event) {
             .map(|(id, _)| *id)
             .collect();
         for id in done {
-            let Some(q) = st.queries.remove(&id) else {
+            let Some(q) = st.remove_query(id) else {
                 continue;
             };
             let mut del = crate::sys::lock(&STATE.delivering);

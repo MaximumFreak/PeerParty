@@ -14,6 +14,7 @@
 pub mod abi;
 mod managers;
 pub(crate) mod state;
+mod state_caps;
 #[cfg(test)]
 mod tests;
 
@@ -277,7 +278,7 @@ pub(crate) fn pump_core(core: &CoreObject) {
                     if !can_dispatch_lobby_packet(&st, lid, sender_uid, false) {
                         continue;
                     }
-                    st.ids.insert(sender_uid, pkt.peer);
+                    st.insert_id(sender_uid, pkt.peer);
                     let mut body = pkt.data[8..].to_vec();
                     let Ok(body_len) = u32::try_from(body.len()) else {
                         continue;
@@ -303,7 +304,7 @@ pub(crate) fn pump_core(core: &CoreObject) {
                     if !can_dispatch_lobby_packet(&st, lid, sender_uid, true) {
                         continue;
                     }
-                    st.ids.insert(sender_uid, pkt.peer);
+                    st.insert_id(sender_uid, pkt.peer);
                     let ch = pkt.channel;
                     let mut body = pkt.data[8..].to_vec();
                     let Ok(body_len) = u32::try_from(body.len()) else {
@@ -325,7 +326,7 @@ pub(crate) fn pump_core(core: &CoreObject) {
                         }
                     });
                 } else if pkt.socket.as_ref() == SOCK_NET {
-                    st.ids.insert(sender_uid, pkt.peer);
+                    st.insert_id(sender_uid, pkt.peer);
                     let ch = pkt.channel;
                     let mut body = pkt.data;
                     let Ok(body_len) = u32::try_from(body.len()) else {
@@ -400,8 +401,8 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
             }
             let local = LocalLobby::from_lan_lobby(&l, true, lan_ref);
             let lid = local.id;
-            st.lan_to_discord_lobby.insert(local.lan_id.clone(), lid);
-            st.lobbies.insert(lid, local);
+            st.insert_lobby_map(local.lan_id.clone(), lid);
+            st.insert_lobby(lid, local);
             let lobby_events = st.lobby_events();
             st.push_cb(move || {
                 if let Some(f) = lobby_events.and_then(|e| e.on_lobby_update) {
@@ -433,9 +434,8 @@ pub(crate) fn handle_lan_event(st: &mut State, ev: Event) {
                 && l.namespace == NS
             {
                 let local = LocalLobby::from_lan_lobby(&l, true, lan_ref);
-                st.lan_to_discord_lobby
-                    .insert(local.lan_id.clone(), local.id);
-                st.lobbies.insert(local.id, local);
+                st.insert_lobby_map(local.lan_id.clone(), local.id);
+                st.insert_lobby(local.id, local);
             }
             let lobby_events = st.lobby_events();
             st.push_cb(move || {
@@ -507,15 +507,14 @@ fn handle_search_done(st: &mut State, search: u64, results: Vec<Lobby>) {
     let mut ids = Vec::with_capacity(locals.len());
     for local in locals {
         ids.push(local.id);
-        st.lan_to_discord_lobby
-            .insert(local.lan_id.clone(), local.id);
+        st.insert_lobby_map(local.lan_id.clone(), local.id);
         // Preserve `connected: true` if we're already in this lobby.
         if let Some(existing) = st.lobbies.get(&local.id)
             && existing.connected
         {
             continue;
         }
-        st.lobbies.insert(local.id, local);
+        st.insert_lobby(local.id, local);
     }
     st.search_results = ids;
     let cb_data = pending.callback_data;
@@ -540,7 +539,7 @@ fn handle_join_done(st: &mut State, lobby: String, result: JoinResult) {
                 let c = local.to_c();
                 st.lan_to_discord_lobby
                     .insert(local.lan_id.clone(), local.id);
-                st.lobbies.insert(local.id, local);
+                st.insert_lobby(local.id, local);
                 (DISCORD_RESULT_OK, c)
             } else {
                 (DISCORD_RESULT_NOT_FOUND, DiscordLobby::default())
@@ -586,9 +585,8 @@ fn handle_member_status(st: &mut State, lobby: String, member: PeerId, status: M
     {
         let local = LocalLobby::from_lan_lobby(l, true, lan_ref);
         lid = local.id;
-        st.lan_to_discord_lobby
-            .insert(local.lan_id.clone(), local.id);
-        st.lobbies.insert(local.id, local);
+        st.insert_lobby_map(local.lan_id.clone(), local.id);
+        st.insert_lobby(local.id, local);
     }
     let lobby_events = st.lobby_events();
     match status {
@@ -671,8 +669,8 @@ fn handle_invite(st: &mut State, from: PeerId, connect: String, lobby: Option<Lo
     let sender_name = lan()
         .and_then(|l| l.peer_name(from))
         .unwrap_or_else(|| "Player".into());
-    st.ids.insert(sender_uid, from);
-    st.pending_invites.insert(sender_uid, secret.clone());
+    st.insert_id(sender_uid, from);
+    st.insert_pending_invite(sender_uid, secret.clone());
 
     let act_events = st.activity_events();
     let version = st.version;
