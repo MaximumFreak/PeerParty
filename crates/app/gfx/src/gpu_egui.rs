@@ -340,7 +340,7 @@ impl EguiTextureCache {
     }
 }
 
-/// Converts an `egui::ImageData` (`ColorImage` or `FontImage`) into premultiplied sRGBA8 bytes.
+/// Converts an `egui::ImageData` (`ColorImage`) into premultiplied sRGBA8 bytes.
 fn image_delta_rgba(img: &egui::ImageData) -> (usize, usize, Vec<u8>) {
     match img {
         egui::ImageData::Color(c) => {

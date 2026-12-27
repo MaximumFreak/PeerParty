@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Key, Modifiers, pos2, vec2};
 
-use super::geometry::{vk_to_key, vk_to_text};
+use super::geometry::vk_to_key;
 use super::inputs::{owner_of_device, step_target_pane};
 use super::lifecycle::EscDismissFlags;
 use super::tick::{PointerStep, RawInputEnv, TickDispatch, TickUiState};
@@ -10,6 +10,7 @@ use super::{ShellAction, ShellSessionView, ShellTab, ShellUi};
 use peerparty_input::pad;
 use peerparty_layout::{StudioInfo, StudioPad};
 use peerparty_rt::t;
+use peerparty_sys::desktop_os::vk_to_text;
 use peerparty_ui_kit::nav;
 use peerparty_ui_kit::theme::ACCENT_HI;
 use peerparty_ui_kit::widgets;

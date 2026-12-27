@@ -19,21 +19,6 @@ pub mod jpeg_tiles;
 #[cfg(windows)]
 pub mod mf_win;
 
-/// Encoded output chunk produced by a video encoder for a single frame.
-#[derive(Clone, Debug)]
-pub struct EncodedFrame {
-    /// Raw encoded payload (H.264/HEVC Annex-B NALUs or `PPCT` delta-tile packet).
-    pub data: Vec<u8>,
-    /// True if this frame is a self-contained IDR / full refresh keyframe.
-    pub keyframe: bool,
-    /// Wire message tag (`MSG_VIDEO_H264`, `MSG_VIDEO_HEVC`, or `MSG_VIDEO_TILES`).
-    pub msg_type: u8,
-    /// Encoded frame width in pixels.
-    pub width: u16,
-    /// Encoded frame height in pixels.
-    pub height: u16,
-}
-
 /// Hardware codec preference when opening a native GPU encoder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HwCodec {

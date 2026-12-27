@@ -508,12 +508,12 @@ unsafe fn handle_pointer_msg(
             Some(0)
         }
         WM_MOUSEWHEEL => {
-            let delta = ((wp >> 16) as u16 as i16) as f32 / 120.0;
+            let delta = ((wp >> 16) as u16 as i16) as f32;
             push_event(
                 st,
                 egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
-                    delta: vec2(0.0, delta * 120.0),
+                    delta: vec2(0.0, delta),
                     phase: egui::TouchPhase::Move,
                     source: egui::MouseWheelSource::Wheel,
                     modifiers: current_modifiers(),
@@ -522,12 +522,12 @@ unsafe fn handle_pointer_msg(
             Some(0)
         }
         WM_MOUSEHWHEEL => {
-            let delta = ((wp >> 16) as u16 as i16) as f32 / 120.0;
+            let delta = ((wp >> 16) as u16 as i16) as f32;
             push_event(
                 st,
                 egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
-                    delta: vec2(-delta * 120.0, 0.0),
+                    delta: vec2(-delta, 0.0),
                     phase: egui::TouchPhase::Move,
                     source: egui::MouseWheelSource::Wheel,
                     modifiers: current_modifiers(),
