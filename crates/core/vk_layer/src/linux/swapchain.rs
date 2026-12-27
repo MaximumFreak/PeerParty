@@ -17,7 +17,7 @@ use peerparty_vk_proto::vk_swapchain::{
 
 use crate::capture::{CaptureFuncs, LocalModifierSupport, SwapchainMeta};
 use crate::ffi::ffi_fn;
-use crate::ipc::DmabufClient;
+use crate::ipc::{DmabufClient, DmabufEvent};
 use crate::pace::PaceRing;
 use crate::virtual_swapchain::{
     DrainOutcome, VirtualSwapchain, VirtualSwapchainCreate, is_virtual_swapchain_eligible,
@@ -59,52 +59,48 @@ pub(super) fn drain_all_device_messages(inner: &mut DeviceInner) -> bool {
     let Some(client_ref) = client.as_mut() else {
         return false;
     };
-    let mut releases = Vec::new();
-    let mut rejects = Vec::new();
-    if client_ref
-        .try_recv_messages(|rel| releases.push(rel), |rej| rejects.push(rej))
-        .is_err()
-        || client_ref.is_dead()
-    {
+    let res = client_ref.try_recv_events(|ev| match ev {
+        DmabufEvent::Release(rel) => {
+            for entry in swapchains.values_mut() {
+                match entry {
+                    SwapchainEntry::Virtual(vsc) if vsc.generation() == rel.generation => {
+                        vsc.on_release(rel.slot);
+                    }
+                    SwapchainEntry::Real(real) => {
+                        if let Some(cap) = real.capture.as_mut()
+                            && cap.generation() == rel.generation
+                        {
+                            cap.on_release(rel.slot);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        DmabufEvent::SurfaceReject(rej) => {
+            for entry in swapchains.values_mut() {
+                match entry {
+                    SwapchainEntry::Virtual(vsc) if vsc.generation() == rej.generation => {
+                        vsc.on_surface_reject(rej.force_linear);
+                        if rej.force_linear {
+                            record_surface_force_linear(surface_force_linear, vsc.surface());
+                        }
+                    }
+                    SwapchainEntry::Real(real) => {
+                        if let Some(cap) = real.capture.as_mut()
+                            && cap.generation() == rej.generation
+                        {
+                            cap.on_surface_reject(rej.force_linear);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    });
+    if res.is_err() || client_ref.is_dead() {
         *client = None;
         return false;
-    }
-    for rel in releases {
-        for entry in swapchains.values_mut() {
-            match entry {
-                SwapchainEntry::Virtual(vsc) if vsc.generation() == rel.generation => {
-                    vsc.on_release(rel.slot);
-                }
-                SwapchainEntry::Real(real) => {
-                    if let Some(cap) = real.capture.as_mut()
-                        && cap.generation() == rel.generation
-                    {
-                        cap.on_release(rel.slot);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    for rej in rejects {
-        for entry in swapchains.values_mut() {
-            match entry {
-                SwapchainEntry::Virtual(vsc) if vsc.generation() == rej.generation => {
-                    vsc.on_surface_reject(rej.force_linear);
-                    if rej.force_linear {
-                        record_surface_force_linear(surface_force_linear, vsc.surface());
-                    }
-                }
-                SwapchainEntry::Real(real) => {
-                    if let Some(cap) = real.capture.as_mut()
-                        && cap.generation() == rej.generation
-                    {
-                        cap.on_surface_reject(rej.force_linear);
-                    }
-                }
-                _ => {}
-            }
-        }
     }
     true
 }
