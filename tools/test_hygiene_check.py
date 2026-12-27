@@ -369,6 +369,82 @@ class HygieneCheckTests(unittest.TestCase):
                 errs,
             )
 
+    def test_ci_image_tag_symmetric_restore_step_boundary_and_uses_anchor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            # (i) Preceding actions/cache/restore key mismatch >12 lines above taiki-e/install-action is still caught.
+            (wf / "ci.yml").write_text(
+                "jobs:\n"
+                "  lint:\n"
+                "    steps:\n"
+                "      - name: Restore ruff\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install ruff\n"
+                "        # Comment padding to push tool: more than 12 lines past key:\n"
+                "        # Line 2\n"
+                "        # Line 3\n"
+                "        # Line 4\n"
+                "        # Line 5\n"
+                "        # Line 6\n"
+                "        # Line 7\n"
+                "        if: >-\n"
+                "          steps.restore-ruff.outputs.cache-hit != 'true'\n"
+                "          && runner.os == 'Linux'\n"
+                "          && runner.arch == 'X64'\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any("ruff@0.17.8" in e and "adjacent cache key" in e and "tool-ruff-0.17.7" in e for e in errs),
+                errs,
+            )
+
+            # (ii) A non-install step between actions/cache/restore and a later taiki-e/install-action does not false-positive.
+            (wf / "ci.yml").write_text(
+                "jobs:\n"
+                "  lint:\n"
+                "    steps:\n"
+                "      - name: Restore ruff\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Prepare workspace\n"
+                "        run: echo ok\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            # (iii) A name: or run: line mentioning actions/cache/save does not misclassify a step.
+            (wf / "ci.yml").write_text(
+                "jobs:\n"
+                "  lint:\n"
+                "    steps:\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n"
+                "      - name: Note about actions/cache/save@v4\n"
+                "        run: echo 'not actions/cache/save@v4'\n"
+                "        with:\n"
+                "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
     def test_ci_image_tag_checks_actionlint_cache_key_parity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
