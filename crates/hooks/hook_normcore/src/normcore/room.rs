@@ -270,8 +270,10 @@ fn publish_room_to_lan(rec: &mut RoomRec) {
     lob.attrs = room_attrs(rec);
 
     if let Some(existing_id) = rec.lan_id.as_deref() {
-        if lan.is_owner(existing_id) {
-            let _ = lan.update(existing_id, Some(&lob), &[], &[]);
+        if lan.is_owner(existing_id)
+            && let Err(e) = lan.update(existing_id, Some(&lob), &[], &[])
+        {
+            crate::log!("normcore room: lan.update failed for {existing_id}: {e:?}");
         }
         return;
     }

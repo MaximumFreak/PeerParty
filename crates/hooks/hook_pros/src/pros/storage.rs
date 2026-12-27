@@ -146,7 +146,20 @@ fn serialize_records(records: &HashMap<(String, String), ContainerRecord>) -> St
 
 use crate::util::local_store::write_atomic;
 
+fn validate_snapshot_size(payload_len: usize) -> std::io::Result<()> {
+    if payload_len as u64 > MAX_STORE_FILE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "pros storage snapshot exceeds {MAX_STORE_FILE_BYTES} byte limit ({payload_len} bytes)"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn persist_snapshot(rev: u64, payload: &str) -> std::io::Result<()> {
+    validate_snapshot_size(payload.len())?;
     let Some(path) = store_path() else {
         return Ok(());
     };
@@ -495,5 +508,12 @@ mod tests {
             .collect();
         assert!(leftovers.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_snapshot_size_rejects_oversized_payload() {
+        assert!(validate_snapshot_size(MAX_STORE_FILE_BYTES as usize).is_ok());
+        let err = validate_snapshot_size(MAX_STORE_FILE_BYTES as usize + 1).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 }

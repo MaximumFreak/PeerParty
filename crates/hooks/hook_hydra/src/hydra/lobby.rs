@@ -249,8 +249,10 @@ fn publish_lan_lobby(rec: &HydraLobby, ns: &str) -> Option<String> {
     lob.permission = Permission::Public;
     lob.attrs = attrs;
     if let Some(lan_id) = rec.lan_lobby_id.as_deref() {
-        if lan.is_owner(lan_id) {
-            let _ = lan.update(lan_id, Some(&lob), &[], &[]);
+        if lan.is_owner(lan_id)
+            && let Err(e) = lan.update(lan_id, Some(&lob), &[], &[])
+        {
+            crate::log!("hydra lobby: lan.update failed for {lan_id}: {e:?}");
         }
         Some(lan_id.to_string())
     } else {
