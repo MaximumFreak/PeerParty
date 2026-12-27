@@ -184,3 +184,44 @@ fn format_i64_stack_handles_boundaries() {
     assert_eq!(format_i64_stack(i64::MAX, &mut buf), "9223372036854775807");
     assert_eq!(format_i64_stack(i64::MIN, &mut buf), "-9223372036854775808");
 }
+
+#[test]
+fn find_party_by_id_matches_discover_for_local_hit_and_missing() {
+    let id = "party-direct-lookup-test".to_string();
+    let rec = PartyRec {
+        id: id.clone(),
+        restriction: "Unrestricted".into(),
+        leader: "leader-1".into(),
+        max_size: 4,
+        members: vec!["leader-1".into()],
+        lan_id: None,
+        lan_lobby: None,
+        pending_invites: Vec::new(),
+    };
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        st.parties.insert(id.clone(), rec);
+    }
+
+    let got = find_party_by_id(&id);
+    let expected = discover_all_parties().into_iter().find(|p| p.id == id);
+    assert_eq!(
+        got.as_ref().map(|p| p.id.as_str()),
+        expected.as_ref().map(|p| p.id.as_str())
+    );
+    assert_eq!(
+        got.as_ref().map(|p| p.leader.as_str()),
+        expected.as_ref().map(|p| p.leader.as_str())
+    );
+    assert_eq!(
+        got.as_ref().map(|p| p.max_size),
+        expected.as_ref().map(|p| p.max_size)
+    );
+
+    assert!(find_party_by_id("party-missing-direct-lookup-test").is_none());
+
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        st.parties.remove(&id);
+    }
+}
