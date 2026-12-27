@@ -529,9 +529,17 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
             remove_member_from_party(id, &target, kicked)
         }
         ("GET", ["api", "players", player_id, "parties"]) => {
-            let found = discover_all_parties()
-                .into_iter()
-                .find(|p| p.members.iter().any(|m| m == *player_id));
+            let found = if crate::net::lan_if_started().is_none() {
+                let st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+                st.parties
+                    .values()
+                    .find(|p| p.members.iter().any(|m| m == *player_id))
+                    .cloned()
+            } else {
+                discover_all_parties()
+                    .into_iter()
+                    .find(|p| p.members.iter().any(|m| m == *player_id))
+            };
             match found {
                 Some(p) => (200, p.to_json().to_string()),
                 None => (

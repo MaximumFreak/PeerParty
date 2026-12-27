@@ -225,3 +225,43 @@ fn find_party_by_id_matches_discover_for_local_hit_and_missing() {
         st.parties.remove(&id);
     }
 }
+
+#[test]
+fn get_player_party_direct_lookup_matches_local_hit_and_missing() {
+    let id = "party-player-direct-lookup-test".to_string();
+    let player_id = "player-direct-lookup-1";
+    let rec = PartyRec {
+        id: id.clone(),
+        restriction: "Unrestricted".into(),
+        leader: player_id.into(),
+        max_size: 4,
+        members: vec![player_id.into()],
+        lan_id: None,
+        lan_lobby: None,
+        pending_invites: Vec::new(),
+    };
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        st.parties.insert(id.clone(), rec);
+    }
+
+    let (status_hit, body_hit) =
+        handle_parties("GET", "/api/players/player-direct-lookup-1/parties", "");
+    assert_eq!(status_hit, 200);
+    let Some(parsed) = Json::parse(&body_hit) else {
+        panic!("expected valid json body: {body_hit}");
+    };
+    assert_eq!(parsed.get_str("id"), Some(id.as_str()));
+
+    let (status_miss, _) = handle_parties(
+        "GET",
+        "/api/players/player-missing-direct-lookup-test/parties",
+        "",
+    );
+    assert_eq!(status_miss, 404);
+
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        st.parties.remove(&id);
+    }
+}
