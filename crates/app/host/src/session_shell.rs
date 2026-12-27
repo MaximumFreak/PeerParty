@@ -634,7 +634,9 @@ pub(super) fn open_shell_on(
         mon_bounds.height
     );
     peerparty_rt::logging::shell_note(&line);
-    host.cur().send(&HostMsg::Note { text: line });
+    if let Some(cur) = host.cur() {
+        cur.send(&HostMsg::Note { text: line });
+    }
 }
 
 /// Begins zooming back into the live game from the Unified Shell.
@@ -722,6 +724,8 @@ pub(super) fn finish_shell_close(host: &mut SessionHost, why: &str) {
     }
     let line = format!("session: unified shell closed ({why}); resumed live play");
     peerparty_rt::logging::shell_note(&line);
-    host.cur().send(&HostMsg::Note { text: line });
+    if let Some(cur) = host.cur() {
+        cur.send(&HostMsg::Note { text: line });
+    }
     host.maybe_show_overlay_hint_toast();
 }

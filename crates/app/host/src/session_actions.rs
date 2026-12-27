@@ -694,7 +694,9 @@ pub(super) fn apply_shell_actions(host: &mut SessionHost, actions: Vec<shell_ui:
                 }
             }
             ShellAction::CopyRoomCode(code) => {
-                host.cur().send(&HostMsg::Copy { text: code });
+                if let Some(cur) = host.cur() {
+                    cur.send(&HostMsg::Copy { text: code });
+                }
             }
             ShellAction::SwitchStageMonitor(m) => {
                 let host_mon = host.shell.monitor.unwrap_or(0);
@@ -898,12 +900,14 @@ pub(super) fn apply_studio_action(host: &mut SessionHost, action: StudioAction) 
                 .unwrap_or(slots);
             host.reconcile_pane_overlay_monitors();
             host.update_capture();
-            session_shell::save_custom_layout(
-                &saved_slots,
-                &host.prefs.key,
-                host.compositor.as_ref(),
-                host.cur(),
-            );
+            if let Some(cur) = host.cur() {
+                session_shell::save_custom_layout(
+                    &saved_slots,
+                    &host.prefs.key,
+                    host.compositor.as_ref(),
+                    cur,
+                );
+            }
             host.sync_audio_monitors();
             host.lifecycle.panes_stale = true;
         }

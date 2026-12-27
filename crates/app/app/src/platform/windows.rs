@@ -160,7 +160,6 @@ pub fn open_url(url: &str) {
     if !url.starts_with("https://") {
         return;
     }
-    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let (verb, file) = (wide("open"), wide(url));
     // SAFETY: `verb` and `file` are live NUL-terminated UTF-16 buffers; optional pointers are null.
     unsafe {

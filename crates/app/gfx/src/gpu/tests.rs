@@ -347,7 +347,7 @@ fn a_published_frame_is_drawn_and_released() {
     );
     let px = read(&r, &target, 128, 64);
     assert_eq!(
-        px[40 * 128 / 2 + 64] & 0x00ff_ffff,
+        px[40 * 128 + 64] & 0x00ff_ffff,
         0xff0000,
         "red inside the pane"
     );

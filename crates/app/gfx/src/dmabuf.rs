@@ -72,7 +72,6 @@ mod imp {
     struct ReceiverInner {
         slot: u32,
         shutdown: AtomicBool,
-        active: AtomicBool,
         imported: AtomicBool,
         active_peer_id: AtomicU64,
         next_surface_epoch: AtomicU64,
@@ -106,7 +105,6 @@ mod imp {
             self.active_peer_id.store(0, Ordering::Release);
             *self.peer.lock() = None;
             self.send_buf.lock().clear_peer();
-            self.active.store(false, Ordering::Release);
             *self.import_refs.lock() = (0, 0);
             self.imported.store(false, Ordering::Release);
             *self.surface.lock() = None;
@@ -194,7 +192,6 @@ mod imp {
             let inner = Arc::new(ReceiverInner {
                 slot,
                 shutdown: AtomicBool::new(false),
-                active: AtomicBool::new(false),
                 imported: AtomicBool::new(false),
                 active_peer_id: AtomicU64::new(0),
                 next_surface_epoch: AtomicU64::new(0),
@@ -572,7 +569,6 @@ mod imp {
                                 surface_epoch,
                                 peer_id: peer.id,
                             }));
-                            inner.active.store(true, Ordering::Release);
                             inner.fire_wake();
                         }
                         DmabufMsg::Frame(f) => {

@@ -174,8 +174,10 @@ impl SessionHost {
             .map_or(60, |c| c.pane_refresh_hz(i))
     }
 
-    pub(crate) fn cur(&self) -> &InstanceConn {
-        &self.instances[*self.focus]
+    pub(crate) fn cur(&self) -> Option<&InstanceConn> {
+        self.instances
+            .get(*self.focus)
+            .or_else(|| self.instances.first())
     }
 
     pub(crate) fn in_front(&self) -> bool {

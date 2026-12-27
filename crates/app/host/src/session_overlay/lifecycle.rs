@@ -523,7 +523,9 @@ pub(in super::super) fn gamebar_changed(host: &mut SessionHost, open: bool) {
         "{text} (shell_visible={})",
         host.shell.ui.is_visible()
     ));
-    host.cur().send(&HostMsg::Note { text: text.into() });
+    if let Some(cur) = host.cur() {
+        cur.send(&HostMsg::Note { text: text.into() });
+    }
     if open
         && host.shell.ui.is_visible()
         && host
