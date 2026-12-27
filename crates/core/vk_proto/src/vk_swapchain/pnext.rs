@@ -352,8 +352,21 @@ pub unsafe fn copy_swapchain_images(
     }
 }
 
-// Retained for non-virtual capture rings (`vk_layer/src/capture.rs`, `hook_video/src/video/vkcapture.rs`).
-pub use crate::swapchain_lifecycle::pick_round_robin_slot;
+/// Picks the first available slot index in `0..slot_count` starting round-robin from
+/// `next_idx % slot_count`.
+pub fn pick_round_robin_slot(
+    slot_count: usize,
+    next_idx: usize,
+    mut is_available: impl FnMut(usize) -> bool,
+) -> Option<usize> {
+    if slot_count == 0 {
+        return None;
+    }
+    let start = next_idx % slot_count;
+    (0..slot_count)
+        .map(|off| (start + off) % slot_count)
+        .find(|&i| is_available(i))
+}
 
 #[cfg(test)]
 mod tests {

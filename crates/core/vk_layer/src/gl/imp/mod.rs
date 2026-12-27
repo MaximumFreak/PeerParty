@@ -3,6 +3,7 @@
 mod capture;
 mod export;
 mod hooks;
+mod surface;
 mod symbols;
 mod sys;
 mod vk_alloc;

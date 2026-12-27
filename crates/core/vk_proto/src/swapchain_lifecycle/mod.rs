@@ -187,21 +187,7 @@ impl InFlightCounts {
     }
 }
 
-/// Picks the first available slot index in `0..slot_count` starting round-robin from
-/// `next_idx % slot_count`.
-pub fn pick_round_robin_slot(
-    slot_count: usize,
-    next_idx: usize,
-    mut is_available: impl FnMut(usize) -> bool,
-) -> Option<usize> {
-    if slot_count == 0 {
-        return None;
-    }
-    let start = next_idx % slot_count;
-    (0..slot_count)
-        .map(|off| (start + off) % slot_count)
-        .find(|&i| is_available(i))
-}
+pub use crate::vk_swapchain::pick_round_robin_slot;
 
 /// High-level lifecycle phase of a single virtual swapchain slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

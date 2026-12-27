@@ -604,11 +604,7 @@ pub fn ssdp_search(
 }
 
 mod chunked;
-use chunked::{chunked_complete, dechunk};
-
-fn find(h: &[u8], n: &[u8]) -> Option<usize> {
-    h.windows(n.len()).position(|w| w == n)
-}
+use chunked::{chunked_complete, dechunk, find};
 
 /// Status code and body of a raw HTTP response.
 fn parse_http(raw: &[u8]) -> Result<(u16, String), PortMapError> {

@@ -15,7 +15,7 @@ use crate::ipc::DmabufClient;
 use super::super::{
     drm_fourcc_to_formats, ext_string_has, validate_export_query, validate_exported_planes,
 };
-use super::capture::{
+use super::surface::{
     GlSlot, GlSlotSync, GlSurfaceCapture, GlxSyncRelay, SlotBacking, next_generation,
 };
 use super::symbols::{EglFuncs, GlFuncs};

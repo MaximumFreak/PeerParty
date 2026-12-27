@@ -4,8 +4,9 @@ use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use super::patterns::{
-    scrub_bearer_tokens, scrub_emails, scrub_github_tokens, scrub_ipc_tokens, scrub_room_codes,
-    scrub_sids, scrub_user_paths,
+    is_non_personal_user_dir, is_path_token_start, rewrite_matches, scrub_bearer_tokens,
+    scrub_emails, scrub_github_tokens, scrub_ipc_tokens, scrub_room_codes, scrub_sids,
+    scrub_user_paths,
 };
 
 /// Personal details gathered once from the process environment (safe under the Windows
@@ -206,17 +207,6 @@ fn extract_user_dir_prefix(path: &str) -> Option<(String, String, String)> {
         return Some((prefix, repl, seg.to_string()));
     }
     None
-}
-
-pub(super) fn is_non_personal_user_dir(seg: &str) -> bool {
-    const NAMES: &[&str] = &[
-        "public",
-        "default",
-        "default user",
-        "all users",
-        "defaultapppool",
-    ];
-    NAMES.iter().any(|k| seg.eq_ignore_ascii_case(k))
 }
 
 pub(super) fn is_generic_username(u: &str) -> bool {
@@ -430,35 +420,6 @@ fn match_ci_at(s: &str, i: usize, needle: &str) -> Option<usize> {
     Some(matched)
 }
 
-fn is_path_token_start(s: &str, i: usize, allow_backslash: bool) -> bool {
-    if i == 0 {
-        return true;
-    }
-    let prev = s.as_bytes()[i - 1];
-    matches!(
-        prev,
-        b' ' | b'\t'
-            | b'\r'
-            | b'\n'
-            | b'"'
-            | b'\''
-            | b'='
-            | b'('
-            | b'['
-            | b'{'
-            | b','
-            | b';'
-            | b':'
-            | b'<'
-            | b'>'
-    ) || (allow_backslash && prev == b'\\')
-}
-
-pub(super) fn is_path_or_file_uri_start(s: &str, i: usize) -> bool {
-    is_path_token_start(s, i, false)
-        || (i >= 7 && s.as_bytes()[i - 7..i].eq_ignore_ascii_case(b"file://"))
-}
-
 fn is_path_token_end(s: &str, end: usize) -> bool {
     if end >= s.len() {
         return true;
@@ -481,28 +442,6 @@ fn is_path_token_end(s: &str, end: usize) -> bool {
             | b':'
             | b'>'
     )
-}
-
-pub(super) fn rewrite_matches(
-    s: &str,
-    repl: &str,
-    mut find_next: impl FnMut(&str, usize) -> Option<(usize, usize)>,
-) -> Option<String> {
-    let mut out: Option<String> = None;
-    let mut last = 0;
-    while last < s.len() {
-        let Some((start, end)) = find_next(s, last) else {
-            break;
-        };
-        let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
-        buf.push_str(&s[last..start]);
-        buf.push_str(repl);
-        last = end;
-    }
-    out.map(|mut buf| {
-        buf.push_str(&s[last..]);
-        buf
-    })
 }
 
 pub(super) fn replace_path_prefix(s: &str, needle: &str, repl: &str) -> Option<String> {
