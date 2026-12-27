@@ -2,7 +2,6 @@
 //! achievements, leaderboards, and telemetry stubs.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -10,7 +9,7 @@ use peerparty_core::sync::traced::Mutex;
 
 use crate::https::Request;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
-use crate::util::json::Json;
+use crate::util::json::{Json, push_json_str};
 use crate::util::time::now_iso;
 
 use super::auth::{local_identity, note_namespace};
@@ -99,13 +98,8 @@ fn ensure_loaded(st: &mut Store) {
     let Some(path) = store_path() else {
         return;
     };
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return;
-    };
-    if meta.len() > MAX_STORE_FILE_BYTES {
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) = crate::util::local_store::read_to_string_bounded(&path, MAX_STORE_FILE_BYTES)
+    else {
         return;
     };
     let Some(root) = Json::parse(&text) else {
@@ -135,25 +129,6 @@ fn ensure_loaded(st: &mut Store) {
         st.records
             .insert((ns.to_string(), uid, key.to_string()), rec);
     }
-}
-
-/// Appends an RFC 8259 JSON-escaped string literal matching `peerparty_protocol::json`.
-fn push_json_str(out: &mut String, s: &str) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
 }
 
 /// Serializes `snapshot` directly into a pre-sized buffer without re-parsing each
@@ -513,14 +488,23 @@ pub fn handle_stats(ns: &str, req: &Request) -> (u16, String) {
             let updates: Vec<(String, f64)> = if !json.as_arr().is_empty() {
                 json.as_arr()
                     .iter()
+                    .take(256)
                     .filter_map(|it| {
                         let code = it.get_str("statCode")?.to_string();
                         let inc = it.get("inc").as_f64().unwrap_or(0.0);
+                        if !inc.is_finite() {
+                            return None;
+                        }
                         Some((code, inc))
                     })
                     .collect()
             } else if let Some(code) = json.get_str("statCode") {
-                vec![(code.to_string(), json.get("inc").as_f64().unwrap_or(0.0))]
+                let inc = json.get("inc").as_f64().unwrap_or(0.0);
+                if inc.is_finite() {
+                    vec![(code.to_string(), inc)]
+                } else {
+                    vec![]
+                }
             } else {
                 vec![]
             };
@@ -531,7 +515,11 @@ pub fn handle_stats(ns: &str, req: &Request) -> (u16, String) {
                     let key = (ns.to_string(), code.clone());
                     if st.stats.len() < 256 || st.stats.contains_key(&key) {
                         let entry = st.stats.entry(key).or_insert(0.0);
-                        *entry += inc;
+                        let next = *entry + inc;
+                        if !next.is_finite() {
+                            continue;
+                        }
+                        *entry = next;
                         out.push(Json::obj(vec![
                             ("statCode", Json::str(&code)),
                             ("success", Json::Bool(true)),
@@ -731,7 +719,9 @@ mod tests {
         }
 
         let direct = serialize_snapshot(&records);
-        let ast = serialize_via_ast(&records);
+        let ast = serialize_via_ast(&records)
+            .replace(r"\u0008", r"\b")
+            .replace(r"\u000c", r"\f");
         assert_eq!(direct, ast);
 
         let parsed = Json::parse(&direct).expect("escaped snapshot parses");

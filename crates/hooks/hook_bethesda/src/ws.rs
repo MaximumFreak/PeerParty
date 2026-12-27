@@ -46,6 +46,9 @@ fn run_ws_loop<S: Read + Write>(
         return;
     }
     if buf.len() > MAX_FRAME_BYTES {
+        let resp =
+            "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let _ = stream.write_all(resp.as_bytes());
         return;
     }
     let Some(resp) = crate::util::ws::handshake_response(req, true).map(String::into_bytes) else {
@@ -92,6 +95,7 @@ fn run_ws_loop<S: Read + Write>(
             Ok(0) => return,
             Ok(n) => {
                 if buf.len().saturating_add(n) > MAX_FRAME_BYTES {
+                    let _ = stream.write_all(&frame(OP_CLOSE, &1009u16.to_be_bytes()));
                     return;
                 }
                 buf.extend_from_slice(&tmp[..n]);

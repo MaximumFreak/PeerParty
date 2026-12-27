@@ -256,9 +256,10 @@ fn handle_play(id: &str) -> (u16, String) {
     };
     let room = rooms::create_room_for_lobby(&region, max_players, &sim_slug, &name);
     let room_json = room_to_json(&room, true);
+    let public_room_json = room_to_json(&room, false);
     let push = Json::obj(vec![
         ("lobby_id", Json::str(id)),
-        ("room", room_json.clone()),
+        ("room", public_room_json),
     ])
     .to_string();
     {
@@ -363,10 +364,20 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
             (200, "{}".to_string())
         }
         "list" | "unlist" | "close" | "open" => {
+            let (local_pid, _) = local_identity();
             let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
             let Some(lobby) = st.lobbies.get_mut(id) else {
                 return (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found"));
             };
+            if lobby.owner_id != local_pid {
+                return (
+                    403,
+                    error_json(
+                        "ERR_LOBBY_ACTION_NOT_ALLOWED",
+                        "only owner can modify lobby state",
+                    ),
+                );
+            }
             match action {
                 "list" => lobby.unlisted = false,
                 "unlist" => lobby.unlisted = true,

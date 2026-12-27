@@ -339,6 +339,48 @@ pub fn on_lan_peer_presence(peer_tag: i64, online: bool) {
     ws::broadcast_notification("social.friend_presence_changed", &payload);
 }
 
+fn create_party(local_pid: &str, parsed: &Json) -> (u16, String) {
+    let id = uuid();
+    let restriction: String = parsed
+        .get_str("restriction")
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Open")
+        .chars()
+        .take(64)
+        .collect();
+    let leader: String = parsed
+        .get_str("leader")
+        .filter(|s| !s.is_empty())
+        .unwrap_or(local_pid)
+        .chars()
+        .take(64)
+        .collect();
+    let max_size = parsed.get("maxSize").as_i64().unwrap_or(8).clamp(1, 64) as i32;
+    let mut rec = PartyRec {
+        id: id.clone(),
+        lan_id: None,
+        lan_lobby: None,
+        restriction,
+        leader: leader.clone(),
+        members: vec![leader],
+        max_size,
+        pending_invites: Vec::new(),
+    };
+    publish_party_to_lan(&mut rec);
+    let resp = rec.to_json().to_string();
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        if st.parties.len() >= MAX_PARTIES
+            && let Some(first) = st.parties.keys().next().cloned()
+        {
+            st.parties.remove(&first);
+        }
+        st.parties.insert(id.clone(), rec);
+    }
+    emit_party_event("PartyUpdated", &id);
+    (200, resp)
+}
+
 /// Handles `/api/parties*` and `/api/players/{playerId}/parties*`.
 pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
     let (tag, _) = local_identity();
@@ -348,43 +390,7 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
     let parsed = Json::parse(body).unwrap_or(Json::Null);
 
     match (method, segs.as_slice()) {
-        ("POST", ["api", "parties"]) => {
-            let id = uuid();
-            let restriction = parsed
-                .get_str("restriction")
-                .filter(|s| !s.is_empty())
-                .unwrap_or("Open")
-                .to_string();
-            let leader = parsed
-                .get_str("leader")
-                .filter(|s| !s.is_empty())
-                .unwrap_or(&local_pid)
-                .to_string();
-            let max_size = parsed.get("maxSize").as_i64().unwrap_or(8).clamp(1, 64) as i32;
-            let mut rec = PartyRec {
-                id: id.clone(),
-                lan_id: None,
-                lan_lobby: None,
-                restriction,
-                leader: leader.clone(),
-                members: vec![leader],
-                max_size,
-                pending_invites: Vec::new(),
-            };
-            publish_party_to_lan(&mut rec);
-            let resp = rec.to_json().to_string();
-            {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-                if st.parties.len() >= MAX_PARTIES
-                    && let Some(first) = st.parties.keys().next().cloned()
-                {
-                    st.parties.remove(&first);
-                }
-                st.parties.insert(id.clone(), rec);
-            }
-            emit_party_event("PartyUpdated", &id);
-            (200, resp)
-        }
+        ("POST", ["api", "parties"]) => create_party(&local_pid, &parsed),
         ("GET", ["api", "parties", id]) => match find_party_by_id(id) {
             Some(p) => (200, p.to_json().to_string()),
             None => (
@@ -668,12 +674,19 @@ pub fn handle_presence(method: &str, path: &str, body: &str) -> (u16, String) {
             (200, "{}".to_string())
         }
         ("PUT", ["api", "players", player_id, "presence", "status"]) => {
-            let status = parsed
+            let status: String = parsed
                 .get_str("status")
                 .filter(|s| !s.is_empty())
                 .unwrap_or("Visible")
-                .to_string();
-            let desc = parsed.get_str("description").unwrap_or("").to_string();
+                .chars()
+                .take(64)
+                .collect();
+            let desc: String = parsed
+                .get_str("description")
+                .unwrap_or("")
+                .chars()
+                .take(512)
+                .collect();
             let now = iso_utc(unix_secs());
             let online = !status.eq_ignore_ascii_case("Invisible");
             let rec = PresenceRec {
@@ -710,7 +723,7 @@ pub fn handle_presence(method: &str, path: &str, body: &str) -> (u16, String) {
         ("POST", ["api", "presence", "query"]) => {
             let st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
             let mut out = Vec::new();
-            for item in parsed.get("playerIds").as_arr() {
+            for item in parsed.get("playerIds").as_arr().iter().take(MAX_PRESENCE) {
                 if let Some(pid) = item.as_str() {
                     let rec = st.presence.get(pid).cloned().unwrap_or_default();
                     out.push(presence_json(pid, &rec));
@@ -895,16 +908,19 @@ pub fn handle_chat(method: &str, path: &str, body: &str) -> (u16, String) {
         }
         ("POST", ["object", "chatV2" | "chatv2", _, "rooms"]) => {
             let id = uuid();
-            let name = parsed
+            let name: String = parsed
                 .get_str("roomName")
                 .or_else(|| parsed.get_str("name"))
                 .unwrap_or("LAN Chat")
-                .to_string();
+                .chars()
+                .take(128)
+                .collect();
             let keep = parsed.get_bool("keepSubscribed").unwrap_or(true);
             let mut players: Vec<i64> = parsed
                 .get("players")
                 .as_arr()
                 .iter()
+                .take(128)
                 .filter_map(Json::as_i64)
                 .collect();
             if !players.contains(&local_tag) {

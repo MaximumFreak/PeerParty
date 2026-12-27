@@ -224,7 +224,7 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, leftover: Vec
         let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.ws");
         if st.clients.len() >= MAX_CLIENTS {
             drop(st);
-            rooms::release_ws_seat(&room_id, &session_id, false);
+            rooms::release_ws_seat(&room_id, &session_id, true);
             let err = ws::frame(
                 ws::OP_BINARY,
                 &protocol::encode_error(503, "server client limit reached"),

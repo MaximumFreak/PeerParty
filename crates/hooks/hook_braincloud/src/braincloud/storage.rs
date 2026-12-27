@@ -82,13 +82,8 @@ fn ensure_loaded(st: &mut StorageState) {
     }
     st.loaded = true;
     let path = disk_path();
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return;
-    };
-    if meta.len() > MAX_DISK_BYTES as u64 {
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) = crate::util::local_store::read_to_string_bounded(&path, MAX_DISK_BYTES as u64)
+    else {
         return;
     };
     let Some(root) = Json::parse(&text) else {

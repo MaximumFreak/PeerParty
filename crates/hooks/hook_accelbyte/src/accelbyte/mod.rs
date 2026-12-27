@@ -330,7 +330,13 @@ fn handle_session(method: &str, segs: &[&str], req: &Request) -> (u16, String) {
             _ => (200, "{}".to_string()),
         },
         ["gamesessions", sid, "join"] if method == "POST" => session::join_game_session(ns, sid),
-        ["gamesessions", sid, "leave"] => session::leave_game_session(ns, sid),
+        ["gamesessions", sid, "leave"] if matches!(method, "POST" | "DELETE") => {
+            session::leave_game_session(ns, sid)
+        }
+        ["gamesessions", _, "leave"] => (
+            405,
+            r#"{"errorCode":20002,"errorMessage":"method not allowed"}"#.to_string(),
+        ),
         ["gamesessions", sid, "invite"] if method == "POST" => {
             session::invite_session(ns, sid, false, req)
         }
@@ -338,10 +344,20 @@ fn handle_session(method: &str, segs: &[&str], req: &Request) -> (u16, String) {
         ["gamesessions", sid, "leader"] if method == "POST" => {
             session::promote_leader(ns, sid, false, req)
         }
-        ["gamesessions", sid, "code"] => {
+        ["gamesessions", sid, "code"] if matches!(method, "POST" | "DELETE") => {
             session::manage_join_code(ns, sid, false, method == "DELETE")
         }
-        ["gamesessions", sid, "members", mid, "kick"] => session::kick_member(ns, sid, mid),
+        ["gamesessions", _, "code"] => (
+            405,
+            r#"{"errorCode":20002,"errorMessage":"method not allowed"}"#.to_string(),
+        ),
+        ["gamesessions", sid, "members", mid, "kick"] if method == "DELETE" => {
+            session::kick_member(ns, sid, mid)
+        }
+        ["gamesessions", _, "members", _, "kick"] => (
+            405,
+            r#"{"errorCode":20002,"errorMessage":"method not allowed"}"#.to_string(),
+        ),
         ["gamesessions", _, "secret"] => (200, r#"{"secret":"peerparty-local"}"#.to_string()),
 
         // --- Parties ---
@@ -357,7 +373,13 @@ fn handle_session(method: &str, segs: &[&str], req: &Request) -> (u16, String) {
             _ => (200, "{}".to_string()),
         },
         ["parties", pid, "users", "me", "join"] if method == "POST" => session::join_party(ns, pid),
-        ["parties", pid, "users", "me", "leave"] => session::leave_party(ns, pid),
+        ["parties", pid, "users", "me", "leave"] if matches!(method, "POST" | "DELETE") => {
+            session::leave_party(ns, pid)
+        }
+        ["parties", _, "users", "me", "leave"] => (
+            405,
+            r#"{"errorCode":20002,"errorMessage":"method not allowed"}"#.to_string(),
+        ),
         ["parties", _, "users", "me", "reject"] => (204, String::new()),
         ["parties", pid, "invite"] if method == "POST" => {
             session::invite_session(ns, pid, true, req)
@@ -365,8 +387,20 @@ fn handle_session(method: &str, segs: &[&str], req: &Request) -> (u16, String) {
         ["parties", pid, "leader"] if method == "POST" => {
             session::promote_leader(ns, pid, true, req)
         }
-        ["parties", pid, "code"] => session::manage_join_code(ns, pid, true, method == "DELETE"),
-        ["parties", pid, "users", uid, "kick"] => session::kick_member(ns, pid, uid),
+        ["parties", pid, "code"] if matches!(method, "POST" | "DELETE") => {
+            session::manage_join_code(ns, pid, true, method == "DELETE")
+        }
+        ["parties", _, "code"] => (
+            405,
+            r#"{"errorCode":20002,"errorMessage":"method not allowed"}"#.to_string(),
+        ),
+        ["parties", pid, "users", uid, "kick"] if method == "DELETE" => {
+            session::kick_member(ns, pid, uid)
+        }
+        ["parties", _, "users", _, "kick"] => (
+            405,
+            r#"{"errorCode":20002,"errorMessage":"method not allowed"}"#.to_string(),
+        ),
         ["parties", _, "users", _, "cancel"] => (204, String::new()),
         _ => {
             crate::log::gap(

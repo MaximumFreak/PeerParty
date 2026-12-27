@@ -56,7 +56,7 @@ impl StorageState {
         else {
             return false;
         };
-        let Ok(bytes) = fs::read(&src) else {
+        let Ok(bytes) = local_store::read_bounded(&src, MAX_FILE_SIZE as u64) else {
             return false;
         };
         if bytes.is_empty() || bytes.len() > MAX_FILE_SIZE || bytes.len() as u64 != meta.len() {

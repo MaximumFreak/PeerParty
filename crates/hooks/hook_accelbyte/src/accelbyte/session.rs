@@ -290,7 +290,13 @@ fn create_lan_session(lan_ns: &str, default_max: u32, req: &Request) -> Option<L
         id: lan.me(),
         attrs: Vec::new(),
     }];
-    let created = lan.create_lobby(lobby.clone()).unwrap_or(lobby);
+    let created = match lan.create_lobby(lobby) {
+        Ok(c) => c,
+        Err(e) => {
+            crate::log!("accelbyte: create_lobby({lan_ns}) failed: {e:?}");
+            return None;
+        }
+    };
     note_joined_lobby(lan_ns == PARTY_NS, &created.id);
     Some(created)
 }

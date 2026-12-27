@@ -1,7 +1,7 @@
 //! Local disk-persisted Cloud Storage, legacy KV store, and player reports
 //! for the coherence 2.x local LAN stand-in.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -58,13 +58,9 @@ fn ensure_loaded(st: &mut StorageState, player_id: &str) {
     let Some(path) = store_path(player_id) else {
         return;
     };
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return;
-    };
-    if meta.len() > MAX_STORE_FILE_BYTES as u64 {
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) =
+        crate::util::local_store::read_to_string_bounded(&path, MAX_STORE_FILE_BYTES as u64)
+    else {
         return;
     };
     let Some(root) = Json::parse(&text) else {
@@ -161,7 +157,7 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
 
     if path == "/cloudstorage/delete" && method == "POST" {
         let mut changed = false;
-        for id in req.get("object_ids").as_arr() {
+        for id in req.get("object_ids").as_arr().iter().take(MAX_OBJECTS) {
             if let Some(key) = id.as_str()
                 && st.objects.remove(key).is_some()
             {
@@ -178,9 +174,11 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
     }
 
     if path == "/cloudstorage" && method == "POST" {
+        let mut seen = HashSet::new();
         let mut data = Vec::new();
-        for id in req.get("object_ids").as_arr() {
+        for id in req.get("object_ids").as_arr().iter().take(MAX_OBJECTS) {
             if let Some(key) = id.as_str()
+                && seen.insert(key)
                 && let Some(obj) = st.objects.get(key)
             {
                 data.push(Json::obj(vec![
