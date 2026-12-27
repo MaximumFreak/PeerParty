@@ -62,18 +62,14 @@ pub struct IrisRtcCEventParam {
 
 pub type IrisEventCallback = unsafe extern "C" fn(*const IrisRtcCEventParam);
 
-fn fnv1a_uid(bytes: impl IntoIterator<Item = u8>) -> u32 {
-    crate::voice::fnv1a_u32(bytes)
-}
-
 /// Deterministic non-zero 32-bit Agora UID derived from a 16-byte `PeerId`.
 pub fn peer_uid(peer: PeerId) -> u32 {
-    fnv1a_uid(peer.0)
+    crate::voice::fnv1a_u32(peer.0)
 }
 
 /// Deterministic non-zero 32-bit Agora UID derived from a string user account.
 pub fn account_uid(account: &str) -> u32 {
-    fnv1a_uid(account.bytes())
+    crate::voice::fnv1a_u32(account.bytes())
 }
 
 pub fn voice_room_name(channel_id: &str) -> String {

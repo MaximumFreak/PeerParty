@@ -182,6 +182,18 @@ pub(in crate::input) fn needs_carrier_anchor(snap: &InputSnapshot) -> bool {
     (!snap.any_pad_connected() && snap.is_pad_standby()) || needs_virtual_carrier(snap)
 }
 
+fn claim_or_match_anchor(d: &Hid) -> bool {
+    let mut guard = super::super::lock_state(&STATE.standby_anchor, "device::standby_anchor");
+    if let Some(anchor) = *guard {
+        matches_anchor(d, &anchor)
+    } else if d.placed() {
+        *guard = Some(*d);
+        true
+    } else {
+        false
+    }
+}
+
 /// Whether `path` (device `d`) is the single cloaked `&IG_` carrier anchor that may be
 /// opened while unseated with `INPUT_FLAG_PAD_STANDBY` or seated with a pure-virtual pad.
 pub(in crate::input) fn is_standby_anchor_path(
@@ -195,15 +207,7 @@ pub(in crate::input) fn is_standby_anchor_path(
     if !is_xinput_path(path) && !crate::sys::wine::is_wine() {
         return false;
     }
-    let mut guard = super::super::lock_state(&STATE.standby_anchor, "device::standby_anchor");
-    if let Some(anchor) = *guard {
-        matches_anchor(d, &anchor)
-    } else if d.placed() {
-        *guard = Some(*d);
-        true
-    } else {
-        false
-    }
+    claim_or_match_anchor(d)
 }
 
 /// Whether open HID handle `h` (device `d`) is the cloaked carrier anchor that should read
@@ -220,13 +224,5 @@ pub(in crate::input) fn is_standby_handle(h: usize, d: &Hid, snap: &InputSnapsho
     if !is_ig && !crate::sys::wine::is_wine() {
         return false;
     }
-    let mut guard = super::super::lock_state(&STATE.standby_anchor, "device::standby_anchor");
-    if let Some(anchor) = *guard {
-        matches_anchor(d, &anchor)
-    } else if d.placed() {
-        *guard = Some(*d);
-        true
-    } else {
-        false
-    }
+    claim_or_match_anchor(d)
 }
