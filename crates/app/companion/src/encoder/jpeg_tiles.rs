@@ -427,7 +427,7 @@ fn sample_mcu_420_clamped(
     }
 }
 
-/// Fast separable 8Ãƒâ€”8 integer Forward DCT (scaled AAN/Loeffler style, exact JPEG normalization).
+/// Fast separable 8x8 integer Forward DCT (scaled AAN/Loeffler style, exact JPEG normalization).
 fn fdct_8x8(block: &mut [i32; 64]) {
     let mut tmp = [0.0f32; 64];
     // Horizontal 1D DCT

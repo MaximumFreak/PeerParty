@@ -1,5 +1,5 @@
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use peerparty_core::sync::Mutex;
 
@@ -96,8 +96,7 @@ impl ShellCursor {
 /// The cursor the focused pane's game set (`update_pointer`'s `shape`), copied for
 /// this window (`CopyIcon`; 0: the arrow), and the `(handle, shape_gen)` it came from.
 pub(super) static GAME_CURSOR: AtomicUsize = AtomicUsize::new(0);
-static GAME_CURSOR_FROM: AtomicU64 = AtomicU64::new(0);
-static GAME_CURSOR_GEN: AtomicU32 = AtomicU32::new(0);
+static GAME_CURSOR_KEY: Mutex<(u64, u32)> = Mutex::new((0, 0));
 /// Active `borrowed` `HostWindow` count and the persistent `shell_win` HWND owning the UI thread.
 /// While `BORROWED_WINDOWS > 0`, any session-thread cursor replacement (including on secondary
 /// non-borrowed monitors) must defer `DestroyIcon` to the UI thread so it never UAFs the cursor.
@@ -248,13 +247,13 @@ pub(super) fn take_game_cursor(
     shape_gen: u32,
     cursor_bmp: Option<&peerparty_protocol::input_shm::CursorBitmapSlot>,
 ) -> Option<usize> {
-    let prev_shape = GAME_CURSOR_FROM.load(Ordering::Relaxed);
-    let prev_gen = GAME_CURSOR_GEN.load(Ordering::Relaxed);
-    if prev_shape == shape && prev_gen == shape_gen {
-        return None;
+    {
+        let mut key = GAME_CURSOR_KEY.lock();
+        if *key == (shape, shape_gen) {
+            return None;
+        }
+        *key = (shape, shape_gen);
     }
-    GAME_CURSOR_FROM.store(shape, Ordering::Relaxed);
-    GAME_CURSOR_GEN.store(shape_gen, Ordering::Relaxed);
     let mut copy = if shape == 0 {
         0
     } else {
@@ -346,8 +345,7 @@ pub(super) fn defer_and_drain_test_access(old: usize, active: usize, destroy: im
 #[cfg(test)]
 pub(super) fn set_test_game_cursor(handle: usize, from: u64, shape_gen: u32) {
     GAME_CURSOR.store(handle, Ordering::Release);
-    GAME_CURSOR_FROM.store(from, Ordering::Release);
-    GAME_CURSOR_GEN.store(shape_gen, Ordering::Release);
+    *GAME_CURSOR_KEY.lock() = (from, shape_gen);
 }
 
 fn mouse_idle() -> bool {
