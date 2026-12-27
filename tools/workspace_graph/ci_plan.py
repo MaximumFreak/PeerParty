@@ -22,6 +22,7 @@ NON_CODE_FILES = (
     ".github/workflows/bench.yml",
     "deny.toml",
     "rustfmt.toml",
+    "ruff.toml",
     "LICENSE",
     ".gitignore",
     ".git-blame-ignore-revs",
@@ -101,7 +102,7 @@ def normalize_path(path: str) -> str:
 NON_CODE_RE = re.compile(
     r"^(docs/|fuzz/|\.githooks/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|CODEOWNERS$|dependabot\.yml$|ci/|"
     r"workflows/(nightly|release|auto-merge|ci-image|miri|fuzz|sanitizers|bench)\.yml$)|"
-    r"(?:deny|rustfmt)\.toml$|"
+    r"(?:deny|rustfmt|ruff)\.toml$|"
     r"[^/]+\.md$|(?:crates/[^/]+/)?[^/]+/AGENTS\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$|"
     r"\.editorconfig$|\.gitattributes$|\.typos\.toml$|justfile$)"
 )
