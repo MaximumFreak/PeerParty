@@ -14,8 +14,8 @@ use super::hooks::{
 };
 use super::raw_controller::hid_key_from_non_roamable;
 use super::state::{
-    LEARNER_DISAGREES, Learner, PollState, RawMeta, RawMetaCache, Rest, STATE, WgiState, both,
-    held_axis, stamp, the_one,
+    LEARNER_DISAGREES, Learner, MultiGamepadEntry, PollState, RawMeta, RawMetaCache, Rest, STATE,
+    WgiState, assign_multi_gamepad_in, both, held_axis, stamp, the_one,
 };
 
 #[test]
@@ -481,6 +481,7 @@ fn state_reset_clears_runtime_state() {
     assert!(s.nav_one.lock().is_none());
     assert_eq!(s.multi_gamepads.lock().0, 0);
     assert!(s.multi_gamepads.lock().1.is_empty());
+    assert_eq!(s.multi_gamepads.lock().2, None);
     assert!(s.stamps.lock().is_empty());
     assert!(s.axes.lock().is_empty());
     assert!(s.rest.lock().is_empty());
@@ -657,4 +658,70 @@ fn put_vibration_helpers_block_overlay_and_guard_unlearnt_owner() {
     assert!(allow_unlearnt_vibration(0x1000, None));
     assert!(allow_unlearnt_vibration(0x1000, Some(0x1000)));
     assert!(!allow_unlearnt_vibration(0x2000, Some(0x1000)));
+}
+
+#[test]
+fn assign_multi_gamepad_gates_retain_with_next_expire() {
+    use std::time::{Duration, Instant};
+
+    let base = Instant::now();
+    let ttl = Duration::from_secs(2);
+    let mut g: (u64, Vec<MultiGamepadEntry>, Option<Instant>) = (0, Vec::new(), None);
+
+    // Empty map assigns port 0 and sets next_expire to base + ttl.
+    assert_eq!(assign_multi_gamepad_in(&mut g, 1, 0xA, 2, base), Some(0));
+    assert_eq!(g.2, Some(base + ttl));
+
+    // Second pad at base + 500ms keeps next_expire at base + ttl.
+    let t_b = base + Duration::from_millis(500);
+    assert_eq!(assign_multi_gamepad_in(&mut g, 1, 0xB, 2, t_b), Some(1));
+    assert_eq!(g.2, Some(base + ttl));
+
+    // Unexpired fast-path: third pad sees both slots occupied before base + ttl.
+    let t_before = base + ttl - Duration::from_millis(1);
+    assert_eq!(assign_multi_gamepad_in(&mut g, 1, 0xC, 2, t_before), None);
+    assert_eq!(g.1.len(), 2);
+    assert_eq!(g.2, Some(base + ttl));
+
+    // Refreshing pad A (which held next_expire) advances next_expire to pad B's deadline.
+    let t_refresh = base + Duration::from_millis(700);
+    assert_eq!(
+        assign_multi_gamepad_in(&mut g, 1, 0xA, 2, t_refresh),
+        Some(0)
+    );
+    assert_eq!(g.2, Some(t_b + ttl));
+
+    // Exact boundary expiry on pad B (now == t_b + ttl) sweeps B, frees port 1,
+    // and advances next_expire to A's refreshed deadline.
+    let t_expire_b = t_b + ttl;
+    assert_eq!(
+        assign_multi_gamepad_in(&mut g, 1, 0xC, 2, t_expire_b),
+        Some(1)
+    );
+    assert_eq!(g.1.len(), 2);
+    assert_eq!(g.2, Some(t_refresh + ttl));
+    assert_eq!(
+        g.1.iter()
+            .map(|(id, port, _)| (*id, *port))
+            .collect::<Vec<_>>(),
+        vec![(0xA, 0), (0xC, 1)]
+    );
+
+    // Seat stamp change clears entries and resets next_expire before assigning port 0.
+    let t_new_seat = t_expire_b + Duration::from_millis(100);
+    assert_eq!(
+        assign_multi_gamepad_in(&mut g, 2, 0xD, 2, t_new_seat),
+        Some(0)
+    );
+    assert_eq!(g.1.len(), 1);
+    assert_eq!(g.2, Some(t_new_seat + ttl));
+
+    // Passing exact expiry for the only entry clears the map and sets next_expire to new pad.
+    let t_expire_d = t_new_seat + ttl;
+    assert_eq!(
+        assign_multi_gamepad_in(&mut g, 2, 0xE, 2, t_expire_d),
+        Some(0)
+    );
+    assert_eq!(g.1.len(), 1);
+    assert_eq!(g.2, Some(t_expire_d + ttl));
 }
