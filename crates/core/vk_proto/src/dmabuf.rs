@@ -279,6 +279,9 @@ impl DmabufMsg {
     /// - `Surface(s)` -> `s.slot_count` (1 DMA-BUF fd per slot, backing all planes of that slot)
     /// - `Frame(f)` -> `1` if `f.has_sync_fd`, else `0`
     /// - `Release` -> `0`
+    /// - `HostCaps` -> `0`
+    /// - `SurfaceReject` -> `0`
+    /// - `PaceRing` -> `1`
     pub fn expected_fds(&self) -> usize {
         match self {
             DmabufMsg::Hello(_) => 0,

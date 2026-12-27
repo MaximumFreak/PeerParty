@@ -170,11 +170,20 @@ ffi_fn! {
         };
         let cb_data = callback_data as usize;
         let outcome = storage_file_path(core, name).and_then(|p| {
-            let bytes = std::fs::read(&p).map_err(|_| DISCORD_RESULT_NOT_FOUND)?;
-            let start = usize::try_from(offset).unwrap_or(bytes.len()).min(bytes.len());
-            let len = usize::try_from(length).unwrap_or(usize::MAX);
-            let end = start.saturating_add(len).min(bytes.len());
-            Ok(bytes[start..end].to_vec())
+            use std::io::{Read, Seek, SeekFrom};
+            let mut file = std::fs::File::open(&p).map_err(|_| DISCORD_RESULT_NOT_FOUND)?;
+            let file_len = file.metadata().map_err(|_| DISCORD_RESULT_NOT_FOUND)?.len();
+            if offset >= file_len || length == 0 {
+                return Ok(Vec::new());
+            }
+            let to_read = length.min(file_len - offset);
+            file.seek(SeekFrom::Start(offset))
+                .map_err(|_| DISCORD_RESULT_INTERNAL_ERROR)?;
+            let mut buf = Vec::with_capacity(usize::try_from(to_read).unwrap_or(0));
+            file.take(to_read)
+                .read_to_end(&mut buf)
+                .map_err(|_| DISCORD_RESULT_INTERNAL_ERROR)?;
+            Ok(buf)
         });
         lock_sdk(&core.state, "discord.storage").push_cb(move || {
             if let Some(f) = callback {

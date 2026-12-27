@@ -717,6 +717,15 @@ impl<const N: usize> FastQueueSubmitTable<N> {
         }
     }
 
+    fn clear_fast_slot(slot: &FastQueueSlot) {
+        slot.queue.store(0, Ordering::Release);
+        slot.owner.store(0, Ordering::Relaxed);
+        slot.active.store(false, Ordering::Relaxed);
+        slot.fn_submit.store(0, Ordering::Relaxed);
+        slot.fn_submit2.store(0, Ordering::Relaxed);
+        slot.fn_submit2_khr.store(0, Ordering::Relaxed);
+    }
+
     /// Removes specific queue handles from either the inline table or overflow map.
     pub fn remove_queues(&self, queues: &[usize]) {
         if queues.is_empty() {
@@ -729,12 +738,7 @@ impl<const N: usize> FastQueueSubmitTable<N> {
             if q != 0 {
                 for slot in &self.slots {
                     if slot.queue.load(Ordering::Relaxed) == q {
-                        slot.queue.store(0, Ordering::Release);
-                        slot.owner.store(0, Ordering::Relaxed);
-                        slot.active.store(false, Ordering::Relaxed);
-                        slot.fn_submit.store(0, Ordering::Relaxed);
-                        slot.fn_submit2.store(0, Ordering::Relaxed);
-                        slot.fn_submit2_khr.store(0, Ordering::Relaxed);
+                        Self::clear_fast_slot(slot);
                         cleared_fast = true;
                         break;
                     }
@@ -757,12 +761,7 @@ impl<const N: usize> FastQueueSubmitTable<N> {
             if slot.queue.load(Ordering::Relaxed) != 0
                 && slot.owner.load(Ordering::Relaxed) == owner
             {
-                slot.queue.store(0, Ordering::Release);
-                slot.owner.store(0, Ordering::Relaxed);
-                slot.active.store(false, Ordering::Relaxed);
-                slot.fn_submit.store(0, Ordering::Relaxed);
-                slot.fn_submit2.store(0, Ordering::Relaxed);
-                slot.fn_submit2_khr.store(0, Ordering::Relaxed);
+                Self::clear_fast_slot(slot);
             }
         }
         let before = overflow.len();
@@ -791,7 +790,6 @@ impl<const N: usize> FastQueueSubmitTable<N> {
         entries.sort_unstable_by_key(|&(k, _)| k);
         let _overflow_guards: Vec<MutexGuard<'_, ()>> =
             entries.into_iter().map(|(_, m)| lock_unpoison(m)).collect();
-        let _ = &fast_guards;
         f()
     }
 }

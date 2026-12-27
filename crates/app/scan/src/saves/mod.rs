@@ -508,10 +508,12 @@ impl GameSaves {
         // Newest first: by the id's second, then by when the folder was made. By id alone,
         // two made in one second went by their reasons' names ("before-restore" ahead of
         // a later "before-reset"), and pruning to the newest five could drop the newest.
-        let second = |b: &Backup| b.id.get(..15).map(str::to_string).unwrap_or_default();
+        fn second(b: &Backup) -> &str {
+            b.id.get(..15).unwrap_or("")
+        }
         v.sort_by(|a, b| {
             second(b)
-                .cmp(&second(a))
+                .cmp(second(a))
                 .then(b.when.cmp(&a.when))
                 .then(b.id.cmp(&a.id))
         });

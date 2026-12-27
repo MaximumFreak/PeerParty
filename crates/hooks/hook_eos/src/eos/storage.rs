@@ -327,12 +327,23 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn metadata(store: Store, name: &str) -> Option<usize> {
+    const MAX_METADATA_FILE: u64 = 200 << 20;
     let p = path(store, name)?;
-    let data = std::fs::read(&p).ok()?;
+    let meta = std::fs::metadata(&p).ok()?;
+    if !meta.is_file() || meta.len() > MAX_METADATA_FILE {
+        return None;
+    }
+    let size = u32::try_from(meta.len()).ok()?;
+    let data = {
+        use std::io::Read;
+        let f = std::fs::File::open(&p).ok()?;
+        let mut buf = Vec::with_capacity(size as usize);
+        f.take(MAX_METADATA_FILE).read_to_end(&mut buf).ok()?;
+        buf
+    };
     let mut keep = Vec::new();
     let md5 = owned_str(&mut keep, &md5_hex(&data));
     let filename = owned_str(&mut keep, name);
-    let size = u32::try_from(data.len()).ok()?;
     Some(match store {
         Store::Title => hand_out(
             TitleMetadata {
@@ -345,8 +356,8 @@ fn metadata(store: Store, name: &str) -> Option<usize> {
             keep,
         ),
         Store::Player => {
-            let modified = std::fs::metadata(&p)
-                .and_then(|m| m.modified())
+            let modified = meta
+                .modified()
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map_or(-1, |d| d.as_secs() as i64);

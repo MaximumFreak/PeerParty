@@ -182,7 +182,7 @@ impl Conn {
         let mut proof = r.read_buffer()?;
         let sealed = proof.len().checked_sub(16)?;
         let mac = proof.split_off(sealed);
-        if prudp::hmac_md5(&key, &proof)[..] != mac[..] {
+        if !peerparty_protocol::transport::ct_eq(&prudp::hmac_md5(&key, &proof), &mac) {
             crate::log!("ubisoft quazal: a CONNECT signed otherwise than expected");
             return None;
         }

@@ -189,6 +189,13 @@ impl PresentPNextSlice {
         let mut mode_nodes = Vec::new();
         let mut id_nodes = Vec::new();
 
+        // Collect recognized per-swapchain nodes in forward chain order first, then link
+        // back-to-front onto `trailing_suffix` so the resulting `pNext` chain preserves
+        // the caller's original ordering instead of reversing it.
+        // Note: arbitrary non-per-swapchain nodes before the last per-swapchain node
+        // cannot be cloned without knowing their struct sizes and cannot be mutated through
+        // `*const c_void`, so only the trailing non-per-swapchain suffix is linked directly.
+        let mut ordered: Vec<(u32, *const VkBaseInStructure)> = Vec::new();
         let mut cur = orig_p_next.cast::<VkBaseInStructure>();
         for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
             if cur.is_null() {
@@ -196,29 +203,44 @@ impl PresentPNextSlice {
             }
             // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
             let s_type = unsafe { (*cur).s_type };
-            unsafe fn remap_slice<T: Copy + Default>(
-                src_ptr: *const T,
-                src_count: usize,
-                real_indices: &[usize],
-            ) -> (Vec<T>, *const T) {
-                let buf: Vec<T> = real_indices
-                    .iter()
-                    .map(|&idx| {
-                        if idx < src_count && !src_ptr.is_null() {
-                            // SAFETY: `idx < src_count` and caller guarantees pointer is valid for `src_count` reads.
-                            unsafe { *src_ptr.add(idx) }
-                        } else {
-                            T::default()
-                        }
-                    })
-                    .collect();
-                let ptr = if buf.is_empty() {
-                    std::ptr::null()
-                } else {
-                    buf.as_ptr()
-                };
-                (buf, ptr)
+            if matches!(
+                s_type,
+                VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT
+                    | VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT
+                    | VK_STRUCTURE_TYPE_PRESENT_ID_KHR
+                    | VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR
+            ) {
+                ordered.push((s_type, cur));
             }
+            // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
+            cur = unsafe { (*cur).p_next };
+        }
+
+        unsafe fn remap_slice<T: Copy + Default>(
+            src_ptr: *const T,
+            src_count: usize,
+            real_indices: &[usize],
+        ) -> (Vec<T>, *const T) {
+            let buf: Vec<T> = real_indices
+                .iter()
+                .map(|&idx| {
+                    if idx < src_count && !src_ptr.is_null() {
+                        // SAFETY: `idx < src_count` and caller guarantees pointer is valid for `src_count` reads.
+                        unsafe { *src_ptr.add(idx) }
+                    } else {
+                        T::default()
+                    }
+                })
+                .collect();
+            let ptr = if buf.is_empty() {
+                std::ptr::null()
+            } else {
+                buf.as_ptr()
+            };
+            (buf, ptr)
+        }
+
+        for (s_type, cur) in ordered.into_iter().rev() {
             match s_type {
                 VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT => {
                     let src = cur.cast::<VkSwapchainPresentFenceInfoEXT>();
@@ -279,8 +301,6 @@ impl PresentPNextSlice {
                 }
                 _ => {}
             }
-            // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
-            cur = unsafe { (*cur).p_next };
         }
 
         Self {
@@ -334,3 +354,62 @@ pub unsafe fn copy_swapchain_images(
 
 // Retained for non-virtual capture rings (`vk_layer/src/capture.rs`, `hook_video/src/video/vkcapture.rs`).
 pub use crate::swapchain_lifecycle::pick_round_robin_slot;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn present_pnext_slice_preserves_forward_order_and_trailing_suffix() {
+        let fences = [10u64, 20, 30];
+        let modes = [1u32, 2, 3];
+        let ids = [100u64, 200, 300];
+        let suffix = VkBaseInStructure {
+            s_type: 999_999,
+            p_next: std::ptr::null(),
+        };
+        let id_info = VkPresentIdKHR {
+            s_type: VK_STRUCTURE_TYPE_PRESENT_ID_KHR,
+            p_next: (&suffix as *const VkBaseInStructure).cast(),
+            swapchain_count: 3,
+            p_present_ids: ids.as_ptr(),
+        };
+        let mode_info = VkSwapchainPresentModeInfoEXT {
+            s_type: VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT,
+            p_next: (&id_info as *const VkPresentIdKHR).cast(),
+            swapchain_count: 3,
+            p_present_modes: modes.as_ptr(),
+        };
+        let fence_info = VkSwapchainPresentFenceInfoEXT {
+            s_type: VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT,
+            p_next: (&mode_info as *const VkSwapchainPresentModeInfoEXT).cast(),
+            swapchain_count: 3,
+            p_fences: fences.as_ptr(),
+        };
+
+        // SAFETY: All structs and slice pointers live on the stack for the duration of the call.
+        let sliced = unsafe {
+            PresentPNextSlice::new(
+                (&fence_info as *const VkSwapchainPresentFenceInfoEXT).cast(),
+                &[2, 0],
+            )
+        };
+        let mut s_types = Vec::new();
+        let mut cur = sliced.as_ptr().cast::<VkBaseInStructure>();
+        while !cur.is_null() {
+            // SAFETY: Chain nodes live in `sliced` or stack `suffix`.
+            s_types.push(unsafe { (*cur).s_type });
+            // SAFETY: Chain nodes live in `sliced` or stack `suffix`.
+            cur = unsafe { (*cur).p_next };
+        }
+        assert_eq!(
+            s_types,
+            vec![
+                VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT,
+                VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_MODE_INFO_EXT,
+                VK_STRUCTURE_TYPE_PRESENT_ID_KHR,
+                999_999,
+            ]
+        );
+    }
+}

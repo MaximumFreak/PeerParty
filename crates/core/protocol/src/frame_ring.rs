@@ -280,7 +280,17 @@ impl RingHeader {
             self.released[i].store(0, Ordering::SeqCst);
             self.released_gen[i].store(0, Ordering::SeqCst);
             self.slot_frame[i].store(0, Ordering::SeqCst);
+            self.reserved[i].store(0, Ordering::SeqCst);
         }
+        for p in &self._pad_hook0 {
+            p.store(0, Ordering::SeqCst);
+        }
+        for p in &self._pad_hook1 {
+            p.store(0, Ordering::SeqCst);
+        }
+        self._pad_comp0_u32.store(0, Ordering::SeqCst);
+        self._pad_comp0.store(0, Ordering::SeqCst);
+        self._pad.store(0, Ordering::SeqCst);
         self.perf_summary.store(0, Ordering::SeqCst);
         self.presents.store(0, Ordering::SeqCst);
         self.pace_seq.store(0, Ordering::SeqCst);
@@ -669,6 +679,48 @@ impl RingHeader {
     /// Pointer to the 32-bit futex word (`pace_seq`) for Linux `SYS_futex` wait/wake.
     pub fn pace_seq_ptr(&self) -> *const u32 {
         self.pace_seq.as_ptr().cast_const()
+    }
+}
+
+#[cfg(test)]
+mod init_tests {
+    use super::*;
+
+    #[test]
+    fn init_zeroes_padding_and_reserved_on_dirty_memory() {
+        let raw = [0xffu8; BLOCK_SIZE];
+        // SAFETY: `raw` is `BLOCK_SIZE` bytes; align through a `Box<RingHeader>`.
+        let mut header: Box<RingHeader> = Box::new(unsafe { std::mem::zeroed() });
+        // SAFETY: `RingHeader` is composed solely of atomics and `BLOCK_SIZE` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                raw.as_ptr(),
+                (&mut *header as *mut RingHeader).cast::<u8>(),
+                BLOCK_SIZE,
+            );
+        }
+        header.init();
+        assert!(
+            header
+                ._pad_hook0
+                .iter()
+                .all(|w| w.load(Ordering::SeqCst) == 0)
+        );
+        assert!(
+            header
+                ._pad_hook1
+                .iter()
+                .all(|w| w.load(Ordering::SeqCst) == 0)
+        );
+        assert_eq!(header._pad_comp0_u32.load(Ordering::SeqCst), 0);
+        assert_eq!(header._pad_comp0.load(Ordering::SeqCst), 0);
+        assert_eq!(header._pad.load(Ordering::SeqCst), 0);
+        assert!(
+            header
+                .reserved
+                .iter()
+                .all(|w| w.load(Ordering::SeqCst) == 0)
+        );
     }
 }
 

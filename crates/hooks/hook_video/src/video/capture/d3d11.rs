@@ -479,6 +479,16 @@ impl D3d11Capture {
                 "video: Direct3D 11 fence reported device removed (u64::MAX); tearing down capture ring"
             );
             self.ring = None;
+            self.made_for = (
+                0,
+                Kind {
+                    width: 0,
+                    height: 0,
+                    format: 0,
+                    color_space: 0,
+                },
+                0,
+            );
             return;
         }
         let Some(slot) = r.pick() else { return };

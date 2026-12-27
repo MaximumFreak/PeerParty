@@ -349,7 +349,9 @@ pub fn notify_devices_changed(change: &crate::input::DeviceChange) {
             .flatten(),
     };
     if let Some(tx) = device_notify_sender() {
-        let _ = tx.lock().send(job);
+        if let Err(err) = tx.lock().send(job) {
+            let _ = deliver_device_change(&err.0);
+        }
     } else {
         let _ = deliver_device_change(&job);
     }
