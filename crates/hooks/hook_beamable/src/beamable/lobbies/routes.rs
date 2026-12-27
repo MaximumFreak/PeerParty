@@ -7,8 +7,9 @@ use crate::util::json::Json;
 use super::super::auth::{error_json, iso_utc, local_identity, unix_secs};
 use super::{
     LobbyPlayerRec, LobbyRec, MAX_DATA_ENTRIES, MAX_LOBBIES, MAX_TAGS, PASSCODE_ALPHABET,
-    discover_all_lobbies, emit_lobby_event, join_lobby_by_rec, parse_tags, publish_lobby_to_lan,
-    remove_player_from_lobby, state, sync_lobby_lan_id,
+    discover_all_lobbies, emit_lobby_event, find_lobby_by_id, find_lobby_by_passcode,
+    join_lobby_by_rec, parse_tags, publish_lobby_to_lan, remove_player_from_lobby, state,
+    sync_lobby_lan_id,
 };
 
 fn list_lobbies(query: Option<&str>) -> (u16, String) {
@@ -244,9 +245,7 @@ pub fn handle_lobbies(method: &str, path: &str, body: &str) -> (u16, String) {
                     error_json(400, "ERR_INVALID_PASSCODE", "passcode is required"),
                 );
             }
-            let found = discover_all_lobbies()
-                .into_iter()
-                .find(|l| !l.passcode.is_empty() && l.passcode.eq_ignore_ascii_case(code));
+            let found = find_lobby_by_passcode(code);
             match found {
                 Some(target) => {
                     join_lobby_by_rec(target, &local_pid, parse_tags(parsed.get("tags").as_arr()))
@@ -257,9 +256,7 @@ pub fn handle_lobbies(method: &str, path: &str, body: &str) -> (u16, String) {
                 ),
             }
         }
-        ("GET", ["api", "lobbies", id]) => discover_all_lobbies()
-            .into_iter()
-            .find(|l| l.lobby_id == *id)
+        ("GET", ["api", "lobbies", id]) => find_lobby_by_id(id)
             .map(|l| (200, l.to_json().to_string()))
             .unwrap_or_else(|| {
                 (
@@ -268,9 +265,7 @@ pub fn handle_lobbies(method: &str, path: &str, body: &str) -> (u16, String) {
                 )
             }),
         ("PUT", ["api", "lobbies", id]) => {
-            let found = discover_all_lobbies()
-                .into_iter()
-                .find(|l| l.lobby_id == *id);
+            let found = find_lobby_by_id(id);
             match found {
                 Some(target) => {
                     join_lobby_by_rec(target, &local_pid, parse_tags(parsed.get("tags").as_arr()))
