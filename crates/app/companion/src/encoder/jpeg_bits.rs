@@ -162,7 +162,9 @@ mod tests {
 
     #[test]
     fn matches_reference_for_consecutive_ff_and_boundary_bytes() {
-        let bytes = [0x00u32, 0x7F, 0x80, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF];
+        let bytes = [
+            0x00u32, 0x7F, 0x80, 0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0x00, 0xFF,
+        ];
         let ops: Vec<(u32, u8)> = bytes.iter().map(|&b| (b, 8)).collect();
         let (fast, slow) = run_pair(&ops);
         assert_eq!(fast, slow);
