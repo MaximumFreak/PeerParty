@@ -434,12 +434,6 @@ fn compare(have: &Value, op: Op, want: &Value) -> bool {
             _ => None,
         },
     };
-    let list = || {
-        want.text()
-            .split(';')
-            .map(|s| s.trim().to_string())
-            .collect::<Vec<_>>()
-    };
     match op {
         Op::Eq => ord == Some(Ordering::Equal),
         Op::Ne => ord != Some(Ordering::Equal),
@@ -448,8 +442,14 @@ fn compare(have: &Value, op: Op, want: &Value) -> bool {
         Op::Lt => ord == Some(Ordering::Less),
         Op::Le => matches!(ord, Some(Ordering::Less | Ordering::Equal)),
         Op::Distance => true,
-        Op::AnyOf => list().iter().any(|v| *v == have.text()),
-        Op::NotAnyOf => !list().iter().any(|v| *v == have.text()),
+        Op::AnyOf => {
+            let have_t = have.text();
+            want.text().split(';').any(|v| v.trim() == have_t)
+        }
+        Op::NotAnyOf => {
+            let have_t = have.text();
+            !want.text().split(';').any(|v| v.trim() == have_t)
+        }
         Op::Contains => have.text().contains(&want.text()),
     }
 }
@@ -655,5 +655,85 @@ mod tests {
             value: Value::Str("y".into()),
         });
         assert!(matches(&l, &private));
+    }
+
+    #[test]
+    fn any_of_and_not_any_of_handle_whitespace_empty_segments_and_values() {
+        let want = Value::Str(" alpha ; ;  beta\t;\n gamma ;".into());
+        assert!(compare(&Value::Str("alpha".into()), Op::AnyOf, &want));
+        assert!(compare(&Value::Str("beta".into()), Op::AnyOf, &want));
+        assert!(compare(&Value::Str("gamma".into()), Op::AnyOf, &want));
+        assert!(!compare(&Value::Str("delta".into()), Op::AnyOf, &want));
+
+        assert!(!compare(&Value::Str("alpha".into()), Op::NotAnyOf, &want));
+        assert!(compare(&Value::Str("delta".into()), Op::NotAnyOf, &want));
+
+        // Empty segments in want match an empty value.
+        assert!(compare(&Value::Str(String::new()), Op::AnyOf, &want));
+        assert!(!compare(&Value::Str(String::new()), Op::NotAnyOf, &want));
+        assert!(compare(
+            &Value::Str(String::new()),
+            Op::AnyOf,
+            &Value::Str(String::new())
+        ));
+        assert!(!compare(
+            &Value::Str("x".into()),
+            Op::AnyOf,
+            &Value::Str(String::new())
+        ));
+        assert!(compare(
+            &Value::Str("x".into()),
+            Op::NotAnyOf,
+            &Value::Str(String::new())
+        ));
+    }
+
+    #[test]
+    fn any_of_and_not_any_of_support_non_string_values() {
+        assert!(compare(
+            &Value::Int(3),
+            Op::AnyOf,
+            &Value::Str("1; 2 ; 3".into())
+        ));
+        assert!(!compare(
+            &Value::Int(4),
+            Op::AnyOf,
+            &Value::Str("1; 2 ; 3".into())
+        ));
+        assert!(compare(
+            &Value::Int(4),
+            Op::NotAnyOf,
+            &Value::Str("1; 2 ; 3".into())
+        ));
+        assert!(compare(&Value::Int(3), Op::AnyOf, &Value::Int(3)));
+        assert!(!compare(&Value::Int(3), Op::NotAnyOf, &Value::Int(3)));
+
+        assert!(compare(
+            &Value::Bool(true),
+            Op::AnyOf,
+            &Value::Str("false ; true".into())
+        ));
+        assert!(!compare(&Value::Bool(false), Op::AnyOf, &Value::Bool(true)));
+        assert!(compare(
+            &Value::Bool(false),
+            Op::NotAnyOf,
+            &Value::Bool(true)
+        ));
+
+        assert!(compare(
+            &Value::Double(1.5),
+            Op::AnyOf,
+            &Value::Str("0.5; 1.5; 2.5".into())
+        ));
+        assert!(!compare(
+            &Value::Double(3.5),
+            Op::AnyOf,
+            &Value::Str("0.5; 1.5; 2.5".into())
+        ));
+        assert!(compare(
+            &Value::Double(3.5),
+            Op::NotAnyOf,
+            &Value::Str("0.5; 1.5; 2.5".into())
+        ));
     }
 }
