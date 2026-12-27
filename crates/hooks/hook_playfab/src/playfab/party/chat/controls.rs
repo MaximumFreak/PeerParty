@@ -484,11 +484,10 @@ unsafe fn set_device(
     };
     let old = std::mem::replace(if input { &mut c.input } else { &mut c.output }, new);
     const MAX_RETIRED: usize = 64;
-    c.retired.push(old.context);
-    c.retired.push(old.device_id);
-    if c.retired.len() > MAX_RETIRED {
-        let drop = c.retired.len() - MAX_RETIRED;
-        c.retired.drain(0..drop);
+    c.retired.push_back(old.context);
+    c.retired.push_back(old.device_id);
+    while c.retired.len() > MAX_RETIRED {
+        c.retired.pop_front();
     }
     log!(
         "party-lan chat audio {} selection {ty} -> state {state} (devices allowed={})",
@@ -675,9 +674,9 @@ crate::sys::ffi::ffi_fn! {
         let c = try_party!(local_mut(&mut s, chat));
         let old = std::mem::replace(&mut c.language, cstring(&language));
         const MAX_RETIRED: usize = 64;
-        c.retired.push(old);
+        c.retired.push_back(old);
         if c.retired.len() > MAX_RETIRED {
-            c.retired.remove(0);
+            c.retired.pop_front();
         }
         let networks = c.networks.clone();
         s.push_with(
