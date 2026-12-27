@@ -173,7 +173,11 @@ impl State {
     /// What peers sent on channels they closed, unread after CLOSED_KEEP: gone, unless
     /// the channel opened again (then it's the new channel's to read).
     pub(in crate::lan) fn forget_closed_unread(&mut self, now: Instant) {
-        if self.closed_unread.is_empty() {
+        if !self
+            .closed_unread
+            .iter()
+            .any(|(_, at)| now.duration_since(*at) >= CLOSED_KEEP)
+        {
             return;
         }
         let (old, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut self.closed_unread)
@@ -368,7 +372,17 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use super::PeerId;
+    use super::*;
+
+    fn push_unread(state: &mut State, peer: PeerId, socket: &str, payload: &[u8]) {
+        state.inbox.push(Packet {
+            peer,
+            socket: Arc::from(socket),
+            channel: 0,
+            data: payload.to_vec(),
+            ordered: true,
+        });
+    }
 
     #[test]
     fn peer_id_sort_unstable_matches_display_hex_order() {
@@ -391,5 +405,61 @@ mod tests {
         by_string.dedup();
 
         assert_eq!(by_bytes, by_string);
+    }
+
+    #[test]
+    fn forget_closed_unread_empty_is_noop() {
+        let mut state = State::default();
+        let peer = PeerId([0x01; 16]);
+        push_unread(&mut state, peer, "sock-a", b"keep");
+
+        state.forget_closed_unread(Instant::now());
+
+        assert!(state.closed_unread.is_empty());
+        assert!(state.inbox.has_unread_from(peer, "sock-a"));
+    }
+
+    #[test]
+    fn forget_closed_unread_unexpired_fast_path_preserves_entries_and_packets() {
+        let mut state = State::default();
+        let peer = PeerId([0x02; 16]);
+        let closed_at = Instant::now();
+        push_unread(&mut state, peer, "sock-live", b"msg");
+        state
+            .closed_unread
+            .push(((peer, "sock-live".to_string()), closed_at));
+
+        let before_expiry = closed_at + CLOSED_KEEP - Duration::from_millis(1);
+        state.forget_closed_unread(before_expiry);
+
+        assert_eq!(state.closed_unread.len(), 1);
+        assert!(state.inbox.has_unread_from(peer, "sock-live"));
+    }
+
+    #[test]
+    fn forget_closed_unread_mixed_drops_only_expired_entries_and_packets() {
+        let mut state = State::default();
+        let peer_old = PeerId([0x03; 16]);
+        let peer_live = PeerId([0x04; 16]);
+        let t0 = Instant::now();
+        push_unread(&mut state, peer_old, "sock-old", b"drop");
+        push_unread(&mut state, peer_live, "sock-live", b"keep");
+        state
+            .closed_unread
+            .push(((peer_old, "sock-old".to_string()), t0));
+        state.closed_unread.push((
+            (peer_live, "sock-live".to_string()),
+            t0 + Duration::from_millis(10),
+        ));
+
+        state.forget_closed_unread(t0 + CLOSED_KEEP);
+
+        assert_eq!(state.closed_unread.len(), 1);
+        assert_eq!(
+            state.closed_unread[0].0,
+            (peer_live, "sock-live".to_string())
+        );
+        assert!(!state.inbox.has_unread_from(peer_old, "sock-old"));
+        assert!(state.inbox.has_unread_from(peer_live, "sock-live"));
     }
 }
