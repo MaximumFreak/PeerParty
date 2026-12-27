@@ -128,7 +128,7 @@ impl Server {
                 .collect();
             for k in dropped {
                 if let Some((_, d)) = r.queue.remove(&k) {
-                    r.bytes -= d.len();
+                    r.bytes = r.bytes.saturating_sub(d.len());
                 }
             }
         }

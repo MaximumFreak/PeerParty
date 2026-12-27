@@ -912,35 +912,59 @@ crate::sys::ffi::ffi_fn! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::CString;
 
     #[test]
     fn ticket_reuse_requires_matching_queue_name() {
         let tid = format!("tid-queue-test-{}", handle());
         let h = handle();
+        crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
+            .tickets
+            .insert(
+                h,
+                TicketObj {
+                    id_c: cstring(&tid),
+                    id: tid.clone(),
+                    queue: "queue-a".into(),
+                    ctx: 0,
+                    status: TICKET_CREATING,
+                    outcome: None,
+                    done: false,
+                    details: None,
+                },
+            );
+        let tid_c = CString::new(tid.clone()).expect("cstring");
+        let queue_a = CString::new("queue-a").expect("cstring");
+        let queue_b = CString::new("queue-b").expect("cstring");
+        let mut out_a = 0usize;
+        let mut out_b = 0usize;
+        // SAFETY: All CStrings and stack output pointers are valid for the duration of the calls.
+        let (rc_a, rc_b) = unsafe {
+            (
+                mp_join_ticket_from_id_impl(
+                    ("e1".into(), "title_player_account".into()),
+                    std::ptr::null(),
+                    tid_c.as_ptr(),
+                    queue_a.as_ptr(),
+                    0,
+                    &mut out_a,
+                ),
+                mp_join_ticket_from_id_impl(
+                    ("e1".into(), "title_player_account".into()),
+                    std::ptr::null(),
+                    tid_c.as_ptr(),
+                    queue_b.as_ptr(),
+                    0,
+                    &mut out_b,
+                ),
+            )
+        };
+        assert_eq!(rc_a, S_OK);
+        assert_ne!(out_a, 0);
+        assert_eq!(rc_b, E_FAIL);
+        assert_eq!(out_b, 0);
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
-        s.tickets.insert(
-            h,
-            TicketObj {
-                id_c: cstring(&tid),
-                id: tid.clone(),
-                queue: "queue-a".into(),
-                ctx: 0,
-                status: TICKET_CREATING,
-                outcome: None,
-                done: false,
-                details: None,
-            },
-        );
-        assert!(
-            s.tickets
-                .values()
-                .any(|t| t.id == tid && t.queue == "queue-a")
-        );
-        assert!(
-            !s.tickets
-                .values()
-                .any(|t| t.id == tid && t.queue == "queue-b")
-        );
         s.tickets.remove(&h);
+        s.tickets.remove(&out_a);
     }
 }

@@ -214,10 +214,7 @@ impl Default for Dh {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn hex(b: &[u8]) -> String {
-        b.iter().map(|x| format!("{x:02x}")).collect()
-    }
+    use crate::util::encoding::hex;
 
     #[test]
     fn modpow_matches_known_values() {

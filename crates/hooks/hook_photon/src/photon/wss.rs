@@ -269,15 +269,10 @@ pub fn connect_upstream(
 
 /// A LAN, loopback or stand-in address as it is; a public one isn't logged.
 fn redact(ip: IpAddr) -> String {
-    match ip {
-        IpAddr::V4(v)
-            if v.is_loopback()
-                || v.is_private()
-                || v.octets()[0] == 198 && (v.octets()[1] & 0xFE) == 18 =>
-        {
-            v.to_string()
-        }
-        _ => "an internet address".to_string(),
+    if peerparty_core::redact::is_local(ip) {
+        ip.to_string()
+    } else {
+        "an internet address".to_string()
     }
 }
 

@@ -112,7 +112,6 @@ pub struct Plugin {
     mode: ProtocolMode,
     protocol_version: String,
     peers: BTreeMap<i32, PeerState>,
-    next_slot: i32,
     config_requested_from: Option<i32>,
     session_config_raw: Option<(Vec<u8>, usize)>,
     v3_config: Option<SessionConfigV3>,
@@ -140,7 +139,6 @@ impl Plugin {
             mode: ProtocolMode::Auto,
             protocol_version: String::new(),
             peers: BTreeMap::new(),
-            next_slot: 0,
             config_requested_from: None,
             session_config_raw: None,
             v3_config: None,
@@ -568,10 +566,16 @@ impl Plugin {
             return;
         }
 
+        let used_slots = self
+            .peers
+            .values()
+            .flat_map(|p| p.slots.iter().copied())
+            .max()
+            .map_or(0, |s| s + 1);
         let total_slots = self
             .timing
             .player_count
-            .max(self.next_slot)
+            .max(used_slots)
             .clamp(1, MAX_SLOTS as i32);
         let active_slots: Vec<i32> = self
             .peers

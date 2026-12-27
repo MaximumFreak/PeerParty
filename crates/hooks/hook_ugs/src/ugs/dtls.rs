@@ -29,6 +29,11 @@
 use std::time::Instant;
 
 use crate::util::crypto::{Aes, hmac_sha256, random_bytes, sha256};
+use crate::util::encoding::hex;
+
+pub(super) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
 
 const CT_CCS: u8 = 20;
 const CT_ALERT: u8 = 21;
@@ -97,14 +102,7 @@ pub fn check_hello(secret: &[u8], peer: &[u8], d: &[u8]) -> Hello {
         return Hello::Other;
     };
     let want = cookie(secret, peer, &hello.random);
-    if hello.cookie.len() == want.len()
-        && hello
-            .cookie
-            .iter()
-            .zip(&want)
-            .fold(0u8, |a, (x, y)| a | (x ^ y))
-            == 0
-    {
+    if ct_eq(&hello.cookie, &want) {
         return Hello::Verified;
     }
     let mut b = DTLS10.to_vec();
@@ -228,10 +226,16 @@ pub fn records(d: &[u8]) -> Vec<(u8, [u8; 2], u64, &[u8])> {
     while at + 13 <= d.len() {
         let kind = d[at];
         let version = [d[at + 1], d[at + 2]];
-        let Some(seq_bytes) = d.get(at + 3..at + 11).and_then(|b| b.try_into().ok()) else {
-            break;
-        };
-        let seq = u64::from_be_bytes(seq_bytes);
+        let seq = u64::from_be_bytes([
+            d[at + 3],
+            d[at + 4],
+            d[at + 5],
+            d[at + 6],
+            d[at + 7],
+            d[at + 8],
+            d[at + 9],
+            d[at + 10],
+        ]);
         let len = u16::from_be_bytes([d[at + 11], d[at + 12]]) as usize;
         let Some(end) = at.checked_add(13).and_then(|v| v.checked_add(len)) else {
             break;
@@ -616,8 +620,7 @@ impl Session {
                     &sha256(&self.transcript),
                     12,
                 );
-                let ok = body.len() == want.len()
-                    && body.iter().zip(&want).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0;
+                let ok = ct_eq(body, &want);
                 if !ok {
                     return self.fail(
                         r,
@@ -701,10 +704,14 @@ impl ClientHello {
         let cookie = b.get(at + 1..at + 1 + n)?.to_vec();
         at += 1 + n;
         let n = u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?) as usize;
+        if !n.is_multiple_of(2) {
+            return None;
+        }
         let suites = b
             .get(at + 2..at + 2 + n)?
-            .chunks(2)
-            .filter(|c| c.len() == 2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         at += 2 + n;
@@ -726,10 +733,6 @@ impl ClientHello {
             extensions,
         })
     }
-}
-
-fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// A DTLS-PSK client, enough to drive the server in tests.
