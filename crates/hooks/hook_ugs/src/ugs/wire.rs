@@ -188,24 +188,25 @@ impl WireState {
         super::lock_sdk(&self.offsets, "ugs.wire.offsets").remove(channel);
     }
 
-    pub(crate) fn subscribe(&self, channel: &str, conn: u64, tx: &SyncSender<Out>) {
+    pub(crate) fn subscribe(&self, channel: &str, conn: u64, tx: &SyncSender<Out>) -> bool {
         if channel.len() > MAX_CHANNEL_LEN {
             log!(
                 "ugs wire: rejecting overlong channel name ({} bytes)",
                 channel.len()
             );
-            return;
+            return false;
         }
         let mut s = super::lock_sdk(&self.subs, "ugs.wire.subs");
         if !s.contains_key(channel) && s.len() >= MAX_CHANNELS {
             log!("ugs wire: channel cap ({MAX_CHANNELS}) reached, rejecting subscribe");
-            return;
+            return false;
         }
         let list = s.entry(channel.to_string()).or_default();
         if !list.iter().any(|(c, _)| *c == conn) {
             list.push((conn, tx.clone()));
         }
         log!("ugs wire: subscribed to {channel}");
+        true
     }
 
     pub(crate) fn unsubscribe(&self, channel: Option<&str>, conn: u64) {
@@ -238,8 +239,8 @@ pub fn forget(channel: &str) {
     super::state().wire.forget(channel);
 }
 
-fn subscribe(channel: &str, conn: u64, tx: &SyncSender<Out>) {
-    super::state().wire.subscribe(channel, conn, tx);
+fn subscribe(channel: &str, conn: u64, tx: &SyncSender<Out>) -> bool {
+    super::state().wire.subscribe(channel, conn, tx)
 }
 
 fn unsubscribe(channel: Option<&str>, conn: u64) {
@@ -281,9 +282,10 @@ fn commands(text: &str, conn: u64, tx: &SyncSender<Out>) -> Vec<String> {
         let reply = if !cmd.get("connect").is_null() {
             let mut subs = Vec::new();
             if let Json::Obj(requested) = cmd.get("connect").get("subs") {
-                for (ch, _) in requested {
-                    subscribe(ch, conn, tx);
-                    subs.push((ch.clone(), subscribe_result(ch)));
+                for (ch, _) in requested.iter().take(MAX_CHANNELS) {
+                    if subscribe(ch, conn, tx) {
+                        subs.push((ch.clone(), subscribe_result(ch)));
+                    }
                 }
             }
             Json::obj(vec![

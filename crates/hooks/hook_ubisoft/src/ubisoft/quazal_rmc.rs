@@ -308,7 +308,7 @@ impl QuazalEndpoint {
                 };
                 let name = r.read_string();
                 let attrs = Self::read_optional_attrs(&mut r);
-                if update_session(session_id, name, attrs).is_none() {
+                if update_session(session_id, pid, name, attrs).is_none() {
                     return rmc::encode_rmc_error(req.protocol_id, req.call_id, ERR_MISSING_DATA);
                 }
                 w.write_u32(RESULT_OK);
@@ -325,7 +325,10 @@ impl QuazalEndpoint {
                 let Some(session_id) = r.read_u32() else {
                     return rmc::encode_rmc_error(req.protocol_id, req.call_id, ERR_MISSING_DATA);
                 };
-                let _ = leave_session(session_id, pid, req.method_id == 4);
+                let ok = leave_session(session_id, pid, req.method_id == 4);
+                if req.method_id == 4 && !ok {
+                    return rmc::encode_rmc_error(req.protocol_id, req.call_id, ERR_MISSING_DATA);
+                }
                 w.write_u32(RESULT_OK);
                 rmc::encode_rmc_success(
                     req.protocol_id,

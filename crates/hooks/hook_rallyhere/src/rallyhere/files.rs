@@ -160,12 +160,7 @@ impl InstanceDefaults {
 
 /// A host as compared: no port, no trailing dot, lowercase.
 pub fn normalize(host: &str) -> String {
-    host.trim()
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches('.')
-        .to_ascii_lowercase()
+    peerparty_hook_rt::util::baas::normalize_host(host)
 }
 
 /// Parses and validates a RallyHere `config.json` document.
