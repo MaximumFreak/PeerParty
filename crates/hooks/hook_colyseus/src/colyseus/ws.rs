@@ -82,7 +82,7 @@ fn broadcast_lan(room_id: &str, payload: &[u8]) {
     };
     let relayed = protocol::encode_lan_relay(room_id, payload);
     let me = lan.me();
-    for (peer_id, _) in lan.peers() {
+    for peer_id in lan.peer_ids() {
         if peer_id == me {
             continue;
         }

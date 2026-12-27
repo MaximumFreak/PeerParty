@@ -408,11 +408,7 @@ impl SocialState {
         if let Some(p) = self.ids.get(&user_id).copied() {
             return Some(p);
         }
-        let found = lan_ref
-            .peers()
-            .into_iter()
-            .map(|(p, _)| p)
-            .find(|&p| social_user_id(p) == user_id)?;
+        let found = lan_ref.find_peer(|p| social_user_id(p) == user_id)?;
         self.ids.insert(user_id, found);
         Some(found)
     }

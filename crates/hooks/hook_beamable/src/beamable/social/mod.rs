@@ -958,7 +958,7 @@ pub fn handle_chat(method: &str, path: &str, body: &str) -> (u16, String) {
             let msg_str = msg.to_string();
             ws::broadcast_notification("chat.message", &msg_str);
             if let Some(lan) = crate::net::lan_if_started() {
-                for (peer_id, _) in lan.peers() {
+                for peer_id in lan.peer_ids() {
                     if peer_id != lan.me() {
                         let _ = lan.send(
                             peer_id,

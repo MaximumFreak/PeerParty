@@ -117,10 +117,7 @@ fn lower_hex_nibble(b: u8) -> Option<u8> {
 fn find_lan_peer_by_profile_id(pid: &str) -> Option<String> {
     let prefix = parse_profile_id_prefix(pid)?;
     let lan = crate::net::lan_if_started()?;
-    let self_id = lan.me();
-    lan.peers()
-        .into_iter()
-        .find(|(id, _)| *id != self_id && id.0[..8] == prefix)
+    lan.find_peer_with_name(|id| id.0[..8] == prefix)
         .map(|(id, peer_name)| format_peer_display_name(id, peer_name))
 }
 
@@ -557,7 +554,7 @@ fn handle_chat(op: &str, data: &Json) -> Json {
             // Relay chat message to LAN peers outside lock.
             if let Some(lan) = crate::net::lan_if_started() {
                 let self_id = lan.me();
-                for (peer_id, _) in lan.peers() {
+                for peer_id in lan.peer_ids() {
                     if peer_id != self_id {
                         let _ = lan.send(
                             peer_id,

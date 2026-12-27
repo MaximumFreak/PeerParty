@@ -431,7 +431,7 @@ fn handle_normal_mode(tend: TendHeader, normal_payload: &[u8], sender_cid: Optio
         wire.push(u8::from(tend.is_reliable));
         wire.extend_from_slice(normal_payload);
         let me = lan.me();
-        for (peer, _) in lan.peers() {
+        for peer in lan.peer_ids() {
             if peer != me {
                 let _ = lan.send(
                     peer,
