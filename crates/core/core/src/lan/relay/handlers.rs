@@ -40,62 +40,59 @@ pub(in crate::lan) fn drain(inner: &Inner, s: &mut State) {
 /// sealed bytes of the connection. Anything else, or anything that doesn't open, ends
 /// it (the player in between can end it anyway; it can't make it say anything).
 fn arrived(inner: &Inner, s: &mut State, key: EndKey, mut data: Vec<u8>) {
-    if !s.relay.ends.contains_key(&key) {
-        offered(inner, s, key, data);
-        return;
-    }
     let (hop, far, stream) = key;
     let me = inner.me;
-    let far_key = s.peers.get(&far).map(|p| p.conn.key);
-    let Some(end) = s.relay.ends.get_mut(&key) else {
-        return;
-    };
-    let End { tx, queued, crypt } = end;
-    let ok = match crypt {
-        Crypt::Offered(mine) => {
-            let keys = parse_answer(&data)
-                .zip(far_key)
-                .filter(|((blob, sig), k)| {
-                    public::relay_proves(
-                        k,
-                        sig,
-                        &answer_transcript(&inner.game, far, me, stream, blob, &mine.blob),
-                    )
-                })
-                .and_then(|((blob, _), _)| Keys::derive(&psk(me, far, stream), mine, &blob));
-            match keys {
-                Some(keys) => {
-                    *crypt = Crypt::Keyed {
-                        keys,
-                        sent: 0,
-                        got: 0,
-                    };
-                    // Our side's pump waits for this.
-                    inner.wake.notify_all();
-                    true
-                }
-                None => false,
-            }
-        }
-        Crypt::Keyed { keys, got, .. } => match data.split_first_mut() {
-            Some((&mut DATA, sealed)) => {
-                match keys.open_in_place_slice(*got, &stream.to_le_bytes(), sealed) {
-                    Some(plain) => {
-                        let plain_len = plain.len();
-                        *got += 1;
-                        if plain_len == 0 {
-                            true
-                        } else {
-                            data.copy_within(1..1 + plain_len, 0);
-                            data.truncate(plain_len);
-                            enqueue_end(tx, queued, data)
-                        }
+    let ok = if let Some(End { tx, queued, crypt }) = s.relay.ends.get_mut(&key) {
+        match crypt {
+            Crypt::Offered(mine) => {
+                let far_key = s.peers.get(&far).map(|p| p.conn.key);
+                let keys = parse_answer(&data)
+                    .zip(far_key)
+                    .filter(|((blob, sig), k)| {
+                        public::relay_proves(
+                            k,
+                            sig,
+                            &answer_transcript(&inner.game, far, me, stream, blob, &mine.blob),
+                        )
+                    })
+                    .and_then(|((blob, _), _)| Keys::derive(&psk(me, far, stream), mine, &blob));
+                match keys {
+                    Some(keys) => {
+                        *crypt = Crypt::Keyed {
+                            keys,
+                            sent: 0,
+                            got: 0,
+                        };
+                        // Our side's pump waits for this.
+                        inner.wake.notify_all();
+                        true
                     }
                     None => false,
                 }
             }
-            _ => false,
-        },
+            Crypt::Keyed { keys, got, .. } => match data.split_first_mut() {
+                Some((&mut DATA, sealed)) => {
+                    match keys.open_in_place_slice(*got, &stream.to_le_bytes(), sealed) {
+                        Some(plain) => {
+                            let plain_len = plain.len();
+                            *got += 1;
+                            if plain_len == 0 {
+                                true
+                            } else {
+                                data.copy_within(1..1 + plain_len, 0);
+                                data.truncate(plain_len);
+                                enqueue_end(tx, queued, data)
+                            }
+                        }
+                        None => false,
+                    }
+                }
+                _ => false,
+            },
+        }
+    } else {
+        offered(inner, s, key, data);
+        return;
     };
     if !ok {
         (inner.log)(&format!(
