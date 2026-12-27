@@ -105,6 +105,7 @@ def main(argv: list[str] | None = None) -> int:
     p_san.add_argument("--dry-run", action="store_true", help="Print plan as JSON without writing outputs")
     p_san.add_argument("--event", default=None, help="GitHub event name (defaults to $EVENT_NAME)")
     p_san.add_argument("--file", action="append", dest="files", help="Simulate a changed file (repeatable)")
+    p_san.add_argument("--label", action="append", dest="labels", help="Simulate a PR label (repeatable)")
 
     p_miri = sub.add_parser("miri-plan", help="Compute Miri shard matrix for miri.yml")
     p_miri.add_argument("--github-output", action="store_true", help="Write outputs to $GITHUB_OUTPUT")

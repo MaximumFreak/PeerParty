@@ -111,19 +111,13 @@ class FuzzPlanTests(unittest.TestCase):
         bins = manifest.get("bin", [])
         self.assertGreaterEqual(len(bins), 20)
         pat = re.compile(r"\b(peerparty_[a-z0-9_]+)\b")
-        path_mod_pat = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
         for b in bins:
             name = b["name"]
             self.assertEqual(b.get("required-features"), [name], name)
             self.assertIn(name, features, name)
             self.assertIn(name, all_feat, name)
             target_path = self.graph.root / "fuzz" / b["path"]
-            src = target_path.read_text(encoding="utf-8")
-            sources = [src]
-            for rel in path_mod_pat.findall(src):
-                mod_path = (target_path.parent / rel).resolve()
-                if mod_path.is_file():
-                    sources.append(mod_path.read_text(encoding="utf-8"))
+            sources = fp._read_target_sources(target_path)
             expected_deps = {f"dep:{pkg}" for s in sources for pkg in pat.findall(s)}
             self.assertEqual(set(features[name]), expected_deps, name)
 

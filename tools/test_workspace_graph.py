@@ -1109,6 +1109,45 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertFalse(json.loads(buf_san.getvalue())["sanitizers"])
 
+        buf_san_lbl = io.StringIO()
+        with contextlib.redirect_stdout(buf_san_lbl):
+            rc = wg.main(
+                [
+                    "sanitizer-plan",
+                    "--event",
+                    "pull_request",
+                    "--file",
+                    "README.md",
+                    "--label",
+                    "coverage",
+                    "--dry-run",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertTrue(json.loads(buf_san_lbl.getvalue())["coverage"])
+
+        buf_san_env = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"PR_LABELS": '["coverage"]'}, clear=False),
+            contextlib.redirect_stdout(buf_san_env),
+        ):
+            rc = wg.main(
+                ["sanitizer-plan", "--event", "pull_request", "--file", "README.md", "--dry-run"]
+            )
+        self.assertEqual(rc, 0)
+        self.assertTrue(json.loads(buf_san_env.getvalue())["coverage"])
+
+        for nc_path in (".github/dependabot.yml", ".github/CODEOWNERS"):
+            self.assertRegex(nc_path, wg.NON_CODE_RE, nc_path)
+            plan_nc = wg.compute_ci_plan(
+                self.graph,
+                event_name="pull_request",
+                changed_files=[nc_path],
+                pr_labels=set(),
+            )
+            self.assertFalse(plan_nc["run_all"], nc_path)
+            self.assertFalse(plan_nc["test_core"], nc_path)
+
         buf_miri = io.StringIO()
         with contextlib.redirect_stdout(buf_miri):
             rc = wg.main(

@@ -37,7 +37,7 @@ both.
   PlayFab's web API; Photon rooms; Unity's Authentication, Lobby and Relay), unless a
   service is set to the official servers. Everything works with no internet: see
   [Offline](layers.md#offline).
-- `peerparty -h`, `peerparty --help`: print usage and command-line options and exit.
+- `peerparty -h`, `peerparty --help` (or `/?` on Windows): print usage and command-line options and exit.
 - `peerparty --invite`: the game in front invites every other player to where it is.
   It says so, or fails (exit code 1) when no game took it. The window's "Invite local
   players" asks the game that was last in front.
