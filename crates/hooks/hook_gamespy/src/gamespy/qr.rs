@@ -68,6 +68,9 @@ impl GameServer {
 struct RegistryInner {
     /// Local servers keyed by `(instance_key_u32, src_port)`.
     local: HashMap<(u32, u16), GameServer>,
+    /// Earliest expiry instant (`s.updated + SERVER_TTL`) among entries in `local`,
+    /// or `None` when `local` is empty.
+    next_local_expire: Option<Instant>,
     /// Verified challenge instance keys.
     challenged: HashMap<(u32, u16), Instant>,
 }
@@ -76,8 +79,39 @@ impl RegistryInner {
     fn new() -> Self {
         Self {
             local: HashMap::new(),
+            next_local_expire: None,
             challenged: HashMap::new(),
         }
+    }
+
+    fn note_local_expiry(&mut self, updated: Instant) {
+        let exp = updated + SERVER_TTL;
+        self.next_local_expire = Some(match self.next_local_expire {
+            Some(cur) => cur.min(exp),
+            None => exp,
+        });
+    }
+
+    fn sweep_local(&mut self, now: Instant) {
+        if match self.next_local_expire {
+            None => true,
+            Some(t) => now < t,
+        } {
+            return;
+        }
+        let mut next: Option<Instant> = None;
+        self.local.retain(|_, s| {
+            let keep = now.duration_since(s.updated) < SERVER_TTL;
+            if keep {
+                let exp = s.updated + SERVER_TTL;
+                next = Some(match next {
+                    Some(cur) => cur.min(exp),
+                    None => exp,
+                });
+            }
+            keep
+        });
+        self.next_local_expire = next;
     }
 }
 
@@ -125,9 +159,7 @@ impl ServerRegistry {
 
         {
             let mut inner = self.inner.lock();
-            inner
-                .local
-                .retain(|_, s| now.duration_since(s.updated) < SERVER_TTL);
+            inner.sweep_local(now);
             if inner.local.len() >= MAX_LOCAL_SERVERS
                 && !inner.local.contains_key(&key)
                 && let Some(oldest) = inner
@@ -139,6 +171,7 @@ impl ServerRegistry {
                 inner.local.remove(&oldest);
             }
             inner.local.insert(key, srv.clone());
+            inner.note_local_expiry(now);
         }
 
         if let Some(lan) = crate::net::lan_if_started() {
@@ -156,7 +189,11 @@ impl ServerRegistry {
         let removed = {
             let mut inner = self.inner.lock();
             inner.challenged.remove(&key);
-            inner.local.remove(&key)
+            let out = inner.local.remove(&key);
+            if inner.local.is_empty() {
+                inner.next_local_expire = None;
+            }
+            out
         };
         if let Some(srv) = removed
             && let (Some(lan), Some(lid)) = (crate::net::lan_if_started(), srv.lobby_id)
@@ -168,8 +205,15 @@ impl ServerRegistry {
     /// Refreshes the last-seen timestamp for a local server on `KEEPALIVE`.
     pub(crate) fn touch_local(&self, key: (u32, u16)) {
         let mut inner = self.inner.lock();
-        if let Some(srv) = inner.local.get_mut(&key) {
-            srv.updated = Instant::now();
+        let updated = if let Some(srv) = inner.local.get_mut(&key) {
+            let now = Instant::now();
+            srv.updated = now;
+            Some(now)
+        } else {
+            None
+        };
+        if let Some(now) = updated {
+            inner.note_local_expiry(now);
         }
     }
 
@@ -179,9 +223,7 @@ impl ServerRegistry {
         let now = Instant::now();
         let mut out: Vec<GameServer> = {
             let mut inner = self.inner.lock();
-            inner
-                .local
-                .retain(|_, s| now.duration_since(s.updated) < SERVER_TTL);
+            inner.sweep_local(now);
             inner
                 .local
                 .values()
@@ -615,5 +657,140 @@ fn pump_loop() {
             }
         }
         crate::net::wait_events(Front::GameSpy, Duration::from_millis(50));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_server(updated: Instant, port: u16) -> GameServer {
+        GameServer {
+            gamename: "testgame".into(),
+            public_ip: Ipv4Addr::LOCALHOST,
+            query_port: port,
+            local_ip: None,
+            local_port: None,
+            keys: HashMap::new(),
+            updated,
+            lobby_id: None,
+        }
+    }
+
+    #[test]
+    fn sweep_local_empty_map_is_noop() {
+        let mut inner = RegistryInner::new();
+        assert!(inner.next_local_expire.is_none());
+        inner.sweep_local(Instant::now() + SERVER_TTL);
+        assert!(inner.local.is_empty());
+        assert!(inner.next_local_expire.is_none());
+    }
+
+    #[test]
+    fn sweep_local_skips_retain_before_cached_deadline() {
+        let mut inner = RegistryInner::new();
+        let t0 = Instant::now();
+        // Insert an entry directly with an earlier timestamp than the cached deadline
+        // to prove sweep_local obeys the fast-path gate when now < next_local_expire.
+        inner.local.insert((1, 7777), sample_server(t0, 7777));
+        inner.next_local_expire = Some(t0 + SERVER_TTL + Duration::from_secs(10));
+
+        inner.sweep_local(t0 + SERVER_TTL);
+        assert!(inner.local.contains_key(&(1, 7777)));
+        assert_eq!(
+            inner.next_local_expire,
+            Some(t0 + SERVER_TTL + Duration::from_secs(10))
+        );
+    }
+
+    #[test]
+    fn sweep_local_exact_boundary_expiry_evicts_server() {
+        let mut inner = RegistryInner::new();
+        let t0 = Instant::now();
+        inner.local.insert((1, 1000), sample_server(t0, 1000));
+        inner.note_local_expiry(t0);
+        assert_eq!(inner.next_local_expire, Some(t0 + SERVER_TTL));
+
+        // 1 ns before expiry: kept.
+        inner.sweep_local(t0 + SERVER_TTL - Duration::from_nanos(1));
+        assert!(inner.local.contains_key(&(1, 1000)));
+        assert_eq!(inner.next_local_expire, Some(t0 + SERVER_TTL));
+
+        // Exact boundary (now == updated + SERVER_TTL): evicted and deadline cleared.
+        inner.sweep_local(t0 + SERVER_TTL);
+        assert!(inner.local.is_empty());
+        assert!(inner.next_local_expire.is_none());
+    }
+
+    #[test]
+    fn sweep_local_partial_expiry_advances_next_local_expire() {
+        let mut inner = RegistryInner::new();
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(10);
+        let t2 = t0 + Duration::from_secs(30);
+
+        for (key, updated) in [((1, 1), t0), ((2, 2), t1), ((3, 3), t2)] {
+            inner.local.insert(key, sample_server(updated, key.1));
+            inner.note_local_expiry(updated);
+        }
+        assert_eq!(inner.next_local_expire, Some(t0 + SERVER_TTL));
+
+        inner.sweep_local(t0 + SERVER_TTL);
+        assert_eq!(inner.local.len(), 2);
+        assert!(!inner.local.contains_key(&(1, 1)));
+        assert_eq!(inner.next_local_expire, Some(t1 + SERVER_TTL));
+
+        inner.sweep_local(t1 + SERVER_TTL);
+        assert_eq!(inner.local.len(), 1);
+        assert!(!inner.local.contains_key(&(2, 2)));
+        assert_eq!(inner.next_local_expire, Some(t2 + SERVER_TTL));
+
+        inner.sweep_local(t2 + SERVER_TTL);
+        assert!(inner.local.is_empty());
+        assert!(inner.next_local_expire.is_none());
+    }
+
+    #[test]
+    fn sweep_local_refresh_before_expiry_keeps_server_and_advances_deadline() {
+        let mut inner = RegistryInner::new();
+        let t0 = Instant::now();
+        let key = (7, 27015);
+        inner.local.insert(key, sample_server(t0, 27015));
+        inner.note_local_expiry(t0);
+
+        let refreshed = t0 + Duration::from_secs(60);
+        if let Some(srv) = inner.local.get_mut(&key) {
+            srv.updated = refreshed;
+        }
+        inner.note_local_expiry(refreshed);
+        // Conservative min stays at t0 + SERVER_TTL until the first sweep.
+        assert_eq!(inner.next_local_expire, Some(t0 + SERVER_TTL));
+
+        // Sweeping at the old deadline keeps the refreshed entry and advances next_local_expire.
+        inner.sweep_local(t0 + SERVER_TTL);
+        assert!(inner.local.contains_key(&key));
+        assert_eq!(inner.next_local_expire, Some(refreshed + SERVER_TTL));
+
+        // Sweeping at the new deadline evicts it.
+        inner.sweep_local(refreshed + SERVER_TTL);
+        assert!(inner.local.is_empty());
+        assert!(inner.next_local_expire.is_none());
+    }
+
+    #[test]
+    fn remove_local_clears_next_local_expire_when_last_removed() {
+        let reg = ServerRegistry::new();
+        let key = (42, 27900);
+        let now = Instant::now();
+        {
+            let mut inner = reg.inner.lock();
+            inner.local.insert(key, sample_server(now, 27900));
+            inner.note_local_expiry(now);
+            assert!(inner.next_local_expire.is_some());
+        }
+        reg.remove_local(key);
+        let inner = reg.inner.lock();
+        assert!(inner.local.is_empty());
+        assert!(inner.next_local_expire.is_none());
     }
 }
