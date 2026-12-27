@@ -426,8 +426,9 @@ fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
         }
         // Overwrite field 3 (`user_id_from`) with the verified sender peer's PROS user ID
         // so a LAN peer cannot spoof another peer's identity.
-        let verified = ensure_signaling_sender(data, &peer_user_id(from));
-        if verified.len() <= MAX_RELAY_PAYLOAD {
+        if let Some(verified) = ensure_signaling_sender(data, &peer_user_id(from))
+            && verified.len() <= MAX_RELAY_PAYLOAD
+        {
             broadcast_push(PUSH_MSG_SIGNALING, Some(&verified));
         }
     } else if socket == CHAT_SOCK {
@@ -458,19 +459,16 @@ fn signaling_target_user_id(raw: &[u8]) -> Option<String> {
 
 /// Rewrites `user_id_from` (field 3) on a `SignalingMessage` to `sender_uid` so a
 /// sender can never omit or spoof the originating PROS user ID.
-fn ensure_signaling_sender(raw: &[u8], sender_uid: &str) -> Vec<u8> {
+///
+/// Returns `None` if the protobuf payload is malformed or contains an unsupported wire
+/// type, preventing unparsed trailing bytes from smuggling a spoofed field 3.
+fn ensure_signaling_sender(raw: &[u8], sender_uid: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(raw.len() + sender_uid.len() + 4);
     let mut r = PbReader::new(raw);
     while !r.is_eof() {
         let start = r.pos();
-        let Some((f, wire)) = r.next_tag() else {
-            out.extend_from_slice(&raw[start..]);
-            break;
-        };
-        if r.skip(wire).is_none() {
-            out.extend_from_slice(&raw[start..]);
-            break;
-        }
+        let (f, wire) = r.next_tag()?;
+        r.skip(wire)?;
         if f != 3 {
             out.extend_from_slice(&raw[start..r.pos()]);
         }
@@ -478,7 +476,7 @@ fn ensure_signaling_sender(raw: &[u8], sender_uid: &str) -> Vec<u8> {
     let mut patch = PbWriter::new();
     patch.write_string(3, sender_uid);
     out.extend_from_slice(&patch.into_bytes());
-    out
+    Some(out)
 }
 
 fn handle_client_binary(payload: &[u8], tx: &SyncSender<Out>, authed: &mut bool) {
@@ -534,25 +532,23 @@ fn handle_client_binary(payload: &[u8], tx: &SyncSender<Out>, authed: &mut bool)
             if let Some(sig) = signal_bytes
                 && sig.len() <= MAX_RELAY_PAYLOAD
                 && let Some(target_uid) = signaling_target_user_id(sig)
+                && let Some(patched) = ensure_signaling_sender(sig, &uid)
+                && patched.len() <= MAX_RELAY_PAYLOAD
             {
-                let patched = ensure_signaling_sender(sig, &uid);
-                if patched.len() <= MAX_RELAY_PAYLOAD {
-                    if target_uid == uid {
-                        let token = encode_push_token(1, &uid);
-                        let header = encode_push_header(&token, PUSH_MSG_SIGNALING, 1);
-                        let _ =
-                            tx.try_send(Out::Batch(vec![Arc::from(header), Arc::from(patched)]));
-                    } else if let Some(target_peer) = peer_from_user_id(&target_uid)
-                        && let Some(lan) = crate::net::lan()
-                    {
-                        let _ = lan.send(
-                            target_peer,
-                            SIG_SOCK,
-                            0,
-                            &patched,
-                            peerparty_core::SendOpts::RELIABLE,
-                        );
-                    }
+                if target_uid == uid {
+                    let token = encode_push_token(1, &uid);
+                    let header = encode_push_header(&token, PUSH_MSG_SIGNALING, 1);
+                    let _ = tx.try_send(Out::Batch(vec![Arc::from(header), Arc::from(patched)]));
+                } else if let Some(target_peer) = peer_from_user_id(&target_uid)
+                    && let Some(lan) = crate::net::lan()
+                {
+                    let _ = lan.send(
+                        target_peer,
+                        SIG_SOCK,
+                        0,
+                        &patched,
+                        peerparty_core::SendOpts::RELIABLE,
+                    );
                 }
             }
         }
@@ -728,7 +724,7 @@ mod tests {
         sig.write_string(4, "target-uid");
         sig.write_bytes(5, b"offer");
         let raw = sig.into_bytes();
-        let patched = ensure_signaling_sender(&raw, "real-sender");
+        let patched = ensure_signaling_sender(&raw, "real-sender").unwrap();
         assert_eq!(
             signaling_target_user_id(&patched).as_deref(),
             Some("target-uid")
@@ -743,6 +739,19 @@ mod tests {
             }
         }
         assert_eq!(senders, vec!["real-sender".to_string()]);
+    }
+
+    #[test]
+    fn ensure_signaling_sender_rejects_malformed_or_unknown_wire_type() {
+        let mut sig = PbWriter::new();
+        sig.write_string(1, "msg-1");
+        let mut raw = sig.into_bytes();
+        // Unsupported wire type 3 (start group) before a spoofed field 3 must be rejected.
+        raw.push((15u8 << 3) | 3);
+        let mut spoof = PbWriter::new();
+        spoof.write_string(3, "spoofed-sender");
+        raw.extend_from_slice(&spoof.into_bytes());
+        assert!(ensure_signaling_sender(&raw, "real-sender").is_none());
     }
 
     #[test]
