@@ -330,8 +330,9 @@ impl Inner {
     }
 
     /// Zero-allocation fast path for unreliable `Msg::ChanData` datagrams (`ordered = false`).
-    /// Mirrors `receive_one` for `Msg::ChanData` without allocating owned `String`/`Vec<u8>`
-    /// fields until a packet is actually queued into the inbox or opens a new channel request.
+    /// Mirrors `receive` / `dispatch_locked` for `Msg::ChanData` without allocating owned
+    /// `String`/`Vec<u8>` fields until a packet is actually queued into the inbox or opens a
+    /// new channel request.
     fn receive_chan_data(&self, conn: &Arc<Conn>, socket: &str, channel: u8, data: &[u8]) {
         self.receive_chan_data_batch(&[crate::mesh::ChanDataItem {
             conn: conn.clone(),
