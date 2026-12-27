@@ -217,7 +217,21 @@ impl Inner {
 
     /// How good a connection's path is (`rank`).
     pub(super) fn rank_of(&self, conn: &Conn) -> u8 {
-        rank(self.trust(conn), self.relayed(conn))
+        if !conn.addr.ip().is_loopback() {
+            return rank(Trust::Lan, false);
+        }
+        let (trust, relayed) = match self
+            .tunnels
+            .lock()
+            .get(&conn.addr)
+            .map(|e| (e.tunnel.public, e.relayed))
+        {
+            Some((_, Some(t))) => (t, true),
+            Some((true, None)) => (Trust::Public, false),
+            Some((false, None)) => (Trust::Room, false),
+            None => (Trust::Lan, false),
+        };
+        rank(trust, relayed)
     }
 
     /// How a connection reaches us, for the log (no internet address).
