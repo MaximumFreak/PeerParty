@@ -325,13 +325,20 @@ fn guards_relay_server_optional_bind_arg() {
     assert!(
         matches!(parse(args(&["--relay-server", "127.0.0.1:3479"])), Ok(Command::RelayServer(ref b)) if b == "127.0.0.1:3479")
     );
-    assert!(
-        matches!(parse(args(&["--relay-server", "--help"])), Ok(Command::RelayServer(ref b)) if b == &default_bind)
-    );
+    assert!(matches!(
+        parse(args(&["--relay-server", "--help"])),
+        Ok(Command::Help)
+    ));
+    assert!(matches!(
+        parse(args(&["--relay-server", "-h"])),
+        Ok(Command::Help)
+    ));
+    assert!(parse(args(&["--relay-server", "127.0.0.1:3479", "extra"])).is_err());
+    assert!(parse(args(&["--relay-server", "--unknown"])).is_err());
 }
 
 #[test]
-fn rejects_trailing_args_on_standalone_utility_flags() {
+fn rejects_trailing_args_and_invalid_values() {
     for flag in [
         "--new-room",
         "--net-test",
@@ -339,6 +346,8 @@ fn rejects_trailing_args_on_standalone_utility_flags() {
         "--upload-logs",
         "--pads",
         "--invite",
+        "--blocked",
+        "--friends",
     ] {
         assert!(
             parse(args(&[flag])).is_ok(),
@@ -349,4 +358,24 @@ fn rejects_trailing_args_on_standalone_utility_flags() {
             "{flag} with trailing arg should return Err(usage)"
         );
     }
+    for flag in ["--block", "--unblock", "--friend", "--unfriend"] {
+        assert!(parse(args(&[flag, "fp1"])).is_ok());
+        assert!(parse(args(&[flag, "fp1", "unexpected"])).is_err());
+    }
+    assert!(parse(args(&["--fix-firewall", "game.exe", "--report"])).is_err());
+    assert!(parse(args(&["--fix-firewall", "game.exe", "--unknown"])).is_err());
+    assert!(parse(args(&["--set", "=value", "game.exe"])).is_err());
+    assert!(parse(args(&["--set", "  =value", "game.exe"])).is_err());
+    assert!(parse(args(&["--audio-outputs", "sink1,,sink2", "game.exe"])).is_err());
+    assert!(parse(args(&["--audio-outputs", "  ", "game.exe"])).is_err());
+}
+
+#[test]
+fn process_exit_code_maps_unix_low_zero_byte_to_one() {
+    assert_eq!(process_exit_code(0), 0);
+    assert_eq!(process_exit_code(1), 1);
+    #[cfg(unix)]
+    assert_eq!(process_exit_code(256), 1);
+    #[cfg(not(unix))]
+    assert_eq!(process_exit_code(256), 256);
 }

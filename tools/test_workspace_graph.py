@@ -1047,24 +1047,26 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         self.assertFalse(plan_wg["coverage"])
 
     def test_cli_sanitizer_plan_empty_changed_fails_safe(self) -> None:
-        for env in ({}, {"CHANGED": ""}, {"CHANGED": "   \n\n  "}):
-            buf = io.StringIO()
-            with (
-                mock.patch.dict(os.environ, env, clear=False),
-                contextlib.redirect_stdout(buf),
-            ):
-                os.environ.pop("CHANGED", None) if not env else None
-                os.environ.pop("PR_LABELS", None)
-                rc = wg.main(["sanitizer-plan", "--event", "pull_request", "--dry-run"])
-            self.assertEqual(rc, 0)
-            data = json.loads(buf.getvalue())
-            self.assertTrue(data["sanitizers"])
-            self.assertEqual(
-                data["sanitizer_core_pkgs"],
-                ["peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"],
-            )
-            self.assertTrue(data["sanitizer_hook_rt"])
-            self.assertFalse(data["coverage"])
+        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
+            for env in ({}, {"CHANGED": ""}, {"CHANGED": "   \n\n  "}):
+                buf = io.StringIO()
+                with (
+                    mock.patch.dict(os.environ, env, clear=False),
+                    contextlib.redirect_stdout(buf),
+                ):
+                    os.environ.pop("CHANGED", None) if not env else None
+                    os.environ.pop("PR_LABELS", None)
+                    rc = wg.main(["sanitizer-plan", "--event", event, "--dry-run"])
+                self.assertEqual(rc, 0, (event, env))
+                data = json.loads(buf.getvalue())
+                self.assertTrue(data["sanitizers"], (event, env))
+                self.assertEqual(
+                    data["sanitizer_core_pkgs"],
+                    ["peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"],
+                    (event, env),
+                )
+                self.assertTrue(data["sanitizer_hook_rt"], (event, env))
+                self.assertEqual(data["coverage"], event != "pull_request", (event, env))
 
     def test_miri_plan_scoped_and_full(self) -> None:
         plan_docs = wg.compute_miri_plan(
@@ -1302,6 +1304,32 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
             payload = json.loads(buf_mod.getvalue())
             self.assertEqual(payload["crate_cycles"], [])
             self.assertEqual(payload["module_cycles"], {"c1": [["alpha", "beta"]]})
+
+    def test_cycles_strip_nested_comments_and_literals(self) -> None:
+        from workspace_graph.cycles import _strip_comments_and_cfg_test
+
+        src = textwrap.dedent(
+            """\
+            /* outer /* nested */ still in comment
+               use crate::fake_nested::A; */
+            let s = "/* not a comment } */ use crate::fake_str::B;";
+            let r = r#"/* also not a comment {
+                use crate::fake_raw::C;
+            }"#;
+            #[cfg(test)]
+            mod tests {
+                let b = "}";
+                use crate::fake_test::D;
+            }
+            use crate::real_mod::E;
+            """
+        )
+        stripped = _strip_comments_and_cfg_test(src)
+        self.assertNotIn("fake_nested", stripped)
+        self.assertNotIn("fake_str", stripped)
+        self.assertNotIn("fake_raw", stripped)
+        self.assertNotIn("fake_test", stripped)
+        self.assertIn("use crate::real_mod::E;", stripped)
 
     def test_fetch_pr_files_counts_raw_objects_before_renames(self) -> None:
         from workspace_graph import cli as wg_cli
