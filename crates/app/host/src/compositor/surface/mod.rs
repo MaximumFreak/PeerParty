@@ -7,7 +7,7 @@ use peerparty_protocol::session::{PaneFit, PaneRect, PaneSlot, VirtualAspect};
 
 use super::{HIDDEN, MonitorBounds};
 use crate::instance::InstanceConn;
-use crate::ring::RingBlock;
+use peerparty_gfx::ring::RingBlock;
 
 pub(super) type StageTransformArg = ([u32; 2], [f32; 4]);
 

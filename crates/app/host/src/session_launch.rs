@@ -3,8 +3,10 @@ use std::time::{Duration, Instant};
 use peerparty_protocol::session::LayoutPreset;
 
 use super::*;
+use peerparty_display::desktop;
 use peerparty_rt::launch_types::InstanceInputs;
 use peerparty_rt::store::Prefs;
+use peerparty_shell_ui as shell_ui;
 
 /// Error returned by a [`PendingSpawner`] callback when spawning a staggered session copy fails.
 #[derive(Debug, Clone, thiserror::Error)]

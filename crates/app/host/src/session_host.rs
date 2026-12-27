@@ -1,4 +1,9 @@
 use super::*;
+use peerparty_display::desktop;
+use peerparty_gfx::gpu_egui;
+use peerparty_overlay as ui;
+use peerparty_perf::hud as perf_hud;
+use peerparty_shell_ui as shell_ui;
 
 /// This process's part before a session starts: real pixels, the keyboard and mouse
 /// hooks, the player's language and effects.

@@ -1,6 +1,9 @@
 use peerparty_protocol::ipc::HostMsg;
 
 use super::*;
+use peerparty_display::desktop;
+use peerparty_input::pad;
+use peerparty_overlay as ui;
 
 pub(super) struct PollPadsArgs<'a> {
     pub(super) focus: usize,

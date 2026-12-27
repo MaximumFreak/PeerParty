@@ -3,6 +3,9 @@ use std::time::{Duration, Instant};
 use peerparty_protocol::ipc::HostMsg;
 
 use super::*;
+use peerparty_display::desktop;
+use peerparty_input::pad;
+use peerparty_shell_ui as shell_ui;
 
 pub(super) use session_shell_frame::{
     build_studio_info, close_layout_studio, frame_shell, frame_shell_inner, frame_studio,

@@ -1,6 +1,10 @@
 use peerparty_protocol::ipc::HostMsg;
 
 use super::*;
+use peerparty_display::desktop;
+use peerparty_input::{input_hub, pad};
+use peerparty_overlay as ui;
+use peerparty_shell_ui as shell_ui;
 
 /// Typed outcome returned by `InputRoutingState::poll_pads`.
 pub(super) struct PollPadsOutcome {

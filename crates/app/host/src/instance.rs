@@ -11,11 +11,14 @@ use std::time::{Duration, Instant};
 use peerparty_protocol::ipc::HostMsg;
 use peerparty_protocol::session::InstanceSpec;
 
-use super::desktop::{self, Ended, GameWindow, Rect};
-use super::input_hub::InputBlock;
+use peerparty_display::desktop::{self, Ended, GameWindow, Rect};
+use peerparty_gfx::{frame, ring};
+use peerparty_input::input_hub::InputBlock;
+use peerparty_overlay as ui;
+
+use super::pipe;
 use super::platform;
 use super::tracked::Tracked;
-use super::{frame, pipe, ui};
 
 /// How long an open overlay may go undrawn inside the game before it closes itself. The
 /// hook says it draws within a quarter of a second of the game's next frame; a game
@@ -96,7 +99,7 @@ pub struct InstanceConn {
     pub(super) viewport: Tracked<Option<Viewport>>,
     pub(super) surface: Tracked<Option<Surface>>,
     /// The block saying which of its shared frames is newest (a session's copies).
-    pub ring: Option<std::sync::Arc<super::ring::RingBlock>>,
+    pub ring: Option<std::sync::Arc<ring::RingBlock>>,
     game_window: GameWindow,
     hwnd_checked: Option<Instant>,
     /// Whether it was told it plays as a later slot (`toast.later_slot`).
@@ -462,7 +465,7 @@ impl InstanceConn {
         self.viewport.edit_if(|vp| {
             if let Some(v) = vp
                 .as_mut()
-                .filter(|v| v.hwnd != 0 && !super::desktop::window_alive(v.hwnd))
+                .filter(|v| v.hwnd != 0 && !desktop::window_alive(v.hwnd))
             {
                 v.hwnd = 0;
                 true
@@ -678,7 +681,7 @@ mod tests {
         spec.compositor_capture = true;
         let mut inst = InstanceConn::detached(spec);
         inst.pid = std::process::id();
-        inst.ring = super::super::ring::RingBlock::create_file(&std::env::temp_dir(), inst.pid);
+        inst.ring = ring::RingBlock::create_file(&std::env::temp_dir(), inst.pid);
         let ring = inst.ring.as_ref().expect("file ring block").clone();
 
         #[cfg(all(unix, not(target_os = "linux")))]

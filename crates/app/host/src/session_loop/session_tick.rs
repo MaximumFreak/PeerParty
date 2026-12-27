@@ -4,6 +4,7 @@ use peerparty_protocol::ipc::HostMsg;
 
 use super::super::*;
 use crate::state::SESSION_KEYS;
+use peerparty_display::desktop;
 
 /// Focus and hotkey actions collected during a single `session_tick` pass.
 #[derive(Default)]

@@ -3,6 +3,7 @@ use std::time::Instant;
 use eframe::egui;
 
 use super::super::*;
+use peerparty_input::pad;
 
 impl OverlayController {
     /// Navigation for copy `i`'s open overlay: from the keyboard (through the hooks) and

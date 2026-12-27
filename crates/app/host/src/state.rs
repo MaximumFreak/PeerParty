@@ -10,22 +10,23 @@ use peerparty_rt::launch_types::{InstanceInputs, SlotInput, StaggerMode};
 use peerparty_rt::store::Prefs;
 use peerparty_ui_kit::shared::{EdgeLatch, KeyEdges};
 
-use crate::audio::AudioMixer;
+use peerparty_gfx::gpu_egui;
+use peerparty_input::input_hub::{self, InputHub};
+use peerparty_layout::LayoutStudio;
+use peerparty_overlay::{self as ui, Overlay};
+use peerparty_perf::hud as perf_hud;
+use peerparty_shell_ui as shell_ui;
+use peerparty_sys::audio::AudioMixer;
+
 use crate::firewall_watch::FirewallWatcher;
 use crate::gamebar;
-use crate::gpu_egui;
-use crate::input_hub::{self, InputHub};
-use crate::layout_studio::LayoutStudio;
 use crate::overlay_render::OverlayRenderer;
 use crate::perf;
-use crate::perf_hud;
 use crate::pipe;
 use crate::platform;
 use crate::prefs_sync::PrefsSync;
 use crate::session_launch::PendingSpawner;
-use crate::shell_ui;
 use crate::tracked::Tracked;
-use crate::ui::{self, Overlay};
 
 /// A split-screen session's keys, with Ctrl+Alt held while its window or a copy is in
 /// front: L the next layout, Z the focused copy on the whole window, 1 to 9 and 0 (the

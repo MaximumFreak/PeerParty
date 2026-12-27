@@ -6,6 +6,11 @@
 //!
 //! Layouts: eos_ui_types.h (SDK 1.19).
 
+#![expect(
+    non_snake_case,
+    reason = "EOS C ABI struct/field names match the official SDK headers"
+)]
+
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use super::abi::result::*;
@@ -38,14 +43,12 @@ impl UiState {
 
 static STATE: UiState = UiState::new();
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct LocalUserOptions {
     ApiVersion: i32,
     LocalUserId: usize,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct LocalTargetOptions {
     ApiVersion: i32,
@@ -53,35 +56,30 @@ struct LocalTargetOptions {
     TargetUserId: usize,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct PauseOptions {
     ApiVersion: i32,
     bIsPaused: i32,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct DisplayPreferenceOptions {
     ApiVersion: i32,
     NotificationLocation: i32,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct KeyCombinationOptions {
     ApiVersion: i32,
     KeyCombination: i32,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct ButtonCombinationOptions {
     ApiVersion: i32,
     ButtonCombination: i32,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct DisplaySettingsInfo {
     ClientData: usize,

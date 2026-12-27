@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use peerparty_ui_kit::shared::{EdgeLatch, KeyEdges};
 
-use crate::pad;
+use peerparty_input::pad;
 
 /// Whether `pid` belongs to Xbox Game Bar (which can momentarily take focus or overlay
 /// the screen when the Xbox Guide button is pressed).

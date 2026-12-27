@@ -21,14 +21,17 @@ use windows_sys::Win32::System::Pipes::{
     PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
 };
 
+use peerparty_display::desktop::{self, Rect};
+use peerparty_gfx::{frame, ring};
+use peerparty_input::input_hub::{self, InputBlock};
+use peerparty_layout::{LayoutStudio, StudioSync};
+use peerparty_shell_ui as shell_ui;
+
 use crate::compositor::{CompositorWindow, MonitorBounds};
-use crate::desktop::{self, Rect};
-use crate::input_hub::{self, InputBlock};
 use crate::instance::Viewport;
-use crate::layout_studio::{LayoutStudio, StudioSync};
 use crate::pipe::{Pipe, PipeWriter, reader};
 use crate::session_launch::{SessionLaunch, initial_session_monitors};
-use crate::{AudioState, SessionHost, frame, perf, ring, shell_ui};
+use crate::{AudioState, SessionHost, perf};
 use peerparty_rt::os::windows::owner_only;
 
 pub mod exports {
@@ -524,7 +527,9 @@ pub(crate) fn register_audio_slot(
 ) {
 }
 
-pub(crate) fn take_audio_fallback_toast(_audio: &mut crate::audio::AudioMixer) -> Option<String> {
+pub(crate) fn take_audio_fallback_toast(
+    _audio: &mut peerparty_sys::audio::AudioMixer,
+) -> Option<String> {
     None
 }
 
@@ -538,7 +543,11 @@ pub(crate) fn sync_audio_monitors(
 pub(crate) fn shell_audio_state(
     _audio: &AudioState,
     _total_players: usize,
-) -> (bool, Vec<crate::audio::AudioSinkOption>, Vec<String>) {
+) -> (
+    bool,
+    Vec<peerparty_sys::audio::AudioSinkOption>,
+    Vec<String>,
+) {
     (false, Vec::new(), Vec::new())
 }
 
@@ -619,7 +628,10 @@ pub(crate) fn present_shell_frame(
     _ui: &mut shell_ui::ShellUi,
     shell_mon: usize,
     use_gpu: bool,
-    gpu_frame: Option<(crate::gpu_egui::EguiLayer, eframe::egui::TexturesDelta)>,
+    gpu_frame: Option<(
+        peerparty_gfx::gpu_egui::EguiLayer,
+        eframe::egui::TexturesDelta,
+    )>,
     stage_arg: Option<([u32; 2], [f32; 4])>,
 ) -> bool {
     c.set_stage_transform(shell_mon, stage_arg);

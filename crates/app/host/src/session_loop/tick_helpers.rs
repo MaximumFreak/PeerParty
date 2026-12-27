@@ -3,6 +3,7 @@ use std::time::{Duration, Instant};
 use peerparty_protocol::ipc::HostMsg;
 
 use super::*;
+use peerparty_display::desktop;
 
 impl SessionHost {
     pub(super) fn poll_system_overlays(

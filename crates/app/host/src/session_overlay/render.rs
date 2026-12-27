@@ -4,6 +4,9 @@ use eframe::egui;
 use peerparty_protocol::ipc::HostMsg;
 
 use super::super::*;
+use peerparty_display::desktop;
+use peerparty_overlay as ui;
+use peerparty_shell_ui as shell_ui;
 
 /// Per-frame input gathered for an open compact pane overlay.
 pub(super) struct OpenFrameInput {

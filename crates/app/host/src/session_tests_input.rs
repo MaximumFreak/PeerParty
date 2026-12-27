@@ -1,5 +1,6 @@
 use super::session_tests::{InputTestGuard, multi_monitor_session};
 use super::*;
+use peerparty_shell_ui as shell_ui;
 
 /// Compact Overlay `gather()` must not poll global `Esc` / hotkey state when
 /// monitor-scoped input is active (Unix X11 capture or Windows local fallback), while
@@ -404,7 +405,7 @@ fn sync_all_fps_caps_paces_each_copy_to_its_hosting_monitor_hz() {
     let base_pid = std::process::id();
     for (i, inst) in host.instances.iter_mut().enumerate() {
         inst.pid = base_pid.wrapping_add(i as u32 + 100);
-        inst.ring = super::ring::RingBlock::create_file(&std::env::temp_dir(), inst.pid);
+        inst.ring = peerparty_gfx::ring::RingBlock::create_file(&std::env::temp_dir(), inst.pid);
     }
     host.perf.sync_frames.set(true);
     host.perf

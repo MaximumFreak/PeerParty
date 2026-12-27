@@ -3,6 +3,8 @@ use std::time::{Duration, Instant};
 use peerparty_protocol::ipc::HostMsg;
 
 use super::*;
+use peerparty_display::desktop;
+use peerparty_input::input_hub;
 
 pub(super) mod focus;
 pub(super) mod pacing;

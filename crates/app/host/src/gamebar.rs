@@ -49,19 +49,19 @@ impl GameBar {
 
     /// Whether Game Bar covers `area` (the game's client area on screen), looked at
     /// most every EVERY.
-    pub fn open(&mut self, area: Option<super::desktop::Rect>) -> bool {
+    pub fn open(&mut self, area: Option<peerparty_display::desktop::Rect>) -> bool {
         self.open_any(area.as_slice())
     }
 
     /// Whether Game Bar covers any rect in `areas`, evaluated together inside a single
     /// throttled probe window so secondary monitors are not skipped by Monitor 0's cache.
-    pub fn open_any(&mut self, areas: &[super::desktop::Rect]) -> bool {
+    pub fn open_any(&mut self, areas: &[peerparty_display::desktop::Rect]) -> bool {
         self.open_any_with(areas, Instant::now(), covered)
     }
 
     fn open_any_with(
         &mut self,
-        areas: &[super::desktop::Rect],
+        areas: &[peerparty_display::desktop::Rect],
         now: Instant,
         mut probe: impl FnMut(RECT, &mut HashMap<u32, bool>) -> bool,
     ) -> bool {
@@ -172,13 +172,13 @@ mod tests {
     #[test]
     fn open_any_probes_secondary_monitors_in_same_throttle_window() {
         let mut gb = GameBar::new();
-        let mon0 = super::super::desktop::Rect {
+        let mon0 = peerparty_display::desktop::Rect {
             left: 0,
             top: 0,
             right: 1920,
             bottom: 1080,
         };
-        let mon1 = super::super::desktop::Rect {
+        let mon1 = peerparty_display::desktop::Rect {
             left: 1920,
             top: 0,
             right: 3840,
@@ -214,13 +214,13 @@ mod tests {
     #[test]
     fn open_any_skips_degenerate_rects() {
         let mut gb = GameBar::new();
-        let empty = super::super::desktop::Rect {
+        let empty = peerparty_display::desktop::Rect {
             left: 100,
             top: 100,
             right: 100,
             bottom: 200,
         };
-        let inverted = super::super::desktop::Rect {
+        let inverted = peerparty_display::desktop::Rect {
             left: 500,
             top: 400,
             right: 100,

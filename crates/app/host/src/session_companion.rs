@@ -13,7 +13,7 @@ use peerparty_rt::display::MonitorBounds;
 
 use crate::compositor::CompositorWindow;
 use crate::instance::InstanceConn;
-use crate::shell_ui::ShellCompanionView;
+use peerparty_shell_ui::ShellCompanionView;
 
 /// Owns the running [`CompanionServer`] for a split-screen session and synchronizes it
 /// with [`CompositorWindow`] and [`InstanceConn`].
@@ -90,7 +90,7 @@ impl CompanionHostState {
         };
         let srv = CompanionServer::start(cfg)
             .map_err(|e| format!("failed to start Companion Screen server: {e}"))?;
-        srv.set_input_wake(Some(Arc::new(crate::desktop::notify_input)));
+        srv.set_input_wake(Some(Arc::new(peerparty_display::desktop::notify_input)));
         srv.set_logger(Some(Arc::new(peerparty_rt::logging::shell_note)));
         let status = srv.status();
         if let Some(c) = compositor {
@@ -495,8 +495,11 @@ impl CompanionHostState {
 }
 
 /// Dispatches Companion Screen `ShellAction`s on `SessionHost`.
-pub(crate) fn apply_shell_action(host: &mut crate::SessionHost, act: crate::shell_ui::ShellAction) {
-    use crate::shell_ui::ShellAction;
+pub(crate) fn apply_shell_action(
+    host: &mut crate::SessionHost,
+    act: peerparty_shell_ui::ShellAction,
+) {
+    use peerparty_shell_ui::ShellAction;
     match act {
         ShellAction::ToggleCompanion(on) => {
             if on {
@@ -827,15 +830,15 @@ mod tests {
     fn studio_commit_and_preset_sync_companion_swap_and_players_tab_never_arms_save() {
         use crate::session_actions;
         use crate::session_tests::multi_monitor_session;
-        use crate::shell_ui::{ShellAction, ShellTab};
         use peerparty_layout::{StudioAction, StudioSync};
+        use peerparty_shell_ui::{ShellAction, ShellTab};
 
         let mut host = multi_monitor_session();
         host.shell.monitor = Some(0);
         let init_slots = host.compositor.as_ref().unwrap().slots().to_vec();
         host.shell.ui.open(
             ShellTab::Players,
-            crate::shell_ui::ShellOpenArgs {
+            peerparty_shell_ui::ShellOpenArgs {
                 slots: init_slots,
                 sync: StudioSync::Full,
                 animations: false,

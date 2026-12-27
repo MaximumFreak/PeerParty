@@ -1,9 +1,13 @@
 //! EOS_RTCAudio device enumeration/selection, EOS_RTCData, lobby RTC room sync,
 //! and platform-tick event pumping.
 
+#![expect(
+    non_snake_case,
+    reason = "EOS C ABI struct/field names match the official SDK headers"
+)]
+
 use super::*;
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 pub(super) struct PlatformUserOptions {
     ApiVersion: i32,
@@ -45,7 +49,6 @@ crate::sys::ffi::ffi_fn! {
 
 /// Input and output device information share one layout (and the deprecated
 /// AudioInputDeviceInfo / AudioOutputDeviceInfo too).
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct DeviceInfo {
     ApiVersion: i32,
@@ -54,7 +57,6 @@ struct DeviceInfo {
     DeviceName: *const c_char,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 pub(super) struct IndexOptions {
     ApiVersion: i32,
@@ -183,7 +185,6 @@ crate::sys::ffi::ffi_fn! {
 
 /// Device settings start `{ApiVersion, LocalUserId, RealDeviceId}` (the deprecated
 /// SetAudioInput/OutputSettings' DeviceId is in the same place).
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 pub(super) struct DeviceSettingsOptions {
     ApiVersion: i32,
@@ -281,7 +282,6 @@ pub(super) fn devices_changed() {
     if before == 0 || before == now {
         return;
     }
-    #[expect(non_snake_case, reason = "EOS C ABI struct fields")]
     #[repr(C)]
     struct Info {
         ClientData: usize,
@@ -294,7 +294,6 @@ pub(super) fn devices_changed() {
 
 // ---- EOS_RTCData ----
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 pub(super) struct SendDataOptions {
     ApiVersion: i32,
@@ -324,7 +323,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 pub(super) struct DataSendingOptions {
     ApiVersion: i32,
@@ -386,7 +384,6 @@ crate::sys::ffi::ffi_fn! {
 
 // ---- the lobby's room ----
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 pub(super) struct LobbyRoomOptions {
     pub(super) ApiVersion: i32,
@@ -508,7 +505,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 pub(super) struct LobbyRoomChanged {
     ClientData: usize,
@@ -607,7 +603,6 @@ fn sync_lobby_rooms_now(defer_notify: bool) {
 
 // ---- events ----
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 pub(super) struct ParticipantStatusInfo {
     pub(super) ClientData: usize,
@@ -620,7 +615,6 @@ pub(super) struct ParticipantStatusInfo {
     pub(super) bParticipantInBlocklist: i32,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct AudioParticipantInfo {
     ClientData: usize,
@@ -631,7 +625,6 @@ struct AudioParticipantInfo {
     AudioStatus: i32,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 pub(super) struct BeforeRenderInfo {
     ClientData: usize,
@@ -641,7 +634,6 @@ pub(super) struct BeforeRenderInfo {
     pub(super) ParticipantId: usize,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 pub(super) struct DataReceivedInfo {
     ClientData: usize,
@@ -652,7 +644,6 @@ pub(super) struct DataReceivedInfo {
     ParticipantId: usize,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct DataParticipantInfo {
     ClientData: usize,
