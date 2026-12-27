@@ -202,6 +202,9 @@ fn start_pump_thread(stop: Arc<AtomicBool>) -> Option<std::thread::JoinHandle<()
         .ok()
 }
 
+const MAX_INBOUND_SOCKETS_PER_PEER: usize = 64;
+const MAX_INBOUND_SOCKETS_PER_ROOM: usize = 256;
+
 fn handle_socket_data(
     s: &mut V2State,
     rid: usize,
@@ -231,6 +234,24 @@ fn handle_socket_data(
     {
         sk.ptr
     } else {
+        let (mut room_count, mut peer_count) = (0usize, 0usize);
+        for &(k_rid, k_peer, _) in s.inbound_sockets.keys() {
+            if k_rid == rid {
+                room_count += 1;
+                if k_peer == odin_id {
+                    peer_count += 1;
+                }
+            }
+        }
+        if peer_count >= MAX_INBOUND_SOCKETS_PER_PEER || room_count >= MAX_INBOUND_SOCKETS_PER_ROOM
+        {
+            crate::log::throttled_key(("odin v2 inbound socket cap", &odin_id), 10, |n| {
+                crate::log!(
+                    "odin(v2): dropping inbound socket label={label} peer={odin_id} room={rid} (peer={peer_count}/{MAX_INBOUND_SOCKETS_PER_PEER}, room={room_count}/{MAX_INBOUND_SOCKETS_PER_ROOM}) n={n}"
+                )
+            });
+            return;
+        }
         let sid = s.alloc_id();
         let raw_sock = Box::into_raw(Box::new(OdinSocket { id: sid })) as usize;
         let kind = if kind_byte == 1 {
@@ -723,5 +744,76 @@ mod tests {
         assert!(resolve("odin_socket_create").is_some());
         assert!(resolve("odin_debug_dump_state").is_some());
         assert!(resolve("odin_startup").is_none());
+    }
+
+    extern "C" fn noop_on_socket(
+        _sock: *mut OdinSocket,
+        _data: *const u8,
+        _len: u32,
+        _ud: *mut c_void,
+    ) {
+    }
+
+    #[test]
+    fn inbound_sockets_are_capped_per_peer_and_per_room() {
+        let mut s = V2State::default();
+        let rid = s.alloc_id();
+        s.rooms.insert(
+            rid,
+            RoomV2 {
+                ptr: 0x1000,
+                closed: false,
+                room_name: "cap-room".to_string(),
+                voice_room: "odin:cap-room".to_string(),
+                connection_id: 1,
+                own_peer_id: 1,
+                own_user_id: "me".to_string(),
+                own_user_data: Vec::new(),
+                room_user_data: Vec::new(),
+                own_pos: [0.0; 3],
+                callbacks: RoomCallbacks {
+                    on_datagram: None,
+                    on_rpc: None,
+                    on_socket: Some(noop_on_socket),
+                    user_data: 0,
+                },
+                cipher_ptr: 0,
+                peers: std::collections::HashMap::new(),
+                stats: OdinConnectionStats::default(),
+                ssrc_id: 1,
+            },
+        );
+
+        let peer0 = PeerId([1; 16]);
+        let mut calls = Vec::new();
+        for label in 0..(MAX_INBOUND_SOCKETS_PER_PEER as i32 + 10) {
+            let pkt = super::super::state::encode_v2_socket_data(1, label, 0, b"hi");
+            handle_socket_data(&mut s, rid, peer0, &pkt, &mut calls);
+        }
+        assert_eq!(s.inbound_sockets.len(), MAX_INBOUND_SOCKETS_PER_PEER);
+        assert_eq!(s.sockets.len(), MAX_INBOUND_SOCKETS_PER_PEER);
+        assert_eq!(calls.len(), MAX_INBOUND_SOCKETS_PER_PEER);
+
+        // Existing socket label still dispatches after reaching the per-peer cap.
+        let reuse = super::super::state::encode_v2_socket_data(1, 0, 0, b"again");
+        handle_socket_data(&mut s, rid, peer0, &reuse, &mut calls);
+        assert_eq!(calls.len(), MAX_INBOUND_SOCKETS_PER_PEER + 1);
+        assert_eq!(s.inbound_sockets.len(), MAX_INBOUND_SOCKETS_PER_PEER);
+
+        // Distinct peers fill up to MAX_INBOUND_SOCKETS_PER_ROOM, then stop.
+        let extra_peers = (MAX_INBOUND_SOCKETS_PER_ROOM / MAX_INBOUND_SOCKETS_PER_PEER) + 1;
+        for p in 2u8..=(extra_peers as u8 + 1) {
+            let peer = PeerId([p; 16]);
+            for label in 0..(MAX_INBOUND_SOCKETS_PER_PEER as i32) {
+                let pkt = super::super::state::encode_v2_socket_data(1, label, 0, b"hi");
+                handle_socket_data(&mut s, rid, peer, &pkt, &mut calls);
+            }
+        }
+        assert_eq!(s.inbound_sockets.len(), MAX_INBOUND_SOCKETS_PER_ROOM);
+        assert_eq!(s.sockets.len(), MAX_INBOUND_SOCKETS_PER_ROOM);
+
+        let ptrs: Vec<usize> = s.sockets.drain().map(|(_, sk)| sk.ptr).collect();
+        s.inbound_sockets.clear();
+        free_v2_resources(0, ptrs, 0);
     }
 }
