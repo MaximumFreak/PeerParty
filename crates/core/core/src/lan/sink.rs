@@ -3,23 +3,110 @@ use super::*;
 impl Inner {
     /// A message from a peer's connection (`Sink::message`), or (`drain`, the peer's
     /// `drain_cut` when it was taken) one `deliver_early` takes off its early queue;
-    /// then what that let out of the peer's gap (`release_gap`).
+    /// then, under the same lock, what that let out of the peer's gap
+    /// (`release_gap_locked`).
     pub(super) fn receive(&self, conn: &Arc<Conn>, msg: Msg, ordered: bool, drain: Option<u64>) {
-        self.receive_one(conn, msg, ordered, drain);
-        if ordered {
-            self.release_gap(conn.peer);
+        let draining = drain.is_some();
+        // A number belongs to the ordered stream; a datagram with one is a lie.
+        if !ordered && matches!(msg, Msg::Numbered { .. }) {
+            return;
+        }
+        // What a public player sends is bounded and scrubbed first, outside the lock;
+        // whether it's then dropped is decided below, under the same lock that counts
+        // its number (see `refused`).
+        let mut msg = msg;
+        let public = conn.is_public();
+        let refused = if public {
+            let body = match &mut msg {
+                Msg::Numbered { msg, .. } => &mut **msg,
+                m => m,
+            };
+            self.bound_public(conn, body)
+        } else {
+            Ok(())
+        };
+        let mut drops: Vec<(PeerId, String, &'static str)> = Vec::new();
+        {
+            // One lock from here through gap draining: the session (see `link`), what is
+            // about the session itself, what waits for the peer's `Msg::Session`, the
+            // numbers of what came, delivery, and any messages held past a gap that this
+            // message unlocked. Holding the lock across gap draining prevents a
+            // concurrent ordered connection thread from overtaking a buffered N+1 with
+            // N+2 after `link.received(N)` advances `recv`.
+            let mut s = self.state.lock();
+            if ordered {
+                if let Some(p) = s.peers.get_mut(&conn.peer) {
+                    if drain.is_some_and(|cut| cut != p.drain_cut) {
+                        return;
+                    }
+                    if Arc::ptr_eq(&p.conn, conn)
+                        || p.prior.iter().any(|x| Arc::ptr_eq(&x.conn, conn))
+                        || conn.retired()
+                    {
+                        if let &Msg::Session {
+                            mine,
+                            yours,
+                            sent,
+                            recv,
+                            first,
+                        } = &msg
+                        {
+                            self.session_from(s, conn, mine, yours, Standing { sent, recv, first });
+                            return;
+                        }
+                        if !self.accept_ordered_msg(p, conn, &msg, draining, refused.is_err()) {
+                            return;
+                        }
+                    }
+                } else {
+                    return;
+                }
+            }
+            let msg = match msg {
+                Msg::Numbered { msg, .. } => *msg,
+                m => m,
+            };
+            if let Err(why) = refused {
+                if let Some((socket, why)) = why {
+                    drops.push((conn.peer, socket, why));
+                }
+            } else {
+                self.dispatch_locked(&mut s, conn, msg, ordered, public, &mut drops);
+            }
+            if ordered {
+                self.release_gap_locked(&mut s, conn.peer, &mut drops);
+            }
+        }
+        for (peer, socket, why) in drops {
+            self.note_drop(peer, &socket, why);
         }
     }
 
     /// The peer's messages held past a gap (`Peer::gap`) that it has now reached (the
-    /// gap filled, or was given up on), in order, the lock let go between each
-    /// (delivering takes it). One whose connection is gone comes as on the live one:
-    /// it's counted, so nothing would send it again.
+    /// gap filled, or was given up on), delivered in order while holding `state.lock()`
+    /// so no concurrent ordered connection thread can overtake a buffered message. One
+    /// whose connection is gone comes as on the live one: it's counted, so nothing
+    /// would send it again.
     pub(super) fn release_gap(&self, peer: PeerId) {
+        let mut drops: Vec<(PeerId, String, &'static str)> = Vec::new();
+        {
+            let mut s = self.state.lock();
+            self.release_gap_locked(&mut s, peer, &mut drops);
+        }
+        for (peer, socket, why) in drops {
+            self.note_drop(peer, &socket, why);
+        }
+    }
+
+    fn release_gap_locked(
+        &self,
+        s: &mut State,
+        peer: PeerId,
+        drops: &mut Vec<(PeerId, String, &'static str)>,
+    ) {
         let mut n = 0u64;
         loop {
             let (c, m) = {
-                let mut s = self.state.lock();
                 let Some(p) = s.peers.get_mut(&peer) else {
                     return;
                 };
@@ -43,83 +130,27 @@ impl Inner {
                 (if usable { c } else { p.conn.clone() }, m)
             };
             n += 1;
+            let public = c.is_public();
             let m = match m {
                 Msg::Numbered { msg, .. } => *msg,
                 m => m,
             };
-            self.receive_one(&c, m, true, None);
+            self.dispatch_locked(s, &c, m, true, public, drops);
         }
     }
 
-    fn receive_one(&self, conn: &Arc<Conn>, msg: Msg, ordered: bool, drain: Option<u64>) {
-        let draining = drain.is_some();
-        // A number belongs to the ordered stream; a datagram with one is a lie.
-        if !ordered && matches!(msg, Msg::Numbered { .. }) {
-            return;
-        }
-        // What a public player sends is bounded and scrubbed first, outside the lock;
-        // whether it's then dropped is decided below, under the same lock that counts
-        // its number (see `refused`).
-        let mut msg = msg;
-        let public = conn.is_public();
-        let refused = if public {
-            let body = match &mut msg {
-                Msg::Numbered { msg, .. } => &mut **msg,
-                m => m,
-            };
-            self.bound_public(conn, body)
-        } else {
-            Ok(())
-        };
-        // One lock from here to delivery: the session (see `link`), what is about the
-        // session itself, what waits for the peer's `Msg::Session`, and the numbers of
-        // what came, which drop what we already have. A number counted (and
-        // acknowledged) is a message delivered, held, or dropped on purpose, never one
-        // lost because the peer went, or started waiting, between the two.
-        let mut s = self.state.lock();
-        if ordered {
-            if let Some(p) = s.peers.get_mut(&conn.peer) {
-                if drain.is_some_and(|cut| cut != p.drain_cut) {
-                    return;
-                }
-                if Arc::ptr_eq(&p.conn, conn)
-                    || p.prior.iter().any(|x| Arc::ptr_eq(&x.conn, conn))
-                    || conn.retired()
-                {
-                    if let &Msg::Session {
-                        mine,
-                        yours,
-                        sent,
-                        recv,
-                        first,
-                    } = &msg
-                    {
-                        self.session_from(s, conn, mine, yours, Standing { sent, recv, first });
-                        return;
-                    }
-                    if !self.accept_ordered_msg(p, conn, &msg, draining) {
-                        return;
-                    }
-                }
-            } else {
-                return;
-            }
-        }
-        let msg = match msg {
-            Msg::Numbered { msg, .. } => *msg,
-            m => m,
-        };
-        if let Err(why) = refused {
-            drop(s);
-            if let Some((socket, why)) = why {
-                self.note_drop(conn.peer, &socket, why);
-            }
-            return;
-        }
-        if public && let Some(drop_msg) = check_public_rate(&mut s, conn.peer, &msg) {
-            drop(s);
+    fn dispatch_locked(
+        &self,
+        s: &mut State,
+        conn: &Arc<Conn>,
+        msg: Msg,
+        ordered: bool,
+        public: bool,
+        drops: &mut Vec<(PeerId, String, &'static str)>,
+    ) {
+        if public && let Some(drop_msg) = check_public_rate(s, conn.peer, &msg) {
             if let Some((socket, why)) = drop_msg {
-                self.note_drop(conn.peer, socket, why);
+                drops.push((conn.peer, socket.to_owned(), why));
             }
             return;
         }
@@ -144,7 +175,7 @@ impl Inner {
             Some(i) if ordered && i > 0 => {
                 p.held_bytes += weight(&msg);
                 p.prior[i].held.push(msg);
-                self.check_hold(&mut s, conn.peer);
+                self.check_hold(s, conn.peer);
                 return;
             }
             Some(_) => {}
@@ -152,7 +183,7 @@ impl Inner {
                 if ordered && !p.prior.is_empty() {
                     p.held_bytes += weight(&msg);
                     p.held.push(msg);
-                    self.check_hold(&mut s, conn.peer);
+                    self.check_hold(s, conn.peer);
                     return;
                 }
             }
@@ -168,7 +199,7 @@ impl Inner {
         }
         let (dropped, over) = (s.inbox.dropped, s.inbox.over_share);
         s.handle(self.me, conn.peer, msg, ordered);
-        relay::drain(self, &mut s);
+        relay::drain(self, s);
         self.log_inbox_drops(
             conn.peer,
             dropped,
@@ -186,6 +217,7 @@ impl Inner {
         conn: &Arc<Conn>,
         msg: &Msg,
         draining: bool,
+        refused: bool,
     ) -> bool {
         match msg {
             &Msg::Ack { recv } => {
@@ -245,7 +277,10 @@ impl Inner {
                 p.conn.send(&Msg::Ack { recv: n });
             }
             if n > p.link.recv() {
-                // Past a gap: held until what's before it comes (`release_gap`).
+                if refused {
+                    return true;
+                }
+                // Past a gap: held until what's before it comes (`release_gap_locked`).
                 if p.gap.is_empty() {
                     (self.log)(&format!(
                         "lan peer {} ({}): message {n} came before {}: holding it until that comes",

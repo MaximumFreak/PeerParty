@@ -741,3 +741,107 @@ fn a_public_players_invites_are_rationed() {
 fn a_public_players_joins_are_rationed() {
     assert_ration_behavior(PUBLIC_JOIN_BURST, PUBLIC_JOIN_EVERY);
 }
+
+#[test]
+fn gap_buffered_ordered_messages_drain_atomically_in_order() {
+    let port = crate::test_ports::claim(1);
+    let make = |name: &str| {
+        Lan::start(Options {
+            game: "test-gap-order".into(),
+            identity: Identity::ephemeral(name),
+            discovery_port: port,
+            extra_targets: Vec::new(),
+            log: |_| {},
+            internet: None,
+            public: None,
+            lan_discovery: true,
+            public_voice: None,
+        })
+        .expect("start")
+    };
+    let host = make("host");
+    let guest = make("guest");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while host.peer_ip(guest.me()).is_none() || guest.peer_ip(host.me()).is_none() {
+        assert!(Instant::now() < deadline, "peers never connected");
+        host.tick();
+        guest.tick();
+        let _ = host.poll();
+        let _ = guest.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let peer = guest.me();
+    let conn = {
+        let mut s = host.inner.state.lock();
+        s.insert_chan(
+            (peer, "gap:order".into()),
+            Chan::new(ChanState::Open, "gap:order"),
+        );
+        s.peers.get(&peer).expect("peer").conn.clone()
+    };
+    let numbered = |n: u64| Msg::Numbered {
+        n,
+        msg: Box::new(Msg::ChanData {
+            socket: "gap:order".into(),
+            channel: 0,
+            reliable: true,
+            data: n.to_le_bytes().to_vec(),
+        }),
+    };
+
+    for round in 0..64u64 {
+        let base = host
+            .inner
+            .state
+            .lock()
+            .peers
+            .get(&peer)
+            .expect("peer")
+            .link
+            .recv();
+        host.inner.receive(&conn, numbered(base + 2), true, None);
+        host.inner.receive(&conn, numbered(base + 3), true, None);
+        {
+            let s = host.inner.state.lock();
+            let p = s.peers.get(&peer).expect("peer");
+            assert_eq!(p.gap.len(), 2, "round {round}: expected 2 gap items");
+            assert_eq!(p.link.recv(), base);
+        }
+
+        let barrier = std::sync::Barrier::new(2);
+        let (a_inner, b_inner) = (Arc::clone(&host.inner), Arc::clone(&host.inner));
+        let (a_conn, b_conn) = (Arc::clone(&conn), Arc::clone(&conn));
+        let (m1, m4) = (numbered(base + 1), numbered(base + 4));
+        std::thread::scope(|scope| {
+            let t1 = scope.spawn(|| {
+                barrier.wait();
+                a_inner.receive(&a_conn, m1, true, None);
+            });
+            let t2 = scope.spawn(|| {
+                barrier.wait();
+                b_inner.receive(&b_conn, m4, true, None);
+            });
+            t1.join().expect("thread 1");
+            t2.join().expect("thread 2");
+        });
+
+        let mut got = Vec::new();
+        {
+            let mut s = host.inner.state.lock();
+            assert!(
+                s.peers.get(&peer).expect("peer").gap.is_empty(),
+                "round {round}: gap not drained"
+            );
+            while let Some(pkt) = s.inbox.take(Some(0), |sock| sock == "gap:order") {
+                let bytes: [u8; 8] = pkt.data.try_into().expect("8-byte seq");
+                got.push(u64::from_le_bytes(bytes));
+            }
+        }
+        assert_eq!(
+            got,
+            vec![base + 1, base + 2, base + 3, base + 4],
+            "round {round}: out-of-order delivery detected"
+        );
+    }
+}
