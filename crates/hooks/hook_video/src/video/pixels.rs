@@ -78,10 +78,8 @@ impl PixelFile {
             '/'
         };
         // A random part too: copies in Wine prefixes of their own can share a process id.
-        let token: String = crate::util::crypto::random_bytes(4)
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
+        let token_buf = format_token_hex(&crate::util::crypto::random_bytes(4));
+        let token = std::str::from_utf8(&token_buf).unwrap_or("00000000");
         let path = format!(
             "{}{sep}pixels-{}-{token}-{generation}",
             dir.trim_end_matches(['/', '\\']),
@@ -536,6 +534,17 @@ impl CpuFrames {
     }
 }
 
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+fn format_token_hex(bytes: &[u8]) -> [u8; 8] {
+    let mut out = [0u8; 8];
+    for (i, &b) in bytes.iter().take(4).enumerate() {
+        out[i * 2] = HEX_LOWER[usize::from(b >> 4)];
+        out[i * 2 + 1] = HEX_LOWER[usize::from(b & 0x0F)];
+    }
+    out
+}
+
 /// Validates that `pitch` covers a full row of `kind` and fits in a D3D11 `u32` row pitch.
 fn valid_texture_pitch(kind: Kind, pitch: usize) -> Option<u32> {
     let bpp = bytes_per_pixel(kind.format)?;
@@ -569,6 +578,23 @@ impl CpuFrames {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_token_hex_matches_lowercase_hex_across_all_bytes() {
+        for start in (0..=u8::MAX).step_by(4) {
+            let chunk = [
+                start,
+                start.wrapping_add(1),
+                start.wrapping_add(2),
+                start.wrapping_add(3),
+            ];
+            let expected: String = chunk.iter().map(|b| format!("{b:02x}")).collect();
+            let got = format_token_hex(&chunk);
+            assert_eq!(std::str::from_utf8(&got), Ok(expected.as_str()));
+        }
+        let sample = format_token_hex(&[0x00, 0x1a, 0xbc, 0xef]);
+        assert_eq!(&sample, b"001abcef");
+    }
 
     #[test]
     fn valid_texture_pitch_rejects_short_zero_unknown_and_oversized_pitches() {
