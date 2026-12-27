@@ -379,23 +379,20 @@ pub fn on_invite_packet(from: PeerId, data: &[u8]) {
     if lobby_id.is_empty() || lobby_id.len() > 64 || code.len() > 32 {
         return;
     }
-    let allowed = {
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-        let now = Instant::now();
-        let rate_ok = st
-            .invite_last
-            .get(&from)
-            .is_none_or(|p| now.duration_since(*p) >= COOLDOWN);
-        if rate_ok && (st.invite_last.len() < MAX_SENDERS || st.invite_last.contains_key(&from)) {
-            st.invite_last.insert(from, now);
-            true
-        } else {
-            false
-        }
-    };
-    if !allowed {
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
+    let now = Instant::now();
+    let recent = |p: &Instant| now.duration_since(*p) < COOLDOWN;
+    if st.invite_last.get(&from).is_some_and(recent) {
         return;
     }
+    if st.invite_last.len() >= MAX_SENDERS && !st.invite_last.contains_key(&from) {
+        st.invite_last.retain(|_, p| recent(p));
+        if st.invite_last.len() >= MAX_SENDERS {
+            return;
+        }
+    }
+    st.invite_last.insert(from, now);
+    drop(st);
     let notif = Json::obj(vec![
         ("cmd", Json::str("PartyInviteNotification")),
         (
