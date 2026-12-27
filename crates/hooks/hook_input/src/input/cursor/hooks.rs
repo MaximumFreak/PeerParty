@@ -13,7 +13,7 @@ crate::sys::ffi::ffi_fn! {
             Policy::Virtual(s) if s.mouse.active => Some(s),
             _ => None,
         };
-        let (recenter, changed_recenter, first_recenter, copy_for_publish) = {
+        let (recenter, changed_recenter, first_recenter) = {
             let mut own = crate::sys::lock(&STATE.own);
             let was_recentering = own.recentering;
             let (recenter, update_last_set) =
@@ -31,11 +31,11 @@ crate::sys::ffi::ffi_fn! {
                 own.anchor = None;
             }
             STATE.recentering.store(own.recentering, Ordering::Relaxed);
-            (recenter, was_recentering != own.recentering, first, *own)
+            (recenter, was_recentering != own.recentering, first)
         };
         super::super::remember_cursor(x, y);
         if changed_recenter {
-            publish_own(&copy_for_publish);
+            publish_own();
         }
         if first_recenter {
             log!("input: the game recenters its cursor (SetCursorPos to ({x}, {y})): reading raw mouse deltas from there while it keeps recentering");
@@ -105,7 +105,7 @@ crate::sys::ffi::ffi_fn! {
             (None, None) => true,
             _ => false,
         };
-        let (changed, copy) = {
+        let changed = {
             let mut own = crate::sys::lock(&STATE.own);
             let changed = !rect_eq(own.clip, clip)
                 || own.clip_norm != clip_norm
@@ -116,7 +116,7 @@ crate::sys::ffi::ffi_fn! {
                 own.pointer_lock = pointer_lock;
             }
             STATE.pointer_lock.store(pointer_lock, Ordering::Relaxed);
-            (changed, *own)
+            changed
         };
         if pointer_lock
             && let Some(c) = clip
@@ -124,7 +124,7 @@ crate::sys::ffi::ffi_fn! {
             super::super::remember_cursor(c.left, c.top);
         }
         if changed {
-            publish_own(&copy);
+            publish_own();
         }
         let on = clip.is_some();
         if STATE.locked.swap(on, Ordering::Relaxed) != on {
@@ -320,16 +320,15 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: `h` is the live detour target for `ShowCursor`.
             return DETOURS.show_cursor.call_or(0, |h| unsafe { h.call(show) });
         }
-        let (count, hidden, copy) = {
+        let (count, hidden) = {
             let mut own = crate::sys::lock(&STATE.own);
-            let (count, hidden) = step_show_count(&mut own.show_count, show != 0);
-            (count, hidden, *own)
+            step_show_count(&mut own.show_count, show != 0)
         };
         if STATE.hidden.swap(hidden, Ordering::Relaxed) != hidden {
             if !STATE.log_once.show_cursor.swap(true, Ordering::Relaxed) {
                 log!("input: the game hides its cursor (ShowCursor): its own display count stays separate, and the session hides the pointer while its pane has focus");
             }
-            publish_own(&copy);
+            publish_own();
             crate::ipc::send(peerparty_protocol::ipc::HookMsg::CursorHide { hidden });
         }
         count
@@ -407,7 +406,7 @@ pub(super) fn record_cursor_shape(cursor: isize) {
             }
         }
         publish_bitmap_data(bmp, copy.shape_gen);
-        publish_own(&copy);
+        publish_own();
         crate::ipc::send(peerparty_protocol::ipc::HookMsg::CursorShape {
             handle: copy.shape_handle,
         });

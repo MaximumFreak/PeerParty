@@ -20,8 +20,6 @@ pub(crate) fn handle(req: &crate::https::Request) -> (u16, String) {
     peerparty_hook_demonware::auth::handle(req)
 }
 
-pub(crate) use crate::register_host_services as register_host;
-
 #[cfg(test)]
 mod tests {
     use windows_sys::Win32::Security::Authentication::Identity::{
@@ -37,7 +35,7 @@ mod tests {
     #[test]
     fn a_curl_like_schannel_client_accepts_peerpartys_server_for_demonware_only() {
         use std::net::TcpStream;
-        super::register_host();
+        crate::register_host_services();
         let ip = crate::https::server().expect("service started");
         let sspicli = crate::watch::modules()
             .into_iter()

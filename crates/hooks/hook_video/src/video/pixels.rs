@@ -45,9 +45,7 @@ unsafe impl Send for PixelFile {}
 // write only into slots exclusively acquired through `capture::pick`.
 unsafe impl Sync for PixelFile {}
 
-fn wide(s: &str) -> Vec<u16> {
-    peerparty_base::wide_str(s)
-}
+use peerparty_base::wide_str as wide;
 
 impl PixelFile {
     /// A file in `dir` (the session's directory, as it names it) for frames of `kind`.

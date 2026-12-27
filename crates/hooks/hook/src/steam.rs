@@ -68,9 +68,6 @@ pub(crate) mod web {
     }
 }
 
-/// Wires the host `hook` crate's callbacks into `peerparty_hook_rt::host`.
-pub(crate) use crate::register_host_services as register_host;
-
 #[cfg(test)]
 mod tests {
     use std::ffi::c_char;
@@ -80,7 +77,7 @@ mod tests {
     /// Steam Input reads pass through, and come back at rest while the overlay shows.
     #[test]
     fn steam_input_reads_rest_while_the_overlay_shows() {
-        super::register_host();
+        crate::register_host_services();
         let _turn = crate::overlay::test_turn();
         unsafe extern "C" fn fake_digital(_: usize, _: u64, _: u64) -> u16 {
             0x0101 // pressed, active
@@ -128,7 +125,7 @@ mod tests {
     /// request completes with k_EResultOK and the ticket carries the game's data.
     #[test]
     fn steams_encrypted_ticket_is_peerpartys_once_demonware_is_in_use() {
-        super::register_host();
+        crate::register_host_services();
         crate::demonware::set_active();
         let mut included = vec![0x31u8; 24];
         included.extend_from_slice(b"Player\0");
@@ -190,7 +187,7 @@ mod tests {
 
     #[test]
     fn cpp_steam_input_reads_rest_and_overloads_keep_their_slots() {
-        super::register_host();
+        crate::register_host_services();
         let _turn = crate::overlay::test_turn();
         #[cfg(target_arch = "x86")]
         type Digital = unsafe extern "thiscall" fn(usize, *mut u8, u64, u64) -> *mut u8;

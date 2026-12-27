@@ -109,21 +109,7 @@ thread_local! {
 
 pub fn init(module: *mut core::ffi::c_void) {
     crate::sys::register_runtime_hooks();
-    crate::video::register_host();
-    crate::input::register_host();
-    crate::window::register_host();
-    crate::photon::register_host();
-    crate::rallyhere::register_host();
-    crate::voice::register_host();
-    crate::eos::register_host();
-    crate::playfab::register_host();
-    crate::steam::register_host();
-    crate::galaxy::register_host();
-    crate::discord::register_host();
-    crate::ugs::register_host();
-    crate::gfwl::register_host();
-    crate::demonware::register_host();
-    crate::xboxlive::register_host();
+    crate::register_host_services();
     STARTING.with(|s| s.set(true));
     struct Started;
     impl Drop for Started {

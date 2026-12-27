@@ -7,82 +7,59 @@ const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012
 const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
-/// Base64 (RFC 4648 section 4), padded.
-pub fn base64(data: &[u8]) -> String {
+fn encode_base64(data: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
     let (chunks, rem) = data.as_chunks::<3>();
-    let cap = (chunks.len() + usize::from(!rem.is_empty())) * 4;
+    let cap = chunks.len() * 4
+        + if pad {
+            usize::from(!rem.is_empty()) * 4
+        } else {
+            match rem.len() {
+                0 => 0,
+                1 => 2,
+                _ => 3,
+            }
+        };
     let mut out = Vec::with_capacity(cap);
     for &[a, b, c] in chunks {
         let n = (u32::from(a) << 16) | (u32::from(b) << 8) | u32::from(c);
         out.extend_from_slice(&[
-            B64[(n >> 18) as usize & 63],
-            B64[(n >> 12) as usize & 63],
-            B64[(n >> 6) as usize & 63],
-            B64[n as usize & 63],
+            alphabet[(n >> 18) as usize & 63],
+            alphabet[(n >> 12) as usize & 63],
+            alphabet[(n >> 6) as usize & 63],
+            alphabet[n as usize & 63],
         ]);
     }
     match *rem {
         [a] => {
             let n = u32::from(a) << 16;
-            out.extend_from_slice(&[
-                B64[(n >> 18) as usize & 63],
-                B64[(n >> 12) as usize & 63],
-                b'=',
-                b'=',
-            ]);
+            out.push(alphabet[(n >> 18) as usize & 63]);
+            out.push(alphabet[(n >> 12) as usize & 63]);
+            if pad {
+                out.extend_from_slice(b"==");
+            }
         }
         [a, b] => {
             let n = (u32::from(a) << 16) | (u32::from(b) << 8);
-            out.extend_from_slice(&[
-                B64[(n >> 18) as usize & 63],
-                B64[(n >> 12) as usize & 63],
-                B64[(n >> 6) as usize & 63],
-                b'=',
-            ]);
+            out.push(alphabet[(n >> 18) as usize & 63]);
+            out.push(alphabet[(n >> 12) as usize & 63]);
+            out.push(alphabet[(n >> 6) as usize & 63]);
+            if pad {
+                out.push(b'=');
+            }
         }
         _ => {}
     }
     String::from_utf8(out).unwrap_or_default()
 }
 
+/// Base64 (RFC 4648 section 4), padded.
+pub fn base64(data: &[u8]) -> String {
+    encode_base64(data, B64, true)
+}
+
 /// Base64url without padding (RFC 4648 section 5), as JWTs use.
 pub fn base64url(data: &[u8]) -> String {
-    let (chunks, rem) = data.as_chunks::<3>();
-    let cap = chunks.len() * 4
-        + match rem.len() {
-            0 => 0,
-            1 => 2,
-            _ => 3,
-        };
-    let mut out = Vec::with_capacity(cap);
-    for &[a, b, c] in chunks {
-        let n = (u32::from(a) << 16) | (u32::from(b) << 8) | u32::from(c);
-        out.extend_from_slice(&[
-            B64URL[(n >> 18) as usize & 63],
-            B64URL[(n >> 12) as usize & 63],
-            B64URL[(n >> 6) as usize & 63],
-            B64URL[n as usize & 63],
-        ]);
-    }
-    match *rem {
-        [a] => {
-            let n = u32::from(a) << 16;
-            out.extend_from_slice(&[
-                B64URL[(n >> 18) as usize & 63],
-                B64URL[(n >> 12) as usize & 63],
-            ]);
-        }
-        [a, b] => {
-            let n = (u32::from(a) << 16) | (u32::from(b) << 8);
-            out.extend_from_slice(&[
-                B64URL[(n >> 18) as usize & 63],
-                B64URL[(n >> 12) as usize & 63],
-                B64URL[(n >> 6) as usize & 63],
-            ]);
-        }
-        _ => {}
-    }
-    String::from_utf8(out).unwrap_or_default()
+    encode_base64(data, B64URL, false)
 }
 
 /// Either alphabet, padded or not, line breaks skipped. None for any other character.

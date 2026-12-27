@@ -21,5 +21,3 @@ pub(crate) static INVITES: crate::invite::InviteCarrier = crate::invite::InviteC
 pub(crate) static OVERLAY: crate::overlay::OverlayListener = crate::overlay::OverlayListener {
     on_overlay_visible: peerparty_hook_galaxy::overlay_changed,
 };
-
-pub(crate) use crate::register_host_services as register_host;

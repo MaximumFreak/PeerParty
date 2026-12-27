@@ -34,6 +34,3 @@ crate::sdk_shim::https_dns_service! {
     reads_root_early: || peerparty_hook_playfab::game_wants() == Some(true),
     redirect: redirect,
 }
-
-/// Wires the host `hook` crate's callbacks into `peerparty_hook_rt::host`.
-pub(crate) use crate::register_host_services as register_host;
