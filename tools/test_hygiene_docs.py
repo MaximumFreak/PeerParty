@@ -1,0 +1,425 @@
+#!/usr/bin/env python3
+"""Unit tests for documentation, link, env-var, locale, and AGENTS symbol hygiene checks."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import hygiene_check as hc  # noqa: E402
+
+
+class HygieneDocsTests(unittest.TestCase):
+    def test_check_doc_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "base" / "src").mkdir(parents=True)
+            (root / "base" / "src" / "own.rs").write_text("// ok\n", encoding="utf-8")
+            (root / "docs").mkdir()
+            (root / "AGENTS.md").write_text("See `base/src/own.rs`.\n", encoding="utf-8")
+            (root / "docs" / "arch.md").write_text("Old `base/src/missing.rs`.\n", encoding="utf-8")
+            errs = hc.check_doc_paths(root, ["base"])
+            self.assertEqual(errs, ["docs/arch.md:1: broken path `base/src/missing.rs`"])
+
+    def test_check_doc_paths_catches_docs_and_github_prefixes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs").mkdir()
+            (root / "docs" / "real.md").write_text("# real\n", encoding="utf-8")
+            (root / ".github").mkdir()
+            (root / ".github" / "ci.yml").write_text("name: ci\n", encoding="utf-8")
+            (root / "AGENTS.md").write_text(
+                "Valid `docs/real.md` and `.github/ci.yml`.\n"
+                "Broken `docs/missing.md` and `.github/workflows/nope.yml`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_paths(root, [])
+            self.assertEqual(
+                errs,
+                [
+                    "AGENTS.md:2: broken path `docs/missing.md`",
+                    "AGENTS.md:2: broken path `.github/workflows/nope.yml`",
+                ],
+            )
+
+    def test_check_doc_paths_catches_dirs_extensionless_and_scoped_agents(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "base" / "src").mkdir(parents=True)
+            (root / "base" / "src" / "LICENSE-Sample").write_text("MIT\n", encoding="utf-8")
+            (root / "base" / "AGENTS.md").write_text(
+                "Good dir `base/src/` and file `base/src/LICENSE-Sample`.\n"
+                "Skip placeholder `base/src/<mod>/` and `base/src/*.rs`.\n"
+                "Bad dir `base/ghost/`.\n",
+                encoding="utf-8",
+            )
+            (root / "AGENTS.md").write_text(
+                "Bad extless `base/src/LICENSE-Missing` and retired `launcher/src/`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_paths(root, ["base"])
+            self.assertEqual(
+                errs,
+                [
+                    "AGENTS.md:1: broken path `base/src/LICENSE-Missing`",
+                    "base/AGENTS.md:3: broken path `base/ghost/`",
+                ],
+            )
+
+    def test_check_doc_paths_contributing_and_shorthand(self) -> None:
+        self.assertIn("CONTRIBUTING.md", hc.ROOT_DOC_FILES)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "crates" / "hooks" / "hook_steam" / "src").mkdir(parents=True)
+            (root / "crates" / "hooks" / "hook_steam" / "src" / "ok.rs").write_text(
+                "// ok\n", encoding="utf-8"
+            )
+            (root / "crates" / "app" / "rt" / "locales").mkdir(parents=True)
+            (root / "crates" / "app" / "rt" / "locales" / "en.json").write_text(
+                "{}\n", encoding="utf-8"
+            )
+            (root / "CONTRIBUTING.md").write_text(
+                "Valid `hook_steam/`, `hook_steam/src/ok.rs`, and `rt/locales/en.json`.\n"
+                "Broken `hook_steam/src/nope.rs` and `rt/locales/missing.json`.\n",
+                encoding="utf-8",
+            )
+            members = ["crates/hooks/hook_steam", "crates/app/rt"]
+            errs = hc.check_doc_paths(root, members)
+            self.assertEqual(
+                errs,
+                [
+                    "CONTRIBUTING.md:2: broken path `hook_steam/src/nope.rs`",
+                    "CONTRIBUTING.md:2: broken path `rt/locales/missing.json`",
+                ],
+            )
+
+    def test_check_doc_paths_validates_toml_yml_and_md(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "crates" / "core" / "demo" / "src").mkdir(parents=True)
+            (root / "crates" / "core" / "demo" / "Cargo.toml").write_text("", encoding="utf-8")
+            (root / "docs").mkdir()
+            (root / "docs" / "guide.md").write_text(
+                "See crates/core/demo/Cargo.toml, crates/core/demo/missing.yml, and docs/missing.md.\n"
+                "Also tools/missing.toml.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_paths(root, ["crates/core/demo"])
+            self.assertTrue(any("crates/core/demo/missing.yml" in e for e in errs), errs)
+            self.assertTrue(any("tools/missing.toml" in e for e in errs), errs)
+            self.assertFalse(any("Cargo.toml" in e for e in errs), errs)
+
+    def test_check_doc_paths_scans_github_md_and_env_rs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / ".github").mkdir()
+            (root / ".github" / "PULL_REQUEST_TEMPLATE.md").write_text(
+                "Check `tools/missing_pr_helper.py`.\n", encoding="utf-8"
+            )
+            env_rs = root / "crates" / "core" / "protocol" / "src" / "env.rs"
+            env_rs.parent.mkdir(parents=True)
+            env_rs.write_text(
+                '/// See `tools/missing_env_ref.py`.\nlet _ = "tools/ignored_code_ref.py";\n',
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_paths(root, ["crates/core/protocol"])
+            self.assertEqual(
+                errs,
+                [
+                    ".github/PULL_REQUEST_TEMPLATE.md:1: broken path `tools/missing_pr_helper.py`",
+                    "crates/core/protocol/src/env.rs:1: broken path `tools/missing_env_ref.py`",
+                ],
+            )
+
+    def test_check_doc_paths_scans_crate_root_inner_docs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates" / "app" / "demo" / "src"
+            src.mkdir(parents=True)
+            (src / "real.rs").write_text("// ok\n", encoding="utf-8")
+            (src / "lib.rs").write_text(
+                "//! Good `crates/app/demo/src/real.rs`.\n"
+                "//! Bad `crates/app/demo/src/ghost.rs`.\n",
+                encoding="utf-8",
+            )
+            (src / "main.rs").write_text(
+                "//! Also bad `demo/src/missing.rs`.\n"
+                "// Not a doc comment: `demo/src/ignored.rs`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_paths(root, ["crates/app/demo"])
+            self.assertEqual(
+                errs,
+                [
+                    "crates/app/demo/src/lib.rs:2: broken path `crates/app/demo/src/ghost.rs`",
+                    "crates/app/demo/src/main.rs:1: broken path `demo/src/missing.rs`",
+                ],
+            )
+
+    def test_check_doc_paths_scans_nested_github_markdown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tpl_dir = root / ".github" / "ISSUE_TEMPLATE"
+            tpl_dir.mkdir(parents=True)
+            (root / "docs").mkdir()
+            (root / "docs" / "real.md").write_text("# real\n", encoding="utf-8")
+            (tpl_dir / "bug.md").write_text(
+                "Valid `docs/real.md`.\nBroken `docs/missing.md`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_paths(root, [])
+            self.assertEqual(
+                errs,
+                [".github/ISSUE_TEMPLATE/bug.md:2: broken path `docs/missing.md`"],
+            )
+
+    def test_root_doc_files_includes_agents_changelog_and_notices(self) -> None:
+        self.assertIn("AGENTS.md", hc.ROOT_DOC_FILES)
+        self.assertNotIn("CLAUDE.md", hc.ROOT_DOC_FILES)
+        self.assertIn("CHANGELOG.md", hc.ROOT_DOC_FILES)
+        self.assertIn("THIRD-PARTY-NOTICES.md", hc.ROOT_DOC_FILES)
+
+    def test_check_locale_sync_detects_missing_extra_and_duplicates(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            loc = root / "crates" / "app" / "rt" / "locales"
+            loc.mkdir(parents=True)
+            (loc / "en.txt").write_text(
+                "# Comment\n"
+                "common.ok = OK\n"
+                "common.cancel = Cancel\n"
+                "nav.games.one = {n} game\n"
+                "nav.games.other = {n} games\n",
+                encoding="utf-8",
+            )
+            (loc / "de.txt").write_text(
+                "# Comment\n"
+                "common.ok = OK\n"
+                "common.cancel = Abbrechen\n"
+                "nav.games.one = {n} Spiel\n"
+                "nav.games.other = {n} Spiele\n",
+                encoding="utf-8",
+            )
+            (loc / "ja.txt").write_text(
+                "common.ok = OK\ncommon.cancel = キャンセル\nnav.games.other = {n} 本\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_locale_sync(root), [])
+
+            (loc / "fr.txt").write_text(
+                "common.ok = OK\n"
+                "common.ok = OK\n"
+                "nav.games.other = {n} jeux\n"
+                "common.extra = Extra\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_locale_sync(root)
+            self.assertTrue(
+                any("fr.txt" in e and "duplicate keys: common.ok" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any("fr.txt" in e and "missing keys vs en.txt: common.cancel" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any("fr.txt" in e and "extra keys vs en.txt: common.extra" in e for e in errs), errs
+            )
+
+    def test_check_stale_doc_comments_flags_doc_and_glsl_comments(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "crates" / "app" / "host" / "src"
+            src.mkdir(parents=True)
+            (src / "mod.rs").write_text(
+                "//! Backend for `launcher/src/host`.\n"
+                "//! Unified launcher/session shell.\n"
+                "/// Valid `crates/app/app/src/main.rs`.\n"
+                "/// Stale `app/src/main.rs`.\n"
+                "// Regular comment mentioning launcher/src/host\n"
+                "pub fn ok() {}\n",
+                encoding="utf-8",
+            )
+            glsl = root / "crates" / "app" / "gfx" / "src" / "glsl"
+            glsl.mkdir(parents=True)
+            (glsl / "demo.frag").write_text(
+                "// Compiles into launcher_gfx/src/vkblit_shaders.rs.\n"
+                "// Compiles into crates/app/gfx/src/vkblit_shaders.rs.\n"
+                "void main() {}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_stale_doc_comments(root)
+            self.assertEqual(len(errs), 3, errs)
+            self.assertTrue(any("crates/app/host/src/mod.rs:1" in e for e in errs), errs)
+            self.assertTrue(any("crates/app/host/src/mod.rs:4" in e for e in errs), errs)
+            self.assertTrue(any("crates/app/gfx/src/glsl/demo.frag:1" in e for e in errs), errs)
+
+    def test_check_env_vars_doc(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            env_rs = root / "crates" / "core" / "protocol" / "src" / "env.rs"
+            env_rs.parent.mkdir(parents=True)
+            env_rs.write_text(
+                'pub const ALPHA: &str = "PEERPARTY_ALPHA";\n'
+                'pub const BETA: &str = "PEERPARTY_BETA";\n'
+                'pub const PROSE_ONLY: &str = "PEERPARTY_PROSE_ONLY";\n',
+                encoding="utf-8",
+            )
+            env_doc = root / "docs" / "env-vars.md"
+            env_doc.parent.mkdir(parents=True)
+            env_doc.write_text(
+                "Note: `PROSE_ONLY` is mentioned in prose only.\n\n"
+                "| `ALPHA` | `PEERPARTY_ALPHA` | desc |\n"
+                "| `STALE_CONST` | `PEERPARTY_STALE_VAR` | removed |\n"
+                "| `ALPHA` | `PEERPARTY_MODE_` | prefix allowed |\n"
+                "| `ALPHA` | `PEERPARTY_ALPHA*` | wildcard allowed |\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_env_vars_doc(root)
+            self.assertEqual(len(errs), 4, errs)
+            self.assertTrue(
+                any("missing constant `BETA`" in e and "PEERPARTY_BETA" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any(
+                    "missing constant `PROSE_ONLY`" in e and "PEERPARTY_PROSE_ONLY" in e
+                    for e in errs
+                ),
+                errs,
+            )
+            self.assertTrue(any("stale constant `STALE_CONST`" in e for e in errs), errs)
+            self.assertTrue(any("stale variable `PEERPARTY_STALE_VAR`" in e for e in errs), errs)
+
+    def test_check_doc_links_valid_missing_anchor_and_fences(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs" / "sub").mkdir(parents=True)
+            (root / "docs" / "guide.md").write_text(
+                "# Title\n\n"
+                "## Repeated\n\n"
+                "## Repeated\n\n"
+                "## Code `fn` & Stuff!\n\n"
+                "```\n"
+                "## Not A Heading\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(
+                "Valid [guide](docs/guide.md#repeated-1).\n"
+                "Valid [code](docs/guide.md#code-fn--stuff).\n"
+                "Valid [ext](https://example.com/nope#bad).\n"
+                "Valid [same](#local-section).\n"
+                "Inline `[ignored](docs/missing.md)`.\n"
+                "Missing [file](docs/missing.md).\n"
+                "Broken [anchor](docs/guide.md#not-a-heading).\n"
+                "Broken [same](#does-not-exist).\n"
+                "```\n"
+                "[fenced](docs/missing.md#bad)\n"
+                "```\n\n"
+                "## Local Section\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_links(root)
+            self.assertEqual(
+                errs,
+                [
+                    "README.md:6: broken link `docs/missing.md`",
+                    "README.md:7: broken anchor `docs/guide.md#not-a-heading`",
+                    "README.md:8: broken anchor `#does-not-exist`",
+                ],
+            )
+
+    def test_check_doc_links_scans_all_doc_sets_and_angle_bracket_spaces(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs").mkdir()
+            (root / "docs" / "my file.md").write_text("# My File\n", encoding="utf-8")
+            (root / "SECURITY.md").write_text(
+                "Valid [space](<docs/my file.md#my-file>).\nBroken [sec](docs/no_sec.md).\n",
+                encoding="utf-8",
+            )
+            crate_dir = root / "crates" / "core" / "demo"
+            crate_dir.mkdir(parents=True)
+            (crate_dir / "AGENTS.md").write_text(
+                "Valid [space](<../../../docs/my file.md>).\n"
+                "Broken [missing](<../../../docs/no file.md>).\n",
+                encoding="utf-8",
+            )
+            gh_dir = root / ".github"
+            gh_dir.mkdir()
+            (gh_dir / "PULL_REQUEST_TEMPLATE.md").write_text(
+                "Broken [gh](../docs/no_gh.md).\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_links(root)
+            self.assertEqual(
+                errs,
+                [
+                    "SECURITY.md:2: broken link `docs/no_sec.md`",
+                    "crates/core/demo/AGENTS.md:2: broken link `../../../docs/no file.md`",
+                    ".github/PULL_REQUEST_TEMPLATE.md:1: broken link `../docs/no_gh.md`",
+                ],
+            )
+
+    def test_check_agents_symbols_valid_and_ignores_external_and_fences(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            base_src = root / "crates" / "core" / "base" / "src" / "sync"
+            base_src.mkdir(parents=True)
+            (root / "crates" / "core" / "base" / "Cargo.toml").write_text(
+                '[package]\nname = "peerparty_base"\n', encoding="utf-8"
+            )
+            (base_src / "traced.rs").write_text("pub struct Mutex<T>(T);\n", encoding="utf-8")
+            (root / "crates" / "core" / "base" / "src" / "own.rs").write_text(
+                "pub fn tcp(port: u16) {}\n", encoding="utf-8"
+            )
+            (root / "AGENTS.md").write_text(
+                "Use `peerparty_base::sync::traced::Mutex`, `base::own::tcp`, and `traced::Mutex`.\n"
+                "Ignore `std::sync::Mutex`, `clippy::unwrap_used`, `Front::Bethesda`.\n"
+                "```\n"
+                "Ignore fenced `peerparty_base::sync::Missing`\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "core" / "base" / "AGENTS.md").write_text(
+                "Local `crate::sync::traced::Mutex` and `crate::own::tcp`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_agents_symbols(root, ["crates/core/base"])
+            self.assertEqual(errs, [])
+
+    def test_check_agents_symbols_flags_renamed_or_deleted_symbols(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            base_src = root / "crates" / "core" / "base" / "src" / "sync"
+            base_src.mkdir(parents=True)
+            (root / "crates" / "core" / "base" / "Cargo.toml").write_text(
+                '[package]\nname = "peerparty_base"\n', encoding="utf-8"
+            )
+            (base_src / "traced.rs").write_text("pub struct Mutex<T>(T);\n", encoding="utf-8")
+            (root / "AGENTS.md").write_text(
+                "Deleted `peerparty_base::sync::traced::DeletedLock`.\n"
+                "Renamed mod `base::old_mod::Item`.\n"
+                "Missing bare mod sym `traced::GhostLock`.\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "core" / "base" / "AGENTS.md").write_text(
+                "Missing local `crate::sync::nope::Thing`.\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_agents_symbols(root, ["crates/core/base"])
+            self.assertEqual(
+                errs,
+                [
+                    "AGENTS.md:1: stale or unknown symbol `peerparty_base::sync::traced::DeletedLock`",
+                    "AGENTS.md:2: stale or unknown symbol `base::old_mod::Item`",
+                    "AGENTS.md:3: stale or unknown symbol `traced::GhostLock`",
+                    "crates/core/base/AGENTS.md:1: stale or unknown symbol `crate::sync::nope::Thing`",
+                ],
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

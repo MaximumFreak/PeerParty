@@ -68,6 +68,7 @@ from hygiene import (  # noqa: E402, F401
     _scan_code_line,
     _scan_fn_delims,
     check_agents_guide_sync,
+    check_agents_symbols,
     check_architecture_map,
     check_bare_ffi,
     check_brittle_unwraps,
@@ -468,6 +469,12 @@ def check_repo(
                 "Scoped AGENTS.md guide / docs/architecture-map.md drift",
                 check_agents_guide_sync(root),
                 "Add missing crates/*/*/AGENTS.md files and regenerate docs/architecture-map.md (`python3 tools/workspace_graph.py map --write`)",
+            )
+            record(
+                "agents-symbols",
+                "Stale or unknown Rust symbol paths in AGENTS.md files",
+                check_agents_symbols(root, members),
+                "Update or remove renamed/deleted Rust symbol path in AGENTS.md",
             )
             try:
                 _graph = _wg.load_workspace(root)

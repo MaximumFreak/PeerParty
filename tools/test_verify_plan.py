@@ -93,6 +93,7 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertNotIn("cargo-deny", names)
         self.assertNotIn("cargo-deny-fuzz", names)
         self.assertNotIn("check-notices", names)
+        self.assertNotIn("check-vendor-retour", names)
         self.assertEqual(warnings, [])
 
     def test_skip_deny_still_runs_check_notices(self) -> None:
@@ -114,6 +115,12 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertNotIn("cargo-deny", names)
         self.assertNotIn("cargo-deny-fuzz", names)
         self.assertIn("check-notices", names)
+        self.assertIn("check-vendor-retour", names)
+        self.assertEqual(warnings, [])
+
+    def test_vendor_change_gates_check_vendor_retour(self) -> None:
+        names, warnings = self._plan(["vendor/retour/src/error.rs"])
+        self.assertIn("check-vendor-retour", names)
         self.assertEqual(warnings, [])
 
     def test_linter_parity_path_gating_and_strict_warnings(self) -> None:
