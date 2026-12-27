@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::time::Duration;
 
 use peerparty_core::{Attr, Lobby, Member, Permission, Value};
@@ -298,6 +297,7 @@ fn handle_chat_or_signal(
 }
 
 pub(super) fn join_bracketed_members(members: &[Member]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     if members.is_empty() {
         return String::from("[]");
     }
@@ -308,7 +308,8 @@ pub(super) fn join_bracketed_members(members: &[Member]) -> String {
             out.push(',');
         }
         for &b in &m.id.0 {
-            let _ = write!(out, "{b:02x}");
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
         }
     }
     out.push(']');
