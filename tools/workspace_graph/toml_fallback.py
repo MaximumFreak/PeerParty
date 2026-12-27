@@ -126,7 +126,10 @@ def _fallback_parse_manifest(text: str) -> dict[str, object]:
                 collecting_members = False
                 ensure_dict(result, "workspace")["members"] = members
             continue
-        if line.startswith("[") and line.endswith("]") and not line.startswith("[["):
+        if line.startswith("[[") and line.endswith("]]"):
+            section = ""
+            continue
+        if line.startswith("[") and line.endswith("]"):
             section = line[1:-1].strip()
             continue
         if "=" not in line:

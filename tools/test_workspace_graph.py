@@ -625,6 +625,54 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             self.assertEqual(plan["linux_pkgs"], ["peerparty_vk_layer"])
             self.assertTrue(plan["linux_ci"])
 
+    def test_toml_fallback_resets_section_on_array_of_tables(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "Cargo.toml").write_text(
+                textwrap.dedent(
+                    """\
+                    [workspace]
+                    members = ["app", "dep"]
+                    """
+                ),
+                encoding="utf-8",
+            )
+            for member, content in (
+                (
+                    "app",
+                    """\
+                    [package]
+                    name = "peerparty_app"
+                    [[bin]]
+                    name = "clobber_bin"
+                    path = "src/bin/extra.rs"
+                    [dependencies.peerparty_dep]
+                    path = "../dep"
+                    [[test]]
+                    name = "clobber_test"
+                    path = "tests/extra.rs"
+                    """,
+                ),
+                (
+                    "dep",
+                    """\
+                    [package]
+                    name = "peerparty_dep"
+                    """,
+                ),
+            ):
+                mdir = root / member
+                (mdir / "src").mkdir(parents=True)
+                (mdir / "Cargo.toml").write_text(textwrap.dedent(content), encoding="utf-8")
+                (mdir / "src/lib.rs").write_text("// ok\n", encoding="utf-8")
+
+            g_std = wg.load_workspace(root, force_fallback=False)
+            g_fb = wg.load_workspace(root, force_fallback=True)
+            self.assertEqual(g_fb.pkg_name, g_std.pkg_name)
+            self.assertEqual(g_fb.pkg_name["app"], "peerparty_app")
+            self.assertEqual(g_fb.deps, g_std.deps)
+            self.assertEqual(g_fb.deps["app"], frozenset({"dep"}))
+
     def test_toml_fallback_edge_cases_and_crlf_invariance(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
