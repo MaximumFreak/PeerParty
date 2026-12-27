@@ -367,7 +367,7 @@ def compute_sanitizer_plan(
     pr_labels: set[str] | None = None,
 ) -> dict[str, object]:
     """Compute affected ASan/TSan/coverage targets for `.github/workflows/sanitizers.yml`."""
-    all_core = [pkg for _, pkg in SANITIZER_CORE_MAP]
+    all_core = sanitizer_core_pkgs(graph)
     labels = pr_labels or set()
     if event_name != "pull_request":
         if changed_files is None:
@@ -414,7 +414,7 @@ def compute_sanitizer_plan(
             coverage = True
     else:
         affected = graph.affected_members(changed_members)
-        core_pkgs = [pkg for m, pkg in SANITIZER_CORE_MAP if m in affected]
+        core_pkgs = [graph.pkg_name[m] for m, _ in SANITIZER_CORE_MAP if m in affected]
         hook_rt = "crates/hooks/hook_rt" in affected
 
     return {

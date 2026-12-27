@@ -1176,13 +1176,20 @@ class VerifyPlanTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as td:
             root = pathlib.Path(td)
+            core_stubs = ("base", "protocol", "vk_proto", "core")
+            members = [
+                "crates/core/with_doc",
+                "crates/core/no_doc",
+                *(f"crates/core/{c}" for c in core_stubs),
+            ]
             (root / "Cargo.toml").write_text(
-                '[workspace]\nmembers = ["crates/core/with_doc", "crates/core/no_doc"]\n',
+                f"[workspace]\nmembers = {json.dumps(members)}\n",
                 encoding="utf-8",
             )
             for leaf, body in (
                 ("with_doc", "/// ```\n/// let x = 1;\n/// ```\npub fn f() {}\n"),
                 ("no_doc", "/// Plain doc without code block.\npub fn g() {}\n"),
+                *((c, "/// Plain doc.\npub fn stub() {}\n") for c in core_stubs),
             ):
                 src = root / "crates" / "core" / leaf / "src"
                 src.mkdir(parents=True)

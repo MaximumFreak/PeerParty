@@ -1,0 +1,54 @@
+name: Install Pinned Rust Toolchain
+description: Installs a pinned Rust toolchain with optional components using a 3-attempt retry loop.
+
+inputs:
+  channel:
+    description: Rust toolchain channel to install (e.g. from rust-toolchain.toml)
+    required: true
+  components:
+    description: Comma-separated rustup components to install (e.g. rustfmt,clippy)
+    required: false
+    default: "rustfmt,clippy"
+  set-minimal-profile:
+    description: When 'true', runs `rustup set profile minimal` before checking or installing
+    required: false
+    default: "false"
+  check-fmt-clippy:
+    description: When 'true', skips installation if cargo fmt and cargo clippy already work for the channel
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Install ${{ inputs.channel }}
+      shell: bash
+      env:
+        CHANNEL: ${{ inputs.channel }}
+        COMPONENTS: ${{ inputs.components }}
+        SET_MINIMAL_PROFILE: ${{ inputs.set-minimal-profile }}
+        CHECK_FMT_CLIPPY: ${{ inputs.check-fmt-clippy }}
+      run: |
+        set -euo pipefail
+        # Keep minimal profile when requested so parallel cargo-deny/cargo-machete/rustfmt invocations
+        # never race trying to auto-install default-profile components (clippy/rust-docs).
+        if [ "$SET_MINIMAL_PROFILE" = "true" ]; then
+          rustup set profile minimal
+        fi
+        if [ "$CHECK_FMT_CLIPPY" = "true" ] && RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --version >/dev/null 2>&1 && RUSTUP_TOOLCHAIN="$CHANNEL" cargo clippy --version >/dev/null 2>&1; then
+          exit 0
+        fi
+        args=(toolchain install "$CHANNEL" --profile minimal --no-self-update)
+        if [ -n "$COMPONENTS" ]; then
+          args+=(--component "$COMPONENTS")
+        fi
+        for i in 1 2 3; do
+          if rustup "${args[@]}"; then
+            break
+          fi
+          if [ "$i" -eq 3 ]; then
+            echo "rustup toolchain install failed" >&2
+            exit 1
+          fi
+          sleep $((i * 5))
+        done
