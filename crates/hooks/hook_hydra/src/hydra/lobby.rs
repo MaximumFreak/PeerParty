@@ -210,11 +210,7 @@ fn resolve_host_ip(host_peer: Option<PeerId>) -> String {
     "127.0.0.1".to_string()
 }
 
-use crate::util::baas::pub_attr;
-
-fn attr_str(l: &Lobby, key: &str) -> Option<String> {
-    crate::util::baas::attr_str(l, key).map(str::to_string)
-}
+use crate::util::baas::{attr_str, pub_attr};
 
 fn publish_lan_lobby(rec: &HydraLobby, ns: &str) -> Option<String> {
     let lan = crate::net::lan_if_started()?;
@@ -344,16 +340,22 @@ pub fn on_lan_lobby_updated(l: &Lobby) {
     let Ok(port) = port_s.parse::<u16>() else {
         return;
     };
-    let host = attr_str(l, "hydra_server_host").unwrap_or_else(|| resolve_host_ip(Some(l.owner)));
-    let owner_id = attr_str(l, "hydra_leader").unwrap_or_else(|| account_id_of(l.owner));
-    let template_id = attr_str(l, "hydra_mode").unwrap_or_else(|| "1v1-retail".to_string());
+    let host = attr_str(l, "hydra_server_host")
+        .map(str::to_string)
+        .unwrap_or_else(|| resolve_host_ip(Some(l.owner)));
+    let owner_id = attr_str(l, "hydra_leader")
+        .map(str::to_string)
+        .unwrap_or_else(|| account_id_of(l.owner));
+    let template_id = attr_str(l, "hydra_mode")
+        .unwrap_or("1v1-retail")
+        .to_string();
 
     let should_notify = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-        mark_match_notified(&mut st, &match_id)
+        mark_match_notified(&mut st, match_id)
     };
     if should_notify {
-        broadcast_match_launch(&match_id, &match_key, &host, port, &template_id, &owner_id);
+        broadcast_match_launch(match_id, match_key, &host, port, &template_id, &owner_id);
     }
 }
 
@@ -392,19 +394,19 @@ fn find_remote_lobby(code_or_id: &str) -> Option<(Lobby, HydraLobby)> {
             let lid = attr_str(&l, "hydra_lobby_id").unwrap_or_default();
             let code = attr_str(&l, "hydra_code").unwrap_or_default();
             if lid == code_or_id || (!code.is_empty() && code.eq_ignore_ascii_case(code_or_id)) {
-                let leader = attr_str(&l, "hydra_leader").unwrap_or_else(|| account_id_of(l.owner));
-                let mut hl = HydraLobby::new_local(
-                    leader,
-                    attr_str(&l, "hydra_custom").as_deref() == Some("1"),
-                );
-                hl.lobby_id = lid;
-                hl.code = code;
-                hl.game_mode = attr_str(&l, "hydra_mode").unwrap_or_else(|| "1v1".into());
-                hl.team_style = attr_str(&l, "hydra_style").unwrap_or_else(|| "1v1".into());
+                let leader = attr_str(&l, "hydra_leader")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| account_id_of(l.owner));
+                let mut hl =
+                    HydraLobby::new_local(leader, attr_str(&l, "hydra_custom") == Some("1"));
+                hl.lobby_id = lid.to_string();
+                hl.code = code.to_string();
+                hl.game_mode = attr_str(&l, "hydra_mode").unwrap_or("1v1").to_string();
+                hl.team_style = attr_str(&l, "hydra_style").unwrap_or("1v1").to_string();
                 hl.lan_lobby_id = Some(l.id.clone());
-                hl.match_id = attr_str(&l, "hydra_match_id");
-                hl.match_key = attr_str(&l, "hydra_match_key");
-                hl.server_host = attr_str(&l, "hydra_server_host");
+                hl.match_id = attr_str(&l, "hydra_match_id").map(str::to_string);
+                hl.match_key = attr_str(&l, "hydra_match_key").map(str::to_string);
+                hl.server_host = attr_str(&l, "hydra_server_host").map(str::to_string);
                 hl.server_port = attr_str(&l, "hydra_server_port").and_then(|s| s.parse().ok());
                 return Some((l, hl));
             }
@@ -845,24 +847,26 @@ pub fn handle_matches(method: &str, path: &str, _body: &Json) -> (u16, Json) {
             let found = ws::search_lobbies(lan, Query::new(MATCH_NS), SEARCH_TIMEOUT);
             for l in found {
                 if l.owner != lan.me()
-                    && attr_str(&l, "hydra_mode").as_deref() == Some(criteria)
+                    && attr_str(&l, "hydra_mode") == Some(criteria)
                     && let Some(mid) = attr_str(&l, "hydra_match_id")
                     && let Some(mkey) = attr_str(&l, "hydra_match_key")
                     && let Some(port) =
                         attr_str(&l, "hydra_server_port").and_then(|s| s.parse().ok())
                 {
                     let host = attr_str(&l, "hydra_server_host")
+                        .map(str::to_string)
                         .unwrap_or_else(|| resolve_host_ip(Some(l.owner)));
-                    let owner =
-                        attr_str(&l, "hydra_leader").unwrap_or_else(|| account_id_of(l.owner));
+                    let owner = attr_str(&l, "hydra_leader")
+                        .map(str::to_string)
+                        .unwrap_or_else(|| account_id_of(l.owner));
                     let _ = lan.join(&l);
-                    broadcast_match_launch(&mid, &mkey, &host, port, criteria, &owner);
+                    broadcast_match_launch(mid, mkey, &host, port, criteria, &owner);
                     return (
                         200,
                         Json::obj(vec![
                             ("id", Json::str(&ticket_id)),
                             ("state", Json::str("matched")),
-                            ("match_id", Json::str(&mid)),
+                            ("match_id", Json::str(mid)),
                         ]),
                     );
                 }

@@ -56,41 +56,16 @@ const REFUSED_SEGMENTS: &[&str] = &[
     "wallet",
 ];
 
-/// Percent-decodes a URL query component safely (`+` becomes space, lossy UTF-8).
-pub fn percent_decode(s: &str) -> String {
-    crate::util::http::url_decode(s)
-}
-
-/// Percent-decodes a URL path component safely (preserves literal `+`, lossy UTF-8).
-pub fn percent_decode_path(s: &str) -> String {
-    crate::util::http::percent_decode(s)
-}
-
-/// Largest UTF-8 character boundary `<= max_bytes` within `s`.
-fn floor_utf8_boundary(s: &str, max_bytes: usize) -> usize {
-    let mut len = s.len().min(max_bytes);
-    while len > 0 && !s.is_char_boundary(len) {
-        len -= 1;
-    }
-    len
-}
+pub use crate::util::http::percent_decode as percent_decode_path;
+pub use crate::util::http::url_decode as percent_decode;
 
 /// Whether `path` targets a store, billing, purchase, entitlement, or admin route
 /// that must be refused with `403`.
 pub fn is_refused_path(raw_path: &str) -> bool {
-    let clean = raw_path.split('?').next().unwrap_or(raw_path);
-    let mut decoded = clean.to_string();
-    for _ in 0..3 {
-        let next = percent_decode_path(&decoded);
-        if next == decoded {
-            break;
-        }
-        decoded = next;
+    let (normalized, has_nul) = crate::util::http::normalize_refusal_path(raw_path);
+    if has_nul {
+        return true;
     }
-    let normalized = decoded
-        .replace('\0', "")
-        .replace('\\', "/")
-        .to_ascii_lowercase();
     normalized
         .split('/')
         .filter(|seg| !seg.is_empty())
@@ -113,8 +88,8 @@ pub fn error_json(code: i32, message: &str) -> String {
 /// Encodes a Colyseus `JOIN_ROOM` server frame:
 /// `[JOIN_ROOM][u8 len][reconnection_token][u8 len][serializer_id]`.
 pub fn encode_join_room(reconnection_token: &str, serializer_id: &str) -> Vec<u8> {
-    let tok_len = floor_utf8_boundary(reconnection_token, 255);
-    let ser_len = floor_utf8_boundary(serializer_id, 255);
+    let tok_len = crate::sys::ffi::truncate_utf8(reconnection_token, 255).len();
+    let ser_len = crate::sys::ffi::truncate_utf8(serializer_id, 255).len();
     let mut out = Vec::with_capacity(3 + tok_len + ser_len);
     out.push(JOIN_ROOM);
     out.push(tok_len as u8);
@@ -237,7 +212,7 @@ pub fn parse_client_frame(data: &[u8]) -> Option<ClientFrame<'_>> {
 /// Encodes a LAN relay envelope carrying `(room_id, raw_colyseus_frame)`.
 /// Format: `[u16 LE room_id_len][room_id UTF-8][raw_colyseus_frame]`.
 pub fn encode_lan_relay(room_id: &str, frame: &[u8]) -> Vec<u8> {
-    let rid_len = floor_utf8_boundary(room_id, u16::MAX as usize);
+    let rid_len = crate::sys::ffi::truncate_utf8(room_id, u16::MAX as usize).len();
     let mut out = Vec::with_capacity(2 + rid_len + frame.len());
     out.extend_from_slice(&(rid_len as u16).to_le_bytes());
     out.extend_from_slice(&room_id.as_bytes()[..rid_len]);

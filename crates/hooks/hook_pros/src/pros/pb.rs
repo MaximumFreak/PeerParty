@@ -133,6 +133,9 @@ impl<'a> PbReader<'a> {
         while self.pos < self.buf.len() {
             let b = self.buf[self.pos];
             self.pos += 1;
+            if shift == 63 && (b & 0x7F) > 1 {
+                return None;
+            }
             out |= u64::from(b & 0x7F) << shift;
             if (b & 0x80) == 0 {
                 return Some(out);
@@ -490,5 +493,19 @@ mod tests {
         let bad_bytes = bad.into_bytes();
         let mut br = PbReader::new(&bad_bytes);
         assert_eq!(br.next_tag(), None);
+    }
+
+    #[test]
+    fn rejects_varint_tenth_byte_overflow() {
+        // Maximum valid u64: 9 bytes of 0xFF followed by 0x01.
+        let max_valid = [0xFFu8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x01];
+        let mut r = PbReader::new(&max_valid);
+        assert_eq!(r.read_varint(), Some(u64::MAX));
+        assert!(r.is_eof());
+
+        // 10th byte with value 0x02 overflows u64.
+        let overflow = [0xFFu8, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x02];
+        let mut r_bad = PbReader::new(&overflow);
+        assert_eq!(r_bad.read_varint(), None);
     }
 }

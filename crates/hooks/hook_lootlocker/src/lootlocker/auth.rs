@@ -215,22 +215,8 @@ fn clamp_str(s: &str) -> String {
 
 /// Returns the first value matching query parameter `key` (case-insensitive).
 pub fn query_param(raw_path: &str, key: &str) -> Option<String> {
-    let (_, qs) = raw_path.split_once('?')?;
-    for pair in qs.split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
-        let matches = if raw_k.as_bytes().iter().any(|&b| b == b'%' || b == b'+') {
-            crate::util::http::url_decode(raw_k).eq_ignore_ascii_case(key)
-        } else {
-            raw_k.eq_ignore_ascii_case(key)
-        };
-        if matches {
-            return Some(crate::util::http::url_decode(raw_v));
-        }
-    }
-    None
+    let (_, pairs) = crate::util::http::split_path_query(raw_path);
+    crate::util::http::query_one_ignore_case(&pairs, key).map(str::to_string)
 }
 
 /// Returns all comma-separated or repeated values for query parameter `key` (or `key[]`).
@@ -249,10 +235,7 @@ pub fn query_params_all(raw_path: &str, key: &str) -> Vec<String> {
         .collect()
 }
 
-/// Decodes `%XX` hex escapes and `+` spaces into a lossy UTF-8 string.
-pub fn percent_decode(s: &str) -> String {
-    crate::util::http::url_decode(s)
-}
+pub use crate::util::http::url_decode as percent_decode;
 
 /// Handles `POST /game/v2/session/*`, `POST /game/session/*`, and legacy `POST /game/v1/session`.
 pub fn handle_session_start(provider: &str, body: &str) -> (u16, String) {

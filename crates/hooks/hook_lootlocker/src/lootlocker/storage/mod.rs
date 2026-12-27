@@ -290,11 +290,11 @@ fn load_from_dir(st: &mut StoreState, dir: &Path, player_ulid: &str) {
     }
 }
 
-fn persist(st: &StoreState, player_ulid: &str) {
+fn persist(st: &StoreState, player_ulid: &str) -> Result<(), u16> {
     let Some(dir) = config::store_dir() else {
-        return;
+        return Ok(());
     };
-    persist_to_dir(st, &dir, player_ulid);
+    persist_to_dir(st, &dir, player_ulid)
 }
 
 fn serialize_store(st: &StoreState) -> String {
@@ -388,9 +388,9 @@ fn persist_doc(dir: &Path, player_ulid: &str, doc: &str) -> Result<(), u16> {
     Ok(())
 }
 
-fn persist_to_dir(st: &StoreState, dir: &Path, player_ulid: &str) {
+fn persist_to_dir(st: &StoreState, dir: &Path, player_ulid: &str) -> Result<(), u16> {
     let doc = serialize_store(st);
-    let _ = persist_doc(dir, player_ulid, &doc);
+    persist_doc(dir, player_ulid, &doc)
 }
 
 fn kv_entry_json(k: &str, entry: &KvEntry) -> Json {
@@ -541,7 +541,9 @@ pub fn handle_player_storage(method: &str, raw_path: &str, body: &str) -> (u16, 
                 return (400, error_json("missing key query parameter"));
             };
             st.kv.remove(&key);
-            persist(&st, &me.player_ulid);
+            if let Err(code) = persist(&st, &me.player_ulid) {
+                return (code, error_json("failed to persist player storage"));
+            }
             (200, kv_payload_json(&st, None))
         }
         _ => (405, error_json("method not allowed")),
@@ -635,7 +637,9 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             st.files.insert(id, entry);
             if let Some(dir) = config::store_dir() {
                 write_file_blob(&dir, &me.player_ulid, id, body_bytes);
-                persist_to_dir(&st, &dir, &me.player_ulid);
+                if let Err(code) = persist_to_dir(&st, &dir, &me.player_ulid) {
+                    return (code, error_json("failed to persist player files"));
+                }
             }
             (200, out)
         }
@@ -658,7 +662,9 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             };
             if let Some(dir) = config::store_dir() {
                 write_file_blob(&dir, &me.player_ulid, id, body_bytes);
-                persist_to_dir(&st, &dir, &me.player_ulid);
+                if let Err(code) = persist_to_dir(&st, &dir, &me.player_ulid) {
+                    return (code, error_json("failed to persist player files"));
+                }
             }
             (200, out)
         }
@@ -670,7 +676,9 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
                 && let Some(dir) = config::store_dir()
             {
                 remove_file_blob(&dir, &me.player_ulid, id);
-                persist_to_dir(&st, &dir, &me.player_ulid);
+                if let Err(code) = persist_to_dir(&st, &dir, &me.player_ulid) {
+                    return (code, error_json("failed to persist player files"));
+                }
             }
             (204, String::new())
         }

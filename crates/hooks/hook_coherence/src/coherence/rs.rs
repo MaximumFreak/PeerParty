@@ -510,7 +510,7 @@ fn spawn_ping_servers() -> (String, u16) {
         if port != 0 {
             peerparty_core::own::udp(port).forever();
         }
-        let _ = std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name("peerparty-coh-ping-udp".into())
             .spawn(move || {
                 let mut buf = [0u8; 64];
@@ -519,7 +519,10 @@ fn spawn_ping_servers() -> (String, u16) {
                         let _ = sock.send_to(&buf[..n], from);
                     }
                 }
-            });
+            })
+        {
+            peerparty_hook_rt::log!("coherence ping: failed to spawn udp thread: {e}");
+        }
     }
 
     // Bind TCP ping echo on the same port if available (PingClient supports UDP and TCP).
@@ -527,11 +530,11 @@ fn spawn_ping_servers() -> (String, u16) {
         && let Ok(listener) = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
     {
         peerparty_core::own::tcp(port).forever();
-        let _ = std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name("peerparty-coh-ping-tcp".into())
             .spawn(move || {
                 for stream in listener.incoming().flatten() {
-                    let _ = std::thread::Builder::new()
+                    if let Err(e) = std::thread::Builder::new()
                         .name("peerparty-coh-ping-conn".into())
                         .spawn(move || {
                             let mut s = stream;
@@ -543,9 +546,15 @@ fn spawn_ping_servers() -> (String, u16) {
                                 let _ = s.write_all(&b[..n]);
                                 let _ = s.flush();
                             }
-                        });
+                        })
+                    {
+                        peerparty_hook_rt::log!("coherence ping: failed to spawn tcp conn: {e}");
+                    }
                 }
-            });
+            })
+        {
+            peerparty_hook_rt::log!("coherence ping: failed to spawn tcp thread: {e}");
+        }
     }
 
     ("127.0.0.1".to_string(), port)
@@ -681,7 +690,7 @@ fn spawn_rs_servers() -> (String, u16) {
             lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs").udp_socket =
                 Some(sender_clone);
         }
-        let _ = std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name("peerparty-coh-rs-udp".into())
             .spawn(move || {
                 let mut buf = vec![0u8; MAX_RS_PACKET];
@@ -692,22 +701,31 @@ fn spawn_rs_servers() -> (String, u16) {
                         .copied();
                     let _ = handle_rs_packet(&buf[..n], ClientSink::Udp(from), existing, 0);
                 }
-            });
+            })
+        {
+            peerparty_hook_rt::log!("coherence rs: failed to spawn udp thread: {e}");
+        }
     }
 
     if port != 0
         && let Ok(listener) = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port))
     {
         peerparty_core::own::tcp(port).forever();
-        let _ = std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name("peerparty-coh-rs-tcp".into())
             .spawn(move || {
                 for stream in listener.incoming().flatten() {
-                    let _ = std::thread::Builder::new()
+                    if let Err(e) = std::thread::Builder::new()
                         .name("peerparty-coh-rs-conn".into())
-                        .spawn(move || serve_tcp_rs_client(stream));
+                        .spawn(move || serve_tcp_rs_client(stream))
+                    {
+                        peerparty_hook_rt::log!("coherence rs: failed to spawn tcp conn: {e}");
+                    }
                 }
-            });
+            })
+        {
+            peerparty_hook_rt::log!("coherence rs: failed to spawn tcp thread: {e}");
+        }
     }
 
     ("127.0.0.1".to_string(), port)

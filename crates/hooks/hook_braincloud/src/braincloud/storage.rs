@@ -145,13 +145,22 @@ fn ensure_loaded(st: &mut StorageState) {
     }
 }
 
-fn persist_snapshot(snapshot: String) {
+fn persist_snapshot(snapshot: String) -> Result<(), String> {
     if snapshot.len() > MAX_DISK_BYTES {
-        return;
+        let msg = format!(
+            "storage snapshot exceeds max size ({} > {MAX_DISK_BYTES})",
+            snapshot.len()
+        );
+        peerparty_hook_rt::log!("braincloud storage: {msg}");
+        return Err(msg);
     }
     let _guard = lock_ordered(disk_lock(), LockLevel::SdkState, "braincloud.storage.disk");
     let path = disk_path();
-    let _ = crate::util::local_store::write_atomic(&path, snapshot.as_bytes());
+    crate::util::local_store::write_atomic(&path, snapshot.as_bytes()).map_err(|e| {
+        let msg = format!("storage write failed: {e}");
+        peerparty_hook_rt::log!("braincloud storage: {msg}");
+        msg
+    })
 }
 
 fn serialize_state(st: &StorageState) -> String {
@@ -510,8 +519,10 @@ fn handle_entity(op: &str, data: &Json, global: bool) -> Json {
             _ => err_response(404, REASON_NOT_FOUND, "unsupported entity operation"),
         }
     };
-    if let Some(s) = snapshot {
-        persist_snapshot(s);
+    if let Some(s) = snapshot
+        && let Err(e) = persist_snapshot(s)
+    {
+        return err_response(500, REASON_BAD_REQUEST, &e);
     }
     resp
 }
@@ -649,8 +660,10 @@ fn handle_leaderboard(op: &str, data: &Json) -> Json {
             _ => err_response(404, REASON_NOT_FOUND, "unsupported leaderboard operation"),
         }
     };
-    if let Some(s) = snapshot {
-        persist_snapshot(s);
+    if let Some(s) = snapshot
+        && let Err(e) = persist_snapshot(s)
+    {
+        return err_response(500, REASON_BAD_REQUEST, &e);
     }
     resp
 }
@@ -716,8 +729,10 @@ fn handle_stats(op: &str, data: &Json, global: bool) -> Json {
             _ => err_response(404, REASON_NOT_FOUND, "unsupported statistics operation"),
         }
     };
-    if let Some(s) = snapshot {
-        persist_snapshot(s);
+    if let Some(s) = snapshot
+        && let Err(e) = persist_snapshot(s)
+    {
+        return err_response(500, REASON_BAD_REQUEST, &e);
     }
     resp
 }

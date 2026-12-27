@@ -68,8 +68,8 @@ mod tests {
         // Wire: connection IDs, subscriptions, offsets, and kicks stay isolated per instance.
         assert_eq!(a.wire.next_conn(), 1);
         assert_eq!(b.wire.next_conn(), 1);
-        let (tx_a, rx_a) = mpsc::channel();
-        let (tx_b, rx_b) = mpsc::channel();
+        let (tx_a, rx_a) = mpsc::sync_channel(256);
+        let (tx_b, rx_b) = mpsc::sync_channel(256);
         a.wire.subscribe("lobby:room-1", 1, &tx_a);
         b.wire.subscribe("lobby:room-1", 1, &tx_b);
 

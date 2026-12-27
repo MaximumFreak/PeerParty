@@ -25,7 +25,7 @@ fn player_files_persist_and_reload_from_disk() {
             content_b64: base64(payload),
         },
     );
-    persist_to_dir(&saved, &dir, ulid);
+    persist_to_dir(&saved, &dir, ulid).expect("persist_to_dir succeeded");
 
     let mut loaded = StoreState {
         next_file_id: 1,

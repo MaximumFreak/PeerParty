@@ -18,7 +18,7 @@ use peerparty_core::sync::traced::Mutex;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::time::Duration;
 
 use crate::https::server::Request;
@@ -37,7 +37,7 @@ pub(crate) enum Out {
     Text(String),
 }
 
-type ChannelSubs = HashMap<String, Vec<(u64, Sender<Out>)>>;
+type ChannelSubs = HashMap<String, Vec<(u64, SyncSender<Out>)>>;
 
 #[derive(Default)]
 struct OffsetTable {
@@ -150,7 +150,7 @@ impl WireState {
         let subs = super::lock_sdk(&self.subs, "ugs.wire.subs");
         let n = subs.get(channel).map(|v| v.len()).unwrap_or(0);
         for (_, tx) in subs.get(channel).into_iter().flatten() {
-            let _ = tx.send(Out::Text(msg.clone()));
+            let _ = tx.try_send(Out::Text(msg.clone()));
         }
         crate::log::throttled_key(("ugs wire", &channel), 5, |c| {
             log!("ugs wire: lobby event on {channel} to {n} subscriber(s) n={c}")
@@ -174,7 +174,7 @@ impl WireState {
         .to_string();
         if let Some(subs) = super::lock_sdk(&self.subs, "ugs.wire.subs").remove(channel) {
             for (_, tx) in subs {
-                let _ = tx.send(Out::Text(msg.clone()));
+                let _ = tx.try_send(Out::Text(msg.clone()));
             }
         }
         super::lock_sdk(&self.offsets, "ugs.wire.offsets").remove(channel);
@@ -184,7 +184,7 @@ impl WireState {
         super::lock_sdk(&self.offsets, "ugs.wire.offsets").remove(channel);
     }
 
-    pub(crate) fn subscribe(&self, channel: &str, conn: u64, tx: &Sender<Out>) {
+    pub(crate) fn subscribe(&self, channel: &str, conn: u64, tx: &SyncSender<Out>) {
         let mut s = super::lock_sdk(&self.subs, "ugs.wire.subs");
         let list = s.entry(channel.to_string()).or_default();
         if !list.iter().any(|(c, _)| *c == conn) {
@@ -223,7 +223,7 @@ pub fn forget(channel: &str) {
     super::state().wire.forget(channel);
 }
 
-fn subscribe(channel: &str, conn: u64, tx: &Sender<Out>) {
+fn subscribe(channel: &str, conn: u64, tx: &SyncSender<Out>) {
     super::state().wire.subscribe(channel, conn, tx);
 }
 
@@ -251,7 +251,7 @@ fn subscribe_result(channel: &str) -> Json {
 
 /// Answers one frame's commands; returns the replies to send. Subscriptions are
 /// registered with `conn` / `tx`.
-fn commands(text: &str, conn: u64, tx: &Sender<Out>) -> Vec<String> {
+fn commands(text: &str, conn: u64, tx: &SyncSender<Out>) -> Vec<String> {
     let mut replies = Vec::new();
     for line in text.split('\n').map(str::trim).filter(|l| !l.is_empty()) {
         let Some(cmd) = Json::parse(line) else {
@@ -341,7 +341,7 @@ pub fn serve<S: Read + Write>(mut tls: S, req: &Request, pending: Vec<u8>) {
     }
     let conn = super::state().wire.next_conn();
     log!("ugs wire: socket {conn} open");
-    let (tx, rx): (Sender<Out>, Receiver<Out>) = mpsc::channel();
+    let (tx, rx): (SyncSender<Out>, Receiver<Out>) = mpsc::sync_channel(256);
     serve_frames(
         &mut tls,
         pending,
@@ -370,7 +370,7 @@ mod tests {
 
     #[test]
     fn centrifuge_commands_get_replies_and_subscriptions() {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(256);
         let batch = concat!(
             r#"{"id":1,"connect":{"token":"t","subs":{"lobby:pre":{"channel":"lobby:pre"}}},"subscribe":null,"unsubscribe":null,"ping":null}"#,
             "\n",
@@ -436,7 +436,7 @@ mod tests {
         assert_eq!(ws.offset_of("lobby:b"), 0);
 
         // Subscribe to the oldest channel so it is active when MAX_OFFSETS overflows.
-        let (tx, _rx) = mpsc::channel();
+        let (tx, _rx) = mpsc::sync_channel(256);
         ws.subscribe("lobby:cap-0", 1, &tx);
         for i in 0..MAX_OFFSETS {
             ws.publish(&format!("lobby:cap-{i}"), "{}");

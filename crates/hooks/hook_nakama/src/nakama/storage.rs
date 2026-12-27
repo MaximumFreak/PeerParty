@@ -82,8 +82,16 @@ fn object_path(root: &Path, collection: &str, key: &str) -> Option<PathBuf> {
 }
 
 fn read_record(path: &Path) -> Option<StoredRecord> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let j = Json::parse(&text)?;
+    use std::io::Read;
+    let limit = (MAX_VALUE_BYTES + 4096) as u64;
+    let f = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    f.take(limit + 1).read_to_end(&mut buf).ok()?;
+    if buf.len() as u64 > limit {
+        return None;
+    }
+    let text = std::str::from_utf8(&buf).ok()?;
+    let j = Json::parse(text)?;
     StoredRecord::from_json(&j)
 }
 
@@ -223,9 +231,6 @@ fn write_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String)
     // Phase 2: commit all validated records atomically per file.
     let mut acks = Vec::with_capacity(staged.len());
     for (path, rec, ack) in staged {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
         if local_store::write_atomic(&path, rec.to_json().to_string().as_bytes()).is_err() {
             return (
                 500,
@@ -250,6 +255,8 @@ fn delete_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String
     let Some(body) = Json::parse(&String::from_utf8_lossy(&req.body)) else {
         return (400, r#"{"code":3,"message":"invalid JSON"}"#.to_string());
     };
+    // Phase 1: verify all expected versions against disk before deleting any file.
+    let mut to_delete = Vec::new();
     for item in body
         .get("object_ids")
         .as_arr()
@@ -273,8 +280,12 @@ fn delete_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String
                     r#"{"code":3,"message":"storage version mismatch"}"#.to_string(),
                 );
             }
-            let _ = std::fs::remove_file(&path);
+            to_delete.push(path);
         }
+    }
+    // Phase 2: delete validated paths.
+    for path in to_delete {
+        let _ = std::fs::remove_file(&path);
     }
     (200, "{}".to_string())
 }

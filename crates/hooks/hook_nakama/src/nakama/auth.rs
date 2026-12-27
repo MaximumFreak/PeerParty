@@ -61,13 +61,7 @@ fn state() -> &'static AuthState {
     STATE.get_or_init(AuthState::new)
 }
 
-fn clamp_str(s: &str, max: usize) -> String {
-    if s.len() <= max {
-        s.to_string()
-    } else {
-        s.chars().take(max).collect()
-    }
-}
+use crate::util::baas::clamp_str;
 
 pub use crate::util::http::{query_all, query_one, split_path_query, url_decode};
 

@@ -334,9 +334,10 @@ fn handle_record_inner(
                 if !st.records.contains_key(&map_key) && st.records.len() >= MAX_RECORDS {
                     (None, None)
                 } else {
-                    let created_at = st
-                        .records
-                        .get(&map_key)
+                    let prev = st.records.get(&map_key).cloned();
+                    let prev_rev = st.rev;
+                    let created_at = prev
+                        .as_ref()
                         .map(|r| r.created_at.clone())
                         .unwrap_or_else(|| now.clone());
                     let rec = Record {
@@ -348,15 +349,27 @@ fn handle_record_inner(
                         created_at,
                         updated_at: now,
                     };
-                    st.records.insert(map_key, rec.clone());
+                    st.records.insert(map_key.clone(), rec.clone());
                     st.rev = st.rev.saturating_add(1);
                     let snap: Vec<Record> = st.records.values().cloned().collect();
-                    (Some(rec), Some((st.rev, snap)))
+                    (Some(rec), Some((st.rev, prev_rev, prev, snap)))
                 }
             };
-            if let Some((rev, snap)) = snapshot
+            if let Some((rev, prev_rev, prev, snap)) = snapshot
                 && let Err(e) = persist_snapshot(rev, snap)
             {
+                let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
+                if st.rev == rev {
+                    st.rev = prev_rev;
+                    match prev {
+                        Some(old) => {
+                            st.records.insert(map_key, old);
+                        }
+                        None => {
+                            st.records.remove(&map_key);
+                        }
+                    }
+                }
                 return (
                     500,
                     Json::obj(vec![
@@ -381,14 +394,25 @@ fn handle_record_inner(
             let snapshot = {
                 let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
                 ensure_loaded(&mut st);
-                st.records.remove(&map_key).map(|_| {
+                st.records.remove(&map_key).map(|prev| {
+                    let prev_rev = st.rev;
                     st.rev = st.rev.saturating_add(1);
-                    (st.rev, st.records.values().cloned().collect::<Vec<_>>())
+                    (
+                        st.rev,
+                        prev_rev,
+                        prev,
+                        st.records.values().cloned().collect::<Vec<_>>(),
+                    )
                 })
             };
-            if let Some((rev, snap)) = snapshot
+            if let Some((rev, prev_rev, prev, snap)) = snapshot
                 && let Err(e) = persist_snapshot(rev, snap)
             {
+                let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
+                if st.rev == rev {
+                    st.rev = prev_rev;
+                    st.records.insert(map_key, prev);
+                }
                 return (
                     500,
                     Json::obj(vec![
