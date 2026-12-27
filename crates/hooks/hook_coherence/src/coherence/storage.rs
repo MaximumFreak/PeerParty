@@ -32,6 +32,7 @@ struct StoredObject {
 #[derive(Default)]
 struct StorageState {
     loaded_for: Option<String>,
+    rev: u64,
     objects: HashMap<String, StoredObject>,
     kv: HashMap<String, String>,
 }
@@ -41,33 +42,34 @@ fn state() -> &'static Mutex<StorageState> {
     STATE.get_or_init(|| Mutex::new("coherence.storage", StorageState::default()))
 }
 
+fn persist_lock() -> &'static Mutex<(Option<String>, u64)> {
+    static PERSIST: OnceLock<Mutex<(Option<String>, u64)>> = OnceLock::new();
+    PERSIST.get_or_init(|| Mutex::new("coherence.storage.persist", (None, 0)))
+}
+
 fn store_path(player_id: &str) -> Option<PathBuf> {
     let dir = config::store_dir()?;
     let safe = crate::util::local_store::component(player_id);
     Some(dir.join(format!("storage_{safe}.json")))
 }
 
-fn ensure_loaded(st: &mut StorageState, player_id: &str) {
-    if st.loaded_for.as_deref() == Some(player_id) {
-        return;
-    }
-    st.loaded_for = Some(player_id.to_string());
-    st.objects.clear();
-    st.kv.clear();
+fn load_from_disk(player_id: &str) -> (HashMap<String, StoredObject>, HashMap<String, String>) {
+    let mut objects = HashMap::new();
+    let mut kv = HashMap::new();
 
     let Some(path) = store_path(player_id) else {
-        return;
+        return (objects, kv);
     };
     let Ok(text) =
         crate::util::local_store::read_to_string_bounded(&path, MAX_STORE_FILE_BYTES as u64)
     else {
-        return;
+        return (objects, kv);
     };
     let Some(root) = Json::parse(&text) else {
-        return;
+        return (objects, kv);
     };
     for item in root.get("objects").as_arr() {
-        if st.objects.len() >= MAX_OBJECTS {
+        if objects.len() >= MAX_OBJECTS {
             break;
         }
         if let Some(id) = item.get_str("id")
@@ -76,7 +78,7 @@ fn ensure_loaded(st: &mut StorageState, player_id: &str) {
         {
             let val = item.get("value").clone();
             let updated_at = item.get("updated_at").as_i64().unwrap_or(0);
-            st.objects.insert(
+            objects.insert(
                 id.to_string(),
                 StoredObject {
                     value: val,
@@ -86,16 +88,38 @@ fn ensure_loaded(st: &mut StorageState, player_id: &str) {
         }
     }
     for (k, v) in root.get("kv").as_obj() {
-        if st.kv.len() >= MAX_OBJECTS {
+        if kv.len() >= MAX_OBJECTS {
             break;
         }
         if let Some(s) = v.as_str()
             && k.len() <= MAX_KEY_LEN
             && s.len() <= MAX_VALUE_BYTES
         {
-            st.kv.insert(k.clone(), s.to_string());
+            kv.insert(k.clone(), s.to_string());
         }
     }
+    (objects, kv)
+}
+
+fn lock_loaded(
+    player_id: &str,
+) -> crate::sys::lock_order::OrderedGuard<
+    peerparty_core::sync::traced::MutexGuard<'static, StorageState>,
+> {
+    let needs_load = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
+        st.loaded_for.as_deref() != Some(player_id)
+    };
+    let loaded = needs_load.then(|| load_from_disk(player_id));
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
+    if st.loaded_for.as_deref() != Some(player_id) {
+        let (objects, kv) = loaded.unwrap_or_default();
+        st.loaded_for = Some(player_id.to_string());
+        st.rev = st.rev.saturating_add(1);
+        st.objects = objects;
+        st.kv = kv;
+    }
+    st
 }
 
 fn snapshot_json(st: &StorageState) -> String {
@@ -122,25 +146,34 @@ fn snapshot_json(st: &StorageState) -> String {
     .to_string()
 }
 
-fn persist_snapshot(player_id: &str, doc: &str) -> Result<(), String> {
+fn persist_snapshot(player_id: &str, rev: u64, doc: &str) -> Result<(), String> {
+    if doc.len() > MAX_STORE_FILE_BYTES {
+        return Err("storage document exceeds size limit".to_string());
+    }
     let Some(path) = store_path(player_id) else {
         return Ok(());
     };
-    if doc.len() > MAX_STORE_FILE_BYTES {
-        return Err("storage document exceeds size limit".to_string());
+    let mut last = lock_ordered(
+        persist_lock(),
+        LockLevel::SdkState,
+        "coherence.storage.persist",
+    );
+    if last.0.as_deref() == Some(player_id) && rev <= last.1 {
+        return Ok(());
     }
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
     }
     crate::util::local_store::write_atomic(&path, doc.as_bytes())
-        .map_err(|e| format!("write_atomic: {e}"))
+        .map_err(|e| format!("write_atomic: {e}"))?;
+    *last = (Some(player_id.to_string()), rev);
+    Ok(())
 }
 
 /// Returns the player's current legacy KV store pairs as a JSON array of
 /// `{"key": "...", "value": "..."}` entries (included in `LoginResponse.kv`).
 pub fn kv_json_array(player_id: &str) -> Vec<Json> {
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
-    ensure_loaded(&mut st, player_id);
+    let st = lock_loaded(player_id);
     st.kv
         .iter()
         .map(|(k, v)| Json::obj(vec![("key", Json::str(k)), ("value", Json::str(v))]))
@@ -155,11 +188,11 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
         return (400, error_json("ERR_INVALID_INPUT", "invalid JSON body"));
     };
 
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
-    ensure_loaded(&mut st, &player_id);
+    let mut st = lock_loaded(&player_id);
 
     if path == "/cloudstorage/delete" && method == "POST" {
         let prev_objects = st.objects.clone();
+        let prev_rev = st.rev;
         let mut changed = false;
         for id in req.get("object_ids").as_arr().iter().take(MAX_OBJECTS) {
             if let Some(key) = id.as_str()
@@ -168,12 +201,19 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
                 changed = true;
             }
         }
-        let doc = changed.then(|| snapshot_json(&st));
+        let pending = changed.then(|| {
+            st.rev = st.rev.saturating_add(1);
+            (st.rev, snapshot_json(&st))
+        });
         drop(st);
-        if let Some(doc) = doc
-            && let Err(e) = persist_snapshot(&player_id, &doc)
+        if let Some((my_rev, doc)) = pending
+            && let Err(e) = persist_snapshot(&player_id, my_rev, &doc)
         {
-            lock_ordered(state(), LockLevel::SdkState, "coherence.storage").objects = prev_objects;
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
+            if st.rev == my_rev && st.loaded_for.as_deref() == Some(player_id.as_str()) {
+                st.rev = prev_rev;
+                st.objects = prev_objects;
+            }
             return (
                 500,
                 error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
@@ -202,10 +242,11 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
 
     if path == "/cloudstorage" && (method == "PUT" || method == "PATCH") {
         let prev_objects = st.objects.clone();
+        let prev_rev = st.rev;
         let now = unix_secs();
         let items = req.get("objects").as_arr();
         let mut changed = false;
-        for item in items {
+        for item in items.iter().take(MAX_OBJECTS) {
             let Some(key) = item.get_str("id") else {
                 continue;
             };
@@ -237,12 +278,19 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
             );
             changed = true;
         }
-        let doc = changed.then(|| snapshot_json(&st));
+        let pending = changed.then(|| {
+            st.rev = st.rev.saturating_add(1);
+            (st.rev, snapshot_json(&st))
+        });
         drop(st);
-        if let Some(doc) = doc
-            && let Err(e) = persist_snapshot(&player_id, &doc)
+        if let Some((my_rev, doc)) = pending
+            && let Err(e) = persist_snapshot(&player_id, my_rev, &doc)
         {
-            lock_ordered(state(), LockLevel::SdkState, "coherence.storage").objects = prev_objects;
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
+            if st.rev == my_rev && st.loaded_for.as_deref() == Some(player_id.as_str()) {
+                st.rev = prev_rev;
+                st.objects = prev_objects;
+            }
             return (
                 500,
                 error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
@@ -263,12 +311,12 @@ pub fn handle_kv(body: &str) -> (u16, String) {
     let Some(req) = Json::parse(body) else {
         return (400, error_json("ERR_INVALID_INPUT", "invalid JSON body"));
     };
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
-    ensure_loaded(&mut st, &player_id);
+    let mut st = lock_loaded(&player_id);
 
     let prev_kv = st.kv.clone();
+    let prev_rev = st.rev;
     let mut changed = false;
-    for entry in req.get("kv").as_arr() {
+    for entry in req.get("kv").as_arr().iter().take(MAX_OBJECTS) {
         let Some(key) = entry.get_str("key") else {
             continue;
         };
@@ -288,17 +336,24 @@ pub fn handle_kv(body: &str) -> (u16, String) {
             changed = true;
         }
     }
-    let doc = changed.then(|| snapshot_json(&st));
+    let pending = changed.then(|| {
+        st.rev = st.rev.saturating_add(1);
+        (st.rev, snapshot_json(&st))
+    });
     let pairs: Vec<Json> = st
         .kv
         .iter()
         .map(|(k, v)| Json::obj(vec![("key", Json::str(k)), ("value", Json::str(v))]))
         .collect();
     drop(st);
-    if let Some(doc) = doc
-        && let Err(e) = persist_snapshot(&player_id, &doc)
+    if let Some((my_rev, doc)) = pending
+        && let Err(e) = persist_snapshot(&player_id, my_rev, &doc)
     {
-        lock_ordered(state(), LockLevel::SdkState, "coherence.storage").kv = prev_kv;
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.storage");
+        if st.rev == my_rev && st.loaded_for.as_deref() == Some(player_id.as_str()) {
+            st.rev = prev_rev;
+            st.kv = prev_kv;
+        }
         return (
             500,
             error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),

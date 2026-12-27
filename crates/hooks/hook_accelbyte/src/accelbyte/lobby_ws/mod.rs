@@ -724,6 +724,12 @@ fn handle_lan_packet(peer: PeerId, sock: &str, data: &[u8]) {
     if data.len() > MAX_RELAY_PAYLOAD {
         return;
     }
+    let Some(lan) = crate::net::lan_if_started() else {
+        return;
+    };
+    if !lan.peers().iter().any(|(p, _)| *p == peer) {
+        return;
+    }
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
@@ -749,6 +755,16 @@ fn handle_lan_packet(peer: PeerId, sock: &str, data: &[u8]) {
                     broadcast_raw(msg);
                 }
                 "party" => {
+                    let party_id = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws")
+                        .ws_party_id
+                        .clone();
+                    let in_party = party_id
+                        .as_deref()
+                        .and_then(|pid| lan.lobby(pid))
+                        .is_some_and(|l| l.member(peer).is_some());
+                    if !in_party {
+                        return;
+                    }
                     let msg = encode_lobby_message(&[
                         ("type", "partyChatNotif"),
                         ("id", &id),
@@ -782,6 +798,9 @@ fn handle_lan_packet(peer: PeerId, sock: &str, data: &[u8]) {
         }
         NOTIF_SOCK => {
             let topic = json.get_str("topic").unwrap_or("OnSessionInvited");
+            if !matches!(topic, "OnSessionInvited" | "OnPartyInvited") {
+                return;
+            }
             let payload = json.get("payload");
             push_message_notif(topic, payload);
         }

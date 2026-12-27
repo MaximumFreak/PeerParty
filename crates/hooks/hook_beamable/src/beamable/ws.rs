@@ -131,7 +131,7 @@ fn pump_loop() {
                 s == INVITE_SOCK || s == CHAT_SOCK || s == SIG_SOCK
             }) {
                 had_work = true;
-                handle_lan_packet(&pkt.socket, &pkt.data);
+                handle_lan_packet(lan, pkt.peer, &pkt.socket, &pkt.data);
             }
         }
         if !had_work {
@@ -183,9 +183,12 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
     }
 }
 
-fn handle_lan_packet(sock: &str, data: &[u8]) {
+fn handle_lan_packet(lan: &Lan, peer: peerparty_core::PeerId, sock: &str, data: &[u8]) {
+    if !lan.peers().iter().any(|(p, _)| *p == peer) {
+        return;
+    }
     if sock == INVITE_SOCK {
-        social::on_lan_party_invite(data);
+        social::on_lan_party_invite(peer, data);
     } else if sock == CHAT_SOCK
         && let Ok(text) = std::str::from_utf8(data)
     {

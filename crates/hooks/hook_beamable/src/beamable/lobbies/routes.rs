@@ -205,29 +205,39 @@ fn update_lobby_tags(id: &str, local_pid: &str, parsed: &Json, delete: bool) -> 
     let mut updated: Option<LobbyRec> = None;
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
-        if let Some(lobby) = st.lobbies.get_mut(id)
-            && let Some(p) = lobby.players.iter_mut().find(|p| p.player_id == target_pid)
-        {
-            if delete {
-                for item in parsed.get("tags").as_arr() {
-                    if let Some(k) = item.as_str().or_else(|| item.get_str("name")) {
-                        p.tags.remove(k);
+        if let Some(lobby) = st.lobbies.get_mut(id) {
+            if target_pid != local_pid && lobby.host != local_pid {
+                return (
+                    403,
+                    error_json(
+                        403,
+                        "ERR_FORBIDDEN",
+                        "only player or lobby host can update tags",
+                    ),
+                );
+            }
+            if let Some(p) = lobby.players.iter_mut().find(|p| p.player_id == target_pid) {
+                if delete {
+                    for item in parsed.get("tags").as_arr() {
+                        if let Some(k) = item.as_str().or_else(|| item.get_str("name")) {
+                            p.tags.remove(k);
+                        }
                     }
-                }
-            } else {
-                let replace = parsed.get_bool("replace") == Some(true);
-                let new_tags = parse_tags(parsed.get("tags").as_arr());
-                if replace {
-                    p.tags = new_tags;
                 } else {
-                    for (k, v) in new_tags {
-                        if p.tags.len() < MAX_TAGS || p.tags.contains_key(&k) {
-                            p.tags.insert(k, v);
+                    let replace = parsed.get_bool("replace") == Some(true);
+                    let new_tags = parse_tags(parsed.get("tags").as_arr());
+                    if replace {
+                        p.tags = new_tags;
+                    } else {
+                        for (k, v) in new_tags {
+                            if p.tags.len() < MAX_TAGS || p.tags.contains_key(&k) {
+                                p.tags.insert(k, v);
+                            }
                         }
                     }
                 }
+                updated = Some(lobby.clone());
             }
-            updated = Some(lobby.clone());
         }
     }
     let Some(mut snap) = updated else {
@@ -303,7 +313,7 @@ pub fn handle_lobbies(method: &str, path: &str, body: &str) -> (u16, String) {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&local_pid)
                 .to_string();
-            remove_player_from_lobby(id, &target_pid, target_pid != local_pid)
+            remove_player_from_lobby(id, &local_pid, &target_pid, target_pid != local_pid)
         }
         ("PUT", ["api", "lobbies", id, "metadata"]) => {
             update_lobby_metadata(id, &local_pid, &parsed)
@@ -338,7 +348,11 @@ pub fn handle_lobbies(method: &str, path: &str, body: &str) -> (u16, String) {
                     .map(|l| l.lobby_id.clone())
             };
             if let Some(id) = lobby_id {
-                let _ = remove_player_from_lobby(&id, player_id, *player_id != local_pid);
+                let (code, body) =
+                    remove_player_from_lobby(&id, &local_pid, player_id, *player_id != local_pid);
+                if code == 403 {
+                    return (code, body);
+                }
             }
             (200, "{}".to_string())
         }

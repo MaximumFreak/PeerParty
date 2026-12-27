@@ -2,7 +2,7 @@
 //! (`/api/matchmaking/*`, `/api/players/{id}/matchmaking/tickets`) backed by
 //! PeerParty's LAN lobby & messaging core.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -287,7 +287,9 @@ impl MatchRec {
 struct LobbyState {
     lobbies: HashMap<String, LobbyRec>,
     tickets: HashMap<String, TicketRec>,
+    ticket_order: VecDeque<String>,
     matches: HashMap<String, MatchRec>,
+    match_order: VecDeque<String>,
 }
 
 use super::social::format_i64_stack as format_i64_tag;
@@ -489,7 +491,12 @@ fn join_lobby_by_rec(
     (200, resp)
 }
 
-fn remove_player_from_lobby(id: &str, target_pid: &str, kicked: bool) -> (u16, String) {
+fn remove_player_from_lobby(
+    id: &str,
+    local_pid: &str,
+    target_pid: &str,
+    kicked: bool,
+) -> (u16, String) {
     let (disbanded, left_lan_id, destroy_lan_id, snap) = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
         let Some(lobby) = st.lobbies.get_mut(id) else {
@@ -498,6 +505,12 @@ fn remove_player_from_lobby(id: &str, target_pid: &str, kicked: bool) -> (u16, S
                 error_json(404, "ERR_LOBBY_NOT_FOUND", "lobby not found"),
             );
         };
+        if kicked && lobby.host != local_pid {
+            return (
+                403,
+                error_json(403, "ERR_FORBIDDEN", "only lobby host can kick"),
+            );
+        }
         lobby.players.retain(|p| p.player_id != target_pid);
         if lobby.players.is_empty() {
             let removed = st.lobbies.remove(id);
@@ -641,16 +654,20 @@ pub fn handle_matchmaking(method: &str, path: &str, body: &str) -> (u16, String)
             let ticket_json = ticket.to_json();
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
-                if st.tickets.len() >= MAX_TICKETS
-                    && let Some(first) = st.tickets.keys().next().cloned()
-                {
-                    st.tickets.remove(&first);
+                while st.tickets.len() >= MAX_TICKETS {
+                    let Some(oldest) = st.ticket_order.pop_front() else {
+                        break;
+                    };
+                    st.tickets.remove(&oldest);
                 }
-                if st.matches.len() >= MAX_MATCHES
-                    && let Some(first) = st.matches.keys().next().cloned()
-                {
-                    st.matches.remove(&first);
+                while st.matches.len() >= MAX_MATCHES {
+                    let Some(oldest) = st.match_order.pop_front() else {
+                        break;
+                    };
+                    st.matches.remove(&oldest);
                 }
+                st.ticket_order.push_back(ticket_id.clone());
+                st.match_order.push_back(match_id.clone());
                 st.tickets.insert(ticket_id.clone(), ticket);
                 st.matches.insert(match_id.clone(), match_rec);
             }

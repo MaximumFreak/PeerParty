@@ -277,7 +277,12 @@ fn emit_party_event(event: &str, party_id: &str) {
 }
 
 /// Records an incoming LAN party invite packet and notifies local WebSocket listeners.
-pub fn on_lan_party_invite(payload: &[u8]) {
+pub fn on_lan_party_invite(peer: peerparty_core::PeerId, payload: &[u8]) {
+    if let Some(lan) = crate::net::lan_if_started()
+        && !lan.peers().iter().any(|(p, _)| *p == peer)
+    {
+        return;
+    }
     let Ok(text) = std::str::from_utf8(payload) else {
         return;
     };
@@ -287,7 +292,7 @@ pub fn on_lan_party_invite(payload: &[u8]) {
     let Some(party_id) = j.get_str("partyId") else {
         return;
     };
-    let invited_by = j.get_str("invitedBy").unwrap_or("").to_string();
+    let invited_by = gamer_tag_of(peer).to_string();
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
         if st.party_invites.len() < MAX_INVITES

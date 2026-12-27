@@ -291,6 +291,7 @@ fn handle_gm_set_game_attrs(
 }
 
 fn handle_gm_set_player_attrs(fields: &[(TdfTag, TdfValue)]) {
+    const MAX_GAME_ATTRS: usize = 64;
     let gid = find_field(fields, "GID")
         .and_then(TdfValue::as_i64)
         .unwrap_or(0);
@@ -300,6 +301,7 @@ fn handle_gm_set_player_attrs(fields: &[(TdfTag, TdfValue)]) {
         let lobby_id = lobby_id_from_game_id(gid);
         let member_attrs: Vec<Attr> = attrs
             .into_iter()
+            .take(MAX_GAME_ATTRS)
             .map(|(k, v)| Attr {
                 key: k,
                 value: Value::Str(v),
