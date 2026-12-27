@@ -42,6 +42,77 @@ fn game_ids_are_stable_and_safe() {
     }
 }
 
+fn game_id_legacy(key: &str) -> String {
+    let norm = key.trim().replace('/', "\\").to_lowercase();
+    let stem = norm.rsplit('\\').next().unwrap_or("");
+    let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
+    let mut slug: String = stem
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    while slug.contains("--") {
+        slug = slug.replace("--", "-");
+    }
+    let mut slug: String = slug.trim_matches('-').chars().take(32).collect();
+    if slug.is_empty() {
+        slug.push_str("game");
+    }
+    let mut h: u32 = 0x811c_9dc5;
+    for b in norm.as_bytes() {
+        h ^= u32::from(*b);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    format!("{}-{h:08x}", slug.trim_end_matches('-'))
+}
+
+#[test]
+fn game_id_fast_path_matches_legacy_on_edge_cases() {
+    for input in [
+        "",
+        "   ",
+        r"c:\games\",
+        "c:/games/",
+        "/",
+        "\\",
+        ".exe",
+        r"c:\x\.exe",
+        r"c:\x\---.exe",
+        r"c:\x\!!!___---.exe",
+        r"c:\x\--foo--bar--.exe",
+        r"c:\x\  foo   bar  .v2.EXE",
+        "no-extension-here",
+        "UPPERCASE_123.EXE",
+        "C:/Mixed\\Slashes/Sub\\App-01.exe",
+        "  C:/Mixed\\Slashes/App Name.exe  ",
+        // Exact 32-char boundary and truncation with trailing dash
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.exe",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaextra.exe",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-extra.exe",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa---extra.exe",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-b.exe",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa--b.exe",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-.exe",
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa---",
+        // Leading/trailing dashes around 32 chars
+        "---aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa---.exe",
+        "---aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-x---.exe",
+        // Multiple dots and digits
+        "01.02.03.04.exe",
+        "1234567890",
+        // Non-ASCII / Unicode fallback
+        r"c:\x\日本語.exe",
+        "C:/Games/Café_App.exe",
+        "\u{00a0}C:/Games/App.exe\u{00a0}",
+        "İ.exe",
+        "---日本語---.exe",
+    ] {
+        let got = game_id(input);
+        let want = game_id_legacy(input);
+        assert_eq!(got, want, "input={input:?}");
+        assert!(valid_game_id(&got), "invalid game_id {got:?} for {input:?}");
+    }
+}
+
 /// Windows' data folders: a game's folder below them is a later player's own; the
 /// folders every program shares, and the roots themselves, are nobody's.
 #[test]
