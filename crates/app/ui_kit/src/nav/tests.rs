@@ -209,6 +209,9 @@ fn step_grid_index_steps_rows_cols_and_clamps() {
 #[test]
 fn stick_scroll_velocity_respects_deadzone_and_sign() {
     assert_eq!(stick_scroll_velocity(0.0), 0.0);
+    assert_eq!(stick_scroll_velocity(f32::NAN), 0.0);
+    assert_eq!(stick_scroll_velocity(f32::INFINITY), 0.0);
+    assert_eq!(stick_scroll_velocity(f32::NEG_INFINITY), 0.0);
     assert_eq!(stick_scroll_velocity(0.25), 0.0);
     assert_eq!(stick_scroll_velocity(-0.25), 0.0);
     assert!((stick_scroll_velocity(1.0) - STICK_SCROLL_MAX_SPEED).abs() < 1e-3);

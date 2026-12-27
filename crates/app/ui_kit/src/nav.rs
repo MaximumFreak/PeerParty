@@ -150,7 +150,7 @@ pub fn step_grid_index(
 /// applying [`STICK_SCROLL_DEADZONE`] and a `1.5` response curve. Returns `0.0` inside deadzone.
 #[inline]
 pub fn stick_scroll_velocity(axis: f32) -> f32 {
-    if axis.abs() <= STICK_SCROLL_DEADZONE {
+    if !axis.is_finite() || axis.abs() <= STICK_SCROLL_DEADZONE {
         return 0.0;
     }
     let norm =

@@ -149,26 +149,25 @@ impl FontIndex {
 
     fn walk(
         dir: &std::path::Path,
-        depth: u32,
+        max_depth: u32,
         out: &mut std::collections::HashMap<String, PathBuf>,
     ) {
-        let Ok(read_dir) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut subdirs = Vec::new();
-        for entry in read_dir.flatten() {
-            let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
-            if is_dir {
-                if depth > 0 {
-                    subdirs.push(entry.path());
+        let mut queue = std::collections::VecDeque::from([(dir.to_path_buf(), max_depth)]);
+        while let Some((cur, depth)) = queue.pop_front() {
+            let Ok(read_dir) = std::fs::read_dir(&cur) else {
+                continue;
+            };
+            for entry in read_dir.flatten() {
+                let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+                if is_dir {
+                    if depth > 0 {
+                        queue.push_back((entry.path(), depth - 1));
+                    }
+                } else {
+                    let key = entry.file_name().to_string_lossy().to_ascii_lowercase();
+                    out.entry(key).or_insert_with(|| entry.path());
                 }
-            } else {
-                let key = entry.file_name().to_string_lossy().to_ascii_lowercase();
-                out.entry(key).or_insert_with(|| entry.path());
             }
-        }
-        for sub in subdirs {
-            Self::walk(&sub, depth - 1, out);
         }
     }
 
