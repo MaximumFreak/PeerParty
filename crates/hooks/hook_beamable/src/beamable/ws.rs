@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -32,10 +32,11 @@ pub const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
 const MESSAGE_MAX: usize = 1 << 20;
 const MAX_SOCKETS: usize = 32;
+const SOCKET_QUEUE_CAP: usize = 128;
 
 #[derive(Default)]
 struct WsState {
-    sockets: HashMap<u64, Sender<Arc<str>>>,
+    sockets: HashMap<u64, SyncSender<Arc<str>>>,
 }
 
 fn state() -> &'static Mutex<WsState> {
@@ -62,23 +63,41 @@ pub fn format_notification(context: &str, message_full: &str) -> String {
     .to_string()
 }
 
-fn broadcast_to_sockets(txs: &[Sender<Arc<str>>], context: &str, message_full: &str) {
+fn broadcast_to_sockets(
+    txs: &[(u64, SyncSender<Arc<str>>)],
+    context: &str,
+    message_full: &str,
+) -> Vec<u64> {
     if txs.is_empty() {
-        return;
+        return Vec::new();
     }
     let text: Arc<str> = Arc::from(format_notification(context, message_full));
-    for tx in txs {
-        let _ = tx.send(Arc::clone(&text));
+    let mut dead = Vec::new();
+    for (id, tx) in txs {
+        match tx.try_send(Arc::clone(&text)) {
+            Ok(()) | Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Disconnected(_)) => dead.push(*id),
+        }
     }
+    dead
 }
 
 /// Broadcasts a Beamable notification event to all connected local WebSocket clients.
 pub fn broadcast_notification(context: &str, message_full: &str) {
-    let txs: Vec<Sender<Arc<str>>> = {
+    let txs: Vec<(u64, SyncSender<Arc<str>>)> = {
         let st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
-        st.sockets.values().cloned().collect()
+        st.sockets
+            .iter()
+            .map(|(&id, tx)| (id, tx.clone()))
+            .collect()
     };
-    broadcast_to_sockets(&txs, context, message_full);
+    let dead = broadcast_to_sockets(&txs, context, message_full);
+    if !dead.is_empty() {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
+        for id in dead {
+            st.sockets.remove(&id);
+        }
+    }
 }
 
 /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
@@ -195,7 +214,7 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
     }
 
     let conn_id = next_conn_id();
-    let (tx, rx) = mpsc::channel::<Arc<str>>();
+    let (tx, rx) = mpsc::sync_channel::<Arc<str>>(SOCKET_QUEUE_CAP);
 
     let registered = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.ws");
@@ -223,7 +242,7 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
                 && let Ok(text) = std::str::from_utf8(data)
                 && text.trim().eq_ignore_ascii_case("ping")
             {
-                let _ = tx.send(Arc::from("pong"));
+                let _ = tx.try_send(Arc::from("pong"));
             }
             FrameAction::Continue
         },
@@ -253,15 +272,15 @@ mod tests {
     fn broadcast_notification_shares_arc_across_max_sockets_and_skips_dropped() {
         let mut txs = Vec::with_capacity(MAX_SOCKETS);
         let mut rxs = Vec::with_capacity(MAX_SOCKETS);
-        for _ in 0..MAX_SOCKETS {
-            let (tx, rx) = mpsc::channel();
-            txs.push(tx);
+        for i in 0..MAX_SOCKETS {
+            let (tx, rx) = mpsc::sync_channel(SOCKET_QUEUE_CAP);
+            txs.push((i as u64, tx));
             rxs.push(rx);
         }
 
         let body = "a".repeat(4096);
         let expected = format_notification("lobby.update", &body);
-        broadcast_to_sockets(&txs, "lobby.update", &body);
+        assert!(broadcast_to_sockets(&txs, "lobby.update", &body).is_empty());
         let mut first: Option<Arc<str>> = None;
         for rx in &rxs {
             let msg = rx.try_recv().expect("expected broadcast message");
@@ -282,7 +301,8 @@ mod tests {
             .collect();
         let body2 = "b".repeat(4096);
         let expected2 = format_notification("lobby.update", &body2);
-        broadcast_to_sockets(&txs, "lobby.update", &body2);
+        let dead = broadcast_to_sockets(&txs, "lobby.update", &body2);
+        assert_eq!(dead.len(), MAX_SOCKETS - kept.len());
         let mut delivered = Vec::with_capacity(kept.len());
         for rx in &kept {
             let msg = rx.try_recv().expect("active socket should receive msg");

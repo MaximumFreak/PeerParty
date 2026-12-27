@@ -386,7 +386,7 @@ vtable_group! {
             }) else {
                 return INVALID_PARAM;
             };
-            crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").sessions.insert(peer);
+            crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").track_session(peer);
             let body = crate::steam::lan::ids_out(peer, body);
             lan.send(
                 peer,
@@ -432,7 +432,7 @@ vtable_group! {
             let peer = unsafe { peer_of_identity(who) };
             match (peer, lan()) {
                 (Some(p), Some(lan)) => {
-                    crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").sessions.insert(p);
+                    crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").track_session(p);
                     lan.accept(p, MSG_SOCKET);
                     true
                 }
@@ -444,7 +444,12 @@ vtable_group! {
             let peer = unsafe { peer_of_identity(who) };
             match (peer, lan()) {
                 (Some(p), Some(lan)) => {
-                    let had = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").sessions.remove(&p);
+                    let had = {
+                        let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
+                        let present = s.sessions.contains(&p);
+                        s.remove_session(&p);
+                        present
+                    };
                     if had {
                         log!("steam-lan CloseSessionWithUser {}: the game ends its messages session; the link as it did: {}", steam_id(p), lan.describe_link(p));
                     }

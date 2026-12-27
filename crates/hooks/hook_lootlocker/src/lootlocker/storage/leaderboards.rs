@@ -72,31 +72,41 @@ pub fn handle_leaderboards(
                 .take(MAX_KEY_LEN)
                 .collect::<String>();
 
-            let board_existed = st.leaderboards.contains_key(&board_key);
-            if !board_existed && st.leaderboards.len() >= MAX_LEADERBOARDS {
-                return (400, error_json("leaderboard limit reached"));
-            }
-            let board = st.leaderboards.entry(board_key.clone()).or_default();
-            if !board.contains_key(&member_id) && board.len() >= MAX_SCORES_PER_BOARD {
-                return (400, error_json("leaderboard entry limit reached"));
-            }
-            let prev = board.insert(
-                member_id.clone(),
-                LeaderboardScore {
-                    member_id: member_id.clone(),
-                    score,
-                    metadata: metadata.clone(),
-                    player_id: me.player_id,
-                    player_ulid: me.player_ulid.clone(),
-                    public_uid: me.public_uid.clone(),
-                    player_name: me.player_name.clone(),
-                },
-            );
-            let ranked = ranked_board(board);
-            let rank = ranked
-                .iter()
-                .position(|r| r.member_id == member_id)
-                .map_or(1, |i| i + 1);
+            let make_entry = || LeaderboardScore {
+                member_id: member_id.clone(),
+                score,
+                metadata: metadata.clone(),
+                player_id: me.player_id,
+                player_ulid: me.player_ulid.clone(),
+                public_uid: me.public_uid.clone(),
+                player_name: me.player_name.clone(),
+            };
+            let (board_existed, prev, rank) =
+                if let Some(board) = st.leaderboards.get_mut(&board_key) {
+                    let prev = if let Some(slot) = board.get_mut(&member_id) {
+                        Some(std::mem::replace(slot, make_entry()))
+                    } else {
+                        if board.len() >= MAX_SCORES_PER_BOARD {
+                            return (400, error_json("leaderboard entry limit reached"));
+                        }
+                        board.insert(member_id.clone(), make_entry());
+                        None
+                    };
+                    let ranked = ranked_board(board);
+                    let rank = ranked
+                        .iter()
+                        .position(|r| r.member_id == member_id)
+                        .map_or(1, |i| i + 1);
+                    (true, prev, rank)
+                } else {
+                    if st.leaderboards.len() >= MAX_LEADERBOARDS {
+                        return (400, error_json("leaderboard limit reached"));
+                    }
+                    let mut board = HashMap::new();
+                    board.insert(member_id.clone(), make_entry());
+                    st.leaderboards.insert(board_key.clone(), board);
+                    (false, None, 1)
+                };
             let resp = Json::obj(vec![
                 ("member_id", Json::str(&member_id)),
                 ("rank", Json::u64(rank as u64)),
@@ -104,7 +114,10 @@ pub fn handle_leaderboards(
                 ("metadata", Json::str(&metadata)),
             ])
             .to_string();
-            if let Err(code) = persist(&st, &me.player_ulid) {
+            let doc = serialize_store(&st);
+            drop(st);
+            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 if let Some(b) = st.leaderboards.get_mut(&board_key) {
                     match prev {
                         Some(old) => {
@@ -275,28 +288,36 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
             let key = clamp_key(raw_key);
             let req = Json::parse(body).unwrap_or(Json::Null);
             let amount = req.get_u64("amount").unwrap_or(0);
-            if !st.progressions.contains_key(&key) && st.progressions.len() >= MAX_PROGRESSIONS {
-                return (400, error_json("progression limit reached"));
-            }
-            let entry = st
-                .progressions
-                .entry(key.clone())
-                .or_insert(ProgressionEntry {
-                    key,
+            let prev = st.progressions.get(&key).cloned();
+            let out = if let Some(entry) = st.progressions.get_mut(&key) {
+                apply_progression_points(entry, amount)
+            } else {
+                if st.progressions.len() >= MAX_PROGRESSIONS {
+                    return (400, error_json("progression limit reached"));
+                }
+                let mut entry = ProgressionEntry {
+                    key: key.clone(),
                     points: 0,
                     step: 1,
                     previous_threshold: 0,
                     next_threshold: PROGRESSION_STEP_SIZE,
-                });
-            entry.points = entry.points.saturating_add(amount);
-            let new_step = entry.points / PROGRESSION_STEP_SIZE + 1;
-            if new_step > entry.step {
-                entry.step = new_step;
-                entry.previous_threshold = (new_step - 1).saturating_mul(PROGRESSION_STEP_SIZE);
-                entry.next_threshold = new_step.saturating_mul(PROGRESSION_STEP_SIZE);
-            }
-            let out = progression_json(entry).to_string();
-            if let Err(code) = persist(&st, &me.player_ulid) {
+                };
+                let out = apply_progression_points(&mut entry, amount);
+                st.progressions.insert(key.clone(), entry);
+                out
+            };
+            let doc = serialize_store(&st);
+            drop(st);
+            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                match prev {
+                    Some(old) => {
+                        st.progressions.insert(key, old);
+                    }
+                    None => {
+                        st.progressions.remove(&key);
+                    }
+                }
                 return (code, error_json("failed to persist progression"));
             }
             (200, out)
@@ -305,6 +326,7 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
             let key = clamp_key(raw_key);
             let req = Json::parse(body).unwrap_or(Json::Null);
             let amount = req.get_u64("amount").unwrap_or(0);
+            let prev = st.progressions.get(&key).cloned();
             let Some(entry) = st.progressions.get_mut(&key) else {
                 return (404, error_json("progression not found"));
             };
@@ -314,21 +336,44 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
                 .saturating_sub(amount)
                 .max(entry.previous_threshold);
             let out = progression_json(entry).to_string();
-            if let Err(code) = persist(&st, &me.player_ulid) {
+            let doc = serialize_store(&st);
+            drop(st);
+            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+                if let Some(old) = prev {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                    st.progressions.insert(key, old);
+                }
                 return (code, error_json("failed to persist progression"));
             }
             (200, out)
         }
         ("DELETE", Some(raw_key), None, None) => {
             let key = clamp_key(raw_key);
-            st.progressions.remove(&key);
-            if let Err(code) = persist(&st, &me.player_ulid) {
+            let prev = st.progressions.remove(&key);
+            let doc = serialize_store(&st);
+            drop(st);
+            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+                if let Some(old) = prev {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                    st.progressions.insert(key, old);
+                }
                 return (code, error_json("failed to persist progression"));
             }
             (204, String::new())
         }
         _ => (404, error_json("progression endpoint not found")),
     }
+}
+
+pub(super) fn apply_progression_points(entry: &mut ProgressionEntry, amount: u64) -> String {
+    entry.points = entry.points.saturating_add(amount);
+    let new_step = entry.points / PROGRESSION_STEP_SIZE + 1;
+    if new_step > entry.step {
+        entry.step = new_step;
+        entry.previous_threshold = (new_step - 1).saturating_mul(PROGRESSION_STEP_SIZE);
+        entry.next_threshold = new_step.saturating_mul(PROGRESSION_STEP_SIZE);
+    }
+    progression_json(entry).to_string()
 }
 
 /// Handles read-only `GET /game/v1/metadata/*`.

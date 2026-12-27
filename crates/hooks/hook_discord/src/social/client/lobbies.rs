@@ -43,7 +43,7 @@ pub(super) fn create_or_join_lobby_impl(
         let mut q = peerparty_core::Query::new(NS);
         q.max_results = 64;
         let search_id = lan_ref.search(q);
-        st.pending_lobby_searches.insert(
+        st.insert_pending_search(
             search_id,
             PendingLobbyOp {
                 secret: secret_str,

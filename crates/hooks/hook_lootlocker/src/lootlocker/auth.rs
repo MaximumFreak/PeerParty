@@ -396,14 +396,31 @@ pub fn handle_white_label(method: &str, clean_path: &str, body: &str) -> (u16, S
             drop(st);
             white_label_user(Some(tok))
         }
-        "/white-label-login/verify-session" => (
-            200,
-            Json::obj(vec![
-                ("email", Json::str(email)),
-                ("status", Json::Bool(true)),
-            ])
-            .to_string(),
-        ),
+        "/white-label-login/verify-session" => {
+            let tok = req
+                .get_str("session_token")
+                .or_else(|| req.get_str("token"))
+                .unwrap_or("");
+            let valid = {
+                let st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.auth");
+                !tok.is_empty()
+                    && st
+                        .white_label_tokens
+                        .get(&email)
+                        .is_some_and(|expected| expected == tok)
+            };
+            if !valid {
+                return (401, error_json("invalid white-label session"));
+            }
+            (
+                200,
+                Json::obj(vec![
+                    ("email", Json::str(email)),
+                    ("status", Json::Bool(true)),
+                ])
+                .to_string(),
+            )
+        }
         "/white-label-login/request-verification" | "/white-label-login/request-reset-password" => {
             (204, String::new())
         }

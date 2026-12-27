@@ -580,11 +580,12 @@ unsafe fn lobby_post_update_impl(
         } else if let Some(mut lobby_now) = lan.lobby(&id) {
             if u.max_members != 0 {
                 // SAFETY: Non-zero `u.max_members` points to a readable `u32` per the PlayFab ABI.
-                lobby_now.max_members = unsafe { *(u.max_members as *const u32) }.clamp(2, 128);
+                lobby_now.max_members =
+                    unsafe { std::ptr::read_unaligned(u.max_members as *const u32) }.clamp(2, 128);
             }
             if u.access != 0 {
                 // SAFETY: Non-zero `u.access` points to a readable `u32` per the PlayFab ABI.
-                let access = unsafe { *(u.access as *const u32) };
+                let access = unsafe { std::ptr::read_unaligned(u.access as *const u32) };
                 lobby_now.permission = permission_of(access);
                 peerparty_core::set_attr(
                     &mut lobby_now.attrs,
@@ -593,7 +594,7 @@ unsafe fn lobby_post_update_impl(
             }
             if u.lock != 0 {
                 // SAFETY: Non-zero `u.lock` points to a readable `u32` per the PlayFab ABI.
-                let lock = unsafe { *(u.lock as *const u32) };
+                let lock = unsafe { std::ptr::read_unaligned(u.lock as *const u32) };
                 peerparty_core::set_attr(
                     &mut lobby_now.attrs,
                     str_attr("lock".into(), &lock.to_string(), true),

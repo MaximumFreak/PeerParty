@@ -66,7 +66,7 @@ CROSS_CRATE_WATCH_DIRS = (
 )
 
 # Predicates shared with `tools/verify/plan.py` via `workspace_graph`.
-TOOLS_TEST_PREFIXES = ("tools/", ".github/", "docs/")
+TOOLS_TEST_PREFIXES = ("tools/", ".github/", "docs/", "crates/core/protocol/src/ipc/")
 TOOLS_TEST_FILES = frozenset(
     {
         "Cargo.toml",
@@ -110,6 +110,16 @@ FULL_TRIGGER_RE = re.compile(
     r"crates/(?:app/app|hooks/hook)/build\.rs$|crates/app/app/build_support/|"
     r"\.github/(actions/|workflows/ci\.yml$)|"
     r"tools/workspace_graph(?:\.py$|/(?:__init__|ci_plan|cli|graph|toml_fallback)\.py$)|vendor/)"
+)
+# High-risk runtime paths that trigger full builds and headless runtime probes on PRs
+# without forcing `run_all` across unrelated workspace crates.
+WIN_FULL_BUILD_RE = re.compile(
+    r"^(?:crates/hooks/hook_(?:video|window|saves)/|"
+    r"crates/app/app/src/backend/(?:windows/|mod\.rs$))"
+)
+LINUX_FULL_BUILD_RE = re.compile(
+    r"^(?:crates/app/app/src/backend/(?:linux/|mod\.rs$)|"
+    r"crates/core/vk_layer/)"
 )
 
 
@@ -207,8 +217,14 @@ def compute_ci_plan(
         linux_app_members_sel = app_members_sel + [m for m in graph.linux_only_members if m in affected]
         linux_hook_members_sel = [m for m in graph.linux_hook_test_members if m in affected]
         linux_other_members_sel = linux_app_members_sel + linux_hook_members_sel
-        win_full_build = ("build-exe" in pr_labels) or win_dll_check
-        linux_full_build = "build-exe" in pr_labels
+        win_full_build = (
+            ("build-exe" in pr_labels)
+            or win_dll_check
+            or any(WIN_FULL_BUILD_RE.match(f) for f in norm_files)
+        )
+        linux_full_build = ("build-exe" in pr_labels) or any(
+            LINUX_FULL_BUILD_RE.match(f) for f in norm_files
+        )
 
         has_rs = any(p.endswith(".rs") for p in norm_files)
         run_fmt = has_rs or any(p in RUSTFMT_WORKSPACE_FILES for p in norm_files)

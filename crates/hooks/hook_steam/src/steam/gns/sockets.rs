@@ -20,6 +20,9 @@ pub(super) fn listen(
     let (h, kv) = {
         let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
         let h = new_handle(&mut s);
+        if h == 0 {
+            return 0;
+        }
         s.listens.insert(
             h,
             Listen {
@@ -155,6 +158,9 @@ pub(super) fn make_socket_pair(
     let id_b = unsafe { identity_steam_id(ib) }.unwrap_or(0);
     let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
     let (ha, hb) = (new_handle(&mut s), new_handle(&mut s));
+    if ha == 0 || hb == 0 {
+        return false;
+    }
     // Valve's CreateSocketPair: pPeerIdentity1 is the remote identity observed by
     // connection 1, and pPeerIdentity2 is the remote identity observed by connection 2.
     let user_data = s.default_user_data.unwrap_or(-1);
@@ -547,6 +553,9 @@ vtable_group! {
         "CreatePollGroup" fn create_poll_group(_this: usize) -> u32 {
             let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
             let g = new_handle(&mut s);
+            if g == 0 {
+                return 0;
+            }
             s.groups.insert(g);
             g
         }

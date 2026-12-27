@@ -384,6 +384,7 @@ struct RollbackPlayer {
 
 struct RollbackMatch {
     expected_players: u8,
+    expected_key: Option<String>,
     started: bool,
     server_seq: u32,
     last_activity: Instant,
@@ -453,23 +454,21 @@ pub fn register_match(match_id: &str, expected_players: u8) {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.rollback");
     let now = Instant::now();
     evict_idle_matches_at(&mut st, now);
-    if st.matches.len() >= MAX_MATCHES && !st.matches.contains_key(match_id) {
+    if st.matches.contains_key(match_id) || st.matches.len() >= MAX_MATCHES {
         return;
     }
-    let mut inserted = false;
-    st.matches.entry(match_id.to_string()).or_insert_with(|| {
-        inserted = true;
+    st.matches.insert(
+        match_id.to_string(),
         RollbackMatch {
             expected_players: expected_players.clamp(1, MAX_SLOTS as u8),
+            expected_key: None,
             started: false,
             server_seq: 0,
             last_activity: now,
             players: Vec::new(),
-        }
-    });
-    if inserted {
-        st.note_activity(now);
-    }
+        },
+    );
+    st.note_activity(now);
 }
 
 /// Starts the embedded local UDP rollback match server once and returns its bound port.
@@ -518,6 +517,20 @@ fn serve_loop(sock: UdpSocket) {
     }
 }
 
+fn leave_other_match(st: &mut RollbackState, src: SocketAddr, mid: &str) {
+    if let Some(old_mid) = st.addr_to_match.get(&src).cloned()
+        && old_mid != mid
+    {
+        if let Some(old_m) = st.matches.get_mut(&old_mid) {
+            old_m.players.retain(|p| p.addr != src);
+            if old_m.players.is_empty() {
+                st.matches.remove(&old_mid);
+            }
+        }
+        st.addr_to_match.remove(&src);
+    }
+}
+
 fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>)> {
     let mut out = Vec::new();
     let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.rollback");
@@ -525,6 +538,7 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
         ClientPacket::NewConnection {
             player_index,
             match_id,
+            key,
             ..
         } => {
             let mid = if match_id.is_empty() {
@@ -534,17 +548,15 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
             };
             let now = Instant::now();
             evict_idle_matches_at(&mut st, now);
-            if let Some(old_mid) = st.addr_to_match.get(&src).cloned()
-                && old_mid != mid
+            if st
+                .matches
+                .get(&mid)
+                .and_then(|m| m.expected_key.as_deref())
+                .is_some_and(|exp| !exp.is_empty() && exp != key)
             {
-                if let Some(old_m) = st.matches.get_mut(&old_mid) {
-                    old_m.players.retain(|p| p.addr != src);
-                    if old_m.players.is_empty() {
-                        st.matches.remove(&old_mid);
-                    }
-                }
-                st.addr_to_match.remove(&src);
+                return out;
             }
+            leave_other_match(&mut st, src, &mid);
             if st.matches.len() >= MAX_MATCHES && !st.matches.contains_key(&mid) {
                 return out;
             }
@@ -553,6 +565,7 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                 .entry(mid.clone())
                 .or_insert_with(|| RollbackMatch {
                     expected_players: 2,
+                    expected_key: None,
                     started: false,
                     server_seq: 0,
                     last_activity: now,
@@ -875,6 +888,7 @@ mod tests {
             "live".to_string(),
             RollbackMatch {
                 expected_players: 2,
+                expected_key: None,
                 started: false,
                 server_seq: 0,
                 last_activity: base,
@@ -904,6 +918,7 @@ mod tests {
             "stale".to_string(),
             RollbackMatch {
                 expected_players: 2,
+                expected_key: None,
                 started: false,
                 server_seq: 0,
                 last_activity: t1,
@@ -916,6 +931,7 @@ mod tests {
             "live".to_string(),
             RollbackMatch {
                 expected_players: 2,
+                expected_key: None,
                 started: false,
                 server_seq: 0,
                 last_activity: t2,
@@ -945,5 +961,15 @@ mod tests {
         assert_eq!(st.matches.len(), 1);
         assert!(st.matches.contains_key("live"));
         assert_eq!(st.next_expire, Some(refreshed + MATCH_IDLE_TTL));
+    }
+
+    #[test]
+    fn register_match_keeps_existing_entry_without_overwrite() {
+        let id = "r114-idempotent-match";
+        register_match(id, 3);
+        register_match(id, 1);
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.rollback");
+        assert_eq!(st.matches.get(id).map(|m| m.expected_players), Some(3));
+        st.matches.remove(id);
     }
 }

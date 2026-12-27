@@ -1,7 +1,7 @@
 //! Shared internal handle stores, attribute copy helpers, and FFI wrapper macros for
 //! EOS Lobby and EOS Sessions (keeping their C ABI structs completely distinct).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_char;
 
 use peerparty_core::{Attr, Filter, Lobby, Op, PeerId, Query, Value};
@@ -11,6 +11,9 @@ use super::ids::{self, text};
 use super::{call, hand_out, later, owned_str};
 
 pub(super) const MAX_INVITES: usize = 64;
+pub(super) const MAX_EOS_HANDLES: usize = 256;
+pub(super) const MAX_SEARCHES: usize = 64;
+pub(super) const MAX_FINDS: usize = 64;
 
 pub(super) fn filter_matches(f: &Filter, key: &str, op: Op, min_members_key: &str) -> bool {
     match f {
@@ -30,7 +33,7 @@ pub(super) fn handle_key<T>(b: &T) -> usize {
 /// Bounded queue of received invites and UI event IDs shared by Lobby and Sessions.
 #[derive(Default)]
 pub(super) struct InviteQueue {
-    pub invites: Vec<(String, Lobby, PeerId)>,
+    pub invites: VecDeque<(String, Lobby, PeerId)>,
     pub ui_events: HashMap<u64, Lobby>,
     next_invite: u64,
 }
@@ -41,9 +44,9 @@ impl InviteQueue {
         let n = self.next_invite;
         let id = format!("{prefix}{n}");
         while self.invites.len() >= MAX_INVITES {
-            self.invites.remove(0);
+            self.invites.pop_front();
         }
-        self.invites.push((id.clone(), lobby.clone(), from));
+        self.invites.push_back((id.clone(), lobby.clone(), from));
         while self.ui_events.len() >= MAX_INVITES {
             let Some(&oldest) = self.ui_events.keys().min() else {
                 break;
@@ -114,14 +117,18 @@ pub(super) struct SearchEntry {
 /// Store for active search handles and pending LAN find callbacks.
 pub(super) struct SearchStore<M> {
     pub searches: HashMap<usize, Box<SearchEntry>>,
+    pub search_order: VecDeque<usize>,
     pub finds: HashMap<u64, (usize, usize, usize, M)>,
+    pub find_order: VecDeque<u64>,
 }
 
 impl<M> Default for SearchStore<M> {
     fn default() -> Self {
         Self {
             searches: HashMap::new(),
+            search_order: VecDeque::new(),
             finds: HashMap::new(),
+            find_order: VecDeque::new(),
         }
     }
 }
@@ -154,10 +161,28 @@ impl<M> SearchStore<M> {
             searching: false,
         });
         let k = handle_key(&*s);
-        self.searches.insert(k, s);
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.searches,
+            &mut self.search_order,
+            k,
+            s,
+            MAX_SEARCHES,
+            false,
+        );
         // SAFETY: `out` was checked non-null and caller guarantees it is writable.
         unsafe { *out = k };
         SUCCESS
+    }
+
+    pub(super) fn record_find(&mut self, search: u64, entry: (usize, usize, usize, M)) {
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.finds,
+            &mut self.find_order,
+            search,
+            entry,
+            MAX_FINDS,
+            false,
+        );
     }
 
     pub(super) fn with_mut(&mut self, h: usize, f: impl FnOnce(&mut SearchEntry) -> i32) -> i32 {
@@ -222,8 +247,11 @@ impl<M> SearchStore<M> {
     }
 
     pub(super) fn release(&mut self, h: usize) {
-        self.searches.remove(&h);
+        if self.searches.remove(&h).is_some() {
+            self.search_order.retain(|&x| x != h);
+        }
         self.finds.retain(|_, (handle, _, _, _)| *handle != h);
+        self.find_order.retain(|id| self.finds.contains_key(id));
     }
 }
 
@@ -452,6 +480,15 @@ mod tests {
         assert_eq!(q.invites.len(), MAX_INVITES);
         assert_eq!(q.ui_events.len(), MAX_INVITES);
         assert_eq!(q.count(), MAX_INVITES as u32);
+        let expected_last = format!("lob-{}", MAX_INVITES + 9);
+        assert_eq!(
+            q.invites.front().map(|(_, l, _)| l.id.as_str()),
+            Some("lob-10")
+        );
+        assert_eq!(
+            q.invites.back().map(|(_, l, _)| l.id.as_str()),
+            Some(expected_last.as_str())
+        );
     }
 
     #[test]

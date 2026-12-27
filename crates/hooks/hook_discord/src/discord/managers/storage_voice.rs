@@ -887,7 +887,7 @@ ffi_fn! {
         let data = callback_data as usize;
         let pct = percent_complete.min(100);
         let mut st = lock_sdk(&core.state, "discord.ach");
-        st.achievements.insert(achievement_id, (pct, String::new()));
+        st.insert_achievement(achievement_id, (pct, String::new()));
         st.push_cb(move || invoke_result(callback, data, DISCORD_RESULT_OK));
     }
 }

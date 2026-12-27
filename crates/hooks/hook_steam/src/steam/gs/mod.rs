@@ -38,7 +38,7 @@
 //! through PlayFab).
 
 use peerparty_core::sync::traced::Mutex;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
@@ -67,6 +67,8 @@ pub use server::{attach, server};
 
 pub const NS: &str = "steam.server";
 pub(super) const MAX_SERVER_LISTS: usize = 64;
+pub(super) const MAX_BROWSER_QUERIES: usize = 256;
+pub(super) const MAX_HOSTS: usize = 256;
 const KEY_GS: &str = "peerparty:gs";
 /// The game port of the server in `KEY_GS`.
 const KEY_GS_PORT: &str = "peerparty:gsport";
@@ -264,8 +266,42 @@ struct State {
     /// Browser requests and server queries by handle.
     lists: HashMap<usize, List>,
     queries: HashMap<i32, ServerQuery>,
+    queries_order: VecDeque<i32>,
     /// Server SteamID -> host, from adverts seen.
     hosts: HashMap<u64, PeerId>,
+    hosts_order: VecDeque<u64>,
+}
+
+impl State {
+    fn record_query(&mut self, id: i32, query: ServerQuery) {
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.queries,
+            &mut self.queries_order,
+            id,
+            query,
+            MAX_BROWSER_QUERIES,
+            false,
+        );
+    }
+
+    fn remove_query(&mut self, id: i32) -> Option<ServerQuery> {
+        let q = self.queries.remove(&id);
+        if q.is_some() {
+            self.queries_order.retain(|k| *k != id);
+        }
+        q
+    }
+
+    fn record_host(&mut self, sid: u64, owner: PeerId) {
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.hosts,
+            &mut self.hosts_order,
+            sid,
+            owner,
+            MAX_HOSTS,
+            false,
+        );
+    }
 }
 
 struct List {
@@ -317,7 +353,9 @@ fn init_state() -> Mutex<State> {
             last_advert: None,
             lists: HashMap::new(),
             queries: HashMap::new(),
+            queries_order: VecDeque::new(),
             hosts: HashMap::new(),
+            hosts_order: VecDeque::new(),
         },
     )
 }
@@ -448,7 +486,9 @@ impl GsState {
             st.last_advert = None;
             st.lists.clear();
             st.queries.clear();
+            st.queries_order.clear();
             st.hosts.clear();
+            st.hosts_order.clear();
         }
         crate::sys::lock(&self.pending_empty).clear();
         crate::sys::lock(&self.delivering).clear();

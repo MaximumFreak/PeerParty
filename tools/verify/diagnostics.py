@@ -6,6 +6,7 @@ import json
 import pathlib
 import re
 
+_UNITTEST_DIVIDER_RE = re.compile(r"-{70}|={70}")
 _UNITTEST_HEADER_RE = re.compile(r"^(FAIL|ERROR):\s+(.+)$")
 _UNITTEST_FRAME_RE = re.compile(r'^\s*File\s+"([^"]+)",\s+line\s+(\d+),\s+in\s+(.+)$')
 _UNITTEST_EXC_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_.]*(?:Error|Exception|Warning)?):\s*(.*)$")
@@ -126,7 +127,7 @@ def parse_unittest_diagnostics(output: str, root: pathlib.Path | None = None) ->
     n = len(lines)
     while i < n:
         line = lines[i]
-        if not line.startswith("=" * 20):
+        if not _UNITTEST_DIVIDER_RE.fullmatch(line.strip()):
             i += 1
             continue
         if i + 1 >= n:
@@ -137,10 +138,10 @@ def parse_unittest_diagnostics(output: str, root: pathlib.Path | None = None) ->
             continue
         kind, test_label = hm.group(1), hm.group(2).strip()
         j = i + 2
-        if j < n and lines[j].startswith("-" * 20):
+        if j < n and _UNITTEST_DIVIDER_RE.fullmatch(lines[j].strip()):
             j += 1
         block_lines: list[str] = []
-        while j < n and not lines[j].startswith("=" * 20) and not lines[j].startswith("-" * 20):
+        while j < n and not _UNITTEST_DIVIDER_RE.fullmatch(lines[j].strip()):
             block_lines.append(lines[j])
             j += 1
 

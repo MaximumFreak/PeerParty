@@ -582,7 +582,8 @@ pub unsafe fn imports(base: *const u8) -> Vec<Import> {
 }
 
 #[cfg(windows)]
-static WRITE_SLOT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static WRITE_SLOT_LOCK: peerparty_core::sync::traced::Mutex<()> =
+    peerparty_core::sync::traced::Mutex::new("rt.pe.write_slot", ());
 
 /// Overwrites one import slot, which normally sits in a read-only page.
 ///
@@ -601,7 +602,7 @@ pub unsafe fn write_slot(slot: *mut usize, value: usize) -> bool {
         if slot.is_null() || !slot.is_aligned() {
             return false;
         }
-        let _guard = WRITE_SLOT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = WRITE_SLOT_LOCK.lock();
         // SAFETY: Caller guarantees `slot` is a valid aligned IAT slot (null/alignment checked
         // above); `WRITE_SLOT_LOCK` serializes `VirtualProtect` transitions while storing atomically.
         unsafe {

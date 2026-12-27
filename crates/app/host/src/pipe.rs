@@ -195,9 +195,7 @@ pub fn to_value(v: &Json) -> serde_json::Value {
         Json::Obj(pairs) => {
             let mut map = serde_json::Map::new();
             for (k, v) in pairs {
-                if !map.contains_key(k) {
-                    map.insert(k.clone(), to_value(v));
-                }
+                map.entry(k.clone()).or_insert_with(|| to_value(v));
             }
             Value::Object(map)
         }
@@ -672,5 +670,20 @@ pub(crate) mod tests {
         let res = write_line_vectored(&mut buf, b"");
         assert!(res.is_ok());
         assert_eq!(buf, b"\n");
+    }
+
+    #[test]
+    fn to_value_keeps_first_duplicate_key() {
+        let j = Json::Obj(vec![
+            ("dup".to_string(), Json::Int(1)),
+            ("other".to_string(), Json::Bool(true)),
+            ("dup".to_string(), Json::Int(2)),
+        ]);
+        let v = to_value(&j);
+        assert_eq!(v.get("dup").and_then(serde_json::Value::as_i64), Some(1));
+        assert_eq!(
+            v.get("other").and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
     }
 }

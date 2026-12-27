@@ -128,9 +128,14 @@ struct Mine {
 /// `mine` and `edits` are leaf locks, never held simultaneously (`create_modification`
 /// clones `mine` and releases it before inserting into `edits`; `set_presence` clones from
 /// `edits` and releases it before updating `mine`). `next_ui_event` is a lock-free atomic.
+struct PresenceEdits {
+    map: std::collections::HashMap<usize, Box<Mine>>,
+    order: std::collections::VecDeque<usize>,
+}
+
 struct PresenceState {
     mine: LazyLock<Mutex<Mine>>,
-    edits: LazyLock<Mutex<std::collections::HashMap<usize, Box<Mine>>>>,
+    edits: LazyLock<Mutex<PresenceEdits>>,
     next_ui_event: std::sync::atomic::AtomicU64,
 }
 
@@ -139,7 +144,13 @@ impl PresenceState {
         Self {
             mine: LazyLock::new(|| Mutex::new("eos.presence.mine", Mine::default())),
             edits: LazyLock::new(|| {
-                Mutex::new("eos.presence.edits", std::collections::HashMap::new())
+                Mutex::new(
+                    "eos.presence.edits",
+                    PresenceEdits {
+                        map: std::collections::HashMap::new(),
+                        order: std::collections::VecDeque::new(),
+                    },
+                )
             }),
             next_ui_event: std::sync::atomic::AtomicU64::new(1),
         }
@@ -351,12 +362,15 @@ crate::sys::ffi::ffi_fn! {
         let k = &*m as *const Mine as usize;
         const MAX_PRESENCE_EDITS: usize = 64;
         let mut edits = super::lock_sdk(&STATE.edits, "eos.presence.edits");
-        if edits.len() >= MAX_PRESENCE_EDITS
-            && let Some(&oldest) = edits.keys().next()
-        {
-            edits.remove(&oldest);
-        }
-        edits.insert(k, m);
+        let edits = &mut *edits;
+        crate::util::baas::bounded_fifo_insert(
+            &mut edits.map,
+            &mut edits.order,
+            k,
+            m,
+            MAX_PRESENCE_EDITS,
+            false,
+        );
         // SAFETY: `out` was checked non-null and caller guarantees it is writable.
         unsafe { *out = k };
         SUCCESS
@@ -364,7 +378,10 @@ crate::sys::ffi::ffi_fn! {
 }
 
 fn with_edit(h: usize, f: impl FnOnce(&mut Mine) -> i32) -> i32 {
-    match super::lock_sdk(&STATE.edits, "eos.presence.edits").get_mut(&h) {
+    match super::lock_sdk(&STATE.edits, "eos.presence.edits")
+        .map
+        .get_mut(&h)
+    {
         Some(m) => f(m),
         None => INVALID_PARAMETERS,
     }
@@ -500,7 +517,10 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn mod_release(h: usize) {
-        super::lock_sdk(&STATE.edits, "eos.presence.edits").remove(&h);
+        let mut edits = super::lock_sdk(&STATE.edits, "eos.presence.edits");
+        if edits.map.remove(&h).is_some() {
+            edits.order.retain(|&x| x != h);
+        }
     }
 }
 
@@ -512,7 +532,10 @@ crate::sys::ffi::ffi_fn! {
             // SAFETY: `o` is non-null and points to a caller-provided `SetPresenceOptions`.
             unsafe { ((*o).LocalUserId, (*o).Modification) }
         };
-        let new = super::lock_sdk(&STATE.edits, "eos.presence.edits").get(&edit).map(|m| (**m).clone());
+        let new = super::lock_sdk(&STATE.edits, "eos.presence.edits")
+            .map
+            .get(&edit)
+            .map(|m| (**m).clone());
         let r = match new {
             Some(m) => {
                 trace("EOS_Presence_SetPresence", || {

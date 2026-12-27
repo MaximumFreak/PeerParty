@@ -272,6 +272,7 @@ fn encode(enc: Enc, s: &str) -> Vec<u8> {
 }
 
 /// A settings file the game used in this copy.
+#[derive(Clone)]
 struct Entry {
     /// The real file (the copy's own, vfs.rs).
     real: PathBuf,
@@ -454,58 +455,61 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
         );
         return None;
     }
-    let mut files = super::lock_sdk(&STATE.files, "saves.screen_ini.files");
-    let n = files.len();
-    let name = Path::new(&full).file_name().map_or_else(
-        || "settings".to_owned(),
-        |f| f.to_string_lossy().into_owned(),
-    );
-    let e = files.entry(full.to_lowercase()).or_insert_with(|| Entry {
-        real: PathBuf::from(&full),
-        kind,
-        rules: Vec::new(),
-        name,
-        n,
-        reads: 0,
-        dirty: None,
-    });
-    if kind == Kind::Learned {
-        e.rules = rules;
-    }
+    let key = full.to_lowercase();
+    let snap = {
+        let mut files = super::lock_sdk(&STATE.files, "saves.screen_ini.files");
+        let n = files.len();
+        let name = Path::new(&full).file_name().map_or_else(
+            || "settings".to_owned(),
+            |f| f.to_string_lossy().into_owned(),
+        );
+        let e = files.entry(key.clone()).or_insert_with(|| Entry {
+            real: PathBuf::from(&full),
+            kind,
+            rules: Vec::new(),
+            name,
+            n,
+            reads: 0,
+            dirty: None,
+        });
+        if kind == Kind::Learned {
+            e.rules = rules;
+        }
+        e.clone()
+    };
     if intent == Intent::Read {
-        merge(e, &dir, true);
-        return view(e, &dir, w, h);
+        merge_entry(&key, &snap, &dir, true);
+        return view(&key, &snap, &dir, w, h);
     }
-    let ours = written_path(&dir, e);
+    let ours = written_path(&dir, &snap);
     if matches!(intent, Intent::Write | Intent::WriteExisting) && !ours.exists() {
-        // Opened to change what's there: it starts as the real file. An options.txt opened
-        // for reading and writing at once (OPEN_ALWAYS) is read from too: it starts as the
-        // pane's view of it, and its screen values go back on the merge as for any write.
-        let viewed = matches!(e.kind, Kind::Options | Kind::Learned)
+        let viewed = matches!(snap.kind, Kind::Options | Kind::Learned)
             .then(|| {
-                crate::util::local_store::read_bounded(&e.real, MAX_SCREEN_INI_BYTES)
+                crate::util::local_store::read_bounded(&snap.real, MAX_SCREEN_INI_BYTES)
                     .ok()
-                    .and_then(|b| view_of(e, &b, w, h))
+                    .and_then(|b| view_of(&snap, &b, w, h))
             })
             .flatten()
             .is_some_and(|(out, _)| std::fs::write(&ours, out).is_ok());
         if !viewed {
-            let _ = std::fs::copy(&e.real, &ours);
+            let _ = std::fs::copy(&snap.real, &ours);
         }
     }
-    let first = e.dirty.is_none();
-    e.dirty = Some(Instant::now());
-    let what = e.kind.what();
-    let kept = match e.kind {
+    let first = super::lock_sdk(&STATE.files, "saves.screen_ini.files")
+        .get_mut(&key)?
+        .dirty
+        .replace(Instant::now())
+        .is_none();
+    let kept = match snap.kind {
         Kind::Options => "its resolution and window place",
         Kind::Learned => "its resolution",
         Kind::Unreal => "its window mode and resolution",
     };
-    drop(files);
     if first {
         crate::log_throttled!(3, |n| {
             log!(
-                "window: the game saves its {what} ({full}) to {}: they go to its own file once it's written, {kept} as they were there (call {n})",
+                "window: the game saves its {} ({full}) to {}: they go to its own file once it's written, {kept} as they were there (call {n})",
+                snap.kind.what(),
                 ours.display()
             )
         });
@@ -536,7 +540,7 @@ fn restored(e: &Entry, written: &[u8], before: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// A copy of the real file with the pane's screen values, for the game to read.
-fn view(e: &mut Entry, dir: &Path, w: u32, h: u32) -> Option<String> {
+fn view(key: &str, e: &Entry, dir: &Path, w: u32, h: u32) -> Option<String> {
     let bytes = match crate::util::local_store::read_bounded(&e.real, MAX_SCREEN_INI_BYTES) {
         Ok(b) => b,
         Err(err) => {
@@ -558,8 +562,13 @@ fn view(e: &mut Entry, dir: &Path, w: u32, h: u32) -> Option<String> {
         );
         return None;
     };
-    e.reads += 1;
-    let path = dir.join(format!("{}-read{}-{}", e.n, e.reads, e.name));
+    let reads = {
+        let mut files = super::lock_sdk(&STATE.files, "saves.screen_ini.files");
+        let entry = files.get_mut(key)?;
+        entry.reads += 1;
+        entry.reads
+    };
+    let path = dir.join(format!("{}-read{reads}-{}", e.n, e.name));
     if let Err(err) = std::fs::write(&path, out) {
         log!(
             "window: {} couldn't be written ({err}): the game reads its {} as they are",
@@ -568,8 +577,8 @@ fn view(e: &mut Entry, dir: &Path, w: u32, h: u32) -> Option<String> {
         );
         return None;
     }
-    if e.reads > 1 {
-        let _ = std::fs::remove_file(dir.join(format!("{}-read{}-{}", e.n, e.reads - 1, e.name)));
+    if reads > 1 {
+        let _ = std::fs::remove_file(dir.join(format!("{}-read{}-{}", e.n, reads - 1, e.name)));
     }
     crate::log_throttled!(3, |n| {
         let what = if changed.is_empty() {
@@ -598,20 +607,17 @@ fn view(e: &mut Entry, dir: &Path, w: u32, h: u32) -> Option<String> {
 /// Puts what the game wrote to our file in the real one, screen values as they were
 /// there, once the game has closed it (`force`: now, without waiting for `GRACE`).
 /// Whether nothing is left to do.
-fn merge(e: &mut Entry, dir: &Path, force: bool) -> bool {
+fn merge(e: &Entry, dir: &Path, force: bool) -> bool {
     let Some(since) = e.dirty else { return true };
     if !force && since.elapsed() < GRACE {
         return false;
     }
     let ours = written_path(dir, e);
-    // Opened with no sharing: that fails while the game still has it open.
-    let opened = {
-        use std::os::windows::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&ours)
-    };
+    use std::os::windows::fs::OpenOptionsExt;
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&ours);
     let mut bytes = Vec::new();
     match opened {
         Ok(f) => {
@@ -623,12 +629,8 @@ fn merge(e: &mut Entry, dir: &Path, force: bool) -> bool {
             }
         }
         Err(err) if err.raw_os_error() == Some(ERROR_SHARING_VIOLATION) => return false,
-        Err(_) => {
-            e.dirty = None;
-            return true;
-        }
+        Err(_) => return true,
     }
-    e.dirty = None;
     let done = (|| {
         if bytes.is_empty() {
             return "nothing written: its own file left as it was".to_owned();
@@ -641,16 +643,13 @@ fn merge(e: &mut Entry, dir: &Path, force: bool) -> bool {
         let Some(merged) = restored(e, &bytes, &before) else {
             return "not text PeerParty reads: its own file left as it was".to_owned();
         };
+        let kept = match e.kind {
+            Kind::Options => "its resolution and window place as they were",
+            Kind::Learned => "its resolution as it was",
+            Kind::Unreal => "its window mode and resolution as they were",
+        };
         match super::write_whole(&e.real, &merged) {
-            Ok(()) if e.kind == Kind::Options => {
-                "in its own file, with its resolution and window place as they were".to_owned()
-            }
-            Ok(()) if e.kind == Kind::Learned => {
-                "in its own file, with its resolution as it was".to_owned()
-            }
-            Ok(()) => {
-                "in its own file, with its window mode and resolution as they were".to_owned()
-            }
+            Ok(()) => format!("in its own file, with {kept}"),
             Err(err) => format!("its own file couldn't be written ({err})"),
         }
     })();
@@ -663,17 +662,29 @@ fn merge(e: &mut Entry, dir: &Path, force: bool) -> bool {
     true
 }
 
+fn merge_entry(key: &str, snap: &Entry, dir: &Path, force: bool) -> bool {
+    let done = merge(snap, dir, force);
+    if done
+        && snap.dirty.is_some()
+        && let Some(e) = super::lock_sdk(&STATE.files, "saves.screen_ini.files").get_mut(key)
+        && e.dirty == snap.dirty
+    {
+        e.dirty = None;
+    }
+    done
+}
+
 /// Merges what's waiting; whether anything still is.
 fn merge_all(force: bool) -> bool {
     let Some(dir) = dir() else { return false };
-    let mut files = super::lock_sdk(&STATE.files, "saves.screen_ini.files");
-    let mut left = false;
-    for e in files.values_mut() {
-        if !merge(e, &dir, force) {
-            left = true;
-        }
-    }
-    left
+    let pending: Vec<(String, Entry)> = super::lock_sdk(&STATE.files, "saves.screen_ini.files")
+        .iter()
+        .filter(|(_, e)| e.dirty.is_some())
+        .map(|(k, e)| (k.clone(), e.clone()))
+        .collect();
+    pending
+        .into_iter()
+        .fold(false, |l, (k, s)| !merge_entry(&k, &s, &dir, force) || l)
 }
 
 /// A thread merging what the game writes once it has closed the file.

@@ -274,10 +274,19 @@ impl UiState {
     }
 
     pub(crate) fn insert_hint_reg(&self, token: u64, ptr: usize) {
+        const MAX_HINT_REGS: usize = 1024;
         let mut regs = super::lock_sdk(&self.hint_regs, "xboxlive.ui.hint_regs");
-        regs.entry(token)
-            .and_modify(|slot| *slot = None)
-            .or_insert(Some(ptr));
+        if let Some(slot) = regs.get_mut(&token) {
+            *slot = None;
+        } else if regs.len() < MAX_HINT_REGS {
+            regs.insert(token, Some(ptr));
+        } else {
+            crate::log::throttled("xboxlive.ui.hint_regs_full", 1, |n| {
+                crate::log!(
+                    "xboxlive hint_regs full ({MAX_HINT_REGS}), leaving token {token:#x} untracked (n={n})"
+                );
+            });
+        }
     }
 
     pub(crate) fn take_hint_reg(&self, token: u64) -> Option<usize> {

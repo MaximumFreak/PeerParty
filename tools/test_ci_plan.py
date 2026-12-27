@@ -1,0 +1,95 @@
+"""Unit tests for high-risk runtime probe and IPC schema triggers in ci_plan."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import unittest
+
+_TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+import workspace_graph as wg
+
+
+class CiPlanTriggerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.graph = wg.load_workspace()
+
+    def _plan(
+        self,
+        changed_files: list[str],
+        *,
+        pr_labels: set[str] | None = None,
+    ) -> dict[str, object]:
+        return wg.compute_ci_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=changed_files,
+            pr_labels=pr_labels or set(),
+        )
+
+    def test_windows_high_risk_paths_trigger_win_full_build_only(self) -> None:
+        for path in (
+            "crates/hooks/hook_video/src/lib.rs",
+            "crates/hooks/hook_window/src/lib.rs",
+            "crates/hooks/hook_saves/src/lib.rs",
+            "crates/app/app/src/backend/windows/mod.rs",
+            r"crates\app\app\src\backend\windows\launch.rs",
+        ):
+            with self.subTest(path=path):
+                plan = self._plan([path])
+                self.assertFalse(plan["run_all"])
+                self.assertTrue(plan["win_full_build"])
+                self.assertFalse(plan["linux_full_build"])
+
+    def test_linux_high_risk_paths_trigger_linux_full_build_only(self) -> None:
+        for path in (
+            "crates/app/app/src/backend/linux/mod.rs",
+            r"crates\app\app\src\backend\linux\launch.rs",
+            "crates/core/vk_layer/src/lib.rs",
+        ):
+            with self.subTest(path=path):
+                plan = self._plan([path])
+                self.assertFalse(plan["run_all"])
+                self.assertFalse(plan["win_full_build"])
+                self.assertTrue(plan["linux_full_build"])
+
+    def test_shared_backend_mod_triggers_both_full_builds(self) -> None:
+        plan = self._plan(["crates/app/app/src/backend/mod.rs"])
+        self.assertFalse(plan["run_all"])
+        self.assertTrue(plan["win_full_build"])
+        self.assertTrue(plan["linux_full_build"])
+
+    def test_unrelated_hook_does_not_trigger_full_builds(self) -> None:
+        plan = self._plan(["crates/hooks/hook_steam/src/lib.rs"])
+        self.assertFalse(plan["run_all"])
+        self.assertFalse(plan["win_full_build"])
+        self.assertFalse(plan["linux_full_build"])
+
+    def test_build_exe_label_still_triggers_both_full_builds(self) -> None:
+        plan = self._plan(["crates/hooks/hook_steam/src/lib.rs"], pr_labels={"build-exe"})
+        self.assertFalse(plan["run_all"])
+        self.assertTrue(plan["win_full_build"])
+        self.assertTrue(plan["linux_full_build"])
+
+    def test_protocol_ipc_changes_trigger_tools_tests(self) -> None:
+        for path in (
+            "crates/core/protocol/src/ipc/messages.rs",
+            "crates/core/protocol/src/ipc/notice.rs",
+        ):
+            with self.subTest(path=path):
+                plan = self._plan([path])
+                self.assertFalse(plan["run_all"])
+                self.assertTrue(plan["run_tools_tests"])
+
+    def test_non_ipc_protocol_change_does_not_trigger_tools_tests(self) -> None:
+        plan = self._plan(["crates/core/protocol/src/env.rs"])
+        self.assertFalse(plan["run_all"])
+        self.assertFalse(plan["run_tools_tests"])
+
+
+if __name__ == "__main__":
+    unittest.main()

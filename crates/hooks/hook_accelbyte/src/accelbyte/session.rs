@@ -301,10 +301,28 @@ fn create_lan_session(lan_ns: &str, default_max: u32, req: &Request) -> Option<L
     Some(created)
 }
 
-fn update_lan_session(lobby_id: &str, req: &Request, patch_merge: bool) -> Option<Lobby> {
-    let lan = crate::net::lan()?;
+fn require_leader(
+    session_id: &str,
+) -> Result<(&'static peerparty_core::Lan, Lobby), (u16, String)> {
+    let lan = crate::net::lan().ok_or_else(|| json_error(503, 20000, "LAN engine unavailable"))?;
+    let lobby = lan
+        .lobby(session_id)
+        .ok_or_else(|| json_error(404, 20041, "session not found"))?;
+    if lobby.owner != lan.me()
+        && !peer_user_id(lobby.owner).eq_ignore_ascii_case(&local_identity().0)
+    {
+        return Err(json_error(403, 20013, "not session leader"));
+    }
+    Ok((lan, lobby))
+}
+
+fn update_lan_session(
+    lobby_id: &str,
+    req: &Request,
+    patch_merge: bool,
+) -> Result<Lobby, (u16, String)> {
+    let (lan, mut lobby) = require_leader(lobby_id)?;
     let body = std::str::from_utf8(&req.body).ok().and_then(Json::parse);
-    let mut lobby = lan.lobby(lobby_id)?;
     if let Some(ref json) = body {
         if let Some(mp) = json.get("maxPlayers").as_i64() {
             lobby.max_members = mp.clamp(1, 64) as u32;
@@ -329,9 +347,9 @@ fn update_lan_session(lobby_id: &str, req: &Request, patch_merge: bool) -> Optio
     set_lobby_attr(&mut lobby, "version", next_ver.to_string(), true);
     if let Err(e) = lan.update(lobby_id, Some(&lobby), &[], &[]) {
         crate::log!("accelbyte session: lan.update({lobby_id}) failed: {e:?}");
-        return None;
+        return Err(json_error(500, 20000, "session update failed"));
     }
-    Some(lobby)
+    Ok(lobby)
 }
 
 fn merge_json_objects(existing_raw: &str, patch: &Json) -> String {
@@ -448,8 +466,8 @@ pub fn update_game_session(
 ) -> (u16, String) {
     note_namespace(ns);
     match update_lan_session(session_id, req, patch) {
-        Some(lobby) => (200, lobby_to_game_session_json(ns, &lobby).to_string()),
-        None => json_error(404, 20041, "game session not found"),
+        Ok(lobby) => (200, lobby_to_game_session_json(ns, &lobby).to_string()),
+        Err(err) => err,
     }
 }
 
@@ -474,8 +492,7 @@ pub fn join_game_session(ns: &str, session_id: &str) -> (u16, String) {
     }
 }
 
-/// `POST /session/v1/public/namespaces/{ns}/gamesessions/join/code`.
-pub fn join_game_session_by_code(ns: &str, req: &Request) -> (u16, String) {
+fn join_by_code(ns: &str, lan_ns: &str, is_party: bool, req: &Request) -> (u16, String) {
     note_namespace(ns);
     let code = std::str::from_utf8(&req.body)
         .ok()
@@ -485,14 +502,19 @@ pub fn join_game_session_by_code(ns: &str, req: &Request) -> (u16, String) {
     if code.is_empty() {
         return json_error(400, 20002, "missing join code");
     }
-    let found = search_lan_sync(GAME_SESSION_NS);
+    let found = search_lan_sync(lan_ns);
     let target = found
         .into_iter()
         .find(|l| lobby_attr_str(l, "code").eq_ignore_ascii_case(&code));
-    match target.and_then(|l| join_lan_sync(GAME_SESSION_NS, &l.id)) {
-        Some(lobby) => (200, lobby_to_game_session_json(ns, &lobby).to_string()),
-        None => json_error(404, 20041, "game session code not found"),
+    match target.and_then(|l| join_lan_sync(lan_ns, &l.id)) {
+        Some(lobby) => (200, session_resp_json(ns, &lobby, is_party)),
+        None => json_error(404, 20041, "join code not found"),
     }
+}
+
+/// `POST /session/v1/public/namespaces/{ns}/gamesessions/join/code`.
+pub fn join_game_session_by_code(ns: &str, req: &Request) -> (u16, String) {
+    join_by_code(ns, GAME_SESSION_NS, false, req)
 }
 
 /// `POST /session/v1/public/namespaces/{ns}/gamesessions/{sessionId}/invite`.
@@ -549,8 +571,11 @@ pub fn invite_session(ns: &str, session_id: &str, is_party: bool, req: &Request)
 /// `DELETE .../kick` for both game sessions and parties.
 pub fn kick_member(ns: &str, session_id: &str, member_id: &str) -> (u16, String) {
     note_namespace(ns);
+    let (lan, _) = match require_leader(session_id) {
+        Ok(pair) => pair,
+        Err(err) => return err,
+    };
     if let Some(peer) = peer_from_user_id(member_id)
-        && let Some(lan) = crate::net::lan()
         && let Err(e) = lan.kick(session_id, peer)
     {
         crate::log!("accelbyte session: lan.kick({session_id}) failed: {e:?}");
@@ -558,9 +583,21 @@ pub fn kick_member(ns: &str, session_id: &str, member_id: &str) -> (u16, String)
     (204, String::new())
 }
 
+fn session_resp_json(ns: &str, lobby: &Lobby, is_party: bool) -> String {
+    if is_party {
+        lobby_to_party_json(ns, lobby).to_string()
+    } else {
+        lobby_to_game_session_json(ns, lobby).to_string()
+    }
+}
+
 /// `POST .../leader` for both game sessions and parties.
 pub fn promote_leader(ns: &str, session_id: &str, is_party: bool, req: &Request) -> (u16, String) {
     note_namespace(ns);
+    let (lan, _) = match require_leader(session_id) {
+        Ok(pair) => pair,
+        Err(err) => return err,
+    };
     let target_uid = std::str::from_utf8(&req.body)
         .ok()
         .and_then(Json::parse)
@@ -571,20 +608,12 @@ pub fn promote_leader(ns: &str, session_id: &str, is_party: bool, req: &Request)
         })
         .unwrap_or_default();
     if let Some(peer) = peer_from_user_id(&target_uid)
-        && let Some(lan) = crate::net::lan()
         && let Err(e) = lan.promote(session_id, peer)
     {
         crate::log!("accelbyte session: lan.promote({session_id}) failed: {e:?}");
     }
-    match crate::net::lan().and_then(|lan| lan.lobby(session_id)) {
-        Some(lobby) => {
-            let body = if is_party {
-                lobby_to_party_json(ns, &lobby).to_string()
-            } else {
-                lobby_to_game_session_json(ns, &lobby).to_string()
-            };
-            (200, body)
-        }
+    match lan.lobby(session_id) {
+        Some(lobby) => (200, session_resp_json(ns, &lobby, is_party)),
         None => json_error(404, 20041, "session not found"),
     }
 }
@@ -592,33 +621,24 @@ pub fn promote_leader(ns: &str, session_id: &str, is_party: bool, req: &Request)
 /// `POST/DELETE .../code` for both game sessions and parties.
 pub fn manage_join_code(ns: &str, session_id: &str, is_party: bool, revoke: bool) -> (u16, String) {
     note_namespace(ns);
-    let updated = crate::net::lan().and_then(|lan| {
-        let mut lobby = lan.lobby(session_id)?;
-        let code = if revoke {
-            String::new()
-        } else {
-            generate_join_code()
-        };
-        set_lobby_attr(&mut lobby, "code", code, true);
-        if let Err(e) = lan.update(session_id, Some(&lobby), &[], &[]) {
-            crate::log!("accelbyte session: lan.update code({session_id}) failed: {e:?}");
-            return None;
-        }
-        Some(lobby)
-    });
-    if revoke {
-        return (204, String::new());
+    let (lan, mut lobby) = match require_leader(session_id) {
+        Ok(pair) => pair,
+        Err(err) => return err,
+    };
+    let code = if revoke {
+        String::new()
+    } else {
+        generate_join_code()
+    };
+    set_lobby_attr(&mut lobby, "code", code, true);
+    if let Err(e) = lan.update(session_id, Some(&lobby), &[], &[]) {
+        crate::log!("accelbyte session: lan.update code({session_id}) failed: {e:?}");
+        return json_error(500, 20000, "join code update failed");
     }
-    match updated {
-        Some(lobby) => {
-            let body = if is_party {
-                lobby_to_party_json(ns, &lobby).to_string()
-            } else {
-                lobby_to_game_session_json(ns, &lobby).to_string()
-            };
-            (200, body)
-        }
-        None => json_error(404, 20041, "session not found"),
+    if revoke {
+        (204, String::new())
+    } else {
+        (200, session_resp_json(ns, &lobby, is_party))
     }
 }
 
@@ -667,8 +687,8 @@ pub fn get_party(ns: &str, party_id: &str) -> (u16, String) {
 pub fn update_party(ns: &str, party_id: &str, req: &Request, patch: bool) -> (u16, String) {
     note_namespace(ns);
     match update_lan_session(party_id, req, patch) {
-        Some(lobby) => (200, lobby_to_party_json(ns, &lobby).to_string()),
-        None => json_error(404, 20041, "party not found"),
+        Ok(lobby) => (200, lobby_to_party_json(ns, &lobby).to_string()),
+        Err(err) => err,
     }
 }
 
@@ -683,23 +703,7 @@ pub fn join_party(ns: &str, party_id: &str) -> (u16, String) {
 
 /// `POST /session/v1/public/namespaces/{ns}/parties/users/me/join/code`.
 pub fn join_party_by_code(ns: &str, req: &Request) -> (u16, String) {
-    note_namespace(ns);
-    let code = std::str::from_utf8(&req.body)
-        .ok()
-        .and_then(Json::parse)
-        .and_then(|j| j.get_str("code").map(str::to_string))
-        .unwrap_or_default();
-    if code.is_empty() {
-        return json_error(400, 20002, "missing party code");
-    }
-    let found = search_lan_sync(PARTY_NS);
-    let target = found
-        .into_iter()
-        .find(|l| lobby_attr_str(l, "code").eq_ignore_ascii_case(&code));
-    match target.and_then(|l| join_lan_sync(PARTY_NS, &l.id)) {
-        Some(lobby) => (200, lobby_to_party_json(ns, &lobby).to_string()),
-        None => json_error(404, 20041, "party code not found"),
-    }
+    join_by_code(ns, PARTY_NS, true, req)
 }
 
 /// `DELETE /session/v1/public/namespaces/{ns}/parties/{partyId}/users/me/leave`.

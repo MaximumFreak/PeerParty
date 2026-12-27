@@ -70,11 +70,11 @@ fn a_held_device_reads_its_kept_report() {
     );
 }
 
-/// More than 64 in-flight `ReadFileEx` reads cap `ex_pending` at 64 entries
-/// (matching `pending`), and forgetting a failed read removes its entry so its
-/// stale callback never fires.
+/// More than 64 in-flight `ReadFileEx` reads remain tracked in `ex_pending` so no
+/// completion callback is silently dropped, and forgetting a failed read removes its
+/// entry so its stale callback never fires.
 #[test]
-fn ex_pending_caps_at_64_and_forgets_on_failure() {
+fn ex_pending_keeps_all_inflight_and_forgets_on_failure() {
     static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     unsafe extern "system" fn count_done(_err: u32, _n: u32, _ol: *mut Overlapped) {
         CALLS.fetch_add(1, Ordering::Relaxed);
@@ -93,13 +93,13 @@ fn ex_pending_caps_at_64_and_forgets_on_failure() {
     unsafe { held_done(1, 0, &mut ols[16]) };
     assert_eq!(CALLS.load(Ordering::Relaxed), 0);
 
-    // Re-track slot 16 and complete all 80 in-flight reads; only the 64 most recent remain tracked.
+    // Re-track slot 16 and complete all 80 in-flight reads; all 80 callbacks must fire.
     ex_track(&mut ols[16], 0x1010, std::ptr::null_mut(), count_done);
     for ol in &mut ols {
         // SAFETY: `ol` is a valid `Overlapped` pointer tracked above.
         unsafe { held_done(1, 0, ol) };
     }
-    assert_eq!(CALLS.load(Ordering::Relaxed), 64);
+    assert_eq!(CALLS.load(Ordering::Relaxed), 80);
 
     let p = STATE.ex_pending.lock();
     assert!(!ols.iter().any(|ol| {
