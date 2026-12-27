@@ -205,6 +205,8 @@ pub(super) const JOIN_WAIT: Duration = Duration::from_secs(2);
 /// settled with what came (longer than JOIN_WAIT, which an owner may take to answer).
 pub(super) const JOIN_CLAIM_WAIT: Duration = Duration::from_secs(3);
 pub(super) const JOINS_WAITING: usize = 64;
+/// Maximum waiting joins a single peer may hold in `State::waiting` at once.
+pub(super) const JOINS_WAITING_PER_PEER: usize = 4;
 /// How long our invite to a public player stands (see `State::known`).
 pub(super) const INVITE_STANDS: Duration = Duration::from_secs(15 * 60);
 pub(super) const PUBLIC_INVITE_BURST: f32 = 5.0;

@@ -46,7 +46,12 @@ impl HelloRewriter {
         if self.done {
             return Ok(None);
         }
-        self.buf.extend_from_slice(data);
+        let mut rest = data;
+        if self.buf.len() < 4 {
+            let take = rest.len().min(4 - self.buf.len());
+            self.buf.extend_from_slice(&rest[..take]);
+            rest = &rest[take..];
+        }
         let Some(len) = self.buf.get(..4).and_then(|l| {
             l.first_chunk::<4>()
                 .map(|a| u32::from_le_bytes(*a) as usize)
@@ -56,6 +61,10 @@ impl HelloRewriter {
         if len > HELLO_MAX {
             return Err(HelloError::TooBig);
         }
+        let need = (4 + len).saturating_sub(self.buf.len());
+        let take = rest.len().min(need);
+        self.buf.extend_from_slice(&rest[..take]);
+        let trailing = &rest[take..];
         if self.buf.len() < 4 + len {
             return Ok(Some(Vec::new()));
         }
@@ -84,7 +93,7 @@ impl HelloRewriter {
         .encode();
         let mut out = (hello.len() as u32).to_le_bytes().to_vec();
         out.extend_from_slice(&hello);
-        out.extend_from_slice(&self.buf[4 + len..]);
+        out.extend_from_slice(trailing);
         self.buf = Vec::new();
         self.done = true;
         Ok(Some(out))

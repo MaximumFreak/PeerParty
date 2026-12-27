@@ -5,7 +5,7 @@ use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{HANDLE, HWND};
 
 use super::d3d11::{ID3D11Device, ID3D11Texture2D};
-use super::{ComIid, ComInterface, ComPtr, Guid};
+use super::{ComIid, ComInterface, ComPtr, E_POINTER, Guid, finish_out};
 
 /// Win32 `LUID` (locally unique adapter identifier).
 #[repr(C)]
@@ -237,8 +237,6 @@ unsafe impl ComIid for IDXGIDevice {
     );
 }
 
-const E_POINTER: i32 = 0x8000_4003_u32 as i32;
-
 // --- IDXGIResource1 ---
 
 impl ComPtr<IDXGIResource1> {
@@ -360,11 +358,8 @@ impl ComPtr<IDXGIFactory2> {
                 &mut out,
             )
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `IDXGIFactory2::CreateSwapChainForHwnd` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(E_POINTER)
+        unsafe { finish_out(hr, out) }
     }
 
     /// `IDXGIFactory2::GetSharedResourceAdapterLuid` (slot 17).
@@ -398,11 +393,8 @@ impl ComPtr<IDXGIFactory2> {
                 std::mem::transmute(self.vtable_slot(24));
             f(self.as_raw(), device.as_raw(), desc.as_ptr(), 0, &mut out)
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `IDXGIFactory2::CreateSwapChainForComposition` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(E_POINTER)
+        unsafe { finish_out(hr, out) }
     }
 }
 
@@ -552,11 +544,8 @@ impl ComPtr<IDXGISwapChain1> {
                 std::mem::transmute(self.vtable_slot(9));
             f(self.as_raw(), buffer, &ID3D11Texture2D::IID, &mut out)
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `IDXGISwapChain::GetBuffer` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(E_POINTER)
+        unsafe { finish_out(hr, out) }
     }
 
     /// `IDXGISwapChain::ResizeBuffers` (slot 13).

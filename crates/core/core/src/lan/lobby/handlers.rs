@@ -130,6 +130,7 @@ impl State {
         if !allowed
             && !self.waiting.iter().any(|(p, l, _)| *p == from && *l == id)
             && self.waiting.len() < JOINS_WAITING
+            && self.waiting.iter().filter(|(p, _, _)| *p == from).count() < JOINS_WAITING_PER_PEER
         {
             self.waiting_secrets.insert((from, id.clone()), secret);
             self.waiting.push((from, id, Instant::now() + JOIN_WAIT));
