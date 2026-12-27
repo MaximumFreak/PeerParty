@@ -530,13 +530,13 @@ impl CaptureSlot {
         }
     }
 
-    fn invalidate_if_stale(&mut self, key: CaptureKey) -> Option<u32> {
+    fn invalidate_if_stale(&mut self, key: CaptureKey) -> Option<D3d9Capture> {
         if self
             .active
             .as_ref()
             .is_some_and(|c| !key.matches_capture(c))
         {
-            self.active.take().and_then(|c| c.generation())
+            self.active.take()
         } else {
             None
         }
@@ -550,13 +550,13 @@ impl CaptureSlot {
         self.failed_for = Some(key);
     }
 
-    fn clear_active_gen(&mut self) -> Option<u32> {
+    fn clear_active_gen(&mut self) -> Option<D3d9Capture> {
         self.failed_for = None;
-        self.active.take().and_then(|c| c.generation())
+        self.active.take()
     }
 
-    fn clear_active(&mut self) -> bool {
-        self.clear_active_gen().is_some()
+    fn clear_active(&mut self) -> Option<D3d9Capture> {
+        self.clear_active_gen()
     }
 }
 
@@ -639,6 +639,8 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
     let Some(d) = back.get_desc() else {
         return;
     };
+    // Declared before `slot` so any stale capture drops after `STATE.slot` is released.
+    let stale_capture;
     let mut slot = crate::sys::lock(&STATE.slot);
     let key = CaptureKey {
         device,
@@ -646,7 +648,8 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
         pixels: super::super::capture::pixels(),
         epoch: super::super::capture::epoch(),
     };
-    let prev_gen = slot.invalidate_if_stale(key);
+    stale_capture = slot.invalidate_if_stale(key);
+    let prev_gen = stale_capture.as_ref().and_then(D3d9Capture::generation);
     if slot.active.is_none() && d.width > 0 && d.height > 0 {
         if slot.is_failed(key) {
             return;
@@ -668,8 +671,11 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
         .is_some_and(D3d9Capture::is_device_removed)
     {
         log!("video: Direct3D 9 capture's sharing device was removed; recreating");
-        let stale_gen = slot.clear_active_gen();
+        let removed = slot.clear_active_gen();
+        let stale_gen = removed.as_ref().and_then(D3d9Capture::generation);
         drop(slot);
+        drop(stale_capture);
+        drop(removed);
         if let Some(g) = stale_gen {
             super::super::capture::clear_surface_for(&[g]);
         }
@@ -687,13 +693,15 @@ pub(super) fn capture_swap(device: usize, secondary: Option<&ComPtr<IDirect3DSwa
 
 /// Before Reset: default-pool surfaces must go.
 pub(super) fn release_all() {
-    crate::sys::lock(&STATE.slot).clear_active();
+    let _removed = crate::sys::lock(&STATE.slot).clear_active();
 }
 
 /// The device's frames go through Vulkan underneath (DXVK) and are copied there: this
 /// side's copy goes, or the session would get two sets.
 pub(super) fn lower_layer_took_over() {
-    if crate::sys::lock(&STATE.slot).clear_active() {
+    let removed = crate::sys::lock(&STATE.slot).clear_active();
+    if removed.is_some() {
+        drop(removed);
         log!(
             "video: this Direct3D 9 device's frames go through Vulkan underneath (DXVK): copied there; this side's copy let go"
         );

@@ -173,7 +173,7 @@ struct HidState {
     pending: Mutex<std::collections::VecDeque<(usize, usize, usize, bool)>>,
     pending_any: AtomicBool,
     /// `ReadFileEx` reads held still in flight: `(overlapped, handle, buffer, completion)`.
-    ex_pending: Mutex<Vec<(usize, usize, usize, usize)>>,
+    ex_pending: Mutex<VecDeque<(usize, usize, usize, usize)>>,
     /// What each HID handle read last (`judge`, split screen), so transitions are logged.
     last_read: Mutex<VecDeque<(usize, Read)>>,
     /// Wait-free handle classification cache (`NonHid` vs `Hid`).
@@ -194,7 +194,7 @@ impl HidState {
             standby_rest: Mutex::new("input.hid.standby_rest", VecDeque::new()),
             pending: Mutex::new("input.hid.pending", VecDeque::new()),
             pending_any: AtomicBool::new(false),
-            ex_pending: Mutex::new("input.hid.ex_pending", Vec::new()),
+            ex_pending: Mutex::new("input.hid.ex_pending", VecDeque::new()),
             last_read: Mutex::new("input.hid.last_read", VecDeque::new()),
             handle_cache: HandleTypeCache::new(),
             verdict_cache: VerdictCache::new(),
