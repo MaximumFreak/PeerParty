@@ -495,11 +495,12 @@ pub(crate) fn rest_remove(id: &str, entity: &str) -> Result<(), &'static str> {
 /// `InviteToLobby`: a LAN invite to the lobby for the player with that entity id.
 pub(crate) fn rest_invite(id: &str, invitee: &str) -> Result<(), &'static str> {
     let lan = net::lan().ok_or("ServiceUnavailable")?;
+    let want = api::decode_entity_id(invitee).ok_or("InvalidParams")?;
     let peer = lan
         .peers()
         .into_iter()
         .map(|(p, _)| p)
-        .find(|p| api::entity_of(*p).eq_ignore_ascii_case(invitee))
+        .find(|p| p.0[..8] == want)
         .ok_or("InvalidParams")?;
     let connect = format!("{CONNECT_PREFIX}{id}");
     lan.invite(Some(peer), &connect, None);
@@ -756,11 +757,12 @@ fn lobby_send_invite_impl(
         return E_INVALIDARG;
     }
     let connect = format!("{CONNECT_PREFIX}{}", l.id);
-    let peer = lan
-        .peers()
-        .into_iter()
-        .map(|(p, _)| p)
-        .find(|p| api::entity_of(*p).eq_ignore_ascii_case(&to.0));
+    let peer = api::decode_entity_id(&to.0).and_then(|want| {
+        lan.peers()
+            .into_iter()
+            .map(|(p, _)| p)
+            .find(|p| p.0[..8] == want)
+    });
     let result = match peer {
         Some(p) => {
             lan.invite(Some(p), &connect, None);
