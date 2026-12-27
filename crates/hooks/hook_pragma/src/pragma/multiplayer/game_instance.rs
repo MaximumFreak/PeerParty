@@ -58,7 +58,9 @@ pub(super) fn create_or_join_match_game_instance(
     // Check if another LAN peer already advertised an open Pragma game instance.
     for lob in search_lan_lobbies(GAME_NS) {
         if let Some(mut game) = GameInstanceRec::from_lan_lobby(&lob) {
-            if !game.players.iter().any(|p| p == local_player_id) {
+            if game.players.len() < MAX_PARTY_PLAYERS
+                && !game.players.iter().any(|p| p == local_player_id)
+            {
                 game.players.push(local_player_id.to_string());
             }
             if let Some(lan) = crate::net::lan_if_started() {
@@ -175,7 +177,9 @@ pub(super) fn handle_game_instance_rpc(
                     ),
                 );
             };
-            if !game.players.iter().any(|p| p == &local_player_id) {
+            if game.players.len() < MAX_PARTY_PLAYERS
+                && !game.players.iter().any(|p| p == &local_player_id)
+            {
                 game.players.push(local_player_id);
                 game.version += 1;
             }

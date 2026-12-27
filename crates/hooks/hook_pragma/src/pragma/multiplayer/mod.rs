@@ -22,6 +22,7 @@ const INVITE_CODE_ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const INVITE_CODE_LEN: usize = 6;
 const DEFAULT_GAME_PORT: u16 = 7777;
 const MAX_PARTIES: usize = 64;
+const MAX_PARTY_PLAYERS: usize = 64;
 const MAX_GAMES: usize = 64;
 const MAX_INVITES: usize = 64;
 const MAX_EXT_LEN: usize = 8192;
@@ -158,6 +159,9 @@ impl PartyRec {
             && let Some(arr) = Json::parse(&pj)
         {
             for item in arr.as_arr() {
+                if players.len() >= MAX_PARTY_PLAYERS {
+                    break;
+                }
                 if let Some(p) = PartyPlayerRec::from_json(item) {
                     players.push(p);
                 }
@@ -167,6 +171,9 @@ impl PartyRec {
             let live_ids: Vec<String> = l.members.iter().map(|m| player_id_of(m.id)).collect();
             players.retain(|p| live_ids.contains(&p.player_id));
             for m in &l.members {
+                if players.len() >= MAX_PARTY_PLAYERS {
+                    break;
+                }
                 let pid = player_id_of(m.id);
                 if !players.iter().any(|p| p.player_id == pid) {
                     let disc = discriminator_of(m.id);
@@ -398,8 +405,10 @@ fn upsert_lan_lobby(
     lob.permission = Permission::Public;
     lob.attrs = attrs;
     if let Some(existing_id) = lan_id.as_deref() {
-        if lan.is_owner(existing_id) {
-            let _ = lan.update(existing_id, Some(&lob), &[], &[]);
+        if lan.is_owner(existing_id)
+            && let Err(e) = lan.update(existing_id, Some(&lob), &[], &[])
+        {
+            crate::log!("pragma multiplayer: lan.update failed for {existing_id}: {e:?}");
         }
     } else if let Ok(created) = lan.create_lobby(lob) {
         *lan_id = Some(created.id);
@@ -614,7 +623,9 @@ fn join_party_by_id(
         }
     }
     let mut party = found?;
-    if !party.players.iter().any(|p| p.player_id == local_player_id) {
+    if party.players.len() < MAX_PARTY_PLAYERS
+        && !party.players.iter().any(|p| p.player_id == local_player_id)
+    {
         party.players.push(PartyPlayerRec {
             player_id: local_player_id,
             social_id: local_social_id,

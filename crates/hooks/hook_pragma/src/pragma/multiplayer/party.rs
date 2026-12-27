@@ -10,9 +10,9 @@ use super::super::auth::{
 use super::game_instance::create_or_join_match_game_instance;
 use super::{
     INVITE_CODE_ALPHABET, INVITE_CODE_LEN, INVITE_SOCK, InviteRec, MAX_EXT_LEN, MAX_INVITES,
-    MAX_ZONES, PARTY_NS, PartyPlayerRec, PartyRec, broadcast_game_ready, broadcast_party_update,
-    clamp_str, join_party_by_id, publish_party_to_lan, search_lan_lobbies, state,
-    sync_party_to_lan, ws,
+    MAX_PARTY_PLAYERS, MAX_ZONES, PARTY_NS, PartyPlayerRec, PartyRec, broadcast_game_ready,
+    broadcast_party_update, clamp_str, join_party_by_id, publish_party_to_lan, search_lan_lobbies,
+    state, sync_party_to_lan, ws,
 };
 
 fn party_create(
@@ -114,7 +114,9 @@ fn party_join_with_code(
             ),
         );
     };
-    if !party.players.iter().any(|p| p.player_id == local_player_id) {
+    if party.players.len() < MAX_PARTY_PLAYERS
+        && !party.players.iter().any(|p| p.player_id == local_player_id)
+    {
         party.players.push(PartyPlayerRec {
             player_id: local_player_id,
             social_id: local_social_id,

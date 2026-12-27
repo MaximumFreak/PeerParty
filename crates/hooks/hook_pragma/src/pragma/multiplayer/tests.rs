@@ -266,3 +266,30 @@ fn non_host_cannot_mutate_or_end_game_instance() {
         st.current_game_id = None;
     }
 }
+
+#[test]
+fn party_from_lan_lobby_caps_players_at_max() {
+    let players: Vec<Json> = (0..(MAX_PARTY_PLAYERS + 16))
+        .map(|i| {
+            Json::obj(vec![
+                ("playerId", Json::str(format!("p-{i}"))),
+                ("socialId", Json::str(format!("s-{i}"))),
+                (
+                    "displayName",
+                    Json::obj(vec![
+                        ("displayName", Json::str(format!("Player{i}"))),
+                        ("discriminator", Json::str("0001")),
+                    ]),
+                ),
+            ])
+        })
+        .collect();
+    let mut lobby = Lobby::new(PARTY_NS);
+    lobby.id = "lan-cap-test".to_string();
+    lobby.attrs = vec![
+        pub_attr("pragma_party_id", "party-cap-test"),
+        pub_attr("pragma_players", &Json::Arr(players).to_string()),
+    ];
+    let rec = PartyRec::from_lan_lobby(&lobby).expect("party parsed");
+    assert_eq!(rec.players.len(), MAX_PARTY_PLAYERS);
+}

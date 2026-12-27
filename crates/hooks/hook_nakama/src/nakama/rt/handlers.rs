@@ -466,11 +466,12 @@ fn handle_party_envelope(
         if raw_data.len() <= MAX_RELAY_PAYLOAD
             && let Some(lobby) = lan.lobby(party_id)
         {
-            let pkt = encode_party_packet(party_id, op_code, &raw_data);
-            for m in &lobby.members {
-                if m.id != lan.me() {
+            let members: Vec<PeerId> = lobby.members.iter().map(|m| m.id).collect();
+            if let Some(targets) = match_data_targets(lan.me(), &members, &[]) {
+                let pkt = encode_party_packet(party_id, op_code, &raw_data);
+                for peer in targets {
                     let _ = lan.send(
-                        m.id,
+                        peer,
                         PARTY_SOCK,
                         0,
                         &pkt,
@@ -862,5 +863,15 @@ mod tests {
             match_data_targets(me, &members, &explicit),
             Some(vec![friend])
         );
+    }
+
+    #[test]
+    fn party_data_targets_rejects_non_member() {
+        let me = PeerId([10; 16]);
+        let member = PeerId([11; 16]);
+        let outsider = PeerId([12; 16]);
+        let members = [me, member];
+        assert_eq!(match_data_targets(outsider, &members, &[]), None);
+        assert_eq!(match_data_targets(me, &members, &[]), Some(vec![member]));
     }
 }
