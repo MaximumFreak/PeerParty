@@ -461,8 +461,8 @@ fn disc_expiry_gates_prune_exact_boundary_and_reset_empty() {
     let c = SocketAddr::from((Ipv4Addr::new(198, 51, 100, 3), 40003));
 
     // Earlier expiry inserted after a later expiry must still fire on time.
-    d.record_given_up(a, t0 + Duration::from_secs(20));
-    d.record_given_up(b, t0 + Duration::from_secs(10));
+    d.record_given_up(a, t0 + Duration::from_secs(20), t0);
+    d.record_given_up(b, t0 + Duration::from_secs(10), t0);
     assert_eq!(d.next_given_up_expire, Some(t0 + Duration::from_secs(10)));
     d.prune_given_up(t0 + Duration::from_secs(9));
     assert_eq!(d.given_up.len(), 2);
@@ -473,6 +473,34 @@ fn disc_expiry_gates_prune_exact_boundary_and_reset_empty() {
     d.prune_given_up(t0 + Duration::from_secs(20));
     assert!(d.given_up.is_empty());
     assert_eq!(d.next_given_up_expire, None);
+
+    // Hard cap: prune expired entries first, then evict the earliest-expiry entry.
+    for i in 0..disc::MAX_GIVEN_UP {
+        let ip = Ipv4Addr::new(198, 51, ((i >> 8) & 0xff) as u8, (i & 0xff) as u8);
+        let addr = SocketAddr::from((ip, 41000 + (i % 1000) as u16));
+        let exp = t0 + Duration::from_secs(10 + i as u64);
+        d.record_given_up(addr, exp, t0);
+    }
+    assert_eq!(d.given_up.len(), disc::MAX_GIVEN_UP);
+    let oldest = SocketAddr::from((Ipv4Addr::new(198, 51, 0, 0), 41000));
+    let second_oldest = SocketAddr::from((Ipv4Addr::new(198, 51, 0, 1), 41001));
+    let extra = SocketAddr::from((Ipv4Addr::new(203, 0, 113, 250), 45000));
+    // All entries live: oldest is evicted so length stays capped at MAX_GIVEN_UP.
+    d.record_given_up(extra, t0 + Duration::from_secs(10_000), t0);
+    assert_eq!(d.given_up.len(), disc::MAX_GIVEN_UP);
+    assert!(!d.given_up.contains_key(&oldest));
+    assert!(d.given_up.contains_key(&second_oldest));
+    assert!(d.given_up.contains_key(&extra));
+    assert_eq!(d.next_given_up_expire, Some(t0 + Duration::from_secs(11)));
+    // Once entries expire, inserting prunes expired entries before evicting live ones.
+    let after_expiry = t0 + Duration::from_secs(20);
+    let fresh = SocketAddr::from((Ipv4Addr::new(203, 0, 113, 251), 45001));
+    d.record_given_up(fresh, after_expiry + Duration::from_secs(60), after_expiry);
+    assert!(d.given_up.len() < disc::MAX_GIVEN_UP);
+    assert!(d.given_up.contains_key(&fresh));
+    assert!(!d.given_up.contains_key(&second_oldest));
+    d.given_up.clear();
+    d.next_given_up_expire = None;
 
     // Candidate expiry: exact CAND_STALE boundary; static/answered kept and gate cleared.
     d.cands.insert(a, Cand::new(true, t0));

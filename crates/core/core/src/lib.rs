@@ -133,22 +133,6 @@ pub(crate) fn env_list(v: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether an env switch is explicitly enabled (`1`/`on`/`yes`/`true`).
-pub(crate) fn env_on(v: &str) -> bool {
-    v == "1"
-        || v.eq_ignore_ascii_case("on")
-        || v.eq_ignore_ascii_case("yes")
-        || v.eq_ignore_ascii_case("true")
-}
-
-/// Whether an env switch is explicitly disabled (`0`/`off`/`false`/`no`).
-pub(crate) fn env_off(v: &str) -> bool {
-    v == "0"
-        || v.eq_ignore_ascii_case("off")
-        || v.eq_ignore_ascii_case("false")
-        || v.eq_ignore_ascii_case("no")
-}
-
 /// Waits on a loopback `listener` for one incoming TCP stream until `wait` elapses
 /// (using OS `poll`/`WSAPoll` rather than sleep-polling), switching the accepted stream
 /// back to blocking mode.
@@ -231,33 +215,30 @@ mod accept_tests {
 
 #[cfg(test)]
 mod env_bool_tests {
-    use super::{env_off, env_on};
+    use super::env::parse_bool;
 
     #[test]
-    fn env_on_matches_ascii_case_insensitively_without_trimming() {
+    fn parse_bool_matches_ascii_case_insensitively_with_trimming() {
         for v in [
-            "1", "on", "ON", "On", "yes", "YES", "YeS", "true", "TRUE", "True",
+            "1", " 1 ", "on", "ON", "On", "yes", "YES", "YeS", "true", "TRUE", "True", " true ",
         ] {
-            assert!(env_on(v), "expected env_on({v:?}) == true");
+            assert_eq!(
+                parse_bool(v),
+                Some(true),
+                "expected parse_bool({v:?}) == Some(true)"
+            );
         }
         for v in [
-            "0", "off", "false", "no", "", " ", " 1 ", " true ", "auto", "2", "enabled",
+            "0", " 0 ", "off", "OFF", "Off", "false", "FALSE", "FaLsE", " false ", "no", "NO", "No",
         ] {
-            assert!(!env_on(v), "expected env_on({v:?}) == false");
+            assert_eq!(
+                parse_bool(v),
+                Some(false),
+                "expected parse_bool({v:?}) == Some(false)"
+            );
         }
-    }
-
-    #[test]
-    fn env_off_matches_ascii_case_insensitively_without_trimming() {
-        for v in [
-            "0", "off", "OFF", "Off", "false", "FALSE", "FaLsE", "no", "NO", "No",
-        ] {
-            assert!(env_off(v), "expected env_off({v:?}) == true");
-        }
-        for v in [
-            "1", "on", "yes", "true", "", " ", " 0 ", " false ", "auto", "2", "disabled",
-        ] {
-            assert!(!env_off(v), "expected env_off({v:?}) == false");
+        for v in ["", " ", "auto", "2", "enabled", "disabled"] {
+            assert_eq!(parse_bool(v), None, "expected parse_bool({v:?}) == None");
         }
     }
 }

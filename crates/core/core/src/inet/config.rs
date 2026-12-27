@@ -111,13 +111,15 @@ impl Config {
     /// `PEERPARTY_PUBLIC_PORT` picks their UDP port; `PEERPARTY_PUBLIC_NAME` the name
     /// shown; the DHT and STUN settings are shared with rooms.
     pub fn public_from_env() -> Result<Option<Config>, ConfigError> {
-        if !crate::env_var(crate::env::PUBLIC).is_some_and(|v| crate::env_on(&v)) {
+        if !crate::env_var(crate::env::PUBLIC)
+            .is_some_and(|v| crate::env::parse_bool(&v) == Some(true))
+        {
             return Ok(None);
         }
         let mut p = public::PublicCfg::standard();
         // `PEERPARTY_PUBLIC_FRIENDS_ONLY=1`: only keys on the friends list connect.
-        p.friends_only =
-            crate::env_var(crate::env::PUBLIC_FRIENDS_ONLY).is_some_and(|v| crate::env_on(&v));
+        p.friends_only = crate::env_var(crate::env::PUBLIC_FRIENDS_ONLY)
+            .is_some_and(|v| crate::env::parse_bool(&v) == Some(true));
         // The name public players see: chosen for them, else the one chosen in Settings.
         p.name =
             crate::env_var(crate::env::PUBLIC_NAME).or_else(|| crate::env_var(crate::env::NAME));

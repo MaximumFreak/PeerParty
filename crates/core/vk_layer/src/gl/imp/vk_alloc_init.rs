@@ -4,10 +4,11 @@
 use std::ffi::{CStr, c_void};
 use std::ptr;
 
-use peerparty_vk_proto::dmabuf::DRM_FORMAT_MOD_INVALID;
-
 use crate::capture::LocalModifierSupport;
 use crate::gl::vk_supports_sync_relay;
+use crate::linux::drm_modifiers::{
+    query_drm_modifier_ext_memory_props, query_supported_drm_modifiers,
+};
 use crate::vk;
 
 use super::{
@@ -488,91 +489,41 @@ unsafe fn query_glx_local_modifiers(
         | vk::VK_IMAGE_USAGE_SAMPLED_BIT
         | vk::VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 
-    let mut mod_list = vk::VkDrmFormatModifierPropertiesListEXT {
-        s_type: vk::VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
-        p_next: ptr::null_mut(),
-        drm_format_modifier_count: 0,
-        p_drm_format_modifier_properties: ptr::null_mut(),
+    // SAFETY: `phys` and `get_fmt2` are valid; `get_img_fmt2` is called only for candidate modifiers.
+    let supported_mods = unsafe {
+        query_supported_drm_modifiers(
+            phys,
+            get_fmt2,
+            GLX_VK_FORMAT,
+            need_features,
+            // `GL_EXT_memory_object_fd` imports a single opaque fd into a single `GL_RGBA8`
+            // texture and cannot describe auxiliary CCS/DCC modifier planes, so only single-plane
+            // modifiers are safe to negotiate on the GLX path.
+            1,
+            |m, planes| {
+                // SAFETY: `phys` and `get_img_fmt2` remain valid for the duration of the query.
+                let dma_props = query_drm_modifier_ext_memory_props(
+                    phys,
+                    get_img_fmt2,
+                    GLX_VK_FORMAT,
+                    m,
+                    usage,
+                    vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+                );
+                // SAFETY: `phys` and `get_img_fmt2` remain valid for the duration of the query.
+                let opaque_props = query_drm_modifier_ext_memory_props(
+                    phys,
+                    get_img_fmt2,
+                    GLX_VK_FORMAT,
+                    m,
+                    usage,
+                    vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+                );
+                matches!((dma_props, opaque_props), (Some(dma), Some(opaque))
+                    if glx_modifier_compatible(planes, &dma, &opaque))
+            },
+        )
     };
-    let mut fmt_props2 = vk::VkFormatProperties2 {
-        s_type: vk::VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
-        p_next: (&mut mod_list as *mut vk::VkDrmFormatModifierPropertiesListEXT).cast(),
-        format_properties: vk::VkFormatProperties::default(),
-    };
-    // SAFETY: `phys` is valid; first call queries the modifier count.
-    unsafe { get_fmt2(phys, GLX_VK_FORMAT, &mut fmt_props2) };
-    let count = (mod_list.drm_format_modifier_count as usize).min(256);
-    if count == 0 {
-        return None;
-    }
-    let mut entries = vec![vk::VkDrmFormatModifierPropertiesEXT::default(); count];
-    mod_list.drm_format_modifier_count = count as u32;
-    mod_list.p_drm_format_modifier_properties = entries.as_mut_ptr();
-    // SAFETY: `entries` has capacity for `count` modifier entries.
-    unsafe { get_fmt2(phys, GLX_VK_FORMAT, &mut fmt_props2) };
-
-    let mut supported_mods = Vec::new();
-    for entry in entries
-        .iter()
-        .take(mod_list.drm_format_modifier_count as usize)
-    {
-        let m = entry.drm_format_modifier;
-        let planes = entry.drm_format_modifier_plane_count;
-        // `GL_EXT_memory_object_fd` imports a single opaque fd into a single `GL_RGBA8`
-        // texture and cannot describe auxiliary CCS/DCC modifier planes, so only single-plane
-        // modifiers are safe to negotiate on the GLX path.
-        if m == DRM_FORMAT_MOD_INVALID
-            || planes != 1
-            || (entry.drm_format_modifier_tiling_features & need_features) != need_features
-        {
-            continue;
-        }
-        let mod_info = vk::VkPhysicalDeviceImageDrmFormatModifierInfoEXT {
-            s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
-            p_next: ptr::null(),
-            drm_format_modifier: m,
-            sharing_mode: vk::VK_SHARING_MODE_EXCLUSIVE,
-            queue_family_index_count: 0,
-            p_queue_family_indices: ptr::null(),
-        };
-        let query_handle = |handle_type: vk::VkFlags| -> Option<vk::VkExternalMemoryProperties> {
-            let ext_info = vk::VkPhysicalDeviceExternalImageFormatInfo {
-                s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
-                p_next: (&mod_info as *const vk::VkPhysicalDeviceImageDrmFormatModifierInfoEXT)
-                    .cast(),
-                handle_type,
-            };
-            let img_info = vk::VkPhysicalDeviceImageFormatInfo2 {
-                s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
-                p_next: (&ext_info as *const vk::VkPhysicalDeviceExternalImageFormatInfo).cast(),
-                format: GLX_VK_FORMAT,
-                image_type: vk::VK_IMAGE_TYPE_2D,
-                tiling: vk::VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-                usage,
-                flags: 0,
-            };
-            let mut ext_props = vk::VkExternalImageFormatProperties {
-                s_type: vk::VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
-                p_next: ptr::null_mut(),
-                external_memory_properties: vk::VkExternalMemoryProperties::default(),
-            };
-            let mut img_props2 = vk::VkImageFormatProperties2 {
-                s_type: vk::VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
-                p_next: (&mut ext_props as *mut vk::VkExternalImageFormatProperties).cast(),
-                image_format_properties: vk::VkImageFormatProperties::default(),
-            };
-            // SAFETY: `phys` and both chained info/props structs remain valid for the call.
-            (unsafe { get_img_fmt2(phys, &img_info, &mut img_props2) } == vk::VK_SUCCESS)
-                .then_some(ext_props.external_memory_properties)
-        };
-        if let (Some(dma_props), Some(opaque_props)) = (
-            query_handle(vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT),
-            query_handle(vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT),
-        ) && glx_modifier_compatible(planes, &dma_props, &opaque_props)
-        {
-            supported_mods.push((m, planes));
-        }
-    }
     if supported_mods.is_empty() {
         return None;
     }
