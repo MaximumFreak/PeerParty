@@ -8,7 +8,7 @@ use peerparty_protocol::saves::{self as layout, Discovered, Roots, Zone};
 use super::state::{State, VFS, full_path, state};
 use crate::log;
 use crate::saves::copy::{copy_fresh, size_of_tree, write_whole};
-use crate::saves::state::{Busy, MAX_COPY, STATE, lock_sdk};
+use crate::saves::state::{Busy, MAX_COPY, lock_copy, lock_sdk};
 
 /// The first time a game's folder (`seed_root`) is used this run: an older PeerParty's
 /// twin of it is copied in, or (`seed`) player 1's, if the player has none of its own.
@@ -20,7 +20,7 @@ pub(super) fn first_use(st: &State, zone: Zone, rel: &str, full: &str) {
     if lock_sdk(&VFS.seeded, "saves.vfs.seeded").contains(&key) {
         return;
     }
-    let _copying = crate::sys::lock(&STATE.copying);
+    let _copying = lock_copy(&key);
     if !lock_sdk(&VFS.seeded, "saves.vfs.seeded").insert(key) {
         return;
     }

@@ -64,7 +64,7 @@ pub(crate) use state::{exclusive_size, stretched_size};
 
 pub(super) const S_OK: i32 = 0;
 
-pub(super) fn arm<T>(slot: &DetourSlot<T>, addr: usize, detour: T, label: &str) -> usize
+pub(super) fn arm<T>(slot: &'static DetourSlot<T>, addr: usize, detour: T, label: &str) -> usize
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
