@@ -3,6 +3,7 @@ use super::*;
 /// LSB-first bit reader matching `Photon.Deterministic.BitStream`.
 pub(super) struct BitReader<'a> {
     data: &'a [u8],
+    inner: crate::photon::fusion::BitReader<'a>,
     pub(super) bit_pos: usize,
     bit_len: usize,
 }
@@ -11,6 +12,7 @@ impl<'a> BitReader<'a> {
     pub(super) fn new(data: &'a [u8]) -> Self {
         Self {
             data,
+            inner: crate::photon::fusion::BitReader::new(data),
             bit_pos: 0,
             bit_len: data.len().saturating_mul(8),
         }
@@ -21,10 +23,8 @@ impl<'a> BitReader<'a> {
     }
 
     pub(super) fn read_bits(&mut self, count: usize) -> Option<u64> {
-        let mut inner = crate::photon::fusion::BitReader::new(self.data);
-        inner.seek(self.bit_pos);
-        let val = inner.bits(count)?;
-        self.bit_pos = inner.pos();
+        let val = self.inner.bits(count)?;
+        self.bit_pos = self.inner.pos();
         Some(val)
     }
 
