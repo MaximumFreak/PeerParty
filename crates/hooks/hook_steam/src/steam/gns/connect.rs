@@ -338,18 +338,31 @@ pub(in crate::steam) struct Listener {
 /// choosing. Several and nothing to tell them apart: nobody, rather than a guess that
 /// joins the wrong game (the connection waits, and fails if it stays that way).
 pub(in crate::steam) fn choose_listener(c: &[Listener]) -> Option<PeerId> {
-    if let Some(l) = c.iter().filter(|l| l.at_ip).max_by_key(|l| l.exact) {
-        return Some(l.peer);
+    let mut at_ip_best: Option<(bool, PeerId)> = None;
+    let mut exact_one: Option<PeerId> = None;
+    let mut exact_count = 0usize;
+    let mut any_one: Option<PeerId> = None;
+    let mut any_count = 0usize;
+    for l in c {
+        if l.at_ip && at_ip_best.is_none_or(|(ex, _)| l.exact >= ex) {
+            at_ip_best = Some((l.exact, l.peer));
+        }
+        if l.exact {
+            exact_one = Some(l.peer);
+            exact_count += 1;
+        }
+        any_one = Some(l.peer);
+        any_count += 1;
     }
-    let exact: Vec<&Listener> = c.iter().filter(|l| l.exact).collect();
-    let set: Vec<&Listener> = if exact.is_empty() {
-        c.iter().collect()
+    if let Some((_, peer)) = at_ip_best {
+        return Some(peer);
+    }
+    if exact_count == 1 {
+        exact_one
+    } else if exact_count == 0 && any_count == 1 {
+        any_one
     } else {
-        exact
-    };
-    match set.as_slice() {
-        [one] => Some(one.peer),
-        _ => None,
+        None
     }
 }
 

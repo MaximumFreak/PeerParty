@@ -174,41 +174,36 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
     // Socket pairs and in-process loopback first: their messages never touch the LAN.
     {
         let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-        if s.conns
+        let handles: Vec<u32> = s
+            .conns
             .iter()
-            .any(|(h, c)| !c.local.is_empty() && pick(&s, *h))
-        {
-            let handles: Vec<u32> = s
-                .conns
-                .iter()
-                .filter(|(h, c)| !c.local.is_empty() && pick(&s, **h))
-                .map(|(h, _)| *h)
-                .collect();
-            for h in handles {
-                while n < max {
-                    let Some(c) = s.conns.get_mut(&h) else { break };
-                    let Some((data, lane, flags)) = c.local.pop_front() else {
-                        break;
-                    };
-                    c.received += 1;
-                    let (num, user, from) = (c.received, c.user_data, remote_of(c));
-                    // SAFETY: Caller guarantees non-null `out` has capacity for at least `max` pointers, and `n < max`.
-                    unsafe {
-                        emit_message(
-                            out,
-                            &mut n,
-                            OutgoingMessage {
-                                data,
-                                conn: h,
-                                peer: from,
-                                channel: 0,
-                                number: num,
-                                user,
-                                lane,
-                                flags,
-                            },
-                        );
-                    }
+            .filter(|(h, c)| !c.local.is_empty() && pick(&s, **h))
+            .map(|(h, _)| *h)
+            .collect();
+        for h in handles {
+            while n < max {
+                let Some(c) = s.conns.get_mut(&h) else { break };
+                let Some((data, lane, flags)) = c.local.pop_front() else {
+                    break;
+                };
+                c.received += 1;
+                let (num, user, from) = (c.received, c.user_data, remote_of(c));
+                // SAFETY: Caller guarantees non-null `out` has capacity for at least `max` pointers, and `n < max`.
+                unsafe {
+                    emit_message(
+                        out,
+                        &mut n,
+                        OutgoingMessage {
+                            data,
+                            conn: h,
+                            peer: from,
+                            channel: 0,
+                            number: num,
+                            user,
+                            lane,
+                            flags,
+                        },
+                    );
                 }
             }
         }
@@ -219,22 +214,51 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
     let Some(lan) = lan() else { return n };
     // The connections' sockets, once a call (not once a message): one closed meanwhile
     // is passed over below, one opened meanwhile is read by the next call.
-    let sockets: HashMap<String, u32> = {
+    enum TargetSockets {
+        Empty,
+        One(String, u32),
+        Many(HashMap<String, u32>),
+    }
+    impl TargetSockets {
+        fn lookup(&self, sock: &str) -> Option<u32> {
+            match self {
+                Self::Empty => None,
+                Self::One(s, h) => (s == sock).then_some(*h),
+                Self::Many(m) => m.get(sock).copied(),
+            }
+        }
+    }
+    let sockets = {
         let s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-        s.conns
-            .iter()
-            .filter(|(h, c)| c.peer.is_some() && pick(&s, **h))
-            .map(|(h, c)| (c.socket.clone(), *h))
-            .collect()
+        let mut target = TargetSockets::Empty;
+        for (h, c) in &s.conns {
+            if c.peer.is_some() && pick(&s, *h) {
+                let sock = c.socket.clone();
+                target = match target {
+                    TargetSockets::Empty => TargetSockets::One(sock, *h),
+                    TargetSockets::One(s0, h0) => {
+                        let mut m = HashMap::with_capacity(2);
+                        m.insert(s0, h0);
+                        m.insert(sock, *h);
+                        TargetSockets::Many(m)
+                    }
+                    TargetSockets::Many(mut m) => {
+                        m.insert(sock, *h);
+                        TargetSockets::Many(m)
+                    }
+                };
+            }
+        }
+        target
     };
-    if sockets.is_empty() {
+    if matches!(sockets, TargetSockets::Empty) {
         return n;
     }
     let limit = (max - n) as usize;
     let mut pkts = Vec::new();
     lan.receive_batch_where_channel(
         limit,
-        |ch, sock| ch != CONTROL && sockets.contains_key(sock),
+        |ch, sock| ch != CONTROL && sockets.lookup(sock).is_some(),
         &mut pkts,
     );
     if pkts.is_empty() {
@@ -247,7 +271,7 @@ pub(super) fn receive(out: *mut *mut Message, max: i32, pick: impl Fn(&State, u3
     {
         let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
         for p in &pkts {
-            let Some(&h) = sockets.get(p.socket.as_ref()) else {
+            let Some(h) = sockets.lookup(p.socket.as_ref()) else {
                 meta.push(None);
                 continue;
             };
@@ -301,7 +325,7 @@ pub(super) fn send(h: u32, data: &[u8], flags: i32, lane: u16) -> (i32, i64) {
         return (INVALID_PARAM, 0);
     }
     let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
-    let Some(c) = s.conns.get(&h) else {
+    let Some(c) = s.conns.get_mut(&h) else {
         return (INVALID_PARAM, 0);
     };
     if lane >= c.lanes {
@@ -310,47 +334,43 @@ pub(super) fn send(h: u32, data: &[u8], flags: i32, lane: u16) -> (i32, i64) {
     if c.state != CONNECTED && c.state != CONNECTING {
         return (NO_CONNECTION, 0);
     }
-    let pair = c.pair;
-    if let Some(other) = pair {
-        if let Some(o) = s.conns.get(&other)
-            && o.local.len() >= MAX_LOCAL_QUEUE
-        {
-            return (LIMIT_EXCEEDED, 0);
-        }
-        let number = if let Some(c) = s.conns.get_mut(&h) {
-            c.sent += 1;
-            c.sent
-        } else {
-            return (INVALID_PARAM, 0);
+    let Some(other) = c.pair else {
+        c.sent += 1;
+        let number = c.sent;
+        let (peer, socket) = (c.peer, c.socket.clone());
+        drop(s);
+        return match (peer, lan()) {
+            (Some(p), Some(lan)) => {
+                let data = crate::steam::lan::ids_out(p, data);
+                lan.send(
+                    p,
+                    &socket,
+                    lane as u8,
+                    &data,
+                    peerparty_core::SendOpts::reliable(flags & SEND_RELIABLE != 0)
+                        .with_auto_accept(false),
+                );
+                (OK, number)
+            }
+            _ => (NO_CONNECTION, 0),
         };
-        if let Some(o) = s.conns.get_mut(&other) {
-            o.local
-                .push_back((data.to_vec(), lane, flags & SEND_RELIABLE));
-        }
-        return (OK, number);
+    };
+    if let Some(o) = s.conns.get(&other)
+        && o.local.len() >= MAX_LOCAL_QUEUE
+    {
+        return (LIMIT_EXCEEDED, 0);
     }
-    let Some(c) = s.conns.get_mut(&h) else {
+    let number = if let Some(c) = s.conns.get_mut(&h) {
+        c.sent += 1;
+        c.sent
+    } else {
         return (INVALID_PARAM, 0);
     };
-    c.sent += 1;
-    let number = c.sent;
-    let (peer, socket) = (c.peer, c.socket.clone());
-    drop(s);
-    match (peer, lan()) {
-        (Some(p), Some(lan)) => {
-            let data = crate::steam::lan::ids_out(p, data);
-            lan.send(
-                p,
-                &socket,
-                lane as u8,
-                &data,
-                peerparty_core::SendOpts::reliable(flags & SEND_RELIABLE != 0)
-                    .with_auto_accept(false),
-            );
-            (OK, number)
-        }
-        _ => (NO_CONNECTION, 0),
+    if let Some(o) = s.conns.get_mut(&other) {
+        o.local
+            .push_back((data.to_vec(), lane, flags & SEND_RELIABLE));
     }
+    (OK, number)
 }
 
 // ---- ISteamNetworkingMessages ----
