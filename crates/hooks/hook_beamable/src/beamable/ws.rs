@@ -183,23 +183,78 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
     }
 }
 
+const MAX_LAN_RELAY_BYTES: usize = 64 * 1024;
+const MAX_SIG_CONTEXT_LEN: usize = 128;
+
+fn is_allowed_lan_signal_context(ctx: &str) -> bool {
+    if ctx.is_empty() || ctx.len() > MAX_SIG_CONTEXT_LEN {
+        return false;
+    }
+    let lower = ctx.to_ascii_lowercase();
+    lower.starts_with("custom.")
+        || lower.starts_with("signal.")
+        || lower.starts_with("p2p.")
+        || lower.starts_with("relay.")
+}
+
+fn overwrite_gamer_tag(raw_json: &str, sender_tag: i64) -> Option<String> {
+    let Json::Obj(mut fields) = Json::parse(raw_json)? else {
+        return None;
+    };
+    if let Some((_, val)) = fields.iter_mut().find(|(k, _)| k == "gamerTag") {
+        *val = Json::int(sender_tag);
+    } else {
+        fields.push(("gamerTag".to_string(), Json::int(sender_tag)));
+    }
+    Some(Json::Obj(fields).to_string())
+}
+
+fn sanitize_chat_payload(sender_tag: i64, data: &[u8]) -> Option<String> {
+    if data.len() > MAX_LAN_RELAY_BYTES || social::is_blocked_gamer_tag(sender_tag) {
+        return None;
+    }
+    let text = std::str::from_utf8(data).ok()?;
+    let Json::Obj(mut fields) = Json::parse(text)? else {
+        return None;
+    };
+    if let Some((_, Json::Str(content))) = fields.iter().find(|(k, _)| k == "content")
+        && content.chars().count() > social::MAX_MESSAGE_LEN
+    {
+        return None;
+    }
+    if let Some((_, val)) = fields.iter_mut().find(|(k, _)| k == "gamerTag") {
+        *val = Json::int(sender_tag);
+    } else {
+        fields.push(("gamerTag".to_string(), Json::int(sender_tag)));
+    }
+    Some(Json::Obj(fields).to_string())
+}
+
 fn handle_lan_packet(lan: &Lan, peer: peerparty_core::PeerId, sock: &str, data: &[u8]) {
     if !lan.peers().iter().any(|(p, _)| *p == peer) {
         return;
     }
     if sock == INVITE_SOCK {
         social::on_lan_party_invite(peer, data);
-    } else if sock == CHAT_SOCK
-        && let Ok(text) = std::str::from_utf8(data)
-    {
-        broadcast_notification("chat.message", text);
+    } else if sock == CHAT_SOCK {
+        let sender_tag = gamer_tag_of(peer);
+        if let Some(sanitized) = sanitize_chat_payload(sender_tag, data) {
+            broadcast_notification("chat.message", &sanitized);
+        }
     } else if sock == SIG_SOCK
+        && data.len() <= MAX_LAN_RELAY_BYTES
         && let Ok(text) = std::str::from_utf8(data)
         && let Some(j) = Json::parse(text)
         && let Some(ctx) = j.get_str("context")
+        && is_allowed_lan_signal_context(ctx)
     {
+        let sender_tag = gamer_tag_of(peer);
+        if social::is_blocked_gamer_tag(sender_tag) {
+            return;
+        }
         let msg = j.get_str("messageFull").unwrap_or("{}");
-        broadcast_notification(ctx, msg);
+        let sanitized = overwrite_gamer_tag(msg, sender_tag).unwrap_or_else(|| msg.to_string());
+        broadcast_notification(ctx, &sanitized);
     }
 }
 

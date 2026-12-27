@@ -132,6 +132,7 @@ pub fn ensure_pump() {
                             }
                             if let Some((room_id, frame)) = protocol::decode_lan_relay(&pkt.data)
                                 && frame.len() <= MAX_WS_FRAME
+                                && rooms::is_lan_peer_in_room(lan, room_id, pkt.peer)
                             {
                                 broadcast_local(room_id, None, frame);
                             }

@@ -248,6 +248,29 @@ fn reserve_seat_locked(room: &mut RoomRecord) -> Result<(String, String), (u16, 
     Ok((session_id, token))
 }
 
+/// Returns whether `peer` is a current member or owner of the LAN lobby mapped to `room_id`.
+pub(super) fn is_lan_peer_in_room(
+    lan: &peerparty_core::Lan,
+    room_id: &str,
+    peer: peerparty_core::PeerId,
+) -> bool {
+    let rid = clamp_id(room_id);
+    if rid.is_empty() {
+        return false;
+    }
+    let lobby_id = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
+        st.rooms.get(&rid).and_then(|r| r.lan_lobby_id.clone())
+    };
+    let Some(lobby_id) = lobby_id else {
+        return false;
+    };
+    let Some(lobby) = lan.lobby(&lobby_id) else {
+        return false;
+    };
+    lobby.owner == peer || lobby.members.iter().any(|m| m.id == peer)
+}
+
 /// Validates (or registers for local convenience) a WebSocket room join and returns
 /// `(session_id, reconnection_token)` to track the connection and send in `Protocol.JOIN_ROOM`.
 pub fn claim_ws_seat(
