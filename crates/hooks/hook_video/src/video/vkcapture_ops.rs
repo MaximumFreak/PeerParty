@@ -340,11 +340,10 @@ pub(in crate::video) fn capture(
     }
     let ring = c.ring.as_ref()?;
     let generation = ring.generation;
-    let in_flight = c.in_flight.clone();
     let slot = if content_sem.is_some() {
         ring.pick()?
     } else {
-        ring.pick_except(|s| in_flight[s].load(Ordering::Acquire) == generation)?
+        ring.pick_except(|s| c.in_flight[s].load(Ordering::Acquire) == generation)?
     };
     let e =
         peerparty_vk_proto::vk_swapchain::pick_round_robin_slot(c.entries.len(), c.next, |i| {
@@ -433,9 +432,9 @@ pub(in crate::video) fn capture(
         signal_count: 1,
         signals: &sem,
     };
-    in_flight[slot].store(generation, Ordering::Release);
+    c.in_flight[slot].store(generation, Ordering::Release);
     if submit_on_queue(fx.submit, queue, &submit, fence) != 0 {
-        in_flight[slot].store(0, Ordering::Release);
+        c.in_flight[slot].store(0, Ordering::Release);
         crate::log_throttled!(3, |n| log!(
             "video: a Vulkan frame's copy couldn't be submitted (call {n}); the session keeps the one before"
         ));
@@ -447,7 +446,7 @@ pub(in crate::video) fn capture(
         done: Done::Publish {
             generation,
             slot,
-            in_flight: in_flight.clone(),
+            in_flight: c.in_flight.clone(),
         },
         busy: c.entries[e].busy.clone(),
     };
@@ -456,7 +455,7 @@ pub(in crate::video) fn capture(
         // `reclaim_gpu` / `idle` wait for its fence before resetting or destroying it.
         c.entries[e].busy.store(false, Ordering::Release);
         c.entries[e].gpu_pending = true;
-        in_flight[slot].store(0, Ordering::Release);
+        c.in_flight[slot].store(0, Ordering::Release);
     }
     Some(sem)
 }
