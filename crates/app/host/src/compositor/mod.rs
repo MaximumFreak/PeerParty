@@ -545,11 +545,9 @@ impl CompositorWindow {
                 && i64::from(y) < i64::from(p.y) + i64::from(p.height)
         };
         let panes = self.display_panes();
-        let mut order: Vec<usize> = (0..panes.len())
-            .filter(|&i| self.pane_monitor(i) == monitor)
-            .collect();
-        order.sort_by_key(|&i| (self.slots.get(i).map_or(0, |s| s.z), i));
-        order.into_iter().rev().find(|&i| inside(&panes[i]))
+        (0..panes.len())
+            .filter(|&i| self.pane_monitor(i) == monitor && inside(&panes[i]))
+            .max_by_key(|&i| (self.slots.get(i).map_or(0, |s| s.z), i))
     }
 
     pub(crate) fn enforce_single_companion_pane(

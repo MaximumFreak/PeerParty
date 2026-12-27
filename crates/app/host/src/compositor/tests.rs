@@ -1,7 +1,7 @@
 use super::geometry::dwm_thumbnail_visible;
 use super::*;
 use peerparty_protocol::ipc::HostMsg;
-use peerparty_protocol::session::{InstanceId, InstanceSpec};
+use peerparty_protocol::session::{InstanceId, InstanceSpec, NORM_SCALE, NormRect};
 use peerparty_rt::display::in_order;
 
 fn r(x: i32, y: i32, width: u32, height: u32) -> PaneRect {
@@ -650,4 +650,67 @@ fn hwnd_for_monitor_returns_zero_without_outputs() {
     // Per-monitor cursor and overlay clear helpers are safe no-ops without live windows.
     c.set_shell_cursor_on(1, None);
     c.clear_overlay_ui(1);
+}
+
+#[test]
+fn pane_at_on_matches_legacy_sort_and_find_for_overlapping_z() {
+    let ref_pane_at_on = |c: &CompositorWindow, monitor: usize, x: i32, y: i32| {
+        let panes = c.display_panes();
+        let mut order: Vec<usize> = (0..panes.len())
+            .filter(|&i| c.pane_monitor(i) == monitor)
+            .collect();
+        order.sort_by_key(|&i| (c.slots.get(i).map_or(0, |s| s.z), i));
+        order.into_iter().rev().find(|&i| {
+            let p = &panes[i];
+            x >= p.x
+                && y >= p.y
+                && i64::from(x) < i64::from(p.x) + i64::from(p.width)
+                && i64::from(y) < i64::from(p.y) + i64::from(p.height)
+        })
+    };
+
+    let m0 = MonitorBounds {
+        x: 0,
+        y: 0,
+        width: 1000,
+        height: 1000,
+        dpi: 96,
+    };
+    let mut c = CompositorWindow::new_multi(LayoutPreset::Vertical, vec![m0], 3);
+    // Overlapping panes with distinct z (middle index 1 has highest z).
+    c.slots = vec![
+        PaneSlot {
+            z: 1,
+            monitor: 0,
+            ..PaneSlot::new(NormRect::clamped(0, 0, NORM_SCALE, NORM_SCALE))
+        },
+        PaneSlot {
+            z: 5,
+            monitor: 0,
+            ..PaneSlot::new(NormRect::clamped(2000, 2000, 6000, 6000))
+        },
+        PaneSlot {
+            z: 3,
+            monitor: 0,
+            ..PaneSlot::new(NormRect::clamped(2000, 2000, 6000, 6000))
+        },
+    ];
+    c.panes = vec![
+        r(0, 0, 1000, 1000),
+        r(200, 200, 600, 600),
+        r(200, 200, 600, 600),
+    ];
+    assert_eq!(c.pane_at_on(0, 500, 500), Some(1));
+    assert_eq!(c.pane_at_on(0, 500, 500), ref_pane_at_on(&c, 0, 500, 500));
+    assert_eq!(c.pane_at_on(0, 50, 50), Some(0));
+    assert_eq!(c.pane_at_on(0, 50, 50), ref_pane_at_on(&c, 0, 50, 50));
+    assert_eq!(c.pane_at_on(0, 1500, 500), None);
+    assert_eq!(c.pane_at_on(0, 1500, 500), ref_pane_at_on(&c, 0, 1500, 500));
+
+    // Tied z: highest index (2) wins.
+    for s in &mut c.slots {
+        s.z = 4;
+    }
+    assert_eq!(c.pane_at_on(0, 500, 500), Some(2));
+    assert_eq!(c.pane_at_on(0, 500, 500), ref_pane_at_on(&c, 0, 500, 500));
 }
