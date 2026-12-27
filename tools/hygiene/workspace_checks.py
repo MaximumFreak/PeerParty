@@ -781,6 +781,14 @@ def check_workspace_parity(root: pathlib.Path, members: list[str]) -> list[str]:
             "tools/workspace_graph/ci_plan.py: SANITIZER_COV_APP_PREFIXES entries "
             f"not in APP_MEMBERS: {', '.join(sorted(non_app_san_cov))}"
         )
+    expected_san_cov_leaves = set(wg.APP_MEMBERS) - set(wg.TIER3_MEMBERS)
+    actual_san_cov_leaves = {p.rstrip("/").rsplit("/", 1)[-1] for p in wg.SANITIZER_COV_APP_PREFIXES}
+    missing_san_cov = sorted(expected_san_cov_leaves - actual_san_cov_leaves)
+    if missing_san_cov:
+        errors.append(
+            "tools/workspace_graph/ci_plan.py: SANITIZER_COV_APP_PREFIXES missing "
+            f"APP_MEMBERS - TIER3_MEMBERS entries: {', '.join(missing_san_cov)}"
+        )
 
     expected_san_core_leaves = set(wg.TIER0_MEMBERS) | {"core"}
     stale_san_core: list[str] = []
@@ -800,6 +808,13 @@ def check_workspace_parity(root: pathlib.Path, members: list[str]) -> list[str]:
         errors.append(
             "tools/workspace_graph/ci_plan.py: SANITIZER_CORE_MAP entries "
             f"outside TIER0_MEMBERS + core: {', '.join(sorted(unexpected_san_core))}"
+        )
+    actual_san_core_leaves = {rel.rsplit("/", 1)[-1] for rel, _pkg in wg.SANITIZER_CORE_MAP}
+    missing_san_core = sorted(expected_san_core_leaves - actual_san_core_leaves)
+    if missing_san_core:
+        errors.append(
+            "tools/workspace_graph/ci_plan.py: SANITIZER_CORE_MAP missing "
+            f"TIER0_MEMBERS + core entries: {', '.join(missing_san_core)}"
         )
 
     ws_rs_path = root / "crates" / "app" / "app" / "build_support" / "workspace.rs"

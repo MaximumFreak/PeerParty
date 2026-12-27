@@ -1149,16 +1149,43 @@ class HygieneCheckTests(unittest.TestCase):
             members = ["crates/app/app", "crates/core/base", "crates/hooks/hook_demo"]
             with (
                 mock.patch("workspace_graph.APP_MEMBERS", frozenset({"app"})),
+                mock.patch("workspace_graph.TIER0_MEMBERS", ("base",)),
+                mock.patch("workspace_graph.TIER3_MEMBERS", ("host", "hook")),
+                mock.patch("workspace_graph.LINUX_ONLY_MEMBERS", frozenset()),
+                mock.patch("workspace_graph.LINUX_HOOK_TEST_MEMBERS", frozenset({"hook_demo"})),
+                mock.patch("workspace_graph.HOOK_ROOT_FILES", ("Cargo.toml",)),
+                mock.patch("workspace_graph.SANITIZER_COV_APP_PREFIXES", ("crates/app/app/",)),
+                mock.patch(
+                    "workspace_graph.SANITIZER_CORE_MAP",
+                    (("crates/core/base", "peerparty_base"), ("crates/core/core", "peerparty_core")),
+                ),
+            ):
+                self.assertEqual(hc.check_workspace_parity(root, [*members, "crates/core/core"]), [])
+
+            with (
+                mock.patch("workspace_graph.APP_MEMBERS", frozenset({"app", "missing_app"})),
+                mock.patch("workspace_graph.TIER0_MEMBERS", ("base", "missing_t0")),
+                mock.patch("workspace_graph.TIER3_MEMBERS", ("host", "hook")),
                 mock.patch("workspace_graph.LINUX_ONLY_MEMBERS", frozenset()),
                 mock.patch("workspace_graph.LINUX_HOOK_TEST_MEMBERS", frozenset({"hook_demo"})),
                 mock.patch("workspace_graph.HOOK_ROOT_FILES", ("Cargo.toml",)),
                 mock.patch("workspace_graph.SANITIZER_COV_APP_PREFIXES", ("crates/app/app/",)),
                 mock.patch("workspace_graph.SANITIZER_CORE_MAP", (("crates/core/base", "peerparty_base"),)),
             ):
-                self.assertEqual(hc.check_workspace_parity(root, members), [])
+                missing_errs = hc.check_workspace_parity(root, [*members, "crates/app/missing_app"])
+                self.assertTrue(
+                    any("SANITIZER_COV_APP_PREFIXES missing" in e and "missing_app" in e for e in missing_errs),
+                    missing_errs,
+                )
+                self.assertTrue(
+                    any("SANITIZER_CORE_MAP missing" in e and "missing_t0" in e and "core" in e for e in missing_errs),
+                    missing_errs,
+                )
 
             with (
                 mock.patch("workspace_graph.APP_MEMBERS", frozenset({"app", "ghost_app"})),
+                mock.patch("workspace_graph.TIER0_MEMBERS", ("base",)),
+                mock.patch("workspace_graph.TIER3_MEMBERS", ("host", "hook")),
                 mock.patch("workspace_graph.LINUX_ONLY_MEMBERS", frozenset({"app", "ghost_linux"})),
                 mock.patch("workspace_graph.LINUX_HOOK_TEST_MEMBERS", frozenset({"hook_demo", "hook_ghost", "base"})),
                 mock.patch("workspace_graph.HOOK_ROOT_FILES", ("Cargo.toml", "Cargo.lock")),

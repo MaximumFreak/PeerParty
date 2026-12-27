@@ -1006,7 +1006,14 @@ jobs:
           if command -v ld.lld >/dev/null 2>&1; then
             export RUSTFLAGS="-C link-arg=-fuse-ld=lld"
           fi
-          for crate in peerparty_base peerparty_protocol peerparty_vk_proto peerparty_core; do
+          CORE_CRATES="$(python3 - << 'EOF'
+          import sys
+          sys.path.insert(0, "tools")
+          from workspace_graph import load_workspace, sanitizer_core_pkgs
+          print(" ".join(sanitizer_core_pkgs(load_workspace())))
+          EOF
+          )"
+          for crate in $CORE_CRATES; do
             cargo check --locked -p "$crate" --no-default-features
             cargo check --locked -p "$crate" --all-features
           done
