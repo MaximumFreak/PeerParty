@@ -48,7 +48,9 @@ use std::time::{Duration, Instant};
 
 use peerparty_core::{Event, JoinResult, Lobby, PeerId};
 
-pub use state::{XboxLiveState, state};
+#[cfg(test)]
+use state::{MAX_WAITS, Waits};
+pub use state::{Title, XboxLiveState, state};
 
 use crate::https::server::{HttpResponse, Request};
 use crate::log;
@@ -101,15 +103,6 @@ pub fn redirect(host: &str) -> Option<String> {
         log!("xboxlive {h} -> {ip} (PeerParty's Xbox Live friends, from the LAN) n={n}")
     });
     Some(ip.to_string())
-}
-
-/// The title, from the package's MicrosoftGame.config.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Title {
-    /// Hex title ID from `MicrosoftGame.config`.
-    pub id: u32,
-    /// Display name from `DefaultDisplayName`, if non-resource.
-    pub name: String,
 }
 
 /// Maximum size accepted for `MicrosoftGame.config` (1 MiB).
@@ -476,54 +469,6 @@ pub fn handle(req: &Request) -> HttpResponse {
 }
 
 // ---- LAN event pump for MPSD ----
-
-/// Maximum number of completed searches or joins retained in `Waits`.
-const MAX_WAITS: usize = 64;
-
-/// Results of LAN searches and joins, handed from the pump to waiting MPSD requests.
-#[derive(Default)]
-pub(crate) struct Waits {
-    searches: std::collections::HashMap<u64, Vec<Lobby>>,
-    search_order: std::collections::VecDeque<u64>,
-    joins: std::collections::HashMap<String, JoinResult>,
-    join_order: std::collections::VecDeque<String>,
-}
-
-impl Waits {
-    fn record_search(&mut self, search: u64, results: Vec<Lobby>) {
-        crate::util::baas::bounded_fifo_insert(
-            &mut self.searches,
-            &mut self.search_order,
-            search,
-            results,
-            MAX_WAITS,
-            true,
-        );
-    }
-
-    fn take_search(&mut self, search: u64) -> Option<Vec<Lobby>> {
-        let val = self.searches.remove(&search)?;
-        self.search_order.retain(|k| *k != search);
-        Some(val)
-    }
-
-    fn record_join(&mut self, lobby: String, result: JoinResult) {
-        crate::util::baas::bounded_fifo_insert(
-            &mut self.joins,
-            &mut self.join_order,
-            lobby,
-            result,
-            MAX_WAITS,
-            true,
-        );
-    }
-
-    fn take_join(&mut self, lobby: &str) -> Option<JoinResult> {
-        let val = self.joins.remove(lobby)?;
-        self.join_order.retain(|k| k != lobby);
-        Some(val)
-    }
-}
 
 /// Starts (once) the thread that drains LAN events for Xbox Live MPSD and pushes RTA
 /// shoulder taps when tracked sessions change.

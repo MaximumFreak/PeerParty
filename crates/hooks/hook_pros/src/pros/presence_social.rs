@@ -11,9 +11,21 @@ use crate::util::time::unix_now;
 
 use super::super::CHAT_SOCK;
 use super::super::auth::{local_identity, peer_user_id};
-use super::super::pb::{PbWriter, encode_timestamp};
+use super::super::pb::{PbReader, PbWriter, WIRE_LEN, encode_timestamp};
 use super::super::push_ws::{PUSH_MSG_MESSAGING_USER_UPDATE, broadcast_push, ensure_pump};
-use super::extract_string_field;
+
+pub(super) fn extract_string_field(body: &[u8], field: u32) -> String {
+    let mut r = PbReader::new(body);
+    while let Some((f, wire)) = r.next_tag() {
+        if f == field && wire == WIRE_LEN {
+            return r.read_string().unwrap_or_default();
+        }
+        if r.skip(wire).is_none() {
+            break;
+        }
+    }
+    String::new()
+}
 
 const MAX_CHAT_CHANNELS: usize = 32;
 const MAX_MESSAGES_PER_CHANNEL: usize = 64;
