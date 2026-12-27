@@ -13,7 +13,7 @@ use super::super::{
 };
 use super::{PreviewUpdateBackend, SteamOsTestBackend, noop_backend, sample};
 use crate::IdleShellUi;
-use crate::backend::AppBackend;
+use crate::backend::{AppBackend, SessionBackend};
 
 #[test]
 fn window_renders() {

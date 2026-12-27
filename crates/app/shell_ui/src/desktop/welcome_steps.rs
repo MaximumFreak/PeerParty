@@ -487,7 +487,7 @@ impl App {
 pub(super) mod tests {
     use super::super::welcome::WelcomeStep;
     use super::*;
-    use crate::backend::AppBackend;
+    use crate::backend::SessionBackend;
     use peerparty_rt::store::{Prefs, Settings};
 
     /// Where the setup's card was last drawn (kept only in tests).

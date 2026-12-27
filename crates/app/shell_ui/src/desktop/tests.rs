@@ -26,8 +26,9 @@ use super::actions::{bat_file, bat_text};
 use super::*;
 use crate::IdleShellUi;
 use crate::backend::{
-    AppBackend, GameEntry as Game, GameSource as Source, NoopAppBackend, UpdateRelease,
-    UpdateStatus,
+    AppBackend, DiagnosticsBackend, GameEntry as Game, GameSource as Source, LibraryBackend,
+    NoopAppBackend, PlatformBackend, SavesBackend, SessionBackend, SteamosBackend, UpdateBackend,
+    UpdateRelease, UpdateStatus,
 };
 
 fn noop_backend() -> Arc<dyn AppBackend> {
@@ -78,7 +79,10 @@ fn run_test_frame(ctx: &egui::Context, raw: egui::RawInput, ui_fn: impl FnMut(&m
 
 struct SpawnOkBackend;
 
-impl AppBackend for SpawnOkBackend {
+impl PlatformBackend for SpawnOkBackend {}
+impl LibraryBackend for SpawnOkBackend {}
+impl SavesBackend for SpawnOkBackend {}
+impl SessionBackend for SpawnOkBackend {
     fn spawn_session(
         &self,
         _args: Vec<String>,
@@ -87,12 +91,19 @@ impl AppBackend for SpawnOkBackend {
         Ok(1234)
     }
 }
+impl UpdateBackend for SpawnOkBackend {}
+impl DiagnosticsBackend for SpawnOkBackend {}
+impl SteamosBackend for SpawnOkBackend {}
 
 struct PreviewUpdateBackend {
     show_update: AtomicBool,
 }
 
-impl AppBackend for PreviewUpdateBackend {
+impl PlatformBackend for PreviewUpdateBackend {}
+impl LibraryBackend for PreviewUpdateBackend {}
+impl SavesBackend for PreviewUpdateBackend {}
+impl SessionBackend for PreviewUpdateBackend {}
+impl UpdateBackend for PreviewUpdateBackend {
     fn update_status(&self) -> Option<UpdateStatus> {
         if self.show_update.load(Ordering::Relaxed) {
             Some(UpdateStatus::Available(UpdateRelease {
@@ -112,12 +123,20 @@ impl AppBackend for PreviewUpdateBackend {
         }
     }
 }
+impl DiagnosticsBackend for PreviewUpdateBackend {}
+impl SteamosBackend for PreviewUpdateBackend {}
 
 struct SteamOsTestBackend {
     build_id: String,
 }
 
-impl AppBackend for SteamOsTestBackend {
+impl PlatformBackend for SteamOsTestBackend {}
+impl LibraryBackend for SteamOsTestBackend {}
+impl SavesBackend for SteamOsTestBackend {}
+impl SessionBackend for SteamOsTestBackend {}
+impl UpdateBackend for SteamOsTestBackend {}
+impl DiagnosticsBackend for SteamOsTestBackend {}
+impl SteamosBackend for SteamOsTestBackend {
     fn steamos_build_id(&self) -> String {
         self.build_id.clone()
     }

@@ -14,10 +14,11 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::egui;
 use peerparty_shell_ui::backend::{
-    AppBackend, BackendError, CompatInfo, GameEntry, GameSource, LinuxHandoffRequest,
-    LogUploadStatus, RgbaImageData, RoomCodeInfo, RunLogAnalysisRequest, SaveOpError,
-    SavePlayerInfo, ScanEvent, SteamIdLook, SteamosInstallReport, UpdateChannel, UpdateRelease,
-    UpdateStatus,
+    AppBackend, BackendError, CompatInfo, DiagnosticsBackend, GameEntry, GameSource,
+    LibraryBackend, LinuxHandoffRequest, LogUploadStatus, PlatformBackend, RgbaImageData,
+    RoomCodeInfo, RunLogAnalysisRequest, SaveOpError, SavePlayerInfo, SavesBackend, ScanEvent,
+    SessionBackend, SteamIdLook, SteamosBackend, SteamosInstallReport, UpdateBackend,
+    UpdateChannel, UpdateRelease, UpdateStatus,
 };
 use peerparty_sys::diagnostics::RunDiagnosis;
 
@@ -31,7 +32,7 @@ pub(crate) fn backend() -> Arc<dyn AppBackend> {
     Arc::clone(INSTANCE.get_or_init(|| Arc::new(AppBackendImpl::default())))
 }
 
-impl AppBackend for AppBackendImpl {
+impl PlatformBackend for AppBackendImpl {
     fn version_tag(&self) -> String {
         crate::update::current_version_tag()
     }
@@ -107,7 +108,9 @@ impl AppBackend for AppBackendImpl {
     fn pick_save_backup_dir(&self, title: &str) -> Option<PathBuf> {
         rfd::FileDialog::new().set_title(title).pick_folder()
     }
+}
 
+impl LibraryBackend for AppBackendImpl {
     fn scan_library(
         &self,
         folders: &[PathBuf],
@@ -148,6 +151,12 @@ impl AppBackend for AppBackendImpl {
         library::load_icon_rgba(exe, png, size)
     }
 
+    fn loose_game(&self, exe: &Path, source: GameSource) -> GameEntry {
+        library::loose_game(exe, source)
+    }
+}
+
+impl SavesBackend for AppBackendImpl {
     fn inspect_saves(
         &self,
         key: &str,
@@ -223,7 +232,9 @@ impl AppBackend for AppBackendImpl {
     ) -> Result<(), SaveOpError> {
         saves::add_save_folder(key, exe, game_dir, dir)
     }
+}
 
+impl SessionBackend for AppBackendImpl {
     fn crt_quote(&self, arg: &str) -> String {
         session::crt_quote(arg)
     }
@@ -240,6 +251,41 @@ impl AppBackend for AppBackendImpl {
         session::signal_invite(accept)
     }
 
+    fn generate_room_code(&self) -> String {
+        peerparty_core::inet::RoomCode::generate().to_string()
+    }
+
+    fn parse_room_code(&self, raw: &str) -> Option<RoomCodeInfo> {
+        peerparty_core::inet::RoomCode::parse(raw).map(|c| RoomCodeInfo {
+            normalized: c.to_string(),
+            fingerprint: c.fingerprint(),
+        })
+    }
+
+    fn blocklist_len(&self) -> usize {
+        use peerparty_core::inet::public::Blocklist;
+        Blocklist::open(Blocklist::default_path()).len()
+    }
+
+    fn blocklist_clear(&self) -> Result<Vec<(String, String)>, BackendError> {
+        use peerparty_core::inet::public::Blocklist;
+        Blocklist::open(Blocklist::default_path())
+            .clear()
+            .map_err(|e| BackendError::Failed(e.to_string()))
+    }
+
+    fn blocklist_add_many(
+        &self,
+        entries: &[(String, String)],
+    ) -> Result<Vec<(String, String)>, BackendError> {
+        use peerparty_core::inet::public::Blocklist;
+        Blocklist::open(Blocklist::default_path())
+            .add_many(entries)
+            .map_err(|e| BackendError::Failed(e.to_string()))
+    }
+}
+
+impl UpdateBackend for AppBackendImpl {
     fn update_status(&self) -> Option<UpdateStatus> {
         updates::update_status(&self.last_release)
     }
@@ -283,7 +329,9 @@ impl AppBackend for AppBackendImpl {
     fn update_reset(&self) {
         updates::update_reset();
     }
+}
 
+impl DiagnosticsBackend for AppBackendImpl {
     fn log_upload_status(&self) -> Option<LogUploadStatus> {
         updates::log_upload_status()
     }
@@ -311,7 +359,9 @@ impl AppBackend for AppBackendImpl {
     fn analyze_run_logs(&self, req: RunLogAnalysisRequest<'_>) -> Option<RunDiagnosis> {
         session::analyze_run_logs(req)
     }
+}
 
+impl SteamosBackend for AppBackendImpl {
     fn steamos_is_steamos(&self) -> bool {
         steamos_linux::steamos_is_steamos()
     }
@@ -375,42 +425,5 @@ impl AppBackend for AppBackendImpl {
 
     fn set_gamescope_app_focus(&self, focused: bool) {
         steamos_linux::set_gamescope_app_focus(focused);
-    }
-
-    fn generate_room_code(&self) -> String {
-        peerparty_core::inet::RoomCode::generate().to_string()
-    }
-
-    fn parse_room_code(&self, raw: &str) -> Option<RoomCodeInfo> {
-        peerparty_core::inet::RoomCode::parse(raw).map(|c| RoomCodeInfo {
-            normalized: c.to_string(),
-            fingerprint: c.fingerprint(),
-        })
-    }
-
-    fn blocklist_len(&self) -> usize {
-        use peerparty_core::inet::public::Blocklist;
-        Blocklist::open(Blocklist::default_path()).len()
-    }
-
-    fn blocklist_clear(&self) -> Result<Vec<(String, String)>, BackendError> {
-        use peerparty_core::inet::public::Blocklist;
-        Blocklist::open(Blocklist::default_path())
-            .clear()
-            .map_err(|e| BackendError::Failed(e.to_string()))
-    }
-
-    fn blocklist_add_many(
-        &self,
-        entries: &[(String, String)],
-    ) -> Result<Vec<(String, String)>, BackendError> {
-        use peerparty_core::inet::public::Blocklist;
-        Blocklist::open(Blocklist::default_path())
-            .add_many(entries)
-            .map_err(|e| BackendError::Failed(e.to_string()))
-    }
-
-    fn loose_game(&self, exe: &Path, source: GameSource) -> GameEntry {
-        library::loose_game(exe, source)
     }
 }

@@ -11,7 +11,7 @@ use super::super::{
 };
 use super::{game, noop_backend, run_test_frame};
 use crate::IdleShellUi;
-use crate::backend::{AppBackend, GameSource as Source, NoopAppBackend};
+use crate::backend::{GameSource as Source, NoopAppBackend, PlatformBackend};
 
 #[test]
 fn glyph_style_respects_user_override_and_falls_back_to_detected_pad() {
