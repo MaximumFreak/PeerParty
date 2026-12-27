@@ -343,6 +343,11 @@ where
     let _ = crate::sys::wine::is_wine();
     let _g = hook_lock();
     if slot.get().is_some() {
+        let target_at = target.to_ptr() as usize;
+        if is_deferred_enable_failed(target_at) {
+            log!("{tag} {label} enable previously failed in deferred batch");
+            return Armed::Failed;
+        }
         return untouched(tag, label, None);
     }
     // SAFETY: Caller guarantees `target` and `detour` are valid compatible functions;
@@ -457,6 +462,22 @@ pub fn batch<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+static FAILED_DEFERRED_TARGETS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+
+fn record_deferred_enable_failed(at: usize) {
+    if let Ok(mut list) = FAILED_DEFERRED_TARGETS.lock()
+        && !list.contains(&at)
+    {
+        list.push(at);
+    }
+}
+
+fn is_deferred_enable_failed(at: usize) -> bool {
+    FAILED_DEFERRED_TARGETS
+        .lock()
+        .is_ok_and(|list| list.contains(&at))
+}
+
 #[inline(never)]
 fn finish() {
     let list = BATCH.with(|b| b.borrow_mut().take()).unwrap_or_default();
@@ -485,7 +506,10 @@ fn finish() {
     let mut n = 0;
     for (d, e) in list.iter().zip(failed) {
         match e {
-            Some(e) => log!("{} enable failed: {e}", d.name),
+            Some(e) => {
+                record_deferred_enable_failed(d.at);
+                log!("{} enable failed: {e}", d.name);
+            }
             None => n += 1,
         }
     }

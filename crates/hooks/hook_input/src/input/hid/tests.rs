@@ -70,10 +70,11 @@ fn a_held_device_reads_its_kept_report() {
     );
 }
 
-/// More than 64 in-flight `ReadFileEx` reads never evict earlier entries, and
-/// forgetting a failed read removes its entry so its stale callback never fires.
+/// More than 64 in-flight `ReadFileEx` reads cap `ex_pending` at 64 entries
+/// (matching `pending`), and forgetting a failed read removes its entry so its
+/// stale callback never fires.
 #[test]
-fn ex_pending_retains_over_64_and_forgets_on_failure() {
+fn ex_pending_caps_at_64_and_forgets_on_failure() {
     static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     unsafe extern "system" fn count_done(_err: u32, _n: u32, _ol: *mut Overlapped) {
         CALLS.fetch_add(1, Ordering::Relaxed);
@@ -86,19 +87,19 @@ fn ex_pending_retains_over_64_and_forgets_on_failure() {
         ex_track(ol, 0x1000 + i, std::ptr::null_mut(), count_done);
     }
 
-    // Simulates `real.call(...) == 0`: forgetting removes the entry so `held_done` won't fire.
-    ex_forget(&mut ols[0]);
-    // SAFETY: `&mut ols[0]` is a valid `Overlapped` pointer for this test callback.
-    unsafe { held_done(1, 0, &mut ols[0]) };
+    // Simulates `real.call(...) == 0`: forgetting a retained entry removes it so `held_done` won't fire.
+    ex_forget(&mut ols[16]);
+    // SAFETY: `&mut ols[16]` is a valid `Overlapped` pointer for this test callback.
+    unsafe { held_done(1, 0, &mut ols[16]) };
     assert_eq!(CALLS.load(Ordering::Relaxed), 0);
 
-    // Re-track slot 0 and complete all 80 in-flight reads; none of the >64 entries are dropped.
-    ex_track(&mut ols[0], 0x1000, std::ptr::null_mut(), count_done);
+    // Re-track slot 16 and complete all 80 in-flight reads; only the 64 most recent remain tracked.
+    ex_track(&mut ols[16], 0x1010, std::ptr::null_mut(), count_done);
     for ol in &mut ols {
         // SAFETY: `ol` is a valid `Overlapped` pointer tracked above.
         unsafe { held_done(1, 0, ol) };
     }
-    assert_eq!(CALLS.load(Ordering::Relaxed), 80);
+    assert_eq!(CALLS.load(Ordering::Relaxed), 64);
 
     let p = STATE.ex_pending.lock();
     assert!(!ols.iter().any(|ol| {

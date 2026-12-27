@@ -347,7 +347,13 @@ crate::sys::ffi::ffi_fn! {
         // CREATEFILE2_EXTENDED_PARAMETERS: dwSize, dwFileAttributes, dwFileFlags.
         let flags = if params != 0 && crate::sys::win::readable(params, 12) {
             // SAFETY: `readable(params, 12)` verified bytes `params..params + 12` are mapped and readable.
-            unsafe { *((params + 8) as *const u32) }
+            let dw_size = unsafe { (params as *const u32).read_unaligned() };
+            if dw_size >= 12 {
+                // SAFETY: `dw_size >= 12` and `readable(params, 12)` verified offset 8..12 is readable.
+                unsafe { ((params + 8) as *const u32).read_unaligned() }
+            } else {
+                0
+            }
         } else {
             0
         };

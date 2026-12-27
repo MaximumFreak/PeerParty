@@ -590,7 +590,7 @@ fn own<'a>(
     } else {
         0
     };
-    if let Some(evicted) = all.insert_replacing(
+    let (evicted, replaced) = all.insert_replacing(
         key,
         Ctx {
             dc,
@@ -605,8 +605,12 @@ fn own<'a>(
             last_real_swap_size: None,
             skipped_since_real: 0,
         },
-    ) {
+    );
+    if let Some(evicted) = evicted {
         retire(g, evicted);
+    }
+    if let Some(replaced) = replaced {
+        retire(g, replaced);
     }
     STATE.has_ctx.store(true, Ordering::Release);
     all.peek_mut(key)

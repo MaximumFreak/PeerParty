@@ -412,10 +412,11 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
     for addr in order {
         let names = &groups[&addr];
         let label = primary(names);
-        let name_ptr = leak_cstr(&label);
-        let (stub, stub_w, tramp_off) = match place_stub(name_ptr) {
+        let name_ptr = alloc_cstr(&label);
+        let (stub, stub_w, tramp_off, stub_len) = match place_stub(name_ptr) {
             Some(v) => v,
             None => {
+                reclaim_cstr(name_ptr);
                 note_fail(&mut summary, format!("{label}: stub alloc failed"));
                 continue;
             }
@@ -437,16 +438,22 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         let detour = match built {
             Ok(Ok(d)) => d,
             Ok(Err(e)) => {
+                unplace_stub(stub_w, stub_len);
+                reclaim_cstr(name_ptr);
                 note_fail(&mut summary, format!("{label}: {e}"));
                 continue;
             }
             Err(_) => {
+                unplace_stub(stub_w, stub_len);
+                reclaim_cstr(name_ptr);
                 note_fail(&mut summary, format!("{label}: disassembler panicked"));
                 continue;
             }
         };
         let tramp = detour.trampoline() as *const () as usize;
         if tramp == 0 {
+            unplace_stub(stub_w, stub_len);
+            reclaim_cstr(name_ptr);
             note_fail(&mut summary, format!("{label}: no trampoline"));
             continue;
         }
@@ -455,6 +462,8 @@ fn install_locked(exports: &[Export], skip: &HashSet<usize>, swapped: Option<usi
         // SAFETY: `detour` was built for `addr` and `hook_lock` is held.
         let enabled = unsafe { detour.enable() };
         if let Err(e) = enabled {
+            unplace_stub(stub_w, stub_len);
+            reclaim_cstr(name_ptr);
             note_fail(&mut summary, format!("{label}: enable {e}"));
             continue;
         }
@@ -486,18 +495,24 @@ fn primary(names: &[String]) -> String {
         .unwrap_or_else(|| names[0].clone())
 }
 
-fn leak_cstr(name: &str) -> *const u8 {
+fn alloc_cstr(name: &str) -> *const u8 {
     let mut bytes = name.as_bytes().to_vec();
-    bytes.push(0);
-    let boxed = bytes.into_boxed_slice();
-    let ptr = boxed.as_ptr();
-    std::mem::forget(boxed);
-    ptr
+    bytes.retain(|&b| b != 0);
+    std::ffi::CString::new(bytes)
+        .map(|s| s.into_raw().cast::<u8>().cast_const())
+        .unwrap_or(c"".as_ptr().cast::<u8>())
+}
+
+fn reclaim_cstr(ptr: *const u8) {
+    if !ptr.is_null() && ptr != c"".as_ptr().cast::<u8>() {
+        // SAFETY: `ptr` was returned by `CString::into_raw` in `alloc_cstr` and is not referenced by any live stub.
+        unsafe { drop(std::ffi::CString::from_raw(ptr as *mut std::ffi::c_char)) };
+    }
 }
 
 /// A stub for export `name`: (where it runs, where it's written, the trampoline
-/// address's offset in it).
-fn place_stub(name: *const u8) -> Option<(*mut u8, *mut u8, usize)> {
+/// address's offset in it, aligned bytes reserved in the arena).
+fn place_stub(name: *const u8) -> Option<(*mut u8, *mut u8, usize, usize)> {
     let (bytes, tramp_off) = stub_bytes(name as usize, on_enter as *const () as usize);
     let mut arena = lock_ordered(&STATE.arena, LockLevel::HookArena, "hook.arena");
     let need = (bytes.len() + 15) & !15;
@@ -515,7 +530,17 @@ fn place_stub(name: *const u8) -> Option<(*mut u8, *mut u8, usize)> {
     // SAFETY: `arena` reserved `need >= bytes.len()` writable bytes at `w`, non-overlapping with `bytes`.
     unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), w, bytes.len()) };
     *used += need;
-    Some((r, w, tramp_off))
+    Some((r, w, tramp_off, need))
+}
+
+fn unplace_stub(stub_w: *mut u8, need: usize) {
+    let mut arena = lock_ordered(&STATE.arena, LockLevel::HookArena, "hook.arena");
+    if let Some((write, _, _, used)) = arena.chunks.last_mut()
+        && *used >= need
+        && *write + (*used - need) == stub_w as usize
+    {
+        *used -= need;
+    }
 }
 
 /// Builds the stub. `tramp_off` is the offset of the pointer-sized absolute trampoline
