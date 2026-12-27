@@ -123,7 +123,25 @@ impl State {
                 let Some(oldest) = self.order.pending_joins.pop_front() else {
                     break;
                 };
-                self.pending_joins.remove(&oldest);
+                if let Some(evicted) = self.pending_joins.remove(&oldest) {
+                    for w in evicted {
+                        let cb = w.callback;
+                        let data = w.callback_data;
+                        self.push_cb(move || {
+                            if let Some(f) = cb {
+                                let mut out = super::abi::DiscordLobby::default();
+                                // SAFETY: Callback pointer and `data` come from the game; `out` is live.
+                                unsafe {
+                                    f(
+                                        data as *mut std::ffi::c_void,
+                                        super::abi::DISCORD_RESULT_INTERNAL_ERROR,
+                                        &mut out,
+                                    )
+                                };
+                            }
+                        });
+                    }
+                }
             }
             self.order.pending_joins.push_back(lan_id.clone());
         }

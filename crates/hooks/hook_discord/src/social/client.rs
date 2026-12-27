@@ -373,6 +373,7 @@ fn handle_search_done(st: &mut SocialState, search: u64, results: Vec<peerparty_
     let Some(op) = st.pending_lobby_searches.remove(&search) else {
         return;
     };
+    st.order.pending_lobby_searches.retain(|&id| id != search);
     let existing = results.iter().find(|l| {
         l.namespace == NS
             && l.attrs.iter().any(|a| {
@@ -389,7 +390,22 @@ fn handle_search_done(st: &mut SocialState, search: u64, results: Vec<peerparty_
                 let Some(oldest) = st.pending_lobby_joins_order.pop_front() else {
                     break;
                 };
-                st.pending_lobby_joins.remove(&oldest);
+                if let Some(evicted) = st.pending_lobby_joins.remove(&oldest) {
+                    for eop in evicted {
+                        let cb = eop.callback;
+                        st.push_cb(move || {
+                            call_result_u64_cb(
+                                cb,
+                                ClientResultData::err(
+                                    ERROR_TYPE_NETWORK_ERROR,
+                                    HTTP_STATUS_NOT_FOUND,
+                                    "join queue full",
+                                ),
+                                0,
+                            );
+                        });
+                    }
+                }
             }
             st.pending_lobby_joins_order.push_back(found.id.clone());
         }
@@ -558,7 +574,9 @@ fn handle_member_status(
         }
         MemberStatus::Closed => {
             st.lobbies.remove(&lid);
+            st.order.lobbies.retain(|&id| id != lid);
             st.lan_to_social_lobby.remove(&lobby);
+            st.order.lan_to_social_lobby.retain(|k| k != &lobby);
             if let Some(cb) = st.on_lobby_deleted.clone()
                 && let Some(f) = cb.func
             {

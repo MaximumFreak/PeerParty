@@ -406,10 +406,23 @@ vmethod! {
         let core = core_id(id);
         // Live from now; one unregistered before the join is done stays gone.
         listener_live(listener);
+        const MAX_PENDING_JOINS: usize = 128;
+        const MAX_LISTENERS_PER_JOIN: usize = 64;
         {
             let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
-            if let Some(waiting) = st.joins.get_mut(&core) {
+            let evicted = if let Some(waiting) = st.joins.get_mut(&core) {
+                if waiting.contains(&listener) { return; }
+                let old = (waiting.len() >= MAX_LISTENERS_PER_JOIN).then(|| waiting.remove(0));
                 waiting.push(listener);
+                Some(old)
+            } else { None };
+            if let Some(old) = evicted {
+                if let Some(old) = old {
+                    let to = join_targets(&st, &[old]);
+                    st.queue.push_back(Box::new(move || {
+                        for l in to { virt!(l, 1, fn(*const u64, u32), &id, 3); }
+                    }));
+                }
                 return;
             }
         }
@@ -421,11 +434,18 @@ vmethod! {
         log!("galaxy JoinLobby {id}: {r:?}");
         match r {
             Ok(()) => {
-                crate::galaxy::lock_sdk(&S, "galaxy.s")
-                    .joins
-                    .entry(core)
-                    .or_default()
-                    .push(listener);
+                let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+                if st.joins.len() >= MAX_PENDING_JOINS
+                    && !st.joins.contains_key(&core)
+                    && let Some(oldest) = st.joins.keys().next().cloned()
+                {
+                    let oid = lobby_of(&oldest).unwrap_or(0);
+                    cancel_pending_joins(&mut st, &oldest, oid);
+                }
+                let q = st.joins.entry(core).or_default();
+                if !q.contains(&listener) {
+                    q.push(listener);
+                }
             }
             Err(e) => {
                 // Already in it counts as entered.

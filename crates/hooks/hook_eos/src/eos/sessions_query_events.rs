@@ -8,7 +8,7 @@ use super::super::abi::{self, result::*};
 use super::super::ids::{self, intern, text};
 use super::super::shared_handles::{
     AttrCopy, NotifyRegistry, eos_count_fn, eos_fn, eos_notify_pair, eos_release,
-    hand_out_details as insert_details, handle_key,
+    hand_out_details_fifo, handle_key,
 };
 use super::super::{
     Kind, call, for_each_listener, hand_out, lan, later_after, owned_str, release, trace,
@@ -126,9 +126,12 @@ eos_fn! {
         // SAFETY: `o` is checked non-null above.
         let id = unsafe { ptr_text(o) }.unwrap_or_default();
         let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
+        let h = &mut *h;
         match h.invites.by_invite_id(&id) {
             // SAFETY: `out` is checked non-null above.
-            Some(l) => unsafe { insert_details(&mut h.details, l, out) },
+            Some(l) => unsafe {
+                hand_out_details_fifo(&mut h.details, &mut h.details_order, l, out)
+            },
             None => NOT_FOUND,
         }
     };
@@ -139,9 +142,12 @@ eos_fn! {
         // SAFETY: `o` is checked non-null above.
         let ev = unsafe { (*o).UiEventId };
         let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
+        let h = &mut *h;
         match h.invites.by_ui_event(ev) {
             // SAFETY: `out` is checked non-null above.
-            Some(l) => unsafe { insert_details(&mut h.details, l, out) },
+            Some(l) => unsafe {
+                hand_out_details_fifo(&mut h.details, &mut h.details_order, l, out)
+            },
             None => NOT_FOUND,
         }
     };
@@ -290,10 +296,13 @@ eos_fn! {
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = 0 };
         let mut hs = super::super::lock_sdk(&H, "eos.sessions.h");
+        let hs = &mut *hs;
         // SAFETY: `o` is checked non-null above.
         match unsafe { hs.search.get_result(h, o, NOT_FOUND) } {
             // SAFETY: `out` is checked non-null above.
-            Ok(l) => unsafe { insert_details(&mut hs.details, l, out) },
+            Ok(l) => unsafe {
+                hand_out_details_fifo(&mut hs.details, &mut hs.details_order, l, out)
+            },
             Err(code) => code,
         }
     };
@@ -634,7 +643,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
             unsafe { call(cb, &info) };
         }
         Event::JoinDone { lobby, result } => {
-            let (token, count, code) = {
+            let (token, count, code, evicted_waiting) = {
                 let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
                 let Some(waiting) = h.joins.remove(lobby) else {
                     return;
@@ -659,16 +668,28 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                     JoinResult::NotFound | JoinResult::TimedOut => SESSION_INVALID,
                 };
                 const MAX_DELIVERING: usize = 128;
-                if h.delivering.len() >= MAX_DELIVERING
+                let evicted_waiting = if h.delivering.len() >= MAX_DELIVERING
                     && let Some(&oldest) = h.delivering.keys().min()
                 {
-                    h.delivering.remove(&oldest);
-                }
+                    h.delivering.remove(&oldest).map(|(_, w)| w)
+                } else {
+                    None
+                };
                 let token = h.next_delivery;
                 h.next_delivery = h.next_delivery.wrapping_add(1);
                 h.delivering.insert(token, (lobby.clone(), waiting));
-                (token, count, code)
+                (token, count, code, evicted_waiting)
             };
+            if let Some(evicted) = evicted_waiting {
+                for w in evicted {
+                    let info = abi::Completion {
+                        ResultCode: LIMIT_EXCEEDED,
+                        ClientData: w.cd,
+                    };
+                    // SAFETY: `w.cb` is the game-supplied EOS completion callback for `join_session`.
+                    unsafe { call(w.cb, &info) };
+                }
+            }
             trace("EOS_Sessions_JoinSession(done)", || {
                 format!("{lobby} {result:?} ({count} call(s))")
             });

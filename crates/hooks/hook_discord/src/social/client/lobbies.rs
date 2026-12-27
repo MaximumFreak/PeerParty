@@ -123,7 +123,9 @@ ffi_fn! {
             let removed_lan_id = {
                 let mut st = lock_social(&state, "discord.social.leave");
                 let lan_id = if let Some(removed) = st.lobbies.remove(&lobby_id) {
+                    st.order.lobbies.retain(|&id| id != lobby_id);
                     st.lan_to_social_lobby.remove(&removed.lan_id);
+                    st.order.lan_to_social_lobby.retain(|k| k != &removed.lan_id);
                     if let Some(del_cb) = st.on_lobby_deleted.clone()
                         && let Some(f) = del_cb.func
                     {

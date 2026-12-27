@@ -493,6 +493,7 @@ fn handle_search_done(st: &mut State, search: u64, results: Vec<Lobby>) {
     let Some(pending) = st.pending_searches.remove(&search) else {
         return;
     };
+    st.order.pending_searches.retain(|&id| id != search);
     let lan_ref = lan();
     let mut locals: Vec<LocalLobby> = results
         .iter()
@@ -629,9 +630,13 @@ fn handle_member_status(st: &mut State, lobby: String, member: PeerId, status: M
         }
         MemberStatus::Closed => {
             st.lobbies.remove(&lid);
+            st.order.lobbies.retain(|&id| id != lid);
             st.lan_to_discord_lobby.remove(&lobby);
+            st.order.lan_to_discord_lobby.retain(|k| k != &lobby);
             st.lobby_network_connected.remove(&lid);
+            st.order.lobby_network_connected.retain(|&id| id != lid);
             st.lobby_channels.retain(|&(id, _), _| id != lid);
+            st.order.lobby_channels.retain(|&(id, _)| id != lid);
             st.push_cb(move || {
                 if let Some(f) = lobby_events.and_then(|e| e.on_lobby_delete) {
                     // SAFETY: Callback pointer and `event_data` come from the game's create params.

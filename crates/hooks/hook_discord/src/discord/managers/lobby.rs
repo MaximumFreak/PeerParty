@@ -320,9 +320,15 @@ ffi_fn! {
         let removed_lan_id = {
             let mut st = lock_sdk(&core.state, "discord.lobby");
             if let Some(local) = st.lobbies.remove(&lobby_id) {
+                st.order.lobbies.retain(|&id| id != lobby_id);
                 st.lan_to_discord_lobby.remove(&local.lan_id);
+                st.order.lan_to_discord_lobby.retain(|k| k != &local.lan_id);
                 st.lobby_network_connected.remove(&lobby_id);
+                st.order
+                    .lobby_network_connected
+                    .retain(|&id| id != lobby_id);
                 st.lobby_channels.retain(|&(lid, _), _| lid != lobby_id);
+                st.order.lobby_channels.retain(|&(lid, _)| lid != lobby_id);
                 Some(local.lan_id)
             } else {
                 None
