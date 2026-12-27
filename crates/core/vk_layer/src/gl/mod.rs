@@ -295,6 +295,7 @@ pub(crate) fn ext_string_has(exts: &str, needle: &str) -> bool {
 
 /// Returns `true` when the OpenGL extension string advertises both `GL_EXT_semaphore`
 /// and `GL_EXT_semaphore_fd` required for Vulkan-to-GL `OPAQUE_FD` semaphore interop.
+#[cfg(test)]
 pub(crate) fn has_gl_semaphore_fd_exts(exts: &str) -> bool {
     ext_string_has(exts, "GL_EXT_semaphore") && ext_string_has(exts, "GL_EXT_semaphore_fd")
 }

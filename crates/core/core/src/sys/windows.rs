@@ -225,46 +225,51 @@ pub fn sockets_of(pid: u32, tcp: bool) -> Option<Vec<SocketAddr>> {
     })
 }
 
+/// Extracts `pid`'s rows from an IPv4/IPv6 owner-PID socket table pair.
+macro_rules! owner_rows {
+    ($v4t:expr, $v6t:expr, $pid:expr, $t4:ty, $r4:ty, $t6:ty, $r6:ty) => {{
+        // SAFETY: the tables' own row types, all integers and byte arrays.
+        let r4: Vec<$r4> = unsafe { table_rows(&$v4t.0, $v4t.1, offset_of!($t4, table)) };
+        // SAFETY: the tables' own row types, all integers and byte arrays.
+        let r6: Vec<$r6> = unsafe { table_rows(&$v6t.0, $v6t.1, offset_of!($t6, table)) };
+        let mut out: Vec<SocketAddr> = r4
+            .iter()
+            .filter(|r| r.dwOwningPid == $pid)
+            .map(|r| v4(r.dwLocalAddr, r.dwLocalPort))
+            .collect();
+        out.extend(
+            r6.iter()
+                .filter(|r| r.dwOwningPid == $pid)
+                .map(|r| v6(r.ucLocalAddr, r.dwLocalPort)),
+        );
+        out
+    }};
+}
+
 /// `pid`'s rows of the TCP tables (`MIB_TCPTABLE_OWNER_PID`, `MIB_TCP6TABLE_OWNER_PID`).
 fn tcp_rows(v4t: &(Vec<u64>, usize), v6t: &(Vec<u64>, usize), pid: u32) -> Vec<SocketAddr> {
-    // SAFETY: the tables' own row types, all integers and byte arrays.
-    let r4: Vec<MIB_TCPROW_OWNER_PID> =
-        unsafe { table_rows(&v4t.0, v4t.1, offset_of!(MIB_TCPTABLE_OWNER_PID, table)) };
-    // SAFETY: `MIB_TCP6ROW_OWNER_PID` is plain integer/byte-array data.
-    let r6: Vec<MIB_TCP6ROW_OWNER_PID> =
-        unsafe { table_rows(&v6t.0, v6t.1, offset_of!(MIB_TCP6TABLE_OWNER_PID, table)) };
-    let mut out: Vec<SocketAddr> = r4
-        .iter()
-        .filter(|r| r.dwOwningPid == pid)
-        .map(|r| v4(r.dwLocalAddr, r.dwLocalPort))
-        .collect();
-    out.extend(
-        r6.iter()
-            .filter(|r| r.dwOwningPid == pid)
-            .map(|r| v6(r.ucLocalAddr, r.dwLocalPort)),
-    );
-    out
+    owner_rows!(
+        v4t,
+        v6t,
+        pid,
+        MIB_TCPTABLE_OWNER_PID,
+        MIB_TCPROW_OWNER_PID,
+        MIB_TCP6TABLE_OWNER_PID,
+        MIB_TCP6ROW_OWNER_PID
+    )
 }
 
 /// `pid`'s rows of the UDP tables (`MIB_UDPTABLE_OWNER_PID`, `MIB_UDP6TABLE_OWNER_PID`).
 fn udp_rows(v4t: &(Vec<u64>, usize), v6t: &(Vec<u64>, usize), pid: u32) -> Vec<SocketAddr> {
-    // SAFETY: the tables' own row types, all integers and byte arrays.
-    let r4: Vec<MIB_UDPROW_OWNER_PID> =
-        unsafe { table_rows(&v4t.0, v4t.1, offset_of!(MIB_UDPTABLE_OWNER_PID, table)) };
-    // SAFETY: `MIB_UDP6ROW_OWNER_PID` is plain integer/byte-array data.
-    let r6: Vec<MIB_UDP6ROW_OWNER_PID> =
-        unsafe { table_rows(&v6t.0, v6t.1, offset_of!(MIB_UDP6TABLE_OWNER_PID, table)) };
-    let mut out: Vec<SocketAddr> = r4
-        .iter()
-        .filter(|r| r.dwOwningPid == pid)
-        .map(|r| v4(r.dwLocalAddr, r.dwLocalPort))
-        .collect();
-    out.extend(
-        r6.iter()
-            .filter(|r| r.dwOwningPid == pid)
-            .map(|r| v6(r.ucLocalAddr, r.dwLocalPort)),
-    );
-    out
+    owner_rows!(
+        v4t,
+        v6t,
+        pid,
+        MIB_UDPTABLE_OWNER_PID,
+        MIB_UDPROW_OWNER_PID,
+        MIB_UDP6TABLE_OWNER_PID,
+        MIB_UDP6ROW_OWNER_PID
+    )
 }
 
 fn keepalive_ms(d: Duration) -> u32 {

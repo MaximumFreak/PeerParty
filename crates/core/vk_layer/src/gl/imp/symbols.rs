@@ -6,7 +6,7 @@ use std::ptr;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
-use super::super::{ext_string_has, gl_version_at_least, has_gl_semaphore_fd_exts};
+use super::super::gl_version_at_least;
 use super::hooks::{
     eglDestroyContext, eglGetProcAddress, eglSwapBuffers, glXDestroyContext, glXGetProcAddress,
     glXGetProcAddressARB, glXSwapBuffers,
@@ -319,7 +319,7 @@ impl GlFuncs {
         Some(funcs)
     }
 
-    pub(super) unsafe fn has_extension(&self, needle: &str) -> bool {
+    unsafe fn for_each_ext(&self, mut f: impl FnMut(&str) -> bool) -> bool {
         if let Some(get_stringi) = self.get_stringi {
             let mut count = 0i32;
             // SAFETY: Caller guarantees a GL context is current; `count` is a valid out-parameter.
@@ -328,8 +328,11 @@ impl GlFuncs {
                 for i in 0..count as u32 {
                     // SAFETY: `i < count` with a current GL context.
                     let p = unsafe { get_stringi(GL_EXTENSIONS, i) };
-                    // SAFETY: Non-null `glGetStringi` returns a static NUL-terminated string.
-                    if !p.is_null() && unsafe { CStr::from_ptr(p) }.to_str().ok() == Some(needle) {
+                    if !p.is_null()
+                        // SAFETY: Non-null `glGetStringi` returns a static NUL-terminated string.
+                        && let Ok(s) = unsafe { CStr::from_ptr(p) }.to_str()
+                        && f(s)
+                    {
                         return true;
                     }
                 }
@@ -344,10 +347,15 @@ impl GlFuncs {
                     // SAFETY: Non-null `glGetString` returns a static NUL-terminated string.
                     unsafe { CStr::from_ptr(p) }.to_str()
             {
-                return ext_string_has(s, needle);
+                return s.split_whitespace().any(&mut f);
             }
         }
         false
+    }
+
+    pub(super) unsafe fn has_extension(&self, needle: &str) -> bool {
+        // SAFETY: Caller guarantees a GL context is current.
+        unsafe { self.for_each_ext(|ext| ext == needle) }
     }
 
     pub(super) unsafe fn supports_semaphore_fd(&self) -> bool {
@@ -358,43 +366,19 @@ impl GlFuncs {
         {
             return false;
         }
-        if let Some(get_stringi) = self.get_stringi {
-            let mut count = 0i32;
-            // SAFETY: Caller guarantees a GL context is current; `count` is a valid out-parameter.
-            unsafe { (self.get_integerv)(GL_NUM_EXTENSIONS, &mut count) };
-            if count > 0 {
-                let mut has_sem = false;
-                let mut has_sem_fd = false;
-                for i in 0..count as u32 {
-                    // SAFETY: `i < count` with a current GL context.
-                    let p = unsafe { get_stringi(GL_EXTENSIONS, i) };
-                    if !p.is_null() {
-                        // SAFETY: Non-null `glGetStringi` returns a static NUL-terminated string.
-                        match unsafe { CStr::from_ptr(p) }.to_str().ok() {
-                            Some("GL_EXT_semaphore") => has_sem = true,
-                            Some("GL_EXT_semaphore_fd") => has_sem_fd = true,
-                            _ => {}
-                        }
-                        if has_sem && has_sem_fd {
-                            return true;
-                        }
-                    }
+        let mut has_sem = false;
+        let mut has_sem_fd = false;
+        // SAFETY: Caller guarantees a GL context is current.
+        unsafe {
+            self.for_each_ext(|ext| {
+                if ext == "GL_EXT_semaphore" {
+                    has_sem = true;
+                } else if ext == "GL_EXT_semaphore_fd" {
+                    has_sem_fd = true;
                 }
-                return false;
-            }
+                has_sem && has_sem_fd
+            })
         }
-        if let Some(get_string) = self.get_string {
-            // SAFETY: Caller guarantees a GL context is current.
-            let p = unsafe { get_string(GL_EXTENSIONS) };
-            if !p.is_null()
-                && let Ok(s) =
-                    // SAFETY: Non-null `glGetString` returns a static NUL-terminated string.
-                    unsafe { CStr::from_ptr(p) }.to_str()
-            {
-                return has_gl_semaphore_fd_exts(s);
-            }
-        }
-        false
     }
 }
 

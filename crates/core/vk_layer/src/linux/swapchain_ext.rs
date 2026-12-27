@@ -82,6 +82,29 @@ fn is_virtual_swapchain(state: &DeviceState, swapchain: vk::VkSwapchainKHR) -> b
     )
 }
 
+unsafe fn forward_virtual_ok<F>(
+    device: vk::VkDevice,
+    swapchain: vk::VkSwapchainKHR,
+    get_next: impl FnOnce(&DeviceState) -> Option<F>,
+    call: impl FnOnce(F) -> vk::VkResult,
+) -> vk::VkResult {
+    if device.is_null() {
+        return vk::VK_ERROR_INITIALIZATION_FAILED;
+    }
+    // SAFETY: Caller guarantees `device` is a valid non-null Vulkan dispatchable handle.
+    let key = unsafe { dispatch_key(device) };
+    let Some(state) = devices().read().get(&key).cloned() else {
+        return vk::VK_ERROR_INITIALIZATION_FAILED;
+    };
+    if is_virtual_swapchain(&state, swapchain) {
+        return vk::VK_SUCCESS;
+    }
+    match get_next(&state) {
+        Some(f) => call(f),
+        None => vk::VK_ERROR_INITIALIZATION_FAILED,
+    }
+}
+
 ffi_fn! {
     on_panic = vk::VK_ERROR_INITIALIZATION_FAILED;
     pub(in crate::linux) unsafe extern "C" fn wait_for_present_khr(
@@ -92,19 +115,12 @@ ffi_fn! {
     ) -> vk::VkResult {
         // SAFETY: Forwarding valid Vulkan arguments to the next layer/ICD when not virtual.
         unsafe {
-            if device.is_null() {
-                return vk::VK_ERROR_INITIALIZATION_FAILED;
-            }
-            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
-                return vk::VK_ERROR_INITIALIZATION_FAILED;
-            };
-            if is_virtual_swapchain(&state, swapchain) {
-                return vk::VK_SUCCESS;
-            }
-            match state.wait_for_present_khr {
-                Some(f) => f(device, swapchain, present_id, timeout),
-                None => vk::VK_ERROR_INITIALIZATION_FAILED,
-            }
+            forward_virtual_ok(
+                device,
+                swapchain,
+                |s| s.wait_for_present_khr,
+                |f| f(device, swapchain, present_id, timeout),
+            )
         }
     }
 }
@@ -118,19 +134,12 @@ ffi_fn! {
     ) -> vk::VkResult {
         // SAFETY: Forwarding valid Vulkan arguments to the next layer/ICD when not virtual.
         unsafe {
-            if device.is_null() {
-                return vk::VK_ERROR_INITIALIZATION_FAILED;
-            }
-            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
-                return vk::VK_ERROR_INITIALIZATION_FAILED;
-            };
-            if is_virtual_swapchain(&state, swapchain) {
-                return vk::VK_SUCCESS;
-            }
-            match state.wait_for_present2_khr {
-                Some(f) => f(device, swapchain, p_present_wait2_info),
-                None => vk::VK_ERROR_INITIALIZATION_FAILED,
-            }
+            forward_virtual_ok(
+                device,
+                swapchain,
+                |s| s.wait_for_present2_khr,
+                |f| f(device, swapchain, p_present_wait2_info),
+            )
         }
     }
 }
@@ -144,19 +153,12 @@ ffi_fn! {
     ) -> vk::VkResult {
         // SAFETY: Forwarding valid Vulkan arguments to the next layer/ICD when not virtual.
         unsafe {
-            if device.is_null() {
-                return vk::VK_ERROR_INITIALIZATION_FAILED;
-            }
-            let Some(state) = devices().read().get(&dispatch_key(device)).cloned() else {
-                return vk::VK_ERROR_INITIALIZATION_FAILED;
-            };
-            if is_virtual_swapchain(&state, swapchain) {
-                return vk::VK_SUCCESS;
-            }
-            match state.set_swapchain_present_timing_queue_size_ext {
-                Some(f) => f(device, swapchain, size),
-                None => vk::VK_ERROR_INITIALIZATION_FAILED,
-            }
+            forward_virtual_ok(
+                device,
+                swapchain,
+                |s| s.set_swapchain_present_timing_queue_size_ext,
+                |f| f(device, swapchain, size),
+            )
         }
     }
 }

@@ -775,6 +775,17 @@ ffi_fn! {
     }
 }
 
+fn record_queue(state: &DeviceState, q: vk::VkQueue, family: u32) {
+    {
+        let mut inner = state.inner.lock();
+        inner.queue_families.insert(q as usize, family);
+        if inner.default_queue.is_none() {
+            inner.default_queue = Some((q, family));
+        }
+    }
+    state.ensure_queue_lock(q);
+}
+
 ffi_fn! {
     pub(super) unsafe extern "C" fn get_device_queue(
         device: vk::VkDevice,
@@ -790,15 +801,7 @@ ffi_fn! {
                     f(device, queue_family_index, queue_index, p_queue);
                 }
                 if !p_queue.is_null() && !(*p_queue).is_null() {
-                    let q = *p_queue;
-                    {
-                        let mut inner = state.inner.lock();
-                        inner.queue_families.insert(q as usize, queue_family_index);
-                        if inner.default_queue.is_none() {
-                            inner.default_queue = Some((q, queue_family_index));
-                        }
-                    }
-                    state.ensure_queue_lock(q);
+                    record_queue(&state, *p_queue, queue_family_index);
                 }
             }
         }
@@ -819,16 +822,7 @@ ffi_fn! {
                     f(device, p_queue_info, p_queue);
                 }
                 if !p_queue_info.is_null() && !p_queue.is_null() && !(*p_queue).is_null() {
-                    let q = *p_queue;
-                    let family = (*p_queue_info).queue_family_index;
-                    {
-                        let mut inner = state.inner.lock();
-                        inner.queue_families.insert(q as usize, family);
-                        if inner.default_queue.is_none() {
-                            inner.default_queue = Some((q, family));
-                        }
-                    }
-                    state.ensure_queue_lock(q);
+                    record_queue(&state, *p_queue, (*p_queue_info).queue_family_index);
                 }
             }
         }
