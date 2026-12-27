@@ -25,7 +25,9 @@ pub(super) fn load_saved_token() -> Option<String> {
 }
 
 pub(super) fn save_token(token: &str) {
-    let _ = save_token_to(&token_path(), token);
+    if let Err(e) = save_token_to(&token_path(), token) {
+        peerparty_rt::logging::shell_note(&format!("log_upload: failed to save token: {e}"));
+    }
 }
 
 fn unique_temp_path(path: &Path) -> PathBuf {

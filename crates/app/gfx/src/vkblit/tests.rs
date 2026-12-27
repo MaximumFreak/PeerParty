@@ -307,9 +307,9 @@ fn gpu_compositor_rotates_panes_and_blends_overlay() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Head-to-head Steam Deck resolution (1280x800) split-screen + overlay benchmark:
-/// verifies full-GPU double-buffered compositing is dramatically faster than the
-/// legacy CPU overlay/rotation fallback.
+/// Head-to-head Steam Deck resolution (1280x800) split-screen + overlay smoke benchmark:
+/// exercises both full-GPU double-buffered compositing and the legacy CPU overlay/rotation
+/// fallback and logs frame times without enforcing a flaky wall-clock speedup assertion.
 #[test]
 fn steam_deck_resolution_gpu_compositor_beats_cpu_fallback() {
     let Some((mut b, _)) = Blitter::new(&[], &[], |_, _| 0, |_, _, _, _, _| true) else {

@@ -451,6 +451,8 @@ impl<S> ShellUi<S> {
     }
 
     /// Unified SteamOS on-screen keyboard trigger with 600 ms debounce using an explicit
+    /// `on_steamos` flag (so callers owning `SteamOsState` stay in sync with `can_open_osk_for`).
+    /// Returns `true` when OSK mode is active so callers suppress `Key::Enter` unfocus.
     pub fn trigger_osk_for_state(
         osk_last_at: &mut Option<Instant>,
         pad_mode: bool,
@@ -478,8 +480,7 @@ impl<S> ShellUi<S> {
         true
     }
 
-    /// `on_steamos` flag (so callers owning `SteamOsState` stay in sync with `can_open_osk_for`).
-    /// Returns `true` when OSK mode is active so callers suppress `Key::Enter` unfocus.
+    /// Triggers the SteamOS on-screen keyboard using this shell's internal debounce timer.
     pub fn trigger_osk_for(&mut self, pad_mode: bool, on_steamos: bool) -> bool {
         Self::trigger_osk_for_state(&mut self.input.osk_last_at, pad_mode, on_steamos)
     }

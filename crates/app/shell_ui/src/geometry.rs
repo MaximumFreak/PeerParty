@@ -186,9 +186,3 @@ pub fn vk_to_key(vk: u32) -> Option<Key> {
         _ => return None,
     })
 }
-
-/// Translates a pressed VK + modifier state into printable text for search, room codes, and
-/// settings fields inside the in-game Unified Shell.
-pub(super) fn vk_to_text(vk: u32, shift: bool, ctrl: bool, alt: bool) -> Option<String> {
-    peerparty_sys::desktop_os::vk_to_text(vk, shift, ctrl, alt)
-}
