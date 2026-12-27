@@ -10,20 +10,31 @@ pub use peerparty_protocol::json::*;
 pub fn push_json_str(out: &mut String, s: &str) {
     use std::fmt::Write;
     out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\x08' => out.push_str("\\b"),
-            '\x0c' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let _ = write!(out, "\\u{:04x}", c as u32);
-            }
-            c => out.push(c),
+    let mut start = 0;
+    for (i, &b) in s.as_bytes().iter().enumerate() {
+        let esc = match b {
+            b'"' => Some("\\\""),
+            b'\\' => Some("\\\\"),
+            0x08 => Some("\\b"),
+            0x0c => Some("\\f"),
+            b'\n' => Some("\\n"),
+            b'\r' => Some("\\r"),
+            b'\t' => Some("\\t"),
+            0..=0x1f => None,
+            _ => continue,
+        };
+        if start < i {
+            out.push_str(&s[start..i]);
         }
+        if let Some(e) = esc {
+            out.push_str(e);
+        } else {
+            let _ = write!(out, "\\u{b:04x}");
+        }
+        start = i + 1;
+    }
+    if start < s.len() {
+        out.push_str(&s[start..]);
     }
     out.push('"');
 }
@@ -44,5 +55,14 @@ mod tests {
         let mut empty = String::new();
         push_json_str(&mut empty, "");
         assert_eq!(empty, "\"\"");
+
+        let mut plain = String::new();
+        push_json_str(&mut plain, "hello_world_0123456789");
+        assert_eq!(plain, "\"hello_world_0123456789\"");
+
+        let mut utf8 = String::new();
+        let multi = "café-日本語-🦀";
+        push_json_str(&mut utf8, multi);
+        assert_eq!(utf8, format!("\"{multi}\""));
     }
 }

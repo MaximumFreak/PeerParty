@@ -64,7 +64,7 @@ pub fn base64url(data: &[u8]) -> String {
 
 /// Either alphabet, padded or not, line breaks skipped. None for any other character.
 pub fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity((text.len() / 4) * 3 + 2);
     let mut acc = 0u32;
     let mut bits = 0;
     for c in text.bytes() {
@@ -443,5 +443,14 @@ mod tests {
             ]),
             "01020304-0506-0708-090a-0b0c0d0e0f10"
         );
+    }
+
+    #[test]
+    fn base64_decode_handles_empty_invalid_and_160b() {
+        assert_eq!(base64_decode(""), Some(Vec::new()));
+        assert_eq!(base64_decode("ab$d"), None);
+        let payload: Vec<u8> = (0u8..160).collect();
+        let encoded = base64(&payload);
+        assert_eq!(base64_decode(&encoded), Some(payload));
     }
 }
