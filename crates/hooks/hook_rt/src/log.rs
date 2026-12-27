@@ -31,31 +31,136 @@ fn current_tid() -> u32 {
     }
 }
 
+fn json_mode() -> bool {
+    static JSON: OnceLock<bool> = OnceLock::new();
+    *JSON.get_or_init(|| {
+        peerparty_protocol::env::env_bool(peerparty_protocol::env::LOG_JSON).unwrap_or(false)
+    })
+}
+
+fn push_json_escaped(out: &mut String, s: &str) {
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+}
+
+fn infer_level(body: &str) -> &'static str {
+    if body.starts_with("panic ") {
+        "error"
+    } else if body.starts_with("gap: ") {
+        "warn"
+    } else {
+        "info"
+    }
+}
+
 struct RawEntry {
     ms: u128,
     tid: u32,
     body: String,
 }
 
+trait LogSink {
+    fn write_bytes(&mut self, bytes: &[u8]);
+    fn flush_sink(&mut self);
+    fn rotate(&mut self) -> bool;
+    fn prev_label(&self) -> String;
+}
+
+struct FileSink {
+    file: Option<File>,
+    path: PathBuf,
+    prev_path: PathBuf,
+}
+
+impl FileSink {
+    fn new(file: File, path: PathBuf) -> Self {
+        let prev_path = path.with_extension("prev.log");
+        Self {
+            file: Some(file),
+            path,
+            prev_path,
+        }
+    }
+}
+
+impl LogSink for FileSink {
+    fn write_bytes(&mut self, bytes: &[u8]) {
+        if let Some(f) = self.file.as_mut() {
+            let _ = f.write_all(bytes);
+        }
+    }
+
+    fn flush_sink(&mut self) {
+        if let Some(f) = self.file.as_mut() {
+            let _ = f.flush();
+        }
+    }
+
+    fn rotate(&mut self) -> bool {
+        if let Some(mut f) = self.file.take() {
+            let _ = f.flush();
+        }
+        let _ = std::fs::remove_file(&self.prev_path);
+        let renamed = std::fs::rename(&self.path, &self.prev_path).is_ok();
+        if !renamed {
+            let _ = std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&self.path);
+        }
+        self.file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.path)
+            .ok();
+        renamed
+    }
+
+    fn prev_label(&self) -> String {
+        self.prev_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "prev.log".into())
+    }
+}
+
 struct Log {
-    file: Mutex<File>,
+    file: Mutex<FileSink>,
     start: Instant,
-    /// Bytes written so far (see MAX_BYTES).
+    /// Bytes written to the active segment (rotates at `MAX_SEGMENT_BYTES`).
     written: AtomicU64,
     /// Bounded channel to the background log writer once `enable_async()` has started it.
     tx: OnceLock<SyncSender<RawEntry>>,
     /// Lines dropped when `tx` was full so game threads never block on disk I/O.
     dropped: AtomicU64,
+    /// True when `PEERPARTY_LOG_JSON=1` emits structured JSONL lines.
+    json: bool,
 }
 
 /// Bounded queue depth for the background log writer: absorbs bursts without blocking
 /// game threads or growing unbounded if disk I/O stalls.
 const ASYNC_QUEUE_CAP: usize = 2048;
 
-/// A run's log stops here. Lines are thinned out where they repeat, so a real run stays
-/// far below this; it is for whatever isn't (another player's copy sending something
-/// that is logged every time, say), which must not fill the disk.
+/// Total disk budget across the active log and its rotated `.prev.log` segment.
+/// Rotating at half this cap preserves the most recent tail lines (including final
+/// crash lines) in runaway-log scenarios without filling the disk.
 const MAX_BYTES: u64 = 256 << 20;
+const MAX_SEGMENT_BYTES: u64 = MAX_BYTES / 2;
 
 /// Number of mutex shards for dynamic throttle/gap tables so unrelated hooked threads
 /// don't contend on a single lock. Must be a power of two.
@@ -159,14 +264,16 @@ pub(crate) fn open_in(dir: PathBuf, exe_name: &str) -> Option<PathBuf> {
         .append(true)
         .open(&path)
         .ok()?;
+    let json = json_mode();
     STATE
         .log
         .set(Log {
-            file: Mutex::new(file),
+            file: Mutex::new(FileSink::new(file, path.clone())),
             start: Instant::now(),
             written: AtomicU64::new(0),
             tx: OnceLock::new(),
             dropped: AtomicU64::new(0),
+            json,
         })
         .ok()?;
     Some(path)
@@ -184,97 +291,154 @@ pub fn enable_async() {
     if log.tx.set(tx).is_err() {
         return;
     }
+    let json = log.json;
     let _ = std::thread::Builder::new()
         .name("peerparty-log".into())
-        .spawn(move || run_writer(&log.file, rx, &log.written, &log.dropped));
+        .spawn(move || {
+            run_writer(
+                &log.file,
+                rx,
+                &log.written,
+                &log.dropped,
+                MAX_SEGMENT_BYTES,
+                json,
+            );
+        });
 }
 
-fn format_entry(entry: &RawEntry) -> String {
+fn format_entry_with_mode(entry: &RawEntry, json: bool) -> String {
     let body = peerparty_core::redact::log_line(&entry.body);
-    format!(
-        "[{:>4}.{:03} t{:<5}] {body}\r\n",
-        entry.ms / 1000,
-        entry.ms % 1000,
-        entry.tid,
-    )
-}
-
-fn append_capped(buf: &mut Vec<u8>, written: &AtomicU64, mut text: String) {
-    let len = text.len() as u64;
-    let Ok(before) = written.try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
-        (cur < MAX_BYTES).then_some(cur.saturating_add(len))
-    }) else {
-        return;
-    };
-    if before.saturating_add(len) >= MAX_BYTES {
-        let trailer = format!(
-            "[log] this log reached {} MiB: nothing more is written to it this run\r\n",
-            MAX_BYTES >> 20
+    if json {
+        use std::fmt::Write as _;
+        let level = infer_level(&body);
+        let mut out = String::with_capacity(body.len() + 80);
+        let _ = write!(
+            out,
+            "{{\"ts_ms\":{},\"tid\":{},\"level\":\"{level}\",\"msg\":\"",
+            entry.ms, entry.tid,
         );
-        let tlen = trailer.len() as u64;
-        written.fetch_add(tlen, Ordering::Relaxed);
-        text.push_str(&trailer);
+        push_json_escaped(&mut out, &body);
+        out.push_str("\"}\n");
+        out
+    } else {
+        format!(
+            "[{:>4}.{:03} t{:<5}] {body}\r\n",
+            entry.ms / 1000,
+            entry.ms % 1000,
+            entry.tid,
+        )
     }
-    buf.extend_from_slice(text.as_bytes());
 }
 
-fn write_batch<W: Write>(out: &Mutex<W>, buf: &[u8]) {
+fn format_meta_with_mode(ms: u128, level: &str, msg: &str, json: bool) -> String {
+    if json {
+        use std::fmt::Write as _;
+        let mut out = String::with_capacity(msg.len() + 72);
+        let _ = write!(
+            out,
+            "{{\"ts_ms\":{ms},\"tid\":0,\"level\":\"{level}\",\"msg\":\""
+        );
+        push_json_escaped(&mut out, msg);
+        out.push_str("\"}\n");
+        out
+    } else {
+        format!("{msg}\r\n")
+    }
+}
+
+fn format_rotation_marker(
+    ms: u128,
+    prev_label: &str,
+    max_segment_bytes: u64,
+    renamed: bool,
+    json: bool,
+) -> String {
+    let msg = if renamed {
+        format!(
+            "[log] rotated log segment at {max_segment_bytes} bytes (previous segment saved to {prev_label})"
+        )
+    } else {
+        format!(
+            "[log] rotated log segment at {max_segment_bytes} bytes (truncated active log; rename to {prev_label} failed)"
+        )
+    };
+    format_meta_with_mode(ms, "info", &msg, json)
+}
+
+fn write_batch_rotating<S: LogSink>(
+    out: &Mutex<S>,
+    buf: &[u8],
+    written: &AtomicU64,
+    max_segment_bytes: u64,
+    ms: u128,
+    json: bool,
+) {
     if buf.is_empty() {
         return;
     }
-    let mut f = out.lock();
+    let mut sink = out.lock();
     let _ = WRITING.try_with(|w| w.set(true));
     let _writing = ClearWriting;
-    let _ = f.write_all(buf);
-    let _ = f.flush();
+    let cur = written.load(Ordering::Relaxed);
+    if cur > 0 && cur.saturating_add(buf.len() as u64) > max_segment_bytes {
+        let renamed = sink.rotate();
+        let prev = sink.prev_label();
+        let marker = format_rotation_marker(ms, &prev, max_segment_bytes, renamed, json);
+        sink.write_bytes(marker.as_bytes());
+        written.store(marker.len() as u64, Ordering::Relaxed);
+    }
+    sink.write_bytes(buf);
+    sink.flush_sink();
+    written.fetch_add(buf.len() as u64, Ordering::Relaxed);
 }
 
-fn run_writer<W: Write>(
-    out: &Mutex<W>,
+fn run_writer<S: LogSink>(
+    out: &Mutex<S>,
     rx: mpsc::Receiver<RawEntry>,
     written: &AtomicU64,
     dropped: &AtomicU64,
+    max_segment_bytes: u64,
+    json: bool,
 ) {
     let mut batch = Vec::with_capacity(8192);
     while let Ok(first) = rx.recv() {
         batch.clear();
-        if written.load(Ordering::Relaxed) < MAX_BYTES {
-            append_capped(&mut batch, written, format_entry(&first));
-        }
+        let mut last_ms = first.ms;
+        batch.extend_from_slice(format_entry_with_mode(&first, json).as_bytes());
         // Drain a bounded batch before flushing so bursts coalesce into one write
         // without starving drop reporting or disk flushes under sustained spam.
         for _ in 1..ASYNC_QUEUE_CAP {
             let Ok(next) = rx.try_recv() else { break };
-            if written.load(Ordering::Relaxed) < MAX_BYTES {
-                append_capped(&mut batch, written, format_entry(&next));
-            }
+            last_ms = next.ms;
+            batch.extend_from_slice(format_entry_with_mode(&next, json).as_bytes());
         }
         let lost = dropped.swap(0, Ordering::AcqRel);
-        if lost > 0 && written.load(Ordering::Relaxed) < MAX_BYTES {
-            append_capped(
-                &mut batch,
-                written,
-                format!("[log] dropped {lost} lines while the log writer was busy\r\n"),
-            );
+        if lost > 0 {
+            let msg = format!("[log] dropped {lost} lines while the log writer was busy");
+            batch.extend_from_slice(format_meta_with_mode(last_ms, "warn", &msg, json).as_bytes());
         }
-        write_batch(out, &batch);
+        write_batch_rotating(out, &batch, written, max_segment_bytes, last_ms, json);
     }
 }
 
 fn line_sync(log: &Log, entry: RawEntry) {
-    let mut batch = Vec::new();
-    append_capped(&mut batch, &log.written, format_entry(&entry));
+    let ms = entry.ms;
+    let formatted = format_entry_with_mode(&entry, log.json);
     // A startup or panic log is only useful if a crash still leaves it on disk.
-    write_batch(&log.file, &batch);
+    write_batch_rotating(
+        &log.file,
+        formatted.as_bytes(),
+        &log.written,
+        MAX_SEGMENT_BYTES,
+        ms,
+        log.json,
+    );
 }
 
 /// Writes a formatted line to the hook log, queuing asynchronously once [`enable_async`] runs.
 #[inline(never)]
 pub fn line(args: fmt::Arguments) {
     let Some(log) = STATE.log.get() else { return };
-    if log.written.load(Ordering::Relaxed) >= MAX_BYTES {
-        return;
-    }
     let tid = current_tid();
     let entry = RawEntry {
         ms: log.start.elapsed().as_millis(),
@@ -601,6 +765,29 @@ mod tests {
         assert_eq!(calls, 3);
     }
 
+    struct VecSink {
+        bytes: Vec<u8>,
+        rotations: usize,
+    }
+
+    impl LogSink for VecSink {
+        fn write_bytes(&mut self, bytes: &[u8]) {
+            self.bytes.extend_from_slice(bytes);
+        }
+
+        fn flush_sink(&mut self) {}
+
+        fn rotate(&mut self) -> bool {
+            self.rotations += 1;
+            self.bytes.clear();
+            true
+        }
+
+        fn prev_label(&self) -> String {
+            "test.prev.log".into()
+        }
+    }
+
     #[test]
     fn async_writer_formats_drains_and_reports_dropped_lines() {
         let (tx, rx) = mpsc::sync_channel(8);
@@ -620,9 +807,14 @@ mod tests {
         .unwrap();
         drop(tx);
 
-        let out = Mutex::new(Vec::new());
-        run_writer(&out, rx, &written, &dropped);
-        let text = String::from_utf8(out.into_inner()).unwrap();
+        let out = Mutex::new(VecSink {
+            bytes: Vec::new(),
+            rotations: 0,
+        });
+        run_writer(&out, rx, &written, &dropped, MAX_SEGMENT_BYTES, false);
+        let sink = out.into_inner();
+        let text = String::from_utf8(sink.bytes).unwrap();
+        assert_eq!(sink.rotations, 0);
         assert!(text.contains("[   1.234 t42   ] first line\r\n"), "{text}");
         assert!(text.contains("[   2.005 t42   ] second line\r\n"), "{text}");
         assert!(
@@ -631,6 +823,83 @@ mod tests {
         );
         assert_eq!(dropped.load(Ordering::Relaxed), 0);
         assert_eq!(written.load(Ordering::Relaxed), text.len() as u64);
+    }
+
+    #[test]
+    fn file_sink_rotates_and_preserves_tail_lines() {
+        let dir = std::env::temp_dir().join(format!("peerparty-hook-rot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("game-123.log");
+        let prev = path.with_extension("prev.log");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        let sink = Mutex::new(FileSink::new(file, path.clone()));
+        let written = AtomicU64::new(0);
+        let cap = 120;
+
+        for (ms, msg) in [
+            (100, "segment-1 first line padding text"),
+            (200, "segment-1 second line padding text"),
+            (300, "segment-2 third line padding text"),
+            (400, "final-crash-tail-line"),
+        ] {
+            let entry = format_entry_with_mode(
+                &RawEntry {
+                    ms,
+                    tid: 7,
+                    body: msg.into(),
+                },
+                false,
+            );
+            write_batch_rotating(&sink, entry.as_bytes(), &written, cap, ms, false);
+        }
+
+        assert!(prev.is_file());
+        let active_text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            active_text.contains("[log] rotated log segment"),
+            "{active_text}"
+        );
+        assert!(
+            active_text.contains("final-crash-tail-line"),
+            "{active_text}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn jsonl_format_escapes_and_redacts_ips() {
+        let peer =
+            peerparty_core::redact::RedactedIp::from(std::net::Ipv4Addr::new(203, 0, 113, 42));
+        let entry = RawEntry {
+            ms: 1500,
+            tid: 99,
+            body: format!("gap: peer \"{peer}\" C:\\Users\\Alice\\game.exe\nnext\\tab\t\u{01}"),
+        };
+        let line = format_entry_with_mode(&entry, true);
+        assert!(
+            line.starts_with(r#"{"ts_ms":1500,"tid":99,"level":"warn","msg":""#),
+            "{line}"
+        );
+        assert!(line.ends_with("\"}\n"), "{line}");
+        assert!(!line.contains("203.0.113.42"), "{line}");
+        assert!(!line.contains("Alice"), "{line}");
+        assert!(line.contains("\\\"peer-"), "{line}");
+        assert!(line.contains("\\nnext\\\\tab\\t\\u0001"), "{line}");
+
+        let err = format_entry_with_mode(
+            &RawEntry {
+                ms: 2000,
+                tid: 1,
+                body: "panic on thread main: boom".into(),
+            },
+            true,
+        );
+        assert!(err.contains(r#""level":"error""#), "{err}");
     }
 
     #[test]

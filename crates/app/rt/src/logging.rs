@@ -14,6 +14,55 @@ use crate::os as platform;
 /// Maximum number of `.log` files retained in the default `%TEMP%\peerparty\logs` folder.
 pub const MAX_KEPT_LOGS: usize = 30;
 
+fn json_log_enabled() -> bool {
+    static JSON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *JSON.get_or_init(|| penv::env_bool(penv::LOG_JSON).unwrap_or(false))
+}
+
+fn push_json_escaped(out: &mut String, s: &str) {
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+}
+
+fn format_log_line(source: &str, clock: &str, msg: &str, json: bool) -> String {
+    let redacted = peerparty_base::redact::log_line(msg);
+    if json {
+        use std::fmt::Write as _;
+        let ts_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let level = if redacted.starts_with("panic ") {
+            "error"
+        } else {
+            "info"
+        };
+        let mut out = String::with_capacity(redacted.len() + 96);
+        let _ = write!(
+            out,
+            "{{\"ts_ms\":{ts_ms},\"tid\":0,\"source\":\"{source}\",\"level\":\"{level}\",\"msg\":\""
+        );
+        push_json_escaped(&mut out, &redacted);
+        out.push_str("\"}\n");
+        out
+    } else {
+        format!("[{source} {clock}] {redacted}\r\n")
+    }
+}
+
 /// Keeps the newest `keep` `.log` files in `dir` and removes older ones. Non-`.log` files,
 /// subdirectories, and files currently held open by a running game are left untouched.
 pub fn prune_logs(dir: &Path, keep: usize) -> usize {
@@ -149,19 +198,20 @@ fn log_exit_lines(log_dir: &Path, exe: &Path, pid: u32, lines: &[&str]) {
         })
         .unwrap_or_default();
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let json = json_log_enabled();
         for line in lines {
-            let line = peerparty_base::redact::log_line(line);
-            let _ = write!(f, "[peerparty {clock}] {line}\r\n");
+            let _ = f.write_all(format_log_line("peerparty", &clock, line, json).as_bytes());
         }
         if !gaps.is_empty() {
-            let _ = write!(
-                f,
-                "[peerparty {clock}] peerparty didn't answer {} kind(s) of call this run:\r\n",
+            let summary = format!(
+                "peerparty didn't answer {} kind(s) of call this run:",
                 gaps.len()
             );
+            let _ = f.write_all(format_log_line("peerparty", &clock, &summary, json).as_bytes());
             for g in &gaps {
-                let g = peerparty_base::redact::log_line(g);
-                let _ = write!(f, "[peerparty {clock}]   gap: {g}\r\n");
+                let gap_line = format!("  gap: {g}");
+                let _ =
+                    f.write_all(format_log_line("peerparty", &clock, &gap_line, json).as_bytes());
             }
         }
     }
@@ -423,9 +473,10 @@ pub fn shell_note(line: &str) {
     });
     let Some(path) = path.as_ref() else { return };
     let [_, _, _, hour, minute, second] = platform::local_time();
-    let line = peerparty_base::redact::log_line(line);
+    let clock = format!("{hour:02}:{minute:02}:{second:02}");
+    let out = format_log_line("shell", &clock, line, json_log_enabled());
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = write!(f, "[shell {hour:02}:{minute:02}:{second:02}] {line}\r\n");
+        let _ = f.write_all(out.as_bytes());
     }
 }
 
@@ -439,12 +490,10 @@ pub fn note(pid: u32, line: &str) {
         return;
     };
     let [_, _, _, hour, minute, second] = platform::local_time();
-    let line = peerparty_base::redact::log_line(line);
+    let clock = format!("{hour:02}:{minute:02}:{second:02}");
+    let out = format_log_line("peerparty", &clock, line, json_log_enabled());
     if let Ok(mut f) = fs::OpenOptions::new().append(true).open(&path) {
-        let _ = write!(
-            f,
-            "[peerparty {hour:02}:{minute:02}:{second:02}] {line}\r\n"
-        );
+        let _ = f.write_all(out.as_bytes());
     }
 }
 
@@ -777,5 +826,28 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())
+    }
+
+    #[test]
+    fn format_log_line_jsonl_escapes_and_redacts() {
+        let peer =
+            peerparty_base::redact::RedactedIp::from(std::net::Ipv4Addr::new(203, 0, 113, 9));
+        let body = format!("peer \"{peer}\" C:\\Users\\Alice\\game.exe\npath\\to\t\u{07}");
+        let line = format_log_line("shell", "12:34:56", &body, true);
+        assert!(line.ends_with("\"}\n"), "{line}");
+        let parsed: serde_json::Value = serde_json::from_str(&line).expect("valid jsonl");
+        assert_eq!(parsed["source"], "shell");
+        assert_eq!(parsed["level"], "info");
+        assert_eq!(parsed["tid"], 0);
+        let msg = parsed["msg"].as_str().expect("msg string");
+        assert!(!msg.contains("203.0.113.9"), "{msg}");
+        assert!(!msg.contains("Alice"), "{msg}");
+        assert!(msg.contains("peer-"), "{msg}");
+        assert!(msg.contains("path\\to\t\u{07}"), "{msg}");
+
+        let err = format_log_line("peerparty", "12:34:57", "panic on thread ui: boom", true);
+        let err_parsed: serde_json::Value = serde_json::from_str(&err).expect("valid jsonl");
+        assert_eq!(err_parsed["level"], "error");
+        assert_eq!(err_parsed["source"], "peerparty");
     }
 }

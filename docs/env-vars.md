@@ -12,6 +12,7 @@ Boolean values are parsed forgivingly (`1`/`on`/`yes`/`true` vs `0`/`off`/`no`/`
 | `PIPE` | `PEERPARTY_PIPE` | Overlay pipe base name (`\\.\pipe\peerparty-<pid>-<digits>`) or `IpcEndpoint` string. |
 | `VERSION` | `PEERPARTY_VERSION` | Launcher version and git description for hook version presence. |
 | `LOG_DIR` | `PEERPARTY_LOG_DIR` | Directory where the hook writes its log file. |
+| `LOG_JSON` | `PEERPARTY_LOG_JSON` | `1`/`on`: emit redacted structured JSONL log lines instead of plain text. |
 | `EXE` | `PEERPARTY_EXE` | Path to the `peerparty.exe` that started the game (used for child processes). |
 | `GAME_ROOT` | `PEERPARTY_GAME_ROOT` | Game install folder; child processes inside it are followed. |
 | `FOLLOW` | `PEERPARTY_FOLLOW` | `1`: hook every child process the game starts, not just its own folder. |
