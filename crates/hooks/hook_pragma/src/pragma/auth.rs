@@ -225,19 +225,23 @@ pub fn is_refused_rpc_type(rpc_type: &str) -> bool {
         Some((s, m)) => (s.trim(), m.trim()),
         None => (trimmed, ""),
     };
-    let service = service_raw.to_ascii_lowercase();
-    let method = method_raw.to_ascii_lowercase();
 
-    if REFUSED_RPC_SERVICES.contains(&service.as_str()) {
+    if REFUSED_RPC_SERVICES
+        .iter()
+        .any(|s| service_raw.eq_ignore_ascii_case(s))
+    {
         return true;
     }
-    if service == "inventoryrpc" {
-        if method.is_empty() {
+    if service_raw.eq_ignore_ascii_case("inventoryrpc") {
+        if method_raw.is_empty() {
             return true;
         }
-        return !ALLOWED_READONLY_INVENTORY_PREFIXES
-            .iter()
-            .any(|p| method.starts_with(p));
+        return !ALLOWED_READONLY_INVENTORY_PREFIXES.iter().any(|p| {
+            method_raw
+                .as_bytes()
+                .get(..p.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(p.as_bytes()))
+        });
     }
     false
 }
@@ -669,5 +673,16 @@ mod tests {
         let j_bag = Json::parse(&b_bag).expect("json");
         let bag_obj = j_bag.get("response").get("payload").get("baggage").as_obj();
         assert!(bag_obj.len() <= MAX_BAGGAGE_ENTRIES);
+    }
+
+    #[test]
+    fn is_refused_rpc_type_handles_case_short_and_utf8() {
+        assert!(is_refused_rpc_type("InventoryRpc"));
+        assert!(is_refused_rpc_type("INVENTORYRPC."));
+        assert!(is_refused_rpc_type("InventoryRpc.GrantItemsV1Request"));
+        assert!(!is_refused_rpc_type("INVENTORYRPC.GetInventoryV1Request"));
+        assert!(!is_refused_rpc_type("PlayerSessionRpc.CreateV1Request"));
+        assert!(!is_refused_rpc_type("ïnventoryrpc.Grant"));
+        assert!(!is_refused_rpc_type(""));
     }
 }

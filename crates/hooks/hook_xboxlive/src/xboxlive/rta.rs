@@ -82,8 +82,11 @@ impl RtaState {
 
     pub(crate) fn subscribe(&self, conn: u64, resource: &str, tx: &SyncSender<Out>) -> (u64, Json) {
         let sub_id = self.next_sub.fetch_add(1, Ordering::Relaxed);
-        let normalized = resource.trim().trim_end_matches('/').to_ascii_lowercase();
-        let (connection_id, initial) = if normalized == MPSD_CONNECTIONS_URI {
+        let (connection_id, initial) = if resource
+            .trim()
+            .trim_end_matches('/')
+            .eq_ignore_ascii_case(MPSD_CONNECTIONS_URI)
+        {
             let cid = crate::util::encoding::uuid();
             let data = Json::obj(vec![("ConnectionId", Json::str(cid.clone()))]);
             (Some(cid), data)

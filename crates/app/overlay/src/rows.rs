@@ -198,7 +198,8 @@ impl Overlay {
             max = l.max.max(l.members.len() as u32)
         );
         if let Some(kind) = lobby_kind(&l.kind) {
-            text.push_str(&format!("  \u{b7}  {kind}"));
+            text.push_str("  \u{b7}  ");
+            text.push_str(kind);
         }
         Some(text)
     }

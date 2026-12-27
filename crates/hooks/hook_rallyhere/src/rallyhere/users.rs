@@ -56,22 +56,30 @@ pub const STEAM: Platform = Platform {
 
 /// The platform a grant names; an unknown grant is `Anon`.
 pub fn platform_of(grant: &str) -> Platform {
-    let (name, portal_id) = match grant.to_ascii_lowercase().as_str() {
-        "steam" => ("Steam", Some(5)),
-        "xboxlive" | "xbox" => ("XboxLive", Some(10)),
-        "psn" => ("PSN", Some(9)),
-        "epic" => ("Epic", Some(28)),
-        "nintendonaid" => ("NintendoNAID", None),
-        "nintendoswitch" => ("NintendoSwitch", None),
-        "nintendoppid" => ("NintendoPPID", None),
-        "google" => ("Google", None),
-        "googleplay" => ("GooglePlay", None),
-        "apple" => ("Apple", None),
-        "amazon" => ("Amazon", None),
-        "twitch" => ("Twitch", None),
-        "basic" => ("Basic", None),
-        "rallyhere" => ("RallyHere", None),
-        "legacyname" => ("LegacyName", None),
+    let bytes = grant.as_bytes();
+    if bytes.len() > 14 {
+        return ANON;
+    }
+    let mut lower = [0u8; 14];
+    for (dst, &b) in lower.iter_mut().zip(bytes) {
+        *dst = b.to_ascii_lowercase();
+    }
+    let (name, portal_id) = match &lower[..bytes.len()] {
+        b"steam" => ("Steam", Some(5)),
+        b"xboxlive" | b"xbox" => ("XboxLive", Some(10)),
+        b"psn" => ("PSN", Some(9)),
+        b"epic" => ("Epic", Some(28)),
+        b"nintendonaid" => ("NintendoNAID", None),
+        b"nintendoswitch" => ("NintendoSwitch", None),
+        b"nintendoppid" => ("NintendoPPID", None),
+        b"google" => ("Google", None),
+        b"googleplay" => ("GooglePlay", None),
+        b"apple" => ("Apple", None),
+        b"amazon" => ("Amazon", None),
+        b"twitch" => ("Twitch", None),
+        b"basic" => ("Basic", None),
+        b"rallyhere" => ("RallyHere", None),
+        b"legacyname" => ("LegacyName", None),
         _ => ("Anon", None),
     };
     Platform { name, portal_id }
@@ -680,5 +688,19 @@ mod tests {
             (r.status, j.get("error_code").as_str()),
             (404, Some("user_not_found"))
         );
+    }
+
+    #[test]
+    fn platform_of_handles_all_cases_long_and_utf8() {
+        assert_eq!(platform_of("StEaM").name, "Steam");
+        assert_eq!(platform_of("StEaM").portal_id, Some(5));
+        assert_eq!(platform_of("XBOXLIVE").name, "XboxLive");
+        assert_eq!(platform_of("NintendoSwitch").name, "NintendoSwitch");
+        assert_eq!(platform_of("nintendoswitch").name, "NintendoSwitch");
+        assert_eq!(platform_of("NINTENDONAID").name, "NintendoNAID");
+        assert_eq!(platform_of("LegacyName").name, "LegacyName");
+        assert_eq!(platform_of("nintendoswitch_extra").name, "Anon");
+        assert_eq!(platform_of("stéam").name, "Anon");
+        assert_eq!(platform_of("").name, "Anon");
     }
 }

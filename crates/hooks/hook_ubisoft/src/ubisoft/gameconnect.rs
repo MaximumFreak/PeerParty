@@ -95,10 +95,45 @@ pub(super) fn answer(line: &str, ip: Ipv4Addr, auth_port: u16) -> (&'static str,
         ("uplay_PackageBaseUrl", web.clone()),
         ("uplay_WebServiceBaseUrl", web),
     ];
-    let mut body = String::from("<RESPONSE xmlns=\"\">");
+    let body = format_response_xml(&fields);
+    ("200 OK", body)
+}
+
+fn format_response_xml(fields: &[(&str, String)]) -> String {
+    let cap = "<RESPONSE xmlns=\"\"></RESPONSE>".len()
+        + fields
+            .iter()
+            .map(|(name, value)| name.len() * 2 + value.len() + 20)
+            .sum::<usize>();
+    let mut body = String::with_capacity(cap);
+    body.push_str("<RESPONSE xmlns=\"\">");
     for (name, value) in fields {
-        body.push_str(&format!("<{name}><VALUE>{value}</VALUE></{name}>"));
+        body.push('<');
+        body.push_str(name);
+        body.push_str("><VALUE>");
+        body.push_str(value);
+        body.push_str("</VALUE></");
+        body.push_str(name);
+        body.push('>');
     }
     body.push_str("</RESPONSE>");
-    ("200 OK", body)
+    body
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_response_xml;
+
+    #[test]
+    fn format_response_xml_matches_exact_tag_layout() {
+        let fields = [
+            ("SerialName", "PEERPARTY".to_string()),
+            ("SandboxUrlWS", "127.0.0.1:80".to_string()),
+        ];
+        assert_eq!(
+            format_response_xml(&fields),
+            "<RESPONSE xmlns=\"\"><SerialName><VALUE>PEERPARTY</VALUE></SerialName><SandboxUrlWS><VALUE>127.0.0.1:80</VALUE></SandboxUrlWS></RESPONSE>"
+        );
+        assert_eq!(format_response_xml(&[]), "<RESPONSE xmlns=\"\"></RESPONSE>");
+    }
 }
