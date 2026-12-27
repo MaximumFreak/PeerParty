@@ -402,6 +402,7 @@ fn opened_vecdeque_evicts_oldest_fifo_at_cap() {
     assert_eq!(hs.back().copied(), Some((65, false, 64)));
     hs.clear();
     hs.extend(saved);
+}
 
 #[test]
 fn record_path_evicts_oldest_fifo_at_cap() {
