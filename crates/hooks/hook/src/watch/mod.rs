@@ -303,17 +303,26 @@ crate::sys::ffi::ffi_fn! {
         let Some(plugin_dir) = PLUGIN_DLL_DIR.get() else {
             return handle;
         };
+        let Some(end) = crate::sys::win::readable_end(name as usize) else {
+            return handle;
+        };
+        let max_len = (end.saturating_sub(name as usize) / std::mem::size_of::<u16>()).min(512);
+        let mut buf = [0u16; 512];
         let mut len = 0usize;
-        // SAFETY: `name` is non-null and expected to be a NUL-terminated UTF-16 string; scan is bounded to 512 code units.
-        while len < 512 && unsafe { *name.add(len) } != 0 {
+        while len < max_len {
+            // SAFETY: `len < max_len` stays inside the readable region reported by `readable_end`,
+            // and `read_unaligned` handles arbitrary pointer alignment.
+            let c = unsafe { name.add(len).read_unaligned() };
+            if c == 0 {
+                break;
+            }
+            buf[len] = c;
             len += 1;
         }
         if len == 0 || len == 512 {
             return handle;
         }
-        // SAFETY: The loop above verified `len` readable non-zero `u16` elements starting at `name`.
-        let slice = unsafe { std::slice::from_raw_parts(name, len) };
-        let req = String::from_utf16_lossy(slice);
+        let req = String::from_utf16_lossy(&buf[..len]);
         let Some(full) = resolve_plugin_dll(plugin_dir, &req) else {
             return handle;
         };
