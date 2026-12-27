@@ -185,32 +185,70 @@ pub(super) fn clause_holds(l: &Lobby, me: PeerId, c: &Clause) -> bool {
     }
 }
 
+#[derive(Clone)]
+struct RankKey {
+    tier: u8,
+    num: f64,
+    text: String,
+    descending: bool,
+}
+
+impl PartialEq for RankKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for RankKey {}
+
+impl PartialOrd for RankKey {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for RankKey {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let ord = self
+            .tier
+            .cmp(&other.tier)
+            .then(self.num.total_cmp(&other.num))
+            .then_with(|| self.text.cmp(&other.text));
+        if self.descending { ord.reverse() } else { ord }
+    }
+}
+
+fn lobby_rank_key(l: &Lobby, me: PeerId, k: &SortKey) -> RankKey {
+    // A total order, or sorting may panic on a peer's values: missing first, then
+    // numbers (by value, or by distance from `near`), then text.
+    let (tier, num, text) = match search_value(l, me, &k.key) {
+        None => (0u8, 0.0f64, String::new()),
+        Some(t) => match t.parse::<f64>() {
+            Ok(x) => (1, k.near.map_or(x, |n| (x - n).abs()), String::new()),
+            Err(_) => (2, 0.0, t),
+        },
+    };
+    RankKey {
+        tier,
+        num,
+        text,
+        descending: k.descending,
+    }
+}
+
 pub(super) fn sort_lobbies(lobbies: &mut [Lobby], me: PeerId, keys: &[SortKey]) {
-    lobbies.sort_by(|a, b| {
-        for k in keys {
-            // A total order, or sort_by may panic on a peer's values: missing first, then
-            // numbers (by value, or by distance from `near`), then text.
-            let rank = |v: Option<String>| match v {
-                None => (0u8, 0.0f64, String::new()),
-                Some(t) => match t.parse::<f64>() {
-                    Ok(x) => (1, k.near.map_or(x, |n| (x - n).abs()), String::new()),
-                    Err(_) => (2, 0.0, t),
-                },
-            };
-            let (ra, rb) = (
-                rank(search_value(a, me, &k.key)),
-                rank(search_value(b, me, &k.key)),
-            );
-            let ord =
-                ra.0.cmp(&rb.0)
-                    .then(ra.1.total_cmp(&rb.1))
-                    .then_with(|| ra.2.cmp(&rb.2));
-            let ord = if k.descending { ord.reverse() } else { ord };
-            if ord != std::cmp::Ordering::Equal {
-                return ord;
-            }
-        }
-        std::cmp::Ordering::Equal
+    if keys.is_empty() || lobbies.len() < 2 {
+        return;
+    }
+    if keys.len() == 1 {
+        let k = &keys[0];
+        lobbies.sort_by_cached_key(|l| lobby_rank_key(l, me, k));
+        return;
+    }
+    lobbies.sort_by_cached_key(|l| {
+        keys.iter()
+            .map(|k| lobby_rank_key(l, me, k))
+            .collect::<Vec<_>>()
     });
 }
 
@@ -529,5 +567,132 @@ mod nan_tests {
             };
             assert_eq!(clause_holds(&lobby, me, &c), expect, "op={op:?}");
         }
+    }
+
+    fn lobby_with(id: &str, attrs: &[(&str, &str)]) -> Lobby {
+        let mut l = Lobby::new(NS);
+        l.id = id.to_string();
+        for (k, v) in attrs {
+            l.attrs.push(peerparty_core::Attr {
+                key: format!("s:{k}"),
+                value: peerparty_core::Value::Str((*v).to_string()),
+                public: true,
+            });
+        }
+        l
+    }
+
+    fn sort_lobbies_ref(lobbies: &mut [Lobby], me: PeerId, keys: &[SortKey]) {
+        lobbies.sort_by(|a, b| {
+            for k in keys {
+                let rank = |v: Option<String>| match v {
+                    None => (0u8, 0.0f64, String::new()),
+                    Some(t) => match t.parse::<f64>() {
+                        Ok(x) => (1, k.near.map_or(x, |n| (x - n).abs()), String::new()),
+                        Err(_) => (2, 0.0, t),
+                    },
+                };
+                let (ra, rb) = (
+                    rank(search_value(a, me, &k.key)),
+                    rank(search_value(b, me, &k.key)),
+                );
+                let ord =
+                    ra.0.cmp(&rb.0)
+                        .then(ra.1.total_cmp(&rb.1))
+                        .then_with(|| ra.2.cmp(&rb.2));
+                let ord = if k.descending { ord.reverse() } else { ord };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+            std::cmp::Ordering::Equal
+        });
+    }
+
+    fn lobby_ids(lobbies: &[Lobby]) -> Vec<&str> {
+        lobbies.iter().map(|l| l.id.as_str()).collect()
+    }
+
+    #[test]
+    fn sort_lobbies_matches_reference_for_mixed_types_ties_and_direction() {
+        let me = PeerId([0; 16]);
+        let base = vec![
+            lobby_with("text-b", &[("score", "bravo")]),
+            lobby_with("num-10", &[("score", "10")]),
+            lobby_with("missing-1", &[]),
+            lobby_with("num-2a", &[("score", "2")]),
+            lobby_with("text-a", &[("score", "alpha")]),
+            lobby_with("num-2b", &[("score", "2")]),
+            lobby_with("missing-2", &[]),
+            lobby_with("num-neg", &[("score", "-5")]),
+        ];
+
+        for desc in [false, true] {
+            let keys = [SortKey {
+                key: "score".to_string(),
+                near: None,
+                descending: desc,
+            }];
+            let mut got = base.clone();
+            let mut want = base.clone();
+            sort_lobbies(&mut got, me, &keys);
+            sort_lobbies_ref(&mut want, me, &keys);
+            assert_eq!(lobby_ids(&got), lobby_ids(&want), "desc={desc}");
+        }
+
+        // Ascending: missing (stable) -> numbers (-5, 2a, 2b, 10) -> text (alpha, bravo).
+        let mut asc = base;
+        sort_lobbies(
+            &mut asc,
+            me,
+            &[SortKey {
+                key: "score".to_string(),
+                near: None,
+                descending: false,
+            }],
+        );
+        assert_eq!(
+            lobby_ids(&asc),
+            vec![
+                "missing-1",
+                "missing-2",
+                "num-neg",
+                "num-2a",
+                "num-2b",
+                "num-10",
+                "text-a",
+                "text-b",
+            ]
+        );
+    }
+
+    #[test]
+    fn sort_lobbies_matches_reference_for_multi_key_and_distance() {
+        let me = PeerId([0; 16]);
+        let base = vec![
+            lobby_with("a", &[("tier", "1"), ("skill", "1500")]),
+            lobby_with("b", &[("tier", "2"), ("skill", "1000")]),
+            lobby_with("c", &[("tier", "1"), ("skill", "1050")]),
+            lobby_with("d", &[("tier", "1"), ("skill", "900")]),
+            lobby_with("e", &[("tier", "2")]),
+            lobby_with("f", &[("skill", "1000")]),
+        ];
+        let keys = [
+            SortKey {
+                key: "tier".to_string(),
+                near: None,
+                descending: true,
+            },
+            SortKey {
+                key: "skill".to_string(),
+                near: Some(1000.0),
+                descending: false,
+            },
+        ];
+        let mut got = base.clone();
+        let mut want = base;
+        sort_lobbies(&mut got, me, &keys);
+        sort_lobbies_ref(&mut want, me, &keys);
+        assert_eq!(lobby_ids(&got), lobby_ids(&want));
     }
 }
