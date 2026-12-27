@@ -41,7 +41,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: sanitizers-${{ github.ref }}
+  group: sanitizers-${{ github.ref }}-${{ github.event.action == 'labeled' && format('label-{0}', github.event.label.name) || 'code' }}
   cancel-in-progress: true
 
 permissions:
@@ -51,6 +51,7 @@ permissions:
 jobs:
   changes:
     name: Detect sanitizer-relevant changes
+    if: github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'coverage'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -99,7 +100,7 @@ jobs:
   asan:
     name: ASan (base, protocol, vk_proto, core, hook_rt)
     needs: changes
-    if: needs.changes.outputs.sanitizers == 'true'
+    if: needs.changes.outputs.sanitizers == 'true' && (github.event_name != 'pull_request' || github.event.action != 'labeled')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -161,7 +162,7 @@ jobs:
   tsan:
     name: TSan (base, protocol, vk_proto, core, hook_rt)
     needs: changes
-    if: needs.changes.outputs.sanitizers == 'true'
+    if: needs.changes.outputs.sanitizers == 'true' && (github.event_name != 'pull_request' || github.event.action != 'labeled')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
