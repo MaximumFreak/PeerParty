@@ -555,6 +555,16 @@ pub fn handle_profile_visibility(public: bool) -> (u16, String) {
     )
 }
 
+fn parse_canonical_ids(filters: &[String]) -> HashSet<u64> {
+    filters
+        .iter()
+        .filter_map(|f| {
+            let n = f.parse::<u64>().ok()?;
+            (n.to_string() == *f).then_some(n)
+        })
+        .collect()
+}
+
 /// Handles `/game/player/lookup/name`, `/game/player/lookup/ids`, and `/game/player/lookup/ulids`.
 pub fn handle_player_lookup(raw_path: &str) -> (u16, String) {
     let id_filters = query_params_all(raw_path, "player_id");
@@ -565,6 +575,7 @@ pub fn handle_player_lookup(raw_path: &str) -> (u16, String) {
         || !ulid_filters.is_empty()
         || !uid_filters.is_empty()
         || !name_filters.is_empty();
+    let id_set = parse_canonical_ids(&id_filters);
 
     let players: Vec<Json> = all_known_players()
         .into_iter()
@@ -572,8 +583,7 @@ pub fn handle_player_lookup(raw_path: &str) -> (u16, String) {
             if !has_filter {
                 return true;
             }
-            let id_str = p.player_id.to_string();
-            id_filters.iter().any(|f| f == &id_str)
+            id_set.contains(&p.player_id)
                 || ulid_filters
                     .iter()
                     .any(|f| f.eq_ignore_ascii_case(&p.player_ulid))
@@ -677,5 +687,17 @@ mod tests {
         }
         assert!(!super::is_refused_path("/game/v1/player/info"));
         assert!(!super::is_refused_path("/game/ping"));
+    }
+
+    #[test]
+    fn parse_canonical_ids_rejects_leading_zeros_and_non_decimal() {
+        let filters: Vec<String> = ["0", "42", "042", "+42", " 42", "abc"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        let set = super::parse_canonical_ids(&filters);
+        assert!(set.contains(&0));
+        assert!(set.contains(&42));
+        assert_eq!(set.len(), 2);
     }
 }

@@ -16,7 +16,7 @@
 //! `multiplayer_serializers.cpp`).
 
 use peerparty_core::sync::traced::Mutex;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Duration;
 
 use peerparty_core::{
@@ -403,6 +403,30 @@ fn search_scid(scid: Option<&str>) -> Vec<Lobby> {
         .collect()
 }
 
+fn is_canonical_u64(raw: &str) -> Option<u64> {
+    if raw.is_empty()
+        || !raw.bytes().all(|b| b.is_ascii_digit())
+        || (raw.len() > 1 && raw.as_bytes()[0] == b'0')
+    {
+        return None;
+    }
+    raw.parse::<u64>().ok()
+}
+
+fn lobby_has_any_xuid(lobby: &Lobby, xuids: &HashSet<u64>) -> bool {
+    if xuids.is_empty() {
+        return false;
+    }
+    lobby.members.iter().any(|m| {
+        xuids.contains(&super::xuid_of(m.id))
+            || jattr(&m.attrs, "m")
+                .get("xuid")
+                .as_str()
+                .and_then(is_canonical_u64)
+                .is_some_and(|x| xuids.contains(&x))
+    })
+}
+
 fn lobby_has_xuid(lobby: &Lobby, xuid: u64) -> bool {
     let xstr = xuid.to_string();
     lobby.members.iter().any(|m| {
@@ -675,6 +699,7 @@ fn query_sessions(
         .filter(|&n| n > 0)
         .unwrap_or(100);
 
+    let xuids_set: Option<HashSet<u64>> = xuids_filter.map(|xs| xs.iter().copied().collect());
     let results: Vec<Json> = search_scid(Some(scid))
         .iter()
         .filter(|l| {
@@ -688,8 +713,8 @@ fn query_sessions(
             {
                 return false;
             }
-            if let Some(xs) = xuids_filter
-                && !xs.iter().any(|&x| lobby_has_xuid(l, x))
+            if let Some(ref xs) = xuids_set
+                && !lobby_has_any_xuid(l, xs)
             {
                 return false;
             }
@@ -957,5 +982,17 @@ mod token_tests {
             super::permission_from_visibility(&super::Json::Null),
             super::Permission::Public
         );
+    }
+
+    #[test]
+    fn canonical_u64_rejects_leading_zeros_and_non_digits() {
+        assert_eq!(super::is_canonical_u64("0"), Some(0));
+        assert_eq!(
+            super::is_canonical_u64("2533274790395904"),
+            Some(2533274790395904)
+        );
+        for bad in ["", "00", "0123", "+42", " 42", "42a"] {
+            assert_eq!(super::is_canonical_u64(bad), None, "{bad:?}");
+        }
     }
 }

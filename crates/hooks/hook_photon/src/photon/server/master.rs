@@ -200,20 +200,30 @@ impl Server {
             .filter(|k| &k.0 == app && want(&(k.1.clone(), k.2)))
             .collect();
         keys.sort_by(|a, b| (&a.1, a.2).cmp(&(&b.1, b.2)));
-        let (mut names, mut types, mut peers, mut counts) = (vec![], vec![], vec![], vec![]);
+        let (mut names, mut types, mut peers, mut counts) = (
+            Vec::with_capacity(keys.len()),
+            Vec::with_capacity(keys.len()),
+            Vec::with_capacity(keys.len()),
+            Vec::with_capacity(keys.len()),
+        );
+        let mut gk = (app.clone(), String::new());
         for k in keys {
             let l = &self.lobbies[k];
-            let games: Vec<&Game> = l
-                .games
-                .iter()
-                .filter_map(|n| self.games.get(&(app.clone(), n.clone())))
-                .collect();
+            let mut actor_sum = 0usize;
+            let mut created = 0usize;
+            for n in &l.games {
+                gk.1.clone_from(n);
+                if let Some(g) = self.games.get(&gk) {
+                    actor_sum += g.actors.len();
+                    if g.created {
+                        created += 1;
+                    }
+                }
+            }
             names.push(k.1.clone());
             types.push(k.2);
-            peers.push(
-                (l.members.len() + games.iter().map(|g| g.actors.len()).sum::<usize>()) as i32,
-            );
-            counts.push(games.iter().filter(|g| g.created).count() as i32);
+            peers.push((l.members.len() + actor_sum) as i32);
+            counts.push(created as i32);
         }
         vec![
             (key::PEER_COUNT, Value::Ints(peers)),
