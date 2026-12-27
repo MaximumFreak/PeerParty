@@ -274,6 +274,101 @@ class HygieneCheckTests(unittest.TestCase):
                 errs,
             )
 
+    def test_ci_image_tag_step_boundary_save_key_and_composite_actionlint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            # (i) Trailing actions/cache/save >12 lines below taiki-e/install-action is still caught.
+            (wf / "ci.yml").write_text(
+                "jobs:\n"
+                "  lint:\n"
+                "    steps:\n"
+                "      - name: Restore ruff\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n"
+                "      - name: Save ruff\n"
+                "        # Comment padding to push key more than 12 lines past tool:\n"
+                "        # Line 2\n"
+                "        # Line 3\n"
+                "        # Line 4\n"
+                "        # Line 5\n"
+                "        # Line 6\n"
+                "        # Line 7\n"
+                "        if: >-\n"
+                "          steps.restore-ruff.outputs.cache-hit != 'true'\n"
+                "          && runner.os == 'Linux'\n"
+                "          && runner.arch == 'X64'\n"
+                "        uses: actions/cache/save@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any("ruff@0.17.8" in e and "trailing save cache key" in e and "tool-ruff-0.17.7" in e for e in errs),
+                errs,
+            )
+
+            # (ii) A non-save step between install-action and a later unrelated cache/save does not false-positive.
+            (wf / "ci.yml").write_text(
+                "jobs:\n"
+                "  lint:\n"
+                "    steps:\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n"
+                "      - name: Run ruff\n"
+                "        run: ruff check .\n"
+                "      - name: Save unrelated ruff cache\n"
+                "        uses: actions/cache/save@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            # (iii) An actionlint cache-key mismatch inside .github/actions/<name>/action.yml is caught.
+            act_dir = root / ".github" / "actions" / "check-workflows"
+            act_dir.mkdir(parents=True)
+            (act_dir / "action.yml").write_text(
+                "runs:\n"
+                "  using: composite\n"
+                "  steps:\n"
+                "    - name: Restore actionlint\n"
+                "      uses: actions/cache/restore@v4\n"
+                "      with:\n"
+                "        key: tool-actionlint-1.7.11-${{ runner.os }}-${{ runner.arch }}\n"
+                "    - name: Install actionlint\n"
+                "      shell: bash\n"
+                "      run: |\n"
+                '        url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"\n'
+                "    - name: Save actionlint\n"
+                "      uses: actions/cache/save@v4\n"
+                "      with:\n"
+                "        key: tool-actionlint-1.7.10-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any("check-workflows/action.yml" in e and "tool-actionlint-1.7.11" in e and "expected 1.7.12" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any("check-workflows/action.yml" in e and "tool-actionlint-1.7.10" in e and "expected 1.7.12" in e for e in errs),
+                errs,
+            )
+
     def test_ci_image_tag_checks_actionlint_cache_key_parity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
