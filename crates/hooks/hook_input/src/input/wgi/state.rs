@@ -448,7 +448,12 @@ impl Learner {
 ///   `Resolve`, `Release`, `GetWeakReference`, or `query_raw_meta`.
 /// - **Leaf locks**: `one`, `nav_one`, `multi_gamepads`, `stamps`, and each
 ///   `Learner::learnt` are leaf locks and must never be nested with any other WGI lock.
-pub(super) type MultiGamepadMap = traced::Mutex<(u64, Vec<(usize, usize, std::time::Instant)>)>;
+const MULTI_GAMEPAD_TTL: std::time::Duration = std::time::Duration::from_secs(2);
+
+pub(super) type MultiGamepadEntry = (usize, usize, std::time::Instant);
+
+pub(super) type MultiGamepadMap =
+    traced::Mutex<(u64, Vec<MultiGamepadEntry>, Option<std::time::Instant>)>;
 
 /// - **Lock-free paths**: `detours` are write-once `OnceLock`s, `counters` are atomics,
 ///   and `Learner::is` uses a seqlock fast path.
@@ -485,7 +490,7 @@ impl WgiState {
             raws: Learner::new("raw controller"),
             one: traced::Mutex::new("input.wgi.one", None),
             nav_one: traced::Mutex::new("input.wgi.nav_one", None),
-            multi_gamepads: traced::Mutex::new("input.wgi.multi_gamepads", (0, Vec::new())),
+            multi_gamepads: traced::Mutex::new("input.wgi.multi_gamepads", (0, Vec::new(), None)),
             stamps: traced::Mutex::new("input.wgi.stamps", Vec::new()),
             axes: traced::Mutex::new("input.wgi.axes", Vec::new()),
             rest: traced::Mutex::new("input.wgi.rest", Vec::new()),
@@ -505,6 +510,7 @@ impl WgiState {
                 g.0 = 0;
             }
             g.1.clear();
+            g.2 = None;
         }
         super::super::lock_state(&self.stamps, "wgi::stamps").clear();
         super::super::lock_state(&self.axes, "wgi::axes").clear();
@@ -561,6 +567,61 @@ pub(super) fn own_pad(snap: &InputSnapshot) -> VirtualPad {
     own_pad_at(snap, 0)
 }
 
+pub(super) fn assign_multi_gamepad_in(
+    g: &mut (u64, Vec<MultiGamepadEntry>, Option<std::time::Instant>),
+    stamp: u64,
+    this: usize,
+    port_count: usize,
+    now: std::time::Instant,
+) -> Option<usize> {
+    if g.0 != stamp {
+        g.0 = stamp;
+        g.1.clear();
+        g.2 = None;
+    }
+    if !g.2.is_none_or(|t| now < t) {
+        let mut earliest: Option<std::time::Instant> = None;
+        g.1.retain(|(_, _, t)| {
+            if now.saturating_duration_since(*t) < MULTI_GAMEPAD_TTL {
+                let exp = *t + MULTI_GAMEPAD_TTL;
+                earliest = Some(match earliest {
+                    Some(prev) => prev.min(exp),
+                    None => exp,
+                });
+                true
+            } else {
+                false
+            }
+        });
+        g.2 = earliest;
+    }
+    if let Some((_, port, t)) = g.1.iter_mut().find(|(p, _, _)| *p == this) {
+        let port = *port;
+        let old_exp = *t + MULTI_GAMEPAD_TTL;
+        *t = now;
+        let new_exp = now + MULTI_GAMEPAD_TTL;
+        if g.2 == Some(old_exp) {
+            g.2 = g.1.iter().map(|(_, _, ts)| *ts + MULTI_GAMEPAD_TTL).min();
+        } else {
+            g.2 = Some(match g.2 {
+                Some(prev) => prev.min(new_exp),
+                None => new_exp,
+            });
+        }
+        return (port < port_count).then_some(port);
+    }
+    if let Some(free) = (0..port_count).find(|port| !g.1.iter().any(|(_, used, _)| used == port)) {
+        let exp = now + MULTI_GAMEPAD_TTL;
+        g.1.push((this, free, now));
+        g.2 = Some(match g.2 {
+            Some(prev) => prev.min(exp),
+            None => exp,
+        });
+        return Some(free);
+    }
+    None
+}
+
 pub(super) fn assign_multi_gamepad(
     this: usize,
     port_count: usize,
@@ -568,20 +629,7 @@ pub(super) fn assign_multi_gamepad(
 ) -> Option<usize> {
     let stamp = super::super::seat_stamp();
     let mut g = super::super::lock_state(&STATE.multi_gamepads, "wgi::multi_gamepads");
-    if g.0 != stamp {
-        g.0 = stamp;
-        g.1.clear();
-    }
-    g.1.retain(|(_, _, t)| now.saturating_duration_since(*t) < std::time::Duration::from_secs(2));
-    if let Some((_, port, t)) = g.1.iter_mut().find(|(p, _, _)| *p == this) {
-        *t = now;
-        return (*port < port_count).then_some(*port);
-    }
-    if let Some(free) = (0..port_count).find(|port| !g.1.iter().any(|(_, used, _)| used == port)) {
-        g.1.push((this, free, now));
-        return Some(free);
-    }
-    None
+    assign_multi_gamepad_in(&mut g, stamp, this, port_count, now)
 }
 
 /// The timestamp for gamepad `this`'s reading of `pad`: a new one whenever what it says
