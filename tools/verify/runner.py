@@ -15,8 +15,15 @@ import time
 from .common import Step, _emit_error, _format_cmd
 from .diagnostics import (
     _extract_hygiene_violations,
+    _has_cargo_deny_error_diagnostic,
     _has_error_diagnostic,
+    parse_actionlint_diagnostics,
+    parse_cargo_deny_diagnostics,
     parse_cargo_diagnostics,
+    parse_cargo_machete_diagnostics,
+    parse_ruff_diagnostics,
+    parse_shellcheck_diagnostics,
+    parse_typos_diagnostics,
     parse_unittest_diagnostics,
 )
 
@@ -77,6 +84,36 @@ def _execute_step(
                 has_error_diag = _has_error_diagnostic(captured_out)
         elif s.name == "tools-tests" and res.returncode != 0:
             parsed = parse_unittest_diagnostics(captured_out, root=root)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = True
+        elif s.name == "ruff" and res.returncode != 0:
+            parsed = parse_ruff_diagnostics(captured_out, root=root)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = True
+        elif s.name == "typos" and res.returncode != 0:
+            parsed = parse_typos_diagnostics(captured_out, root=root)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = True
+        elif s.name == "shellcheck" and res.returncode != 0:
+            parsed = parse_shellcheck_diagnostics(captured_out, root=root)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = True
+        elif s.name == "actionlint" and res.returncode != 0:
+            parsed = parse_actionlint_diagnostics(captured_out, root=root)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = True
+        elif s.name in ("cargo-deny", "cargo-deny-fuzz") and res.returncode != 0:
+            parsed = parse_cargo_deny_diagnostics(captured_out, root=root)
+            if parsed:
+                diagnostics = parsed
+                has_error_diag = _has_cargo_deny_error_diagnostic(captured_out)
+        elif s.name == "cargo-machete" and res.returncode != 0:
+            parsed = parse_cargo_machete_diagnostics(captured_out, root=root)
             if parsed:
                 diagnostics = parsed
                 has_error_diag = True

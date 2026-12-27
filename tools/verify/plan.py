@@ -176,24 +176,28 @@ def _append_linter_steps(
     has_typos: bool,
     shellcheck_files: tuple[str, ...],
     strict: bool,
+    as_json: bool = False,
 ) -> None:
     if run_actionlint:
+        actionlint_cmd = ("actionlint", "-format", "{{json .}}") if as_json else ("actionlint",)
         _add_optional_tool(
             steps,
             warnings,
             tool="actionlint",
             available=has_actionlint,
             strict=strict,
-            tool_steps=[Step("actionlint", ("actionlint",))],
+            tool_steps=[Step("actionlint", actionlint_cmd)],
         )
     if run_shellcheck:
         if not has_shellcheck:
             warnings.append(_missing_tool_warning("shellcheck", strict=strict))
         elif shellcheck_files:
-            steps.append(Step("shellcheck", ("shellcheck", *shellcheck_files)))
+            sc_fmt = ("-f", "json") if as_json else ()
+            steps.append(Step("shellcheck", ("shellcheck", *sc_fmt, *shellcheck_files)))
         else:
             warnings.append("Skipping shellcheck: no shellcheck target files were provided.")
     if run_ruff:
+        ruff_fmt = ("--output-format=json",) if as_json else ()
         _add_optional_tool(
             steps,
             warnings,
@@ -201,18 +205,19 @@ def _append_linter_steps(
             available=has_ruff,
             strict=strict,
             tool_steps=[
-                Step("ruff", ("ruff", "check", "tools", "tests")),
+                Step("ruff", ("ruff", "check", *ruff_fmt, "tools", "tests")),
                 Step("ruff-format", ("ruff", "format", "--check", "tools", "tests")),
             ],
         )
     if run_typos:
+        typos_fmt = ("--format", "json") if as_json else ()
         _add_optional_tool(
             steps,
             warnings,
             tool="typos",
             available=has_typos,
             strict=strict,
-            tool_steps=[Step("typos", ("typos", *_TYPOS_PATHS))],
+            tool_steps=[Step("typos", ("typos", *typos_fmt, *_TYPOS_PATHS))],
         )
 
 
@@ -512,6 +517,7 @@ def build_plan(
         )
 
     if run_supply_chain and not skip_deny:
+        deny_fmt = ("--format", "json") if as_json else ()
         _add_optional_tool(
             steps,
             warnings,
@@ -524,6 +530,7 @@ def build_plan(
                     (
                         "cargo",
                         "deny",
+                        *deny_fmt,
                         "check",
                         "licenses",
                         "bans",
@@ -537,6 +544,7 @@ def build_plan(
                     (
                         "cargo",
                         "deny",
+                        *deny_fmt,
                         "check",
                         "advisories",
                         "sources",
@@ -576,6 +584,7 @@ def build_plan(
             has_typos=has_typos,
             shellcheck_files=shellcheck_files,
             strict=strict,
+            as_json=as_json,
         )
 
     is_windows = platform_name.startswith("win")
@@ -640,6 +649,7 @@ def build_fix_steps(
     if not no_cargo:
         steps.append(Step("fix-fmt", ("cargo", "fmt", "--all")))
     if has_ruff:
+        steps.append(Step("fix-ruff-check", ("ruff", "check", "--fix", "tools", "tests")))
         steps.append(Step("fix-ruff-fmt", ("ruff", "format", "tools", "tests")))
     steps.append(Step("fix-map", (python_exe, "tools/workspace_graph.py", "map", "--write")))
     return steps
