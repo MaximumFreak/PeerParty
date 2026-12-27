@@ -220,6 +220,18 @@ fn numeric_eq(a: f64, b: f64) -> bool {
     (a - b).abs() <= tol
 }
 
+fn compare_with<T: PartialOrd>(cmp: i32, a: T, b: T, eq: impl FnOnce(&T, &T) -> bool) -> bool {
+    match cmp {
+        DISCORD_SEARCH_CMP_LE => a <= b,
+        DISCORD_SEARCH_CMP_LT => a < b,
+        DISCORD_SEARCH_CMP_EQ => eq(&a, &b),
+        DISCORD_SEARCH_CMP_GT => a > b,
+        DISCORD_SEARCH_CMP_GE => a >= b,
+        DISCORD_SEARCH_CMP_NE => !eq(&a, &b),
+        _ => false,
+    }
+}
+
 pub fn lobby_matches_filters(lobby: &LocalLobby, filters: &[SearchFilter]) -> bool {
     if lobby.r#type != DISCORD_LOBBY_TYPE_PUBLIC || lobby.locked {
         return false;
@@ -230,39 +242,17 @@ pub fn lobby_matches_filters(lobby: &LocalLobby, filters: &[SearchFilter]) -> bo
         };
         let ok = if f.cast == DISCORD_SEARCH_CAST_NUMBER {
             if let (Ok(ai), Ok(bi)) = (actual.parse::<i64>(), f.value.parse::<i64>()) {
-                match f.comparison {
-                    DISCORD_SEARCH_CMP_LE => ai <= bi,
-                    DISCORD_SEARCH_CMP_LT => ai < bi,
-                    DISCORD_SEARCH_CMP_EQ => ai == bi,
-                    DISCORD_SEARCH_CMP_GT => ai > bi,
-                    DISCORD_SEARCH_CMP_GE => ai >= bi,
-                    DISCORD_SEARCH_CMP_NE => ai != bi,
-                    _ => false,
-                }
+                compare_with(f.comparison, ai, bi, |x, y| x == y)
             } else {
                 let (Ok(a), Ok(b)) = (actual.parse::<f64>(), f.value.parse::<f64>()) else {
                     return false;
                 };
-                match f.comparison {
-                    DISCORD_SEARCH_CMP_LE => a <= b,
-                    DISCORD_SEARCH_CMP_LT => a < b,
-                    DISCORD_SEARCH_CMP_EQ => numeric_eq(a, b),
-                    DISCORD_SEARCH_CMP_GT => a > b,
-                    DISCORD_SEARCH_CMP_GE => a >= b,
-                    DISCORD_SEARCH_CMP_NE => !numeric_eq(a, b),
-                    _ => false,
-                }
+                compare_with(f.comparison, a, b, |x, y| numeric_eq(*x, *y))
             }
         } else {
-            match f.comparison {
-                DISCORD_SEARCH_CMP_LE => actual.as_str() <= f.value.as_str(),
-                DISCORD_SEARCH_CMP_LT => actual.as_str() < f.value.as_str(),
-                DISCORD_SEARCH_CMP_EQ => actual == &f.value,
-                DISCORD_SEARCH_CMP_GT => actual.as_str() > f.value.as_str(),
-                DISCORD_SEARCH_CMP_GE => actual.as_str() >= f.value.as_str(),
-                DISCORD_SEARCH_CMP_NE => actual != &f.value,
-                _ => false,
-            }
+            compare_with(f.comparison, actual.as_str(), f.value.as_str(), |x, y| {
+                x == y
+            })
         };
         if !ok {
             return false;

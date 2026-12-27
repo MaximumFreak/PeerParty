@@ -52,31 +52,31 @@ fn leaderboard_gap() {
     crate::log_gap!("galaxy", "leaderboards (answered as offline)");
 }
 
-fn entries_failed(name: *const c_char, listener: usize) {
+fn leaderboard_fail(
+    name: *const c_char,
+    event: &'static str,
+    listener: usize,
+    call: impl Fn(usize, *const c_char) + Send + 'static,
+) {
     ours();
     leaderboard_gap();
     let n = owned(&s(name));
-    notify(LEADERBOARD_ENTRIES_RETRIEVE, listener, move |l| {
-        virt!(
-            l,
-            2,
-            fn(*const c_char, u32),
-            n.as_ptr(),
-            ENTRIES_CONNECTION_FAILURE
-        )
+    notify(event, listener, move |l| call(l, n.as_ptr()));
+}
+
+fn entries_failed(name: *const c_char, listener: usize) {
+    leaderboard_fail(name, LEADERBOARD_ENTRIES_RETRIEVE, listener, |l, p| {
+        virt!(l, 2, fn(*const c_char, u32), p, ENTRIES_CONNECTION_FAILURE)
     });
 }
 
 fn score_failed(name: *const c_char, score: i32, listener: usize) {
-    ours();
-    leaderboard_gap();
-    let n = owned(&s(name));
-    notify(LEADERBOARD_SCORE_UPDATE, listener, move |l| {
+    leaderboard_fail(name, LEADERBOARD_SCORE_UPDATE, listener, move |l, p| {
         virt!(
             l,
             2,
             fn(*const c_char, i32, u32),
-            n.as_ptr(),
+            p,
             score,
             SCORE_CONNECTION_FAILURE
         )
@@ -84,17 +84,8 @@ fn score_failed(name: *const c_char, score: i32, listener: usize) {
 }
 
 fn leaderboard_failed(name: *const c_char, listener: usize) {
-    ours();
-    leaderboard_gap();
-    let n = owned(&s(name));
-    notify(LEADERBOARD_RETRIEVE, listener, move |l| {
-        virt!(
-            l,
-            2,
-            fn(*const c_char, u32),
-            n.as_ptr(),
-            STATS_CONNECTION_FAILURE
-        )
+    leaderboard_fail(name, LEADERBOARD_RETRIEVE, listener, |l, p| {
+        virt!(l, 2, fn(*const c_char, u32), p, STATS_CONNECTION_FAILURE)
     });
 }
 
