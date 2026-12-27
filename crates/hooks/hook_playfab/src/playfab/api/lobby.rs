@@ -14,6 +14,7 @@ use crate::util::json::Json;
 use super::state::{ENTITY_TYPE, entity_id, error, ok};
 
 const SEARCH_WAIT: Duration = Duration::from_secs(2);
+const MAX_CHANGE_NUMS: usize = 512;
 
 static CHANGE_NUMS: LazyLock<Mutex<HashMap<String, u64>>> =
     LazyLock::new(|| Mutex::new("playfab.api.lobby.change_nums", HashMap::new()));
@@ -27,6 +28,12 @@ fn lobby_change_number(id: &str) -> u64 {
 
 fn bump_lobby_change_number(id: &str) -> u64 {
     let mut nums = crate::playfab::lock_sdk(&CHANGE_NUMS, "playfab.api.lobby.change_nums");
+    if !nums.contains_key(id)
+        && nums.len() >= MAX_CHANGE_NUMS
+        && let Some(evict) = nums.keys().next().cloned()
+    {
+        nums.remove(&evict);
+    }
     let entry = nums.entry(id.to_string()).or_insert(1);
     *entry = entry.saturating_add(1);
     *entry

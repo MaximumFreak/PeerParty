@@ -179,10 +179,24 @@ ffi_fn! {
         lock_sdk(&core.state, "discord.storage").push_cb(move || {
             if let Some(f) = callback {
                 match outcome {
-                    // SAFETY: `slice` lives for the duration of the callback call.
-                    Ok(mut slice) => unsafe {
-                        f(cb_data as *mut c_void, DISCORD_RESULT_OK, slice.as_mut_ptr(), slice.len() as u32);
-                    },
+                    Ok(mut slice) => {
+                        if let Ok(len) = u32::try_from(slice.len()) {
+                            // SAFETY: `slice` lives for the duration of the callback call, and callback/cb_data come from the game.
+                            unsafe {
+                                f(cb_data as *mut c_void, DISCORD_RESULT_OK, slice.as_mut_ptr(), len);
+                            }
+                        } else {
+                            // SAFETY: Callback pointer and `cb_data` come from the game.
+                            unsafe {
+                                f(
+                                    cb_data as *mut c_void,
+                                    DISCORD_RESULT_INTERNAL_ERROR,
+                                    std::ptr::null_mut(),
+                                    0,
+                                );
+                            }
+                        }
+                    }
                     // SAFETY: Callback pointer and `cb_data` come from the game.
                     Err(e) => unsafe {
                         f(cb_data as *mut c_void, e, std::ptr::null_mut(), 0);
