@@ -189,6 +189,41 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+fn read_ring_into(ring: &mut VecDeque<f32>, out: &mut [f32]) -> usize {
+    let n = ring.len().min(out.len());
+    if n > 0 {
+        let (s1, s2) = ring.as_slices();
+        let c1 = s1.len().min(n);
+        out[..c1].copy_from_slice(&s1[..c1]);
+        let c2 = n - c1;
+        if c2 > 0 {
+            out[c1..n].copy_from_slice(&s2[..c2]);
+        }
+        ring.drain(..n);
+    }
+    out[n..].fill(0.0);
+    n
+}
+
+fn mix_ring_into(ring: &mut VecDeque<f32>, out: &mut [f32]) -> usize {
+    let n = ring.len().min(out.len());
+    if n > 0 {
+        let (s1, s2) = ring.as_slices();
+        let c1 = s1.len().min(n);
+        for (slot, &sample) in out[..c1].iter_mut().zip(&s1[..c1]) {
+            *slot = (*slot + sample).clamp(-1.0, 1.0);
+        }
+        let c2 = n - c1;
+        if c2 > 0 {
+            for (slot, &sample) in out[c1..n].iter_mut().zip(&s2[..c2]) {
+                *slot = (*slot + sample).clamp(-1.0, 1.0);
+            }
+        }
+        ring.drain(..n);
+    }
+    n
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "C" fn odin_audio_read_data(stream: OdinMediaStreamHandle, out_buffer: *mut f32, out_buffer_len: usize) -> OdinReturnCode {
         if !active() {
@@ -216,14 +251,7 @@ crate::sys::ffi::ffi_fn! {
         }) else {
             return ERR_INVALID_ARGUMENT;
         };
-        let n = st.ring.len().min(out_buffer_len);
-        for slot in &mut out[..n] {
-            *slot = st.ring.pop_front().unwrap_or(0.0);
-        }
-        for slot in &mut out[n..] {
-            *slot = 0.0;
-        }
-        n as OdinReturnCode
+        read_ring_into(&mut st.ring, out) as OdinReturnCode
     }
 }
 
@@ -324,12 +352,9 @@ crate::sys::ffi::ffi_fn! {
         let mut max_read = 0usize;
         for &h in handles {
             if let Some(st) = s.streams.get_mut(&h) {
-                let n = st.ring.len().min(out_buffer_len);
+                let n = mix_ring_into(&mut st.ring, out);
                 if n > max_read {
                     max_read = n;
-                }
-                for slot in &mut out[..n] {
-                    *slot = (*slot + st.ring.pop_front().unwrap_or(0.0)).clamp(-1.0, 1.0);
                 }
             }
         }
@@ -667,5 +692,44 @@ crate::sys::ffi::ffi_fn! {
             Ok(n) => n as OdinReturnCode,
             Err(_) => ERR_BUFFER_TOO_SMALL,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wrapped_ring() -> VecDeque<f32> {
+        let mut ring = VecDeque::with_capacity(4);
+        ring.push_back(99.0);
+        ring.push_back(99.0);
+        ring.pop_front();
+        ring.pop_front();
+        for v in [0.25, 0.75, -0.5, -0.8] {
+            ring.push_back(v);
+        }
+        let (s1, s2) = ring.as_slices();
+        assert!(!s1.is_empty() && !s2.is_empty());
+        ring
+    }
+
+    #[test]
+    fn read_ring_into_handles_wrap_around_and_zero_pads() {
+        let mut ring = wrapped_ring();
+        let mut out = [9.0f32; 6];
+        let n = read_ring_into(&mut ring, &mut out);
+        assert_eq!(n, 4);
+        assert_eq!(out, [0.25, 0.75, -0.5, -0.8, 0.0, 0.0]);
+        assert!(ring.is_empty());
+    }
+
+    #[test]
+    fn mix_ring_into_handles_wrap_around_and_clamps() {
+        let mut ring = wrapped_ring();
+        let mut out = [0.5f32, 0.5, -0.25, -0.5, 0.1];
+        let n = mix_ring_into(&mut ring, &mut out);
+        assert_eq!(n, 4);
+        assert_eq!(out, [0.75, 1.0, -0.75, -1.0, 0.1]);
+        assert!(ring.is_empty());
     }
 }
