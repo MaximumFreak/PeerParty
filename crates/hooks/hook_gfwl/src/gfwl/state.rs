@@ -462,3 +462,5 @@ pub fn close_handle(h: usize) -> i32 {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_extra;

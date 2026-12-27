@@ -184,6 +184,8 @@ mod session_shell_frame;
 #[cfg(test)]
 mod session_tests;
 #[cfg(test)]
+mod session_tests_extra;
+#[cfg(test)]
 mod session_tests_input;
 #[cfg(test)]
 mod session_tests_monitors;
