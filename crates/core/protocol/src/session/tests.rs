@@ -428,3 +428,30 @@ fn pane_fit_parse_handles_case_whitespace_and_utf8() {
     assert_eq!(PaneFit::parse(""), None);
     assert_eq!(PaneFit::parse("zoom"), None);
 }
+
+#[test]
+fn pane_slot_decode_enforces_field_count_and_optional_flags() {
+    assert_eq!(PaneSlot::decode("0,0,100"), None);
+    assert_eq!(
+        PaneSlot::decode("0,0,1000,1000,fit,auto,0,p,m1,r90,extra"),
+        None
+    );
+    let min = PaneSlot::decode("10,20,300,400");
+    assert!(min.is_some());
+    if let Some(s) = min {
+        assert_eq!(
+            (s.rect.x, s.rect.y, s.rect.w, s.rect.h),
+            (10, 20, 1000, 1000)
+        );
+        assert_eq!(s.z, 0);
+        assert!(!s.keep_picture);
+        assert_eq!((s.monitor, s.rotation), (0, 0));
+    }
+    let full = PaneSlot::decode("0,0,500,500,fill,16:9,2,p,m1,r270");
+    assert!(full.is_some());
+    if let Some(s) = full {
+        assert_eq!(s.z, 2);
+        assert!(s.keep_picture);
+        assert_eq!((s.monitor, s.rotation), (1, 3));
+    }
+}

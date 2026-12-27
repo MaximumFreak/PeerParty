@@ -230,7 +230,11 @@ fn find_proton_in_roots(
         };
         for entry in rd.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if !name.to_ascii_lowercase().starts_with("proton") {
+            if !name
+                .as_bytes()
+                .get(..6)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"proton"))
+            {
                 continue;
             }
             let p = entry.path().join("proton");
@@ -241,8 +245,10 @@ fn find_proton_in_roots(
         }
     }
 
-    candidates.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.2.cmp(&a.2)));
-    candidates.into_iter().next().map(|(_, p, n)| (p, n))
+    candidates
+        .into_iter()
+        .min_by(|a, b| b.0.cmp(&a.0).then_with(|| b.2.cmp(&a.2)))
+        .map(|(_, p, n)| (p, n))
 }
 
 /// Finds a Proton executable (`.../proton`) matching `preferred_tool` (e.g.

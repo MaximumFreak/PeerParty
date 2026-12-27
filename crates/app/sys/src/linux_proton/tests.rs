@@ -443,3 +443,26 @@ fn container_reserved_paths_and_mounts_filter_safely() {
     );
     assert_eq!(mounts.as_deref(), Some("/opt/peerparty:/run/media/deck/SD"));
 }
+
+#[test]
+fn find_proton_in_roots_matches_case_insensitively_and_picks_highest() {
+    let base = std::env::temp_dir().join(format!("pp-proton-r110-{}", std::process::id()));
+    let common = base.join("steamapps").join("common");
+    let _ = fs::remove_dir_all(&base);
+    let p_short = common.join("pro");
+    let p_9 = common.join("PROTON 9.0");
+    let p_exp = common.join("Proton - Experimental");
+    let _ = fs::create_dir_all(&p_short);
+    let _ = fs::create_dir_all(&p_9);
+    let _ = fs::create_dir_all(&p_exp);
+    let _ = fs::write(p_short.join("proton"), "");
+    let _ = fs::write(p_9.join("proton"), "");
+    let _ = fs::write(p_exp.join("proton"), "");
+
+    let found = find_proton_in_roots(&[], std::slice::from_ref(&base), None);
+    assert_eq!(
+        found.as_ref().map(|(_, n)| n.as_str()),
+        Some("Proton - Experimental")
+    );
+    let _ = fs::remove_dir_all(&base);
+}

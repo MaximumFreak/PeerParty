@@ -588,30 +588,32 @@ impl PaneSlot {
 
     /// Parses a compact wire-encoded [`PaneSlot`] string.
     pub fn decode(s: &str) -> Option<PaneSlot> {
-        let parts: Vec<&str> = s.split(',').collect();
-        if parts.len() < 4 || parts.len() > 10 {
-            return None;
-        }
-        let x: u16 = parts[0].parse().ok()?;
-        let y: u16 = parts[1].parse().ok()?;
-        let w: u16 = parts[2].parse().ok()?;
-        let h: u16 = parts[3].parse().ok()?;
-        let fit = match parts.get(4) {
+        let mut parts = s.split(',');
+        let x: u16 = parts.next()?.parse().ok()?;
+        let y: u16 = parts.next()?.parse().ok()?;
+        let w: u16 = parts.next()?.parse().ok()?;
+        let h: u16 = parts.next()?.parse().ok()?;
+        let fit = match parts.next() {
             Some(s) => PaneFit::parse(s)?,
             None => PaneFit::default(),
         };
-        let aspect = match parts.get(5) {
+        let aspect = match parts.next() {
             Some(s) => VirtualAspect::parse(s)?,
             None => VirtualAspect::default(),
         };
-        let z = match parts.get(6) {
+        let z = match parts.next() {
             Some(s) => s.parse::<u8>().ok()?,
             None => 0,
         };
         let mut keep_picture = false;
         let mut monitor = 0u8;
         let mut rotation = 0u8;
-        for &flag in parts.get(7..).unwrap_or(&[]) {
+        let mut flag_count = 0usize;
+        for flag in parts {
+            flag_count += 1;
+            if flag_count > 3 {
+                return None;
+            }
             if flag == "p" {
                 keep_picture = true;
             } else if let Some(m) = flag.strip_prefix('m') {
