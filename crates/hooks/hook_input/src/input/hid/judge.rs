@@ -77,9 +77,10 @@ pub(super) fn device_of(h: usize) -> Option<device::Hid> {
             let hid = known[i].1;
             // Most recently used last: the one dropped when full is the longest unread.
             let last = known.len() - 1;
-            if i != last {
-                let e = known.remove(i);
-                known.push(e);
+            if i != last
+                && let Some(e) = known.remove(i)
+            {
+                known.push_back(e);
             }
             return hid;
         }
@@ -103,9 +104,9 @@ pub(super) fn device_of(h: usize) -> Option<device::Hid> {
     {
         let mut known = lock_state(&STATE.known, "input.hid.known");
         if known.len() >= KNOWN_MAX {
-            known.remove(0);
+            known.pop_front();
         }
-        known.push((h, d));
+        known.push_back((h, d));
         STATE.known_any.store(true, Ordering::Release);
     }
     // Not under `KNOWN`: placing a handle opened before the hook (`may_unplug`) opens

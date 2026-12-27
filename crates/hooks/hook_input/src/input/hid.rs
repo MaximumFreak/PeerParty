@@ -47,6 +47,7 @@ pub use judge::{devices_changed, hidden};
 
 use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::traced::Mutex;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 use super::{Policy, arm_detour as arm, device, lock_state, module, policy, proc_addr};
@@ -158,7 +159,7 @@ struct HidState {
     counters: HidCounters,
     /// Which device handles are HID devices (`device::of_handle`), most recently used last;
     /// files, pipes and the console are never kept (`GetFileType` tells them apart at once).
-    known: Mutex<Vec<(usize, Option<device::Hid>)>>,
+    known: Mutex<VecDeque<(usize, Option<device::Hid>)>>,
     known_any: AtomicBool,
     /// Handles of other players' controllers, unplugged for this copy (until one turns out
     /// to be its own after all: `judge`).
@@ -185,7 +186,7 @@ impl HidState {
     const fn new() -> Self {
         Self {
             counters: HidCounters::new(),
-            known: Mutex::new("input.hid.known", Vec::new()),
+            known: Mutex::new("input.hid.known", VecDeque::new()),
             known_any: AtomicBool::new(false),
             gone: Mutex::new("input.hid.gone", Vec::new()),
             gone_any: AtomicBool::new(false),

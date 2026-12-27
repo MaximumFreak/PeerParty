@@ -298,7 +298,7 @@ impl WinexinputHandles {
     }
 }
 
-type RawDeviceCache = Mutex<Vec<(isize, Option<Hid>, Option<Option<u8>>)>>;
+type RawDeviceCache = Mutex<std::collections::VecDeque<(isize, Option<Hid>, Option<Option<u8>>)>>;
 type DevicePathCache = Mutex<Vec<(Vec<u16>, Option<Hid>, Option<bool>)>>;
 
 /// Consolidated process-global state for HID/Raw Input device identification, standby
@@ -332,7 +332,7 @@ impl DeviceState {
         Self {
             hid_fns: OnceLock::new(),
             thread_desc_fns: OnceLock::new(),
-            raw: Mutex::new("input.device.raw", Vec::new()),
+            raw: Mutex::new("input.device.raw", std::collections::VecDeque::new()),
             paths: Mutex::new("input.device.paths", Vec::new()),
             standby_anchor: Mutex::new("input.device.standby_anchor", None),
             game_opens_pads: AtomicBool::new(false),
@@ -776,9 +776,9 @@ pub(super) fn of_raw(dev: isize) -> Option<Hid> {
     }
     let mut known = super::lock_state(&STATE.raw, "device::raw");
     if known.len() >= 64 {
-        known.remove(0);
+        known.pop_front();
     }
-    known.push((dev, d, ig));
+    known.push_back((dev, d, ig));
     d
 }
 

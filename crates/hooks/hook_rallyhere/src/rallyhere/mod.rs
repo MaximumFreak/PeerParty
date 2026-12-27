@@ -274,7 +274,7 @@ pub struct State {
     portal_user_id: String,
     presence: Presence,
     /// Matches, the most recently changed last.
-    matches: Vec<Json>,
+    matches: std::collections::VecDeque<Json>,
     /// The config's key-values.
     kv: Vec<(String, String)>,
     /// The config's session templates, by session type.
@@ -298,7 +298,7 @@ impl State {
             platform: None,
             portal_user_id: String::new(),
             presence: Presence::default(),
-            matches: Vec::new(),
+            matches: std::collections::VecDeque::new(),
             kv: Vec::new(),
             templates: Vec::new(),
             regions: Vec::new(),
@@ -370,7 +370,7 @@ impl State {
 
     fn save_matches(&self) {
         let Some(dir) = &self.dir else { return };
-        let text = Json::Arr(self.matches.clone()).to_string();
+        let text = Json::Arr(self.matches.iter().cloned().collect()).to_string();
         if let Err(e) =
             crate::util::local_store::write_atomic(&dir.join("matches.json"), text.as_bytes())
         {
