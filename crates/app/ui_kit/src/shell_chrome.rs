@@ -519,140 +519,123 @@ pub fn window_controls(ui: &mut egui::Ui, maximized: bool) -> Option<WindowChrom
     let mut act = None;
     let btn_size = vec2(36.0, 30.0);
     let radius = CornerRadius::same(7);
+    let mut draw_btn =
+        |id: &str,
+         tip: &str,
+         danger: bool,
+         action: WindowChromeAction,
+         glyph: &dyn Fn(&egui::Painter, egui::Pos2, Color32)| {
+            let (r, _) = ui.allocate_exact_size(btn_size, Sense::hover());
+            let resp = ui
+                .interact(r, ui.make_persistent_id(id), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(tip);
+            let hov = theme::anim(
+                ui.ctx(),
+                resp.id.with("h"),
+                resp.hovered() || widgets::is_focused(&resp),
+            );
+            let press = theme::anim(
+                ui.ctx(),
+                resp.id.with("d"),
+                resp.is_pointer_button_down_on(),
+            );
+            let p = ui.painter();
+            if hov > 0.01 || press > 0.01 {
+                let fill = if danger {
+                    theme::mix(BAD.gamma_multiply(0.88 * hov), BAD, press)
+                } else {
+                    theme::mix(CARD_HI, theme::CARD_HOVER, press).gamma_multiply(hov.max(press))
+                };
+                p.rect_filled(r, radius, fill);
+            }
+            let c = r.center() + vec2(0.0, 0.6 * press);
+            let fg = theme::mix(
+                TEXT2,
+                if danger { Color32::WHITE } else { TEXT },
+                hov.max(press),
+            );
+            glyph(p, c, fg);
+            widgets::ring_only(ui, &resp, 7.0);
+            if resp.clicked() {
+                act = Some(action);
+            }
+        };
 
     // 1. Close (far right)
-    let (r, _) = ui.allocate_exact_size(btn_size, Sense::hover());
-    let resp = ui.interact(r, ui.make_persistent_id("win-close"), Sense::click());
-    let resp = resp
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(t!("shell.win_close"));
-    let hov = theme::anim(
-        ui.ctx(),
-        resp.id.with("h"),
-        resp.hovered() || widgets::is_focused(&resp),
+    draw_btn(
+        "win-close",
+        t!("shell.win_close"),
+        true,
+        WindowChromeAction::Close,
+        &|p, c, fg| {
+            let d = 4.5;
+            p.line_segment(
+                [pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)],
+                Stroke::new(1.4, fg),
+            );
+            p.line_segment(
+                [pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)],
+                Stroke::new(1.4, fg),
+            );
+        },
     );
-    let press = theme::anim(
-        ui.ctx(),
-        resp.id.with("d"),
-        resp.is_pointer_button_down_on(),
-    );
-    let p = ui.painter();
-    if hov > 0.01 || press > 0.01 {
-        let fill = theme::mix(BAD.gamma_multiply(0.88 * hov), BAD, press);
-        p.rect_filled(r, radius, fill);
-    }
-    let c = r.center() + vec2(0.0, 0.6 * press);
-    let fg = theme::mix(TEXT2, Color32::WHITE, hov.max(press));
-    let d = 4.5;
-    p.line_segment(
-        [pos2(c.x - d, c.y - d), pos2(c.x + d, c.y + d)],
-        Stroke::new(1.4, fg),
-    );
-    p.line_segment(
-        [pos2(c.x + d, c.y - d), pos2(c.x - d, c.y + d)],
-        Stroke::new(1.4, fg),
-    );
-    widgets::ring_only(ui, &resp, 7.0);
-    if resp.clicked() {
-        act = Some(WindowChromeAction::Close);
-    }
 
     // 2. Maximize / Restore
-    let (r, _) = ui.allocate_exact_size(btn_size, Sense::hover());
-    let resp = ui.interact(r, ui.make_persistent_id("win-max"), Sense::click());
-    let resp = resp
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if maximized {
-            t!("shell.win_restore")
-        } else {
-            t!("shell.win_maximize")
-        });
-    let hov = theme::anim(
-        ui.ctx(),
-        resp.id.with("h"),
-        resp.hovered() || widgets::is_focused(&resp),
-    );
-    let press = theme::anim(
-        ui.ctx(),
-        resp.id.with("d"),
-        resp.is_pointer_button_down_on(),
-    );
-    let p = ui.painter();
-    if hov > 0.01 || press > 0.01 {
-        p.rect_filled(
-            r,
-            radius,
-            theme::mix(CARD_HI, theme::CARD_HOVER, press).gamma_multiply(hov.max(press)),
-        );
-    }
-    let c = r.center() + vec2(0.0, 0.6 * press);
-    let fg = theme::mix(TEXT2, TEXT, hov.max(press));
-    if maximized {
-        // Overlapping double-square restore glyph
-        let front = Rect::from_center_size(c + vec2(-1.2, 1.2), vec2(8.0, 8.0));
-        let back = Rect::from_center_size(c + vec2(1.2, -1.2), vec2(8.0, 8.0));
-        p.line_segment(
-            [
-                pos2(back.left(), back.top()),
-                pos2(back.right(), back.top()),
-            ],
-            Stroke::new(1.3, fg),
-        );
-        p.line_segment(
-            [
-                pos2(back.right(), back.top()),
-                pos2(back.right(), back.bottom()),
-            ],
-            Stroke::new(1.3, fg),
-        );
-        p.rect_stroke(front, 1.5, Stroke::new(1.3, fg), StrokeKind::Middle);
+    let max_tip = if maximized {
+        t!("shell.win_restore")
     } else {
-        p.rect_stroke(
-            Rect::from_center_size(c, vec2(9.0, 9.0)),
-            1.5,
-            Stroke::new(1.3, fg),
-            StrokeKind::Middle,
-        );
-    }
-    widgets::ring_only(ui, &resp, 7.0);
-    if resp.clicked() {
-        act = Some(WindowChromeAction::ToggleMaximize);
-    }
+        t!("shell.win_maximize")
+    };
+    draw_btn(
+        "win-max",
+        max_tip,
+        false,
+        WindowChromeAction::ToggleMaximize,
+        &|p, c, fg| {
+            if maximized {
+                // Overlapping double-square restore glyph
+                let front = Rect::from_center_size(c + vec2(-1.2, 1.2), vec2(8.0, 8.0));
+                let back = Rect::from_center_size(c + vec2(1.2, -1.2), vec2(8.0, 8.0));
+                p.line_segment(
+                    [
+                        pos2(back.left(), back.top()),
+                        pos2(back.right(), back.top()),
+                    ],
+                    Stroke::new(1.3, fg),
+                );
+                p.line_segment(
+                    [
+                        pos2(back.right(), back.top()),
+                        pos2(back.right(), back.bottom()),
+                    ],
+                    Stroke::new(1.3, fg),
+                );
+                p.rect_stroke(front, 1.5, Stroke::new(1.3, fg), StrokeKind::Middle);
+            } else {
+                p.rect_stroke(
+                    Rect::from_center_size(c, vec2(9.0, 9.0)),
+                    1.5,
+                    Stroke::new(1.3, fg),
+                    StrokeKind::Middle,
+                );
+            }
+        },
+    );
 
     // 3. Minimize
-    let (r, _) = ui.allocate_exact_size(btn_size, Sense::hover());
-    let resp = ui.interact(r, ui.make_persistent_id("win-min"), Sense::click());
-    let resp = resp
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(t!("shell.win_minimize"));
-    let hov = theme::anim(
-        ui.ctx(),
-        resp.id.with("h"),
-        resp.hovered() || widgets::is_focused(&resp),
+    draw_btn(
+        "win-min",
+        t!("shell.win_minimize"),
+        false,
+        WindowChromeAction::Minimize,
+        &|p, c, fg| {
+            p.line_segment(
+                [pos2(c.x - 5.0, c.y + 0.5), pos2(c.x + 5.0, c.y + 0.5)],
+                Stroke::new(1.4, fg),
+            );
+        },
     );
-    let press = theme::anim(
-        ui.ctx(),
-        resp.id.with("d"),
-        resp.is_pointer_button_down_on(),
-    );
-    let p = ui.painter();
-    if hov > 0.01 || press > 0.01 {
-        p.rect_filled(
-            r,
-            radius,
-            theme::mix(CARD_HI, theme::CARD_HOVER, press).gamma_multiply(hov.max(press)),
-        );
-    }
-    let c = r.center() + vec2(0.0, 0.6 * press);
-    let fg = theme::mix(TEXT2, TEXT, hov.max(press));
-    p.line_segment(
-        [pos2(c.x - 5.0, c.y + 0.5), pos2(c.x + 5.0, c.y + 0.5)],
-        Stroke::new(1.4, fg),
-    );
-    widgets::ring_only(ui, &resp, 7.0);
-    if resp.clicked() {
-        act = Some(WindowChromeAction::Minimize);
-    }
 
     act
 }
