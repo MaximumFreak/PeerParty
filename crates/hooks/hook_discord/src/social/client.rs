@@ -632,7 +632,19 @@ fn handle_invite(
     let sender_uid = social_user_id(from);
     st.ids.insert(sender_uid, from);
     let msg_id = st.next_message_id();
+    const MAX_INVITE_SECRETS: usize = 256;
+    if st.invite_secrets_by_msg.len() >= MAX_INVITE_SECRETS
+        && let Some(&oldest) = st.invite_secrets_by_msg.keys().min()
+    {
+        st.invite_secrets_by_msg.remove(&oldest);
+    }
     st.invite_secrets_by_msg.insert(msg_id, secret.clone());
+    if st.invite_secrets_by_sender.len() >= MAX_INVITE_SECRETS
+        && !st.invite_secrets_by_sender.contains_key(&sender_uid)
+        && let Some(&oldest) = st.invite_secrets_by_sender.keys().next()
+    {
+        st.invite_secrets_by_sender.remove(&oldest);
+    }
     st.invite_secrets_by_sender
         .insert(sender_uid, secret.clone());
 

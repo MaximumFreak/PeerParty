@@ -64,6 +64,9 @@ pub(crate) struct RtaState {
     subs: Mutex<HashMap<u64, SubEntry>>,
 }
 
+/// Maximum active RTA subscriptions tracked simultaneously.
+const MAX_RTA_SUBS: usize = 256;
+
 impl RtaState {
     pub(crate) fn new() -> Self {
         Self {
@@ -88,6 +91,11 @@ impl RtaState {
             (None, Json::obj(vec![]))
         };
         let mut subs = super::lock_sdk(&self.subs, "xboxlive.rta.subs");
+        if subs.len() >= MAX_RTA_SUBS
+            && let Some(&oldest) = subs.keys().min()
+        {
+            subs.remove(&oldest);
+        }
         subs.insert(
             sub_id,
             SubEntry {

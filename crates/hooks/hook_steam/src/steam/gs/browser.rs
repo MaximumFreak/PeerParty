@@ -80,20 +80,26 @@ pub(super) fn start_list(kind: ListKind, filters: Vec<(String, String)>, respons
         .then(|| lan().map(|l| l.search(Query::new(NS))))
         .flatten();
     log!("steam-lan server list {kind:?} request={handle:#x} filters={filters:?}");
-    crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner")
-        .lists
-        .insert(
-            handle,
-            List {
-                kind,
-                filters,
-                response,
-                search,
-                items: Vec::new(),
-                refreshing: true,
-                generation: 0,
-            },
-        );
+    const MAX_SERVER_LISTS: usize = 64;
+    let mut inner = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner");
+    if inner.lists.len() >= MAX_SERVER_LISTS
+        && let Some(&oldest) = inner.lists.keys().min()
+    {
+        inner.lists.remove(&oldest);
+    }
+    inner.lists.insert(
+        handle,
+        List {
+            kind,
+            filters,
+            response,
+            search,
+            items: Vec::new(),
+            refreshing: true,
+            generation: 0,
+        },
+    );
+    drop(inner);
     if search.is_none() {
         // Nothing to look for: complete on the next dispatch.
         crate::sys::lock(&STATE.pending_empty).push((handle, 0));

@@ -18,7 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::abi::result::*;
 use super::{call, hand_out, ids, lan, later, owned_str, release, trace};
-use crate::util::crypto::md5_hex;
+use crate::util::crypto::md5_hex_reader;
+use crate::util::local_store::read_bounded;
 
 const CANCELED: i32 = 17;
 const REQUEST_IN_PROGRESS: i32 = 39;
@@ -334,15 +335,9 @@ fn metadata(store: Store, name: &str) -> Option<usize> {
         return None;
     }
     let size = u32::try_from(meta.len()).ok()?;
-    let data = {
-        use std::io::Read;
-        let f = std::fs::File::open(&p).ok()?;
-        let mut buf = Vec::with_capacity(size as usize);
-        f.take(MAX_METADATA_FILE).read_to_end(&mut buf).ok()?;
-        buf
-    };
+    let md5_hex = md5_hex_reader(std::fs::File::open(&p).ok()?, MAX_METADATA_FILE).ok()?;
     let mut keep = Vec::new();
-    let md5 = owned_str(&mut keep, &md5_hex(&data));
+    let md5 = owned_str(&mut keep, &md5_hex);
     let filename = owned_str(&mut keep, name);
     Some(match store {
         Store::Title => hand_out(
@@ -462,41 +457,24 @@ static REQUESTS: peerparty_core::sync::traced::Mutex<Vec<std::sync::Arc<Request>
 
 /// Maximum player/title storage file size accepted by read, write, and duplicate (200 MiB).
 const MAX_PLAYER_FILE: usize = 200 << 20;
-/// Maximum tracked file transfer request handles before evicting the oldest entry.
+/// Maximum tracked file transfer request handles before rejecting new transfers when all are live.
 const MAX_REQUESTS: usize = 512;
 
-fn read_bounded(path: &std::path::Path, max: usize) -> Result<Option<Vec<u8>>, ()> {
-    use std::io::Read;
-    let Ok(f) = std::fs::File::open(path) else {
-        return Ok(None);
-    };
-    let mut buf = Vec::new();
-    let cap = (max as u64).saturating_add(1);
-    if f.take(cap).read_to_end(&mut buf).is_err() {
-        return Ok(None);
+fn new_request(filename: &str) -> Option<std::sync::Arc<Request>> {
+    let mut reqs = super::lock_sdk(&REQUESTS, "eos.storage.requests");
+    while reqs.len() >= MAX_REQUESTS {
+        let pos = reqs
+            .iter()
+            .position(|x| x.done.load(Ordering::Relaxed) || x.canceled.load(Ordering::Relaxed))?;
+        reqs.remove(pos);
     }
-    if buf.len() > max {
-        return Err(());
-    }
-    Ok(Some(buf))
-}
-
-fn new_request(filename: &str) -> std::sync::Arc<Request> {
     let r = std::sync::Arc::new(Request {
         filename: filename.to_string(),
         done: AtomicBool::new(false),
         canceled: AtomicBool::new(false),
     });
-    let mut reqs = super::lock_sdk(&REQUESTS, "eos.storage.requests");
-    while reqs.len() >= MAX_REQUESTS {
-        if let Some(pos) = reqs.iter().position(|x| x.done.load(Ordering::Relaxed)) {
-            reqs.remove(pos);
-        } else {
-            reqs.remove(0);
-        }
-    }
     reqs.push(r.clone());
-    r
+    Some(r)
 }
 
 fn handle_of(r: &std::sync::Arc<Request>) -> usize {
@@ -523,10 +501,27 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
         o.data_callback,
         o.progress_callback,
     );
-    let req = new_request(&name);
+    let Some(req) = new_request(&name) else {
+        later(move || {
+            let c_name = std::ffi::CString::new(name.replace('\0', "")).unwrap_or_default();
+            let info = FileDone {
+                result: LIMIT_EXCEEDED,
+                client_data: cd,
+                local: me_id(),
+                filename: c_name.as_ptr(),
+            };
+            // SAFETY: Caller supplied completion callback `cb` and `info` lives for the call.
+            unsafe { call(cb, &info) };
+        });
+        return 0;
+    };
     let handle = handle_of(&req);
     let data = match path(store, &name) {
-        Some(p) => read_bounded(&p, MAX_PLAYER_FILE),
+        Some(p) => match read_bounded(&p, MAX_PLAYER_FILE as u64) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => Err(()),
+            Err(_) => Ok(None),
+        },
         None => Ok(None),
     };
     trace(
@@ -664,7 +659,20 @@ crate::sys::ffi::ffi_fn! {
         // SAFETY: `o.filename` is a game-supplied C string pointer from `TransferOptions`.
         let name = unsafe { text(o.filename) };
         let (chunk, data_cb, progress_cb) = (write_chunk_size(o.chunk), o.data_callback, o.progress_callback);
-        let req = new_request(&name);
+        let Some(req) = new_request(&name) else {
+            later(move || {
+                let c_name = std::ffi::CString::new(name.replace('\0', "")).unwrap_or_default();
+                let info = FileDone {
+                    result: LIMIT_EXCEEDED,
+                    client_data: cd,
+                    local: me_id(),
+                    filename: c_name.as_ptr(),
+                };
+                // SAFETY: Caller supplied completion callback `cb` and `info` lives for the call.
+                unsafe { call(cb, &info) };
+            });
+            return 0;
+        };
         let handle = handle_of(&req);
         trace("EOS_PlayerDataStorage_WriteFile", || name.clone());
         later(move || {
@@ -748,7 +756,7 @@ fn duplicate_file(src: &std::path::Path, dst: &std::path::Path) -> bool {
     if src == dst {
         return src.is_file();
     }
-    let Ok(Some(bytes)) = read_bounded(src, MAX_PLAYER_FILE) else {
+    let Ok(bytes) = read_bounded(src, MAX_PLAYER_FILE as u64) else {
         return false;
     };
     crate::saves::write_whole(dst, &bytes).is_ok()

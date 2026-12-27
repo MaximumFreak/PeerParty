@@ -116,16 +116,7 @@ pub struct Title {
 const MAX_CONFIG_BYTES: usize = 1 << 20;
 
 fn read_config_bounded(path: &std::path::Path) -> Option<String> {
-    use std::io::Read;
-    let f = std::fs::File::open(path).ok()?;
-    let mut buf = Vec::new();
-    f.take(MAX_CONFIG_BYTES as u64 + 1)
-        .read_to_end(&mut buf)
-        .ok()?;
-    if buf.len() > MAX_CONFIG_BYTES {
-        return None;
-    }
-    String::from_utf8(buf).ok()
+    crate::util::local_store::read_to_string_bounded(path, MAX_CONFIG_BYTES as u64).ok()
 }
 
 /// This game's title (checked once): the MicrosoftGame.config in the exe's folder or one

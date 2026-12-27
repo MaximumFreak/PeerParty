@@ -327,6 +327,10 @@ pub(super) fn set_state(s: &mut State, h: u32, state: i32) {
         old,
     };
     let server = c.server;
+    const MAX_PENDING_EVENTS: usize = 4096;
+    if s.pending.len() >= MAX_PENDING_EVENTS {
+        s.pending.pop_front();
+    }
     s.pending.push_back((cb, ev, server));
 }
 

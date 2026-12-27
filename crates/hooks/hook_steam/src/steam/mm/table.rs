@@ -32,13 +32,25 @@ vtable_group! {
             call
         }
         "AddRequestLobbyListStringFilter" fn add_string_filter(_this: usize, key: *const c_char, value: *const c_char, cmp: i32) {
-            crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").next.filters.push(Filter::Str(s(key), s(value), cmp));
+            const MAX_LOBBY_FILTERS: usize = 64;
+            let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
+            if st.next.filters.len() < MAX_LOBBY_FILTERS {
+                st.next.filters.push(Filter::Str(s(key), s(value), cmp));
+            }
         }
         "AddRequestLobbyListNumericalFilter" fn add_numerical_filter(_this: usize, key: *const c_char, value: i32, cmp: i32) {
-            crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").next.filters.push(Filter::Num(s(key), value as i64, cmp));
+            const MAX_LOBBY_FILTERS: usize = 64;
+            let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
+            if st.next.filters.len() < MAX_LOBBY_FILTERS {
+                st.next.filters.push(Filter::Num(s(key), value as i64, cmp));
+            }
         }
         "AddRequestLobbyListNearValueFilter" fn add_near_filter(_this: usize, key: *const c_char, value: i32) {
-            crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").next.near.push((s(key), value as i64));
+            const MAX_LOBBY_FILTERS: usize = 64;
+            let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
+            if st.next.near.len() < MAX_LOBBY_FILTERS {
+                st.next.near.push((s(key), value as i64));
+            }
         }
         "AddRequestLobbyListFilterSlotsAvailable" fn add_slots_filter(_this: usize, n: i32) {
             crate::steam::lock_sdk(&STATE.inner, "steam.mm.s").next.slots = Some(n.max(0) as u32);

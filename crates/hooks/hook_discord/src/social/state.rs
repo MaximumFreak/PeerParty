@@ -331,6 +331,10 @@ impl SocialState {
     }
 
     pub fn push_cb(&mut self, f: impl FnOnce() + Send + 'static) {
+        const MAX_QUEUED_CBS: usize = 4096;
+        if self.queue.len() >= MAX_QUEUED_CBS {
+            self.queue.pop_front();
+        }
         self.queue.push_back(Box::new(f));
         notify_pump_wake();
     }

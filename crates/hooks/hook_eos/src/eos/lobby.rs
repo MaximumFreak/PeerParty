@@ -565,6 +565,8 @@ pub fn on_event(_lan: &Lan, ev: &Event) {
     notify(ev);
 }
 
+const MAX_HELD_PER_LOBBY: usize = 256;
+
 /// Keeps a notification for a lobby whose join hasn't been answered yet (`held`).
 fn hold(ev: &Event) -> bool {
     let (Event::LobbyUpdated { lobby }
@@ -575,6 +577,9 @@ fn hold(ev: &Event) -> bool {
     };
     match super::lock_sdk(&H, "eos.lobby.h").held.get_mut(lobby) {
         Some(q) => {
+            if q.len() >= MAX_HELD_PER_LOBBY {
+                q.remove(0);
+            }
             q.push(ev.clone());
             true
         }
@@ -623,8 +628,8 @@ fn notify(ev: &Event) {
                 format!("{lobby} {result:?} ({count} call(s))")
             });
             let (code, id) = (join_result(*result), intern(lobby) as usize);
-            let lobby = lobby.clone();
-            later_after(JOIN_LATENCY, move || {
+            let lobby_cb = lobby.clone();
+            if !later_after(JOIN_LATENCY, move || {
                 let Some((_, _, waiting)) =
                     super::lock_sdk(&H, "eos.lobby.h").delivering.remove(&token)
                 else {
@@ -643,12 +648,12 @@ fn notify(ev: &Event) {
                 // join for the same lobby is now in flight or delivering.
                 let held = {
                     let mut h = super::lock_sdk(&H, "eos.lobby.h");
-                    let newer = h.joins.contains_key(&lobby)
-                        || h.delivering.values().any(|(l, _, _)| l == &lobby);
+                    let newer = h.joins.contains_key(&lobby_cb)
+                        || h.delivering.values().any(|(l, _, _)| l == &lobby_cb);
                     if newer {
                         Vec::new()
                     } else {
-                        h.held.remove(&lobby).unwrap_or_default()
+                        h.held.remove(&lobby_cb).unwrap_or_default()
                     }
                 };
                 if joined {
@@ -656,7 +661,15 @@ fn notify(ev: &Event) {
                         notify(ev);
                     }
                 }
-            });
+            }) {
+                let mut h = super::lock_sdk(&H, "eos.lobby.h");
+                h.delivering.remove(&token);
+                let newer = h.joins.contains_key(lobby)
+                    || h.delivering.values().any(|(l, _, _)| l == lobby);
+                if !newer {
+                    h.held.remove(lobby);
+                }
+            }
         }
         Event::LobbyUpdated { lobby } => {
             for_each_listener(Kind::LobbyUpdate, None, |f, cd| {
