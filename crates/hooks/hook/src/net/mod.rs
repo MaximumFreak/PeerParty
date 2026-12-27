@@ -789,17 +789,24 @@ fn poll_and_distribute(lan: &Lan) {
     if events.is_empty() {
         return;
     }
-    let fronts_snap = events
+    let Some(fronts_snap) = events
         .iter()
         .any(|ev| matches!(ev, Event::Invite { .. }))
-        .then(fronts);
+        .then(fronts)
+    else {
+        {
+            let mut q = crate::sys::lock(&STATE.queues);
+            for ev in events {
+                enqueue(&mut q, Target::All, ev);
+            }
+        }
+        STATE.wake.notify_all();
+        return;
+    };
     let routed: Vec<(Target, Event)> = events
         .into_iter()
         .filter_map(|ev| {
-            let target = match fronts_snap.as_deref() {
-                Some(f) => resolve_target(&ev, f)?,
-                None => Target::All,
-            };
+            let target = resolve_target(&ev, &fronts_snap)?;
             Some((target, ev))
         })
         .collect();
@@ -873,11 +880,17 @@ fn poll_events(lan: &Lan) -> Vec<Event> {
 fn enqueue(q: &mut HashMap<Front, VecDeque<Event>>, target: Target, ev: Event) {
     match target {
         Target::All => {
-            for queue in q.values_mut() {
+            let len = q.len();
+            for (i, queue) in q.values_mut().enumerate() {
                 if queue.len() >= QUEUE_LIMIT {
                     queue.pop_front();
                 }
-                queue.push_back(ev.clone());
+                if i + 1 < len {
+                    queue.push_back(ev.clone());
+                } else {
+                    queue.push_back(ev);
+                    break;
+                }
             }
         }
         Target::One(front) => {

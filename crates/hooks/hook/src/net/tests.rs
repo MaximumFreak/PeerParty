@@ -569,3 +569,25 @@ fn parse_host_id_matches_hex_eq_ignore_ascii_case_and_rejects_padding() {
     assert_ne!(super::parse_host_id(&unknown), Some(me));
     assert_ne!(super::parse_host_id(&unknown), Some(other));
 }
+
+#[test]
+fn enqueue_all_delivers_to_zero_one_and_multiple_queues() {
+    use std::collections::{HashMap, VecDeque};
+
+    use peerparty_core::{Event, PeerId};
+
+    let ev = || Event::PresenceChanged(PeerId([0x42; 16]));
+
+    let mut q: HashMap<Front, VecDeque<Event>> = HashMap::new();
+    super::enqueue(&mut q, super::Target::All, ev());
+    assert!(q.is_empty());
+
+    q.insert(Front::Steam, VecDeque::new());
+    super::enqueue(&mut q, super::Target::All, ev());
+    assert_eq!(q.get(&Front::Steam).map(VecDeque::len), Some(1));
+
+    q.insert(Front::Eos, VecDeque::new());
+    super::enqueue(&mut q, super::Target::All, ev());
+    assert_eq!(q.get(&Front::Steam).map(VecDeque::len), Some(2));
+    assert_eq!(q.get(&Front::Eos).map(VecDeque::len), Some(1));
+}

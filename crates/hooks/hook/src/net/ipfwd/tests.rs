@@ -631,3 +631,47 @@ fn scoped_guard_resets_state_and_recovers_after_panic() {
     assert_eq!(STATE.cached_local_port(99), None);
     assert!(!crate::net::vlan::is_own_socket(fake_sock));
 }
+
+#[test]
+fn take_pending_on_and_overlapped_reused_update_event_counts() {
+    let _guard = scoped_ipfwd_test();
+    let p_no_routine = Pending {
+        socket: 10,
+        from: 0x1000,
+        cap: 16,
+        routine: None,
+        event: 0x2000,
+    };
+    PENDING.note_pending(101, p_no_routine);
+    assert_eq!(PENDING.event_pending_count(), 1);
+    assert!(PENDING.any_pending());
+
+    // Wrong socket leaves the entry intact.
+    assert!(PENDING.take_pending_on(99, 101).is_none());
+    assert_eq!(PENDING.event_pending_count(), 1);
+
+    // Matching socket removes entry and decrements event count.
+    let taken = PENDING.take_pending_on(10, 101);
+    assert_eq!(taken.map(|p| p.socket), Some(10));
+    assert_eq!(PENDING.event_pending_count(), 0);
+    assert!(!PENDING.any_pending());
+
+    // Entry with routine is preserved by overlapped_reused; entry without routine is dropped.
+    let p_with_routine = Pending {
+        routine: Some(routine),
+        event: 0x3000,
+        ..p_no_routine
+    };
+    PENDING.note_pending(202, p_with_routine);
+    PENDING.note_pending(203, p_no_routine);
+    assert_eq!(PENDING.event_pending_count(), 2);
+
+    PENDING.overlapped_reused(202);
+    assert_eq!(PENDING.event_pending_count(), 2);
+
+    PENDING.overlapped_reused(203);
+    assert_eq!(PENDING.event_pending_count(), 1);
+    assert!(PENDING.take_pending_on(10, 202).is_some());
+    assert_eq!(PENDING.event_pending_count(), 0);
+    assert!(!PENDING.any_pending());
+}

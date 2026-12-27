@@ -207,12 +207,13 @@ pub(super) unsafe fn flush_deferred_tcp_external(s: usize) {
     }
     let deferred = {
         let mut m = RUNTIME.sockets.write();
-        match m.get(&s).copied() {
-            Some(SockKind::DeferredTcp { v6 }) => {
-                m.remove(&s);
-                Some(v6)
-            }
-            _ => None,
+        if let std::collections::hash_map::Entry::Occupied(e) = m.entry(s)
+            && let SockKind::DeferredTcp { v6 } = *e.get()
+        {
+            e.remove();
+            Some(v6)
+        } else {
+            None
         }
     };
     if let Some(v6) = deferred {
@@ -862,7 +863,9 @@ pub fn local_dns_ip(host: &str) -> Option<String> {
 }
 
 pub(super) fn local_dns_ip_in(st: &State, host: &str) -> Option<String> {
-    let matches_empty = host.is_empty();
+    if host.is_empty() {
+        return Some(st.virtual_ip.to_string());
+    }
     let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
     let matches_real = !st.hostname_lower.is_empty()
         && (h == st.hostname_lower
@@ -872,7 +875,7 @@ pub(super) fn local_dns_ip_in(st: &State, host: &str) -> Option<String> {
         .synthetic_hostname
         .as_deref()
         .is_some_and(|s| !s.is_empty() && h.eq_ignore_ascii_case(s));
-    if matches_empty || matches_real || matches_synth {
+    if matches_real || matches_synth {
         Some(st.virtual_ip.to_string())
     } else {
         None
