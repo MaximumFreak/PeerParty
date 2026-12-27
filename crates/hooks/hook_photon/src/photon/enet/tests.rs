@@ -535,3 +535,66 @@ fn datagram_encryption_modes_10_and_11_transition_and_fragments() {
         assert!(got.contains(&b"unrel-msg".to_vec()));
     }
 }
+
+#[test]
+fn flush_orders_control_first_then_ascending_channels() {
+    let mut peer = Peer::blank(7, 0x1234_5678, 1200, 8, 0);
+    peer.state = State::Connected;
+
+    // Queue data channels out of order, plus unreliable on ch 3, then a control command.
+    assert!(peer.send(5, b"c5", true, false));
+    assert!(peer.send(2, b"c2", true, false));
+    assert!(peer.send(0, b"c0", true, false));
+    assert!(peer.send(3, b"c3-rel", true, false));
+    assert!(peer.send(3, b"c3-unrel", false, false));
+    assert!(peer.send(7, b"c7", true, false));
+    assert!(peer.send(1, b"c1", true, false));
+    peer.queue_reliable(Cmd::new(ct::PING, CONTROL, FLAG_RELIABLE));
+
+    let dgs = peer.flush(10);
+    assert_eq!(dgs.len(), 1);
+    let cmds = match parse(&dgs[0]) {
+        Ok((_, cmds)) => cmds,
+        Err(e) => panic!("failed to parse flushed datagram: {e}"),
+    };
+    let channels: Vec<u8> = cmds.iter().map(|c| c.ch).collect();
+    assert_eq!(channels, vec![CONTROL, 0, 1, 2, 3, 3, 5, 7]);
+    assert_eq!(cmds[4].payload, b"c3-rel");
+    assert_eq!(cmds[5].payload, b"c3-unrel");
+}
+
+#[test]
+fn dispatch_delivers_in_ascending_channel_order() {
+    let mut peer = Peer::blank(7, 0x1234_5678, 1200, 8, 0);
+    peer.state = State::Connected;
+
+    for (ch_id, payload) in [
+        (7u8, b"c7".as_slice()),
+        (2, b"c2".as_slice()),
+        (5, b"c5".as_slice()),
+        (0, b"c0".as_slice()),
+        (1, b"c1".as_slice()),
+    ] {
+        let mut cmd = Cmd::new(ct::RELIABLE, ch_id, FLAG_RELIABLE);
+        cmd.seq = 1;
+        cmd.payload = payload.to_vec();
+        if let Some(ch) = peer.channel(ch_id) {
+            ch.in_reliable.insert(1, cmd);
+        }
+    }
+
+    let mut delivered = Vec::new();
+    while let Some(d) = peer.dispatch() {
+        delivered.push((d.channel, d.reliable, d.payload));
+    }
+    assert_eq!(
+        delivered,
+        vec![
+            (0, true, b"c0".to_vec()),
+            (1, true, b"c1".to_vec()),
+            (2, true, b"c2".to_vec()),
+            (5, true, b"c5".to_vec()),
+            (7, true, b"c7".to_vec()),
+        ]
+    );
+}

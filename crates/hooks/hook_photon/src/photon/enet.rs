@@ -123,7 +123,7 @@ pub struct Peer {
     datagram_crypto: Option<DatagramCrypto>,
     mtu: usize,
     channel_count: u8,
-    channels: HashMap<u8, Channel>,
+    channels: BTreeMap<u8, Channel>,
     acks: Vec<Cmd>,
     sent: Vec<Sent>,
     rtt: i64,
@@ -149,7 +149,7 @@ impl Peer {
             datagram_crypto: None,
             mtu: mtu.clamp(576, 1500),
             channel_count,
-            channels: HashMap::new(),
+            channels: BTreeMap::new(),
             acks: Vec::new(),
             sent: Vec::new(),
             rtt: 200,
@@ -677,12 +677,7 @@ impl Peer {
         if self.state != State::Connected {
             return None;
         }
-        let mut keys: Vec<u8> = self.channels.keys().copied().collect();
-        keys.sort();
-        for k in keys {
-            let Some(ch) = self.channels.get_mut(&k) else {
-                continue;
-            };
+        for (&k, ch) in &mut self.channels {
             if let Some(c) = ch.in_unsequenced.pop_front() {
                 return Some(Delivery {
                     channel: k,
@@ -771,13 +766,7 @@ impl Peer {
             let c = s.cmd.clone();
             queue.push((c, Some(s)));
         }
-        let mut keys: Vec<u8> = self.channels.keys().copied().collect();
-        // Control channel first, then data channels in order.
-        keys.sort_by_key(|k| if *k == CONTROL { -1 } else { *k as i32 });
-        for k in keys {
-            let Some(ch) = self.channels.get_mut(&k) else {
-                continue;
-            };
+        fn drain_channel(ch: &mut Channel, queue: &mut Vec<(Cmd, Option<Sent>)>) {
             for c in ch.out_reliable.drain(..) {
                 queue.push((
                     c,
@@ -793,6 +782,16 @@ impl Peer {
             for c in ch.out_unreliable.drain(..) {
                 queue.push((c, None));
             }
+        }
+        // Control channel first, then data channels in ascending order.
+        if let Some(ch) = self.channels.get_mut(&CONTROL) {
+            drain_channel(ch, &mut queue);
+        }
+        for (&ch_id, ch) in &mut self.channels {
+            if ch_id == CONTROL {
+                continue;
+            }
+            drain_channel(ch, &mut queue);
         }
         let hdr = Header {
             peer_id: self.peer_id,
