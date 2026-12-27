@@ -208,23 +208,44 @@ fn umbrella_tokens(req: &Request) -> (u16, String) {
     (200, reply.to_string())
 }
 
+const OUTLINE_SECRETS: [&str; 7] = [
+    "token",
+    "ticket",
+    "signature",
+    "auth",
+    "key",
+    "secret",
+    "password",
+];
+
+/// Zero-allocation ASCII case-insensitive substring match against a lowercase ASCII needle.
+///
+/// Exact parity with `haystack.to_ascii_lowercase().contains(needle_lower)` for all UTF-8
+/// inputs because UTF-8 non-ASCII bytes (`>= 0x80`) never match ASCII bytes and are left
+/// unchanged by `to_ascii_lowercase`.
+fn contains_ascii_ci(haystack: &str, needle_lower: &str) -> bool {
+    let hb = haystack.as_bytes();
+    let nb = needle_lower.as_bytes();
+    let Some(&first) = nb.first() else {
+        return true;
+    };
+    if nb.len() > hb.len() {
+        return false;
+    }
+    let last = hb.len() - nb.len();
+    for i in 0..=last {
+        if hb[i].to_ascii_lowercase() == first && hb[i..i + nb.len()].eq_ignore_ascii_case(nb) {
+            return true;
+        }
+    }
+    false
+}
+
 /// A JSON value's outline for the log: keys, and each value's type and length, with short
 /// values that aren't credentials shown. Sign-in forms differ by platform (a Steam ticket,
 /// an Xbox token), and this says which one a game sent without logging the token.
 fn outline(v: &Json, depth: usize) -> String {
-    let secret = |k: &str| {
-        [
-            "token",
-            "ticket",
-            "signature",
-            "auth",
-            "key",
-            "secret",
-            "password",
-        ]
-        .iter()
-        .any(|s| k.to_ascii_lowercase().contains(s))
-    };
+    let secret = |k: &str| OUTLINE_SECRETS.iter().any(|s| contains_ascii_ci(k, s));
     match v {
         Json::Obj(pairs) if depth < 3 => {
             let inner: Vec<String> = pairs
@@ -539,5 +560,65 @@ mod tests {
         assert_eq!(u64::from_le_bytes(client[25..33].try_into().unwrap()), 7);
         // Both tickets carry the same session key.
         assert_eq!(client[97..121], server[..24]);
+    }
+
+    #[test]
+    fn contains_ascii_ci_matches_lowercase_contains_parity() {
+        let keys = [
+            "",
+            "a",
+            "ke",
+            "key",
+            "Key",
+            "KEY",
+            "x-ToKeN-id",
+            "sessionTicket",
+            "SIGNATURE",
+            "myAuthHeader",
+            "ClientSecret",
+            "USER_PASSWORD",
+            "identity",
+            "platform",
+            "héllo_tOkEn_世界",
+            "ééééé",
+            "clé_sécurisée",
+            "пароль",
+            "tokén",
+        ];
+        for k in keys {
+            let lower = k.to_ascii_lowercase();
+            for s in OUTLINE_SECRETS {
+                assert_eq!(
+                    contains_ascii_ci(k, s),
+                    lower.contains(s),
+                    "mismatch for key={k:?} needle={s:?}"
+                );
+            }
+            assert!(contains_ascii_ci(k, ""));
+        }
+    }
+
+    #[test]
+    fn outline_redacts_all_secret_keys_case_insensitively() {
+        let body = Json::obj(vec![
+            ("ToKeN", Json::str("XBL3.0 hidden1")),
+            ("session_TICKET", Json::str("abc hidden2")),
+            ("Signature", Json::str("sig hidden3")),
+            ("AUTH_blob", Json::str("auth hidden4")),
+            ("apiKEY", Json::str("key hidden5")),
+            ("clientSecret", Json::str("sec hidden6")),
+            ("user_PaSsWoRd", Json::str("pwd hidden7")),
+            ("platform", Json::str("pc")),
+            ("héllo_ToKeN", Json::str("utf8 hidden8")),
+            ("tokén", Json::str("shown")),
+        ]);
+        let o = outline(&body, 0);
+        for leaked in [
+            "hidden1", "hidden2", "hidden3", "hidden4", "hidden5", "hidden6", "hidden7", "hidden8",
+        ] {
+            assert!(!o.contains(leaked), "leaked {leaked} in {o}");
+        }
+        assert!(o.contains("platform: \"pc\""), "{o}");
+        assert!(o.contains("tokén: \"shown\""), "{o}");
     }
 }
