@@ -102,13 +102,7 @@ fn fusion_trace() -> bool {
 
 /// A packet's length and first 160 bytes, in hex.
 fn head(b: &[u8]) -> String {
-    let hex: Vec<String> = b.iter().take(160).map(|x| format!("{x:02x}")).collect();
-    format!(
-        "{} bytes {}{}",
-        b.len(),
-        hex.join(" "),
-        if b.len() > 160 { " ..." } else { "" }
-    )
+    super::fusion::hex_head(b, 160)
 }
 
 fn resp(code: u8, ret: i16, debug: Option<&str>, params: Params) -> Response {
