@@ -253,7 +253,7 @@ fn handle_reservations(id: &str, parsed: &Json) -> (u16, String) {
 
 fn handle_play(id: &str) -> (u16, String) {
     let (local_pid, _) = local_identity();
-    let (region, max_players, sim_slug, name) = {
+    let (region, max_players, sim_slug, name, member_pids) = {
         let st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
         let Some(lobby) = st.lobbies.get(id) else {
             return (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found"));
@@ -264,11 +264,16 @@ fn handle_play(id: &str) -> (u16, String) {
                 error_json("ERR_LOBBY_ACTION_NOT_ALLOWED", "only owner can start play"),
             );
         }
+        let mut pids: Vec<String> = lobby.players.iter().map(|p| p.player_id.clone()).collect();
+        if !lobby.owner_id.is_empty() && !pids.iter().any(|p| p == &lobby.owner_id) {
+            pids.push(lobby.owner_id.clone());
+        }
         (
             lobby.region.clone(),
             lobby.max_players,
             lobby.sim_slug.clone(),
             lobby.name.clone(),
+            pids,
         )
     };
     let room = rooms::create_room_for_lobby(&region, max_players, &sim_slug, &name);
@@ -291,8 +296,10 @@ fn handle_play(id: &str) -> (u16, String) {
     ws::broadcast_push("/lobbies/play", &push);
     if let Some(lan) = crate::net::lan_if_started() {
         let me = lan.me();
-        for peer in lan.peer_ids() {
-            if peer != me {
+        for mp in &member_pids {
+            if let Some(peer) = peer_from_player_id(mp)
+                && peer != me
+            {
                 let _ = lan.send(
                     peer,
                     SIG_SOCK,

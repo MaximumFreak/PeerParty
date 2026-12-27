@@ -468,3 +468,20 @@ fn register_join_waiter_evicts_oldest_lobby_fifo() {
     assert!(st.join_waiters.is_empty());
     assert!(st.join_waiter_order.is_empty());
 }
+
+#[test]
+fn bind_notif_sender_requires_object_and_strips_spoofed_keys() {
+    assert!(bind_notif_sender(&Json::Null, "peer-a").is_none());
+    assert!(bind_notif_sender(&Json::str("bad"), "peer-a").is_none());
+    assert!(bind_notif_sender(&Json::Arr(vec![]), "peer-a").is_none());
+
+    let spoofed = Json::obj(vec![
+        ("SessionID", Json::str("s-1")),
+        ("SenderID", Json::str("spoof-upper")),
+        ("senderId", Json::str("spoof-camel")),
+    ]);
+    let bound = bind_notif_sender(&spoofed, "verified-peer").expect("object payload");
+    assert_eq!(bound.get_str("SessionID"), Some("s-1"));
+    assert_eq!(bound.get_str("SenderID"), Some("verified-peer"));
+    assert_eq!(bound.get_str("senderId"), None);
+}

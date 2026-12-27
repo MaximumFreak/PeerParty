@@ -284,12 +284,15 @@ pub fn on_lan_signal(peer: PeerId, bytes: &[u8]) {
         return;
     };
     let verified_pid = profile_id_of(peer);
-    if let Some(lobby_id) = payload.get_str("lobbyId")
-        && !lobby_id.is_empty()
+    let Some(lobby_id) = payload.get_str("lobbyId").filter(|s| !s.is_empty()) else {
+        return;
+    };
     {
         let st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
-        if let Some(rec) = st.lobbies.get(lobby_id)
-            && rec.owner_profile_id != verified_pid
+        let Some(rec) = st.lobbies.get(lobby_id) else {
+            return;
+        };
+        if rec.owner_profile_id != verified_pid
             && !rec.members.iter().any(|m| m.profile_id == verified_pid)
         {
             return;
@@ -748,7 +751,7 @@ fn handle_switch_team(data: &Json) -> Json {
 fn handle_send_signal(data: &Json) -> Json {
     let lobby_id = data.get_str("lobbyId").unwrap_or("");
     let self_pid = local_profile_id();
-    {
+    let member_pids: Vec<String> = {
         let st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
         let Some(rec) = st.lobbies.get(lobby_id) else {
             return err_response(404, REASON_NOT_FOUND, "lobby not found");
@@ -756,7 +759,12 @@ fn handle_send_signal(data: &Json) -> Json {
         if !rec.members.iter().any(|m| m.profile_id == self_pid) {
             return err_response(403, REASON_BAD_REQUEST, "not a member of this lobby");
         }
-    }
+        let mut pids: Vec<String> = rec.members.iter().map(|m| m.profile_id.clone()).collect();
+        if !rec.owner_profile_id.is_empty() && !pids.iter().any(|p| p == &rec.owner_profile_id) {
+            pids.push(rec.owner_profile_id.clone());
+        }
+        pids
+    };
     let signal_data = data.get("signalData").clone();
     let payload = Json::obj(vec![
         ("lobbyId", Json::str(lobby_id)),
@@ -778,7 +786,7 @@ fn handle_send_signal(data: &Json) -> Json {
     if let Some(lan) = crate::net::lan_if_started() {
         let self_id = lan.me();
         for (peer_id, _) in lan.peers() {
-            if peer_id != self_id {
+            if peer_id != self_id && member_pids.iter().any(|p| p == &profile_id_of(peer_id)) {
                 let _ = lan.send(
                     peer_id,
                     SIGNAL_SOCK,
