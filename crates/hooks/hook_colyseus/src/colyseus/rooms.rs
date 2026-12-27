@@ -430,70 +430,64 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
     let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
     merge_remote_rooms(&mut st, remote);
 
+    let find_open_room = |st: &RoomsState| {
+        st.rooms
+            .values()
+            .find(|r| r.name == target && !r.locked && !r.private && r.seats.len() < r.max_clients)
+            .map(|r| r.room_id.clone())
+    };
+    let reserve_and_respond = |st: &mut RoomsState, room_id: &str, missing: (u16, String)| {
+        let Some(room) = st.rooms.get_mut(room_id) else {
+            return missing;
+        };
+        let (sid, tok) = match reserve_seat_locked(room) {
+            Ok(pair) => pair,
+            Err(e) => return e,
+        };
+        (200, seat_reservation_json(room, &sid, &tok))
+    };
+
     match action {
         "create" => {
             let room_id = match create_room_locked(&mut st, &target, &req) {
                 Ok(id) => id,
                 Err(e) => return e,
             };
-            let Some(room) = st.rooms.get_mut(&room_id) else {
-                return (500, error_json(ERR_MATCHMAKE_UNHANDLED, "room missing"));
-            };
-            let (sid, tok) = match reserve_seat_locked(room) {
-                Ok(pair) => pair,
-                Err(e) => return e,
-            };
-            (200, seat_reservation_json(room, &sid, &tok))
+            reserve_and_respond(
+                &mut st,
+                &room_id,
+                (500, error_json(ERR_MATCHMAKE_UNHANDLED, "room missing")),
+            )
         }
         "joinOrCreate" => {
-            let found_id = st
-                .rooms
-                .values()
-                .find(|r| {
-                    r.name == target && !r.locked && !r.private && r.seats.len() < r.max_clients
-                })
-                .map(|r| r.room_id.clone());
-            let room_id = match found_id {
+            let room_id = match find_open_room(&st) {
                 Some(id) => id,
                 None => match create_room_locked(&mut st, &target, &req) {
                     Ok(id) => id,
                     Err(e) => return e,
                 },
             };
-            let Some(room) = st.rooms.get_mut(&room_id) else {
-                return (500, error_json(ERR_MATCHMAKE_UNHANDLED, "room missing"));
-            };
-            let (sid, tok) = match reserve_seat_locked(room) {
-                Ok(pair) => pair,
-                Err(e) => return e,
-            };
-            (200, seat_reservation_json(room, &sid, &tok))
+            reserve_and_respond(
+                &mut st,
+                &room_id,
+                (500, error_json(ERR_MATCHMAKE_UNHANDLED, "room missing")),
+            )
         }
         "join" => {
-            let Some(room_id) = st
-                .rooms
-                .values()
-                .find(|r| {
-                    r.name == target && !r.locked && !r.private && r.seats.len() < r.max_clients
-                })
-                .map(|r| r.room_id.clone())
-            else {
+            let Some(room_id) = find_open_room(&st) else {
                 return (
                     404,
                     error_json(ERR_MATCHMAKE_INVALID_CRITERIA, "no available room"),
                 );
             };
-            let Some(room) = st.rooms.get_mut(&room_id) else {
-                return (
+            reserve_and_respond(
+                &mut st,
+                &room_id,
+                (
                     404,
                     error_json(ERR_MATCHMAKE_INVALID_ROOM_ID, "room not found"),
-                );
-            };
-            let (sid, tok) = match reserve_seat_locked(room) {
-                Ok(pair) => pair,
-                Err(e) => return e,
-            };
-            (200, seat_reservation_json(room, &sid, &tok))
+                ),
+            )
         }
         "joinById" => {
             let Some(room) = st.rooms.get_mut(&target) else {
