@@ -926,9 +926,15 @@ mod ws_tests {
     #[test]
     fn render_session_json_parity_and_escaping() {
         let mut cases: Vec<String> = [
-            "", "plain ascii 123", "quote\"slash\\nl\ncr\rtab\t", "café 日本語 🎮",
+            "",
+            "plain ascii 123",
+            "quote\"slash\\nl\ncr\rtab\t",
+            "café 日本語 🎮",
             "mix\x00\x08\x0c\x1f\"\\✓",
-        ].into_iter().map(str::to_string).collect();
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
         cases.extend((0u8..0x20).map(|b| (b as char).to_string()));
         let mut buf = String::new();
         for s in &cases {
@@ -963,9 +969,16 @@ mod ws_tests {
     #[test]
     fn render_session_json_empty_players_and_sorted_attrs() {
         let empty = quazal::SessionRecord {
-            session_id: 1, session_uuid: None, type_id: 2, host_pid: 3,
-            host_url: "udp:/address=10.0.0.1;port=21037".into(), name: "empty".into(),
-            max_players: 4, participants: Vec::new(), lobby_id: None, attrs: HashMap::new(),
+            session_id: 1,
+            session_uuid: None,
+            type_id: 2,
+            host_pid: 3,
+            host_url: "udp:/address=10.0.0.1;port=21037".into(),
+            name: "empty".into(),
+            max_players: 4,
+            participants: Vec::new(),
+            lobby_id: None,
+            attrs: HashMap::new(),
         };
         assert_eq!(
             render_session_json(&empty),
@@ -974,8 +987,10 @@ mod ws_tests {
         let sorted = quazal::SessionRecord {
             participants: vec![10, 20, 30],
             attrs: HashMap::from([
-                ("z".into(), "4".into()), ("a".into(), "1".into()),
-                ("m".into(), "3".into()), ("b".into(), "2".into()),
+                ("z".into(), "4".into()),
+                ("a".into(), "1".into()),
+                ("m".into(), "3".into()),
+                ("b".into(), "2".into()),
             ]),
             ..empty
         };
