@@ -287,8 +287,19 @@ impl LibraryCache {
         }
         if shown == Category::Recent {
             let keys = &self.entry_keys;
-            self.visible
-                .sort_by_key(|&i| std::cmp::Reverse(lib.recent.get(keys[i].as_ref()).copied()));
+            let mut keyed: Vec<_> = self
+                .visible
+                .iter()
+                .map(|&i| {
+                    (
+                        std::cmp::Reverse(lib.recent.get(keys[i].as_ref()).copied()),
+                        i,
+                    )
+                })
+                .collect();
+            keyed.sort_by_key(|&(k, _)| k);
+            self.visible.clear();
+            self.visible.extend(keyed.into_iter().map(|(_, i)| i));
         }
         self.visible_sig = Some(sig);
         self.visible_shown = Some(shown);
