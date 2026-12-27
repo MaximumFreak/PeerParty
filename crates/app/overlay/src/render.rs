@@ -155,22 +155,9 @@ impl Overlay {
         if self.page != page_before || self.players_mode != mode_before {
             rows = self.rows();
         }
-        let selectable: Vec<usize> = rows
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.selectable)
-            .map(|(i, _)| i)
-            .collect();
-        if !selectable.contains(&self.sel) {
-            self.sel = selectable.first().copied().unwrap_or(0);
-        }
-        let pos = selectable.iter().position(|&i| i == self.sel).unwrap_or(0);
-        if nav.dir.down && pos + 1 < selectable.len() {
-            self.sel = selectable[pos + 1];
-            self.scroll_to_sel = true;
-        }
-        if nav.dir.up && pos > 0 {
-            self.sel = selectable[pos - 1];
+        let (next_sel, scrolled) = move_sel(&rows, self.sel, nav.dir.down, nav.dir.up);
+        self.sel = next_sel;
+        if scrolled {
             self.scroll_to_sel = true;
         }
         // What the buttons do is done before drawing, so this frame already shows it (a
@@ -192,15 +179,7 @@ impl Overlay {
         let rows = if nav_action != Action::None {
             self.act(nav_action, prefs, out);
             let rows = self.rows();
-            let selectable: Vec<usize> = rows
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.selectable)
-                .map(|(i, _)| i)
-                .collect();
-            if !selectable.contains(&self.sel) {
-                self.sel = selectable.first().copied().unwrap_or(0);
-            }
+            self.sel = clamp_sel(&rows, self.sel);
             rows
         } else {
             rows
@@ -307,6 +286,37 @@ pub(crate) fn telemetry_health_color(fps: Option<f32>, frame_ms: Option<f32>) ->
     } else {
         theme::TEXT3
     }
+}
+
+pub(crate) fn clamp_sel(rows: &[Row], sel: usize) -> usize {
+    if rows.get(sel).is_some_and(|r| r.selectable) {
+        sel
+    } else {
+        rows.iter().position(|r| r.selectable).unwrap_or(0)
+    }
+}
+
+pub(crate) fn move_sel(rows: &[Row], sel: usize, down: bool, up: bool) -> (usize, bool) {
+    let mut cur = clamp_sel(rows, sel);
+    let mut scrolled = false;
+    let orig = cur;
+    if down
+        && let Some(off) = rows
+            .get(orig + 1..)
+            .and_then(|tail| tail.iter().position(|r| r.selectable))
+    {
+        cur = orig + 1 + off;
+        scrolled = true;
+    }
+    if up
+        && let Some(prev) = rows
+            .get(..orig)
+            .and_then(|head| head.iter().rposition(|r| r.selectable))
+    {
+        cur = prev;
+        scrolled = true;
+    }
+    (cur, scrolled)
 }
 
 /// Formatted live telemetry string for the header status pill (e.g. `"60 FPS · 16.6 ms"`).
