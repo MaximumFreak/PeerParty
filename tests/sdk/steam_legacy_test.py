@@ -14,6 +14,7 @@ Checks:
   SteamAPI_RunCallbacks, naming that lobby, and LobbyEnter_t reaches the registered
   callback: a game waiting on them ("Creating session...") goes on.
 - PeerParty's log says the game dispatches classically, and nothing waits undelivered."""
+
 import ctypes as C, os, sys, time
 from _common import Harness
 
@@ -41,7 +42,13 @@ def fn(name, restype, *argtypes):
     return f
 
 
-needed = ["SteamAPI_Init", "SteamMatchmaking", "SteamAPI_RunCallbacks", "SteamAPI_RegisterCallback", "SteamAPI_RegisterCallResult"]
+needed = [
+    "SteamAPI_Init",
+    "SteamMatchmaking",
+    "SteamAPI_RunCallbacks",
+    "SteamAPI_RegisterCallback",
+    "SteamAPI_RegisterCallResult",
+]
 missing = [n for n in needed if getattr(api, n, None) is None]
 if missing:
     skip("not an older SDK's steam_api:", ", ".join(missing))
@@ -51,7 +58,9 @@ mm = fn("SteamMatchmaking", VP)()
 check("SteamMatchmaking() hands out an object", bool(mm))
 if not mm:
     done()
-taken = from_log(r"steam-lan SteamMatchmaking: .*taken as (SteamMatchMaking\d+)|steam-lan (SteamMatchMaking\d+): peerparty answers")
+taken = from_log(
+    r"steam-lan SteamMatchmaking: .*taken as (SteamMatchMaking\d+)|steam-lan (SteamMatchMaking\d+): peerparty answers"
+)
 version = (taken.group(1) or taken.group(2)) if taken else None
 check("peerparty wraps it", taken is not None, version or peerparty_log()[-2000:])
 if version not in CREATE_LOBBY:
@@ -108,9 +117,19 @@ got = seen.get("created")
 check("LobbyCreated_t reaches the game's CCallResult", got is not None)
 if got:
     result, lobby_id = int.from_bytes(got[0:4], "little"), int.from_bytes(got[8:16], "little")
-    check("it names peerparty's lobby", result == 1 and lobby_id == lobby, f"result {result} lobby {lobby_id}, peerparty's {lobby}")
+    check(
+        "it names peerparty's lobby",
+        result == 1 and lobby_id == lobby,
+        f"result {result} lobby {lobby_id}, peerparty's {lobby}",
+    )
 got = seen.get("enter")
-check("LobbyEnter_t reaches the registered callback", got is not None and int.from_bytes(got[0:8], "little") == lobby)
-check("peerparty sees classic dispatch", from_log(r"steam: the game dispatches Steam callbacks with SteamAPI_RunCallbacks") is not None)
+check(
+    "LobbyEnter_t reaches the registered callback",
+    got is not None and int.from_bytes(got[0:8], "little") == lobby,
+)
+check(
+    "peerparty sees classic dispatch",
+    from_log(r"steam: the game dispatches Steam callbacks with SteamAPI_RunCallbacks") is not None,
+)
 check("nothing waits undelivered", "wait undelivered" not in peerparty_log())
 done()

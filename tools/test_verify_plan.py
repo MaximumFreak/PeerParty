@@ -75,7 +75,12 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertIn("rustfmt", names)
         self.assertIn("clippy-linux", names)
         self.assertIn("cargo-machete", names)
-        for crate in ("peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"):
+        for crate in (
+            "peerparty_base",
+            "peerparty_protocol",
+            "peerparty_vk_proto",
+            "peerparty_core",
+        ):
             self.assertIn(f"feature-check-no-default-{crate}", names)
             self.assertIn(f"feature-check-all-{crate}", names)
         self.assertNotIn("tools-tests", names)
@@ -132,6 +137,8 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
         self.assertEqual(warnings_py, [])
         ruff_step = next(s for s in steps_py if s.name == "ruff")
         self.assertEqual(ruff_step.cmd, ("ruff", "check", "tools", "tests"))
+        ruff_fmt_step = next(s for s in steps_py if s.name == "ruff-format")
+        self.assertEqual(ruff_fmt_step.cmd, ("ruff", "format", "--check", "tools", "tests"))
 
         _, steps_wf, warnings_wf = vp.build_plan(
             self.graph,

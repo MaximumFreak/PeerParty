@@ -18,6 +18,7 @@ GetQueuedCompletionStatus and its Ex form, WSAGetOverlappedResult, GetOverlapped
 a thread-pool IO object, BindIoCompletionCallback) posts the receive first, sends to A's
 stand-in, collects the answer that way, and checks it came from A's stand-in, not from
 a loopback address."""
+
 import ctypes, glob, os, re, socket, sys, time
 from ctypes import wintypes
 from _common import Harness
@@ -63,7 +64,13 @@ HANDLE = ctypes.c_void_p
 
 
 class OVERLAPPED(ctypes.Structure):
-    _fields_ = [("Internal", ctypes.c_size_t), ("InternalHigh", ctypes.c_size_t), ("Offset", wintypes.DWORD), ("OffsetHigh", wintypes.DWORD), ("hEvent", HANDLE)]
+    _fields_ = [
+        ("Internal", ctypes.c_size_t),
+        ("InternalHigh", ctypes.c_size_t),
+        ("Offset", wintypes.DWORD),
+        ("OffsetHigh", wintypes.DWORD),
+        ("hEvent", HANDLE),
+    ]
 
 
 class WSABUF(ctypes.Structure):
@@ -71,23 +78,73 @@ class WSABUF(ctypes.Structure):
 
 
 class SOCKADDR_IN(ctypes.Structure):
-    _fields_ = [("family", ctypes.c_short), ("port", ctypes.c_ushort), ("addr", ctypes.c_ubyte * 4), ("zero", ctypes.c_char * 8)]
+    _fields_ = [
+        ("family", ctypes.c_short),
+        ("port", ctypes.c_ushort),
+        ("addr", ctypes.c_ubyte * 4),
+        ("zero", ctypes.c_char * 8),
+    ]
 
 
 class OVERLAPPED_ENTRY(ctypes.Structure):
-    _fields_ = [("key", ctypes.c_size_t), ("ov", ctypes.POINTER(OVERLAPPED)), ("internal", ctypes.c_size_t), ("bytes", wintypes.DWORD)]
+    _fields_ = [
+        ("key", ctypes.c_size_t),
+        ("ov", ctypes.POINTER(OVERLAPPED)),
+        ("internal", ctypes.c_size_t),
+        ("bytes", wintypes.DWORD),
+    ]
 
 
-ROUTINE = ctypes.WINFUNCTYPE(None, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(OVERLAPPED), wintypes.DWORD)
+ROUTINE = ctypes.WINFUNCTYPE(
+    None, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(OVERLAPPED), wintypes.DWORD
+)
 BIND_ROUTINE = ctypes.WINFUNCTYPE(None, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(OVERLAPPED))
-TP_IO_CALLBACK = ctypes.WINFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, wintypes.ULONG, ctypes.c_size_t, ctypes.c_void_p)
+TP_IO_CALLBACK = ctypes.WINFUNCTYPE(
+    None,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    ctypes.c_void_p,
+    wintypes.ULONG,
+    ctypes.c_size_t,
+    ctypes.c_void_p,
+)
 
 ws2.WSASocketW.restype = SOCKET
-ws2.WSASocketW.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD]
+ws2.WSASocketW.argtypes = [
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_void_p,
+    wintypes.DWORD,
+    wintypes.DWORD,
+]
 ws2.bind.argtypes = [SOCKET, ctypes.c_void_p, ctypes.c_int]
-ws2.sendto.argtypes = [SOCKET, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_int]
-ws2.WSARecvFrom.argtypes = [SOCKET, ctypes.POINTER(WSABUF), wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(OVERLAPPED), ctypes.c_void_p]
-ws2.WSAGetOverlappedResult.argtypes = [SOCKET, ctypes.POINTER(OVERLAPPED), ctypes.POINTER(wintypes.DWORD), wintypes.BOOL, ctypes.POINTER(wintypes.DWORD)]
+ws2.sendto.argtypes = [
+    SOCKET,
+    ctypes.c_char_p,
+    ctypes.c_int,
+    ctypes.c_int,
+    ctypes.c_void_p,
+    ctypes.c_int,
+]
+ws2.WSARecvFrom.argtypes = [
+    SOCKET,
+    ctypes.POINTER(WSABUF),
+    wintypes.DWORD,
+    ctypes.POINTER(wintypes.DWORD),
+    ctypes.POINTER(wintypes.DWORD),
+    ctypes.c_void_p,
+    ctypes.POINTER(ctypes.c_int),
+    ctypes.POINTER(OVERLAPPED),
+    ctypes.c_void_p,
+]
+ws2.WSAGetOverlappedResult.argtypes = [
+    SOCKET,
+    ctypes.POINTER(OVERLAPPED),
+    ctypes.POINTER(wintypes.DWORD),
+    wintypes.BOOL,
+    ctypes.POINTER(wintypes.DWORD),
+]
 ws2.closesocket.argtypes = [SOCKET]
 k32.CreateEventW.restype = HANDLE
 k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, ctypes.c_wchar_p]
@@ -96,9 +153,27 @@ k32.WaitForSingleObject.argtypes = [HANDLE, wintypes.DWORD]
 k32.SleepEx.argtypes = [wintypes.DWORD, wintypes.BOOL]
 k32.CreateIoCompletionPort.restype = HANDLE
 k32.CreateIoCompletionPort.argtypes = [HANDLE, HANDLE, ctypes.c_size_t, wintypes.DWORD]
-k32.GetQueuedCompletionStatus.argtypes = [HANDLE, ctypes.POINTER(wintypes.DWORD), ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.POINTER(OVERLAPPED)), wintypes.DWORD]
-k32.GetQueuedCompletionStatusEx.argtypes = [HANDLE, ctypes.POINTER(OVERLAPPED_ENTRY), wintypes.ULONG, ctypes.POINTER(wintypes.ULONG), wintypes.DWORD, wintypes.BOOL]
-k32.GetOverlappedResult.argtypes = [HANDLE, ctypes.POINTER(OVERLAPPED), ctypes.POINTER(wintypes.DWORD), wintypes.BOOL]
+k32.GetQueuedCompletionStatus.argtypes = [
+    HANDLE,
+    ctypes.POINTER(wintypes.DWORD),
+    ctypes.POINTER(ctypes.c_size_t),
+    ctypes.POINTER(ctypes.POINTER(OVERLAPPED)),
+    wintypes.DWORD,
+]
+k32.GetQueuedCompletionStatusEx.argtypes = [
+    HANDLE,
+    ctypes.POINTER(OVERLAPPED_ENTRY),
+    wintypes.ULONG,
+    ctypes.POINTER(wintypes.ULONG),
+    wintypes.DWORD,
+    wintypes.BOOL,
+]
+k32.GetOverlappedResult.argtypes = [
+    HANDLE,
+    ctypes.POINTER(OVERLAPPED),
+    ctypes.POINTER(wintypes.DWORD),
+    wintypes.BOOL,
+]
 k32.CreateThreadpoolIo.restype = ctypes.c_void_p
 k32.CreateThreadpoolIo.argtypes = [HANDLE, TP_IO_CALLBACK, ctypes.c_void_p, ctypes.c_void_p]
 k32.StartThreadpoolIo.argtypes = [ctypes.c_void_p]
@@ -121,7 +196,10 @@ def stand_in_of_a():
     deadline = time.time() + 60
     while time.time() < deadline:
         for path in glob.glob(os.path.join(DIR, "logs", f"*-{os.getpid()}.log")):
-            m = re.search(r"ipfwd: .* is at (198\.1[89]\.\d+\.\d+)", open(path, encoding="utf-8", errors="replace").read())
+            m = re.search(
+                r"ipfwd: .* is at (198\.1[89]\.\d+\.\d+)",
+                open(path, encoding="utf-8", errors="replace").read(),
+            )
             if m:
                 return m.group(1)
         time.sleep(0.25)
@@ -132,9 +210,13 @@ class Recv:
     """A UDP socket with one overlapped WSARecvFrom posted."""
 
     def __init__(self):
-        self.s = ws2.WSASocketW(socket.AF_INET, socket.SOCK_DGRAM, 17, None, 0, 0x01)  # WSA_FLAG_OVERLAPPED
+        self.s = ws2.WSASocketW(
+            socket.AF_INET, socket.SOCK_DGRAM, 17, None, 0, 0x01
+        )  # WSA_FLAG_OVERLAPPED
         local = sockaddr("127.0.0.1", 0)
-        assert ws2.bind(self.s, ctypes.byref(local), ctypes.sizeof(local)) == 0, ctypes.get_last_error()
+        assert ws2.bind(self.s, ctypes.byref(local), ctypes.sizeof(local)) == 0, (
+            ctypes.get_last_error()
+        )
         self.data = ctypes.create_string_buffer(2048)
         self.buf = WSABUF(2048, ctypes.cast(self.data, ctypes.c_char_p))
         self.frm = SOCKADDR_IN()
@@ -144,7 +226,17 @@ class Recv:
         self.ov = OVERLAPPED()
 
     def post(self, routine=None):
-        r = ws2.WSARecvFrom(self.s, ctypes.byref(self.buf), 1, ctypes.byref(self.got), ctypes.byref(self.flags), ctypes.byref(self.frm), ctypes.byref(self.frmlen), ctypes.byref(self.ov), routine)
+        r = ws2.WSARecvFrom(
+            self.s,
+            ctypes.byref(self.buf),
+            1,
+            ctypes.byref(self.got),
+            ctypes.byref(self.flags),
+            ctypes.byref(self.frm),
+            ctypes.byref(self.frmlen),
+            ctypes.byref(self.ov),
+            routine,
+        )
         err = ctypes.get_last_error()
         return r != 0 and err == 997  # pending: the path under test
 
@@ -170,7 +262,11 @@ def run(name, a_ip, setup, wait):
     ok = wait(r, ctx)
     check(f"{name}: completed", ok)
     ip, port = r.sender()
-    check(f"{name}: came from A's stand-in", ok and (ip, port) == (a_ip, PORT), f"{ip}:{port} {r.data.value!r}")
+    check(
+        f"{name}: came from A's stand-in",
+        ok and (ip, port) == (a_ip, PORT),
+        f"{ip}:{port} {r.data.value!r}",
+    )
     r.close()
 
 
@@ -195,11 +291,17 @@ def by_port(a_ip, ex):
         if ex:
             entries = (OVERLAPPED_ENTRY * 4)()
             n = wintypes.ULONG(0)
-            ok = k32.GetQueuedCompletionStatusEx(ctx["port"], entries, 4, ctypes.byref(n), 15000, False)
+            ok = k32.GetQueuedCompletionStatusEx(
+                ctx["port"], entries, 4, ctypes.byref(n), 15000, False
+            )
             result = bool(ok) and n.value == 1 and entries[0].internal == 0
         else:
             n, key, ov = wintypes.DWORD(0), ctypes.c_size_t(0), ctypes.POINTER(OVERLAPPED)()
-            result = bool(k32.GetQueuedCompletionStatus(ctx["port"], ctypes.byref(n), ctypes.byref(key), ctypes.byref(ov), 15000))
+            result = bool(
+                k32.GetQueuedCompletionStatus(
+                    ctx["port"], ctypes.byref(n), ctypes.byref(key), ctypes.byref(ov), 15000
+                )
+            )
         k32.CloseHandle(ctx["port"])
         return result
 
@@ -215,7 +317,11 @@ def by_result(a_ip, wsa):
         n = wintypes.DWORD(0)
         if wsa:
             flags = wintypes.DWORD(0)
-            return bool(ws2.WSAGetOverlappedResult(r.s, ctypes.byref(r.ov), ctypes.byref(n), True, ctypes.byref(flags)))
+            return bool(
+                ws2.WSAGetOverlappedResult(
+                    r.s, ctypes.byref(r.ov), ctypes.byref(n), True, ctypes.byref(flags)
+                )
+            )
         return bool(k32.GetOverlappedResult(HANDLE(r.s), ctypes.byref(r.ov), ctypes.byref(n), True))
 
     run("WSAGetOverlappedResult" if wsa else "GetOverlappedResult", a_ip, setup, wait)
@@ -259,7 +365,12 @@ def by_bind(a_ip):
         check("BindIoCompletionCallback: bound", k32.BindIoCompletionCallback(HANDLE(r.s), cb, 0))
         return {}
 
-    run("BindIoCompletionCallback", a_ip, setup, lambda r, ctx: k32.WaitForSingleObject(done, 15000) == 0 and results == [0])
+    run(
+        "BindIoCompletionCallback",
+        a_ip,
+        setup,
+        lambda r, ctx: k32.WaitForSingleObject(done, 15000) == 0 and results == [0],
+    )
 
 
 BY_BIND_KEEP = []

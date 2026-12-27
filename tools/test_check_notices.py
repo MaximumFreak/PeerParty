@@ -35,7 +35,7 @@ class CheckNoticesTests(unittest.TestCase):
             _write_repo(
                 root,
                 lock_toml=(
-                    'version = 4\n\n'
+                    "version = 4\n\n"
                     '[[package]]\nname = "alpha"\nversion = "1.2.3"\n\n'
                     '[[package]]\nname = "beta"\nversion = "0.4.0"\n\n'
                     '[[package]]\nname = "my_app"\nversion = "0.1.0"\n'
@@ -54,7 +54,7 @@ class CheckNoticesTests(unittest.TestCase):
                 ),
                 member_toml=(
                     '[package]\nname = "my_app"\nversion = "0.1.0"\n\n'
-                    '[dependencies]\nalpha = { workspace = true }\n'
+                    "[dependencies]\nalpha = { workspace = true }\n"
                     'beta = "0.4"\n\n'
                     '[dev-dependencies]\ntest_only = "0.1"\n\n'
                     '[target.\'cfg(target_os = "macos")\'.dependencies]\nmac_only = "1.0"\n'
@@ -67,9 +67,7 @@ class CheckNoticesTests(unittest.TestCase):
             root = pathlib.Path(tmp)
             _write_repo(
                 root,
-                lock_toml=(
-                    '[[package]]\nname = "alpha"\nversion = "1.3.0"\n'
-                ),
+                lock_toml=('[[package]]\nname = "alpha"\nversion = "1.3.0"\n'),
                 notices_md=(
                     "## Rust crates linked into the program\n\n"
                     "1 crates: linked builds\n\n"
@@ -160,13 +158,23 @@ class CheckNoticesTests(unittest.TestCase):
     def test_negated_and_compound_target_cfgs(self) -> None:
         self.assertTrue(cn._target_applies_to_shipped_builds('cfg(not(target_os = "macos"))'))
         self.assertTrue(cn._target_applies_to_shipped_builds('cfg(not(target_family = "wasm"))'))
-        self.assertTrue(cn._target_applies_to_shipped_builds('cfg(all(unix, not(target_os = "macos")))'))
-        self.assertTrue(cn._target_applies_to_shipped_builds('cfg(any(target_os = "macos", target_os = "linux"))'))
+        self.assertTrue(
+            cn._target_applies_to_shipped_builds('cfg(all(unix, not(target_os = "macos")))')
+        )
+        self.assertTrue(
+            cn._target_applies_to_shipped_builds(
+                'cfg(any(target_os = "macos", target_os = "linux"))'
+            )
+        )
         self.assertTrue(cn._target_applies_to_shipped_builds('cfg(not(feature = "foo"))'))
         self.assertTrue(cn._target_applies_to_shipped_builds("x86_64-unknown-linux-gnu"))
         self.assertFalse(cn._target_applies_to_shipped_builds('cfg(target_os = "macos")'))
-        self.assertFalse(cn._target_applies_to_shipped_builds('cfg(any(target_os = "macos", target_os = "ios"))'))
-        self.assertFalse(cn._target_applies_to_shipped_builds('cfg(all(target_os = "macos", feature = "foo"))'))
+        self.assertFalse(
+            cn._target_applies_to_shipped_builds('cfg(any(target_os = "macos", target_os = "ios"))')
+        )
+        self.assertFalse(
+            cn._target_applies_to_shipped_builds('cfg(all(target_os = "macos", feature = "foo"))')
+        )
         self.assertFalse(cn._target_applies_to_shipped_builds("x86_64-apple-darwin"))
         self.assertFalse(cn._target_applies_to_shipped_builds("wasm32-unknown-unknown"))
 
@@ -188,7 +196,7 @@ class CheckNoticesTests(unittest.TestCase):
                 member_toml=(
                     '[package]\nname = "my_app"\nversion = "0.1.0"\n\n'
                     '[dependencies]\nalpha = "1.0"\n\n'
-                    '[target.\'cfg(not(target_os = "macos"))\'.dependencies]\n'
+                    "[target.'cfg(not(target_os = \"macos\"))'.dependencies]\n"
                     'non_mac = "0.5"\n'
                 ),
             )

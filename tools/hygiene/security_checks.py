@@ -53,7 +53,7 @@ def _scan_own_socket_scopes(
         tcp_binds: list[int] = []
         udp_binds: list[int] = []
         for m in RAW_BIND_RE.finditer(masked_joined):
-            prefix = masked_joined[max(0, m.start() - 64):m.start()]
+            prefix = masked_joined[max(0, m.start() - 64) : m.start()]
             if OR_ELSE_FALLBACK_RE.search(prefix):
                 continue
             idx = masked_joined.count("\n", 0, m.start())
@@ -120,9 +120,7 @@ def _find_unregistered_own_sockets_from_scopes(
     return tcp_errors, udp_errors
 
 
-def _find_unregistered_own_sockets(
-    path: pathlib.Path, rel: str
-) -> tuple[list[str], list[str]]:
+def _find_unregistered_own_sockets(path: pathlib.Path, rel: str) -> tuple[list[str], list[str]]:
     """Return `(tcp_errors, udp_errors)` checking each function scope independently."""
     return _find_unregistered_own_sockets_from_scopes(_scan_own_socket_scopes(path), rel)
 
@@ -252,7 +250,7 @@ def check_ip_redaction(
                 m = LOG_OR_NOTE_RE.search(masked_prod, pos)
                 if not m:
                     break
-                ln = prod[:m.start()].count("\n") + 1
+                ln = prod[: m.start()].count("\n") + 1
                 open_idx = m.end() - 1
                 is_dbg = m.group(0).lstrip().startswith("dbg!")
                 args_str, end_pos = _extract_balanced_call(prod, open_idx)

@@ -198,7 +198,9 @@ class MockDmabufHost:
             return
         magic, version, tag, pad = struct.unpack_from("<4sIB3s", payload, 0)
         if magic != PPDB_MAGIC or version != PPDB_VERSION or pad != b"\x00\x00\x00":
-            self.errors.append(f"invalid PPDB header: magic={magic!r} version={version} pad={pad!r}")
+            self.errors.append(
+                f"invalid PPDB header: magic={magic!r} version={version} pad={pad!r}"
+            )
             return
 
         if tag == TAG_HELLO:

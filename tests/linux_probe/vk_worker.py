@@ -238,7 +238,10 @@ def run_headless_vk_worker(
             flags=VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT,
             queueFamilyIndex=gfx_qf,
         )
-        if d["create_cmd_pool"](dev, ctypes.byref(pool_ci), None, ctypes.byref(cmd_pool)) != VK_SUCCESS:
+        if (
+            d["create_cmd_pool"](dev, ctypes.byref(pool_ci), None, ctypes.byref(cmd_pool))
+            != VK_SUCCESS
+        ):
             fail("vkCreateCommandPool failed")
 
         cb_ai = VkCommandBufferAllocateInfo(
@@ -253,12 +256,16 @@ def run_headless_vk_worker(
             fail("vkAllocateCommandBuffers failed")
 
         fence_ci = VkFenceCreateInfo(
-            sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, pNext=None, flags=VK_FENCE_CREATE_SIGNALED_BIT
+            sType=VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+            pNext=None,
+            flags=VK_FENCE_CREATE_SIGNALED_BIT,
         )
         if d["create_fence"](dev, ctypes.byref(fence_ci), None, ctypes.byref(fence)) != VK_SUCCESS:
             fail("vkCreateFence failed")
 
-        sem_ci = VkSemaphoreCreateInfo(sType=VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, pNext=None, flags=0)
+        sem_ci = VkSemaphoreCreateInfo(
+            sType=VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, pNext=None, flags=0
+        )
         if d["create_sem"](dev, ctypes.byref(sem_ci), None, ctypes.byref(acq_sem)) != VK_SUCCESS:
             fail("vkCreateSemaphore(acquire) failed")
         if d["create_sem"](dev, ctypes.byref(sem_ci), None, ctypes.byref(ren_sem)) != VK_SUCCESS:
@@ -282,8 +289,12 @@ def run_headless_vk_worker(
             r = ip["get_surf_caps"](phys, surface, ctypes.byref(stage_caps))
             if r != VK_SUCCESS:
                 fail(f"vkGetPhysicalDeviceSurfaceCapabilitiesKHR(stage) failed: {r}")
-            eff_w = max(stage_caps.minImageExtent.width, min(width, stage_caps.maxImageExtent.width))
-            eff_h = max(stage_caps.minImageExtent.height, min(height, stage_caps.maxImageExtent.height))
+            eff_w = max(
+                stage_caps.minImageExtent.width, min(width, stage_caps.maxImageExtent.width)
+            )
+            eff_h = max(
+                stage_caps.minImageExtent.height, min(height, stage_caps.maxImageExtent.height)
+            )
             usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT
             if stage_caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT:
                 usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT
@@ -332,7 +343,9 @@ def run_headless_vk_worker(
             if r not in (VK_SUCCESS, VK_SUBOPTIMAL_KHR):
                 fail(f"vkAcquireNextImageKHR failed: {r}")
             if img_idx.value >= len(imgs):
-                fail(f"vkAcquireNextImageKHR returned out-of-range index {img_idx.value} >= {len(imgs)}")
+                fail(
+                    f"vkAcquireNextImageKHR returned out-of-range index {img_idx.value} >= {len(imgs)}"
+                )
 
             if d["reset_fences"](dev, 1, ctypes.byref(fence)) != VK_SUCCESS:
                 fail("vkResetFences failed")
@@ -469,7 +482,9 @@ def run_headless_vk_worker(
             for f_idx in range(frame_count):
                 pr = present_one(new_sc, imgs, stage_idx, f_idx)
                 if pr == VK_ERROR_OUT_OF_DATE_KHR:
-                    fail(f"unexpected VK_ERROR_OUT_OF_DATE_KHR during stage {stage_idx} frame {f_idx}")
+                    fail(
+                        f"unexpected VK_ERROR_OUT_OF_DATE_KHR during stage {stage_idx} frame {f_idx}"
+                    )
                 presented += 1
 
             # If the host is configured to send SurfaceReject after this stage on a virtual
@@ -488,7 +503,9 @@ def run_headless_vk_worker(
                     presented += 1
                     time.sleep(0.01)
                 if not observed_out_of_date:
-                    fail("virtual swapchain did not return VK_ERROR_OUT_OF_DATE_KHR after SurfaceReject")
+                    fail(
+                        "virtual swapchain did not return VK_ERROR_OUT_OF_DATE_KHR after SurfaceReject"
+                    )
 
             stage_reports.append(
                 {

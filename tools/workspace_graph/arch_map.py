@@ -32,7 +32,9 @@ def detect_unsafe_policy(root: pathlib.Path, member: str) -> str:
     return "confined"
 
 
-def _classify_tiers(graph: WorkspaceGraph) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
+def _classify_tiers(
+    graph: WorkspaceGraph,
+) -> tuple[list[str], list[str], list[str], list[str], list[str]]:
     t0 = [m for name in TIER0_MEMBERS if (m := graph.find_member(name))]
     t1 = [m for name in TIER1_MEMBERS if (m := graph.find_member(name))]
     t3 = [m for name in TIER3_MEMBERS if (m := graph.find_member(name))]
@@ -84,9 +86,21 @@ def render_architecture_map(graph: WorkspaceGraph) -> str:
 
     tiers = [
         ("Tier 0 — Foundations", "Zero-layer wire types, primitives, and shared constants.", t0),
-        ("Tier 1 — Shared Core & Runtime", "Engine, app runtime, hook runtime, and Linux capture layer.", t1),
-        ("Tier 2a — App Subsystems", "Modularized desktop, compositor, scan, input, layout, and UI crates.", t2a),
-        ("Tier 2b — Extracted Hook Layers", "SDK, service, video, input, voice, window, and save hook crates.", t2b),
+        (
+            "Tier 1 — Shared Core & Runtime",
+            "Engine, app runtime, hook runtime, and Linux capture layer.",
+            t1,
+        ),
+        (
+            "Tier 2a — App Subsystems",
+            "Modularized desktop, compositor, scan, input, layout, and UI crates.",
+            t2a,
+        ),
+        (
+            "Tier 2b — Extracted Hook Layers",
+            "SDK, service, video, input, voice, window, and save hook crates.",
+            t2b,
+        ),
         ("Tier 3 — Composition Roots", "Top-level session host, injected DLL, and binary.", t3),
     ]
 
@@ -109,14 +123,16 @@ def render_architecture_map(graph: WorkspaceGraph) -> str:
     ]
 
     for title, desc, members in tiers:
-        lines.extend([
-            f"## {title}",
-            "",
-            desc,
-            "",
-            "| Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |",
-            "| --- | --- | --- | --- | ---: | --- |",
-        ])
+        lines.extend(
+            [
+                f"## {title}",
+                "",
+                desc,
+                "",
+                "| Crate | Package | Unsafe | Direct Workspace Deps | Rev Deps | Local Guide |",
+                "| --- | --- | --- | --- | ---: | --- |",
+            ]
+        )
         for m in members:
             pkg = graph.pkg_name[m]
             policy = detect_unsafe_policy(graph.root, m)
@@ -125,7 +141,9 @@ def render_architecture_map(graph: WorkspaceGraph) -> str:
             rev_count = len(graph.rev_deps.get(m, ()))
             guide_path = graph.root / m / "AGENTS.md"
             guide_cell = f"`{m}/AGENTS.md`" if guide_path.is_file() else "—"
-            lines.append(f"| `{m}` | `{pkg}` | `{policy}` | {deps_cell} | {rev_count} | {guide_cell} |")
+            lines.append(
+                f"| `{m}` | `{pkg}` | `{policy}` | {deps_cell} | {rev_count} | {guide_cell} |"
+            )
         lines.append("")
 
     return "\n".join(lines)

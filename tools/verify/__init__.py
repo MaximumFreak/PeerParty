@@ -77,7 +77,9 @@ def main(argv: list[str] | None = None) -> int:
         default="auto",
         help="Target platform for planning/verification (default: auto)",
     )
-    parser.add_argument("--base", default="origin/main", help="Git base ref for --changed (default: origin/main)")
+    parser.add_argument(
+        "--base", default="origin/main", help="Git base ref for --changed (default: origin/main)"
+    )
     parser.add_argument("--no-x86", action="store_true", help="Skip i686-pc-windows-msvc clippy")
     parser.add_argument(
         "--no-cargo",
@@ -89,7 +91,9 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Skip optional cargo-deny checks (workspace and fuzz)",
     )
-    parser.add_argument("--skip-machete", action="store_true", help="Skip optional cargo-machete check")
+    parser.add_argument(
+        "--skip-machete", action="store_true", help="Skip optional cargo-machete check"
+    )
     parser.add_argument(
         "--no-linters",
         action="store_true",
@@ -105,10 +109,25 @@ def main(argv: list[str] | None = None) -> int:
             "(no effect with --no-cargo)"
         ),
     )
-    parser.add_argument("--fix", action="store_true", help="Auto-format and regenerate architecture map before checks")
-    parser.add_argument("--keep-going", action="store_true", help="Run all remaining verification steps even after a failure")
-    parser.add_argument("--dry-run", action="store_true", help="Print planned steps without running them")
-    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output (for both --dry-run and real runs)")
+    parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="Auto-format and regenerate architecture map before checks",
+    )
+    parser.add_argument(
+        "--keep-going",
+        action="store_true",
+        help="Run all remaining verification steps even after a failure",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Print planned steps without running them"
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        dest="as_json",
+        help="Emit JSON output (for both --dry-run and real runs)",
+    )
     args = parser.parse_args(argv)
 
     root = args.root.resolve()
@@ -119,9 +138,19 @@ def main(argv: list[str] | None = None) -> int:
         force_linux=args.linux,
     )
 
-    if not args.no_cargo and not args.dry_run and target_platform == "linux" and host_platform.startswith("win"):
+    if (
+        not args.no_cargo
+        and not args.dry_run
+        and target_platform == "linux"
+        and host_platform.startswith("win")
+    ):
         return dispatch_to_wsl(root, args, as_json=args.as_json)
-    if not args.no_cargo and not args.dry_run and target_platform.startswith("win") and not host_platform.startswith("win"):
+    if (
+        not args.no_cargo
+        and not args.dry_run
+        and target_platform.startswith("win")
+        and not host_platform.startswith("win")
+    ):
         return _emit_error(
             f"Cannot execute --platform {target_platform} verification on host platform "
             f"`{host_platform}`. Run on Windows or pass `--platform {target_platform} --dry-run` "
@@ -146,7 +175,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         has_nextest = detect_nextest()
         has_i686 = (
-            not args.no_x86 and target_platform.startswith("win") and host_platform.startswith("win")
+            not args.no_x86
+            and target_platform.startswith("win")
+            and host_platform.startswith("win")
         ) and detect_i686_target()
         has_cargo_deny = False if args.skip_deny else detect_cargo_deny()
         has_cargo_machete = False if args.skip_machete else detect_cargo_machete()
@@ -185,7 +216,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     strict_errors: list[str] = []
     if args.strict and args.no_cargo:
-        warnings.append("--strict has no effect with --no-cargo (optional Cargo tool checks skipped)")
+        warnings.append(
+            "--strict has no effect with --no-cargo (optional Cargo tool checks skipped)"
+        )
     elif args.strict and not args.no_cargo:
         strict_errors = [w for w in warnings if "(--strict)" in w]
         if strict_errors and not args.dry_run:
@@ -196,7 +229,7 @@ def main(argv: list[str] | None = None) -> int:
                 warnings=warnings,
             )
     if args.fix:
-        steps = [*build_fix_steps(no_cargo=args.no_cargo), *steps]
+        steps = [*build_fix_steps(no_cargo=args.no_cargo, has_ruff=has_ruff), *steps]
 
     if args.dry_run:
         if args.as_json:
@@ -224,7 +257,9 @@ def main(argv: list[str] | None = None) -> int:
                 )
             )
         else:
-            scope = "all workspace crates" if run_all else f"{len(changed_files or [])} changed file(s)"
+            scope = (
+                "all workspace crates" if run_all else f"{len(changed_files or [])} changed file(s)"
+            )
             print(f"verify plan ({target_platform}, {scope}):")
             for w in warnings:
                 print(f"  WARN: {w}")

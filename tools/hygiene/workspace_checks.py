@@ -26,9 +26,7 @@ from .common import (  # noqa: E402
 )
 
 
-def _collect_doc_files(
-    root: pathlib.Path, members: list[str] | None = None
-) -> list[pathlib.Path]:
+def _collect_doc_files(root: pathlib.Path, members: list[str] | None = None) -> list[pathlib.Path]:
     """Return all repo Markdown docs scanned by `check_doc_paths` and `check_doc_links`."""
     doc_files: list[pathlib.Path] = []
     for name in ROOT_DOC_FILES:
@@ -41,9 +39,7 @@ def _collect_doc_files(
             if p.is_file():
                 doc_files.append(p)
     else:
-        doc_files.extend(
-            sorted(p for p in root.glob("crates/*/*/AGENTS.md") if p.is_file())
-        )
+        doc_files.extend(sorted(p for p in root.glob("crates/*/*/AGENTS.md") if p.is_file()))
     docs_dir = root / "docs"
     if docs_dir.is_dir():
         doc_files.extend(sorted(p for p in docs_dir.rglob("*.md") if p.is_file()))
@@ -60,10 +56,16 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
         leaf = m.rsplit("/", 1)[-1]
         if leaf != m:
             leaf_to_member[leaf] = m
-    known_prefixes = set(members) | set(leaf_to_member.keys()) | {"crates", "tools", "tests", "vendor", "docs", ".github"}
+    known_prefixes = (
+        set(members)
+        | set(leaf_to_member.keys())
+        | {"crates", "tools", "tests", "vendor", "docs", ".github"}
+    )
     prefixes = sorted(known_prefixes, key=len, reverse=True)
     alt = "|".join(re.escape(p) for p in prefixes)
-    path_re = re.compile(rf"(?<![A-Za-z0-9_./\\-])(?:{alt})[\\/][A-Za-z0-9_./\\-]+{DOC_PATH_EXT_RE}")
+    path_re = re.compile(
+        rf"(?<![A-Za-z0-9_./\\-])(?:{alt})[\\/][A-Za-z0-9_./\\-]+{DOC_PATH_EXT_RE}"
+    )
     backtick_re = re.compile(r"`([A-Za-z0-9_./\\-]+/[A-Za-z0-9_./\\-]*)`")
 
     def _path_exists(target: str) -> bool:
@@ -197,9 +199,7 @@ def _extract_heading_slugs(md_path: pathlib.Path) -> set[str]:
     return slugs
 
 
-def check_doc_links(
-    root: pathlib.Path, members: list[str] | None = None
-) -> list[str]:
+def check_doc_links(root: pathlib.Path, members: list[str] | None = None) -> list[str]:
     """Verify relative Markdown links and `#heading` anchors across repo docs."""
     doc_files = _collect_doc_files(root, members)
 
@@ -253,7 +253,9 @@ def check_script_paths(root: pathlib.Path) -> list[str]:
         subdir = tools_dir / subdir_name
         if subdir.is_dir():
             sub_scripts.extend(
-                sorted(f for f in subdir.glob("*.py") if f.is_file() and not f.name.startswith("test_"))
+                sorted(
+                    f for f in subdir.glob("*.py") if f.is_file() and not f.name.startswith("test_")
+                )
             )
     scripts = sorted(
         [
@@ -388,28 +390,20 @@ def check_empty_src_dirs(root: pathlib.Path, members: list[str]) -> list[str]:
 _NEXTEST_DOCKERFILE_RE = re.compile(r'NEXTEST_VERSION\s*=\s*"([^"]+)"')
 _NEXTEST_INSTALL_RE = re.compile(r"nextest@([0-9]+\.[0-9]+\.[0-9]+[^\s\"']*)")
 _NEXTEST_CACHE_KEY_RE = re.compile(r"tool-cargo-nextest-([0-9]+\.[0-9]+\.[0-9]+[^-\s\"']*)")
-_APPIMAGETOOL_URL_RE = re.compile(
-    r"appimagetool/releases/download/([^/\s\"']+)/appimagetool"
-)
+_APPIMAGETOOL_URL_RE = re.compile(r"appimagetool/releases/download/([^/\s\"']+)/appimagetool")
 _APPIMAGETOOL_SHA_RE = re.compile(r'APPIMAGETOOL_SHA256="([0-9a-fA-F]{64})"')
-_APPIMAGETOOL_CACHE_KEY_RE = re.compile(
-    r"key:\s*appimagetool-([^-\s]+)-([0-9a-fA-F]{64})"
-)
+_APPIMAGETOOL_CACHE_KEY_RE = re.compile(r"key:\s*appimagetool-([^-\s]+)-([0-9a-fA-F]{64})")
 _INSTALL_ACTION_CACHE_KEY_RE = re.compile(
     r"^\s*key:\s*tool-([a-z0-9-]+?)-([0-9]+\.[0-9]+\.[0-9]+[^-\s\"']*)(?:-|\s|$)"
 )
-_INSTALL_ACTION_TOOL_RE = re.compile(
-    r"^\s*tool:\s*([a-z0-9-]+)@([0-9]+\.[0-9]+\.[0-9]+[^\s\"']*)"
-)
+_INSTALL_ACTION_TOOL_RE = re.compile(r"^\s*tool:\s*([a-z0-9-]+)@([0-9]+\.[0-9]+\.[0-9]+[^\s\"']*)")
 _CACHE_RESTORE_USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*actions/cache/restore@")
 _CACHE_SAVE_USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*actions/cache/save@")
 _INSTALL_ACTION_USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*taiki-e/install-action@")
 _ACTIONLINT_URL_RE = re.compile(
     r"actionlint/releases/download/v([0-9]+\.[0-9]+\.[0-9]+[^/\s\"']*)/"
 )
-_ACTIONLINT_ARCHIVE_RE = re.compile(
-    r"actionlint_([0-9]+\.[0-9]+\.[0-9]+[^_\s\"']*)_"
-)
+_ACTIONLINT_ARCHIVE_RE = re.compile(r"actionlint_([0-9]+\.[0-9]+\.[0-9]+[^_\s\"']*)_")
 _ACTIONLINT_CACHE_KEY_RE = re.compile(
     r"^\s*key:\s*tool-actionlint-([0-9]+\.[0-9]+\.[0-9]+[^-\s\"']*)(?:-|\s|$)"
 )
@@ -501,9 +495,7 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
             nextest_expected = nextest_hits[0][2]
         for rel, ln, ver in nextest_hits:
             if ver != nextest_expected:
-                errors.append(
-                    f"{rel}:{ln} pins cargo-nextest {ver}, expected {nextest_expected}"
-                )
+                errors.append(f"{rel}:{ln} pins cargo-nextest {ver}, expected {nextest_expected}")
 
     # Validate appimagetool version and SHA-256 parity between Dockerfile.linux and package-appimage/action.yml.
     appimg_action = root / ".github" / "actions" / "package-appimage" / "action.yml"
@@ -514,7 +506,10 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
         appimg_sources.append((".github/ci/Dockerfile.linux", df_text))
     if appimg_action.is_file():
         appimg_sources.append(
-            (".github/actions/package-appimage/action.yml", appimg_action.read_text(encoding="utf-8"))
+            (
+                ".github/actions/package-appimage/action.yml",
+                appimg_action.read_text(encoding="utf-8"),
+            )
         )
     for rel, text in appimg_sources:
         for ln, line in enumerate(text.splitlines(), 1):
@@ -647,9 +642,7 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
             expected_al = actionlint_url_hits[0][2]
             for rel, ln, ver in actionlint_url_hits:
                 if ver != expected_al:
-                    errors.append(
-                        f"{rel}:{ln} pins actionlint {ver}, expected {expected_al}"
-                    )
+                    errors.append(f"{rel}:{ln} pins actionlint {ver}, expected {expected_al}")
             for rel, ln, ver in actionlint_cache_hits:
                 if ver != expected_al:
                     errors.append(
@@ -665,16 +658,14 @@ def _parse_hub_modules(hub_text: str, table_name: str) -> list[str]:
     m = re.search(rf"pub\s+static\s+{re.escape(table_name)}\s*:[^=]+=\s*&\[", hub_text)
     if not m:
         return []
-    body = _extract_rust_block(hub_text[m.end() - 1:], "[")
+    body = _extract_rust_block(hub_text[m.end() - 1 :], "[")
     if body is None:
         return []
     block_depth = 0
     raw_hashes: int | None = None
     code_lines: list[str] = []
     for line in body.splitlines():
-        code, _, _, _, block_depth, raw_hashes = _scan_rust_line(
-            line, block_depth, raw_hashes
-        )
+        code, _, _, _, block_depth, raw_hashes = _scan_rust_line(line, block_depth, raw_hashes)
         code_lines.append(code)
     return re.findall(r"&crate::([a-z_][a-z0-9_]*)::", "\n".join(code_lines))
 
@@ -725,7 +716,9 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
         if slayer is not None:
             sdk_layers.add(slayer)
             if slayer not in layer_set:
-                errors.append(f"protocol/src/catalog.rs: SDK `{sid}` references unknown layer `{slayer}`")
+                errors.append(
+                    f"protocol/src/catalog.rs: SDK `{sid}` references unknown layer `{slayer}`"
+                )
         if re.search(r"\buses_https:\s*true\b", entry) and slayer is not None:
             https_expected.add(slayer)
         if re.search(r"\bis_lobby_carrier:\s*true\b", entry) and slayer is not None:
@@ -745,7 +738,9 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
     for missing in sorted(https_expected - hub_https):
         errors.append(f"hook/src/hub/mod.rs: HTTPS missing catalog uses_https layer `{missing}`")
     for extra in sorted(hub_https - https_expected):
-        errors.append(f"hook/src/hub/mod.rs: HTTPS has layer `{extra}` not marked uses_https in catalog.rs")
+        errors.append(
+            f"hook/src/hub/mod.rs: HTTPS has layer `{extra}` not marked uses_https in catalog.rs"
+        )
     for missing in sorted(hub_https - hub_dns):
         errors.append(f"hook/src/hub/mod.rs: DNS missing HTTPS service `{missing}`")
     for extra in sorted(hub_dns - layer_set):
@@ -753,7 +748,9 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
     for extra in sorted(hub_schannel - hub_https):
         errors.append(f"hook/src/hub/mod.rs: SCHANNEL has `{extra}` missing from HTTPS")
     for missing in sorted(invites_expected - hub_invites):
-        errors.append(f"hook/src/hub/mod.rs: INVITES missing catalog is_lobby_carrier layer `{missing}`")
+        errors.append(
+            f"hook/src/hub/mod.rs: INVITES missing catalog is_lobby_carrier layer `{missing}`"
+        )
     for extra in sorted(hub_invites - layer_set):
         errors.append(f"hook/src/hub/mod.rs: INVITES has unknown catalog layer `{extra}`")
 
@@ -761,7 +758,9 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
     detect_text = _strip_rust_line_comments(detect_path.read_text(encoding="utf-8"))
     enum_body = _extract_rust_block(detect_text, "pub enum DetectedSdk {")
     all_body = _extract_rust_block(detect_text, "pub const ALL: &[DetectedSdk] = &[")
-    layer_fn_m = re.search(r"pub\s+fn\s+layer\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", detect_text)
+    layer_fn_m = re.search(
+        r"pub\s+fn\s+layer\s*\(\s*self\s*\)\s*->\s*&'static\s+str\s*\{", detect_text
+    )
     if enum_body is None or all_body is None or not layer_fn_m:
         errors.append("protocol/src/detect.rs: could not parse DetectedSdk enum/ALL/layer()")
     else:
@@ -771,25 +770,37 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
             missing = sorted(set(variants) - set(all_variants))
             extra = sorted(set(all_variants) - set(variants))
             if missing:
-                errors.append(f"protocol/src/detect.rs: DetectedSdk::ALL missing {', '.join(missing)}")
+                errors.append(
+                    f"protocol/src/detect.rs: DetectedSdk::ALL missing {', '.join(missing)}"
+                )
             if extra:
-                errors.append(f"protocol/src/detect.rs: DetectedSdk::ALL has unknown {', '.join(extra)}")
-        layer_block = _extract_rust_block(detect_text[layer_fn_m.start():], "{") or ""
-        for var, lid in re.findall(r'DetectedSdk::([A-Z][A-Za-z0-9_]*)\s*=>\s*"([^"]+)"', layer_block):
+                errors.append(
+                    f"protocol/src/detect.rs: DetectedSdk::ALL has unknown {', '.join(extra)}"
+                )
+        layer_block = _extract_rust_block(detect_text[layer_fn_m.start() :], "{") or ""
+        for var, lid in re.findall(
+            r'DetectedSdk::([A-Z][A-Za-z0-9_]*)\s*=>\s*"([^"]+)"', layer_block
+        ):
             if lid not in layer_set:
-                errors.append(f"protocol/src/detect.rs: DetectedSdk::{var} maps to unknown layer `{lid}`")
+                errors.append(
+                    f"protocol/src/detect.rs: DetectedSdk::{var} maps to unknown layer `{lid}`"
+                )
 
     # Verify hook/src/watch/sdk.rs shares catalog anti-cheat list and labels every Sdk variant.
     watch_text = _strip_rust_line_comments(watch_sdk_path.read_text(encoding="utf-8"))
     if "catalog::is_anticheat_name" not in watch_text:
-        errors.append("hook/src/watch/sdk.rs: must delegate is_anticheat() to catalog::is_anticheat_name")
+        errors.append(
+            "hook/src/watch/sdk.rs: must delegate is_anticheat() to catalog::is_anticheat_name"
+        )
     wsdk_body = _extract_rust_block(watch_text, "pub enum Sdk {")
-    wlabel_m = re.search(r"pub\s+fn\s+label\s*\(\s*sdk:\s*Sdk\s*\)\s*->\s*&'static\s+str\s*\{", watch_text)
+    wlabel_m = re.search(
+        r"pub\s+fn\s+label\s*\(\s*sdk:\s*Sdk\s*\)\s*->\s*&'static\s+str\s*\{", watch_text
+    )
     if wsdk_body is None or not wlabel_m:
         errors.append("hook/src/watch/sdk.rs: could not parse Sdk enum or label()")
     else:
         wvariants = re.findall(r"(?m)^\s*([A-Z][A-Za-z0-9_]*)\s*,", wsdk_body)
-        wlabel_block = _extract_rust_block(watch_text[wlabel_m.start():], "{") or ""
+        wlabel_block = _extract_rust_block(watch_text[wlabel_m.start() :], "{") or ""
         wlabeled = re.findall(r"Sdk::([A-Z][A-Za-z0-9_]*)\s*=>", wlabel_block)
         missing_labels = sorted(set(wvariants) - set(wlabeled))
         if missing_labels:
@@ -806,9 +817,7 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
         else []
     )
     hook_crate_layers = {
-        lid
-        for lid in layer_set
-        if (root / "crates" / "hooks" / f"hook_{lid}").is_dir()
+        lid for lid in layer_set if (root / "crates" / "hooks" / f"hook_{lid}").is_dir()
     }
     if not design_path.is_file():
         errors.append("catalog sync: missing required file docs/design.md")
@@ -822,7 +831,9 @@ def check_catalog_sync(root: pathlib.Path) -> list[str]:
         headings_lower = "\n".join(headings).lower()
         target_desc = "docs/design/front-ends/" if front_end_files else "docs/design.md"
         for slayer in sorted(sdk_layers | hook_crate_layers):
-            if not re.search(rf"\b{re.escape(slayer)}\b|hook_{re.escape(slayer)}\b", headings_lower):
+            if not re.search(
+                rf"\b{re.escape(slayer)}\b|hook_{re.escape(slayer)}\b", headings_lower
+            ):
                 errors.append(
                     f"{target_desc}: Front ends section missing documentation heading for SDK layer `{slayer}`"
                 )
@@ -922,7 +933,9 @@ def check_workspace_parity(root: pathlib.Path, members: list[str]) -> list[str]:
             f"not in APP_MEMBERS: {', '.join(sorted(non_app_san_cov))}"
         )
     expected_san_cov_leaves = set(wg.APP_MEMBERS) - set(wg.TIER3_MEMBERS)
-    actual_san_cov_leaves = {p.rstrip("/").rsplit("/", 1)[-1] for p in wg.SANITIZER_COV_APP_PREFIXES}
+    actual_san_cov_leaves = {
+        p.rstrip("/").rsplit("/", 1)[-1] for p in wg.SANITIZER_COV_APP_PREFIXES
+    }
     missing_san_cov = sorted(expected_san_cov_leaves - actual_san_cov_leaves)
     if missing_san_cov:
         errors.append(
@@ -1057,7 +1070,9 @@ def check_stale_doc_comments(root: pathlib.Path) -> list[str]:
         for ln, line in enumerate(read_cached_lines(f), 1):
             stripped = line.lstrip()
             if stripped.startswith(("///", "//!")) and _STALE_DOC_LAUNCHER_SRC_RE.search(stripped):
-                errors.append(f"{rel}:{ln}: stale retired launcher or app path in doc comment ({stripped})")
+                errors.append(
+                    f"{rel}:{ln}: stale retired launcher or app path in doc comment ({stripped})"
+                )
     shader_files = sorted(
         p
         for pattern in ("*.glsl", "*.vert", "*.frag")
@@ -1069,5 +1084,7 @@ def check_stale_doc_comments(root: pathlib.Path) -> list[str]:
         for ln, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
             stripped = line.lstrip()
             if stripped.startswith("//") and _STALE_DOC_LAUNCHER_SRC_RE.search(stripped):
-                errors.append(f"{rel}:{ln}: stale retired launcher or app path in shader comment ({stripped})")
+                errors.append(
+                    f"{rel}:{ln}: stale retired launcher or app path in shader comment ({stripped})"
+                )
     return errors

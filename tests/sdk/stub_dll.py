@@ -3,6 +3,7 @@
 Used by probes that only need PeerParty's module watcher / GetProcAddress swap layer to
 recognize an SDK DLL by its export names without shipping any third-party SDK binaries.
 """
+
 import os
 import struct
 
@@ -43,17 +44,22 @@ def build_x64_stub_dll(dll_name: str, exports: list[str]) -> bytes:
         strings.extend(name.encode("ascii") + b"\x00")
 
     rdata = bytearray()
-    rdata.extend(struct.pack(
-        "<IIHHIIIIIII",
-        0, 0, 0, 0,
-        dll_name_rva,
-        1,
-        n,
-        n,
-        base_rva + funcs_off,
-        base_rva + names_off,
-        base_rva + ords_off,
-    ))
+    rdata.extend(
+        struct.pack(
+            "<IIHHIIIIIII",
+            0,
+            0,
+            0,
+            0,
+            dll_name_rva,
+            1,
+            n,
+            n,
+            base_rva + funcs_off,
+            base_rva + names_off,
+            base_rva + ords_off,
+        )
+    )
     for rva in func_rvas:
         rdata.extend(struct.pack("<I", rva))
     for rva in name_rvas:
@@ -74,40 +80,46 @@ def build_x64_stub_dll(dll_name: str, exports: list[str]) -> bytes:
     pe_coff = b"PE\x00\x00" + struct.pack(
         "<HHIIIHH",
         0x8664,  # AMD64
-        2,       # NumberOfSections
-        0, 0, 0,
-        0xF0,    # SizeOfOptionalHeader (PE32+)
+        2,  # NumberOfSections
+        0,
+        0,
+        0,
+        0xF0,  # SizeOfOptionalHeader (PE32+)
         0x2022,  # EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE | DLL
     )
 
     # PE32+ Optional header (0x98..0x188, 240 bytes)
     opt = struct.pack(
         "<HBBIIIIIQIIHHHHHHIIIIHHQQQQII",
-        0x20B,        # Magic (PE32+)
-        14, 0,        # LinkerVersion
-        0x200,        # SizeOfCode
-        0x200,        # SizeOfInitializedData
-        0,            # SizeOfUninitializedData
-        0x1000,       # AddressOfEntryPoint (DllMain)
-        0x1000,       # BaseOfCode
+        0x20B,  # Magic (PE32+)
+        14,
+        0,  # LinkerVersion
+        0x200,  # SizeOfCode
+        0x200,  # SizeOfInitializedData
+        0,  # SizeOfUninitializedData
+        0x1000,  # AddressOfEntryPoint (DllMain)
+        0x1000,  # BaseOfCode
         0x180000000,  # ImageBase
-        0x1000,       # SectionAlignment
-        0x200,        # FileAlignment
-        6, 0,         # OSVersion
-        0, 0,         # ImageVersion
-        6, 0,         # SubsystemVersion
-        0,            # Win32VersionValue
-        0x3000,       # SizeOfImage
-        0x200,        # SizeOfHeaders
-        0,            # CheckSum
-        3,            # Subsystem (CUI)
-        0x0160,       # DllCharacteristics (HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT)
-        0x100000,     # SizeOfStackReserve
-        0x1000,       # SizeOfStackCommit
-        0x100000,     # SizeOfHeapReserve
-        0x1000,       # SizeOfHeapCommit
-        0,            # LoaderFlags
-        16,           # NumberOfRvaAndSizes
+        0x1000,  # SectionAlignment
+        0x200,  # FileAlignment
+        6,
+        0,  # OSVersion
+        0,
+        0,  # ImageVersion
+        6,
+        0,  # SubsystemVersion
+        0,  # Win32VersionValue
+        0x3000,  # SizeOfImage
+        0x200,  # SizeOfHeaders
+        0,  # CheckSum
+        3,  # Subsystem (CUI)
+        0x0160,  # DllCharacteristics (HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT)
+        0x100000,  # SizeOfStackReserve
+        0x1000,  # SizeOfStackCommit
+        0x100000,  # SizeOfHeapReserve
+        0x1000,  # SizeOfHeapCommit
+        0,  # LoaderFlags
+        16,  # NumberOfRvaAndSizes
     )
     dirs = struct.pack("<II", base_rva, export_dir_size) + b"\x00" * (15 * 8)
     assert len(opt) + len(dirs) == 0xF0

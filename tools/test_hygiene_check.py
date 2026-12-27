@@ -43,7 +43,9 @@ class HygieneCheckTests(unittest.TestCase):
     def test_ci_image_tag_matches_toolchain(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.100.0"\n', encoding="utf-8")
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.100.0"\n', encoding="utf-8"
+            )
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             (wf / "ci.yml").write_text(
@@ -57,7 +59,9 @@ class HygieneCheckTests(unittest.TestCase):
     def test_ci_image_tag_detects_drift(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             (wf / "ci.yml").write_text(
@@ -72,7 +76,9 @@ class HygieneCheckTests(unittest.TestCase):
     def test_ci_image_tag_checks_dockerfile_rust_channel(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
             ci_dir = root / ".github" / "ci"
             ci_dir.mkdir(parents=True)
             df = ci_dir / "Dockerfile.linux"
@@ -89,7 +95,9 @@ class HygieneCheckTests(unittest.TestCase):
     def test_ci_image_tag_checks_actions_rust_version_nextest_and_appimagetool(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
             (root / "Cargo.toml").write_text(
                 '[workspace.package]\nrust-version = "1.101.0"\n', encoding="utf-8"
             )
@@ -112,8 +120,7 @@ class HygieneCheckTests(unittest.TestCase):
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             (wf / "ci.yml").write_text(
-                "key: tool-cargo-nextest-0.9.154-Linux-X64\n"
-                "tool: nextest@0.9.154\n",
+                "key: tool-cargo-nextest-0.9.154-Linux-X64\ntool: nextest@0.9.154\n",
                 encoding="utf-8",
             )
             (wf / "release.yml").write_text(
@@ -140,8 +147,7 @@ class HygieneCheckTests(unittest.TestCase):
                 '[package]\nrust-version = "1.99.0"\n', encoding="utf-8"
             )
             (wf / "ci.yml").write_text(
-                "key: tool-cargo-nextest-0.9.153-Linux-X64\n"
-                "tool: nextest@0.9.153\n",
+                "key: tool-cargo-nextest-0.9.153-Linux-X64\ntool: nextest@0.9.153\n",
                 encoding="utf-8",
             )
             (wf / "release.yml").write_text(
@@ -156,18 +162,30 @@ class HygieneCheckTests(unittest.TestCase):
                 encoding="utf-8",
             )
             errs = hc.check_ci_image_tags(root)
-            self.assertTrue(any("package-appimage/action.yml:1" in e and "1.100.0" in e for e in errs), errs)
-            self.assertTrue(any("Cargo.toml" in e and "rust-version" in e and "1.100.0" in e for e in errs), errs)
-            self.assertTrue(any("fuzz/Cargo.toml" in e and "rust-version" in e and "1.99.0" in e for e in errs), errs)
+            self.assertTrue(
+                any("package-appimage/action.yml:1" in e and "1.100.0" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any("Cargo.toml" in e and "rust-version" in e and "1.100.0" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any("fuzz/Cargo.toml" in e and "rust-version" in e and "1.99.0" in e for e in errs),
+                errs,
+            )
             self.assertTrue(any("ci.yml" in e and "cargo-nextest 0.9.153" in e for e in errs), errs)
-            self.assertTrue(any("release.yml" in e and "cargo-nextest 0.9.152" in e for e in errs), errs)
+            self.assertTrue(
+                any("release.yml" in e and "cargo-nextest 0.9.152" in e for e in errs), errs
+            )
             self.assertTrue(any("appimagetool version 1.9.0" in e for e in errs), errs)
             self.assertTrue(any(f"appimagetool SHA-256 {sha_bad}" in e for e in errs), errs)
 
     def test_ci_image_tag_checks_install_action_cache_key_parity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             (wf / "ci.yml").write_text(
@@ -227,7 +245,9 @@ class HygieneCheckTests(unittest.TestCase):
     def test_ci_image_tag_checks_install_action_save_key_and_composite_action(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             (wf / "ci.yml").write_text(
@@ -266,18 +286,28 @@ class HygieneCheckTests(unittest.TestCase):
             )
             errs = hc.check_ci_image_tags(root)
             self.assertTrue(
-                any("ruff@0.17.8" in e and "trailing save cache key" in e and "tool-ruff-0.17.7" in e for e in errs),
+                any(
+                    "ruff@0.17.8" in e
+                    and "trailing save cache key" in e
+                    and "tool-ruff-0.17.7" in e
+                    for e in errs
+                ),
                 errs,
             )
             self.assertTrue(
-                any("lint/action.yml" in e and "typos@1.53.0" in e and "tool-typos-1.52.0" in e for e in errs),
+                any(
+                    "lint/action.yml" in e and "typos@1.53.0" in e and "tool-typos-1.52.0" in e
+                    for e in errs
+                ),
                 errs,
             )
 
     def test_ci_image_tag_step_boundary_save_key_and_composite_actionlint(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             # (i) Trailing actions/cache/save >12 lines below taiki-e/install-action is still caught.
@@ -314,7 +344,12 @@ class HygieneCheckTests(unittest.TestCase):
             )
             errs = hc.check_ci_image_tags(root)
             self.assertTrue(
-                any("ruff@0.17.8" in e and "trailing save cache key" in e and "tool-ruff-0.17.7" in e for e in errs),
+                any(
+                    "ruff@0.17.8" in e
+                    and "trailing save cache key" in e
+                    and "tool-ruff-0.17.7" in e
+                    for e in errs
+                ),
                 errs,
             )
 
@@ -361,18 +396,30 @@ class HygieneCheckTests(unittest.TestCase):
             )
             errs = hc.check_ci_image_tags(root)
             self.assertTrue(
-                any("check-workflows/action.yml" in e and "tool-actionlint-1.7.11" in e and "expected 1.7.12" in e for e in errs),
+                any(
+                    "check-workflows/action.yml" in e
+                    and "tool-actionlint-1.7.11" in e
+                    and "expected 1.7.12" in e
+                    for e in errs
+                ),
                 errs,
             )
             self.assertTrue(
-                any("check-workflows/action.yml" in e and "tool-actionlint-1.7.10" in e and "expected 1.7.12" in e for e in errs),
+                any(
+                    "check-workflows/action.yml" in e
+                    and "tool-actionlint-1.7.10" in e
+                    and "expected 1.7.12" in e
+                    for e in errs
+                ),
                 errs,
             )
 
     def test_ci_image_tag_symmetric_restore_step_boundary_and_uses_anchor(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             # (i) Preceding actions/cache/restore key mismatch >12 lines above taiki-e/install-action is still caught.
@@ -404,7 +451,10 @@ class HygieneCheckTests(unittest.TestCase):
             )
             errs = hc.check_ci_image_tags(root)
             self.assertTrue(
-                any("ruff@0.17.8" in e and "adjacent cache key" in e and "tool-ruff-0.17.7" in e for e in errs),
+                any(
+                    "ruff@0.17.8" in e and "adjacent cache key" in e and "tool-ruff-0.17.7" in e
+                    for e in errs
+                ),
                 errs,
             )
 
@@ -448,7 +498,9 @@ class HygieneCheckTests(unittest.TestCase):
     def test_ci_image_tag_checks_actionlint_cache_key_parity(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
             (wf / "ci.yml").write_text(
@@ -514,7 +566,9 @@ class HygieneCheckTests(unittest.TestCase):
     def test_regex_rules(self) -> None:
         self.assertIsNotNone(hc.BRITTLE_UNWRAP_RE.search("map.get(&k).unwrap()"))
         self.assertIsNone(hc.BRITTLE_UNWRAP_RE.search("ONCE.get().unwrap()"))
-        self.assertIsNotNone(hc.RAW_DETOUR_RE.search("static HOOK: OnceLock<GenericDetour<Fn>> = ..."))
+        self.assertIsNotNone(
+            hc.RAW_DETOUR_RE.search("static HOOK: OnceLock<GenericDetour<Fn>> = ...")
+        )
         self.assertIsNotNone(hc.UNTRACED_MUTEX_RE.search("use std::sync::Mutex;"))
         self.assertIsNone(
             hc.UNTRACED_MUTEX_RE.search(
@@ -545,11 +599,7 @@ class HygieneCheckTests(unittest.TestCase):
             src = root / "hook" / "src"
             src.mkdir(parents=True)
             (src / "lib.rs").write_text(
-                "#[cfg(test)]\n"
-                "mod tests {\n"
-                "    fn helper() {}\n"
-                "}\n"
-                'pub extern "C" fn sneaky() {}\n',
+                '#[cfg(test)]\nmod tests {\n    fn helper() {}\n}\npub extern "C" fn sneaky() {}\n',
                 encoding="utf-8",
             )
             hits = hc.check_bare_ffi(root, ["hook/src"], ffi_allowlist=frozenset())
@@ -639,15 +689,19 @@ class HygieneCheckTests(unittest.TestCase):
                 'include_str!("../../../beta/src/shared.rs")\n'
                 '"#;\n'
                 'const RAW_CLOSE: &str = r#"\n'
-                'safe text\n'
+                "safe text\n"
                 '"#; const TRAILING_BAD: &str = include_str!("../../../beta/src/shared.rs");\n',
                 encoding="utf-8",
             )
             errs = hc.check_cross_crate_reaches(root, ["alpha", "beta"])
             self.assertEqual(len(errs), 3, errs)
             self.assertTrue(any("alpha/build.rs:1" in e and "`beta`" in e for e in errs), errs)
-            self.assertTrue(any("alpha/src/sub/mod.rs:4" in e and "`beta`" in e for e in errs), errs)
-            self.assertTrue(any("alpha/src/sub/mod.rs:11" in e and "`beta`" in e for e in errs), errs)
+            self.assertTrue(
+                any("alpha/src/sub/mod.rs:4" in e and "`beta`" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any("alpha/src/sub/mod.rs:11" in e and "`beta`" in e for e in errs), errs
+            )
             self.assertIn("CONTRIBUTING.md", hc.REQUIRED_FILES)
 
     def test_check_file_sizes_ratchet(self) -> None:
@@ -717,9 +771,7 @@ class HygieneCheckTests(unittest.TestCase):
                 root, ["core"], max_lines=10, headroom_slack=25, baseline_path=bp
             )
             self.assertTrue(any("stale headroom" in e and "big.rs" in e for e in errs), errs)
-            written = hc.tighten_file_size_baseline(
-                root, ["core"], max_lines=10, baseline_path=bp
-            )
+            written = hc.tighten_file_size_baseline(root, ["core"], max_lines=10, baseline_path=bp)
             self.assertEqual(written, 1)
             self.assertEqual(json.loads(bp.read_text(encoding="utf-8")), {"core/src/big.rs": 15})
             self.assertEqual(
@@ -772,8 +824,11 @@ class HygieneCheckTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            with mock.patch("workspace_graph.load_workspace"), mock.patch(
-                "workspace_graph.render_architecture_map", return_value="# Map\nexpected\n"
+            with (
+                mock.patch("workspace_graph.load_workspace"),
+                mock.patch(
+                    "workspace_graph.render_architecture_map", return_value="# Map\nexpected\n"
+                ),
             ):
                 missing = hc.check_architecture_map(root)
                 self.assertEqual(len(missing), 1)
@@ -882,8 +937,12 @@ class HygieneCheckTests(unittest.TestCase):
             root = pathlib.Path(tmp)
             src = root / "base" / "src"
             src.mkdir(parents=True)
-            (src / "bad.rs").write_text("fn a() { unsafe {} }\nfn b() { unsafe {} }\n", encoding="utf-8")
-            (src / "clean.rs").write_text("fn c() { // SAFETY: ok\n unsafe {} }\n", encoding="utf-8")
+            (src / "bad.rs").write_text(
+                "fn a() { unsafe {} }\nfn b() { unsafe {} }\n", encoding="utf-8"
+            )
+            (src / "clean.rs").write_text(
+                "fn c() { // SAFETY: ok\n unsafe {} }\n", encoding="utf-8"
+            )
             (src / "new_bad.rs").write_text("fn d() { unsafe {} }\n", encoding="utf-8")
             bp = root / "tools" / "unsafe_safety_baseline.json"
             bp.parent.mkdir(parents=True)
@@ -982,15 +1041,11 @@ class HygieneCheckTests(unittest.TestCase):
                 "}\n"
                 "pub fn big(\n"
                 "    buf: [u8; 4],\n"
-                ") -> usize {\n"
-                + body_lines
-                + "    0\n"
+                ") -> usize {\n" + body_lines + "    0\n"
                 "}\n"
                 "#[cfg(test)]\n"
                 "mod tests {\n"
-                "    fn huge_test() {\n"
-                + ("        let _ = 1;\n" * 20)
-                + "    }\n"
+                "    fn huge_test() {\n" + ("        let _ = 1;\n" * 20) + "    }\n"
                 "}\n",
                 encoding="utf-8",
             )
@@ -1020,7 +1075,9 @@ class HygieneCheckTests(unittest.TestCase):
                 ),
                 encoding="utf-8",
             )
-            errs = hc.check_fn_sizes(root, ["core"], max_lines=10, headroom_slack=25, baseline_path=bp)
+            errs = hc.check_fn_sizes(
+                root, ["core"], max_lines=10, headroom_slack=25, baseline_path=bp
+            )
             self.assertTrue(any("grew" in e and "grew past" in e for e in errs), errs)
             self.assertTrue(any("new_big" in e and "not in" in e for e in errs), errs)
             self.assertTrue(any("shrunk" in e and "remove it" in e for e in errs), errs)
@@ -1104,35 +1161,37 @@ class HygieneCheckTests(unittest.TestCase):
             src.mkdir(parents=True)
             (src / "good.rs").write_text(
                 "fn start() {\n"
-                "    let _ = TcpListener::bind(\"127.0.0.1:0\");\n"
+                '    let _ = TcpListener::bind("127.0.0.1:0");\n'
                 "    peerparty_core::own::tcp(1234).forever();\n"
-                "    let _ = UdpSocket::bind(\"127.0.0.1:0\");\n"
+                '    let _ = UdpSocket::bind("127.0.0.1:0");\n'
                 "    peerparty_base::own::udp(1234).forever();\n"
                 "}\n",
                 encoding="utf-8",
             )
             (src / "bad.rs").write_text(
                 "fn start() {\n"
-                "    let _ = TcpListener::bind(\"127.0.0.1:0\");\n"
-                "    let _ = UdpSocket::bind(\"127.0.0.1:0\");\n"
+                '    let _ = TcpListener::bind("127.0.0.1:0");\n'
+                '    let _ = UdpSocket::bind("127.0.0.1:0");\n'
                 "}\n"
                 "#[cfg(test)]\n"
                 "mod tests {\n"
-                "    fn t() { let _ = TcpListener::bind(\"127.0.0.1:0\"); }\n"
+                '    fn t() { let _ = TcpListener::bind("127.0.0.1:0"); }\n'
                 "}\n",
                 encoding="utf-8",
             )
             (src / "exempt.rs").write_text(
-                "fn probe() { let _ = UdpSocket::bind(\"0.0.0.0:0\"); }\n",
+                'fn probe() { let _ = UdpSocket::bind("0.0.0.0:0"); }\n',
                 encoding="utf-8",
             )
             errs = hc.check_own_socket_registration(
                 root,
                 ["hook_demo/src"],
-                allowlist=frozenset({
-                    ("hook_demo/src/exempt.rs", "udp"),
-                    ("hook_demo/src/missing.rs", "tcp"),
-                }),
+                allowlist=frozenset(
+                    {
+                        ("hook_demo/src/exempt.rs", "udp"),
+                        ("hook_demo/src/missing.rs", "tcp"),
+                    }
+                ),
             )
             self.assertTrue(any("bad.rs:2" in e and "TcpListener::bind" in e for e in errs), errs)
             self.assertTrue(any("bad.rs:3" in e and "UdpSocket::bind" in e for e in errs), errs)
@@ -1167,7 +1226,9 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertFalse(any("good.rs:3" in e for e in errs), errs)
             self.assertFalse(any("good.rs:4" in e for e in errs), errs)
 
-    def test_check_ip_redaction_char_literals_raw_strings_single_arg_and_nested_redact(self) -> None:
+    def test_check_ip_redaction_char_literals_raw_strings_single_arg_and_nested_redact(
+        self,
+    ) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             src = root / "core" / "src"
@@ -1175,7 +1236,7 @@ class HygieneCheckTests(unittest.TestCase):
             (src / "cases.rs").write_text(
                 "fn f(peer_addr: SocketAddr, remote_ip: IpAddr, s: &str) {\n"
                 "    log!(\"delim {}\", s.contains(')'), peer_addr);\n"
-                "    log!(r#\"raw {peer_addr}\"#);\n"
+                '    log!(r#"raw {peer_addr}"#);\n'
                 '    let _ = "log!(peer_addr)";\n'
                 "    self.note(peer_addr.to_string());\n"
                 '    self.note("plain message");\n'
@@ -1213,13 +1274,17 @@ class HygieneCheckTests(unittest.TestCase):
             errs = hc.check_own_socket_registration(
                 root,
                 ["hook_demo/src"],
-                allowlist=frozenset({
-                    ("hook_demo/src/now_own.rs", "tcp"),
-                    ("hook_demo/src/str_only.rs", "tcp"),
-                }),
+                allowlist=frozenset(
+                    {
+                        ("hook_demo/src/now_own.rs", "tcp"),
+                        ("hook_demo/src/str_only.rs", "tcp"),
+                    }
+                ),
             )
             self.assertTrue(any("now_own.rs" in e and "own::tcp()" in e for e in errs), errs)
-            self.assertTrue(any("str_only.rs" in e and "TcpListener::bind not found" in e for e in errs), errs)
+            self.assertTrue(
+                any("str_only.rs" in e and "TcpListener::bind not found" in e for e in errs), errs
+            )
 
     def test_check_own_socket_registration_count_aware_and_or_else_fallback(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1242,11 +1307,12 @@ class HygieneCheckTests(unittest.TestCase):
                 "}\n",
                 encoding="utf-8",
             )
-            errs = hc.check_own_socket_registration(
-                root, ["hook_demo/src"], allowlist=frozenset()
-            )
+            errs = hc.check_own_socket_registration(root, ["hook_demo/src"], allowlist=frozenset())
             self.assertTrue(
-                any("partial.rs:4" in e and "2 TcpListener::bind" in e and "only 1 own::tcp()" in e for e in errs),
+                any(
+                    "partial.rs:4" in e and "2 TcpListener::bind" in e and "only 1 own::tcp()" in e
+                    for e in errs
+                ),
                 errs,
             )
             self.assertFalse(any("fallback_ok.rs" in e for e in errs), errs)
@@ -1366,9 +1432,7 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertTrue(any("DNS has unknown" in e and "ghost" in e for e in errs), errs)
             self.assertTrue(any("SCHANNEL has `alpha`" in e for e in errs), errs)
             self.assertTrue(any("INVITES missing" in e and "beta" in e for e in errs), errs)
-            self.assertTrue(
-                any("docs/design.md" in e and "beta" in e for e in errs), errs
-            )
+            self.assertTrue(any("docs/design.md" in e and "beta" in e for e in errs), errs)
 
     def test_check_catalog_sync_ignores_commented_out_fields_and_braces(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1383,7 +1447,7 @@ class HygieneCheckTests(unittest.TestCase):
                 '        layer: Some("alpha"),\n'
                 "        // uses_https: true,\n"
                 "        // is_lobby_carrier: true,\n"
-                '        // stray closing bracket ]\n'
+                "        // stray closing bracket ]\n"
                 '        ..sdk("alpha", "Alpha", env::MODE_ALPHA, AutoProbe::None)\n'
                 "    },\n"
                 "];\n"
@@ -1438,7 +1502,7 @@ class HygieneCheckTests(unittest.TestCase):
                 '        layer: Some("alpha"),\n'
                 "        // uses_https: true,\n"
                 "        // is_lobby_carrier: true,\n"
-                '        // stray closing bracket ]\n'
+                "        // stray closing bracket ]\n"
                 '        ..sdk("alpha", "Alpha", env::MODE_ALPHA, AutoProbe::None)\n'
                 "    },\n"
                 "];\n"
@@ -1451,7 +1515,9 @@ class HygieneCheckTests(unittest.TestCase):
             (root / "crates" / "hooks" / "hook_legacy").mkdir(parents=True)
             layer_errs = hc.check_catalog_sync(root)
             self.assertTrue(
-                any("missing documentation heading for SDK layer `legacy`" in e for e in layer_errs),
+                any(
+                    "missing documentation heading for SDK layer `legacy`" in e for e in layer_errs
+                ),
                 layer_errs,
             )
 
@@ -1507,7 +1573,9 @@ class HygieneCheckTests(unittest.TestCase):
                     ("crates/core/base", "crates/core/core"),
                 ),
             ):
-                self.assertEqual(hc.check_workspace_parity(root, [*members, "crates/core/core"]), [])
+                self.assertEqual(
+                    hc.check_workspace_parity(root, [*members, "crates/core/core"]), []
+                )
 
             with (
                 mock.patch("workspace_graph.APP_MEMBERS", frozenset({"app", "missing_app"})),
@@ -1521,11 +1589,17 @@ class HygieneCheckTests(unittest.TestCase):
             ):
                 missing_errs = hc.check_workspace_parity(root, [*members, "crates/app/missing_app"])
                 self.assertTrue(
-                    any("SANITIZER_COV_APP_PREFIXES missing" in e and "missing_app" in e for e in missing_errs),
+                    any(
+                        "SANITIZER_COV_APP_PREFIXES missing" in e and "missing_app" in e
+                        for e in missing_errs
+                    ),
                     missing_errs,
                 )
                 self.assertTrue(
-                    any("SANITIZER_CORE_MEMBERS missing" in e and "missing_t0" in e and "core" in e for e in missing_errs),
+                    any(
+                        "SANITIZER_CORE_MEMBERS missing" in e and "missing_t0" in e and "core" in e
+                        for e in missing_errs
+                    ),
                     missing_errs,
                 )
 
@@ -1534,7 +1608,10 @@ class HygieneCheckTests(unittest.TestCase):
                 mock.patch("workspace_graph.TIER0_MEMBERS", ("base",)),
                 mock.patch("workspace_graph.TIER3_MEMBERS", ("host", "hook")),
                 mock.patch("workspace_graph.LINUX_ONLY_MEMBERS", frozenset({"app", "ghost_linux"})),
-                mock.patch("workspace_graph.LINUX_HOOK_TEST_MEMBERS", frozenset({"hook_demo", "hook_ghost", "base"})),
+                mock.patch(
+                    "workspace_graph.LINUX_HOOK_TEST_MEMBERS",
+                    frozenset({"hook_demo", "hook_ghost", "base"}),
+                ),
                 mock.patch("workspace_graph.HOOK_ROOT_FILES", ("Cargo.toml", "Cargo.lock")),
                 mock.patch(
                     "workspace_graph.SANITIZER_COV_APP_PREFIXES",
@@ -1550,30 +1627,53 @@ class HygieneCheckTests(unittest.TestCase):
                 ),
             ):
                 errs = hc.check_workspace_parity(root, members)
-                self.assertTrue(any("stale APP_MEMBERS" in e and "ghost_app" in e for e in errs), errs)
-                self.assertTrue(any("stale LINUX_ONLY_MEMBERS" in e and "ghost_linux" in e for e in errs), errs)
+                self.assertTrue(
+                    any("stale APP_MEMBERS" in e and "ghost_app" in e for e in errs), errs
+                )
+                self.assertTrue(
+                    any("stale LINUX_ONLY_MEMBERS" in e and "ghost_linux" in e for e in errs), errs
+                )
                 self.assertTrue(any("overlap" in e and "app" in e for e in errs), errs)
                 self.assertTrue(
-                    any("LINUX_HOOK_TEST_MEMBERS" in e and "hook_ghost" in e and "base" in e for e in errs),
+                    any(
+                        "LINUX_HOOK_TEST_MEMBERS" in e and "hook_ghost" in e and "base" in e
+                        for e in errs
+                    ),
                     errs,
                 )
                 self.assertTrue(
-                    any("stale SANITIZER_COV_APP_PREFIXES" in e and "crates/app/ghost" in e for e in errs),
+                    any(
+                        "stale SANITIZER_COV_APP_PREFIXES" in e and "crates/app/ghost" in e
+                        for e in errs
+                    ),
                     errs,
                 )
                 self.assertTrue(
-                    any("SANITIZER_COV_APP_PREFIXES entries not in APP_MEMBERS" in e and "crates/core/base" in e for e in errs),
+                    any(
+                        "SANITIZER_COV_APP_PREFIXES entries not in APP_MEMBERS" in e
+                        and "crates/core/base" in e
+                        for e in errs
+                    ),
                     errs,
                 )
                 self.assertTrue(
-                    any("stale SANITIZER_CORE_MEMBERS" in e and "crates/core/ghost" in e for e in errs),
+                    any(
+                        "stale SANITIZER_CORE_MEMBERS" in e and "crates/core/ghost" in e
+                        for e in errs
+                    ),
                     errs,
                 )
                 self.assertTrue(
-                    any("SANITIZER_CORE_MEMBERS entries outside TIER0_MEMBERS + core" in e and "crates/app/app" in e for e in errs),
+                    any(
+                        "SANITIZER_CORE_MEMBERS entries outside TIER0_MEMBERS + core" in e
+                        and "crates/app/app" in e
+                        for e in errs
+                    ),
                     errs,
                 )
-                self.assertTrue(any("ROOT_WATCH_FILES" in e and "Cargo.lock" in e for e in errs), errs)
+                self.assertTrue(
+                    any("ROOT_WATCH_FILES" in e and "Cargo.lock" in e for e in errs), errs
+                )
 
     def test_check_repo_collect_all_and_json_mode(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1682,13 +1782,17 @@ class HygieneCheckTests(unittest.TestCase):
             )
             self.assertEqual(
                 hc.check_ip_redaction(root, ["crates/hooks/hook_demo/src"], allowlist=frozenset()),
-                ["crates/hooks/hook_demo/src/latest.rs:1: unredacted `peer_addr` in log!/note() (use redact::*)"],
+                [
+                    "crates/hooks/hook_demo/src/latest.rs:1: unredacted `peer_addr` in log!/note() (use redact::*)"
+                ],
             )
             self.assertEqual(
                 hc.check_own_socket_registration(
                     root, ["crates/hooks/hook_demo/src"], allowlist=frozenset()
                 ),
-                ["crates/hooks/hook_demo/src/latest.rs:2: TcpListener::bind without own::tcp() registration in `g()`"],
+                [
+                    "crates/hooks/hook_demo/src/latest.rs:2: TcpListener::bind without own::tcp() registration in `g()`"
+                ],
             )
 
     def test_check_script_paths(self) -> None:
@@ -1790,14 +1894,18 @@ class HygieneCheckTests(unittest.TestCase):
             (root / "crates" / "core" / "demo" / "src" / "lib.rs").write_text(
                 "#![forbid(unsafe_code)]\npub fn f() {}\n", encoding="utf-8"
             )
-            with mock.patch("workspace_graph.load_workspace", side_effect=ValueError("bad manifest")):
+            with mock.patch(
+                "workspace_graph.load_workspace", side_effect=ValueError("bad manifest")
+            ):
                 violations = hc.check_repo(root, check_git_tracked=False, as_json=True)
             tier_vs = [v for v in violations if v["rule"] == "tier-direction"]
             self.assertEqual(len(tier_vs), 1, tier_vs)
             self.assertIn("ValueError: bad manifest", tier_vs[0]["message"])
 
     def test_scan_code_line_and_fn_delims_strip_block_comments_and_multiline_raw(self) -> None:
-        code, opens, closes = hc._scan_code_line("let x = 1; /* { ignored } /* nested { */ */ let y = { 2 };")
+        code, opens, closes = hc._scan_code_line(
+            "let x = 1; /* { ignored } /* nested { */ */ let y = { 2 };"
+        )
         self.assertEqual((opens, closes), (1, 1))
         self.assertNotIn("ignored", code)
         self.assertNotIn("nested", code)
@@ -1875,7 +1983,7 @@ class HygieneCheckTests(unittest.TestCase):
         self.assertEqual((opens, closes), (1, 1))
         self.assertIn('cr#"{"}"#', code)
         self.assertEqual(
-            hc._scan_fn_delims('let s = cr#"()[]"#; let c = \'\\u{10FFFF}\'; fn f() {}'),
+            hc._scan_fn_delims("let s = cr#\"()[]\"#; let c = '\\u{10FFFF}'; fn f() {}"),
             ";;(){}",
         )
 
@@ -1954,9 +2062,7 @@ class HygieneCheckTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (loc / "ja.txt").write_text(
-                "common.ok = OK\n"
-                "common.cancel = キャンセル\n"
-                "nav.games.other = {n} 本\n",
+                "common.ok = OK\ncommon.cancel = キャンセル\nnav.games.other = {n} 本\n",
                 encoding="utf-8",
             )
             self.assertEqual(hc.check_locale_sync(root), [])
@@ -1969,9 +2075,16 @@ class HygieneCheckTests(unittest.TestCase):
                 encoding="utf-8",
             )
             errs = hc.check_locale_sync(root)
-            self.assertTrue(any("fr.txt" in e and "duplicate keys: common.ok" in e for e in errs), errs)
-            self.assertTrue(any("fr.txt" in e and "missing keys vs en.txt: common.cancel" in e for e in errs), errs)
-            self.assertTrue(any("fr.txt" in e and "extra keys vs en.txt: common.extra" in e for e in errs), errs)
+            self.assertTrue(
+                any("fr.txt" in e and "duplicate keys: common.ok" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any("fr.txt" in e and "missing keys vs en.txt: common.cancel" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any("fr.txt" in e and "extra keys vs en.txt: common.extra" in e for e in errs), errs
+            )
 
     def test_check_stale_doc_comments_flags_doc_and_glsl_comments(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2059,15 +2172,11 @@ class HygieneCheckTests(unittest.TestCase):
                 "}\n",
                 encoding="utf-8",
             )
-            errs = hc.check_own_socket_registration(
-                root, ["hook_demo/src"], allowlist=frozenset()
-            )
+            errs = hc.check_own_socket_registration(root, ["hook_demo/src"], allowlist=frozenset())
             self.assertTrue(
                 any("two_fns.rs:7" in e and "`unregistered()`" in e for e in errs), errs
             )
-            self.assertTrue(
-                any("two_fns.rs:15" in e and "`udp_unreg()`" in e for e in errs), errs
-            )
+            self.assertTrue(any("two_fns.rs:15" in e and "`udp_unreg()`" in e for e in errs), errs)
 
     def test_check_own_socket_registration_single_line_fns(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -2075,13 +2184,11 @@ class HygieneCheckTests(unittest.TestCase):
             src = root / "hook_demo" / "src"
             src.mkdir(parents=True)
             (src / "one_liners.rs").write_text(
-                'fn reg() { peerparty_base::own::tcp(1000).forever(); }\n'
+                "fn reg() { peerparty_base::own::tcp(1000).forever(); }\n"
                 'fn unreg() { let _ = TcpListener::bind("127.0.0.1:2000"); }\n',
                 encoding="utf-8",
             )
-            errs = hc.check_own_socket_registration(
-                root, ["hook_demo/src"], allowlist=frozenset()
-            )
+            errs = hc.check_own_socket_registration(root, ["hook_demo/src"], allowlist=frozenset())
             self.assertEqual(len(errs), 1, errs)
             self.assertIn("one_liners.rs:2", errs[0])
             self.assertIn("`unreg()`", errs[0])
@@ -2096,8 +2203,7 @@ class HygieneCheckTests(unittest.TestCase):
             env_rs = root / "crates" / "core" / "protocol" / "src" / "env.rs"
             env_rs.parent.mkdir(parents=True)
             env_rs.write_text(
-                "/// See `tools/missing_env_ref.py`.\n"
-                'let _ = "tools/ignored_code_ref.py";\n',
+                '/// See `tools/missing_env_ref.py`.\nlet _ = "tools/ignored_code_ref.py";\n',
                 encoding="utf-8",
             )
             errs = hc.check_doc_paths(root, ["crates/core/protocol"])
@@ -2132,8 +2238,16 @@ class HygieneCheckTests(unittest.TestCase):
             )
             errs = hc.check_env_vars_doc(root)
             self.assertEqual(len(errs), 4, errs)
-            self.assertTrue(any("missing constant `BETA`" in e and "PEERPARTY_BETA" in e for e in errs), errs)
-            self.assertTrue(any("missing constant `PROSE_ONLY`" in e and "PEERPARTY_PROSE_ONLY" in e for e in errs), errs)
+            self.assertTrue(
+                any("missing constant `BETA`" in e and "PEERPARTY_BETA" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any(
+                    "missing constant `PROSE_ONLY`" in e and "PEERPARTY_PROSE_ONLY" in e
+                    for e in errs
+                ),
+                errs,
+            )
             self.assertTrue(any("stale constant `STALE_CONST`" in e for e in errs), errs)
             self.assertTrue(any("stale variable `PEERPARTY_STALE_VAR`" in e for e in errs), errs)
 
@@ -2152,8 +2266,12 @@ class HygieneCheckTests(unittest.TestCase):
             root = pathlib.Path(tmp)
             wf = root / ".github" / "workflows"
             wf.mkdir(parents=True)
-            (wf / "fuzz.yml").write_text("run: rustup install nightly-2026-12-01\n", encoding="utf-8")
-            (wf / "miri.yml").write_text("run: rustup install nightly-2026-12-01\n", encoding="utf-8")
+            (wf / "fuzz.yml").write_text(
+                "run: rustup install nightly-2026-12-01\n", encoding="utf-8"
+            )
+            (wf / "miri.yml").write_text(
+                "run: rustup install nightly-2026-12-01\n", encoding="utf-8"
+            )
             (wf / "sanitizers.yml").write_text(
                 "run: rustup install nightly-2026-12-01\n", encoding="utf-8"
             )
@@ -2273,8 +2391,7 @@ class HygieneCheckTests(unittest.TestCase):
             (root / "docs").mkdir()
             (root / "docs" / "real.md").write_text("# real\n", encoding="utf-8")
             (tpl_dir / "bug.md").write_text(
-                "Valid `docs/real.md`.\n"
-                "Broken `docs/missing.md`.\n",
+                "Valid `docs/real.md`.\nBroken `docs/missing.md`.\n",
                 encoding="utf-8",
             )
             errs = hc.check_doc_paths(root, [])
@@ -2290,7 +2407,9 @@ class HygieneCheckTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             p = pathlib.Path(tmp) / "sample.rs"
-            p.write_text("fn alpha() { let x = 1; }\n#[cfg(test)]\nmod t { fn b() {} }\n", encoding="utf-8")
+            p.write_text(
+                "fn alpha() { let x = 1; }\n#[cfg(test)]\nmod t { fn b() {} }\n", encoding="utf-8"
+            )
             with mock.patch.object(
                 _hc_common, "_scan_rust_line", wraps=_hc_common._scan_rust_line
             ) as mock_scan:
@@ -2444,8 +2563,7 @@ class HygieneCheckTests(unittest.TestCase):
             (root / "docs").mkdir()
             (root / "docs" / "my file.md").write_text("# My File\n", encoding="utf-8")
             (root / "SECURITY.md").write_text(
-                "Valid [space](<docs/my file.md#my-file>).\n"
-                "Broken [sec](docs/no_sec.md).\n",
+                "Valid [space](<docs/my file.md#my-file>).\nBroken [sec](docs/no_sec.md).\n",
                 encoding="utf-8",
             )
             crate_dir = root / "crates" / "core" / "demo"

@@ -21,6 +21,7 @@ API and layouts: Party_c.h from the PlayFab Party C++ SDK for Windows
 (nuget.org/packages/Microsoft.PlayFab.PlayFabParty.Cpp.Windows), the reference docs
 (learn.microsoft.com/gaming/playfab/features/multiplayer/networking/reference) and the
 call order of PlayFab's Unity plugin (github.com/PlayFab/PlayFabPartyUnity)."""
+
 import ctypes as C, math, os, struct, sys, time
 
 DIR = os.environ["PPTEST_DIR"]
@@ -29,17 +30,23 @@ OTHER = "B" if ROLE == "A" else "A"
 DLL = os.environ.get("PPTEST_PARTY_DLL")
 if not DLL:
     from stub_dll import ensure_stub_dll
+
     DLL = ensure_stub_dll(os.path.join(DIR, f"stub-{ROLE}", "PartyWin.dll"), ["PartyInitialize"])
 party = C.CDLL(DLL)
+
 
 def log(*a):
     with open(os.path.join(DIR, f"{ROLE}.log"), "a", encoding="utf-8") as fh:
         fh.write(" ".join(str(x) for x in a) + "\n")
 
+
 RESULTS = []
+
+
 def check(name, ok, detail=""):
     RESULTS.append((name, bool(ok)))
     log("PASS" if ok else "FAIL", name, detail)
+
 
 def finish():
     bad = [n for n, ok in RESULTS if not ok]
@@ -48,75 +55,136 @@ def finish():
         fh.write("ok" if not bad else "failed: " + ", ".join(bad))
     sys.exit(0 if not bad else 1)
 
+
 def flag(name):
     open(os.path.join(DIR, f"{ROLE}.{name}"), "w").close()
 
+
 P, U32, U8, F32 = C.c_void_p, C.c_uint32, C.c_uint8, C.c_float
+
+
 def fn(name, *args):
     f = getattr(party, name)
     f.restype = C.c_uint32
     f.argtypes = list(args)
     return f
 
+
 class NetConfig(C.Structure):
-    _fields_ = [("maxUserCount", U32), ("maxDeviceCount", U32), ("maxUsersPerDevice", U32),
-                ("maxDevicesPerUser", U32), ("maxEndpointsPerDevice", U32), ("directPeer", U32)]
+    _fields_ = [
+        ("maxUserCount", U32),
+        ("maxDeviceCount", U32),
+        ("maxUsersPerDevice", U32),
+        ("maxDevicesPerUser", U32),
+        ("maxEndpointsPerDevice", U32),
+        ("directPeer", U32),
+    ]
+
+
 class DataBuffer(C.Structure):
     _fields_ = [("buffer", P), ("size", U32)]
+
+
 class AudioFormat(C.Structure):
-    _fields_ = [("rate", U32), ("mask", U32), ("channels", C.c_uint16), ("bits", C.c_uint16),
-                ("sampleType", U32), ("interleaved", U8)]
+    _fields_ = [
+        ("rate", U32),
+        ("mask", U32),
+        ("channels", C.c_uint16),
+        ("bits", C.c_uint16),
+        ("sampleType", U32),
+        ("interleaved", U8),
+    ]
+
+
 class StreamConfig(C.Structure):
     _fields_ = [("format", C.POINTER(AudioFormat)), ("maxMs", U32)]
+
 
 h = P()
 check("PartyInitialize", fn("PartyInitialize", C.c_char_p, C.POINTER(P))(b"61FB1", C.byref(h)) == 0)
 H = h.value
 user = P()
 entity = f"PPTEST-{ROLE}-ENTITY".encode()
-check("PartyCreateLocalUser", fn("PartyCreateLocalUser", P, C.c_char_p, C.c_char_p, C.POINTER(P))(
-    H, entity, b"token", C.byref(user)) == 0)
+check(
+    "PartyCreateLocalUser",
+    fn("PartyCreateLocalUser", P, C.c_char_p, C.c_char_p, C.POINTER(P))(
+        H, entity, b"token", C.byref(user)
+    )
+    == 0,
+)
 USER = user.value
 
 # ---- state changes ----
-EVENTS = []   # (type, dict) in arrival order (cleared between phases)
-ALL = []      # every one, never cleared
+EVENTS = []  # (type, dict) in arrival order (cleared between phases)
+ALL = []  # every one, never cleared
+
+
 def rd(ptr, off, fmt):
     return struct.unpack_from(fmt, C.string_at(ptr + off, struct.calcsize(fmt)))[0]
+
+
 def cstr(p):
     return C.string_at(p).decode("utf-8", "replace") if p else None
+
 
 def parse(ptr):
     t = rd(ptr, 0, "<I")
     q = lambda off: rd(ptr, off, "<Q")
     u = lambda off: rd(ptr, off, "<I")
     d = {}
-    if t == 3: d = dict(result=u(4), network=q(384))
-    elif t == 4: d = dict(result=u(4), network=q(16))
-    elif t == 7: d = dict(network=q(8), user=q(16), reason=u(24))
-    elif t == 12: d = dict(network=q(8), endpoint=q(16))
-    elif t in (14, 15): d = dict(device=q(8))
-    elif t in (16,): d = dict(device=q(8), network=q(16))
-    elif t == 31: d = dict(result=u(4), device=q(16), user=q(24), language=cstr(q(32)), chat=q(48))
-    elif t == 32: d = dict(result=u(4), chat=q(24))
-    elif t == 33: d = dict(chat=q(8))
-    elif t == 34: d = dict(chat=q(8), reason=u(16))
+    if t == 3:
+        d = dict(result=u(4), network=q(384))
+    elif t == 4:
+        d = dict(result=u(4), network=q(16))
+    elif t == 7:
+        d = dict(network=q(8), user=q(16), reason=u(24))
+    elif t == 12:
+        d = dict(network=q(8), endpoint=q(16))
+    elif t in (14, 15):
+        d = dict(device=q(8))
+    elif t in (16,):
+        d = dict(device=q(8), network=q(16))
+    elif t == 31:
+        d = dict(result=u(4), device=q(16), user=q(24), language=cstr(q(32)), chat=q(48))
+    elif t == 32:
+        d = dict(result=u(4), chat=q(24))
+    elif t == 33:
+        d = dict(chat=q(8))
+    elif t == 34:
+        d = dict(chat=q(8), reason=u(16))
     elif t == 36:
         n, recv, size, data = u(16), q(24), u(48), q(56)
-        d = dict(sender=q(8), receivers=[rd(recv, 8 * i, "<Q") for i in range(n)], language=cstr(q(32)),
-                 text=cstr(q(40)), data=C.string_at(data, size) if size else b"", translations=u(64))
-    elif t in (38, 39): d = dict(result=u(4), chat=q(16), selection=u(24), context=cstr(q(32)))
-    elif t in (40, 41): d = dict(chat=q(8), state=u(16))
-    elif t == 46: d = dict(network=q(8), chat=q(16))
-    elif t == 47: d = dict(reason=u(4), network=q(16), chat=q(24))
-    elif t in (48, 49): d = dict(result=u(4), network=q(16), chat=q(24))
-    elif t in (58, 59, 60): d = dict(result=u(4), chat=q(16), config=q(24))
-    elif t in (51, 52): d = dict(result=u(4), network=q(16), user=q(24), invitation=q(40))
-    elif t in (53, 54): d = dict(network=q(8), invitation=q(16))
+        d = dict(
+            sender=q(8),
+            receivers=[rd(recv, 8 * i, "<Q") for i in range(n)],
+            language=cstr(q(32)),
+            text=cstr(q(40)),
+            data=C.string_at(data, size) if size else b"",
+            translations=u(64),
+        )
+    elif t in (38, 39):
+        d = dict(result=u(4), chat=q(16), selection=u(24), context=cstr(q(32)))
+    elif t in (40, 41):
+        d = dict(chat=q(8), state=u(16))
+    elif t == 46:
+        d = dict(network=q(8), chat=q(16))
+    elif t == 47:
+        d = dict(reason=u(4), network=q(16), chat=q(24))
+    elif t in (48, 49):
+        d = dict(result=u(4), network=q(16), chat=q(24))
+    elif t in (58, 59, 60):
+        d = dict(result=u(4), chat=q(16), config=q(24))
+    elif t in (51, 52):
+        d = dict(result=u(4), network=q(16), user=q(24), invitation=q(40))
+    elif t in (53, 54):
+        d = dict(network=q(8), invitation=q(16))
     return t, d
+
 
 START = fn("PartyStartProcessingStateChanges", P, C.POINTER(U32), C.POINTER(P))
 FINISH = fn("PartyFinishProcessingStateChanges", P, U32, P)
+
+
 def pump():
     n, arr = U32(), P()
     START(H, C.byref(n), C.byref(arr))
@@ -125,6 +193,7 @@ def pump():
         EVENTS.append(e)
         ALL.append(e)
     FINISH(H, n, arr)
+
 
 def wait(pred, secs, what):
     end = time.time() + secs
@@ -137,18 +206,22 @@ def wait(pred, secs, what):
     log("TIMEOUT waiting for", what)
     return None
 
+
 def find(t, among=None, **kw):
-    for ty, d in (EVENTS if among is None else among):
+    for ty, d in EVENTS if among is None else among:
         if ty == t and all(d.get(k) == v for k, v in kw.items()):
             return d
     return None
+
 
 def wait_flag(name, secs=30):
     path = os.path.join(DIR, f"{OTHER}.{name}")
     return wait(lambda: os.path.exists(path), secs, f"{OTHER}'s {name}")
 
+
 def types():
     return [t for t, _ in EVENTS]
+
 
 # ---- network and endpoint (the parts that existed before chat) ----
 desc = (C.c_ubyte * 358)()
@@ -157,7 +230,8 @@ if ROLE == "A":
     cfg = NetConfig(8, 8, 1, 1, 1, 0)
     applied = C.create_string_buffer(128)
     r = fn("PartyCreateNewNetwork", P, P, C.POINTER(NetConfig), U32, P, P, P, P, C.c_char_p)(
-        H, USER, C.byref(cfg), 0, None, None, None, C.byref(desc), applied)
+        H, USER, C.byref(cfg), 0, None, None, None, C.byref(desc), applied
+    )
     check("PartyCreateNewNetwork", r == 0, r)
     INVITATION = applied.value
     check("the network's first invitation is applied", INVITATION, INVITATION)
@@ -172,7 +246,9 @@ if ROLE == "A":
 else:
     path = os.path.join(DIR, "network.txt")
     wait(lambda: os.path.exists(path) and os.path.getsize(path) > 0, 30, "the network descriptor")
-    r = fn("PartyDeserializeNetworkDescriptor", C.c_char_p, P)(open(path).read().strip().encode(), C.byref(desc))
+    r = fn("PartyDeserializeNetworkDescriptor", C.c_char_p, P)(
+        open(path).read().strip().encode(), C.byref(desc)
+    )
     check("PartyDeserializeNetworkDescriptor", r == 0, r)
     INVITATION = open(os.path.join(DIR, "invitation.txt"), "rb").read()
 CONNECT = fn("PartyConnectToNetwork", P, P, P, C.POINTER(P))
@@ -194,44 +270,82 @@ AUTH = fn("PartyNetworkAuthenticateLocalUser", P, P, C.c_char_p, P)
 if ROLE == "B":
     # The owner's copy checks the invitation: a made-up one is refused there.
     AUTH(NET, USER, b"not-the-networks-invitation", None)
-    check("a wrong invitation is refused (UserNotAuthorized)", wait(lambda: find(4, network=NET, result=6), 10, "AuthenticateLocalUserCompleted"))
-    check("and the user is removed", wait(lambda: find(7, network=NET, user=USER), 5, "LocalUserRemoved"))
+    check(
+        "a wrong invitation is refused (UserNotAuthorized)",
+        wait(lambda: find(4, network=NET, result=6), 10, "AuthenticateLocalUserCompleted"),
+    )
+    check(
+        "and the user is removed",
+        wait(lambda: find(7, network=NET, user=USER), 5, "LocalUserRemoved"),
+    )
 AUTH(NET, USER, INVITATION, None)
-check("user authenticates", wait(lambda: find(4, network=NET, result=0), 10, "AuthenticateLocalUserCompleted"))
+check(
+    "user authenticates",
+    wait(lambda: find(4, network=NET, result=0), 10, "AuthenticateLocalUserCompleted"),
+)
 ep = P()
-r = fn("PartyNetworkCreateEndpoint", P, P, U32, P, P, P, C.POINTER(P))(NET, USER, 0, None, None, None, C.byref(ep))
+r = fn("PartyNetworkCreateEndpoint", P, P, U32, P, P, P, C.POINTER(P))(
+    NET, USER, 0, None, None, None, C.byref(ep)
+)
 check("PartyNetworkCreateEndpoint", r == 0, r)
-remote_ep = wait(lambda: next((d for t, d in EVENTS if t == 12 and d["endpoint"] != ep.value), None), 30, "the other endpoint")
+remote_ep = wait(
+    lambda: next((d for t, d in EVENTS if t == 12 and d["endpoint"] != ep.value), None),
+    30,
+    "the other endpoint",
+)
 check("the other copy's endpoint arrives", remote_ep)
 seq = types()
 i12 = max(i for i, t in enumerate(seq) if t == 12)
-check("remote device created and joined before its endpoint (old order)",
-      14 in seq[:i12] and 16 in seq[:i12] and seq.index(14) < seq.index(16), seq)
+check(
+    "remote device created and joined before its endpoint (old order)",
+    14 in seq[:i12] and 16 in seq[:i12] and seq.index(14) < seq.index(16),
+    seq,
+)
 count, arr = U32(99), P(1)
 GET_ALL = fn("PartyGetChatControls", P, C.POINTER(U32), C.POINTER(P))
-check("no chat controls before the game makes one", GET_ALL(H, C.byref(count), C.byref(arr)) == 0 and count.value == 0, count.value)
+check(
+    "no chat controls before the game makes one",
+    GET_ALL(H, C.byref(count), C.byref(arr)) == 0 and count.value == 0,
+    count.value,
+)
 time.sleep(0.5)
 pump()
 check("no chat state changes without chat", not any(30 <= t <= 60 for t in types()), types())
 flag("endpoint")
 wait_flag("endpoint")
 
+
 # ---- invitations: only the creator revokes one made revocable by its creator ----
 class InvitationConfig(C.Structure):
-    _fields_ = [("identifier", C.c_char_p), ("revocability", U32), ("entityCount", U32), ("entityIds", P)]
+    _fields_ = [
+        ("identifier", C.c_char_p),
+        ("revocability", U32),
+        ("entityCount", U32),
+        ("entityIds", P),
+    ]
+
+
 GET_INV = fn("PartyNetworkGetInvitations", P, C.POINTER(U32), C.POINTER(P))
 REVOKE = fn("PartyNetworkRevokeInvitation", P, P, P, P)
+
+
 def invitations():
     n, arr = U32(), P()
     GET_INV(NET, C.byref(n), C.byref(arr))
     return [rd(arr.value, 8 * i, "<Q") for i in range(n.value)]
+
+
 EVENTS.clear()
 if ROLE == "A":
     before = invitations()
     spare = P()
     icfg = InvitationConfig(b"spare", 1, 0, None)
-    r = fn("PartyNetworkCreateInvitation", P, P, C.POINTER(InvitationConfig), P, C.POINTER(P))(NET, USER, C.byref(icfg), P(51), C.byref(spare))
-    check("PartyNetworkCreateInvitation", r == 0 and spare.value and spare.value in invitations(), r)
+    r = fn("PartyNetworkCreateInvitation", P, P, C.POINTER(InvitationConfig), P, C.POINTER(P))(
+        NET, USER, C.byref(icfg), P(51), C.byref(spare)
+    )
+    check(
+        "PartyNetworkCreateInvitation", r == 0 and spare.value and spare.value in invitations(), r
+    )
     wait_flag("tried")
     check("PartyNetworkRevokeInvitation (ours)", REVOKE(NET, USER, spare.value, P(52)) == 0)
     done = wait(lambda: find(52, invitation=spare.value), 5, "RevokeInvitationCompleted")
@@ -243,7 +357,9 @@ else:
     check("the invitation B joined with is listed", len(joined) == 1, joined)
     REVOKE(NET, USER, joined[0], P(52))
     done = wait(lambda: find(52, invitation=joined[0]), 5, "RevokeInvitationCompleted")
-    check("B can't revoke A's invitation (only its creator may)", done and done["result"] == 6, done)
+    check(
+        "B can't revoke A's invitation (only its creator may)", done and done["result"] == 6, done
+    )
     check("which stays", invitations() == joined and not find(54))
     flag("tried")
 
@@ -251,11 +367,17 @@ else:
 dev = P()
 fn("PartyGetLocalDevice", P, C.POINTER(P))(H, C.byref(dev))
 chat = P()
-r = fn("PartyDeviceCreateChatControl", P, P, C.c_char_p, P, C.POINTER(P))(dev.value, USER, None, P(31), C.byref(chat))
+r = fn("PartyDeviceCreateChatControl", P, P, C.c_char_p, P, C.POINTER(P))(
+    dev.value, USER, None, P(31), C.byref(chat)
+)
 check("PartyDeviceCreateChatControl", r == 0 and chat.value, r)
 CHAT = chat.value
 done = wait(lambda: find(31, chat=CHAT, result=0), 5, "CreateChatControlCompleted")
-check("CreateChatControlCompleted with the user and a language", done and done["user"] == USER and done["language"], done)
+check(
+    "CreateChatControlCompleted with the user and a language",
+    done and done["user"] == USER and done["language"],
+    done,
+)
 check("ChatControlCreated for ours", wait(lambda: find(33, chat=CHAT), 5, "ChatControlCreated"))
 lang = C.c_char_p()
 fn("PartyChatControlGetLanguage", P, C.POINTER(C.c_char_p))(CHAT, C.byref(lang))
@@ -263,7 +385,9 @@ check("the language is Windows' (BCP 47)", lang.value and b"-" in lang.value, la
 is_local = U8(9)
 fn("PartyChatControlIsLocal", P, C.POINTER(U8))(CHAT, C.byref(is_local))
 check("ours is local", is_local.value == 1)
-fn("PartyDeviceGetChatControls", P, C.POINTER(U32), C.POINTER(P))(dev.value, C.byref(count), C.byref(arr))
+fn("PartyDeviceGetChatControls", P, C.POINTER(U32), C.POINTER(P))(
+    dev.value, C.byref(count), C.byref(arr)
+)
 check("the local device lists it", count.value == 1 and rd(arr.value, 0, "<Q") == CHAT, count.value)
 
 SET_IN = fn("PartyChatControlSetAudioInput", P, U32, C.c_char_p, P)
@@ -272,23 +396,44 @@ SET_OUT = fn("PartyChatControlSetAudioOutput", P, U32, C.c_char_p, P)
 check("SetAudioInput(system default)", SET_IN(CHAT, 1, None, P(1)) == 0)
 st = wait(lambda: find(40, chat=CHAT), 5, "LocalChatAudioInputChanged")
 check("input 'not found' with devices off", st and st["state"] == 2, st)
-check("SetChatAudioInputCompleted", wait(lambda: find(38, chat=CHAT, selection=1, result=0), 5, "SetChatAudioInputCompleted"))
+check(
+    "SetChatAudioInputCompleted",
+    wait(lambda: find(38, chat=CHAT, selection=1, result=0), 5, "SetChatAudioInputCompleted"),
+)
 EVENTS.clear()
 check("SetAudioInput(none)", SET_IN(CHAT, 0, None, P(2)) == 0)
 check("SetAudioOutput(none)", SET_OUT(CHAT, 0, None, P(3)) == 0)
 st = wait(lambda: find(40, chat=CHAT) and find(41, chat=CHAT), 5, "audio changed")
-check("input and output: none", st and find(40, chat=CHAT)["state"] == 0 and find(41, chat=CHAT)["state"] == 0, EVENTS)
+check(
+    "input and output: none",
+    st and find(40, chat=CHAT)["state"] == 0 and find(41, chat=CHAT)["state"] == 0,
+    EVENTS,
+)
 sel, ctx, devid = U32(9), C.c_char_p(), C.c_char_p()
-fn("PartyChatControlGetAudioInput", P, C.POINTER(U32), C.POINTER(C.c_char_p), C.POINTER(C.c_char_p))(
-    CHAT, C.byref(sel), C.byref(ctx), C.byref(devid))
-check("GetAudioInput: none, no device", sel.value == 0 and devid.value == b"", (sel.value, devid.value))
+fn(
+    "PartyChatControlGetAudioInput", P, C.POINTER(U32), C.POINTER(C.c_char_p), C.POINTER(C.c_char_p)
+)(CHAT, C.byref(sel), C.byref(ctx), C.byref(devid))
+check(
+    "GetAudioInput: none, no device",
+    sel.value == 0 and devid.value == b"",
+    (sel.value, devid.value),
+)
 ind = U32(9)
 fn("PartyChatControlGetLocalChatIndicator", P, C.POINTER(U32))(CHAT, C.byref(ind))
 check("local indicator: no audio input", ind.value == 3, ind.value)
 
-check("PartyNetworkConnectChatControl", fn("PartyNetworkConnectChatControl", P, P, P)(NET, CHAT, P(48)) == 0)
-check("ConnectChatControlCompleted", wait(lambda: find(48, network=NET, chat=CHAT, result=0), 5, "ConnectChatControlCompleted"))
-check("ChatControlJoinedNetwork for ours", wait(lambda: find(46, network=NET, chat=CHAT), 5, "joined"))
+check(
+    "PartyNetworkConnectChatControl",
+    fn("PartyNetworkConnectChatControl", P, P, P)(NET, CHAT, P(48)) == 0,
+)
+check(
+    "ConnectChatControlCompleted",
+    wait(lambda: find(48, network=NET, chat=CHAT, result=0), 5, "ConnectChatControlCompleted"),
+)
+check(
+    "ChatControlJoinedNetwork for ours", wait(lambda: find(46, network=NET, chat=CHAT), 5, "joined")
+)
+
 
 # The other copy's chat control shows up (maybe already: it's shown once we have a
 # chat control and are authenticated, connected or not).
@@ -296,9 +441,14 @@ def remote_created():
     for t, d in ALL:
         if t == 33 and d["chat"] != CHAT:
             return d["chat"]
+
+
 RCHAT = wait(remote_created, 30, "the other copy's chat control")
 check("the other copy's chat control arrives", RCHAT)
-check("and joins our network", wait(lambda: find(46, ALL, network=NET, chat=RCHAT), 5, "remote joined"))
+check(
+    "and joins our network",
+    wait(lambda: find(46, ALL, network=NET, chat=RCHAT), 5, "remote joined"),
+)
 seq = [t for t, d in ALL if d.get("chat") == RCHAT]
 check("created before joined", seq[:2] == [33, 46], seq)
 eid = C.c_char_p()
@@ -309,10 +459,14 @@ check("it is remote", is_local.value == 0)
 rdev = P()
 fn("PartyChatControlGetDevice", P, C.POINTER(P))(RCHAT, C.byref(rdev))
 check("on the other copy's device", rdev.value and rdev.value != dev.value)
-fn("PartyNetworkGetChatControls", P, C.POINTER(U32), C.POINTER(P))(NET, C.byref(count), C.byref(arr))
+fn("PartyNetworkGetChatControls", P, C.POINTER(U32), C.POINTER(P))(
+    NET, C.byref(count), C.byref(arr)
+)
 check("the network lists both", count.value == 2, count.value)
 
-SEND_TEXT = fn("PartyChatControlSendText", P, U32, C.POINTER(P), C.c_char_p, U32, C.POINTER(DataBuffer))
+SEND_TEXT = fn(
+    "PartyChatControlSendText", P, U32, C.POINTER(P), C.c_char_p, U32, C.POINTER(DataBuffer)
+)
 targets = (P * 1)(RCHAT)
 # No permissions yet: text to us isn't delivered (checked by the other side), and a
 # local target fails right away.
@@ -326,25 +480,44 @@ check("SetPermissions(all)", SET_PERM(CHAT, RCHAT, 0x1F) == 0)
 flag("perm")
 wait_flag("perm")
 
+
 def texts():
     return [d for t, d in EVENTS if t == 36]
+
 
 if ROLE == "A":
     payload = (C.c_ubyte * 3)(1, 2, 3)
     bufs = (DataBuffer * 1)(DataBuffer(C.cast(payload, P), 3))
     check("SendText", SEND_TEXT(CHAT, 1, targets, "hello from A \u2713".encode(), 1, bufs) == 0)
     got = wait(lambda: texts(), 15, "B's reply")
-    check("B's reply arrives", got and got[0]["text"] == "hi from B" and got[0]["sender"] == RCHAT
-          and got[0]["receivers"] == [CHAT] and got[0]["data"] == b"", got)
+    check(
+        "B's reply arrives",
+        got
+        and got[0]["text"] == "hi from B"
+        and got[0]["sender"] == RCHAT
+        and got[0]["receivers"] == [CHAT]
+        and got[0]["data"] == b"",
+        got,
+    )
     wait_flag("muted")
-    check("SendText while B mutes us", SEND_TEXT(CHAT, 1, targets, b"you should not see this", 0, None) == 0)
+    check(
+        "SendText while B mutes us",
+        SEND_TEXT(CHAT, 1, targets, b"you should not see this", 0, None) == 0,
+    )
     flag("sent-muted")
     wait_flag("unmuted")
     check("SendText after B unmutes", SEND_TEXT(CHAT, 1, targets, b"after unmute", 0, None) == 0)
 else:
     got = wait(lambda: texts(), 15, "A's text")
-    ok = got and got[0]["text"] == "hello from A \u2713" and got[0]["sender"] == RCHAT and got[0]["receivers"] == [CHAT] \
-        and got[0]["data"] == b"\x01\x02\x03" and got[0]["language"] and got[0]["translations"] == 0
+    ok = (
+        got
+        and got[0]["text"] == "hello from A \u2713"
+        and got[0]["sender"] == RCHAT
+        and got[0]["receivers"] == [CHAT]
+        and got[0]["data"] == b"\x01\x02\x03"
+        and got[0]["language"]
+        and got[0]["translations"] == 0
+    )
     check("A's text arrives with its data, sender and language", ok, got)
     check("SendText reply", SEND_TEXT(CHAT, 1, targets, b"hi from B", 0, None) == 0)
     MUTE_TEXT = fn("PartyChatControlSetIncomingTextMuted", P, P, U8)
@@ -365,17 +538,29 @@ GET_IND = fn("PartyChatControlGetChatIndicator", P, P, C.POINTER(U32))
 if ROLE == "A":
     wait_flag("voice-ready")
     cfg = StreamConfig(None, 200)
-    check("ConfigureAudioManipulationCaptureStream", fn("PartyChatControlConfigureAudioManipulationCaptureStream",
-          P, C.POINTER(StreamConfig), P)(CHAT, C.byref(cfg), P(59)) == 0)
+    check(
+        "ConfigureAudioManipulationCaptureStream",
+        fn(
+            "PartyChatControlConfigureAudioManipulationCaptureStream", P, C.POINTER(StreamConfig), P
+        )(CHAT, C.byref(cfg), P(59))
+        == 0,
+    )
     check("its completion", wait(lambda: find(59, chat=CHAT, result=0), 5, "capture configured"))
     stream = P()
     fn("PartyChatControlGetAudioManipulationCaptureStream", P, C.POINTER(P))(CHAT, C.byref(stream))
     fmt = AudioFormat()
-    fn("PartyAudioManipulationSinkStreamGetFormat", P, C.POINTER(AudioFormat))(stream.value, C.byref(fmt))
-    check("capture format is 24 kHz mono float", (fmt.rate, fmt.channels, fmt.bits, fmt.sampleType, fmt.interleaved) == (24000, 1, 32, 1, 0),
-          (fmt.rate, fmt.channels, fmt.bits, fmt.sampleType, fmt.interleaved))
+    fn("PartyAudioManipulationSinkStreamGetFormat", P, C.POINTER(AudioFormat))(
+        stream.value, C.byref(fmt)
+    )
+    check(
+        "capture format is 24 kHz mono float",
+        (fmt.rate, fmt.channels, fmt.bits, fmt.sampleType, fmt.interleaved) == (24000, 1, 32, 1, 0),
+        (fmt.rate, fmt.channels, fmt.bits, fmt.sampleType, fmt.interleaved),
+    )
     SUBMIT = fn("PartyAudioManipulationSinkStreamSubmitBuffer", P, C.POINTER(DataBuffer))
-    samples = (C.c_float * 960)(*[0.3 * math.sin(2 * math.pi * 440 * i / 24000) for i in range(960)])
+    samples = (C.c_float * 960)(
+        *[0.3 * math.sin(2 * math.pi * 440 * i / 24000) for i in range(960)]
+    )
     talking = False
     # 40 ms frames until B has heard enough (at least 40, at most 15 s): voice is
     # unreliable, and a fixed burst can come while B is held up on a loaded PC.
@@ -393,15 +578,25 @@ if ROLE == "A":
     flag("voice-sent")
 else:
     cfg = StreamConfig(None, 2000)
-    check("ConfigureAudioManipulationVoiceStream on A's chat control", fn("PartyChatControlConfigureAudioManipulationVoiceStream",
-          P, C.POINTER(StreamConfig), P)(RCHAT, C.byref(cfg), P(58)) == 0)
+    check(
+        "ConfigureAudioManipulationVoiceStream on A's chat control",
+        fn("PartyChatControlConfigureAudioManipulationVoiceStream", P, C.POINTER(StreamConfig), P)(
+            RCHAT, C.byref(cfg), P(58)
+        )
+        == 0,
+    )
     check("its completion", wait(lambda: find(58, chat=RCHAT, result=0), 5, "voice configured"))
     stream = P()
     fn("PartyChatControlGetAudioManipulationVoiceStream", P, C.POINTER(P))(RCHAT, C.byref(stream))
     fmt = AudioFormat()
-    fn("PartyAudioManipulationSourceStreamGetFormat", P, C.POINTER(AudioFormat))(stream.value, C.byref(fmt))
-    check("voice format is 24 kHz mono 16-bit", (fmt.rate, fmt.channels, fmt.bits, fmt.sampleType) == (24000, 1, 16, 0),
-          (fmt.rate, fmt.channels, fmt.bits, fmt.sampleType))
+    fn("PartyAudioManipulationSourceStreamGetFormat", P, C.POINTER(AudioFormat))(
+        stream.value, C.byref(fmt)
+    )
+    check(
+        "voice format is 24 kHz mono 16-bit",
+        (fmt.rate, fmt.channels, fmt.bits, fmt.sampleType) == (24000, 1, 16, 0),
+        (fmt.rate, fmt.channels, fmt.bits, fmt.sampleType),
+    )
     flag("voice-ready")
     COUNT = fn("PartyAudioManipulationSourceStreamGetAvailableBufferCount", P, C.POINTER(U32))
     NEXT = fn("PartyAudioManipulationSourceStreamGetNextBuffer", P, C.POINTER(DataBuffer))
@@ -425,7 +620,11 @@ else:
         time.sleep(0.02)
     flag("voice-got")
     # A's 0.3 sine (peak 9830) through Opus, which is lossy and may overshoot a little.
-    check("A's voice comes out of the voice stream", got >= 10 and sizes == {1920} and 7000 < peak < 16000, (got, sizes, peak))
+    check(
+        "A's voice comes out of the voice stream",
+        got >= 10 and sizes == {1920} and 7000 < peak < 16000,
+        (got, sizes, peak),
+    )
     check("A shows as talking", talking)
     b = DataBuffer()
     wait_flag("voice-sent")
@@ -441,24 +640,53 @@ else:
     fn("PartyChatControlSetIncomingAudioMuted", P, P, U8)(CHAT, RCHAT, 0)
     SET_PERM(CHAT, RCHAT, 0x10)
     GET_IND(CHAT, RCHAT, C.byref(ind_remote))
-    check("indicator: voice disabled without receive permission", ind_remote.value == 2, ind_remote.value)
+    check(
+        "indicator: voice disabled without receive permission",
+        ind_remote.value == 2,
+        ind_remote.value,
+    )
 
 # ---- A's chat control goes away ----
 flag("voice-done")
 wait_flag("voice-done")
 EVENTS.clear()
 if ROLE == "A":
-    check("PartyNetworkDisconnectChatControl", fn("PartyNetworkDisconnectChatControl", P, P, P)(NET, CHAT, P(49)) == 0)
-    check("left, then disconnect completed", wait(lambda: find(49, chat=CHAT, result=0), 5, "disconnected") and
-          types().index(47) < types().index(49), types())
-    check("PartyDeviceDestroyChatControl", fn("PartyDeviceDestroyChatControl", P, P, P)(dev.value, CHAT, P(32)) == 0)
-    check("destroy completed, then destroyed", wait(lambda: find(32, chat=CHAT, result=0) and find(34, chat=CHAT), 5, "destroyed"))
-    check("GetChatControls: only B's remains", GET_ALL(H, C.byref(count), C.byref(arr)) == 0 and count.value == 1
-          and rd(arr.value, 0, "<Q") == RCHAT, count.value)
+    check(
+        "PartyNetworkDisconnectChatControl",
+        fn("PartyNetworkDisconnectChatControl", P, P, P)(NET, CHAT, P(49)) == 0,
+    )
+    check(
+        "left, then disconnect completed",
+        wait(lambda: find(49, chat=CHAT, result=0), 5, "disconnected")
+        and types().index(47) < types().index(49),
+        types(),
+    )
+    check(
+        "PartyDeviceDestroyChatControl",
+        fn("PartyDeviceDestroyChatControl", P, P, P)(dev.value, CHAT, P(32)) == 0,
+    )
+    check(
+        "destroy completed, then destroyed",
+        wait(lambda: find(32, chat=CHAT, result=0) and find(34, chat=CHAT), 5, "destroyed"),
+    )
+    check(
+        "GetChatControls: only B's remains",
+        GET_ALL(H, C.byref(count), C.byref(arr)) == 0
+        and count.value == 1
+        and rd(arr.value, 0, "<Q") == RCHAT,
+        count.value,
+    )
     flag("chat-gone")
 else:
-    check("A's chat control leaves the network", wait(lambda: find(47, chat=RCHAT, network=NET), 15, "A's chat left"))
-    check("and is destroyed (disconnected)", wait(lambda: find(34, chat=RCHAT), 5, "A's chat destroyed") and find(34, chat=RCHAT)["reason"] == 1)
+    check(
+        "A's chat control leaves the network",
+        wait(lambda: find(47, chat=RCHAT, network=NET), 15, "A's chat left"),
+    )
+    check(
+        "and is destroyed (disconnected)",
+        wait(lambda: find(34, chat=RCHAT), 5, "A's chat destroyed")
+        and find(34, chat=RCHAT)["reason"] == 1,
+    )
     check("A's endpoint is still here", not any(t == 13 for t in types()), types())
     wait_flag("chat-gone")
 

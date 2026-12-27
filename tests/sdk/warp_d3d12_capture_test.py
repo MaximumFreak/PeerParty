@@ -14,6 +14,7 @@ sessions with `PEERPARTY_SESSION_HIDDEN=1` (so nothing covers the screen):
      shared-ring texture creation and reporting at 320x240 and 480x360, and clean
      teardown.
 """
+
 import atexit
 import ctypes
 import glob
@@ -310,7 +311,12 @@ def run_warp_d3d12_game():
             ctypes.POINTER(ctypes.c_uint32),
             ctypes.POINTER(GUID),
             ctypes.POINTER(ctypes.c_void_p),
-        )(ctypes.c_void_p(dev.value), q_desc, ctypes.byref(IID_ID3D12COMMANDQUEUE), ctypes.byref(queue))
+        )(
+            ctypes.c_void_p(dev.value),
+            q_desc,
+            ctypes.byref(IID_ID3D12COMMANDQUEUE),
+            ctypes.byref(queue),
+        )
         report["queue_hr"] = int(hr)
         if hr < 0 or not queue.value:
             return report
@@ -392,9 +398,9 @@ def run_warp_d3d12_game():
         )
         # ID3D12DescriptorHeap::GetCPUDescriptorHandleForHeapStart (slot 9, MSVC sret)
         rtv_start = ctypes.c_size_t()
-        com_method(
-            rtv_heap.value, 9, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t)
-        )(ctypes.c_void_p(rtv_heap.value), ctypes.byref(rtv_start))
+        com_method(rtv_heap.value, 9, ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t))(
+            ctypes.c_void_p(rtv_heap.value), ctypes.byref(rtv_start)
+        )
 
         # ID3D12Device::CreateCommandAllocator (slot 9)
         hr = com_method(
@@ -489,7 +495,10 @@ def run_warp_d3d12_game():
             for i in range(BUFFER_COUNT):
                 bb = ctypes.c_void_p()
                 hr_gb = get_buf(
-                    ctypes.c_void_p(swap3.value), i, ctypes.byref(IID_ID3D12RESOURCE), ctypes.byref(bb)
+                    ctypes.c_void_p(swap3.value),
+                    i,
+                    ctypes.byref(IID_ID3D12RESOURCE),
+                    ctypes.byref(bb),
                 )
                 if hr_gb < 0 or not bb.value:
                     for b in bufs:
@@ -498,9 +507,9 @@ def run_warp_d3d12_game():
                 if i == 0:
                     rd = D3D12_RESOURCE_DESC()
                     # ID3D12Resource::GetDesc (slot 10, MSVC sret)
-                    com_method(
-                        bb.value, 10, ctypes.c_void_p, ctypes.POINTER(D3D12_RESOURCE_DESC)
-                    )(ctypes.c_void_p(bb.value), ctypes.byref(rd))
+                    com_method(bb.value, 10, ctypes.c_void_p, ctypes.POINTER(D3D12_RESOURCE_DESC))(
+                        ctypes.c_void_p(bb.value), ctypes.byref(rd)
+                    )
                     info = (int(rd.Width), int(rd.Height), int(rd.Format))
                 create_rtv(ctypes.c_void_p(dev.value), bb, None, rtv_start.value + i * rtv_stride)
                 bufs.append(bb)
@@ -533,9 +542,7 @@ def run_warp_d3d12_game():
             queue_exec = com_method(
                 queue.value, 10, None, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)
             )
-            present_fn = com_method(
-                swap3.value, 8, ctypes.c_long, ctypes.c_uint32, ctypes.c_uint32
-            )
+            present_fn = com_method(swap3.value, 8, ctypes.c_long, ctypes.c_uint32, ctypes.c_uint32)
 
             rgba = (ctypes.c_float * 4)(*color)
             cmd_arr = (ctypes.c_void_p * 1)(cmd_list.value)

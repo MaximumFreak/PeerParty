@@ -34,13 +34,9 @@ def validate_slug(slug: str) -> str:
     """Validate that `slug` is a safe lowercase Rust identifier."""
     norm = slug.strip()
     if not SLUG_RE.fullmatch(norm):
-        raise ValueError(
-            f"invalid SDK slug {slug!r}: must match ^[a-z][a-z0-9_]*$"
-        )
+        raise ValueError(f"invalid SDK slug {slug!r}: must match ^[a-z][a-z0-9_]*$")
     if norm.startswith("hook_"):
-        raise ValueError(
-            f"invalid SDK slug {slug!r}: omit the 'hook_' prefix (e.g. 'example')"
-        )
+        raise ValueError(f"invalid SDK slug {slug!r}: omit the 'hook_' prefix (e.g. 'example')")
     return norm
 
 
@@ -427,9 +423,7 @@ def format_remaining_checklist(
     wired_set = set(wired)
     done_docs = wired_set | (in_sync or set())
     wired_note = (
-        "\nMechanically wired:\n" + "".join(f"  - {rel}\n" for rel in wired)
-        if wired
-        else ""
+        "\nMechanically wired:\n" + "".join(f"  - {rel}\n" for rel in wired) if wired else ""
     )
     items: list[str] = [
         (
@@ -468,8 +462,7 @@ def format_remaining_checklist(
         )
     if "docs/design.md" not in done_docs:
         items.append(
-            "docs/design.md:\n"
-            "     - Bump the Tier 2b crate count (`N Tier 2b crates total`)."
+            "docs/design.md:\n     - Bump the Tier 2b crate count (`N Tier 2b crates total`)."
         )
     if "docs/architecture-map.md" not in done_docs:
         items.append(
@@ -497,7 +490,7 @@ def _warn_missing_anchor(rel: str, description: str) -> None:
 def _insert_sorted_hook_member(text: str, member: str) -> str | None:
     if f'"{member}"' in text:
         return None
-    m = re.search(r'(members\s*=\s*\[)([^\]]*)(\])', text)
+    m = re.search(r"(members\s*=\s*\[)([^\]]*)(\])", text)
     if not m:
         _warn_missing_anchor("Cargo.toml", "members = [...]")
         return None
@@ -514,7 +507,7 @@ def _insert_sorted_hook_member(text: str, member: str) -> str | None:
     else:
         items.append(member)
     joined = ", ".join(f'"{item}"' for item in items)
-    return text[:m.start()] + f"{m.group(1)}{joined}{m.group(3)}" + text[m.end():]
+    return text[: m.start()] + f"{m.group(1)}{joined}{m.group(3)}" + text[m.end() :]
 
 
 def _insert_hook_cargo_dep(text: str, slug: str) -> str | None:
@@ -573,7 +566,11 @@ def _insert_env_mode_const(text: str, slug: str, display: str) -> str | None:
     lines = text.splitlines(keepends=True)
     insert_at = None
     for i, line in enumerate(lines):
-        if line.startswith("pub const MODE_") and "MODE_STEAMID" not in line and "MODE_PREFIX" not in line:
+        if (
+            line.startswith("pub const MODE_")
+            and "MODE_STEAMID" not in line
+            and "MODE_PREFIX" not in line
+        ):
             insert_at = i + 1
     if insert_at is None:
         _warn_missing_anchor("crates/core/protocol/src/env.rs", "pub const MODE_* constants")
@@ -605,7 +602,7 @@ def _insert_catalog_entries(text: str, slug: str, display: str) -> str | None:
                 "// Whether the game gets a SteamID of its own",
             )
     if f'service("{slug}",' not in new_text:
-        layer_anchor = '    // The game\'s own SteamID for this PC'
+        layer_anchor = "    // The game's own SteamID for this PC"
         layer_block = (
             f"    LayerEntry {{\n"
             f"        on_game_page: false,\n"
@@ -635,7 +632,9 @@ def _sync_agents_crate_count(text: str, crate_count: int | None) -> str:
     for pattern in _AGENTS_CRATE_COUNT_PATTERNS:
         updated = re.sub(
             pattern,
-            lambda cm: f"{cm.group(1)}{crate_count if crate_count is not None else int(cm.group(2)) + 1}{cm.group(3)}",
+            lambda cm: (
+                f"{cm.group(1)}{crate_count if crate_count is not None else int(cm.group(2)) + 1}{cm.group(3)}"
+            ),
             updated,
             count=1,
         )
@@ -724,7 +723,9 @@ def _update_architecture_map(root: pathlib.Path, *, dry_run: bool) -> bool:
         expected = wg.render_architecture_map(graph)
     except (AssertionError, FileNotFoundError, KeyError, ValueError):
         return False
-    actual = map_path.read_text(encoding="utf-8").replace("\r\n", "\n") if map_path.is_file() else None
+    actual = (
+        map_path.read_text(encoding="utf-8").replace("\r\n", "\n") if map_path.is_file() else None
+    )
     if actual == expected:
         return False
     if not dry_run:
@@ -787,16 +788,17 @@ def wire_workspace(
         if projected is not None:
             projected_cargo_text = projected
     workspace_crate_count = (
-        _count_workspace_crates(projected_cargo_text)
-        if projected_cargo_text is not None
-        else None
+        _count_workspace_crates(projected_cargo_text) if projected_cargo_text is not None else None
     )
     plan: list[tuple[str, object]] = [
         ("Cargo.toml", lambda t: _insert_sorted_hook_member(t, member)),
         ("crates/hooks/hook/Cargo.toml", lambda t: _insert_hook_cargo_dep(t, valid_slug)),
         ("crates/hooks/hook/src/lib.rs", lambda t: _insert_hook_lib_mod(t, valid_slug)),
         ("crates/core/protocol/src/env.rs", lambda t: _insert_env_mode_const(t, valid_slug, label)),
-        ("crates/core/protocol/src/catalog.rs", lambda t: _insert_catalog_entries(t, valid_slug, label)),
+        (
+            "crates/core/protocol/src/catalog.rs",
+            lambda t: _insert_catalog_entries(t, valid_slug, label),
+        ),
         ("docs/env-vars.md", lambda t: _insert_env_vars_doc(t, valid_slug, label)),
         (
             "AGENTS.md",
@@ -912,9 +914,8 @@ def _docs_already_in_sync(root: pathlib.Path, slug: str, *, dry_run: bool) -> se
     """Return doc paths managed by `--wire` that already match the workspace state."""
     in_sync: set[str] = set()
     env_doc_path = root / "docs" / "env-vars.md"
-    if (
-        env_doc_path.is_file()
-        and f"`MODE_{slug.upper()}`" in env_doc_path.read_text(encoding="utf-8")
+    if env_doc_path.is_file() and f"`MODE_{slug.upper()}`" in env_doc_path.read_text(
+        encoding="utf-8"
     ):
         in_sync.add("docs/env-vars.md")
     cargo_path = root / "Cargo.toml"
@@ -972,11 +973,7 @@ def main(argv: list[str] | None = None) -> int:
             dry_run=args.dry_run,
             force=args.force,
         )
-        wired = (
-            wire_workspace(root, slug, args.display, dry_run=args.dry_run)
-            if args.wire
-            else []
-        )
+        wired = wire_workspace(root, slug, args.display, dry_run=args.dry_run) if args.wire else []
     except (ValueError, FileExistsError) as exc:
         if args.as_json:
             print(json.dumps({"error": str(exc)}), file=sys.stderr)
@@ -985,11 +982,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     display = args.display.strip() or slug
-    in_sync = (
-        _docs_already_in_sync(root, slug, dry_run=args.dry_run)
-        if args.wire
-        else None
-    )
+    in_sync = _docs_already_in_sync(root, slug, dry_run=args.dry_run) if args.wire else None
     checklist = (
         format_remaining_checklist(slug, display, wired, in_sync=in_sync)
         if args.wire

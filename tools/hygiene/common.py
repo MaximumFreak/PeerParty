@@ -15,6 +15,7 @@ if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
 from workspace_graph import ROOT_DEFAULT  # noqa: E402, F401
+
 FILE_SIZE_BASELINE_REL = "tools/file_size_baseline.json"
 UNSAFE_SAFETY_BASELINE_REL = "tools/unsafe_safety_baseline.json"
 FN_SIZE_BASELINE_REL = "tools/fn_size_baseline.json"
@@ -48,58 +49,82 @@ REQUIRED_FILES = (
     "vendor/retour/LICENSE",
 )
 
-BANNED_EXTENSIONS = frozenset({
-    ".exe", ".dll", ".pdb", ".lib", ".exp", ".sys", ".bin", ".dat", ".pak",
-    ".zip", ".7z", ".rar", ".tar", ".gz", ".cab", ".msi", ".so", ".dylib",
-    ".obj", ".o", ".a",
-})
+BANNED_EXTENSIONS = frozenset(
+    {
+        ".exe",
+        ".dll",
+        ".pdb",
+        ".lib",
+        ".exp",
+        ".sys",
+        ".bin",
+        ".dat",
+        ".pak",
+        ".zip",
+        ".7z",
+        ".rar",
+        ".tar",
+        ".gz",
+        ".cab",
+        ".msi",
+        ".so",
+        ".dylib",
+        ".obj",
+        ".o",
+        ".a",
+    }
+)
 
-FFI_ALLOWLIST = frozenset({
-    ("crates/hooks/hook/src/lib.rs", "DllMain"),
-    ("crates/hooks/hook/src/curl/mod.rs", "setopt"),
-    ("crates/hooks/hook/src/curl/mod.rs", "read_wrap"),
-    ("crates/hooks/hook/src/curl/mod.rs", "write_wrap"),
-    ("crates/hooks/hook/src/curl/mod.rs", "reset"),
-    ("crates/hooks/hook/src/curl/mod.rs", "cleanup"),
-    ("crates/hooks/hook/src/sys/swap.rs", "chained_get_proc"),
-    ("crates/hooks/hook_rt/src/sys/hook/mod.rs", "on_enter"),
-    # Non-hook/non-vk OS callbacks (Win32 wndprocs, EnumWindows, hooks, X11 error & signal handlers).
-    ("crates/app/app/src/backend/windows/tree.rs", "each"),
-    ("crates/app/app/src/platform/windows.rs", "each"),
-    ("crates/app/app/src/ui/shell_win/wnd_proc.rs", "wnd_proc"),
-    ("crates/app/display/src/desktop.rs", "each"),
-    ("crates/app/display/src/window.rs", "proc"),
-    ("crates/app/display/src/x11/ffi.rs", "ignore_x11_error"),
-    ("crates/app/host/src/compositor/win/input.rs", "proc"),
-    ("crates/app/input/src/input.rs", "keyboard"),
-    ("crates/app/input/src/input.rs", "mouse_proc"),
-    ("crates/app/input/src/input_hub/raw.rs", "proc"),
-    ("crates/app/rt/src/display.rs", "each"),
-    ("crates/app/rt/src/linux_display/xrandr.rs", "ignore_x11_error"),
-    ("crates/app/rt/src/linux_display/xrandr.rs", "log_x11_io_error"),
-    ("crates/app/rt/src/logging.rs", "handle_fatal_signal"),
-    ("crates/core/core/src/sys/windows.rs", "each"),
-})
+FFI_ALLOWLIST = frozenset(
+    {
+        ("crates/hooks/hook/src/lib.rs", "DllMain"),
+        ("crates/hooks/hook/src/curl/mod.rs", "setopt"),
+        ("crates/hooks/hook/src/curl/mod.rs", "read_wrap"),
+        ("crates/hooks/hook/src/curl/mod.rs", "write_wrap"),
+        ("crates/hooks/hook/src/curl/mod.rs", "reset"),
+        ("crates/hooks/hook/src/curl/mod.rs", "cleanup"),
+        ("crates/hooks/hook/src/sys/swap.rs", "chained_get_proc"),
+        ("crates/hooks/hook_rt/src/sys/hook/mod.rs", "on_enter"),
+        # Non-hook/non-vk OS callbacks (Win32 wndprocs, EnumWindows, hooks, X11 error & signal handlers).
+        ("crates/app/app/src/backend/windows/tree.rs", "each"),
+        ("crates/app/app/src/platform/windows.rs", "each"),
+        ("crates/app/app/src/ui/shell_win/wnd_proc.rs", "wnd_proc"),
+        ("crates/app/display/src/desktop.rs", "each"),
+        ("crates/app/display/src/window.rs", "proc"),
+        ("crates/app/display/src/x11/ffi.rs", "ignore_x11_error"),
+        ("crates/app/host/src/compositor/win/input.rs", "proc"),
+        ("crates/app/input/src/input.rs", "keyboard"),
+        ("crates/app/input/src/input.rs", "mouse_proc"),
+        ("crates/app/input/src/input_hub/raw.rs", "proc"),
+        ("crates/app/rt/src/display.rs", "each"),
+        ("crates/app/rt/src/linux_display/xrandr.rs", "ignore_x11_error"),
+        ("crates/app/rt/src/linux_display/xrandr.rs", "log_x11_io_error"),
+        ("crates/app/rt/src/logging.rs", "handle_fatal_signal"),
+        ("crates/core/core/src/sys/windows.rs", "each"),
+    }
+)
 
 ENV_ALLOWLIST = frozenset({"crates/core/protocol/src/env.rs"})
 
 RAW_COM_REFCOUNT_ALLOWLIST = frozenset({"crates/core/base/src/com.rs"})
 
-OWN_SOCKET_ALLOWLIST = frozenset({
-    # Photon's game-facing server sockets intentionally accept peer traffic via the forwarder.
-    ("crates/hooks/hook_photon/src/photon/host.rs", "tcp"),
-    ("crates/hooks/hook_photon/src/photon/host.rs", "udp"),
-    # Ephemeral port-free check and route/source-IP probe (sockets dropped immediately).
-    ("crates/hooks/hook_photon/src/photon/mod.rs", "udp"),
-    # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
-    ("crates/hooks/hook_demonware/src/demonware/mod.rs", "udp"),
-    # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
-    ("crates/hooks/hook_steam/src/steam/gs/mod.rs", "udp"),
-    # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
-    ("crates/hooks/hook_ubisoft/src/ubisoft/mod.rs", "udp"),
-    # UGS relay UDP socket explicitly omits own::udp so remote peers can reach it via forwarder.
-    ("crates/hooks/hook_ugs/src/ugs/relay.rs", "udp"),
-})
+OWN_SOCKET_ALLOWLIST = frozenset(
+    {
+        # Photon's game-facing server sockets intentionally accept peer traffic via the forwarder.
+        ("crates/hooks/hook_photon/src/photon/host.rs", "tcp"),
+        ("crates/hooks/hook_photon/src/photon/host.rs", "udp"),
+        # Ephemeral port-free check and route/source-IP probe (sockets dropped immediately).
+        ("crates/hooks/hook_photon/src/photon/mod.rs", "udp"),
+        # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
+        ("crates/hooks/hook_demonware/src/demonware/mod.rs", "udp"),
+        # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
+        ("crates/hooks/hook_steam/src/steam/gs/mod.rs", "udp"),
+        # Ephemeral 0.0.0.0:0 route/source-IP probe (socket dropped immediately).
+        ("crates/hooks/hook_ubisoft/src/ubisoft/mod.rs", "udp"),
+        # UGS relay UDP socket explicitly omits own::udp so remote peers can reach it via forwarder.
+        ("crates/hooks/hook_ugs/src/ugs/relay.rs", "udp"),
+    }
+)
 
 REDACT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
 
@@ -193,11 +218,7 @@ def _scan_rust_line(
         end_tok = '"' + ("#" * raw_hashes)
         k = line.find(end_tok)
         if k == -1:
-            masked = (
-                " " * (len(line) - 1) + "\n"
-                if line.endswith("\n")
-                else " " * len(line)
-            )
+            masked = " " * (len(line) - 1) + "\n" if line.endswith("\n") else " " * len(line)
             return masked, 0, 0, "", 0, raw_hashes
         i = k + len(end_tok)
         code_parts = [" " * i]
@@ -364,7 +385,7 @@ def _scan_prod_lines_with_delims(lines: list[str]) -> Iterator[tuple[int, str, s
                 test_paren_depth = 0
                 seen_test_brace = False
                 has_block_kw = False
-                after = code[m.end():]
+                after = code[m.end() :]
                 after_delims = _scan_fn_delims(after)
                 if BLOCK_KW_RE.search(after):
                     has_block_kw = True
@@ -381,11 +402,7 @@ def _scan_prod_lines_with_delims(lines: list[str]) -> Iterator[tuple[int, str, s
                         in_test_item = False
                 elif ";" in after_delims and test_paren_depth == 0:
                     in_test_item = False
-                elif (
-                    not has_block_kw
-                    and test_paren_depth == 0
-                    and after.rstrip().endswith(",")
-                ):
+                elif not has_block_kw and test_paren_depth == 0 and after.rstrip().endswith(","):
                     in_test_item = False
                 continue
         else:
@@ -581,9 +598,9 @@ def _extract_balanced_call(text: str, open_idx: int) -> tuple[str, int]:
         elif ch == close_ch:
             depth -= 1
             if depth == 0:
-                return text[open_idx + 1:i], i + 1
+                return text[open_idx + 1 : i], i + 1
         i += 1
-    return text[open_idx + 1:], n
+    return text[open_idx + 1 :], n
 
 
 def _extract_rust_block(text: str, marker: str) -> str | None:
@@ -618,7 +635,7 @@ def _extract_rust_block(text: str, marker: str) -> str | None:
         elif ch == close_ch:
             depth -= 1
             if depth == 0:
-                return text[start + 1:i]
+                return text[start + 1 : i]
         i += 1
     return None
 

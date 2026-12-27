@@ -21,6 +21,7 @@ stand-ins, so this is the path a game's own calls take.
 
 Role `probe`, run without peerparty: only starts the SDK and gets the interfaces, to tell
 a build that can't start on this PC at all from one peerparty breaks."""
+
 import ctypes as C, os, re, sys, time
 from _common import Harness
 
@@ -67,8 +68,12 @@ def fn(name, restype, *argtypes):
     return f
 
 
-NEEDED = ["SteamAPI_ISteamUser_GetSteamID", "SteamAPI_ISteamUser_UserHasLicenseForApp",
-          "SteamAPI_ISteamFriends_GetFriendCount", "SteamAPI_ISteamFriends_GetFriendByIndex"]
+NEEDED = [
+    "SteamAPI_ISteamUser_GetSteamID",
+    "SteamAPI_ISteamUser_UserHasLicenseForApp",
+    "SteamAPI_ISteamFriends_GetFriendCount",
+    "SteamAPI_ISteamFriends_GetFriendByIndex",
+]
 missing = [n for n in NEEDED if fn(n, None) is None]
 if missing:
     # Before the flat API: games call the C++ interfaces only.
@@ -124,7 +129,9 @@ def built_for(kind, versions):
     for, as a game's headers would ask), newest first, then the rest. Asking an older
     build for a newer version gets an object its flat functions don't match."""
     data = open(os.environ["PPTEST_STEAM_DLL"], "rb").read()
-    named = sorted({int(v) for v in re.findall(rb"Steam%s0(\d\d)\x00" % kind.encode(), data)}, reverse=True)
+    named = sorted(
+        {int(v) for v in re.findall(rb"Steam%s0(\d\d)\x00" % kind.encode(), data)}, reverse=True
+    )
     return named + [v for v in versions if v not in named]
 
 
@@ -145,7 +152,7 @@ api.SteamAPI_ISteamFriends_GetFriendCount.argtypes = [C.c_void_p, C.c_int]
 api.SteamAPI_ISteamFriends_GetFriendByIndex.restype = C.c_uint64
 api.SteamAPI_ISteamFriends_GetFriendByIndex.argtypes = [C.c_void_p, C.c_int, C.c_int]
 
-me =api.SteamAPI_ISteamUser_GetSteamID(user)
+me = api.SteamAPI_ISteamUser_GetSteamID(user)
 check("own SteamID", me != 0, hex(me))
 mark("steamid", me)
 
@@ -165,7 +172,11 @@ while time.time() < end and not found:
     listed = [api.SteamAPI_ISteamFriends_GetFriendByIndex(friends, i, IMMEDIATE) for i in range(n)]
     found = other in listed
     time.sleep(0.1)
-check("the other copy is a LAN friend", found, f"{hex(other)} among {[hex(x) for x in listed[-5:]]} ({len(listed)})")
+check(
+    "the other copy is a LAN friend",
+    found,
+    f"{hex(other)} among {[hex(x) for x in listed[-5:]]} ({len(listed)})",
+)
 
 r = api.SteamAPI_ISteamUser_UserHasLicenseForApp(user, NOBODY, APP)
 check("a SteamID nobody has: NoAuth", r == NO_AUTH, r)

@@ -216,7 +216,9 @@ def compute_ci_plan(
         if app_affected and rt_member and app_src_changed:
             app_affected.add(rt_member)
         app_members_sel = [m for m in graph.app_members if m in app_affected]
-        linux_app_members_sel = app_members_sel + [m for m in graph.linux_only_members if m in affected]
+        linux_app_members_sel = app_members_sel + [
+            m for m in graph.linux_only_members if m in affected
+        ]
         linux_hook_members_sel = [m for m in graph.linux_hook_test_members if m in affected]
         linux_other_members_sel = linux_app_members_sel + linux_hook_members_sel
         win_full_build = (
@@ -237,8 +239,7 @@ def compute_ci_plan(
         )
         run_machete = run_deny or has_rs
         run_tools_tests = any(
-            p.startswith(TOOLS_TEST_PREFIXES) or p in TOOLS_TEST_FILES
-            for p in norm_files
+            p.startswith(TOOLS_TEST_PREFIXES) or p in TOOLS_TEST_FILES for p in norm_files
         )
 
     core_pkgs = graph.pkgs_for(core_members_sel)
@@ -336,9 +337,7 @@ def sanitizer_core_pkgs(graph: WorkspaceGraph) -> list[str]:
 def sanitizer_cov_app_pkgs(graph: WorkspaceGraph) -> list[str]:
     """Return sorted Cargo package names covered by Tier 1/2a app coverage in `sanitizers.yml`."""
     missing = [
-        p.rstrip("/")
-        for p in SANITIZER_COV_APP_PREFIXES
-        if p.rstrip("/") not in graph.pkg_name
+        p.rstrip("/") for p in SANITIZER_COV_APP_PREFIXES if p.rstrip("/") not in graph.pkg_name
     ]
     if missing:
         raise ValueError(

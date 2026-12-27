@@ -65,9 +65,7 @@ def parse_cargo_diagnostics(stdout: str) -> list[dict[str, object]]:
                 (s for s in spans if isinstance(s, dict) and s.get("is_primary")),
                 spans[0] if isinstance(spans[0], dict) else None,
             )
-        file_name = (
-            str(primary.get("file_name") or "").replace("\\", "/") if primary else ""
-        )
+        file_name = str(primary.get("file_name") or "").replace("\\", "/") if primary else ""
         line_no = primary.get("line_start") if primary else None
         if not isinstance(line_no, int):
             line_no = None
@@ -113,7 +111,9 @@ def parse_cargo_diagnostics(stdout: str) -> list[dict[str, object]]:
     return diags
 
 
-def parse_unittest_diagnostics(output: str, root: pathlib.Path | None = None) -> list[dict[str, object]]:
+def parse_unittest_diagnostics(
+    output: str, root: pathlib.Path | None = None
+) -> list[dict[str, object]]:
     """Parse Python `unittest` FAIL/ERROR blocks into structured diagnostics.
 
     Returns a deduplicated list of `{file, line, code, message, suggestion}` dicts.
@@ -154,7 +154,9 @@ def parse_unittest_diagnostics(output: str, root: pathlib.Path | None = None) ->
                 norm_path = raw_path.replace("\\", "/")
                 if root_resolved is not None:
                     try:
-                        norm_path = pathlib.Path(raw_path).resolve().relative_to(root_resolved).as_posix()
+                        norm_path = (
+                            pathlib.Path(raw_path).resolve().relative_to(root_resolved).as_posix()
+                        )
                     except (OSError, ValueError):
                         pass
                 frames.append((norm_path, line_no))
@@ -207,6 +209,5 @@ def parse_unittest_diagnostics(output: str, root: pathlib.Path | None = None) ->
 def _has_error_diagnostic(stdout: str) -> bool:
     """Return True if Cargo JSON output contains at least one error-level compiler message."""
     return any(
-        str(msg.get("level") or "").startswith("error")
-        for msg in _iter_cargo_messages(stdout)
+        str(msg.get("level") or "").startswith("error") for msg in _iter_cargo_messages(stdout)
     )

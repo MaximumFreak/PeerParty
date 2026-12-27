@@ -19,6 +19,7 @@ behavior headlessly:
     own clip rect and restoring virtual viewport bounds on unclip).
   - Clean window destruction and `Close all` session teardown.
 """
+
 import atexit
 import ctypes
 import glob
@@ -391,7 +392,11 @@ for s in (0, 1):
 for s in (0, 1):
     r = reports.get(s, {})
     hwnd = r.get("hwnd", 0)
-    check(f"player {s + 1} hooks armed and window created", r.get("hooks_ready") is True and hwnd != 0, r)
+    check(
+        f"player {s + 1} hooks armed and window created",
+        r.get("hooks_ready") is True and hwnd != 0,
+        r,
+    )
     check(f"player {s + 1} normal messages reach WndProc", r.get("ping_ok") is True, r)
     check(
         f"player {s + 1} foreground/active/focus spoofed to own window",
@@ -447,10 +452,16 @@ for s in (0, 1):
 # Trigger Close all and verify clean session + child teardown.
 listened, rc, took = close_and_wait_session(k32, session, err_fh)
 check("session listens for Close all", listened)
-check("session exited cleanly after Close all", rc is not None and took < 20, f"rc={rc} {took:.1f}s")
+check(
+    "session exited cleanly after Close all", rc is not None and took < 20, f"rc={rc} {took:.1f}s"
+)
 
 pids = [reports[s]["pid"] for s in (0, 1) if "pid" in reports.get(s, {})]
-check("both games ended after Close all", len(pids) == 2 and not any(pid_alive(k32, p) for p in pids), pids)
+check(
+    "both games ended after Close all",
+    len(pids) == 2 and not any(pid_alive(k32, p) for p in pids),
+    pids,
+)
 
 for s in (0, 1):
     pid = reports.get(s, {}).get("pid")
@@ -475,7 +486,8 @@ for s in (0, 1):
     )
     check(
         f"player {s + 1} log confirmed ClipCursor confine and release",
-        "input: the game confined its cursor to" in own and "input: the game let its cursor go" in own,
+        "input: the game confined its cursor to" in own
+        and "input: the game let its cursor go" in own,
         f"pid={pid}",
     )
 

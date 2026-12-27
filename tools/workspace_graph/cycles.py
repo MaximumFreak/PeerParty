@@ -374,7 +374,9 @@ def find_module_cycles(
         for mod_name, rs_path in mod_files.items():
             if not mod_name:
                 continue
-            text = _strip_comments_and_cfg_test(rs_path.read_text(encoding="utf-8", errors="ignore"))
+            text = _strip_comments_and_cfg_test(
+                rs_path.read_text(encoding="utf-8", errors="ignore")
+            )
             for match in _USE_STMT_RE.finditer(text):
                 anchor = match.group(1)
                 raw_expr = match.group(2)

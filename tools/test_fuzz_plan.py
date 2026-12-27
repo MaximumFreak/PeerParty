@@ -22,7 +22,9 @@ class FuzzPlanTests(unittest.TestCase):
         closures = fp.discover_fuzz_target_closures(self.graph)
         self.assertGreaterEqual(len(closures), 20)
         for target, members in closures.items():
-            self.assertTrue(members, f"Fuzz target `{target}` resolved no workspace crate dependencies")
+            self.assertTrue(
+                members, f"Fuzz target `{target}` resolved no workspace crate dependencies"
+            )
 
     def test_single_hook_crate_pr_scopes_to_one_target_and_one_shard(self) -> None:
         plan = fp.compute_fuzz_plan(

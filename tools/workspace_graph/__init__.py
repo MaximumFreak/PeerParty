@@ -71,6 +71,7 @@ def __getattr__(name: str) -> object:
         return _graph.DOC_CRATES_LINUX
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
+
 __all__ = [
     "APP_MEMBERS",
     "ARCHITECTURE_MAP_REL",

@@ -105,7 +105,9 @@ class LiveWorkspaceTests(unittest.TestCase):
         for member in g.members:
             mdir = root / member
             self.assertTrue(mdir.is_dir(), f"Workspace member directory missing: {member}")
-            self.assertTrue((mdir / "Cargo.toml").is_file(), f"Missing manifest: {member}/Cargo.toml")
+            self.assertTrue(
+                (mdir / "Cargo.toml").is_file(), f"Missing manifest: {member}/Cargo.toml"
+            )
             src_dir = mdir / "src"
             self.assertTrue(src_dir.is_dir(), f"Missing src/ directory: {member}/src")
             self.assertTrue(
@@ -122,7 +124,10 @@ class LiveWorkspaceTests(unittest.TestCase):
         disk_crates = sorted(
             {
                 *(p.parent.relative_to(root).as_posix() for p in root.glob("*/Cargo.toml")),
-                *(p.parent.relative_to(root).as_posix() for p in root.glob("crates/*/*/Cargo.toml")),
+                *(
+                    p.parent.relative_to(root).as_posix()
+                    for p in root.glob("crates/*/*/Cargo.toml")
+                ),
             }
         )
         self.assertEqual(
@@ -157,9 +162,13 @@ class LiveWorkspaceTests(unittest.TestCase):
         seen: set[str] = set()
         for name, members in buckets.items():
             overlap = seen & members
-            self.assertEqual(overlap, set(), f"Bucket {name} overlaps earlier buckets: {sorted(overlap)}")
+            self.assertEqual(
+                overlap, set(), f"Bucket {name} overlaps earlier buckets: {sorted(overlap)}"
+            )
             seen |= members
-        self.assertEqual(seen, g.member_set, "Classification buckets do not cover all workspace members")
+        self.assertEqual(
+            seen, g.member_set, "Classification buckets do not cover all workspace members"
+        )
 
         # Every hook* crate must feed hook_closure so hook DLL caching and x86 tests cover it.
         self.assertEqual(
@@ -169,9 +178,7 @@ class LiveWorkspaceTests(unittest.TestCase):
         )
 
         # Full CI plan must schedule every workspace member in at least one test job.
-        full_plan = wg.compute_ci_plan(
-            g, event_name="push", changed_files=None, pr_labels=set()
-        )
+        full_plan = wg.compute_ci_plan(g, event_name="push", changed_files=None, pr_labels=set())
         scheduled_full = (
             set(full_plan["core_pkgs"])
             | set(full_plan["hook_pkgs"])
@@ -203,9 +210,13 @@ class LiveWorkspaceTests(unittest.TestCase):
 
     def test_workspace_rs_matches_workspace_graph(self) -> None:
         g = wg.load_workspace()
-        ws_rs = (g.root / "crates" / "app" / "app" / "build_support" / "workspace.rs").read_text(encoding="utf-8")
+        ws_rs = (g.root / "crates" / "app" / "app" / "build_support" / "workspace.rs").read_text(
+            encoding="utf-8"
+        )
         m = re.search(r"const ROOT_WATCH_FILES: &\[&str\] = &\[(.*?)\];", ws_rs, re.S)
-        self.assertIsNotNone(m, "ROOT_WATCH_FILES not found in crates/app/app/build_support/workspace.rs")
+        self.assertIsNotNone(
+            m, "ROOT_WATCH_FILES not found in crates/app/app/build_support/workspace.rs"
+        )
         assert m is not None
         rs_watch = set(re.findall(r'"([^"]+)"', m.group(1)))
         self.assertEqual(rs_watch, set(wg.HOOK_ROOT_FILES) | {"vendor"})
@@ -232,7 +243,9 @@ class LiveWorkspaceTests(unittest.TestCase):
         ws_root = pathlib.Path(meta["workspace_root"]).resolve()
         member_deps: dict[str, set[str]] = {}
         for pkg in meta["packages"]:
-            rel = pathlib.Path(pkg["manifest_path"]).resolve().parent.relative_to(ws_root).as_posix()
+            rel = (
+                pathlib.Path(pkg["manifest_path"]).resolve().parent.relative_to(ws_root).as_posix()
+            )
             deps: set[str] = set()
             for dep in pkg.get("dependencies", []):
                 if dep.get("kind") == "dev":
@@ -280,7 +293,9 @@ class LiveWorkspaceTests(unittest.TestCase):
         ):
             self.assertEqual(wg.detect_unsafe_policy(g.root, m), "documented")
         confined = [m for m in g.members if wg.detect_unsafe_policy(g.root, m) == "confined"]
-        self.assertEqual(confined, [], f"Workspace crates with `confined` unsafe policy: {confined}")
+        self.assertEqual(
+            confined, [], f"Workspace crates with `confined` unsafe policy: {confined}"
+        )
 
         map_path = g.root / wg.ARCHITECTURE_MAP_REL
         self.assertTrue(map_path.is_file(), f"Missing {wg.ARCHITECTURE_MAP_REL}")
@@ -326,7 +341,11 @@ class LiveWorkspaceTests(unittest.TestCase):
             ("crates/app/rt/locales/en.txt", "app_pkgs", g.pkg_name["crates/app/rt"]),
             ("crates/app/rt/locales/en.txt", "app_pkgs", g.pkg_name["crates/app/app"]),
             ("docs/examples/patterns/sample.json", "hook_pkgs", g.pkg_name["crates/hooks/hook_rt"]),
-            ("docs/examples/rallyhere/sample.json", "hook_pkgs", g.pkg_name["crates/hooks/hook_rallyhere"]),
+            (
+                "docs/examples/rallyhere/sample.json",
+                "hook_pkgs",
+                g.pkg_name["crates/hooks/hook_rallyhere"],
+            ),
         ]
         for changed, bucket, expected_pkg in cross_cases:
             plan = wg.compute_ci_plan(
@@ -340,7 +359,9 @@ class LiveWorkspaceTests(unittest.TestCase):
 
     def test_vk_shaders_paths_and_markers(self) -> None:
         self.assertTrue(vk_shaders.GLSL.is_dir(), f"Missing GLSL dir: {vk_shaders.GLSL}")
-        self.assertTrue(vk_shaders.HOST_GLSL.is_dir(), f"Missing HOST_GLSL dir: {vk_shaders.HOST_GLSL}")
+        self.assertTrue(
+            vk_shaders.HOST_GLSL.is_dir(), f"Missing HOST_GLSL dir: {vk_shaders.HOST_GLSL}"
+        )
 
         for target, glsl_dir, shaders in (
             (vk_shaders.TARGET, vk_shaders.GLSL, vk_shaders.SHADERS),
@@ -424,7 +445,9 @@ class LiveWorkspaceTests(unittest.TestCase):
                 indeg[nxt] -= 1
                 if indeg[nxt] == 0:
                     ready.append(nxt)
-        self.assertEqual(seen, len(g.members), "Workspace non-dev dependency graph contains a cycle")
+        self.assertEqual(
+            seen, len(g.members), "Workspace non-dev dependency graph contains a cycle"
+        )
 
     def test_fuzz_workflow_covers_transitive_deps(self) -> None:
         g = wg.load_workspace()
@@ -482,11 +505,11 @@ class LiveWorkspaceTests(unittest.TestCase):
                         in_paths = False
 
         for event in ("pull_request", "push"):
-            self.assertIn(event, section_paths, f"Missing on.{event}.paths in .github/workflows/fuzz.yml")
+            self.assertIn(
+                event, section_paths, f"Missing on.{event}.paths in .github/workflows/fuzz.yml"
+            )
             missing = [
-                f"{member}/**"
-                for member in closure
-                if f"{member}/**" not in section_paths[event]
+                f"{member}/**" for member in closure if f"{member}/**" not in section_paths[event]
             ]
             self.assertEqual(
                 missing,
@@ -519,7 +542,9 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             encoding="utf-8",
         )
         (tmp / "Cargo.lock").write_text("# lock\n", encoding="utf-8")
-        (tmp / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.100.0"\n', encoding="utf-8")
+        (tmp / "rust-toolchain.toml").write_text(
+            '[toolchain]\nchannel = "1.100.0"\n', encoding="utf-8"
+        )
         (tmp / ".cargo").mkdir()
         (tmp / ".cargo/config.toml").write_text("[build]\n", encoding="utf-8")
         (tmp / "vendor/dep").mkdir(parents=True)
@@ -911,8 +936,12 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             g_bad = wg.load_workspace(root)
             errs = wg.check_tier_direction(g_bad)
             self.assertEqual(len(errs), 2, errs)
-            self.assertTrue(any("crates/core/base" in e and "crates/app/app" in e for e in errs), errs)
-            self.assertTrue(any("crates/app/input" in e and "crates/hooks/hook_demo" in e for e in errs), errs)
+            self.assertTrue(
+                any("crates/core/base" in e and "crates/app/app" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any("crates/app/input" in e and "crates/hooks/hook_demo" in e for e in errs), errs
+            )
 
 
 class SanitizerAndMiriPlanTests(unittest.TestCase):
@@ -1062,7 +1091,12 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
                 self.assertTrue(data["sanitizers"], (event, env))
                 self.assertEqual(
                     data["sanitizer_core_pkgs"],
-                    ["peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"],
+                    [
+                        "peerparty_base",
+                        "peerparty_protocol",
+                        "peerparty_vk_proto",
+                        "peerparty_core",
+                    ],
                     (event, env),
                 )
                 self.assertTrue(data["sanitizer_hook_rt"], (event, env))
@@ -1205,7 +1239,14 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
                 contextlib.redirect_stderr(buf_err),
             ):
                 rc = wg.main(
-                    ["sanitizer-plan", "--event", "pull_request", "--file", "README.md", "--dry-run"]
+                    [
+                        "sanitizer-plan",
+                        "--event",
+                        "pull_request",
+                        "--file",
+                        "README.md",
+                        "--dry-run",
+                    ]
                 )
             self.assertEqual(rc, 0)
             self.assertFalse(json.loads(buf_out.getvalue())["coverage"])
@@ -1357,8 +1398,7 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         self.assertEqual(files[:2], ["new_0.rs", "old_0.rs"])
 
         cap_stdout = "\n".join(
-            json.dumps({"filename": f"f_{i}.rs", "previous_filename": None})
-            for i in range(3000)
+            json.dumps({"filename": f"f_{i}.rs", "previous_filename": None}) for i in range(3000)
         )
         with mock.patch.object(
             wg_cli.subprocess,

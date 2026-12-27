@@ -132,7 +132,9 @@ def check_repo(
         )
 
     if check_git_tracked:
-        tracked = subprocess.check_output(["git", "-C", str(root), "ls-files"], text=True).splitlines()
+        tracked = subprocess.check_output(
+            ["git", "-C", str(root), "ls-files"], text=True
+        ).splitlines()
         bad = [p for p in tracked if pathlib.Path(p).suffix.lower() in BANNED_EXTENSIONS]
         if bad:
             record(
@@ -203,7 +205,10 @@ def check_repo(
             disk_crates = sorted(
                 {
                     *(p.parent.relative_to(root).as_posix() for p in root.glob("*/Cargo.toml")),
-                    *(p.parent.relative_to(root).as_posix() for p in root.glob("crates/*/*/Cargo.toml")),
+                    *(
+                        p.parent.relative_to(root).as_posix()
+                        for p in root.glob("crates/*/*/Cargo.toml")
+                    ),
                 }
             )
             ws_tbl = ws.get("workspace", {})
@@ -219,7 +224,9 @@ def check_repo(
             def _mname(m: str) -> str:
                 return m.rsplit("/", 1)[-1]
 
-            hook_members = sorted(m for m in members if _mname(m) == "hook" or _mname(m).startswith("hook_"))
+            hook_members = sorted(
+                m for m in members if _mname(m) == "hook" or _mname(m).startswith("hook_")
+            )
             hook_src_dirs = [f"{m}/src" for m in hook_members]
             all_src_dirs = sorted(f"{m}/src" for m in members)
 
@@ -253,7 +260,9 @@ def check_repo(
                 p = root / rel
                 if not p.is_file():
                     stale_ffi.append(f"{rel}: stale ffi_allowlist path (file missing)")
-                elif not re.search(rf"\bfn\s+{re.escape(fn_name)}\b", p.read_text(encoding="utf-8")):
+                elif not re.search(
+                    rf"\bfn\s+{re.escape(fn_name)}\b", p.read_text(encoding="utf-8")
+                ):
                     stale_ffi.append(f"{rel}: stale ffi_allowlist symbol `{fn_name}` not found")
             record(
                 "ffi-allowlist",
@@ -310,7 +319,9 @@ def check_repo(
             )
 
             # Enforce centralized PEERPARTY_* environment variable constants.
-            missing_env_allowlist = [rel for rel in sorted(ENV_ALLOWLIST) if not (root / rel).is_file()]
+            missing_env_allowlist = [
+                rel for rel in sorted(ENV_ALLOWLIST) if not (root / rel).is_file()
+            ]
             record(
                 "env-allowlist",
                 "Stale env_allowlist paths (missing on disk)",

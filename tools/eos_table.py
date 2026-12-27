@@ -54,12 +54,16 @@ def parse(headers):
         text = strip_comments(path.read_text(encoding="utf-8", errors="replace"))
         for m in re.finditer(r"typedef\s+(?:u?int64_t|double)\s+(\w+)\s*;", text):
             u64.add(m.group(1))
-        for m in re.finditer(r"EOS_DECLARE_FUNC\(([^)]*)\)\s+(EOS_\w+)\s*\((.*?)\)\s*;", text, re.S):
+        for m in re.finditer(
+            r"EOS_DECLARE_FUNC\(([^)]*)\)\s+(EOS_\w+)\s*\((.*?)\)\s*;", text, re.S
+        ):
             params = [p.strip() for p in m.group(3).split(",") if p.strip() and p.strip() != "void"]
             funcs[m.group(2)] = (m.group(1).strip(), params)
         for m in re.finditer(r"EOS_DECLARE_CALLBACK\(\s*(\w+)\s*,(.*?)\)\s*;", text, re.S):
             callbacks[m.group(1)] = m.group(2).strip()
-        for m in re.finditer(r"EOS_DECLARE_CALLBACK_RETVALUE\([^,]+,\s*(\w+)\s*,(.*?)\)\s*;", text, re.S):
+        for m in re.finditer(
+            r"EOS_DECLARE_CALLBACK_RETVALUE\([^,]+,\s*(\w+)\s*,(.*?)\)\s*;", text, re.S
+        ):
             callbacks[m.group(1)] = m.group(2).strip()
         for m in re.finditer(r"EOS_STRUCT\((\w+),\s*\((.*?)\)\);", text, re.S):
             fields = [f.strip() for f in m.group(2).split(";") if f.strip()]
@@ -92,7 +96,9 @@ def is_out_handle(param):
     `EOS_HFoo* OutHandle`. Out buffers (`char* OutBuffer`) are not."""
     name = param.replace("*", " ").split()[-1]
     t = ptype(param)
-    return name.startswith("Out") and (t.count("*") >= 2 or (t.count("*") == 1 and bare(t).startswith("EOS_H")))
+    return name.startswith("Out") and (
+        t.count("*") >= 2 or (t.count("*") == 1 and bare(t).startswith("EOS_H"))
+    )
 
 
 def classify(name, ret, params, callbacks, structs):
@@ -102,7 +108,12 @@ def classify(name, ret, params, callbacks, structs):
     ):
         return "pass"
     callback_params = [t for t in types if bare(t) in callbacks]
-    if ret == "void" and len(params) == 4 and len(callback_params) == 1 and bare(types[3]) in callbacks:
+    if (
+        ret == "void"
+        and len(params) == 4
+        and len(callback_params) == 1
+        and bare(types[3]) in callbacks
+    ):
         info_arg = callbacks[bare(types[3])]
         info = re.sub(r"const|\*", " ", info_arg).split()[0]
         names = [n for _, n in structs.get(info, [])]
@@ -112,7 +123,11 @@ def classify(name, ret, params, callbacks, structs):
                 return "async"
             if at == 2:
                 between = structs[info][1][0]
-                if "*" in between or bare(between) in ("EOS_EpicAccountId", "EOS_ProductUserId") or bare(between).startswith("EOS_H"):
+                if (
+                    "*" in between
+                    or bare(between) in ("EOS_EpicAccountId", "EOS_ProductUserId")
+                    or bare(between).startswith("EOS_H")
+                ):
                     return "async_after_ptr"
                 if bare(between) in ("uint32_t", "int32_t") or bare(between).startswith("EOS_E"):
                     return "async_after_u32"

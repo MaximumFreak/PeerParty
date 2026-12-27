@@ -22,7 +22,9 @@ import hygiene_check  # noqa: E402
 import verify  # noqa: E402
 from hygiene import _make_violation  # noqa: E402
 
-VALID_SCHEMA_TYPES = frozenset({"object", "array", "string", "integer", "number", "boolean", "null"})
+VALID_SCHEMA_TYPES = frozenset(
+    {"object", "array", "string", "integer", "number", "boolean", "null"}
+)
 SUPPORTED_DRAFT = "https://json-schema.org/draft/2020-12/schema"
 
 
@@ -76,7 +78,9 @@ def validate_json_schema(
     if "oneOf" in schema:
         subs = schema["oneOf"]
         assert isinstance(subs, list)
-        matches = sum(1 for sub in subs if not validate_json_schema(instance, sub, root_schema, path))
+        matches = sum(
+            1 for sub in subs if not validate_json_schema(instance, sub, root_schema, path)
+        )
         if matches != 1:
             errors.append(f"{path}: expected exactly 1 oneOf match, got {matches}")
 
@@ -99,7 +103,9 @@ def validate_json_schema(
         raw_type = schema["type"]
         allowed_types = [raw_type] if isinstance(raw_type, str) else list(raw_type)
         if not any(_matches_type(instance, str(t)) for t in allowed_types):
-            errors.append(f"{path}: expected type {raw_type!r}, got {type(instance).__name__} ({instance!r})")
+            errors.append(
+                f"{path}: expected type {raw_type!r}, got {type(instance).__name__} ({instance!r})"
+            )
             return errors
 
     if isinstance(instance, str):
@@ -124,7 +130,9 @@ def validate_json_schema(
         if "items" in schema and isinstance(schema["items"], dict):
             item_schema = schema["items"]
             for idx, item in enumerate(instance):
-                errors.extend(validate_json_schema(item, item_schema, root_schema, f"{path}[{idx}]"))
+                errors.extend(
+                    validate_json_schema(item, item_schema, root_schema, f"{path}[{idx}]")
+                )
 
     if isinstance(instance, dict):
         required = schema.get("required", [])
@@ -194,7 +202,9 @@ def _audit_schema_node(node: object, root_schema: dict[str, object], path: str =
         errors.extend(_audit_schema_node(node["items"], root_schema, f"{path}.items"))
     if isinstance(node.get("additionalProperties"), dict):
         errors.extend(
-            _audit_schema_node(node["additionalProperties"], root_schema, f"{path}.additionalProperties")
+            _audit_schema_node(
+                node["additionalProperties"], root_schema, f"{path}.additionalProperties"
+            )
         )
     for key in ("oneOf", "anyOf", "allOf"):
         subs = node.get(key)
@@ -230,7 +240,9 @@ def _extract_rust_impl_wire_tags(text: str, type_name: str, field_name: str) -> 
     body = text[start : start + from_json_m.start()] if from_json_m else text[start:]
     tags = set(re.findall(rf'"{re.escape(field_name)}"\s*=>\s*"([^"]+)"', body))
     tags.update(
-        re.findall(rf'\(\s*"{re.escape(field_name)}"\.into\(\)\s*,\s*Json::str\("([^"]+)"\)\s*\)', body)
+        re.findall(
+            rf'\(\s*"{re.escape(field_name)}"\.into\(\)\s*,\s*Json::str\("([^"]+)"\)\s*\)', body
+        )
     )
     return tags
 
@@ -293,7 +305,12 @@ class SchemaValidationTests(unittest.TestCase):
         real_out = json.loads(buf.getvalue())
         self.assertEqual(validate_json_schema(real_out, schema), [])
         self.assertIs(real_out["ok"], False)
-        self.assertTrue(any(v["rule"] == "required-files" and v["file"] == "" and v["line"] is None for v in real_out["violations"]))
+        self.assertTrue(
+            any(
+                v["rule"] == "required-files" and v["file"] == "" and v["line"] is None
+                for v in real_out["violations"]
+            )
+        )
         self.assertEqual(validate_json_schema({"ok": True, "violations": []}, schema), [])
 
         # Positive tests for BOTH branches of _make_violation().
@@ -517,9 +534,9 @@ class SchemaValidationTests(unittest.TestCase):
         ipc_schema = json.loads(
             (ROOT / "docs" / "schemas" / "ipc.schema.json").read_text(encoding="utf-8")
         )
-        messages_rs = (ROOT / "crates" / "core" / "protocol" / "src" / "ipc" / "messages.rs").read_text(
-            encoding="utf-8"
-        )
+        messages_rs = (
+            ROOT / "crates" / "core" / "protocol" / "src" / "ipc" / "messages.rs"
+        ).read_text(encoding="utf-8")
         notice_rs = (ROOT / "crates" / "core" / "protocol" / "src" / "ipc" / "notice.rs").read_text(
             encoding="utf-8"
         )

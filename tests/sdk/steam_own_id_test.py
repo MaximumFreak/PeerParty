@@ -16,6 +16,7 @@ Checks, with steam_api's SteamID read from PeerParty's log (`steamown:` line):
   steam_api's; classic dispatch's registered object answers the same way.
 
 Role `probe`, run without peerparty: only starts the SDK and reads the SteamID."""
+
 import ctypes as C, glob, os, shutil, sys, time
 from _common import Harness
 
@@ -49,8 +50,14 @@ def accessor(kind, versions):
     return None
 
 
-NEEDED = ["SteamAPI_ISteamUser_GetSteamID", "SteamAPI_ISteamUserStats_RequestUserStats", "SteamAPI_ISteamApps_GetAppOwner",
-          "SteamAPI_ManualDispatch_Init", "SteamAPI_RegisterCallback", "SteamAPI_RegisterCallResult"]
+NEEDED = [
+    "SteamAPI_ISteamUser_GetSteamID",
+    "SteamAPI_ISteamUserStats_RequestUserStats",
+    "SteamAPI_ISteamApps_GetAppOwner",
+    "SteamAPI_ManualDispatch_Init",
+    "SteamAPI_RegisterCallback",
+    "SteamAPI_RegisterCallResult",
+]
 missing = [n for n in NEEDED if getattr(api, n, None) is None]
 if missing:
     skip("no flat API:", ", ".join(missing))
@@ -89,7 +96,10 @@ old = from_log(rf"our SteamID is {me} \(this PC's own, account \d+; steam_api's 
 check("the game is shown a SteamID of its own", old is not None and old != me, f"steam_api's {old}")
 if old is None:
     done()
-check("peerparty maps steam_api's SteamID to ours", from_log(rf"steamown: steam_api's SteamID {old} is ({me})") == me)
+check(
+    "peerparty maps steam_api's SteamID to ours",
+    from_log(rf"steamown: steam_api's SteamID {old} is ({me})") == me,
+)
 check(
     "our SteamID is a LAN one",
     (me >> 32) & 0xFFFFF == 1 and 0x7800_0000 <= (me & 0xFFFF_FFFF) <= 0x7FFF_FFFF,
@@ -102,7 +112,9 @@ check("GetAppOwner is ours", owner == me, f"{owner}")
 
 # Not under the work folder: that is in %TEMP%, and saves.rs never copies saves there
 # (a game's temp files aren't its save).
-base = os.path.join(os.environ["LOCALAPPDATA"], "peerparty", "test-saves", f"steam-own-{os.getpid()}")
+base = os.path.join(
+    os.environ["LOCALAPPDATA"], "peerparty", "test-saves", f"steam-own-{os.getpid()}"
+)
 shutil.rmtree(base, ignore_errors=True)
 
 
@@ -136,20 +148,31 @@ check("with its subfolders", read(os.path.join(base, str(me), "sub", "b.sav")) =
 write(os.path.join(base, str(me), "a.sav"), "new-a")
 check("the copy is the game's own", read(os.path.join(base, str(me), "a.sav")) == "new-a")
 check("the original is untouched", read(os.path.join(base, str(old), "a.sav")) == "old-a")
-check("a file save named by account id is copied", read(os.path.join(base, f"{acc_me}_profile.dat")) == "old-p")
-check("a save already under the new name stays", read(os.path.join(base, hex_me, "x.sav")) == "mine")
+check(
+    "a file save named by account id is copied",
+    read(os.path.join(base, f"{acc_me}_profile.dat")) == "old-p",
+)
+check(
+    "a save already under the new name stays", read(os.path.join(base, hex_me, "x.sav")) == "mine"
+)
 check("no half-done copy left", not glob.glob(os.path.join(base, "*.peerparty-copy")))
 shutil.rmtree(base, ignore_errors=True)
 
 # ---- stats callbacks ----
 
+
 class Msg(C.Structure):
-    _fields_ = [("user", C.c_int32), ("callback", C.c_int32), ("param", C.POINTER(C.c_uint8)), ("size", C.c_int32)]
+    _fields_ = [
+        ("user", C.c_int32),
+        ("callback", C.c_int32),
+        ("param", C.POINTER(C.c_uint8)),
+        ("size", C.c_int32),
+    ]
 
 
 def ids_in(buf, n):
     raw = bytes(buf[:n])
-    return {int.from_bytes(raw[i:i + 8], "little") for i in range(0, max(0, n - 7))} & {me, old}
+    return {int.from_bytes(raw[i : i + 8], "little") for i in range(0, max(0, n - 7))} & {me, old}
 
 
 seen = []  # (how, SteamIDs of ours/steam_api's found in the payload)
@@ -162,7 +185,16 @@ if not CLASSIC:
     run_frame = fn("SteamAPI_ManualDispatch_RunFrame", None, C.c_int32)
     next_cb = fn("SteamAPI_ManualDispatch_GetNextCallback", C.c_bool, C.c_int32, C.POINTER(Msg))
     free_last = fn("SteamAPI_ManualDispatch_FreeLastCallback", None, C.c_int32)
-    result = fn("SteamAPI_ManualDispatch_GetAPICallResult", C.c_bool, C.c_int32, U64, VP, C.c_int, C.c_int, C.POINTER(C.c_bool))
+    result = fn(
+        "SteamAPI_ManualDispatch_GetAPICallResult",
+        C.c_bool,
+        C.c_int32,
+        U64,
+        VP,
+        C.c_int,
+        C.c_int,
+        C.POINTER(C.c_bool),
+    )
     if current:
         current(stats)
     call = request(stats, me)
@@ -180,7 +212,10 @@ if not CLASSIC:
                 if done_call == call:
                     buf = (C.c_uint8 * 64)()
                     failed = C.c_bool(True)
-                    if result(pipe, call, buf, 64, USER_STATS_RECEIVED, C.byref(failed)) and not failed.value:
+                    if (
+                        result(pipe, call, buf, 64, USER_STATS_RECEIVED, C.byref(failed))
+                        and not failed.value
+                    ):
                         seen.append(("call result", ids_in(buf, 64)))
                         got_result = True
             free_last(pipe)
@@ -196,12 +231,14 @@ else:
     def on_run(how):
         def run(this, param):
             seen.append((how, ids_in(C.cast(param, C.POINTER(C.c_uint8)), 24)))
+
         return run
 
     def on_result(how):
         def run(this, param, failed, call):
             if not failed:
                 seen.append((how, ids_in(C.cast(param, C.POINTER(C.c_uint8)), 24)))
+
         return run
 
     keep = []
@@ -229,7 +266,12 @@ else:
         time.sleep(0.05)
 
 log("stats answers:", seen)
-check("UserStatsReceived_t arrived", any(h == "callback" for h, _ in seen) or any(h == "call result" for h, _ in seen))
-check("the call result for RequestUserStats(ours) arrived", any(h == "call result" for h, _ in seen))
+check(
+    "UserStatsReceived_t arrived",
+    any(h == "callback" for h, _ in seen) or any(h == "call result" for h, _ in seen),
+)
+check(
+    "the call result for RequestUserStats(ours) arrived", any(h == "call result" for h, _ in seen)
+)
 check("every answer names our SteamID", seen and all(ids == {me} for _, ids in seen))
 done()

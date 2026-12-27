@@ -44,7 +44,9 @@ def fetch_pr_files(repo: str, pr_num: str) -> list[str] | None:
         text=True,
     )
     if res.returncode != 0 or not res.stdout.strip():
-        print(f"Could not list PR files (rc={res.returncode}); running full suite.", file=sys.stderr)
+        print(
+            f"Could not list PR files (rc={res.returncode}); running full suite.", file=sys.stderr
+        )
         return None
     raw_lines = [line.strip() for line in res.stdout.splitlines() if line.strip()]
     if len(raw_lines) >= 3000:
@@ -97,17 +99,27 @@ def _resolve_event_and_labels(args: argparse.Namespace) -> tuple[str, set[str]]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="PeerParty workspace graph & CI helper")
-    parser.add_argument("--root", type=pathlib.Path, default=ROOT_DEFAULT, help="Workspace root directory")
+    parser.add_argument(
+        "--root", type=pathlib.Path, default=ROOT_DEFAULT, help="Workspace root directory"
+    )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_hash = sub.add_parser("hook-hash", help="Compute deterministic SHA-256 over transitive hook inputs")
-    p_hash.add_argument("--github-output", action="store_true", help="Write hook_hash to $GITHUB_OUTPUT")
-    p_hash.add_argument("--list-files", action="store_true", help="Print the exact hashed file list to stderr")
+    p_hash = sub.add_parser(
+        "hook-hash", help="Compute deterministic SHA-256 over transitive hook inputs"
+    )
+    p_hash.add_argument(
+        "--github-output", action="store_true", help="Write hook_hash to $GITHUB_OUTPUT"
+    )
+    p_hash.add_argument(
+        "--list-files", action="store_true", help="Print the exact hashed file list to stderr"
+    )
 
     p_linux = sub.add_parser("linux-test-pkgs", help="List Linux-testable workspace package names")
     p_linux.add_argument("--cargo-args", action="store_true", help="Format as `-p <pkg>` arguments")
 
-    p_win = sub.add_parser("windows-test-pkgs", help="List Windows-testable workspace package names")
+    p_win = sub.add_parser(
+        "windows-test-pkgs", help="List Windows-testable workspace package names"
+    )
     p_win.add_argument("--cargo-args", action="store_true", help="Format as `-p <pkg>` arguments")
 
     sub.add_parser("doc-crates-linux", help="List Linux rustdoc/doctest workspace package names")
@@ -119,24 +131,48 @@ def main(argv: list[str] | None = None) -> int:
     p_doc.add_argument("pkgs", nargs="*", help="Candidate package names to scan")
 
     p_plan = sub.add_parser("ci-plan", help="Compute CI change plan and hook cache hash")
-    p_plan.add_argument("--github-output", action="store_true", help="Write outputs to $GITHUB_OUTPUT")
-    p_plan.add_argument("--dry-run", action="store_true", help="Print plan as JSON without writing outputs")
+    p_plan.add_argument(
+        "--github-output", action="store_true", help="Write outputs to $GITHUB_OUTPUT"
+    )
+    p_plan.add_argument(
+        "--dry-run", action="store_true", help="Print plan as JSON without writing outputs"
+    )
     p_plan.add_argument("--event", default=None, help="GitHub event name (defaults to $EVENT_NAME)")
-    p_plan.add_argument("--file", action="append", dest="files", help="Simulate a changed file (repeatable)")
-    p_plan.add_argument("--label", action="append", dest="labels", help="Simulate a PR label (repeatable)")
+    p_plan.add_argument(
+        "--file", action="append", dest="files", help="Simulate a changed file (repeatable)"
+    )
+    p_plan.add_argument(
+        "--label", action="append", dest="labels", help="Simulate a PR label (repeatable)"
+    )
 
-    p_san = sub.add_parser("sanitizer-plan", help="Compute ASan/TSan/coverage plan for sanitizers.yml")
-    p_san.add_argument("--github-output", action="store_true", help="Write outputs to $GITHUB_OUTPUT")
-    p_san.add_argument("--dry-run", action="store_true", help="Print plan as JSON without writing outputs")
+    p_san = sub.add_parser(
+        "sanitizer-plan", help="Compute ASan/TSan/coverage plan for sanitizers.yml"
+    )
+    p_san.add_argument(
+        "--github-output", action="store_true", help="Write outputs to $GITHUB_OUTPUT"
+    )
+    p_san.add_argument(
+        "--dry-run", action="store_true", help="Print plan as JSON without writing outputs"
+    )
     p_san.add_argument("--event", default=None, help="GitHub event name (defaults to $EVENT_NAME)")
-    p_san.add_argument("--file", action="append", dest="files", help="Simulate a changed file (repeatable)")
-    p_san.add_argument("--label", action="append", dest="labels", help="Simulate a PR label (repeatable)")
+    p_san.add_argument(
+        "--file", action="append", dest="files", help="Simulate a changed file (repeatable)"
+    )
+    p_san.add_argument(
+        "--label", action="append", dest="labels", help="Simulate a PR label (repeatable)"
+    )
 
     p_miri = sub.add_parser("miri-plan", help="Compute Miri shard matrix for miri.yml")
-    p_miri.add_argument("--github-output", action="store_true", help="Write outputs to $GITHUB_OUTPUT")
-    p_miri.add_argument("--dry-run", action="store_true", help="Print plan as JSON without writing outputs")
+    p_miri.add_argument(
+        "--github-output", action="store_true", help="Write outputs to $GITHUB_OUTPUT"
+    )
+    p_miri.add_argument(
+        "--dry-run", action="store_true", help="Print plan as JSON without writing outputs"
+    )
     p_miri.add_argument("--event", default=None, help="GitHub event name (defaults to $EVENT_NAME)")
-    p_miri.add_argument("--file", action="append", dest="files", help="Simulate a changed file (repeatable)")
+    p_miri.add_argument(
+        "--file", action="append", dest="files", help="Simulate a changed file (repeatable)"
+    )
 
     p_sum = sub.add_parser("summary", help="Print workspace graph summary")
     p_sum.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON")
@@ -144,7 +180,9 @@ def main(argv: list[str] | None = None) -> int:
     p_map = sub.add_parser("map", help="Generate or check docs/architecture-map.md")
     map_mode = p_map.add_mutually_exclusive_group()
     map_mode.add_argument("--write", action="store_true", help="Write docs/architecture-map.md")
-    map_mode.add_argument("--check", action="store_true", help="Verify docs/architecture-map.md is up to date")
+    map_mode.add_argument(
+        "--check", action="store_true", help="Verify docs/architecture-map.md is up to date"
+    )
 
     p_cycles = sub.add_parser(
         "cycles",
@@ -177,7 +215,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Crate DAG: acyclic ({len(graph.members)} crates).")
             if module_cycles:
                 total = sum(len(v) for v in module_cycles.values())
-                print(f"Intra-crate module import cycles ({total} across {len(module_cycles)} crate(s)):")
+                print(
+                    f"Intra-crate module import cycles ({total} across {len(module_cycles)} crate(s)):"
+                )
                 for crate, cycs in sorted(module_cycles.items()):
                     for cyc in cycs:
                         print(f"  - {crate}: {' <-> '.join(cyc)}")
@@ -258,9 +298,15 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(f"Workspace members ({len(graph.members)}): {', '.join(graph.members)}")
             print(f"Hook closure ({len(graph.hook_closure)}): {', '.join(graph.hook_closure)}")
-            print(f"VK layer closure ({len(graph.vk_layer_closure)}): {', '.join(graph.vk_layer_closure)}")
-            print(f"Linux-testable pkgs ({len(info['linux_test_pkgs'])}): {' '.join(info['linux_test_pkgs'])}")
-            print(f"Windows-testable pkgs ({len(info['windows_test_pkgs'])}): {' '.join(info['windows_test_pkgs'])}")
+            print(
+                f"VK layer closure ({len(graph.vk_layer_closure)}): {', '.join(graph.vk_layer_closure)}"
+            )
+            print(
+                f"Linux-testable pkgs ({len(info['linux_test_pkgs'])}): {' '.join(info['linux_test_pkgs'])}"
+            )
+            print(
+                f"Windows-testable pkgs ({len(info['windows_test_pkgs'])}): {' '.join(info['windows_test_pkgs'])}"
+            )
             print(f"Hook hash ({len(files)} files): {digest}")
         return 0
 
@@ -395,9 +441,7 @@ def main(argv: list[str] | None = None) -> int:
                     "first_shard": str(plan["first_shard"]),
                 }
             )
-        print(
-            f"Miri plan: event={event} run_all={plan['run_all']} shards={plan['shards']}"
-        )
+        print(f"Miri plan: event={event} run_all={plan['run_all']} shards={plan['shards']}")
         return 0
 
     return 1

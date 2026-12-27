@@ -283,7 +283,9 @@ def parse_direct_runtime_deps(root: pathlib.Path) -> set[str]:
             for target_spec, target_cfg in targets.items():
                 if not _target_applies_to_shipped_builds(str(target_spec)):
                     continue
-                if isinstance(target_cfg, dict) and isinstance(target_cfg.get("dependencies"), dict):
+                if isinstance(target_cfg, dict) and isinstance(
+                    target_cfg.get("dependencies"), dict
+                ):
                     dep_tables.append(target_cfg["dependencies"])
         for table in dep_tables:
             for dep_key, dep_spec in table.items():
@@ -306,9 +308,7 @@ def check_notices(root: pathlib.Path = ROOT_DEFAULT) -> list[str]:
     lock_pkgs = parse_lock_packages(lock_path)
     declared_count, entries = parse_notices(notices_path)
     if not entries:
-        return [
-            f"THIRD-PARTY-NOTICES.md: no crate bullets found under '{SECTION_HEADER}'"
-        ]
+        return [f"THIRD-PARTY-NOTICES.md: no crate bullets found under '{SECTION_HEADER}'"]
 
     errors: list[str] = []
     if declared_count is not None and declared_count != len(entries):
