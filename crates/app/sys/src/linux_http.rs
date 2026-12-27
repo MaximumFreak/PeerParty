@@ -92,20 +92,45 @@ fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, HttpErro
 /// Performs an HTTPS GET request via `curl` and returns up to `max` response bytes.
 pub fn get(url: &str, accept: &str, max: usize) -> Result<Vec<u8>, HttpError> {
     let args = get_args(url, accept, max)?;
-    let out = curl_cmd()
+    let mut child = curl_cmd()
         .args(&args)
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|e| os_err("curl", e))?;
-    if !out.status.success() {
-        return Err(HttpError::Curl(curl_error(&String::from_utf8_lossy(
-            &out.stderr,
-        ))));
-    }
-    if out.stdout.len() > max {
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| HttpError::Curl("curl stdout unavailable".into()))?;
+    let stderr = child.stderr.take();
+    let cap = (max as u64).saturating_add(1);
+    let (body_buf, err_buf, status) = std::thread::scope(|s| {
+        let stderr_h = stderr.map(|se| {
+            s.spawn(move || {
+                let mut err = String::new();
+                let _ = se.take(4096).read_to_string(&mut err);
+                err
+            })
+        });
+        let mut buf = Vec::new();
+        let read_res = stdout.take(cap).read_to_end(&mut buf);
+        if buf.len() > max || read_res.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait();
+        let err = stderr_h.and_then(|h| h.join().ok()).unwrap_or_default();
+        (read_res.map(|_| buf), err, status)
+    });
+    let status = status.map_err(|e| os_err("curl wait", e))?;
+    let out = body_buf.map_err(|e| os_err("curl stdout", e))?;
+    if out.len() > max {
         return Err(HttpError::AnswerTooLong);
     }
-    Ok(out.stdout)
+    if !status.success() {
+        return Err(HttpError::Curl(curl_error(&err_buf)));
+    }
+    Ok(out)
 }
 
 /// Streams an HTTPS GET response directly to `dest` via `curl`, reporting `(downloaded, None)`
@@ -303,25 +328,50 @@ pub fn post(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| os_err("curl", e))?;
-    if let Some(mut stdin) = child.stdin.take()
-        && let Err(e) = stdin.write_all(body)
-        && e.kind() != std::io::ErrorKind::BrokenPipe
-    {
-        drop(stdin);
-        let _ = child.kill();
-        let _ = child.wait();
+    let stdin = child.stdin.take();
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| HttpError::Curl("curl stdout unavailable".into()))?;
+    let stderr = child.stderr.take();
+    let cap = (max as u64).saturating_add(1);
+    let (write_err, body_buf, err_buf, status) = std::thread::scope(|s| {
+        let stdin_h = stdin.map(|mut si| {
+            s.spawn(move || match si.write_all(body) {
+                Ok(()) => None,
+                Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => None,
+                Err(e) => Some(e),
+            })
+        });
+        let stderr_h = stderr.map(|se| {
+            s.spawn(move || {
+                let mut err = String::new();
+                let _ = se.take(4096).read_to_string(&mut err);
+                err
+            })
+        });
+        let mut buf = Vec::new();
+        let read_res = stdout.take(cap).read_to_end(&mut buf);
+        if buf.len() > max || read_res.is_err() {
+            let _ = child.kill();
+        }
+        let status = child.wait();
+        let w_err = stdin_h.and_then(|h| h.join().ok()).flatten();
+        let err = stderr_h.and_then(|h| h.join().ok()).unwrap_or_default();
+        (w_err, read_res.map(|_| buf), err, status)
+    });
+    if let Some(e) = write_err {
         return Err(os_err("curl stdin", e));
     }
-    let out = child.wait_with_output().map_err(|e| os_err("curl", e))?;
-    if !out.status.success() {
-        return Err(HttpError::Curl(curl_error(&String::from_utf8_lossy(
-            &out.stderr,
-        ))));
-    }
-    if out.stdout.len() > max {
+    let status = status.map_err(|e| os_err("curl wait", e))?;
+    let out = body_buf.map_err(|e| os_err("curl stdout", e))?;
+    if out.len() > max {
         return Err(HttpError::AnswerTooLong);
     }
-    Ok(out.stdout)
+    if !status.success() {
+        return Err(HttpError::Curl(curl_error(&err_buf)));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

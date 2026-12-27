@@ -8,7 +8,7 @@
 //! - The video capture/encode/write loop paces frames smoothly without blocking on socket reads.
 
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::{IpAddr, Shutdown, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
@@ -79,10 +79,19 @@ struct SessionLoopState {
     enc: SessionEncoder,
 }
 
-fn authenticate(shared: &Arc<Mutex<SharedState>>, candidate: &str) -> bool {
+const MAX_AUTH_FAILURE_ENTRIES: usize = 256;
+const AUTH_FAILURE_TTL: Duration = Duration::from_secs(60);
+
+fn authenticate(
+    shared: &Arc<Mutex<SharedState>>,
+    peer_ip: Option<IpAddr>,
+    candidate: &str,
+) -> bool {
     let mut g = shared.lock();
     let now = Instant::now();
-    if let Some(until) = g.auth_blocked_until
+    if let Some(ip) = peer_ip
+        && let Some(entry) = g.auth_failures.get(&ip)
+        && let Some(until) = entry.blocked_until
         && now < until
     {
         return false;
@@ -93,13 +102,40 @@ fn authenticate(shared: &Arc<Mutex<SharedState>>, candidate: &str) -> bool {
             trimmed.to_ascii_uppercase().as_bytes(),
             g.config.pin.as_bytes(),
         );
-    if ok {
-        g.failed_auth_count = 0;
-        g.auth_blocked_until = None;
-    } else {
-        g.failed_auth_count = g.failed_auth_count.saturating_add(1);
-        if g.failed_auth_count >= 5 {
-            g.auth_blocked_until = Some(now + Duration::from_secs(5));
+    if let Some(ip) = peer_ip {
+        if ok {
+            g.auth_failures.remove(&ip);
+        } else {
+            if !g.auth_failures.contains_key(&ip)
+                && g.auth_failures.len() >= MAX_AUTH_FAILURE_ENTRIES
+            {
+                g.auth_failures.retain(|_, st| {
+                    st.blocked_until.is_some_and(|u| now < u)
+                        || now.saturating_duration_since(st.last_seen) < AUTH_FAILURE_TTL
+                });
+                if g.auth_failures.len() >= MAX_AUTH_FAILURE_ENTRIES
+                    && let Some(oldest_ip) = g
+                        .auth_failures
+                        .iter()
+                        .min_by_key(|(_, st)| st.last_seen)
+                        .map(|(k, _)| *k)
+                {
+                    g.auth_failures.remove(&oldest_ip);
+                }
+            }
+            let entry = g
+                .auth_failures
+                .entry(ip)
+                .or_insert_with(|| super::AuthFailureState {
+                    count: 0,
+                    blocked_until: None,
+                    last_seen: now,
+                });
+            entry.last_seen = now;
+            entry.count = entry.count.saturating_add(1);
+            if entry.count >= 5 {
+                entry.blocked_until = Some(now + Duration::from_secs(5));
+            }
         }
     }
     ok
@@ -135,6 +171,7 @@ fn read_initial_hello(
 pub(super) fn run_ws_session(
     mut conn: MaybeTlsStream<TcpStream>,
     mut leftover: Vec<u8>,
+    peer_ip: Option<IpAddr>,
     ctx: SessionCtx,
 ) {
     let SessionCtx {
@@ -149,7 +186,7 @@ pub(super) fn run_ws_session(
     let Some(hello) = read_initial_hello(&mut conn, &mut leftover) else {
         return;
     };
-    if !authenticate(&shared, &hello.token) {
+    if !authenticate(&shared, peer_ip, &hello.token) {
         let _ = ws::write_frame(&mut conn, ws::OP_CLOSE, &4001u16.to_be_bytes());
         return;
     }
@@ -356,7 +393,15 @@ fn spawn_reader_thread<R: Read + Send + 'static>(
         .name("peerparty-companion-rx".into())
         .spawn(move || {
             while !stop.load(Ordering::Acquire) {
-                match ws::read_frame(&mut reader, MAX_CLIENT_MSG_BYTES) {
+                let res = ws::read_frame_with_ping(&mut reader, MAX_CLIENT_MSG_BYTES, |ping| {
+                    let mut mb = mailbox.lock();
+                    if mb.ws_pongs.len() < 8 {
+                        mb.ws_pongs.push(ping.to_vec());
+                        drop(mb);
+                        session_wake.notify();
+                    }
+                });
+                match res {
                     Ok(Some(frame)) => match frame.opcode {
                         ws::OP_CLOSE => break,
                         ws::OP_PING => {

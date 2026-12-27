@@ -389,14 +389,7 @@ pub(super) fn disable_wine_x11_pointer_grab(prefix: &Path) {
     if patched == orig {
         return;
     }
-    let tmp = prefix.join(format!("user.reg.peerparty.{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, patched).is_ok() {
-        if std::fs::rename(&tmp, &user_reg).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-        }
-    } else {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    let _ = peerparty_rt::store::atomic_write(&user_reg, patched.as_bytes());
 }
 
 pub(super) type Waiter =

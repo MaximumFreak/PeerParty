@@ -157,6 +157,16 @@ const MAX_CONTINUATION_FRAMES: usize = 64;
 /// reassembling `FIN == 0` fragmented continuation frames (and allowing interleaved
 /// control frames per RFC 6455 §5.4). Returns `Ok(None)` cleanly on `WouldBlock` / `TimedOut`.
 pub fn read_frame<R: Read>(r: &mut R, max_payload: usize) -> io::Result<Option<WsFrame>> {
+    read_frame_with_ping(r, max_payload, |_| {})
+}
+
+/// Same as [`read_frame`], invoking `on_ping` for any interleaved `OP_PING` control frame
+/// received between fragments of a multi-frame message so callers can reply with `OP_PONG`.
+pub fn read_frame_with_ping<R: Read>(
+    r: &mut R,
+    max_payload: usize,
+    mut on_ping: impl FnMut(&[u8]),
+) -> io::Result<Option<WsFrame>> {
     let Some((fin, opcode, mut payload)) = read_single_raw_frame(r, max_payload)? else {
         return Ok(None);
     };
@@ -204,6 +214,9 @@ pub fn read_frame<R: Read>(r: &mut R, max_payload: usize) -> io::Result<Option<W
                     opcode: OP_CLOSE,
                     payload: c_data,
                 }));
+            }
+            if c_op == OP_PING {
+                on_ping(&c_data);
             }
             continue;
         }

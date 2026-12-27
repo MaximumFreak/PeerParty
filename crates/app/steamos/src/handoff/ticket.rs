@@ -194,15 +194,7 @@ pub fn game_requires_steam_client(
 /// Atomically writes a short-lived `HandoffExec` payload for Steam `rungameid` handoff.
 pub fn write_handoff_exec(exec: &HandoffExec, path: &Path) -> Result<(), HandoffError> {
     let json = serde_json::to_string_pretty(exec).map_err(HandoffError::SerializeExec)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| HandoffError::io(parent, e))?;
-    }
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    fs::write(&tmp, &json).map_err(|e| HandoffError::io(&tmp, e))?;
-    fs::rename(&tmp, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        HandoffError::io(path, e)
-    })
+    peerparty_rt::store::atomic_write(path, json.as_bytes()).map_err(|e| HandoffError::io(path, e))
 }
 
 /// Atomically consumes a pending `HandoffExec` payload via PID-scoped rename so concurrent
@@ -314,31 +306,11 @@ pub fn write_handoff_files(
     exe: &Path,
 ) -> Result<(), HandoffError> {
     let json = serde_json::to_string_pretty(ticket).map_err(HandoffError::SerializeTicket)?;
-    if let Some(parent) = ticket_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| HandoffError::io(parent, e))?;
-    }
-    let tmp = ticket_path.with_extension(format!("json.{}.tmp", std::process::id()));
-    fs::write(&tmp, &json).map_err(|e| HandoffError::io(&tmp, e))?;
-    fs::rename(&tmp, ticket_path).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        HandoffError::io(ticket_path, e)
-    })?;
+    peerparty_rt::store::atomic_write(ticket_path, json.as_bytes())
+        .map_err(|e| HandoffError::io(ticket_path, e))?;
 
-    if let Some(parent) = autostart_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| {
-            let _ = fs::remove_file(ticket_path);
-            HandoffError::io(parent, e)
-        })?;
-    }
     let desktop = autostart_desktop_content(exe);
-    let tmp_d = autostart_path.with_extension(format!("desktop.{}.tmp", std::process::id()));
-    fs::write(&tmp_d, &desktop).map_err(|e| {
-        let _ = fs::remove_file(&tmp_d);
-        let _ = fs::remove_file(ticket_path);
-        HandoffError::io(&tmp_d, e)
-    })?;
-    fs::rename(&tmp_d, autostart_path).map_err(|e| {
-        let _ = fs::remove_file(&tmp_d);
+    peerparty_rt::store::atomic_write(autostart_path, desktop.as_bytes()).map_err(|e| {
         let _ = fs::remove_file(ticket_path);
         HandoffError::io(autostart_path, e)
     })?;

@@ -8,7 +8,8 @@
 mod encoder;
 mod session;
 
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
+use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::thread::{self, JoinHandle};
@@ -98,6 +99,12 @@ pub enum CompanionEvent {
     Disconnected,
 }
 
+pub(super) struct AuthFailureState {
+    pub(super) count: u32,
+    pub(super) blocked_until: Option<Instant>,
+    pub(super) last_seen: Instant,
+}
+
 pub(super) struct SharedState {
     pub(super) config: CompanionConfig,
     pub(super) status: CompanionStatus,
@@ -106,8 +113,7 @@ pub(super) struct SharedState {
     pub(super) events: Vec<CompanionEvent>,
     pub(super) disconnect_gen: u64,
     pub(super) active_sock: Option<TcpStream>,
-    pub(super) failed_auth_count: u32,
-    pub(super) auth_blocked_until: Option<Instant>,
+    pub(super) auth_failures: HashMap<IpAddr, AuthFailureState>,
     pub(super) logger: Option<LogFn>,
 }
 
@@ -182,8 +188,7 @@ impl CompanionServer {
             events: Vec::new(),
             disconnect_gen: 0,
             active_sock: None,
-            failed_auth_count: 0,
-            auth_blocked_until: None,
+            auth_failures: HashMap::new(),
             logger: None,
         }));
         let active_session = Arc::new(Mutex::new(()));
@@ -404,6 +409,7 @@ fn accept_loop(listener: TcpListener, identity: Arc<SelfSignedIdentity>, ctx: Se
 }
 
 fn handle_connection(stream: TcpStream, identity: Arc<SelfSignedIdentity>, ctx: SessionCtx) {
+    let peer_ip = stream.peer_addr().ok().map(|a| a.ip());
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -443,7 +449,7 @@ fn handle_connection(stream: TcpStream, identity: Arc<SelfSignedIdentity>, ctx: 
         if http::write_ws_upgrade(&mut conn, ws_key).is_err() {
             return;
         }
-        session::run_ws_session(conn, leftover, ctx);
+        session::run_ws_session(conn, leftover, peer_ip, ctx);
     } else {
         serve_http_asset(&mut conn, &req, &ctx.shared);
     }

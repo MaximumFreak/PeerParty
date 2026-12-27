@@ -120,14 +120,13 @@ impl Fmp4Muxer {
         let init_seg = if !self.init_sent
             && let (Some(sps), Some(pps)) = (self.sps.as_deref(), self.pps.as_deref())
         {
-            self.init_sent = true;
-            Some(build_init_segment(
-                self.width,
-                self.height,
-                self.timescale,
-                sps,
-                pps,
-            ))
+            match build_init_segment(self.width, self.height, self.timescale, sps, pps) {
+                Some(seg) => {
+                    self.init_sent = true;
+                    Some(seg)
+                }
+                None => None,
+            }
         } else {
             None
         };
@@ -179,7 +178,13 @@ fn concat_boxes(parts: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-fn build_init_segment(width: u16, height: u16, timescale: u32, sps: &[u8], pps: &[u8]) -> Vec<u8> {
+fn build_init_segment(
+    width: u16,
+    height: u16,
+    timescale: u32,
+    sps: &[u8],
+    pps: &[u8],
+) -> Option<Vec<u8>> {
     let ftyp = mp4_box(b"ftyp", b"isom\x00\x00\x02\x00isomiso5avc1mp41");
 
     // mvhd (version 0)
@@ -242,12 +247,14 @@ fn build_init_segment(width: u16, height: u16, timescale: u32, sps: &[u8], pps: 
     let profile = sps.get(1).copied().unwrap_or(0x42);
     let compat = sps.get(2).copied().unwrap_or(0xE0);
     let level = sps.get(3).copied().unwrap_or(0x28);
+    let sps_len = u16::try_from(sps.len()).ok()?;
+    let pps_len = u16::try_from(pps.len()).ok()?;
     let mut avcc_b = Vec::with_capacity(15 + sps.len() + pps.len());
     avcc_b.extend_from_slice(&[1, profile, compat, level, 0xFF, 0xE1]);
-    avcc_b.extend_from_slice(&(sps.len() as u16).to_be_bytes());
+    avcc_b.extend_from_slice(&sps_len.to_be_bytes());
     avcc_b.extend_from_slice(sps);
     avcc_b.push(1);
-    avcc_b.extend_from_slice(&(pps.len() as u16).to_be_bytes());
+    avcc_b.extend_from_slice(&pps_len.to_be_bytes());
     avcc_b.extend_from_slice(pps);
     // High / High 10 / High 4:2:2 / High 4:4:4 profiles require 4 trailing chroma/bit-depth bytes.
     if matches!(profile, 100 | 110 | 122 | 144) {
@@ -295,7 +302,7 @@ fn build_init_segment(width: u16, height: u16, timescale: u32, sps: &[u8], pps: 
     let mvex = mp4_box(b"mvex", &full_box(b"trex", 0, 0, &trex_b));
 
     let moov = mp4_box(b"moov", &concat_boxes(&[mvhd, trak, mvex]));
-    concat_boxes(&[ftyp, moov])
+    Some(concat_boxes(&[ftyp, moov]))
 }
 
 const MOOF_SIZE: u32 = 100;

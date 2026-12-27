@@ -105,7 +105,10 @@ fn linux_install_target() -> Result<PathBuf, UpdateError> {
 
 #[cfg(target_os = "linux")]
 fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::AtomicU64;
+
+    static STAGE_SEQ: AtomicU64 = AtomicU64::new(0);
 
     verify(r, file)?;
     let target = linux_install_target()?;
@@ -121,9 +124,23 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
         ))
     };
 
-    let staged = dir.join(format!(".peerparty-update-{}", std::process::id()));
-    let _ = std::fs::remove_file(&staged);
-    if let Err(e) = std::fs::copy(file, &staged) {
+    let staged = dir.join(format!(
+        ".peerparty-update-{}-{}",
+        std::process::id(),
+        STAGE_SEQ.fetch_add(1, AtomicOrdering::Relaxed)
+    ));
+    let copy_res = (|| -> std::io::Result<()> {
+        let mut src = std::fs::File::open(file)?;
+        let mut dst = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o755)
+            .open(&staged)?;
+        std::io::copy(&mut src, &mut dst)?;
+        dst.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = copy_res {
         let _ = std::fs::remove_file(&staged);
         return Err(cant(e));
     }
@@ -131,28 +148,11 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
         let _ = std::fs::remove_file(&staged);
         return Err(UpdateError(t!("update.err_copy").into()));
     }
-    if let Err(e) = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)) {
-        let _ = std::fs::remove_file(&staged);
-        return Err(cant(e));
-    }
-
-    let old = old_path(&target);
-    let _ = std::fs::remove_file(&old);
-    if let Err(e) = std::fs::rename(&target, &old) {
-        let _ = std::fs::remove_file(&staged);
-        return Err(cant(e));
-    }
-    let back = || {
-        let _ = std::fs::remove_file(&target);
-        let _ = std::fs::rename(&old, &target);
-    };
     if let Err(e) = std::fs::rename(&staged, &target) {
         let _ = std::fs::remove_file(&staged);
-        back();
         return Err(cant(e));
     }
     if let Err(e) = std::process::Command::new(&target).arg("--updated").spawn() {
-        back();
         return Err(UpdateError(t!("update.err_start", error = e)));
     }
     let _ = std::fs::remove_file(file);

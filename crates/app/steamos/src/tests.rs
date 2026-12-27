@@ -559,9 +559,9 @@ fn write_handoff_files_cleans_up_tmp_and_ticket_on_autostart_write_error() {
     let autostart_path = root.join("autostart/peerparty-handoff.desktop");
     let autostart_dir = root.join("autostart");
     fs::create_dir_all(&autostart_dir).unwrap();
-    let tmp_d = autostart_path.with_extension(format!("desktop.{}.tmp", std::process::id()));
-    // Pre-create a directory at tmp_d so fs::write(&tmp_d, ...) fails deterministically.
-    fs::create_dir_all(&tmp_d).unwrap();
+    // Pre-create a directory at the target autostart path so atomic_write's rename fails
+    // deterministically regardless of its unique temp filename.
+    fs::create_dir_all(&autostart_path).unwrap();
 
     let ticket = crate::handoff::HandoffTicket::new(
         "Example".into(),
@@ -579,6 +579,16 @@ fn write_handoff_files_cleans_up_tmp_and_ticket_on_autostart_write_error() {
     assert!(
         !ticket_path.exists(),
         "ticket_path must be removed on failure"
+    );
+    let leftover_tmp: Vec<_> = fs::read_dir(&autostart_dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(
+        leftover_tmp.is_empty(),
+        "atomic_write must clean up temp files on failure, found: {leftover_tmp:?}"
     );
 
     let _ = fs::remove_dir_all(&root);
