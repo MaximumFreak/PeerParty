@@ -39,14 +39,43 @@ impl PeerId {
     }
 }
 
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
+fn encode_hex_buf(bytes: &[u8], out: &mut [u8]) {
+    for (dst, &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
+        dst[0] = HEX[(b >> 4) as usize];
+        dst[1] = HEX[(b & 0x0f) as usize];
+    }
+}
+
 impl fmt::Display for PeerId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.hex())
+        let mut buf = [0u8; 32];
+        encode_hex_buf(&self.0, &mut buf);
+        f.write_str(std::str::from_utf8(&buf).unwrap_or(""))
     }
 }
 
 impl fmt::Debug for PeerId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "PeerId({})", &self.hex()[..8])
+        let mut buf = [0u8; 8];
+        encode_hex_buf(&self.0[..4], &mut buf);
+        write!(f, "PeerId({})", std::str::from_utf8(&buf).unwrap_or(""))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PeerId;
+
+    #[test]
+    fn display_and_debug_match_hex_across_all_byte_values() {
+        for base in (0u16..=255).step_by(16) {
+            let bytes = std::array::from_fn(|i| (base as u8).wrapping_add(i as u8));
+            let id = PeerId(bytes);
+            let expected = id.hex();
+            assert_eq!(id.to_string(), expected);
+            assert_eq!(format!("{id:?}"), format!("PeerId({})", &expected[..8]));
+        }
     }
 }
