@@ -435,21 +435,21 @@ pub fn convert_interleaved_f32(
         return Vec::new();
     }
 
-    let ch_adapted: Vec<f32> = if from_ch == to_ch {
-        input[..in_frames * from_ch].to_vec()
+    let ch_adapted: std::borrow::Cow<'_, [f32]> = if from_ch == to_ch {
+        std::borrow::Cow::Borrowed(&input[..in_frames * from_ch])
     } else if from_ch == 1 && to_ch == 2 {
         let mut out = Vec::with_capacity(in_frames * 2);
         for &s in &input[..in_frames] {
             out.push(s);
             out.push(s);
         }
-        out
+        std::borrow::Cow::Owned(out)
     } else if from_ch == 2 && to_ch == 1 {
         let mut out = Vec::with_capacity(in_frames);
         for frame in input[..in_frames * 2].as_chunks::<2>().0 {
             out.push(0.5 * (frame[0] + frame[1]));
         }
-        out
+        std::borrow::Cow::Owned(out)
     } else {
         let mut out = Vec::with_capacity(in_frames * to_ch);
         for frame in input[..in_frames * from_ch].chunks_exact(from_ch) {
@@ -457,11 +457,11 @@ pub fn convert_interleaved_f32(
                 out.push(frame[c % from_ch]);
             }
         }
-        out
+        std::borrow::Cow::Owned(out)
     };
 
     if from_rate == to_rate {
-        return ch_adapted;
+        return ch_adapted.into_owned();
     }
 
     let out_frames = ((in_frames as u64 * to_rate as u64) / from_rate as u64).max(1) as usize;
@@ -703,6 +703,29 @@ mod tests {
         assert_eq!(
             ring.into_iter().collect::<Vec<_>>(),
             vec![2.0, 3.0, 4.0, 5.0]
+        );
+    }
+
+    #[test]
+    fn convert_interleaved_f32_borrows_same_channel_resample_and_matches_modes() {
+        // Same channel count, different sample rate (48 kHz -> 16 kHz, 480 -> 160 frames).
+        let mono_48k: Vec<f32> = (0..480).map(|i| i as f32 / 480.0).collect();
+        let resampled = convert_interleaved_f32(&mono_48k, 48_000, 1, 16_000, 1);
+        assert_eq!(resampled.len(), 160);
+        assert!((resampled[0] - 0.0).abs() < 1e-6);
+        assert!((resampled[1] - 3.0 / 480.0).abs() < 1e-6);
+        assert!((resampled[159] - 477.0 / 480.0).abs() < 1e-6);
+
+        // Same channel count, same rate (including trailing incomplete frame dropped).
+        assert_eq!(
+            convert_interleaved_f32(&[0.25, -0.25, 0.5], 48_000, 2, 48_000, 2),
+            vec![0.25, -0.25]
+        );
+
+        // Channel conversion (stereo -> mono) at same rate.
+        assert_eq!(
+            convert_interleaved_f32(&[0.2, 0.6, -0.4, 0.0], 48_000, 2, 48_000, 1),
+            vec![0.4, -0.2]
         );
     }
 }
