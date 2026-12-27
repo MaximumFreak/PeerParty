@@ -20,6 +20,7 @@ NON_CODE_FILES = (
     ".github/workflows/fuzz.yml",
     ".github/workflows/sanitizers.yml",
     ".github/workflows/bench.yml",
+    ".github/workflows/mutants.yml",
     "deny.toml",
     "rustfmt.toml",
     "ruff.toml",
@@ -101,7 +102,7 @@ def normalize_path(path: str) -> str:
 # PR path filters matching `.github/workflows/ci.yml` behavior.
 NON_CODE_RE = re.compile(
     r"^(docs/|fuzz/|\.githooks/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|CODEOWNERS$|dependabot\.yml$|ci/|"
-    r"workflows/(nightly|release|auto-merge|ci-image|miri|fuzz|sanitizers|bench)\.yml$)|"
+    r"workflows/(nightly|release|auto-merge|ci-image|miri|fuzz|sanitizers|bench|mutants)\.yml$)|"
     r"(?:deny|rustfmt|ruff)\.toml$|"
     r"[^/]+\.md$|(?:crates/[^/]+/)?[^/]+/AGENTS\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$|"
     r"\.editorconfig$|\.gitattributes$|\.typos\.toml$|justfile$)"
