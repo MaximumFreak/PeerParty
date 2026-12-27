@@ -57,7 +57,7 @@ struct DisplayState {
     callers: traced::Mutex<Vec<(usize, Caller)>>,
     /// The real numbered modes kept for `pane_mode`, per display (and A or W): the
     /// monitor's modes at its current resolution and colour depth, by their real numbers.
-    mode_lists: traced::Mutex<Vec<(String, Vec<u32>)>>,
+    mode_lists: traced::Mutex<std::collections::VecDeque<(String, Vec<u32>)>>,
     /// Monitor handle `mode_lists` was built for; invalidated whenever a copy moves across monitors.
     mode_lists_monitor: std::sync::atomic::AtomicIsize,
     told_modes: AtomicBool,
@@ -67,7 +67,10 @@ impl DisplayState {
     const fn new() -> Self {
         Self {
             callers: traced::Mutex::new("window.display.callers", Vec::new()),
-            mode_lists: traced::Mutex::new("window.display.mode_lists", Vec::new()),
+            mode_lists: traced::Mutex::new(
+                "window.display.mode_lists",
+                std::collections::VecDeque::new(),
+            ),
             mode_lists_monitor: std::sync::atomic::AtomicIsize::new(0),
             told_modes: AtomicBool::new(false),
         }
@@ -464,9 +467,9 @@ pub(super) fn pane_mode(
             );
             if !lists.iter().any(|(k, _)| *k == key) {
                 if lists.len() >= 64 {
-                    lists.remove(0);
+                    lists.pop_front();
                 }
-                lists.push((key, l.clone()));
+                lists.push_back((key, l.clone()));
             }
             l
         }

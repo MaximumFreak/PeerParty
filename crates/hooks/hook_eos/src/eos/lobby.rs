@@ -6,7 +6,7 @@
 //! lobby plus the caller's member changes, applied by UpdateLobby.
 
 use peerparty_core::sync::traced::Mutex;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_char;
 use std::sync::LazyLock;
 
@@ -72,7 +72,7 @@ struct Handles {
     /// Lobby id -> its notifications (updates, member changes) held back while its join
     /// is in flight or its answer waits out JOIN_LATENCY: a game hears of the lobby
     /// only once its join has been answered, as from Epic.
-    held: HashMap<String, Vec<Event>>,
+    held: HashMap<String, VecDeque<Event>>,
     invites: InviteQueue,
 }
 
@@ -593,9 +593,9 @@ fn hold(ev: &Event) -> bool {
     match super::lock_sdk(&H, "eos.lobby.h").held.get_mut(lobby) {
         Some(q) => {
             if q.len() >= MAX_HELD_PER_LOBBY {
-                q.remove(0);
+                q.pop_front();
             }
-            q.push(ev.clone());
+            q.push_back(ev.clone());
             true
         }
         None => false,
@@ -672,7 +672,7 @@ fn notify(ev: &Event) {
                     let newer = h.joins.contains_key(&lobby_cb)
                         || h.delivering.values().any(|(l, _, _)| l == &lobby_cb);
                     if newer {
-                        Vec::new()
+                        VecDeque::new()
                     } else {
                         h.held.remove(&lobby_cb).unwrap_or_default()
                     }

@@ -131,7 +131,7 @@ fn hidden_preserves_standby_pending_reads_and_devices_changed_clears_flags() {
 
     STATE.gone.lock().push(0xCCCC);
     STATE.gone_any.store(true, Ordering::Release);
-    STATE.known.lock().push((0xCCCC, None));
+    STATE.known.lock().push_back((0xCCCC, None));
     STATE.known_any.store(true, Ordering::Release);
     devices_changed();
     assert!(!STATE.gone_any.load(Ordering::Acquire));
