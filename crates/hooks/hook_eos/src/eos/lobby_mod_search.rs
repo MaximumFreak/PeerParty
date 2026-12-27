@@ -241,11 +241,14 @@ eos_fn! {
             Value::Double(d) => *d as i64,
             _ => 0,
         };
-        let filter = match a.key.to_ascii_lowercase().as_str() {
-            "bucket" => Filter::Bucket { op, value: a.value.text() },
-            "mincurrentmembers" => Filter::MinMembers(as_int(&a.value)),
-            "minslotsavailable" => Filter::MinSlots(as_int(&a.value)),
-            _ => Filter::Attr { key: a.key.clone(), op, value: a.value.clone() },
+        let filter = if a.key.eq_ignore_ascii_case("bucket") {
+            Filter::Bucket { op, value: a.value.text() }
+        } else if a.key.eq_ignore_ascii_case("mincurrentmembers") {
+            Filter::MinMembers(as_int(&a.value))
+        } else if a.key.eq_ignore_ascii_case("minslotsavailable") {
+            Filter::MinSlots(as_int(&a.value))
+        } else {
+            Filter::Attr { key: a.key.clone(), op, value: a.value.clone() }
         };
         let key = a.key;
         super::super::lock_sdk(&H, "eos.lobby.h").search.with_mut(h, |s| {

@@ -256,11 +256,12 @@ enum TokenPolicy {
 }
 
 fn is_eos_token_host(host: &str) -> bool {
-    let h = host.trim_end_matches('.').to_ascii_lowercase();
-    h == "api.epicgames.dev"
-        || h == "eos.epicgames.com"
-        || h.ends_with(".epicgames.dev")
-        || h.ends_with(".epicgames.com")
+    let h = host.trim_end_matches('.');
+    h.eq_ignore_ascii_case("api.epicgames.dev")
+        || h.eq_ignore_ascii_case("eos.epicgames.com")
+        || h.as_bytes().last_chunk::<14>().is_some_and(|s| {
+            s.eq_ignore_ascii_case(b".epicgames.dev") || s.eq_ignore_ascii_case(b".epicgames.com")
+        })
 }
 
 fn token_policy(host: &str) -> TokenPolicy {
@@ -649,5 +650,24 @@ mod tests {
         let sig_raw = unsafe { std::slice::from_raw_parts(data.signature, 2) };
         assert_eq!(sig_raw, &[0, 0]);
         assert_eq!(super::super::state().ui.token_sig_utf16(block), None);
+    }
+
+    #[test]
+    fn is_eos_token_host_mixed_case_short_and_utf8() {
+        for (host, expected) in [
+            ("api.epicgames.dev", true),
+            ("API.EPICGAMES.DEV.", true),
+            ("eos.epicgames.com", true),
+            ("Foo.EpicGames.Dev", true),
+            ("bar.EPICGAMES.COM..", true),
+            (".epicgames.dev", true),
+            ("epicgames.dev", false),
+            ("", false),
+            ("x", false),
+            ("é.epicgames.dev", true),
+            ("café.example.com", false),
+        ] {
+            assert_eq!(super::is_eos_token_host(host), expected, "{host}");
+        }
     }
 }

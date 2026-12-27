@@ -201,13 +201,17 @@ eos_fn! {
             Value::Bool(b) => *b as i64,
             _ => 0,
         };
-        let filter = match a.key.to_ascii_lowercase().as_str() {
-            "bucket" => Filter::Bucket { op, value: a.value.text() },
-            "minslotsavailable" => Filter::MinSlots(as_int(&a.value)),
-            "nonemptyonly" => Filter::MinMembers(1),
+        let filter = if a.key.eq_ignore_ascii_case("bucket") {
+            Filter::Bucket { op, value: a.value.text() }
+        } else if a.key.eq_ignore_ascii_case("minslotsavailable") {
+            Filter::MinSlots(as_int(&a.value))
+        } else if a.key.eq_ignore_ascii_case("nonemptyonly") {
+            Filter::MinMembers(1)
+        } else if a.key.eq_ignore_ascii_case("emptyonly") {
             // Every session has its host in it.
-            "emptyonly" => return super::super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |_| SUCCESS),
-            _ => Filter::Attr { key: a.key.clone(), op, value: a.value },
+            return super::super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |_| SUCCESS);
+        } else {
+            Filter::Attr { key: a.key.clone(), op, value: a.value }
         };
         let key = a.key;
         super::super::lock_sdk(&H, "eos.sessions.h").search.with_mut(h, |s| {
