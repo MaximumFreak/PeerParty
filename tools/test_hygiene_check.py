@@ -69,6 +69,23 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertIn("1.100.0", errs[0])
             self.assertIn("1.101.0", errs[0])
 
+    def test_ci_image_tag_checks_dockerfile_rust_channel(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            ci_dir = root / ".github" / "ci"
+            ci_dir.mkdir(parents=True)
+            df = ci_dir / "Dockerfile.linux"
+            df.write_text("FROM ubuntu:22.04\nARG RUST_CHANNEL=1.101.0\n", encoding="utf-8")
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            df.write_text("FROM ubuntu:22.04\nARG RUST_CHANNEL=1.100.0\n", encoding="utf-8")
+            errs = hc.check_ci_image_tags(root)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("Dockerfile.linux", errs[0])
+            self.assertIn("1.100.0", errs[0])
+            self.assertIn("1.101.0", errs[0])
+
     def test_regex_rules(self) -> None:
         self.assertIsNotNone(hc.BRITTLE_UNWRAP_RE.search("map.get(&k).unwrap()"))
         self.assertIsNone(hc.BRITTLE_UNWRAP_RE.search("ONCE.get().unwrap()"))
@@ -1051,10 +1068,11 @@ class HygieneCheckTests(unittest.TestCase):
                 'const ROOT_WATCH_FILES: &[&str] = &["Cargo.toml", "vendor"];\n',
                 encoding="utf-8",
             )
-            members = ["crates/app/app", "crates/core/base"]
+            members = ["crates/app/app", "crates/core/base", "crates/hooks/hook_demo"]
             with (
                 mock.patch("workspace_graph.APP_MEMBERS", frozenset({"app"})),
                 mock.patch("workspace_graph.LINUX_ONLY_MEMBERS", frozenset()),
+                mock.patch("workspace_graph.LINUX_HOOK_TEST_MEMBERS", frozenset({"hook_demo"})),
                 mock.patch("workspace_graph.HOOK_ROOT_FILES", ("Cargo.toml",)),
             ):
                 self.assertEqual(hc.check_workspace_parity(root, members), [])
@@ -1062,12 +1080,17 @@ class HygieneCheckTests(unittest.TestCase):
             with (
                 mock.patch("workspace_graph.APP_MEMBERS", frozenset({"app", "ghost_app"})),
                 mock.patch("workspace_graph.LINUX_ONLY_MEMBERS", frozenset({"app", "ghost_linux"})),
+                mock.patch("workspace_graph.LINUX_HOOK_TEST_MEMBERS", frozenset({"hook_demo", "hook_ghost", "base"})),
                 mock.patch("workspace_graph.HOOK_ROOT_FILES", ("Cargo.toml", "Cargo.lock")),
             ):
                 errs = hc.check_workspace_parity(root, members)
                 self.assertTrue(any("stale APP_MEMBERS" in e and "ghost_app" in e for e in errs), errs)
                 self.assertTrue(any("stale LINUX_ONLY_MEMBERS" in e and "ghost_linux" in e for e in errs), errs)
                 self.assertTrue(any("overlap" in e and "app" in e for e in errs), errs)
+                self.assertTrue(
+                    any("LINUX_HOOK_TEST_MEMBERS" in e and "hook_ghost" in e and "base" in e for e in errs),
+                    errs,
+                )
                 self.assertTrue(any("ROOT_WATCH_FILES" in e and "Cargo.lock" in e for e in errs), errs)
 
     def test_check_repo_collect_all_and_json_mode(self) -> None:

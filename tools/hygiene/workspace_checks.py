@@ -394,21 +394,31 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
     if not channel:
         return ["rust-toolchain.toml: missing [toolchain].channel"]
 
-    workflows_dir = root / ".github" / "workflows"
-    if not workflows_dir.is_dir():
-        return []
-
     errors: list[str] = []
-    for wf in sorted(workflows_dir.glob("*.yml")):
-        rel = wf.relative_to(root).as_posix()
-        for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
-            for m in CI_IMAGE_TAG_RE.finditer(line):
-                tag = m.group(1)
-                if tag == "latest" or "${{" in tag:
-                    continue
-                if tag != channel:
+    workflows_dir = root / ".github" / "workflows"
+    if workflows_dir.is_dir():
+        for wf in sorted(workflows_dir.glob("*.yml")):
+            rel = wf.relative_to(root).as_posix()
+            for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
+                for m in CI_IMAGE_TAG_RE.finditer(line):
+                    tag = m.group(1)
+                    if tag == "latest" or "${{" in tag:
+                        continue
+                    if tag != channel:
+                        errors.append(
+                            f"{rel}:{ln} pins peerparty-ci-linux:{tag}, expected {channel} (from rust-toolchain.toml)"
+                        )
+
+    dockerfile = root / ".github" / "ci" / "Dockerfile.linux"
+    if dockerfile.is_file():
+        for ln, line in enumerate(dockerfile.read_text(encoding="utf-8").splitlines(), 1):
+            m = re.match(r"^\s*ARG\s+RUST_CHANNEL\s*=\s*([^\s#]+)", line)
+            if m:
+                ver = m.group(1).strip("\"'")
+                if ver != channel:
                     errors.append(
-                        f"{rel}:{ln} pins peerparty-ci-linux:{tag}, expected {channel} (from rust-toolchain.toml)"
+                        f".github/ci/Dockerfile.linux:{ln} sets ARG RUST_CHANNEL={ver}, "
+                        f"expected {channel} (from rust-toolchain.toml)"
                     )
     return errors
 
@@ -639,6 +649,15 @@ def check_workspace_parity(root: pathlib.Path, members: list[str]) -> list[str]:
     if overlap:
         errors.append(
             f"tools/workspace_graph.py: overlap between APP_MEMBERS and LINUX_ONLY_MEMBERS: {', '.join(overlap)}"
+        )
+    hook_member_names = {
+        name for name in member_names if name == "hook" or name.startswith("hook_")
+    }
+    stale_linux_hook = sorted(wg.LINUX_HOOK_TEST_MEMBERS - hook_member_names)
+    if stale_linux_hook:
+        errors.append(
+            "tools/workspace_graph.py: stale or non-hook LINUX_HOOK_TEST_MEMBERS entries "
+            f"not matching hook members in Cargo.toml: {', '.join(stale_linux_hook)}"
         )
 
     ws_rs_path = root / "crates" / "app" / "app" / "build_support" / "workspace.rs"

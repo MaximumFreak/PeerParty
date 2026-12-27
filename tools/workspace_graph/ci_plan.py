@@ -305,6 +305,15 @@ MIRI_FULL_RE = re.compile(
 )
 
 
+def sanitizer_cov_app_pkgs(graph: WorkspaceGraph) -> list[str]:
+    """Return sorted Cargo package names covered by Tier 1/2a app coverage in `sanitizers.yml`."""
+    return sorted(
+        graph.pkg_name[p.rstrip("/")]
+        for p in SANITIZER_COV_APP_PREFIXES
+        if p.rstrip("/") in graph.pkg_name
+    )
+
+
 def _is_coverage_relevant_file(graph: WorkspaceGraph, path: str) -> bool:
     """Return True if `path` can affect the Linux coverage suite in `sanitizers.yml`."""
     if SANITIZER_FULL_RE.match(path):
