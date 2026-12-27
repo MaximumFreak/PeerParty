@@ -254,3 +254,91 @@ fn from_lan_lobby_handles_512_members_with_duplicates() {
     let actual: Vec<String> = rec.players.iter().map(|p| p.player_id.clone()).collect();
     assert_eq!(actual, expected);
 }
+
+#[test]
+fn find_lobby_by_id_matches_local_hit_and_missing_id() {
+    let hit_id = "test-find-by-id-direct-hit";
+    let miss_id = "test-find-by-id-direct-miss";
+    let mut lob = Lobby::new(LOBBY_NS);
+    lob.id = hit_id.to_string();
+    lob.max_members = 4;
+    lob.attrs = vec![
+        pub_attr("beam_lobby_id", hit_id),
+        pub_attr("beam_created", "2026-01-01T00:05:00Z"),
+        pub_attr("beam_name", "direct-lookup-test"),
+    ];
+    let Some(rec) = LobbyRec::from_lan_lobby(&lob) else {
+        panic!("parsed lobby");
+    };
+    {
+        let mut st = crate::sys::lock_order::lock_ordered(
+            state(),
+            crate::sys::lock_order::LockLevel::SdkState,
+            "beamable.lobbies",
+        );
+        st.lobbies.insert(hit_id.to_string(), rec);
+    }
+
+    let found = find_lobby_by_id(hit_id);
+    let missing = find_lobby_by_id(miss_id);
+
+    {
+        let mut st = crate::sys::lock_order::lock_ordered(
+            state(),
+            crate::sys::lock_order::LockLevel::SdkState,
+            "beamable.lobbies",
+        );
+        st.lobbies.remove(hit_id);
+    }
+
+    let Some(found_rec) = found else {
+        panic!("expected local lobby hit");
+    };
+    assert_eq!(found_rec.lobby_id, hit_id);
+    assert_eq!(found_rec.name, "direct-lookup-test");
+    assert!(missing.is_none());
+}
+
+#[test]
+fn find_lobby_by_passcode_matches_case_insensitive_hit_and_missing_code() {
+    let hit_id = "test-find-by-passcode-direct-hit";
+    let mut lob = Lobby::new(LOBBY_NS);
+    lob.id = hit_id.to_string();
+    lob.max_members = 4;
+    lob.attrs = vec![
+        pub_attr("beam_lobby_id", hit_id),
+        pub_attr("beam_created", "2026-01-01T00:06:00Z"),
+        pub_attr("beam_name", "passcode-lookup-test"),
+        pub_attr("beam_passcode", "AbC9Xy"),
+    ];
+    let Some(rec) = LobbyRec::from_lan_lobby(&lob) else {
+        panic!("parsed lobby");
+    };
+    {
+        let mut st = crate::sys::lock_order::lock_ordered(
+            state(),
+            crate::sys::lock_order::LockLevel::SdkState,
+            "beamable.lobbies",
+        );
+        st.lobbies.insert(hit_id.to_string(), rec);
+    }
+
+    let found = find_lobby_by_passcode("abc9xy");
+    let missing = find_lobby_by_passcode("nope00");
+
+    {
+        let mut st = crate::sys::lock_order::lock_ordered(
+            state(),
+            crate::sys::lock_order::LockLevel::SdkState,
+            "beamable.lobbies",
+        );
+        st.lobbies.remove(hit_id);
+    }
+
+    let Some(found_rec) = found else {
+        panic!("expected local passcode hit");
+    };
+    assert_eq!(found_rec.lobby_id, hit_id);
+    assert_eq!(found_rec.name, "passcode-lookup-test");
+    assert!(missing.is_none());
+}
