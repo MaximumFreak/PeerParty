@@ -366,7 +366,17 @@ impl FrameTap {
         let stride = plane.stride as usize;
         let offset = plane.offset as usize;
         let map_len = offset.checked_add(stride.checked_mul(h)?)?;
-        if map_len == 0 || stride < w * 4 {
+        let Some(bpp) = peerparty_protocol::frame_ring::bytes_per_pixel(s.dxgi_format)
+            .and_then(|b| usize::try_from(b).ok())
+        else {
+            dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
+            return None;
+        };
+        let Some(min_stride) = w.checked_mul(bpp) else {
+            dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
+            return None;
+        };
+        if map_len == 0 || stride < min_stride {
             dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
             return None;
         }
@@ -704,33 +714,56 @@ mod win_d3d {
             if hr < 0 || mapped.data.is_null() {
                 return None;
             }
+            struct UnmapGuard {
+                ctx: usize,
+                staging: usize,
+            }
+            impl Drop for UnmapGuard {
+                fn drop(&mut self) {
+                    // SAFETY: Slot 15 of `ID3D11DeviceContext` is `Unmap`. `ctx` and `staging`
+                    // remain valid for the duration of this guard after `Map` succeeded.
+                    unsafe {
+                        let vtbl = *(self.ctx as *const *const usize);
+                        let unmap_fn: UnmapFn =
+                            std::mem::transmute::<usize, UnmapFn>(*vtbl.add(15));
+                        unmap_fn(self.ctx, self.staging, 0);
+                    }
+                }
+            }
+            let _unmap = UnmapGuard {
+                ctx: self.ctx.as_raw(),
+                staging: o.staging.as_raw(),
+            };
             let w = o.width as usize;
             let h = o.height as usize;
             let pitch = mapped.row_pitch as usize;
-            let needed = w * h * 4;
+            let src_len = pitch.checked_mul(h)?;
+            let needed = w.checked_mul(h)?.checked_mul(4)?;
+            let row_bytes = w.checked_mul(4)?;
             if dst.len() != needed {
                 dst.resize(needed, 0);
             }
             let is_bgra = if peerparty_gfx::tonemap::supported(o.format) {
                 // SAFETY: `mapped.data` is valid for `pitch * h` bytes while mapped.
-                let src = unsafe { std::slice::from_raw_parts(mapped.data, pitch * h) };
+                let src = unsafe { std::slice::from_raw_parts(mapped.data, src_len) };
                 peerparty_gfx::tonemap::to_bgra(o.format, o.color_space, src, pitch, w, h, dst);
                 true
             } else {
+                if peerparty_protocol::frame_ring::bytes_per_pixel(o.format) != Some(4)
+                    || pitch < row_bytes
+                {
+                    return None;
+                }
                 for y in 0..h {
-                    // SAFETY: `y * pitch + w * 4` lies within the mapped staging texture.
+                    let src_off = y.checked_mul(pitch)?;
+                    let dst_off = y.checked_mul(row_bytes)?;
+                    // SAFETY: `src_off + row_bytes <= src_len` since `pitch >= row_bytes`.
                     let row =
-                        unsafe { std::slice::from_raw_parts(mapped.data.add(y * pitch), w * 4) };
-                    dst[y * w * 4..(y + 1) * w * 4].copy_from_slice(row);
+                        unsafe { std::slice::from_raw_parts(mapped.data.add(src_off), row_bytes) };
+                    dst[dst_off..dst_off + row_bytes].copy_from_slice(row);
                 }
                 matches!(o.format, 87 | 91)
             };
-            // SAFETY: Slot 15 of `ID3D11DeviceContext` is `Unmap`.
-            unsafe {
-                let vtbl = *(self.ctx.as_raw() as *const *const usize);
-                let unmap_fn: UnmapFn = std::mem::transmute::<usize, UnmapFn>(*vtbl.add(15));
-                unmap_fn(self.ctx.as_raw(), o.staging.as_raw(), 0);
-            }
             Some((o.width, o.height, is_bgra, rel_val))
         }
     }

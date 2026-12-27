@@ -137,11 +137,17 @@ fn log_exit_lines(log_dir: &Path, exe: &Path, pid: u32, lines: &[&str]) {
     });
     let clock = format!("{hour:02}:{minute:02}:{second:02}");
     // What PeerParty didn't answer this run (the hook's `gap:` lines), in one place.
-    let gaps: Vec<String> = fs::read_to_string(&path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split_once("] gap: ").map(|(_, g)| g.to_string()))
-        .collect();
+    const MAX_GAP_SCAN_BYTES: u64 = 16 * 1024 * 1024;
+    let gaps: Vec<String> = fs::File::open(&path)
+        .map(|f| {
+            use std::io::{BufRead, BufReader, Read};
+            BufReader::new(f.take(MAX_GAP_SCAN_BYTES))
+                .lines()
+                .map_while(Result::ok)
+                .filter_map(|l| l.split_once("] gap: ").map(|(_, g)| g.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&path) {
         for line in lines {
             let line = peerparty_base::redact::log_line(line);

@@ -399,9 +399,19 @@ pub struct Recent {
 
 /// Launches peerparty.exe recorded, newest first, one per program.
 pub fn recent() -> Vec<Recent> {
-    let Ok(text) = fs::read_to_string(data_dir().join("recent.tsv")) else {
+    use std::io::Read;
+    const MAX_RECENT_BYTES: u64 = 2 * 1024 * 1024;
+    let Ok(file) = fs::File::open(data_dir().join("recent.tsv")) else {
         return Vec::new();
     };
+    let mut text = String::new();
+    if file
+        .take(MAX_RECENT_BYTES)
+        .read_to_string(&mut text)
+        .is_err()
+    {
+        return Vec::new();
+    }
     parse_recent(&text)
 }
 

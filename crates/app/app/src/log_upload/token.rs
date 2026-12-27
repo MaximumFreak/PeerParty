@@ -41,9 +41,9 @@ fn unique_temp_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-#[cfg(unix)]
-pub(super) fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
 
     if let Some(parent) = path.parent() {
@@ -51,12 +51,12 @@ pub(super) fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
     }
     let tmp = unique_temp_path(path);
     let write_res = (|| -> std::io::Result<()> {
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)?;
-        f.write_all(token.trim().as_bytes())?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut f = opts.open(&tmp)?;
+        f.write_all(bytes)?;
         f.sync_all()?;
         Ok(())
     })();
@@ -69,6 +69,11 @@ pub(super) fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+#[cfg(unix)]
+pub(super) fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
+    write_atomic(path, token.trim().as_bytes())
 }
 
 #[cfg(unix)]
@@ -89,12 +94,11 @@ pub(super) fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
     };
 
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
     let plain = token.trim().as_bytes();
+    let cb_data = u32::try_from(plain.len())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "token too large"))?;
     let in_blob = CRYPT_INTEGER_BLOB {
-        cbData: plain.len() as u32,
+        cbData: cb_data,
         pbData: plain.as_ptr() as *mut u8,
     };
     let mut out_blob = CRYPT_INTEGER_BLOB {
@@ -122,26 +126,7 @@ pub(super) fn save_token_to(path: &Path, token: &str) -> std::io::Result<()> {
         unsafe { std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize) }.to_vec();
     // SAFETY: `out_blob.pbData` was allocated by `CryptProtectData` and is freed once after copying.
     unsafe { LocalFree(out_blob.pbData.cast()) };
-    let tmp = unique_temp_path(path);
-    let write_res = (|| -> std::io::Result<()> {
-        use std::io::Write;
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        f.write_all(&protected)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if let Err(e) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
+    write_atomic(path, &protected)
 }
 
 #[cfg(windows)]
@@ -155,8 +140,9 @@ pub(super) fn load_token_from(path: &Path) -> Option<String> {
     if protected.is_empty() {
         return None;
     }
+    let cb_data = u32::try_from(protected.len()).ok()?;
     let in_blob = CRYPT_INTEGER_BLOB {
-        cbData: protected.len() as u32,
+        cbData: cb_data,
         pbData: protected.as_ptr() as *mut u8,
     };
     let mut out_blob = CRYPT_INTEGER_BLOB {
