@@ -30,7 +30,7 @@ impl State {
             .filter(|((peer, _), c)| c.traffic.any() || self.inbox.per_peer.contains_key(peer))
             .map(|((peer, _), _)| *peer)
             .collect();
-        peers.sort_by_key(|p| p.to_string());
+        peers.sort_unstable();
         peers.dedup();
         let span = ago(now.saturating_duration_since(since));
         let mut lines: Vec<String> = peers
@@ -367,5 +367,33 @@ impl State {
             }
             Some(_) => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PeerId;
+
+    #[test]
+    fn peer_id_sort_unstable_matches_display_hex_order() {
+        let mut by_bytes = vec![
+            PeerId([0xff; 16]),
+            PeerId([0x0a; 16]),
+            PeerId([0x09; 16]),
+            PeerId([0x10; 16]),
+            PeerId([0x00; 16]),
+            PeerId([0x0f; 16]),
+            PeerId([0xab, 0xcd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
+            PeerId([0xab, 0xcd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            PeerId([0x0f; 16]),
+        ];
+        let mut by_string = by_bytes.clone();
+
+        by_bytes.sort_unstable();
+        by_bytes.dedup();
+        by_string.sort_by_key(ToString::to_string);
+        by_string.dedup();
+
+        assert_eq!(by_bytes, by_string);
     }
 }

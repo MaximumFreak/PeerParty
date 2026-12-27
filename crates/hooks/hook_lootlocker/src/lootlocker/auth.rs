@@ -216,8 +216,22 @@ fn clamp_str(s: &str) -> String {
 
 /// Returns the first value matching query parameter `key` (case-insensitive).
 pub fn query_param(raw_path: &str, key: &str) -> Option<String> {
-    let (_, params) = crate::util::http::split_path_query(raw_path);
-    crate::util::http::query_one_ignore_case(&params, key).map(str::to_string)
+    let (_, qs) = raw_path.split_once('?')?;
+    for pair in qs.split('&') {
+        if pair.is_empty() {
+            continue;
+        }
+        let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
+        let matches = if raw_k.as_bytes().iter().any(|&b| b == b'%' || b == b'+') {
+            crate::util::http::url_decode(raw_k).eq_ignore_ascii_case(key)
+        } else {
+            raw_k.eq_ignore_ascii_case(key)
+        };
+        if matches {
+            return Some(crate::util::http::url_decode(raw_v));
+        }
+    }
+    None
 }
 
 /// Returns all comma-separated or repeated values for query parameter `key` (or `key[]`).
@@ -588,4 +602,60 @@ pub fn handle_player_lookup(raw_path: &str) -> (u16, String) {
         200,
         Json::obj(vec![("players", Json::Arr(players))]).to_string(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::query_param;
+
+    fn reference_query_param(raw_path: &str, key: &str) -> Option<String> {
+        let (_, params) = crate::util::http::split_path_query(raw_path);
+        crate::util::http::query_one_ignore_case(&params, key).map(str::to_string)
+    }
+
+    #[test]
+    fn query_param_matches_reference_across_edge_cases() {
+        let cases = [
+            ("/game/player", "a", None),
+            ("/game/player?", "a", None),
+            ("/game/player?", "", None),
+            ("/game/player?=val", "", Some("val")),
+            ("/game/player?foo=bar&baz=qux", "foo", Some("bar")),
+            ("/game/player?FOO=bar&baz=qux", "foo", Some("bar")),
+            ("/game/player?%61=1&b=2", "a", Some("1")),
+            ("/game/player?%61=1&b=2", "A", Some("1")),
+            ("/game/player?%41=2", "a", Some("2")),
+            (
+                "/game/player?msg=hello+world%21",
+                "msg",
+                Some("hello world!"),
+            ),
+            ("/game/player?a+b=space+val", "a b", Some("space val")),
+            ("/game/player?&flag&&a=1&", "flag", Some("")),
+            ("/game/player?&a=1&&b=2&", "b", Some("2")),
+            (
+                "/game/player?dup=first&DUP=second&dup=third",
+                "dup",
+                Some("first"),
+            ),
+            (
+                "/game/player?%64up=encoded&dup=plain",
+                "dup",
+                Some("encoded"),
+            ),
+            ("/game/player?a=1?2&b=3", "a", Some("1?2")),
+            ("/game/player?a=1&b=2", "missing", None),
+        ];
+
+        for (raw_path, key, expected) in cases {
+            let expected = expected.map(str::to_string);
+            let actual = query_param(raw_path, key);
+            assert_eq!(actual, expected, "path={raw_path:?} key={key:?}");
+            assert_eq!(
+                actual,
+                reference_query_param(raw_path, key),
+                "parity mismatch path={raw_path:?} key={key:?}"
+            );
+        }
+    }
 }

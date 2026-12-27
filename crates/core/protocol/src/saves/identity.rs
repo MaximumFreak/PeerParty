@@ -1,5 +1,7 @@
 //! Save-file discovery entries, registry key filtering, and player-ID token remapping.
 
+use std::collections::HashSet;
+
 use super::{MAX_DISCOVERED, Zone, is_safe_rel};
 
 /// One line of `discovered.txt`: where player 1's saves were seen.
@@ -65,10 +67,23 @@ impl Discovered {
 
     /// `discovered.txt`'s lines, each once, at most `MAX_DISCOVERED`.
     pub fn parse_all(text: &str) -> Vec<Discovered> {
+        const HASH_THRESHOLD: usize = 16;
         let mut out: Vec<Discovered> = Vec::new();
+        let mut seen: Option<HashSet<Discovered>> = None;
         for d in text.lines().filter_map(Discovered::from_line) {
-            if !out.contains(&d) && out.len() < MAX_DISCOVERED {
+            if out.len() >= MAX_DISCOVERED {
+                break;
+            }
+            if let Some(set) = &mut seen {
+                if !set.contains(&d) {
+                    set.insert(d.clone());
+                    out.push(d);
+                }
+            } else if !out.contains(&d) {
                 out.push(d);
+                if out.len() == HASH_THRESHOLD {
+                    seen = Some(out.iter().cloned().collect());
+                }
             }
         }
         out
@@ -119,12 +134,24 @@ pub fn game_registry_key(subkey: &str) -> Option<&str> {
     (!SHARED_VENDORS.contains(&vendor.to_ascii_lowercase().as_str())).then_some(rest)
 }
 
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+fn encode_hex(bytes: &[u8], lut: &[u8; 16]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        s.push(lut[(b >> 4) as usize] as char);
+        s.push(lut[(b & 0x0f) as usize] as char);
+    }
+    s
+}
+
 /// The tokens one player's ids appear as in save paths, from its 16-byte peer id and its
 /// Steam id: the peer id's hex, the PlayFab entity id the hook gives it, the SteamID in
 /// decimal, 16-digit hex and unpadded hex, its account id, and its synthetic GFWL XUID.
 pub fn id_tokens(peer: &[u8; 16], steam: u64) -> Vec<String> {
-    let hex: String = peer.iter().map(|b| format!("{b:02x}")).collect();
-    let entity: String = peer[..8].iter().map(|b| format!("{b:02X}")).collect();
+    let hex = encode_hex(peer, HEX_LOWER);
+    let entity = encode_hex(&peer[..8], HEX_UPPER);
     let xuid = lan_gfwl_xuid(peer);
     // Keep positional slots fixed (do not dedup): callers zip two players' token lists
     // element-by-element for `remap_name`, so collapsing adjacent duplicates in one

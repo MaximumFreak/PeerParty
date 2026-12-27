@@ -215,13 +215,31 @@ fn session_state(lan: &Lan, server: bool, remote: u64) -> Option<SessionState> {
     })
 }
 
+const FAILURE_WINDOW: std::time::Duration = std::time::Duration::from_secs(2);
+const FAILURE_RETAIN_THRESHOLD: usize = 512;
+
+fn record_failure_at(
+    m: &mut std::collections::HashMap<(bool, u64), std::time::Instant>,
+    key: (bool, u64),
+    now: std::time::Instant,
+) -> bool {
+    if let Some(prev) = m.get_mut(&key) {
+        let expired = now.duration_since(*prev) >= FAILURE_WINDOW;
+        *prev = now;
+        return expired;
+    }
+    if m.len() >= FAILURE_RETAIN_THRESHOLD {
+        m.retain(|_, t| now.duration_since(*t) < FAILURE_WINDOW);
+    }
+    m.insert(key, now);
+    true
+}
+
 /// Whether a lost session is news: not reported for the same side and SteamID in the
 /// last two seconds.
 fn first_failure(server: bool, remote: u64) -> bool {
     let mut m = crate::steam::lock_sdk(&STATE.last_failure, "steam.p2p.last_failure");
-    let now = std::time::Instant::now();
-    m.retain(|_, t| now.duration_since(*t) < std::time::Duration::from_secs(2));
-    m.insert((server, remote), now).is_none()
+    record_failure_at(&mut m, (server, remote), std::time::Instant::now())
 }
 
 const P2P_SESSION_REQUEST: i32 = 1202;

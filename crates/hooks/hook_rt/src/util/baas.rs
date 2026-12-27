@@ -394,10 +394,9 @@ impl SearchHub {
         tx: mpsc::Sender<Vec<Lobby>>,
     ) -> Option<Vec<Lobby>> {
         let mut st = lock_ordered(&self.inner, LockLevel::SdkState, self.name);
-        let now = Instant::now();
-        st.early
-            .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < self.early_ttl);
-        if let Some((_, results)) = st.early.remove(&search_id) {
+        if let Some((ts, results)) = st.early.remove(&search_id)
+            && Instant::now().saturating_duration_since(ts) < self.early_ttl
+        {
             return Some(results);
         }
         if st.waiters.len() >= self.max_pending
@@ -411,8 +410,9 @@ impl SearchHub {
 
     /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
     ///
-    /// Expired early results are pruned first using `saturating_duration_since`. If a
-    /// matching early result is already buffered, it is delivered immediately.
+    /// If a matching non-expired early result is already buffered, it is delivered
+    /// immediately; expired entries are checked on lookup with `saturating_duration_since`
+    /// and lazily pruned once the early cache reaches capacity.
     pub fn register(&'static self, search_id: u64) -> SearchWaiter {
         let (tx, rx) = mpsc::channel();
         if let Some(results) = self.take_early_or_register(search_id, tx.clone()) {
@@ -427,7 +427,8 @@ impl SearchHub {
 
     /// Completes `search_id` by waking its waiter, or buffering it in the TTL-pruned early cache.
     ///
-    /// When the early cache is at capacity after pruning, the oldest entry by timestamp is evicted.
+    /// Expired entries are pruned lazily once the early cache reaches capacity; if it is
+    /// still at capacity after pruning, the oldest entry by timestamp is evicted.
     pub fn complete(&self, search_id: u64, results: Vec<Lobby>) {
         let waiter = {
             let mut st = lock_ordered(&self.inner, LockLevel::SdkState, self.name);
@@ -435,16 +436,18 @@ impl SearchHub {
                 tx
             } else {
                 let now = Instant::now();
-                st.early
-                    .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < self.early_ttl);
-                if st.early.len() >= self.max_early
-                    && let Some(oldest) = st
-                        .early
-                        .iter()
-                        .min_by_key(|(_, (ts, _))| *ts)
-                        .map(|(k, _)| *k)
-                {
-                    st.early.remove(&oldest);
+                if st.early.len() >= self.max_early {
+                    st.early
+                        .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < self.early_ttl);
+                    if st.early.len() >= self.max_early
+                        && let Some(oldest) = st
+                            .early
+                            .iter()
+                            .min_by_key(|(_, (ts, _))| *ts)
+                            .map(|(k, _)| *k)
+                    {
+                        st.early.remove(&oldest);
+                    }
                 }
                 st.early.insert(search_id, (now, results));
                 return;
@@ -619,5 +622,42 @@ mod tests {
                 .recv_timeout(Duration::from_millis(10))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn search_hub_lazy_ttl_prunes_at_cap_and_checks_ttl_on_lookup() {
+        let hub =
+            SearchHub::with_limits("test.search_hub.lazy_ttl", 4, 2, Duration::from_millis(60));
+        let mut expired = Lobby::new("ns");
+        expired.id = "expired".into();
+        hub.complete(10, vec![expired]);
+
+        std::thread::sleep(Duration::from_millis(80));
+        let mut fresh1 = Lobby::new("ns");
+        fresh1.id = "fresh1".into();
+        let mut fresh2 = Lobby::new("ns");
+        fresh2.id = "fresh2".into();
+        hub.complete(11, vec![fresh1]);
+        hub.complete(12, vec![fresh2]);
+
+        let got_expired = hub.wait_timeout(10, Duration::from_millis(10));
+        assert!(got_expired.is_none());
+        let got1 = hub.wait_timeout(11, Duration::from_millis(10));
+        assert_eq!(
+            got1.as_ref().and_then(|v| v.first()).map(|l| l.id.as_str()),
+            Some("fresh1")
+        );
+        let got2 = hub.wait_timeout(12, Duration::from_millis(10));
+        assert_eq!(
+            got2.as_ref().and_then(|v| v.first()).map(|l| l.id.as_str()),
+            Some("fresh2")
+        );
+
+        // Direct lookup rejects an expired entry even before the cache reaches capacity.
+        let mut stale = Lobby::new("ns");
+        stale.id = "stale".into();
+        hub.complete(20, vec![stale]);
+        std::thread::sleep(Duration::from_millis(80));
+        assert!(hub.wait_timeout(20, Duration::from_millis(10)).is_none());
     }
 }

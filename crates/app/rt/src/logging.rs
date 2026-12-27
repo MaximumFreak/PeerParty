@@ -486,6 +486,8 @@ pub const RECENT_KEEP: usize = 200;
 /// it to its last `keep` through a new file renamed over it: a reader sees the old file
 /// or the new one, whole.
 pub fn note_recent(file: &Path, line: &str, keep: usize) {
+    static TRIM_LOCK: peerparty_base::sync::Mutex<()> = peerparty_base::sync::Mutex::new(());
+    let _guard = TRIM_LOCK.lock();
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
         use std::io::Write;
         let _ = f.write_all(format!("{line}\n").as_bytes());

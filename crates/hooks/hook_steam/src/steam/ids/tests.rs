@@ -568,3 +568,30 @@ fn two_copies_on_one_shared_account_see_each_other_and_route() {
         format!("host={SHARED};me={shown_b}").as_bytes()
     );
 }
+
+#[test]
+fn hex_head_matches_edge_cases_and_truncation() {
+    let reference = |data: &[u8], max: usize| {
+        let mut out = data
+            .iter()
+            .take(max)
+            .map(|b| format!("{b:02x}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        if data.len() > max {
+            out.push_str(" ..");
+        }
+        out
+    };
+    assert_eq!(hex_head(&[], 0), "");
+    assert_eq!(hex_head(&[], 8), "");
+    assert_eq!(hex_head(&[0x0a, 0xff], 0), " ..");
+    assert_eq!(hex_head(&[0x0a], 1), "0a");
+    let sample = [0x00, 0x0f, 0x10, 0x9a, 0xa0, 0xff];
+    assert_eq!(hex_head(&sample, sample.len()), "00 0f 10 9a a0 ff");
+    assert_eq!(hex_head(&sample, 4), "00 0f 10 9a ..");
+    let all_bytes: Vec<u8> = (0u8..=u8::MAX).collect();
+    for max in [0, 1, 2, 32, 255, 256] {
+        assert_eq!(hex_head(&all_bytes, max), reference(&all_bytes, max));
+    }
+}

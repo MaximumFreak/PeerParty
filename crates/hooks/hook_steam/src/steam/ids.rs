@@ -432,16 +432,21 @@ pub fn find_ids(data: &[u8], ids: &[u64]) -> Vec<String> {
 
 /// The first `max` bytes of `data` as hex.
 pub fn hex_head(data: &[u8], max: usize) -> String {
-    use std::fmt::Write;
+    const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
     let take = data.len().min(max);
-    let mut s = String::with_capacity(take.saturating_mul(3) + 3);
-    for (i, b) in data[..take].iter().enumerate() {
+    let truncated = data.len() > max;
+    let cap = take
+        .saturating_mul(3)
+        .saturating_add(if truncated { 3 } else { 0 });
+    let mut s = String::with_capacity(cap);
+    for (i, &b) in data[..take].iter().enumerate() {
         if i > 0 {
             s.push(' ');
         }
-        let _ = write!(s, "{b:02x}");
+        s.push(HEX_LOWER[(b >> 4) as usize] as char);
+        s.push(HEX_LOWER[(b & 0x0f) as usize] as char);
     }
-    if data.len() > max {
+    if truncated {
         s.push_str(" ..");
     }
     s

@@ -297,17 +297,27 @@ pub(super) fn load_nodes(path: &Option<PathBuf>) -> Vec<([u8; 20], SocketAddr)> 
         .collect()
 }
 
+fn format_nodes(nodes: &[([u8; 20], SocketAddr)]) -> String {
+    use std::fmt::Write as _;
+    const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+    let take_n = nodes.len().min(200);
+    let mut out = String::with_capacity(take_n * 64);
+    for (id, addr) in nodes.iter().rev().take(take_n) {
+        for &b in id {
+            out.push(HEX_LOWER[(b >> 4) as usize] as char);
+            out.push(HEX_LOWER[(b & 0x0f) as usize] as char);
+        }
+        let _ = writeln!(out, " {addr}");
+    }
+    out
+}
+
 pub(super) fn save_nodes(path: &Option<PathBuf>, nodes: &[([u8; 20], SocketAddr)]) {
     let Some(p) = path else { return };
     if nodes.is_empty() {
         return;
     }
-    let text: String = nodes
-        .iter()
-        .rev()
-        .take(200)
-        .map(|(id, a)| format!("{} {a}\n", crate::hex(id)))
-        .collect();
+    let text = format_nodes(nodes);
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -798,5 +808,67 @@ fn poll_relay(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
             "relay: initiating encrypted tunnel to {}",
             redact::RedactedAddr::new(synth)
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_nodes;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    fn legacy_format_nodes(nodes: &[([u8; 20], SocketAddr)]) -> String {
+        nodes
+            .iter()
+            .rev()
+            .take(200)
+            .map(|(id, a)| format!("{} {a}\n", crate::hex(id)))
+            .collect()
+    }
+
+    #[test]
+    fn format_nodes_empty() {
+        assert_eq!(format_nodes(&[]), "");
+    }
+
+    #[test]
+    fn format_nodes_ipv4_ipv6_and_all_byte_values() {
+        let mut nodes = Vec::new();
+        for chunk in 0u8..13 {
+            let mut id = [0u8; 20];
+            for (i, slot) in id.iter_mut().enumerate() {
+                *slot = (chunk as usize * 20 + i) as u8;
+            }
+            let addr = if chunk % 2 == 0 {
+                SocketAddr::new(
+                    IpAddr::V4(Ipv4Addr::new(203, 0, 113, chunk + 1)),
+                    4000 + u16::from(chunk),
+                )
+            } else {
+                SocketAddr::new(
+                    IpAddr::V6(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, chunk.into())),
+                    5000 + u16::from(chunk),
+                )
+            };
+            nodes.push((id, addr));
+        }
+        assert_eq!(format_nodes(&nodes), legacy_format_nodes(&nodes));
+    }
+
+    #[test]
+    fn format_nodes_truncates_at_200_in_reverse_order() {
+        let mut nodes = Vec::with_capacity(205);
+        for i in 0u16..205 {
+            let mut id = [0u8; 20];
+            id[0] = (i >> 8) as u8;
+            id[19] = (i & 0xff) as u8;
+            let addr = SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(198, 51, 100, (i % 250) as u8)),
+                6000 + i,
+            );
+            nodes.push((id, addr));
+        }
+        let got = format_nodes(&nodes);
+        assert_eq!(got.lines().count(), 200);
+        assert_eq!(got, legacy_format_nodes(&nodes));
     }
 }
