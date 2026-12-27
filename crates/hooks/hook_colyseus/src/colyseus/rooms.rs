@@ -269,14 +269,15 @@ pub fn claim_ws_seat(
     let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
     merge_remote_rooms(&mut st, remote);
 
-    if !st.rooms.contains_key(&rid) {
-        if st.rooms.len() >= MAX_ROOMS {
-            return None;
-        }
-        st.rooms.insert(
-            rid.clone(),
-            RoomRecord {
-                room_id: rid.clone(),
+    let at_cap = st.rooms.len() >= MAX_ROOMS;
+    let room = match st.rooms.entry(rid.clone()) {
+        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+        std::collections::hash_map::Entry::Vacant(v) => {
+            if at_cap {
+                return None;
+            }
+            v.insert(RoomRecord {
+                room_id: rid,
                 name: "default".to_string(),
                 max_clients: DEFAULT_MAX_CLIENTS,
                 locked: false,
@@ -286,10 +287,9 @@ pub fn claim_ws_seat(
                 lan_lobby_id: None,
                 seats: HashMap::new(),
                 active_sessions: HashSet::new(),
-            },
-        );
-    }
-    let room = st.rooms.get_mut(&rid)?;
+            })
+        }
+    };
 
     if !sid.is_empty()
         && let Some(expected) = room.seats.get(&sid)
@@ -586,5 +586,48 @@ mod tests {
             &format!(r#"{{"reconnectionToken":"{tok}"}}"#),
         );
         assert_eq!(rc2, 404);
+    }
+
+    #[test]
+    fn claim_ws_seat_caps_new_rooms_while_allowing_existing_room() {
+        let mut inserted = Vec::new();
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
+            let mut i = 0usize;
+            while st.rooms.len() < MAX_ROOMS {
+                let rid = format!("cap-fill-room-{i}");
+                i += 1;
+                if st.rooms.contains_key(&rid) {
+                    continue;
+                }
+                st.rooms.insert(
+                    rid.clone(),
+                    RoomRecord {
+                        room_id: rid.clone(),
+                        name: "fill".to_string(),
+                        max_clients: DEFAULT_MAX_CLIENTS,
+                        locked: false,
+                        private: false,
+                        unlisted: false,
+                        metadata_json: "{}".to_string(),
+                        lan_lobby_id: None,
+                        seats: HashMap::new(),
+                        active_sessions: HashSet::new(),
+                    },
+                );
+                inserted.push(rid);
+            }
+        }
+        let existing_rid = inserted.first().cloned();
+        assert!(claim_ws_seat("cap-overflow-room", "s-new", None).is_none());
+        if let Some(ref rid) = existing_rid {
+            assert!(claim_ws_seat(rid, "s-existing", None).is_some());
+        }
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
+            for rid in &inserted {
+                st.rooms.remove(rid);
+            }
+        }
     }
 }
