@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use peerparty_core::Lobby;
 use peerparty_core::sync::traced::Mutex;
+use peerparty_core::{Attr, Lobby, Value};
 use peerparty_protocol::detect::{DetectedSdk, classify_sdk_filename};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
@@ -207,6 +207,47 @@ pub fn clamp_str(s: &str, max_bytes: usize) -> String {
         end -= 1;
     }
     s[..end].to_string()
+}
+
+/// Trims leading/trailing whitespace and keeps at most `max_chars` Unicode scalar values.
+pub fn clamp_trimmed_chars(raw: &str, max_chars: usize) -> String {
+    raw.trim().chars().take(max_chars).collect()
+}
+
+/// Builds a public string lobby attribute.
+pub fn pub_attr(key: &str, value: &str) -> Attr {
+    Attr {
+        key: key.to_string(),
+        value: Value::Str(value.to_string()),
+        public: true,
+    }
+}
+
+/// Returns the string representation of a lobby attribute regardless of scalar variant.
+pub fn attr_string(lobby: &Lobby, key: &str) -> Option<String> {
+    lobby
+        .attrs
+        .iter()
+        .find(|a| a.key == key)
+        .map(|a| match &a.value {
+            Value::Str(s) => s.clone(),
+            Value::Int(n) => n.to_string(),
+            Value::Double(d) => d.to_string(),
+            Value::Bool(b) => b.to_string(),
+        })
+}
+
+/// Returns the borrowed string value of a lobby attribute if it is `Value::Str`.
+pub fn attr_str<'a>(lobby: &'a Lobby, key: &str) -> Option<&'a str> {
+    lobby.attrs.iter().find_map(|a| {
+        if a.key == key
+            && let Value::Str(ref s) = a.value
+        {
+            Some(s.as_str())
+        } else {
+            None
+        }
+    })
 }
 
 /// Inserts `(key, value)` into `map` while tracking key order in `order` and evicting

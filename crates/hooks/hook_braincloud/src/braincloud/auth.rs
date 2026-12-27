@@ -4,7 +4,6 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::json::Json;
@@ -61,10 +60,7 @@ fn next_seq() -> u64 {
 
 /// Current Unix timestamp in milliseconds.
 pub fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    crate::util::time::unix_ms()
 }
 
 /// Short deterministic hex representation of a PeerParty `PeerId`.

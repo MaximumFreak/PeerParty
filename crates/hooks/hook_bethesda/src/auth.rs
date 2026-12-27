@@ -9,7 +9,7 @@ use crate::https::Request;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::random_text;
 use crate::util::json::Json;
-use crate::util::time::{now_iso, unix_now};
+use crate::util::time::{now_iso, unix_u64 as now_u64};
 
 use super::sdk_config::{
     display_handle_of, local_identity, read_access_token, read_client_api_key,
@@ -123,10 +123,6 @@ struct AuthState {
 fn state() -> &'static Mutex<AuthState> {
     static STATE: OnceLock<Mutex<AuthState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("bethesda.auth", AuthState::default()))
-}
-
-fn now_u64() -> u64 {
-    u64::try_from(unix_now()).unwrap_or(0)
 }
 
 fn ensure_tokens(incoming_token: Option<&str>) -> (String, String) {

@@ -80,9 +80,7 @@ fn state() -> &'static Mutex<SocialState> {
     })
 }
 
-fn clamp_str(s: &str, max: usize) -> String {
-    s.trim().chars().take(max).collect()
-}
+use crate::util::baas::clamp_trimmed_chars as clamp_str;
 
 fn friend_entry_json(social_id: &str, name: &str, disc: &str, presence: &PresenceRec) -> Json {
     Json::obj(vec![
