@@ -164,22 +164,16 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<
             "ERR_COMMERCE_REFUSED",
             "commerce, billing, store, payment, and entitlement endpoints are refused locally",
         );
-        let resp = format!(
-            "HTTP/1.1 403 Forbidden\r\n\
-             Content-Type: application/json\r\n\
-             Content-Length: {}\r\n\
-             Connection: close\r\n\r\n{}",
-            body.len(),
-            body
-        );
-        let _ = stream.write_all(resp.as_bytes());
-        let _ = stream.flush();
+        crate::util::http::write_http_error(&mut stream, "403 Forbidden", &body);
         return;
     }
 
     let Some(handshake) = handshake_response(req, false) else {
-        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
-        let _ = stream.flush();
+        crate::util::http::write_http_error(
+            &mut stream,
+            "400 Bad Request",
+            r#"{"error":"bad request"}"#,
+        );
         return;
     };
     let host = req

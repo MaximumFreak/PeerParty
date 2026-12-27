@@ -297,22 +297,26 @@ pub fn serve_plain(conn: TcpStream, req: &Request, pending: Vec<u8>) {
 pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, pending: Vec<u8>) {
     ensure_pump();
     let Some(head) = handshake_response(req, false) else {
-        let _ = stream.write_all(
-            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        crate::util::http::write_http_error(
+            &mut stream,
+            "400 Bad Request",
+            r#"{"message":"bad websocket upgrade"}"#,
         );
-        let _ = stream.flush();
         return;
     };
-    if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
-        return;
-    }
     let conn_id = state().next_conn.fetch_add(1, Ordering::Relaxed);
     let session_id = uuid();
     let (tx, rx): (SyncSender<Out>, Receiver<Out>) = mpsc::sync_channel(OUT_QUEUE_CAP);
     {
         let mut sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
         if sockets.len() >= MAX_SOCKETS {
+            drop(sockets);
             crate::log!("nakama rt: socket cap ({MAX_SOCKETS}) reached, rejecting connection");
+            crate::util::http::write_http_error(
+                &mut stream,
+                "503 Service Unavailable",
+                r#"{"message":"too many websocket connections"}"#,
+            );
             return;
         }
         sockets.insert(
@@ -327,6 +331,10 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, pending: Vec<
                 tickets: Vec::new(),
             },
         );
+    }
+    if stream.write_all(head.as_bytes()).is_err() || stream.flush().is_err() {
+        lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets").remove(&conn_id);
+        return;
     }
     let (uid, _) = local_identity();
     crate::log!("nakama rt: socket {conn_id} open (user={uid})");

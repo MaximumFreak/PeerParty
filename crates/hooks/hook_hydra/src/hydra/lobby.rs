@@ -2,7 +2,7 @@
 //! `/ssc/invoke/*` dispatch, match launch notifications, and PeerParty LAN
 //! lobby replication (`hydra.party`, `hydra.match`, `hydra:invite`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use peerparty_core::sync::traced::Mutex;
 use peerparty_core::{Lobby, PeerId, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
+use crate::util::baas::bounded_fifo_insert;
 use crate::util::encoding::{random_text, uuid};
 use crate::util::json::Json;
 
@@ -145,6 +146,7 @@ struct LobbyState {
     active_lobby_id: Option<String>,
     active_ticket_id: Option<String>,
     notified_matches: HashMap<String, bool>,
+    notified_order: VecDeque<String>,
 }
 
 fn state() -> &'static Mutex<LobbyState> {
@@ -171,12 +173,14 @@ fn mark_match_notified(st: &mut LobbyState, match_id: &str) -> bool {
     if st.notified_matches.contains_key(match_id) {
         return false;
     }
-    if st.notified_matches.len() >= MAX_LOBBIES
-        && let Some(evict) = st.notified_matches.keys().next().cloned()
-    {
-        st.notified_matches.remove(&evict);
-    }
-    st.notified_matches.insert(match_id.to_string(), true);
+    bounded_fifo_insert(
+        &mut st.notified_matches,
+        &mut st.notified_order,
+        match_id.to_string(),
+        true,
+        MAX_LOBBIES,
+        false,
+    );
     true
 }
 

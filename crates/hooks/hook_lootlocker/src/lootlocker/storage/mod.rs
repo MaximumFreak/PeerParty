@@ -101,11 +101,11 @@ fn file_blob_path(dir: &Path, player_ulid: &str, id: u64) -> PathBuf {
         .join(format!("file_{id}.bin"))
 }
 
-fn write_file_blob(dir: &Path, player_ulid: &str, id: u64, bytes: &[u8]) {
+fn write_file_blob(dir: &Path, player_ulid: &str, id: u64, bytes: &[u8]) -> std::io::Result<()> {
     let path = file_blob_path(dir, player_ulid, id);
-    if let Err(e) = crate::util::local_store::write_atomic(&path, bytes) {
+    crate::util::local_store::write_atomic(&path, bytes).inspect_err(|e| {
         peerparty_hook_rt::log!("lootlocker storage: write blob failed: {e}");
-    }
+    })
 }
 
 fn remove_file_blob(dir: &Path, player_ulid: &str, id: u64) {
@@ -113,7 +113,7 @@ fn remove_file_blob(dir: &Path, player_ulid: &str, id: u64) {
 }
 
 fn clamp_key(s: &str) -> String {
-    s.trim().chars().take(MAX_KEY_LEN).collect()
+    crate::util::baas::clamp_trimmed_chars(s, MAX_KEY_LEN)
 }
 
 fn ensure_loaded(st: &mut StoreState, player_ulid: &str) {
@@ -634,7 +634,10 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             let out = file_entry_json(&entry).to_string();
             st.files.insert(id, entry);
             if let Some(dir) = config::store_dir() {
-                write_file_blob(&dir, &me.player_ulid, id, body_bytes);
+                if write_file_blob(&dir, &me.player_ulid, id, body_bytes).is_err() {
+                    st.files.remove(&id);
+                    return (500, error_json("failed to write player file"));
+                }
                 if let Err(code) = persist_to_dir(&st, &dir, &me.player_ulid) {
                     st.files.remove(&id);
                     remove_file_blob(&dir, &me.player_ulid, id);
@@ -650,6 +653,7 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             let Ok(id) = rest.trim_start_matches('/').parse::<u64>() else {
                 return (400, error_json("invalid file id"));
             };
+            let prev = st.files.get(&id).cloned();
             let out = {
                 let Some(existing) = st.files.get_mut(&id) else {
                     return (404, error_json("file not found"));
@@ -661,8 +665,16 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
                 file_entry_json(existing).to_string()
             };
             if let Some(dir) = config::store_dir() {
-                write_file_blob(&dir, &me.player_ulid, id, body_bytes);
+                if write_file_blob(&dir, &me.player_ulid, id, body_bytes).is_err() {
+                    if let Some(old) = prev {
+                        st.files.insert(id, old);
+                    }
+                    return (500, error_json("failed to write player file"));
+                }
                 if let Err(code) = persist_to_dir(&st, &dir, &me.player_ulid) {
+                    if let Some(old) = prev {
+                        st.files.insert(id, old);
+                    }
                     return (code, error_json("failed to persist player files"));
                 }
             }
@@ -672,13 +684,14 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             let Ok(id) = rest.trim_start_matches('/').parse::<u64>() else {
                 return (400, error_json("invalid file id"));
             };
-            if st.files.remove(&id).is_some()
+            if let Some(old) = st.files.remove(&id)
                 && let Some(dir) = config::store_dir()
             {
-                remove_file_blob(&dir, &me.player_ulid, id);
                 if let Err(code) = persist_to_dir(&st, &dir, &me.player_ulid) {
+                    st.files.insert(id, old);
                     return (code, error_json("failed to persist player files"));
                 }
+                remove_file_blob(&dir, &me.player_ulid, id);
             }
             (204, String::new())
         }

@@ -380,6 +380,12 @@ fn party_leave_or_kick(
                 ]),
             );
         } else {
+            if let Some(lan_id) = party.lan_id.as_deref()
+                && let Some(target_peer) = peer_from_pragma_id(target)
+                && let Some(lan) = crate::net::lan_if_started()
+            {
+                let _ = lan.kick(lan_id, target_peer);
+            }
             sync_party_to_lan(&mut party);
             broadcast_party_update(&party);
         }

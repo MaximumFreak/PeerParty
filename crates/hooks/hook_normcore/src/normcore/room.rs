@@ -220,16 +220,14 @@ struct RoomState {
 impl RoomState {
     fn insert_room(&mut self, rec: RoomRec) {
         let key = rec.room_name.clone();
-        if !self.rooms.contains_key(&key) {
-            while self.rooms.len() >= MAX_ROOMS {
-                let Some(oldest_key) = self.room_order.pop_front() else {
-                    break;
-                };
-                self.rooms.remove(&oldest_key);
-            }
-            self.room_order.push_back(key.clone());
-        }
-        self.rooms.insert(key, rec);
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.rooms,
+            &mut self.room_order,
+            key,
+            rec,
+            MAX_ROOMS,
+            false,
+        );
     }
 }
 

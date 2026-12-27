@@ -45,6 +45,27 @@ use transport::{
 
 /// Frames a TCP client may send before its connection to the server is up.
 const QUEUED_MAX: usize = 256;
+/// Maximum concurrent TCP/WebSocket reader connections accepted by the host.
+const MAX_CONNS: usize = 128;
+/// Maximum pending input events buffered for the Photon server thread.
+const INPUT_QUEUE_CAP: usize = 4096;
+
+struct ConnGuard(Arc<AtomicUsize>);
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn try_acquire_conn(active: &Arc<AtomicUsize>) -> Option<ConnGuard> {
+    active
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            (n < MAX_CONNS).then_some(n + 1)
+        })
+        .ok()
+        .map(|_| ConnGuard(active.clone()))
+}
 
 pub struct Host {
     stop: Arc<AtomicBool>,
@@ -105,7 +126,8 @@ impl Host {
         let connections = Arc::new(AtomicUsize::new(0));
         // The server's clock, shared with the WebSocket readers that answer pings.
         let start = Instant::now();
-        let (tx, rx) = mpsc::channel::<Input>();
+        let (tx, rx) = mpsc::sync_channel::<Input>(INPUT_QUEUE_CAP);
+        let active_conns = Arc::new(AtomicUsize::new(0));
         let mut threads = Vec::new();
         let senders = spawn_udp_readers(sockets, &opt, &tx, &stop, &mut threads)?;
         let chat_udp_sender = if opt.ports == PORTS {
@@ -118,8 +140,8 @@ impl Host {
             chat: chat_udp_sender,
             chat_peers: HashSet::new(),
         };
-        let tcp_ports = spawn_tcp_listeners(&opt, &tx, &stop, &mut threads)?;
-        let ws_ports = spawn_ws_listeners(&opt, start, &tx, &stop, &mut threads)?;
+        let tcp_ports = spawn_tcp_listeners(&opt, &tx, &stop, &active_conns, &mut threads)?;
+        let ws_ports = spawn_ws_listeners(&opt, start, &tx, &stop, &active_conns, &mut threads)?;
         drop(tx);
         log_started(&opt, &ports, &tcp_ports, &ws_ports);
         let log = opt.log.clone();
@@ -206,7 +228,7 @@ fn mark_own_udp_socket(sender: &UdpSocket) {
 fn spawn_udp_readers(
     sockets: Vec<Option<UdpSocket>>,
     opt: &Options,
-    tx: &mpsc::Sender<Input>,
+    tx: &mpsc::SyncSender<Input>,
     stop: &Arc<AtomicBool>,
     threads: &mut Vec<thread::JoinHandle<()>>,
 ) -> io::Result<Vec<Option<UdpSocket>>> {
@@ -234,7 +256,10 @@ fn spawn_udp_readers(
                                 let data = &buf[..n];
                                 if is_region_ping(data) {
                                     let _ = s.send_to(data, from);
-                                } else if tx.send(Input::Udp(i, from, data.to_vec())).is_err() {
+                                } else if matches!(
+                                    tx.try_send(Input::Udp(i, from, data.to_vec())),
+                                    Err(mpsc::TrySendError::Disconnected(_))
+                                ) {
                                     break;
                                 }
                             }
@@ -252,7 +277,7 @@ fn spawn_udp_readers(
 /// Direct Chat FrontEnd UDP (5057) and Fusion STUN (3478): best effort.
 fn spawn_aux_udp(
     opt: &Options,
-    tx: &mpsc::Sender<Input>,
+    tx: &mpsc::SyncSender<Input>,
     stop: &Arc<AtomicBool>,
     threads: &mut Vec<thread::JoinHandle<()>>,
 ) -> io::Result<Option<UdpSocket>> {
@@ -277,10 +302,10 @@ fn spawn_aux_udp(
                                         let data = &buf[..n];
                                         if is_region_ping(data) {
                                             let _ = s.send_to(data, from);
-                                        } else if tx
-                                            .send(Input::ChatUdp(from, data.to_vec()))
-                                            .is_err()
-                                        {
+                                        } else if matches!(
+                                            tx.try_send(Input::ChatUdp(from, data.to_vec())),
+                                            Err(mpsc::TrySendError::Disconnected(_))
+                                        ) {
                                             break;
                                         }
                                     }
@@ -331,8 +356,9 @@ fn spawn_aux_udp(
 /// TCP: best effort (a port taken by something else only loses that transport).
 fn spawn_tcp_listeners(
     opt: &Options,
-    tx: &mpsc::Sender<Input>,
+    tx: &mpsc::SyncSender<Input>,
     stop: &Arc<AtomicBool>,
+    active_conns: &Arc<AtomicUsize>,
     threads: &mut Vec<thread::JoinHandle<()>>,
 ) -> io::Result<[u16; 3]> {
     let mut tcp_ports = [0u16; 3];
@@ -354,7 +380,7 @@ fn spawn_tcp_listeners(
             tcp_ports[r] = l.local_addr()?.port();
         }
         l.set_nonblocking(true)?;
-        let (tx, stop) = (tx.clone(), stop.clone());
+        let (tx, stop, active) = (tx.clone(), stop.clone(), active_conns.clone());
         let mut allowed = Allowed::new(opt.allow.clone());
         threads.push(
             thread::Builder::new()
@@ -364,6 +390,10 @@ fn spawn_tcp_listeners(
                         match l.accept() {
                             Ok((_, from)) if !allowed.check(from) => {}
                             Ok((s, from)) => {
+                                let Some(guard) = try_acquire_conn(&active) else {
+                                    drop(s);
+                                    continue;
+                                };
                                 let _ = s.set_nonblocking(false);
                                 let _ = s.set_nodelay(true);
                                 let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
@@ -374,7 +404,10 @@ fn spawn_tcp_listeners(
                                 let tx_rx = tx.clone();
                                 if thread::Builder::new()
                                     .name("pp-photon-tcp-rx".into())
-                                    .spawn(move || read_tcp(TCP_BASE + r, from, s, tx_rx))
+                                    .spawn(move || {
+                                        let _guard = guard;
+                                        read_tcp(TCP_BASE + r, from, s, tx_rx);
+                                    })
                                     .is_err()
                                 {
                                     let _ = tx.send(Input::TcpClosed(TCP_BASE + r, from));
@@ -393,8 +426,9 @@ fn spawn_tcp_listeners(
 fn spawn_ws_listeners(
     opt: &Options,
     start: Instant,
-    tx: &mpsc::Sender<Input>,
+    tx: &mpsc::SyncSender<Input>,
     stop: &Arc<AtomicBool>,
+    active_conns: &Arc<AtomicUsize>,
     threads: &mut Vec<thread::JoinHandle<()>>,
 ) -> io::Result<[u16; 3]> {
     let mut ws_ports = [0u16; 3];
@@ -415,7 +449,7 @@ fn spawn_ws_listeners(
             ws_ports[r] = l.local_addr()?.port();
         }
         l.set_nonblocking(true)?;
-        let (tx, stop) = (tx.clone(), stop.clone());
+        let (tx, stop, active) = (tx.clone(), stop.clone(), active_conns.clone());
         let mut allowed = Allowed::new(opt.allow.clone());
         threads.push(
             thread::Builder::new()
@@ -425,13 +459,20 @@ fn spawn_ws_listeners(
                         match l.accept() {
                             Ok((_, from)) if !allowed.check(from) => {}
                             Ok((s, from)) => {
+                                let Some(guard) = try_acquire_conn(&active) else {
+                                    drop(s);
+                                    continue;
+                                };
                                 let _ = s.set_nonblocking(false);
                                 let _ = s.set_nodelay(true);
                                 let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
                                 let tx = tx.clone();
                                 let _ = thread::Builder::new()
                                     .name("pp-photon-ws-rx".into())
-                                    .spawn(move || read_ws(r, from, s, tx, start));
+                                    .spawn(move || {
+                                        let _guard = guard;
+                                        read_ws(r, from, s, tx, start);
+                                    });
                             }
                             Err(_) => thread::sleep(Duration::from_millis(50)),
                         }

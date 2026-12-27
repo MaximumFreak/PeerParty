@@ -183,8 +183,11 @@ pub fn parse_client_packet(buf: &[u8]) -> Option<(u32, ClientPacket)> {
             if off + 2 > buf.len() {
                 return None;
             }
-            let num_frames = (buf[off] as usize).min(MAX_FRAMES_PER_SLOT);
-            let num_checksums = (buf[off + 1] as usize).min(MAX_FRAMES_PER_SLOT);
+            let num_frames = buf[off] as usize;
+            let num_checksums = buf[off + 1] as usize;
+            if num_frames > MAX_FRAMES_PER_SLOT || num_checksums > MAX_FRAMES_PER_SLOT {
+                return None;
+            }
             off += 2;
             let needed = num_frames.saturating_add(num_checksums).saturating_mul(4);
             if off.checked_add(needed)? > buf.len() {
@@ -209,7 +212,10 @@ pub fn parse_client_packet(buf: &[u8]) -> Option<(u32, ClientPacket)> {
             if off >= buf.len() {
                 return None;
             }
-            let n = (buf[off] as usize).min(MAX_SLOTS);
+            let n = buf[off] as usize;
+            if n > MAX_SLOTS {
+                return None;
+            }
             off += 1;
             let mut ack_frames = Vec::with_capacity(n);
             for _ in 0..n {

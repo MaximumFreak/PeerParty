@@ -174,7 +174,7 @@ pub(crate) fn accept_head(head: &[u8], s: &mut impl Write) -> io::Result<Handsha
         }
     }
     let Some(key) = key else {
-        let _ = s.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n");
+        crate::util::http::write_http_error(s, "400 Bad Request", "");
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "not a WebSocket upgrade",

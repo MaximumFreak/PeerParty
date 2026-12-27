@@ -417,9 +417,41 @@ pub(super) fn on_search_done(s: &mut State, lan: &Lan, id: u64, results: Vec<Lob
 
 // ---- matchmaking ----
 
+const MAX_WATCHERS: usize = 64;
+static ACTIVE_WATCHERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct WatcherGuard;
+
+impl Drop for WatcherGuard {
+    fn drop(&mut self) {
+        ACTIVE_WATCHERS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+/// Spawns a matchmaking ticket watcher thread if under `MAX_WATCHERS`.
+pub(super) fn spawn_watcher(f: impl FnOnce() + Send + 'static) -> bool {
+    let acquired = ACTIVE_WATCHERS
+        .try_update(
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+            |n| (n < MAX_WATCHERS).then_some(n + 1),
+        )
+        .is_ok();
+    if !acquired {
+        log!("playfab: too many active ticket watcher threads ({MAX_WATCHERS})");
+        return false;
+    }
+    let guard = WatcherGuard;
+    std::thread::spawn(move || {
+        let _guard = guard;
+        f();
+    });
+    true
+}
+
 /// Polls a ticket on its own thread (a poll waits on a LAN search).
 pub(super) fn watch_ticket(h: usize, id: String) {
-    std::thread::spawn(move || {
+    spawn_watcher(move || {
         loop {
             std::thread::sleep(Duration::from_millis(750));
             let active = crate::playfab::lock_sdk(&STATE, "playfab.mp.state")

@@ -136,28 +136,36 @@ struct KeyStore {
     key: EntityKey,
 }
 
-/// Entity keys handed to the game, kept for the life of the process (there are few).
+const MAX_KEYS: usize = 1024;
+
+/// Entity keys handed to the game, kept for the life of the process (bounded).
 static KEYS: LazyLock<Mutex<HashMap<(String, String), &'static KeyStore>>> =
     LazyLock::new(|| Mutex::new("playfab.mp.keys", HashMap::new()));
 
+static EMPTY_KEY: EntityKey = EntityKey { id: 0, ty: 0 };
+
 fn key_ref(id: &str, ty: &str) -> &'static EntityKey {
     let mut keys = crate::sys::lock(&KEYS);
-    let store = keys
-        .entry((id.to_string(), ty.to_string()))
-        .or_insert_with(|| {
-            let id_c = cstring(id);
-            let ty_c = cstring(ty);
-            let key = EntityKey {
-                id: id_c.as_ptr() as usize,
-                ty: ty_c.as_ptr() as usize,
-            };
-            Box::leak(Box::new(KeyStore {
-                _id: id_c,
-                _ty: ty_c,
-                key,
-            }))
-        });
-    &store.key
+    let lookup = (id.to_string(), ty.to_string());
+    if let Some(store) = keys.get(&lookup) {
+        return &store.key;
+    }
+    if keys.len() >= MAX_KEYS {
+        return &EMPTY_KEY;
+    }
+    let id_c = cstring(id);
+    let ty_c = cstring(ty);
+    let key = EntityKey {
+        id: id_c.as_ptr() as usize,
+        ty: ty_c.as_ptr() as usize,
+    };
+    let leaked: &'static KeyStore = Box::leak(Box::new(KeyStore {
+        _id: id_c,
+        _ty: ty_c,
+        key,
+    }));
+    keys.insert(lookup, leaked);
+    &leaked.key
 }
 
 fn key(id: &str, ty: &str) -> EntityKey {

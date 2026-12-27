@@ -98,11 +98,11 @@ impl Adapter {
 }
 
 /// Reads one TCP client's frames and pings until it closes.
-pub(super) fn read_tcp(sock: usize, from: SocketAddr, s: TcpStream, tx: mpsc::Sender<Input>) {
+pub(super) fn read_tcp(sock: usize, from: SocketAddr, s: TcpStream, tx: mpsc::SyncSender<Input>) {
     read_tcp_from(sock, from, io::BufReader::new(s), &tx);
 }
 
-fn read_tcp_from(sock: usize, from: SocketAddr, mut s: impl Read, tx: &mpsc::Sender<Input>) {
+fn read_tcp_from(sock: usize, from: SocketAddr, mut s: impl Read, tx: &mpsc::SyncSender<Input>) {
     let mut first = [0u8; 1];
     loop {
         if s.read_exact(&mut first).is_err() {
@@ -194,7 +194,7 @@ pub(super) fn read_ws(
     role: usize,
     from: SocketAddr,
     mut s: TcpStream,
-    tx: mpsc::Sender<Input>,
+    tx: mpsc::SyncSender<Input>,
     start: Instant,
 ) {
     let _ = s.set_read_timeout(Some(WRITE_TIMEOUT));
@@ -230,7 +230,7 @@ fn read_ws_from(
     from: SocketAddr,
     mut s: impl Read,
     proto: super::super::message::Proto,
-    tx: &mpsc::Sender<Input>,
+    tx: &mpsc::SyncSender<Input>,
     start: Instant,
 ) {
     let mut msg: Vec<u8> = Vec::new();
@@ -444,7 +444,7 @@ mod tests {
         bytes.extend_from_slice(&encode_frame(1, 3, b""));
         bytes.extend_from_slice(&[0xF0, 0xAA, 0xBB, 0xCC, 0xDD]);
 
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         read_tcp_from(7, test_addr(), io::BufReader::new(bytes.as_slice()), &tx);
         drop(tx);
         let events: Vec<Input> = rx.into_iter().collect();
@@ -484,7 +484,7 @@ mod tests {
             pos: 0,
             chunk: 1,
         };
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         read_tcp_from(9, test_addr(), io::BufReader::new(reader), &tx);
         drop(tx);
         let events: Vec<Input> = rx.into_iter().collect();
@@ -506,7 +506,7 @@ mod tests {
         let mut short = vec![0xFB];
         short.extend_from_slice(&6u32.to_be_bytes());
         short.extend_from_slice(&[0, 1]);
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         read_tcp_from(1, test_addr(), io::BufReader::new(short.as_slice()), &tx);
         drop(tx);
         let events: Vec<Input> = rx.into_iter().collect();
@@ -516,7 +516,7 @@ mod tests {
         let mut oversized = vec![0xFB];
         oversized.extend_from_slice(&((enet::MAX_MESSAGE + 8) as u32).to_be_bytes());
         oversized.extend_from_slice(&[0, 1]);
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         read_tcp_from(
             2,
             test_addr(),
@@ -531,7 +531,7 @@ mod tests {
 
     #[test]
     fn read_tcp_from_handles_clean_eof() {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         read_tcp_from(5, test_addr(), io::BufReader::new(&[][..]), &tx);
         drop(tx);
         let events: Vec<Input> = rx.into_iter().collect();
@@ -585,7 +585,7 @@ mod tests {
             &[0x03, 0xE8],
         ));
 
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         let proto = crate::photon::message::Proto::V18;
         let reader = io::BufReader::new(bytes.as_slice());
         read_ws_from(11, test_addr(), reader, proto, &tx, Instant::now());
@@ -638,7 +638,7 @@ mod tests {
             pos: 0,
             chunk: 1,
         };
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         let proto = crate::photon::message::Proto::V18;
         read_ws_from(
             13,
@@ -664,7 +664,7 @@ mod tests {
 
     #[test]
     fn read_ws_from_handles_clean_eof() {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(64);
         let proto = crate::photon::message::Proto::V18;
         read_ws_from(
             15,

@@ -762,6 +762,9 @@ impl Server {
             }
         }
         for m in lost_messages.into_iter().rev() {
+            if c.out.len() >= OUT_MAX {
+                c.out.retain(|q| q.flags & msg::UNRELIABLE == 0);
+            }
             if c.out.len() < OUT_MAX {
                 c.out.push_front(m);
             }
