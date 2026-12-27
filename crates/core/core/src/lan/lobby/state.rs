@@ -95,6 +95,15 @@ impl State {
     }
 
     pub(in crate::lan) fn broadcast_with(&mut self, lobby: &Lobby, secret: Option<[u8; 32]>) {
+        Self::broadcast_peers(&mut self.peers, lobby, secret);
+    }
+
+    /// Broadcasts `lobby` directly to `peers` without borrowing `self.lobbies`.
+    pub(in crate::lan) fn broadcast_peers(
+        peers: &mut HashMap<PeerId, Peer>,
+        lobby: &Lobby,
+        secret: Option<[u8; 32]>,
+    ) {
         let nonzero_secret = secret.filter(|s| *s != [0; 32]);
         let mut plain_raw: Option<Vec<u8>> = None;
         let mut secret_raw: Option<Vec<u8>> = None;
@@ -107,7 +116,7 @@ impl State {
         let mut plain_scrub: ScrubCache = None;
         let mut secret_scrub: ScrubCache = None;
         for m in &lobby.members {
-            let Some(p) = self.peers.get_mut(&m.id) else {
+            let Some(p) = peers.get_mut(&m.id) else {
                 continue;
             };
             let want_secret = nonzero_secret
