@@ -81,7 +81,7 @@ enum Out {
 #[derive(Default)]
 struct PushState {
     sockets: HashMap<u64, SyncSender<Out>>,
-    join_waiters: HashMap<String, Vec<(u64, Sender<JoinResult>)>>,
+    join_waiters: HashMap<String, VecDeque<(u64, Sender<JoinResult>)>>,
     join_waiter_order: VecDeque<String>,
     joined_sessions: HashSet<String>,
     joined_parties: HashSet<String>,
@@ -193,20 +193,23 @@ pub fn register_join_waiter(lobby_id: &str) -> JoinWaiter {
     let token = next_id();
     let (tx, rx) = mpsc::channel();
     let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
-    if !st.join_waiters.contains_key(lobby_id) {
+    let list = if let Some(list) = st.join_waiters.get_mut(lobby_id) {
+        list
+    } else {
         while st.join_waiters.len() >= MAX_PENDING_JOINS {
             let Some(oldest) = st.join_waiter_order.pop_front() else {
                 break;
             };
             st.join_waiters.remove(&oldest);
         }
-        st.join_waiter_order.push_back(lobby_id.to_string());
-    }
-    let list = st.join_waiters.entry(lobby_id.to_string()).or_default();
+        let key = lobby_id.to_string();
+        st.join_waiter_order.push_back(key.clone());
+        st.join_waiters.entry(key).or_default()
+    };
     if list.len() >= MAX_WAITERS_PER_LOBBY {
-        list.remove(0);
+        list.pop_front();
     }
-    list.push((token, tx));
+    list.push_back((token, tx));
     JoinWaiter {
         lobby_id: lobby_id.to_string(),
         token,
@@ -824,6 +827,34 @@ mod tests {
                 st.join_waiters
                     .contains_key(&format!("fifo-lobby-{MAX_PENDING_JOINS}"))
             );
+        }
+        drop(guards);
+    }
+
+    #[test]
+    fn register_join_waiter_same_lobby_evicts_oldest_waiter() {
+        let _guard = join_waiter_test_lock();
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+            st.join_waiters.clear();
+            st.join_waiter_order.clear();
+        }
+        let mut guards = Vec::with_capacity(MAX_WAITERS_PER_LOBBY + 1);
+        for _ in 0..=MAX_WAITERS_PER_LOBBY {
+            guards.push(register_join_waiter("same-lobby"));
+        }
+        let first_token = guards[0].token;
+        let second_token = guards[1].token;
+        let last_token = guards[MAX_WAITERS_PER_LOBBY].token;
+        {
+            let st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+            let list = st.join_waiters.get("same-lobby");
+            assert_eq!(list.map(|q| q.len()), Some(MAX_WAITERS_PER_LOBBY));
+            if let Some(q) = list {
+                assert!(!q.iter().any(|(tok, _)| *tok == first_token));
+                assert_eq!(q.front().map(|(tok, _)| *tok), Some(second_token));
+                assert_eq!(q.back().map(|(tok, _)| *tok), Some(last_token));
+            }
         }
         drop(guards);
     }

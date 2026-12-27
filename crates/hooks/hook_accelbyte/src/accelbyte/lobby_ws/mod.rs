@@ -1,7 +1,7 @@
 //! AccelByte Lobby WebSocket (`/lobby/`), newline-delimited `key: value\n` text protocol,
 //! and background LAN event/packet/matchmaking pump (`Front::AccelByte`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
@@ -80,7 +80,7 @@ pub struct MatchTicket {
 struct LobbyState {
     sockets: HashMap<u64, Sender<Out>>,
     /// One-shot waiters for HTTP `POST .../join` waiting on `Event::JoinDone`.
-    join_waiters: HashMap<String, Vec<(u64, Sender<JoinResult>)>>,
+    join_waiters: HashMap<String, VecDeque<(u64, Sender<JoinResult>)>>,
     /// Search IDs initiated by the background matchmaker pump.
     mm_searches: HashSet<u64>,
     /// Active Match2 tickets keyed by `ticket_id`.
@@ -281,17 +281,20 @@ pub fn register_join_waiter(lobby_id: &str) -> JoinWaiter {
     let token = next_conn_id();
     let (tx, rx) = mpsc::channel();
     let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-    if st.join_waiters.len() >= MAX_PENDING_JOINS
-        && !st.join_waiters.contains_key(lobby_id)
-        && let Some(first) = st.join_waiters.keys().next().cloned()
-    {
-        st.join_waiters.remove(&first);
-    }
-    let list = st.join_waiters.entry(lobby_id.to_string()).or_default();
+    let list = if let Some(list) = st.join_waiters.get_mut(lobby_id) {
+        list
+    } else {
+        if st.join_waiters.len() >= MAX_PENDING_JOINS
+            && let Some(first) = st.join_waiters.keys().next().cloned()
+        {
+            st.join_waiters.remove(&first);
+        }
+        st.join_waiters.entry(lobby_id.to_string()).or_default()
+    };
     if list.len() >= MAX_WAITERS_PER_LOBBY {
-        list.remove(0);
+        list.pop_front();
     }
-    list.push((token, tx));
+    list.push_back((token, tx));
     JoinWaiter {
         lobby_id: lobby_id.to_string(),
         token,

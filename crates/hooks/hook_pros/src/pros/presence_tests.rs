@@ -93,3 +93,27 @@ fn parses_settings_update_and_preserves_static_member_data() {
     set_member_attr(&mut attrs, "data", "dynamic-2".into());
     assert_eq!(attrs.len(), 2);
 }
+
+#[test]
+fn chat_channel_history_evicts_oldest_in_fifo_order() {
+    let ch = "evict-fifo-ch";
+    let cap = 64usize;
+    for i in 0..(cap + 2) {
+        let mut raw = ch.as_bytes().to_vec();
+        raw.push(0);
+        raw.extend_from_slice(format!("m-{i:03}").as_bytes());
+        ingest_lan_chat(PeerId([7; 16]), &raw);
+    }
+    let st = lock_ordered(social_mod::social(), LockLevel::SdkState, "pros.social");
+    assert_eq!(st.channels.get(ch).map(|q| q.len()), Some(cap));
+    drop(st);
+
+    let mut join_req = PbWriter::new();
+    join_req.write_string(2, ch);
+    let resp = handle_messaging("JoinChannel", &join_req.into_bytes());
+    let has = |needle: &[u8]| resp.windows(needle.len()).any(|w| w == needle);
+    assert!(!has(b"m-000"));
+    assert!(!has(b"m-001"));
+    assert!(has(b"m-002"));
+    assert!(has(format!("m-{:03}", cap + 1).as_bytes()));
+}

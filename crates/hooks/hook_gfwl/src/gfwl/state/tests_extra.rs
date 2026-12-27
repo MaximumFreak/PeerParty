@@ -294,3 +294,31 @@ fn register_xnaddr_zero_falls_back_to_localhost_and_pbuffer_zero_size() {
     );
     assert_eq!(pbuffer_free(pb), ERROR_SUCCESS);
 }
+
+#[test]
+fn user_context_and_property_update_existing_at_cap() {
+    {
+        super::super::lock_sdk(&USER_CONTEXTS, "gfwl.state.user_contexts").clear();
+        super::super::lock_sdk(&USER_PROPS, "gfwl.state.user_props").clear();
+    }
+    for id in 0..256u32 {
+        set_user_context(id, id);
+        set_user_property(id, &[id as u8]);
+    }
+    // Existing keys update in place when at cap.
+    set_user_context(0, 999);
+    set_user_property(0, b"updated");
+    // New keys are ignored when at cap.
+    set_user_context(999, 1);
+    set_user_property(999, b"drop");
+
+    assert_eq!(get_user_context(0), Some(999));
+    assert_eq!(get_user_context(999), None);
+    assert_eq!(get_user_property(0).as_deref(), Some(b"updated".as_slice()));
+    assert_eq!(get_user_property(999), None);
+
+    {
+        super::super::lock_sdk(&USER_CONTEXTS, "gfwl.state.user_contexts").clear();
+        super::super::lock_sdk(&USER_PROPS, "gfwl.state.user_props").clear();
+    }
+}

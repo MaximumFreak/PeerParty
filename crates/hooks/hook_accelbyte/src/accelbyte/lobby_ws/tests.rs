@@ -409,3 +409,29 @@ fn pending_mm_leaves_gate_handles_empty_unexpired_boundary_partial_and_out_of_or
     assert_eq!(st.next_leave, None);
     assert!(st.pending_mm_leaves.is_empty());
 }
+
+#[test]
+fn register_join_waiter_same_lobby_evicts_oldest_waiter() {
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+        st.join_waiters.clear();
+    }
+    let mut guards = Vec::with_capacity(MAX_WAITERS_PER_LOBBY + 1);
+    for _ in 0..=MAX_WAITERS_PER_LOBBY {
+        guards.push(register_join_waiter("ab-same-lobby"));
+    }
+    let first_token = guards[0].token;
+    let second_token = guards[1].token;
+    let last_token = guards[MAX_WAITERS_PER_LOBBY].token;
+    {
+        let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+        let list = st.join_waiters.get("ab-same-lobby");
+        assert_eq!(list.map(|q| q.len()), Some(MAX_WAITERS_PER_LOBBY));
+        if let Some(q) = list {
+            assert!(!q.iter().any(|(tok, _)| *tok == first_token));
+            assert_eq!(q.front().map(|(tok, _)| *tok), Some(second_token));
+            assert_eq!(q.back().map(|(tok, _)| *tok), Some(last_token));
+        }
+    }
+    drop(guards);
+}
