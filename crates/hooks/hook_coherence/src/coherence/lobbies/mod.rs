@@ -2,7 +2,7 @@
 //! aggregation, slot reservations, invites, chat, `/play` -> Room launch), Friends,
 //! and Presence over PeerParty's LAN engine.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -212,6 +212,7 @@ impl LobbyRec {
 struct LobbiesState {
     lobbies: HashMap<String, LobbyRec>,
     invite_tokens: HashMap<String, String>, // token -> lobby_id
+    invite_token_order: VecDeque<String>,
     local_presence: String,
     appear_offline: bool,
     peer_presence: HashMap<String, (String, bool)>, // player_id -> (presence, online)

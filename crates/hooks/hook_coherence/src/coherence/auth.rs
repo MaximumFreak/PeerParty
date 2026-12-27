@@ -1,7 +1,7 @@
 //! Authentication, Player Accounts, identity linking, and store/billing refusal
 //! for the coherence 2.x local LAN stand-in.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 use peerparty_core::PeerId;
@@ -49,6 +49,7 @@ struct AccountState {
     profile_group_id: String,
     linked: HashSet<String>,
     one_time_codes: HashMap<String, i64>,
+    one_time_code_order: VecDeque<String>,
 }
 
 fn state() -> &'static Mutex<AccountState> {
@@ -324,14 +325,22 @@ pub fn handle_account(method: &str, path: &str, body: &str) -> (u16, String) {
         ("POST", "/link/code") => {
             let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.auth");
             let now = unix_secs();
-            st.one_time_codes.retain(|_, exp| *exp > now);
-            if st.one_time_codes.len() >= MAX_CODES
-                && let Some(first) = st.one_time_codes.keys().next().cloned()
-            {
-                st.one_time_codes.remove(&first);
+            let AccountState {
+                one_time_codes,
+                one_time_code_order,
+                ..
+            } = &mut *st;
+            one_time_codes.retain(|_, exp| *exp > now);
+            one_time_code_order.retain(|c| one_time_codes.contains_key(c));
+            while st.one_time_codes.len() >= MAX_CODES {
+                let Some(oldest) = st.one_time_code_order.pop_front() else {
+                    break;
+                };
+                st.one_time_codes.remove(&oldest);
             }
             let code = random_text(6, CODE_ALPHABET);
             let expires_at = now + 300;
+            st.one_time_code_order.push_back(code.clone());
             st.one_time_codes.insert(code.clone(), expires_at);
             let resp = Json::obj(vec![
                 ("code", Json::str(code)),
