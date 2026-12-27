@@ -376,9 +376,7 @@ pub(super) fn handle_user_sessions(
             w.field("USER", &build_user_identification(blaze_id(peer), &name));
         }
         CMD_US_LOOKUP_USERS | CMD_US_LOOKUP_USERS_BY_PREFIX | CMD_US_LOOKUP_USERS_IDENT => {
-            let prefix = find_field(fields, "PREF")
-                .and_then(TdfValue::as_str)
-                .map(str::to_ascii_lowercase);
+            let prefix = find_field(fields, "PREF").and_then(TdfValue::as_str);
             let mut items = Vec::new();
             let mut all_users = vec![(me, local_name.clone(), hub().net_info.lock().clone())];
             if let Some(lan) = crate::net::lan_if_started() {
@@ -389,8 +387,11 @@ pub(super) fn handle_user_sessions(
                 }
             }
             for (peer, name, net) in all_users {
-                if let Some(ref p) = prefix
-                    && !name.to_ascii_lowercase().starts_with(p)
+                if let Some(p) = prefix
+                    && name
+                        .as_bytes()
+                        .get(..p.len())
+                        .is_none_or(|h| !h.eq_ignore_ascii_case(p.as_bytes()))
                 {
                     continue;
                 }
