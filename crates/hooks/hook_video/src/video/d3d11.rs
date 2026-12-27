@@ -157,31 +157,32 @@ impl<'a> StateGuard<'a> {
     }
 }
 
+fn uav_span<T>(uavs: &[Option<T>]) -> Option<(usize, usize)> {
+    let first = uavs.iter().position(Option::is_some)?;
+    let last = first + uavs[first..].iter().rposition(Option::is_some).unwrap_or(0);
+    Some((first, last))
+}
+
 impl Drop for StateGuard<'_> {
     fn drop(&mut self) {
         // Restore (the Get calls added a reference to each object; Set takes its own,
         // and Rust drops our owned ComPtr fields immediately after this method returns).
-        match (
-            self.om.uavs.iter().position(Option::is_some),
-            self.om.uavs.iter().rposition(Option::is_some),
-        ) {
-            (Some(first), Some(last)) => {
-                // No RTV is bound at or past the first UAV's slot (D3D11 refuses the
-                // overlap), so the RTVs below it are all there were. A count of -1 keeps
-                // each append/consume buffer's counter where the game left it.
-                let n = last - first + 1;
-                let counts = [u32::MAX; UAV_SLOTS_11_1];
-                self.ctx.om_set_render_targets_and_uavs(
-                    &self.om.rtvs[..first.min(8)],
-                    self.om.dsv.as_ref(),
-                    first as u32,
-                    &self.om.uavs[first..first + n],
-                    &counts[..n],
-                );
-            }
-            _ => self
-                .ctx
-                .om_set_render_targets(&self.om.rtvs, self.om.dsv.as_ref()),
+        if let Some((first, last)) = uav_span(&self.om.uavs) {
+            // No RTV is bound at or past the first UAV's slot (D3D11 refuses the
+            // overlap), so the RTVs below it are all there were. A count of -1 keeps
+            // each append/consume buffer's counter where the game left it.
+            let n = last - first + 1;
+            let counts = [u32::MAX; UAV_SLOTS_11_1];
+            self.ctx.om_set_render_targets_and_uavs(
+                &self.om.rtvs[..first.min(8)],
+                self.om.dsv.as_ref(),
+                first as u32,
+                &self.om.uavs[first..first + n],
+                &counts[..n],
+            );
+        } else {
+            self.ctx
+                .om_set_render_targets(&self.om.rtvs, self.om.dsv.as_ref());
         }
         self.ctx
             .om_set_blend_state(self.blend.as_ref(), &self.factor, self.mask);
@@ -869,5 +870,35 @@ mod tests {
         assert_eq!(target_of(87, true), Target::Plain);
         assert_eq!(target_of(24, false), Target::Plain);
         assert_eq!(target_of(24, true), Target::Pq);
+    }
+
+    #[test]
+    fn uav_span_matches_two_pass_position_rposition() {
+        let two_pass = |uavs: &[Option<u8>]| match (
+            uavs.iter().position(Option::is_some),
+            uavs.iter().rposition(Option::is_some),
+        ) {
+            (Some(f), Some(l)) => Some((f, l)),
+            _ => None,
+        };
+
+        type SpanCase<'a> = (&'a [usize], Option<(usize, usize)>);
+        let cases: &[SpanCase<'_>] = &[
+            (&[], None),
+            (&[0], Some((0, 0))),
+            (&[31], Some((31, 31))),
+            (&[63], Some((63, 63))),
+            (&[0, 63], Some((0, 63))),
+            (&[5, 11, 19], Some((5, 19))),
+            (&[12, 12], Some((12, 12))),
+        ];
+        for (indices, expected) in cases {
+            let mut uavs = [None; UAV_SLOTS_11_1];
+            for &i in *indices {
+                uavs[i] = Some(1u8);
+            }
+            assert_eq!(uav_span(&uavs), *expected);
+            assert_eq!(uav_span(&uavs), two_pass(&uavs));
+        }
     }
 }
