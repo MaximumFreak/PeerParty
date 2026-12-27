@@ -90,11 +90,11 @@ pub fn inspect(exe: &Path, dir: &Path) -> CompatInfo {
             let name_str = name.to_string_lossy();
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_dir() {
-                if depth < MAX_DEPTH {
-                    let lower = name_str.to_ascii_lowercase();
-                    if !lower.starts_with('.') && !SKIP_DIRS.contains(&lower.as_str()) {
-                        queue.push_back((entry.path(), depth + 1));
-                    }
+                if depth < MAX_DEPTH
+                    && !name_str.starts_with('.')
+                    && !SKIP_DIRS.iter().any(|s| name_str.eq_ignore_ascii_case(s))
+                {
+                    queue.push_back((entry.path(), depth + 1));
                 }
             } else if (ft.is_file() || (ft.is_symlink() && entry.path().is_file()))
                 && let Some(sdk) = classify_filename(&name_str)

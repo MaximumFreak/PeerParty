@@ -186,15 +186,15 @@ pub fn handle_friends(clean_path: &str, body: &Json) -> Option<(u16, Json)> {
                 .or_else(|| body.get_str("name"))
                 .unwrap_or("")
                 .trim()
-                .to_ascii_lowercase();
+                .as_bytes();
             let matches: Vec<Json> = current_lan_friends()
                 .into_iter()
                 .filter(|f| {
                     query.is_empty()
                         || f.get_str("display_name")
-                            .is_some_and(|n| n.to_ascii_lowercase().contains(&query))
+                            .is_some_and(|n| contains_ascii_ci(n, query))
                         || f.get_str("account_id")
-                            .is_some_and(|id| id.to_ascii_lowercase().contains(&query))
+                            .is_some_and(|id| contains_ascii_ci(id, query))
                 })
                 .collect();
             Some((
@@ -209,5 +209,29 @@ pub fn handle_friends(clean_path: &str, body: &Json) -> Option<(u16, Json)> {
             Some((200, Json::obj(vec![("removed", Json::Bool(true))])))
         }
         _ => None,
+    }
+}
+
+/// Zero-allocation ASCII case-insensitive substring check.
+fn contains_ascii_ci(hay: &str, needle: &[u8]) -> bool {
+    needle.is_empty()
+        || hay
+            .as_bytes()
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contains_ascii_ci;
+
+    #[test]
+    fn contains_ascii_ci_handles_case_empty_short_and_utf8() {
+        assert!(contains_ascii_ci("Alice_01", b""));
+        assert!(contains_ascii_ci("Alice_01", b"ALICE"));
+        assert!(contains_ascii_ci("café_Bob", b"bOb"));
+        assert!(!contains_ascii_ci("", b"a"));
+        assert!(!contains_ascii_ci("al", b"alice"));
+        assert!(!contains_ascii_ci("café", b"cafe"));
     }
 }

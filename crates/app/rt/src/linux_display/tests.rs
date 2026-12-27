@@ -428,3 +428,15 @@ fn filters_phantom_simpledrm_outputs() {
     assert_eq!(connected_drm_count_in(&dir_only), 1);
     let _ = std::fs::remove_dir_all(&dir_only);
 }
+
+#[test]
+fn phantom_output_matches_case_insensitively() {
+    assert!(is_phantom_output("Unknown"));
+    assert!(is_phantom_output("UNKNOWN-1"));
+    assert!(is_phantom_output("none-2"));
+    assert!(is_phantom_output("  NoNe-0 "));
+    assert!(!is_phantom_output("DP-1"));
+    assert!(!is_phantom_output("unk"));
+    assert!(!is_phantom_output(""));
+    assert!(!is_phantom_output("ünknown"));
+}

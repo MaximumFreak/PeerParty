@@ -75,8 +75,16 @@ pub fn parse_mode_line(line: &str) -> Option<(u32, u32, u32)> {
 /// Returns `true` for phantom kernel/compositor display outputs such as `simpledrm`'s
 /// `Unknown-1` or XRandR's `None-1` that have no physical monitor attached.
 pub fn is_phantom_output(name: &str) -> bool {
-    let lower = name.trim().to_ascii_lowercase();
-    lower == "unknown" || lower.starts_with("unknown-") || lower.starts_with("none-")
+    let name = name.trim();
+    name.eq_ignore_ascii_case("unknown")
+        || name
+            .as_bytes()
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"unknown-"))
+        || name
+            .as_bytes()
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"none-"))
 }
 
 /// Drops phantom `Unknown-*` / `None-*` outputs whenever at least one real output

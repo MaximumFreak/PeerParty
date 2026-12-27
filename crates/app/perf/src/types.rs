@@ -83,11 +83,15 @@ impl PerfHudMode {
 
     /// Parses a persisted preference string into a [`PerfHudMode`].
     pub fn from_pref(s: &str) -> Self {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "minimal" | "min" => Self::Minimal,
-            "compact" => Self::Compact,
-            "full" | "detailed" => Self::Full,
-            _ => Self::Off,
+        let s = s.trim();
+        if s.eq_ignore_ascii_case("minimal") || s.eq_ignore_ascii_case("min") {
+            Self::Minimal
+        } else if s.eq_ignore_ascii_case("compact") {
+            Self::Compact
+        } else if s.eq_ignore_ascii_case("full") || s.eq_ignore_ascii_case("detailed") {
+            Self::Full
+        } else {
+            Self::Off
         }
     }
 
@@ -289,4 +293,21 @@ pub struct PerfSnapshot {
     pub system: SystemPerf,
     /// Active debounced diagnostic callouts.
     pub issues: Vec<crate::diag::PerfIssue>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PerfHudMode;
+
+    #[test]
+    fn hud_mode_from_pref_matches_case_insensitively() {
+        assert_eq!(PerfHudMode::from_pref("minimal"), PerfHudMode::Minimal);
+        assert_eq!(PerfHudMode::from_pref("  MiN\t"), PerfHudMode::Minimal);
+        assert_eq!(PerfHudMode::from_pref("COMPACT"), PerfHudMode::Compact);
+        assert_eq!(PerfHudMode::from_pref("Full"), PerfHudMode::Full);
+        assert_eq!(PerfHudMode::from_pref("DeTaIlEd"), PerfHudMode::Full);
+        assert_eq!(PerfHudMode::from_pref("off"), PerfHudMode::Off);
+        assert_eq!(PerfHudMode::from_pref("füll"), PerfHudMode::Off);
+        assert_eq!(PerfHudMode::from_pref(""), PerfHudMode::Off);
+    }
 }

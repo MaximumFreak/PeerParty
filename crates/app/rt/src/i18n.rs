@@ -136,25 +136,38 @@ fn table(i: usize) -> &'static HashMap<&'static str, &'static str> {
 /// The language for a system language tag ("de-AT" -> "de", "zh-Hant-HK" -> "zh-TW",
 /// "pt-PT" -> "pt-BR"), if there's one.
 pub fn closest(tag: &str) -> Option<usize> {
-    let tag = tag.trim().replace('_', "-");
-    let lower = tag.to_ascii_lowercase();
-    if let Some(i) = LANGS.iter().position(|l| l.0.eq_ignore_ascii_case(&tag)) {
+    let tag = tag.trim();
+    if !tag.contains('_')
+        && let Some(i) = LANGS.iter().position(|l| l.0.eq_ignore_ascii_case(tag))
+    {
         return Some(i);
     }
-    let primary = lower.split('-').next().unwrap_or_default();
-    let code = match primary {
-        "zh" if ["hant", "tw", "hk", "mo"]
-            .iter()
-            .any(|t| lower.split('-').any(|p| p == *t)) =>
-        {
-            "zh-TW"
-        }
-        "zh" => "zh-CN",
-        "pt" => "pt-BR",
-        // Ukrainian speakers who set Russian get Russian; nothing else stands in.
-        other => other,
-    };
-    LANGS.iter().position(|l| l.0 == code)
+    let mut parts = tag.split(['-', '_']);
+    let primary = parts.next().unwrap_or_default();
+    if primary.eq_ignore_ascii_case("zh") {
+        let is_trad = parts.any(|p| {
+            p.eq_ignore_ascii_case("hant")
+                || p.eq_ignore_ascii_case("tw")
+                || p.eq_ignore_ascii_case("hk")
+                || p.eq_ignore_ascii_case("mo")
+        });
+        let code = if is_trad { "zh-TW" } else { "zh-CN" };
+        return LANGS.iter().position(|l| l.0 == code);
+    }
+    if primary.eq_ignore_ascii_case("pt") {
+        return LANGS.iter().position(|l| l.0 == "pt-BR");
+    }
+    if let Some(i) = LANGS.iter().position(|l| {
+        l.0.len() == tag.len()
+            && l.0
+                .bytes()
+                .zip(tag.bytes())
+                .all(|(a, b)| a.eq_ignore_ascii_case(&if b == b'_' { b'-' } else { b }))
+    }) {
+        return Some(i);
+    }
+    // Ukrainian speakers who set Russian get Russian; nothing else stands in.
+    LANGS.iter().position(|l| l.0.eq_ignore_ascii_case(primary))
 }
 
 /// Sets the language: a code from `LANGS`, or "" (or "auto") for the system's.
@@ -483,6 +496,12 @@ mod tests {
         assert_eq!(code("zh-SG"), Some("zh-CN"));
         assert_eq!(code("pt-PT"), Some("pt-BR"));
         assert_eq!(code("en_GB"), Some("en"));
+        assert_eq!(code("DE-at"), Some("de"));
+        assert_eq!(code("ZH_hant_hk"), Some("zh-TW"));
+        assert_eq!(code("PT_br"), Some("pt-BR"));
+        assert_eq!(code("zh_TW"), Some("zh-TW"));
+        assert_eq!(code("é"), None);
+        assert_eq!(code(""), None);
         assert_eq!(code("xx"), None);
     }
 
