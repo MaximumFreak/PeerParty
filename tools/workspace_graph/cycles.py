@@ -8,7 +8,6 @@ from collections.abc import Iterable
 
 from .graph import WorkspaceGraph
 
-_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
 _USE_STMT_RE = re.compile(r"\b(?:pub(?:\([^)]*\))?\s+)?use\s+(crate|super)::([^;]+);")
 _TEST_FILE_NAMES = frozenset({"tests.rs"})
 
@@ -62,34 +61,175 @@ def find_crate_cycles(graph: WorkspaceGraph) -> list[list[str]]:
     return _tarjan_cycles(graph.members, adj)
 
 
+def _skip_block_comment(line: str, i: int, block_depth: int) -> tuple[int, int]:
+    """Advance `i` through a nested `/* ... */` block comment."""
+    n = len(line)
+    while i < n and block_depth > 0:
+        c = line[i]
+        if c == "/" and i + 1 < n and line[i + 1] == "*":
+            block_depth += 1
+            i += 2
+        elif c == "*" and i + 1 < n and line[i + 1] == "/":
+            block_depth -= 1
+            i += 2
+        else:
+            i += 1
+    return i, block_depth
+
+
+def _raw_string_hashes(line: str, i: int) -> tuple[int, int] | None:
+    """If `line[i:]` starts a Rust raw string (`r"..."`, `br#"..."#`, `cr#"..."#`), return `(content_start, hashes)`."""
+    ch = line[i]
+    if ch == "r":
+        if i > 0 and (line[i - 1].isalnum() or line[i - 1] == "_"):
+            return None
+        j = i + 1
+    elif ch in ("b", "c") and i + 1 < len(line) and line[i + 1] == "r":
+        if i > 0 and (line[i - 1].isalnum() or line[i - 1] == "_"):
+            return None
+        j = i + 2
+    else:
+        return None
+    n = len(line)
+    hashes = 0
+    while j < n and line[j] == "#":
+        hashes += 1
+        j += 1
+    if j < n and line[j] == '"':
+        return j + 1, hashes
+    return None
+
+
+def _skip_rust_literal(line: str, i: int) -> int | None:
+    """Skip a Rust normal/byte/C string or char literal starting at `line[i]`."""
+    n = len(line)
+    ch = line[i]
+    if ch == '"':
+        j = i + 1
+        while j < n:
+            c = line[j]
+            if c == "\\":
+                j += 2
+                continue
+            if c == '"':
+                return j + 1
+            j += 1
+        return n
+    if ch == "'":
+        # Char literals are `'x'`, `'\n'`, `'\u{...}'`; lifetimes like `'a` do not close quickly.
+        if i + 2 < n and line[i + 1] != "\\" and line[i + 2] == "'":
+            return i + 3
+        if i + 1 < n and line[i + 1] == "\\":
+            j = i + 2
+            while j < n and j <= i + 12:
+                if line[j] == "'":
+                    return j + 1
+                j += 1
+    return None
+
+
+def _scan_rust_line_masked(
+    line: str,
+    block_depth: int = 0,
+    raw_hashes: int | None = None,
+) -> tuple[str, int, int, int, int | None]:
+    """Strip comments and mask string/raw-string/char literal interiors with spaces."""
+    n = len(line)
+    if (
+        block_depth == 0
+        and raw_hashes is None
+        and "/" not in line
+        and '"' not in line
+        and "'" not in line
+    ):
+        return line, line.count("{"), line.count("}"), 0, None
+
+    i = 0
+    opens = 0
+    closes = 0
+    out: list[str] = []
+
+    if raw_hashes is not None:
+        end_tok = '"' + ("#" * raw_hashes)
+        k = line.find(end_tok)
+        if k == -1:
+            return " " * n, 0, 0, 0, raw_hashes
+        i = k + len(end_tok)
+        out.append(" " * i)
+        raw_hashes = None
+
+    while i < n:
+        ch = line[i]
+        if block_depth > 0:
+            start = i
+            i, block_depth = _skip_block_comment(line, i, block_depth)
+            out.append(" " * (i - start))
+            continue
+        if ch == "/" and i + 1 < n and line[i + 1] == "/":
+            break
+        if ch == "/" and i + 1 < n and line[i + 1] == "*":
+            start = i
+            i, block_depth = _skip_block_comment(line, i + 2, 1)
+            out.append(" " * (i - start))
+            continue
+        raw = _raw_string_hashes(line, i)
+        if raw is not None:
+            content_start, hashes = raw
+            end_tok = '"' + ("#" * hashes)
+            k = line.find(end_tok, content_start)
+            if k != -1:
+                end = k + len(end_tok)
+                out.append(" " * (end - i))
+                i = end
+                continue
+            out.append(" " * (n - i))
+            raw_hashes = hashes
+            break
+        if ch in ('"', "'"):
+            lit_end = _skip_rust_literal(line, i)
+            if lit_end is not None:
+                out.append(" " * (lit_end - i))
+                i = lit_end
+                continue
+        if ch == "{":
+            opens += 1
+        elif ch == "}":
+            closes += 1
+        out.append(ch)
+        i += 1
+    return "".join(out), opens, closes, block_depth, raw_hashes
+
+
 def _strip_comments_and_cfg_test(text: str) -> str:
-    """Strip line comments, block comments, and simple inline `#[cfg(test)]` blocks."""
-    # Remove block comments (non-nested) to avoid false matches in comments.
-    cleaned = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    """Strip line comments, nested block comments, literals, and inline `#[cfg(test)]` blocks."""
     out_lines: list[str] = []
     skip_cfg_test = False
     pending_cfg_test = False
     brace_depth = 0
-    for raw_line in cleaned.splitlines():
-        line = _LINE_COMMENT_RE.sub("", raw_line)
+    block_depth = 0
+    raw_hashes: int | None = None
+    for raw_line in text.splitlines():
+        line, opens, closes, block_depth, raw_hashes = _scan_rust_line_masked(
+            raw_line, block_depth, raw_hashes
+        )
         stripped = line.strip()
         if skip_cfg_test:
-            brace_depth += line.count("{") - line.count("}")
+            brace_depth += opens - closes
             if brace_depth <= 0:
                 skip_cfg_test = False
                 brace_depth = 0
             continue
         if stripped.startswith("#[cfg(test)]") or stripped.startswith("#[cfg(all(test,"):
-            if "{" in line:
-                brace_depth = line.count("{") - line.count("}")
+            if opens > 0 or closes > 0:
+                brace_depth = opens - closes
                 if brace_depth > 0:
                     skip_cfg_test = True
             elif not stripped.endswith(";"):
                 pending_cfg_test = True
             continue
         if pending_cfg_test:
-            if "{" in line:
-                brace_depth = line.count("{") - line.count("}")
+            if opens > 0 or closes > 0:
+                brace_depth = opens - closes
                 if brace_depth > 0:
                     skip_cfg_test = True
                 pending_cfg_test = False

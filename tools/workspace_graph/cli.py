@@ -338,13 +338,12 @@ def main(argv: list[str] | None = None) -> int:
         event, labels = _resolve_event_and_labels(args)
         if args.files is not None:
             changed_files: list[str] | None = list(args.files)
+        elif "CHANGED" not in os.environ:
+            changed_files = None
         else:
             raw_changed = os.environ.get("CHANGED", "")
             lines = [line.strip() for line in raw_changed.splitlines() if line.strip()]
-            if event == "pull_request" and not lines:
-                changed_files = None
-            else:
-                changed_files = lines
+            changed_files = lines or None
         plan = compute_sanitizer_plan(
             graph,
             event_name=event,
