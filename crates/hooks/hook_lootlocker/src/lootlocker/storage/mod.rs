@@ -1,7 +1,7 @@
 //! Local disk-persisted Player Storage (KV), Player Files, Leaderboards,
 //! Progressions, Metadata, and benign Triggers for the LootLocker LAN stand-in.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -80,7 +80,7 @@ struct StoreState {
     loaded_for: Option<String>,
     kv: HashMap<String, KvEntry>,
     next_file_id: u64,
-    files: HashMap<u64, PlayerFileEntry>,
+    files: BTreeMap<u64, PlayerFileEntry>,
     leaderboards: HashMap<String, HashMap<String, LeaderboardScore>>,
     progressions: HashMap<String, ProgressionEntry>,
 }
@@ -325,11 +325,9 @@ fn serialize_store(st: &StoreState) -> String {
         })
         .collect();
 
-    let mut file_ids: Vec<u64> = st.files.keys().copied().collect();
-    file_ids.sort_unstable();
-    let files_arr: Vec<Json> = file_ids
-        .into_iter()
-        .filter_map(|id| st.files.get(&id))
+    let files_arr: Vec<Json> = st
+        .files
+        .values()
         .map(|f| {
             Json::obj(vec![
                 ("id", Json::u64(f.id)),
@@ -395,23 +393,28 @@ fn persist_to_dir(st: &StoreState, dir: &Path, player_ulid: &str) {
     let _ = persist_doc(dir, player_ulid, &doc);
 }
 
+fn kv_entry_json(k: &str, entry: &KvEntry) -> Json {
+    Json::obj(vec![
+        ("key", Json::str(k)),
+        ("value", Json::str(&entry.value)),
+        ("is_public", Json::Bool(entry.is_public)),
+        ("order", Json::int(entry.order)),
+    ])
+}
+
 fn kv_payload_json(st: &StoreState, filter_key: Option<&str>) -> String {
-    let mut keys: Vec<&String> = st.kv.keys().collect();
-    keys.sort_unstable();
     let mut items = Vec::new();
-    for k in keys {
-        if let Some(want) = filter_key
-            && k != want
-        {
-            continue;
+    if let Some(want) = filter_key {
+        if let Some((k, entry)) = st.kv.get_key_value(want) {
+            items.push(kv_entry_json(k, entry));
         }
-        if let Some(entry) = st.kv.get(k) {
-            items.push(Json::obj(vec![
-                ("key", Json::str(k)),
-                ("value", Json::str(&entry.value)),
-                ("is_public", Json::Bool(entry.is_public)),
-                ("order", Json::int(entry.order)),
-            ]));
+    } else {
+        let mut keys: Vec<&String> = st.kv.keys().collect();
+        keys.sort_unstable();
+        for k in keys {
+            if let Some(entry) = st.kv.get(k) {
+                items.push(kv_entry_json(k, entry));
+            }
         }
     }
     Json::obj(vec![
@@ -576,12 +579,7 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
 
     match (method, tail) {
         ("GET", "" | "/") => {
-            let mut ids: Vec<u64> = st.files.keys().copied().collect();
-            ids.sort_unstable();
-            let items: Vec<Json> = ids
-                .into_iter()
-                .filter_map(|id| st.files.get(&id).map(file_entry_json))
-                .collect();
+            let items: Vec<Json> = st.files.values().map(file_entry_json).collect();
             (
                 200,
                 Json::obj(vec![("items", Json::Arr(items))]).to_string(),
