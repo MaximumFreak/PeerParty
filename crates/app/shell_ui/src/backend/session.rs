@@ -5,7 +5,7 @@ use std::path::Path;
 use peerparty_rt::launch_types::SlotInput;
 use peerparty_rt::store::{GameOptions, Prefs};
 
-use super::BackendError;
+use super::error::BackendError;
 
 /// Normalized and fingerprinted room code metadata.
 #[derive(Clone, Debug)]

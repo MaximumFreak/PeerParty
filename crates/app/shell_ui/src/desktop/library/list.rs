@@ -2,7 +2,9 @@
 
 use eframe::egui::{self, Align2, Color32, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
-use super::{QuickPlayStyle, paint_live_badge, paint_quick_play_button};
+use super::chrome::{
+    PadPillStyle, QuickPlayStyle, paint_live_badge, paint_pad_pill_chrome, paint_quick_play_button,
+};
 use crate::backend::GameEntry as Game;
 use crate::desktop::{Action, App, IconSlot, fx, hover_in, widgets};
 use peerparty_rt::t;
@@ -463,11 +465,11 @@ impl App {
             ),
             vec2(row_ctx.uniform_pad_pill_w, 26.0),
         );
-        super::paint_pad_pill_chrome(
+        paint_pad_pill_chrome(
             p,
             pill,
             sel,
-            super::PadPillStyle {
+            PadPillStyle {
                 radius: 13.0,
                 shadow_blur: 12,
                 shadow_alpha: 120.0,

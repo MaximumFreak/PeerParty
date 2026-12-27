@@ -5,6 +5,7 @@ use eframe::egui::{
 };
 
 use super::chrome::take_panel_focus;
+use super::players_types::{LocalPlayerRowArgs, LocalRowCtx, PeerRowArgs};
 use super::{PaneVisualState, ShellAction, ShellUi, TOAST_SHOW_SECS};
 use peerparty_layout::PLAYER_COLORS;
 use peerparty_rt::t;
@@ -13,8 +14,6 @@ use peerparty_ui_kit::theme::{
 };
 use peerparty_ui_kit::widgets;
 use peerparty_ui_kit::{icons::Icon, shell_chrome};
-
-use super::players::{LocalPlayerRowArgs, LocalRowCtx, PeerRowArgs};
 
 impl ShellUi {
     pub(super) fn draw_local_player_row(

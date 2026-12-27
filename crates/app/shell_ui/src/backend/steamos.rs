@@ -2,7 +2,8 @@
 
 use std::path::Path;
 
-use super::{BackendError, GameSource};
+use super::error::BackendError;
+use super::library::GameSource;
 
 /// Result of registering PeerParty for SteamOS Gaming Mode.
 #[derive(Clone, Debug)]

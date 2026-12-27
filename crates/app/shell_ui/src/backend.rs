@@ -8,6 +8,7 @@
 //! and `Arc<dyn AppBackend>` callsites remain unchanged.
 
 mod diagnostics;
+mod error;
 mod library;
 mod platform;
 mod saves;
@@ -16,6 +17,7 @@ mod steamos;
 mod updates;
 
 pub use diagnostics::{DiagnosticsBackend, LogUploadStatus, RunLogAnalysisRequest};
+pub use error::BackendError;
 pub use library::{
     CompatInfo, DetectedSdk, GameEntry, GameSource, LibraryBackend, RgbaImageData, ScanEvent,
     SteamIdLook,
@@ -25,23 +27,6 @@ pub use saves::{SaveBackupInfo, SaveOpError, SavePlayerInfo, SaveSourceKind, Sav
 pub use session::{LaunchArgsRequest, RoomCodeInfo, SessionBackend};
 pub use steamos::{LinuxHandoffRequest, SteamosBackend, SteamosInstallReport};
 pub use updates::{UpdateBackend, UpdateChannel, UpdatePreview, UpdateRelease, UpdateStatus};
-
-/// Structured error returned across the `AppBackend` trait boundary.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum BackendError {
-    /// Operation is unsupported on this backend or platform.
-    #[error("{0}")]
-    Unsupported(String),
-    /// SteamOS Gaming Mode registration or synchronization failed.
-    #[error("{0}")]
-    Steamos(String),
-    /// Linux Gamescope-to-Plasma handoff failed.
-    #[error("{0}")]
-    Handoff(String),
-    /// Generic backend failure.
-    #[error("{0}")]
-    Failed(String),
-}
 
 /// Composite backend interface implemented by the `app` binary crate (and test fakes)
 /// by implementing each domain sub-trait: [`PlatformBackend`], [`LibraryBackend`],

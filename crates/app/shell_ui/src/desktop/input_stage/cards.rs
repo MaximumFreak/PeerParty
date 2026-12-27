@@ -8,7 +8,7 @@ use peerparty_protocol::input_shm::MAX_PADS_PER_INSTANCE;
 use peerparty_ui_kit::input_stage::{kbm_label, paint_truncated_text};
 
 use super::state::InputStage;
-use super::{mini_btn, mini_btn_width};
+use super::ui_helpers::{mini_btn, mini_btn_width};
 use crate::desktop::{fx, widgets};
 use peerparty_input::input_hub::{KbmDeviceInfo, KbmKind};
 use peerparty_input::pad::DeviceInfo;

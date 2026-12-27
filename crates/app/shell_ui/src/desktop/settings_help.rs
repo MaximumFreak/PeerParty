@@ -617,10 +617,19 @@ fn take_resettable(p: &mut Prefs, from: &Prefs) {
     p.ui.perf_hud_graph = from.ui.perf_hud_graph;
 }
 
+/// A service's name as the list shows it.
+pub fn sdk_name(sdk: &str, label: &'static str) -> &'static str {
+    match sdk {
+        "steam" => t!("sdk.steam_lobbies"),
+        "steamid" => t!("sdk.steam_id"),
+        _ => label,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::super::settings::{layer_name, layer_off_effect, layers, sdk_name};
     use super::*;
+    use peerparty_rt::game_state::{layer_name, layer_off_effect, layers};
     use peerparty_rt::store::sdk_modes;
 
     /// Reset leaves who you are and who can join alone.
