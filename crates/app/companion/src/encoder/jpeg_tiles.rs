@@ -109,7 +109,13 @@ impl DirtyTileEncoder {
     ) -> Option<(Vec<u8>, bool, usize)> {
         let min_stride = width.checked_mul(4)?;
         let min_len = stride.checked_mul(height)?;
-        if width == 0 || height == 0 || stride < min_stride || pixels.len() < min_len {
+        if width == 0
+            || height == 0
+            || width > u16::MAX as usize
+            || height > u16::MAX as usize
+            || stride < min_stride
+            || pixels.len() < min_len
+        {
             return None;
         }
         let cols = width.div_ceil(TILE_SIZE);

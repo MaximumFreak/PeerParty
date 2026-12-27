@@ -219,3 +219,20 @@ fn encode_frame_rejects_overflowing_dimensions() {
             .is_none()
     );
 }
+
+#[test]
+fn encode_frame_rejects_dimensions_exceeding_u16_max() {
+    let mut enc = DirtyTileEncoder::new(76);
+    let over = u16::MAX as usize + 1;
+    let pixels = vec![0u8; over * 4];
+    // width > u16::MAX with sufficient stride and buffer length
+    assert!(
+        enc.encode_frame(&pixels, over * 4, over, 1, false, false)
+            .is_none()
+    );
+    // height > u16::MAX with sufficient stride and buffer length
+    assert!(
+        enc.encode_frame(&pixels, 4, 1, over, false, false)
+            .is_none()
+    );
+}
