@@ -402,30 +402,44 @@ pub fn pass_on(
 
 /// The game's request as it goes to `host`.
 pub fn request_bytes(host: &str, req: &Request) -> Vec<u8> {
-    let clean_token = |s: &str| {
-        s.chars()
-            .filter(|c| !matches!(c, '\r' | '\n' | ' ' | '\t'))
-            .collect::<String>()
+    use std::fmt::Write;
+    let push_clean_token = |out: &mut String, s: &str| {
+        for c in s.chars() {
+            if !matches!(c, '\r' | '\n' | ' ' | '\t') {
+                out.push(c);
+            }
+        }
     };
-    let clean_host: String = host.chars().filter(|c| !matches!(c, '\r' | '\n')).collect();
-    let mut head = format!(
-        "{} {} HTTP/1.1\r\nHost: {clean_host}\r\n",
-        clean_token(&req.method),
-        clean_token(&req.path)
-    );
+    let headers_cap: usize = req.headers.iter().map(|(k, v)| k.len() + v.len() + 4).sum();
+    let mut head =
+        String::with_capacity(req.method.len() + req.path.len() + host.len() + headers_cap + 96);
+    push_clean_token(&mut head, &req.method);
+    head.push(' ');
+    push_clean_token(&mut head, &req.path);
+    head.push_str(" HTTP/1.1\r\nHost: ");
+    for c in host.chars() {
+        if !matches!(c, '\r' | '\n') {
+            head.push(c);
+        }
+    }
+    head.push_str("\r\n");
     for (k, v) in &req.headers {
         if !k.is_empty()
             && !HOP.iter().any(|h| k.eq_ignore_ascii_case(h))
             && !k.contains([':', '\r', '\n'])
             && !v.contains(['\r', '\n'])
         {
-            head.push_str(&format!("{k}: {v}\r\n"));
+            head.push_str(k);
+            head.push_str(": ");
+            head.push_str(v);
+            head.push_str("\r\n");
         }
     }
-    head.push_str(&format!(
+    let _ = write!(
+        head,
         "Content-Length: {}\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
         req.body.len()
-    ));
+    );
     let mut out = head.into_bytes();
     out.extend_from_slice(&req.body);
     out
@@ -802,5 +816,24 @@ mod tests {
         }
         assert_eq!(last, Some((200, "hello world".into(), true, true)));
         assert_eq!(got.len(), full.len());
+    }
+
+    #[test]
+    fn request_bytes_exact_wire_output_and_sanitization() {
+        let r = req(
+            "PO\rST ",
+            "/a\tb\n?x=1",
+            &[
+                ("X-Custom", "val1"),
+                ("Connection", "keep-alive"),
+                ("Bad:Name", "drop"),
+                ("X-Bad-Val", "line1\r\nline2"),
+                ("X-Empty", ""),
+            ],
+            "body!",
+        );
+        let raw = request_bytes("api.example\r\n.com", &r);
+        let expected = b"POST /ab?x=1 HTTP/1.1\r\nHost: api.example.com\r\nX-Custom: val1\r\nX-Empty: \r\nContent-Length: 5\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\nbody!";
+        assert_eq!(raw.as_slice(), expected.as_slice());
     }
 }

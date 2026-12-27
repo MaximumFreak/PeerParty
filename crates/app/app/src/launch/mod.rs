@@ -191,7 +191,10 @@ pub fn start(l: Launch) -> Result<Exited, LaunchError> {
     let mut prefs = settings.prefs.effective_for(&game);
     for (k, v) in l.sets.iter().filter(|(k, _)| {
         !k.eq_ignore_ascii_case("network")
-            && !k.to_ascii_lowercase().starts_with("screen.")
+            && !k
+                .as_bytes()
+                .get(..7)
+                .is_some_and(|p| p.eq_ignore_ascii_case(b"screen."))
             && !k.eq_ignore_ascii_case("solo_compositor")
     }) {
         apply_set(&mut prefs, k, v);
