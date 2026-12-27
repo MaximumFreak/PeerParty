@@ -175,3 +175,93 @@ fn shutdown_wakes_and_stops_waiting_relay_pump_while_lan_stays_alive() {
     handle.join().expect("join relay pump");
     drop(lan);
 }
+
+#[test]
+fn arrived_handles_missing_and_invalid_offered_and_keyed_ends() {
+    let port = crate::test_ports::claim(1);
+    let Ok(lan) = crate::lan::Lan::start(crate::lan::Options {
+        game: "test-relay-arrived".into(),
+        identity: crate::id::Identity::ephemeral("host"),
+        discovery_port: port,
+        extra_targets: Vec::new(),
+        log: |_| {},
+        internet: None,
+        public: None,
+        lan_discovery: false,
+        public_voice: None,
+    }) else {
+        panic!("start lan");
+    };
+
+    let hop = PeerId([1; 16]);
+    let far = PeerId([2; 16]);
+    let me = lan.me();
+    let offered_key: EndKey = (hop, far, 100);
+    let keyed_key: EndKey = (hop, far, 101);
+    let missing_key: EndKey = (hop, far, 102);
+
+    let (tx1, _rx1) = mpsc::channel();
+    let (tx2, _rx2) = mpsc::channel();
+    let keys = Keys::derive(&[7u8; 32], &Ephemeral::new(), &Ephemeral::new().blob);
+    let Some(keys) = keys else {
+        panic!("derive keys");
+    };
+
+    {
+        let mut s = lan.inner.state.lock();
+        s.relay.ends.insert(
+            offered_key,
+            End {
+                tx: tx1,
+                queued: Arc::new(AtomicUsize::new(0)),
+                crypt: Crypt::Offered(Ephemeral::new()),
+            },
+        );
+        s.relay.ends.insert(
+            keyed_key,
+            End {
+                tx: tx2,
+                queued: Arc::new(AtomicUsize::new(0)),
+                crypt: Crypt::Keyed {
+                    keys,
+                    sent: 0,
+                    got: 0,
+                },
+            },
+        );
+        // Enqueue invalid ANSWER for Offered, invalid DATA for Keyed, and unknown stream (missing).
+        s.relay.inbox.push((
+            hop,
+            Msg::Relay {
+                stream: offered_key.2,
+                from: far,
+                to: me,
+                data: vec![ANSWER, 0, 1, 2],
+            },
+        ));
+        s.relay.inbox.push((
+            hop,
+            Msg::Relay {
+                stream: keyed_key.2,
+                from: far,
+                to: me,
+                data: vec![DATA, 0xde, 0xad, 0xbe, 0xef],
+            },
+        ));
+        s.relay.inbox.push((
+            hop,
+            Msg::Relay {
+                stream: missing_key.2,
+                from: far,
+                to: me,
+                data: vec![OFFER, 0, 1],
+            },
+        ));
+        drain(&lan.inner, &mut s);
+        assert!(!s.relay.ends.contains_key(&offered_key));
+        assert!(!s.relay.ends.contains_key(&keyed_key));
+        assert!(!s.relay.ends.contains_key(&missing_key));
+    }
+
+    lan.shutdown();
+}

@@ -8,6 +8,55 @@ use super::{
     PUBLIC_PRESENCE_EVERY, Peer, PeerId, relay,
 };
 
+fn step_peer(
+    id: PeerId,
+    p: &mut Peer,
+    now: Instant,
+    log: fn(&str),
+    expired: &mut Vec<PeerId>,
+    gave_up: &mut Vec<PeerId>,
+    late: &mut Vec<(PeerId, Vec<(String, String)>)>,
+) {
+    if p.phase
+        .grace_until()
+        .is_some_and(|t| t <= now || p.link.overfull())
+    {
+        expired.push(id);
+        return;
+    }
+    if p.phase.is_live() {
+        if let Some(n) = p.link.ack_due(now) {
+            p.conn.send(&Msg::Ack { recv: n });
+        }
+        // Messages lost on a connection that was cut while another carried later
+        // ones: asked for again, and in the end given up on.
+        match p.link.gap_due(now) {
+            Some(crate::link::Gap::Ask(from)) => {
+                log(&format!(
+                    "lan peer {id} ({}): messages after {from} missing; asking for them again",
+                    p.name
+                ));
+                p.conn.send(&Msg::Resend { from });
+            }
+            Some(crate::link::Gap::GaveUp(lost)) => {
+                log(&format!(
+                    "lan peer {id} ({}): {lost} message(s) lost for good",
+                    p.name
+                ));
+                gave_up.push(id);
+            }
+            None => {}
+        }
+    }
+    if p.presence_late.is_some()
+        && p.presences
+            .take(now, PUBLIC_PRESENCE_BURST, PUBLIC_PRESENCE_EVERY)
+        && let Some(kv) = p.presence_late.take()
+    {
+        late.push((id, kv));
+    }
+}
+
 impl Lan {
     /// Times out searches and joins. Call it every frame, before `poll`.
     pub fn tick(&self) {
@@ -35,40 +84,53 @@ impl Lan {
         }
         relay::drain(&self.inner, &mut s);
         let starts = relay::tick(&self.inner, &mut s, now);
-        // Connections a peer moved off and never finished (MOVE_WAIT): retired, and what
-        // they held back is delivered.
-        let unfinished: Vec<PeerId> = s
-            .peers
-            .iter_mut()
-            .filter_map(|(id, p)| {
-                let mut any = false;
-                for x in p.prior.iter_mut().filter(|x| !x.done && x.retire_at <= now) {
-                    x.done = true;
-                    x.conn.retire();
-                    any = true;
-                }
-                any.then_some(*id)
-            })
-            .collect();
+        // Single combined pass over `s.peers` (replacing 4 separate HashMap scans):
+        // - `unfinished`: old connections past `MOVE_WAIT` to retire & release held msgs
+        // - `expired`: peers past grace timeout or with overfull links (skip ack/gap/presence_late)
+        // - `ack_due`/`gap_due`: live peer link acknowledgements and gap resend/give-up
+        // - `late`: public player presence held back by ration, once there's room
+        let mut unfinished: Vec<PeerId> = Vec::new();
+        let mut expired: Vec<PeerId> = Vec::new();
+        let mut late: Vec<(PeerId, Vec<(String, String)>)> = Vec::new();
+        for (&id, p) in &mut s.peers {
+            let mut any_prior = false;
+            for x in p.prior.iter_mut().filter(|x| !x.done && x.retire_at <= now) {
+                x.done = true;
+                x.conn.retire();
+                any_prior = true;
+            }
+            if any_prior {
+                unfinished.push(id);
+                continue;
+            }
+            step_peer(
+                id,
+                p,
+                now,
+                self.inner.log,
+                &mut expired,
+                &mut gave_up,
+                &mut late,
+            );
+        }
         for id in unfinished {
             (self.inner.log)(&format!(
                 "lan peer {id} didn't finish its old connection in {}s: retired it",
                 MOVE_WAIT.as_secs()
             ));
             s.release(self.inner.me, id);
+            if let Some(p) = s.peers.get_mut(&id) {
+                step_peer(
+                    id,
+                    p,
+                    now,
+                    self.inner.log,
+                    &mut expired,
+                    &mut gave_up,
+                    &mut late,
+                );
+            }
         }
-        // Peers whose connection dropped and that didn't come back in time (or had more
-        // waiting for them than is kept), and acknowledgements of what came quietly.
-        let expired: Vec<PeerId> = s
-            .peers
-            .iter()
-            .filter(|(_, p)| {
-                p.phase
-                    .grace_until()
-                    .is_some_and(|t| t <= now || p.link.overfull())
-            })
-            .map(|(id, _)| *id)
-            .collect();
         for id in expired {
             if let Some(p) = s.peers.remove(&id) {
                 p.conn.close();
@@ -84,48 +146,6 @@ impl Lan {
             }
             s.peer_lost(self.inner.me, id);
         }
-        for (id, p) in &mut s.peers {
-            if !p.phase.is_live() {
-                continue;
-            }
-            if let Some(n) = p.link.ack_due(now) {
-                p.conn.send(&Msg::Ack { recv: n });
-            }
-            // Messages lost on a connection that was cut while another carried later
-            // ones: asked for again, and in the end given up on.
-            match p.link.gap_due(now) {
-                Some(crate::link::Gap::Ask(from)) => {
-                    (self.inner.log)(&format!(
-                        "lan peer {id} ({}): messages after {from} missing; asking for them again",
-                        p.name
-                    ));
-                    p.conn.send(&Msg::Resend { from });
-                }
-                Some(crate::link::Gap::GaveUp(lost)) => {
-                    (self.inner.log)(&format!(
-                        "lan peer {id} ({}): {lost} message(s) lost for good",
-                        p.name
-                    ));
-                    gave_up.push(*id);
-                }
-                None => {}
-            }
-        }
-        // A public player's presence held back by its ration, once there's room.
-        let late: Vec<(PeerId, Vec<(String, String)>)> = s
-            .peers
-            .iter_mut()
-            .filter(|(_, p)| p.presence_late.is_some())
-            .filter_map(|(id, p)| {
-                if !p
-                    .presences
-                    .take(now, PUBLIC_PRESENCE_BURST, PUBLIC_PRESENCE_EVERY)
-                {
-                    return None;
-                }
-                p.presence_late.take().map(|kv| (*id, kv))
-            })
-            .collect();
         for (id, kv) in late {
             if s.presence.get(&id) != Some(&kv) {
                 s.presence.insert(id, kv);
@@ -205,5 +225,151 @@ impl Lan {
         }
         self.cut_closed_tunnels(&s, now);
         (starts, gave_up)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Event, Identity, Options, PeerPhase, Trust};
+    use super::*;
+
+    #[test]
+    fn tick_single_pass_skips_presence_late_for_expired_peer_and_flushes_live_peer() {
+        let port = crate::test_ports::claim(1);
+        let Ok(lan) = Lan::start(Options {
+            game: "test-tick-single-pass".into(),
+            identity: Identity::ephemeral("tick-test"),
+            discovery_port: port,
+            extra_targets: Vec::new(),
+            log: |_| {},
+            internet: None,
+            public: None,
+            lan_discovery: false,
+            public_voice: None,
+        }) else {
+            panic!("start lan");
+        };
+
+        let me = lan.me();
+        let expired_id = PeerId([0xA1; 16]);
+        let live_id = PeerId([0xB2; 16]);
+        let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        let past = Instant::now() - std::time::Duration::from_secs(1);
+
+        let (expired_conn, _rx_exp, _q_exp) = crate::mesh::Conn::test_with_channel(expired_id, me);
+        let mut expired_peer = Peer::new(expired_conn, "expired".into(), ip, Trust::Lan, false);
+        expired_peer.phase = PeerPhase::Grace { until: past };
+        expired_peer.presence_late = Some(vec![("k".into(), "expired".into())]);
+
+        let (live_conn, _rx_live, _q_live) = crate::mesh::Conn::test_with_channel(live_id, me);
+        let mut live_peer = Peer::new(live_conn, "live".into(), ip, Trust::Lan, false);
+        live_peer.presence_late = Some(vec![("k".into(), "live".into())]);
+
+        {
+            let mut s = lan.inner.state.lock();
+            s.peers.insert(expired_id, expired_peer);
+            s.peers.insert(live_id, live_peer);
+        }
+
+        let _ = lan.tick_locked();
+
+        {
+            let s = lan.inner.state.lock();
+            assert!(!s.peers.contains_key(&expired_id));
+            assert!(!s.presence.contains_key(&expired_id));
+            assert!(
+                !s.events
+                    .iter()
+                    .any(|e| matches!(e, Event::PresenceChanged(id) if *id == expired_id))
+            );
+            assert!(s.peers.contains_key(&live_id));
+            assert_eq!(
+                s.presence.get(&live_id),
+                Some(&vec![("k".into(), "live".into())])
+            );
+            assert!(
+                s.events
+                    .iter()
+                    .any(|e| matches!(e, Event::PresenceChanged(id) if *id == live_id))
+            );
+        }
+
+        lan.shutdown();
+    }
+
+    #[test]
+    fn tick_defers_checks_until_after_release_for_unfinished_peer() {
+        use super::super::Prior;
+
+        let port = crate::test_ports::claim(1);
+        let Ok(lan) = Lan::start(Options {
+            game: "test-tick-unfinished".into(),
+            identity: Identity::ephemeral("tick-unfinished-test"),
+            discovery_port: port,
+            extra_targets: Vec::new(),
+            log: |_| {},
+            internet: None,
+            public: None,
+            lan_discovery: false,
+            public_voice: None,
+        }) else {
+            panic!("start lan");
+        };
+
+        let me = lan.me();
+        let ip = std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+        let past = Instant::now() - std::time::Duration::from_secs(1);
+
+        let live_id = PeerId([0xC3; 16]);
+        let (live_conn, _rx_l, _q_l) = crate::mesh::Conn::test_with_channel(live_id, me);
+        let (prior_conn_l, _rx_pl, _q_pl) = crate::mesh::Conn::test_with_channel(live_id, me);
+        let mut live_peer = Peer::new(live_conn, "live-u".into(), ip, Trust::Lan, false);
+        live_peer.prior.push_back(Prior {
+            conn: prior_conn_l,
+            held: Vec::new(),
+            done: false,
+            retire_at: past,
+        });
+        live_peer.presence_late = Some(vec![("k".into(), "after".into())]);
+
+        let exp_id = PeerId([0xD4; 16]);
+        let (exp_conn, _rx_e, _q_e) = crate::mesh::Conn::test_with_channel(exp_id, me);
+        let (prior_conn_e, _rx_pe, _q_pe) = crate::mesh::Conn::test_with_channel(exp_id, me);
+        let mut exp_peer = Peer::new(exp_conn, "exp-u".into(), ip, Trust::Lan, false);
+        exp_peer.phase = PeerPhase::Grace { until: past };
+        exp_peer.prior.push_back(Prior {
+            conn: prior_conn_e,
+            held: Vec::new(),
+            done: false,
+            retire_at: past,
+        });
+        exp_peer.presence_late = Some(vec![("k".into(), "never".into())]);
+
+        {
+            let mut s = lan.inner.state.lock();
+            s.peers.insert(live_id, live_peer);
+            s.peers.insert(exp_id, exp_peer);
+        }
+
+        let _ = lan.tick_locked();
+
+        {
+            let s = lan.inner.state.lock();
+            // Live unfinished peer retired its prior, ran release, then flushed presence_late.
+            assert!(
+                s.peers
+                    .get(&live_id)
+                    .is_some_and(|p| p.prior.is_empty() && p.presence_late.is_none())
+            );
+            assert_eq!(
+                s.presence.get(&live_id),
+                Some(&vec![("k".into(), "after".into())])
+            );
+            // Expired unfinished peer was removed after release and did not emit presence_late.
+            assert!(!s.peers.contains_key(&exp_id));
+            assert!(!s.presence.contains_key(&exp_id));
+        }
+
+        lan.shutdown();
     }
 }
