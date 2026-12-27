@@ -9,7 +9,7 @@ use super::super::actions::{Plan, plan};
 use super::super::{App, PendingStart, Session, saves, theme};
 use super::{SpawnOkBackend, game, noop_backend, sample};
 use crate::IdleShellUi;
-use crate::backend::{AppBackend, GameSource as Source};
+use crate::backend::GameSource as Source;
 
 /// Every card in the grid answers the pointer: hovered and clicked at its middle, it's
 /// the one selected, with no game selected yet and with one (its page open) beside.
@@ -445,7 +445,13 @@ fn play_split_in_embedded_live_session_queues_switch_before_linux_handoff() {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     struct HandoffSpyBackend(Arc<AtomicBool>);
-    impl AppBackend for HandoffSpyBackend {
+    impl crate::backend::PlatformBackend for HandoffSpyBackend {}
+    impl crate::backend::LibraryBackend for HandoffSpyBackend {}
+    impl crate::backend::SavesBackend for HandoffSpyBackend {}
+    impl crate::backend::SessionBackend for HandoffSpyBackend {}
+    impl crate::backend::UpdateBackend for HandoffSpyBackend {}
+    impl crate::backend::DiagnosticsBackend for HandoffSpyBackend {}
+    impl crate::backend::SteamosBackend for HandoffSpyBackend {
         fn linux_check_and_run_handoff(
             &self,
             _req: crate::backend::LinuxHandoffRequest<'_>,
