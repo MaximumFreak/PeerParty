@@ -37,7 +37,7 @@ def fetch_pr_files(repo: str, pr_num: str) -> list[str] | None:
             "--paginate",
             f"repos/{repo}/pulls/{pr_num}/files",
             "--jq",
-            ".[] | .filename, (.previous_filename // empty)",
+            ".[] | {filename, previous_filename}",
         ],
         capture_output=True,
         text=True,
@@ -45,10 +45,25 @@ def fetch_pr_files(repo: str, pr_num: str) -> list[str] | None:
     if res.returncode != 0 or not res.stdout.strip():
         print(f"Could not list PR files (rc={res.returncode}); running full suite.", file=sys.stderr)
         return None
-    files = [line.strip() for line in res.stdout.splitlines() if line.strip()]
-    if len(files) >= 3000:
+    raw_lines = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+    if len(raw_lines) >= 3000:
         print("PR touches >=3000 files; running full suite.", file=sys.stderr)
         return None
+    files: list[str] = []
+    for line in raw_lines:
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            print("Could not parse PR files response; running full suite.", file=sys.stderr)
+            return None
+        if not isinstance(entry, dict):
+            continue
+        filename = str(entry.get("filename") or "").strip()
+        if filename:
+            files.append(filename)
+        previous = str(entry.get("previous_filename") or "").strip()
+        if previous:
+            files.append(previous)
     return files
 
 

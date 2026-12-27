@@ -161,6 +161,261 @@ def _needs_rustfmt_workspace(changed_files: list[str]) -> bool:
     return False
 
 
+def _append_linter_steps(
+    steps: list[Step],
+    warnings: list[str],
+    *,
+    run_actionlint: bool,
+    run_shellcheck: bool,
+    run_ruff: bool,
+    run_typos: bool,
+    has_actionlint: bool,
+    has_shellcheck: bool,
+    has_ruff: bool,
+    has_typos: bool,
+    shellcheck_files: tuple[str, ...],
+    strict: bool,
+) -> None:
+    if run_actionlint:
+        _add_optional_tool(
+            steps,
+            warnings,
+            tool="actionlint",
+            available=has_actionlint,
+            strict=strict,
+            tool_steps=[Step("actionlint", ("actionlint",))],
+        )
+    if run_shellcheck:
+        if not has_shellcheck:
+            warnings.append(_missing_tool_warning("shellcheck", strict=strict))
+        elif shellcheck_files:
+            steps.append(Step("shellcheck", ("shellcheck", *shellcheck_files)))
+        else:
+            warnings.append("Skipping shellcheck: no shellcheck target files were provided.")
+    if run_ruff:
+        _add_optional_tool(
+            steps,
+            warnings,
+            tool="ruff",
+            available=has_ruff,
+            strict=strict,
+            tool_steps=[
+                Step("ruff", ("ruff", "check", "--select", "E9,F63,F7,F82", "tools", "tests"))
+            ],
+        )
+    if run_typos:
+        _add_optional_tool(
+            steps,
+            warnings,
+            tool="typos",
+            available=has_typos,
+            strict=strict,
+            tool_steps=[Step("typos", ("typos", *_TYPOS_PATHS))],
+        )
+
+
+def _append_windows_steps(
+    graph: wg.WorkspaceGraph,
+    steps: list[Step],
+    warnings: list[str],
+    *,
+    core_pkgs: list[str],
+    hook_pkgs: list[str],
+    hook_x86_pkgs: list[str],
+    app_pkgs: list[str],
+    include_x86: bool,
+    skip_tests: bool,
+    has_i686_target: bool,
+    as_json: bool,
+    cargo_env: dict[str, str],
+    test_runner: tuple[str, ...],
+    core_test_runner: tuple[str, ...],
+) -> None:
+    core_hook = [*core_pkgs, *hook_pkgs]
+    doc_pkgs = [*core_pkgs, *hook_pkgs, *app_pkgs]
+    msg_fmt = ("--message-format=json",) if as_json else ()
+    if core_hook:
+        steps.append(_clippy_step("clippy-x64", core_hook, msg_fmt, cargo_env))
+        steps.append(_clippy_step("clippy-lib", core_hook, msg_fmt, cargo_env, lib_only=True))
+        if doc_pkgs:
+            steps.append(
+                Step(
+                    "doc-check",
+                    ("cargo", "doc", "--locked", "--no-deps", *msg_fmt, *_pkg_args(doc_pkgs)),
+                    {**cargo_env, "RUSTDOCFLAGS": "-D warnings"},
+                )
+            )
+    if hook_x86_pkgs and include_x86:
+        if has_i686_target:
+            steps.append(
+                _clippy_step(
+                    "clippy-x86",
+                    hook_x86_pkgs,
+                    msg_fmt,
+                    cargo_env,
+                    target="i686-pc-windows-msvc",
+                )
+            )
+        else:
+            warnings.append(
+                "Skipping clippy-x86: rustup target `i686-pc-windows-msvc` is not installed "
+                "(run `rustup target add i686-pc-windows-msvc`)."
+            )
+    if app_pkgs:
+        steps.append(_clippy_step("clippy-app", app_pkgs, msg_fmt, cargo_env))
+        if not core_hook and doc_pkgs:
+            steps.append(
+                Step(
+                    "doc-check",
+                    ("cargo", "doc", "--locked", "--no-deps", *msg_fmt, *_pkg_args(doc_pkgs)),
+                    {**cargo_env, "RUSTDOCFLAGS": "-D warnings"},
+                )
+            )
+        if "peerparty" in app_pkgs:
+            steps.append(
+                Step(
+                    "bin-check",
+                    (
+                        "cargo",
+                        "rustc",
+                        "--locked",
+                        "-p",
+                        "peerparty",
+                        "--bin",
+                        "peerparty",
+                        *msg_fmt,
+                        "--",
+                        "-D",
+                        "dead_code",
+                        "-D",
+                        "unused_imports",
+                    ),
+                    cargo_env,
+                )
+            )
+    if not skip_tests:
+        test_pkgs = [*core_pkgs, *hook_pkgs, *app_pkgs]
+        if test_pkgs:
+            steps.append(
+                Step(
+                    "tests",
+                    (*core_test_runner, *_pkg_args(test_pkgs)),
+                    cargo_env,
+                )
+            )
+        if hook_x86_pkgs and include_x86 and has_i686_target:
+            steps.append(
+                Step(
+                    "tests-x86",
+                    (
+                        *test_runner,
+                        "--lib",
+                        *_pkg_args(hook_x86_pkgs),
+                        "--target",
+                        "i686-pc-windows-msvc",
+                    ),
+                    cargo_env,
+                )
+            )
+        doctest_pkgs = wg.filter_doctest_crates(
+            graph,
+            [p for p in test_pkgs if p not in DOCTEST_EXCLUDE],
+        )
+        if doctest_pkgs:
+            steps.append(
+                Step(
+                    "doctests",
+                    ("cargo", "test", "--doc", "--locked", *_pkg_args(doctest_pkgs)),
+                    cargo_env,
+                )
+            )
+
+
+def _append_linux_steps(
+    graph: wg.WorkspaceGraph,
+    steps: list[Step],
+    *,
+    core_pkgs: list[str],
+    linux_pkgs: list[str],
+    skip_tests: bool,
+    as_json: bool,
+    cargo_env: dict[str, str],
+    core_test_runner: tuple[str, ...],
+) -> None:
+    pkgs = [*core_pkgs, *linux_pkgs]
+    doc_crates_linux = linux_doc_crates(graph)
+    msg_fmt = ("--message-format=json",) if as_json else ()
+    if pkgs:
+        steps.append(_clippy_step("clippy-linux", pkgs, msg_fmt, cargo_env))
+        doc_pkgs = [p for p in pkgs if p in doc_crates_linux]
+        if doc_pkgs:
+            steps.append(
+                Step(
+                    "doc-check",
+                    ("cargo", "doc", "--locked", "--no-deps", *msg_fmt, *_pkg_args(doc_pkgs)),
+                    {**cargo_env, "RUSTDOCFLAGS": "-D warnings"},
+                )
+            )
+    if "peerparty" in linux_pkgs:
+        steps.append(
+            Step(
+                "bin-check",
+                (
+                    "cargo",
+                    "rustc",
+                    "--locked",
+                    "-p",
+                    "peerparty",
+                    "--bin",
+                    "peerparty",
+                    *msg_fmt,
+                    "--",
+                    "-D",
+                    "dead_code",
+                    "-D",
+                    "unused_imports",
+                ),
+                cargo_env,
+            )
+        )
+    if core_pkgs:
+        for crate in wg.sanitizer_core_pkgs(graph):
+            steps.append(
+                Step(
+                    f"feature-check-no-default-{crate}",
+                    ("cargo", "check", "--locked", "-p", crate, "--no-default-features", *msg_fmt),
+                    cargo_env,
+                )
+            )
+            steps.append(
+                Step(
+                    f"feature-check-all-{crate}",
+                    ("cargo", "check", "--locked", "-p", crate, "--all-features", *msg_fmt),
+                    cargo_env,
+                )
+            )
+    if not skip_tests and pkgs:
+        steps.append(
+            Step(
+                "tests",
+                (*core_test_runner, *_pkg_args(pkgs)),
+                cargo_env,
+            )
+        )
+        doctest_pkgs = wg.filter_doctest_crates(
+            graph,
+            [p for p in pkgs if p in doc_crates_linux],
+        )
+        if doctest_pkgs:
+            steps.append(
+                Step(
+                    "doctests",
+                    ("cargo", "test", "--doc", "--locked", *_pkg_args(doctest_pkgs)),
+                    cargo_env,
+                )
+            )
+
+
 def build_plan(
     graph: wg.WorkspaceGraph,
     *,
@@ -304,46 +559,20 @@ def build_plan(
         )
 
     if check_linters:
-        if run_actionlint:
-            _add_optional_tool(
-                steps,
-                warnings,
-                tool="actionlint",
-                available=has_actionlint,
-                strict=strict,
-                tool_steps=[Step("actionlint", ("actionlint",))],
-            )
-        if run_shellcheck:
-            _add_optional_tool(
-                steps,
-                warnings,
-                tool="shellcheck",
-                available=has_shellcheck,
-                strict=strict,
-                tool_steps=[Step("shellcheck", ("shellcheck", *shellcheck_files))] if shellcheck_files else [],
-            )
-        if run_ruff:
-            _add_optional_tool(
-                steps,
-                warnings,
-                tool="ruff",
-                available=has_ruff,
-                strict=strict,
-                tool_steps=[
-                    Step("ruff", ("ruff", "check", "--select", "E9,F63,F7,F82", "tools", "tests"))
-                ],
-            )
-        if run_typos:
-            _add_optional_tool(
-                steps,
-                warnings,
-                tool="typos",
-                available=has_typos,
-                strict=strict,
-                tool_steps=[
-                    Step("typos", ("typos", *_TYPOS_PATHS))
-                ],
-            )
+        _append_linter_steps(
+            steps,
+            warnings,
+            run_actionlint=run_actionlint,
+            run_shellcheck=run_shellcheck,
+            run_ruff=run_ruff,
+            run_typos=run_typos,
+            has_actionlint=has_actionlint,
+            has_shellcheck=has_shellcheck,
+            has_ruff=has_ruff,
+            has_typos=has_typos,
+            shellcheck_files=shellcheck_files,
+            strict=strict,
+        )
 
     is_windows = platform_name.startswith("win")
     is_linux = platform_name.startswith("linux")
@@ -361,177 +590,33 @@ def build_plan(
     )
 
     if is_windows:
-        core_hook = [*core_pkgs, *hook_pkgs]
-        doc_pkgs = [*core_pkgs, *hook_pkgs, *app_pkgs]
-        msg_fmt = ("--message-format=json",) if as_json else ()
-        if core_hook:
-            steps.append(_clippy_step("clippy-x64", core_hook, msg_fmt, cargo_env))
-            steps.append(_clippy_step("clippy-lib", core_hook, msg_fmt, cargo_env, lib_only=True))
-            if doc_pkgs:
-                steps.append(
-                    Step(
-                        "doc-check",
-                        ("cargo", "doc", "--locked", "--no-deps", *msg_fmt, *_pkg_args(doc_pkgs)),
-                        {**cargo_env, "RUSTDOCFLAGS": "-D warnings"},
-                    )
-                )
-        if hook_x86_pkgs and include_x86:
-            if has_i686_target:
-                steps.append(
-                    _clippy_step(
-                        "clippy-x86",
-                        hook_x86_pkgs,
-                        msg_fmt,
-                        cargo_env,
-                        target="i686-pc-windows-msvc",
-                    )
-                )
-            else:
-                warnings.append(
-                    "Skipping clippy-x86: rustup target `i686-pc-windows-msvc` is not installed "
-                    "(run `rustup target add i686-pc-windows-msvc`)."
-                )
-        if app_pkgs:
-            steps.append(_clippy_step("clippy-app", app_pkgs, msg_fmt, cargo_env))
-            if not core_hook and doc_pkgs:
-                steps.append(
-                    Step(
-                        "doc-check",
-                        ("cargo", "doc", "--locked", "--no-deps", *msg_fmt, *_pkg_args(doc_pkgs)),
-                        {**cargo_env, "RUSTDOCFLAGS": "-D warnings"},
-                    )
-                )
-            if "peerparty" in app_pkgs:
-                steps.append(
-                    Step(
-                        "bin-check",
-                        (
-                            "cargo",
-                            "rustc",
-                            "--locked",
-                            "-p",
-                            "peerparty",
-                            "--bin",
-                            "peerparty",
-                            *msg_fmt,
-                            "--",
-                            "-D",
-                            "dead_code",
-                            "-D",
-                            "unused_imports",
-                        ),
-                        cargo_env,
-                    )
-                )
-        if not skip_tests:
-            test_pkgs = [*core_pkgs, *hook_pkgs, *app_pkgs]
-            if test_pkgs:
-                steps.append(
-                    Step(
-                        "tests",
-                        (*core_test_runner, *_pkg_args(test_pkgs)),
-                        cargo_env,
-                    )
-                )
-            if hook_x86_pkgs and include_x86 and has_i686_target:
-                steps.append(
-                    Step(
-                        "tests-x86",
-                        (
-                            *test_runner,
-                            "--lib",
-                            *_pkg_args(hook_x86_pkgs),
-                            "--target",
-                            "i686-pc-windows-msvc",
-                        ),
-                        cargo_env,
-                    )
-                )
-            doctest_pkgs = wg.filter_doctest_crates(
-                graph,
-                [p for p in test_pkgs if p not in DOCTEST_EXCLUDE],
-            )
-            if doctest_pkgs:
-                steps.append(
-                    Step(
-                        "doctests",
-                        ("cargo", "test", "--doc", "--locked", *_pkg_args(doctest_pkgs)),
-                        cargo_env,
-                    )
-                )
+        _append_windows_steps(
+            graph,
+            steps,
+            warnings,
+            core_pkgs=core_pkgs,
+            hook_pkgs=hook_pkgs,
+            hook_x86_pkgs=hook_x86_pkgs,
+            app_pkgs=app_pkgs,
+            include_x86=include_x86,
+            skip_tests=skip_tests,
+            has_i686_target=has_i686_target,
+            as_json=as_json,
+            cargo_env=cargo_env,
+            test_runner=test_runner,
+            core_test_runner=core_test_runner,
+        )
     elif is_linux:
-        pkgs = [*core_pkgs, *linux_pkgs]
-        doc_crates_linux = linux_doc_crates(graph)
-        msg_fmt = ("--message-format=json",) if as_json else ()
-        if pkgs:
-            steps.append(_clippy_step("clippy-linux", pkgs, msg_fmt, cargo_env))
-            doc_pkgs = [p for p in pkgs if p in doc_crates_linux]
-            if doc_pkgs:
-                steps.append(
-                    Step(
-                        "doc-check",
-                        ("cargo", "doc", "--locked", "--no-deps", *msg_fmt, *_pkg_args(doc_pkgs)),
-                        {**cargo_env, "RUSTDOCFLAGS": "-D warnings"},
-                    )
-                )
-        if "peerparty" in linux_pkgs:
-            steps.append(
-                Step(
-                    "bin-check",
-                    (
-                        "cargo",
-                        "rustc",
-                        "--locked",
-                        "-p",
-                        "peerparty",
-                        "--bin",
-                        "peerparty",
-                        *msg_fmt,
-                        "--",
-                        "-D",
-                        "dead_code",
-                        "-D",
-                        "unused_imports",
-                    ),
-                    cargo_env,
-                )
-            )
-        if core_pkgs:
-            for crate in wg.sanitizer_core_pkgs(graph):
-                steps.append(
-                    Step(
-                        f"feature-check-no-default-{crate}",
-                        ("cargo", "check", "--locked", "-p", crate, "--no-default-features", *msg_fmt),
-                        cargo_env,
-                    )
-                )
-                steps.append(
-                    Step(
-                        f"feature-check-all-{crate}",
-                        ("cargo", "check", "--locked", "-p", crate, "--all-features", *msg_fmt),
-                        cargo_env,
-                    )
-                )
-        if not skip_tests and pkgs:
-            steps.append(
-                Step(
-                    "tests",
-                    (*core_test_runner, *_pkg_args(pkgs)),
-                    cargo_env,
-                )
-            )
-            doctest_pkgs = wg.filter_doctest_crates(
-                graph,
-                [p for p in pkgs if p in doc_crates_linux],
-            )
-            if doctest_pkgs:
-                steps.append(
-                    Step(
-                        "doctests",
-                        ("cargo", "test", "--doc", "--locked", *_pkg_args(doctest_pkgs)),
-                        cargo_env,
-                    )
-                )
+        _append_linux_steps(
+            graph,
+            steps,
+            core_pkgs=core_pkgs,
+            linux_pkgs=linux_pkgs,
+            skip_tests=skip_tests,
+            as_json=as_json,
+            cargo_env=cargo_env,
+            core_test_runner=core_test_runner,
+        )
     else:
         warnings.append(f"Unsupported platform `{platform_name}`: ran hygiene, tools-tests, and rustfmt only.")
 

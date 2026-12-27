@@ -137,6 +137,29 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
                 tool,
             )
 
+        _, steps_sc_empty, warnings_sc_empty = vp.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=[".github/workflows/ci.yml"],
+            run_all=False,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=True,
+            has_i686_target=False,
+            has_actionlint=True,
+            has_shellcheck=True,
+            has_ruff=True,
+            has_typos=True,
+            shellcheck_files=(),
+            check_linters=True,
+            python_exe="python3",
+        )
+        self.assertNotIn("shellcheck", [s.name for s in steps_sc_empty])
+        self.assertTrue(
+            any("no shellcheck target files" in w for w in warnings_sc_empty),
+            warnings_sc_empty,
+        )
+
     def test_rust_only_pr_warns_missing_machete_only(self) -> None:
         names, warnings = self._plan(
             ["crates/core/base/src/lib.rs"],

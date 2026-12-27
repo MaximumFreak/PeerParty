@@ -1051,6 +1051,23 @@ class VerifyPlanTests(unittest.TestCase):
         self.assertEqual(diags[1]["line"], 22)
         self.assertEqual(diags[1]["code"], "ValueError")
 
+        # Short 20-char dividers inside traceback/assertion output must not split blocks.
+        short_div_output = (
+            "======================================================================\n"
+            "FAIL: test_div (test_demo.DemoTests.test_div)\n"
+            "----------------------------------------------------------------------\n"
+            "Traceback (most recent call last):\n"
+            f'  File "{root / "tools" / "test_demo.py"}", line 30, in test_div\n'
+            "    assert_text()\n"
+            "--------------------\n"
+            "AssertionError: mismatch after short divider\n"
+            "----------------------------------------------------------------------\n"
+        )
+        short_diags = verify.parse_unittest_diagnostics(short_div_output, root=root)
+        self.assertEqual(len(short_diags), 1)
+        self.assertEqual(short_diags[0]["code"], "AssertionError")
+        self.assertIn("mismatch after short divider", str(short_diags[0]["message"]))
+
         steps = [
             verify.Step(
                 "tools-tests",
