@@ -2589,6 +2589,26 @@ class HygieneCheckTests(unittest.TestCase):
                 ],
             )
 
+    def test_check_py_file_sizes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            tools = root / "tools"
+            sub = tools / "sub"
+            pycache = tools / "__pycache__"
+            sub.mkdir(parents=True)
+            pycache.mkdir(parents=True)
+            (tools / "ok.py").write_text("x = 1\n" * 5, encoding="utf-8")
+            (sub / "too_big.py").write_text("x = 1\n" * 12, encoding="utf-8")
+            (tools / "test_big.py").write_text("x = 1\n" * 20, encoding="utf-8")
+            (pycache / "cached.py").write_text("x = 1\n" * 20, encoding="utf-8")
+
+            errs = hc.check_py_file_sizes(root, max_lines=10)
+            self.assertEqual(
+                errs,
+                ["tools/sub/too_big.py: 12 lines exceeds limit of 10 (split module under tools/)"],
+            )
+            self.assertEqual(hc.check_py_file_sizes(root, max_lines=12), [])
+
 
 if __name__ == "__main__":
     unittest.main()

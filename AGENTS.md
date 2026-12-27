@@ -48,7 +48,7 @@ over broad grep/read loops when starting cold:
   `implementations`, `affected`, `cycles`, `status`, `sync`.
 - **CLI (`codegraph`)**: `codegraph explore "<topic>"`, `codegraph callers <sym>`,
   `codegraph callees <sym>`, `codegraph impact <sym>`, `codegraph status`.
-- **Fallback (no CodeGraph)**: `python3 tools/workspace_graph.py cycles` checks crate-level DAG acyclicity and intra-crate module import cycles standalone.
+- **Fallback & authoritative cycle check**: `dev_code_graph(action="cycles")` includes benign intra-crate `mod.rs` <-> child and trait/impl cross-crate edges; `python3 tools/workspace_graph.py cycles` is authoritative for crate-DAG acyclicity (and also checks intra-crate module import cycles standalone).
 
 ## Build and check
 

@@ -88,7 +88,15 @@ from .security_checks import (
     check_ip_redaction,
     check_own_socket_registration,
 )
+from .doc_checks import (
+    check_doc_links,
+    check_doc_paths,
+    check_env_vars_doc,
+    check_locale_sync,
+    check_stale_doc_comments,
+)
 from .workspace_checks import (
+    DEFAULT_MAX_PY_FILE_LINES,
     NIGHTLY_PIN_RE,
     NIGHTLY_PIN_WORKFLOWS,
     _parse_hub_modules,
@@ -96,14 +104,10 @@ from .workspace_checks import (
     check_architecture_map,
     check_catalog_sync,
     check_ci_image_tags,
-    check_doc_links,
-    check_doc_paths,
     check_empty_src_dirs,
-    check_env_vars_doc,
-    check_locale_sync,
     check_nightly_pins,
+    check_py_file_sizes,
     check_script_paths,
-    check_stale_doc_comments,
     check_workspace_parity,
 )
 
@@ -117,6 +121,7 @@ __all__ = [
     "CROSS_CRATE_REACH_RE",
     "DEFAULT_MAX_FILE_LINES",
     "DEFAULT_MAX_FN_LINES",
+    "DEFAULT_MAX_PY_FILE_LINES",
     "DOC_PATH_EXT_RE",
     "ENV_ALLOWLIST",
     "ENV_LIT_RE",
@@ -170,6 +175,7 @@ __all__ = [
     "check_locale_sync",
     "check_nightly_pins",
     "check_own_socket_registration",
+    "check_py_file_sizes",
     "check_raw_com_refcount",
     "check_raw_detours",
     "check_raw_env_literals",
