@@ -372,15 +372,10 @@ pub(super) fn load_nodes(path: &Option<PathBuf>) -> Vec<([u8; 20], SocketAddr)> 
 
 fn format_nodes(nodes: &[([u8; 20], SocketAddr)]) -> String {
     use std::fmt::Write as _;
-    const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
     let take_n = nodes.len().min(200);
     let mut out = String::with_capacity(take_n * 64);
     for (id, addr) in nodes.iter().rev().take(take_n) {
-        for &b in id {
-            out.push(HEX_LOWER[(b >> 4) as usize] as char);
-            out.push(HEX_LOWER[(b & 0x0f) as usize] as char);
-        }
-        let _ = writeln!(out, " {addr}");
+        let _ = writeln!(out, "{} {addr}", crate::hex(id));
     }
     out
 }

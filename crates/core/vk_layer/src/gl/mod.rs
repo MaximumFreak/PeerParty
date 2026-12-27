@@ -293,13 +293,6 @@ pub(crate) fn ext_string_has(exts: &str, needle: &str) -> bool {
     !needle.is_empty() && exts.split_ascii_whitespace().any(|tok| tok == needle)
 }
 
-/// Returns `true` when the OpenGL extension string advertises both `GL_EXT_semaphore`
-/// and `GL_EXT_semaphore_fd` required for Vulkan-to-GL `OPAQUE_FD` semaphore interop.
-#[cfg(test)]
-pub(crate) fn has_gl_semaphore_fd_exts(exts: &str) -> bool {
-    ext_string_has(exts, "GL_EXT_semaphore") && ext_string_has(exts, "GL_EXT_semaphore_fd")
-}
-
 /// Returns `true` when the matched Vulkan physical device advertises
 /// `VK_KHR_external_semaphore_fd` and supports exporting both `OPAQUE_FD` (for
 /// `glImportSemaphoreFdEXT`) and `SYNC_FD` (for compositor GPU-to-GPU waits).

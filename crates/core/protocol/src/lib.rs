@@ -40,6 +40,17 @@ pub mod session;
 pub mod shm;
 pub mod transport;
 
+pub(crate) const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+pub(crate) fn encode_hex(bytes: &[u8], lut: &[u8; 16]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(lut[(b >> 4) as usize] as char);
+        out.push(lut[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
 pub use catalog::{
     ANTICHEAT_PATTERNS, FRONTS, LAYERS, LayerEntry, SDKS, SdkEntry, is_anticheat_name,
 };

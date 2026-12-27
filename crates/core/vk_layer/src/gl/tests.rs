@@ -489,21 +489,6 @@ fn is_default_read_buffer_matches_expected_back_and_front_enums() {
 }
 
 #[test]
-fn has_gl_semaphore_fd_exts_requires_both_exact_extensions() {
-    assert!(has_gl_semaphore_fd_exts(
-        "GL_EXT_memory_object GL_EXT_semaphore GL_EXT_semaphore_fd GL_ARB_sync"
-    ));
-    assert!(!has_gl_semaphore_fd_exts(
-        "GL_EXT_semaphore GL_EXT_semaphore_win32"
-    ));
-    assert!(!has_gl_semaphore_fd_exts("GL_EXT_semaphore_fd"));
-    assert!(!has_gl_semaphore_fd_exts(
-        "GL_EXT_semaphore_fd_extra GL_EXT_semaphore"
-    ));
-    assert!(!has_gl_semaphore_fd_exts(""));
-}
-
-#[test]
 fn vk_supports_sync_relay_requires_extension_and_both_exportable_handle_types() {
     let exp = crate::vk::VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT;
     assert!(vk_supports_sync_relay(true, exp, exp));

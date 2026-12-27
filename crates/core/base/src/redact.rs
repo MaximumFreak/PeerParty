@@ -44,10 +44,6 @@ impl StackFmtBuf {
     fn as_bytes(&self) -> &[u8] {
         &self.buf[..self.len]
     }
-
-    fn as_str(&self) -> &str {
-        std::str::from_utf8(self.as_bytes()).unwrap_or("")
-    }
 }
 
 impl std::fmt::Write for StackFmtBuf {
@@ -153,32 +149,18 @@ define_redacted_addr!(
 
 /// An internet address as logs show it: a tag, or the address with `debug()`.
 pub fn addr(a: SocketAddr) -> String {
-    let buf = StackFmtBuf::fmt_addr(a);
-    if debug() {
-        buf.as_str().to_owned()
-    } else {
-        let m = crate::mac16(key(), &[buf.as_bytes()]);
-        format!("peer-{:02x}{:02x}{:02x}", m[0], m[1], m[2])
-    }
+    RedactedAddr::new(a).to_string()
 }
 
 /// Our own public address as logs show it: hidden but for the port (which tells NAT
 /// types apart), or all of it with `debug()`.
 pub fn own(a: SocketAddr) -> String {
-    if debug() {
-        StackFmtBuf::fmt_addr(a).as_str().to_owned()
-    } else {
-        format!("<hidden>:{}", a.port())
-    }
+    RedactedOwnAddr::new(a).to_string()
 }
 
 /// For LAN logs: addresses on the LAN or this PC as they are, anything else tagged.
 pub fn lan(a: SocketAddr) -> String {
-    if is_local(a.ip()) {
-        StackFmtBuf::fmt_addr(a).as_str().to_owned()
-    } else {
-        addr(a)
-    }
+    RedactedLanAddr::new(a).to_string()
 }
 
 /// Loopback, private, link-local or unspecified: not an internet address.

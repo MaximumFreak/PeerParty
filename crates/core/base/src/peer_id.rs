@@ -39,19 +39,10 @@ impl PeerId {
     }
 }
 
-const HEX: &[u8; 16] = b"0123456789abcdef";
-
-fn encode_hex_buf(bytes: &[u8], out: &mut [u8]) {
-    for (dst, &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
-        dst[0] = HEX[(b >> 4) as usize];
-        dst[1] = HEX[(b & 0x0f) as usize];
-    }
-}
-
 impl fmt::Display for PeerId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut buf = [0u8; 32];
-        encode_hex_buf(&self.0, &mut buf);
+        crate::hex::encode_hex_buf(&self.0, &mut buf);
         f.write_str(std::str::from_utf8(&buf).unwrap_or(""))
     }
 }
@@ -59,7 +50,7 @@ impl fmt::Display for PeerId {
 impl fmt::Debug for PeerId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut buf = [0u8; 8];
-        encode_hex_buf(&self.0[..4], &mut buf);
+        crate::hex::encode_hex_buf(&self.0[..4], &mut buf);
         write!(f, "PeerId({})", std::str::from_utf8(&buf).unwrap_or(""))
     }
 }

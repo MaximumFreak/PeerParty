@@ -1,14 +1,20 @@
 //! Lowercase hex for keys, ids and checksums.
 
+pub(crate) const HEX: &[u8; 16] = b"0123456789abcdef";
+
+pub(crate) fn encode_hex_buf(bytes: &[u8], out: &mut [u8]) {
+    for (dst, &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
+        dst[0] = HEX[(b >> 4) as usize];
+        dst[1] = HEX[(b & 0x0f) as usize];
+    }
+}
+
 /// Encodes `b` as a lowercase hexadecimal string.
 pub fn hex(b: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(b.len() * 2);
-    for &byte in b {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0x0f) as usize] as char);
-    }
-    out
+    let mut out = vec![0u8; b.len() * 2];
+    encode_hex_buf(b, &mut out);
+    // `encode_hex_buf` writes only ASCII lowercase hex digits from `HEX`.
+    String::from_utf8(out).unwrap_or_default()
 }
 
 #[inline]
