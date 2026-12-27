@@ -1,0 +1,154 @@
+name: Mutation Testing
+
+on:
+  schedule:
+    - cron: "0 8 * * 0"
+  workflow_dispatch:
+
+concurrency:
+  group: mutants-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mutants:
+    name: cargo-mutants (protocol & base)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Resolve pinned Rust channel
+        id: rust
+        run: |
+          set -euo pipefail
+          channel="$(sed -nE 's/^channel[[:space:]]*=[[:space:]]*"([^"]+)"/\1/p' rust-toolchain.toml | head -n1)"
+          if [ -z "$channel" ]; then
+            echo "Failed to read channel from rust-toolchain.toml" >&2
+            exit 1
+          fi
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      - name: Restore pinned Linux Rust toolchain
+        id: toolchain_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/${{ steps.rust.outputs.channel }}*
+          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
+
+      - name: Install pinned Linux Rust toolchain
+        if: steps.toolchain_cache.outputs.cache-hit != 'true'
+        uses: ./.github/actions/install-rustup-toolchain
+        with:
+          channel: ${{ steps.rust.outputs.channel }}
+
+      - name: Save pinned Linux Rust toolchain
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.toolchain_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/${{ steps.rust.outputs.channel }}*
+          key: rustup-linux-v2-${{ runner.os }}-${{ runner.arch }}-${{ steps.rust.outputs.channel }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: mutants-linux-v1
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
+
+      - name: Restore cargo-mutants
+        id: mutants_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: tool-cargo-mutants-27.1.0-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Install cargo-mutants
+        if: steps.mutants_cache.outputs.cache-hit != 'true'
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
+        with:
+          tool: cargo-mutants@27.1.0
+
+      - name: Save cargo-mutants
+        if: (github.ref == 'refs/heads/main' || github.event_name == 'schedule') && steps.mutants_cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-mutants
+          key: tool-cargo-mutants-27.1.0-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Run cargo-mutants on peerparty_protocol and peerparty_base
+        env:
+          CARGO_INCREMENTAL: "1"
+        run: |
+          set -euo pipefail
+          status=0
+          cargo mutants \
+            --package peerparty_protocol \
+            --package peerparty_base \
+            --timeout 60 \
+            --jobs 2 \
+            --output mutants.out \
+            -- --locked || status=$?
+          echo "cargo-mutants exit code: $status"
+          # Exit code 2 indicates missed mutants (reported below); fail on unexpected tool/baseline errors.
+          if [ "$status" -ne 0 ] && [ "$status" -ne 2 ]; then
+            exit "$status"
+          fi
+
+      - name: Summarize mutation testing results
+        if: always()
+        run: |
+          python3 - << 'EOF'
+          import os, pathlib
+
+          out = pathlib.Path("mutants.out")
+          def count_lines(name: str) -> int:
+              p = out / name
+              if not p.is_file():
+                  return 0
+              return sum(1 for line in p.read_text(encoding="utf-8").splitlines() if line.strip())
+
+          caught = count_lines("caught.txt")
+          missed = count_lines("missed.txt")
+          unviable = count_lines("unviable.txt")
+          timeout = count_lines("timeout.txt")
+          tested = caught + missed + timeout
+          score = (caught / tested * 100.0) if tested else 0.0
+
+          lines = [
+              "## Mutation Testing Summary (`peerparty_protocol`, `peerparty_base`)",
+              "",
+              "| Metric | Count |",
+              "| --- | ---: |",
+              f"| Caught | {caught} |",
+              f"| Missed | {missed} |",
+              f"| Timeout | {timeout} |",
+              f"| Unviable | {unviable} |",
+              f"| Mutation score | {score:.1f}% |",
+              "",
+          ]
+          output = "\n".join(lines)
+          print(output)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write(output)
+          EOF
+
+      - name: Upload cargo-mutants report artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutants-report
+          path: mutants.out/
+          retention-days: 14
+          if-no-files-found: ignore
