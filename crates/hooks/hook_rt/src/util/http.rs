@@ -265,6 +265,9 @@ fn hex_val(b: u8) -> Option<u8> {
 
 fn decode_percent_inner(raw: &str, plus_as_space: bool) -> String {
     let bytes = raw.as_bytes();
+    if !bytes.contains(&b'%') && (!plus_as_space || !bytes.contains(&b'+')) {
+        return raw.to_string();
+    }
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
@@ -291,11 +294,38 @@ pub fn percent_decode(raw: &str) -> String {
     decode_percent_inner(raw, false)
 }
 
+fn is_clean_refusal_path(p: &str) -> bool {
+    let bytes = p.as_bytes();
+    if bytes.is_empty() || bytes[0] != b'/' {
+        return false;
+    }
+    if bytes.len() == 1 {
+        return true;
+    }
+    if bytes[bytes.len() - 1] == b'/' {
+        return false;
+    }
+    let mut prev = b'/';
+    for &b in &bytes[1..] {
+        if matches!(b, b'%' | b'\\' | b';' | b'\0')
+            || b.is_ascii_uppercase()
+            || (prev == b'/' && b == b'/')
+        {
+            return false;
+        }
+        prev = b;
+    }
+    !bytes.contains(&b'.') || p.split('/').all(|seg| seg != "." && seg != "..")
+}
+
 /// Iteratively percent-decodes (up to 4 passes), converts `\` to `/`, strips matrix
 /// parameters (`;...`), collapses `//`, resolves `.`/`..` dot-segments, and lowercases
 /// `path`. Returns `(normalized_path, saw_nul)`.
 pub fn normalize_refusal_path(path: &str) -> (String, bool) {
     let without_query = path.split(['?', '#']).next().unwrap_or(path);
+    if is_clean_refusal_path(without_query) {
+        return (without_query.to_string(), false);
+    }
     let mut decoded = without_query.to_string();
     for _ in 0..4 {
         let next = percent_decode(&decoded);
@@ -555,6 +585,76 @@ mod tests {
         assert_eq!(
             normalize_refusal_path("/a/./b//../c"),
             ("/a/c".to_string(), false)
+        );
+    }
+
+    #[test]
+    fn decode_percent_inner_fast_and_slow_paths() {
+        assert_eq!(decode_percent_inner("", false), "");
+        assert_eq!(decode_percent_inner("", true), "");
+        let clean48 = "/api/v1/sessions/active/rooms/list/player-status";
+        assert_eq!(clean48.len(), 48);
+        assert_eq!(decode_percent_inner(clean48, false), clean48);
+        assert_eq!(decode_percent_inner(clean48, true), clean48);
+        assert_eq!(decode_percent_inner("/a+b", false), "/a+b");
+        assert_eq!(decode_percent_inner("/a+b", true), "/a b");
+        assert_eq!(decode_percent_inner("/a%20b+c", false), "/a b+c");
+        assert_eq!(decode_percent_inner("/a%20b+c", true), "/a b c");
+    }
+
+    #[test]
+    fn normalize_refusal_path_fast_path_and_edge_cases() {
+        let clean48 = "/api/v1/sessions/active/rooms/list/player-status";
+        assert!(is_clean_refusal_path(clean48));
+        assert_eq!(
+            normalize_refusal_path(clean48),
+            (clean48.to_string(), false)
+        );
+        assert_eq!(
+            normalize_refusal_path(&format!("{clean48}?foo=1#bar")),
+            (clean48.to_string(), false)
+        );
+        assert!(is_clean_refusal_path("/"));
+        assert_eq!(normalize_refusal_path("/"), ("/".to_string(), false));
+        assert!(!is_clean_refusal_path(""));
+        assert_eq!(normalize_refusal_path(""), ("/".to_string(), false));
+        assert!(!is_clean_refusal_path("/a/"));
+        assert_eq!(normalize_refusal_path("/a/"), ("/a".to_string(), false));
+        assert!(is_clean_refusal_path("/a.b/c"));
+        assert_eq!(
+            normalize_refusal_path("/a.b/c"),
+            ("/a.b/c".to_string(), false)
+        );
+        assert!(is_clean_refusal_path("/.foo/bar"));
+        assert_eq!(
+            normalize_refusal_path("/.foo/bar"),
+            ("/.foo/bar".to_string(), false)
+        );
+        assert!(!is_clean_refusal_path("/a/./b"));
+        assert_eq!(
+            normalize_refusal_path("/a/./b"),
+            ("/a/b".to_string(), false)
+        );
+        assert!(!is_clean_refusal_path("/a/../b"));
+        assert_eq!(normalize_refusal_path("/a/../b"), ("/b".to_string(), false));
+        assert!(!is_clean_refusal_path("/API//v1/./a/../b%20c"));
+        assert_eq!(
+            normalize_refusal_path("/API//v1/./a/../b%20c"),
+            ("/api/v1/b c".to_string(), false)
+        );
+        assert!(!is_clean_refusal_path("/a;foo=1/b"));
+        assert_eq!(
+            normalize_refusal_path("/a;foo=1/b"),
+            ("/a/b".to_string(), false)
+        );
+        assert!(!is_clean_refusal_path(r"/a\b"));
+        assert_eq!(normalize_refusal_path(r"/a\b"), ("/a/b".to_string(), false));
+        assert!(!is_clean_refusal_path("/a\0b"));
+        assert_eq!(normalize_refusal_path("/a\0b"), ("/a\0b".to_string(), true));
+        assert!(!is_clean_refusal_path("/Upper/Path"));
+        assert_eq!(
+            normalize_refusal_path("/Upper/Path"),
+            ("/upper/path".to_string(), false)
         );
     }
 
