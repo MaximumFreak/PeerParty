@@ -599,8 +599,11 @@ impl Overlay {
     /// The corner notifications, drawn alone while the overlay is closed. Returns their
     /// area in points (what the host needs to show).
     pub fn toasts_frame(&mut self, ui: &mut egui::Ui) -> Option<Rect> {
-        let now = Instant::now();
-        self.toasts.retain(|t| t.until > now);
+        if self.toasts.is_empty() {
+            self.next_toast_expire = None;
+            return None;
+        }
+        self.prune_toasts_at(Instant::now());
         if self.toasts.is_empty() {
             return None;
         }

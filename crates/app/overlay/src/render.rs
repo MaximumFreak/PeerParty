@@ -226,8 +226,11 @@ impl Overlay {
 
     /// The notifications showing now (the ones over go): what they say.
     pub fn toast_list(&mut self) -> Vec<(String, String)> {
-        let now = Instant::now();
-        self.toasts.retain(|t| t.until > now);
+        if self.toasts.is_empty() {
+            self.next_toast_expire = None;
+            return Vec::new();
+        }
+        self.prune_toasts_at(Instant::now());
         self.toasts
             .iter()
             .map(|t| (t.title.clone(), t.detail.clone()))

@@ -8,6 +8,7 @@ use peerparty_rt::store::Prefs;
 use peerparty_rt::t;
 use peerparty_ui_kit::theme;
 use serde_json::Value;
+use std::time::{Duration, Instant};
 
 /// Renders each page to a PNG (in PEERPARTY_PREVIEW_DIR, when set) and checks the
 /// pages draw something.
@@ -607,4 +608,57 @@ fn peer_ping_ip_and_official_servers_respect_via_and_mode() {
         .find(|r| r.id == "peer lan1")
         .expect("LAN peer listed");
     assert_eq!(lan_row.main, Action::Profile(0));
+}
+
+#[test]
+fn toast_expire_gate_skips_empty_unexpired_and_handles_out_of_order_expiry() {
+    let mut o = Overlay::new("Game".into());
+    let now = Instant::now();
+    let Some(t0) = now.checked_sub(Duration::from_secs(20)) else {
+        panic!("monotonic clock too close to epoch");
+    };
+    let mk_toast = |title: &str, until: Instant| Toast {
+        title: title.into(),
+        detail: "detail".into(),
+        until,
+    };
+
+    // Empty fast-path keeps next_toast_expire None.
+    assert!(o.toasts.is_empty());
+    assert_eq!(o.next_toast_expire, None);
+    o.prune_toasts_at(t0);
+    assert!(o.toasts.is_empty());
+    assert_eq!(o.next_toast_expire, None);
+    assert!(o.toast_list().is_empty());
+    assert!(!o.has_toasts());
+
+    // Out-of-order expiry durations: later push has an earlier expiry.
+    let exp_late = t0 + Duration::from_secs(10);
+    let exp_early = t0 + Duration::from_secs(4);
+    o.toasts.push(mk_toast("late", exp_late));
+    o.note_toast_expire(exp_late);
+    o.toasts.push(mk_toast("early", exp_early));
+    o.note_toast_expire(exp_early);
+    assert_eq!(o.next_toast_expire, Some(exp_early));
+
+    // Unexpired fast-path leaves both entries and cached min untouched.
+    o.prune_toasts_at(t0 + Duration::from_secs(3));
+    assert_eq!(o.toasts.len(), 2);
+    assert_eq!(o.next_toast_expire, Some(exp_early));
+
+    // Exact boundary expiry evicts `early` and advances next_toast_expire to `late`.
+    o.prune_toasts_at(exp_early);
+    assert_eq!(o.toasts.len(), 1);
+    assert_eq!(o.toasts[0].title, "late");
+    assert_eq!(o.next_toast_expire, Some(exp_late));
+
+    // delay_toasts shifts both toast deadlines and next_toast_expire forward.
+    let shift = Duration::from_secs(5);
+    o.delay_toasts(shift);
+    assert_eq!(o.next_toast_expire, Some(exp_late + shift));
+
+    // Exact boundary expiry of delayed toast clears toasts and resets next_toast_expire.
+    o.prune_toasts_at(exp_late + shift);
+    assert!(o.toasts.is_empty());
+    assert_eq!(o.next_toast_expire, None);
 }
