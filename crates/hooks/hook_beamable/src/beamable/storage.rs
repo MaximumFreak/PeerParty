@@ -4,7 +4,7 @@
 //! `config::storage_dir()` so saves survive restarts in local LAN play.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use peerparty_core::sync::traced::Mutex;
@@ -94,9 +94,7 @@ fn blob_path_for(key: &str) -> Option<PathBuf> {
     Some(saves_dir().join(flat))
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    crate::util::local_store::write_atomic(path, bytes)
-}
+use crate::util::local_store::write_atomic as atomic_write;
 
 fn ensure_stats_loaded(st: &mut StorageState) {
     if st.loaded_stats {

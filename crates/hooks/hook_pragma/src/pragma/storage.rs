@@ -50,7 +50,7 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 fn sanitize_key(raw: &str) -> Option<String> {
-    let clean: String = raw.trim().chars().take(MAX_KEY_LEN).collect();
+    let clean = crate::util::baas::clamp_trimmed_chars(raw, MAX_KEY_LEN);
     if clean.is_empty() { None } else { Some(clean) }
 }
 

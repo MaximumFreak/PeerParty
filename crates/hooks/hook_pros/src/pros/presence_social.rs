@@ -120,6 +120,13 @@ fn encode_channel_history(channel_name: &str, msgs: &[ChatMsg]) -> Vec<u8> {
     hist.into_bytes()
 }
 
+fn push_channel_msg(list: &mut Vec<ChatMsg>, msg: ChatMsg) {
+    if list.len() >= MAX_MESSAGES_PER_CHANNEL {
+        list.remove(0);
+    }
+    list.push(msg);
+}
+
 /// Ingests an incoming LAN chat packet (`channel\0text`) into channel history and
 /// pushes a `MESSAGING_USER_UPDATE` notification over Push WebSocket.
 pub fn ingest_lan_chat(from: PeerId, raw: &[u8]) {
@@ -143,10 +150,7 @@ pub fn ingest_lan_chat(from: PeerId, raw: &[u8]) {
             return;
         }
         let list = st.channels.entry(channel.clone()).or_default();
-        if list.len() >= MAX_MESSAGES_PER_CHANNEL {
-            list.remove(0);
-        }
-        list.push(msg.clone());
+        push_channel_msg(list, msg.clone());
         encode_channel_history(&channel, &[msg])
     };
     broadcast_push(PUSH_MSG_MESSAGING_USER_UPDATE, Some(&hist_bytes));
@@ -200,10 +204,7 @@ pub fn handle_messaging(method: &str, body: &[u8]) -> Vec<u8> {
                     let mut st = lock_ordered(social(), LockLevel::SdkState, "pros.social");
                     if st.channels.len() < MAX_CHAT_CHANNELS || st.channels.contains_key(&channel) {
                         let list = st.channels.entry(channel.clone()).or_default();
-                        if list.len() >= MAX_MESSAGES_PER_CHANNEL {
-                            list.remove(0);
-                        }
-                        list.push(msg);
+                        push_channel_msg(list, msg);
                     }
                 }
                 if let Some(lan) = crate::net::lan() {

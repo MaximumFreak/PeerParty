@@ -27,36 +27,6 @@ const REFUSED_PREFIXES: &[&str] = &[
     "/wallet/user_wallets",
 ];
 
-/// Normalizes a request path for refusal checks and routing: strips query/fragment,
-/// iteratively percent-decodes (up to 3 passes), converts backslashes to `/`, resolves
-/// `.` and `..` dot-segments, collapses repeated slashes, and lowercases ASCII.
-pub(crate) fn normalize_path(path: &str) -> String {
-    let mut s = path.split(['?', '#']).next().unwrap_or(path).to_string();
-    for _ in 0..3 {
-        let decoded = crate::util::http::percent_decode(&s);
-        if decoded == s {
-            break;
-        }
-        s = decoded;
-    }
-    let stripped = s.split(['?', '#']).next().unwrap_or(&s);
-    let mut segments: Vec<&str> = Vec::new();
-    for part in stripped.split(['/', '\\']) {
-        match part {
-            "" | "." => {}
-            ".." => {
-                segments.pop();
-            }
-            seg => segments.push(seg),
-        }
-    }
-    if segments.is_empty() {
-        "/".to_string()
-    } else {
-        format!("/{}", segments.join("/")).to_ascii_lowercase()
-    }
-}
-
 /// Strips a leading `/beam` path segment (`"/beam"` -> `"/"`, `"/beam/..."` -> `"/..."`)
 /// while leaving paths like `"/beamable"` intact.
 pub(crate) fn strip_beam_prefix(clean: &str) -> &str {
@@ -80,10 +50,18 @@ pub(crate) fn is_refused_clean_path(clean: &str) -> bool {
     })
 }
 
+/// Normalizes a request path for refusal checks and routing, stripping any query/fragment
+/// revealed by percent-decoding inside `normalize_refusal_path`.
+pub(crate) fn normalize_path(path: &str) -> (String, bool) {
+    let (norm, has_nul) = crate::util::http::normalize_refusal_path(path);
+    let clean = norm.split(['?', '#']).next().unwrap_or(&norm);
+    (clean.to_string(), has_nul)
+}
+
 /// Returns `true` when a path touches entitlements, fulfillment, wallet, or DLC checks.
 pub fn is_refused_path(path: &str) -> bool {
-    let normalized = normalize_path(path);
-    is_refused_clean_path(strip_beam_prefix(&normalized))
+    let (normalized, has_nul) = normalize_path(path);
+    has_nul || is_refused_clean_path(strip_beam_prefix(&normalized))
 }
 
 /// Standard `503 Service Unavailable` response for refused commerce/entitlement routes.

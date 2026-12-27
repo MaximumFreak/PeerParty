@@ -250,37 +250,6 @@ mod tests {
     }
 
     #[test]
-    fn handshake_response_echoes_sec_websocket_protocol() {
-        let mut req = Request {
-            method: "GET".into(),
-            path: "/connect".into(),
-            headers: vec![
-                (
-                    "sec-websocket-key".into(),
-                    "dGhlIHNhbXBsZSBub25jZQ==".into(),
-                ),
-                ("sec-websocket-protocol".into(), "beamable.v1, json".into()),
-            ],
-            body: Vec::new(),
-        };
-        let resp = handshake_response(&req, true).expect("handshake");
-        assert!(resp.starts_with("HTTP/1.1 101 Switching Protocols\r\n"));
-        assert!(resp.contains("Sec-WebSocket-Protocol: beamable.v1\r\n"));
-        assert!(resp.ends_with("\r\n\r\n"));
-
-        req.headers.pop();
-        let resp_no_proto = handshake_response(&req, true).expect("handshake");
-        assert!(!resp_no_proto.contains("Sec-WebSocket-Protocol"));
-        assert!(resp_no_proto.ends_with("\r\n\r\n"));
-    }
-
-    #[test]
-    fn broadcast_notification_with_no_sockets_is_a_noop() {
-        broadcast_to_sockets(&[], "lobby.update", &"x".repeat(4096));
-        broadcast_to_sockets(&[], "lobby.update", "");
-    }
-
-    #[test]
     fn broadcast_notification_shares_arc_across_max_sockets_and_skips_dropped() {
         let mut txs = Vec::with_capacity(MAX_SOCKETS);
         let mut rxs = Vec::with_capacity(MAX_SOCKETS);

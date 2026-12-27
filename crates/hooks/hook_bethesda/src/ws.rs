@@ -25,11 +25,6 @@ pub fn is_ws_request(req: &Request) -> bool {
         && (clean == "/notification/v1/system" || super::sdk_config::is_notification_ws_host(host))
 }
 
-/// Builds the RFC 6455 `101 Switching Protocols` response for a WebSocket upgrade.
-pub fn handshake_response(req: &Request) -> Option<Vec<u8>> {
-    crate::util::ws::handshake_response(req, true).map(String::into_bytes)
-}
-
 fn run_ws_loop<S: Read + Write>(
     mut stream: S,
     req: &Request,
@@ -53,7 +48,7 @@ fn run_ws_loop<S: Read + Write>(
     if buf.len() > MAX_FRAME_BYTES {
         return;
     }
-    let Some(resp) = handshake_response(req) else {
+    let Some(resp) = crate::util::ws::handshake_response(req, true).map(String::into_bytes) else {
         return;
     };
     if stream.write_all(&resp).is_err() {

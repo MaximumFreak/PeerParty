@@ -326,35 +326,42 @@ struct MpState {
     matchmaking_id: Option<String>,
 }
 
+fn bounded_fifo_insert<V>(
+    map: &mut HashMap<String, V>,
+    order: &mut VecDeque<String>,
+    max_len: usize,
+    key: String,
+    value: V,
+) {
+    if !map.contains_key(&key) {
+        while map.len() >= max_len {
+            let Some(old_key) = order.pop_front() else {
+                break;
+            };
+            map.remove(&old_key);
+        }
+        order.push_back(key.clone());
+    }
+    map.insert(key, value);
+}
+
 impl MpState {
     fn insert_party(&mut self, party: PartyRec) {
         let key = party.party_id.clone();
-        if !self.parties.contains_key(&key) {
-            while self.parties.len() >= MAX_PARTIES {
-                let Some(old_key) = self.party_order.pop_front() else {
-                    break;
-                };
-                self.parties.remove(&old_key);
-            }
-            self.party_order.push_back(key.clone());
-        }
         self.current_party_id = Some(key.clone());
-        self.parties.insert(key, party);
+        bounded_fifo_insert(
+            &mut self.parties,
+            &mut self.party_order,
+            MAX_PARTIES,
+            key,
+            party,
+        );
     }
 
     fn insert_game(&mut self, game: GameInstanceRec) {
         let key = game.game_instance_id.clone();
-        if !self.games.contains_key(&key) {
-            while self.games.len() >= MAX_GAMES {
-                let Some(old_key) = self.game_order.pop_front() else {
-                    break;
-                };
-                self.games.remove(&old_key);
-            }
-            self.game_order.push_back(key.clone());
-        }
         self.current_game_id = Some(key.clone());
-        self.games.insert(key, game);
+        bounded_fifo_insert(&mut self.games, &mut self.game_order, MAX_GAMES, key, game);
     }
 }
 
@@ -384,18 +391,35 @@ pub fn resolve_host_ip(host_peer: Option<PeerId>) -> String {
     "127.0.0.1".to_string()
 }
 
-fn publish_party_to_lan(rec: &mut PartyRec) {
+fn upsert_lan_lobby(
+    ns: &str,
+    id: &str,
+    max_members: u32,
+    attrs: Vec<peerparty_core::Attr>,
+    lan_id: &mut Option<String>,
+) {
     let Some(lan) = crate::net::lan_if_started() else {
         return;
     };
+    let mut lob = Lobby::new(ns);
+    lob.id = id.to_string();
+    lob.max_members = max_members;
+    lob.permission = Permission::Public;
+    lob.attrs = attrs;
+    if let Some(existing_id) = lan_id.as_deref() {
+        if lan.is_owner(existing_id) {
+            let _ = lan.update(existing_id, Some(&lob), &[], &[]);
+        }
+    } else if let Ok(created) = lan.create_lobby(lob) {
+        *lan_id = Some(created.id);
+    }
+}
+
+fn publish_party_to_lan(rec: &mut PartyRec) {
     let players_json =
         Json::Arr(rec.players.iter().map(PartyPlayerRec::to_json).collect()).to_string();
     let zones_json = Json::Arr(rec.preferred_zones.iter().map(Json::str).collect()).to_string();
-    let mut lob = Lobby::new(PARTY_NS);
-    lob.id = rec.party_id.clone();
-    lob.max_members = 16;
-    lob.permission = Permission::Public;
-    lob.attrs = vec![
+    let attrs = vec![
         pub_attr("pragma_party_id", &rec.party_id),
         pub_attr("pragma_invite_code", &rec.invite_code),
         pub_attr("pragma_version", &rec.version.to_string()),
@@ -407,13 +431,7 @@ fn publish_party_to_lan(rec: &mut PartyRec) {
             if rec.in_matchmaking { "true" } else { "false" },
         ),
     ];
-    if let Some(lan_id) = rec.lan_id.as_deref() {
-        if lan.is_owner(lan_id) {
-            let _ = lan.update(lan_id, Some(&lob), &[], &[]);
-        }
-    } else if let Ok(created) = lan.create_lobby(lob) {
-        rec.lan_id = Some(created.id);
-    }
+    upsert_lan_lobby(PARTY_NS, &rec.party_id, 16, attrs, &mut rec.lan_id);
 }
 
 fn sync_party_to_lan(rec: &mut PartyRec) {
@@ -428,27 +446,14 @@ fn sync_party_to_lan(rec: &mut PartyRec) {
 }
 
 fn publish_game_to_lan(rec: &mut GameInstanceRec) {
-    let Some(lan) = crate::net::lan_if_started() else {
-        return;
-    };
-    let mut lob = Lobby::new(GAME_NS);
-    lob.id = rec.game_instance_id.clone();
-    lob.max_members = 32;
-    lob.permission = Permission::Public;
-    lob.attrs = vec![
+    let attrs = vec![
         pub_attr("pragma_game_id", &rec.game_instance_id),
         pub_attr("pragma_host_player", &rec.host_player_id),
         pub_attr("pragma_host_ip", &rec.host_ip),
         pub_attr("pragma_host_port", &rec.host_port.to_string()),
         pub_attr("pragma_ext", &rec.ext),
     ];
-    if let Some(lan_id) = rec.lan_id.as_deref() {
-        if lan.is_owner(lan_id) {
-            let _ = lan.update(lan_id, Some(&lob), &[], &[]);
-        }
-    } else if let Ok(created) = lan.create_lobby(lob) {
-        rec.lan_id = Some(created.id);
-    }
+    upsert_lan_lobby(GAME_NS, &rec.game_instance_id, 32, attrs, &mut rec.lan_id);
 }
 
 fn sync_game_to_lan(rec: &mut GameInstanceRec) {
