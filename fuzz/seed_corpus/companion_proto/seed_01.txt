@@ -1,0 +1,1 @@
+{"token":"123456","device":"iPadOS Safari","width":1920,"height":1080,"dpr":2.0,"refresh_hz":120,"webcodecs_h264":true}

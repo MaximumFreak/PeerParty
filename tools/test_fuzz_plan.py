@@ -60,6 +60,31 @@ class FuzzPlanTests(unittest.TestCase):
         )
         self.assertEqual(voice_plan["targets"], ["eos_proto", "playfab_proto", "voice_proto"])
 
+    def test_companion_targets_scope_to_companion_and_gfx(self) -> None:
+        companion_plan = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["crates/app/companion/src/tls/handshake.rs"],
+        )
+        self.assertFalse(companion_plan["run_all"])
+        self.assertTrue(companion_plan["run_fuzz"])
+        self.assertEqual(
+            companion_plan["targets"],
+            ["companion_http_ws", "companion_proto", "companion_tls"],
+        )
+        self.assertEqual(companion_plan["shards"], [0])
+
+        gfx_plan = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["crates/app/gfx/src/lib.rs"],
+        )
+        self.assertFalse(gfx_plan["run_all"])
+        self.assertEqual(
+            gfx_plan["targets"],
+            ["companion_http_ws", "companion_proto", "companion_tls"],
+        )
+
     def test_app_rt_change_scopes_to_scan_parsers(self) -> None:
         plan = fp.compute_fuzz_plan(
             self.graph,
@@ -68,7 +93,15 @@ class FuzzPlanTests(unittest.TestCase):
         )
         self.assertFalse(plan["run_all"])
         self.assertTrue(plan["run_fuzz"])
-        self.assertEqual(plan["targets"], ["scan_parsers"])
+        self.assertEqual(
+            plan["targets"],
+            [
+                "companion_http_ws",
+                "companion_proto",
+                "companion_tls",
+                "scan_parsers",
+            ],
+        )
         self.assertEqual(plan["shards"], [0])
 
     def test_core_base_change_fans_out_transitively(self) -> None:
