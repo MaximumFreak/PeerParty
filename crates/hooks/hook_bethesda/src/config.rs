@@ -117,7 +117,7 @@ pub fn resolve_display_name(account_id: &str) -> String {
     }
     if let Some(peer) = peer_from_account_id(account_id)
         && let Some(lan) = crate::net::lan_if_started()
-        && let Some((_, name)) = lan.peers().into_iter().find(|(id, _)| *id == peer)
+        && let Some(name) = lan.peer_name(peer)
         && !name.trim().is_empty()
     {
         return name;
