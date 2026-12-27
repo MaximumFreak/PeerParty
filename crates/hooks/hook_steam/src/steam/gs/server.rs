@@ -474,6 +474,23 @@ pub(super) fn player_at_with(
     None
 }
 
+/// Picks the first matching peer not yet in `is_known`, falling back to the first matching peer.
+pub(super) fn pick_unseen_first(
+    peers: impl IntoIterator<Item = u64>,
+    mut is_known: impl FnMut(u64) -> bool,
+) -> Option<u64> {
+    let mut first = None;
+    for id in peers {
+        if !is_known(id) {
+            return Some(id);
+        }
+        if first.is_none() {
+            first = Some(id);
+        }
+    }
+    first
+}
+
 /// The LAN player at a client address the game gives (host byte order).
 pub(super) fn player_at(ip: u32) -> Option<u64> {
     player_at_with(
@@ -488,24 +505,21 @@ pub(super) fn player_at(ip: u32) -> Option<u64> {
         |v4| {
             let lan = lan()?;
             let addr = std::net::IpAddr::V4(v4);
-            let known: Vec<u64> = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner")
-                .server
-                .as_ref()
-                .map(|s| s.players.keys().copied().collect())
-                .unwrap_or_default();
-            let mut at: Vec<u64> = lan
-                .peers()
-                .into_iter()
-                .filter(|(p, _)| {
-                    lan.peer_has_ip(*p, addr)
-                        || (addr.is_loopback() && lan.peer_ip(*p).is_some_and(|a| a.is_loopback()))
-                })
-                .map(|(p, _)| steam_id(p))
-                .collect();
+            let st = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner");
+            let players = st.server.as_ref().map(|s| &s.players);
             // Two players behind one real address (one PC, or one NAT): the one not on the
             // server yet. The old auth gives nothing else to tell them apart.
-            at.sort_by_key(|id| known.contains(id));
-            at.into_iter().next()
+            pick_unseen_first(
+                lan.peers()
+                    .into_iter()
+                    .filter(|(p, _)| {
+                        lan.peer_has_ip(*p, addr)
+                            || (addr.is_loopback()
+                                && lan.peer_ip(*p).is_some_and(|a| a.is_loopback()))
+                    })
+                    .map(|(p, _)| steam_id(p)),
+                |id| players.is_some_and(|p| p.contains_key(&id)),
+            )
         },
         crate::steam::lan::my_steam_id,
     )

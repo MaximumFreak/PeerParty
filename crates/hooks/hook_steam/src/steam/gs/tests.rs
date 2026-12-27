@@ -611,3 +611,117 @@ fn wildcard_matches_edge_cases_case_insensitively_and_utf8() {
     assert!(advert::wildcard("日本語*テスト", "日本語-123-テスト"));
     assert!(!advert::wildcard("日本語*テスト", "日本語-123-テス"));
 }
+
+#[test]
+fn filters_preserve_empty_groups_cursor_advance_tags_and_gameaddr() {
+    let ip_u32 = u32::from(std::net::Ipv4Addr::new(192, 168, 1, 77));
+    let l = advert(&[
+        ("gamedir", "mygame"),
+        ("map", "Forest"),
+        ("tags", "CoOp, Hard"),
+        ("gamedata", "Season1, PvE"),
+        ("ip", &ip_u32.to_string()),
+        ("port", "27015"),
+        ("qport", "0"),
+        ("max", "4"),
+        ("players", "1\t0\tA\n2\t10\tB"),
+    ]);
+    let f = |v: &[(&str, &str)]| {
+        v.iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect::<Vec<_>>()
+    };
+
+    // Empty group semantics: and -> true, or -> true, nand -> false, nor -> true.
+    assert!(passes(&l, &f(&[("AND", "0")])));
+    assert!(passes(&l, &f(&[("OR", "0")])));
+    assert!(!passes(&l, &f(&[("NAND", "0")])));
+    assert!(passes(&l, &f(&[("NOR", "0")])));
+
+    // Cursor must advance past all N group members even if an earlier member decides the result.
+    let mut at = 0;
+    let group_filters = f(&[
+        ("and", "2"),
+        ("map", "Desert"),
+        ("map", "Forest"),
+        ("gamedir", "mygame"),
+    ]);
+    let item = item_of(&l);
+    assert!(!advert::one_filter(&l, &item, &group_filters, &mut at, 0));
+    assert_eq!(at, 3, "and must consume all group members");
+
+    // Case-insensitive tag_list matching without allocations.
+    assert!(passes(&l, &f(&[("GAMETAGSAND", " coop , HARD ")])));
+    assert!(!passes(&l, &f(&[("GAMETAGSNOR", "coop,missing")])));
+    assert!(passes(&l, &f(&[("GAMEDATAAND", "season1, pve")])));
+    assert!(passes(&l, &f(&[("GAMEDATAOR", "missing,PVE")])));
+
+    // gameaddr with and without port.
+    let addr = std::net::Ipv4Addr::from(item.ip);
+    let addr_str = addr.to_string();
+    let addr_port = format!("{addr}:27015");
+    let bad_port = format!("{addr}:27016");
+    let bad_ip = format!("{addr}1");
+    assert!(passes(&l, &f(&[("GAMEADDR", &addr_str)])));
+    assert!(passes(&l, &f(&[("gameaddr", &addr_port)])));
+    assert!(!passes(&l, &f(&[("gameaddr", &bad_port)])));
+    assert!(!passes(&l, &f(&[("gameaddr", &bad_ip)])));
+
+    // filter_item returns the built ServerItem on accept and matching error on reject.
+    assert_eq!(
+        advert::filter_item(&l, &f(&[("gamedir", "mygame")]))
+            .ok()
+            .map(|i| i.connection_port),
+        Some(27015)
+    );
+    assert_eq!(
+        rejecting_filter(&l, &f(&[("gamedir", "other")])).as_deref(),
+        Some("gamedir=\"other\"")
+    );
+}
+
+#[test]
+fn player_count_of_matches_players_of_len() {
+    for raw in [
+        "",
+        "not-a-player",
+        "1\t0\tAlice",
+        "1\t0\tAlice\nbadline\n2\tnotanint\tBob\n3\t42\t",
+        "10\t1\tA\n20\t2\tB\n30\t3\tC",
+    ] {
+        let l = advert(&[("players", raw)]);
+        assert_eq!(advert::player_count_of(&l), players_of(&l).len(), "{raw:?}");
+    }
+}
+
+#[test]
+fn matches_address_checks_ports_and_ip_without_item_of() {
+    let ip = u32::from(std::net::Ipv4Addr::new(10, 0, 0, 5));
+    let l = advert(&[("ip", &ip.to_string()), ("port", "27015"), ("qport", "0")]);
+    assert!(browser::matches_address(&l, ip, 27015));
+    assert!(!browser::matches_address(&l, ip, 27016));
+    assert!(browser::matches_address(
+        &l,
+        u32::from(std::net::Ipv4Addr::LOCALHOST),
+        27015
+    ));
+
+    let l2 = advert(&[
+        ("ip", &ip.to_string()),
+        ("port", "27015"),
+        ("qport", "27016"),
+    ]);
+    assert!(browser::matches_address(&l2, ip, 27016));
+    assert!(!browser::matches_address(&l2, ip, 27017));
+}
+
+#[test]
+fn pick_unseen_first_prefers_unknown_peer_then_falls_back_to_first() {
+    assert_eq!(
+        server::pick_unseen_first([10, 20, 30], |id| id == 10),
+        Some(20)
+    );
+    assert_eq!(server::pick_unseen_first([10, 20, 30], |_| true), Some(10));
+    assert_eq!(server::pick_unseen_first([10, 20, 30], |_| false), Some(10));
+    assert_eq!(server::pick_unseen_first([], |_| false), None);
+}

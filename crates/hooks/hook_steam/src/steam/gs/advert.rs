@@ -13,7 +13,7 @@ pub(super) fn hosted_by(id: u64, host: PeerId) -> bool {
 
 pub(super) fn log_on(anonymous: bool) {
     STATE.atomics.server_started.store(true, Ordering::Relaxed);
-    let id = {
+    let (id, server) = {
         let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner");
         let st = &mut *st;
         let server = st.server.get_or_insert_with(Server::default);
@@ -25,12 +25,8 @@ pub(super) fn log_on(anonymous: bool) {
             .logged_on_server_id
             .store(server.id, Ordering::Release);
         st.dirty = true;
-        server.id
+        (server.id, server.clone())
     };
-    let server = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner")
-        .server
-        .clone()
-        .unwrap_or_default();
     publish(&server, listed(&server));
     log!("steam-lan game server logged on as {id} (LAN)");
     crate::steam::inject_server(STEAM_SERVERS_CONNECTED, vec![0]);
@@ -78,13 +74,17 @@ pub(super) fn publish(s: &Server, listed: bool) {
     if !s.logged_on || s.id == 0 {
         return;
     }
-    let now = (s.id, s.game_port, s.name.clone(), listed);
     {
         let mut last = crate::steam::lock_sdk(&STATE.published, "steam.gs.published");
-        if last.as_ref() == Some(&now) {
+        if let Some((id, port, name, was_listed)) = last.as_ref()
+            && *id == s.id
+            && *port == s.game_port
+            && name == &s.name
+            && *was_listed == listed
+        {
             return;
         }
-        *last = Some(now);
+        *last = Some((s.id, s.game_port, s.name.clone(), listed));
     }
     let mut kv = vec![(KEY_GS.into(), s.id.to_string())];
     if s.game_port != 0 {
@@ -145,7 +145,7 @@ pub(super) fn server_address_of(lan: &Lan, peer: PeerId) -> Option<String> {
         presence
             .iter()
             .find(|(k, _)| k == key)
-            .map(|(_, v)| v.clone())
+            .map(|(_, v)| v.as_str())
     };
     let (Some(_), Some(port)) = (
         get(KEY_GS),
@@ -161,7 +161,7 @@ pub(super) fn server_address_of(lan: &Lan, peer: PeerId) -> Option<String> {
         );
         return None;
     }
-    if get(KEY_GS_LISTED).as_deref() == Some("1") {
+    if get(KEY_GS_LISTED) == Some("1") {
         let vlan_ip = crate::net::vlan::active()
             .then(|| crate::net::vlan::vlan_ip_for_peer(peer))
             .flatten();
@@ -405,10 +405,11 @@ pub const SERVER_INVITE: &str = "peerparty:server:";
 /// The invite to the game server we host (or that our companion server child hosts),
 /// for the Steam carrier's `my_connect` when the game gives no `connect`; None when none.
 pub fn server_invite() -> Option<String> {
-    if let Some(published) = crate::steam::lock_sdk(&STATE.published, "steam.gs.published").clone()
-        && published.1 != 0
+    if let Some((id, port, _, _)) =
+        crate::steam::lock_sdk(&STATE.published, "steam.gs.published").as_ref()
+        && *port != 0
     {
-        return Some(format!("{SERVER_INVITE}{}", published.0));
+        return Some(format!("{SERVER_INVITE}{id}"));
     }
     let lan = net::lan_if_started()?;
     for c in net::my_companions() {
@@ -493,12 +494,24 @@ pub(super) fn advert_attrs(s: &Server) -> Vec<Attr> {
         attr("gamedata", &s.game_data),
         attr("appid", crate::steam::lan::app_id()),
     ];
-    let players: Vec<String> = s
-        .players
-        .iter()
-        .map(|(id, (name, score))| format!("{id}\t{score}\t{}", name.replace(['\t', '\n'], " ")))
-        .collect();
-    a.push(attr("players", players.join("\n")));
+    use std::fmt::Write;
+    let mut players = String::new();
+    for (i, (id, (name, score))) in s.players.iter().enumerate() {
+        if i > 0 {
+            players.push('\n');
+        }
+        let clean = if name.contains(['\t', '\n']) {
+            std::borrow::Cow::Owned(name.replace(['\t', '\n'], " "))
+        } else {
+            std::borrow::Cow::Borrowed(name.as_str())
+        };
+        let _ = write!(players, "{id}\t{score}\t{clean}");
+    }
+    a.push(Attr {
+        key: "players".into(),
+        value: Value::Str(players),
+        public: true,
+    });
     for (k, v) in &s.rules {
         a.push(attr(&format!("r:{k}"), v));
     }
@@ -587,24 +600,37 @@ pub fn tick() {
     }
 }
 
-pub(super) fn text(l: &Lobby, key: &str) -> String {
-    l.attrs
-        .iter()
-        .find(|a| a.key == key)
-        .map(|a| a.value.text())
-        .unwrap_or_default()
+pub(super) fn attr_cow<'a>(l: &'a Lobby, key: &str) -> std::borrow::Cow<'a, str> {
+    match l.attrs.iter().find(|a| a.key == key) {
+        Some(a) => match &a.value {
+            Value::Str(s) => std::borrow::Cow::Borrowed(s.as_str()),
+            other => std::borrow::Cow::Owned(other.text()),
+        },
+        None => std::borrow::Cow::Borrowed(""),
+    }
 }
 
 pub(super) fn num<T: std::str::FromStr + Default>(l: &Lobby, key: &str) -> T {
-    text(l, key).trim().parse().unwrap_or_default()
+    attr_cow(l, key).trim().parse().unwrap_or_default()
 }
 
 pub(super) fn copy(dst: &mut [u8], src: &str) {
     crate::sys::ffi::copy_cstr_slice(dst, src);
 }
 
+pub(super) fn player_count_of(l: &Lobby) -> usize {
+    attr_cow(l, "players")
+        .lines()
+        .filter(|line| {
+            let mut it = line.splitn(3, '\t');
+            it.next().is_some_and(|s| s.parse::<u64>().is_ok())
+                && it.next().is_some_and(|s| s.parse::<u32>().is_ok())
+        })
+        .count()
+}
+
 pub(super) fn players_of(l: &Lobby) -> Vec<(u64, u32, String)> {
-    text(l, "players")
+    attr_cow(l, "players")
         .lines()
         .filter_map(|line| {
             let mut it = line.splitn(3, '\t');
@@ -639,7 +665,6 @@ pub(super) fn address_of(l: &Lobby) -> u32 {
 }
 
 pub(super) fn item_of(l: &Lobby) -> ServerItem {
-    let players = players_of(l);
     let bots: i32 = num(l, "bots");
     // A listing can only name its owner's server (`hosted_by`).
     let sid = Some(num::<u64>(l, "sid"))
@@ -656,25 +681,25 @@ pub(super) fn item_of(l: &Lobby) -> ServerItem {
         map: [0; 32],
         description: [0; 64],
         app_id: num(l, "appid"),
-        players: players.len() as i32 + bots,
+        players: player_count_of(l) as i32 + bots,
         max_players: num(l, "max"),
         bots,
-        password: text(l, "password") == "1",
+        password: attr_cow(l, "password") == "1",
         secure: false,
         last_played: 0,
-        version: version_number(&text(l, "version")),
+        version: version_number(&attr_cow(l, "version")),
         name: [0; 64],
         tags: [0; 128],
         steam_id: sid.to_le_bytes(),
         friends_now: 0,
         friends_total: 0,
     };
-    copy(&mut item.game_dir, &text(l, "gamedir"));
-    copy(&mut item.map, &text(l, "map"));
-    copy(&mut item.description, &text(l, "desc"));
-    let name = text(l, "name");
+    copy(&mut item.game_dir, &attr_cow(l, "gamedir"));
+    copy(&mut item.map, &attr_cow(l, "map"));
+    copy(&mut item.description, &attr_cow(l, "desc"));
+    let name = attr_cow(l, "name");
     copy(&mut item.name, if name.is_empty() { &l.id } else { &name });
-    copy(&mut item.tags, &text(l, "tags"));
+    copy(&mut item.tags, &attr_cow(l, "tags"));
     if item.query_port == 0 {
         item.query_port = item.connection_port;
     }
@@ -723,11 +748,12 @@ pub(super) fn wildcard(pattern: &str, text: &str) -> bool {
     pi == pat.len()
 }
 
-pub(super) fn tag_list(v: &str) -> Vec<String> {
-    v.split(',')
-        .map(|t| t.trim().to_ascii_lowercase())
-        .filter(|t| !t.is_empty())
-        .collect()
+fn tag_iter(v: &str) -> impl Iterator<Item = &str> {
+    v.split(',').map(str::trim).filter(|t| !t.is_empty())
+}
+
+fn has_tag_ignore_ascii_case(have: &str, want: &str) -> bool {
+    tag_iter(have).any(|h| h.eq_ignore_ascii_case(want))
 }
 
 /// Whether a server passes a request's filters: each in turn, all of them; "and",
@@ -735,21 +761,28 @@ pub(super) fn tag_list(v: &str) -> Vec<String> {
 /// master server reads them.
 #[cfg(test)]
 pub(super) fn passes(l: &Lobby, filters: &[(String, String)]) -> bool {
-    rejecting_filter(l, filters).is_none()
+    filter_item(l, filters).is_ok()
 }
 
 /// The first filter (as `"key=value"`) that rejects `l`, or `None` if all pass.
+#[cfg(test)]
 pub(super) fn rejecting_filter(l: &Lobby, filters: &[(String, String)]) -> Option<String> {
+    filter_item(l, filters).err()
+}
+
+/// Builds `ServerItem` for `l` once and checks all filters, returning `Err("key=value")`
+/// for the first rejecting filter.
+pub(super) fn filter_item(l: &Lobby, filters: &[(String, String)]) -> Result<ServerItem, String> {
     let item = item_of(l);
     let mut at = 0;
     while at < filters.len() {
         let start = at;
         if !one_filter(l, &item, filters, &mut at, 0) {
             let (k, v) = &filters[start];
-            return Some(format!("{k}={v:?}"));
+            return Err(format!("{k}={v:?}"));
         }
     }
-    None
+    Ok(item)
 }
 
 /// The filter at `*at` (with a group's members), moving `*at` past what it took.
@@ -764,63 +797,82 @@ pub(super) fn one_filter(
         return true;
     };
     *at += 1;
-    let key = k.to_ascii_lowercase();
-    if let "and" | "or" | "nand" | "nor" = key.as_str() {
+    let is_and = k.eq_ignore_ascii_case("and");
+    let is_or = !is_and && k.eq_ignore_ascii_case("or");
+    let is_nand = !is_and && !is_or && k.eq_ignore_ascii_case("nand");
+    let is_nor = !is_and && !is_or && !is_nand && k.eq_ignore_ascii_case("nor");
+    if is_and || is_or || is_nand || is_nor {
         let n: usize = v.trim().parse().unwrap_or(0);
         // A group past its depth or the list's end can't be evaluated: it hides nothing.
         if depth > 16 {
             *at = filters.len();
             return true;
         }
-        let mut results = Vec::with_capacity(n.min(64));
+        let mut all = true;
+        let mut any = false;
+        let mut seen = false;
         for _ in 0..n {
             if *at >= filters.len() {
                 break;
             }
-            results.push(one_filter(l, item, filters, at, depth + 1));
+            let ok = one_filter(l, item, filters, at, depth + 1);
+            all &= ok;
+            any |= ok;
+            seen = true;
         }
-        return match key.as_str() {
-            "and" => results.iter().all(|r| *r),
-            "or" => results.is_empty() || results.iter().any(|r| *r),
-            "nand" => !results.iter().all(|r| *r),
-            _ => !results.iter().any(|r| *r),
+        return if is_and {
+            all
+        } else if is_or {
+            !seen || any
+        } else if is_nand {
+            !all
+        } else {
+            !any
         };
     }
-    match key.as_str() {
-        "gamedir" => text(l, "gamedir").eq_ignore_ascii_case(v),
-        "map" => text(l, "map").eq_ignore_ascii_case(v),
-        "dedicated" => text(l, "dedicated") == "1",
+    if k.eq_ignore_ascii_case("gamedir") {
+        attr_cow(l, "gamedir").eq_ignore_ascii_case(v)
+    } else if k.eq_ignore_ascii_case("map") {
+        attr_cow(l, "map").eq_ignore_ascii_case(v)
+    } else if k.eq_ignore_ascii_case("dedicated") {
+        attr_cow(l, "dedicated") == "1"
+    } else if k.eq_ignore_ascii_case("notfull") || k.eq_ignore_ascii_case("full") {
         // Steam's "full" and "empty": servers that aren't.
-        "notfull" | "full" => item.max_players == 0 || item.players < item.max_players,
-        "hasplayers" | "empty" => item.players > 0,
-        "noplayers" => item.players == 0,
-        "gameaddr" => {
-            let ip = std::net::Ipv4Addr::from(item.ip).to_string();
-            v.split_once(':').map_or(v.trim() == ip, |(a, p)| {
-                a == ip && p.parse() == Ok(item.connection_port)
-            })
-        }
-        "password" => (text(l, "password") == "1") == (v.trim() == "1"),
-        "name_match" => wildcard(v, &text(l, "name")),
-        "version_match" => wildcard(v, &text(l, "version")),
-        "gametagsand" => {
-            let have = tag_list(&text(l, "tags"));
-            tag_list(v).iter().all(|t| have.contains(t))
-        }
-        "gametagsnor" => {
-            let have = tag_list(&text(l, "tags"));
-            !tag_list(v).iter().any(|t| have.contains(t))
-        }
-        "gamedataand" => {
-            let have = tag_list(&text(l, "gamedata"));
-            tag_list(v).iter().all(|t| have.contains(t))
-        }
-        "gamedataor" => {
-            let have = tag_list(&text(l, "gamedata"));
-            tag_list(v).iter().any(|t| have.contains(t))
-        }
+        item.max_players == 0 || item.players < item.max_players
+    } else if k.eq_ignore_ascii_case("hasplayers") || k.eq_ignore_ascii_case("empty") {
+        item.players > 0
+    } else if k.eq_ignore_ascii_case("noplayers") {
+        item.players == 0
+    } else if k.eq_ignore_ascii_case("gameaddr") {
+        let target = std::net::Ipv4Addr::from(item.ip);
+        v.split_once(':').map_or_else(
+            || v.trim().parse::<std::net::Ipv4Addr>() == Ok(target),
+            |(a, p)| {
+                a.parse::<std::net::Ipv4Addr>() == Ok(target)
+                    && p.parse() == Ok(item.connection_port)
+            },
+        )
+    } else if k.eq_ignore_ascii_case("password") {
+        (attr_cow(l, "password") == "1") == (v.trim() == "1")
+    } else if k.eq_ignore_ascii_case("name_match") {
+        wildcard(v, &attr_cow(l, "name"))
+    } else if k.eq_ignore_ascii_case("version_match") {
+        wildcard(v, &attr_cow(l, "version"))
+    } else if k.eq_ignore_ascii_case("gametagsand") {
+        let have = attr_cow(l, "tags");
+        tag_iter(v).all(|t| has_tag_ignore_ascii_case(&have, t))
+    } else if k.eq_ignore_ascii_case("gametagsnor") {
+        let have = attr_cow(l, "tags");
+        !tag_iter(v).any(|t| has_tag_ignore_ascii_case(&have, t))
+    } else if k.eq_ignore_ascii_case("gamedataand") {
+        let have = attr_cow(l, "gamedata");
+        tag_iter(v).all(|t| has_tag_ignore_ascii_case(&have, t))
+    } else if k.eq_ignore_ascii_case("gamedataor") {
+        let have = attr_cow(l, "gamedata");
+        tag_iter(v).any(|t| has_tag_ignore_ascii_case(&have, t))
+    } else {
         // Secure (VAC), region, app id, white/black lists and the rest don't apply
         // to LAN servers.
-        _ => true,
+        true
     }
 }
