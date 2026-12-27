@@ -114,11 +114,17 @@ fn slot_file_path() -> PathBuf {
     storage_dir().join(format!("hydra_slot{slot}.json"))
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) {
+fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if bytes.len() > MAX_PERSIST_BYTES {
-        return;
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!(
+                "persist payload exceeds max size ({} > {MAX_PERSIST_BYTES})",
+                bytes.len()
+            ),
+        ));
     }
-    let _ = crate::util::local_store::write_atomic(path, bytes);
+    crate::util::local_store::write_atomic(path, bytes)
 }
 
 fn ensure_loaded(st: &mut StoreState) {
@@ -224,9 +230,22 @@ fn serialize_store(st: &StoreState) -> String {
     out
 }
 
-fn persist_locked(st: &StoreState) {
+fn persist_locked(st: &StoreState) -> std::io::Result<()> {
     let bytes = serialize_store(st).into_bytes();
-    atomic_write(&slot_file_path(), &bytes);
+    if let Err(e) = atomic_write(&slot_file_path(), &bytes) {
+        peerparty_hook_rt::log!("hydra auth: persist failed: {e}");
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn persist_err_response(e: &std::io::Error) -> (u16, Json) {
+    let status = if e.kind() == std::io::ErrorKind::InvalidData {
+        413
+    } else {
+        500
+    };
+    (status, Json::obj(vec![("error", Json::str(e.to_string()))]))
 }
 
 fn current_token() -> String {
@@ -505,7 +524,9 @@ pub fn handle_profiles(method: &str, path: &str, body: &Json) -> (u16, Json) {
                         st.inventory.insert(k.clone(), serialized);
                     }
                 }
-                persist_locked(&st);
+                if let Err(e) = persist_locked(&st) {
+                    return persist_err_response(&e);
+                }
             }
             let pairs: Vec<(String, Json)> = st
                 .inventory
@@ -535,8 +556,10 @@ pub fn handle_objects(method: &str, path: &str, body: &Json) -> (u16, Json) {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
     ensure_loaded(&mut st);
     if method == "DELETE" {
-        if st.objects.remove(&key).is_some() {
-            persist_locked(&st);
+        if st.objects.remove(&key).is_some()
+            && let Err(e) = persist_locked(&st)
+        {
+            return persist_err_response(&e);
         }
         return (
             200,
@@ -549,7 +572,9 @@ pub fn handle_objects(method: &str, path: &str, body: &Json) -> (u16, Json) {
             && (st.objects.len() < MAX_OBJECTS || st.objects.contains_key(&key))
         {
             st.objects.insert(key.clone(), serialized);
-            persist_locked(&st);
+            if let Err(e) = persist_locked(&st) {
+                return persist_err_response(&e);
+            }
         }
         return (
             200,

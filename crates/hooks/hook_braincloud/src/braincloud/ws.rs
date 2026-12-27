@@ -90,9 +90,12 @@ pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
 pub fn ensure_pump() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        let _ = std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name("braincloud-lan-pump".into())
-            .spawn(pump_loop);
+            .spawn(pump_loop)
+        {
+            peerparty_hook_rt::log!("braincloud ws: failed to spawn lan pump: {e}");
+        }
     });
 }
 

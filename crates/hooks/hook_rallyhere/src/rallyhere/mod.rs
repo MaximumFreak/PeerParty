@@ -456,20 +456,9 @@ pub fn now_iso() -> String {
 
 /// The decoded query of a request path.
 pub fn query(path: &str) -> Vec<(String, String)> {
-    let Some((_, q)) = path.split_once('?') else {
-        return Vec::new();
-    };
-    q.split('&')
-        .filter(|p| !p.is_empty())
-        .take(32)
-        .map(|p| {
-            let (k, v) = p.split_once('=').unwrap_or((p, ""));
-            (
-                crate::util::http::url_decode(k),
-                crate::util::http::url_decode(v),
-            )
-        })
-        .collect()
+    let mut pairs = crate::util::http::split_path_query(path).1;
+    pairs.truncate(32);
+    pairs
 }
 
 /// The decoded segments of a request path, without its query.

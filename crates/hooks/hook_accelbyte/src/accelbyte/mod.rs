@@ -111,20 +111,19 @@ fn is_blocked_any_segment(s: &str) -> bool {
 /// Returns true for store, entitlement, wallet, order, payment, IAP, inventory, and
 /// season-pass endpoints that must be refused in local play (`LEGAL.md`).
 ///
-/// Normalizes percent-encoding, case, and duplicate slashes so variants like
-/// `//platform/...`, `/Platform/...`, or `/%70latform/...` cannot bypass refusal.
+/// Normalizes percent-encoding, case, backslashes, dot-segments, and duplicate slashes
+/// so variants like `//platform/...`, `/Platform/...`, `/%70latform/...`, or
+/// `/%2570latform/...` cannot bypass refusal. Rejects NUL bytes.
 fn is_store_or_iap_path(path: &str) -> bool {
-    path.split('/')
+    let (normalized, has_nul) = crate::util::http::normalize_refusal_path(path);
+    if has_nul {
+        return true;
+    }
+    normalized
+        .split('/')
         .filter(|s| !s.is_empty())
         .enumerate()
-        .any(|(idx, seg)| {
-            let decoded = seg
-                .as_bytes()
-                .contains(&b'%')
-                .then(|| auth::percent_decode(seg));
-            let s = decoded.as_deref().unwrap_or(seg);
-            (idx == 0 && is_blocked_root_segment(s)) || is_blocked_any_segment(s)
-        })
+        .any(|(idx, s)| (idx == 0 && is_blocked_root_segment(s)) || is_blocked_any_segment(s))
 }
 
 /// Dispatches AccelByte Gaming Services REST API requests.
@@ -552,7 +551,12 @@ mod tests {
             ("/%50latform/public/namespaces/demo/stores", true),
             ("/iam/v3/%6f%72%64%65%72", true),
             ("/iam/v3/public/%49%41%50/verify", true),
-            ("/%2Fplatform/public/namespaces/ns1", false),
+            ("/%2Fplatform/public/namespaces/ns1", true),
+            ("/%2570latform/public/namespaces/ns1", true),
+            ("\\platform\\public\\namespaces\\ns1", true),
+            ("/lobby/../platform/public/namespaces/ns1", true),
+            ("/%00platform/public/namespaces/ns1", true),
+            ("/lobby/v1/sessions\0", true),
             ("/%ZZlatform/public/namespaces/ns1", false),
             // Literal '+' preserved by percent_decode
             ("/+platform/public/namespaces/ns1", false),

@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Attr, Lobby, Permission, Query, Value};
+use peerparty_core::{Lobby, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::random_text;
@@ -110,19 +110,6 @@ fn seat_reservation_json(room: &RoomRecord, session_id: &str, reconnection_token
     .to_string()
 }
 
-fn lobby_str(lobby: &Lobby, key: &str) -> Option<String> {
-    lobby.attrs.iter().find_map(|a| {
-        if a.key == key {
-            match &a.value {
-                Value::Str(s) => Some(s.clone()),
-                _ => None,
-            }
-        } else {
-            None
-        }
-    })
-}
-
 fn publish_room_to_lan(room: &mut RoomRecord) {
     let Some(lan) = crate::net::lan_if_started() else {
         return;
@@ -135,21 +122,9 @@ fn publish_room_to_lan(room: &mut RoomRecord) {
         Permission::Public
     };
     lobby.attrs = vec![
-        Attr {
-            key: "name".to_string(),
-            value: Value::Str(room.name.clone()),
-            public: true,
-        },
-        Attr {
-            key: "roomId".to_string(),
-            value: Value::Str(room.room_id.clone()),
-            public: true,
-        },
-        Attr {
-            key: "metadata".to_string(),
-            value: Value::Str(room.metadata_json.clone()),
-            public: true,
-        },
+        crate::util::baas::pub_attr("name", &room.name),
+        crate::util::baas::pub_attr("roomId", &room.room_id),
+        crate::util::baas::pub_attr("metadata", &room.metadata_json),
     ];
     if let Ok(created) = lan.create_lobby(lobby) {
         room.lan_lobby_id = Some(created.id);
@@ -175,18 +150,20 @@ fn fetch_remote_rooms() -> Vec<Lobby> {
 
 fn merge_remote_rooms(st: &mut RoomsState, lobbies: Vec<Lobby>) {
     for lobby in lobbies {
-        let Some(rid) = lobby_str(&lobby, "roomId") else {
+        let Some(rid) = crate::util::baas::attr_str(&lobby, "roomId") else {
             continue;
         };
-        let rid = clamp_id(&rid);
+        let rid = clamp_id(rid);
         if rid.is_empty() || st.rooms.contains_key(&rid) || st.rooms.len() >= MAX_ROOMS {
             continue;
         }
-        let name = lobby_str(&lobby, "name")
-            .map(|s| clamp_id(&s))
+        let name = crate::util::baas::attr_str(&lobby, "name")
+            .map(clamp_id)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "default".to_string());
-        let metadata_json = lobby_str(&lobby, "metadata").unwrap_or_else(|| "{}".to_string());
+        let metadata_json = crate::util::baas::attr_str(&lobby, "metadata")
+            .unwrap_or("{}")
+            .to_string();
         st.rooms.insert(
             rid.clone(),
             RoomRecord {

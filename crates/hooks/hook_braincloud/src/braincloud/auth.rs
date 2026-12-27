@@ -128,12 +128,10 @@ pub fn percent_decode(input: &str) -> String {
 /// Refused HTTP paths: S2S server-to-server dispatcher, admin, billing, store, IAP,
 /// currency, wallet, entitlement, redemption, and catalog endpoints (`LEGAL.md`).
 pub fn is_refused_http_path(path: &str) -> bool {
-    let without_query = path.split(['?', '#']).next().unwrap_or(path);
-    let decoded = percent_decode(without_query);
-    if decoded.contains('\0') || decoded.contains("..") {
+    let (normalized, has_nul) = crate::util::http::normalize_refusal_path(path);
+    if has_nul || normalized.contains("..") {
         return true;
     }
-    let normalized = decoded.replace('\\', "/").to_ascii_lowercase();
     for raw_seg in normalized.split('/').filter(|s| !s.is_empty()) {
         let seg = raw_seg.split(';').next().unwrap_or(raw_seg);
         if matches!(
@@ -250,10 +248,7 @@ pub fn err_response(status: i64, reason_code: i64, message: &str) -> Json {
     ])
 }
 
-/// Truncates a string safely at a UTF-8 character boundary.
-pub fn truncate_utf8(s: &str, max_bytes: usize) -> &str {
-    crate::sys::ffi::truncate_utf8(s, max_bytes)
-}
+pub use crate::sys::ffi::truncate_utf8;
 
 fn build_player_state_data(game_id: &str, session_id: &str) -> Json {
     let profile_id = local_profile_id();

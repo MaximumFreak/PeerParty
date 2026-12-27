@@ -266,8 +266,15 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
                         .and_then(|s| s.parse::<f64>().ok())
                         .unwrap_or(0.0);
                     let sum = prev + delta;
-                    let formatted = if (sum - sum.round()).abs() < 1e-9 {
-                        format!("{}", sum.round() as i64)
+                    if !delta.is_finite() || !prev.is_finite() || !sum.is_finite() {
+                        continue;
+                    }
+                    let rounded = sum.round();
+                    let formatted = if (sum - rounded).abs() < 1e-9
+                        && rounded >= i64::MIN as f64
+                        && rounded <= i64::MAX as f64
+                    {
+                        format!("{}", rounded as i64)
                     } else {
                         format!("{sum}")
                     };

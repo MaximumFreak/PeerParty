@@ -62,14 +62,26 @@ fn store_path(root: Option<&Path>, owner: &str, access: &str) -> Option<PathBuf>
     )
 }
 
+/// Maximum bytes read from a local Cloud Save JSON file.
+const MAX_STORE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// key -> {value, writeLock, created, modified}, in key order.
 /// A file there that isn't such an object is kept aside (`saves::set_aside_unreadable`)
 /// rather than overwritten by the next write.
 fn load(path: &Option<PathBuf>) -> Vec<(String, Json)> {
+    use std::io::Read;
     let Some(p) = path else { return Vec::new() };
-    let Ok(text) = std::fs::read(p) else {
+    let Ok(f) = std::fs::File::open(p) else {
         return Vec::new();
     };
+    let mut text = Vec::new();
+    if f.take(MAX_STORE_BYTES + 1).read_to_end(&mut text).is_err() {
+        return Vec::new();
+    }
+    if text.len() as u64 > MAX_STORE_BYTES {
+        crate::saves::set_aside_unreadable(p, "ugs cloud-save");
+        return Vec::new();
+    }
     match std::str::from_utf8(&text).ok().and_then(Json::parse) {
         Some(Json::Obj(items)) => items,
         _ => {

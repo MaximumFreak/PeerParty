@@ -333,16 +333,7 @@ fn bounded_fifo_insert<V>(
     key: String,
     value: V,
 ) {
-    if !map.contains_key(&key) {
-        while map.len() >= max_len {
-            let Some(old_key) = order.pop_front() else {
-                break;
-            };
-            map.remove(&old_key);
-        }
-        order.push_back(key.clone());
-    }
-    map.insert(key, value);
+    crate::util::baas::bounded_fifo_insert(map, order, key, value, max_len, false);
 }
 
 impl MpState {

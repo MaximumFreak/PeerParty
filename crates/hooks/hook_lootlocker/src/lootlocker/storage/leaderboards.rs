@@ -105,7 +105,9 @@ pub fn handle_leaderboards(
                 ("metadata", Json::str(&metadata)),
             ])
             .to_string();
-            persist(&st, &me.player_ulid);
+            if let Err(code) = persist(&st, &me.player_ulid) {
+                return (code, error_json("failed to persist leaderboard score"));
+            }
             (200, resp)
         }
         ("GET", Some("list"), None) => {
@@ -282,7 +284,9 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
                 entry.next_threshold = new_step.saturating_mul(PROGRESSION_STEP_SIZE);
             }
             let out = progression_json(entry).to_string();
-            persist(&st, &me.player_ulid);
+            if let Err(code) = persist(&st, &me.player_ulid) {
+                return (code, error_json("failed to persist progression"));
+            }
             (200, out)
         }
         ("POST", Some(raw_key), Some("points"), Some("subtract")) => {
@@ -298,13 +302,17 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
                 .saturating_sub(amount)
                 .max(entry.previous_threshold);
             let out = progression_json(entry).to_string();
-            persist(&st, &me.player_ulid);
+            if let Err(code) = persist(&st, &me.player_ulid) {
+                return (code, error_json("failed to persist progression"));
+            }
             (200, out)
         }
         ("DELETE", Some(raw_key), None, None) => {
             let key = clamp_key(raw_key);
             st.progressions.remove(&key);
-            persist(&st, &me.player_ulid);
+            if let Err(code) = persist(&st, &me.player_ulid) {
+                return (code, error_json("failed to persist progression"));
+            }
             (204, String::new())
         }
         _ => (404, error_json("progression endpoint not found")),
