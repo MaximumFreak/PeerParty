@@ -159,6 +159,21 @@ def _github_heading_slug(text: str) -> str:
     return cleaned.replace(" ", "-")
 
 
+def _step_md_fence(
+    line: str, fence_char: str | None, fence_len: int
+) -> tuple[str | None, int, bool]:
+    """Advance Markdown fenced code-block state; return `(char, len, skip_line)`."""
+    fm = _MD_FENCE_RE.match(line)
+    if fm:
+        marker = fm.group(1)
+        if fence_char is None:
+            return marker[0], len(marker), True
+        if marker[0] == fence_char and len(marker) >= fence_len:
+            return None, 0, True
+        return fence_char, fence_len, True
+    return fence_char, fence_len, fence_char is not None
+
+
 def _extract_heading_slugs(md_path: pathlib.Path) -> set[str]:
     """Return all deduplicated GitHub-style heading anchor slugs in a Markdown file."""
     slugs: set[str] = set()
@@ -166,17 +181,8 @@ def _extract_heading_slugs(md_path: pathlib.Path) -> set[str]:
     fence_char: str | None = None
     fence_len = 0
     for line in md_path.read_text(encoding="utf-8").splitlines():
-        fm = _MD_FENCE_RE.match(line)
-        if fm:
-            marker = fm.group(1)
-            if fence_char is None:
-                fence_char = marker[0]
-                fence_len = len(marker)
-            elif marker[0] == fence_char and len(marker) >= fence_len:
-                fence_char = None
-                fence_len = 0
-            continue
-        if fence_char is not None:
+        fence_char, fence_len, skip = _step_md_fence(line, fence_char, fence_len)
+        if skip:
             continue
         hm = _MD_HEADING_RE.match(line)
         if not hm:
@@ -204,17 +210,8 @@ def check_doc_links(
         fence_char: str | None = None
         fence_len = 0
         for ln, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
-            fm = _MD_FENCE_RE.match(line)
-            if fm:
-                marker = fm.group(1)
-                if fence_char is None:
-                    fence_char = marker[0]
-                    fence_len = len(marker)
-                elif marker[0] == fence_char and len(marker) >= fence_len:
-                    fence_char = None
-                    fence_len = 0
-                continue
-            if fence_char is not None:
+            fence_char, fence_len, skip = _step_md_fence(line, fence_char, fence_len)
+            if skip:
                 continue
             scrubbed = _MD_INLINE_CODE_RE.sub("", line)
             for lm in _MD_LINK_RE.finditer(scrubbed):

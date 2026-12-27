@@ -142,6 +142,22 @@ OR_ELSE_FALLBACK_RE = re.compile(r"\.or_else\s*\(\s*\|[^|]*\|\s*\Z")
 _VIOLATION_LOC_RE = re.compile(r"^([A-Za-z0-9_./\\-]+):(\d+)(?::|\s)\s*(.*)$")
 
 
+def _skip_block_comment(line: str, i: int, block_depth: int) -> tuple[int, int]:
+    """Advance `i` through a nested `/* ... */` block comment."""
+    n = len(line)
+    while i < n and block_depth > 0:
+        c = line[i]
+        if c == "/" and i + 1 < n and line[i + 1] == "*":
+            block_depth += 1
+            i += 2
+        elif c == "*" and i + 1 < n and line[i + 1] == "/":
+            block_depth -= 1
+            i += 2
+        else:
+            i += 1
+    return i, block_depth
+
+
 def _scan_rust_line(
     line: str,
     block_depth: int = 0,
@@ -195,16 +211,7 @@ def _scan_rust_line(
             if code_parts is None:
                 code_parts = [line[:chunk_start]]
             comment_start = i
-            while i < n and block_depth > 0:
-                c = line[i]
-                if c == "/" and i + 1 < n and line[i + 1] == "*":
-                    block_depth += 1
-                    i += 2
-                elif c == "*" and i + 1 < n and line[i + 1] == "/":
-                    block_depth -= 1
-                    i += 2
-                else:
-                    i += 1
+            i, block_depth = _skip_block_comment(line, i, block_depth)
             code_parts.append(" " * (i - comment_start))
             chunk_start = i
             continue
@@ -220,19 +227,8 @@ def _scan_rust_line(
                 code_parts = [line[:i]]
             else:
                 code_parts.append(line[chunk_start:i])
-            block_depth = 1
             comment_start = i
-            i += 2
-            while i < n and block_depth > 0:
-                c = line[i]
-                if c == "/" and i + 1 < n and line[i + 1] == "*":
-                    block_depth += 1
-                    i += 2
-                elif c == "*" and i + 1 < n and line[i + 1] == "/":
-                    block_depth -= 1
-                    i += 2
-                else:
-                    i += 1
+            i, block_depth = _skip_block_comment(line, i + 2, 1)
             code_parts.append(" " * (i - comment_start))
             chunk_start = i
             continue
