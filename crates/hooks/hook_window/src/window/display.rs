@@ -511,20 +511,26 @@ impl DisplayChar for u16 {
     const DEVMODE_PELS_WIDTH: usize = DEVMODEW_PELS_WIDTH;
     const DEVMODE_PELS_HEIGHT: usize = DEVMODEW_PELS_HEIGHT;
     fn display_key(dev: *const Self) -> String {
-        if dev.is_null() || !dev.is_aligned() {
+        if dev.is_null() {
             return String::new();
         }
         let Some(end) = crate::sys::win::readable_end(dev as usize) else {
             return String::new();
         };
         let max_len = (end.saturating_sub(dev as usize) / std::mem::size_of::<u16>()).min(64);
+        let mut buf = [0u16; 64];
         let mut n = 0;
-        // SAFETY: `n < max_len` stays inside the readable region reported by `readable_end`.
-        while n < max_len && unsafe { *dev.add(n) } != 0 {
+        while n < max_len {
+            // SAFETY: `n < max_len` stays inside the readable region reported by `readable_end`,
+            // and `read_unaligned` handles arbitrary pointer alignment.
+            let c = unsafe { dev.add(n).read_unaligned() };
+            if c == 0 {
+                break;
+            }
+            buf[n] = c;
             n += 1;
         }
-        // SAFETY: `dev[..n]` is non-null, aligned, and within the readable region.
-        String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(dev, n) }).to_ascii_lowercase()
+        String::from_utf16_lossy(&buf[..n]).to_ascii_lowercase()
     }
 }
 
