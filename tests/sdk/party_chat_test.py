@@ -182,7 +182,7 @@ end = time.time() + 40
 while True:
     net = P()
     r = CONNECT(H, C.byref(desc), None, C.byref(net))
-    done = r == 0 and wait(lambda: find(3, network=net.value), 30, "ConnectToNetworkCompleted")
+    done = r == 0 and wait(lambda n=net: find(3, network=n.value), 30, "ConnectToNetworkCompleted")
     if ROLE == "A" or r != 0 or (done and done["result"] == 0) or time.time() > end:
         break
     log("ConnectToNetwork didn't connect, trying again:", done)

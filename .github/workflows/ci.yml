@@ -125,7 +125,7 @@ jobs:
           else
             echo "run_shellcheck=false" >> "$GITHUB_OUTPUT"
           fi
-          if grep -qE '(\.py$|^tools/|^tests/|^\.github/workflows/ci\.yml$)' <<< "$changed"; then
+          if grep -qE '(\.py$|^tools/|^tests/|^\.github/workflows/ci\.yml$|^ruff\.toml$)' <<< "$changed"; then
             echo "run_ruff=true" >> "$GITHUB_OUTPUT"
           else
             echo "run_ruff=false" >> "$GITHUB_OUTPUT"
@@ -337,7 +337,7 @@ jobs:
             fi
           fi
           if [ "$RUN_RUFF" = "true" ]; then
-            start "Python lint (ruff)" ruff check --select E9,F63,F7,F82 tools tests
+            start "Python lint (ruff)" ruff check tools tests
           fi
           if [ "$RUN_TYPOS" = "true" ]; then
             start "Typo check (typos)" typos \

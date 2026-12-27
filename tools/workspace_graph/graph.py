@@ -6,7 +6,7 @@ import dataclasses
 import hashlib
 import pathlib
 import re
-from typing import Iterable
+from collections.abc import Iterable
 
 from .toml_fallback import load_toml
 

@@ -58,7 +58,11 @@ def _needs_ruff(changed_files: list[str]) -> bool:
     """Return True if any changed file can affect `ruff`."""
     for raw in changed_files:
         p = wg.normalize_path(raw)
-        if p.endswith(".py") or p.startswith(("tools/", "tests/")) or p == ".github/workflows/ci.yml":
+        if (
+            p.endswith(".py")
+            or p.startswith(("tools/", "tests/"))
+            or p in (".github/workflows/ci.yml", "ruff.toml")
+        ):
             return True
     return False
 
@@ -199,9 +203,7 @@ def _append_linter_steps(
             tool="ruff",
             available=has_ruff,
             strict=strict,
-            tool_steps=[
-                Step("ruff", ("ruff", "check", "--select", "E9,F63,F7,F82", "tools", "tests"))
-            ],
+            tool_steps=[Step("ruff", ("ruff", "check", "tools", "tests"))],
         )
     if run_typos:
         _add_optional_tool(

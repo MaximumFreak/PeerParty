@@ -35,7 +35,6 @@ ROLE = sys.argv[1]
 HERE = os.path.abspath(__file__)
 sys.path.insert(0, os.path.dirname(HERE))
 from _win32_capture import (  # noqa: E402
-    MSG,
     RECT,
     WNDCLASSEXW,
     WNDPROC,
@@ -45,7 +44,6 @@ from _win32_capture import (  # noqa: E402
     open_k32_session_api,
     pid_alive,
     pump_messages,
-    read_own_log,
     wait_for,
     wait_for_hooks_ready,
 )
