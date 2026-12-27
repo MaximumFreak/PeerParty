@@ -275,11 +275,7 @@ impl ShellUi {
                             pointer.cursor.y.clamp(rect.top(), rect.bottom()),
                         );
                         self.spawn_drop_ripple(target, Some(clamped));
-                        let msg = if moved {
-                            t!("shell.inputs_toast_moved", dev = label, n = target + 1)
-                        } else {
-                            t!("shell.inputs_toast_assigned", dev = label, n = target + 1)
-                        };
+                        let msg = crate::shell_impl::assign_toast_msg(&label, target, moved);
                         self.show_toast(msg, PLAYER_COLORS[target % PLAYER_COLORS.len()]);
                     }
                 } else if let Some(src) = finished.from_pane {
@@ -445,11 +441,7 @@ impl ShellUi {
                 device: dev,
             });
             self.spawn_drop_ripple(i, Some(stage.pointer.cursor));
-            let msg = if moved {
-                t!("shell.inputs_toast_moved", dev = label, n = i + 1)
-            } else {
-                t!("shell.inputs_toast_assigned", dev = label, n = i + 1)
-            };
+            let msg = crate::shell_impl::assign_toast_msg(&label, i, moved);
             self.show_toast(msg, col);
             self.inputs_tab.pad_target_pane = None;
             self.cache.dirty = true;

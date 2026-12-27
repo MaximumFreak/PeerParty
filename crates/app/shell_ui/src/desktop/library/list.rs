@@ -463,23 +463,18 @@ impl App {
             ),
             vec2(row_ctx.uniform_pad_pill_w, 26.0),
         );
-        fx::shadow(p, pill, 13.0, 12, 3, (120.0 * sel) as u8);
-        fx::glow(p, pill, 13.0, ACCENT.gamma_multiply(0.32 * sel), 8.0);
-        p.rect_filled(
+        super::paint_pad_pill_chrome(
+            p,
             pill,
-            13.0,
-            Color32::from_rgba_unmultiplied(16, 20, 32, (232.0 * sel) as u8),
-        );
-        let phi = Rect::from_min_size(
-            pill.min + vec2(10.0, 1.0),
-            vec2((pill.width() - 20.0).max(0.0), 1.0),
-        );
-        p.rect_filled(phi, 0.5, Color32::from_white_alpha((44.0 * sel) as u8));
-        p.rect_stroke(
-            pill,
-            13.0,
-            Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.65 * sel)),
-            StrokeKind::Inside,
+            sel,
+            super::PadPillStyle {
+                radius: 13.0,
+                shadow_blur: 12,
+                shadow_alpha: 120.0,
+                fill_alpha: 232.0,
+                hairline_alpha: 44.0,
+                accent: true,
+            },
         );
         peerparty_ui_kit::icons::glyph_alpha(
             p,

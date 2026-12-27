@@ -452,23 +452,18 @@ impl App {
         );
 
         if let (Some((glyph_w, lg, _)), Some(pill)) = (play_info, play_rect) {
-            fx::shadow(p, pill, 12.5, 12, 3, (120.0 * sel) as u8);
-            fx::glow(p, pill, 12.5, ACCENT.gamma_multiply(0.32 * sel), 8.0);
-            p.rect_filled(
+            super::paint_pad_pill_chrome(
+                p,
                 pill,
-                12.5,
-                Color32::from_rgba_unmultiplied(16, 20, 32, (232.0 * sel) as u8),
-            );
-            let phi = Rect::from_min_size(
-                pill.min + vec2(10.0, 1.0),
-                vec2((pill.width() - 20.0).max(0.0), 1.0),
-            );
-            p.rect_filled(phi, 0.5, Color32::from_white_alpha((44.0 * sel) as u8));
-            p.rect_stroke(
-                pill,
-                12.5,
-                Stroke::new(1.0, ACCENT_HI.gamma_multiply(0.65 * sel)),
-                StrokeKind::Inside,
+                sel,
+                super::PadPillStyle {
+                    radius: 12.5,
+                    shadow_blur: 12,
+                    shadow_alpha: 120.0,
+                    fill_alpha: 232.0,
+                    hairline_alpha: 44.0,
+                    accent: true,
+                },
             );
             peerparty_ui_kit::icons::glyph_alpha(
                 p,
@@ -488,22 +483,18 @@ impl App {
         }
 
         let pill = opt_rect;
-        fx::shadow(p, pill, 12.5, 10, 3, (100.0 * sel) as u8);
-        p.rect_filled(
+        super::paint_pad_pill_chrome(
+            p,
             pill,
-            12.5,
-            Color32::from_rgba_unmultiplied(16, 20, 32, (224.0 * sel) as u8),
-        );
-        let phi = Rect::from_min_size(
-            pill.min + vec2(10.0, 1.0),
-            vec2((pill.width() - 20.0).max(0.0), 1.0),
-        );
-        p.rect_filled(phi, 0.5, Color32::from_white_alpha((28.0 * sel) as u8));
-        p.rect_stroke(
-            pill,
-            12.5,
-            Stroke::new(1.0, theme::line_strong().gamma_multiply(sel)),
-            StrokeKind::Inside,
+            sel,
+            super::PadPillStyle {
+                radius: 12.5,
+                shadow_blur: 10,
+                shadow_alpha: 100.0,
+                fill_alpha: 224.0,
+                hairline_alpha: 28.0,
+                accent: false,
+            },
         );
         peerparty_ui_kit::icons::glyph_alpha(
             p,

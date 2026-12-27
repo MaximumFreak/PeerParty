@@ -47,6 +47,60 @@ pub(super) struct QuickPlayStyle {
     pub(super) glow_radius: f32,
 }
 
+pub(super) struct PadPillStyle {
+    pub(super) radius: f32,
+    pub(super) shadow_blur: u8,
+    pub(super) shadow_alpha: f32,
+    pub(super) fill_alpha: f32,
+    pub(super) hairline_alpha: f32,
+    pub(super) accent: bool,
+}
+
+pub(super) fn paint_pad_pill_chrome(p: &egui::Painter, pill: Rect, sel: f32, style: PadPillStyle) {
+    fx::shadow(
+        p,
+        pill,
+        style.radius,
+        style.shadow_blur,
+        3,
+        (style.shadow_alpha * sel) as u8,
+    );
+    if style.accent {
+        fx::glow(
+            p,
+            pill,
+            style.radius,
+            ACCENT.gamma_multiply(0.32 * sel),
+            8.0,
+        );
+    }
+    p.rect_filled(
+        pill,
+        style.radius,
+        Color32::from_rgba_unmultiplied(16, 20, 32, (style.fill_alpha * sel) as u8),
+    );
+    let phi = Rect::from_min_size(
+        pill.min + vec2(10.0, 1.0),
+        vec2((pill.width() - 20.0).max(0.0), 1.0),
+    );
+    p.rect_filled(
+        phi,
+        0.5,
+        Color32::from_white_alpha((style.hairline_alpha * sel) as u8),
+    );
+    let stroke_col = if style.accent {
+        ACCENT_HI.gamma_multiply(0.65 * sel)
+    } else {
+        theme::line_strong().gamma_multiply(sel)
+    };
+    p.rect_stroke(
+        pill,
+        style.radius,
+        Stroke::new(1.0, stroke_col),
+        StrokeKind::Inside,
+    );
+}
+
 pub(super) fn paint_live_badge(p: &egui::Painter, pos: egui::Pos2, width: f32, label: &str) {
     let lr = Rect::from_min_size(pos, vec2(width, 20.0));
     p.rect_filled(lr, 10.0, Color32::from_black_alpha(185));

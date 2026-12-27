@@ -9,24 +9,45 @@ use peerparty_ui_kit::icons::Icon;
 use peerparty_ui_kit::theme::{self, ACCENT, ACCENT_HI, TEXT, TEXT2, TEXT3};
 use peerparty_ui_kit::widgets;
 
+/// Paints a 28×28 rounded tinted icon badge with top hairline and subtle border.
+pub(super) fn icon_badge(
+    ui: &mut egui::Ui,
+    icon: Icon,
+    color: Color32,
+    fill_alpha: f32,
+    stroke_alpha: f32,
+    hi_alpha: u8,
+    icon_color: Color32,
+) {
+    let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, 8.0, color.gamma_multiply(fill_alpha));
+    let hi = Rect::from_min_size(
+        r.min + vec2(7.0, 1.0),
+        vec2((r.width() - 14.0).max(0.0), 1.0),
+    );
+    p.rect_filled(hi, 0.5, Color32::from_white_alpha(hi_alpha));
+    p.rect_stroke(
+        r,
+        8.0,
+        egui::Stroke::new(1.0, color.gamma_multiply(stroke_alpha)),
+        egui::StrokeKind::Inside,
+    );
+    icon.paint(p, r.center(), 14.0, icon_color);
+}
+
 /// A line of "who can join": an icon, who, and how it stands.
 pub(super) fn join_row(ui: &mut egui::Ui, icon: Icon, who: &str, status: &str, color: Color32) {
     ui.horizontal(|ui| {
-        let (r, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(r, 8.0, color.gamma_multiply(0.14));
-        let hi = Rect::from_min_size(
-            r.min + vec2(7.0, 1.0),
-            vec2((r.width() - 14.0).max(0.0), 1.0),
+        icon_badge(
+            ui,
+            icon,
+            color,
+            0.14,
+            0.28,
+            24,
+            theme::mix(color, Color32::WHITE, 0.25),
         );
-        p.rect_filled(hi, 0.5, Color32::from_white_alpha(24));
-        p.rect_stroke(
-            r,
-            8.0,
-            egui::Stroke::new(1.0, color.gamma_multiply(0.28)),
-            egui::StrokeKind::Inside,
-        );
-        icon.paint(p, r.center(), 14.0, theme::mix(color, Color32::WHITE, 0.25));
         ui.vertical(|ui| {
             ui.add_space(-1.0);
             ui.label(egui::RichText::new(who).size(13.5).color(TEXT));

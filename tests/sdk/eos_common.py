@@ -129,12 +129,17 @@ def check(name, ok, detail=""):
     RESULTS.append((name, _H.check(name, ok, detail)))
 
 def finish():
-    bad = [n for n, ok in RESULTS if not ok]
-    res = "ok" if not bad else "failed: " + ", ".join(bad)
+    if not RESULTS:
+        res = "failed: no checks ran"
+        ok = False
+    else:
+        bad = [n for n, ok in RESULTS if not ok]
+        ok = not bad
+        res = "ok" if ok else "failed: " + ", ".join(bad)
     log("RESULT", res)
     with open(os.path.join(DIR, f"{ROLE}.result"), "w", encoding="utf-8") as fh:
         fh.write(res)
-    sys.exit(0 if not bad else 1)
+    sys.exit(0 if ok else 1)
 
 if ROLE == "probe":
     # Run without peerparty by run_all.ps1: only starts the SDK, to tell a build that

@@ -505,6 +505,30 @@ impl ShellUi {
         self.cache.dirty = true;
     }
 
+    pub(crate) fn clamped_target_pane(&mut self, view: &ShellSessionView) -> (usize, usize) {
+        let total_players = view
+            .session
+            .total_players
+            .max(view.session.player_count)
+            .max(1);
+        let mut cur_pane = self
+            .inputs_tab
+            .pad_target_pane
+            .unwrap_or(0)
+            .min(total_players - 1);
+        if !self.inputs_tab.pane_rects.is_empty()
+            && !self
+                .inputs_tab
+                .pane_rects
+                .iter()
+                .any(|(i, _)| *i == cur_pane)
+        {
+            cur_pane = self.inputs_tab.pane_rects[0].0;
+            self.inputs_tab.pad_target_pane = Some(cur_pane);
+        }
+        (cur_pane, total_players)
+    }
+
     pub(crate) fn commit_target_pane_assign(
         &mut self,
         target: usize,
@@ -513,21 +537,26 @@ impl ShellUi {
     ) {
         if let Some(dev) = self.inputs_tab.selected_device.take() {
             let (_, label) = dev.name_entry();
-            let prev_owner = owner_of_device(&view.input.profiles, &dev).map(|(p, _)| p);
+            let moved =
+                owner_of_device(&view.input.profiles, &dev).is_some_and(|(p, _)| p != target);
             actions.push(ShellAction::AssignInputDevice {
                 target,
                 device: dev,
             });
             self.spawn_drop_ripple(target, None);
-            let msg = if prev_owner.is_some_and(|p| p != target) {
-                t!("shell.inputs_toast_moved", dev = label, n = target + 1)
-            } else {
-                t!("shell.inputs_toast_assigned", dev = label, n = target + 1)
-            };
+            let msg = assign_toast_msg(&label, target, moved);
             self.show_toast(msg, PLAYER_COLORS[target % PLAYER_COLORS.len()]);
         }
         self.inputs_tab.pad_target_pane = None;
         self.arm_panel_focus();
         self.cache.dirty = true;
+    }
+}
+
+pub(crate) fn assign_toast_msg(label: &str, target: usize, moved: bool) -> String {
+    if moved {
+        t!("shell.inputs_toast_moved", dev = label, n = target + 1)
+    } else {
+        t!("shell.inputs_toast_assigned", dev = label, n = target + 1)
     }
 }
