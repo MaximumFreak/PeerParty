@@ -40,101 +40,60 @@ pub trait SeqCounter: sealed::Sealed {
     fn next_even_nonzero(odd: Self::Value) -> Self::Value;
 }
 
-impl sealed::Sealed for AtomicU32 {}
+macro_rules! impl_seq_counter {
+    ($atomic:ty, $val:ty) => {
+        impl sealed::Sealed for $atomic {}
 
-impl SeqCounter for AtomicU32 {
-    type Value = u32;
+        impl SeqCounter for $atomic {
+            type Value = $val;
 
-    #[inline]
-    fn load(&self, order: Ordering) -> u32 {
-        AtomicU32::load(self, order)
-    }
+            #[inline]
+            fn load(&self, order: Ordering) -> $val {
+                <$atomic>::load(self, order)
+            }
 
-    #[inline]
-    fn store(&self, val: u32, order: Ordering) {
-        AtomicU32::store(self, val, order);
-    }
+            #[inline]
+            fn store(&self, val: $val, order: Ordering) {
+                <$atomic>::store(self, val, order);
+            }
 
-    #[inline]
-    fn compare_exchange(
-        &self,
-        current: u32,
-        new: u32,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u32, u32> {
-        AtomicU32::compare_exchange(self, current, new, success, failure)
-    }
+            #[inline]
+            fn compare_exchange(
+                &self,
+                current: $val,
+                new: $val,
+                success: Ordering,
+                failure: Ordering,
+            ) -> Result<$val, $val> {
+                <$atomic>::compare_exchange(self, current, new, success, failure)
+            }
 
-    #[inline]
-    fn is_zero(val: u32) -> bool {
-        val == 0
-    }
+            #[inline]
+            fn is_zero(val: $val) -> bool {
+                val == 0
+            }
 
-    #[inline]
-    fn is_odd(val: u32) -> bool {
-        (val & 1) != 0
-    }
+            #[inline]
+            fn is_odd(val: $val) -> bool {
+                (val & 1) != 0
+            }
 
-    #[inline]
-    fn next_odd(val: u32) -> u32 {
-        val.wrapping_add(1) | 1
-    }
+            #[inline]
+            fn next_odd(val: $val) -> $val {
+                val.wrapping_add(1) | 1
+            }
 
-    #[inline]
-    fn next_even_nonzero(odd: u32) -> u32 {
-        let next = odd.wrapping_add(1);
-        if next == 0 { 2 } else { next }
-    }
+            #[inline]
+            fn next_even_nonzero(odd: $val) -> $val {
+                let next = odd.wrapping_add(1);
+                if next == 0 { 2 } else { next }
+            }
+        }
+    };
 }
 
-impl sealed::Sealed for AtomicU64 {}
-
-impl SeqCounter for AtomicU64 {
-    type Value = u64;
-
-    #[inline]
-    fn load(&self, order: Ordering) -> u64 {
-        AtomicU64::load(self, order)
-    }
-
-    #[inline]
-    fn store(&self, val: u64, order: Ordering) {
-        AtomicU64::store(self, val, order);
-    }
-
-    #[inline]
-    fn compare_exchange(
-        &self,
-        current: u64,
-        new: u64,
-        success: Ordering,
-        failure: Ordering,
-    ) -> Result<u64, u64> {
-        AtomicU64::compare_exchange(self, current, new, success, failure)
-    }
-
-    #[inline]
-    fn is_zero(val: u64) -> bool {
-        val == 0
-    }
-
-    #[inline]
-    fn is_odd(val: u64) -> bool {
-        (val & 1) != 0
-    }
-
-    #[inline]
-    fn next_odd(val: u64) -> u64 {
-        val.wrapping_add(1) | 1
-    }
-
-    #[inline]
-    fn next_even_nonzero(odd: u64) -> u64 {
-        let next = odd.wrapping_add(1);
-        if next == 0 { 2 } else { next }
-    }
-}
+impl_seq_counter!(AtomicU32, u32);
+impl_seq_counter!(AtomicU64, u64);
 
 /// Lightweight lock-free-reader sequence lock over an [`AtomicU32`] or [`AtomicU64`].
 ///

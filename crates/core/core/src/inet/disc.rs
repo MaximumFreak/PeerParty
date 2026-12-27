@@ -291,14 +291,7 @@ pub(super) fn load_nodes(path: &Option<PathBuf>) -> Vec<([u8; 20], SocketAddr)> 
     text.lines()
         .filter_map(|l| {
             let (id, addr) = l.trim().split_once(' ')?;
-            if id.len() != 40 || !id.is_ascii() {
-                return None;
-            }
-            let mut b = [0u8; 20];
-            for (i, x) in b.iter_mut().enumerate() {
-                *x = u8::from_str_radix(&id[i * 2..i * 2 + 2], 16).ok()?;
-            }
-            Some((b, addr.parse().ok()?))
+            Some((crate::unhex::<20>(id)?, addr.parse().ok()?))
         })
         .take(200)
         .collect()
@@ -313,12 +306,7 @@ pub(super) fn save_nodes(path: &Option<PathBuf>, nodes: &[([u8; 20], SocketAddr)
         .iter()
         .rev()
         .take(200)
-        .map(|(id, a)| {
-            format!(
-                "{} {a}\n",
-                id.iter().map(|b| format!("{b:02x}")).collect::<String>()
-            )
-        })
+        .map(|(id, a)| format!("{} {a}\n", crate::hex(id)))
         .collect();
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);

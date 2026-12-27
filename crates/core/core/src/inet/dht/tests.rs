@@ -103,14 +103,6 @@ fn one_nodes_word_isnt_taken_as_fact() {
         .iter()
         .map(|a| B::Bytes(to_compact(a.parse().unwrap()).to_vec()))
         .collect();
-    let dict = |pairs: Vec<(&str, B)>| {
-        B::Dict(
-            pairs
-                .into_iter()
-                .map(|(k, v)| (k.as_bytes().to_vec(), v))
-                .collect(),
-        )
-    };
     let reply = dict(vec![
         (
             "r",

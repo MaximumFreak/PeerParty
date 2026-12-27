@@ -716,42 +716,28 @@ fn the_owners_join_check_decides_on_the_secret() {
     assert!(s.lobbies["x"].lobby.member(other).is_some());
 }
 
-#[test]
-fn a_public_players_invites_are_rationed() {
+fn assert_ration_behavior(burst: f32, every: Duration) {
     let t0 = Instant::now();
-    let mut r = Ration::new(PUBLIC_INVITE_BURST, t0);
-    let mut take = |now: Instant| r.take(now, PUBLIC_INVITE_BURST, PUBLIC_INVITE_EVERY);
+    let mut r = Ration::new(burst, t0);
+    let mut take = |now: Instant| r.take(now, burst, every);
     assert_eq!(
         (0..100).filter(|_| take(t0)).count(),
-        PUBLIC_INVITE_BURST as usize,
+        burst as usize,
         "a burst, then no more"
     );
-    assert!(!take(t0 + PUBLIC_INVITE_EVERY / 2));
-    assert!(take(t0 + PUBLIC_INVITE_EVERY * 2), "one more after a wait");
+    assert!(!take(t0 + every / 2));
+    assert!(take(t0 + every * 2), "one more after a wait");
     // A long wait doesn't save up more than the burst.
     let later = t0 + Duration::from_secs(3600);
-    assert_eq!(
-        (0..100).filter(|_| take(later)).count(),
-        PUBLIC_INVITE_BURST as usize
-    );
+    assert_eq!((0..100).filter(|_| take(later)).count(), burst as usize);
+}
+
+#[test]
+fn a_public_players_invites_are_rationed() {
+    assert_ration_behavior(PUBLIC_INVITE_BURST, PUBLIC_INVITE_EVERY);
 }
 
 #[test]
 fn a_public_players_joins_are_rationed() {
-    let t0 = Instant::now();
-    let mut r = Ration::new(PUBLIC_JOIN_BURST, t0);
-    let mut take = |now: Instant| r.take(now, PUBLIC_JOIN_BURST, PUBLIC_JOIN_EVERY);
-    assert_eq!(
-        (0..100).filter(|_| take(t0)).count(),
-        PUBLIC_JOIN_BURST as usize,
-        "a burst, then no more"
-    );
-    assert!(!take(t0 + PUBLIC_JOIN_EVERY / 2));
-    assert!(take(t0 + PUBLIC_JOIN_EVERY * 2), "one more after a wait");
-    // A long wait doesn't save up more than the burst.
-    let later = t0 + Duration::from_secs(3600);
-    assert_eq!(
-        (0..100).filter(|_| take(later)).count(),
-        PUBLIC_JOIN_BURST as usize
-    );
+    assert_ration_behavior(PUBLIC_JOIN_BURST, PUBLIC_JOIN_EVERY);
 }

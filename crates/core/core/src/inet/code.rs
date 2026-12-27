@@ -176,10 +176,7 @@ impl RoomCode {
         if self.is_public() {
             return "public".into();
         }
-        self.room_id()[..4]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        crate::hex(&self.room_id()[..4])
     }
 
     /// The everyone-is-welcome "room" of public sessions. Its secret is well known (a hash
