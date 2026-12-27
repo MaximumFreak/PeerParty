@@ -130,10 +130,9 @@ fn set(obj: &mut Json, key: &str, value: Json) {
 const PASSWORD_KEY: &str = "pw";
 
 fn password_hash(lobby: &str, password: &str) -> String {
-    crate::util::crypto::sha256(format!("peerparty-ugs:{lobby}:{password}").as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    let digest =
+        crate::util::crypto::sha256(format!("peerparty-ugs:{lobby}:{password}").as_bytes());
+    crate::util::encoding::hex(&digest)
 }
 
 fn password_attr(lobby: &str, password: &str) -> Attr {
