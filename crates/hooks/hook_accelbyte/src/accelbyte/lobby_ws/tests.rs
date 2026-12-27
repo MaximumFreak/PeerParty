@@ -326,3 +326,64 @@ fn party_info_fields_member_list_matches_legacy_for_empty_single_and_sixteen() {
         );
     }
 }
+
+#[test]
+fn pending_mm_leaves_gate_handles_empty_unexpired_boundary_partial_and_out_of_order() {
+    let base = Instant::now();
+    let mut st = LobbyState::default();
+
+    // Empty queue stays None and returns empty without scanning.
+    assert_eq!(st.next_leave, None);
+    assert!(st.take_due_mm_leaves(base).is_empty());
+    assert_eq!(st.next_leave, None);
+
+    // Out-of-order pushes always keep next_leave at the earliest Instant.
+    let t1 = base + Duration::from_millis(100);
+    let t2 = base + Duration::from_millis(200);
+    let t3 = base + Duration::from_millis(300);
+    st.schedule_mm_leave(t3, "late".into());
+    assert_eq!(st.next_leave, Some(t3));
+    st.schedule_mm_leave(t1, "early".into());
+    assert_eq!(st.next_leave, Some(t1));
+    st.schedule_mm_leave(t2, "mid".into());
+    assert_eq!(st.next_leave, Some(t1));
+
+    // Unexpired fast-path (now < next_leave) leaves everything intact.
+    assert!(
+        st.take_due_mm_leaves(t1 - Duration::from_millis(1))
+            .is_empty()
+    );
+    assert_eq!(st.next_leave, Some(t1));
+    assert_eq!(st.pending_mm_leaves.len(), 3);
+
+    // Exact boundary (now == due_at) drains the due item and advances next_leave to t2.
+    assert_eq!(st.take_due_mm_leaves(t1), vec!["early".to_string()]);
+    assert_eq!(st.next_leave, Some(t2));
+    assert_eq!(st.pending_mm_leaves.len(), 2);
+
+    // Unexpired before t2 does not drain remaining entries.
+    assert!(
+        st.take_due_mm_leaves(t2 - Duration::from_millis(1))
+            .is_empty()
+    );
+    assert_eq!(st.next_leave, Some(t2));
+
+    // Pushing a new item due before t2 pulls next_leave backward.
+    let t1b = t1 + Duration::from_millis(50);
+    st.schedule_mm_leave(t1b, "urgent".into());
+    assert_eq!(st.next_leave, Some(t1b));
+
+    // Partial drain covering both t1b and t2 advances next_leave to t3.
+    let drained = st.take_due_mm_leaves(t2);
+    assert_eq!(drained, vec!["mid".to_string(), "urgent".to_string()]);
+    assert_eq!(st.next_leave, Some(t3));
+    assert_eq!(st.pending_mm_leaves.len(), 1);
+
+    // Final drain clears next_leave back to None.
+    assert_eq!(
+        st.take_due_mm_leaves(t3 + Duration::from_millis(10)),
+        vec!["late".to_string()]
+    );
+    assert_eq!(st.next_leave, None);
+    assert!(st.pending_mm_leaves.is_empty());
+}

@@ -87,6 +87,8 @@ struct LobbyState {
     tickets: HashMap<String, MatchTicket>,
     /// Matched `MM_NS` lobbies scheduled to be left after `MM_LEAVE_GRACE`.
     pending_mm_leaves: Vec<(Instant, String)>,
+    /// Earliest due `Instant` across `pending_mm_leaves`, or `None` when empty.
+    next_leave: Option<Instant>,
     /// Game session and party IDs created or joined locally (so `INVITE_ONLY` lobbies
     /// still appear in `users/me/gamesessions` and `users/me/parties`).
     joined_sessions: HashSet<String>,
@@ -100,6 +102,41 @@ struct LobbyState {
     friends: HashSet<String>,
     /// Active legacy Lobby party ID (if created/joined via WebSocket).
     ws_party_id: Option<String>,
+}
+
+impl LobbyState {
+    fn schedule_mm_leave(&mut self, due_at: Instant, lobby_id: String) {
+        self.pending_mm_leaves.push((due_at, lobby_id));
+        self.next_leave = Some(match self.next_leave {
+            Some(prev) => prev.min(due_at),
+            None => due_at,
+        });
+    }
+
+    fn take_due_mm_leaves(&mut self, now: Instant) -> Vec<String> {
+        let Some(next) = self.next_leave else {
+            return Vec::new();
+        };
+        if now < next {
+            return Vec::new();
+        }
+        let mut due = Vec::new();
+        let mut earliest: Option<Instant> = None;
+        self.pending_mm_leaves.retain(|(at, lid)| {
+            if *at <= now {
+                due.push(lid.clone());
+                false
+            } else {
+                earliest = Some(match earliest {
+                    Some(prev) => prev.min(*at),
+                    None => *at,
+                });
+                true
+            }
+        });
+        self.next_leave = earliest;
+        due
+    }
 }
 
 fn state() -> &'static Mutex<LobbyState> {
@@ -397,17 +434,7 @@ fn pump_loop() {
             // Flush expired matched MM_NS lobbies outside any SdkState lock.
             let due_leaves: Vec<String> = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-                let now = Instant::now();
-                let mut due = Vec::new();
-                st.pending_mm_leaves.retain(|(at, lid)| {
-                    if *at <= now {
-                        due.push(lid.clone());
-                        false
-                    } else {
-                        true
-                    }
-                });
-                due
+                st.take_due_mm_leaves(Instant::now())
             };
             for lid in due_leaves {
                 let _ = lan.leave(&lid);
@@ -634,8 +661,7 @@ fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
                 }
             });
             if let Some(lid) = leave_lobby {
-                st.pending_mm_leaves
-                    .push((Instant::now() + MM_LEAVE_GRACE, lid));
+                st.schedule_mm_leave(Instant::now() + MM_LEAVE_GRACE, lid);
                 true
             } else {
                 false
