@@ -153,7 +153,7 @@ pub(super) fn accounts_on() -> bool {
 /// `PEERPARTY_STEAM_DUMP=1` (or a count): log game packets, lobby chat and lobby data
 /// in hex, with every SteamID or account ID found in them and how it's encoded. A
 /// diagnostic for games whose players end up mixed up; off by default.
-pub(super) fn dump_max() -> usize {
+pub(crate) fn dump_max() -> usize {
     *IDS.dump_max.get_or_init(|| {
         let v = crate::config::HookConfig::global().sdk.steam_dump.clone();
         let n = match v.trim() {
@@ -177,23 +177,24 @@ pub fn dump(what: &str, peer: Option<PeerId>, data: &[u8]) {
     if max == 0 {
         return;
     }
-    let ids = book().all_ids();
-    let mut all = ids.clone();
+    let mut all = book().all_ids();
     all.push(my_steam_id());
     all.sort_unstable();
     all.dedup();
     let found = crate::steam::ids::find_ids(data, &all);
     let k = {
         let mut g = crate::steam::lock_sdk(&IDS.dump_seen, "steam.lan.ids.dump_seen");
-        let c = g
-            .get_or_insert_with(HashMap::new)
-            .entry(what.to_string())
-            .or_insert(0);
-        if *c >= max || (*c >= 60 && found.is_empty()) {
-            return;
+        let map = g.get_or_insert_with(HashMap::new);
+        if let Some(c) = map.get_mut(what) {
+            if *c >= max || (*c >= 60 && found.is_empty()) {
+                return;
+            }
+            *c += 1;
+            *c
+        } else {
+            map.insert(what.to_string(), 1);
+            1
         }
-        *c += 1;
-        *c
     };
     let who = peer.map(|p| format!(" {}", p)).unwrap_or_default();
     let found = if found.is_empty() {
@@ -217,17 +218,21 @@ pub fn dump_answer(what: &str, answer: impl FnOnce() -> String) {
     }
     let answer = answer();
     let mut g = crate::steam::lock_sdk(&IDS.dump_last, "steam.lan.ids.dump_last");
-    let e = g
-        .get_or_insert_with(HashMap::new)
-        .entry(what.to_string())
-        .or_insert((String::new(), 0));
-    if e.0 == answer || e.1 >= max {
+    let map = g.get_or_insert_with(HashMap::new);
+    if let Some(e) = map.get_mut(what) {
+        if e.0 == answer || e.1 >= max {
+            return;
+        }
+        log!("steam-lan dump {what}: {answer} (we're {})", my_steam_id());
+        e.0 = answer;
+        e.1 += 1;
         return;
     }
-    e.0 = answer.clone();
-    e.1 += 1;
-    drop(g);
+    if answer.is_empty() {
+        return;
+    }
     log!("steam-lan dump {what}: {answer} (we're {})", my_steam_id());
+    map.insert(what.to_string(), (answer, 1));
 }
 
 pub(super) fn ids_in_with(from: PeerId, data: &mut [u8], accounts: bool) {
