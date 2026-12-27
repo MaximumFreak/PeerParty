@@ -250,45 +250,56 @@ fn shifted(found: i16) -> bool {
 /// pane has the focus, which needn't be the one whose player asked.
 pub fn type_code(code: String) {
     set_clipboard(&code);
-    if crate::window::focus_spoofed() {
-        if let Err(err) = std::thread::Builder::new().name("peerparty-type".into()).spawn(move || {
+    let spoofed = crate::window::focus_spoofed();
+    if let Err(err) = std::thread::Builder::new()
+        .name("peerparty-type".into())
+        .spawn(move || {
             let until = Instant::now() + Duration::from_secs(5);
-            while Instant::now() < until && crate::overlay::visible() {
+            let ready = || {
+                !crate::overlay::visible()
+                    && if spoofed {
+                        crate::window::game_window() != 0
+                    } else {
+                        game_in_front()
+                    }
+            };
+            while Instant::now() < until && !ready() {
                 std::thread::sleep(Duration::from_millis(50));
             }
-            let hwnd = crate::window::game_window();
-            if crate::overlay::visible() || hwnd == 0 {
-                log!("type: the overlay stayed open or the game has no window yet; the code {code} is on the clipboard instead");
+            if !ready() {
+                let reason = if spoofed {
+                    "the overlay stayed open or the game has no window yet"
+                } else {
+                    "the game never got the keyboard back"
+                };
+                log!("type: {reason}; the code {code} is on the clipboard instead");
                 return;
             }
+            let hwnd = if spoofed {
+                crate::window::game_window()
+            } else {
+                0
+            };
             std::thread::sleep(Duration::from_millis(300));
             for c in code.chars() {
-                post_char(hwnd, c);
+                if spoofed {
+                    post_char(hwnd, c);
+                } else {
+                    type_char(c);
+                }
                 std::thread::sleep(Duration::from_millis(25));
             }
-            log!("type: typed the room code {code} into this copy's window ({} characters)", code.chars().count());
-        }) {
-            log!("type: failed to spawn peerparty-type thread: {err}");
-        }
-        return;
-    }
-    if let Err(err) = std::thread::Builder::new().name("peerparty-type".into()).spawn(move || {
-        let until = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < until && (crate::overlay::visible() || !game_in_front()) {
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        if crate::overlay::visible() || !game_in_front() {
-            // Typing now would go to another program. The clipboard has the code.
-            log!("type: the game never got the keyboard back; the code {code} is on the clipboard instead");
-            return;
-        }
-        std::thread::sleep(Duration::from_millis(300));
-        for c in code.chars() {
-            type_char(c);
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        log!("type: typed the room code {code} into the game ({} characters)", code.chars().count());
-    }) {
+            let target = if spoofed {
+                "this copy's window"
+            } else {
+                "the game"
+            };
+            log!(
+                "type: typed the room code {code} into {target} ({} characters)",
+                code.chars().count()
+            );
+        })
+    {
         log!("type: failed to spawn peerparty-type thread: {err}");
     }
 }

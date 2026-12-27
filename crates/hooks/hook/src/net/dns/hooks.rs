@@ -221,6 +221,19 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+unsafe fn write_dns_answer(
+    res: *mut DnsQueryResult,
+    answer: Result<*mut super::records::DnsRecord, i32>,
+) -> i32 {
+    let (status, records) = match answer {
+        Ok(r) => (0, r),
+        Err(code) => (code, std::ptr::null_mut()),
+    };
+    // SAFETY: Caller guarantees `res` is non-null and writable per `DnsQueryEx` contract.
+    unsafe { ((*res).status, (*res).records) = (status, records) };
+    status
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_dnsex(req: *const DnsQueryRequest, res: *mut DnsQueryResult, cancel: *mut core::ffi::c_void) -> i32 {
         let Some(hook) = HOOKS.dnsex.get() else { return 9003 };
@@ -233,13 +246,8 @@ crate::sys::ffi::ffi_fn! {
             {
                 // Answered at once: a request with a callback may complete synchronously.
                 log!("dns DnsQueryEx host={host} type={ty} -> answered here");
-                let (status, records) = match answer {
-                    Ok(r) => (0, r),
-                    Err(code) => (code, std::ptr::null_mut()),
-                };
                 // SAFETY: `res` is non-null and writable per `DnsQueryEx` contract.
-                unsafe { ((*res).status, (*res).records) = (status, records) };
-                return status;
+                return unsafe { write_dns_answer(res, answer) };
             }
         }
         // SAFETY: Forwards caller-provided `DnsQueryEx` arguments directly to the real function.
@@ -257,13 +265,8 @@ crate::sys::ffi::ffi_fn! {
             if !name.is_null()
                 && let Some(answer) = dns_probe_answer(&host, ty, name.cast(), CHARSET_UNICODE)
             {
-                let (status, records) = match answer {
-                    Ok(r) => (0, r),
-                    Err(code) => (code, std::ptr::null_mut()),
-                };
                 // SAFETY: `res` is non-null and writable per `DnsQueryEx` contract.
-                unsafe { ((*res).status, (*res).records) = (status, records) };
-                return status;
+                return unsafe { write_dns_answer(res, answer) };
             }
         }
         if rc == 0 && !res.is_null() {
