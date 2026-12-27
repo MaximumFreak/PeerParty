@@ -96,7 +96,7 @@ fn waiting_invites_are_bounded() {
         lobby: None,
         at: Instant::now(),
     };
-    let mut p = Vec::new();
+    let mut p = std::collections::VecDeque::new();
     for n in 0..10 {
         push_pending(&mut p, inv(1, n));
     }
@@ -107,7 +107,7 @@ fn waiting_invites_are_bounded() {
         push_pending(&mut p, inv(from, 1000 + u64::from(from)));
     }
     assert_eq!(p.len(), PENDING_MAX);
-    assert_eq!(p.last().unwrap().id, 1099);
+    assert_eq!(p.back().map(|x| x.id), Some(1099));
     assert!(
         p.iter().all(|x| x.from != PeerId([1; 16])),
         "the oldest went first"

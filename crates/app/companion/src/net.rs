@@ -93,6 +93,7 @@ fn enumerate_interface_ipv4s() -> Vec<Ipv4Addr> {
     let mut size: u32 = 16 * 1024;
     // Back with `Vec<u64>` so the buffer is 8-byte aligned for `IP_ADAPTER_ADDRESSES_LH` on x64.
     let mut buf: Vec<u64> = vec![0u64; (size as usize).div_ceil(8)];
+    let mut ok = false;
     for _ in 0..3 {
         // SAFETY: `buf` is 8-byte aligned and holds at least `size` bytes.
         let rc = unsafe {
@@ -105,12 +106,16 @@ fn enumerate_interface_ipv4s() -> Vec<Ipv4Addr> {
             )
         };
         if rc == 0 {
+            ok = true;
             break;
         }
         if rc == ERROR_BUFFER_OVERFLOW && size > 0 && size <= 4 * 1024 * 1024 {
             buf.resize((size as usize).div_ceil(8), 0);
             continue;
         }
+        return Vec::new();
+    }
+    if !ok {
         return Vec::new();
     }
 

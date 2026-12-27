@@ -101,6 +101,7 @@ fn friend_entry_json(social_id: &str, name: &str, disc: &str, presence: &Presenc
 fn build_friend_list_payload(st: &SocialState, local_social_id: &str) -> Json {
     let mut seen = BTreeSet::new();
     let mut friends_json = Vec::new();
+    let default_pres = PresenceRec::default();
 
     if let Some(lan) = crate::net::lan_if_started() {
         for (peer_id, peer_name) in lan.peers() {
@@ -115,8 +116,8 @@ fn build_friend_list_payload(st: &SocialState, local_social_id: &str) -> Json {
                 } else {
                     peer_name
                 };
-                let pres = st.peer_presence.get(&sid).cloned().unwrap_or_default();
-                friends_json.push(friend_entry_json(&sid, &name, &disc, &pres));
+                let pres = st.peer_presence.get(&sid).unwrap_or(&default_pres);
+                friends_json.push(friend_entry_json(&sid, &name, &disc, pres));
             }
         }
     }
@@ -126,8 +127,8 @@ fn build_friend_list_payload(st: &SocialState, local_social_id: &str) -> Json {
             continue;
         }
         let (name, disc) = resolve_display_name(sid, "Player", "0001");
-        let pres = st.peer_presence.get(sid).cloned().unwrap_or_default();
-        friends_json.push(friend_entry_json(sid, &name, &disc, &pres));
+        let pres = st.peer_presence.get(sid).unwrap_or(&default_pres);
+        friends_json.push(friend_entry_json(sid, &name, &disc, pres));
     }
 
     let invite_json = |sid: &String| {
@@ -201,6 +202,7 @@ pub fn on_lan_peer_presence(social_id: String, online: bool) {
 fn build_presences_list(st: &SocialState, local_social_id: &str) -> Vec<Json> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
+    let default_pres = PresenceRec::default();
 
     seen.insert(local_social_id.to_string());
     out.push(st.local_presence.to_json(local_social_id));
@@ -211,7 +213,7 @@ fn build_presences_list(st: &SocialState, local_social_id: &str) -> Vec<Json> {
             if st.blocked.contains(&sid) || !seen.insert(sid.clone()) {
                 continue;
             }
-            let pres = st.peer_presence.get(&sid).cloned().unwrap_or_default();
+            let pres = st.peer_presence.get(&sid).unwrap_or(&default_pres);
             out.push(pres.to_json(&sid));
         }
     }

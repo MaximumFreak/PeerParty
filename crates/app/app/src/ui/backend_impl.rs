@@ -14,10 +14,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use eframe::egui;
 use peerparty_shell_ui::backend::{
-    AppBackend, BackendError, CompatInfo, GameEntry, GameSource, LaunchArgsRequest,
-    LinuxHandoffRequest, LogUploadStatus, RgbaImageData, RoomCodeInfo, RunLogAnalysisRequest,
-    SaveOpError, SavePlayerInfo, ScanEvent, SteamIdLook, SteamosInstallReport, UpdateChannel,
-    UpdatePreview, UpdateRelease, UpdateStatus,
+    AppBackend, BackendError, CompatInfo, GameEntry, GameSource, LinuxHandoffRequest,
+    LogUploadStatus, RgbaImageData, RoomCodeInfo, RunLogAnalysisRequest, SaveOpError,
+    SavePlayerInfo, ScanEvent, SteamIdLook, SteamosInstallReport, UpdateChannel, UpdateRelease,
+    UpdateStatus,
 };
 use peerparty_sys::diagnostics::RunDiagnosis;
 
@@ -224,10 +224,6 @@ impl AppBackend for AppBackendImpl {
         saves::add_save_folder(key, exe, game_dir, dir)
     }
 
-    fn build_launch_args(&self, req: LaunchArgsRequest<'_>) -> Vec<String> {
-        session::build_launch_args(req)
-    }
-
     fn crt_quote(&self, arg: &str) -> String {
         session::crt_quote(arg)
     }
@@ -266,10 +262,6 @@ impl AppBackend for AppBackendImpl {
 
     fn update_every_secs(&self) -> u64 {
         updates::update_every_secs()
-    }
-
-    fn update_preview(&self) -> Option<UpdatePreview> {
-        updates::update_preview()
     }
 
     fn update_check(&self, channel: UpdateChannel, wake: Box<dyn Fn() + Send + Sync>) {
@@ -368,10 +360,6 @@ impl AppBackend for AppBackendImpl {
 
     fn linux_connected_drm_displays(&self) -> Vec<peerparty_rt::display::MonitorInfo> {
         steamos_linux::linux_connected_drm_displays()
-    }
-
-    fn linux_audio_sinks(&self) -> Vec<(String, String)> {
-        steamos_linux::linux_audio_sinks()
     }
 
     fn linux_can_handoff_to_plasma(&self) -> bool {

@@ -246,7 +246,7 @@ where
     /// Arms `detour` on `target` into this slot (see [`try_arm`]).
     #[inline]
     pub fn try_arm(&self, target: T, detour: T, tag: &str, label: &str, freeze: bool) -> Armed {
-        try_arm(&self.0, target, detour, tag, label, freeze)
+        try_arm_inner(&self.0, target, detour, tag, label, freeze, false)
     }
 
     /// Arms `detour` on the function at `addr` into this slot, returning
@@ -265,7 +265,7 @@ where
         }
         // SAFETY: Caller guarantees non-zero `addr` points to a function matching `T`'s ABI.
         let target: T = unsafe { T::from_ptr(addr as *const ()) };
-        try_arm(&self.0, target, detour, tag, label, freeze)
+        try_arm_inner(&self.0, target, detour, tag, label, freeze, false)
     }
 
     /// Arms `detour` on `target` without freezing other threads (see [`arm`]).
@@ -327,12 +327,28 @@ pub enum Armed {
 /// each had a whole copy of all of it).
 #[inline]
 pub fn try_arm<T>(
+    slot: &'static OnceLock<GenericDetour<T>>,
+    target: T,
+    detour: T,
+    tag: &str,
+    label: &str,
+    freeze: bool,
+) -> Armed
+where
+    T: retour::Function + Copy + Send + Sync + 'static,
+{
+    try_arm_inner(slot, target, detour, tag, label, freeze, true)
+}
+
+#[inline]
+fn try_arm_inner<T>(
     slot: &OnceLock<GenericDetour<T>>,
     target: T,
     detour: T,
     tag: &str,
     label: &str,
     freeze: bool,
+    allow_defer: bool,
 ) -> Armed
 where
     T: retour::Function + Copy + Send + Sync + 'static,
@@ -363,6 +379,7 @@ where
         return Armed::Untouched;
     };
     if freeze
+        && allow_defer
         && defer(
             target.to_ptr() as usize,
             (hook as *const GenericDetour<T>).cast(),
@@ -563,7 +580,7 @@ pub fn arm<T>(
 where
     T: retour::Function + Copy + Send + Sync + 'static,
 {
-    try_arm(slot, target, detour, tag, label, false) == Armed::Hooked
+    try_arm_inner(slot, target, detour, tag, label, false, false) == Armed::Hooked
 }
 
 /// `arm` for a function known by its address.
@@ -627,13 +644,14 @@ where
     // SAFETY: `src.addr` returned an exported/loaded function address matching `T`'s ABI.
     let target: T = unsafe { T::from_ptr(a as *const ()) };
     usize::from(
-        try_arm(
+        try_arm_inner(
             slot,
             target,
             detour,
             tag,
             name.to_str().unwrap_or(""),
             matches!(src, Source::Loaded(_)),
+            false,
         ) == Armed::Hooked,
     )
 }
@@ -823,12 +841,19 @@ mod tests {
     #[test]
     #[should_panic(expected = "callout under lock")]
     fn try_arm_rejects_callout_while_holding_lock() {
-        let slot: OnceLock<GenericDetour<F>> = OnceLock::new();
+        static BLOCKED_SLOT: OnceLock<GenericDetour<F>> = OnceLock::new();
         let _held = crate::sys::lock_order::enter(
             crate::sys::lock_order::LockLevel::SwappedTable,
             "test.swapped",
         );
-        let _ = try_arm(&slot, target as F, doubled as F, "test", "blocked", false);
+        let _ = try_arm(
+            &BLOCKED_SLOT,
+            target as F,
+            doubled as F,
+            "test",
+            "blocked",
+            false,
+        );
     }
 
     #[cfg(windows)]

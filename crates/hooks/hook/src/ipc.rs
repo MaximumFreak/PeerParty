@@ -25,7 +25,7 @@
 use peerparty_core::sync::traced::Mutex;
 use std::io::{BufReader, Read, Write};
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
@@ -58,6 +58,9 @@ impl IpcPhase {
     }
 }
 
+/// Maximum number of queued outgoing IPC lines before `send` drops new messages.
+const OUT_QUEUE_CAP: usize = 1024;
+
 /// Consolidated runtime state for the host IPC pipe and overlay state caches.
 ///
 /// Lock discipline: `out` (`ipc.out`), `blocked` (`ipc.blocked`), `said` (`ipc.said`),
@@ -65,7 +68,7 @@ impl IpcPhase {
 /// one at a time, and never perform blocking pipe I/O while holding any of them.
 struct IpcState {
     start: Once,
-    out: Mutex<Option<Sender<String>>>,
+    out: Mutex<Option<SyncSender<String>>>,
     phase: AtomicU8,
     /// Players blocked from the overlay in this run, with their fingerprints (for Undo).
     blocked: Mutex<Vec<(PeerId, String)>>,
@@ -156,10 +159,18 @@ pub fn handed_over() -> bool {
     phase(Ordering::Relaxed) == IpcPhase::HandedOver
 }
 
-/// Sends one message to the host (dropped when there's none).
+/// Sends one message to the host (dropped when there's none or the queue is full).
 pub fn send(msg: HookMsg) {
     if let Some(tx) = crate::sys::lock(&STATE.out).as_ref() {
-        let _ = tx.send(msg.to_line());
+        match tx.try_send(msg.to_line()) {
+            Ok(()) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                crate::log_throttled!(2, |n| {
+                    log!("ipc: outgoing queue full ({OUT_QUEUE_CAP}); dropped message (n={n})");
+                });
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => {}
+        }
     }
 }
 
@@ -351,7 +362,7 @@ fn run_tcp(addr: std::net::SocketAddr, token: &str) {
 
 /// Talks to a connected host until it goes away (or this process hands it over).
 fn serve(up: Up, down: impl Read) {
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::sync_channel::<String>(OUT_QUEUE_CAP);
     {
         let mut out = crate::sys::lock(&STATE.out);
         if phase(Ordering::Acquire) == IpcPhase::HandedOver {

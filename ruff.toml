@@ -2,9 +2,14 @@ line-length = 100
 target-version = "py310"
 
 [lint]
-select = ["E", "F", "W", "I", "B", "UP"]
-ignore = ["E501", "E401", "E402", "E701", "E702", "E731", "E741", "I001", "UP031"]
+select = ["E", "F", "W", "B", "UP"]
+ignore = ["E501", "E401", "E701", "E702", "E731", "E741", "UP031"]
 
 [lint.per-file-ignores]
-"tools/hygiene/__init__.py" = ["F401"]
 "tests/sdk/eos_*.py" = ["F403", "F405"]
+"tests/sdk/split_screen_test.py" = ["E402"]
+"tools/hygiene/__init__.py" = ["E402", "F401"]
+"tools/test_ci_plan.py" = ["E402"]
+"tools/test_fuzz_plan.py" = ["E402"]
+"tools/test_hook_hash.py" = ["E402"]
+"tools/test_workspace_graph.py" = ["E402"]

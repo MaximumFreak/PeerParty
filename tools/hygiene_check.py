@@ -446,9 +446,9 @@ def check_repo(
             )
             record(
                 "agents-sync",
-                "Root AGENTS.md scoped-guide list drift",
+                "Scoped AGENTS.md guide / docs/architecture-map.md drift",
                 check_agents_guide_sync(root),
-                "Update root AGENTS.md scoped-guide list to match all crates/*/*/AGENTS.md files",
+                "Add missing crates/*/*/AGENTS.md files and regenerate docs/architecture-map.md (`python3 tools/workspace_graph.py map --write`)",
             )
             try:
                 _graph = _wg.load_workspace(root)

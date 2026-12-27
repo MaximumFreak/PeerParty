@@ -13,7 +13,7 @@ fn achievement_at(index: u32) -> String {
 }
 
 fn stored(listener: usize, reset: bool) {
-    let (ok, unlocked) = with_stats(|st| {
+    let (snapshot, unlocked) = with_stats(|st| {
         if reset {
             let keep: Vec<String> = st.achievements.keys().cloned().collect();
             *st = Stats {
@@ -24,8 +24,9 @@ fn stored(listener: usize, reset: bool) {
                 st.achievements.insert(k, 0);
             }
         }
-        (save(st), std::mem::take(&mut st.unlocked))
+        (st.clone(), std::mem::take(&mut st.unlocked))
     });
+    let ok = save(&snapshot);
     if !ok {
         log!("galaxy stats: couldn't write them to disk");
     }

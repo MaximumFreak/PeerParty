@@ -387,9 +387,10 @@ ffi_fn! {
             });
             return;
         };
+        st.push_cb(move || call_result_cb(boxed, ClientResultData::ok()));
+        drop(st);
         let lan_lobby = lan_lobby_id.as_deref().and_then(|id| lan_ref.lobby(id));
         let _ = lan_ref.invite(Some(peer), &secret, lan_lobby.as_ref());
-        st.push_cb(move || call_result_cb(boxed, ClientResultData::ok()));
     }
 }
 

@@ -50,7 +50,7 @@ struct NetState {
     skip_logged: std::sync::Once,
     /// Turned-off layers this game turned out to need, in the order noticed (`needed_but_off`).
     off_needed: Mutex<Vec<&'static str>>,
-    seen_versions: Mutex<Vec<Said>>,
+    seen_versions: Mutex<VecDeque<Said>>,
 }
 
 impl NetState {
@@ -64,7 +64,7 @@ impl NetState {
             dedicated: OnceLock::new(),
             skip_logged: std::sync::Once::new(),
             off_needed: Mutex::new("net.off_needed", Vec::new()),
-            seen_versions: Mutex::new("net.seen_versions", Vec::new()),
+            seen_versions: Mutex::new("net.seen_versions", VecDeque::new()),
         }
     }
 }
@@ -581,7 +581,7 @@ const VERSION_PEERS: usize = 1024;
 /// Records what `peer` says its version is. Whether to log it: it's new for that peer,
 /// and the peer hasn't used up its lines.
 fn note_version(
-    seen: &mut Vec<Said>,
+    seen: &mut VecDeque<Said>,
     peer: peerparty_core::PeerId,
     theirs: &Option<String>,
 ) -> bool {
@@ -594,9 +594,9 @@ fn note_version(
         return s.times <= VERSION_LINES;
     }
     if seen.len() >= VERSION_PEERS {
-        seen.remove(0);
+        seen.pop_front();
     }
-    seen.push(Said {
+    seen.push_back(Said {
         peer,
         version: theirs.clone(),
         times: 1,

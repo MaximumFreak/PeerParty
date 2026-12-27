@@ -76,7 +76,7 @@ fn apply_kv_batch_rejects_oversized_entry_without_partial_mutation() {
     let big = "a".repeat(MAX_VALUE_BYTES + 1);
     let e1 = Json::obj(vec![("key", Json::str("k1")), ("value", Json::str("v1"))]);
     let e2 = Json::obj(vec![("key", Json::str("k2")), ("value", Json::str(&big))]);
-    let err = apply_kv_batch(&mut st, &[&e1, &e2], None).expect_err("oversized entry must fail");
+    let err = apply_kv_batch(&mut st, &[&e1, &e2]).expect_err("oversized entry must fail");
     assert_eq!(err.0, 413);
     assert!(
         st.kv.is_empty(),
@@ -97,7 +97,7 @@ fn apply_kv_batch_rolls_back_when_serialized_store_exceeds_limit() {
         ]));
     }
     let refs: Vec<&Json> = owned.iter().collect();
-    let err = apply_kv_batch(&mut st, &refs, None).expect_err("oversized doc must fail");
+    let err = apply_kv_batch(&mut st, &refs).expect_err("oversized doc must fail");
     assert_eq!(err.0, 413);
     assert!(
         st.kv.is_empty(),
@@ -261,4 +261,34 @@ fn member_rank_matches_ranked_board_including_ties() {
             row.member_id
         );
     }
+}
+
+#[test]
+fn progressions_list_json_sorts_entries_by_key() {
+    let mut st = StoreState::default();
+    for (k, points) in [("zeta", 30_u64), ("alpha", 10), ("mid", 20)] {
+        st.progressions.insert(
+            k.to_string(),
+            ProgressionEntry {
+                key: k.to_string(),
+                points,
+                step: 1,
+                previous_threshold: 0,
+                next_threshold: PROGRESSION_STEP_SIZE,
+            },
+        );
+    }
+
+    let (status, body) = leaderboards::progressions_list_json(&st);
+    assert_eq!(status, 200);
+    let Some(parsed) = Json::parse(&body) else {
+        panic!("progressions_list_json must emit valid JSON");
+    };
+    let keys: Vec<&str> = parsed
+        .get("items")
+        .as_arr()
+        .iter()
+        .filter_map(|item| item.get_str("progression_key"))
+        .collect();
+    assert_eq!(keys, vec!["alpha", "mid", "zeta"]);
 }

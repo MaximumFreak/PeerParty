@@ -80,14 +80,18 @@ pub fn format_ws_frame(id: i64, request_id: &str, code: u16, body: &str) -> Stri
 /// coherence Cloud WebSocket sessions.
 pub fn broadcast_push(topic: &str, body_json: &str) {
     let text = format_ws_frame(0, topic, 200, body_json);
-    let txs: Vec<SyncSender<String>> = {
+    let dropped = {
         let st = lock_ordered(state(), LockLevel::SdkState, "coherence.ws");
-        st.sockets.values().cloned().collect()
-    };
-    for tx in txs {
-        if let Err(TrySendError::Full(_)) = tx.try_send(text.clone()) {
-            crate::log!("coherence ws: outbound queue full, dropping push");
+        let mut dropped = 0usize;
+        for tx in st.sockets.values() {
+            if let Err(TrySendError::Full(_)) = tx.try_send(text.clone()) {
+                dropped += 1;
+            }
         }
+        dropped
+    };
+    for _ in 0..dropped {
+        crate::log!("coherence ws: outbound queue full, dropping push");
     }
 }
 

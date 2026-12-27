@@ -274,6 +274,11 @@ impl Room {
 
     fn peer_left(&mut self, peer: PeerId) -> bool {
         self.opus.forget(&peer);
+        self.peer_volume.remove(&peer);
+        self.peer_pan.remove(&peer);
+        self.muted.remove(&peer);
+        self.blocked.remove(&peer);
+        self.no_play.remove(&peer);
         if self.heard.remove(&peer).is_some() {
             self.push_event(RoomEvent::Speaking(peer, false));
         }

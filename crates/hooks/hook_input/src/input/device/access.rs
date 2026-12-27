@@ -115,9 +115,9 @@ fn opened(path: &[u16], h: isize) {
     let mut hs = super::super::lock_state(&STATE.opened, "device::opened");
     hs.retain(|(k, _, _)| *k != h as usize);
     if hs.len() >= 64 {
-        hs.remove(0);
+        hs.pop_front();
     }
-    hs.push((h as usize, xinput, inst));
+    hs.push_back((h as usize, xinput, inst));
     STATE.opened_any.store(true, Ordering::Release);
     drop(hs);
     super::super::hid::reopened(h as usize);
@@ -247,9 +247,9 @@ pub(in crate::input) fn place(d: &Hid) -> Option<(u64, bool)> {
     );
     let mut s = super::super::lock_state(&STATE.sides, "device::sides");
     if s.len() >= 64 {
-        s.remove(0);
+        s.pop_front();
     }
-    s.push((d.vid, d.pid, d.key, side));
+    s.push_back((d.vid, d.pid, d.key, side));
     side
 }
 

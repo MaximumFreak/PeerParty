@@ -383,6 +383,16 @@ fn handle_search_done(st: &mut SocialState, search: u64, results: Vec<peerparty_
         && let Some(lan_ref) = lan()
         && lan_ref.join(found).is_ok()
     {
+        const MAX_PENDING_LOBBY_JOINS: usize = 128;
+        if !st.pending_lobby_joins.contains_key(&found.id) {
+            while st.pending_lobby_joins.len() >= MAX_PENDING_LOBBY_JOINS {
+                let Some(oldest) = st.pending_lobby_joins_order.pop_front() else {
+                    break;
+                };
+                st.pending_lobby_joins.remove(&oldest);
+            }
+            st.pending_lobby_joins_order.push_back(found.id.clone());
+        }
         st.pending_lobby_joins
             .entry(found.id.clone())
             .or_default()
@@ -406,6 +416,7 @@ fn handle_join_done(st: &mut SocialState, lobby: String, result: JoinResult) {
     let Some(ops) = st.pending_lobby_joins.remove(&lobby) else {
         return;
     };
+    st.pending_lobby_joins_order.retain(|k| k != &lobby);
     let lan_ref = lan();
     let app_id = st.application_id;
     match result {

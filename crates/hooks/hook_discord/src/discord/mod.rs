@@ -531,6 +531,7 @@ fn handle_join_done(st: &mut State, lobby: String, result: JoinResult) {
     let Some(waiters) = st.pending_joins.remove(&lobby) else {
         return;
     };
+    st.order.pending_joins.retain(|k| k != &lobby);
     let lan_ref = lan();
     let (code, c_lobby) = match result {
         JoinResult::Ok => {

@@ -193,27 +193,37 @@ impl Server {
     }
 
     /// Luxon `MasterServer::get_lobby_stats`: player and room counts per lobby.
-    pub(super) fn lobby_stats(&self, app: &AppKey, want: impl Fn(&(String, u8)) -> bool) -> Params {
+    pub(super) fn lobby_stats(&self, app: &AppKey, want: impl Fn(&str, u8) -> bool) -> Params {
         let mut keys: Vec<&LobbyKey> = self
             .lobbies
             .keys()
-            .filter(|k| &k.0 == app && want(&(k.1.clone(), k.2)))
+            .filter(|k| &k.0 == app && want(&k.1, k.2))
             .collect();
         keys.sort_by(|a, b| (&a.1, a.2).cmp(&(&b.1, b.2)));
-        let (mut names, mut types, mut peers, mut counts) = (vec![], vec![], vec![], vec![]);
+        let (mut names, mut types, mut peers, mut counts) = (
+            Vec::with_capacity(keys.len()),
+            Vec::with_capacity(keys.len()),
+            Vec::with_capacity(keys.len()),
+            Vec::with_capacity(keys.len()),
+        );
+        let mut gk = (app.clone(), String::new());
         for k in keys {
             let l = &self.lobbies[k];
-            let games: Vec<&Game> = l
-                .games
-                .iter()
-                .filter_map(|n| self.games.get(&(app.clone(), n.clone())))
-                .collect();
+            let mut actor_sum = 0usize;
+            let mut created = 0usize;
+            for n in &l.games {
+                gk.1.clone_from(n);
+                if let Some(g) = self.games.get(&gk) {
+                    actor_sum += g.actors.len();
+                    if g.created {
+                        created += 1;
+                    }
+                }
+            }
             names.push(k.1.clone());
             types.push(k.2);
-            peers.push(
-                (l.members.len() + games.iter().map(|g| g.actors.len()).sum::<usize>()) as i32,
-            );
-            counts.push(games.iter().filter(|g| g.created).count() as i32);
+            peers.push((l.members.len() + actor_sum) as i32);
+            counts.push(created as i32);
         }
         vec![
             (key::PEER_COUNT, Value::Ints(peers)),
@@ -225,21 +235,22 @@ impl Server {
 
     pub(super) fn on_lobby_stats(&mut self, id: u64, req: &Request) {
         let app = self.conns[&id].app.clone().unwrap_or_default();
-        let names = param(&req.params, key::LOBBY_NAME).and_then(Value::as_strs);
-        let types = param(&req.params, key::LOBBY_TYPE)
-            .and_then(Value::as_bytes)
-            .map(<[u8]>::to_vec);
+        let names: Option<Vec<&str>> = match param(&req.params, key::LOBBY_NAME) {
+            Some(Value::Strs(v)) => Some(v.iter().map(String::as_str).collect()),
+            Some(Value::Objects(v)) => v.iter().map(Value::as_str).collect(),
+            _ => None,
+        };
+        let types = param(&req.params, key::LOBBY_TYPE).and_then(Value::as_bytes);
         let params = match names {
             Some(n) => {
-                let t = types.unwrap_or_else(|| vec![0; n.len()]);
-                let want: HashSet<(String, u8)> = n
+                let want: HashSet<(&str, u8)> = n
                     .into_iter()
                     .enumerate()
-                    .map(|(i, name)| (name, t.get(i).copied().unwrap_or(0)))
+                    .map(|(i, name)| (name, types.and_then(|t| t.get(i).copied()).unwrap_or(0)))
                     .collect();
-                self.lobby_stats(&app, |k| want.contains(k))
+                self.lobby_stats(&app, |name, ty| want.contains(&(name, ty)))
             }
-            None => self.lobby_stats(&app, |_| true),
+            None => self.lobby_stats(&app, |_, _| true),
         };
         self.respond(id, resp(op::LOBBY_STATS, err::OK, None, params), 0, false);
     }

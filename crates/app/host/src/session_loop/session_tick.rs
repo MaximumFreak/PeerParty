@@ -3,6 +3,7 @@ use std::time::Instant;
 use peerparty_protocol::ipc::HostMsg;
 
 use super::super::*;
+use crate::state::SESSION_KEYS;
 
 /// Focus and hotkey actions collected during a single `session_tick` pass.
 #[derive(Default)]

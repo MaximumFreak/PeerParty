@@ -108,9 +108,9 @@ crate::sys::ffi::ffi_fn! {
                 let mut p = lock_state(&STATE.pending, "input.hid.pending");
                 p.retain(|(o, _, _, _)| *o != ol as usize);
                 if p.len() >= 64 {
-                    p.remove(0);
+                    p.pop_front();
                 }
-                p.push((ol as usize, h, outb as usize, true));
+                p.push_back((ol as usize, h, outb as usize, true));
                 STATE.pending_any.store(true, Ordering::Release);
             }
             drop(err_guard);
@@ -235,9 +235,9 @@ crate::sys::ffi::ffi_fn! {
                 let mut p = lock_state(&STATE.pending, "input.hid.pending");
                 p.retain(|(o, _, _, _)| *o != ol as usize);
                 if p.len() >= 64 {
-                    p.remove(0);
+                    p.pop_front();
                 }
-                p.push((ol as usize, h, buf as usize, read_now == Read::Standby));
+                p.push_back((ol as usize, h, buf as usize, read_now == Read::Standby));
                 STATE.pending_any.store(true, Ordering::Release);
             }
         }
@@ -339,7 +339,7 @@ fn finished(h: usize, ol: *mut Overlapped, n: *mut u32, standby: bool) {
         let i = p
             .iter()
             .position(|(o, k, _, _)| *o == ol as usize && *k == h);
-        let entry = i.map(|i| p.swap_remove(i));
+        let entry = i.and_then(|i| p.swap_remove_back(i));
         if entry.is_some() {
             STATE.pending_any.store(!p.is_empty(), Ordering::Release);
         }

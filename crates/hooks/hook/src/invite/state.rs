@@ -1,6 +1,7 @@
 //! Runtime state for invite routing, join-request tracking, and pending queue.
 
 use peerparty_core::sync::traced::Mutex;
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::time::{Duration, Instant};
 
@@ -50,14 +51,14 @@ pub(super) struct ForcedEntry {
 
 /// Pending invites queue with a cached earliest expiry deadline for non-code entries.
 pub(super) struct PendingQueue {
-    pub(super) items: Vec<Pending>,
+    pub(super) items: VecDeque<Pending>,
     pub(super) next_expire: Option<Instant>,
 }
 
 impl PendingQueue {
     pub(super) const fn new() -> Self {
         Self {
-            items: Vec::new(),
+            items: VecDeque::new(),
             next_expire: None,
         }
     }
@@ -126,8 +127,8 @@ impl PendingQueue {
         }
     }
 
-    pub(super) fn remove(&mut self, i: usize) -> Pending {
-        let removed = self.items.remove(i);
+    pub(super) fn remove(&mut self, i: usize) -> Option<Pending> {
+        let removed = self.items.remove(i)?;
         if self.items.is_empty() {
             self.next_expire = None;
         } else if removed.code().is_none()
@@ -135,7 +136,7 @@ impl PendingQueue {
         {
             self.recompute_next_expire();
         }
-        removed
+        Some(removed)
     }
 
     #[cfg(test)]
@@ -201,7 +202,7 @@ const PENDING_PER_PLAYER: usize = 3;
 pub(super) const PENDING_MAX: usize = 32;
 
 /// Adds an invite to the waiting ones, within the limits.
-pub(super) fn push_pending(p: &mut Vec<Pending>, new: Pending) {
+pub(super) fn push_pending(p: &mut VecDeque<Pending>, new: Pending) {
     while p.iter().filter(|x| x.from == new.from).count() >= PENDING_PER_PLAYER {
         let Some(i) = p.iter().position(|x| x.from == new.from) else {
             break;
@@ -209,9 +210,9 @@ pub(super) fn push_pending(p: &mut Vec<Pending>, new: Pending) {
         p.remove(i);
     }
     while p.len() >= PENDING_MAX {
-        p.remove(0);
+        p.pop_front();
     }
-    p.push(new);
+    p.push_back(new);
 }
 
 pub(super) fn key(from: PeerId, connect: &str, lobby: Option<&Lobby>) -> Key {

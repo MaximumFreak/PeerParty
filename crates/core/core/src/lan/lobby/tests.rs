@@ -276,3 +276,69 @@ fn broadcast_with_replays_exact_sequence_and_state_after_grace() {
         panic!("expected State");
     }
 }
+
+#[test]
+fn peer_lost_filters_only_affected_lobbies() {
+    let mut state = State::default();
+    let me = PeerId([0x01; 16]);
+    let peer = PeerId([0x02; 16]);
+    let other = PeerId([0x03; 16]);
+
+    // Joining lobby owned by the lost peer: removed with JoinDone::NotFound.
+    let mut joining = Lobby::new("test.joining");
+    joining.id = "lobby-joining".into();
+    joining.owner = peer;
+    state
+        .lobbies
+        .insert(joining.id.clone(), Held::new(joining, Role::Joining));
+
+    // Hosted lobby containing the lost peer: member removed with Disconnected event.
+    let mut hosted = Lobby::new("test.hosted");
+    hosted.id = "lobby-hosted".into();
+    hosted.owner = me;
+    hosted.members.push(Member {
+        id: peer,
+        attrs: Vec::new(),
+    });
+    hosted.members.push(Member {
+        id: other,
+        attrs: Vec::new(),
+    });
+    state
+        .lobbies
+        .insert(hosted.id.clone(), Held::new(hosted, Role::Hosting));
+
+    // Unrelated joined lobby owned by `other`: must remain untouched.
+    let mut unrelated = Lobby::new("test.unrelated");
+    unrelated.id = "lobby-unrelated".into();
+    unrelated.owner = other;
+    unrelated.members.push(Member {
+        id: other,
+        attrs: Vec::new(),
+    });
+    state
+        .lobbies
+        .insert(unrelated.id.clone(), Held::new(unrelated, Role::Joined));
+
+    state.peer_lost(me, peer);
+
+    assert!(!state.lobbies.contains_key("lobby-joining"));
+    assert!(state.lobbies.contains_key("lobby-unrelated"));
+    let Some(hosted_after) = state.lobbies.get("lobby-hosted") else {
+        panic!("hosted lobby must remain");
+    };
+    assert!(hosted_after.lobby.member(peer).is_none());
+    assert!(hosted_after.lobby.member(other).is_some());
+    assert!(state.events.iter().any(|e| matches!(
+        e,
+        Event::JoinDone { lobby, result: JoinResult::NotFound } if lobby == "lobby-joining"
+    )));
+    assert!(state.events.iter().any(|e| matches!(
+        e,
+        Event::MemberStatus {
+            lobby,
+            member,
+            status: MemberStatus::Disconnected,
+        } if lobby == "lobby-hosted" && *member == peer
+    )));
+}
