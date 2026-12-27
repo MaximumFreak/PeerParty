@@ -403,10 +403,14 @@ pub(super) fn has_queued_for_test(room: &str, peer: PeerId) -> bool {
 }
 
 /// One frame of everyone's voices, added together (interleaved stereo) into `dst`.
-#[cfg(windows)]
-fn mix_into(dst: &mut [i16; FRAME * 2]) {
-    let mut acc = [0i32; FRAME * 2];
+#[cfg(any(windows, test))]
+pub(super) fn mix_into(dst: &mut [i16; FRAME * 2]) {
     let mut q = crate::sys::lock(&QUEUES);
+    if q.is_empty() {
+        dst.fill(0);
+        return;
+    }
+    let mut acc = [0i32; FRAME * 2];
     for queue in q.values_mut() {
         for o in acc.as_chunks_mut::<2>().0 {
             match queue.pop_front() {

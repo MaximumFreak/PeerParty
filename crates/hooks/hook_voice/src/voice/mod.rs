@@ -121,7 +121,7 @@ pub(super) const EVENTS_MAX: usize = 4096;
 
 /// Device format: 16 kHz mono, 20 ms frames.
 pub const DEVICE_RATE: u32 = 16_000;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 pub(super) const FRAME: usize = 320;
 /// A speaker stops "speaking" this long after its last frame.
 pub(super) const SPEAKING_HOLD: Duration = Duration::from_millis(300);
