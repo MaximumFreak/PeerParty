@@ -399,9 +399,8 @@ impl Inner {
                     continue;
                 };
                 let current = Arc::ptr_eq(&p.conn, conn);
-                let prior = p.prior.iter().any(|x| Arc::ptr_eq(&x.conn, conn));
                 if !current
-                    && !prior
+                    && !p.prior.iter().any(|x| Arc::ptr_eq(&x.conn, conn))
                     && (!conn.retired() || self.rank_of(conn) != rank(p.trust, p.relayed))
                 {
                     continue;
