@@ -146,9 +146,7 @@ fn parse_hook_crates_from_metadata(
 
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut queue: Vec<String> = Vec::new();
-    if member_deps.contains_key("hook") {
-        queue.push("hook".to_string());
-    } else if let Some(rel) = name_to_rel.get("peerparty_hook") {
+    if let Some(rel) = name_to_rel.get("peerparty_hook") {
         queue.push(rel.clone());
     }
 

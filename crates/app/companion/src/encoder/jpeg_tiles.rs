@@ -191,7 +191,7 @@ impl DirtyTileEncoder {
             out.extend_from_slice(&0u16.to_le_bytes());
             out.extend_from_slice(&(width as u16).to_le_bytes());
             out.extend_from_slice(&(height as u16).to_le_bytes());
-            out.extend_from_slice(&(self.tile_buf.len() as u32).to_le_bytes());
+            out.extend_from_slice(&u32::try_from(self.tile_buf.len()).ok()?.to_le_bytes());
             out.extend_from_slice(&self.tile_buf);
             return Some((out, true, 1));
         }
@@ -217,7 +217,7 @@ impl DirtyTileEncoder {
             out.extend_from_slice(&(y0 as u16).to_le_bytes());
             out.extend_from_slice(&(tw as u16).to_le_bytes());
             out.extend_from_slice(&(th as u16).to_le_bytes());
-            out.extend_from_slice(&(self.tile_buf.len() as u32).to_le_bytes());
+            out.extend_from_slice(&u32::try_from(self.tile_buf.len()).ok()?.to_le_bytes());
             out.extend_from_slice(&self.tile_buf);
         }
         Some((out, is_full_frame, dirty_tiles.len()))
