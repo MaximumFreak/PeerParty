@@ -13,7 +13,8 @@ use peerparty_vk_proto::vk_swapchain::{
 };
 
 use crate::capture::{
-    CaptureFuncs, CaptureInit, PresentAction, PresentCaptureParams, SwapchainCapture,
+    CaptureFuncs, CaptureInit, CaptureInitError, PresentAction, PresentCaptureParams,
+    SwapchainCapture,
 };
 use crate::ffi::ffi_fn;
 use crate::ipc::DmabufClient;
@@ -25,8 +26,11 @@ use crate::vk;
 
 use super::{
     DeviceInner, DeviceState, QueueLock, SwapchainEntry, devices, dispatch_key,
-    drain_all_device_messages, drain_device_messages, pace_if_present, with_optional_queue_lock,
+    drain_all_device_messages, drain_device_messages, lock_inner_with_client, pace_if_present,
+    with_optional_queue_lock,
 };
+
+const MAX_TRANSIENT_CAPTURE_FAILURES: u8 = 3;
 
 struct RealCaptureResult {
     done_semaphore: Option<vk::VkSemaphore>,
@@ -111,10 +115,6 @@ unsafe fn capture_real_swapchain_locked(
     let (queue, queue_family, submit_qlock) = queue_ctx;
     let (sc, img_idx) = target;
     let mut result = RealCaptureResult::empty();
-    if !inner.client_attempted {
-        inner.client_attempted = true;
-        inner.client = DmabufClient::connect();
-    }
     let mut socket_dead = false;
     if inner.client.is_some() && !drain_all_device_messages(inner) {
         socket_dead = true;
@@ -149,8 +149,17 @@ unsafe fn capture_real_swapchain_locked(
                         client,
                     )
                 } {
-                    Some(cap) => entry.capture = Some(cap),
-                    None => entry.capture_failed = true,
+                    Ok(cap) => {
+                        entry.capture_failures = 0;
+                        entry.capture = Some(cap);
+                    }
+                    Err(CaptureInitError::Permanent) => entry.capture_failed = true,
+                    Err(CaptureInitError::Transient) => {
+                        entry.capture_failures = entry.capture_failures.saturating_add(1);
+                        if entry.capture_failures >= MAX_TRANSIENT_CAPTURE_FAILURES {
+                            entry.capture_failed = true;
+                        }
+                    }
                 }
             }
             let mut action = PresentAction::Keep;
@@ -341,6 +350,12 @@ unsafe fn queue_present_single(
 
         let outcome = {
             let mut inner = state.inner.lock();
+            if matches!(inner.swapchains.get(&sc), Some(SwapchainEntry::Real(_)))
+                && !inner.client_attempted
+            {
+                drop(inner);
+                inner = lock_inner_with_client(state, false, false);
+            }
             let queue_family = inner
                 .queue_families
                 .get(&(queue as usize))
@@ -641,24 +656,40 @@ unsafe fn queue_present_batch(
                 }
             }
         }
-        let qf = inner
+        let mut qf = inner
             .queue_families
             .get(&(queue as usize))
             .copied()
             .unwrap_or(0);
         let capture = if virtual_items.is_empty() {
             if let Some(target) = first_real {
-                // SAFETY: `state`, `inner`, `funcs`, and `present_info` are valid.
-                Some(unsafe {
-                    capture_real_swapchain_locked(
-                        state,
-                        &mut inner,
-                        funcs,
-                        (queue, qf, submit_qlock.as_ref()),
-                        target,
-                        &present_info,
-                    )
-                })
+                if !inner.client_attempted {
+                    drop(inner);
+                    inner = lock_inner_with_client(state, false, false);
+                    qf = inner
+                        .queue_families
+                        .get(&(queue as usize))
+                        .copied()
+                        .unwrap_or(0);
+                }
+                if matches!(
+                    inner.swapchains.get(&target.0),
+                    Some(SwapchainEntry::Real(_))
+                ) {
+                    // SAFETY: `state`, `inner`, `funcs`, and `present_info` are valid.
+                    Some(unsafe {
+                        capture_real_swapchain_locked(
+                            state,
+                            &mut inner,
+                            funcs,
+                            (queue, qf, submit_qlock.as_ref()),
+                            target,
+                            &present_info,
+                        )
+                    })
+                } else {
+                    Some(RealCaptureResult::empty())
+                }
             } else {
                 Some(RealCaptureResult::empty())
             }
