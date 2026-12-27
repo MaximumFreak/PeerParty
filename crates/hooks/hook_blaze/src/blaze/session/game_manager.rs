@@ -27,11 +27,31 @@ pub(super) fn handle_game_manager(
         CMD_GM_CREATE_GAME => {
             handle_gm_create_game(me, local_uid, &local_name, fields, &mut w, &mut notifs);
         }
-        CMD_GM_DESTROY_GAME => handle_gm_destroy_game(fields, &mut w, &mut notifs),
-        CMD_GM_ADVANCE_GAME_STATE => handle_gm_advance_state(fields, &mut notifs),
-        CMD_GM_SET_GAME_SETTINGS => handle_gm_set_settings(fields, &mut notifs),
-        CMD_GM_SET_PLAYER_CAPACITY => handle_gm_set_capacity(fields),
-        CMD_GM_SET_GAME_ATTRIBUTES => handle_gm_set_game_attrs(fields),
+        CMD_GM_DESTROY_GAME => {
+            if let Some(err) = handle_gm_destroy_game(req, local_uid, fields, &mut w, &mut notifs) {
+                return (err, Vec::new());
+            }
+        }
+        CMD_GM_ADVANCE_GAME_STATE => {
+            if let Some(err) = handle_gm_advance_state(req, local_uid, fields, &mut notifs) {
+                return (err, Vec::new());
+            }
+        }
+        CMD_GM_SET_GAME_SETTINGS => {
+            if let Some(err) = handle_gm_set_settings(req, local_uid, fields, &mut notifs) {
+                return (err, Vec::new());
+            }
+        }
+        CMD_GM_SET_PLAYER_CAPACITY => {
+            if let Some(err) = handle_gm_set_capacity(req, local_uid, fields) {
+                return (err, Vec::new());
+            }
+        }
+        CMD_GM_SET_GAME_ATTRIBUTES => {
+            if let Some(err) = handle_gm_set_game_attrs(req, local_uid, fields) {
+                return (err, Vec::new());
+            }
+        }
         CMD_GM_SET_PLAYER_ATTRIBUTES => handle_gm_set_player_attrs(fields),
         CMD_GM_JOIN_GAME | CMD_GM_CREATE_OR_JOIN_GAME => {
             if let Some(err) = handle_gm_join_or_create(
@@ -112,14 +132,23 @@ fn handle_gm_create_game(
 }
 
 fn handle_gm_destroy_game(
+    req: &FireFrame,
+    local_uid: i64,
     fields: &[(TdfTag, TdfValue)],
     w: &mut TdfWriter,
     notifs: &mut Vec<FireFrame>,
-) {
+) -> Option<FireFrame> {
     let gid = find_field(fields, "GID")
         .and_then(TdfValue::as_i64)
         .unwrap_or(0);
-    if let Some(game) = hub().games.lock().remove(&gid)
+    let game = {
+        let mut games = hub().games.lock();
+        match games.get(&gid) {
+            Some(g) if g.host_uid == local_uid => games.remove(&gid),
+            _ => return Some(FireFrame::error_reply(req, 0x0002, Vec::new())),
+        }
+    };
+    if let Some(game) = game
         && let Some(lan) = crate::net::lan_if_started()
     {
         let _ = lan.destroy(&game.lobby_id);
@@ -133,31 +162,47 @@ fn handle_gm_destroy_game(
         NOTIFY_GM_GAME_REMOVED,
         nw.into_bytes(),
     ));
+    None
 }
 
-fn update_game(gid: i64, f: impl FnOnce(&mut LocalGame)) {
+fn update_game(
+    req: &FireFrame,
+    gid: i64,
+    local_uid: i64,
+    f: impl FnOnce(&mut LocalGame),
+) -> Option<FireFrame> {
     let updated = {
         let mut games = hub().games.lock();
-        games.get_mut(&gid).map(|game| {
-            f(game);
-            game.clone()
-        })
+        let Some(game) = games.get_mut(&gid) else {
+            return Some(FireFrame::error_reply(req, 0x0002, Vec::new()));
+        };
+        if game.host_uid != local_uid {
+            return Some(FireFrame::error_reply(req, 0x0002, Vec::new()));
+        }
+        f(game);
+        game.clone()
     };
-    if let Some(game) = updated {
-        sync_game_to_lan(&game);
-    }
+    sync_game_to_lan(&updated);
+    None
 }
 
-fn handle_gm_advance_state(fields: &[(TdfTag, TdfValue)], notifs: &mut Vec<FireFrame>) {
+fn handle_gm_advance_state(
+    req: &FireFrame,
+    local_uid: i64,
+    fields: &[(TdfTag, TdfValue)],
+    notifs: &mut Vec<FireFrame>,
+) -> Option<FireFrame> {
     let gid = find_field(fields, "GID")
         .and_then(TdfValue::as_i64)
         .unwrap_or(0);
     let state = find_field(fields, "GSTA")
         .and_then(TdfValue::as_i64)
         .unwrap_or(GAME_STATE_PRE_GAME);
-    update_game(gid, |game| {
+    if let Some(err) = update_game(req, gid, local_uid, |game| {
         game.state = state;
-    });
+    }) {
+        return Some(err);
+    }
     let mut nw = TdfWriter::new();
     nw.int("GID", gid);
     nw.int("GSTA", state);
@@ -166,18 +211,26 @@ fn handle_gm_advance_state(fields: &[(TdfTag, TdfValue)], notifs: &mut Vec<FireF
         NOTIFY_GM_GAME_STATE_CHANGE,
         nw.into_bytes(),
     ));
+    None
 }
 
-fn handle_gm_set_settings(fields: &[(TdfTag, TdfValue)], notifs: &mut Vec<FireFrame>) {
+fn handle_gm_set_settings(
+    req: &FireFrame,
+    local_uid: i64,
+    fields: &[(TdfTag, TdfValue)],
+    notifs: &mut Vec<FireFrame>,
+) -> Option<FireFrame> {
     let gid = find_field(fields, "GID")
         .and_then(TdfValue::as_i64)
         .unwrap_or(0);
     let settings = find_field(fields, "GSET")
         .and_then(TdfValue::as_i64)
         .unwrap_or(0);
-    update_game(gid, |game| {
+    if let Some(err) = update_game(req, gid, local_uid, |game| {
         game.settings = settings;
-    });
+    }) {
+        return Some(err);
+    }
     let mut nw = TdfWriter::new();
     nw.int("ATTR", settings);
     nw.int("GID", gid);
@@ -186,6 +239,7 @@ fn handle_gm_set_settings(fields: &[(TdfTag, TdfValue)], notifs: &mut Vec<FireFr
         NOTIFY_GM_GAME_SETTINGS_CHANGE,
         nw.into_bytes(),
     ));
+    None
 }
 
 fn parse_max_players(fields: &[(TdfTag, TdfValue)]) -> u32 {
@@ -201,30 +255,39 @@ fn parse_max_players(fields: &[(TdfTag, TdfValue)]) -> u32 {
         .unwrap_or(8)
 }
 
-fn handle_gm_set_capacity(fields: &[(TdfTag, TdfValue)]) {
+fn handle_gm_set_capacity(
+    req: &FireFrame,
+    local_uid: i64,
+    fields: &[(TdfTag, TdfValue)],
+) -> Option<FireFrame> {
     let gid = find_field(fields, "GID")
         .and_then(TdfValue::as_i64)
         .unwrap_or(0);
     let cap = parse_max_players(fields);
-    update_game(gid, |game| {
+    update_game(req, gid, local_uid, |game| {
         game.max_players = cap;
-    });
+    })
 }
 
-fn handle_gm_set_game_attrs(fields: &[(TdfTag, TdfValue)]) {
+fn handle_gm_set_game_attrs(
+    req: &FireFrame,
+    local_uid: i64,
+    fields: &[(TdfTag, TdfValue)],
+) -> Option<FireFrame> {
     const MAX_GAME_ATTRS: usize = 64;
     let gid = find_field(fields, "GID")
         .and_then(TdfValue::as_i64)
         .unwrap_or(0);
-    if let Some(attrs) = find_field(fields, "ATTR").map(TdfValue::as_string_map) {
-        update_game(gid, |game| {
-            for (k, v) in attrs {
-                if game.attrs.contains_key(&k) || game.attrs.len() < MAX_GAME_ATTRS {
-                    game.attrs.insert(k, v);
-                }
+    let attrs = find_field(fields, "ATTR")
+        .map(TdfValue::as_string_map)
+        .unwrap_or_default();
+    update_game(req, gid, local_uid, |game| {
+        for (k, v) in attrs {
+            if game.attrs.contains_key(&k) || game.attrs.len() < MAX_GAME_ATTRS {
+                game.attrs.insert(k, v);
             }
-        });
-    }
+        }
+    })
 }
 
 fn handle_gm_set_player_attrs(fields: &[(TdfTag, TdfValue)]) {

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpStream};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -157,6 +157,7 @@ const JOIN_WAIT: Duration = Duration::from_secs(2);
 const STALE_RESULT_AGE: Duration = Duration::from_secs(10);
 const MAX_PENDING_RESULTS: usize = 64;
 const MAX_CACHED_MESSAGES: usize = 256;
+const CLIENT_QUEUE_CAP: usize = 128;
 
 static NEXT_CONN_ID: AtomicU64 = AtomicU64::new(1);
 pub(super) static NEXT_GAME_ID: AtomicU64 = AtomicU64::new(1);
@@ -227,7 +228,7 @@ pub(super) struct LocalGame {
 }
 
 pub(super) struct BlazeHub {
-    pub(super) clients: Mutex<HashMap<u64, Sender<Arc<FireFrame>>>>,
+    pub(super) clients: Mutex<HashMap<u64, SyncSender<Arc<FireFrame>>>>,
     pub(super) games: Mutex<HashMap<i64, LocalGame>>,
     pub(super) user_settings: Mutex<BTreeMap<String, String>>,
     pub(super) net_info: Mutex<NetInfo>,
@@ -393,15 +394,16 @@ impl BlazeHub {
     }
 
     pub(super) fn broadcast(&self, frame: FireFrame) {
-        let senders: Vec<(u64, Sender<Arc<FireFrame>>)> = {
+        let senders: Vec<(u64, SyncSender<Arc<FireFrame>>)> = {
             let clients = self.clients.lock();
             clients.iter().map(|(&id, tx)| (id, tx.clone())).collect()
         };
         let shared = Arc::new(frame);
         let mut dead = Vec::new();
         for (id, tx) in senders {
-            if tx.send(Arc::clone(&shared)).is_err() {
-                dead.push(id);
+            match tx.try_send(Arc::clone(&shared)) {
+                Ok(()) | Err(TrySendError::Full(_)) => {}
+                Err(TrySendError::Disconnected(_)) => dead.push(id),
             }
         }
         if !dead.is_empty() {
@@ -656,14 +658,15 @@ pub fn serve_stream<S: Read + Write + SetReadTimeout>(
     const MAX_BLAZE_CLIENTS: usize = 64;
     let mut stream = BufReadWrite::new(stream);
     let conn_id = NEXT_CONN_ID.fetch_add(1, Ordering::Relaxed);
-    let (tx, rx): (Sender<Arc<FireFrame>>, Receiver<Arc<FireFrame>>) = mpsc::channel();
+    let (tx, rx): (SyncSender<Arc<FireFrame>>, Receiver<Arc<FireFrame>>) =
+        mpsc::sync_channel(CLIENT_QUEUE_CAP);
     if !is_redirector {
         let mut clients = hub().clients.lock();
         if clients.len() >= MAX_BLAZE_CLIENTS {
             crate::log!("blaze: client limit reached ({MAX_BLAZE_CLIENTS}); dropping connection");
             return;
         }
-        clients.insert(conn_id, tx.clone());
+        clients.insert(conn_id, tx);
     }
     let _ = stream.set_read_timeout_opt(Some(POLL_TIMEOUT));
     let trace = crate::config::HookConfig::global().log.blaze_trace;

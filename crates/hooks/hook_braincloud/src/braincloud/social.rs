@@ -649,12 +649,27 @@ fn handle_group(op: &str, data: &Json) -> Json {
         }
         "DELETE_GROUP" => {
             let gid = data.get_str("groupId").unwrap_or("");
-            st.groups.remove(gid);
-            ok_response(Json::obj(vec![]))
+            match st.groups.get(gid) {
+                Some(grp) if grp.owner_id != self_pid => {
+                    err_response(403, REASON_BAD_REQUEST, "only group owner may delete group")
+                }
+                Some(_) => {
+                    st.groups.remove(gid);
+                    ok_response(Json::obj(vec![]))
+                }
+                None => err_response(404, REASON_NOT_FOUND, "group not found"),
+            }
         }
         "UPDATE_GROUP_NAME" => {
             let gid = data.get_str("groupId").unwrap_or("");
             if let Some(grp) = st.groups.get_mut(gid) {
+                if grp.owner_id != self_pid {
+                    return err_response(
+                        403,
+                        REASON_BAD_REQUEST,
+                        "only group owner may modify group",
+                    );
+                }
                 if let Some(name) = data.get_str("name") {
                     grp.name = truncate_utf8(name, 128).to_string();
                 }
@@ -670,6 +685,13 @@ fn handle_group(op: &str, data: &Json) -> Json {
                 return err_response(400, REASON_BAD_REQUEST, "group data too large");
             }
             if let Some(grp) = st.groups.get_mut(gid) {
+                if grp.owner_id != self_pid {
+                    return err_response(
+                        403,
+                        REASON_BAD_REQUEST,
+                        "only group owner may modify group",
+                    );
+                }
                 grp.data = gdata;
                 ok_response(group_json(grp))
             } else {
@@ -679,6 +701,13 @@ fn handle_group(op: &str, data: &Json) -> Json {
         "SET_GROUP_OPEN" => {
             let gid = data.get_str("groupId").unwrap_or("");
             if let Some(grp) = st.groups.get_mut(gid) {
+                if grp.owner_id != self_pid {
+                    return err_response(
+                        403,
+                        REASON_BAD_REQUEST,
+                        "only group owner may modify group",
+                    );
+                }
                 if let Some(open) = data.get("isOpenGroup").as_bool() {
                     grp.is_open = open;
                 }
