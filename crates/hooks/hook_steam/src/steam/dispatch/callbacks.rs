@@ -112,10 +112,7 @@ pub(super) fn deliver_registered(server: bool) {
         if !q.iter().any(|p| p.server == server) {
             return;
         }
-        let (mine, rest): (VecDeque<Pending>, VecDeque<Pending>) =
-            q.drain(..).partition(|p| p.server == server);
-        *q = rest;
-        mine.into_iter().collect()
+        take_matching_pending(&mut q, server)
     };
     let mut later = Vec::new();
     for mut p in batch {
@@ -431,5 +428,73 @@ crate::sys::ffi::ffi_fn! {
                 failed,
             )
         }
+    }
+}
+
+/// Extracts all items matching `server` into a single `Vec`, preserving FIFO order for
+/// both the returned batch and the remaining queue.
+fn take_matching_pending(q: &mut VecDeque<Pending>, server: bool) -> Vec<Pending> {
+    let mut batch = Vec::new();
+    for _ in 0..q.len() {
+        let Some(p) = q.pop_front() else {
+            break;
+        };
+        if p.server == server {
+            batch.push(p);
+        } else {
+            q.push_back(p);
+        }
+    }
+    batch
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pending(id: i32, server: bool) -> Pending {
+        Pending {
+            call: 0,
+            id,
+            data: Vec::new(),
+            server,
+            waited: 0,
+            at: std::time::Instant::now(),
+        }
+    }
+
+    fn ids(items: impl IntoIterator<Item = Pending>) -> Vec<i32> {
+        items.into_iter().map(|p| p.id).collect()
+    }
+
+    #[test]
+    fn take_matching_pending_preserves_fifo_order() {
+        // Empty queue.
+        let mut empty = VecDeque::new();
+        assert!(take_matching_pending(&mut empty, false).is_empty());
+        assert!(empty.is_empty());
+
+        // None matching.
+        let mut none = VecDeque::from([pending(1, true), pending(2, true)]);
+        assert!(take_matching_pending(&mut none, false).is_empty());
+        assert_eq!(ids(none), [1, 2]);
+
+        // Mixed matching preserves FIFO order for both batch and remaining queue.
+        let mut mixed = VecDeque::from([
+            pending(1, false),
+            pending(2, true),
+            pending(3, false),
+            pending(4, true),
+            pending(5, false),
+        ]);
+        let batch = take_matching_pending(&mut mixed, false);
+        assert_eq!(ids(batch), [1, 3, 5]);
+        assert_eq!(ids(mixed), [2, 4]);
+
+        // All matching.
+        let mut all = VecDeque::from([pending(10, true), pending(20, true), pending(30, true)]);
+        let batch = take_matching_pending(&mut all, true);
+        assert_eq!(ids(batch), [10, 20, 30]);
+        assert!(all.is_empty());
     }
 }
