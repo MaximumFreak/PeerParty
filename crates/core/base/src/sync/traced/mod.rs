@@ -115,7 +115,7 @@ pub struct Mutex<T> {
 /// RAII guard for a held [`Mutex`].
 pub struct MutexGuard<'a, T> {
     lock: &'a Mutex<T>,
-    /// `None` only inside `wait_timeout`.
+    /// `None` only inside `wait_with`.
     inner: Option<std::sync::MutexGuard<'a, T>>,
 }
 
@@ -501,7 +501,7 @@ impl<T> Deref for MutexGuard<'_, T> {
     fn deref(&self) -> &T {
         match &self.inner {
             Some(g) => g,
-            None => unreachable!("a guard is empty only inside wait_timeout"),
+            None => unreachable!("a guard is empty only inside wait_with"),
         }
     }
 }
@@ -510,14 +510,14 @@ impl<T> DerefMut for MutexGuard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         match &mut self.inner {
             Some(g) => g,
-            None => unreachable!("a guard is empty only inside wait_timeout"),
+            None => unreachable!("a guard is empty only inside wait_with"),
         }
     }
 }
 
 impl<T> Drop for MutexGuard<'_, T> {
     fn drop(&mut self) {
-        // Empty only when `wait_timeout` unwound: the lock isn't this guard's, and the holder
+        // Empty only when `wait_with` unwound: the lock isn't this guard's, and the holder
         // written down may be another thread's.
         if let Some(g) = self.inner.take() {
             // Before the std guard goes: nobody sees a stale holder on a free lock.

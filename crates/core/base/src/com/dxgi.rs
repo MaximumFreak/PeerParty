@@ -237,6 +237,8 @@ unsafe impl ComIid for IDXGIDevice {
     );
 }
 
+const E_POINTER: i32 = 0x8000_4003_u32 as i32;
+
 // --- IDXGIResource1 ---
 
 impl ComPtr<IDXGIResource1> {
@@ -250,8 +252,11 @@ impl ComPtr<IDXGIResource1> {
                 std::mem::transmute(self.vtable_slot(13));
             f(self.as_raw(), 0, access, 0, &mut handle)
         };
-        if hr < 0 || handle.is_null() {
+        if hr < 0 {
             return Err(hr);
+        }
+        if handle.is_null() {
+            return Err(E_POINTER);
         }
         Ok(handle)
     }
@@ -359,7 +364,7 @@ impl ComPtr<IDXGIFactory2> {
             return Err(hr);
         }
         // SAFETY: On success, `IDXGIFactory2::CreateSwapChainForHwnd` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { ComPtr::from_raw(out) }.ok_or(E_POINTER)
     }
 
     /// `IDXGIFactory2::GetSharedResourceAdapterLuid` (slot 17).
@@ -397,7 +402,7 @@ impl ComPtr<IDXGIFactory2> {
             return Err(hr);
         }
         // SAFETY: On success, `IDXGIFactory2::CreateSwapChainForComposition` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { ComPtr::from_raw(out) }.ok_or(E_POINTER)
     }
 }
 
@@ -551,7 +556,7 @@ impl ComPtr<IDXGISwapChain1> {
             return Err(hr);
         }
         // SAFETY: On success, `IDXGISwapChain::GetBuffer` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { ComPtr::from_raw(out) }.ok_or(E_POINTER)
     }
 
     /// `IDXGISwapChain::ResizeBuffers` (slot 13).

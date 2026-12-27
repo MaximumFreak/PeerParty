@@ -324,14 +324,30 @@ vmethod! {
             return call_real!(this, "FileReadAsync", fn(*const c_char, u32, u32) -> u64, 0, file, offset, len);
         };
         let call = crate::steam::new_call();
-        let data = name_of(file).and_then(|n| read_file(&d, &n));
-        let (result, got) = match &data {
-            Some(all) if (offset as usize) <= all.len() => {
-                let end = (offset as usize).saturating_add(len as usize).min(all.len());
-                (RESULT_OK, all[offset as usize..end].to_vec())
-            }
-            Some(_) => (RESULT_FAIL, Vec::new()),
+        let (result, got) = match name_of(file).and_then(|n| file_in(&d, &n)) {
             None => (RESULT_FILE_NOT_FOUND, Vec::new()),
+            Some(p) => {
+                use std::io::{Read, Seek, SeekFrom};
+                match std::fs::File::open(&p).and_then(|mut f| {
+                    let file_len = f.metadata()?.len();
+                    let off = u64::from(offset);
+                    if off > file_len {
+                        return Ok(None);
+                    }
+                    let to_read = u64::from(len).min(file_len - off);
+                    if to_read == 0 {
+                        return Ok(Some(Vec::new()));
+                    }
+                    f.seek(SeekFrom::Start(off))?;
+                    let mut buf = Vec::with_capacity(usize::try_from(to_read).unwrap_or(0));
+                    f.take(to_read).read_to_end(&mut buf)?;
+                    Ok(Some(buf))
+                }) {
+                    Ok(Some(buf)) => (RESULT_OK, buf),
+                    Ok(None) => (RESULT_FAIL, Vec::new()),
+                    Err(_) => (RESULT_FILE_NOT_FOUND, Vec::new()),
+                }
+            }
         };
         // RemoteStorageFileReadAsyncComplete_t (8-byte packing): the call, the result,
         // the offset, the bytes read.

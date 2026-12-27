@@ -444,6 +444,17 @@ impl D3d12Frames {
                     "video: Direct3D 12 fence reported device removed (u64::MAX); tearing down capture"
                 );
                 self.cap = None;
+                self.made_for = (
+                    0,
+                    0,
+                    Kind {
+                        width: 0,
+                        height: 0,
+                        format: 0,
+                        color_space: 0,
+                    },
+                    0,
+                );
             }
         }
     }

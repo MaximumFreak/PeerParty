@@ -235,7 +235,20 @@ vtable_group! {
             let files: Vec<(String, u32, u32, String)> = listing(root().zip(safe(&c)).map(|(r, c)| r.join("cloud").join(c)))
                 .into_iter()
                 .map(|(n, size, t)| {
-                    let hash = cloud_path(&c, &n).and_then(|p| std::fs::read(p).ok()).map(|d| crate::util::crypto::md5_hex(&d)).unwrap_or_default();
+                    let hash = cloud_path(&c, &n)
+                        .and_then(|p| {
+                            use std::io::Read;
+                            let f = std::fs::File::open(p).ok()?;
+                            let len = f.metadata().ok()?.len();
+                            if len > MAX_CLOUD_FILE as u64 {
+                                return None;
+                            }
+                            let mut buf = Vec::with_capacity(len as usize);
+                            f.take(MAX_CLOUD_FILE as u64).read_to_end(&mut buf).ok()?;
+                            Some(buf)
+                        })
+                        .map(|d| crate::util::crypto::md5_hex(&d))
+                        .unwrap_or_default();
                     (n, size, t, hash)
                 })
                 .collect();
@@ -289,8 +302,12 @@ vtable_group! {
         "GetFileMetadata" fn cloud_metadata(_this: usize, container: *const c_char, name: *const c_char, listener: usize) {
             ours();
             let (c, n) = (s(container), s(name));
-            match cloud_path(&c, &n).and_then(|p| std::fs::metadata(p).ok()).filter(|m| m.is_file()) {
-                Some(m) => get_succeeded(&c, &n, m.len() as u32, listener),
+            match cloud_path(&c, &n)
+                .and_then(|p| std::fs::metadata(p).ok())
+                .filter(|m| m.is_file() && m.len() <= MAX_CLOUD_FILE as u64)
+                .and_then(|m| u32::try_from(m.len()).ok())
+            {
+                Some(len) => get_succeeded(&c, &n, len, listener),
                 None => get_failed(&c, &n, CLOUD_NOT_FOUND, listener),
             }
         }

@@ -402,6 +402,9 @@ mod tests {
     /// padding past each row is left alone.
     #[test]
     fn rows_are_written_at_the_pitch() {
+        // Hold `STATE.view_name` so a parallel test calling `overlay::detach()` cannot
+        // clear `STATE.held` between `f.stable()` and the assertion below.
+        let _guard = crate::sys::lock(&STATE.view_name);
         let px: Vec<u32> = (1..=6).collect();
         let f = Frame {
             seq: 2,

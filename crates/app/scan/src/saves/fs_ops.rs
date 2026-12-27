@@ -281,8 +281,9 @@ pub(super) fn rename_tokens(
         if let Some(new) = layout::remap_name(&name, from, to) {
             let dest = path.with_file_name(&new);
             // On case-insensitive filesystems (Windows), removing `dest` when only case
-            // differs would delete `path` itself before the rename.
-            if !name.eq_ignore_ascii_case(&new) {
+            // differs would delete `path` itself before the rename. On case-sensitive
+            // filesystems, remove any distinct existing `dest` before renaming.
+            if name != new && (!cfg!(windows) || !name.eq_ignore_ascii_case(&new)) {
                 remove_any(&dest).map_err(|e| io("replacing", &dest, e))?;
             }
             std::fs::rename(&path, &dest).map_err(|e| io("renaming", &path, e))?;
@@ -290,4 +291,24 @@ pub(super) fn rename_tokens(
         }
     }
     Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_tokens_replaces_existing_dest() {
+        let dir = std::env::temp_dir().join(format!("pp-rename-tokens-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("save_abc.dat");
+        let dest = dir.join("save_xyz.dat");
+        std::fs::write(&src, b"new").unwrap();
+        std::fs::write(&dest, b"old").unwrap();
+        let n = rename_tokens(&dir, &["abc".to_string()], &["xyz".to_string()]).unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

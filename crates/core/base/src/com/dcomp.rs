@@ -5,6 +5,8 @@ use windows_sys::Win32::Foundation::HWND;
 use super::dxgi::IDXGISwapChain1;
 use super::{ComIid, ComInterface, ComPtr, Guid};
 
+const E_POINTER: i32 = 0x8000_4003_u32 as i32;
+
 /// `IDCompositionDevice` COM interface marker.
 pub struct IDCompositionDevice;
 /// `IDCompositionTarget` COM interface marker.
@@ -76,7 +78,7 @@ impl ComPtr<IDCompositionDevice> {
             return Err(hr);
         }
         // SAFETY: On success (`hr >= 0`), `CreateTargetForHwnd` writes an owned target pointer.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { ComPtr::from_raw(out) }.ok_or(E_POINTER)
     }
 
     /// `IDCompositionDevice::CreateVisual` (slot 7).
@@ -94,7 +96,7 @@ impl ComPtr<IDCompositionDevice> {
             return Err(hr);
         }
         // SAFETY: On success (`hr >= 0`), `CreateVisual` writes an owned visual pointer.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { ComPtr::from_raw(out) }.ok_or(E_POINTER)
     }
 }
 

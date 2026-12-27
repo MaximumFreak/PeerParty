@@ -551,6 +551,7 @@ impl HookMsg {
     }
 
     /// A message, or None for one this build doesn't know or that lacks what it needs.
+    /// `HookMsg::State` retains the full JSON object including `"t"`.
     pub fn from_json(v: &Json) -> Option<HookMsg> {
         Some(match msg_type(v)? {
             "state" => HookMsg::State(v.clone()),
