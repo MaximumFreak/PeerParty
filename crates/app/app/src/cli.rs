@@ -148,111 +148,26 @@ fn player_arg(a: Option<OsString>) -> Result<u32, CliError> {
         })
 }
 
-/// Parses one split-screen flag starting at `flag`, consuming its value argument if any.
-/// Returns `Ok(true)` if handled, `Ok(false)` if `flag` is not a split-screen flag.
-fn parse_split_flag(
+/// Consumes the next CLI argument and converts it lossily to `String`.
+fn next_arg(
+    args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
+) -> Result<String, CliError> {
+    args.next()
+        .ok_or_else(|| CliError(USAGE.into()))
+        .map(|a| a.to_string_lossy().into_owned())
+}
+
+/// Parses split-screen timing, rendering, audio, and naming flags.
+/// Returns `Ok(true)` if handled, `Ok(false)` otherwise.
+fn parse_split_tuning_flag(
     flag: &str,
     args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
     launch: &mut Launch,
-    layout_given: &mut bool,
 ) -> Result<bool, CliError> {
-    let usage = || CliError(USAGE.into());
     match flag {
-        "--hosted" => {
-            args.next();
-            launch.hosted = true;
-        }
-        "--split-screen" => {
-            args.next();
-            launch.split.get_or_insert_with(SplitScreen::default);
-        }
-        "--instances" => {
-            args.next();
-            let raw_n = args
-                .next()
-                .ok_or_else(usage)?
-                .to_string_lossy()
-                .into_owned();
-            let n: u32 = raw_n.parse().map_err(|_| {
-                CliError(format!(
-                    "invalid --instances count {raw_n:?} (expected 1..={})",
-                    SplitScreen::MAX_INSTANCES
-                ))
-            })?;
-            if n == 0 || n > SplitScreen::MAX_INSTANCES {
-                return Err(CliError(format!(
-                    "--instances must be between 1 and {}",
-                    SplitScreen::MAX_INSTANCES
-                )));
-            }
-            launch
-                .split
-                .get_or_insert_with(SplitScreen::default)
-                .instances = n;
-        }
-        "--layout" => {
-            args.next();
-            let name = args
-                .next()
-                .ok_or_else(usage)?
-                .to_string_lossy()
-                .into_owned();
-            let layout = SplitScreen::layout_named(&name).ok_or_else(|| {
-                CliError(format!(
-                    "unknown layout {name:?} (expected {})",
-                    SUPPORTED_LAYOUTS.join(", ")
-                ))
-            })?;
-            launch.split.get_or_insert_with(SplitScreen::default).layout = layout;
-            *layout_given = true;
-        }
-        "--monitor" => {
-            args.next();
-            let raw_n = args
-                .next()
-                .ok_or_else(usage)?
-                .to_string_lossy()
-                .into_owned();
-            let n: u32 = raw_n
-                .parse()
-                .ok()
-                .filter(|n| (1..=16).contains(n))
-                .ok_or_else(|| {
-                    CliError(format!(
-                        "invalid --monitor {raw_n:?} (expected 1 for the main monitor, or 2.. for the others, left to right)"
-                    ))
-                })?;
-            launch
-                .split
-                .get_or_insert_with(SplitScreen::default)
-                .monitor = Some(n);
-        }
-        "--inputs" => {
-            args.next();
-            let list = args
-                .next()
-                .ok_or_else(usage)?
-                .to_string_lossy()
-                .into_owned();
-            let inputs = SplitScreen::inputs_named(&list).ok_or_else(|| {
-                CliError(format!(
-                    "bad --inputs {list:?} (expected up to {} of auto, kbm, pad, or device pin like xinput:0, comma-separated)",
-                    SplitScreen::MAX_INSTANCES
-                ))
-            })?;
-            launch.split.get_or_insert_with(SplitScreen::default).inputs = inputs;
-        }
-        "--no-kbm" => {
-            args.next();
-            launch.split.get_or_insert_with(SplitScreen::default).no_kbm = true;
-        }
         "--stagger" => {
             args.next();
-            let raw = args
-                .next()
-                .ok_or_else(usage)?
-                .to_string_lossy()
-                .into_owned();
+            let raw = next_arg(args)?;
             let mode = launch::StaggerMode::parse(&raw).ok_or_else(|| {
                 CliError(format!(
                     "bad --stagger {raw:?} (expected smart, or 0..=60 seconds)"
@@ -272,11 +187,7 @@ fn parse_split_flag(
         }
         "--render-scale" => {
             args.next();
-            let raw = args
-                .next()
-                .ok_or_else(usage)?
-                .to_string_lossy()
-                .into_owned();
+            let raw = next_arg(args)?;
             let trimmed = raw.trim();
             let pct: u8 = if trimmed.eq_ignore_ascii_case("auto") {
                 peerparty_protocol::session::RENDER_SCALE_AUTO
@@ -306,11 +217,7 @@ fn parse_split_flag(
         }
         "--fps" => {
             args.next();
-            let raw = args
-                .next()
-                .ok_or_else(usage)?
-                .to_string_lossy()
-                .into_owned();
+            let raw = next_arg(args)?;
             let fps = launch::FpsCap::parse(&raw).ok_or_else(|| {
                 CliError(format!(
                     "bad --fps {raw:?} (expected 0, display, 1/2, half, 1/3, third, or 15..=240)"
@@ -348,11 +255,7 @@ fn parse_split_flag(
         }
         "--audio-outputs" => {
             args.next();
-            let list = args
-                .next()
-                .ok_or_else(usage)?
-                .to_string_lossy()
-                .into_owned();
+            let list = next_arg(args)?;
             let outputs: Vec<String> = list.split(',').map(|s| s.trim().to_string()).collect();
             if outputs.len() > SplitScreen::MAX_INSTANCES as usize {
                 return Err(CliError(format!(
@@ -367,11 +270,7 @@ fn parse_split_flag(
         }
         "--names" => {
             args.next();
-            let list = args
-                .next()
-                .ok_or_else(usage)?
-                .to_string_lossy()
-                .into_owned();
+            let list = next_arg(args)?;
             let names = SplitScreen::names_listed(&list).ok_or_else(|| {
                 CliError(format!(
                     "bad --names {list:?} (expected up to {} names, comma-separated)",
@@ -381,6 +280,92 @@ fn parse_split_flag(
             launch.split.get_or_insert_with(SplitScreen::default).names = names;
         }
         _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Parses one split-screen flag starting at `flag`, consuming its value argument if any.
+/// Returns `Ok(true)` if handled, `Ok(false)` if `flag` is not a split-screen flag.
+fn parse_split_flag(
+    flag: &str,
+    args: &mut std::iter::Peekable<impl Iterator<Item = OsString>>,
+    launch: &mut Launch,
+    layout_given: &mut bool,
+) -> Result<bool, CliError> {
+    match flag {
+        "--hosted" => {
+            args.next();
+            launch.hosted = true;
+        }
+        "--split-screen" => {
+            args.next();
+            launch.split.get_or_insert_with(SplitScreen::default);
+        }
+        "--instances" => {
+            args.next();
+            let raw_n = next_arg(args)?;
+            let n: u32 = raw_n.parse().map_err(|_| {
+                CliError(format!(
+                    "invalid --instances count {raw_n:?} (expected 1..={})",
+                    SplitScreen::MAX_INSTANCES
+                ))
+            })?;
+            if n == 0 || n > SplitScreen::MAX_INSTANCES {
+                return Err(CliError(format!(
+                    "--instances must be between 1 and {}",
+                    SplitScreen::MAX_INSTANCES
+                )));
+            }
+            launch
+                .split
+                .get_or_insert_with(SplitScreen::default)
+                .instances = n;
+        }
+        "--layout" => {
+            args.next();
+            let name = next_arg(args)?;
+            let layout = SplitScreen::layout_named(&name).ok_or_else(|| {
+                CliError(format!(
+                    "unknown layout {name:?} (expected {})",
+                    SUPPORTED_LAYOUTS.join(", ")
+                ))
+            })?;
+            launch.split.get_or_insert_with(SplitScreen::default).layout = layout;
+            *layout_given = true;
+        }
+        "--monitor" => {
+            args.next();
+            let raw_n = next_arg(args)?;
+            let n: u32 = raw_n
+                .parse()
+                .ok()
+                .filter(|n| (1..=16).contains(n))
+                .ok_or_else(|| {
+                    CliError(format!(
+                        "invalid --monitor {raw_n:?} (expected 1 for the main monitor, or 2.. for the others, left to right)"
+                    ))
+                })?;
+            launch
+                .split
+                .get_or_insert_with(SplitScreen::default)
+                .monitor = Some(n);
+        }
+        "--inputs" => {
+            args.next();
+            let list = next_arg(args)?;
+            let inputs = SplitScreen::inputs_named(&list).ok_or_else(|| {
+                CliError(format!(
+                    "bad --inputs {list:?} (expected up to {} of auto, kbm, pad, or device pin like xinput:0, comma-separated)",
+                    SplitScreen::MAX_INSTANCES
+                ))
+            })?;
+            launch.split.get_or_insert_with(SplitScreen::default).inputs = inputs;
+        }
+        "--no-kbm" => {
+            args.next();
+            launch.split.get_or_insert_with(SplitScreen::default).no_kbm = true;
+        }
+        _ => return parse_split_tuning_flag(flag, args, launch),
     }
     Ok(true)
 }
@@ -476,8 +461,24 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
                     .into_owned();
                 launch.sets.push(("relay".into(), addr));
             }
-            Some("--new-room") => return Ok(Command::NewRoom),
-            Some("--net-test") => return Ok(Command::NetTest),
+            Some(
+                w @ ("--new-room" | "--net-test" | "--invite" | "--remove-firewall"
+                | "--upload-logs" | "--pads"),
+            ) => {
+                let w = w.to_string();
+                args.next();
+                if args.peek().is_some() {
+                    return Err(usage());
+                }
+                return Ok(match w.as_str() {
+                    "--new-room" => Command::NewRoom,
+                    "--net-test" => Command::NetTest,
+                    "--invite" => Command::Invite,
+                    "--remove-firewall" => Command::RemoveFirewall,
+                    "--upload-logs" => Command::UploadLogs,
+                    _ => Command::Pads,
+                });
+            }
             Some("--relay-server") => {
                 args.next();
                 let bind = args
@@ -510,7 +511,6 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
                 };
                 return Ok(Command::BlockList { what, arg });
             }
-            Some("--invite") => return Ok(Command::Invite),
             Some("--firewall") => {
                 args.next();
                 let exe = PathBuf::from(args.next().ok_or_else(usage)?);
@@ -532,9 +532,6 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
                     report,
                 });
             }
-            Some("--remove-firewall") => return Ok(Command::RemoveFirewall),
-            Some("--upload-logs") => return Ok(Command::UploadLogs),
-            Some("--pads") => return Ok(Command::Pads),
             Some("--attach") => {
                 let rest: Vec<String> = args
                     .skip(1)

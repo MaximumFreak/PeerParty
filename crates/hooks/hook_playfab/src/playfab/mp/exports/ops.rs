@@ -458,7 +458,7 @@ unsafe fn mp_find_lobbies_impl(
             50
         } else {
             // SAFETY: Non-zero `c.count` points to a readable `u32` per the PlayFab ABI.
-            (unsafe { *(c.count as *const u32) }) as usize
+            (unsafe { std::ptr::read_unaligned(c.count as *const u32) }) as usize
         };
         // SAFETY: Caller guarantees `c.filter` and `c.sort` are null or readable UTF-8 strings.
         unsafe {
@@ -474,19 +474,23 @@ unsafe fn mp_find_lobbies_impl(
     let mut q = Query::new(NS);
     q.max_results = 200;
     let id = lan.search(q);
-    crate::playfab::lock_sdk(&STATE, "playfab.mp.state")
-        .searches
-        .insert(
-            id,
-            Search {
-                entity,
-                ctx,
-                filter: parse_filter(&filter),
-                sort: parse_sort(&sort),
-                count: count.clamp(1, 200),
-                friends,
-            },
-        );
+    let mut st = crate::playfab::lock_sdk(&STATE, "playfab.mp.state");
+    if st.searches.len() >= 64
+        && let Some(oldest) = st.searches.keys().next().copied()
+    {
+        st.searches.remove(&oldest);
+    }
+    st.searches.insert(
+        id,
+        Search {
+            entity,
+            ctx,
+            filter: parse_filter(&filter),
+            sort: parse_sort(&sort),
+            count: count.clamp(1, 200),
+            friends,
+        },
+    );
     S_OK
 }
 

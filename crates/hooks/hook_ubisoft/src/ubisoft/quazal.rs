@@ -251,6 +251,12 @@ impl QuazalEndpoint {
     }
 
     fn peer_state(&mut self, addr: SocketAddr) -> &mut PeerState {
+        if self.peers.len() < MAX_PEERS {
+            return self.peers.entry(addr).or_insert_with(|| {
+                self.peer_order.push_back(addr);
+                PeerState::new()
+            });
+        }
         if !self.peers.contains_key(&addr) {
             while self.peers.len() >= MAX_PEERS {
                 if let Some(old) = self.peer_order.pop_front() {
@@ -260,7 +266,6 @@ impl QuazalEndpoint {
                 }
             }
             self.peer_order.push_back(addr);
-            return self.peers.entry(addr).or_insert_with(PeerState::new);
         }
         self.peers.entry(addr).or_insert_with(PeerState::new)
     }

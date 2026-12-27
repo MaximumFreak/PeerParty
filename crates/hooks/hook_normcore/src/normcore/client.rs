@@ -612,11 +612,20 @@ pub fn on_lan_packet(from: PeerId, raw: &[u8]) {
         return;
     };
 
+    let lan = crate::net::lan();
     let sync_replies: Vec<Vec<u8>> = {
         let mut reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
         let mut replies = Vec::new();
         for c in reg.clients.values_mut() {
             if !c.connected || c.room_name != frame.room_name {
+                continue;
+            }
+            if let Some(lan) = lan
+                && (c.lan_id.is_empty()
+                    || !lan
+                        .lobby(&c.lan_id)
+                        .is_some_and(|l| l.members.iter().any(|m| m.id == from)))
+            {
                 continue;
             }
             match frame.kind {

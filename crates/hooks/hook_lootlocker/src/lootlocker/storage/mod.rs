@@ -288,11 +288,11 @@ fn load_from_dir(st: &mut StoreState, dir: &Path, player_ulid: &str) {
     }
 }
 
-fn persist(st: &StoreState, player_ulid: &str) -> Result<(), u16> {
+fn persist_doc_opt(player_ulid: &str, doc: &str) -> Result<(), u16> {
     let Some(dir) = config::store_dir() else {
         return Ok(());
     };
-    persist_to_dir(st, &dir, player_ulid)
+    persist_doc(&dir, player_ulid, doc)
 }
 
 fn serialize_store(st: &StoreState) -> String {
@@ -537,11 +537,18 @@ pub fn handle_player_storage(method: &str, raw_path: &str, body: &str) -> (u16, 
             let Some(key) = query_param(raw_path, "key") else {
                 return (400, error_json("missing key query parameter"));
             };
-            st.kv.remove(&key);
-            if let Err(code) = persist(&st, &me.player_ulid) {
+            let prev = st.kv.remove(&key);
+            let doc = serialize_store(&st);
+            let resp = kv_payload_json(&st, None);
+            drop(st);
+            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+                if let Some(old) = prev {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                    st.kv.insert(key, old);
+                }
                 return (code, error_json("failed to persist player storage"));
             }
-            (200, kv_payload_json(&st, None))
+            (200, resp)
         }
         _ => (405, error_json("method not allowed")),
     }

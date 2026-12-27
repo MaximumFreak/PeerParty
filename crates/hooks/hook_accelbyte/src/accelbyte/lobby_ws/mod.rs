@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -39,6 +39,7 @@ const MESSAGE_MAX: usize = 1 << 20;
 const MAX_RELAY_PAYLOAD: usize = 64 * 1024;
 /// Bounds for internal state tables.
 const MAX_SOCKETS: usize = 32;
+const SOCKET_QUEUE_CAP: usize = 128;
 const MAX_PENDING_JOINS: usize = 64;
 const MAX_WAITERS_PER_LOBBY: usize = 16;
 const MAX_PENDING_SEARCHES: usize = 128;
@@ -78,7 +79,7 @@ pub struct MatchTicket {
 
 #[derive(Default)]
 struct LobbyState {
-    sockets: HashMap<u64, Sender<Out>>,
+    sockets: HashMap<u64, SyncSender<Out>>,
     /// One-shot waiters for HTTP `POST .../join` waiting on `Event::JoinDone`.
     join_waiters: HashMap<String, VecDeque<(u64, Sender<JoinResult>)>>,
     /// Search IDs initiated by the background matchmaker pump.
@@ -214,23 +215,37 @@ pub fn encode_lobby_message(fields: &[(&str, &str)]) -> String {
     out
 }
 
-fn broadcast_to_sockets(txs: &[Sender<Out>], msg: String) {
+fn broadcast_to_sockets(txs: &[(u64, SyncSender<Out>)], msg: String) -> Vec<u64> {
     if txs.is_empty() {
-        return;
+        return Vec::new();
     }
     let msg: Arc<str> = Arc::from(msg);
-    for tx in txs {
-        let _ = tx.send(Out::Text(Arc::clone(&msg)));
+    let mut dead = Vec::new();
+    for (id, tx) in txs {
+        match tx.try_send(Out::Text(Arc::clone(&msg))) {
+            Ok(()) | Err(TrySendError::Full(_)) => {}
+            Err(TrySendError::Disconnected(_)) => dead.push(*id),
+        }
     }
+    dead
 }
 
 /// Broadcasts a raw AccelByte Lobby text message to all connected WebSockets.
 pub fn broadcast_raw(msg: String) {
-    let txs: Vec<Sender<Out>> = {
+    let txs: Vec<(u64, SyncSender<Out>)> = {
         let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
-        st.sockets.values().cloned().collect()
+        st.sockets
+            .iter()
+            .map(|(&id, tx)| (id, tx.clone()))
+            .collect()
     };
-    broadcast_to_sockets(&txs, msg);
+    let dead = broadcast_to_sockets(&txs, msg);
+    if !dead.is_empty() {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+        for id in dead {
+            st.sockets.remove(&id);
+        }
+    }
 }
 
 /// Pushes an AccelByte `messageNotif` (used by Session v1 and Match2 v1 notifications)
@@ -792,7 +807,7 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(uuid);
-    let (tx, rx) = mpsc::channel::<Out>();
+    let (tx, rx) = mpsc::sync_channel::<Out>(SOCKET_QUEUE_CAP);
 
     let registered = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");

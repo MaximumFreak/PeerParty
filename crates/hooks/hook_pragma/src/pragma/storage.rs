@@ -219,8 +219,12 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
 
     match rpc_type {
         "PlayerDataRpc.DoOperationV1Request" => {
-            let mut next = st.clone();
-            apply_operation(&mut next, payload);
+            let (next, prev_ver) = {
+                let mut next = st.clone();
+                apply_operation(&mut next, payload);
+                (next, st.version)
+            };
+            drop(st);
             if let Err(e) = persist(&next) {
                 crate::log!("pragma storage: persist failed: {e}");
                 return (
@@ -232,8 +236,15 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
                     ),
                 );
             }
-            *st = next;
-            let sum = summary_json(&st);
+            let sum = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
+                if st.version == prev_ver {
+                    *st = next;
+                } else {
+                    apply_operation(&mut st, payload);
+                }
+                summary_json(&st)
+            };
             let body = Json::obj(vec![("summary", sum.clone()), ("playerDataSummary", sum)]);
             (200, rpc_response(request_id, &resp_type, body))
         }

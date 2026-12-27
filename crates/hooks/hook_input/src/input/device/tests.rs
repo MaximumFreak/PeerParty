@@ -402,4 +402,24 @@ fn opened_vecdeque_evicts_oldest_fifo_at_cap() {
     assert_eq!(hs.back().copied(), Some((65, false, 64)));
     hs.clear();
     hs.extend(saved);
+
+#[test]
+fn record_path_evicts_oldest_fifo_at_cap() {
+    forget_devices();
+    let make_path = |i: u16| vec![b'p' as u16, i + 1, 0];
+    for i in 0..70u16 {
+        record_path(make_path(i), None);
+    }
+    let paths = super::super::lock_state(&STATE.paths, "device::paths");
+    assert_eq!(paths.len(), 64);
+    assert_eq!(
+        paths.front().map(|(p, _, _)| p.as_slice()),
+        Some(make_path(6).as_slice())
+    );
+    assert_eq!(
+        paths.back().map(|(p, _, _)| p.as_slice()),
+        Some(make_path(69).as_slice())
+    );
+    drop(paths);
+    forget_devices();
 }

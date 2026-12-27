@@ -1,5 +1,34 @@
 use super::*;
 
+const MAX_PROPS_BYTES: usize = 64 * 1024;
+const MAX_HISTORY_MSG_BYTES: usize = 16 * 1024;
+
+fn value_bytes(v: &Value) -> usize {
+    match v {
+        Value::Str(s) => s.len(),
+        Value::Bytes(b) => b.len(),
+        Value::Bools(list) => list.len(),
+        Value::Shorts(list) => list.len() * 2,
+        Value::Ints(list) => list.len() * 4,
+        Value::Floats(list) => list.len() * 4,
+        Value::Longs(list) => list.len() * 8,
+        Value::Doubles(list) => list.len() * 8,
+        Value::Strs(list) => list.iter().map(String::len).sum(),
+        Value::Objects(items) | Value::Jagged(items) => items.iter().map(value_bytes).sum(),
+        Value::Hashtable(t) | Value::Dict(_, t) => table_bytes(t),
+        Value::Hashtables(tables) | Value::Dicts(_, tables) => {
+            tables.iter().map(Vec::as_slice).map(table_bytes).sum()
+        }
+        Value::Custom(_, b) => b.len(),
+        Value::Customs(_, list) => list.iter().map(Vec::len).sum(),
+        _ => 8,
+    }
+}
+
+fn table_bytes(t: &[(Value, Value)]) -> usize {
+    t.iter().map(|(k, v)| value_bytes(k) + value_bytes(v)).sum()
+}
+
 impl Chat {
     /// A Chat operation from a signed-in connection: the result code and the events.
     pub fn op(&mut self, conn: u64, req: &Request) -> (i16, Events) {
@@ -225,6 +254,9 @@ impl Chat {
             return -6;
         };
         let message = param(p, key::MESSAGE).cloned().unwrap_or(Value::Null);
+        if value_bytes(&message) > MAX_HISTORY_MSG_BYTES {
+            return -6;
+        }
         // Only into a channel one is subscribed to, as Photon Chat has it.
         let Some(ch) = self
             .channel_mut(app, &name)
@@ -444,7 +476,7 @@ impl Chat {
                     table_set(&mut next, k.clone(), v.clone());
                 }
             }
-            if next.len() > 256 {
+            if next.len() > 256 || table_bytes(&next) > MAX_PROPS_BYTES {
                 return -6;
             }
             *cur = next;
@@ -480,7 +512,7 @@ impl Chat {
                     _ => table_set(&mut next, k.clone(), v.clone()),
                 }
             }
-            if next.len() > 256 {
+            if next.len() > 256 || table_bytes(&next) > MAX_PROPS_BYTES {
                 return -6;
             }
             ch.props = next;

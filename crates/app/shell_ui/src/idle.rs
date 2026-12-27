@@ -217,19 +217,70 @@ impl crate::IdleShellUi {
         s
     }
 
-    /// Returns a shared reference to the owned [`DesktopState`].
-    pub fn desktop(&self) -> &DesktopState {
+    /// Returns a shared reference to the owned [`DesktopState`], if present.
+    pub fn try_desktop(&self) -> Option<&DesktopState> {
         match &self.desktop {
-            DesktopSlot::Owned(d) => d,
-            _ => unreachable!("IdleShellUi always owns DesktopState while active"),
+            DesktopSlot::Owned(d) => Some(d),
+            DesktopSlot::Empty | DesktopSlot::Shared(_) => None,
         }
     }
 
-    /// Returns a mutable reference to the owned [`DesktopState`].
+    /// Returns a mutable reference to the owned [`DesktopState`], if present.
+    pub fn try_desktop_mut(&mut self) -> Option<&mut DesktopState> {
+        match &mut self.desktop {
+            DesktopSlot::Owned(d) => Some(d),
+            DesktopSlot::Empty | DesktopSlot::Shared(_) => None,
+        }
+    }
+
+    /// Returns a shared reference to the owned [`DesktopState`].
+    ///
+    /// Prefer [`Self::try_desktop`] when the slot may have been taken via
+    /// [`Self::take_desktop`] or constructed with [`Self::new_desktop`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the slot is empty or unexpectedly shared.
+    pub fn desktop(&self) -> &DesktopState {
+        match &self.desktop {
+            DesktopSlot::Owned(d) => d,
+            DesktopSlot::Empty => {
+                panic!(
+                    "IdleShellUi::desktop called while DesktopState is empty (uninitialized or taken)"
+                )
+            }
+            DesktopSlot::Shared(_) => {
+                panic!("IdleShellUi::desktop called while DesktopState is shared; expected owned")
+            }
+        }
+    }
+
+    /// Returns a mutable reference to the owned [`DesktopState`], lazily initializing
+    /// an embedded fallback if the slot is currently empty.
+    ///
+    /// Prefer [`Self::try_desktop_mut`] when the caller does not want implicit
+    /// initialization after [`Self::take_desktop`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the slot is unexpectedly shared.
     pub fn desktop_mut(&mut self) -> &mut DesktopState {
+        if matches!(self.desktop, DesktopSlot::Empty) {
+            self.desktop = DesktopSlot::Owned(Box::new(DesktopState::new_embedded(
+                self.ctx.clone(),
+                Arc::clone(&self.backend),
+            )));
+        }
         match &mut self.desktop {
             DesktopSlot::Owned(d) => d,
-            _ => unreachable!("IdleShellUi always owns DesktopState while active"),
+            DesktopSlot::Shared(_) => {
+                panic!(
+                    "IdleShellUi::desktop_mut called while DesktopState is shared; expected owned"
+                )
+            }
+            DesktopSlot::Empty => {
+                panic!("IdleShellUi::desktop_mut failed to initialize empty DesktopState")
+            }
         }
     }
 

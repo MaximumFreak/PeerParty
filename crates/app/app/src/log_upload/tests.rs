@@ -86,3 +86,13 @@ fn token_round_trip_and_auth_error_detection() {
     assert!(!is_auth_error("WinHttpSendRequest: 1401"));
     assert!(!is_forbidden_error("connect to 127.0.0.1:4030 failed"));
 }
+
+#[test]
+fn percent_encode_preserves_unreserved_and_uses_upper_hex() {
+    assert_eq!(percent_encode("AZaz09-_.~"), "AZaz09-_.~");
+    assert_eq!(
+        percent_encode("a b/c?d=1&e\n\0"),
+        "a%20b%2Fc%3Fd%3D1%26e%0A%00"
+    );
+    assert_eq!(percent_encode("é"), "%C3%A9");
+}

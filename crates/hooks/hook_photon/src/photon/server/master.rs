@@ -513,7 +513,12 @@ impl Server {
         }
         let name = gk.1.clone();
         if let Some(g) = self.games.get_mut(&gk) {
+            const MAX_EXPECTED: usize = 64;
+            g.expected.retain(|_, exp| *exp > now);
             for u in expected_users {
+                if g.expected.len() >= MAX_EXPECTED && !g.expected.contains_key(&u) {
+                    break;
+                }
                 g.expected.insert(u, now + PENDING_GAME_TTL);
             }
         }

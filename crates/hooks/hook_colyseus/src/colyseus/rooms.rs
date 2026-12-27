@@ -110,10 +110,8 @@ fn seat_reservation_json(room: &RoomRecord, session_id: &str, reconnection_token
     .to_string()
 }
 
-fn publish_room_to_lan(room: &mut RoomRecord) {
-    let Some(lan) = crate::net::lan_if_started() else {
-        return;
-    };
+fn publish_room_to_lan(room: &RoomRecord) -> Option<String> {
+    let lan = crate::net::lan_if_started()?;
     let mut lobby = Lobby::new(ROOM_NS);
     lobby.max_members = room.max_clients.clamp(1, MAX_SEATS_PER_ROOM) as u32;
     lobby.permission = if room.unlisted || room.private {
@@ -126,9 +124,7 @@ fn publish_room_to_lan(room: &mut RoomRecord) {
         crate::util::baas::pub_attr("roomId", &room.room_id),
         crate::util::baas::pub_attr("metadata", &room.metadata_json),
     ];
-    if let Ok(created) = lan.create_lobby(lobby) {
-        room.lan_lobby_id = Some(created.id);
-    }
+    lan.create_lobby(lobby).ok().map(|created| created.id)
 }
 
 /// Queries LAN peers for published Colyseus rooms.
@@ -199,7 +195,7 @@ fn create_room_locked(
     st: &mut RoomsState,
     name: &str,
     req: &Json,
-) -> Result<String, (u16, String)> {
+) -> Result<RoomRecord, (u16, String)> {
     if st.rooms.len() >= MAX_ROOMS {
         return Err((
             503,
@@ -223,7 +219,7 @@ fn create_room_locked(
     } else {
         "{}".to_string()
     };
-    let mut room = RoomRecord {
+    let room = RoomRecord {
         room_id: room_id.clone(),
         name: name.to_string(),
         max_clients,
@@ -235,9 +231,8 @@ fn create_room_locked(
         seats: HashMap::new(),
         active_sessions: HashSet::new(),
     };
-    publish_room_to_lan(&mut room);
-    st.rooms.insert(room_id.clone(), room);
-    Ok(room_id)
+    st.rooms.insert(room_id, room.clone());
+    Ok(room)
 }
 
 fn reserve_seat_locked(room: &mut RoomRecord) -> Result<(String, String), (u16, String)> {
@@ -269,14 +264,15 @@ pub fn claim_ws_seat(
     let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
     merge_remote_rooms(&mut st, remote);
 
-    if !st.rooms.contains_key(&rid) {
-        if st.rooms.len() >= MAX_ROOMS {
-            return None;
-        }
-        st.rooms.insert(
-            rid.clone(),
-            RoomRecord {
-                room_id: rid.clone(),
+    let at_cap = st.rooms.len() >= MAX_ROOMS;
+    let room = match st.rooms.entry(rid.clone()) {
+        std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+        std::collections::hash_map::Entry::Vacant(v) => {
+            if at_cap {
+                return None;
+            }
+            v.insert(RoomRecord {
+                room_id: rid,
                 name: "default".to_string(),
                 max_clients: DEFAULT_MAX_CLIENTS,
                 locked: false,
@@ -286,10 +282,9 @@ pub fn claim_ws_seat(
                 lan_lobby_id: None,
                 seats: HashMap::new(),
                 active_sessions: HashSet::new(),
-            },
-        );
-    }
-    let room = st.rooms.get_mut(&rid)?;
+            })
+        }
+    };
 
     if !sid.is_empty()
         && let Some(expected) = room.seats.get(&sid)
@@ -447,29 +442,51 @@ pub fn handle_matchmake(method: &str, clean_path: &str, body: &str) -> (u16, Str
 
     match action {
         "create" => {
-            let room_id = match create_room_locked(&mut st, &target, &req) {
-                Ok(id) => id,
+            let created = match create_room_locked(&mut st, &target, &req) {
+                Ok(r) => r,
                 Err(e) => return e,
             };
-            reserve_and_respond(
+            let room_id = created.room_id.clone();
+            let resp = reserve_and_respond(
                 &mut st,
                 &room_id,
                 (500, error_json(ERR_MATCHMAKE_UNHANDLED, "room missing")),
-            )
+            );
+            drop(st);
+            if let Some(lan_id) = publish_room_to_lan(&created) {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
+                if let Some(r) = st.rooms.get_mut(&room_id) {
+                    r.lan_lobby_id = Some(lan_id);
+                }
+            }
+            resp
         }
         "joinOrCreate" => {
-            let room_id = match find_open_room(&st) {
-                Some(id) => id,
+            let (room_id, created_for_lan) = match find_open_room(&st) {
+                Some(id) => (id, None),
                 None => match create_room_locked(&mut st, &target, &req) {
-                    Ok(id) => id,
+                    Ok(r) => {
+                        let id = r.room_id.clone();
+                        (id, Some(r))
+                    }
                     Err(e) => return e,
                 },
             };
-            reserve_and_respond(
+            let resp = reserve_and_respond(
                 &mut st,
                 &room_id,
                 (500, error_json(ERR_MATCHMAKE_UNHANDLED, "room missing")),
-            )
+            );
+            drop(st);
+            if let Some(created) = created_for_lan
+                && let Some(lan_id) = publish_room_to_lan(&created)
+            {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
+                if let Some(r) = st.rooms.get_mut(&room_id) {
+                    r.lan_lobby_id = Some(lan_id);
+                }
+            }
+            resp
         }
         "join" => {
             let Some(room_id) = find_open_room(&st) else {
@@ -586,5 +603,48 @@ mod tests {
             &format!(r#"{{"reconnectionToken":"{tok}"}}"#),
         );
         assert_eq!(rc2, 404);
+    }
+
+    #[test]
+    fn claim_ws_seat_caps_new_rooms_while_allowing_existing_room() {
+        let mut inserted = Vec::new();
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
+            let mut i = 0usize;
+            while st.rooms.len() < MAX_ROOMS {
+                let rid = format!("cap-fill-room-{i}");
+                i += 1;
+                if st.rooms.contains_key(&rid) {
+                    continue;
+                }
+                st.rooms.insert(
+                    rid.clone(),
+                    RoomRecord {
+                        room_id: rid.clone(),
+                        name: "fill".to_string(),
+                        max_clients: DEFAULT_MAX_CLIENTS,
+                        locked: false,
+                        private: false,
+                        unlisted: false,
+                        metadata_json: "{}".to_string(),
+                        lan_lobby_id: None,
+                        seats: HashMap::new(),
+                        active_sessions: HashSet::new(),
+                    },
+                );
+                inserted.push(rid);
+            }
+        }
+        let existing_rid = inserted.first().cloned();
+        assert!(claim_ws_seat("cap-overflow-room", "s-new", None).is_none());
+        if let Some(ref rid) = existing_rid {
+            assert!(claim_ws_seat(rid, "s-existing", None).is_some());
+        }
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "colyseus.rooms");
+            for rid in &inserted {
+                st.rooms.remove(rid);
+            }
+        }
     }
 }

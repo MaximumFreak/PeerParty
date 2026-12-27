@@ -813,6 +813,10 @@ impl State {
         ptrs: Vec<usize>,
         texts: Vec<CString>,
     ) {
+        const MAX_QUEUED_CHANGES: usize = 4096;
+        if self.queue.len() >= MAX_QUEUED_CHANGES {
+            return;
+        }
         let ptr = data.as_ptr() as usize;
         self.queue.push(Change {
             _data: data,

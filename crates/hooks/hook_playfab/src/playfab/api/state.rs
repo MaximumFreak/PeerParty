@@ -114,20 +114,28 @@ pub(super) fn strings_of(j: &Json) -> BTreeMap<String, String> {
 }
 
 pub(super) fn with_saved<T>(f: impl FnOnce(&mut Saved) -> T) -> T {
+    let needs_load = !crate::playfab::lock_sdk(&STATE, "playfab.api.state")
+        .saved
+        .loaded;
+    let loaded_data = if needs_load {
+        saved_path().map(|path| {
+            let text = crate::util::local_store::read_bounded(&path, MAX_SAVED_BYTES).ok();
+            let parsed = text
+                .as_ref()
+                .and_then(|t| Json::parse(std::str::from_utf8(t).ok()?));
+            if text.is_some() && parsed.is_none() {
+                crate::saves::set_aside_unreadable(&path, "playfab");
+            }
+            parsed
+        })
+    } else {
+        None
+    };
     let mut st = crate::playfab::lock_sdk(&STATE, "playfab.api.state");
     let s = &mut st.saved;
-    if !s.loaded
-        && let Some(path) = saved_path()
-    {
+    if !s.loaded {
         s.loaded = true;
-        let text = crate::util::local_store::read_bounded(&path, MAX_SAVED_BYTES).ok();
-        let parsed = text
-            .as_ref()
-            .and_then(|t| Json::parse(std::str::from_utf8(t).ok()?));
-        if text.is_some() && parsed.is_none() {
-            crate::saves::set_aside_unreadable(&path, "playfab");
-        }
-        if let Some(j) = parsed {
+        if let Some(Some(j)) = loaded_data {
             if let Json::Obj(pairs) = j.get("Statistics") {
                 s.stats = pairs
                     .iter()
