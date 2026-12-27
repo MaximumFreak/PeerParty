@@ -489,6 +489,12 @@ fn broadcast_game_ready(rec: &GameInstanceRec) {
 
 /// Called by the `Front::Pragma` pump when a party invite P2P packet arrives over `pragma:invite`.
 pub fn on_lan_party_invite(from: peerparty_core::PeerId, data: &[u8]) {
+    let Some(lan) = crate::net::lan_if_started() else {
+        return;
+    };
+    if !lan.peers().iter().any(|(p, _)| *p == from) {
+        return;
+    }
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
@@ -503,7 +509,7 @@ pub fn on_lan_party_invite(from: peerparty_core::PeerId, data: &[u8]) {
         invite_id: j.get_str("inviteId").map(String::from).unwrap_or_else(uuid),
         party_id: clamp_str(party_id, 64),
         invite_code: clamp_str(j.get_str("inviteCode").unwrap_or(""), 16),
-        inviter_id: clamp_str(j.get_str("inviterId").unwrap_or(&sender_key), 64),
+        inviter_id: clamp_str(&sender_key, 64),
         invitee_id: clamp_str(j.get_str("inviteeId").unwrap_or(""), 64),
     };
     let notif = Json::obj(vec![("partyInvite", invite.to_json())]);

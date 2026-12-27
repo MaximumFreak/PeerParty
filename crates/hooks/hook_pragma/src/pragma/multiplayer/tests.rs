@@ -218,3 +218,51 @@ fn from_lan_lobby_prunes_departed_members_promotes_leader_and_keeps_metadata() {
     assert_eq!(rec.preferred_zones, vec!["us-east", "eu-west"]);
     assert!(rec.in_matchmaking);
 }
+
+#[test]
+fn non_host_cannot_mutate_or_end_game_instance() {
+    let _g = test_guard();
+    let other_host = player_id_of(PeerId([0x77; 16]));
+    let gid = "gi-non-host-auth".to_string();
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+        st.insert_game(GameInstanceRec {
+            game_instance_id: gid.clone(),
+            lan_id: None,
+            host_player_id: other_host.clone(),
+            host_ip: "10.0.0.5".to_string(),
+            host_port: 7777,
+            version: 1,
+            ext: "{}".to_string(),
+            players: vec![other_host],
+            linked: true,
+        });
+    }
+    let payload = Json::obj(vec![
+        ("gameInstanceId", Json::str(&gid)),
+        ("port", Json::int(9999)),
+        ("ext", Json::obj(vec![("pwn", Json::Bool(true))])),
+    ]);
+    for rpc in [
+        "GameInstanceRpc.UpdateGameInstanceV1Request",
+        "GameInstanceRpc.EndGameV1Request",
+        "GameInstanceRpc.LeaveV1Request",
+        "GameInstanceRpc.DeclineReconnectV1Request",
+        "GameInstanceRpc.LinkV1Request",
+        "GameInstanceRpc.UnlinkV1Request",
+        "GameInstanceRpc.ConnectPlayersV1Request",
+        "GameInstanceRpc.ConnectMorePlayersV1Request",
+    ] {
+        let (code, _) = handle_rpc(99, rpc, &payload);
+        assert_eq!(code, 403, "{rpc} must reject unauthorized caller");
+    }
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+    let g = st.games.get(&gid).expect("game must remain intact");
+    assert_eq!(g.host_port, 7777);
+    assert!(g.linked);
+    st.game_order.retain(|k| k != &gid);
+    st.games.remove(&gid);
+    if st.current_game_id.as_deref() == Some(gid.as_str()) {
+        st.current_game_id = None;
+    }
+}

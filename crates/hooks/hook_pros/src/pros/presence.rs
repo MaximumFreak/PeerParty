@@ -417,10 +417,10 @@ fn handle_party_update(method: &str, body: &[u8]) -> Vec<u8> {
     if let Some(lan) = crate::net::lan()
         && let Some((id, mut lobby)) = active_lobby(lan, PARTY_NS)
     {
-        if method == "PartySetData" {
+        let updated = if method == "PartySetData" {
             let val = extract_string_field(body, 2);
             set_attr(&mut lobby, "data", val);
-            let _ = lan.update(&id, Some(&lobby), &[], &[]);
+            Some(lan.update(&id, Some(&lobby), &[], &[]))
         } else if method == "PartySetMemberData" {
             let val = extract_string_field(body, 2);
             let me = lan.me();
@@ -434,7 +434,7 @@ fn handle_party_update(method: &str, body: &[u8]) -> Vec<u8> {
                     public: true,
                 }]
             };
-            let _ = lan.update(&id, None, &member_attrs, &[]);
+            Some(lan.update(&id, None, &member_attrs, &[]))
         } else if method == "PartySetSettings" {
             let (is_public, max_players) = parse_settings_update(body);
             if let Some(pub_flag) = is_public {
@@ -447,10 +447,19 @@ fn handle_party_update(method: &str, body: &[u8]) -> Vec<u8> {
             if let Some(max_p) = max_players {
                 lobby.max_members = max_p;
             }
-            let _ = lan.update(&id, Some(&lobby), &[], &[]);
+            Some(lan.update(&id, Some(&lobby), &[], &[]))
+        } else {
+            None
+        };
+        if let Some(res) = updated {
+            match res {
+                Ok(()) => {
+                    let upd = encode_party_update(&lobby, Some(&corr));
+                    broadcast_push(PUSH_MSG_PRESENCE_PARTY_UPDATE, Some(&upd));
+                }
+                Err(e) => crate::log!("pros: {method} update failed for party {id}: {e:?}"),
+            }
         }
-        let upd = encode_party_update(&lobby, Some(&corr));
-        broadcast_push(PUSH_MSG_PRESENCE_PARTY_UPDATE, Some(&upd));
     }
     correlation_response(&corr)
 }
@@ -571,10 +580,10 @@ fn handle_session_update(method: &str, body: &[u8]) -> Vec<u8> {
     if let Some(lan) = crate::net::lan()
         && let Some((id, mut lobby)) = active_lobby(lan, SESSION_NS)
     {
-        if method == "MatchmakeSessionSetData" {
+        let updated = if method == "MatchmakeSessionSetData" {
             let val = extract_string_field(body, 2);
             set_attr(&mut lobby, "data", val);
-            let _ = lan.update(&id, Some(&lobby), &[], &[]);
+            Some(lan.update(&id, Some(&lobby), &[], &[]))
         } else if method == "MatchmakeSessionSetMemberData" {
             let val = extract_string_field(body, 2);
             let me = lan.me();
@@ -588,16 +597,25 @@ fn handle_session_update(method: &str, body: &[u8]) -> Vec<u8> {
                     public: true,
                 }]
             };
-            let _ = lan.update(&id, None, &member_attrs, &[]);
+            Some(lan.update(&id, None, &member_attrs, &[]))
         } else if method == "MatchmakeSessionSetSettings" {
             let (_jip, max_players) = parse_settings_update(body);
             if let Some(max_p) = max_players {
                 lobby.max_members = max_p;
             }
-            let _ = lan.update(&id, Some(&lobby), &[], &[]);
+            Some(lan.update(&id, Some(&lobby), &[], &[]))
+        } else {
+            None
+        };
+        if let Some(res) = updated {
+            match res {
+                Ok(()) => {
+                    let upd = encode_session_update(&lobby, Some(&corr));
+                    broadcast_push(PUSH_MSG_PRESENCE_SESSION_UPDATE, Some(&upd));
+                }
+                Err(e) => crate::log!("pros: {method} update failed for session {id}: {e:?}"),
+            }
         }
-        let upd = encode_session_update(&lobby, Some(&corr));
-        broadcast_push(PUSH_MSG_PRESENCE_SESSION_UPDATE, Some(&upd));
     }
     correlation_response(&corr)
 }

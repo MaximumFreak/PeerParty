@@ -207,51 +207,89 @@ pub(super) fn handle_game_instance_rpc(
             (200, rpc_response(request_id, &resp_type, body))
         }
         "GameInstanceRpc.UpdateGameInstanceV1Request" => {
-            let updated = {
+            let result = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
                 let cur = st.current_game_id.clone();
-                cur.as_deref().and_then(|gid| {
-                    let g = st.games.get_mut(gid)?;
-                    if !payload.get("ext").is_null() {
-                        g.ext = clamp_str(&payload.get("ext").to_string(), MAX_EXT_LEN);
+                match cur.as_deref().and_then(|gid| st.games.get_mut(gid)) {
+                    Some(g) if g.host_player_id != local_player_id => Err(()),
+                    Some(g) => {
+                        if !payload.get("ext").is_null() {
+                            g.ext = clamp_str(&payload.get("ext").to_string(), MAX_EXT_LEN);
+                        }
+                        g.version += 1;
+                        Ok(Some(g.clone()))
                     }
-                    g.version += 1;
-                    Some(g.clone())
-                })
+                    None => Ok(None),
+                }
             };
-            if let Some(mut g) = updated {
-                sync_game_to_lan(&mut g);
-                ws::broadcast_notification(
-                    "GameInstanceRpc.GameInstanceUpdateV1Notification",
-                    Json::obj(vec![("gameInstance", g.to_json())]),
-                );
-                return (
-                    200,
-                    rpc_response(
-                        request_id,
-                        &resp_type,
+            match result {
+                Err(()) => {
+                    return (
+                        403,
+                        rpc_error(
+                            request_id,
+                            "ERROR_NOT_HOST",
+                            "only the host can update the game instance",
+                        ),
+                    );
+                }
+                Ok(Some(mut g)) => {
+                    sync_game_to_lan(&mut g);
+                    ws::broadcast_notification(
+                        "GameInstanceRpc.GameInstanceUpdateV1Notification",
                         Json::obj(vec![("gameInstance", g.to_json())]),
-                    ),
-                );
+                    );
+                    return (
+                        200,
+                        rpc_response(
+                            request_id,
+                            &resp_type,
+                            Json::obj(vec![("gameInstance", g.to_json())]),
+                        ),
+                    );
+                }
+                Ok(None) => {}
             }
             (200, rpc_response(request_id, &resp_type, Json::obj(vec![])))
         }
         "GameInstanceRpc.LeaveV1Request"
         | "GameInstanceRpc.DeclineReconnectV1Request"
         | "GameInstanceRpc.EndGameV1Request" => {
-            let left = {
+            let is_end_game = rpc_type == "GameInstanceRpc.EndGameV1Request";
+            let result = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
                 let target = payload
                     .get_str("gameInstanceId")
                     .map(String::from)
-                    .or_else(|| st.current_game_id.take());
-                if st.current_game_id == target {
-                    st.current_game_id = None;
+                    .or_else(|| st.current_game_id.clone());
+                if let Some(ref gid) = target
+                    && let Some(g) = st.games.get(gid)
+                {
+                    let is_host = g.host_player_id == local_player_id;
+                    let is_self_member = g.players.iter().any(|p| p == &local_player_id);
+                    if is_end_game && !is_host {
+                        Err("only the host can end the game instance")
+                    } else if !is_end_game && !is_host && !is_self_member {
+                        Err("caller is not a member of the game instance")
+                    } else {
+                        if st.current_game_id.as_deref() == Some(gid.as_str()) {
+                            st.current_game_id = None;
+                        }
+                        st.game_order.retain(|k| k != gid);
+                        Ok(st.games.remove(gid))
+                    }
+                } else {
+                    if st.current_game_id == target {
+                        st.current_game_id = None;
+                    }
+                    Ok(None)
                 }
-                target.and_then(|gid| {
-                    st.game_order.retain(|k| k != &gid);
-                    st.games.remove(&gid)
-                })
+            };
+            let left = match result {
+                Ok(g) => g,
+                Err(msg) => {
+                    return (403, rpc_error(request_id, "ERROR_NOT_AUTHORIZED", msg));
+                }
             };
             if let Some(g) = left
                 && let Some(lan_id) = g.lan_id.as_deref()
@@ -265,46 +303,13 @@ pub(super) fn handle_game_instance_rpc(
         | "GameInstanceRpc.UnlinkV1Request"
         | "GameInstanceRpc.ConnectPlayersV1Request"
         | "GameInstanceRpc.ConnectMorePlayersV1Request"
-        | "GameInstanceRpc.GameKeepAliveV1Request" => {
-            let gid = payload.get_str("gameInstanceId").unwrap_or("").trim();
-            if !gid.is_empty() {
-                let mut host_changed = false;
-                let snapshot = {
-                    let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-                    st.games.get_mut(gid).map(|g| {
-                        if rpc_type == "GameInstanceRpc.LinkV1Request" {
-                            g.linked = true;
-                        } else if rpc_type == "GameInstanceRpc.UnlinkV1Request" {
-                            g.linked = false;
-                        }
-                        if let Some(port) = payload.get_u16("port") {
-                            g.host_port = port;
-                            host_changed = true;
-                        }
-                        if let Some(host_ip) = payload
-                            .get_str("hostname")
-                            .or_else(|| payload.get_str("hostName"))
-                            && !host_ip.trim().is_empty()
-                        {
-                            g.host_ip = clamp_str(host_ip, 128);
-                            host_changed = true;
-                        }
-                        g.clone()
-                    })
-                };
-                if let Some(mut snap) = snapshot {
-                    if host_changed {
-                        sync_game_to_lan(&mut snap);
-                    }
-                    if rpc_type == "GameInstanceRpc.ConnectPlayersV1Request"
-                        || rpc_type == "GameInstanceRpc.ConnectMorePlayersV1Request"
-                    {
-                        broadcast_game_ready(&snap);
-                    }
-                }
-            }
-            (200, rpc_response(request_id, &resp_type, Json::obj(vec![])))
-        }
+        | "GameInstanceRpc.GameKeepAliveV1Request" => handle_game_instance_routing(
+            request_id,
+            rpc_type,
+            &resp_type,
+            &local_player_id,
+            payload,
+        ),
         "GameInstanceRpc.VerifyPlayerPartnerV1Request" => {
             let pid = payload.get_str("playerId").unwrap_or(&local_player_id);
             let body = Json::obj(vec![
@@ -315,4 +320,76 @@ pub(super) fn handle_game_instance_rpc(
         }
         _ => (200, rpc_response(request_id, &resp_type, Json::obj(vec![]))),
     }
+}
+
+fn handle_game_instance_routing(
+    request_id: u64,
+    rpc_type: &str,
+    resp_type: &str,
+    local_player_id: &str,
+    payload: &Json,
+) -> (u16, String) {
+    let gid = payload.get_str("gameInstanceId").unwrap_or("").trim();
+    if !gid.is_empty() {
+        let mut host_changed = false;
+        let is_keep_alive = rpc_type == "GameInstanceRpc.GameKeepAliveV1Request";
+        let req_port = payload.get_u16("port");
+        let req_host = payload
+            .get_str("hostname")
+            .or_else(|| payload.get_str("hostName"))
+            .filter(|h| !h.trim().is_empty());
+        let mutates_host_fields = req_port.is_some() || req_host.is_some();
+        let result = {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
+            match st.games.get_mut(gid) {
+                Some(g)
+                    if (!is_keep_alive || mutates_host_fields)
+                        && g.host_player_id != local_player_id =>
+                {
+                    Err(())
+                }
+                Some(g) => {
+                    if rpc_type == "GameInstanceRpc.LinkV1Request" {
+                        g.linked = true;
+                    } else if rpc_type == "GameInstanceRpc.UnlinkV1Request" {
+                        g.linked = false;
+                    }
+                    if let Some(port) = req_port {
+                        g.host_port = port;
+                        host_changed = true;
+                    }
+                    if let Some(host_ip) = req_host {
+                        g.host_ip = clamp_str(host_ip, 128);
+                        host_changed = true;
+                    }
+                    Ok(Some(g.clone()))
+                }
+                None => Ok(None),
+            }
+        };
+        match result {
+            Err(()) => {
+                return (
+                    403,
+                    rpc_error(
+                        request_id,
+                        "ERROR_NOT_HOST",
+                        "only the host can modify game instance routing",
+                    ),
+                );
+            }
+            Ok(Some(mut snap)) => {
+                if host_changed {
+                    sync_game_to_lan(&mut snap);
+                }
+                if rpc_type == "GameInstanceRpc.ConnectPlayersV1Request"
+                    || rpc_type == "GameInstanceRpc.ConnectMorePlayersV1Request"
+                {
+                    broadcast_game_ready(&snap);
+                }
+            }
+            Ok(None) => {}
+        }
+    }
+    (200, rpc_response(request_id, resp_type, Json::obj(vec![])))
 }
