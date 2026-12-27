@@ -986,12 +986,9 @@ mod ws_tests {
         );
         let sorted = quazal::SessionRecord {
             participants: vec![10, 20, 30],
-            attrs: HashMap::from([
-                ("z".into(), "4".into()),
-                ("a".into(), "1".into()),
-                ("m".into(), "3".into()),
-                ("b".into(), "2".into()),
-            ]),
+            attrs: [("z", "4"), ("a", "1"), ("m", "3"), ("b", "2")]
+                .map(|(k, v)| (k.into(), v.into()))
+                .into(),
             ..empty
         };
         assert_eq!(
