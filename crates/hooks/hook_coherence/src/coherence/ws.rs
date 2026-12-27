@@ -201,13 +201,14 @@ fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
         let Some(root) = Json::parse(text) else {
             return;
         };
-        let lobby_id = root
+        let Some(lid) = root
             .get_str("lobby_id")
-            .or_else(|| root.get("room").get_str("lobby_id"));
-        if let Some(lid) = lobby_id
-            && !lid.is_empty()
-            && lobbies::check_lobby_membership(lid, from) == Some(false)
-        {
+            .or_else(|| root.get("room").get_str("lobby_id"))
+            .filter(|s| !s.is_empty())
+        else {
+            return;
+        };
+        if lobbies::check_lobby_membership(lid, from) != Some(true) {
             return;
         }
         let (rs_ip, rs_port) = rs::rs_endpoint();

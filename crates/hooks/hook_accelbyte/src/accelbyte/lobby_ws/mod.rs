@@ -730,6 +730,15 @@ fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
     }
 }
 
+fn bind_notif_sender(payload: &Json, from_uid: &str) -> Option<Json> {
+    let Json::Obj(mut fields) = payload.clone() else {
+        return None;
+    };
+    fields.retain(|(k, _)| k != "SenderID" && k != "senderId");
+    fields.push(("SenderID".to_string(), Json::str(from_uid)));
+    Some(Json::Obj(fields))
+}
+
 fn handle_lan_packet(peer: PeerId, sock: &str, data: &[u8]) {
     if data.len() > MAX_RELAY_PAYLOAD {
         return;
@@ -811,8 +820,10 @@ fn handle_lan_packet(peer: PeerId, sock: &str, data: &[u8]) {
             if !matches!(topic, "OnSessionInvited" | "OnPartyInvited") {
                 return;
             }
-            let payload = json.get("payload");
-            push_message_notif(topic, payload);
+            let Some(bound) = bind_notif_sender(json.get("payload"), &from_uid) else {
+                return;
+            };
+            push_message_notif(topic, &bound);
         }
         _ => {}
     }
