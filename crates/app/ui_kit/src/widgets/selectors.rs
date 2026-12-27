@@ -82,8 +82,8 @@ pub fn segmented<T: PartialEq + Clone>(ui: &mut Ui, value: &mut T, options: &[(T
         }
     }
 
-    for ((v, label), r) in options.iter().zip(rects) {
-        let id = ui.scope_id().with(("seg", label));
+    for (idx, ((v, label), r)) in options.iter().zip(rects).enumerate() {
+        let id = ui.scope_id().with(("seg", idx));
         let mut resp = ui.interact(r, id, Sense::click());
         if enabled {
             resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -132,7 +132,7 @@ pub fn segmented_wide<T: PartialEq + Clone>(
         Stroke::new(1.0, theme::line()),
         StrokeKind::Inside,
     );
-    let w = (track.width() - 2.0 * PAD) / n as f32;
+    let w = ((track.width() - 2.0 * PAD) / n as f32).max(0.0);
     let slot = |i: f32| {
         Rect::from_min_size(
             pos2(track.left() + PAD + i * w, track.top() + PAD),

@@ -528,12 +528,18 @@ impl Overlay {
         }
     }
 
-    pub(super) fn paint_bottom_plates(&self, painter: &egui::Painter, screen: Rect, panel: Rect) {
+    pub(super) fn paint_bottom_plates(
+        &self,
+        painter: &egui::Painter,
+        screen: Rect,
+        panel: Rect,
+        now: Instant,
+    ) {
         // Messages under the panel (clamped inside the viewport on short split-screen panes),
         // each on a dark plate of its own so it reads over any game.
         let mut plates: Vec<(&str, f32, Color32, Color32)> = Vec::new();
         if let Some((text, until)) = &self.notice
-            && *until > Instant::now()
+            && *until > now
         {
             plates.push((text.as_str(), 15.0, TEXT, ACCENT_HI));
         }

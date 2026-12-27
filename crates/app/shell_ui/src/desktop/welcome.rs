@@ -6,7 +6,7 @@
 
 use std::time::Instant;
 
-use eframe::egui::{self, Color32, RichText, Sense, pos2, vec2};
+use eframe::egui::{self, Color32, RichText, Sense, vec2};
 
 use super::{App, first_focus, fx};
 use crate::backend::AppBackend;
@@ -325,31 +325,7 @@ fn welcome_footer(
 }
 
 fn paint_welcome_chrome(ui: &egui::Ui, shell: egui::layers::ShapeIdx, r: egui::Rect) {
-    // The card's own light: a bloom round it and a glow from its top.
-    ui.painter().set(
-        shell,
-        egui::Shape::Vec(vec![
-            fx::glow_shape(r, 18.0, ACCENT.gamma_multiply(0.16), 46.0),
-            egui::Shadow {
-                offset: [0, 18],
-                blur: 48,
-                spread: 0,
-                color: Color32::from_black_alpha(160),
-            }
-            .as_shape(r, 18.0)
-            .into(),
-        ]),
-    );
-    let p = ui.painter();
-    fx::spotlight(
-        p,
-        r,
-        18.0,
-        pos2(r.center().x, r.top() + 2.0),
-        r.width() * 0.6,
-        ACCENT.gamma_multiply(0.12),
-    );
-    fx::paint_top_hairline(p, r, 18.0, 28);
+    super::chrome::paint_modal_chrome(ui, shell, r, 18, 48, 46.0);
 }
 
 impl App {

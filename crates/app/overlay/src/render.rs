@@ -82,7 +82,7 @@ impl Overlay {
         let top = self.draw_crumb_or_caption(ui, &ctx, tabs_y + 46.0);
         let pending_action = self.draw_rows_list(ui, &ctx, &rows, top);
         self.paint_footer(&ctx, &rows);
-        self.paint_bottom_plates(&painter, screen, panel);
+        self.paint_bottom_plates(&painter, screen, panel, now);
 
         let page_changed = self.page != page_before;
         if !page_changed {

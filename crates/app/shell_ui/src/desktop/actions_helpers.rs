@@ -172,9 +172,21 @@ pub(crate) fn brand_mark(p: &egui::Painter, r: Rect) {
     shared::brand_mark(p, r);
 }
 
-/// egui's file loader wants `file:///C:/...` on Windows.
+/// egui's file loader wants `file:///C:/...` on Windows and `file:///path/...` on POSIX.
 pub(crate) fn file_uri(p: &Path) -> String {
-    format!("file:///{}", p.display().to_string().replace('\\', "/"))
+    let raw = p.display().to_string().replace('\\', "/");
+    let trimmed = raw.trim_start_matches('/');
+    let mut out = String::with_capacity(trimmed.len() + 8);
+    out.push_str("file:///");
+    for ch in trimmed.chars() {
+        match ch {
+            '%' => out.push_str("%25"),
+            '#' => out.push_str("%23"),
+            '?' => out.push_str("%3F"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 /// Why a game didn't start, from what peerparty.exe wrote: its `peerparty-why:` line in
@@ -273,4 +285,26 @@ pub(crate) fn compat_worker(
         }
     });
     (req_tx, res_rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_uri;
+    use std::path::Path;
+
+    #[test]
+    fn file_uri_normalizes_and_encodes() {
+        assert_eq!(
+            file_uri(Path::new("/home/user/art.png")),
+            "file:///home/user/art.png"
+        );
+        assert_eq!(
+            file_uri(Path::new("//home/user/art.png")),
+            "file:///home/user/art.png"
+        );
+        assert_eq!(
+            file_uri(Path::new(r"C:\Games\art#1?v=100%.png")),
+            "file:///C:/Games/art%231%3Fv=100%25.png"
+        );
+    }
 }

@@ -257,13 +257,15 @@ pub fn bottom_hint_bar(
     let mut shown = 0usize;
     for &(glyph, keycap, label) in hints {
         let lg = p.layout_no_wrap(label.to_string(), theme::font(11.5), TEXT2);
+        let keycap_gal = if glyph.is_none() && !keycap.is_empty() {
+            Some(p.layout_no_wrap(keycap.to_string(), theme::strong(10.5), TEXT))
+        } else {
+            None
+        };
         let key_w = if let Some(g) = glyph {
             icons::glyph_width(g) + 6.0
-        } else if !keycap.is_empty() {
-            p.layout_no_wrap(keycap.to_string(), theme::strong(10.5), TEXT)
-                .size()
-                .x
-                + 16.0
+        } else if let Some(kg) = &keycap_gal {
+            kg.size().x + 16.0
         } else {
             0.0
         };
@@ -274,8 +276,7 @@ pub fn bottom_hint_bar(
             let w = icons::glyph_width(g);
             icons::glyph(p, pos2(x + w * 0.5, y), g, style);
             x += w + 6.0;
-        } else if !keycap.is_empty() {
-            let kg = p.layout_no_wrap(keycap.to_string(), theme::strong(10.5), TEXT);
+        } else if let Some(kg) = keycap_gal {
             let kr = Rect::from_min_size(pos2(x, y - 9.0), vec2(kg.size().x + 10.0, 18.0));
             p.rect_filled(
                 kr.translate(vec2(0.0, 1.0)),

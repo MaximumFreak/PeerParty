@@ -567,3 +567,38 @@ pub(crate) fn first_focus(r: &egui::Response, flag: &mut bool) {
 pub(crate) fn hover_in(ui: &egui::Ui, rect: Rect) -> Option<Pos2> {
     ui.ctx().pointer_hover_pos().filter(|p| rect.contains(*p))
 }
+
+/// Paints the shared bloom, shadow, spotlight, and top hairline chrome behind a modal card.
+pub(super) fn paint_modal_chrome(
+    ui: &egui::Ui,
+    shell: egui::layers::ShapeIdx,
+    r: Rect,
+    shadow_offset_y: i8,
+    shadow_blur: u8,
+    glow_blur: f32,
+) {
+    ui.painter().set(
+        shell,
+        egui::Shape::Vec(vec![
+            fx::glow_shape(r, 18.0, ACCENT.gamma_multiply(0.16), glow_blur),
+            egui::Shadow {
+                offset: [0, shadow_offset_y],
+                blur: shadow_blur,
+                spread: 0,
+                color: Color32::from_black_alpha(160),
+            }
+            .as_shape(r, 18.0)
+            .into(),
+        ]),
+    );
+    let p = ui.painter();
+    fx::spotlight(
+        p,
+        r,
+        18.0,
+        pos2(r.center().x, r.top() + 2.0),
+        r.width() * 0.6,
+        ACCENT.gamma_multiply(0.12),
+    );
+    fx::paint_top_hairline(p, r, 18.0, 28);
+}

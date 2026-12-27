@@ -376,17 +376,7 @@ fn split_layout_preview(
     ));
     let mon_count = monitors.len().max(1);
     let mon_order = ordered_monitor_indices(monitors.len(), o.split_monitor);
-    let preview_preset = if o.effective_split_layout() == "custom" {
-        peerparty_protocol::session::LayoutPreset::parse_slots(&o.split_custom_layout)
-            .map(peerparty_protocol::session::LayoutPreset::Slots)
-            .unwrap_or_else(|| {
-                peerparty_rt::launch_types::SplitScreen::layout_named(o.effective_split_layout())
-                    .unwrap_or(peerparty_protocol::session::LayoutPreset::Horizontal)
-            })
-    } else {
-        peerparty_rt::launch_types::SplitScreen::layout_named(o.effective_split_layout())
-            .unwrap_or(peerparty_protocol::session::LayoutPreset::Horizontal)
-    };
+    let preview_preset = resolve_layout_preset(o);
     let mut preview_slots = preview_preset.to_slots_for(player_count, mon_count);
     let show_mon_count = if preview_slots.iter().any(|s| s.monitor > 0) || layout == "monitors" {
         mon_count
@@ -685,6 +675,18 @@ fn ordered_monitor_indices(count: usize, split_monitor: u8) -> Vec<usize> {
     out
 }
 
+fn resolve_layout_preset(o: &GameOptions) -> peerparty_protocol::session::LayoutPreset {
+    let layout = o.effective_split_layout();
+    if layout == "custom"
+        && let Some(slots) =
+            peerparty_protocol::session::LayoutPreset::parse_slots(&o.split_custom_layout)
+    {
+        return peerparty_protocol::session::LayoutPreset::Slots(slots);
+    }
+    peerparty_rt::launch_types::SplitScreen::layout_named(layout)
+        .unwrap_or(peerparty_protocol::session::LayoutPreset::Horizontal)
+}
+
 /// True when a multi-player managed session places every active player on their
 /// own dedicated monitor (no monitor is split between 2+ players).
 pub(super) fn is_one_player_per_monitor(o: &GameOptions, mon_count: usize) -> bool {
@@ -695,17 +697,7 @@ pub(super) fn is_one_player_per_monitor(o: &GameOptions, mon_count: usize) -> bo
     if mon_count < player_count {
         return false;
     }
-    let preset = if o.effective_split_layout() == "custom" {
-        peerparty_protocol::session::LayoutPreset::parse_slots(&o.split_custom_layout)
-            .map(peerparty_protocol::session::LayoutPreset::Slots)
-            .unwrap_or_else(|| {
-                peerparty_rt::launch_types::SplitScreen::layout_named(o.effective_split_layout())
-                    .unwrap_or(peerparty_protocol::session::LayoutPreset::Horizontal)
-            })
-    } else {
-        peerparty_rt::launch_types::SplitScreen::layout_named(o.effective_split_layout())
-            .unwrap_or(peerparty_protocol::session::LayoutPreset::Horizontal)
-    };
+    let preset = resolve_layout_preset(o);
     let slots = preset.to_slots_for(player_count, mon_count);
     if slots.len() < player_count {
         return false;
