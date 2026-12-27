@@ -400,6 +400,9 @@ _INSTALL_ACTION_CACHE_KEY_RE = re.compile(
 _INSTALL_ACTION_TOOL_RE = re.compile(
     r"^\s*tool:\s*([a-z0-9-]+)@([0-9]+\.[0-9]+\.[0-9]+[^\s\"']*)"
 )
+_CACHE_RESTORE_USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*actions/cache/restore@")
+_CACHE_SAVE_USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*actions/cache/save@")
+_INSTALL_ACTION_USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*taiki-e/install-action@")
 _ACTIONLINT_URL_RE = re.compile(
     r"actionlint/releases/download/v([0-9]+\.[0-9]+\.[0-9]+[^/\s\"']*)/"
 )
@@ -540,13 +543,15 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
     # `actions/cache/restore` and immediately-following `actions/cache/save`
     # `key: tool-<name>-<ver>-...` keys in both `.github/workflows/*.yml` and
     # `.github/actions/*/action.yml`, using YAML step boundaries rather than a fixed
-    # line-distance cutoff for trailing save steps.
+    # line-distance cutoff.
     for wf in scan_files:
         rel = wf.relative_to(root).as_posix()
-        last_tool_cache: tuple[int, str, str] | None = None
         step_indent: int | None = None
+        step_is_restore = False
         step_is_save = False
         step_is_install = False
+        step_restore_cache: tuple[int, str, str] | None = None
+        prev_step_restore_cache: tuple[int, str, str] | None = None
         step_pin: tuple[int, str, str] | None = None
         prev_step_pin: tuple[int, str, str] | None = None
         for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
@@ -557,26 +562,32 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
             if re.match(r"^-\s+", stripped) and (step_indent is None or indent <= step_indent):
                 if step_indent is not None and indent < step_indent:
                     prev_step_pin = None
-                    last_tool_cache = None
+                    prev_step_restore_cache = None
                 else:
                     prev_step_pin = step_pin
+                    prev_step_restore_cache = step_restore_cache
                 step_indent = indent
+                step_is_restore = False
                 step_is_save = False
                 step_is_install = False
+                step_restore_cache = None
                 step_pin = None
             elif step_indent is not None and indent < step_indent:
                 step_indent = None
+                step_is_restore = False
                 step_is_save = False
                 step_is_install = False
+                step_restore_cache = None
+                prev_step_restore_cache = None
                 step_pin = None
                 prev_step_pin = None
-                last_tool_cache = None
                 continue
 
-            if "actions/cache/restore" in line:
+            if _CACHE_RESTORE_USES_RE.match(line):
+                step_is_restore = True
                 prev_step_pin = None
                 continue
-            if "actions/cache/save" in line:
+            if _CACHE_SAVE_USES_RE.match(line):
                 step_is_save = True
                 continue
             km = _INSTALL_ACTION_CACHE_KEY_RE.match(line)
@@ -594,17 +605,17 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
                         prev_step_pin = None
                         continue
                     prev_step_pin = None
-                elif not step_is_save:
-                    last_tool_cache = (ln, cache_name, cache_ver)
+                elif step_is_restore:
+                    step_restore_cache = (ln, cache_name, cache_ver)
                 continue
-            if "taiki-e/install-action" in line:
+            if _INSTALL_ACTION_USES_RE.match(line):
                 step_is_install = True
                 continue
             tm = _INSTALL_ACTION_TOOL_RE.match(line)
             if tm and step_is_install:
                 tool_name, tool_ver = tm.group(1), tm.group(2)
-                if last_tool_cache is not None and ln - last_tool_cache[0] <= 12:
-                    cache_ln, cache_name, cache_ver = last_tool_cache
+                if prev_step_restore_cache is not None:
+                    cache_ln, cache_name, cache_ver = prev_step_restore_cache
                     if cache_name == tool_name or cache_name == f"cargo-{tool_name}":
                         if cache_ver != tool_ver:
                             errors.append(
@@ -612,7 +623,7 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
                                 f"but adjacent cache key at line {cache_ln} uses "
                                 f"tool-{cache_name}-{cache_ver}"
                             )
-                        last_tool_cache = None
+                        prev_step_restore_cache = None
                 step_pin = (ln, tool_name, tool_ver)
                 step_is_install = False
 
