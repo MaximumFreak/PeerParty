@@ -45,6 +45,7 @@ from .ci_plan import (
     sanitizer_cov_hook_pkgs,
 )
 from .cli import fetch_pr_files, main, write_github_outputs
+from .cycles import find_crate_cycles, find_module_cycles
 from .graph import (
     APP_MEMBERS,
     DOCTEST_EXCLUDE,
@@ -108,6 +109,8 @@ __all__ = [
     "detect_unsafe_policy",
     "fetch_pr_files",
     "filter_doctest_crates",
+    "find_crate_cycles",
+    "find_module_cycles",
     "hook_hash_files",
     "linux_doc_crates",
     "load_toml",

@@ -366,6 +366,7 @@ class SchemaValidationTests(unittest.TestCase):
         self.assertIs(dry_run["skip_deny"], False)
         self.assertIs(dry_run["skip_machete"], False)
         self.assertIs(dry_run["skip_tests"], False)
+        self.assertIs(dry_run["no_linters"], False)
         self.assertIs(dry_run["strict"], False)
         self.assertIs(dry_run["fix"], False)
         self.assertIs(dry_run["keep_going"], False)
@@ -378,6 +379,7 @@ class SchemaValidationTests(unittest.TestCase):
             "skip_deny",
             "skip_machete",
             "skip_tests",
+            "no_linters",
             "strict",
             "fix",
             "keep_going",
@@ -393,6 +395,7 @@ class SchemaValidationTests(unittest.TestCase):
             "skip_deny",
             "skip_machete",
             "skip_tests",
+            "no_linters",
             "strict",
             "fix",
             "keep_going",
@@ -517,7 +520,9 @@ class SchemaValidationTests(unittest.TestCase):
         messages_rs = (ROOT / "crates" / "core" / "protocol" / "src" / "ipc" / "messages.rs").read_text(
             encoding="utf-8"
         )
-        ipc_rs = (ROOT / "crates" / "core" / "protocol" / "src" / "ipc.rs").read_text(encoding="utf-8")
+        notice_rs = (ROOT / "crates" / "core" / "protocol" / "src" / "ipc" / "notice.rs").read_text(
+            encoding="utf-8"
+        )
         ipc_doc = (ROOT / "docs" / "ipc-and-logging.md").read_text(encoding="utf-8")
 
         defs = ipc_schema["$defs"]
@@ -537,12 +542,12 @@ class SchemaValidationTests(unittest.TestCase):
         self.assertEqual(schema_win_input, rust_win_input)
 
         # InviteBlock and NoticeCode enum values.
-        ib_m = re.search(r"impl\s+InviteBlock\s*\{(.*?)pub\s+fn\s+english", ipc_rs, re.S)
+        ib_m = re.search(r"impl\s+InviteBlock\s*\{(.*?)pub\s+fn\s+english", notice_rs, re.S)
         assert ib_m is not None
         rust_invite_blocks = set(re.findall(r'=>\s*"([a-z0-9_]+)"', ib_m.group(1)))
         self.assertEqual(set(defs["InviteBlock"]["properties"]["code"]["enum"]), rust_invite_blocks)
 
-        nc_m = re.search(r"impl\s+NoticeCode\s*\{(.*?)pub\s+fn\s+parse", ipc_rs, re.S)
+        nc_m = re.search(r"impl\s+NoticeCode\s*\{(.*?)pub\s+fn\s+parse", notice_rs, re.S)
         assert nc_m is not None
         rust_notice_codes = set(re.findall(r'=>\s*"([a-z0-9_]+)"', nc_m.group(1)))
         self.assertEqual(set(defs["NoticeCode"]["enum"]), rust_notice_codes)

@@ -1237,6 +1237,72 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         self.assertTrue(data["run_miri"])
         self.assertIn("vk_proto", data["shards"])
 
+    def test_cycles_subcommand_and_module_detection(self) -> None:
+        # Live workspace must have zero crate-level cycles.
+        buf_live = io.StringIO()
+        with contextlib.redirect_stdout(buf_live):
+            rc = wg.main(["cycles", "--json"])
+        self.assertEqual(rc, 0)
+        live_payload = json.loads(buf_live.getvalue())
+        self.assertEqual(live_payload["crate_cycles"], [])
+        self.assertIsInstance(live_payload["module_cycles"], dict)
+
+        # Synthetic workspace: crate cycle fails (rc=1).
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["a", "b"]\n', encoding="utf-8"
+            )
+            for name, dep in (("a", "b"), ("b", "a")):
+                d = root / name
+                (d / "src").mkdir(parents=True)
+                (d / "Cargo.toml").write_text(
+                    f'[package]\nname = "{name}"\n[dependencies]\n{dep} = {{ path = "../{dep}" }}\n',
+                    encoding="utf-8",
+                )
+                (d / "src" / "lib.rs").write_text("pub fn f() {}\n", encoding="utf-8")
+            buf_out = io.StringIO()
+            with contextlib.redirect_stdout(buf_out):
+                rc = wg.main(["--root", str(root), "cycles", "--json"])
+            self.assertEqual(rc, 1)
+            payload = json.loads(buf_out.getvalue())
+            self.assertEqual(payload["crate_cycles"], [["a", "b"]])
+
+        # Synthetic workspace: intra-crate module cycle detected without cross-crate false positives.
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["c1", "c2"]\n', encoding="utf-8"
+            )
+            for name in ("c1", "c2"):
+                d = root / name / "src"
+                d.mkdir(parents=True)
+                (root / name / "Cargo.toml").write_text(
+                    f'[package]\nname = "{name}"\n', encoding="utf-8"
+                )
+                (d / "lib.rs").write_text("mod alpha;\nmod beta;\n", encoding="utf-8")
+            # c1 has alpha <-> beta cycle.
+            (root / "c1" / "src" / "alpha.rs").write_text(
+                "use crate::beta::B;\npub struct A;\n", encoding="utf-8"
+            )
+            (root / "c1" / "src" / "beta.rs").write_text(
+                "use crate::alpha::A;\npub struct B;\n", encoding="utf-8"
+            )
+            # c2 only has a one-way edge and references c1::alpha (external crate), so no cycle.
+            (root / "c2" / "src" / "alpha.rs").write_text(
+                "use c1::beta::B;\npub struct A;\n", encoding="utf-8"
+            )
+            (root / "c2" / "src" / "beta.rs").write_text(
+                "use super::alpha::A;\npub struct B;\n", encoding="utf-8"
+            )
+            buf_mod = io.StringIO()
+            with contextlib.redirect_stdout(buf_mod):
+                rc = wg.main(["--root", str(root), "cycles", "--json"])
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf_mod.getvalue())
+            self.assertEqual(payload["crate_cycles"], [])
+            self.assertEqual(payload["module_cycles"], {"c1": [["alpha", "beta"]]})
+
 
 if __name__ == "__main__":
     unittest.main()
