@@ -410,6 +410,61 @@ fn room_matches_filters(
     true
 }
 
+struct RoomQuery<'a> {
+    region: Option<std::borrow::Cow<'a, str>>,
+    sim_slug: Option<std::borrow::Cow<'a, str>>,
+    tags: Vec<String>,
+}
+
+fn decode_if_needed(raw: &str) -> std::borrow::Cow<'_, str> {
+    if raw.as_bytes().iter().any(|&b| b == b'%' || b == b'+') {
+        std::borrow::Cow::Owned(crate::util::http::url_decode(raw))
+    } else {
+        std::borrow::Cow::Borrowed(raw)
+    }
+}
+
+/// Parses `region`, `sim_slug`, and `tags` from `GET /rooms?...` without allocating
+/// a `Vec<(String, String)>` of all pairs. Preserves `query_one_ignore_case` first-wins
+/// and URL-decoding semantics.
+fn parse_room_query(raw_path: &str) -> RoomQuery<'_> {
+    let mut region = None;
+    let mut sim_slug = None;
+    let mut tags = None;
+    if let Some((_, qs)) = raw_path.split_once('?') {
+        for pair in qs.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
+            let key = decode_if_needed(raw_k);
+            if region.is_none() && key.eq_ignore_ascii_case("region") {
+                region = Some(decode_if_needed(raw_v));
+            } else if sim_slug.is_none() && key.eq_ignore_ascii_case("sim_slug") {
+                sim_slug = Some(decode_if_needed(raw_v));
+            } else if tags.is_none() && key.eq_ignore_ascii_case("tags") {
+                tags = Some(decode_if_needed(raw_v));
+            }
+            if region.is_some() && sim_slug.is_some() && tags.is_some() {
+                break;
+            }
+        }
+    }
+    let tags = tags
+        .map(|t| {
+            t.split(',')
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    RoomQuery {
+        region,
+        sim_slug,
+        tags,
+    }
+}
+
 /// Handles `/rooms`, `/rooms/match`, `/rooms/{uid}/unlist`, and `/rooms/{uid}/{secret}`.
 pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
     let clean = raw_path.split('?').next().unwrap_or(raw_path);
@@ -418,20 +473,12 @@ pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
 
     match (method, segs.as_slice()) {
         ("GET", ["rooms"]) => {
-            let (_, q) = crate::util::http::split_path_query(raw_path);
-            let region = crate::util::http::query_one_ignore_case(&q, "region");
-            let sim_slug = crate::util::http::query_one_ignore_case(&q, "sim_slug");
-            let tags: Vec<String> = crate::util::http::query_one_ignore_case(&q, "tags")
-                .map(|t| {
-                    t.split(',')
-                        .filter(|s| !s.is_empty())
-                        .map(String::from)
-                        .collect()
-                })
-                .unwrap_or_default();
+            let q = parse_room_query(raw_path);
             let list: Vec<Json> = all_visible_rooms()
                 .into_iter()
-                .filter(|r| room_matches_filters(r, region, sim_slug, &tags))
+                .filter(|r| {
+                    room_matches_filters(r, q.region.as_deref(), q.sim_slug.as_deref(), &q.tags)
+                })
                 .map(|r| room_to_json(&r, false))
                 .collect();
             (200, Json::obj(vec![("rooms", Json::Arr(list))]).to_string())
@@ -799,5 +846,49 @@ mod tests {
             handle_gameservers("GET", &format!("/gameservers/{id}"), "").0,
             404
         );
+    }
+
+    #[test]
+    fn parse_room_query_matches_reference_and_edge_cases() {
+        let cases = [
+            "/rooms",
+            "/rooms?",
+            "/rooms?region=lan&sim_slug=demo&tags=coop,pvp",
+            "/rooms?REGION=eu&SIM_SLUG=s1&TAGS=a,,b,",
+            "/rooms?region=first&REGION=second&sim_slug=one&sim_slug=two",
+            "/rooms?&flag&&region=us&other=ignored&",
+            "/rooms?%72egion=na%20west&sim_slug=a+b&tags=one%2Ctwo",
+            "/rooms?region&sim_slug&tags",
+        ];
+
+        for raw in cases {
+            let actual = parse_room_query(raw);
+            let (_, ref_q) = crate::util::http::split_path_query(raw);
+            let ref_region = crate::util::http::query_one_ignore_case(&ref_q, "region");
+            let ref_sim_slug = crate::util::http::query_one_ignore_case(&ref_q, "sim_slug");
+            let ref_tags: Vec<String> = crate::util::http::query_one_ignore_case(&ref_q, "tags")
+                .map(|t| {
+                    t.split(',')
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            assert_eq!(actual.region.as_deref(), ref_region, "raw={raw:?}");
+            assert_eq!(actual.sim_slug.as_deref(), ref_sim_slug, "raw={raw:?}");
+            assert_eq!(actual.tags, ref_tags, "raw={raw:?}");
+        }
+
+        // Unencoded values are borrowed (zero allocation for region/sim_slug).
+        let borrowed = parse_room_query("/rooms?region=lan&sim_slug=abc");
+        assert!(matches!(
+            borrowed.region,
+            Some(std::borrow::Cow::Borrowed("lan"))
+        ));
+        assert!(matches!(
+            borrowed.sim_slug,
+            Some(std::borrow::Cow::Borrowed("abc"))
+        ));
     }
 }
