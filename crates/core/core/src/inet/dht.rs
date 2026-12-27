@@ -132,6 +132,7 @@ pub struct Dht {
     next_txn: u16,
     next_lookup: u64,
     pending: HashMap<[u8; 2], Pending>,
+    next_pending_expire: Option<Instant>,
     lookups: Vec<Lookup>,
     out: Vec<(SocketAddr, Vec<u8>)>,
     found: Vec<([u8; 20], SocketAddr)>,
@@ -175,6 +176,7 @@ impl Dht {
             next_txn: u16::from_le_bytes(super::crypto::random_array()),
             next_lookup: 1,
             pending: HashMap::new(),
+            next_pending_expire: None,
             lookups: Vec::new(),
             out: Vec::new(),
             found: Vec::new(),
@@ -248,6 +250,13 @@ impl Dht {
         self.next_txn.to_be_bytes()
     }
 
+    fn note_pending_expire(&mut self, at: Instant) {
+        self.next_pending_expire = Some(match self.next_pending_expire {
+            Some(cur) => cur.min(at),
+            None => at,
+        });
+    }
+
     fn query(&mut self, to: SocketAddr, q: &str, args: Vec<(&str, B)>, lookup: u64, now: Instant) {
         let t = self.txn();
         let mut a = vec![("id", bytes(&self.id))];
@@ -268,13 +277,28 @@ impl Dht {
                 announce: q == "announce_peer",
             },
         );
+        self.note_pending_expire(now + QUERY_TIMEOUT * 2);
         self.out.push((to, msg.to_vec()));
     }
 
     /// Sends what's due and finishes lookups; returns the ones that finished.
     pub fn tick(&mut self, now: Instant) -> Vec<Done> {
-        self.pending
-            .retain(|_, p| now.duration_since(p.sent) < QUERY_TIMEOUT * 2);
+        if self.next_pending_expire.is_some_and(|t| now >= t) {
+            let ttl = QUERY_TIMEOUT * 2;
+            let mut next: Option<Instant> = None;
+            self.pending.retain(|_, p| {
+                let keep = now.duration_since(p.sent) < ttl;
+                if keep {
+                    let exp = p.sent + ttl;
+                    next = Some(match next {
+                        Some(cur) => cur.min(exp),
+                        None => exp,
+                    });
+                }
+                keep
+            });
+            self.next_pending_expire = next;
+        }
         let mut done = Vec::new();
         let mut sends: Vec<(SocketAddr, [u8; 20], u64)> = Vec::new();
         let mut announces: Vec<Announce> = Vec::new();
