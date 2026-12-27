@@ -739,3 +739,19 @@ fn id_tokens_hex_matches_format_for_all_byte_values() {
         assert_eq!(tokens[1], expected_upper);
     }
 }
+
+#[test]
+fn noise_in_game_dir_streams_mixed_case_and_nested_paths() {
+    assert!(!noise_in_game_dir(""));
+    assert!(!noise_in_game_dir("\\\\\\"));
+    assert!(!noise_in_game_dir("saves\\slot1.dat"));
+    assert!(!noise_in_game_dir("logs"));
+    assert!(!noise_in_game_dir("Cache"));
+    assert!(noise_in_game_dir("LOGS\\session.txt"));
+    assert!(noise_in_game_dir("sub\\\\ShaderCache\\a\\b.bin"));
+    assert!(noise_in_game_dir("debug.LOG"));
+    assert!(noise_in_game_dir("a\\b\\crash.DmP"));
+    assert!(noise_in_game_dir("save.tmp"));
+    assert!(!noise_in_game_dir("café\\save.dat"));
+    assert!(noise_in_game_dir("café\\Logs\\save.dat"));
+}

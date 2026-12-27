@@ -714,18 +714,20 @@ const NOISE_EXTENSIONS: &[&str] = &["log", "tmp", "dmp"];
 /// Whether a file the game wrote in its own folder is a log, cache or crash dump (a mod
 /// loader's log, say) rather than a save: the save manager doesn't list or copy it.
 pub fn noise_in_game_dir(rel: &str) -> bool {
-    let comps: Vec<String> = rel
-        .split('\\')
-        .filter(|c| !c.is_empty())
-        .map(str::to_ascii_lowercase)
-        .collect();
-    let Some((name, dirs)) = comps.split_last() else {
+    let mut prev: Option<&str> = None;
+    for comp in rel.split('\\').filter(|c| !c.is_empty()) {
+        if let Some(dir) = prev
+            && NOISE_GAME_DIR.iter().any(|d| dir.eq_ignore_ascii_case(d))
+        {
+            return true;
+        }
+        prev = Some(comp);
+    }
+    let Some(name) = prev else {
         return false;
     };
-    dirs.iter().any(|c| NOISE_GAME_DIR.contains(&c.as_str()))
-        || name
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| NOISE_EXTENSIONS.contains(&ext))
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| NOISE_EXTENSIONS.iter().any(|e| ext.eq_ignore_ascii_case(e)))
 }
 
 #[cfg(test)]
