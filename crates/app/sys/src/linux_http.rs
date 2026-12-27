@@ -39,14 +39,14 @@ fn os_err(what: &'static str, source: std::io::Error) -> HttpError {
     HttpError::Os { what, source }
 }
 
-fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, HttpError> {
-    if !url.starts_with("https://") {
-        return Err(HttpError::OnlyHttps);
-    }
-    if accept.contains(['\0', '\r', '\n']) {
-        return Err(HttpError::InvalidHeader);
-    }
-    Ok(vec![
+fn curl_https_args(
+    url: &str,
+    accept: &str,
+    max: u64,
+    connect_timeout: Option<&str>,
+    max_time: &str,
+) -> Vec<String> {
+    let mut args = vec![
         "--silent".into(),
         "--show-error".into(),
         "--fail".into(),
@@ -57,8 +57,14 @@ fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, HttpErro
         "=https".into(),
         "--proto-redir".into(),
         "=https".into(),
+    ];
+    if let Some(timeout) = connect_timeout {
+        args.push("--connect-timeout".into());
+        args.push(timeout.into());
+    }
+    args.extend([
         "--max-time".into(),
-        "30".into(),
+        max_time.into(),
         "--max-filesize".into(),
         max.to_string(),
         "--user-agent".into(),
@@ -69,7 +75,18 @@ fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, HttpErro
         "Cache-Control: no-cache".into(),
         "--".into(),
         url.into(),
-    ])
+    ]);
+    args
+}
+
+fn get_args(url: &str, accept: &str, max: usize) -> Result<Vec<String>, HttpError> {
+    if !url.starts_with("https://") {
+        return Err(HttpError::OnlyHttps);
+    }
+    if accept.contains(['\0', '\r', '\n']) {
+        return Err(HttpError::InvalidHeader);
+    }
+    Ok(curl_https_args(url, accept, max as u64, None, "30"))
 }
 
 /// Performs an HTTPS GET request via `curl` and returns up to `max` response bytes.
@@ -103,33 +120,9 @@ pub fn download_to_file(
     if !url.starts_with("https://") {
         return Err(HttpError::OnlyHttps);
     }
+    let args = curl_https_args(url, "application/octet-stream", max, Some("15"), "600");
     let mut child = curl_cmd()
-        .args([
-            "--silent",
-            "--show-error",
-            "--fail",
-            "--location",
-            "--max-redirs",
-            "5",
-            "--proto",
-            "=https",
-            "--proto-redir",
-            "=https",
-            "--connect-timeout",
-            "15",
-            "--max-time",
-            "600",
-        ])
-        .arg("--max-filesize")
-        .arg(max.to_string())
-        .arg("--user-agent")
-        .arg(format!("PeerParty/{}", env!("CARGO_PKG_VERSION")))
-        .arg("--header")
-        .arg("Accept: application/octet-stream")
-        .arg("--header")
-        .arg("Cache-Control: no-cache")
-        .arg("--")
-        .arg(url)
+        .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

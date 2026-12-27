@@ -181,43 +181,32 @@ pub fn partition_cpu_sets(sets: &[CpuSetEntry], instances: usize) -> Vec<Vec<u32
     out
 }
 
+fn set_process_default_cpu_sets(process: HANDLE, ids: *const u32, len: u32) -> bool {
+    type SetFn = unsafe extern "system" fn(HANDLE, *const u32, u32) -> i32;
+    let Some(f) = kernel32_proc(c"SetProcessDefaultCpuSets") else {
+        return false;
+    };
+    // SAFETY: `kernel32_proc` returned `SetProcessDefaultCpuSets`, matching `SetFn`.
+    let set: SetFn = unsafe { std::mem::transmute(f) };
+    // SAFETY: Caller supplies a non-null process handle and either a valid `ids` pointer of
+    // length `len` or `(null, 0)` to clear default CPU Sets.
+    unsafe { set(process, ids, len) != 0 }
+}
+
 /// Applies `ids` as soft preferred CPU Sets on `process` (`SetProcessDefaultCpuSets`).
-#[expect(
-    clippy::not_unsafe_ptr_arg_deref,
-    reason = "HANDLE is an opaque Win32 handle, not a dereferenced pointer"
-)]
 pub fn apply_cpu_sets(process: HANDLE, ids: &[u32]) -> bool {
     if process.is_null() || ids.is_empty() {
         return false;
     }
-    type SetFn = unsafe extern "system" fn(HANDLE, *const u32, u32) -> i32;
-    let Some(f) = kernel32_proc(c"SetProcessDefaultCpuSets") else {
-        return false;
-    };
-    // SAFETY: `kernel32_proc` returned `SetProcessDefaultCpuSets`, matching `SetFn`.
-    let set: SetFn = unsafe { std::mem::transmute(f) };
-    // SAFETY: `process` is non-null (caller supplies an opaque process handle) and `ids`
-    // is a valid slice of `ids.len()` `u32` values for the duration of the call.
-    unsafe { set(process, ids.as_ptr(), ids.len() as u32) != 0 }
+    set_process_default_cpu_sets(process, ids.as_ptr(), ids.len() as u32)
 }
 
 /// Clears any preferred CPU Sets on `process` so Windows schedules threads across all cores.
-#[expect(
-    clippy::not_unsafe_ptr_arg_deref,
-    reason = "HANDLE is an opaque Win32 handle, not a dereferenced pointer"
-)]
 pub fn clear_cpu_sets(process: HANDLE) -> bool {
     if process.is_null() {
         return false;
     }
-    type SetFn = unsafe extern "system" fn(HANDLE, *const u32, u32) -> i32;
-    let Some(f) = kernel32_proc(c"SetProcessDefaultCpuSets") else {
-        return false;
-    };
-    // SAFETY: `kernel32_proc` returned `SetProcessDefaultCpuSets`, matching `SetFn`.
-    let set: SetFn = unsafe { std::mem::transmute(f) };
-    // SAFETY: Passing null with count 0 clears the default CPU Sets on the given handle.
-    unsafe { set(process, std::ptr::null(), 0) != 0 }
+    set_process_default_cpu_sets(process, std::ptr::null(), 0)
 }
 
 /// Logical core count reported to each copy (`PEERPARTY_CPU_CORES`) so engines don't spawn

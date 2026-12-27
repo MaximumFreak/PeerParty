@@ -293,10 +293,7 @@ fn staging_copy_leftovers_are_ignored() {
     let (files, bytes, _) = tree_stats(&fs);
     assert_eq!((files, bytes), (1, 4));
     let copied = b.join("copied");
-    assert_eq!(
-        copy_tree(&fs, &copied, &mut MAX_COPY.clone(), "fs").unwrap(),
-        1
-    );
+    assert_eq!(copy_tree(&fs, &copied, &mut { MAX_COPY }, "fs").unwrap(), 1);
     assert!(
         copied
             .join("GameDir")
@@ -341,7 +338,7 @@ fn links_inside_saves_are_left_out() {
     let (files, bytes, _) = tree_stats(&save);
     assert_eq!((files, bytes), (1, 1));
     assert_eq!(
-        copy_tree(&save, &b.join("copy"), &mut MAX_COPY.clone(), "x").unwrap(),
+        copy_tree(&save, &b.join("copy"), &mut { MAX_COPY }, "x").unwrap(),
         1
     );
     assert!(!b.join(r"copy\loop").exists());

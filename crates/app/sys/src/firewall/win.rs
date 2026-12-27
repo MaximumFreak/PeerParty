@@ -57,13 +57,7 @@ pub fn profiles() -> Profiles {
     })
 }
 
-/// `peerparty --remove-firewall`, run elevated: every rule PeerParty added (its group),
-/// for every game. Block rules it turned off stay off (they were the game's own prompt
-/// answers, and turning them back on would lock the players out again). How many went.
-pub fn remove_all() -> Result<String, FirewallError> {
-    let script = format!(
-        "{IMPORT}$r = @(Get-NetFirewallRule -Group 'peerparty' -ErrorAction SilentlyContinue); if ($r.Count) {{ $r | Remove-NetFirewallRule }}; $r.Count"
-    );
+fn run_powershell(script: &str) -> Result<String, FirewallError> {
     let out = std::process::Command::new(powershell())
         .args([
             "-NoProfile",
@@ -71,7 +65,7 @@ pub fn remove_all() -> Result<String, FirewallError> {
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            &script,
+            script,
         ])
         .creation_flags_no_window()
         .output()
@@ -86,7 +80,17 @@ pub fn remove_all() -> Result<String, FirewallError> {
                 .to_string(),
         ));
     }
-    let n = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// `peerparty --remove-firewall`, run elevated: every rule PeerParty added (its group),
+/// for every game. Block rules it turned off stay off (they were the game's own prompt
+/// answers, and turning them back on would lock the players out again). How many went.
+pub fn remove_all() -> Result<String, FirewallError> {
+    let script = format!(
+        "{IMPORT}$r = @(Get-NetFirewallRule -Group 'peerparty' -ErrorAction SilentlyContinue); if ($r.Count) {{ $r | Remove-NetFirewallRule }}; $r.Count"
+    );
+    let n = run_powershell(&script)?;
     Ok(format!("removed {n} firewall rule(s) peerparty had added"))
 }
 
@@ -96,28 +100,7 @@ pub fn fix(exe: &Path, public: bool) -> Result<String, FirewallError> {
     let all = rules();
     let (disable, remove, policy) = plan(&all, exe, profiles);
     let script = fix_script(&disable, &remove, &exe.to_string_lossy(), profiles);
-    let out = std::process::Command::new(powershell())
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            &script,
-        ])
-        .creation_flags_no_window()
-        .output()
-        .map_err(FirewallError::Spawn)?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let line = err
-            .lines()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("PowerShell")
-            .trim()
-            .to_string();
-        return Err(FirewallError::CommandFailed(line));
-    }
+    run_powershell(&script)?;
     let mut msg = format!(
         "turned off {} block rule(s) and allowed {} in",
         disable.len(),

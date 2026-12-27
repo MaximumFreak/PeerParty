@@ -475,22 +475,15 @@ fn decode_dib(blob: &[u8]) -> Option<Rgba> {
                     pixels[dst + 2] = row[s];
                     pixels[dst + 3] = 255;
                 }
-                8 => {
-                    let idx = usize::from(row[x]);
-                    if let Some(c) = palette.get(idx * 4..idx * 4 + 4) {
-                        pixels[dst..dst + 4].copy_from_slice(&[c[2], c[1], c[0], 255]);
-                    }
-                }
-                4 => {
-                    let byte = row[x / 2];
-                    let idx = usize::from(if x % 2 == 0 { byte >> 4 } else { byte & 0x0f });
-                    if let Some(c) = palette.get(idx * 4..idx * 4 + 4) {
-                        pixels[dst..dst + 4].copy_from_slice(&[c[2], c[1], c[0], 255]);
-                    }
-                }
-                1 => {
-                    let bit = (row[x / 8] >> (7 - (x % 8))) & 1;
-                    let idx = usize::from(bit);
+                8 | 4 | 1 => {
+                    let idx = match bpp {
+                        8 => usize::from(row[x]),
+                        4 => {
+                            let byte = row[x / 2];
+                            usize::from(if x % 2 == 0 { byte >> 4 } else { byte & 0x0f })
+                        }
+                        _ => usize::from((row[x / 8] >> (7 - (x % 8))) & 1),
+                    };
                     if let Some(c) = palette.get(idx * 4..idx * 4 + 4) {
                         pixels[dst..dst + 4].copy_from_slice(&[c[2], c[1], c[0], 255]);
                     }

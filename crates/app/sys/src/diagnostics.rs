@@ -155,14 +155,12 @@ pub fn find_run_logs(log_dir: &Path, exe: &Path, started_wall: SystemTime) -> Ve
     }
     all_recent.sort_by_key(|a| std::cmp::Reverse(a.2));
 
-    let mut matched: Vec<PathBuf> = all_recent
+    let mut result: Vec<PathBuf> = all_recent
         .iter()
         .filter(|(_, lower, _)| lower.starts_with(&prefix))
         .take(MAX_LOGS_PER_RUN)
         .map(|(p, _, _)| p.clone())
         .collect();
-
-    let mut result = std::mem::take(&mut matched);
     let mut follow_pids: Vec<String> = Vec::new();
     for path in &result {
         let text = read_log_bounded(path);
