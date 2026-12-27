@@ -201,11 +201,8 @@ fn overwrite_gamer_tag(raw_json: &str, sender_tag: i64) -> Option<String> {
     let Json::Obj(mut fields) = Json::parse(raw_json)? else {
         return None;
     };
-    if let Some((_, val)) = fields.iter_mut().find(|(k, _)| k == "gamerTag") {
-        *val = Json::int(sender_tag);
-    } else {
-        fields.push(("gamerTag".to_string(), Json::int(sender_tag)));
-    }
+    fields.retain(|(k, _)| k != "gamerTag");
+    fields.push(("gamerTag".to_string(), Json::int(sender_tag)));
     Some(Json::Obj(fields).to_string())
 }
 
@@ -217,16 +214,13 @@ fn sanitize_chat_payload(sender_tag: i64, data: &[u8]) -> Option<String> {
     let Json::Obj(mut fields) = Json::parse(text)? else {
         return None;
     };
-    if let Some((_, Json::Str(content))) = fields.iter().find(|(k, _)| k == "content")
-        && content.chars().count() > social::MAX_MESSAGE_LEN
-    {
+    if fields.iter().any(|(k, v)| {
+        k == "content" && matches!(v, Json::Str(c) if c.chars().count() > social::MAX_MESSAGE_LEN)
+    }) {
         return None;
     }
-    if let Some((_, val)) = fields.iter_mut().find(|(k, _)| k == "gamerTag") {
-        *val = Json::int(sender_tag);
-    } else {
-        fields.push(("gamerTag".to_string(), Json::int(sender_tag)));
-    }
+    fields.retain(|(k, _)| k != "gamerTag");
+    fields.push(("gamerTag".to_string(), Json::int(sender_tag)));
     Some(Json::Obj(fields).to_string())
 }
 
@@ -253,7 +247,9 @@ fn handle_lan_packet(lan: &Lan, peer: peerparty_core::PeerId, sock: &str, data: 
             return;
         }
         let msg = j.get_str("messageFull").unwrap_or("{}");
-        let sanitized = overwrite_gamer_tag(msg, sender_tag).unwrap_or_else(|| msg.to_string());
+        let Some(sanitized) = overwrite_gamer_tag(msg, sender_tag) else {
+            return;
+        };
         broadcast_notification(ctx, &sanitized);
     }
 }
@@ -371,5 +367,26 @@ mod tests {
             assert_eq!(Arc::strong_count(f), kept.len());
             assert!(delivered.iter().all(|m| Arc::ptr_eq(f, m)));
         }
+    }
+
+    #[test]
+    fn sanitizers_strip_duplicate_gamer_tags_and_check_all_content_fields() {
+        let dup_sig = r#"{"gamerTag":1,"msg":"hi","gamerTag":999}"#;
+        let out = overwrite_gamer_tag(dup_sig, 42).expect("valid object");
+        assert_eq!(out.matches("\"gamerTag\"").count(), 1);
+        let parsed = Json::parse(&out).expect("parsed");
+        assert_eq!(parsed.get("gamerTag").as_i64(), Some(42));
+        assert!(overwrite_gamer_tag("[1,2,3]", 42).is_none());
+        assert!(overwrite_gamer_tag("not-json", 42).is_none());
+
+        let dup_chat = r#"{"gamerTag":1,"content":"ok","gamerTag":999}"#;
+        let chat_out = sanitize_chat_payload(42, dup_chat.as_bytes()).expect("valid chat");
+        assert_eq!(chat_out.matches("\"gamerTag\"").count(), 1);
+        let chat_parsed = Json::parse(&chat_out).expect("parsed chat");
+        assert_eq!(chat_parsed.get("gamerTag").as_i64(), Some(42));
+
+        let too_long = "x".repeat(social::MAX_MESSAGE_LEN + 1);
+        let bypass_chat = format!(r#"{{"content":"ok","content":"{too_long}"}}"#);
+        assert!(sanitize_chat_payload(42, bypass_chat.as_bytes()).is_none());
     }
 }
