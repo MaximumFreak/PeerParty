@@ -417,10 +417,7 @@ impl Reaper {
         let mut due = self.due.lock();
         loop {
             let now = Instant::now();
-            let (cut, keep): (Vec<_>, Vec<_>) = std::mem::take(&mut *due)
-                .into_iter()
-                .partition(|(at, _)| *at <= now);
-            *due = keep;
+            let cut = take_due(&mut due, now);
             if !cut.is_empty() {
                 drop(due);
                 for (_, conn) in cut {
@@ -438,5 +435,46 @@ impl Reaper {
                 None => self.wake.wait(due),
             };
         }
+    }
+}
+
+/// Pulls all entries whose deadline is `<= now` out of `due`, preserving the
+/// remaining entries in order. Returns an empty `Vec` without reallocating or
+/// draining `due` when no entry is due yet.
+fn take_due<T>(due: &mut Vec<(Instant, T)>, now: Instant) -> Vec<(Instant, T)> {
+    if !due.iter().any(|(at, _)| *at <= now) {
+        return Vec::new();
+    }
+    let (cut, keep): (Vec<_>, Vec<_>) = std::mem::take(due)
+        .into_iter()
+        .partition(|(at, _)| *at <= now);
+    *due = keep;
+    cut
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn take_due_handles_empty_future_and_mixed() {
+        let now = Instant::now();
+        let past = now - Duration::from_secs(1);
+        let future_1 = now + Duration::from_secs(1);
+        let future_2 = now + Duration::from_secs(2);
+
+        let mut empty: Vec<(Instant, u32)> = Vec::new();
+        assert!(take_due(&mut empty, now).is_empty());
+        assert!(empty.is_empty());
+
+        let mut all_future = vec![(future_1, 1), (future_2, 2)];
+        let cut = take_due(&mut all_future, now);
+        assert!(cut.is_empty());
+        assert_eq!(all_future, vec![(future_1, 1), (future_2, 2)]);
+
+        let mut mixed = vec![(future_1, 1), (past, 2), (now, 3), (future_2, 4)];
+        let cut = take_due(&mut mixed, now);
+        assert_eq!(cut, vec![(past, 2), (now, 3)]);
+        assert_eq!(mixed, vec![(future_1, 1), (future_2, 4)]);
     }
 }
