@@ -364,6 +364,22 @@ ffi_fn! {
     }
 }
 
+fn tail_messages(
+    messages: &std::collections::VecDeque<MessageData>,
+    cap: usize,
+    pred: impl Fn(&MessageData) -> bool,
+) -> Vec<MessageData> {
+    let mut v: Vec<MessageData> = messages
+        .iter()
+        .rev()
+        .filter(|m| pred(m))
+        .take(cap)
+        .cloned()
+        .collect();
+    v.reverse();
+    v
+}
+
 fn collect_tail_messages(
     client: *mut Discord_Client,
     limit: i32,
@@ -373,12 +389,7 @@ fn collect_tail_messages(
     client_state(client)
         .map(|s| {
             let st = lock_social(&s, "discord.social.msgs");
-            let mut v: Vec<MessageData> = st.messages.iter().filter(|m| pred(m)).cloned().collect();
-            if v.len() > cap {
-                let start = v.len() - cap;
-                v.drain(0..start);
-            }
-            v
+            tail_messages(&st.messages, cap, pred)
         })
         .unwrap_or_default()
 }
@@ -566,3 +577,46 @@ impl_client_cb_setters!(
         on_message_updated
     ),
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_msg(id: u64, channel_id: u64) -> MessageData {
+        MessageData {
+            id,
+            channel_id,
+            lobby_id: None,
+            author_id: 1,
+            recipient_id: 2,
+            application_id: None,
+            content: String::new(),
+            metadata: BTreeMap::new(),
+            sent_timestamp: id,
+            edited_timestamp: 0,
+            sent_from_game: true,
+            author: None,
+            recipient: None,
+            lobby: None,
+        }
+    }
+
+    #[test]
+    fn tail_messages_preserves_order_and_respects_cap() {
+        let mut msgs = std::collections::VecDeque::new();
+        for (id, ch) in [(1, 10), (2, 20), (3, 10), (4, 10), (5, 20), (6, 10)] {
+            msgs.push_back(mk_msg(id, ch));
+        }
+        let got: Vec<u64> = tail_messages(&msgs, 2, |m| m.channel_id == 10)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(got, vec![4, 6]);
+        assert!(tail_messages(&msgs, 0, |m| m.channel_id == 10).is_empty());
+        let all: Vec<u64> = tail_messages(&msgs, 10, |m| m.channel_id == 10)
+            .into_iter()
+            .map(|m| m.id)
+            .collect();
+        assert_eq!(all, vec![1, 3, 4, 6]);
+    }
+}
