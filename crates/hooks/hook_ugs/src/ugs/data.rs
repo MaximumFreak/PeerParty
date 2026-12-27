@@ -371,13 +371,22 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
             }
         }
         ("POST", (Some("item-batch"), None, false)) if writable => {
+            let arr = body.get("data").as_arr();
+            if arr.len() > MAX_STORE_ITEMS {
+                return payload_too_large("cloud save item limit exceeded");
+            }
             let mut results = Vec::new();
             let mut next = items.clone();
-            for d in body.get("data").as_arr() {
+            for d in arr {
                 let key = d.get("key").as_str().unwrap_or_default().to_string();
                 let value = d.get("value");
                 if let Err(reply) = validate_item(&key, value) {
                     return reply;
+                }
+                if next.len() > MAX_STORE_ITEMS
+                    || (next.len() == MAX_STORE_ITEMS && !next.iter().any(|(k, _)| k == &key))
+                {
+                    return payload_too_large("cloud save item limit exceeded");
                 }
                 match set(&mut next, &key, value.clone(), d.get("writeLock").as_str()) {
                     Ok(lock) => results.push(Json::obj(vec![

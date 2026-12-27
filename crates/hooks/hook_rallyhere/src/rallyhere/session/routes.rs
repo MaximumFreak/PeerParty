@@ -458,18 +458,14 @@ pub(super) struct Waits {
 
 impl Waits {
     pub(super) fn record_search(&mut self, key: (PeerId, u64), results: Vec<Lobby>) {
-        if self.searches.contains_key(&key) {
-            self.search_order.retain(|k| *k != key);
-        } else {
-            while self.searches.len() >= MAX_WAITS {
-                let Some(oldest) = self.search_order.pop_front() else {
-                    break;
-                };
-                self.searches.remove(&oldest);
-            }
-        }
-        self.searches.insert(key, results);
-        self.search_order.push_back(key);
+        peerparty_hook_rt::util::baas::bounded_fifo_insert(
+            &mut self.searches,
+            &mut self.search_order,
+            key,
+            results,
+            MAX_WAITS,
+            true,
+        );
     }
 
     pub(super) fn take_search(&mut self, key: &(PeerId, u64)) -> Option<Vec<Lobby>> {
@@ -479,18 +475,14 @@ impl Waits {
     }
 
     pub(super) fn record_join(&mut self, key: (PeerId, String), result: JoinResult) {
-        if self.joins.contains_key(&key) {
-            self.join_order.retain(|k| k != &key);
-        } else {
-            while self.joins.len() >= MAX_WAITS {
-                let Some(oldest) = self.join_order.pop_front() else {
-                    break;
-                };
-                self.joins.remove(&oldest);
-            }
-        }
-        self.join_order.push_back(key.clone());
-        self.joins.insert(key, result);
+        peerparty_hook_rt::util::baas::bounded_fifo_insert(
+            &mut self.joins,
+            &mut self.join_order,
+            key,
+            result,
+            MAX_WAITS,
+            true,
+        );
     }
 
     pub(super) fn take_join(&mut self, key: &(PeerId, String)) -> Option<JoinResult> {

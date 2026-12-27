@@ -31,11 +31,30 @@ mod tests_review;
 mod tests_servers;
 
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use crate::config::HookConfig;
 use crate::https::Request;
+
+pub(super) struct ConnGuard(Arc<AtomicUsize>);
+
+impl ConnGuard {
+    pub(super) fn try_acquire(active: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        active
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < max).then_some(n + 1)
+            })
+            .ok()?;
+        Some(Self(Arc::clone(active)))
+    }
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
 
 /// PeerParty LAN lobby namespace for Ubisoft Connect / Quazal / Storm sessions.
 pub const NS: &str = "ubisoft.session";

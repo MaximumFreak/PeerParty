@@ -682,7 +682,7 @@ fn handle_storm_sessions(
                     }
                 }
             }
-            match quazal::update_session(sid, name, attrs) {
+            match quazal::update_session(sid, quazal::local_pid(), name, attrs) {
                 Some(rec) => (200, render_session_json(&rec)),
                 None => (
                     404,
