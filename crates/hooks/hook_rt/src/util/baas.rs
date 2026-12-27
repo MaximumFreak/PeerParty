@@ -348,7 +348,35 @@ struct SearchHubInner {
     waiters: HashMap<u64, (u64, Sender<Vec<Lobby>>)>,
     waiter_order: VecDeque<(u64, u64)>,
     early: HashMap<u64, (Instant, Vec<Lobby>)>,
+    next_early_expire: Option<Instant>,
     next_gen: u64,
+}
+
+impl SearchHubInner {
+    fn note_early_expire(&mut self, at: Instant) {
+        self.next_early_expire = Some(match self.next_early_expire {
+            Some(cur) => cur.min(at),
+            None => at,
+        });
+    }
+
+    fn prune_early(&mut self, now: Instant, ttl: Duration) {
+        if self.next_early_expire.is_none_or(|t| now < t) {
+            return;
+        }
+        let mut next: Option<Instant> = None;
+        self.early.retain(|_, (ts, _)| {
+            let keep = now.saturating_duration_since(*ts) < ttl;
+            if keep && let Some(exp) = ts.checked_add(ttl) {
+                next = Some(match next {
+                    Some(cur) => cur.min(exp),
+                    None => exp,
+                });
+            }
+            keep
+        });
+        self.next_early_expire = next;
+    }
 }
 
 /// Bounded registry of one-shot `Event::SearchDone` waiters and TTL-pruned early results.
@@ -389,6 +417,7 @@ impl SearchHub {
                     waiters: HashMap::new(),
                     waiter_order: VecDeque::new(),
                     early: HashMap::new(),
+                    next_early_expire: None,
                     next_gen: 1,
                 },
             ),
@@ -402,8 +431,7 @@ impl SearchHub {
     ) -> Result<Vec<Lobby>, u64> {
         let mut st = lock_ordered(&self.inner, LockLevel::SdkState, self.name);
         let now = Instant::now();
-        st.early
-            .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < self.early_ttl);
+        st.prune_early(now, self.early_ttl);
         if let Some((_, results)) = st.early.remove(&search_id) {
             return Ok(results);
         }
@@ -466,8 +494,7 @@ impl SearchHub {
             } else {
                 let now = Instant::now();
                 if st.early.len() >= self.max_early {
-                    st.early
-                        .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < self.early_ttl);
+                    st.prune_early(now, self.early_ttl);
                     if st.early.len() >= self.max_early
                         && let Some(oldest) = st
                             .early
@@ -479,6 +506,9 @@ impl SearchHub {
                     }
                 }
                 st.early.insert(search_id, (now, results));
+                if let Some(exp) = now.checked_add(self.early_ttl) {
+                    st.note_early_expire(exp);
+                }
                 return;
             }
         };
@@ -676,6 +706,9 @@ mod tests {
                 panic!("monotonic clock too close to epoch to backdate by {age:?}");
             };
             *ts = past;
+            if let Some(exp) = past.checked_add(hub.early_ttl) {
+                st.note_early_expire(exp);
+            }
         };
 
         let hub = SearchHub::with_limits("test.search_hub.lazy_ttl", 4, 2, ttl);
@@ -727,5 +760,53 @@ mod tests {
             "waiter_order leaked: {}",
             st.waiter_order.len()
         );
+    }
+
+    #[test]
+    fn search_hub_early_retain_gate_skips_unexpired_and_advances_on_partial_expiry() {
+        let ttl = Duration::from_secs(10);
+        let hub = SearchHub::with_limits("test.search_hub.early_gate", 4, 4, ttl);
+        let now = Instant::now();
+        let Some(t0) = now.checked_sub(Duration::from_secs(20)) else {
+            panic!("monotonic clock too close to epoch");
+        };
+        let t1 = t0 + Duration::from_secs(3);
+
+        let mut st = lock_ordered(&hub.inner, LockLevel::SdkState, hub.name);
+        // Empty early stays None across prune_early.
+        assert!(st.early.is_empty());
+        assert_eq!(st.next_early_expire, None);
+        st.prune_early(t0, ttl);
+        assert!(st.early.is_empty());
+        assert_eq!(st.next_early_expire, None);
+
+        // Unexpired fast-path preserves entry and cached deadline.
+        st.early.insert(1, (t0, Vec::new()));
+        st.note_early_expire(t0 + ttl);
+        st.prune_early(t0 + Duration::from_secs(4), ttl);
+        assert_eq!(st.early.len(), 1);
+        assert_eq!(st.next_early_expire, Some(t0 + ttl));
+
+        // Exact boundary expiry evicts entry and clears next_early_expire.
+        st.prune_early(t0 + ttl, ttl);
+        assert!(st.early.is_empty());
+        assert_eq!(st.next_early_expire, None);
+
+        // Partial expiry advances next_early_expire to the next remaining entry.
+        st.early.insert(1, (t0, Vec::new()));
+        st.note_early_expire(t0 + ttl);
+        st.early.insert(2, (t1, Vec::new()));
+        st.note_early_expire(t1 + ttl);
+        assert_eq!(st.early.len(), 2);
+        assert_eq!(st.next_early_expire, Some(t0 + ttl));
+
+        st.prune_early(t0 + ttl, ttl);
+        assert_eq!(st.early.len(), 1);
+        assert!(st.early.contains_key(&2));
+        assert_eq!(st.next_early_expire, Some(t1 + ttl));
+
+        st.prune_early(t1 + ttl, ttl);
+        assert!(st.early.is_empty());
+        assert_eq!(st.next_early_expire, None);
     }
 }
