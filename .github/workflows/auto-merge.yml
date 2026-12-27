@@ -84,7 +84,10 @@ jobs:
             ' \
             | while read -r pr merged_at issue; do
                 [ -z "$issue" ] && continue
-                issue_info="$(gh issue view "$issue" -R "$REPO" --json state,author -q '[.state, (.author.login // "")] | @tsv' </dev/null)"
+                issue_info="$(gh issue view "$issue" -R "$REPO" --json state,author -q '[.state, (.author.login // "")] | @tsv' </dev/null)" || {
+                  echo "::warning::Failed to view issue #$issue (linked to PR #$pr); skipping."
+                  continue
+                }
                 IFS=$'\t' read -r state author <<<"$issue_info"
                 if [ "$state" != "OPEN" ]; then
                   continue
@@ -94,12 +97,18 @@ jobs:
                   continue
                 fi
                 reopened="$(gh api "repos/$REPO/issues/$issue/timeline" --paginate --slurp </dev/null \
-                  | jq -r --arg m "$merged_at" '[.[][] | select(.event == "reopened" and .created_at >= $m)] | length')"
+                  | jq -r --arg m "$merged_at" '[.[][] | select(.event == "reopened" and .created_at >= $m)] | length')" || {
+                  echo "::warning::Failed to fetch timeline for issue #$issue (linked to PR #$pr); skipping."
+                  continue
+                }
                 if [ "$reopened" != "0" ]; then
                   echo "Skipping #$issue (reopened after PR #$pr merged at $merged_at)"
                   continue
                 fi
                 echo "Closing #$issue (linked to merged PR #$pr)"
                 gh issue close "$issue" -R "$REPO" --reason completed \
-                  --comment "Closed automatically: linked PR #${pr} merged into \`${DEFAULT_BRANCH}\`." </dev/null
+                  --comment "Closed automatically: linked PR #${pr} merged into \`${DEFAULT_BRANCH}\`." </dev/null || {
+                  echo "::warning::Failed to close issue #$issue (linked to PR #$pr); continuing sweep."
+                  continue
+                }
               done

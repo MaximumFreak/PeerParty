@@ -1303,6 +1303,35 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
             self.assertEqual(payload["crate_cycles"], [])
             self.assertEqual(payload["module_cycles"], {"c1": [["alpha", "beta"]]})
 
+    def test_fetch_pr_files_counts_raw_objects_before_renames(self) -> None:
+        from workspace_graph import cli as wg_cli
+
+        renamed_stdout = "\n".join(
+            json.dumps({"filename": f"new_{i}.rs", "previous_filename": f"old_{i}.rs"})
+            for i in range(2000)
+        )
+        with mock.patch.object(
+            wg_cli.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(["gh"], 0, stdout=renamed_stdout, stderr=""),
+        ):
+            files = wg_cli.fetch_pr_files("owner/repo", "123")
+        self.assertIsNotNone(files)
+        assert files is not None
+        self.assertEqual(len(files), 4000)
+        self.assertEqual(files[:2], ["new_0.rs", "old_0.rs"])
+
+        cap_stdout = "\n".join(
+            json.dumps({"filename": f"f_{i}.rs", "previous_filename": None})
+            for i in range(3000)
+        )
+        with mock.patch.object(
+            wg_cli.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess(["gh"], 0, stdout=cap_stdout, stderr=""),
+        ):
+            self.assertIsNone(wg_cli.fetch_pr_files("owner/repo", "123"))
+
 
 if __name__ == "__main__":
     unittest.main()
