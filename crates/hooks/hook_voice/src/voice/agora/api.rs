@@ -799,7 +799,7 @@ fn handle_spatial(st: &mut AgoraState, api: &str, doc: &Json) -> Option<(i32, St
         | "LocalSpatialAudioEngine_updateRemotePositionEx" => {
             let uid = doc.get_u64("uid").unwrap_or(0) as u32;
             if let Some(pos) = parse_vec3(doc.get("posInfo").get("position")) {
-                st.spatial.remote_pos.insert(uid, pos);
+                st.spatial.set_remote_pos(uid, pos);
                 st.sync_all_rooms();
             }
             Some((0, ok_json()))
@@ -841,7 +841,7 @@ fn handle_spatial(st: &mut AgoraState, api: &str, doc: &Json) -> Option<(i32, St
         "LocalSpatialAudioEngine_setRemoteAudioAttenuation" => {
             let uid = doc.get_u64("uid").unwrap_or(0) as u32;
             if let Some(a) = doc.get("attenuation").as_f64() {
-                st.spatial.remote_attenuation.insert(uid, a as f32);
+                st.spatial.set_remote_attenuation(uid, a as f32);
                 st.sync_all_rooms();
             }
             Some((0, ok_json()))

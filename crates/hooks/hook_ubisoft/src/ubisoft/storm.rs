@@ -125,8 +125,19 @@ pub fn ensure_storm_udp(ip: Ipv4Addr) -> u16 {
 fn serve_storm_udp(sock: UdpSocket) {
     let mut buf = [0u8; 2048];
     loop {
-        let Ok((n, peer)) = sock.recv_from(&mut buf) else {
-            continue;
+        let (n, peer) = match sock.recv_from(&mut buf) {
+            Ok(r) => r,
+            Err(e) => {
+                if !matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock
+                        | std::io::ErrorKind::TimedOut
+                        | std::io::ErrorKind::Interrupted
+                ) {
+                    std::thread::sleep(std::time::Duration::from_millis(15));
+                }
+                continue;
+            }
         };
         for (target, payload) in handle_storm_udp_relay(&buf[..n], peer) {
             let _ = sock.send_to(&payload, target);
@@ -741,9 +752,9 @@ fn render_session_json(rec: &quazal::SessionRecord) -> String {
         r#"{{"sessionId":{},"typeId":{},"name":"#,
         rec.session_id, rec.type_id
     );
-    escape_json_into(&mut out, &rec.name);
+    crate::util::json::push_json_str(&mut out, &rec.name);
     let _ = write!(out, r#","hostPid":{},"hostPeerUrl":"#, rec.host_pid);
-    escape_json_into(&mut out, &rec.host_url);
+    crate::util::json::push_json_str(&mut out, &rec.host_url);
     let _ = write!(out, r#","maxPlayers":{},"players":["#, rec.max_players);
     for (i, pid) in rec.participants.iter().enumerate() {
         if i > 0 {
@@ -756,21 +767,17 @@ fn render_session_json(rec: &quazal::SessionRecord) -> String {
         if i > 0 {
             out.push(',');
         }
-        escape_json_into(&mut out, k);
+        crate::util::json::push_json_str(&mut out, k);
         out.push(':');
-        escape_json_into(&mut out, v);
+        crate::util::json::push_json_str(&mut out, v);
     }
     out.push('}');
     if let Some(ref u) = rec.session_uuid {
         out.push_str(r#","sessionUuid":"#);
-        escape_json_into(&mut out, u);
+        crate::util::json::push_json_str(&mut out, u);
     }
     out.push('}');
     out
-}
-
-fn escape_json_into(out: &mut String, s: &str) {
-    crate::util::json::push_json_str(out, s);
 }
 
 fn json_str(s: &str) -> String {

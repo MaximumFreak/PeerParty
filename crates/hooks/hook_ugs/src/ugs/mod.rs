@@ -72,6 +72,16 @@ pub fn is_host(host: &str) -> bool {
 
 pub(crate) use crate::sys::lock_order::lock_sdk;
 
+/// Parses a finite whole-number player or connection limit in `1..=100`.
+pub(crate) fn parse_max_count(v: &Json) -> Option<u32> {
+    let n = v.as_f64()?;
+    if n.is_finite() && n.fract() == 0.0 && (1.0..=100.0).contains(&n) {
+        Some(n as u32)
+    } else {
+        None
+    }
+}
+
 /// Whether the stand-in is on for this game (see the module comment).
 pub fn wanted() -> bool {
     net::enabled()

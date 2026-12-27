@@ -217,6 +217,11 @@ impl State {
                 rd_str(req, LOGIN_DISPLAYNAME),
             )
         };
+        const MAX_ACCOUNTS: usize = 32;
+        if self.accounts.len() >= MAX_ACCOUNTS && !self.accounts.contains_key(&handle) {
+            log!("vivox: account cap ({MAX_ACCOUNTS}) reached; ignoring login for {name}");
+            return;
+        }
         log!("vivox: logged in as {name} ({display})");
         for state in [LOGGING_IN, LOGGED_IN] {
             let mut e = Out::event(evt::ACCOUNT_LOGIN_STATE_CHANGE);

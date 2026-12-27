@@ -567,8 +567,19 @@ fn bind_quazal_udp(ip: Ipv4Addr, preferred_port: u16, is_auth: bool, secure_port
                     let _ = sock.send_to(&packet, to);
                 }
             }
-            let Ok((n, peer)) = sock.recv_from(&mut buf) else {
-                continue;
+            let (n, peer) = match sock.recv_from(&mut buf) {
+                Ok(r) => r,
+                Err(e) => {
+                    if !matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) {
+                        std::thread::sleep(Duration::from_millis(15));
+                    }
+                    continue;
+                }
             };
             let replies = classic
                 .handle(&mut endpoint, &buf[..n], peer)

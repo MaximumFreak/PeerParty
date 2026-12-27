@@ -4,13 +4,34 @@
 
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use super::agora;
 
 const PORT: u16 = 3074;
 const MAX_REQUEST: usize = 8192;
+const MAX_CONNS: usize = 32;
+
+struct ConnGuard(Arc<AtomicUsize>);
+
+impl ConnGuard {
+    fn try_acquire(active: &Arc<AtomicUsize>) -> Option<Self> {
+        active
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_CONNS).then_some(n + 1)
+            })
+            .ok()?;
+        Some(Self(Arc::clone(active)))
+    }
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
 
 /// Starts the server once, on this copy's own address `ip`.
 pub(super) fn ensure(ip: Ipv4Addr, auth_port: u16) {
@@ -23,11 +44,23 @@ pub(super) fn ensure(ip: Ipv4Addr, auth_port: u16) {
                 return;
             }
         };
+        let active = Arc::new(AtomicUsize::new(0));
         let started = std::thread::Builder::new()
             .name("peerparty-ubisoft-gameconnect".into())
             .spawn(move || {
                 for conn in listener.incoming().flatten() {
-                    serve(conn, ip, auth_port);
+                    let Some(guard) = ConnGuard::try_acquire(&active) else {
+                        crate::log!("ubisoft gameconnect: connection cap ({MAX_CONNS}) reached");
+                        continue;
+                    };
+                    let one = std::thread::Builder::new()
+                        .name("peerparty-ubisoft-gameconnect-conn".into());
+                    if let Err(e) = one.spawn(move || {
+                        let _guard = guard;
+                        serve(conn, ip, auth_port);
+                    }) {
+                        crate::log!("ubisoft gameconnect conn thread spawn failed: {e}");
+                    }
                 }
             });
         if let Err(e) = started {

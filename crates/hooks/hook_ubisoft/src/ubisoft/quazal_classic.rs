@@ -292,8 +292,11 @@ impl Conn {
                 w.write_string(""); // the server's build, or its message
             }
             // RequestTicket: whose, and for which server.
+            // Ignore arbitrary wire-supplied PIDs so unauthenticated requests cannot trigger
+            // repeated 65k-round MD5 derivations in `user_key`.
             (PROTO_TICKET_GRANTING, 3) => {
-                let user = r.read_u32().unwrap_or(self.pid);
+                let _requested = r.read_u32();
+                let user = self.pid;
                 let target = r.read_u32().unwrap_or(SECURE_SERVER_PID);
                 w.write_buffer(&ticket(user, target));
             }

@@ -69,6 +69,23 @@ pub use endpoints::{
 #[cfg(target_arch = "x86_64")]
 pub use endpoints::{Side, chosen};
 
+/// Windows `WAVEFORMATEX` (`mmreg.h` under `pshpack1.h`): 18 bytes with no tail padding.
+#[cfg(windows)]
+#[repr(C, packed(2))]
+pub(super) struct WaveFormatEx {
+    pub(super) format_tag: u16,
+    pub(super) channels: u16,
+    pub(super) samples_per_sec: u32,
+    pub(super) avg_bytes_per_sec: u32,
+    pub(super) block_align: u16,
+    pub(super) bits_per_sample: u16,
+    pub(super) cb_size: u16,
+}
+
+#[cfg(windows)]
+const _: () =
+    assert!(size_of::<WaveFormatEx>() == 18 && std::mem::offset_of!(WaveFormatEx, cb_size) == 16);
+
 /// Deterministic, non-zero 32-bit FNV-1a hash used to map PeerIds and account strings to SDK UIDs.
 pub(super) fn fnv1a_u32(bytes: impl IntoIterator<Item = u8>) -> u32 {
     let mut h: u32 = 0x811c_9dc5;

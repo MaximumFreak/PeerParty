@@ -190,7 +190,25 @@ impl Default for SpatialState {
     }
 }
 
+const MAX_SPATIAL_REMOTES: usize = 256;
+
 impl SpatialState {
+    pub fn set_remote_pos(&mut self, uid: u32, pos: [f32; 3]) {
+        if self.remote_pos.len() >= MAX_SPATIAL_REMOTES && !self.remote_pos.contains_key(&uid) {
+            return;
+        }
+        self.remote_pos.insert(uid, pos);
+    }
+
+    pub fn set_remote_attenuation(&mut self, uid: u32, attenuation: f32) {
+        if self.remote_attenuation.len() >= MAX_SPATIAL_REMOTES
+            && !self.remote_attenuation.contains_key(&uid)
+        {
+            return;
+        }
+        self.remote_attenuation.insert(uid, attenuation);
+    }
+
     /// Computes `(volume_gain, stereo_pan)` for a remote speaker from 3D positions.
     /// `volume_gain` is in `0.0..=1.0`, `stereo_pan` is in `-1.0..=1.0`.
     pub fn compute_gain_pan(&self, remote: [f32; 3], attenuation: f32) -> (f32, f32) {
@@ -657,6 +675,13 @@ fn handle_room_data(
 ) -> bool {
     if let Some((announced_uid, account)) = decode_hello(bytes) {
         let uid = if announced_uid != 0 {
+            if ch
+                .uid_to_peer
+                .get(&announced_uid)
+                .is_some_and(|&owner| owner != peer)
+            {
+                return false;
+            }
             announced_uid
         } else {
             ch.peers
@@ -664,6 +689,9 @@ fn handle_room_data(
                 .copied()
                 .unwrap_or_else(|| peer_uid(peer))
         };
+        if ch.uid_to_peer.get(&uid).is_some_and(|&owner| owner != peer) {
+            return false;
+        }
         if let Some(old_uid) = ch.peers.insert(peer, uid)
             && old_uid != uid
         {

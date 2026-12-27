@@ -81,8 +81,6 @@ fn start_stun_on(ip: Ipv4Addr) -> Option<u16> {
         }
     };
     let port = sock.local_addr().ok()?.port();
-    peerparty_core::own::udp(port).forever();
-    log!("shift stun: listening on {ip}:{port} (for stun.services.gearboxsoftware.com)");
     if let Err(err) = std::thread::Builder::new()
         .name("peerparty-shift-stun".into())
         .spawn(move || {
@@ -112,7 +110,10 @@ fn start_stun_on(ip: Ipv4Addr) -> Option<u16> {
         })
     {
         log!("shift stun: failed to spawn peerparty-shift-stun thread: {err}");
+        return None;
     }
+    peerparty_core::own::udp(port).forever();
+    log!("shift stun: listening on {ip}:{port} (for stun.services.gearboxsoftware.com)");
     Some(port)
 }
 
@@ -173,25 +174,30 @@ fn start_on(ip: Ipv4Addr) -> Option<u16> {
             static OPEN: AtomicUsize = AtomicUsize::new(0);
             for conn in listener.incoming() {
                 let Ok(sock) = conn else { continue };
-                if OPEN.load(Ordering::SeqCst) >= MAX_CONNS {
+                if OPEN
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                        (n < MAX_CONNS).then_some(n + 1)
+                    })
+                    .is_err()
+                {
                     log!("shift xmpp: connection limit ({MAX_CONNS}) reached; dropping");
                     continue;
                 }
-                OPEN.fetch_add(1, Ordering::SeqCst);
+                struct Guard;
+                impl Drop for Guard {
+                    fn drop(&mut self) {
+                        OPEN.fetch_sub(1, Ordering::Release);
+                    }
+                }
+                let guard = Guard;
                 let res = std::thread::Builder::new()
                     .name("peerparty-shift-xmpp-conn".into())
                     .spawn(move || {
-                        struct Guard;
-                        impl Drop for Guard {
-                            fn drop(&mut self) {
-                                OPEN.fetch_sub(1, Ordering::SeqCst);
-                            }
-                        }
-                        let _g = Guard;
+                        let _g = guard;
                         serve_tcp(sock);
                     });
                 if res.is_err() {
-                    OPEN.fetch_sub(1, Ordering::SeqCst);
+                    log!("shift xmpp: failed to spawn connection thread");
                 }
             }
         });

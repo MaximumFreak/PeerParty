@@ -158,7 +158,7 @@ fn render_session_json_parity_and_escaping() {
     let mut buf = String::new();
     for s in &cases {
         buf.clear();
-        escape_json_into(&mut buf, s);
+        crate::util::json::push_json_str(&mut buf, s);
         assert_eq!(buf, json_str(s), "mismatch for {s:?}");
     }
     let rec = quazal::SessionRecord {
