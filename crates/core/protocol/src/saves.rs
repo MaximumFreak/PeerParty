@@ -57,7 +57,64 @@ pub const MAX_DISCOVERED: usize = 512;
 /// launcher's key for the game, or the exe's full path), so two games named alike keep
 /// theirs apart.
 pub fn game_id(key: &str) -> String {
-    let norm = key.trim().replace('/', "\\").to_lowercase();
+    let trimmed = key.trim();
+    if !trimmed.is_ascii() {
+        return game_id_unicode(trimmed);
+    }
+    let bytes = trimmed.as_bytes();
+    // FNV-1a: the same in every build, and no dependency.
+    let mut h: u32 = 0x811c_9dc5;
+    let mut last_sep: Option<usize> = None;
+    for (i, &b) in bytes.iter().enumerate() {
+        let nb = if b == b'/' || b == b'\\' {
+            last_sep = Some(i);
+            b'\\'
+        } else {
+            b.to_ascii_lowercase()
+        };
+        h ^= u32::from(nb);
+        h = h.wrapping_mul(0x0100_0193);
+    }
+    let file = match last_sep {
+        Some(i) => &bytes[i + 1..],
+        None => bytes,
+    };
+    let stem = match file.iter().rposition(|&b| b == b'.') {
+        Some(dot) => &file[..dot],
+        None => file,
+    };
+    let mut out = String::with_capacity(41);
+    let mut pending_dash = false;
+    for &b in stem {
+        if b.is_ascii_alphanumeric() {
+            if pending_dash && !out.is_empty() {
+                if out.len() >= 31 {
+                    break;
+                }
+                out.push('-');
+            }
+            pending_dash = false;
+            if out.len() == 32 {
+                break;
+            }
+            out.push(b.to_ascii_lowercase() as char);
+        } else {
+            pending_dash = true;
+        }
+    }
+    if out.is_empty() {
+        out.push_str("game");
+    }
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.push('-');
+    for shift in (0..32).step_by(4).rev() {
+        out.push(HEX[((h >> shift) & 0xf) as usize] as char);
+    }
+    out
+}
+
+fn game_id_unicode(trimmed: &str) -> String {
+    let norm = trimmed.replace('/', "\\").to_lowercase();
     let stem = norm.rsplit('\\').next().unwrap_or("");
     let stem = stem.rsplit_once('.').map_or(stem, |(s, _)| s);
     let mut slug: String = stem
