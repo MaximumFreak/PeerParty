@@ -1,0 +1,2 @@
+POST /Client/LoginWithCustomID
+{"TitleId":"1234","CustomId":"p1"}

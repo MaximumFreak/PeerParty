@@ -38,6 +38,28 @@ class FuzzPlanTests(unittest.TestCase):
         self.assertEqual(plan["shard_count"], 1)
         self.assertEqual(plan["shards"], [0])
 
+    def test_new_hook_targets_scope_to_expected_crates(self) -> None:
+        eos_plan = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["crates/hooks/hook_eos/src/eos/custominvites.rs"],
+        )
+        self.assertEqual(eos_plan["targets"], ["eos_proto"])
+
+        pf_plan = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["crates/hooks/hook_playfab/src/playfab/api.rs"],
+        )
+        self.assertEqual(pf_plan["targets"], ["playfab_proto"])
+
+        voice_plan = fp.compute_fuzz_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["crates/hooks/hook_voice/src/voice/opus.rs"],
+        )
+        self.assertEqual(voice_plan["targets"], ["eos_proto", "playfab_proto", "voice_proto"])
+
     def test_app_rt_change_scopes_to_scan_parsers(self) -> None:
         plan = fp.compute_fuzz_plan(
             self.graph,

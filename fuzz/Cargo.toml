@@ -47,6 +47,7 @@ all = [
     "colyseus_proto",
     "core_wire",
     "demonware_proto",
+    "eos_proto",
     "gamespy_proto",
     "hook_rt_http",
     "hook_rt_pe",
@@ -56,6 +57,7 @@ all = [
     "nakama_proto",
     "normcore_proto",
     "photon_proto",
+    "playfab_proto",
     "pragma_proto",
     "pros_proto",
     "protocol_wire",
@@ -65,6 +67,7 @@ all = [
     "ubisoft_proto",
     "ugs_wire",
     "vk_dmabuf",
+    "voice_proto",
     "xboxlive_proto",
 ]
 accelbyte_proto = ["dep:peerparty_hook_accelbyte", "dep:peerparty_hook_rt"]
@@ -76,6 +79,7 @@ coherence_proto = ["dep:peerparty_hook_coherence", "dep:peerparty_hook_rt"]
 colyseus_proto = ["dep:peerparty_hook_colyseus"]
 core_wire = ["dep:peerparty_core"]
 demonware_proto = ["dep:peerparty_hook_demonware"]
+eos_proto = ["dep:peerparty_core", "dep:peerparty_hook_eos"]
 gamespy_proto = ["dep:peerparty_hook_gamespy"]
 hook_rt_http = ["dep:peerparty_hook_rt"]
 hook_rt_pe = ["dep:peerparty_hook_rt"]
@@ -85,6 +89,7 @@ lootlocker_proto = ["dep:peerparty_hook_lootlocker", "dep:peerparty_hook_rt"]
 nakama_proto = ["dep:peerparty_hook_nakama", "dep:peerparty_hook_rt"]
 normcore_proto = ["dep:peerparty_hook_normcore", "dep:peerparty_hook_rt"]
 photon_proto = ["dep:peerparty_hook_photon"]
+playfab_proto = ["dep:peerparty_hook_playfab", "dep:peerparty_hook_rt"]
 pragma_proto = ["dep:peerparty_hook_pragma", "dep:peerparty_hook_rt"]
 pros_proto = ["dep:peerparty_hook_pros"]
 protocol_wire = ["dep:peerparty_protocol"]
@@ -94,6 +99,7 @@ shift_xmpp = ["dep:peerparty_hook_shift"]
 ubisoft_proto = ["dep:peerparty_hook_ubisoft"]
 ugs_wire = ["dep:peerparty_hook_ugs"]
 vk_dmabuf = ["dep:peerparty_vk_proto"]
+voice_proto = ["dep:peerparty_core", "dep:peerparty_hook_voice"]
 xboxlive_proto = ["dep:peerparty_hook_xboxlive", "dep:peerparty_hook_rt"]
 
 [dependencies]
@@ -108,14 +114,17 @@ peerparty_hook_bethesda = { path = "../crates/hooks/hook_bethesda", optional = t
 peerparty_hook_blaze = { path = "../crates/hooks/hook_blaze", optional = true }
 peerparty_hook_colyseus = { path = "../crates/hooks/hook_colyseus", optional = true }
 peerparty_hook_demonware = { path = "../crates/hooks/hook_demonware", optional = true }
+peerparty_hook_eos = { path = "../crates/hooks/hook_eos", optional = true }
 peerparty_hook_gamespy = { path = "../crates/hooks/hook_gamespy", optional = true }
 peerparty_hook_hydra = { path = "../crates/hooks/hook_hydra", optional = true }
 peerparty_hook_lootlocker = { path = "../crates/hooks/hook_lootlocker", optional = true }
 peerparty_hook_normcore = { path = "../crates/hooks/hook_normcore", optional = true }
 peerparty_hook_photon = { path = "../crates/hooks/hook_photon", features = ["test-util"], optional = true }
+peerparty_hook_playfab = { path = "../crates/hooks/hook_playfab", optional = true }
 peerparty_hook_pragma = { path = "../crates/hooks/hook_pragma", optional = true }
 peerparty_hook_ubisoft = { path = "../crates/hooks/hook_ubisoft", optional = true }
 peerparty_hook_ugs = { path = "../crates/hooks/hook_ugs", optional = true }
+peerparty_hook_voice = { path = "../crates/hooks/hook_voice", features = ["test-util"], optional = true }
 peerparty_hook_pros = { path = "../crates/hooks/hook_pros", optional = true }
 peerparty_hook_shift = { path = "../crates/hooks/hook_shift", optional = true }
 peerparty_hook_nakama = { path = "../crates/hooks/hook_nakama", optional = true }
@@ -346,6 +355,30 @@ bench = false
 name = "xboxlive_proto"
 path = "fuzz_targets/xboxlive_proto.rs"
 required-features = ["xboxlive_proto"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "eos_proto"
+path = "fuzz_targets/eos_proto.rs"
+required-features = ["eos_proto"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "playfab_proto"
+path = "fuzz_targets/playfab_proto.rs"
+required-features = ["playfab_proto"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "voice_proto"
+path = "fuzz_targets/voice_proto.rs"
+required-features = ["voice_proto"]
 test = false
 doc = false
 bench = false

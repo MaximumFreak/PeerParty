@@ -1,0 +1,2 @@
+POST /Lobby/FindLobbies
+{"Filter":"a eq 1"}
