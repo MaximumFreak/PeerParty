@@ -359,7 +359,10 @@ fn relay_peers_evicts_departed_tokens_and_preserves_first_seen() {
         statics: Vec::new(),
         selves: HashSet::new(),
         banned: HashMap::new(),
+        next_banned_expire: None,
         given_up: HashMap::new(),
+        next_given_up_expire: None,
+        next_cand_expire: None,
         next_resolve: t0,
         next_save: t0,
         relay: RelayState::Unconfigured,
@@ -396,7 +399,10 @@ fn disc_ban_table_is_bounded_and_prunes_expired() {
         statics: Vec::new(),
         selves: HashSet::new(),
         banned: HashMap::new(),
+        next_banned_expire: None,
         given_up: HashMap::new(),
+        next_given_up_expire: None,
+        next_cand_expire: None,
         next_resolve: t0,
         next_save: t0,
         relay: RelayState::Unconfigured,
@@ -423,6 +429,89 @@ fn disc_ban_table_is_bounded_and_prunes_expired() {
     d.ban(overflow, later);
     assert_eq!(d.banned.len(), 1);
     assert!(d.banned.contains_key(&overflow));
+}
+
+#[test]
+fn disc_expiry_gates_prune_exact_boundary_and_reset_empty() {
+    let t0 = Instant::now();
+    let mut d = Disc {
+        dht: None,
+        next_lookup: t0,
+        started: t0,
+        stun_servers: Vec::new(),
+        stun_tx: HashMap::new(),
+        stun_mapped: HashMap::new(),
+        next_stun: t0,
+        cands: HashMap::new(),
+        statics: Vec::new(),
+        selves: HashSet::new(),
+        banned: HashMap::new(),
+        next_banned_expire: None,
+        given_up: HashMap::new(),
+        next_given_up_expire: None,
+        next_cand_expire: None,
+        next_resolve: t0,
+        next_save: t0,
+        relay: RelayState::Unconfigured,
+        relay_peers: HashMap::new(),
+    };
+
+    let a = SocketAddr::from((Ipv4Addr::new(198, 51, 100, 1), 40001));
+    let b = SocketAddr::from((Ipv4Addr::new(198, 51, 100, 2), 40002));
+    let c = SocketAddr::from((Ipv4Addr::new(198, 51, 100, 3), 40003));
+
+    // Earlier expiry inserted after a later expiry must still fire on time.
+    d.record_given_up(a, t0 + Duration::from_secs(20));
+    d.record_given_up(b, t0 + Duration::from_secs(10));
+    assert_eq!(d.next_given_up_expire, Some(t0 + Duration::from_secs(10)));
+    d.prune_given_up(t0 + Duration::from_secs(9));
+    assert_eq!(d.given_up.len(), 2);
+    d.prune_given_up(t0 + Duration::from_secs(10));
+    assert!(!d.given_up.contains_key(&b));
+    assert!(d.given_up.contains_key(&a));
+    assert_eq!(d.next_given_up_expire, Some(t0 + Duration::from_secs(20)));
+    d.prune_given_up(t0 + Duration::from_secs(20));
+    assert!(d.given_up.is_empty());
+    assert_eq!(d.next_given_up_expire, None);
+
+    // Candidate expiry: exact CAND_STALE boundary; static/answered kept and gate cleared.
+    d.cands.insert(a, Cand::new(true, t0));
+    d.note_cand_expiry(t0);
+    d.cands.insert(b, Cand::new(false, t0));
+    let mut answered = Cand::new(true, t0);
+    answered.answered = true;
+    d.cands.insert(c, answered);
+    d.prune_cands(t0 + CAND_STALE - Duration::from_nanos(1));
+    assert!(d.cands.contains_key(&a));
+    d.prune_cands(t0 + CAND_STALE);
+    assert!(!d.cands.contains_key(&a));
+    assert!(d.cands.contains_key(&b));
+    assert!(d.cands.contains_key(&c));
+    assert_eq!(d.next_cand_expire, None);
+
+    // Ban gate tracks minimum expiry and resets to None when empty.
+    d.ban(a, t0);
+    d.ban(b, t0 + Duration::from_secs(30));
+    d.prune_banned(t0 + Duration::from_secs(600));
+    assert!(!d.banned.contains_key(&a));
+    assert!(d.banned.contains_key(&b));
+    d.prune_banned(t0 + Duration::from_secs(630));
+    assert!(d.banned.is_empty());
+    assert_eq!(d.next_banned_expire, None);
+
+    // Re-inserting an unanswered DHT candidate (as unblock does when `given_up` was set)
+    // must arm `next_cand_expire` when it was `None` so it expires at `CAND_STALE`.
+    let t_unblock = t0 + Duration::from_secs(700);
+    d.cands.clear();
+    d.next_cand_expire = None;
+    d.cands.insert(a, Cand::new(true, t_unblock));
+    d.note_cand_expiry(t_unblock);
+    assert_eq!(d.next_cand_expire, Some(t_unblock + CAND_STALE));
+    d.prune_cands(t_unblock + CAND_STALE - Duration::from_nanos(1));
+    assert!(d.cands.contains_key(&a));
+    d.prune_cands(t_unblock + CAND_STALE);
+    assert!(!d.cands.contains_key(&a));
+    assert_eq!(d.next_cand_expire, None);
 }
 
 #[test]
