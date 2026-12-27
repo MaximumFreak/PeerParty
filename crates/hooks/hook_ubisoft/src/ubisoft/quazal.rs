@@ -626,12 +626,13 @@ fn pump_loop() {
                 Event::SearchDone { search, results } => {
                     let now = Instant::now();
                     let mut s = store().lock();
-                    s.search_results
-                        .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < STALE_SEARCH_AGE);
-                    if s.search_results.len() < MAX_PENDING_SEARCHES {
-                        s.search_results.insert(search, (now, results.clone()));
-                    }
-                    s.cached_lan_lobbies = results;
+                    s.record_search_result(
+                        search,
+                        now,
+                        results,
+                        STALE_SEARCH_AGE,
+                        MAX_PENDING_SEARCHES,
+                    );
                 }
                 Event::MemberStatus {
                     lobby,
