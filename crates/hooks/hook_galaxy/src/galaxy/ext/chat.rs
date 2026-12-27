@@ -62,7 +62,15 @@ vtable_group! {
                 return;
             }
             let room = room_of(my_id(), id);
-            crate::galaxy::lock_sdk(&X, "galaxy.ext.x").rooms.insert(room, id);
+            {
+                let mut x = crate::galaxy::lock_sdk(&X, "galaxy.ext.x");
+                if !x.rooms.contains_key(&room) && x.rooms.len() >= MAX_CHAT_ROOMS {
+                    drop(x);
+                    notify(CHAT_ROOM_WITH_USER_RETRIEVE, listener, move |l| virt!(l, 2, fn(Gid, u32), by_value(&id), CHAT_CONNECTION_FAILURE));
+                    return;
+                }
+                x.rooms.insert(room, id);
+            }
             notify(CHAT_ROOM_WITH_USER_RETRIEVE, listener, move |l| virt!(l, 1, fn(Gid, u64), by_value(&id), room));
         }
         "RequestChatRoomMessages" fn chat_messages(_this: usize, room: u64, limit: u32, before: u64, listener: usize) {

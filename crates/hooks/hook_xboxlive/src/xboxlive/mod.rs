@@ -112,6 +112,22 @@ pub struct Title {
     pub name: String,
 }
 
+/// Maximum size accepted for `MicrosoftGame.config` (1 MiB).
+const MAX_CONFIG_BYTES: usize = 1 << 20;
+
+fn read_config_bounded(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    f.take(MAX_CONFIG_BYTES as u64 + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() > MAX_CONFIG_BYTES {
+        return None;
+    }
+    String::from_utf8(buf).ok()
+}
+
 /// This game's title (checked once): the MicrosoftGame.config in the exe's folder or one
 /// of its parents (a packaged game's root).
 pub fn title() -> Option<&'static Title> {
@@ -125,7 +141,7 @@ pub fn title() -> Option<&'static Title> {
                 .take(6)
                 .map(|d| d.join("MicrosoftGame.config"))
                 .find(|p| p.is_file())?;
-            let t = parse_config(&std::fs::read_to_string(&config).ok()?)?;
+            let t = parse_config(&read_config_bounded(&config)?)?;
             log!(
                 "xboxlive: {} is title {:08X} ({})",
                 config.display(),

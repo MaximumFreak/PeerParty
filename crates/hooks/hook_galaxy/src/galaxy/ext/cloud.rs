@@ -38,8 +38,15 @@ vtable_group! {
             if data.is_null() || size == 0 {
                 return 0;
             }
-            let Some(got) = storage_path(&s(name)).and_then(|p| std::fs::read(p).ok()) else { return 0 };
-            let n = got.len().min(size as usize);
+            let Some(p) = storage_path(&s(name)) else { return 0 };
+            let Ok(f) = std::fs::File::open(p) else { return 0 };
+            let cap = (size as usize).min(MAX_CLOUD_FILE);
+            use std::io::Read;
+            let mut got = Vec::new();
+            if f.take(cap as u64).read_to_end(&mut got).is_err() {
+                return 0;
+            }
+            let n = got.len().min(cap);
             if n > 0 {
                 // SAFETY: `data` is non-null and caller guarantees at least `size >= n` writable bytes; `got` is a fresh Vec.
                 unsafe { std::ptr::copy_nonoverlapping(got.as_ptr(), data, n) };
@@ -149,7 +156,13 @@ fn get_failed(container: &str, name: &str, reason: u32, listener: usize) {
 }
 
 fn cloud_read(container: &str, name: &str) -> Option<Vec<u8>> {
-    std::fs::read(cloud_path(container, name)?).ok()
+    use std::io::Read;
+    let f = std::fs::File::open(cloud_path(container, name)?).ok()?;
+    let mut buf = Vec::new();
+    f.take(MAX_CLOUD_FILE as u64 + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    (buf.len() <= MAX_CLOUD_FILE).then_some(buf)
 }
 
 fn put_done(container: &str, name: &str, data: Option<&[u8]>, listener: usize) {

@@ -86,12 +86,23 @@ pub fn peer_of_epic(handle: usize) -> Option<PeerId> {
     peer(Kind::Epic, handle)
 }
 
+/// Maximum number of permanently interned strings kept in [`Registry::strings`].
+const MAX_INTERNED_STRINGS: usize = 16_384;
+
 /// A NUL-terminated copy that lives for the rest of the process. For strings handed to
 /// callbacks (lobby ids), which a game may keep.
 pub fn intern(s: &str) -> *const c_char {
     let mut r = crate::sys::lock(&REG);
     if let Some(p) = r.strings.get(s) {
         return *p as *const c_char;
+    }
+    if r.strings.len() >= MAX_INTERNED_STRINGS {
+        crate::log::throttled("eos.ids.intern_full", 1, |n| {
+            crate::log!(
+                "eos-lan intern table full ({MAX_INTERNED_STRINGS}), refusing new string n={n}"
+            );
+        });
+        return c"".as_ptr();
     }
     let c = CString::new(s.replace('\0', "")).unwrap_or_default();
     let p = c.into_raw() as usize;

@@ -104,15 +104,34 @@ pub fn product_user_id(peer: PeerId) -> String {
     ids::id_text(peer)
 }
 
+/// Maximum queued callbacks allowed in `STATE.later` and `STATE.due`.
+const MAX_QUEUED_CALLBACKS: usize = 4096;
+
 /// Runs `f` on the next tick, the way EOS completes every async call.
 pub(crate) fn later(f: impl FnOnce() + Send + 'static) {
-    crate::sys::lock(&STATE.later).push(Box::new(f));
+    let mut q = crate::sys::lock(&STATE.later);
+    if q.len() >= MAX_QUEUED_CALLBACKS {
+        crate::log::throttled("eos.later_full", 1, |n| {
+            log!("eos-lan callback queue full ({MAX_QUEUED_CALLBACKS}), dropping callback n={n}");
+        });
+        return;
+    }
+    q.push(Box::new(f));
 }
 
 /// Runs `f` on the first tick after `wait`. For calls a LAN finishes so much faster than
 /// Epic's servers that games racing their own UI against them break.
 pub(crate) fn later_after(wait: Duration, f: impl FnOnce() + Send + 'static) {
-    crate::sys::lock(&STATE.due).push((Instant::now() + wait, Box::new(f)));
+    let mut q = crate::sys::lock(&STATE.due);
+    if q.len() >= MAX_QUEUED_CALLBACKS {
+        crate::log::throttled("eos.due_full", 1, |n| {
+            log!(
+                "eos-lan delayed callback queue full ({MAX_QUEUED_CALLBACKS}), dropping callback n={n}"
+            );
+        });
+        return;
+    }
+    q.push((Instant::now() + wait, Box::new(f)));
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,12 +357,20 @@ pub(super) fn run_later() {
         let now = Instant::now();
         let mut due = crate::sys::lock(&STATE.due);
         let mut ready = crate::sys::lock(&STATE.later);
-        let mut i = 0;
-        while i < due.len() {
-            if due[i].0 <= now {
-                ready.push(due.remove(i).1);
+        let items = std::mem::take(&mut *due);
+        for (at, cb) in items {
+            if at <= now {
+                if ready.len() < MAX_QUEUED_CALLBACKS {
+                    ready.push(cb);
+                } else {
+                    crate::log::throttled("eos.later_full", 1, |n| {
+                        log!(
+                            "eos-lan callback queue full ({MAX_QUEUED_CALLBACKS}), dropping due callback n={n}"
+                        );
+                    });
+                }
             } else {
-                i += 1;
+                due.push((at, cb));
             }
         }
     }

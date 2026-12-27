@@ -460,13 +460,42 @@ crate::sys::ffi::ffi_fn! {
 static REQUESTS: peerparty_core::sync::traced::Mutex<Vec<std::sync::Arc<Request>>> =
     peerparty_core::sync::traced::Mutex::new("eos.storage.requests", Vec::new());
 
+/// Maximum player/title storage file size accepted by read, write, and duplicate (200 MiB).
+const MAX_PLAYER_FILE: usize = 200 << 20;
+/// Maximum tracked file transfer request handles before evicting the oldest entry.
+const MAX_REQUESTS: usize = 512;
+
+fn read_bounded(path: &std::path::Path, max: usize) -> Result<Option<Vec<u8>>, ()> {
+    use std::io::Read;
+    let Ok(f) = std::fs::File::open(path) else {
+        return Ok(None);
+    };
+    let mut buf = Vec::new();
+    let cap = (max as u64).saturating_add(1);
+    if f.take(cap).read_to_end(&mut buf).is_err() {
+        return Ok(None);
+    }
+    if buf.len() > max {
+        return Err(());
+    }
+    Ok(Some(buf))
+}
+
 fn new_request(filename: &str) -> std::sync::Arc<Request> {
     let r = std::sync::Arc::new(Request {
         filename: filename.to_string(),
         done: AtomicBool::new(false),
         canceled: AtomicBool::new(false),
     });
-    super::lock_sdk(&REQUESTS, "eos.storage.requests").push(r.clone());
+    let mut reqs = super::lock_sdk(&REQUESTS, "eos.storage.requests");
+    while reqs.len() >= MAX_REQUESTS {
+        if let Some(pos) = reqs.iter().position(|x| x.done.load(Ordering::Relaxed)) {
+            reqs.remove(pos);
+        } else {
+            reqs.remove(0);
+        }
+    }
+    reqs.push(r.clone());
     r
 }
 
@@ -496,7 +525,10 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
     );
     let req = new_request(&name);
     let handle = handle_of(&req);
-    let data = path(store, &name).and_then(|p| std::fs::read(p).ok());
+    let data = match path(store, &name) {
+        Some(p) => read_bounded(&p, MAX_PLAYER_FILE),
+        None => Ok(None),
+    };
     trace(
         if store == Store::Title {
             "EOS_TitleStorage_ReadFile"
@@ -506,8 +538,11 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
         || {
             format!(
                 "{name}: {}",
-                data.as_ref()
-                    .map_or("not found".to_string(), |d| format!("{} bytes", d.len()))
+                match &data {
+                    Ok(Some(d)) => format!("{} bytes", d.len()),
+                    Ok(None) => "not found".to_string(),
+                    Err(()) => "oversized".to_string(),
+                }
             )
         },
     );
@@ -516,8 +551,9 @@ fn read(store: Store, o: *const TransferOptions, cd: usize, cb: usize) -> usize 
         let local = me_id();
         let canceled = || req.canceled.load(Ordering::Relaxed);
         let result = match &data {
-            None => NOT_FOUND,
-            Some(d) => match u32::try_from(d.len()) {
+            Ok(None) => NOT_FOUND,
+            Err(()) => LIMIT_EXCEEDED,
+            Ok(Some(d)) => match u32::try_from(d.len()) {
                 Err(_) => LIMIT_EXCEEDED,
                 Ok(total) => {
                     let mut at = 0usize;
@@ -652,7 +688,12 @@ crate::sys::ffi::ffi_fn! {
                     // SAFETY: `info`, `buf` (len `chunk`), and `written` are valid for the call.
                     unsafe { f(&info, buf.as_mut_ptr(), &mut written) }
                 };
-                contents.extend_from_slice(&buf[..(written as usize).min(chunk)]);
+                let take = (written as usize).min(chunk);
+                if contents.len().saturating_add(take) > MAX_PLAYER_FILE {
+                    result = LIMIT_EXCEEDED;
+                    break;
+                }
+                contents.extend_from_slice(&buf[..take]);
                 if progress_cb != 0 {
                     let p = Progress { client_data: cd, local, filename: c_name.as_ptr(), transferred: contents.len() as u32, total: contents.len() as u32 };
                     // SAFETY: Caller supplied `progress_cb` and `p` lives for the call.
@@ -707,7 +748,7 @@ fn duplicate_file(src: &std::path::Path, dst: &std::path::Path) -> bool {
     if src == dst {
         return src.is_file();
     }
-    let Ok(bytes) = std::fs::read(src) else {
+    let Ok(Some(bytes)) = read_bounded(src, MAX_PLAYER_FILE) else {
         return false;
     };
     crate::saves::write_whole(dst, &bytes).is_ok()
