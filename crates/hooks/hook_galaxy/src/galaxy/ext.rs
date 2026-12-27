@@ -25,7 +25,7 @@
 //! an older SDK (`name~args` in vt.rs) stays with Galaxy.
 
 use peerparty_core::sync::traced::Mutex;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{CString, c_char};
 use std::path::PathBuf;
 use std::sync::LazyLock;
@@ -216,7 +216,7 @@ struct Ext {
     /// Chat rooms with LAN players: room id -> the other player's GalaxyID.
     rooms: HashMap<u64, u64>,
     /// Each room's messages: (message id, sender, send time, text).
-    history: HashMap<u64, Vec<(u64, u64, u32, String)>>,
+    history: HashMap<u64, VecDeque<(u64, u64, u32, String)>>,
     unread: HashMap<u64, u32>,
     /// The messages GetChatRoomMessageByIndex reads: the last retrieved or received.
     current: Vec<(u64, u64, u32, String)>,
