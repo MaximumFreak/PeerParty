@@ -61,25 +61,15 @@ pub(super) struct IndexOptions {
     DeviceIndex: u32,
 }
 
-/// Windows' devices one way, and which is EOS's default (the system default).
-fn device_list(output: bool) -> Vec<(voice::Endpoint, bool)> {
-    let snap = voice::snapshot();
-    let side = snap.side(output);
-    side.list
-        .iter()
-        .map(|e| (e.clone(), side.system.as_deref() == Some(e.id.as_str())))
-        .collect()
-}
-
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn input_count(_h: usize, _o: usize) -> u32 {
-        device_list(false).len() as u32
+        voice::snapshot().side(false).list.len() as u32
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn output_count(_h: usize, _o: usize) -> u32 {
-        device_list(true).len() as u32
+        voice::snapshot().side(true).list.len() as u32
     }
 }
 
@@ -93,13 +83,13 @@ unsafe fn copy_device(o: *const IndexOptions, out: *mut usize, output: bool) -> 
     }
     // SAFETY: `out` was checked non-null above.
     unsafe { *out = 0 };
-    let Some((e, default)) = device_list(output)
-        .into_iter()
-        // SAFETY: `o` was checked non-null above.
-        .nth(unsafe { (*o).DeviceIndex } as usize)
-    else {
+    let snap = voice::snapshot();
+    let side = snap.side(output);
+    // SAFETY: `o` was checked non-null above.
+    let Some(e) = side.list.get(unsafe { (*o).DeviceIndex } as usize) else {
         return NOT_FOUND;
     };
+    let default = side.system.as_deref() == Some(e.id.as_str());
     let mut keep = Vec::new();
     let info = DeviceInfo {
         ApiVersion: 1,
@@ -142,13 +132,13 @@ fn device_by_index(o: *const IndexOptions, output: bool) -> usize {
     if o.is_null() {
         return 0;
     }
-    let Some((e, default)) = device_list(output)
-        .into_iter()
-        // SAFETY: `o` was checked non-null above.
-        .nth(unsafe { (*o).DeviceIndex } as usize)
-    else {
+    let snap = voice::snapshot();
+    let side = snap.side(output);
+    // SAFETY: `o` was checked non-null above.
+    let Some(e) = side.list.get(unsafe { (*o).DeviceIndex } as usize) else {
         return 0;
     };
+    let default = side.system.as_deref() == Some(e.id.as_str());
     const MAX_KEPT_DEVICES: usize = 64;
     let mut kept = super::super::lock_sdk(&STATE.kept, "eos.rtc.kept");
     let key = (output, e.id.clone(), e.name.clone(), default);
@@ -318,9 +308,12 @@ crate::sys::ffi::ffi_fn! {
         }) else {
             return INVALID_PARAMETERS;
         };
-        let data = data.to_vec();
         let room = str_of(o.RoomName);
-        if voice::send_data(lan, &key(&room), &data) { SUCCESS } else { NOT_FOUND }
+        if with_key(&room, |k| voice::send_data(lan, k, data)) {
+            SUCCESS
+        } else {
+            NOT_FOUND
+        }
     }
 }
 
@@ -712,12 +705,13 @@ pub fn pump(lan: &Lan) {
                     }
                 }
                 RoomEvent::Speaking(p, speaking) => {
+                    let puid = ids::puid(p);
                     for_each_listener(Kind::RtcAudioParticipant, Some(room), |f, cd| {
                         let info = AudioParticipantInfo {
                             ClientData: cd,
                             LocalUserId: me,
                             RoomName: name,
-                            ParticipantId: ids::puid(p),
+                            ParticipantId: puid,
                             bSpeaking: speaking as i32,
                             AudioStatus: AUDIO_ENABLED,
                         };
@@ -726,6 +720,7 @@ pub fn pump(lan: &Lan) {
                     });
                 }
                 RoomEvent::Audio(p, mut frame) => {
+                    let puid = ids::puid(p);
                     let ch = frame.channels.max(1);
                     let mut buffer = AudioBuffer {
                         ApiVersion: 1,
@@ -744,7 +739,7 @@ pub fn pump(lan: &Lan) {
                             LocalUserId: me,
                             RoomName: name,
                             Buffer: &mut buffer,
-                            ParticipantId: ids::puid(p),
+                            ParticipantId: puid,
                         };
                         // SAFETY: `f` is a registered `RtcBeforeRender` callback and `info`/`buffer` live for the call.
                         unsafe { call(f, &info) };
@@ -753,6 +748,7 @@ pub fn pump(lan: &Lan) {
                 // The SDK never delivers more; a game's buffer may be sized to it.
                 RoomEvent::Data(_, data) if data.len() > MAX_DATA as usize => {}
                 RoomEvent::Data(p, data) => {
+                    let puid = ids::puid(p);
                     for_each_listener(Kind::RtcData, Some(room), |f, cd| {
                         let info = DataReceivedInfo {
                             ClientData: cd,
@@ -764,7 +760,7 @@ pub fn pump(lan: &Lan) {
                             } else {
                                 data.as_ptr()
                             },
-                            ParticipantId: ids::puid(p),
+                            ParticipantId: puid,
                         };
                         // SAFETY: `f` is a registered `RtcData` callback and `info` lives for the call.
                         unsafe { call(f, &info) };
