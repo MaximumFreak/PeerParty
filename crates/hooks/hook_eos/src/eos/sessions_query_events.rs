@@ -75,10 +75,13 @@ fn receive_invite(from: peerparty_core::PeerId, connect: &str, lobby: Lobby) {
 }
 
 pub(super) fn hand_out_details(l: Lobby, out: *mut usize) -> i32 {
-    // SAFETY: `insert_details` validates `out` before dereferencing.
+    let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
+    let h = &mut *h;
+    // SAFETY: `hand_out_details_fifo` validates `out` before dereferencing.
     unsafe {
-        insert_details(
-            &mut super::super::lock_sdk(&H, "eos.sessions.h").details,
+        crate::eos::shared_handles::hand_out_details_fifo(
+            &mut h.details,
+            &mut h.details_order,
             l,
             out,
         )
@@ -253,22 +256,30 @@ eos_fn! {
     };
     pub(super) search_find(h: usize, _o: usize, cd: usize, cb: usize) => {
         let Some(lan) = lan() else { return done(cb, cd, NO_CONNECTION); };
-        let err = {
+        let query_and_specific = {
             let mut hs = super::super::lock_sdk(&H, "eos.sessions.h");
             match hs.search.searches.get_mut(&h) {
-                Some(s) if s.searching => Some(ALREADY_PENDING),
+                Some(s) if s.searching => Err(ALREADY_PENDING),
                 Some(s) => {
                     s.searching = true;
                     s.results.clear();
                     let query = s.query.clone();
                     // A search for one session or player that finds nothing is NotFound.
                     let specific = query.lobby_id.is_some() || query.member.is_some();
-                    let search = lan.search(query);
-                    hs.search.record_find(search, (h, cb, cd, specific));
-                    None
+                    Ok((query, specific))
                 }
-                None => Some(INVALID_PARAMETERS),
+                None => Err(INVALID_PARAMETERS),
             }
+        };
+        let err = match query_and_specific {
+            Ok((query, specific)) => {
+                let search = lan.search(query);
+                super::super::lock_sdk(&H, "eos.sessions.h")
+                    .search
+                    .record_find(search, (h, cb, cd, specific));
+                None
+            }
+            Err(r) => Some(r),
         };
         if let Some(r) = err {
             done(cb, cd, r);

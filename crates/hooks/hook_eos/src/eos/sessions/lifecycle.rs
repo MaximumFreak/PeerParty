@@ -52,13 +52,16 @@ eos_fn! {
         let k = handle_key(&*m);
         {
             let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
-            if h.mods.len() >= crate::eos::shared_handles::MAX_EOS_HANDLES
-                && !h.mods.contains_key(&k)
-                && let Some(&oldest) = h.mods.keys().next()
-            {
-                h.mods.remove(&oldest);
+            let h = &mut *h;
+            crate::eos::shared_handles::fifo_evict_if_full(
+                &mut h.mods,
+                &mut h.mods_order,
+                &k,
+                crate::eos::shared_handles::MAX_EOS_HANDLES,
+            );
+            if h.mods.insert(k, m).is_none() {
+                h.mods_order.push_back(k);
             }
-            h.mods.insert(k, m);
         }
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = k };
@@ -75,13 +78,16 @@ eos_fn! {
         let k = handle_key(&*m);
         {
             let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
-            if h.mods.len() >= crate::eos::shared_handles::MAX_EOS_HANDLES
-                && !h.mods.contains_key(&k)
-                && let Some(&oldest) = h.mods.keys().next()
-            {
-                h.mods.remove(&oldest);
+            let h = &mut *h;
+            crate::eos::shared_handles::fifo_evict_if_full(
+                &mut h.mods,
+                &mut h.mods_order,
+                &k,
+                crate::eos::shared_handles::MAX_EOS_HANDLES,
+            );
+            if h.mods.insert(k, m).is_none() {
+                h.mods_order.push_back(k);
             }
-            h.mods.insert(k, m);
         }
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = k };
@@ -278,46 +284,54 @@ eos_fn! {
         let err = {
             const MAX_SESSION_IDS: usize = 512;
             const MAX_SESSION_JOINS: usize = 128;
-            let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
-            if h.ids.len() >= MAX_SESSION_IDS
-                && !h.ids.contains(&target.id)
-                && let Some(oldest) = h.ids.iter().next().cloned()
             {
-                h.ids.remove(&oldest);
-            }
-            h.ids.insert(target.id.clone());
-            if let Some(waiting) = h.joins.get_mut(&target.id) {
-                waiting.push(PendingJoin {
-                    name,
-                    presence,
-                    cb,
-                    cd,
-                });
-                return;
-            }
-            if let Some((_, waiting)) = h.delivering.values_mut().find(|(id, _)| *id == target.id) {
-                waiting.push(PendingJoin {
-                    name,
-                    presence,
-                    cb,
-                    cd,
-                });
-                return;
-            }
-            match lan.join(&target) {
-                Ok(()) => {
-                    if h.joins.len() >= MAX_SESSION_JOINS
-                        && !h.joins.contains_key(&target.id)
-                        && let Some(oldest) = h.joins.keys().next().cloned()
-                    {
-                        h.joins.remove(&oldest);
-                    }
-                    h.joins.entry(target.id).or_default().push(PendingJoin {
+                let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
+                let h = &mut *h;
+                crate::eos::shared_handles::fifo_insert_set(
+                    &mut h.ids,
+                    &mut h.ids_order,
+                    target.id.clone(),
+                    MAX_SESSION_IDS,
+                );
+                if let Some(waiting) = h.joins.get_mut(&target.id) {
+                    waiting.push(PendingJoin {
                         name,
                         presence,
                         cb,
                         cd,
                     });
+                    return;
+                }
+                if let Some((_, waiting)) = h.delivering.values_mut().find(|(id, _)| *id == target.id) {
+                    waiting.push(PendingJoin {
+                        name,
+                        presence,
+                        cb,
+                        cd,
+                    });
+                    return;
+                }
+            }
+            match lan.join(&target) {
+                Ok(()) => {
+                    let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
+                    let h = &mut *h;
+                    crate::eos::shared_handles::fifo_evict_if_full(
+                        &mut h.joins,
+                        &mut h.joins_order,
+                        &target.id,
+                        MAX_SESSION_JOINS,
+                    );
+                    let is_new = !h.joins.contains_key(&target.id);
+                    h.joins.entry(target.id.clone()).or_default().push(PendingJoin {
+                        name,
+                        presence,
+                        cb,
+                        cd,
+                    });
+                    if is_new {
+                        h.joins_order.push_back(target.id);
+                    }
                     return;
                 }
                 Err(e) => e,

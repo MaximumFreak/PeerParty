@@ -196,7 +196,7 @@ fn write_file(path: Option<PathBuf>, data: &[u8]) -> bool {
 
 // ---- state ----
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Stats {
     loaded: bool,
     ints: BTreeMap<String, i32>,
@@ -236,11 +236,20 @@ static SESSION: LazyLock<u64> = LazyLock::new(|| {
 });
 
 fn with_stats<T>(f: impl FnOnce(&mut Stats) -> T) -> T {
-    let mut x = crate::galaxy::lock_sdk(&X, "galaxy.ext.x");
-    if !x.stats.loaded {
-        x.stats.loaded = true;
-        load(&mut x.stats);
+    let loaded = crate::galaxy::lock_sdk(&X, "galaxy.ext.x").stats.loaded;
+    if !loaded {
+        let mut initial = Stats {
+            loaded: true,
+            ..Default::default()
+        };
+        load(&mut initial);
+        let mut x = crate::galaxy::lock_sdk(&X, "galaxy.ext.x");
+        if !x.stats.loaded {
+            x.stats = initial;
+        }
+        return f(&mut x.stats);
     }
+    let mut x = crate::galaxy::lock_sdk(&X, "galaxy.ext.x");
     f(&mut x.stats)
 }
 

@@ -44,22 +44,12 @@ pub(super) fn send_lobby_message_impl(
     let me = st.current_user();
     let me_id = me.id;
     let payload = encode_wire_message(lobby_id, msg_id, ts, &content, &metadata);
-    if let Some(lan_ref) = lan() {
-        for m in &lobby.members {
-            if m.id == me_id {
-                continue;
-            }
-            if let Some(peer) = st.peer_of_user(m.id) {
-                let _ = lan_ref.send(
-                    peer,
-                    SOCK_SOCIAL_LOBBY_MSG,
-                    0,
-                    &payload,
-                    peerparty_core::SendOpts::RELIABLE,
-                );
-            }
-        }
-    }
+    let targets: Vec<peerparty_core::PeerId> = lobby
+        .members
+        .iter()
+        .filter(|m| m.id != me_id)
+        .filter_map(|m| st.peer_of_user(m.id))
+        .collect();
     let msg = MessageData {
         id: msg_id,
         channel_id: lobby_id,
@@ -84,6 +74,18 @@ pub(super) fn send_lobby_message_impl(
         st.push_cb(move || unsafe { f(msg_id, created.user_data()) });
     }
     st.push_cb(move || call_result_u64_cb(boxed, ClientResultData::ok(), msg_id));
+    drop(st);
+    if let Some(lan_ref) = lan() {
+        for peer in targets {
+            let _ = lan_ref.send(
+                peer,
+                SOCK_SOCIAL_LOBBY_MSG,
+                0,
+                &payload,
+                peerparty_core::SendOpts::RELIABLE,
+            );
+        }
+    }
 }
 
 pub(super) fn send_user_message_impl(
@@ -111,17 +113,7 @@ pub(super) fn send_user_message_impl(
     let me_id = me.id;
     let channel_id = dm_channel_id(me_id, recipient_id);
     let payload = encode_wire_message(channel_id, msg_id, ts, &content, &metadata);
-    if let Some(peer) = st.peer_of_user(recipient_id)
-        && let Some(lan_ref) = lan()
-    {
-        let _ = lan_ref.send(
-            peer,
-            SOCK_SOCIAL_DM,
-            0,
-            &payload,
-            peerparty_core::SendOpts::RELIABLE,
-        );
-    }
+    let target = st.peer_of_user(recipient_id);
     let recipient = st.find_user(recipient_id);
     let msg = MessageData {
         id: msg_id,
@@ -147,6 +139,18 @@ pub(super) fn send_user_message_impl(
         st.push_cb(move || unsafe { f(msg_id, created.user_data()) });
     }
     st.push_cb(move || call_result_u64_cb(boxed, ClientResultData::ok(), msg_id));
+    drop(st);
+    if let Some(peer) = target
+        && let Some(lan_ref) = lan()
+    {
+        let _ = lan_ref.send(
+            peer,
+            SOCK_SOCIAL_DM,
+            0,
+            &payload,
+            peerparty_core::SendOpts::RELIABLE,
+        );
+    }
 }
 
 ffi_fn! {
