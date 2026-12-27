@@ -1,6 +1,9 @@
 name: Benchmarks
 
 on:
+  pull_request:
+    branches: [main]
+    types: [labeled, synchronize, reopened]
   schedule:
     - cron: "0 7 * * 1"
   workflow_dispatch:
@@ -16,6 +19,10 @@ permissions:
 jobs:
   bench:
     name: Compile & Run Criterion Benchmarks
+    if: >-
+      github.event_name != 'pull_request' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'bench') ||
+      (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'bench'))
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0
@@ -80,9 +87,9 @@ jobs:
         run: |
           set -euo pipefail
           BENCH_ARGS=(
-            --warm-up-time 1
-            --measurement-time 1
-            --sample-size 10
+            --warm-up-time 2
+            --measurement-time 2
+            --sample-size 25
             --save-baseline main
           )
           cargo bench --locked -p peerparty_base --bench traced_mutex -- "${BENCH_ARGS[@]}"
@@ -91,14 +98,17 @@ jobs:
           cargo bench --locked -p peerparty_core --bench wire_crypto -- "${BENCH_ARGS[@]}"
           cargo bench --locked -p peerparty_gfx --bench frame_ring -- "${BENCH_ARGS[@]}"
 
-      - name: Summarize Criterion benchmark results
+      - name: Summarize Criterion benchmark results and check regressions
         if: always()
+        env:
+          REGRESSION_THRESHOLD_PCT: "30.0"
         run: |
           python3 - << 'EOF'
-          import json, os, pathlib
+          import json, os, pathlib, sys
 
           root = pathlib.Path("target/criterion")
           snap = pathlib.Path("/tmp/criterion-prev")
+          threshold = float(os.environ.get("REGRESSION_THRESHOLD_PCT", "30.0"))
           def fmt_ns(ns: float) -> str:
               if ns >= 1_000_000_000:
                   return f"{ns / 1_000_000_000:.2f} s"
@@ -109,6 +119,7 @@ jobs:
               return f"{ns:.1f} ns"
 
           rows = []
+          regressions = []
           if root.is_dir():
               for est_path in sorted(root.rglob("main/estimates.json")):
                   bench_name = est_path.parent.parent.relative_to(root).as_posix()
@@ -127,7 +138,11 @@ jobs:
                       prev_mean = (prev_data.get("mean") or {}).get("point_estimate")
                       if prev_mean is not None and prev_mean > 0:
                           pct = (mean - prev_mean) / prev_mean * 100.0
-                          delta = f"{pct:+.1f}%"
+                          if pct > threshold:
+                              delta = f"{pct:+.1f}% (REGRESSION)"
+                              regressions.append((bench_name, pct, prev_mean, mean))
+                          else:
+                              delta = f"{pct:+.1f}%"
                   rows.append((
                       bench_name,
                       fmt_ns(mean),
@@ -139,7 +154,7 @@ jobs:
           lines = [
               "## Criterion Benchmark Baseline (`main`)",
               "",
-              "_Settings: `--warm-up-time 1 --measurement-time 1 --sample-size 10 --save-baseline main`_",
+              f"_Settings: `--warm-up-time 2 --measurement-time 2 --sample-size 25 --save-baseline main` (regression threshold: `>{threshold:.0f}%`)_",
               "",
           ]
           if rows:
@@ -156,6 +171,14 @@ jobs:
           if summary:
               with open(summary, "a", encoding="utf-8") as fh:
                   fh.write(output)
+          if regressions:
+              for name, pct, prev_mean, cur_mean in regressions:
+                  print(
+                      f"::error::Benchmark regression on {name}: {pct:+.1f}% "
+                      f"({fmt_ns(prev_mean)} -> {fmt_ns(cur_mean)}, limit +{threshold:.0f}%)",
+                      file=sys.stderr,
+                  )
+              sys.exit(1)
           EOF
 
       - name: Save Criterion baselines
