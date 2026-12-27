@@ -18,6 +18,15 @@ pub const TILE_SIZE: usize = 64;
 const FULL_REFRESH_RATIO_NUM: usize = 3;
 const FULL_REFRESH_RATIO_DEN: usize = 4;
 
+/// Returns `true` when dirty tiles should be coalesced into a full-frame refresh
+/// (explicitly requested, exceeds `u16::MAX` wire tile count, or meets the 3/4 ratio).
+fn should_send_full_frame(force_full: bool, dirty_count: usize, total_tiles: usize) -> bool {
+    force_full
+        || dirty_count > u16::MAX as usize
+        || dirty_count.saturating_mul(FULL_REFRESH_RATIO_DEN)
+            >= total_tiles.saturating_mul(FULL_REFRESH_RATIO_NUM)
+}
+
 /// Stateful dirty-tile baseline JPEG encoder for one companion stream.
 pub struct DirtyTileEncoder {
     width: usize,
@@ -162,8 +171,7 @@ impl DirtyTileEncoder {
         }
 
         let total_tiles = cols * rows;
-        let is_full_frame = full
-            || dirty_tiles.len() * FULL_REFRESH_RATIO_DEN >= total_tiles * FULL_REFRESH_RATIO_NUM;
+        let is_full_frame = should_send_full_frame(full, dirty_tiles.len(), total_tiles);
 
         // Coalesce into a single full-frame JPEG when most tiles changed (avoids repeating
         // ~600 B of DQT/DHT headers and hundreds of `createImageBitmap` calls per frame).

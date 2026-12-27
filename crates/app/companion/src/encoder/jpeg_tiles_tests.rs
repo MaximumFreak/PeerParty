@@ -236,3 +236,16 @@ fn encode_frame_rejects_dimensions_exceeding_u16_max() {
             .is_none()
     );
 }
+
+#[test]
+fn should_send_full_frame_guards_u16_count_and_ratio() {
+    let max_u16 = u16::MAX as usize;
+    assert!(!should_send_full_frame(false, max_u16, 1_000_000));
+    assert!(should_send_full_frame(false, max_u16 + 1, 1_000_000));
+    assert!(should_send_full_frame(true, 1, 1_000_000));
+    // Exact 3/4 ratio boundary
+    assert!(!should_send_full_frame(false, 2, 4));
+    assert!(should_send_full_frame(false, 3, 4));
+    assert!(!should_send_full_frame(false, 74, 100));
+    assert!(should_send_full_frame(false, 75, 100));
+}
