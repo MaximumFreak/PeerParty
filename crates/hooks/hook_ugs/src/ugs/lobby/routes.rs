@@ -39,20 +39,58 @@ pub fn passes(view: &Json, filter: &Json) -> bool {
     }
 }
 
+fn cmp_text_field(a: &Json, b: &Json, key: &str) -> std::cmp::Ordering {
+    use std::borrow::Cow;
+    fn get_str<'a>(j: &'a Json, key: &str) -> Cow<'a, str> {
+        match j.get(key) {
+            Json::Str(s) => Cow::Borrowed(s.as_str()),
+            Json::Null => Cow::Borrowed(""),
+            other => Cow::Owned(other.to_string()),
+        }
+    }
+    get_str(a, key).cmp(&get_str(b, key))
+}
+
+fn needs_json_escape(s: &str) -> bool {
+    s.bytes().any(|b| b < 0x20 || b == b'"' || b == b'\\')
+}
+
+fn cmp_quoted_unescaped(a: &str, b: &str) -> std::cmp::Ordering {
+    let (ab, bb) = (a.as_bytes(), b.as_bytes());
+    let common = ab.len().min(bb.len());
+    match ab[..common].cmp(&bb[..common]) {
+        std::cmp::Ordering::Equal => {
+            let ca = ab.get(common).copied().unwrap_or(b'"');
+            let cb = bb.get(common).copied().unwrap_or(b'"');
+            ca.cmp(&cb)
+        }
+        ord => ord,
+    }
+}
+
+fn cmp_json_text(x: &Json, y: &Json) -> std::cmp::Ordering {
+    match (x, y) {
+        (Json::Null, Json::Null) => std::cmp::Ordering::Equal,
+        (Json::Bool(a), Json::Bool(b)) => a.cmp(b),
+        (Json::Str(a), Json::Str(b)) if !needs_json_escape(a) && !needs_json_escape(b) => {
+            cmp_quoted_unescaped(a, b)
+        }
+        _ => x.to_string().cmp(&y.to_string()),
+    }
+}
+
 fn sort(views: &mut [Json], order: &[Json]) {
     if order.is_empty() {
         // Oldest first, so every copy lists the LAN's lobbies the same way.
-        views.sort_by_key(|a| text(a, "created"));
+        views.sort_by(|a, b| cmp_text_field(a, b, "created"));
         return;
     }
     views.sort_by(|a, b| {
         for o in order {
             let field = o.get("field").as_str().unwrap_or("Created");
             let asc = !matches!(o.get("asc"), Json::Bool(false));
-            let (x, y) = (
-                field_value(a, field).unwrap_or(Json::Null),
-                field_value(b, field).unwrap_or(Json::Null),
-            );
+            let x = field_value_ref(a, field).unwrap_or(&Json::Null);
+            let y = field_value_ref(b, field).unwrap_or(&Json::Null);
             let c = if numeric(field) {
                 // Indexed numbers are stored as text (`data_entry`), so read them as `passes` does.
                 let num = |j: &Json| {
@@ -60,9 +98,9 @@ fn sort(views: &mut [Json], order: &[Json]) {
                         .or_else(|| j.as_str().and_then(|s| s.trim().parse().ok()))
                         .unwrap_or(0.0)
                 };
-                num(&x).total_cmp(&num(&y))
+                num(x).total_cmp(&num(y))
             } else {
-                x.to_string().cmp(&y.to_string())
+                cmp_json_text(x, y)
             };
             let c = if asc { c } else { c.reverse() };
             if c != std::cmp::Ordering::Equal {
@@ -746,5 +784,186 @@ mod tests {
         assert_eq!(parse_max_players(&Json::Num(f64::NAN)), None);
         assert_eq!(parse_max_players(&Json::Num(f64::INFINITY)), None);
         assert_eq!(parse_max_players(&Json::Num(f64::NEG_INFINITY)), None);
+    }
+
+    fn reference_sort(views: &mut [Json], order: &[Json]) {
+        if order.is_empty() {
+            views.sort_by_key(|a| text(a, "created"));
+            return;
+        }
+        views.sort_by(|a, b| {
+            for o in order {
+                let field = o.get("field").as_str().unwrap_or("Created");
+                let asc = !matches!(o.get("asc"), Json::Bool(false));
+                let (x, y) = (
+                    field_value(a, field).unwrap_or(Json::Null),
+                    field_value(b, field).unwrap_or(Json::Null),
+                );
+                let c = if numeric(field) {
+                    let num = |j: &Json| {
+                        j.as_f64()
+                            .or_else(|| j.as_str().and_then(|s| s.trim().parse().ok()))
+                            .unwrap_or(0.0)
+                    };
+                    num(&x).total_cmp(&num(&y))
+                } else {
+                    x.to_string().cmp(&y.to_string())
+                };
+                let c = if asc { c } else { c.reverse() };
+                if c != std::cmp::Ordering::Equal {
+                    return c;
+                }
+            }
+            std::cmp::Ordering::Equal
+        });
+    }
+
+    fn view_ids(views: &[Json]) -> Vec<&str> {
+        views
+            .iter()
+            .map(|v| v.get("id").as_str().unwrap_or_default())
+            .collect()
+    }
+
+    fn make_view(id: &str, created: Option<Json>, fields: Vec<(&str, Json)>) -> Json {
+        let mut obj = vec![("id", Json::str(id))];
+        if let Some(c) = created {
+            obj.push(("created", c));
+        }
+        obj.extend(fields);
+        Json::obj(obj)
+    }
+
+    fn order_spec(field: &str, asc: bool) -> Json {
+        Json::obj(vec![("field", Json::str(field)), ("asc", Json::Bool(asc))])
+    }
+
+    #[test]
+    fn sort_matches_reference_default_created_order() {
+        let base = vec![
+            make_view("s2", Some(Json::str("2026-01-02T00:00:00Z")), vec![]),
+            make_view("missing", None, vec![]),
+            make_view("s1", Some(Json::str("2026-01-01T00:00:00Z")), vec![]),
+            make_view("null", Some(Json::Null), vec![]),
+            make_view("num", Some(Json::Num(42.0)), vec![]),
+            make_view("bool", Some(Json::Bool(true)), vec![]),
+            make_view("arr", Some(Json::Arr(vec![Json::Num(1.0)])), vec![]),
+            make_view("obj", Some(Json::obj(vec![("k", Json::Num(1.0))])), vec![]),
+        ];
+        let mut got = base.clone();
+        let mut expected = base;
+        sort(&mut got, &[]);
+        reference_sort(&mut expected, &[]);
+        assert_eq!(view_ids(&got), view_ids(&expected));
+    }
+
+    #[test]
+    fn sort_matches_reference_custom_single_multi_and_mixed_types() {
+        let indexed_num = |val: Json| {
+            Json::obj(vec![(
+                "score",
+                Json::obj(vec![
+                    ("index", Json::str("N1")),
+                    ("visibility", Json::str("public")),
+                    ("value", val),
+                ]),
+            )])
+        };
+        let base = vec![
+            make_view(
+                "a",
+                Some(Json::str("t2")),
+                vec![
+                    ("name", Json::str("alpha")),
+                    ("maxPlayers", Json::Num(4.0)),
+                    ("isLocked", Json::Bool(true)),
+                    ("data", indexed_num(Json::str("10"))),
+                ],
+            ),
+            make_view(
+                "b",
+                Some(Json::str("t1")),
+                vec![
+                    ("name", Json::str("a\"b")),
+                    ("maxPlayers", Json::Num(2.0)),
+                    ("isLocked", Json::Bool(false)),
+                    ("data", indexed_num(Json::str("2"))),
+                ],
+            ),
+            make_view(
+                "c",
+                Some(Json::str("t3")),
+                vec![
+                    ("name", Json::str("a\\b")),
+                    ("maxPlayers", Json::Num(4.0)),
+                    ("isLocked", Json::Null),
+                    ("data", indexed_num(Json::Num(7.5))),
+                ],
+            ),
+            make_view(
+                "d",
+                Some(Json::str("t1")),
+                vec![
+                    ("name", Json::Bool(false)),
+                    ("data", indexed_num(Json::str("not-a-num"))),
+                ],
+            ),
+            make_view(
+                "e",
+                Some(Json::str("t2")),
+                vec![("name", Json::Arr(vec![Json::Num(1.0)]))],
+            ),
+            make_view(
+                "f",
+                Some(Json::str("t2")),
+                vec![("name", Json::obj(vec![("x", Json::Num(1.0))]))],
+            ),
+            make_view("g", None, vec![("isLocked", Json::Bool(false))]),
+            make_view(
+                "h",
+                Some(Json::str("t1")),
+                vec![
+                    ("name", Json::Num(99.0)),
+                    ("maxPlayers", Json::Num(10.0)),
+                    ("isLocked", Json::Bool(true)),
+                ],
+            ),
+            make_view(
+                "p1",
+                Some(Json::str("t1")),
+                vec![("name", Json::str("lobby"))],
+            ),
+            make_view(
+                "p2",
+                Some(Json::str("t1")),
+                vec![("name", Json::str("lobby 2"))],
+            ),
+            make_view("p3", Some(Json::str("t1")), vec![("name", Json::str(""))]),
+            make_view("p4", Some(Json::str("t1")), vec![("name", Json::str(" "))]),
+            make_view("p5", Some(Json::str("t1")), vec![("name", Json::str("a"))]),
+            make_view("p6", Some(Json::str("t1")), vec![("name", Json::str("a!"))]),
+        ];
+
+        let orders = [
+            vec![order_spec("Name", true)],
+            vec![order_spec("Name", false)],
+            vec![order_spec("MaxPlayers", true), order_spec("Created", false)],
+            vec![order_spec("MaxPlayers", false), order_spec("Name", true)],
+            vec![order_spec("IsLocked", true), order_spec("ID", false)],
+            vec![order_spec("IsLocked", false), order_spec("ID", true)],
+            vec![order_spec("N1", true), order_spec("ID", true)],
+            vec![order_spec("N1", false), order_spec("ID", true)],
+            vec![
+                order_spec("MissingField", true),
+                order_spec("Created", true),
+            ],
+        ];
+        for order in orders {
+            let mut got = base.clone();
+            let mut expected = base.clone();
+            sort(&mut got, &order);
+            reference_sort(&mut expected, &order);
+            assert_eq!(view_ids(&got), view_ids(&expected), "order={order:?}");
+        }
     }
 }
