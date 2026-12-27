@@ -495,9 +495,19 @@ pub fn search_sessions(type_id: Option<u32>) -> Vec<SessionRecord> {
 
 /// Finds a single session by `session_id`.
 pub fn find_session(session_id: u32) -> Option<SessionRecord> {
-    search_sessions(None)
-        .into_iter()
-        .find(|s| s.session_id == session_id)
+    if let Some(rec) = store().lock().sessions.get(&session_id).cloned() {
+        return Some(rec);
+    }
+    let lan = crate::net::lan_if_started()?;
+    for lobby in search_lan_lobbies_nonblocking(lan) {
+        let rec_id = attr_i64(&lobby.attrs, "session_id")
+            .and_then(|v| u32::try_from(v).ok())
+            .unwrap_or_else(|| pid_from_peer(lobby.owner));
+        if rec_id == session_id {
+            return Some(session_from_lobby(&lobby));
+        }
+    }
+    None
 }
 
 fn attr_i64(attrs: &[Attr], key: &str) -> Option<i64> {
@@ -604,5 +614,62 @@ mod tests {
         s.prune_search_results(refresh + TEST_TTL, TEST_TTL);
         assert!(!s.search_results.contains_key(&1));
         assert_eq!(s.next_search_expire, None);
+    }
+
+    fn test_session(id: u32, name: &str) -> SessionRecord {
+        SessionRecord {
+            session_id: id,
+            session_uuid: None,
+            type_id: 1,
+            host_pid: 42,
+            host_url: format!("127.0.0.1:{}", 30000 + (id % 1000)),
+            name: name.to_string(),
+            max_players: 4,
+            participants: vec![42],
+            lobby_id: None,
+            attrs: HashMap::new(),
+        }
+    }
+
+    #[test]
+    fn find_session_matches_search_sessions_for_local_and_missing() {
+        let ids = [900_001u32, 900_002, 900_003];
+        let missing = 900_999u32;
+        {
+            let mut s = store().lock();
+            for &id in &ids {
+                s.upsert_session(test_session(id, &format!("s-{id}")));
+            }
+        }
+        let all = search_sessions(None);
+        for &id in &ids {
+            let got = find_session(id);
+            let want = all.iter().find(|r| r.session_id == id).cloned();
+            assert_eq!(got.as_ref().map(|r| r.session_id), Some(id));
+            assert_eq!(
+                got.as_ref().map(|r| (
+                    r.session_id,
+                    r.type_id,
+                    r.host_pid,
+                    r.host_url.as_str(),
+                    r.name.as_str(),
+                    r.max_players,
+                )),
+                want.as_ref().map(|r| (
+                    r.session_id,
+                    r.type_id,
+                    r.host_pid,
+                    r.host_url.as_str(),
+                    r.name.as_str(),
+                    r.max_players,
+                )),
+            );
+        }
+        assert!(find_session(missing).is_none());
+        assert!(!all.iter().any(|r| r.session_id == missing));
+        let mut s = store().lock();
+        for &id in &ids {
+            let _ = s.remove_session(id);
+        }
     }
 }
