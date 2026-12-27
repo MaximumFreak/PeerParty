@@ -16,7 +16,7 @@ mod p256;
 #[cfg(test)]
 mod tests;
 
-use std::io::{self, Read, Write};
+use std::io::{self, IoSlice, Read, Write};
 use std::net::{Ipv4Addr, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -677,6 +677,13 @@ impl Write for MaybeTlsWriter {
         match self {
             MaybeTlsWriter::Plain(s) => s.write(buf),
             MaybeTlsWriter::Tls(t) => t.write(buf),
+        }
+    }
+
+    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+        match self {
+            MaybeTlsWriter::Plain(s) => s.write_vectored(bufs),
+            MaybeTlsWriter::Tls(t) => t.write_vectored(bufs),
         }
     }
 

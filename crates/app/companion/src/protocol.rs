@@ -218,17 +218,25 @@ pub struct VideoPacketHeader {
     pub height: u16,
 }
 
+/// Encodes the 22-byte video packet header into a stack array.
+pub fn encode_video_header(header: VideoPacketHeader) -> [u8; 22] {
+    let mut out = [0u8; 22];
+    out[0] = header.msg_type;
+    out[1] = header.flags;
+    out[2..6].copy_from_slice(&header.seq.to_le_bytes());
+    out[6..14].copy_from_slice(&header.capture_us.to_le_bytes());
+    out[14..18].copy_from_slice(&header.encode_us.to_le_bytes());
+    out[18..20].copy_from_slice(&header.width.to_le_bytes());
+    out[20..22].copy_from_slice(&header.height.to_le_bytes());
+    out
+}
+
 /// Encodes a video packet header + payload into `out` (reusing allocation).
 pub fn encode_video_packet(header: VideoPacketHeader, payload: &[u8], out: &mut Vec<u8>) {
+    let hdr = encode_video_header(header);
     out.clear();
-    out.reserve(22 + payload.len());
-    out.push(header.msg_type);
-    out.push(header.flags);
-    out.extend_from_slice(&header.seq.to_le_bytes());
-    out.extend_from_slice(&header.capture_us.to_le_bytes());
-    out.extend_from_slice(&header.encode_us.to_le_bytes());
-    out.extend_from_slice(&header.width.to_le_bytes());
-    out.extend_from_slice(&header.height.to_le_bytes());
+    out.reserve(hdr.len() + payload.len());
+    out.extend_from_slice(&hdr);
     out.extend_from_slice(payload);
 }
 

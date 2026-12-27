@@ -40,7 +40,24 @@ pub fn accept_key(client_key: &str) -> String {
 /// Writes an unmasked server-to-client WebSocket frame using vectored I/O to avoid
 /// allocating and copying the payload into a contiguous temporary buffer.
 pub fn write_frame<W: Write>(w: &mut W, opcode: u8, payload: &[u8]) -> io::Result<()> {
-    let len = payload.len();
+    let (hdr, hdr_len) = encode_frame_header(opcode, payload.len());
+    write_all_vectored(w, &hdr[..hdr_len], payload)
+}
+
+/// Writes an unmasked server-to-client WebSocket frame whose payload is logically
+/// `[prefix, payload]` using vectored I/O to avoid allocating or copying `payload`.
+pub fn write_frame_with_prefix<W: Write>(
+    w: &mut W,
+    opcode: u8,
+    prefix: &[u8],
+    payload: &[u8],
+) -> io::Result<()> {
+    let len = prefix.len().saturating_add(payload.len());
+    let (hdr, hdr_len) = encode_frame_header(opcode, len);
+    write_all_vectored_3(w, &hdr[..hdr_len], prefix, payload)
+}
+
+fn encode_frame_header(opcode: u8, len: usize) -> ([u8; 10], usize) {
     let mut hdr = [0u8; 10];
     hdr[0] = 0x80 | (opcode & 0x0F);
     let hdr_len = if len <= 125 {
@@ -55,7 +72,55 @@ pub fn write_frame<W: Write>(w: &mut W, opcode: u8, payload: &[u8]) -> io::Resul
         hdr[2..10].copy_from_slice(&(len as u64).to_be_bytes());
         10
     };
-    write_all_vectored(w, &hdr[..hdr_len], payload)
+    (hdr, hdr_len)
+}
+
+fn write_all_vectored_3<W: Write>(
+    w: &mut W,
+    hdr: &[u8],
+    prefix: &[u8],
+    payload: &[u8],
+) -> io::Result<()> {
+    if prefix.is_empty() {
+        return write_all_vectored(w, hdr, payload);
+    }
+    if payload.is_empty() {
+        return write_all_vectored(w, hdr, prefix);
+    }
+    let hdr_len = hdr.len();
+    let prefix_end = hdr_len.saturating_add(prefix.len());
+    let mut off = 0usize;
+    while off < prefix_end {
+        let res = if off < hdr_len {
+            let bufs = [
+                IoSlice::new(&hdr[off..]),
+                IoSlice::new(prefix),
+                IoSlice::new(payload),
+            ];
+            w.write_vectored(&bufs)
+        } else {
+            let p_off = off - hdr_len;
+            let bufs = [IoSlice::new(&prefix[p_off..]), IoSlice::new(payload)];
+            w.write_vectored(&bufs)
+        };
+        match res {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "failed to write whole buffer",
+                ));
+            }
+            Ok(n) => off = off.saturating_add(n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let rem = off - prefix_end;
+    if rem < payload.len() {
+        w.write_all(&payload[rem..])
+    } else {
+        Ok(())
+    }
 }
 
 fn write_all_vectored<W: Write>(w: &mut W, hdr: &[u8], payload: &[u8]) -> io::Result<()> {
@@ -622,6 +687,94 @@ mod tests {
         assert!(
             matches!(&err_empty, Err(e) if e.kind() == io::ErrorKind::WriteZero),
             "expected WriteZero for empty payload, got {err_empty:?}"
+        );
+    }
+
+    #[test]
+    fn write_frame_with_prefix_matches_write_frame_parity() {
+        let cases: &[(&[u8], usize)] = &[
+            (&[], 0),
+            (&[], 125),
+            (&[], 126),
+            (&[0xAA; 22], 0),
+            (&[0xBB; 22], 1),
+            (&[0xCC; 22], 103),
+            (&[0xDD; 22], 104),
+            (&[0xEE; 22], 65_513),
+            (&[0x11; 22], 65_514),
+            (&[0x22; 22], 70_000),
+        ];
+        for (prefix, payload_len) in cases {
+            let payload: Vec<u8> = (0..*payload_len)
+                .map(|i| (i.wrapping_mul(37).wrapping_add(11)) as u8)
+                .collect();
+            let mut combined = Vec::with_capacity(prefix.len() + payload.len());
+            combined.extend_from_slice(prefix);
+            combined.extend_from_slice(&payload);
+
+            let mut expected = Vec::new();
+            let res_ref = write_frame(&mut expected, OP_BINARY, &combined);
+            assert!(
+                res_ref.is_ok(),
+                "write_frame failed for prefix={} payload={payload_len}: {res_ref:?}",
+                prefix.len()
+            );
+
+            let mut got = Vec::new();
+            let res = write_frame_with_prefix(&mut got, OP_BINARY, prefix, &payload);
+            assert!(
+                res.is_ok(),
+                "write_frame_with_prefix failed for prefix={} payload={payload_len}: {res:?}",
+                prefix.len()
+            );
+            assert_eq!(
+                got,
+                expected,
+                "wire mismatch for prefix={} payload={payload_len}",
+                prefix.len()
+            );
+        }
+    }
+
+    #[test]
+    fn write_frame_with_prefix_handles_partial_vectored_writes_and_interrupted() {
+        let prefix: [u8; 22] = std::array::from_fn(|i| (i as u8).wrapping_mul(7).wrapping_add(3));
+        let payload: Vec<u8> = (0..200u8).map(|i| i.wrapping_mul(19)).collect();
+        let mut combined = Vec::with_capacity(prefix.len() + payload.len());
+        combined.extend_from_slice(&prefix);
+        combined.extend_from_slice(&payload);
+        let expected = reference_write_frame(OP_BINARY, &combined);
+
+        // Short writes across all 3 slice boundaries (4B ws hdr, 22B prefix, 200B payload)
+        // with Interrupted errors interspersed.
+        let mut steps = Vec::new();
+        for n in [1, 2, 1, 3, 5, 4, 7, 3, 1, 6, 2, 4, 7, 5, 3, 7] {
+            steps.push(Err(io::Error::new(io::ErrorKind::Interrupted, "retry")));
+            steps.push(Ok(n));
+        }
+        let mut w = ScriptedWriter::new(steps);
+        let res = write_frame_with_prefix(&mut w, OP_BINARY, &prefix, &payload);
+        assert!(res.is_ok(), "partial 3-slice write failed: {res:?}");
+        assert_eq!(w.out, expected);
+        assert!(w.vectored_calls >= 3);
+
+        // Single partial write spanning ws hdr + part of prefix (4B + 10B = 14B),
+        // then another spanning rest of prefix + part of payload (12B + 18B = 30B).
+        let mut w2 = ScriptedWriter::new(vec![Ok(14), Ok(30), Ok(25)]);
+        let res2 = write_frame_with_prefix(&mut w2, OP_BINARY, &prefix, &payload);
+        assert!(
+            res2.is_ok(),
+            "boundary-spanning 3-slice write failed: {res2:?}"
+        );
+        assert_eq!(w2.out, expected);
+        assert_eq!(w2.vectored_calls, 2);
+
+        // WriteZero must be surfaced immediately.
+        let mut w3 = ScriptedWriter::new(vec![Ok(0)]);
+        let err = write_frame_with_prefix(&mut w3, OP_BINARY, &prefix, &payload);
+        assert!(
+            matches!(&err, Err(e) if e.kind() == io::ErrorKind::WriteZero),
+            "expected WriteZero, got {err:?}"
         );
     }
 

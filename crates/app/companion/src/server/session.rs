@@ -22,7 +22,7 @@ use crate::config::{ActiveCodec, QualityPreset, clamp_companion_viewport};
 use crate::input::{CompanionInputState, MouseInput, PadInput};
 use crate::protocol::{
     ClientHello, ClientMsg, ClientResize, MAX_CLIENT_MSG_BYTES, ServerStateMsg, VideoPacketHeader,
-    decode_client_msg, encode_pong, encode_rumble, encode_server_state, encode_video_packet,
+    decode_client_msg, encode_pong, encode_rumble, encode_server_state, encode_video_header,
 };
 use crate::tls::{MaybeTlsStream, MaybeTlsWriter, constant_time_eq};
 use crate::ws;
@@ -77,7 +77,6 @@ struct SessionLoopState {
     abr: AbrController,
     tap: FrameTap,
     enc: SessionEncoder,
-    wire_buf: Vec<u8>,
 }
 
 fn authenticate(shared: &Arc<Mutex<SharedState>>, candidate: &str) -> bool {
@@ -246,7 +245,6 @@ pub(super) fn run_ws_session(
         abr: AbrController::new(preset, cur_hz),
         tap: FrameTap::new(),
         enc,
-        wire_buf: Vec::with_capacity(64 * 1024),
     };
 
     if !send_server_state(&mut writer, &st) {
@@ -617,23 +615,21 @@ fn pump_video_frame(writer: &mut MaybeTlsWriter, st: &mut SessionLoopState) -> b
         if payload.is_empty() {
             continue;
         }
-        encode_video_packet(
-            VideoPacketHeader {
-                msg_type,
-                flags,
-                seq: st.seq,
-                capture_us: cap_us,
-                encode_us: enc_us,
-                width: frame_w,
-                height: frame_h,
-            },
-            &payload,
-            &mut st.wire_buf,
-        );
+        let hdr = encode_video_header(VideoPacketHeader {
+            msg_type,
+            flags,
+            seq: st.seq,
+            capture_us: cap_us,
+            encode_us: enc_us,
+            width: frame_w,
+            height: frame_h,
+        });
         st.seq = st.seq.wrapping_add(1);
-        total_bytes = total_bytes.saturating_add(st.wire_buf.len());
+        total_bytes = total_bytes
+            .saturating_add(hdr.len())
+            .saturating_add(payload.len());
         let write_t0 = Instant::now();
-        if ws::write_frame(writer, ws::OP_BINARY, &st.wire_buf).is_err() {
+        if ws::write_frame_with_prefix(writer, ws::OP_BINARY, &hdr, &payload).is_err() {
             // Never continue after a failed or timed-out `write_all`: a partial TLS record
             // or WebSocket frame would permanently desynchronize the wire stream.
             return false;

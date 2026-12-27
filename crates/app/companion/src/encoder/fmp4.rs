@@ -547,7 +547,8 @@ mod tests {
     fn build_media_fragment_nals_matches_reference_byte_for_byte() {
         assert!(build_media_fragment_nals(1, 0, 1500, true, &[]).is_none());
 
-        let cases: &[(u32, u64, u32, bool, &[&[u8]])] = &[
+        type FragmentCase<'a> = (u32, u64, u32, bool, &'a [&'a [u8]]);
+        let cases: &[FragmentCase<'_>] = &[
             (1, 0, 1500, true, &[&[0x65, 0x88, 0x84, 0x01, 0x02]]),
             (
                 2,
