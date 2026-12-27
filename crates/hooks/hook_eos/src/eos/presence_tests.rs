@@ -355,3 +355,10 @@ fn presence_ffi_null_guards_and_from_keys_edge_cases() {
     assert!(c_join.to_str().unwrap().chars().all(|c| c == 'é'));
     assert_eq!(join_info_cstr("a\0b").to_str().unwrap(), "ab");
 }
+
+#[test]
+fn join_info_cstr_handles_clean_empty_and_multiple_nuls() {
+    assert_eq!(join_info_cstr("").to_bytes(), b"");
+    assert_eq!(join_info_cstr("clean:info").to_bytes(), b"clean:info");
+    assert_eq!(join_info_cstr("a\0b\0c").to_bytes(), b"abc");
+}

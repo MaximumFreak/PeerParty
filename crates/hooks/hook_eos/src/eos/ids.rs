@@ -116,7 +116,11 @@ pub fn intern(s: &str) -> *const c_char {
         });
         return c"".as_ptr();
     }
-    let c = CString::new(s.replace('\0', "")).unwrap_or_default();
+    let c = if s.contains('\0') {
+        CString::new(s.replace('\0', "")).unwrap_or_default()
+    } else {
+        CString::new(s).unwrap_or_default()
+    };
     let p = c.into_raw() as usize;
     r.strings.insert(s.to_string(), p);
     p as *const c_char

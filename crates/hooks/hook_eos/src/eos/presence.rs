@@ -606,7 +606,11 @@ fn changed(peer: PeerId) {
 
 fn join_info_cstr(connect: &str) -> std::ffi::CString {
     let clamped = super::clamp(connect, MAX_VALUE_LEN);
-    std::ffi::CString::new(clamped.replace('\0', "")).unwrap_or_default()
+    if clamped.contains('\0') {
+        std::ffi::CString::new(clamped.replace('\0', "")).unwrap_or_default()
+    } else {
+        std::ffi::CString::new(clamped).unwrap_or_default()
+    }
 }
 
 pub fn on_event(lan: &Lan, ev: &Event) {

@@ -332,14 +332,16 @@ eos_fn! {
                         &target.id,
                         MAX_SESSION_JOINS,
                     );
-                    let is_new = !h.joins.contains_key(&target.id);
-                    h.joins.entry(target.id.clone()).or_default().push(PendingJoin {
+                    let pending = PendingJoin {
                         name,
                         presence,
                         cb,
                         cd,
-                    });
-                    if is_new {
+                    };
+                    if let Some(slot) = h.joins.get_mut(&target.id) {
+                        slot.push(pending);
+                    } else {
+                        h.joins.insert(target.id.clone(), vec![pending]);
                         h.joins_order.push_back(target.id);
                     }
                     return;
