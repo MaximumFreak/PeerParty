@@ -141,7 +141,7 @@ try {
                 -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory (Split-Path $Test)
         }
         else {
-            Start-Process -FilePath $pp -ArgumentList @('--multi-instance', '--log-dir', "$dir\logs", $py, "`"$Test`"", $role) `
+            Start-Process -FilePath $pp -ArgumentList @('--multi-instance', '--log-dir', "`"$dir\logs`"", "`"$py`"", "`"$Test`"", $role) `
                 -RedirectStandardError "$dir\$role.err" -PassThru -NoNewWindow -WorkingDirectory (Split-Path $Test)
         }
         if ($job -ne [IntPtr]::Zero -and -not $p.HasExited) {
