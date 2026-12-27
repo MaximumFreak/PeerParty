@@ -181,7 +181,9 @@ pub fn on_lan_peer_presence(social_id: String, online: bool) {
             },
             ..Default::default()
         };
-        if st.peer_presence.len() < MAX_FRIENDS || st.peer_presence.contains_key(&social_id) {
+        if let Some(slot) = st.peer_presence.get_mut(&social_id) {
+            slot.clone_from(&rec);
+        } else if st.peer_presence.len() < MAX_FRIENDS {
             st.peer_presence.insert(social_id.clone(), rec.clone());
         }
         rec
@@ -559,5 +561,36 @@ mod tests {
                 .get_str("basicPresence"),
             Some("OFFLINE")
         );
+    }
+
+    #[test]
+    fn on_lan_peer_presence_updates_existing_and_caps_new_entries() {
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.social");
+            st.peer_presence.clear();
+        }
+        for i in 0..MAX_FRIENDS {
+            on_lan_peer_presence(format!("cap-peer-{i}"), true);
+        }
+        {
+            let st = lock_ordered(state(), LockLevel::SdkState, "pragma.social");
+            assert_eq!(st.peer_presence.len(), MAX_FRIENDS);
+        }
+        // Existing key updates in place even when at cap.
+        on_lan_peer_presence("cap-peer-0".to_string(), false);
+        // New key is dropped when at cap.
+        on_lan_peer_presence("cap-peer-overflow".to_string(), true);
+        {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.social");
+            assert_eq!(st.peer_presence.len(), MAX_FRIENDS);
+            assert_eq!(
+                st.peer_presence
+                    .get("cap-peer-0")
+                    .map(|p| p.basic_presence.as_str()),
+                Some("OFFLINE")
+            );
+            assert!(!st.peer_presence.contains_key("cap-peer-overflow"));
+            st.peer_presence.clear();
+        }
     }
 }

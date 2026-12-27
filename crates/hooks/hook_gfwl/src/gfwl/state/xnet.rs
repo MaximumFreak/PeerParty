@@ -280,8 +280,10 @@ pub unsafe fn register_xnaddr(pxna: *const u8, pxnkid: *const u8, pina: *mut u32
     };
     {
         let mut map = lock_sdk(&XNET_ADDRS, "gfwl.state.xnet_addrs");
-        if map.len() < 1024 || map.contains_key(&ina) {
+        if map.len() < 1024 {
             map.insert(ina, (raw, xnkid));
+        } else if let Some(slot) = map.get_mut(&ina) {
+            *slot = (raw, xnkid);
         }
     }
     // SAFETY: Caller guarantees non-null `pina` is writable for a `u32`.

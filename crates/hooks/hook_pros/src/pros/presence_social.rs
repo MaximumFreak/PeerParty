@@ -1,6 +1,6 @@
 //! PROS / Hydra 5 Friends and AsyncMessaging services backed by PeerParty's LAN engine.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 
 use peerparty_core::PeerId;
@@ -32,7 +32,7 @@ pub(super) struct ChatMsg {
 
 #[derive(Default)]
 pub(super) struct SocialState {
-    pub(super) channels: HashMap<String, Vec<ChatMsg>>,
+    pub(super) channels: HashMap<String, VecDeque<ChatMsg>>,
     joined_channels: HashSet<String>,
     friends: HashSet<String>,
 }
@@ -96,7 +96,10 @@ pub fn handle_friends(method: &str, body: &[u8]) -> Vec<u8> {
     }
 }
 
-fn encode_channel_history(channel_name: &str, msgs: &[ChatMsg]) -> Vec<u8> {
+fn encode_channel_history<'a>(
+    channel_name: &str,
+    msgs: impl ExactSizeIterator<Item = &'a ChatMsg>,
+) -> Vec<u8> {
     let mut ch = PbWriter::new();
     ch.write_string(1, channel_name);
 
@@ -120,11 +123,11 @@ fn encode_channel_history(channel_name: &str, msgs: &[ChatMsg]) -> Vec<u8> {
     hist.into_bytes()
 }
 
-fn push_channel_msg(list: &mut Vec<ChatMsg>, msg: ChatMsg) {
+fn push_channel_msg(list: &mut VecDeque<ChatMsg>, msg: ChatMsg) {
     if list.len() >= MAX_MESSAGES_PER_CHANNEL {
-        list.remove(0);
+        list.pop_front();
     }
-    list.push(msg);
+    list.push_back(msg);
 }
 
 /// Ingests an incoming LAN chat packet (`channel\0text`) into channel history and
@@ -151,7 +154,7 @@ pub fn ingest_lan_chat(from: PeerId, raw: &[u8]) {
         }
         let list = st.channels.entry(channel.clone()).or_default();
         push_channel_msg(list, msg.clone());
-        encode_channel_history(&channel, &[msg])
+        encode_channel_history(&channel, [msg].iter())
     };
     broadcast_push(PUSH_MSG_MESSAGING_USER_UPDATE, Some(&hist_bytes));
 }
@@ -171,12 +174,12 @@ pub fn handle_messaging(method: &str, body: &[u8]) -> Vec<u8> {
                 if valid {
                     st.channels.get(&channel).cloned().unwrap_or_default()
                 } else {
-                    Vec::new()
+                    VecDeque::new()
                 }
             };
             let mut resp = PbWriter::new();
             if valid {
-                resp.write_message_always(1, &encode_channel_history(&channel, &msgs));
+                resp.write_message_always(1, &encode_channel_history(&channel, msgs.iter()));
             }
             resp.into_bytes()
         }
@@ -230,7 +233,7 @@ pub fn handle_messaging(method: &str, body: &[u8]) -> Vec<u8> {
             let mut resp = PbWriter::new();
             for ch in &st.joined_channels {
                 if let Some(msgs) = st.channels.get(ch) {
-                    resp.write_message_always(1, &encode_channel_history(ch, msgs));
+                    resp.write_message_always(1, &encode_channel_history(ch, msgs.iter()));
                 }
             }
             resp.into_bytes()

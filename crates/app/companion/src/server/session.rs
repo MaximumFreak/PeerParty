@@ -106,31 +106,32 @@ fn authenticate(
         if ok {
             g.auth_failures.remove(&ip);
         } else {
-            if !g.auth_failures.contains_key(&ip)
-                && g.auth_failures.len() >= MAX_AUTH_FAILURE_ENTRIES
-            {
-                g.auth_failures.retain(|_, st| {
-                    st.blocked_until.is_some_and(|u| now < u)
-                        || now.saturating_duration_since(st.last_seen) < AUTH_FAILURE_TTL
-                });
-                if g.auth_failures.len() >= MAX_AUTH_FAILURE_ENTRIES
-                    && let Some(oldest_ip) = g
-                        .auth_failures
-                        .iter()
-                        .min_by_key(|(_, st)| st.last_seen)
-                        .map(|(k, _)| *k)
-                {
-                    g.auth_failures.remove(&oldest_ip);
+            let entry = if let Some(entry) = g.auth_failures.get_mut(&ip) {
+                entry
+            } else {
+                if g.auth_failures.len() >= MAX_AUTH_FAILURE_ENTRIES {
+                    g.auth_failures.retain(|_, st| {
+                        st.blocked_until.is_some_and(|u| now < u)
+                            || now.saturating_duration_since(st.last_seen) < AUTH_FAILURE_TTL
+                    });
+                    if g.auth_failures.len() >= MAX_AUTH_FAILURE_ENTRIES
+                        && let Some(oldest_ip) = g
+                            .auth_failures
+                            .iter()
+                            .min_by_key(|(_, st)| st.last_seen)
+                            .map(|(k, _)| *k)
+                    {
+                        g.auth_failures.remove(&oldest_ip);
+                    }
                 }
-            }
-            let entry = g
-                .auth_failures
-                .entry(ip)
-                .or_insert_with(|| super::AuthFailureState {
-                    count: 0,
-                    blocked_until: None,
-                    last_seen: now,
-                });
+                g.auth_failures
+                    .entry(ip)
+                    .or_insert_with(|| super::AuthFailureState {
+                        count: 0,
+                        blocked_until: None,
+                        last_seen: now,
+                    })
+            };
             entry.last_seen = now;
             entry.count = entry.count.saturating_add(1);
             if entry.count >= 5 {

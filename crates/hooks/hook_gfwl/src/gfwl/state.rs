@@ -321,8 +321,10 @@ static USER_PROPS: LazyLock<traced::Mutex<HashMap<u32, Vec<u8>>>> =
 
 pub fn set_user_context(ctx_id: u32, val: u32) {
     let mut map = super::lock_sdk(&USER_CONTEXTS, "gfwl.state.user_contexts");
-    if map.len() < 256 || map.contains_key(&ctx_id) {
+    if map.len() < 256 {
         map.insert(ctx_id, val);
+    } else if let Some(slot) = map.get_mut(&ctx_id) {
+        *slot = val;
     }
 }
 
@@ -337,8 +339,11 @@ pub fn set_user_property(prop_id: u32, data: &[u8]) {
         return;
     }
     let mut map = super::lock_sdk(&USER_PROPS, "gfwl.state.user_props");
-    if map.len() < 256 || map.contains_key(&prop_id) {
+    if map.len() < 256 {
         map.insert(prop_id, data.to_vec());
+    } else if let Some(slot) = map.get_mut(&prop_id) {
+        slot.clear();
+        slot.extend_from_slice(data);
     }
 }
 
