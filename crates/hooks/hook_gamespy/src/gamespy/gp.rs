@@ -114,9 +114,10 @@ impl GpStore {
         if self.profiles.len() >= MAX_PROFILES
             && !self.profiles.contains_key(&rec.profileid)
             && let Some(evict_id) = self.profiles.keys().next().copied()
-            && let Some(old) = self.profiles.remove(&evict_id)
+            && let Some(mut old) = self.profiles.remove(&evict_id)
         {
-            self.by_nick.remove(&old.uniquenick.to_ascii_lowercase());
+            old.uniquenick.make_ascii_lowercase();
+            self.by_nick.remove(&old.uniquenick);
         }
         if let Some(existing) = self.profiles.get(&rec.profileid)
             && rec.password.is_empty()
