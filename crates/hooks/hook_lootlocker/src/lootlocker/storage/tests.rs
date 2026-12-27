@@ -104,3 +104,109 @@ fn apply_kv_batch_rolls_back_when_serialized_store_exceeds_limit() {
         "st.kv must roll back completely when serialized store exceeds MAX_STORE_FILE_BYTES"
     );
 }
+
+#[test]
+fn kv_payload_json_matches_reference_for_filter_and_unfiltered() {
+    let mut st = StoreState::default();
+    for (k, v, pub_flag, order) in [
+        ("zeta", "v3", true, 3),
+        ("alpha", "v1", false, 1),
+        ("mid", "v2", true, 2),
+    ] {
+        st.kv.insert(
+            k.to_string(),
+            KvEntry {
+                value: v.to_string(),
+                is_public: pub_flag,
+                order,
+            },
+        );
+    }
+
+    let expected_hit = Json::obj(vec![
+        ("success", Json::Bool(true)),
+        (
+            "payload",
+            Json::Arr(vec![Json::obj(vec![
+                ("key", Json::str("mid")),
+                ("value", Json::str("v2")),
+                ("is_public", Json::Bool(true)),
+                ("order", Json::int(2)),
+            ])]),
+        ),
+    ])
+    .to_string();
+    assert_eq!(kv_payload_json(&st, Some("mid")), expected_hit);
+
+    let expected_miss = Json::obj(vec![
+        ("success", Json::Bool(true)),
+        ("payload", Json::Arr(Vec::new())),
+    ])
+    .to_string();
+    assert_eq!(kv_payload_json(&st, Some("missing")), expected_miss);
+
+    let expected_all = Json::obj(vec![
+        ("success", Json::Bool(true)),
+        (
+            "payload",
+            Json::Arr(vec![
+                Json::obj(vec![
+                    ("key", Json::str("alpha")),
+                    ("value", Json::str("v1")),
+                    ("is_public", Json::Bool(false)),
+                    ("order", Json::int(1)),
+                ]),
+                Json::obj(vec![
+                    ("key", Json::str("mid")),
+                    ("value", Json::str("v2")),
+                    ("is_public", Json::Bool(true)),
+                    ("order", Json::int(2)),
+                ]),
+                Json::obj(vec![
+                    ("key", Json::str("zeta")),
+                    ("value", Json::str("v3")),
+                    ("is_public", Json::Bool(true)),
+                    ("order", Json::int(3)),
+                ]),
+            ]),
+        ),
+    ])
+    .to_string();
+    assert_eq!(kv_payload_json(&st, None), expected_all);
+}
+
+#[test]
+fn storage_files_iterate_in_ascending_id_order() {
+    let mut st = StoreState::default();
+    for id in [42_u64, 3, 19, 1, 100] {
+        st.files.insert(
+            id,
+            PlayerFileEntry {
+                id,
+                name: format!("file_{id}.bin"),
+                purpose: "save_game".to_string(),
+                public: false,
+                revision: 1,
+                revision_id: format!("rev-{id}-1"),
+                size: 0,
+                content_b64: String::new(),
+            },
+        );
+    }
+
+    let iter_ids: Vec<u64> = st.files.values().map(|f| f.id).collect();
+    assert_eq!(iter_ids, vec![1, 3, 19, 42, 100]);
+
+    let doc = serialize_store(&st);
+    let parsed = match Json::parse(&doc) {
+        Some(v) => v,
+        None => panic!("serialize_store must emit valid JSON"),
+    };
+    let serialized_ids: Vec<u64> = parsed
+        .get("files")
+        .as_arr()
+        .iter()
+        .filter_map(|item| item.get_u64("id"))
+        .collect();
+    assert_eq!(serialized_ids, vec![1, 3, 19, 42, 100]);
+}
