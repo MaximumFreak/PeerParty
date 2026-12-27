@@ -497,7 +497,7 @@ def build_plan(
                 )
             )
         if core_pkgs:
-            for crate in ("peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"):
+            for crate in wg.sanitizer_core_pkgs(graph):
                 steps.append(
                     Step(
                         f"feature-check-no-default-{crate}",

@@ -146,25 +146,11 @@ jobs:
 
       - name: Install pinned Linux Rust toolchain (rustfmt + clippy)
         if: needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true'
-        env:
-          CHANNEL: ${{ steps.scope.outputs.rust_channel }}
-        run: |
-          set -euo pipefail
-          # Keep minimal profile so parallel cargo-deny/cargo-machete/rustfmt invocations
-          # never race trying to auto-install default-profile components (clippy/rust-docs).
-          rustup set profile minimal
-          if ! RUSTUP_TOOLCHAIN="$CHANNEL" cargo fmt --version >/dev/null 2>&1 || ! RUSTUP_TOOLCHAIN="$CHANNEL" cargo clippy --version >/dev/null 2>&1; then
-            for i in 1 2 3; do
-              if rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt,clippy --no-self-update; then
-                break
-              fi
-              if [ "$i" -eq 3 ]; then
-                echo "rustup toolchain install failed" >&2
-                exit 1
-              fi
-              sleep $((i * 5))
-            done
-          fi
+        uses: ./.github/actions/install-rustup-toolchain
+        with:
+          channel: ${{ steps.scope.outputs.rust_channel }}
+          set-minimal-profile: "true"
+          check-fmt-clippy: "true"
 
       - name: Save pinned Linux Rust toolchain (rustfmt + clippy)
         if: github.ref == 'refs/heads/main' && (needs.changes.outputs.run_fmt == 'true' || needs.changes.outputs.run_fmt_fuzz == 'true' || needs.changes.outputs.run_deny == 'true' || needs.changes.outputs.run_machete == 'true') && steps.rustup_cache.outputs.cache-hit != 'true'
@@ -884,21 +870,9 @@ jobs:
 
       - name: Install pinned Linux Rust toolchain (rustfmt + clippy)
         if: steps.toolchain_cache.outputs.cache-hit != 'true'
-        shell: bash
-        env:
-          CHANNEL: ${{ steps.rust.outputs.channel }}
-        run: |
-          set -euo pipefail
-          for i in 1 2 3; do
-            if rustup toolchain install "$CHANNEL" --profile minimal --component rustfmt,clippy --no-self-update; then
-              break
-            fi
-            if [ "$i" -eq 3 ]; then
-              echo "rustup toolchain install failed" >&2
-              exit 1
-            fi
-            sleep $((i * 5))
-          done
+        uses: ./.github/actions/install-rustup-toolchain
+        with:
+          channel: ${{ steps.rust.outputs.channel }}
 
       - name: Save pinned Linux Rust toolchain (rustfmt + clippy)
         if: github.ref == 'refs/heads/main' && steps.toolchain_cache.outputs.cache-hit != 'true'
