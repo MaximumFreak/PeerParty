@@ -362,16 +362,16 @@ vtable_group! {
             }
         }
         "GetConnectionName" fn get_name(_this: usize, h: u32, buf: *mut c_char, len: i32) -> bool {
-            let Some(name) = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").conns.get(&h).map(|c| c.name.clone()) else { return false };
-            if let Ok(n) = usize::try_from(len)
-                && n > 0
-                && let Some(dst) = (
-                    // SAFETY: `bounded_bytes_mut` validates non-null and bounds the writable buffer to 65536 bytes.
-                    unsafe { crate::sys::ffi::bounded_bytes_mut(buf as *mut u8, n.min(65536), 65536) }
-                )
-            {
-                text_into(dst, &name);
+            let Ok(n) = usize::try_from(len) else { return false };
+            if n == 0 || buf.is_null() {
+                return false;
             }
+            let Some(name) = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").conns.get(&h).map(|c| c.name.clone()) else { return false };
+            // SAFETY: `bounded_bytes_mut` validates non-null and bounds the writable buffer to 65536 bytes.
+            let Some(dst) = (unsafe { crate::sys::ffi::bounded_bytes_mut(buf as *mut u8, n.min(65536), 65536) }) else {
+                return false;
+            };
+            text_into(dst, &name);
             true
         }
     }

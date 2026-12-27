@@ -57,6 +57,14 @@ fn game_conn_blob_round_trip_and_tamper_rejection() {
         GameConnBlob::Invalid
     );
 
+    // Mismatched claimed SteamID is rejected as Invalid even with a valid signature.
+    let mut bad_id = buf;
+    bad_id[4] ^= 0x01;
+    assert_eq!(
+        verify_game_conn_blob(&bad_id[..n as usize]),
+        GameConnBlob::Invalid
+    );
+
     // Truncated PPGC blob is rejected as Invalid.
     assert_eq!(verify_game_conn_blob(&buf[..20]), GameConnBlob::Invalid);
 

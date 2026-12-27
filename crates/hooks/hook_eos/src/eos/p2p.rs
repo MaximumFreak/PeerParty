@@ -10,7 +10,7 @@ use peerparty_core::{CloseReason, Event, Lan, SendResult};
 
 use super::abi::{self, result::*};
 use super::ids;
-use super::{Kind, add_listener, call, for_each_listener, lan, later, remove_listener, trace};
+use super::{Kind, add_listener, call, for_each_listener, lan, later, trace};
 
 /// Process-global EOS P2P configuration and NAT query state.
 ///
@@ -437,16 +437,9 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn notify_never(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-        add_listener(Kind::Never, f, cd, None)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
-        remove_listener(id);
-    }
+super::shared_handles::eos_notify_pair! {
+    remove: remove_notify;
+    notify_never => Kind::Never,
 }
 
 crate::sys::ffi::ffi_fn! {

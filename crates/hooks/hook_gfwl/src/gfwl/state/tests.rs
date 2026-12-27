@@ -414,13 +414,12 @@ fn invite_get_accepted_info_rejects_null_and_writes_84_bytes() {
         ERROR_INVALID_PARAMETER
     );
     let mut buf = [0xAAu8; 88];
-    if crate::gfwl::lock_sdk(&ACCEPTED_INVITE, "gfwl.state.accepted_invite").is_none() {
-        assert_eq!(
-            // SAFETY: `buf` holds 88 writable bytes (exceeding 84-byte `XINVITE_INFO`).
-            unsafe { invite_get_accepted_info(buf.as_mut_ptr()) },
-            ERROR_FILE_NOT_FOUND
-        );
-    }
+    *crate::gfwl::lock_sdk(&ACCEPTED_INVITE, "gfwl.state.accepted_invite") = None;
+    assert_eq!(
+        // SAFETY: `buf` holds 88 writable bytes (exceeding 84-byte `XINVITE_INFO`).
+        unsafe { invite_get_accepted_info(buf.as_mut_ptr()) },
+        ERROR_FILE_NOT_FOUND
+    );
     *crate::gfwl::lock_sdk(&ACCEPTED_INVITE, "gfwl.state.accepted_invite") = Some(AcceptedInvite {
         inviter_xuid: 0x0009_0000_0000_0042,
         host_ip: Ipv4Addr::new(10, 245, 1, 9),

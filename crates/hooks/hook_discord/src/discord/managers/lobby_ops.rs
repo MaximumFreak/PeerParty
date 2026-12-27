@@ -239,6 +239,10 @@ ffi_fn! {
             st.push_cb(move || invoke_result(callback, cb_data, DISCORD_RESULT_NOT_FOUND));
             return;
         };
+        if !local.connected {
+            st.push_cb(move || invoke_result(callback, cb_data, DISCORD_RESULT_NOT_FOUND));
+            return;
+        }
         let members = local.members.clone();
         let events_cached = st.lobby_events;
         let events_ptr = st.lobby_events_ptr;

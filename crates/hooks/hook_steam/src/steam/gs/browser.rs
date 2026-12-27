@@ -54,21 +54,21 @@ pub(super) unsafe fn read_filters(
     if filters.is_null() {
         return Vec::new();
     }
+    // Steam's own headers pass a pointer to one array of pairs.
+    // SAFETY: Caller guarantees non-null `filters` is readable.
+    let base = unsafe { *filters };
+    if base.is_null() {
+        return Vec::new();
+    }
     let cut = |b: &[u8]| {
         String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())])
             .into_owned()
     };
     (0..n.min(64) as usize)
-        .filter_map(|i| {
-            // Steam's own headers pass a pointer to one array of pairs.
-            // SAFETY: Caller guarantees non-null `filters` is readable.
-            let base = unsafe { *filters };
-            if base.is_null() {
-                return None;
-            }
+        .map(|i| {
             // SAFETY: Caller guarantees `base` points to at least `n.min(64)` readable `KeyValue` entries.
             let kv = unsafe { &*base.add(i) };
-            Some((cut(&kv.key), cut(&kv.value)))
+            (cut(&kv.key), cut(&kv.value))
         })
         .collect()
 }
@@ -539,8 +539,6 @@ mod tests {
     #[test]
     fn start_query_returns_invalid_handle_without_response_or_lan() {
         assert_eq!(start_query(QueryKind::Ping, 0, 27015, 0), -1);
-        if lan().is_none() {
-            assert_eq!(start_query(QueryKind::Ping, 0, 27015, 0x1234), -1);
-        }
+        assert_eq!(start_query(QueryKind::Ping, 0, 27015, 0x1234), -1);
     }
 }

@@ -509,10 +509,10 @@ fn handle_member_status(
         return;
     }
     let uid = social_user_id(member);
-    let lid = if let Some(l) = lan_lobby
+    let lid = if let Some(l) = lan_lobby.as_ref()
         && l.namespace == NS
     {
-        let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
+        let local = SocialLobbyData::from_lan_lobby(l, lan_ref, st.application_id);
         let id = local.id;
         st.lan_to_social_lobby.insert(local.lan_id.clone(), id);
         st.lobbies.insert(id, local);
@@ -533,6 +533,11 @@ fn handle_member_status(
             }
         }
         MemberStatus::Left | MemberStatus::Disconnected | MemberStatus::Kicked => {
+            if lan_lobby.is_none()
+                && let Some(local) = st.lobbies.get_mut(&lid)
+            {
+                local.members.retain(|m| m.id != uid);
+            }
             if let Some(cb) = st.on_lobby_member_removed.clone()
                 && let Some(f) = cb.func
             {
