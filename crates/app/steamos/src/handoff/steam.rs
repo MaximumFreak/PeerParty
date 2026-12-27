@@ -189,9 +189,11 @@ pub(super) fn try_launch_via_steam_rungameid(
     let steam_bin = find_executable("steam")?;
 
     let exec_path = peerparty_rt::os::data_dir().join(HANDOFF_EXEC_FILENAME);
-    let pid_path = rt_dir
-        .map(|rt| rt.join(STEAM_SESSION_PID_FILENAME))
-        .unwrap_or_else(|| PathBuf::from(format!("/tmp/{STEAM_SESSION_PID_FILENAME}")));
+    let Some(rt_dir) = rt_dir else {
+        handoff_log("handoff: missing user runtime dir; refusing /tmp PID file fallback");
+        return None;
+    };
+    let pid_path = rt_dir.join(STEAM_SESSION_PID_FILENAME);
     let _ = fs::remove_file(&pid_path);
     let payload = HandoffExec {
         created_unix: now_unix_secs(),

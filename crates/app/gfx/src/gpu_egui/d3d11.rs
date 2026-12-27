@@ -444,7 +444,12 @@ impl D3d11Egui {
                 mesh_slot.cached_key = (0, 0, 0);
                 return;
             };
-            // SAFETY: `vb` was ensured to hold at least `self.verts_scratch.len()` vertices and is mapped with `WRITE_DISCARD`.
+            if mapped.data.is_null() {
+                ctx.unmap(vb, 0);
+                mesh_slot.cached_key = (0, 0, 0);
+                return;
+            }
+            // SAFETY: `vb` was ensured to hold at least `self.verts_scratch.len()` vertices, is mapped with `WRITE_DISCARD`, and `mapped.data` is non-null.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     self.verts_scratch.as_ptr(),
@@ -458,7 +463,12 @@ impl D3d11Egui {
                 mesh_slot.cached_key = (0, 0, 0);
                 return;
             };
-            // SAFETY: `ib` was ensured to hold at least `self.idxs_scratch.len()` indices and is mapped with `WRITE_DISCARD`.
+            if mapped.data.is_null() {
+                ctx.unmap(ib, 0);
+                mesh_slot.cached_key = (0, 0, 0);
+                return;
+            }
+            // SAFETY: `ib` was ensured to hold at least `self.idxs_scratch.len()` indices, is mapped with `WRITE_DISCARD`, and `mapped.data` is non-null.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     self.idxs_scratch.as_ptr(),
