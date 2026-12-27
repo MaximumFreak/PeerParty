@@ -1,4 +1,7 @@
 use super::*;
+use peerparty_display::desktop;
+use peerparty_input::pad;
+use peerparty_overlay as ui;
 
 /// Whether to draw the overlay inside the game's frames rather than in a window over
 /// them: always where no window shows over a game (`over_games` false: Gamescope) or the

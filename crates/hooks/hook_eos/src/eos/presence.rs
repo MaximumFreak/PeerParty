@@ -7,6 +7,11 @@
 //! `JoinGameAccepted` as that callback, the way a friend's "Join game" from the Epic
 //! overlay would (see net.rs and invite.rs for which SDK takes an invite).
 
+#![expect(
+    non_snake_case,
+    reason = "EOS C ABI struct/field names match the official SDK headers"
+)]
+
 use peerparty_core::sync::traced::Mutex;
 use std::collections::BTreeMap;
 use std::ffi::c_char;
@@ -29,7 +34,6 @@ const DATA: &str = "peerparty:eos:data:";
 // EOS_Presence_EStatus
 const ONLINE: i32 = 1;
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct UsersOptions {
     ApiVersion: i32,
@@ -37,7 +41,6 @@ struct UsersOptions {
     TargetUserId: usize,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct QueryInfo {
     ResultCode: i32,
@@ -46,7 +49,6 @@ struct QueryInfo {
     TargetUserId: usize,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct SetPresenceOptions {
     ApiVersion: i32,
@@ -54,7 +56,6 @@ struct SetPresenceOptions {
     Modification: usize,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct SetPresenceInfo {
     ResultCode: i32,
@@ -63,7 +64,6 @@ struct SetPresenceInfo {
     RichPresenceResultCode: i32,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct DataRecord {
     ApiVersion: i32,
@@ -71,7 +71,6 @@ struct DataRecord {
     Value: *const c_char,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct RecordsOptions {
     ApiVersion: i32,
@@ -79,7 +78,6 @@ struct RecordsOptions {
     Records: *const DataRecord,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct Info {
     ApiVersion: i32,
@@ -95,7 +93,6 @@ struct Info {
     IntegratedPlatform: *const c_char,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct ChangedInfo {
     ClientData: usize,
@@ -103,7 +100,6 @@ struct ChangedInfo {
     PresenceUserId: usize,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct JoinGameAcceptedInfo {
     ClientData: usize,
@@ -483,7 +479,6 @@ crate::sys::ffi::ffi_fn! {
         }
         // SAFETY: `o` was checked non-null and points to a caller-provided `RecordsOptions`.
         let o = unsafe { &*o };
-        #[expect(non_snake_case, reason = "EOS C ABI struct fields")]
         #[repr(C)]
         struct RecordId {
             ApiVersion: i32,

@@ -1,6 +1,7 @@
 use super::session_tests::{multi_monitor_session, session};
 use super::*;
 use peerparty_protocol::Json;
+use peerparty_shell_ui as shell_ui;
 
 #[test]
 fn tick_wait_relaxes_idle_event_driven_compositor_and_clamps_active_timers() {

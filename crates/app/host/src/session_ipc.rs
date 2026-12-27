@@ -3,6 +3,9 @@ use std::time::Instant;
 use peerparty_protocol::ipc::{HookMsg, HostMsg};
 
 use super::*;
+use peerparty_display::desktop;
+use peerparty_input::pad;
+use peerparty_overlay as ui;
 
 /// Request from a game hook to open its pane overlay on a specific page.
 pub(super) struct IpcOpenRequest {

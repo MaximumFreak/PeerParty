@@ -50,28 +50,16 @@ pub use session_handoff::SessionHandoff;
 #[cfg(windows)]
 pub mod shell_bridge;
 
-pub(crate) use peerparty_sys::audio;
 pub mod compositor;
-pub(crate) use peerparty_display::desktop;
 mod firewall_watch;
-pub(crate) use peerparty_gfx::frame;
-pub(crate) use peerparty_gfx::gpu_egui;
-pub(crate) use peerparty_input::input_hub;
 mod instance;
-pub(crate) use peerparty_layout as layout_studio;
 mod overlay_render;
-pub(crate) use peerparty_input::pad;
 pub mod perf;
-mod platform;
-mod tracked;
-pub(crate) use peerparty_perf::hud as perf_hud;
-pub(crate) use peerparty_shell_ui as shell_ui;
 pub mod pipe;
+mod platform;
 mod prefs_sync;
-pub(crate) use peerparty_gfx::raster;
 mod render;
-pub(crate) use peerparty_gfx::ring;
-pub(crate) use peerparty_overlay as ui;
+mod tracked;
 
 #[cfg(windows)]
 pub mod gamebar;
@@ -104,24 +92,24 @@ use peerparty_protocol::ipc::{HookMsg, HostMsg};
 use peerparty_protocol::session::{InputAssignment, InstanceId, InstanceSpec, PaneRect, PaneSlot};
 
 pub use compositor::{CompositorWindow, MonitorBounds, MonitorInfo};
-pub use desktop::Ended;
-use desktop::Rect;
-pub use input_hub::InputBlock;
+pub use peerparty_display::desktop::Ended;
+use peerparty_display::desktop::Rect;
+pub use peerparty_gfx::ring::pixel_frames;
+pub use peerparty_input::input_hub::InputBlock;
 pub use peerparty_protocol::session::LayoutPreset;
-pub use ring::pixel_frames;
 
 use firewall_watch::FirewallEvent;
-use input_hub::InputHub;
 use instance::{FocusHistory, InstanceConn, Surface, Viewport};
-use layout_studio::{LayoutStudio, PlayerInfo, StudioAction, StudioInfo, StudioPad, StudioSync};
 use overlay_render::{FRAME_GAP, scale_for};
+use peerparty_input::input_hub::InputHub;
+use peerparty_layout::{LayoutStudio, PlayerInfo, StudioAction, StudioInfo, StudioPad, StudioSync};
+use peerparty_overlay::{Cmd, Nav, Page};
 use peerparty_rt::launch_types::{
     InstanceInputMode, InstanceInputs, KbmDeviceBinding, PadPortBinding, SlotInput, StaggerMode,
 };
 use peerparty_rt::store::Prefs;
 use peerparty_sys::firewall;
 use tracked::Tracked;
-use ui::{Cmd, Nav, Page};
 
 const VK_SHIFT: i32 = 0x10;
 const VK_MENU: i32 = 0x12;
@@ -141,7 +129,10 @@ pub const CHORD_HOLD: Duration = Duration::from_secs(1);
 /// Controller buttons (not the d-pad or the stick folded into it) still down when the
 /// overlay closes, the Start or B that closed it most often: the game's controllers stay
 /// held back until they're up, or this long (the hook gives up after 2 s by itself).
-const PAD_BUTTONS: u32 = !(pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT);
+const PAD_BUTTONS: u32 = !(peerparty_input::pad::UP
+    | peerparty_input::pad::DOWN
+    | peerparty_input::pad::LEFT
+    | peerparty_input::pad::RIGHT);
 const PADS_HELD_MAX: Duration = Duration::from_secs(1);
 /// `SessionHost::hotkeys`, by name.
 const HOTKEY_NAMES: [&str; 4] = ["Shift+Tab", "Shift+F3", "Shift+F1", "Shift+F2"];

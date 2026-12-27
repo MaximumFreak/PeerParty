@@ -606,8 +606,8 @@ impl CompositorWindow {
         can_click_focus: &[bool],
         instances: &[InstanceConn],
     ) -> Option<usize> {
-        use crate::input_hub::linux_raw;
         use crate::x11::{self, ForwardedInput};
+        use peerparty_input::input_hub::linux_raw;
 
         if !forward_kb {
             self.release_unix_pressed_keys(instances);
@@ -716,13 +716,13 @@ impl CompositorWindow {
     }
 
     fn release_all_unix_inputs(&mut self, instances: &[InstanceConn]) {
-        crate::input_hub::linux_raw::release_x11_fallback();
+        peerparty_input::input_hub::linux_raw::release_x11_fallback();
         self.release_unix_pressed_buttons(instances);
         self.release_unix_pressed_keys(instances);
     }
 
     fn forward_unix_key(&mut self, vk: u8, down: bool, cur_focus: usize, ctx: &UnixForwardCtx<'_>) {
-        use crate::input_hub::linux_raw;
+        use peerparty_input::input_hub::linux_raw;
         use peerparty_protocol::ipc::{HostMsg, WinInput};
 
         if linux_raw::should_drop_synthetic_wayland_key(vk, down) {
@@ -782,7 +782,7 @@ impl CompositorWindow {
             bit,
             down,
         } = btn;
-        use crate::input_hub::linux_raw;
+        use peerparty_input::input_hub::linux_raw;
         use peerparty_protocol::input_shm::MOUSE_LEFT;
         use peerparty_protocol::ipc::{HostMsg, WinInput};
 
@@ -875,7 +875,7 @@ impl CompositorWindow {
         switched: Option<usize>,
         ctx: &UnixForwardCtx<'_>,
     ) {
-        use crate::input_hub::linux_raw;
+        use peerparty_input::input_hub::linux_raw;
         use peerparty_protocol::ipc::{HostMsg, WinInput};
 
         let target_mon = ctx.mons.get(cur_focus).copied().unwrap_or(0);
@@ -912,7 +912,7 @@ impl CompositorWindow {
         switched: Option<usize>,
         ctx: &UnixForwardCtx<'_>,
     ) {
-        use crate::input_hub::linux_raw;
+        use peerparty_input::input_hub::linux_raw;
         use peerparty_protocol::ipc::{HostMsg, WinInput};
 
         let target_mon = ctx.mons.get(cur_focus).copied().unwrap_or(0);

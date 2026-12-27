@@ -2,9 +2,9 @@ pub use peerparty_gfx::render::*;
 
 #[cfg(test)]
 mod tests {
-    use super::super::ui::{self, GameState, Nav, NavAct, NavDir, Overlay, Page};
     use super::*;
     use eframe::egui::{self, Pos2};
+    use peerparty_overlay::{self as ui, GameState, Nav, NavAct, NavDir, Overlay, Page};
     use peerparty_rt::store::Prefs;
 
     fn state() -> GameState {

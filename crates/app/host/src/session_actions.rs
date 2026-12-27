@@ -3,6 +3,8 @@ use std::time::Instant;
 use peerparty_protocol::ipc::HostMsg;
 
 use super::*;
+use peerparty_display::desktop;
+use peerparty_shell_ui as shell_ui;
 
 #[derive(Default)]
 pub(super) struct PerfActionEffects {

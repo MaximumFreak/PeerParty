@@ -1,7 +1,7 @@
 use super::*;
 use crate::dmabuf::DmabufReceiver;
-use crate::ring::PixelFrames;
 use crate::x11::LinuxWindow;
+use peerparty_gfx::ring::PixelFrames;
 
 #[derive(Clone)]
 pub struct FrameHandle(Arc<PixelFrames>);
@@ -298,7 +298,7 @@ impl CompositorOutput {
 
     pub fn set_overlay_ui(
         &self,
-        layer: Option<crate::gpu_egui::EguiLayer>,
+        layer: Option<peerparty_gfx::gpu_egui::EguiLayer>,
         delta: &mut eframe::egui::TexturesDelta,
     ) {
         self.0.set_overlay_ui(layer, std::mem::take(delta));
@@ -320,7 +320,7 @@ impl CompositorOutput {
 
     pub fn swap_underlay_to_overlay(
         &mut self,
-        layer: Option<crate::gpu_egui::EguiLayer>,
+        layer: Option<peerparty_gfx::gpu_egui::EguiLayer>,
         delta: &mut eframe::egui::TexturesDelta,
         stage: Option<StageTransformArg>,
     ) -> bool {

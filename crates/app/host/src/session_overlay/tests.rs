@@ -6,6 +6,7 @@ use super::unix_toast_hud::{
     UnixToastHudRenderer, blend_canvas_into_monitor_rgba, blit_canvas_into_monitor_rgba,
     unix_monitor_allows_toast, unix_monitor_toast_key, unix_monitor_toast_key_with_hud,
 };
+use peerparty_overlay as ui;
 
 #[test]
 fn map_desktop_pos_to_pane_handles_secondary_monitor_offset_and_dpi() {
@@ -27,7 +28,7 @@ fn map_desktop_pos_to_pane_handles_secondary_monitor_offset_and_dpi() {
 
 #[test]
 fn blit_canvas_into_monitor_rgba_swizzles_bgra_and_clips_bounds() {
-    let mut canvas = super::super::raster::Canvas::new(2, 2);
+    let mut canvas = peerparty_gfx::raster::Canvas::new(2, 2);
     // BGRA u32: 0xAA_RR_GG_BB
     canvas.px = vec![0xFF_11_22_33, 0x80_44_55_66, 0xCC_77_88_99, 0x40_AA_BB_CC];
     let mut dst = vec![0u8; 4 * 3 * 4];
@@ -292,7 +293,7 @@ fn blend_canvas_into_monitor_rgba_preserves_underlying_pixels_and_blends_alpha()
     let mut dst = vec![0u8; 2 * 2 * 4];
     // Pre-fill pixel (0, 0) with opaque blue RGBA.
     dst[0..4].copy_from_slice(&[0, 0, 200, 255]);
-    let mut canvas = super::super::raster::Canvas::new(2, 1);
+    let mut canvas = peerparty_gfx::raster::Canvas::new(2, 1);
     // Pixel 0: fully transparent (should preserve underlying blue).
     // Pixel 1: opaque red in BGRA u32 (0xFF_E0_10_20).
     canvas.px = vec![0x00_00_00_00, 0xFF_E0_10_20];
@@ -300,7 +301,7 @@ fn blend_canvas_into_monitor_rgba_preserves_underlying_pixels_and_blends_alpha()
     assert_eq!(&dst[0..4], &[0, 0, 200, 255]);
     assert_eq!(&dst[4..8], &[0xE0, 0x10, 0x20, 255]);
     // Semi-transparent white (premultiplied ~50% alpha: 0x80_80_80_80) over pixel (0, 0).
-    let mut half = super::super::raster::Canvas::new(1, 1);
+    let mut half = peerparty_gfx::raster::Canvas::new(1, 1);
     half.px = vec![0x80_80_80_80];
     blend_canvas_into_monitor_rgba(&mut dst, 2, 2, &half, 0, 0);
     assert_eq!(dst[0], 0x80);

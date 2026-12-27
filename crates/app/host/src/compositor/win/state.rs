@@ -426,7 +426,7 @@ pub struct HostWindow {
     /// Per copy: its ring block and textures, once its hook reported them.
     pub(super) surfaces: Vec<PaneSurfaceEntry>,
     /// Per copy: shared input mapping for GPU multi-mouse virtual cursor rendering.
-    pub(super) pane_inputs: Vec<Option<Arc<crate::input_hub::InputMapping>>>,
+    pub(super) pane_inputs: Vec<Option<Arc<peerparty_input::input_hub::InputMapping>>>,
     /// Per copy: corner toast bitmap drawn inside its pane in Layer 1.
     pub(super) pane_toasts: Vec<Option<Arc<crate::gpu::PaneToast>>>,
     pub(super) pane_huds: Vec<Option<Arc<crate::gpu::PaneToast>>>,

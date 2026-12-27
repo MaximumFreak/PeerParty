@@ -9,15 +9,19 @@ use std::time::Instant;
 use peerparty_protocol::ipc::HostMsg;
 use peerparty_protocol::transport::IpcEndpoint;
 
+use peerparty_display::desktop::{self, Rect};
+use peerparty_gfx::{frame, ring};
+use peerparty_input::input_hub::{self, InputBlock};
+use peerparty_layout::{LayoutStudio, StudioSync};
+use peerparty_shell_ui as shell_ui;
+use peerparty_sys::audio;
+
 use crate::compositor::{CompositorWindow, MonitorBounds};
-use crate::desktop::{self, Rect};
-use crate::input_hub::{self, InputBlock};
 use crate::instance::Viewport;
-use crate::layout_studio::{LayoutStudio, StudioSync};
 use crate::pipe::{Pipe, WriterCmd};
 use crate::session_launch::SessionLaunch;
 use crate::session_overlay::{UnixToastHudRenderer, unix_toast_hud};
-use crate::{AudioState, OverlayOwner, SessionHost, audio, frame, perf, ring, shell_ui};
+use crate::{AudioState, OverlayOwner, SessionHost, perf};
 
 pub mod exports {
     pub use peerparty_display::desktop::notify_ended;
@@ -533,7 +537,10 @@ pub(crate) fn present_shell_frame(
     ui: &mut shell_ui::ShellUi,
     shell_mon: usize,
     use_gpu: bool,
-    gpu_frame: Option<(crate::gpu_egui::EguiLayer, eframe::egui::TexturesDelta)>,
+    gpu_frame: Option<(
+        peerparty_gfx::gpu_egui::EguiLayer,
+        eframe::egui::TexturesDelta,
+    )>,
     stage_arg: Option<([u32; 2], [f32; 4])>,
 ) -> bool {
     if use_gpu {

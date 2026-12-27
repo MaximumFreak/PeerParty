@@ -267,7 +267,7 @@ pub(crate) fn reader(stream: impl Read, tx: Sender<HookMsg>) {
                 break;
             }
             HOOK_MSG_SEQ.fetch_add(1, Ordering::Release);
-            crate::desktop::notify_input();
+            peerparty_display::desktop::notify_input();
         }
     }
 }

@@ -6,11 +6,13 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use super::desktop::Rect;
-use super::gpu_egui::EguiLayer;
+use peerparty_display::desktop::Rect;
+use peerparty_gfx::gpu_egui::EguiLayer;
+use peerparty_gfx::raster;
+use peerparty_overlay::{Cmd, Nav, Overlay};
+
 use super::instance::InstanceConn;
-use super::ui::{Cmd, Nav, Overlay};
-use super::{raster, render, window};
+use super::{render, window};
 
 /// The shortest time between two overlay frames (a mouse reports hundreds of moves a
 /// second; each frame takes them all).
@@ -44,7 +46,7 @@ pub struct OverlayRenderer {
     toast_origin: (i32, i32),
     /// Canonical CPU texture cache for GPU Layer 2 compositing so switching between
     /// Compact Overlay, Full Shell, or monitors always syncs the font atlas cleanly.
-    pub(crate) gpu_tex_cache: super::gpu_egui::EguiTextureCache,
+    pub(crate) gpu_tex_cache: peerparty_gfx::gpu_egui::EguiTextureCache,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,7 +111,7 @@ impl OverlayRenderer {
             toast_key: None,
             #[cfg(any(unix, test))]
             toast_origin: (0, 0),
-            gpu_tex_cache: super::gpu_egui::EguiTextureCache::default(),
+            gpu_tex_cache: peerparty_gfx::gpu_egui::EguiTextureCache::default(),
         }
     }
 

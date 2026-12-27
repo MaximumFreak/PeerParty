@@ -4,6 +4,8 @@ use eframe::egui;
 use peerparty_protocol::ipc::HostMsg;
 
 use super::super::*;
+use peerparty_input::pad;
+use peerparty_shell_ui as shell_ui;
 
 /// Typed outcome returned by `OverlayController::hide_pane`.
 pub(in super::super) struct HidePaneOutcome {

@@ -1,5 +1,7 @@
 use super::session_tests::{InputTestGuard, multi_monitor_session};
 use super::*;
+use peerparty_input::pad;
+use peerparty_shell_ui as shell_ui;
 
 /// `ShellUi` blocks only panes on its hosting monitor; panes on other monitors keep playing.
 #[test]

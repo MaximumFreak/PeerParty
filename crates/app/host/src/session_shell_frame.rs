@@ -3,6 +3,10 @@ use std::time::{Duration, Instant};
 use peerparty_protocol::ipc::HostMsg;
 
 use super::*;
+use peerparty_display::desktop;
+use peerparty_input::input_hub;
+use peerparty_overlay as ui;
+use peerparty_shell_ui as shell_ui;
 
 /// Opens the live Layout Studio inside the Unified Zoom-Out Shell (`Layout` tab).
 pub(super) fn open_layout_studio(host: &mut SessionHost) {

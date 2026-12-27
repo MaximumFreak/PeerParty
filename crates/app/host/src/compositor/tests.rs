@@ -475,8 +475,8 @@ fn dwm_thumbnails_require_explicit_or_failure_allowance_and_hide_during_stage() 
 
 #[test]
 fn egui_texture_cache_snapshot_delta_round_trips_live_textures() {
-    use crate::gpu_egui::EguiTextureCache;
     use eframe::egui;
+    use peerparty_gfx::gpu_egui::EguiTextureCache;
     use std::sync::Arc;
 
     let mut cache = EguiTextureCache::default();

@@ -1,6 +1,8 @@
 use peerparty_protocol::ipc::HostMsg;
 
 use super::super::*;
+use peerparty_display::desktop;
+use peerparty_input::pad;
 
 /// Per-pane compositor window handles (one per instance slot), so each pane carries
 /// its own monitor's compositor HWND even when unfocused or while a UI layer is open.

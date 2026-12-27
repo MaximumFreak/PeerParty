@@ -12,7 +12,7 @@ impl CompositorWindow {
         &mut self,
         i: usize,
         m: &peerparty_protocol::SurfaceMsg,
-        ring: Option<Arc<crate::ring::RingBlock>>,
+        ring: Option<Arc<peerparty_gfx::ring::RingBlock>>,
     ) -> bool {
         let mon = self.pane_monitor(i);
         if !self.outputs.iter().any(Option::is_some) {
@@ -95,7 +95,7 @@ impl CompositorWindow {
     pub fn set_overlay_ui(
         &self,
         m: usize,
-        layer: Option<crate::gpu_egui::EguiLayer>,
+        layer: Option<peerparty_gfx::gpu_egui::EguiLayer>,
         mut delta: eframe::egui::TexturesDelta,
     ) {
         if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {
@@ -209,7 +209,7 @@ impl CompositorWindow {
     pub fn swap_underlay_to_overlay(
         &mut self,
         m: usize,
-        layer: Option<crate::gpu_egui::EguiLayer>,
+        layer: Option<peerparty_gfx::gpu_egui::EguiLayer>,
         mut delta: eframe::egui::TexturesDelta,
         stage: Option<([u32; 2], [f32; 4])>,
     ) {
@@ -244,7 +244,7 @@ impl CompositorWindow {
         &mut self,
         i: usize,
         dmabuf: Option<Arc<crate::dmabuf::DmabufReceiver>>,
-        ring: Option<Arc<crate::ring::RingBlock>>,
+        ring: Option<Arc<peerparty_gfx::ring::RingBlock>>,
     ) {
         if self.cached_panes.len() <= i {
             self.cached_panes.resize_with(i + 1, CachedPane::default);
@@ -275,7 +275,7 @@ impl CompositorWindow {
     pub fn set_overlay_ui_and_stage(
         &self,
         m: usize,
-        layer: Option<crate::gpu_egui::EguiLayer>,
+        layer: Option<peerparty_gfx::gpu_egui::EguiLayer>,
         mut delta: eframe::egui::TexturesDelta,
         stage: Option<([u32; 2], [f32; 4])>,
     ) {
@@ -326,7 +326,7 @@ impl CompositorWindow {
     pub fn set_toast_ui(
         &self,
         m: usize,
-        layer: Option<crate::gpu_egui::EguiLayer>,
+        layer: Option<peerparty_gfx::gpu_egui::EguiLayer>,
         mut delta: eframe::egui::TexturesDelta,
     ) {
         if let Some(w) = self.outputs.get(m).and_then(Option::as_ref) {

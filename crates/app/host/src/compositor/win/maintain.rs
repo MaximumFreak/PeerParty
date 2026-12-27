@@ -9,8 +9,8 @@ use super::state::{
     HostWindow, client_size, is_peer_compositor, primary_compositor_hwnd, restore_dialog_focus,
 };
 use crate::compositor::{HIDDEN, MonitorBounds, PaneRect};
-use crate::desktop;
 use crate::instance::InstanceConn;
+use peerparty_display::desktop;
 
 /// Decides where foreground focus should go after one or more tracked game dialogs
 /// closed: to the first remaining open dialog `(hwnd, Some(pane))`, or back to the

@@ -301,7 +301,7 @@ impl CompositorOutput {
 
     pub fn set_overlay_ui(
         &self,
-        layer: Option<crate::gpu_egui::EguiLayer>,
+        layer: Option<peerparty_gfx::gpu_egui::EguiLayer>,
         delta: &mut eframe::egui::TexturesDelta,
     ) {
         if let Some(gpu) = self.0.gpu.as_ref() {
@@ -336,7 +336,7 @@ impl CompositorOutput {
 
     pub fn swap_underlay_to_overlay(
         &mut self,
-        layer: Option<crate::gpu_egui::EguiLayer>,
+        layer: Option<peerparty_gfx::gpu_egui::EguiLayer>,
         delta: &mut eframe::egui::TexturesDelta,
         stage: Option<StageTransformArg>,
     ) -> bool {

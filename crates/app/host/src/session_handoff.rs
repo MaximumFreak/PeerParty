@@ -5,8 +5,8 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
-use crate::shell_ui::SwitchGameRequest;
-use crate::shell_ui::desktop::{DesktopSlot, DesktopState};
+use peerparty_shell_ui::SwitchGameRequest;
+use peerparty_shell_ui::desktop::{DesktopSlot, DesktopState};
 
 struct ThreadHandoff {
     slot: Arc<Mutex<Option<Box<DesktopState>>>>,
@@ -98,8 +98,8 @@ pub(crate) fn clear_pending_switch_game() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell_ui::backend::NoopAppBackend;
     use eframe::egui;
+    use peerparty_shell_ui::backend::NoopAppBackend;
 
     #[test]
     fn session_handoff_shares_desktop_slot_and_collects_switch_request() {

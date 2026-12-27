@@ -24,6 +24,11 @@
 //! Tested from two Python copies on the EOS SDK (tests/sdk/eos_rtc_test.py); not
 //! yet in a game.
 
+#![expect(
+    non_snake_case,
+    reason = "EOS C ABI struct/field names match the official SDK headers"
+)]
+
 use peerparty_core::sync::traced::Mutex;
 use std::collections::HashMap;
 use std::ffi::c_char;
@@ -137,7 +142,6 @@ fn str_of(p: *const c_char) -> String {
     unsafe { text(p) }.unwrap_or_default()
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct LocalRtcOptions {
     ApiVersion: i32,
@@ -321,7 +325,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 /// Options that start `{ApiVersion, LocalUserId, RoomName}` (most of RTC's).
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct RoomOptions {
     ApiVersion: i32,
@@ -379,7 +382,6 @@ fn complete<T: Send + 'static>(cb: usize, cd: usize, r: i32, local: usize, room:
 
 // ---- EOS_RTC ----
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct JoinRoomOptions {
     ApiVersion: i32,
@@ -437,7 +439,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct BlockOptions {
     ApiVersion: i32,
@@ -516,7 +517,6 @@ fn replay_members(
 
 // ---- EOS_RTCAudio ----
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct AudioBuffer {
     ApiVersion: i32,
@@ -526,7 +526,6 @@ struct AudioBuffer {
     Channels: u32,
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct SendAudioOptions {
     ApiVersion: i32,
@@ -564,7 +563,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct StatusOptions {
     ApiVersion: i32,
@@ -587,7 +585,6 @@ crate::sys::ffi::ffi_fn! {
 }
 
 /// UpdateReceiving (audio) and RTCData's UpdateReceiving share this layout.
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct ReceivingOptions {
     ApiVersion: i32,
@@ -612,7 +609,6 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct VolumeOptions {
     ApiVersion: i32,
@@ -653,7 +649,6 @@ fn update_volume(o: *const VolumeOptions, cd: usize, cb: usize, set: impl Fn(&st
     );
 }
 
-#[expect(non_snake_case, reason = "EOS C ABI struct fields")]
 #[repr(C)]
 struct ParticipantVolumeOptions {
     ApiVersion: i32,

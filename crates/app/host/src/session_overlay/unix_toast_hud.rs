@@ -1,6 +1,8 @@
 use eframe::egui;
 
 use super::super::*;
+use peerparty_gfx::gpu_egui;
+use peerparty_perf::hud as perf_hud;
 
 /// Copies or premultiplied source-over blends a pane's BGRA software `canvas` into a
 /// monitor-sized premultiplied RGBA8 `dst` buffer at `(pane_x, pane_y)`, clipped safely
@@ -9,7 +11,7 @@ fn composite_canvas_into_monitor_rgba(
     dst: &mut [u8],
     mon_w: usize,
     mon_h: usize,
-    canvas: &super::super::raster::Canvas,
+    canvas: &peerparty_gfx::raster::Canvas,
     pane_x: i32,
     pane_y: i32,
     blend: bool,
@@ -80,7 +82,7 @@ pub(crate) fn blit_canvas_into_monitor_rgba(
     dst: &mut [u8],
     mon_w: usize,
     mon_h: usize,
-    canvas: &super::super::raster::Canvas,
+    canvas: &peerparty_gfx::raster::Canvas,
     pane_x: i32,
     pane_y: i32,
 ) {
@@ -325,7 +327,7 @@ pub(crate) fn blend_canvas_into_monitor_rgba(
     dst: &mut [u8],
     mon_w: usize,
     mon_h: usize,
-    canvas: &super::super::raster::Canvas,
+    canvas: &peerparty_gfx::raster::Canvas,
     pane_x: i32,
     pane_y: i32,
 ) {
