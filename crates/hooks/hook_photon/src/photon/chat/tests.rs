@@ -176,7 +176,7 @@ fn full_channels_refuse_and_unknown_ops_fail() {
         Some(&Value::Bools(vec![false]))
     );
     assert_eq!(chat.op(1, &req(77, vec![])).0, -2);
-    // Publishing needs the channel subscribed.
+    // Publishing and reading history need the channel subscribed.
     let (r, e) = chat.op(
         2,
         &req(
@@ -185,6 +185,15 @@ fn full_channels_refuse_and_unknown_ops_fail() {
                 (key::CHANNEL, Value::Str("x".into())),
                 (key::MESSAGE, Value::Str("hi".into())),
             ],
+        ),
+    );
+    assert_eq!(r, -3);
+    assert!(e.is_empty());
+    let (r, e) = chat.op(
+        2,
+        &req(
+            op::CHANNEL_HISTORY,
+            vec![(key::CHANNEL, Value::Str("x".into()))],
         ),
     );
     assert_eq!(r, -3);
