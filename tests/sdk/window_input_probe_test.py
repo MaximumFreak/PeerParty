@@ -47,6 +47,7 @@ from _win32_capture import (  # noqa: E402
     pump_messages,
     read_own_log,
     wait_for,
+    wait_for_hooks_ready,
 )
 
 NO_WINDOW = 0x08000000
@@ -78,14 +79,10 @@ def run_window_input_probe():
     report = {"slot": slot, "pid": os.getpid()}
 
     # Wait until hook_window and hook_input have armed their entry points.
-    deadline = time.time() + 15.0
-    hooks_ready = False
-    while time.time() < deadline:
-        text = read_own_log(log_dir)
-        if "window: instance " in text and "input entry points hooked" in text:
-            hooks_ready = True
-            break
-        time.sleep(0.05)
+    hooks_ready = wait_for_hooks_ready(
+        log_dir,
+        lambda text: "window: instance " in text and "input entry points hooked" in text,
+    )
     report["hooks_ready"] = hooks_ready
 
     user32 = ctypes.WinDLL("user32", use_last_error=True)

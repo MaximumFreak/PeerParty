@@ -147,15 +147,15 @@ impl ShellUi {
         }
         #[cfg(unix)]
         if row.view.chrome.monitor_count >= 2 || row.view.chrome.audio_sinks.len() > 1 {
-            let out_lbl = row
+            let explicit_label = row
                 .view
                 .chrome
                 .player_audio_labels
                 .get(row.pl.index)
                 .filter(|s| !s.is_empty())
-                .map(String::as_str)
-                .unwrap_or("Default");
-            let active_route = row.view.chrome.audio_per_display || out_lbl != "Default";
+                .map(String::as_str);
+            let out_lbl = explicit_label.unwrap_or_else(|| t!("common.default"));
+            let active_route = explicit_label.is_some();
             if shell_chrome::pill_button(
                 ui,
                 &t!("shell.audio_output_pill", device = out_lbl),

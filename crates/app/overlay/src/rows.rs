@@ -506,11 +506,11 @@ impl Overlay {
         Row {
             id: "full_menu".into(),
             ..Row::action(
-                "Full Menu",
+                t!("overlay.full_menu"),
                 if self.single_copy {
-                    "Perf · Library · Settings"
+                    t!("overlay.full_menu_detail_single")
                 } else {
-                    "Layout · Perf · Library · Settings"
+                    t!("overlay.full_menu_detail")
                 },
                 Action::OpenFullMenu,
                 t!("overlay.open"),

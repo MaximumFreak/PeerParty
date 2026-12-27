@@ -285,7 +285,7 @@ impl Overlay {
                 vg,
                 text_col,
             );
-        } else if row.is_on() || row.value == t!("common.off") {
+        } else if row.change.is_none() && (row.is_on() || row.value == t!("common.off")) {
             // A switch, drawn as one (shared with `crates/app/ui_kit/src/shared.rs`).
             let on = row.is_on();
             let sw = Rect::from_min_size(
@@ -329,8 +329,8 @@ fn measure_row_right_controls<'a>(
                 .size()
                 .x;
             vw + 42.0
-        } else if row.is_on() || row.value == t!("common.off") {
-            58.0 + if row.change.is_some() { 10.0 } else { 0.0 }
+        } else if row.change.is_none() && (row.is_on() || row.value == t!("common.off")) {
+            58.0
         } else {
             let vw = ui
                 .painter()
