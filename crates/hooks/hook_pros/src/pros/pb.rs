@@ -126,6 +126,11 @@ impl<'a> PbReader<'a> {
         self.pos >= self.buf.len()
     }
 
+    /// Returns the current byte offset into the buffer.
+    pub fn pos(&self) -> usize {
+        self.pos
+    }
+
     /// Reads an unsigned base-128 varint.
     pub fn read_varint(&mut self) -> Option<u64> {
         let mut out: u64 = 0;

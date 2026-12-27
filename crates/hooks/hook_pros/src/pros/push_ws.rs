@@ -29,7 +29,7 @@ use crate::util::encoding::random_text;
 use crate::util::http::write_http_error;
 use crate::util::ws::{FrameAction, OP_BINARY, OP_TEXT, frame, handshake_response, serve_frames};
 
-use super::auth::{local_identity, peer_from_user_id};
+use super::auth::{local_identity, peer_from_user_id, peer_user_id};
 use super::pb::{PbReader, PbWriter, WIRE_LEN, WIRE_VARINT, encode_duration};
 use super::{CHAT_SOCK, INVITE_SOCK, PARTY_NS, SESSION_NS, SIG_SOCK};
 
@@ -424,8 +424,12 @@ fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
         if !lan.peers().iter().any(|(p, _)| *p == from) {
             return;
         }
-        // Relay raw SignalingMessage protobuf directly to local Push WebSocket listeners.
-        broadcast_push(PUSH_MSG_SIGNALING, Some(data));
+        // Overwrite field 3 (`user_id_from`) with the verified sender peer's PROS user ID
+        // so a LAN peer cannot spoof another peer's identity.
+        let verified = ensure_signaling_sender(data, &peer_user_id(from));
+        if verified.len() <= MAX_RELAY_PAYLOAD {
+            broadcast_push(PUSH_MSG_SIGNALING, Some(&verified));
+        }
     } else if socket == CHAT_SOCK {
         super::presence::ingest_lan_chat(from, data);
     } else if socket == INVITE_SOCK {
@@ -452,26 +456,25 @@ fn signaling_target_user_id(raw: &[u8]) -> Option<String> {
     None
 }
 
-/// Rewrites `user_id_from` (field 3) on a `SignalingMessage` if absent so the remote
-/// peer always sees the sender's PROS user ID.
+/// Rewrites `user_id_from` (field 3) on a `SignalingMessage` to `sender_uid` so a
+/// sender can never omit or spoof the originating PROS user ID.
 fn ensure_signaling_sender(raw: &[u8], sender_uid: &str) -> Vec<u8> {
-    let mut has_from = false;
+    let mut out = Vec::with_capacity(raw.len() + sender_uid.len() + 4);
     let mut r = PbReader::new(raw);
-    while let Some((f, wire)) = r.next_tag() {
-        if f == 3 && wire == WIRE_LEN {
-            if let Some(s) = r.read_string()
-                && !s.is_empty()
-            {
-                has_from = true;
-            }
-        } else if r.skip(wire).is_none() {
+    while !r.is_eof() {
+        let start = r.pos();
+        let Some((f, wire)) = r.next_tag() else {
+            out.extend_from_slice(&raw[start..]);
+            break;
+        };
+        if r.skip(wire).is_none() {
+            out.extend_from_slice(&raw[start..]);
             break;
         }
+        if f != 3 {
+            out.extend_from_slice(&raw[start..r.pos()]);
+        }
     }
-    if has_from {
-        return raw.to_vec();
-    }
-    let mut out = raw.to_vec();
     let mut patch = PbWriter::new();
     patch.write_string(3, sender_uid);
     out.extend_from_slice(&patch.into_bytes());
@@ -715,6 +718,31 @@ mod tests {
             signaling_target_user_id(&raw).as_deref(),
             Some("0123456789abcdef0123456789abcdef")
         );
+    }
+
+    #[test]
+    fn ensure_signaling_sender_overwrites_spoofed_field_3() {
+        let mut sig = PbWriter::new();
+        sig.write_string(1, "msg-1");
+        sig.write_string(3, "spoofed-sender");
+        sig.write_string(4, "target-uid");
+        sig.write_bytes(5, b"offer");
+        let raw = sig.into_bytes();
+        let patched = ensure_signaling_sender(&raw, "real-sender");
+        assert_eq!(
+            signaling_target_user_id(&patched).as_deref(),
+            Some("target-uid")
+        );
+        let mut r = PbReader::new(&patched);
+        let mut senders = Vec::new();
+        while let Some((f, wire)) = r.next_tag() {
+            if f == 3 && wire == WIRE_LEN {
+                senders.push(r.read_string().unwrap());
+            } else {
+                r.skip(wire).unwrap();
+            }
+        }
+        assert_eq!(senders, vec!["real-sender".to_string()]);
     }
 
     #[test]

@@ -641,6 +641,19 @@ pub(super) fn handle_lan_packet(lan: &Lan, peer: PeerId, socket: &str, data: &[u
         let Some((channel_id, message_id, content)) = decode_chat_packet(data) else {
             return;
         };
+        if !lan.peers().iter().any(|(p, _)| *p == peer) {
+            return;
+        }
+        // For lobby/match/party-scoped channels (e.g. `<type>.<lobby_id>`), require the
+        // sender to be a current member of that lobby.
+        let target_id = channel_id
+            .split_once('.')
+            .map_or(channel_id, |(_, target)| target);
+        if let Some(lobby) = lan.lobby(target_id)
+            && !lobby.members.iter().any(|m| m.id == peer)
+        {
+            return;
+        }
         let now = now_iso();
         let sender_name = lan.peer_name(peer).unwrap_or_else(|| "Player".to_string());
         let msg = Json::obj(vec![

@@ -409,15 +409,19 @@ impl Chat {
         let n = param(p, key::HISTORY_LENGTH)
             .and_then(Value::as_i32)
             .unwrap_or(-1);
-        if let Some(ch) = self.channel(app, &name) {
-            let past: Vec<&(i32, String, Value)> = if n < 0 {
-                ch.history.iter().collect()
-            } else {
-                ch.history.iter().rev().take(n as usize).rev().collect()
-            };
-            if !past.is_empty() {
-                out.push((conn, messages_event(&name, &past)));
-            }
+        let Some(ch) = self
+            .channel(app, &name)
+            .filter(|c| c.subscribers.contains(&conn))
+        else {
+            return -3;
+        };
+        let past: Vec<&(i32, String, Value)> = if n < 0 {
+            ch.history.iter().collect()
+        } else {
+            ch.history.iter().rev().take(n as usize).rev().collect()
+        };
+        if !past.is_empty() {
+            out.push((conn, messages_event(&name, &past)));
         }
         0
     }
