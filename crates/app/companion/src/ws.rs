@@ -5,6 +5,7 @@
 //! syscall (preventing TCP segment splits when paired with `TCP_NODELAY`).
 
 use std::io::{self, IoSlice, Read, Write};
+use std::time::{Duration, Instant};
 
 const WS_GUID: &[u8] = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -167,7 +168,76 @@ pub fn read_frame_with_ping<R: Read>(
     max_payload: usize,
     mut on_ping: impl FnMut(&[u8]),
 ) -> io::Result<Option<WsFrame>> {
-    let Some((fin, opcode, mut payload)) = read_single_raw_frame(r, max_payload)? else {
+    read_frame_inner(r, max_payload, None, &mut |_, _| {}, &mut on_ping)
+}
+
+/// Reads and unmasks a client-to-server WebSocket message bounded by `max_payload` within a
+/// strict total wall-clock `timeout`, updating the reader timeout via `set_timeout` before
+/// every `read()` inside both continuation/ping loops and frame header/payload reads.
+pub fn read_frame_with_deadline<R: Read>(
+    r: &mut R,
+    max_payload: usize,
+    timeout: Duration,
+    mut set_timeout: impl FnMut(&R, Duration),
+    mut on_ping: impl FnMut(&[u8]),
+) -> io::Result<Option<WsFrame>> {
+    read_frame_inner(
+        r,
+        max_payload,
+        Some(Instant::now() + timeout),
+        &mut set_timeout,
+        &mut on_ping,
+    )
+}
+
+fn apply_deadline<R: Read>(
+    r: &R,
+    deadline: Option<Instant>,
+    set_timeout: &mut impl FnMut(&R, Duration),
+) -> io::Result<()> {
+    if let Some(dl) = deadline {
+        let now = Instant::now();
+        if now >= dl {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "ws read deadline"));
+        }
+        set_timeout(
+            r,
+            dl.saturating_duration_since(now)
+                .max(Duration::from_millis(1)),
+        );
+    }
+    Ok(())
+}
+
+fn read_exact_with_deadline<R: Read>(
+    r: &mut R,
+    buf: &mut [u8],
+    deadline: Option<Instant>,
+    set_timeout: &mut impl FnMut(&R, Duration),
+) -> io::Result<()> {
+    let mut read = 0usize;
+    while read < buf.len() {
+        apply_deadline(r, deadline, set_timeout)?;
+        match r.read(&mut buf[read..]) {
+            Ok(0) => return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "ws closed")),
+            Ok(n) => read += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn read_frame_inner<R: Read>(
+    r: &mut R,
+    max_payload: usize,
+    deadline: Option<Instant>,
+    set_timeout: &mut impl FnMut(&R, Duration),
+    on_ping: &mut impl FnMut(&[u8]),
+) -> io::Result<Option<WsFrame>> {
+    let Some((fin, opcode, mut payload)) =
+        read_single_raw_frame(r, max_payload, deadline, set_timeout)?
+    else {
         return Ok(None);
     };
     if opcode == 0 {
@@ -188,6 +258,7 @@ pub fn read_frame_with_ping<R: Read>(
     }
     let mut fragments = 0usize;
     loop {
+        apply_deadline(r, deadline, set_timeout)?;
         fragments += 1;
         if fragments > MAX_CONTINUATION_FRAMES {
             return Err(io::Error::new(
@@ -196,7 +267,9 @@ pub fn read_frame_with_ping<R: Read>(
             ));
         }
         let remaining = max_payload.saturating_sub(payload.len());
-        let Some((c_fin, c_op, c_data)) = read_single_raw_frame(r, remaining)? else {
+        let Some((c_fin, c_op, c_data)) =
+            read_single_raw_frame(r, remaining, deadline, set_timeout)?
+        else {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "timed out awaiting websocket continuation frame",
@@ -236,9 +309,11 @@ pub fn read_frame_with_ping<R: Read>(
 fn read_single_raw_frame<R: Read>(
     r: &mut R,
     max_payload: usize,
+    deadline: Option<Instant>,
+    set_timeout: &mut impl FnMut(&R, Duration),
 ) -> io::Result<Option<(bool, u8, Vec<u8>)>> {
     let mut head = [0u8; 2];
-    match read_first_byte(r, &mut head[0])? {
+    match read_first_byte(r, &mut head[0], deadline, set_timeout)? {
         FirstByte::WouldBlock => return Ok(None),
         FirstByte::Eof => {
             return Err(io::Error::new(
@@ -248,7 +323,7 @@ fn read_single_raw_frame<R: Read>(
         }
         FirstByte::Got => {}
     }
-    r.read_exact(&mut head[1..2])?;
+    read_exact_with_deadline(r, &mut head[1..2], deadline, set_timeout)?;
     let fin = (head[0] & 0x80) != 0;
     let opcode = head[0] & 0x0F;
     let masked = (head[1] & 0x80) != 0;
@@ -257,12 +332,12 @@ fn read_single_raw_frame<R: Read>(
         0..=125 => usize::from(len_code),
         126 => {
             let mut ext = [0u8; 2];
-            r.read_exact(&mut ext)?;
+            read_exact_with_deadline(r, &mut ext, deadline, set_timeout)?;
             usize::from(u16::from_be_bytes(ext))
         }
         127 => {
             let mut ext = [0u8; 8];
-            r.read_exact(&mut ext)?;
+            read_exact_with_deadline(r, &mut ext, deadline, set_timeout)?;
             let raw = u64::from_be_bytes(ext);
             usize::try_from(raw).unwrap_or(usize::MAX)
         }
@@ -287,10 +362,10 @@ fn read_single_raw_frame<R: Read>(
         ));
     }
     let mut mask = [0u8; 4];
-    r.read_exact(&mut mask)?;
+    read_exact_with_deadline(r, &mut mask, deadline, set_timeout)?;
     let mut payload = vec![0u8; payload_len];
     if payload_len > 0 {
-        r.read_exact(&mut payload)?;
+        read_exact_with_deadline(r, &mut payload, deadline, set_timeout)?;
         unmask_payload(&mut payload, mask);
     }
     Ok(Some((fin, opcode, payload)))
@@ -315,9 +390,15 @@ enum FirstByte {
     Eof,
 }
 
-fn read_first_byte<R: Read>(r: &mut R, out: &mut u8) -> io::Result<FirstByte> {
+fn read_first_byte<R: Read>(
+    r: &mut R,
+    out: &mut u8,
+    deadline: Option<Instant>,
+    set_timeout: &mut impl FnMut(&R, Duration),
+) -> io::Result<FirstByte> {
     let mut one = [0u8; 1];
     loop {
+        apply_deadline(r, deadline, set_timeout)?;
         match r.read(&mut one) {
             Ok(0) => return Ok(FirstByte::Eof),
             Ok(_) => {
@@ -327,6 +408,12 @@ fn read_first_byte<R: Read>(r: &mut R, out: &mut u8) -> io::Result<FirstByte> {
             Err(e)
                 if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut =>
             {
+                if deadline.is_some() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "websocket read deadline exceeded",
+                    ));
+                }
                 return Ok(FirstByte::WouldBlock);
             }
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -885,5 +972,28 @@ mod tests {
             matches!(&eof, Err(e) if e.kind() == io::ErrorKind::UnexpectedEof),
             "expected UnexpectedEof on clean stream end, got {eof:?}"
         );
+    }
+
+    #[test]
+    fn read_frame_with_deadline_enforces_total_budget() {
+        struct Slow(Duration);
+        impl Read for Slow {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                std::thread::sleep(self.0);
+                buf[0] = 0x81;
+                Ok(1)
+            }
+        }
+        let mut t = Vec::new();
+        let err = read_frame_with_deadline(
+            &mut Slow(Duration::from_millis(25)),
+            1024,
+            Duration::from_millis(60),
+            |_, r| t.push(r),
+            |_| {},
+        )
+        .expect_err("expected TimedOut when slow reader exceeds deadline");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(t.len() >= 2 && t.iter().all(|d| !d.is_zero()) && t[t.len() - 1] < t[0]);
     }
 }

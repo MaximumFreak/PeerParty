@@ -142,19 +142,35 @@ fn authenticate(
     ok
 }
 
+const HELLO_TIMEOUT: Duration = Duration::from_secs(4);
+
 fn read_initial_hello(
     conn: &mut MaybeTlsStream<TcpStream>,
     leftover: &mut Vec<u8>,
 ) -> Option<ClientHello> {
-    let _ = conn
-        .get_ref()
-        .set_read_timeout(Some(Duration::from_secs(4)));
+    let _ = conn.get_ref().set_read_timeout(Some(HELLO_TIMEOUT));
     let frame = if leftover.is_empty() {
-        ws::read_frame(conn, MAX_CLIENT_MSG_BYTES)
+        ws::read_frame_with_deadline(
+            conn,
+            MAX_CLIENT_MSG_BYTES,
+            HELLO_TIMEOUT,
+            |c, rem| {
+                let _ = c.get_ref().set_read_timeout(Some(rem));
+            },
+            |_| {},
+        )
     } else {
         let mut cursor = io::Cursor::new(leftover.as_slice());
         let mut chained = (&mut cursor).chain(&mut *conn);
-        let res = ws::read_frame(&mut chained, MAX_CLIENT_MSG_BYTES);
+        let res = ws::read_frame_with_deadline(
+            &mut chained,
+            MAX_CLIENT_MSG_BYTES,
+            HELLO_TIMEOUT,
+            |c, rem| {
+                let _ = c.get_ref().1.get_ref().set_read_timeout(Some(rem));
+            },
+            |_| {},
+        );
         let consumed = cursor.position() as usize;
         leftover.drain(..consumed);
         res

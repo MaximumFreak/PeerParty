@@ -451,7 +451,14 @@ fn handle_connection(stream: TcpStream, identity: Arc<SelfSignedIdentity>, ctx: 
         return;
     }
     let mut conn = if peek[0] == 0x16 {
-        match TlsServerStream::accept(stream, &identity) {
+        match TlsServerStream::accept_with_deadline(
+            stream,
+            &identity,
+            crate::tls::HANDSHAKE_TIMEOUT,
+            |s, rem| {
+                let _ = s.set_read_timeout(Some(rem));
+            },
+        ) {
             Ok(tls) => MaybeTlsStream::Tls(Box::new(tls)),
             Err(e) => {
                 log_shared(
