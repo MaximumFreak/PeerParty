@@ -110,18 +110,33 @@ pub fn make_fifo(path: &Path, mode: libc::mode_t) -> std::io::Result<()> {
 
 /// Ensures `dir` exists as a private directory (mode 0700 on Unix) owned by this user.
 /// Rejects pre-existing symlinks, non-directories, or directories owned by another user,
-/// falling back to a unique private sibling directory (`peerparty-<uid>-<pid>-<counter>`).
+/// falling back to a unique private sibling directory (`peerparty-<uid>-<pid>-<counter>`)
+/// that is cached per requested path for the lifetime of the process.
 fn make_private_dir(dir: &Path) -> PathBuf {
     #[cfg(unix)]
     {
+        use std::collections::HashMap;
         use std::io::ErrorKind;
         use std::os::unix::fs::DirBuilderExt;
         use std::sync::atomic::{AtomicU64, Ordering};
+        use std::sync::{Mutex, OnceLock};
 
         if ensure_owned_private_dir(dir) {
             return dir.to_path_buf();
         }
+        static FALLBACK_DIRS: OnceLock<Mutex<HashMap<PathBuf, PathBuf>>> = OnceLock::new();
         static FALLBACK_COUNTER: AtomicU64 = AtomicU64::new(0);
+        let cache = FALLBACK_DIRS.get_or_init(|| Mutex::new(HashMap::new()));
+        let cached = cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(dir)
+            .cloned();
+        if let Some(prev) = cached
+            && ensure_owned_private_dir(&prev)
+        {
+            return prev;
+        }
         let uid = user_id();
         let pid = std::process::id();
         let temp_dir = std::env::temp_dir();
@@ -143,6 +158,10 @@ fn make_private_dir(dir: &Path) -> PathBuf {
                 match std::fs::DirBuilder::new().mode(0o700).create(&candidate) {
                     Ok(()) => {
                         if ensure_owned_private_dir(&candidate) {
+                            cache
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(dir.to_path_buf(), candidate.clone());
                             return candidate;
                         }
                     }
@@ -162,8 +181,10 @@ fn make_private_dir(dir: &Path) -> PathBuf {
 
 #[cfg(unix)]
 fn ensure_owned_private_dir(dir: &Path) -> bool {
+    use std::ffi::CString;
     use std::io::ErrorKind;
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::DirBuilderExt;
 
     match std::fs::DirBuilder::new().mode(0o700).create(dir) {
         Ok(()) => {}
@@ -183,13 +204,30 @@ fn ensure_owned_private_dir(dir: &Path) -> bool {
         }
         Err(_) => return false,
     }
-    let Ok(meta) = std::fs::symlink_metadata(dir) else {
+    let Ok(c_path) = CString::new(dir.as_os_str().as_bytes()) else {
         return false;
     };
-    if !meta.file_type().is_dir() || meta.uid() != user_id() {
+    // SAFETY: `c_path` is a valid NUL-terminated string; `O_DIRECTORY | O_NOFOLLOW`
+    // ensures we never follow a symlink swapped in after `create`.
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
         return false;
     }
-    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).is_ok()
+    // SAFETY: `libc::stat` is plain-old-data and populated by `fstat` on success.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fd` is an open directory descriptor and `st` is valid writable storage.
+    let ok = unsafe { libc::fstat(fd, &mut st) } == 0
+        && (st.st_mode & libc::S_IFMT) == libc::S_IFDIR
+        && st.st_uid == user_id()
+        && unsafe { libc::fchmod(fd, 0o700) } == 0;
+    // SAFETY: `fd` is owned solely by this function and closed once.
+    unsafe { libc::close(fd) };
+    ok
 }
 
 /// The program process `pid` runs (`/proc/<pid>/exe`).
@@ -344,6 +382,11 @@ mod tests {
 
         let got = make_private_dir(&link);
         assert_ne!(got, link, "symlink path must not be accepted");
+        assert_eq!(
+            make_private_dir(&link),
+            got,
+            "fallback directory must remain stable across repeated calls"
+        );
 
         let link_meta = std::fs::symlink_metadata(&link).expect("link metadata");
         assert!(
