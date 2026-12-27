@@ -155,7 +155,12 @@ pub fn identify_module(file: &str, names: &[&str]) -> Option<Sdk> {
             )
         })
     };
-    if kind == Some(Sdk::SteamClient) && file.to_ascii_lowercase().starts_with("steam_api") && api()
+    if kind == Some(Sdk::SteamClient)
+        && file
+            .as_bytes()
+            .get(..9)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"steam_api"))
+        && api()
     {
         return Some(Sdk::SteamApi);
     }
@@ -206,6 +211,26 @@ mod tests {
             identify_module("steam_api.dll", &both[..2]),
             Some(Sdk::SteamClient)
         );
+        // Zero-alloc ASCII byte prefix check matches to_ascii_lowercase().starts_with().
+        for name in [
+            "steam_api",
+            "STEAM_API64.dll",
+            "Steam_Api.dll",
+            "steam_apié.dll",
+            "steam_ap\u{00e9}.dll",
+            "ésteam_api.dll",
+            "日本語.dll",
+            "steam_ap",
+            "steam",
+            "",
+        ] {
+            let expected = if name.to_ascii_lowercase().starts_with("steam_api") {
+                Some(Sdk::SteamApi)
+            } else {
+                Some(Sdk::SteamClient)
+            };
+            assert_eq!(identify_module(name, &both), expected, "{name}");
+        }
         assert_eq!(
             identify(["PartyInitialize", "PartyCreateNewNetwork"]),
             Some(Sdk::Party)
