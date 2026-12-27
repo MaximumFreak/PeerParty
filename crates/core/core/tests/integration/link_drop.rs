@@ -254,6 +254,7 @@ fn a_connection_cut_mid_stream_again_and_again_loses_nothing() {
         s.clear();
     }
     let mut sent = 0u32;
+    let mut got = Vec::new();
     for _ in 0..6 {
         for _ in 0..40 {
             assert_ne!(
@@ -270,11 +271,15 @@ fn a_connection_cut_mid_stream_again_and_again_loses_nothing() {
         }
         // On A's side, as what B sent is still coming in.
         a.cut_connection(b.me());
+        // Wait for this batch to be delivered before firing the next cut:
+        // `cut_connection` closes the socket asynchronously, so checking
+        // `peer_trust().is_some()` alone can return true on the dying
+        // connection and stack cuts before replay/gap recovery finishes.
+        got.extend(receive_all(&a, &b, &c, &mut seen, 40));
         pump(&[&a, &b, &c], &mut seen, 30, "A and B to reconnect", |_| {
             a.peer_trust(b.me()).is_some() && b.peer_trust(a.me()).is_some()
         });
     }
-    let got = receive_all(&a, &b, &c, &mut seen, sent as usize);
     let numbers: Vec<u32> = got
         .iter()
         .map(|d| u32::from_le_bytes(d[..4].try_into().unwrap()))
