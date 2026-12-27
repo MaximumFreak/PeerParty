@@ -436,8 +436,7 @@ impl State {
             return;
         }
         held.lobby.members.retain(|m| m.id != from);
-        let lobby = held.lobby.clone();
-        self.broadcast(&lobby);
+        Self::broadcast_peers(&mut self.peers, &held.lobby, held.secret);
         self.events.push_back(Event::MemberStatus {
             lobby: id,
             member: from,
@@ -464,11 +463,10 @@ impl State {
                 *owed = true
             }
             _ => {
-                let lobby = held.lobby.clone();
                 if stranger {
                     self.stranger_casts.insert(id.clone(), (now, false));
                 }
-                self.broadcast(&lobby);
+                Self::broadcast_peers(&mut self.peers, &held.lobby, held.secret);
             }
         }
         self.events.push_back(Event::MemberUpdated {
