@@ -54,10 +54,12 @@ fn update_handle_list(
     lobby_id: &str,
     update_both: bool,
     mut f: impl FnMut(&mut VecDeque<Json>) -> bool,
-) {
-    let Some(lan) = net::lan() else { return };
+) -> Result<(), String> {
+    let Some(lan) = net::lan() else {
+        return Ok(());
+    };
     let Some(mut lobby) = lan.lobby(lobby_id) else {
-        return;
+        return Ok(());
     };
     let is_owner = lobby.owner == lan.me();
     if is_owner {
@@ -67,33 +69,40 @@ fn update_handle_list(
                 &mut lobby.attrs,
                 attr_json("handles", &Json::Arr(Vec::from(list)), true),
             );
-            let _ = lan.update(lobby_id, Some(&lobby), &[], &[]);
+            if let Err(e) = lan.update(lobby_id, Some(&lobby), &[], &[]) {
+                log!("xboxlive mpsd: handle list lan.update failed for {lobby_id}: {e:?}");
+                return Err(format!("{e:?}"));
+            }
         }
     }
     if (update_both || !is_owner)
         && let Some(me) = lobby.member(lan.me())
     {
         let mut list = VecDeque::from(jattr(&me.attrs, "h").as_arr().to_vec());
-        if f(&mut list) {
-            let _ = lan.update(
+        if f(&mut list)
+            && let Err(e) = lan.update(
                 lobby_id,
                 None,
                 &[attr_json("h", &Json::Arr(Vec::from(list)), true)],
                 &[],
-            );
+            )
+        {
+            log!("xboxlive mpsd: member handle lan.update failed for {lobby_id}: {e:?}");
+            return Err(format!("{e:?}"));
         }
     }
+    Ok(())
 }
 
-fn attach_handle_to_lobby(lobby_id: &str, handle_json: &Json) {
+fn attach_handle_to_lobby(lobby_id: &str, handle_json: &Json) -> Result<(), String> {
     update_handle_list(lobby_id, false, |list| {
         upsert_handle_in_list(list, handle_json);
         true
-    });
+    })
 }
 
 pub(super) fn detach_handle_from_lobby(lobby_id: &str, handle_id: &str) {
-    update_handle_list(lobby_id, true, |list| {
+    if let Err(e) = update_handle_list(lobby_id, true, |list| {
         let before = list.len();
         list.retain(|h| {
             !h.get("id")
@@ -101,7 +110,9 @@ pub(super) fn detach_handle_from_lobby(lobby_id: &str, handle_id: &str) {
                 .is_some_and(|id| id.eq_ignore_ascii_case(handle_id))
         });
         list.len() != before
-    });
+    }) {
+        log!("xboxlive mpsd: detach_handle_from_lobby({lobby_id}, {handle_id}) failed: {e}");
+    }
 }
 
 pub(super) fn post_handle(body: &Json) -> (u16, String) {
@@ -154,7 +165,11 @@ pub(super) fn post_handle(body: &Json) -> (u16, String) {
         template: template.clone(),
         name: name.clone(),
     });
-    attach_handle_to_lobby(&lobby_id, &handle_json);
+    if let Err(e) = attach_handle_to_lobby(&lobby_id, &handle_json) {
+        log!("xboxlive mpsd: post_handle failed to attach {id} to {lobby_id}: {e}");
+        let _ = super::super::state().mpsd.remove_handle(&id);
+        return (500, String::new());
+    }
 
     if kind == "invite"
         && let Some(invited_xuid) = body
