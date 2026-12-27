@@ -270,13 +270,12 @@ fn process_udp_datagram<'a>(
     let Some((kind, peer, body)) = parse_datagram(bytes) else {
         return;
     };
-    let conn = match last_conn {
-        Some((p, c)) if *p == peer => c.clone(),
-        _ => {
-            let Some(c) = sink.conn(peer) else { return };
-            *last_conn = Some((peer, c.clone()));
-            c
-        }
+    if !matches!(last_conn, Some((p, _)) if *p == peer) {
+        let Some(c) = sink.conn(peer) else { return };
+        *last_conn = Some((peer, c));
+    }
+    let Some((_, conn)) = last_conn.as_ref() else {
+        return;
     };
     // Direct in-process tunnels deliver authenticated datagrams via
     // `deliver_dgram`, never over the OS UDP socket (their synthetic
@@ -308,7 +307,7 @@ fn process_udp_datagram<'a>(
             from: Some(from),
             elsewhere,
         },
-        &conn,
+        conn,
         data,
         sink,
         out,
