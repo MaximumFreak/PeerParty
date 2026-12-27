@@ -1,7 +1,7 @@
 //! GameSpy Presence & Messaging (`gpcm` TCP 29900), Profile Search (`gpsp` TCP 29901),
 //! and GameStats (`gstats` TCP 29920) local LAN stand-ins.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
@@ -315,9 +315,10 @@ impl GpcmSession {
             let rec = s.get_or_create_for_nick(&nick);
             let mut buddy_ids: Vec<u32> =
                 s.buddies.get(&rec.profileid).cloned().unwrap_or_default();
+            let mut seen: HashSet<u32> = buddy_ids.iter().copied().collect();
             // Include other known LAN peer profiles as buddies so friends lists populate.
             for &other_pid in s.profiles.keys() {
-                if other_pid != rec.profileid && !buddy_ids.contains(&other_pid) {
+                if other_pid != rec.profileid && seen.insert(other_pid) {
                     buddy_ids.push(other_pid);
                 }
             }
@@ -651,16 +652,17 @@ pub fn handle_gstats_message(msg: &[(String, String)], sesskey: u32) -> Vec<u8> 
             let lid = crypto::kv_get(msg, "lid")
                 .and_then(|v| v.parse::<u32>().ok())
                 .unwrap_or(0);
-            let data = {
-                let s = store().lock();
-                s.stats_pd.get(&(pid, lid)).cloned().unwrap_or_default()
-            };
-            let data_str = String::from_utf8_lossy(&data);
+            let lid_str = lid.to_string();
+            let pid_str = pid.to_string();
+            let mod_str = now_unix_secs().to_string();
             let mut kv = KvBuilder::new();
+            let s = store().lock();
+            let data = s.stats_pd.get(&(pid, lid)).map_or(&[][..], Vec::as_slice);
+            let data_str = String::from_utf8_lossy(data);
             kv.pair("getpdr", "1")
-                .pair("lid", &lid.to_string())
-                .pair("pid", &pid.to_string())
-                .pair("mod", &now_unix_secs().to_string())
+                .pair("lid", &lid_str)
+                .pair("pid", &pid_str)
+                .pair("mod", &mod_str)
                 .pair("length", &data.len().to_string())
                 .pair("data", &data_str);
             kv.finish()

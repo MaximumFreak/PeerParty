@@ -475,18 +475,18 @@ impl Server {
                 }
                 // 0 FillRoom: fullest first; 1 SerialMatching: oldest first (list
                 // order); 2 RandomMatching.
-                match mm {
-                    _ if let Some(f) = filter.as_ref().filter(|f| f.has_order()) => {
-                        found.sort_by(|a, b| f.compare(&|c| a.1.sql_prop(c), &|c| b.1.sql_prop(c)));
-                    }
-                    0 => found.sort_by_key(|(_, g)| std::cmp::Reverse(g.actors.len())),
+                let picked = match mm {
+                    _ if let Some(f) = filter.as_ref().filter(|f| f.has_order()) => found
+                        .iter()
+                        .min_by(|a, b| f.compare(&|c| a.1.sql_prop(c), &|c| b.1.sql_prop(c))),
+                    0 => pick_max_first_tie(&found, |(_, g)| g.actors.len()),
                     2 if !found.is_empty() => {
                         let i = random_bytes(1)[0] as usize % found.len();
-                        found.swap(0, i);
+                        found.get(i)
                     }
-                    _ => {}
-                }
-                match found.first().map(|(k, _)| k.clone()) {
+                    _ => found.first(),
+                };
+                match picked.map(|(k, _)| k.clone()) {
                     Some(k) => k,
                     None if mode == 1 => {
                         let name = requested.unwrap_or_else(uuid_like);
@@ -666,5 +666,44 @@ impl Server {
             };
             self.send(id, &Msg::Event(e), 0, false, false);
         }
+    }
+}
+
+/// Single-pass max by `score`, keeping the first element on ties (matches stable
+/// `sort_by_key(Reverse(score))` followed by `.first()`).
+fn pick_max_first_tie<T>(items: &[T], mut score: impl FnMut(&T) -> usize) -> Option<&T> {
+    let mut best = items.first()?;
+    let mut best_score = score(best);
+    for cand in items.iter().skip(1) {
+        let s = score(cand);
+        if s > best_score {
+            best = cand;
+            best_score = s;
+        }
+    }
+    Some(best)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_max_first_tie;
+
+    #[test]
+    fn fill_room_max_keeps_first_tie() {
+        let empty: [(&str, usize); 0] = [];
+        assert_eq!(pick_max_first_tie(&empty, |x| x.1), None);
+
+        let single = [("only", 3)];
+        assert_eq!(pick_max_first_tie(&single, |x| x.1), Some(&("only", 3)));
+
+        let rooms = [("a", 2), ("b", 5), ("c", 5), ("d", 1), ("e", 5)];
+        assert_eq!(pick_max_first_tie(&rooms, |x| x.1), Some(&("b", 5)));
+    }
+
+    #[test]
+    fn ordered_min_by_keeps_first_tie() {
+        let rooms = [("a", 4), ("b", 2), ("c", 2), ("d", 3)];
+        let picked = rooms.iter().min_by(|x, y| x.1.cmp(&y.1));
+        assert_eq!(picked, Some(&("b", 2)));
     }
 }
