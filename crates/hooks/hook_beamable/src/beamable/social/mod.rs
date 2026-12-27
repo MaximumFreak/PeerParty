@@ -24,8 +24,15 @@ const MAX_CHAT_ROOMS: usize = 64;
 const MAX_INVITES: usize = 64;
 const MAX_PRESENCE: usize = 256;
 const MAX_FRIENDS: usize = 512;
-const MAX_MESSAGE_LEN: usize = 2048;
+/// Maximum length (in characters) of a relayed chat message body.
+pub(super) const MAX_MESSAGE_LEN: usize = 2048;
 const SEARCH_TIMEOUT: Duration = Duration::from_millis(250);
+
+/// Returns whether the given gamer tag is in the local block list.
+pub(super) fn is_blocked_gamer_tag(tag: i64) -> bool {
+    let st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+    st.blocked.contains(&tag.to_string())
+}
 
 #[derive(Clone, Debug)]
 struct PartyRec {
