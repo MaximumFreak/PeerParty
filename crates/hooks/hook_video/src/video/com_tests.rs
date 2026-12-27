@@ -5,7 +5,7 @@ use peerparty_base::com::{ComIid, ComPtr, Guid as BaseGuid};
 use super::com_slot_ext;
 
 const S_OK: i32 = 0;
-use crate::video::E_FAIL;
+use crate::video::{E_FAIL, E_POINTER};
 const E_INVALIDARG: i32 = -2147024809; // 0x80070057
 
 const TEST_IID: BaseGuid = BaseGuid(
@@ -177,11 +177,11 @@ fn com_call_ptr_opt_and_res_handle_ok_null_and_err() {
     drop(child_res);
     assert_eq!(obj.refs.load(Ordering::Relaxed), 1);
 
-    // S_OK with null out pointer yields None / Err(S_OK).
+    // S_OK with null out pointer yields None / Err(E_POINTER).
     let null_opt: Option<ComPtr<IFakeCom>> = com_call_ptr_opt!(raw, 5, (1 => i32));
     assert!(null_opt.is_none());
     let null_res: Result<ComPtr<IFakeCom>, i32> = com_call_ptr_res!(raw, 5, (1 => i32));
-    assert!(matches!(null_res, Err(S_OK)));
+    assert!(matches!(null_res, Err(E_POINTER)));
 
     // Negative HRESULT ignores out pointer and yields None / Err(E_FAIL) without releasing.
     let err_opt: Option<ComPtr<IFakeCom>> = com_call_ptr_opt!(raw, 5, (-1 => i32));

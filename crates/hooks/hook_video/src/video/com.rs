@@ -109,7 +109,8 @@ macro_rules! com_call_ptr_res {
             Err(__com_hr)
         } else {
             // SAFETY: On `HRESULT >= 0`, COM transfers ownership of one interface ref (or null).
-            unsafe { ::peerparty_base::com::ComPtr::from_raw(__com_out) }.ok_or(__com_hr)
+            unsafe { ::peerparty_base::com::ComPtr::from_raw(__com_out) }
+                .ok_or($crate::video::E_POINTER)
         }
     }};
 }

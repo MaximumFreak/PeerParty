@@ -200,8 +200,11 @@ impl D3d12DeviceExt for ComPtr<ID3D12Device> {
             31,
             (obj.as_raw() => usize, 0 => usize, access => u32, 0 => usize, &mut handle => *mut HANDLE) -> i32
         );
-        if hr < 0 || handle.is_null() {
+        if hr < 0 {
             return Err(hr);
+        }
+        if handle.is_null() {
+            return Err(crate::video::E_POINTER);
         }
         Ok(handle)
     }

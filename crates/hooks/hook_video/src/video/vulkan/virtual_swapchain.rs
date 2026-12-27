@@ -297,6 +297,16 @@ impl VirtualSwapchain {
         };
         let usage = virtual_image_usage(info.usage);
 
+        let destroy_images = |imgs: Vec<(u64, u64)>| {
+            for (img, mem) in imgs {
+                // SAFETY: Destroying imported image/memory handles owned by this failed setup on `dev`.
+                unsafe {
+                    (fx.destroy_image)(dev, img, 0);
+                    (fx.free_mem)(dev, mem, 0);
+                }
+            }
+        };
+
         let image_count = virtual_image_count(info.min_images);
         let mut images = Vec::with_capacity(image_count);
         for slot in 0..image_count {
@@ -319,13 +329,7 @@ impl VirtualSwapchain {
             ) {
                 Some(im) => images.push(im),
                 None => {
-                    for (img, mem) in images {
-                        // SAFETY: Destroying partially imported handles on `dev` during rollback.
-                        unsafe {
-                            (fx.destroy_image)(dev, img, 0);
-                            (fx.free_mem)(dev, mem, 0);
-                        }
-                    }
+                    destroy_images(images);
                     log!(
                         "video: virtual Vulkan swapchain image import failed (format {}, usage {usage:#x}); falling back",
                         info.format
@@ -338,13 +342,7 @@ impl VirtualSwapchain {
         let Some(content_sem) =
             vkcapture::import_fence(fx, more, dev, ring.content_handle() as usize)
         else {
-            for (img, mem) in images {
-                // SAFETY: Destroying imported handles on `dev` after fence import failed.
-                unsafe {
-                    (fx.destroy_image)(dev, img, 0);
-                    (fx.free_mem)(dev, mem, 0);
-                }
-            }
+            destroy_images(images);
             log!("video: virtual Vulkan swapchain timeline fence import failed; falling back");
             return None;
         };
