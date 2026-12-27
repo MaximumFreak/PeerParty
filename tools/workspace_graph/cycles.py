@@ -100,31 +100,32 @@ def _raw_string_hashes(line: str, i: int) -> tuple[int, int] | None:
     return None
 
 
-def _skip_rust_literal(line: str, i: int) -> int | None:
-    """Skip a Rust normal/byte/C string or char literal starting at `line[i]`."""
+def _skip_normal_string(line: str, j: int) -> tuple[int, bool]:
+    """Advance through a Rust normal string body starting at `j`; return `(next_i, closed)`."""
     n = len(line)
-    ch = line[i]
-    if ch == '"':
-        j = i + 1
-        while j < n:
-            c = line[j]
-            if c == "\\":
-                j += 2
-                continue
-            if c == '"':
+    while j < n:
+        c = line[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == '"':
+            return j + 1, True
+        j += 1
+    return n, False
+
+
+def _skip_rust_char_literal(line: str, i: int) -> int | None:
+    """Skip a Rust char literal starting at `line[i]`, handling escapes like `'\\''`."""
+    n = len(line)
+    if i + 2 < n and line[i + 1] != "\\" and line[i + 2] == "'":
+        return i + 3
+    if i + 2 < n and line[i + 1] == "\\":
+        # Advance past the escaped character so `'\''` does not close on the escaped quote.
+        j = i + 3
+        while j < n and j <= i + 12:
+            if line[j] == "'":
                 return j + 1
             j += 1
-        return n
-    if ch == "'":
-        # Char literals are `'x'`, `'\n'`, `'\u{...}'`; lifetimes like `'a` do not close quickly.
-        if i + 2 < n and line[i + 1] != "\\" and line[i + 2] == "'":
-            return i + 3
-        if i + 1 < n and line[i + 1] == "\\":
-            j = i + 2
-            while j < n and j <= i + 12:
-                if line[j] == "'":
-                    return j + 1
-                j += 1
     return None
 
 
@@ -132,28 +133,38 @@ def _scan_rust_line_masked(
     line: str,
     block_depth: int = 0,
     raw_hashes: int | None = None,
-) -> tuple[str, int, int, int, int | None]:
+    in_string: bool = False,
+) -> tuple[str, int, int, int, int | None, bool]:
     """Strip comments and mask string/raw-string/char literal interiors with spaces."""
     n = len(line)
     if (
         block_depth == 0
         and raw_hashes is None
+        and not in_string
         and "/" not in line
         and '"' not in line
         and "'" not in line
     ):
-        return line, line.count("{"), line.count("}"), 0, None
+        return line, line.count("{"), line.count("}"), 0, None, False
 
     i = 0
     opens = 0
     closes = 0
     out: list[str] = []
 
+    if in_string:
+        end, closed = _skip_normal_string(line, 0)
+        if not closed:
+            return " " * n, 0, 0, 0, None, True
+        out.append(" " * end)
+        i = end
+        in_string = False
+
     if raw_hashes is not None:
         end_tok = '"' + ("#" * raw_hashes)
         k = line.find(end_tok)
         if k == -1:
-            return " " * n, 0, 0, 0, raw_hashes
+            return " " * n, 0, 0, 0, raw_hashes, False
         i = k + len(end_tok)
         out.append(" " * i)
         raw_hashes = None
@@ -185,8 +196,16 @@ def _scan_rust_line_masked(
             out.append(" " * (n - i))
             raw_hashes = hashes
             break
-        if ch in ('"', "'"):
-            lit_end = _skip_rust_literal(line, i)
+        if ch == '"':
+            end, closed = _skip_normal_string(line, i + 1)
+            out.append(" " * (end - i))
+            if not closed:
+                in_string = True
+                break
+            i = end
+            continue
+        if ch == "'":
+            lit_end = _skip_rust_char_literal(line, i)
             if lit_end is not None:
                 out.append(" " * (lit_end - i))
                 i = lit_end
@@ -197,7 +216,7 @@ def _scan_rust_line_masked(
             closes += 1
         out.append(ch)
         i += 1
-    return "".join(out), opens, closes, block_depth, raw_hashes
+    return "".join(out), opens, closes, block_depth, raw_hashes, in_string
 
 
 def _strip_comments_and_cfg_test(text: str) -> str:
@@ -208,9 +227,10 @@ def _strip_comments_and_cfg_test(text: str) -> str:
     brace_depth = 0
     block_depth = 0
     raw_hashes: int | None = None
+    in_string = False
     for raw_line in text.splitlines():
-        line, opens, closes, block_depth, raw_hashes = _scan_rust_line_masked(
-            raw_line, block_depth, raw_hashes
+        line, opens, closes, block_depth, raw_hashes, in_string = _scan_rust_line_masked(
+            raw_line, block_depth, raw_hashes, in_string
         )
         stripped = line.strip()
         if skip_cfg_test:

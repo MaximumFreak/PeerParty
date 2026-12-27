@@ -1313,6 +1313,11 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
             /* outer /* nested */ still in comment
                use crate::fake_nested::A; */
             let s = "/* not a comment } */ use crate::fake_str::B;";
+            let ml = "line 1
+                /* not a comment }
+                use crate::fake_multiline::F;
+            ";
+            let q = '\\''; let ok = '{';
             let r = r#"/* also not a comment {
                 use crate::fake_raw::C;
             }"#;
@@ -1327,8 +1332,10 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         stripped = _strip_comments_and_cfg_test(src)
         self.assertNotIn("fake_nested", stripped)
         self.assertNotIn("fake_str", stripped)
+        self.assertNotIn("fake_multiline", stripped)
         self.assertNotIn("fake_raw", stripped)
         self.assertNotIn("fake_test", stripped)
+        self.assertNotIn("'", stripped)
         self.assertIn("use crate::real_mod::E;", stripped)
 
     def test_fetch_pr_files_counts_raw_objects_before_renames(self) -> None:
