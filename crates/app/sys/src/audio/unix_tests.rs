@@ -244,3 +244,93 @@ fn subscribe_backoff_ignores_unrelated_wakeups_and_wakes_on_stop() {
     let _ = stopper.join();
     assert!(t1.elapsed() < Duration::from_secs(1));
 }
+
+#[test]
+fn format_poll_signature_matches_reference_formatting() {
+    use crate::linux_audio_map::{AudioSink, DisplayAudioRoute};
+
+    fn reference_sig(snap: &LiveAudioSnapshot) -> String {
+        format!(
+            "{}|{}|{}",
+            snap.default_sink.as_deref().unwrap_or(""),
+            snap.sinks
+                .iter()
+                .map(|s| format!("{}:{}", s.name, s.active_port_available))
+                .collect::<Vec<_>>()
+                .join(","),
+            snap.routes
+                .iter()
+                .map(|r| format!("{}={}", r.connector, r.sink_name.as_deref().unwrap_or("")))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    }
+
+    // Empty snapshot
+    let empty = LiveAudioSnapshot::default();
+    assert_eq!(format_poll_signature(&empty), "||");
+    assert_eq!(format_poll_signature(&empty), reference_sig(&empty));
+
+    // Single sink and single route
+    let single = LiveAudioSnapshot {
+        default_sink: Some("hdmi".into()),
+        sinks: vec![AudioSink {
+            name: "hdmi".into(),
+            active_port_available: true,
+            ..AudioSink::default()
+        }],
+        routes: vec![DisplayAudioRoute {
+            connector: "DP-1".into(),
+            sink_name: Some("hdmi".into()),
+            ..DisplayAudioRoute::default()
+        }],
+        ..LiveAudioSnapshot::default()
+    };
+    assert_eq!(format_poll_signature(&single), "hdmi|hdmi:true|DP-1=hdmi");
+    assert_eq!(format_poll_signature(&single), reference_sig(&single));
+
+    // Multiple sinks (4) and routes (2), including absent default/sink_name
+    let multi = LiveAudioSnapshot {
+        default_sink: None,
+        sinks: vec![
+            AudioSink {
+                name: "speakers".into(),
+                active_port_available: true,
+                ..AudioSink::default()
+            },
+            AudioSink {
+                name: "tv-hdmi".into(),
+                active_port_available: false,
+                ..AudioSink::default()
+            },
+            AudioSink {
+                name: "usb-dac".into(),
+                active_port_available: true,
+                ..AudioSink::default()
+            },
+            AudioSink {
+                name: "bt-headset".into(),
+                active_port_available: false,
+                ..AudioSink::default()
+            },
+        ],
+        routes: vec![
+            DisplayAudioRoute {
+                connector: "eDP-1".into(),
+                sink_name: Some("speakers".into()),
+                ..DisplayAudioRoute::default()
+            },
+            DisplayAudioRoute {
+                connector: "HDMI-A-1".into(),
+                sink_name: None,
+                ..DisplayAudioRoute::default()
+            },
+        ],
+        ..LiveAudioSnapshot::default()
+    };
+    assert_eq!(
+        format_poll_signature(&multi),
+        "|speakers:true,tv-hdmi:false,usb-dac:true,bt-headset:false|eDP-1=speakers,HDMI-A-1="
+    );
+    assert_eq!(format_poll_signature(&multi), reference_sig(&multi));
+}
