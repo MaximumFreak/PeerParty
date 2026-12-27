@@ -84,7 +84,9 @@ struct PushState {
     join_waiters: HashMap<String, VecDeque<(u64, Sender<JoinResult>)>>,
     join_waiter_order: VecDeque<String>,
     joined_sessions: HashSet<String>,
+    joined_sessions_order: VecDeque<String>,
     joined_parties: HashSet<String>,
+    joined_parties_order: VecDeque<String>,
     user_static_data: String,
     user_dynamic_data: String,
     key_values: HashMap<String, String>,
@@ -236,27 +238,39 @@ pub fn register_search_waiter(search_id: u64) -> SearchWaiter {
     searches().register(search_id)
 }
 
-fn note_joined(set: &mut HashSet<String>, id: &str) {
-    if set.len() >= MAX_TRACKED_LOBBIES
-        && !set.contains(id)
-        && let Some(first) = set.iter().next().cloned()
-    {
-        set.remove(&first);
+fn note_joined(set: &mut HashSet<String>, order: &mut VecDeque<String>, id: &str) {
+    if set.contains(id) {
+        return;
     }
-    set.insert(id.to_string());
+    while set.len() >= MAX_TRACKED_LOBBIES {
+        let Some(oldest) = order.pop_front() else {
+            break;
+        };
+        set.remove(&oldest);
+    }
+    let key = id.to_string();
+    set.insert(key.clone());
+    order.push_back(key);
+}
+
+fn note_left(set: &mut HashSet<String>, order: &mut VecDeque<String>, id: &str) {
+    if set.remove(id) {
+        order.retain(|k| k != id);
+    }
 }
 
 /// Records a joined PROS game session ID (bounded to `MAX_TRACKED_LOBBIES`).
 pub fn note_joined_session(id: &str) {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
-    note_joined(&mut st.joined_sessions, id);
+    let st = &mut *st;
+    note_joined(&mut st.joined_sessions, &mut st.joined_sessions_order, id);
 }
 
 /// Removes a left PROS game session ID from the tracked set.
 pub fn note_left_session(id: &str) {
-    lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
-        .joined_sessions
-        .remove(id);
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+    let st = &mut *st;
+    note_left(&mut st.joined_sessions, &mut st.joined_sessions_order, id);
 }
 
 /// Returns a snapshot of currently tracked PROS game session IDs.
@@ -271,14 +285,15 @@ pub fn joined_sessions() -> Vec<String> {
 /// Records a joined PROS party ID (bounded to `MAX_TRACKED_LOBBIES`).
 pub fn note_joined_party(id: &str) {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
-    note_joined(&mut st.joined_parties, id);
+    let st = &mut *st;
+    note_joined(&mut st.joined_parties, &mut st.joined_parties_order, id);
 }
 
 /// Removes a left PROS party ID from the tracked set.
 pub fn note_left_party(id: &str) {
-    lock_ordered(state(), LockLevel::SdkState, "pros.push_ws")
-        .joined_parties
-        .remove(id);
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
+    let st = &mut *st;
+    note_left(&mut st.joined_parties, &mut st.joined_parties_order, id);
 }
 
 /// Returns a snapshot of currently tracked PROS party IDs.
@@ -432,7 +447,11 @@ fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
             broadcast_push(PUSH_MSG_SIGNALING, Some(&verified));
         }
     } else if socket == CHAT_SOCK {
-        super::presence::ingest_lan_chat(from, data);
+        if let Some(lan) = crate::net::lan_if_started()
+            && lan.peers().iter().any(|(p, _)| *p == from)
+        {
+            super::presence::ingest_lan_chat(from, data);
+        }
     } else if socket == INVITE_SOCK {
         // Re-notify on invite packet if the peer is known and referenced a lobby.
         let text = String::from_utf8_lossy(data);
@@ -915,5 +934,28 @@ mod tests {
             }
         }
         drop(guards);
+    }
+
+    #[test]
+    fn note_joined_evicts_oldest_in_fifo_order_and_prunes_on_left() {
+        let mut set = HashSet::new();
+        let mut order = VecDeque::new();
+        for i in 0..MAX_TRACKED_LOBBIES {
+            note_joined(&mut set, &mut order, &format!("lobby-{i}"));
+        }
+        // Re-inserting an existing ID must not duplicate or change eviction order.
+        note_joined(&mut set, &mut order, "lobby-0");
+        assert_eq!(set.len(), MAX_TRACKED_LOBBIES);
+        assert_eq!(order.len(), MAX_TRACKED_LOBBIES);
+        note_left(&mut set, &mut order, "lobby-1");
+        assert_eq!(set.len(), MAX_TRACKED_LOBBIES - 1);
+        assert_eq!(order.len(), MAX_TRACKED_LOBBIES - 1);
+        note_joined(&mut set, &mut order, "lobby-new-1");
+        note_joined(&mut set, &mut order, "lobby-new-2");
+        assert_eq!(set.len(), MAX_TRACKED_LOBBIES);
+        assert!(!set.contains("lobby-0"));
+        assert!(set.contains("lobby-2"));
+        assert!(set.contains("lobby-new-1"));
+        assert!(set.contains("lobby-new-2"));
     }
 }

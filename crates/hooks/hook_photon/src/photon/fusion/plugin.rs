@@ -151,8 +151,16 @@ impl Plugin {
                 log,
             ),
             Body::ChangeMasterClient { candidate } if self.topology.is_shared() => {
-                log.push(format!("photon: Fusion Shared actor {sender} asks for actor {candidate} as the master client"));
-                self.master_request = Some(candidate);
+                // In Fusion Shared mode any active peer may request a master client
+                // transfer (room-level master lives in GameServer, not Plugin), but
+                // both sender and candidate must be active peers in this room so an
+                // unknown/inactive actor cannot overwrite a valid pending request.
+                if self.peers.contains_key(&sender) && self.peers.contains_key(&candidate) {
+                    log.push(format!("photon: Fusion Shared actor {sender} asks for actor {candidate} as the master client"));
+                    self.master_request = Some(candidate);
+                } else {
+                    log.push(format!("photon: ignoring ChangeMasterClient from actor {sender} for unknown/inactive actor {candidate}"));
+                }
             }
             _ => {
                 let (a, b, c) = m.version.fusion;

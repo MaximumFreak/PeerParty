@@ -234,6 +234,26 @@ fn fusion_2_1_shared_players_start_at_1_and_master_client_requests_go_to_the_roo
     assert!(out.is_empty());
     assert_eq!(p.take_master_request(), Some(2));
     assert_eq!(p.take_master_request(), None);
+    // Unknown candidate or unknown sender must be ignored and must not overwrite.
+    p.handle(
+        1,
+        &encode(&Message::new(
+            V21,
+            Body::ChangeMasterClient { candidate: 99 },
+        )),
+        || [1; 8],
+        &mut log,
+    );
+    p.handle(
+        99,
+        &encode(&Message::new(
+            V21,
+            Body::ChangeMasterClient { candidate: 2 },
+        )),
+        || [99; 8],
+        &mut log,
+    );
+    assert_eq!(p.take_master_request(), None);
     assert!(!log.iter().any(|l| l.contains("unhandled")), "{log:?}");
 }
 
