@@ -45,6 +45,9 @@ all = [
     "braincloud_proto",
     "coherence_proto",
     "colyseus_proto",
+    "companion_http_ws",
+    "companion_proto",
+    "companion_tls",
     "core_wire",
     "demonware_proto",
     "eos_proto",
@@ -77,6 +80,9 @@ blaze_tdf = ["dep:peerparty_hook_blaze"]
 braincloud_proto = ["dep:peerparty_hook_braincloud", "dep:peerparty_core"]
 coherence_proto = ["dep:peerparty_hook_coherence", "dep:peerparty_hook_rt"]
 colyseus_proto = ["dep:peerparty_hook_colyseus"]
+companion_http_ws = ["dep:peerparty_companion"]
+companion_proto = ["dep:peerparty_companion"]
+companion_tls = ["dep:peerparty_companion"]
 core_wire = ["dep:peerparty_core"]
 demonware_proto = ["dep:peerparty_hook_demonware"]
 eos_proto = ["dep:peerparty_core", "dep:peerparty_hook_eos"]
@@ -104,6 +110,7 @@ xboxlive_proto = ["dep:peerparty_hook_xboxlive", "dep:peerparty_hook_rt"]
 
 [dependencies]
 libfuzzer-sys = "0.4"
+peerparty_companion = { path = "../crates/app/companion", features = ["test-util"], optional = true }
 peerparty_core = { path = "../crates/core/core", features = ["test-util"], optional = true }
 peerparty_protocol = { path = "../crates/core/protocol", optional = true }
 peerparty_vk_proto = { path = "../crates/core/vk_proto", optional = true }
@@ -379,6 +386,30 @@ bench = false
 name = "voice_proto"
 path = "fuzz_targets/voice_proto.rs"
 required-features = ["voice_proto"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "companion_tls"
+path = "fuzz_targets/companion_tls.rs"
+required-features = ["companion_tls"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "companion_http_ws"
+path = "fuzz_targets/companion_http_ws.rs"
+required-features = ["companion_http_ws"]
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "companion_proto"
+path = "fuzz_targets/companion_proto.rs"
+required-features = ["companion_proto"]
 test = false
 doc = false
 bench = false

@@ -1,0 +1,2 @@
+GET abcd.playfabapi.com /Client/GetTitleData
+{}
