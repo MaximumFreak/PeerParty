@@ -104,7 +104,10 @@ pub fn handle_leaderboards(
                 ("metadata", Json::str(&metadata)),
             ])
             .to_string();
-            if let Err(code) = persist(&st, &me.player_ulid) {
+            let doc = serialize_store(&st);
+            drop(st);
+            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
                 if let Some(b) = st.leaderboards.get_mut(&board_key) {
                     match prev {
                         Some(old) => {
@@ -278,11 +281,12 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
             if !st.progressions.contains_key(&key) && st.progressions.len() >= MAX_PROGRESSIONS {
                 return (400, error_json("progression limit reached"));
             }
+            let prev = st.progressions.get(&key).cloned();
             let entry = st
                 .progressions
                 .entry(key.clone())
                 .or_insert(ProgressionEntry {
-                    key,
+                    key: key.clone(),
                     points: 0,
                     step: 1,
                     previous_threshold: 0,
@@ -296,7 +300,18 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
                 entry.next_threshold = new_step.saturating_mul(PROGRESSION_STEP_SIZE);
             }
             let out = progression_json(entry).to_string();
-            if let Err(code) = persist(&st, &me.player_ulid) {
+            let doc = serialize_store(&st);
+            drop(st);
+            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                match prev {
+                    Some(old) => {
+                        st.progressions.insert(key, old);
+                    }
+                    None => {
+                        st.progressions.remove(&key);
+                    }
+                }
                 return (code, error_json("failed to persist progression"));
             }
             (200, out)
@@ -305,6 +320,7 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
             let key = clamp_key(raw_key);
             let req = Json::parse(body).unwrap_or(Json::Null);
             let amount = req.get_u64("amount").unwrap_or(0);
+            let prev = st.progressions.get(&key).cloned();
             let Some(entry) = st.progressions.get_mut(&key) else {
                 return (404, error_json("progression not found"));
             };
@@ -314,15 +330,27 @@ pub fn handle_progressions(method: &str, clean_path: &str, body: &str) -> (u16, 
                 .saturating_sub(amount)
                 .max(entry.previous_threshold);
             let out = progression_json(entry).to_string();
-            if let Err(code) = persist(&st, &me.player_ulid) {
+            let doc = serialize_store(&st);
+            drop(st);
+            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+                if let Some(old) = prev {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                    st.progressions.insert(key, old);
+                }
                 return (code, error_json("failed to persist progression"));
             }
             (200, out)
         }
         ("DELETE", Some(raw_key), None, None) => {
             let key = clamp_key(raw_key);
-            st.progressions.remove(&key);
-            if let Err(code) = persist(&st, &me.player_ulid) {
+            let prev = st.progressions.remove(&key);
+            let doc = serialize_store(&st);
+            drop(st);
+            if let Err(code) = persist_doc_opt(&me.player_ulid, &doc) {
+                if let Some(old) = prev {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "lootlocker.storage");
+                    st.progressions.insert(key, old);
+                }
                 return (code, error_json("failed to persist progression"));
             }
             (204, String::new())

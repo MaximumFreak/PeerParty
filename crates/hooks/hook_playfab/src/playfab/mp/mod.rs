@@ -623,6 +623,10 @@ struct Batches {
 
 impl Batches {
     fn push<T: Any + Send>(&mut self, c: T, keep: Vec<Box<dyn Any + Send>>) {
+        const MAX_QUEUED_CHANGES: usize = 4096;
+        if self.queue.len() >= MAX_QUEUED_CHANGES {
+            return;
+        }
         let b = Box::new(c);
         let ptr = &*b as *const T as usize;
         self.queue.push(Change {
