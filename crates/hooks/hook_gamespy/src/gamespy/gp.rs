@@ -80,6 +80,26 @@ struct GpStore {
     stats_pd: HashMap<(u32, u32), Vec<u8>>,
 }
 
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    let h = haystack.as_bytes();
+    if n.len() > h.len() {
+        return false;
+    }
+    let first = n[0].to_ascii_lowercase();
+    let end = h.len() - n.len();
+    for i in 0..=end {
+        if h[i].to_ascii_lowercase() == first && h[i + 1..i + n.len()].eq_ignore_ascii_case(&n[1..])
+        {
+            return true;
+        }
+    }
+    false
+}
+
 impl GpStore {
     fn new() -> Self {
         Self {
@@ -132,14 +152,11 @@ impl GpStore {
 
     fn search(&self, nick: &str, uniquenick: &str, email: &str) -> Vec<ProfileRecord> {
         let mut out = Vec::new();
-        let n_lc = nick.to_ascii_lowercase();
-        let u_lc = uniquenick.to_ascii_lowercase();
-        let e_lc = email.to_ascii_lowercase();
         for rec in self.profiles.values() {
-            let match_nick = n_lc.is_empty() || rec.nick.to_ascii_lowercase().contains(&n_lc);
-            let match_uniq = u_lc.is_empty() || rec.uniquenick.to_ascii_lowercase().contains(&u_lc);
-            let match_email = e_lc.is_empty() || rec.email.to_ascii_lowercase().contains(&e_lc);
-            if match_nick && match_uniq && match_email {
+            if contains_ascii_ci(&rec.nick, nick)
+                && contains_ascii_ci(&rec.uniquenick, uniquenick)
+                && contains_ascii_ci(&rec.email, email)
+            {
                 out.push(rec.clone());
                 if out.len() >= 32 {
                     break;
@@ -878,4 +895,65 @@ pub(crate) fn ensure_tcp_servers(ip: Ipv4Addr) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contains_ascii_ci_matches_to_ascii_lowercase_contains() {
+        let cases = [
+            ("", "", true),
+            ("Alice", "", true),
+            ("", "a", false),
+            ("Alice_01", "aLiCe", true),
+            ("Alice_01", "01", true),
+            ("Alice_01", "alice_01_extra", false),
+            ("Alice_01", "bob", false),
+            ("Cafe_Éclair", "écl", false),
+            ("Cafe_Éclair", "ÉCL", true),
+            ("über-Player", "ÜBER", false),
+            ("über-Player", "über-p", true),
+            ("日本語Tag", "tag", true),
+            ("日本語Tag", "語t", true),
+        ];
+        for (haystack, needle, expected) in cases {
+            assert_eq!(
+                contains_ascii_ci(haystack, needle),
+                expected,
+                "haystack={haystack:?} needle={needle:?}"
+            );
+            let ref_match = haystack
+                .to_ascii_lowercase()
+                .contains(&needle.to_ascii_lowercase());
+            assert_eq!(
+                contains_ascii_ci(haystack, needle),
+                ref_match,
+                "parity mismatch for haystack={haystack:?} needle={needle:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn gp_store_search_matches_ascii_ci_across_fields() {
+        let mut s = GpStore::new();
+        let mut alice = ProfileRecord::for_nick("Alice_One", 10_001, 10_001);
+        alice.uniquenick = "UniqHero".to_string();
+        alice.email = "Alice@Example.ORG".to_string();
+        s.upsert_profile(alice);
+
+        let mut bob = ProfileRecord::for_nick("CaféBob", 10_002, 10_002);
+        bob.uniquenick = "Unique_Café".to_string();
+        bob.email = "bob@lan.peerparty".to_string();
+        s.upsert_profile(bob);
+
+        assert_eq!(s.search("", "", "").len(), 2);
+        assert_eq!(s.search("aLiCe", "", "").len(), 1);
+        assert_eq!(s.search("ALICE", "hero", "example.org").len(), 1);
+        assert_eq!(s.search("alice", "café", "").len(), 0);
+        assert_eq!(s.search("caféb", "unique_café", "PEERPARTY").len(), 1);
+        assert_eq!(s.search("CAFÉ", "", "").len(), 0);
+        assert_eq!(s.search("zzz", "", "").len(), 0);
+    }
 }
