@@ -325,10 +325,7 @@ fn view(lobby: u64) -> Option<Lobby> {
 /// (e.g. a companion server child process hosting a Steam lobby on the host's behalf).
 fn peer_lobby_from_presence(lan: &Lan, peer: PeerId, wanted: Option<u64>) -> Option<Lobby> {
     let id: u64 = lan
-        .presence(peer)
-        .into_iter()
-        .find(|(k, _)| k == crate::steam::lan::KEY_STEAM_LOBBY)?
-        .1
+        .presence_value(peer, crate::steam::lan::KEY_STEAM_LOBBY)?
         .trim()
         .parse()
         .ok()?;
