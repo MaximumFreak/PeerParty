@@ -400,6 +400,50 @@ fn a_gone_network_fails_after_the_wait() {
     );
 }
 
+#[test]
+fn gone_tick_guard_preserves_unexpired_and_processes_due_entries() {
+    let Ok(lan) = Lan::start(peerparty_core::Options {
+        game: format!("test:partygoneguard:{}", std::process::id()),
+        identity: peerparty_core::Identity::ephemeral("a"),
+        discovery_port: peerparty_core::test_ports::claim(1),
+        extra_targets: Vec::new(),
+        log: |_| {},
+        internet: None,
+        public: None,
+        lan_discovery: true,
+        public_voice: None,
+    }) else {
+        panic!("start lan");
+    };
+    let now = Instant::now();
+    let future = now + GONE_WAIT;
+    let other_net = NET + 1;
+
+    // Empty `gone` is a no-op.
+    let mut s = with_network();
+    if let Some(n) = s.networks.get_mut(&NET) {
+        n.connected = false;
+    }
+    s.gone_tick(&lan, now);
+    assert!(s.gone.is_empty());
+    assert!(s.queue.is_empty());
+
+    // Unexpired entries are preserved untouched.
+    s.gone.push((NET, future));
+    s.gone_tick(&lan, now);
+    assert_eq!(s.gone, vec![(NET, future)]);
+    assert!(s.queue.is_empty());
+
+    // Mixed expired + unexpired: due entries are processed, future entries retained.
+    s.gone.clear();
+    s.gone.push((other_net, future));
+    s.gone.push((NET, now));
+    s.gone_tick(&lan, now);
+    assert_eq!(s.gone, vec![(other_net, future)]);
+    assert!(s.forgotten(NET));
+    assert!(!s.queue.is_empty());
+}
+
 /// A gone network's descriptor comes off the lobbies we own; other properties stay.
 #[test]
 fn a_gone_networks_descriptor_comes_off_our_lobbies() {

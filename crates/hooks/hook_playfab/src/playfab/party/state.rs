@@ -793,6 +793,9 @@ impl State {
     /// Fails the connections to gone networks whose wait is over, unless the game left
     /// them meanwhile.
     pub(super) fn gone_tick(&mut self, lan: &Lan, now: Instant) {
+        if !self.gone.iter().any(|(_, at)| *at <= now) {
+            return;
+        }
         let (due, wait): (Vec<_>, Vec<_>) = self.gone.drain(..).partition(|(_, at)| *at <= now);
         self.gone = wait;
         for (h, _) in due {
