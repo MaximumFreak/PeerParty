@@ -459,13 +459,30 @@ pub(crate) fn push_history(q: &mut VecDeque<f32>, val: f32) {
 }
 
 pub(crate) fn estimate_1pct_low(history: &[f32], current_fps: f32) -> f32 {
+    // 5th percentile across 2 Hz samples approximates the 1% low floor when hook summary isn't populated.
+    if history.len() < 20 {
+        let mut count = 0usize;
+        let mut min_v = f32::INFINITY;
+        for &v in history {
+            if v >= 0.5 {
+                count += 1;
+                if v.total_cmp(&min_v).is_lt() {
+                    min_v = v;
+                }
+            }
+        }
+        return if count < 3 {
+            current_fps
+        } else {
+            min_v.min(current_fps)
+        };
+    }
     let mut live: Vec<f32> = history.iter().copied().filter(|&v| v >= 0.5).collect();
     if live.len() < 3 {
         return current_fps;
     }
-    live.sort_by(|a, b| a.total_cmp(b));
-    // 5th percentile across 2 Hz samples approximates the 1% low floor when hook summary isn't populated.
     let idx = (live.len() / 20).min(live.len() - 1);
+    live.select_nth_unstable_by(idx, f32::total_cmp);
     live[idx].min(current_fps)
 }
 
@@ -492,5 +509,55 @@ pub(crate) fn classify_capture(
         CaptureKind::GpuShared
     } else {
         CaptureKind::Starting
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::estimate_1pct_low;
+
+    fn estimate_1pct_low_ref(history: &[f32], current_fps: f32) -> f32 {
+        let mut live: Vec<f32> = history.iter().copied().filter(|&v| v >= 0.5).collect();
+        if live.len() < 3 {
+            return current_fps;
+        }
+        live.sort_by(f32::total_cmp);
+        let idx = (live.len() / 20).min(live.len() - 1);
+        live[idx].min(current_fps)
+    }
+
+    fn assert_same(history: &[f32], current_fps: f32) {
+        let got = estimate_1pct_low(history, current_fps);
+        let expected = estimate_1pct_low_ref(history, current_fps);
+        assert_eq!(got.to_bits(), expected.to_bits(), "len={}", history.len());
+    }
+
+    #[test]
+    fn estimate_1pct_low_matches_sort_reference() {
+        assert_same(&[], 60.0);
+        assert_same(&[0.0, 0.4, 59.0, 60.0], 58.0);
+        assert_same(&[f32::NAN, 0.1, 40.0, f32::NAN, 50.0], 55.0);
+        assert_same(&[f32::INFINITY, f32::INFINITY, f32::INFINITY], 45.0);
+
+        for len in [12usize, 19, 20, 21, 60] {
+            let hist: Vec<f32> = (0..len)
+                .map(|i| {
+                    if i % 7 == 0 {
+                        0.25
+                    } else if i % 11 == 0 {
+                        f32::NAN
+                    } else {
+                        20.0 + ((i * 17) % 100) as f32
+                    }
+                })
+                .collect();
+            assert_same(&hist, 120.0);
+            assert_same(&hist, 15.0);
+            assert_same(&hist, 40.0);
+        }
+
+        // len >= 20 with fewer than 3 live entries.
+        let mostly_low: Vec<f32> = (0..25).map(|i| if i < 2 { 60.0 } else { 0.2 }).collect();
+        assert_same(&mostly_low, 48.0);
     }
 }
