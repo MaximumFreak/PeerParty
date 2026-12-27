@@ -70,6 +70,8 @@ pub mod screen_learn;
 mod state;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_edge;
 mod touch;
 pub mod vfs;
 
