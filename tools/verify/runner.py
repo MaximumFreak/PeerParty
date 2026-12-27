@@ -251,6 +251,8 @@ def build_wsl_command(
         cmd.append("--skip-deny")
     if args.skip_machete:
         cmd.append("--skip-machete")
+    if getattr(args, "no_linters", False):
+        cmd.append("--no-linters")
     if args.skip_tests:
         cmd.append("--skip-tests")
     if getattr(args, "strict", False):

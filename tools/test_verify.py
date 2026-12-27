@@ -757,6 +757,7 @@ class VerifyPlanTests(unittest.TestCase):
             no_cargo=False,
             skip_deny=False,
             skip_machete=False,
+            no_linters=True,
             skip_tests=False,
             strict=True,
             fix=False,
@@ -764,6 +765,7 @@ class VerifyPlanTests(unittest.TestCase):
             as_json=True,
         )
         cmd = verify.build_wsl_command(args, wsl_exe="wsl.exe", wsl_root="/mnt/c/repo")
+        self.assertIn("--no-linters", cmd)
         self.assertIn("--strict", cmd)
         self.assertIn("--keep-going", cmd)
         self.assertIn("--json", cmd)
