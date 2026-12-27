@@ -41,6 +41,7 @@ Flags (run `python3 tools/verify.py --help` for argparse details):
 - `--no-cargo`: run only non-Cargo hygiene checks, Python tool unit tests, and fixes without invoking Cargo.
 - `--skip-deny`: skip optional `cargo-deny` checks (workspace and fuzz).
 - `--skip-machete`: skip the optional `cargo-machete` check.
+- `--no-linters`: skip optional linters (`actionlint`, `shellcheck`, `ruff`, `typos`; enabled by default unless `--no-cargo`).
 - `--skip-tests`: skip Rust test execution.
 - `--strict`: fail instead of warning if optional tools (`cargo-deny`, `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `typos`) are missing (no effect with `--no-cargo`).
 - `--fix`: auto-format code and regenerate `docs/architecture-map.md` before checks.
@@ -52,11 +53,12 @@ Flags (run `python3 tools/verify.py --help` for argparse details):
 If you use `just`, common task-runner shortcuts wrap these commands:
 
 - `just verify`: run `python3 tools/verify.py` on affected crates (`just verify-all` for full workspace).
+- `just verify-agent`: run `python3 tools/verify.py --changed --json --strict`.
 - `just hygiene`: run non-Cargo hygiene checks and Python tool unit tests (`tools/verify.py --no-cargo`).
 - `just install-hooks`: enable opt-in git hooks from `.githooks/` (runs hygiene and tool tests on push).
 - `just new-sdk <slug> "<Name>"`: scaffold a new BaaS hook crate via `tools/new_sdk.py` (pass `--dry-run` to preview without writing, or `--wire` to apply deterministic workspace wiring).
 
-If your environment has a local **CodeGraph** index (`.codegraph/` outside cloud-synced folders), use it for cross-crate symbol lookup, caller/callee tracing, and blast-radius impact checks before broad grep/read loops.
+If your environment has a local **CodeGraph** index (`.codegraph/` outside cloud-synced folders), use it for cross-crate symbol lookup, caller/callee tracing, and blast-radius impact checks before broad grep/read loops. To check crate-level DAG acyclicity and inspect intra-crate module import cycles, run `python3 tools/workspace_graph.py cycles`.
 
 For faster Windows unit tests without rebuilding embedded x64/x86 hook DLLs, run
 `tests\unit.ps1` (or set `PEERPARTY_HOOKS=none` with `cargo test --workspace --locked`).

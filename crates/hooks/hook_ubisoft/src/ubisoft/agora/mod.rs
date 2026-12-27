@@ -18,9 +18,10 @@ pub(crate) mod sessions;
 mod tests;
 
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, OnceLock};
 
+use super::ConnGuard;
 pub use auth::is_our_certificate;
 pub(in crate::ubisoft) use sessions::invited;
 
@@ -32,25 +33,6 @@ pub(super) const TITLE: u32 = 0xA004;
 const MAX_MESSAGE: usize = 0xFFF5;
 /// Maximum concurrent client threads per Agora TCP listener.
 const MAX_CONNS: usize = 32;
-
-struct ConnGuard(Arc<AtomicUsize>);
-
-impl ConnGuard {
-    fn try_acquire(active: &Arc<AtomicUsize>) -> Option<Self> {
-        active
-            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                (n < MAX_CONNS).then_some(n + 1)
-            })
-            .ok()?;
-        Some(Self(Arc::clone(active)))
-    }
-}
-
-impl Drop for ConnGuard {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Release);
-    }
-}
 
 /// Starts both servers once, on this copy's own address `ip`.
 pub(super) fn ensure(ip: Ipv4Addr) {
@@ -74,7 +56,7 @@ fn start(ip: Ipv4Addr, port: u16, what: &'static str, serve: fn(TcpStream)) {
         .name(format!("peerparty-agora-{what}"))
         .spawn(move || {
             for conn in listener.incoming().flatten() {
-                let Some(guard) = ConnGuard::try_acquire(&active) else {
+                let Some(guard) = ConnGuard::try_acquire(&active, MAX_CONNS) else {
                     crate::log!("ubisoft agora {what}: connection cap ({MAX_CONNS}) reached");
                     continue;
                 };

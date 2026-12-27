@@ -299,12 +299,7 @@ def check_env_vars_doc(root: pathlib.Path) -> list[str]:
     code_vars = set(code_consts.values())
 
     errors: list[str] = []
-    for const_name, var_name in code_consts.items():
-        if f"`{const_name}`" not in doc_text:
-            errors.append(
-                f"docs/env-vars.md: missing constant `{const_name}` ({var_name}) from crates/core/protocol/src/env.rs"
-            )
-
+    doc_consts: set[str] = set()
     seen_stale_consts: set[str] = set()
     seen_stale_vars: set[str] = set()
     for ln, line in enumerate(doc_text.splitlines(), 1):
@@ -314,6 +309,7 @@ def check_env_vars_doc(root: pathlib.Path) -> list[str]:
             if cells and cells[0] not in ("Constant", "Variable"):
                 for m in _ENV_DOC_CONST_RE.finditer(cells[0]):
                     const_name = m.group(1)
+                    doc_consts.add(const_name)
                     if const_name not in code_consts and const_name not in seen_stale_consts:
                         seen_stale_consts.add(const_name)
                         errors.append(
@@ -330,6 +326,11 @@ def check_env_vars_doc(root: pathlib.Path) -> list[str]:
                 errors.append(
                     f"docs/env-vars.md:{ln}: stale variable `{var_name}` not found in crates/core/protocol/src/env.rs"
                 )
+    for const_name, var_name in code_consts.items():
+        if const_name not in doc_consts:
+            errors.append(
+                f"docs/env-vars.md: missing constant `{const_name}` ({var_name}) from table rows"
+            )
     return errors
 
 
@@ -846,24 +847,28 @@ def check_architecture_map(root: pathlib.Path) -> list[str]:
 
 
 def check_agents_guide_sync(root: pathlib.Path) -> list[str]:
-    """Verify root AGENTS.md scoped-guide list stays 100% in sync with crates/*/*/AGENTS.md."""
-    root_agents = root / "AGENTS.md"
-    if not root_agents.is_file():
-        return ["Missing root AGENTS.md"]
+    """Verify docs/architecture-map.md Local Guide links stay 100% in sync with crates/*/*/AGENTS.md."""
+    arch_map = root / wg.ARCHITECTURE_MAP_REL
+    if not arch_map.is_file():
+        return [
+            f"Missing {wg.ARCHITECTURE_MAP_REL}; run `python3 tools/workspace_graph.py map --write`"
+        ]
     on_disk = sorted(
         p.relative_to(root).as_posix() for p in root.glob("crates/*/*/AGENTS.md") if p.is_file()
     )
-    text = root_agents.read_text(encoding="utf-8")
-    layout_m = re.search(r"(?ms)^## Layout\b(.*?)(?=^## |\Z)", text)
-    layout_text = layout_m.group(1) if layout_m else text
-    listed = sorted(set(re.findall(r"`(crates/[^/]+/[^/]+/AGENTS\.md)`", layout_text)))
+    text = arch_map.read_text(encoding="utf-8")
+    listed = sorted(set(re.findall(r"`(crates/[^/]+/[^/]+/AGENTS\.md)`", text)))
     on_disk_set = set(on_disk)
     listed_set = set(listed)
     errors: list[str] = []
     for missing in sorted(on_disk_set - listed_set):
-        errors.append(f"AGENTS.md: missing scoped guide `{missing}` from ## Layout list")
+        errors.append(
+            f"{wg.ARCHITECTURE_MAP_REL}: missing scoped guide `{missing}` (run `python3 tools/workspace_graph.py map --write`)"
+        )
     for extra in sorted(listed_set - on_disk_set):
-        errors.append(f"AGENTS.md: stale scoped guide `{extra}` (file missing on disk)")
+        errors.append(
+            f"{wg.ARCHITECTURE_MAP_REL}: stale scoped guide `{extra}` (file missing on disk)"
+        )
     return errors
 
 

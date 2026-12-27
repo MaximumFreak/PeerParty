@@ -1723,17 +1723,30 @@ class HygieneCheckTests(unittest.TestCase):
             b.parent.mkdir(parents=True)
             a.write_text("# alpha\n", encoding="utf-8")
             b.write_text("# beta\n", encoding="utf-8")
-            (root / "AGENTS.md").write_text(
-                "Scoped subsystem guides:\n\n- Tier 0: `crates/core/alpha/AGENTS.md`\n",
+            arch_map = root / "docs" / "architecture-map.md"
+            arch_map.parent.mkdir(parents=True)
+            arch_map.write_text(
+                "| `crates/core/alpha` | `alpha` | `forbid` | — | 0 | `crates/core/alpha/AGENTS.md` |\n",
                 encoding="utf-8",
             )
             errs = hc.check_agents_guide_sync(root)
             self.assertEqual(len(errs), 1, errs)
             self.assertIn("crates/app/beta/AGENTS.md", errs[0])
 
-            (root / "AGENTS.md").write_text(
-                "- Tier 0: `crates/core/alpha/AGENTS.md`\n"
-                "- Tier 2a: `crates/app/beta/AGENTS.md`\n",
+            arch_map.write_text(
+                "| `crates/core/alpha` | `alpha` | `forbid` | — | 0 | `crates/core/alpha/AGENTS.md` |\n"
+                "| `crates/app/beta` | `beta` | `forbid` | — | 0 | `crates/app/beta/AGENTS.md` |\n"
+                "| `crates/app/ghost` | `ghost` | `forbid` | — | 0 | `crates/app/ghost/AGENTS.md` |\n",
+                encoding="utf-8",
+            )
+            stale_errs = hc.check_agents_guide_sync(root)
+            self.assertEqual(len(stale_errs), 1, stale_errs)
+            self.assertIn("crates/app/ghost/AGENTS.md", stale_errs[0])
+            self.assertIn("stale", stale_errs[0])
+
+            arch_map.write_text(
+                "| `crates/core/alpha` | `alpha` | `forbid` | — | 0 | `crates/core/alpha/AGENTS.md` |\n"
+                "| `crates/app/beta` | `beta` | `forbid` | — | 0 | `crates/app/beta/AGENTS.md` |\n",
                 encoding="utf-8",
             )
             self.assertEqual(hc.check_agents_guide_sync(root), [])
@@ -2103,12 +2116,14 @@ class HygieneCheckTests(unittest.TestCase):
             env_rs.parent.mkdir(parents=True)
             env_rs.write_text(
                 'pub const ALPHA: &str = "PEERPARTY_ALPHA";\n'
-                'pub const BETA: &str = "PEERPARTY_BETA";\n',
+                'pub const BETA: &str = "PEERPARTY_BETA";\n'
+                'pub const PROSE_ONLY: &str = "PEERPARTY_PROSE_ONLY";\n',
                 encoding="utf-8",
             )
             env_doc = root / "docs" / "env-vars.md"
             env_doc.parent.mkdir(parents=True)
             env_doc.write_text(
+                "Note: `PROSE_ONLY` is mentioned in prose only.\n\n"
                 "| `ALPHA` | `PEERPARTY_ALPHA` | desc |\n"
                 "| `STALE_CONST` | `PEERPARTY_STALE_VAR` | removed |\n"
                 "| `ALPHA` | `PEERPARTY_MODE_` | prefix allowed |\n"
@@ -2116,8 +2131,9 @@ class HygieneCheckTests(unittest.TestCase):
                 encoding="utf-8",
             )
             errs = hc.check_env_vars_doc(root)
-            self.assertEqual(len(errs), 3, errs)
+            self.assertEqual(len(errs), 4, errs)
             self.assertTrue(any("missing constant `BETA`" in e and "PEERPARTY_BETA" in e for e in errs), errs)
+            self.assertTrue(any("missing constant `PROSE_ONLY`" in e and "PEERPARTY_PROSE_ONLY" in e for e in errs), errs)
             self.assertTrue(any("stale constant `STALE_CONST`" in e for e in errs), errs)
             self.assertTrue(any("stale variable `PEERPARTY_STALE_VAR`" in e for e in errs), errs)
 

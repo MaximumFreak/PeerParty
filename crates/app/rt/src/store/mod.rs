@@ -27,26 +27,56 @@ pub fn data_dir() -> PathBuf {
     crate::os::data_dir()
 }
 
+/// Returns a sibling temporary path derived from `dst`'s filename with the current PID
+/// and a process-local monotonic sequence suffix.
+pub fn unique_tmp_path(dst: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut name = dst.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".tmp.{}.{seq}", std::process::id()));
+    dst.with_file_name(name)
+}
+
+/// Copies `src` to `dst` via a sibling temporary file and atomic rename, optionally
+/// applying Unix permission bits `mode` before renaming. Removes the temp file on error.
+pub fn copy_atomic(src: &Path, dst: &Path, mode: Option<u32>) -> std::io::Result<()> {
+    if let Some(parent) = dst.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = unique_tmp_path(dst);
+    let copy_res = fs::copy(src, &tmp).and_then(|_| {
+        #[cfg(unix)]
+        if let Some(m) = mode {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp, fs::Permissions::from_mode(m))?;
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        fs::rename(&tmp, dst)
+    });
+    if let Err(e) = copy_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// Writes `bytes` to `path` via a unique sibling temp file (`create_new(true)` with PID and
 /// atomic counter suffix), `sync_all()`, and atomic rename so a crash mid-write never leaves
 /// a truncated file behind. Removes the temp file on any error.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
-    static SEQ: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = path.parent()
         && !dir.as_os_str().is_empty()
     {
         fs::create_dir_all(dir)?;
     }
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp = path.with_file_name(name);
+    let tmp = unique_tmp_path(path);
     let write_res = (|| -> std::io::Result<()> {
         let mut f = fs::OpenOptions::new()
             .write(true)

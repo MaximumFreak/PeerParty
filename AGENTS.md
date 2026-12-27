@@ -30,40 +30,24 @@ edge:
 - `docs`: `README.md`, `design.md`, `architecture-map.md`, `ipc-and-logging.md`, `env-vars.md`,
   `glossary.md`, `design/`, `images/`, `examples/`, `adr/`, `schemas/`, `usage.md`, `usage/`,
   `internet-dht.md`, `public-sessions.md`, `testing.md`.
-- `justfile`: task runner wrapping `tools/verify.py` and `tools/new_sdk.py` (`verify`, `verify-all`, `fix`,
+- `justfile`: task runner wrapping `tools/verify.py` and `tools/new_sdk.py` (`verify`, `verify-all`, `verify-agent`, `fix`,
   `verify-linux`, `verify-json`, `hygiene`, `map`, `new-sdk`, `shaders`,
   `install-hooks`, `unit`).
 
-Scoped subsystem guides (54 crates; enforced by `agents-sync` in `tools/hygiene_check.py`):
+Scoped subsystem guides (54 crates) live beside each crate as `crates/*/*/AGENTS.md` and
+are indexed in the **Local Guide** column of `docs/architecture-map.md` (enforced by
+`agents-sync` in `tools/hygiene_check.py`).
 
-- Tier 0: `crates/core/base/AGENTS.md`, `crates/core/protocol/AGENTS.md`,
-  `crates/core/vk_proto/AGENTS.md`
-- Tier 1: `crates/core/core/AGENTS.md`, `crates/app/rt/AGENTS.md`,
-  `crates/hooks/hook_rt/AGENTS.md`, `crates/core/vk_layer/AGENTS.md`
-- Tier 2a: `crates/app/companion/AGENTS.md`, `crates/app/input/AGENTS.md`, `crates/app/gfx/AGENTS.md`,
-  `crates/app/sys/AGENTS.md`, `crates/app/ui_kit/AGENTS.md`,
-  `crates/app/display/AGENTS.md`, `crates/app/layout/AGENTS.md`,
-  `crates/app/scan/AGENTS.md`, `crates/app/perf/AGENTS.md`,
-  `crates/app/overlay/AGENTS.md`, `crates/app/steamos/AGENTS.md`,
-  `crates/app/shell_ui/AGENTS.md`
-- Tier 2b: `crates/hooks/hook_accelbyte/AGENTS.md`, `crates/hooks/hook_beamable/AGENTS.md`,
-  `crates/hooks/hook_bethesda/AGENTS.md`, `crates/hooks/hook_blaze/AGENTS.md`,
-  `crates/hooks/hook_braincloud/AGENTS.md`, `crates/hooks/hook_coherence/AGENTS.md`,
-  `crates/hooks/hook_colyseus/AGENTS.md`, `crates/hooks/hook_demonware/AGENTS.md`,
-  `crates/hooks/hook_discord/AGENTS.md`, `crates/hooks/hook_eos/AGENTS.md`,
-  `crates/hooks/hook_galaxy/AGENTS.md`, `crates/hooks/hook_gamespy/AGENTS.md`,
-  `crates/hooks/hook_gfwl/AGENTS.md`, `crates/hooks/hook_hydra/AGENTS.md`,
-  `crates/hooks/hook_input/AGENTS.md`, `crates/hooks/hook_lootlocker/AGENTS.md`,
-  `crates/hooks/hook_nakama/AGENTS.md`, `crates/hooks/hook_normcore/AGENTS.md`,
-  `crates/hooks/hook_photon/AGENTS.md`, `crates/hooks/hook_playfab/AGENTS.md`,
-  `crates/hooks/hook_pragma/AGENTS.md`, `crates/hooks/hook_pros/AGENTS.md`,
-  `crates/hooks/hook_rallyhere/AGENTS.md`, `crates/hooks/hook_saves/AGENTS.md`,
-  `crates/hooks/hook_shift/AGENTS.md`, `crates/hooks/hook_steam/AGENTS.md`,
-  `crates/hooks/hook_ubisoft/AGENTS.md`, `crates/hooks/hook_ugs/AGENTS.md`,
-  `crates/hooks/hook_video/AGENTS.md`, `crates/hooks/hook_voice/AGENTS.md`,
-  `crates/hooks/hook_window/AGENTS.md`, `crates/hooks/hook_xboxlive/AGENTS.md`
-- Tier 3: `crates/app/host/AGENTS.md`, `crates/hooks/hook/AGENTS.md`,
-  `crates/app/app/AGENTS.md`
+## CodeGraph (Pre-Indexed Call Graph)
+
+When available locally, a pre-indexed CodeGraph database (`.codegraph/codegraph.db`) maps
+symbols, cross-crate call paths, and reverse dependencies across the workspace. Prefer it
+over broad grep/read loops when starting cold:
+
+- **MCP (`dev_code_graph`)**: `explore`, `callers`, `callees`, `impact`, `query`, `node`,
+  `implementations`, `affected`, `cycles`, `status`, `sync`.
+- **CLI (`codegraph`)**: `codegraph explore "<topic>"`, `codegraph callers <sym>`,
+  `codegraph callees <sym>`, `codegraph impact <sym>`, `codegraph status`.
 
 ## Build and check
 
@@ -74,8 +58,9 @@ Scoped subsystem guides (54 crates; enforced by `agents-sync` in `tools/hygiene_
   `--platform {auto,win32,linux}`) to target the Linux CI-parity plan (dispatches via WSL
   on Windows when not `--dry-run`), `--fix` to format and regenerate
   `docs/architecture-map.md` first, `--strict` to fail if optional tools (`cargo-deny`,
-  `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `typos`) are missing, or `--json` for structured step results. See
-  [CONTRIBUTING.md](CONTRIBUTING.md#development--verification) for the full 16-flag
+  `cargo-machete`, `actionlint`, `shellcheck`, `ruff`, `typos`) are missing, `--no-linters`
+  to skip those optional linters, or `--json` for structured step results. See
+  [CONTRIBUTING.md](CONTRIBUTING.md#development--verification) for the full 17-flag
   reference.
 - On non-Cargo environments, run `python3 tools/verify.py --no-cargo` for fast local hygiene checks.
 - Windows with the MSVC Rust toolchain and `rustup target add i686-pc-windows-msvc`.

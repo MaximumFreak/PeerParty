@@ -146,6 +146,10 @@ pub(super) enum MappingUpdate {
     Unchanged,
 }
 
+/// Maximum number of ended sessions buffered in `ControlState::ended` between
+/// `disc_tick` calls; oldest entries are dropped when full.
+const MAX_ENDED: usize = 1024;
+
 /// Low-frequency control, reachability, and lifecycle bookkeeping shared across internet
 /// worker threads. Always a leaf lock (Level 4); never hold across network I/O or host logs.
 #[derive(Default)]
@@ -159,7 +163,7 @@ pub(super) struct ControlState {
     pub(super) relay_addr: Option<SocketAddr>,
     /// Cached IPv6 addresses as `F_ADDRS6` sends them, and when they were looked up.
     own6: (Option<Instant>, Vec<SocketAddr>),
-    /// Sessions that ended since the last `disc_tick`, as `(addr, was_up)`.
+    /// Sessions that ended since the last `disc_tick`, as `(addr, was_up)` (capped at `MAX_ENDED`).
     ended: Vec<(SocketAddr, bool)>,
     /// Monotonic session epoch counter.
     next_gen: u64,
@@ -172,6 +176,10 @@ impl ControlState {
     }
 
     pub(super) fn push_ended(&mut self, addr: SocketAddr, up: bool) {
+        if self.ended.len() >= MAX_ENDED {
+            let overflow = self.ended.len() + 1 - MAX_ENDED;
+            self.ended.drain(..overflow);
+        }
         self.ended.push((addr, up));
     }
 
@@ -398,5 +406,29 @@ mod tests {
         // No unrelated entries were scanned/evicted during miss lookups.
         assert_eq!(guard.blocked_addrs.len(), 512);
         assert_eq!(guard.cooldown.len(), 512);
+    }
+
+    #[test]
+    fn control_state_ended_caps_and_drops_oldest() {
+        let mut ctrl = ControlState::default();
+        let total = MAX_ENDED + 16;
+        for i in 0..total {
+            let a = SocketAddr::from((Ipv4Addr::new(198, 51, 100, 1), i as u16));
+            ctrl.push_ended(a, i % 2 == 0);
+        }
+        let ended = ctrl.take_ended();
+        assert_eq!(ended.len(), MAX_ENDED);
+        assert_eq!(
+            ended.first(),
+            Some(&(SocketAddr::from((Ipv4Addr::new(198, 51, 100, 1), 16)), true))
+        );
+        assert_eq!(
+            ended.last(),
+            Some(&(
+                SocketAddr::from((Ipv4Addr::new(198, 51, 100, 1), (total - 1) as u16)),
+                (total - 1) % 2 == 0
+            ))
+        );
+        assert!(ctrl.take_ended().is_empty());
     }
 }

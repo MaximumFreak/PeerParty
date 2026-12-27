@@ -265,21 +265,22 @@ pub fn bounded_fifo_insert<K: Eq + Hash + Clone, V>(
     if max == 0 {
         return;
     }
-    if map.contains_key(&key) {
+    if let Some(slot) = map.get_mut(&key) {
+        *slot = value;
         if refresh_on_update {
             order.retain(|k| k != &key);
-            order.push_back(key.clone());
+            order.push_back(key);
         }
-    } else {
-        while map.len() >= max {
-            if let Some(old) = order.pop_front() {
-                map.remove(&old);
-            } else {
-                break;
-            }
-        }
-        order.push_back(key.clone());
+        return;
     }
+    while map.len() >= max {
+        if let Some(old) = order.pop_front() {
+            map.remove(&old);
+        } else {
+            break;
+        }
+    }
+    order.push_back(key.clone());
     map.insert(key, value);
 }
 
@@ -807,5 +808,30 @@ mod tests {
         st.prune_early(t1 + ttl, ttl);
         assert!(st.early.is_empty());
         assert_eq!(st.next_early_expire, None);
+    }
+
+    #[test]
+    fn bounded_fifo_insert_updates_in_place_and_evicts_at_cap() {
+        let mut map = HashMap::new();
+        let mut order = VecDeque::new();
+        bounded_fifo_insert(&mut map, &mut order, "a", 1, 0, true);
+        assert!(map.is_empty() && order.is_empty());
+
+        bounded_fifo_insert(&mut map, &mut order, "a", 1, 2, false);
+        bounded_fifo_insert(&mut map, &mut order, "b", 2, 2, false);
+        // Update without refresh keeps FIFO order.
+        bounded_fifo_insert(&mut map, &mut order, "a", 10, 2, false);
+        assert_eq!(map.get("a"), Some(&10));
+        assert_eq!(order.iter().copied().collect::<Vec<_>>(), vec!["a", "b"]);
+        // Update with refresh moves key to back.
+        bounded_fifo_insert(&mut map, &mut order, "a", 20, 2, true);
+        assert_eq!(map.get("a"), Some(&20));
+        assert_eq!(order.iter().copied().collect::<Vec<_>>(), vec!["b", "a"]);
+        // Insert at cap evicts oldest ("b").
+        bounded_fifo_insert(&mut map, &mut order, "c", 3, 2, false);
+        assert!(!map.contains_key("b"));
+        assert_eq!(map.get("a"), Some(&20));
+        assert_eq!(map.get("c"), Some(&3));
+        assert_eq!(order.iter().copied().collect::<Vec<_>>(), vec!["a", "c"]);
     }
 }

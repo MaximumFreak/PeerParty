@@ -36,6 +36,7 @@ class VerifyPlanTests(unittest.TestCase):
             has_i686_target=True,
             skip_deny=True,
             skip_machete=True,
+            check_linters=False,
             python_exe="python",
         )
         self.assertEqual([s.name for s in steps], ["hygiene"])
@@ -53,6 +54,7 @@ class VerifyPlanTests(unittest.TestCase):
             has_i686_target=True,
             skip_deny=True,
             skip_machete=True,
+            check_linters=False,
             python_exe="python",
         )
         names = [s.name for s in steps]
@@ -96,6 +98,7 @@ class VerifyPlanTests(unittest.TestCase):
             has_i686_target=False,
             skip_deny=True,
             skip_machete=True,
+            check_linters=False,
             python_exe="python",
         )
         self.assertNotIn("clippy-x86", [s.name for s in steps])
@@ -158,6 +161,7 @@ class VerifyPlanTests(unittest.TestCase):
             has_i686_target=False,
             skip_deny=True,
             skip_machete=True,
+            check_linters=False,
             python_exe="python3",
         )
         self.assertEqual(
@@ -403,6 +407,7 @@ class VerifyPlanTests(unittest.TestCase):
             has_cargo_machete=True,
             python_exe="python3",
             gate_by_paths=False,
+            check_linters=False,
         )
         self.assertEqual(
             [s.name for s in steps_present],
@@ -454,6 +459,7 @@ class VerifyPlanTests(unittest.TestCase):
             has_cargo_machete=False,
             python_exe="python3",
             gate_by_paths=False,
+            check_linters=False,
         )
         self.assertEqual(
             [s.name for s in steps_missing],
@@ -472,6 +478,7 @@ class VerifyPlanTests(unittest.TestCase):
             has_i686_target=False,
             has_cargo_deny=True,
             has_cargo_machete=True,
+            check_linters=False,
             python_exe="python3",
         )
         self.assertEqual([s.name for s in steps_gated], ["hygiene"])

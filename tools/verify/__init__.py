@@ -90,6 +90,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Skip optional cargo-deny checks (workspace and fuzz)",
     )
     parser.add_argument("--skip-machete", action="store_true", help="Skip optional cargo-machete check")
+    parser.add_argument(
+        "--no-linters",
+        action="store_true",
+        help="Skip optional linters (actionlint, shellcheck, ruff, typos)",
+    )
     parser.add_argument("--skip-tests", action="store_true", help="Skip Rust test execution")
     parser.add_argument(
         "--strict",
@@ -145,10 +150,10 @@ def main(argv: list[str] | None = None) -> int:
         ) and detect_i686_target()
         has_cargo_deny = False if args.skip_deny else detect_cargo_deny()
         has_cargo_machete = False if args.skip_machete else detect_cargo_machete()
-        has_actionlint = detect_actionlint()
-        has_shellcheck = detect_shellcheck()
-        has_ruff = detect_ruff()
-        has_typos = detect_typos()
+        has_actionlint = False if args.no_linters else detect_actionlint()
+        has_shellcheck = False if args.no_linters else detect_shellcheck()
+        has_ruff = False if args.no_linters else detect_ruff()
+        has_typos = False if args.no_linters else detect_typos()
         shellcheck_files = (
             tuple(_git_lines(root, ["ls-files", ".githooks/*", "*.sh"])[1])
             if has_shellcheck
@@ -176,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         has_ruff=has_ruff,
         has_typos=has_typos,
         shellcheck_files=shellcheck_files,
-        check_linters=not args.no_cargo,
+        check_linters=not args.no_cargo and not args.no_linters,
     )
     strict_errors: list[str] = []
     if args.strict and args.no_cargo:
@@ -205,6 +210,7 @@ def main(argv: list[str] | None = None) -> int:
                         "no_x86": bool(args.no_x86),
                         "skip_deny": bool(args.skip_deny),
                         "skip_machete": bool(args.skip_machete),
+                        "no_linters": bool(args.no_linters),
                         "skip_tests": bool(args.skip_tests),
                         "strict": bool(args.strict),
                         "fix": bool(args.fix),

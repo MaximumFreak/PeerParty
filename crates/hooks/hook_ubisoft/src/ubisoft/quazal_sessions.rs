@@ -326,14 +326,18 @@ pub fn resolve_session_uuid(uuid: &str) -> Option<u32> {
         .copied()
 }
 
-/// Updates an existing session's name/attributes.
+/// Updates an existing session's name/attributes when called by its host.
 pub fn update_session(
     session_id: u32,
+    pid: u32,
     name: Option<String>,
     attrs: HashMap<String, String>,
 ) -> Option<SessionRecord> {
     let mut s = store().lock();
     let rec = s.sessions.get_mut(&session_id)?;
+    if rec.host_pid != pid {
+        return None;
+    }
     if let Some(n) = name
         && !n.is_empty()
     {
@@ -383,12 +387,15 @@ pub fn join_session(session_id: u32, pid: u32) -> Option<SessionRecord> {
     Some(rec)
 }
 
-/// Leaves or deletes a session by ID.
+/// Leaves or deletes a session by ID; deletion requires the host PID.
 pub fn leave_session(session_id: u32, pid: u32, delete: bool) -> bool {
     let mut s = store().lock();
     let Some(rec) = s.sessions.get_mut(&session_id) else {
         return false;
     };
+    if delete && rec.host_pid != pid {
+        return false;
+    }
     rec.participants.retain(|&p| p != pid);
     let is_local = pid == local_pid();
     let remove = delete || is_local || rec.participants.is_empty() || rec.host_pid == pid;
