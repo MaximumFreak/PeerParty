@@ -188,7 +188,7 @@ ffi_fn! {
                     // Re-sync attrs only if lan assigned a different id
                     if id_changed {
                         let created_id = created.id.clone();
-                        let _ = lan.update(
+                        if let Err(e) = lan.update(
                             &created_id,
                             Some(&Lobby {
                                 attrs: local.build_lan_attrs(),
@@ -196,7 +196,22 @@ ffi_fn! {
                             }),
                             &[],
                             &[],
-                        );
+                        ) {
+                            log!(
+                                "discord: create_lobby attr sync failed for {created_id}: {e:?}"
+                            );
+                            let _ = lan.leave(&created_id);
+                            lock_sdk(&core.state, "discord.lobby").push_cb(move || {
+                                if let Some(f) = callback {
+                                    let mut out = DiscordLobby::default();
+                                    // SAFETY: Callback pointer and `data` come from the game; `out` is live.
+                                    unsafe {
+                                        f(data as *mut c_void, DISCORD_RESULT_INTERNAL_ERROR, &mut out)
+                                    };
+                                }
+                            });
+                            return;
+                        }
                     }
                 }
                 Err(e) => {
@@ -285,11 +300,6 @@ ffi_fn! {
             let attrs = local.build_lan_attrs();
             drop(st);
             if let Some(lan) = lan() {
-                if let Some(owner_peer) = new_owner_peer
-                    && owner_peer != lan.me()
-                {
-                    let _ = lan.promote(&lan_id, owner_peer);
-                }
                 if let Some(mut cur) = lan.lobby(&lan_id) {
                     cur.max_members = capacity;
                     cur.permission = if lobby_type == DISCORD_LOBBY_TYPE_PUBLIC {
@@ -313,6 +323,20 @@ ffi_fn! {
                         });
                         return;
                     }
+                }
+                if let Some(owner_peer) = new_owner_peer
+                    && owner_peer != lan.me()
+                    && let Err(e) = lan.promote(&lan_id, owner_peer)
+                {
+                    log!("discord: lobby_update lan.promote failed for {lan_id}: {e:?}");
+                    let mut st = lock_sdk(&core.state, "discord.lobby");
+                    if let Some(local) = st.lobbies.get_mut(&lobby_id) {
+                        local.owner_id = prev_owner;
+                    }
+                    st.push_cb(move || {
+                        invoke_result(callback, data, DISCORD_RESULT_INTERNAL_ERROR)
+                    });
+                    return;
                 }
             }
             lock_sdk(&core.state, "discord.lobby")
