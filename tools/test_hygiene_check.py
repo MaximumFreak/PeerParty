@@ -224,6 +224,122 @@ class HygieneCheckTests(unittest.TestCase):
                 errs,
             )
 
+    def test_ci_image_tag_checks_install_action_save_key_and_composite_action(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                "      - name: Restore ruff\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n"
+                "      - name: Save ruff\n"
+                "        uses: actions/cache/save@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            act_dir = root / ".github" / "actions" / "lint"
+            act_dir.mkdir(parents=True)
+            (act_dir / "action.yml").write_text(
+                "    - name: Restore typos\n"
+                "      uses: actions/cache/restore@v4\n"
+                "      with:\n"
+                "        key: tool-typos-1.53.0-${{ runner.os }}\n"
+                "    - name: Install typos\n"
+                "      uses: taiki-e/install-action@v2\n"
+                "      with:\n"
+                "        tool: typos@1.53.0\n"
+                "    - name: Save typos\n"
+                "      uses: actions/cache/save@v4\n"
+                "      with:\n"
+                "        key: tool-typos-1.52.0-${{ runner.os }}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any("ruff@0.17.8" in e and "trailing save cache key" in e and "tool-ruff-0.17.7" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any("lint/action.yml" in e and "typos@1.53.0" in e and "tool-typos-1.52.0" in e for e in errs),
+                errs,
+            )
+
+    def test_ci_image_tag_checks_actionlint_cache_key_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                "      - name: Restore actionlint\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          key: tool-actionlint-1.7.12-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install actionlint\n"
+                "        run: |\n"
+                '          url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"\n'
+                "      - name: Save actionlint\n"
+                "        uses: actions/cache/save@v4\n"
+                "        with:\n"
+                "          key: tool-actionlint-1.7.12-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            (wf / "ci.yml").write_text(
+                "      - name: Restore actionlint\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          key: tool-actionlint-1.7.10-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install actionlint\n"
+                "        run: |\n"
+                '          url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"\n'
+                "      - name: Save actionlint\n"
+                "        uses: actions/cache/save@v4\n"
+                "        with:\n"
+                "          key: tool-actionlint-1.7.11-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any("tool-actionlint-1.7.10" in e and "expected 1.7.12" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any("tool-actionlint-1.7.11" in e and "expected 1.7.12" in e for e in errs),
+                errs,
+            )
+
+            # Save-key drift alone is caught even when restore key matches the URL.
+            (wf / "ci.yml").write_text(
+                "      - name: Restore actionlint\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          key: tool-actionlint-1.7.12-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install actionlint\n"
+                "        run: |\n"
+                '          url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"\n'
+                "      - name: Save actionlint\n"
+                "        uses: actions/cache/save@v4\n"
+                "        with:\n"
+                "          key: tool-actionlint-1.7.11-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            save_only_errs = hc.check_ci_image_tags(root)
+            self.assertEqual(len(save_only_errs), 1, save_only_errs)
+            self.assertIn("tool-actionlint-1.7.11", save_only_errs[0])
+            self.assertIn("expected 1.7.12", save_only_errs[0])
+
     def test_regex_rules(self) -> None:
         self.assertIsNotNone(hc.BRITTLE_UNWRAP_RE.search("map.get(&k).unwrap()"))
         self.assertIsNone(hc.BRITTLE_UNWRAP_RE.search("ONCE.get().unwrap()"))
