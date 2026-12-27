@@ -114,7 +114,8 @@ impl LogSink for FileSink {
         if let Some(mut f) = self.file.take() {
             let _ = f.flush();
         }
-        let _ = std::fs::remove_file(&self.prev_path);
+        // Let `std::fs::rename` replace `prev_path` atomically so a failed rename
+        // (e.g. Windows sharing violation) does not destroy the previous segment.
         let renamed = std::fs::rename(&self.path, &self.prev_path).is_ok();
         if !renamed {
             let _ = std::fs::OpenOptions::new()
