@@ -108,8 +108,8 @@ fn push_history_caps_at_max_and_longest_computes_nul_length() {
     }
     let hist = x.history.get(&7).expect("history present");
     assert_eq!(hist.len(), MAX_CHAT_HISTORY);
-    assert_eq!(hist.first().unwrap().0, 10);
-    assert_eq!(hist.last().unwrap().0, MAX_CHAT_HISTORY as u64 + 9);
+    assert_eq!(hist.front().unwrap().0, 10);
+    assert_eq!(hist.back().unwrap().0, MAX_CHAT_HISTORY as u64 + 9);
 
     let sample = vec![(1, 1, 0, "hi".into()), (2, 1, 0, "hello world".into())];
     assert_eq!(longest(&sample), 12);
@@ -200,4 +200,21 @@ fn chat_message_at_returns_zero_for_null_or_empty_buffer() {
     let raw: Vec<u8> = utf8.iter().map(|&b| b as u8).collect();
     assert_eq!(std::str::from_utf8(&raw[..n as usize]), Ok("日"));
     assert_eq!(raw[n as usize], 0);
+}
+
+#[test]
+fn chat_history_evicts_oldest_fifo_at_cap() {
+    let mut x = Ext::default();
+    for i in 0..(chat::MAX_CHAT_HISTORY as u64 + 5) {
+        chat::push_history(&mut x, 7, (i, 1, i as u32, format!("m{i}")));
+    }
+    let Some(hist) = x.history.get(&7) else {
+        panic!("missing room history");
+    };
+    assert_eq!(hist.len(), chat::MAX_CHAT_HISTORY);
+    assert_eq!(hist.front().map(|m| m.0), Some(5));
+    assert_eq!(
+        hist.back().map(|m| m.0),
+        Some(chat::MAX_CHAT_HISTORY as u64 + 4)
+    );
 }
