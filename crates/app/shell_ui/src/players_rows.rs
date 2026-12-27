@@ -737,18 +737,25 @@ pub(super) fn draw_warn_card(
     peerparty_ui_kit::fx::paint_top_hairline(ui.painter(), r, R_MD as f32, 20);
 }
 
+fn internet_peer<'a>(
+    game: &'a peerparty_rt::game_state::GameState,
+    p: &peerparty_rt::game_state::Peer,
+) -> Option<&'a (String, Option<u64>, u64, String, bool)> {
+    if !(p.public() || p.via == "room") {
+        return None;
+    }
+    game.internet
+        .iter()
+        .filter(|n| n.mode == p.via)
+        .flat_map(|n| &n.peers)
+        .find(|x| x.0 == p.name)
+}
+
 fn ping_of(
     game: &peerparty_rt::game_state::GameState,
     p: &peerparty_rt::game_state::Peer,
 ) -> Option<String> {
-    if !(p.public() || p.via == "room") {
-        return None;
-    }
-    let (_, rtt, _, _, v6) = game
-        .internet
-        .iter()
-        .flat_map(|n| &n.peers)
-        .find(|x| x.0 == p.name)?;
+    let (_, rtt, _, _, v6) = internet_peer(game, p)?;
     let ping = t!("overlay.d_ping", ms = (*rtt)?);
     Some(if *v6 {
         t!("overlay.d_ipv6", ping = ping)
@@ -761,11 +768,7 @@ fn ip_to_type(
     game: &peerparty_rt::game_state::GameState,
     p: &peerparty_rt::game_state::Peer,
 ) -> Option<String> {
-    let (.., address, _) = game
-        .internet
-        .iter()
-        .flat_map(|n| &n.peers)
-        .find(|x| x.0 == p.name)?;
+    let (.., address, _) = internet_peer(game, p)?;
     (!address.is_empty() && address != "hidden").then(|| address.clone())
 }
 
@@ -966,3 +969,7 @@ pub(super) fn peer_detail(
     }
     parts.join(" · ")
 }
+
+#[cfg(test)]
+#[path = "players_rows_tests.rs"]
+mod tests;

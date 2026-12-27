@@ -510,7 +510,7 @@ pub trait AppBackend: Send + Sync + 'static {
         _from: u32,
         _to: u32,
     ) -> Result<usize, SaveOpError> {
-        Ok(0)
+        Err(SaveOpError::Io("not supported".into()))
     }
     /// Swaps saves between slots `a` and `b`.
     fn swap_saves(
@@ -521,7 +521,7 @@ pub trait AppBackend: Send + Sync + 'static {
         _a: u32,
         _b: u32,
     ) -> Result<(), SaveOpError> {
-        Ok(())
+        Err(SaveOpError::Io("not supported".into()))
     }
     /// Resets saves for `slot`.
     fn reset_save(
@@ -531,7 +531,7 @@ pub trait AppBackend: Send + Sync + 'static {
         _game_dir: Option<&Path>,
         _slot: u32,
     ) -> Result<(), SaveOpError> {
-        Ok(())
+        Err(SaveOpError::Io("not supported".into()))
     }
     /// Restores backup `id` into `slot`.
     fn restore_save(

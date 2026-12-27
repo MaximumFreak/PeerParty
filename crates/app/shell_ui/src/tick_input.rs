@@ -4,6 +4,7 @@ use eframe::egui::{self, Key, Modifiers, pos2, vec2};
 
 use super::geometry::{vk_to_key, vk_to_text};
 use super::inputs::{owner_of_device, step_target_pane};
+use super::lifecycle::EscDismissFlags;
 use super::tick::{PointerStep, RawInputEnv, TickDispatch, TickUiState};
 use super::{ShellAction, ShellSessionView, ShellTab, ShellUi};
 use peerparty_input::pad;
@@ -214,38 +215,17 @@ impl ShellUi {
     }
 
     fn handle_pad_east(&mut self, ui_state: TickUiState, out: &mut TickDispatch<'_>) {
-        if ui_state.modal_open {
-            self.with_desktop_mut(|d| d.dismiss_embedded_modal());
-        } else if ui_state.popup_open {
-            nav::push_key_tap(out.events, Key::Escape);
-        } else if ui_state.wants_kb {
-            if let Some(id) = self.ctx.memory(|m| m.focused()) {
-                self.ctx.memory_mut(|m| m.surrender_focus(id));
-            }
-        } else if self.inputs_tab.input_drag.take().is_some() {
-            self.cache.dirty = true;
-        } else if self.inputs_tab.pad_target_pane.is_some()
-            || self.inputs_tab.selected_device.is_some()
-        {
-            self.inputs_tab.pad_target_pane = None;
-            self.inputs_tab.selected_device = None;
-            self.arm_panel_focus();
-            self.cache.dirty = true;
-        } else if self.confirm_close.take().is_some() {
-            self.cache.dirty = true;
-        } else if self.tab == ShellTab::Performance && self.perf_tab.notices.is_some() {
-            self.close_perf_notices();
-            self.arm_panel_focus();
-            self.cache.dirty = true;
-        } else if self.players_tab.block_armed.take().is_some()
-            || self.players_tab.expanded_peer.take().is_some()
-        {
-            self.cache.dirty = true;
-        } else if self.has_error_toast() {
-            self.dismiss_toast();
-        } else {
-            *out.close_reason = Some("controller B");
-        }
+        self.dismiss_topmost(
+            EscDismissFlags {
+                modal_open: ui_state.modal_open,
+                popup_open: ui_state.popup_open,
+                wants_kb: ui_state.wants_kb,
+                push_release: true,
+            },
+            out.events,
+            "controller B",
+            out.close_reason,
+        );
     }
 
     fn handle_pad_inputs_targeting(
