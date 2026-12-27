@@ -76,7 +76,7 @@ fn apply_kv_batch_rejects_oversized_entry_without_partial_mutation() {
     let big = "a".repeat(MAX_VALUE_BYTES + 1);
     let e1 = Json::obj(vec![("key", Json::str("k1")), ("value", Json::str("v1"))]);
     let e2 = Json::obj(vec![("key", Json::str("k2")), ("value", Json::str(&big))]);
-    let err = apply_kv_batch(&mut st, &[&e1, &e2], None).expect_err("oversized entry must fail");
+    let err = apply_kv_batch(&mut st, &[&e1, &e2]).expect_err("oversized entry must fail");
     assert_eq!(err.0, 413);
     assert!(
         st.kv.is_empty(),
@@ -97,7 +97,7 @@ fn apply_kv_batch_rolls_back_when_serialized_store_exceeds_limit() {
         ]));
     }
     let refs: Vec<&Json> = owned.iter().collect();
-    let err = apply_kv_batch(&mut st, &refs, None).expect_err("oversized doc must fail");
+    let err = apply_kv_batch(&mut st, &refs).expect_err("oversized doc must fail");
     assert_eq!(err.0, 413);
     assert!(
         st.kv.is_empty(),

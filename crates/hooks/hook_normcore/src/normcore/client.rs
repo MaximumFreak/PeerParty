@@ -613,6 +613,33 @@ pub fn on_lan_packet(from: PeerId, raw: &[u8]) {
     };
 
     let lan = crate::net::lan();
+    let lan_info: Option<HashMap<String, (bool, bool)>> = lan.map(|lan| {
+        let candidate_lan_ids: Vec<String> = {
+            let reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
+            let mut ids = Vec::new();
+            for c in reg.clients.values() {
+                if c.connected
+                    && c.room_name == frame.room_name
+                    && !c.lan_id.is_empty()
+                    && !ids.contains(&c.lan_id)
+                {
+                    ids.push(c.lan_id.clone());
+                }
+            }
+            ids
+        };
+        let need_owner = matches!(frame.kind, WireKind::SyncReq { .. });
+        candidate_lan_ids
+            .into_iter()
+            .map(|lan_id| {
+                let is_member = lan
+                    .lobby(&lan_id)
+                    .is_some_and(|l| l.members.iter().any(|m| m.id == from));
+                let is_owner = need_owner && is_member && lan.is_owner(&lan_id);
+                (lan_id, (is_member, is_owner))
+            })
+            .collect()
+    });
     let sync_replies: Vec<Vec<u8>> = {
         let mut reg = lock_ordered(registry(), LockLevel::SdkState, "normcore.client");
         let mut replies = Vec::new();
@@ -620,14 +647,14 @@ pub fn on_lan_packet(from: PeerId, raw: &[u8]) {
             if !c.connected || c.room_name != frame.room_name {
                 continue;
             }
-            if let Some(lan) = lan
-                && (c.lan_id.is_empty()
-                    || !lan
-                        .lobby(&c.lan_id)
-                        .is_some_and(|l| l.members.iter().any(|m| m.id == from)))
-            {
-                continue;
-            }
+            let is_owner = if let Some(ref info) = lan_info {
+                match info.get(&c.lan_id) {
+                    Some(&(true, owner)) => owner,
+                    _ => continue,
+                }
+            } else {
+                false
+            };
             match frame.kind {
                 WireKind::Persistence {
                     sender_cid,
@@ -658,8 +685,6 @@ pub fn on_lan_packet(from: PeerId, raw: &[u8]) {
                     if !c.initial_delivered || !replies.is_empty() {
                         continue;
                     }
-                    let is_owner = crate::net::lan()
-                        .is_some_and(|lan| !c.lan_id.is_empty() && lan.is_owner(&c.lan_id));
                     if is_owner || !c.history.is_empty() {
                         for (orig_cid, hist_data) in &c.history {
                             replies.push(encode_sync_history(*orig_cid, &c.room_name, hist_data));
