@@ -485,3 +485,13 @@ fn http_guards_store_and_entitlements_and_answers_sake() {
     assert!(body.contains("GetMyRecordsResponse"));
     assert!(body.contains("<responseCode>Success</responseCode>"));
 }
+
+#[test]
+fn gp_format_buddy_list_handles_empty_single_and_multiple() {
+    assert_eq!(gp::format_buddy_list(&[]), "");
+    assert_eq!(gp::format_buddy_list(&[42]), "42");
+    assert_eq!(
+        gp::format_buddy_list(&[1, 1000, u32::MAX]),
+        "1,1000,4294967295"
+    );
+}
