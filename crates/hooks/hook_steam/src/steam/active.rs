@@ -494,10 +494,12 @@ fn nt_query_key() -> Option<NtQueryKeyFn> {
 }
 
 fn is_active_process_key(nt_path: &str) -> bool {
-    nt_path
-        .trim_end_matches('\\')
-        .to_ascii_lowercase()
-        .ends_with(ACTIVE_PROCESS_SUFFIX)
+    let trimmed = nt_path.trim_end_matches('\\').as_bytes();
+    let suffix = ACTIVE_PROCESS_SUFFIX.as_bytes();
+    trimmed
+        .len()
+        .checked_sub(suffix.len())
+        .is_some_and(|start| trimmed[start..].eq_ignore_ascii_case(suffix))
 }
 
 const KEY_NAME_INFORMATION: u32 = 3;
@@ -810,5 +812,24 @@ mod tests {
         assert_eq!(calls, 2);
         assert_eq!(got.as_deref(), Some(full.as_str()));
         assert!(got.as_deref().is_some_and(is_active_process_key));
+    }
+
+    #[test]
+    fn is_active_process_key_matches_suffix_case_insensitively() {
+        assert!(is_active_process_key(
+            r"\REGISTRY\USER\S-1-5-21\Software\Valve\Steam\ActiveProcess"
+        ));
+        assert!(is_active_process_key(
+            r"\registry\user\s-1\SOFTWARE\VALVE\STEAM\ACTIVEPROCESS\\\"
+        ));
+        assert!(is_active_process_key(ACTIVE_PROCESS_SUFFIX));
+        assert!(!is_active_process_key(
+            r"Software\Valve\Steam\ActiveProcess"
+        ));
+        assert!(!is_active_process_key(
+            r"\REGISTRY\USER\S-1\Software\Valve\Steam\ActiveProcess2"
+        ));
+        assert!(!is_active_process_key(""));
+        assert!(!is_active_process_key(r"\\\"));
     }
 }

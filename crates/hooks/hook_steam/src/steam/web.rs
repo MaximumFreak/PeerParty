@@ -152,7 +152,9 @@ fn is_server_info(path: &str) -> bool {
     };
     iface.eq_ignore_ascii_case("ISteamWebAPIUtil")
         && method.eq_ignore_ascii_case("GetServerInfo")
-        && version.is_none_or(|v| matches!(v.to_ascii_lowercase().as_str(), "v1" | "v0001" | ""))
+        && version.is_none_or(|v| {
+            v.is_empty() || v.eq_ignore_ascii_case("v1") || v.eq_ignore_ascii_case("v0001")
+        })
         && parts.next().is_none_or(str::is_empty)
 }
 
@@ -316,5 +318,21 @@ mod tests {
             parsed.get("error").as_str(),
             Some("PeerParty couldn't reach Steam's Web API: bad \"host\"\\line1\nline2\x07")
         );
+    }
+
+    #[test]
+    fn is_server_info_matches_case_insensitively_and_rejects_invalid_paths() {
+        assert!(is_server_info("/ISteamWebAPIUtil/GetServerInfo/v1/"));
+        assert!(is_server_info("/isteamwebapiutil/getserverinfo/V1"));
+        assert!(is_server_info("/ISteamWebAPIUtil/GetServerInfo/v0001/"));
+        assert!(is_server_info("/ISteamWebAPIUtil/GetServerInfo/V0001"));
+        assert!(is_server_info("/ISteamWebAPIUtil/GetServerInfo/"));
+        assert!(is_server_info("/ISteamWebAPIUtil/GetServerInfo"));
+        assert!(is_server_info("/ISteamWebAPIUtil/GetServerInfo//"));
+        assert!(!is_server_info("/ISteamWebAPIUtil/GetServerInfo/v2/"));
+        assert!(!is_server_info("/ISteamWebAPIUtil/GetServerInfo/v1/extra"));
+        assert!(!is_server_info("/ISteamUser/GetServerInfo/v1/"));
+        assert!(!is_server_info("/ISteamWebAPIUtil/Other/v1/"));
+        assert!(!is_server_info("/ISteamWebAPIUtil"));
     }
 }
