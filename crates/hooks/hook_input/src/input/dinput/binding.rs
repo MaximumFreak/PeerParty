@@ -2,14 +2,26 @@
 
 use std::sync::atomic::Ordering;
 
-use peerparty_protocol::input_shm::{InputSnapshot, VirtualPad};
+use peerparty_protocol::input_shm::{InputSnapshot, MAX_PADS_PER_INSTANCE, VirtualPad};
 
-use super::pack::BTN_BITS;
 use super::state::{Dev, STATE, has_other_own_joystick, has_other_own_joystick_for_key};
 use crate::input::{
     Policy, device, note_own_hid_read, own_hid_read, own_pad_at, seat_stamp, topology,
 };
 use crate::log;
+
+/// Bitmask of XInput's eleven DirectInput-mapped joystick buttons (`super::pack::BTN_BITS`).
+const BTN_MASK: u16 = 0x1000
+    | 0x2000
+    | 0x4000
+    | 0x8000
+    | 0x0100
+    | 0x0200
+    | 0x0020
+    | 0x0010
+    | 0x0040
+    | 0x0080
+    | 0x0400;
 
 /// What joystick `d` reads in split screen: its own state (the copy's own HID
 /// controller), the virtual pad, or rest.
@@ -134,31 +146,96 @@ pub(super) fn joystick(d: &Dev, snap: &InputSnapshot, real_down: u32) -> Joy {
     if !snap.any_pad_connected() || others {
         return Joy::Rest;
     }
-    let mut eligible = Vec::new();
-    for port in 0..snap.effective_pad_count() {
-        if let Some(raw_vp) = snap.pad_at(port).filter(|p| p.connected) {
-            if raw_vp.xinput_slot.is_none() && own_hid_read(raw_vp.hid_key) {
-                continue;
-            }
-            if raw_vp.hid_key != 0 && has_other_own_joystick_for_key(d.this, raw_vp.hid_key) {
-                continue;
-            }
-            if let Some(pad) = own_pad_at(snap, port) {
-                let own_down = BTN_BITS
-                    .iter()
-                    .filter(|m| pad.xinput_buttons() & **m != 0)
-                    .count() as u32;
-                eligible.push((port, pad, own_down));
-            }
-        }
-    }
-    match bound_port(d.this, &eligible, real_down) {
+    let (eligible, eligible_len) = collect_eligible(snap, |raw_vp| {
+        (raw_vp.xinput_slot.is_none() && own_hid_read(raw_vp.hid_key))
+            || (raw_vp.hid_key != 0 && has_other_own_joystick_for_key(d.this, raw_vp.hid_key))
+    });
+    match bound_port(d.this, &eligible[..eligible_len], real_down) {
         Some(pad) => Joy::Pad(pad),
         None => Joy::Rest,
     }
 }
 
+fn collect_eligible(
+    snap: &InputSnapshot,
+    mut skip_port: impl FnMut(&VirtualPad) -> bool,
+) -> ([(usize, VirtualPad, u32); MAX_PADS_PER_INSTANCE], usize) {
+    let mut eligible = [(0usize, VirtualPad::default(), 0u32); MAX_PADS_PER_INSTANCE];
+    let mut len = 0usize;
+    for port in 0..snap.effective_pad_count() {
+        if len >= eligible.len() {
+            break;
+        }
+        if let Some(raw_vp) = snap.pad_at(port).filter(|p| p.connected) {
+            if skip_port(raw_vp) {
+                continue;
+            }
+            if let Some(pad) = own_pad_at(snap, port) {
+                let own_down = (pad.xinput_buttons() & BTN_MASK).count_ones();
+                eligible[len] = (port, pad, own_down);
+                len += 1;
+            }
+        }
+    }
+    (eligible, len)
+}
+
 /// Whether device `d` is the split-screen copy's own controller.
 pub(super) fn is_own(d: &Dev) -> bool {
     matches!(topology(), Policy::Virtual(snap) if d.hid.is_some_and(|h| device::is_own(&h, &snap)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::pack::BTN_BITS;
+    use super::*;
+
+    #[test]
+    fn btn_mask_matches_btn_bits_exhaustively() {
+        let folded = BTN_BITS.iter().copied().fold(0u16, |acc, m| acc | m);
+        assert_eq!(BTN_MASK, folded);
+        assert_eq!(BTN_MASK, 0xF7F0);
+        for buttons in 0..=u16::MAX {
+            let expected = BTN_BITS.iter().filter(|m| buttons & **m != 0).count() as u32;
+            let actual = (buttons & BTN_MASK).count_ones();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn collect_eligible_matches_vec_reference() {
+        let mut snap = InputSnapshot {
+            pad_count: MAX_PADS_PER_INSTANCE as u8,
+            ..InputSnapshot::default()
+        };
+        for (i, slot) in snap.pads.iter_mut().enumerate() {
+            slot.connected = i % 2 == 0;
+            slot.buttons = if i == 2 {
+                0x1000 | 0x0010 | 0x0001
+            } else {
+                0x2000
+            };
+            slot.hid_key = (i as u64) + 1;
+        }
+        let skip = |vp: &VirtualPad| vp.hid_key == 5;
+        let (buf, len) = collect_eligible(&snap, skip);
+        let mut expected = Vec::new();
+        for port in 0..snap.effective_pad_count() {
+            if let Some(raw_vp) = snap.pad_at(port).filter(|p| p.connected) {
+                if skip(raw_vp) {
+                    continue;
+                }
+                if let Some(pad) = own_pad_at(&snap, port) {
+                    let own_down = BTN_BITS
+                        .iter()
+                        .filter(|m| pad.xinput_buttons() & **m != 0)
+                        .count() as u32;
+                    expected.push((port, pad, own_down));
+                }
+            }
+        }
+        assert_eq!(&buf[..len], expected.as_slice());
+        assert_eq!(len, 3);
+        assert_eq!(buf[1].2, 2);
+    }
 }
