@@ -232,6 +232,7 @@ pub(super) struct Disc {
 }
 
 const MAX_BANNED: usize = 4096;
+pub(super) const MAX_GIVEN_UP: usize = 4096;
 const BAN_FOR: Duration = Duration::from_secs(600);
 
 fn bump_min_expire(slot: &mut Option<Instant>, exp: Instant) {
@@ -283,9 +284,27 @@ impl Disc {
         prune_until_map(&mut self.given_up, &mut self.next_given_up_expire, now);
     }
 
-    pub(super) fn record_given_up(&mut self, addr: SocketAddr, until: Instant) {
+    pub(super) fn record_given_up(&mut self, addr: SocketAddr, until: Instant, now: Instant) {
+        let mut evicted = false;
+        if !self.given_up.contains_key(&addr) && self.given_up.len() >= MAX_GIVEN_UP {
+            self.prune_given_up(now);
+            if self.given_up.len() >= MAX_GIVEN_UP
+                && let Some(oldest) = self
+                    .given_up
+                    .iter()
+                    .min_by_key(|(_, exp)| **exp)
+                    .map(|(k, _)| *k)
+            {
+                self.given_up.remove(&oldest);
+                evicted = true;
+            }
+        }
         self.given_up.insert(addr, until);
-        bump_min_expire(&mut self.next_given_up_expire, until);
+        if evicted {
+            self.next_given_up_expire = self.given_up.values().copied().min();
+        } else {
+            bump_min_expire(&mut self.next_given_up_expire, until);
+        }
     }
 
     pub(super) fn note_cand_expiry(&mut self, seen: Instant) {
@@ -634,7 +653,7 @@ fn process_ended_sessions(
         }
         if give_up {
             d.cands.remove(&addr);
-            d.record_given_up(addr, now + GIVE_UP_FOR);
+            d.record_given_up(addr, now + GIVE_UP_FOR, now);
             sh.log(&format!(
                 "giving up on {}: no answer after several tries",
                 redact::RedactedAddr::new(addr)

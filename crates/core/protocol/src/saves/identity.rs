@@ -193,15 +193,16 @@ pub fn remap_name(name: &str, from: &[String], to: &[String]) -> Option<String> 
         if f.is_empty() || f.eq_ignore_ascii_case(t) {
             continue;
         }
+        let f_low = f.to_ascii_lowercase();
+        let t_low = t.to_ascii_lowercase();
+        let mut out_low = out.to_ascii_lowercase();
         let mut at = 0;
-        while let Some(i) = out.to_ascii_lowercase()[at..]
-            .find(&f.to_ascii_lowercase())
-            .map(|i| i + at)
-        {
+        while let Some(i) = out_low[at..].find(&f_low).map(|i| i + at) {
             let end = i + f.len();
             let edge = |c: Option<char>| c.is_none_or(|c| !c.is_ascii_alphanumeric());
             if edge(out[..i].chars().next_back()) && edge(out[end..].chars().next()) {
                 out.replace_range(i..end, t);
+                out_low.replace_range(i..end, &t_low);
                 changed = true;
                 at = i + t.len();
             } else {

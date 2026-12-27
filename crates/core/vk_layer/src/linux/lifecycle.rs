@@ -6,7 +6,9 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
-use peerparty_vk_proto::dmabuf::{DRM_FORMAT_MOD_INVALID, MAX_PLANES, RAW_VK_FORMATS};
+use peerparty_vk_proto::dmabuf::{MAX_PLANES, RAW_VK_FORMATS};
+
+use super::drm_modifiers::{query_drm_modifier_ext_memory_props, query_supported_drm_modifiers};
 
 use crate::capture::{CaptureFuncs, LocalModifierSupport};
 use crate::ffi::{bounded_cstr, ffi_fn};
@@ -158,89 +160,32 @@ unsafe fn query_local_modifier_support(
     let mut formats = Vec::with_capacity(RAW_VK_FORMATS.len());
 
     for &vk_format in &RAW_VK_FORMATS {
-        let mut mod_list = vk::VkDrmFormatModifierPropertiesListEXT {
-            s_type: vk::VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
-            p_next: ptr::null_mut(),
-            drm_format_modifier_count: 0,
-            p_drm_format_modifier_properties: ptr::null_mut(),
+        // SAFETY: `phys` and `get_fmt2` are valid; `get_img_fmt2` is called only for candidate modifiers.
+        let supported_mods = unsafe {
+            query_supported_drm_modifiers(
+                phys,
+                get_fmt2,
+                vk_format,
+                need_features,
+                MAX_PLANES as u32,
+                |m, _| {
+                    // SAFETY: `phys` and `get_img_fmt2` remain valid for the duration of the query.
+                    query_drm_modifier_ext_memory_props(
+                        phys,
+                        get_img_fmt2,
+                        vk_format,
+                        m,
+                        usage,
+                        vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+                    )
+                    .is_some_and(|props| {
+                        (props.external_memory_features
+                            & vk::VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)
+                            != 0
+                    })
+                },
+            )
         };
-        let mut fmt_props2 = vk::VkFormatProperties2 {
-            s_type: vk::VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
-            p_next: (&mut mod_list as *mut vk::VkDrmFormatModifierPropertiesListEXT)
-                .cast::<c_void>(),
-            format_properties: vk::VkFormatProperties::default(),
-        };
-        // SAFETY: Valid `phys`, `vk_format`, and `fmt_props2` out-parameter.
-        unsafe { get_fmt2(phys, vk_format, &mut fmt_props2) };
-        let count = (mod_list.drm_format_modifier_count as usize).min(256);
-        if count == 0 {
-            continue;
-        }
-        let mut entries = vec![vk::VkDrmFormatModifierPropertiesEXT::default(); count];
-        mod_list.drm_format_modifier_count = count as u32;
-        mod_list.p_drm_format_modifier_properties = entries.as_mut_ptr();
-        // SAFETY: `entries` has room for `count` modifier property records.
-        unsafe { get_fmt2(phys, vk_format, &mut fmt_props2) };
-
-        let mut supported_mods = Vec::new();
-        for entry in entries
-            .iter()
-            .take(mod_list.drm_format_modifier_count as usize)
-        {
-            let m = entry.drm_format_modifier;
-            let planes = entry.drm_format_modifier_plane_count;
-            if m == DRM_FORMAT_MOD_INVALID
-                || !(1..=MAX_PLANES as u32).contains(&planes)
-                || (entry.drm_format_modifier_tiling_features & need_features) != need_features
-            {
-                continue;
-            }
-            let mod_info = vk::VkPhysicalDeviceImageDrmFormatModifierInfoEXT {
-                s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
-                p_next: ptr::null(),
-                drm_format_modifier: m,
-                sharing_mode: vk::VK_SHARING_MODE_EXCLUSIVE,
-                queue_family_index_count: 0,
-                p_queue_family_indices: ptr::null(),
-            };
-            let ext_info = vk::VkPhysicalDeviceExternalImageFormatInfo {
-                s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
-                p_next: (&mod_info as *const vk::VkPhysicalDeviceImageDrmFormatModifierInfoEXT)
-                    .cast::<c_void>(),
-                handle_type: vk::VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-            };
-            let img_info = vk::VkPhysicalDeviceImageFormatInfo2 {
-                s_type: vk::VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
-                p_next: (&ext_info as *const vk::VkPhysicalDeviceExternalImageFormatInfo)
-                    .cast::<c_void>(),
-                format: vk_format,
-                image_type: vk::VK_IMAGE_TYPE_2D,
-                tiling: vk::VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-                usage,
-                flags: 0,
-            };
-            let mut ext_props = vk::VkExternalImageFormatProperties {
-                s_type: vk::VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
-                p_next: ptr::null_mut(),
-                external_memory_properties: vk::VkExternalMemoryProperties::default(),
-            };
-            let mut img_props2 = vk::VkImageFormatProperties2 {
-                s_type: vk::VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
-                p_next: (&mut ext_props as *mut vk::VkExternalImageFormatProperties)
-                    .cast::<c_void>(),
-                image_format_properties: vk::VkImageFormatProperties::default(),
-            };
-            // SAFETY: `img_info` and `img_props2` (with their chained structs) are live stack variables.
-            if unsafe { get_img_fmt2(phys, &img_info, &mut img_props2) } == vk::VK_SUCCESS
-                && (ext_props
-                    .external_memory_properties
-                    .external_memory_features
-                    & vk::VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)
-                    != 0
-            {
-                supported_mods.push((m, planes));
-            }
-        }
         if !supported_mods.is_empty() {
             formats.push((vk_format, supported_mods));
         }

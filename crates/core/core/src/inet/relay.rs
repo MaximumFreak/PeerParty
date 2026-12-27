@@ -254,6 +254,7 @@ pub fn encode_challenge_ack_into(
 }
 
 /// Encodes a `ChallengeAck` reply echoing `nonce` with `cookie`.
+#[cfg(test)]
 pub fn encode_challenge_ack(nonce: &[u8; 8], cookie: &[u8; 16]) -> Vec<u8> {
     let mut b = vec![0u8; CHALLENGE_ACK_LEN];
     let _ = encode_challenge_ack_into(nonce, cookie, &mut b);
@@ -287,6 +288,7 @@ pub fn encode_registered_into(nonce: &[u8; 8], out: &mut [u8]) -> Option<usize> 
 }
 
 /// Encodes a `Registered` confirmation echoing `nonce`.
+#[cfg(test)]
 pub fn encode_registered(nonce: &[u8; 8]) -> Vec<u8> {
     let mut b = vec![0u8; REGISTERED_LEN];
     let _ = encode_registered_into(nonce, &mut b);
@@ -317,6 +319,7 @@ pub fn encode_forward_into(
 }
 
 /// Encodes a `Forward` packet carrying an opaque encrypted `payload`.
+#[cfg(test)]
 pub fn encode_forward(
     room_tag: &[u8; 16],
     src: &[u8; 16],
@@ -363,6 +366,7 @@ pub fn encode_peers_into(tokens: &[[u8; 16]], out: &mut [u8]) -> Option<usize> {
 }
 
 /// Encodes a `Peers` reply containing up to `MAX_PEERS_LIST` peer tokens.
+#[cfg(test)]
 pub fn encode_peers(tokens: &[[u8; 16]]) -> Vec<u8> {
     let count = tokens.len().min(MAX_PEERS_LIST);
     let mut b = vec![0u8; HEAD_LEN + 1 + count * 16];

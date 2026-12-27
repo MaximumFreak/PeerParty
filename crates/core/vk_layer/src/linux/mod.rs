@@ -1,6 +1,7 @@
 //! Linux Vulkan implicit capture layer state, dispatch, and hooks.
 
 mod dispatch;
+pub(crate) mod drm_modifiers;
 mod lifecycle;
 mod swapchain;
 

@@ -10,14 +10,16 @@ impl Env {
     /// (the launcher's "Internet play" switch). A room code or public sessions still has
     /// to be set for there to be anything to switch.
     pub(super) fn internet() -> bool {
-        crate::env_var(crate::env::INTERNET).is_none_or(|v| !crate::env_off(&v))
+        crate::env_var(crate::env::INTERNET)
+            .is_none_or(|v| crate::env::parse_bool(&v) != Some(false))
     }
 
     /// `PEERPARTY_PUBLIC_VOICE`: voice with public players is off unless it's set, and to
     /// something other than 0/off/false/no. A microphone isn't opened to strangers by a
     /// variable that's missing.
     pub(super) fn public_voice() -> bool {
-        crate::env_var(crate::env::PUBLIC_VOICE).is_some_and(|v| !crate::env_off(&v))
+        crate::env_var(crate::env::PUBLIC_VOICE)
+            .is_some_and(|v| crate::env::parse_bool(&v) != Some(false))
     }
 
     /// `PEERPARTY_LAN_DISCOVERY=0`: no beacons or same-PC board.
