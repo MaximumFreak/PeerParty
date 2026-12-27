@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -29,10 +29,11 @@ pub const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
 const MESSAGE_MAX: usize = 1 << 20;
 const MAX_SOCKETS: usize = 32;
+const OUT_QUEUE_CAP: usize = 256;
 
 #[derive(Default)]
 struct WsState {
-    sockets: BTreeMap<u64, Sender<Arc<str>>>,
+    sockets: BTreeMap<u64, SyncSender<Arc<str>>>,
 }
 
 fn state() -> &'static Mutex<WsState> {
@@ -50,19 +51,21 @@ fn next_conn_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-fn broadcast_to_sockets(senders: &[Sender<Arc<str>>], text: &str) {
+fn broadcast_to_sockets(senders: &[SyncSender<Arc<str>>], text: &str) {
     if senders.is_empty() {
         return;
     }
     let payload: Arc<str> = Arc::from(text);
     for tx in senders {
-        let _ = tx.send(Arc::clone(&payload));
+        if let Err(TrySendError::Full(_)) = tx.try_send(Arc::clone(&payload)) {
+            crate::log!("normcore ws: outbound queue full, dropping frame");
+        }
     }
 }
 
 /// Broadcasts a text frame to all active Normcore Matcher WebSocket connections.
 pub fn broadcast(text: &str) {
-    let senders: Vec<Sender<Arc<str>>> = {
+    let senders: Vec<SyncSender<Arc<str>>> = {
         let st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
         st.sockets.values().cloned().collect()
     };
@@ -189,7 +192,7 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, initial: Vec<
     crate::log!("normcore ws: upgraded ({host}{})", req.path);
 
     let conn_id = next_conn_id();
-    let (tx, rx) = mpsc::channel::<Arc<str>>();
+    let (tx, rx) = mpsc::sync_channel::<Arc<str>>(OUT_QUEUE_CAP);
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "normcore.ws");
         if st.sockets.len() >= MAX_SOCKETS {
@@ -319,7 +322,7 @@ mod tests {
         let mut senders = Vec::with_capacity(MAX_SOCKETS);
         let mut rxs = Vec::with_capacity(MAX_SOCKETS);
         for _ in 0..MAX_SOCKETS {
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = mpsc::sync_channel(OUT_QUEUE_CAP);
             senders.push(tx);
             rxs.push(rx);
         }
@@ -358,7 +361,7 @@ mod tests {
         let mut senders = Vec::with_capacity(total);
         let mut active_rxs = Vec::with_capacity(total / 2);
         for idx in 0..total {
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = mpsc::sync_channel(OUT_QUEUE_CAP);
             senders.push(tx);
             if idx % 2 == 0 {
                 active_rxs.push(rx);

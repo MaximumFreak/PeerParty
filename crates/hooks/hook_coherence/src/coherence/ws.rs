@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
@@ -36,10 +36,11 @@ pub const POLL: Duration = Duration::from_millis(25);
 const PUMP_POLL: Duration = Duration::from_millis(20);
 const MESSAGE_MAX: usize = 1 << 20;
 const MAX_SOCKETS: usize = 32;
+const OUT_QUEUE_CAP: usize = 256;
 
 #[derive(Default)]
 struct WsState {
-    sockets: HashMap<u64, Sender<String>>,
+    sockets: HashMap<u64, SyncSender<String>>,
 }
 
 fn state() -> &'static Mutex<WsState> {
@@ -79,12 +80,14 @@ pub fn format_ws_frame(id: i64, request_id: &str, code: u16, body: &str) -> Stri
 /// coherence Cloud WebSocket sessions.
 pub fn broadcast_push(topic: &str, body_json: &str) {
     let text = format_ws_frame(0, topic, 200, body_json);
-    let txs: Vec<Sender<String>> = {
+    let txs: Vec<SyncSender<String>> = {
         let st = lock_ordered(state(), LockLevel::SdkState, "coherence.ws");
         st.sockets.values().cloned().collect()
     };
     for tx in txs {
-        let _ = tx.send(text.clone());
+        if let Err(TrySendError::Full(_)) = tx.try_send(text.clone()) {
+            crate::log!("coherence ws: outbound queue full, dropping push");
+        }
     }
 }
 
@@ -216,6 +219,10 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
     ensure_pump();
 
     let Some(handshake) = handshake_response(req, false) else {
+        let _ = tls.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        let _ = tls.flush();
         return;
     };
     if tls.write_all(handshake.as_bytes()).is_err() || tls.flush().is_err() {
@@ -223,7 +230,7 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
     }
 
     let conn_id = next_conn_id();
-    let (tx, rx) = mpsc::channel::<String>();
+    let (tx, rx) = mpsc::sync_channel::<String>(OUT_QUEUE_CAP);
 
     let registered = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.ws");
@@ -250,8 +257,9 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
             if (op == OP_TEXT || op == OP_BINARY)
                 && let Ok(text) = std::str::from_utf8(data)
                 && let Some(reply) = handle_ws_text_frame(text)
+                && let Err(TrySendError::Full(_)) = tx.try_send(reply)
             {
-                let _ = tx.send(reply);
+                crate::log!("coherence ws: outbound queue full, dropping frame");
             }
             FrameAction::Continue
         },
@@ -366,6 +374,23 @@ mod tests {
         let out = String::from_utf8_lossy(&stream.written);
         assert!(out.starts_with("HTTP/1.1 101 Switching Protocols"));
         assert!(out.contains("Sec-WebSocket-Accept:"));
+    }
+
+    #[test]
+    fn serve_stream_writes_400_on_missing_handshake_key() {
+        let mut stream = DuplexMock {
+            read_buf: std::io::Cursor::new(Vec::new()),
+            written: Vec::new(),
+        };
+        let req = Request {
+            method: "GET".to_string(),
+            path: "/v1/play/ws".to_string(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        serve_stream(&mut stream, &req, Vec::new());
+        let out = String::from_utf8_lossy(&stream.written);
+        assert!(out.starts_with("HTTP/1.1 400 Bad Request"));
     }
 
     #[test]
