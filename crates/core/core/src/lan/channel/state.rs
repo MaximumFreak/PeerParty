@@ -207,12 +207,9 @@ impl State {
         // before closing stays readable, as on a TCP stream: a game's last message
         // (a disconnect) is often sent just before it leaves.
         if local {
-            self.inbox
-                .retain(|p| !(p.peer == key.0 && p.socket.as_ref() == key.1.as_str()));
+            self.inbox.drop_from_peer_socket(key.0, key.1.as_str());
         } else {
-            let has_unread = self.inbox.queues.iter().any(|((_, socket), q)| {
-                socket.as_ref() == key.1.as_str() && q.iter().any(|(_, p)| p.peer == key.0)
-            });
+            let has_unread = self.inbox.has_unread_from(key.0, key.1.as_str());
             if has_unread {
                 let now = Instant::now();
                 if let Some((_, at)) = self.closed_unread.iter_mut().find(|(k, _)| *k == key) {
@@ -227,9 +224,8 @@ impl State {
                     {
                         let (evicted, _) = self.closed_unread.swap_remove(idx);
                         if !self.chans.contains_key(&evicted) {
-                            self.inbox.retain(|p| {
-                                !(p.peer == evicted.0 && p.socket.as_ref() == evicted.1.as_str())
-                            });
+                            self.inbox
+                                .drop_from_peer_socket(evicted.0, evicted.1.as_str());
                         }
                     }
                     self.closed_unread.push((key.clone(), now));
