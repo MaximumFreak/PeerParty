@@ -6,7 +6,6 @@ use std::hint::black_box;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use peerparty_core::crypto::{Ephemeral, Keys, random_array};
 use peerparty_core::inet::dht::{B, dict};
 
 fn report(name: &str, iters: u64, bytes_per_iter: usize, elapsed_ns: u128) {
@@ -23,59 +22,6 @@ fn report(name: &str, iters: u64, bytes_per_iter: usize, elapsed_ns: u128) {
         };
         println!("{name:<36} {ns_per_op:9.1} ns/op  {mops:8.2} Mops/s");
     }
-}
-
-fn bench_crypto() -> bool {
-    let psk = random_array::<32>();
-    let a = Ephemeral::new();
-    let b = Ephemeral::new();
-    let (Some(ka), Some(kb)) = (
-        Keys::derive(&psk, &a, &b.blob),
-        Keys::derive(&psk, &b, &a.blob),
-    ) else {
-        return false;
-    };
-
-    let ad = b"peerparty-hdr";
-    let plain = vec![0x5au8; 1200];
-    let iters = 50_000u64;
-
-    let t0 = Instant::now();
-    for i in 0..iters {
-        let sealed = ka.seal(i, ad, black_box(&plain));
-        let Some(opened) = kb.open(i, ad, black_box(&sealed)) else {
-            return false;
-        };
-        let _ = black_box(opened);
-    }
-    report(
-        "crypto/seal_open_alloc_1200b",
-        iters,
-        plain.len(),
-        t0.elapsed().as_nanos(),
-    );
-
-    let ad_len = ad.len();
-    let plain_len = plain.len();
-    let mut buf = vec![0u8; ad_len + plain_len + 16];
-    buf[..ad_len].copy_from_slice(ad);
-
-    let t1 = Instant::now();
-    for i in 0..iters {
-        buf[ad_len..ad_len + plain_len].copy_from_slice(&plain);
-        let sealed_len = ka.seal_in_place_slice(i, &mut buf, ad_len, plain_len);
-        let Some(opened) = kb.open_in_place_slice(i, ad, &mut buf[ad_len..sealed_len]) else {
-            return false;
-        };
-        let _ = black_box(opened.len());
-    }
-    report(
-        "crypto/seal_open_inplace_1200b",
-        iters,
-        plain_len,
-        t1.elapsed().as_nanos(),
-    );
-    true
 }
 
 fn bench_bencode() -> bool {
@@ -120,7 +66,7 @@ fn bench_bencode() -> bool {
 }
 
 fn main() -> ExitCode {
-    if !bench_crypto() || !bench_bencode() {
+    if !bench_bencode() {
         eprintln!("core_hot_paths benchmark failed");
         return ExitCode::FAILURE;
     }

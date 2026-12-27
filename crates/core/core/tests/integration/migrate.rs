@@ -248,7 +248,7 @@ fn finish_streams(
     ba.check();
 }
 
-fn lobby_shared(a: &Lan, ea: &mut Vec<Event>, b: &Lan, eb: &mut Vec<Event>) -> String {
+fn lobby_shared(a: &Lan, b: &Lan, eb: &mut Vec<Event>) -> String {
     let mut spec = Lobby::new("eos.lobby");
     spec.bucket = "m1".into();
     let hosted = a.create_lobby(spec).unwrap();
@@ -279,7 +279,6 @@ fn lobby_shared(a: &Lan, ea: &mut Vec<Event>, b: &Lan, eb: &mut Vec<Event>) -> S
             result: JoinResult::Ok,
         }
     });
-    let _ = ea;
     hosted.id
 }
 
@@ -348,7 +347,7 @@ fn a_room_peer_moves_to_the_lan_without_leaving() {
     );
     let stand_in = b.peer_ip(a.me()).unwrap();
     assert_eq!(stand_in, inet::redact::stand_in(&a.me().0));
-    lobby_shared(&a, &mut ea, &b, &mut eb);
+    lobby_shared(&a, &b, &mut eb);
     open_channel(&a, &mut ea, &b, &mut eb);
     let (mut ab, mut ba) = (Stream::new(), Stream::new());
     stream_until(
@@ -591,7 +590,7 @@ fn a_public_player_moves_to_a_room_without_leaving() {
         trust(Trust::Public),
     );
     let stand_in = b.peer_ip(a.me()).unwrap();
-    lobby_shared(&a, &mut ea, &b, &mut eb);
+    lobby_shared(&a, &b, &mut eb);
     open_channel(&a, &mut ea, &b, &mut eb);
     let (mut ab, mut ba) = (Stream::new(), Stream::new());
     let until = Instant::now() + Duration::from_millis(500);
@@ -663,7 +662,7 @@ fn a_public_player_on_the_lan_moves_there_and_is_trusted() {
         "the public session",
         trust(Trust::Public),
     );
-    lobby_shared(&a, &mut ea, &b, &mut eb);
+    lobby_shared(&a, &b, &mut eb);
     open_channel(&a, &mut ea, &b, &mut eb);
     let (mut ab, mut ba) = (Stream::new(), Stream::new());
     let until = Instant::now() + Duration::from_millis(500);

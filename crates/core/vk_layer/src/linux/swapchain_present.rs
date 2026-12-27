@@ -395,7 +395,12 @@ unsafe fn queue_present_single(
                         );
                         if res.is_some() {
                             if let Some(fence) = present_fence {
-                                let _ = (funcs.queue_submit)(queue, 0, ptr::null(), fence);
+                                let fence_res = (funcs.queue_submit)(queue, 0, ptr::null(), fence);
+                                if fence_res != vk::VK_SUCCESS {
+                                    eprintln!(
+                                        "peerparty_vk_layer: empty vkQueueSubmit for virtual present fence failed (VkResult={fence_res})"
+                                    );
+                                }
                             }
                         } else {
                             submit_refused_present_sync(
@@ -506,8 +511,12 @@ impl PresentBatchBackend for LinuxPresentBatchBackend<'_> {
                 let consumed = if res.is_some() {
                     if let Some(fence) = present_fence {
                         // SAFETY: Holding `self.qlock` and `fence` is valid.
-                        unsafe {
-                            let _ = (self.funcs.queue_submit)(self.queue, 0, ptr::null(), fence);
+                        let fence_res =
+                            unsafe { (self.funcs.queue_submit)(self.queue, 0, ptr::null(), fence) };
+                        if fence_res != vk::VK_SUCCESS {
+                            eprintln!(
+                                "peerparty_vk_layer: empty vkQueueSubmit for virtual present fence failed (VkResult={fence_res})"
+                            );
                         }
                     }
                     true

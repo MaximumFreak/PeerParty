@@ -97,19 +97,7 @@ impl FastMouseBlock {
         self.delta_y.store(m.delta_y, Ordering::Release);
         self.wheel_delta.store(m.wheel_delta, Ordering::Release);
         self.buttons.store(m.buttons, Ordering::Release);
-        self.device_key_lo
-            .store(m.device_key as u32, Ordering::Release);
-        self.device_key_hi
-            .store((m.device_key >> 32) as u32, Ordering::Release);
-        let mut f = 0u32;
-        if m.active {
-            f |= MOUSE_FLAG_ACTIVE;
-        }
-        if m.virtual_cursor {
-            f |= MOUSE_FLAG_VIRTUAL_CURSOR;
-        }
-        self.flags.store(f, Ordering::Release);
-        bump_generation(&self.generation);
+        self.write_meta(m.active, m.virtual_cursor, m.device_key);
     }
 
     /// Updates only routing metadata (`device_key` and `flags`) without touching cursor
@@ -245,13 +233,7 @@ impl FastKeyboardBlock {
         for (dst, &src) in self.keys.iter().zip(&k.keys) {
             dst.store(src, Ordering::Release);
         }
-        self.device_key_lo
-            .store(k.device_key as u32, Ordering::Release);
-        self.device_key_hi
-            .store((k.device_key >> 32) as u32, Ordering::Release);
-        self.flags
-            .store(if k.active { KB_FLAG_ACTIVE } else { 0 }, Ordering::Release);
-        bump_generation(&self.generation);
+        self.write_meta(k.active, k.device_key);
     }
 
     /// Updates only routing metadata (`device_key` and `flags`) without touching key bits

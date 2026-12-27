@@ -11,6 +11,22 @@ use windows_sys::Win32::Foundation::HANDLE;
 pub use super::dxgi::{AdapterDesc, IDXGIAdapter, IDXGIFactory1, IDXGIResource1};
 use super::{ComIid, ComInterface, ComPtr, Guid};
 
+const E_POINTER: i32 = 0x8000_4003_u32 as i32;
+
+/// Converts a COM `(hr, out)` pair into `Result<ComPtr<T>, i32>`, mapping a null
+/// out-pointer paired with a non-negative `hr` to `E_POINTER` instead of `Err(0)`.
+///
+/// # Safety
+///
+/// When `hr >= 0` and `out != 0`, `out` must be a valid owned pointer to `T`.
+unsafe fn finish_out<T: ComInterface>(hr: i32, out: usize) -> Result<ComPtr<T>, i32> {
+    if hr < 0 {
+        return Err(hr);
+    }
+    // SAFETY: Caller guarantees `out` is either null or a valid owned `T` pointer when `hr >= 0`.
+    unsafe { ComPtr::from_raw(out) }.ok_or(E_POINTER)
+}
+
 /// `D3D11_TEXTURE2D_DESC` (11 × `u32`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -245,11 +261,8 @@ impl ComPtr<ID3D11Device> {
                 std::mem::transmute(self.vtable_slot(3));
             f(self.as_raw(), desc.as_ptr(), 0, &mut out)
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device::CreateBuffer` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 
     /// `ID3D11Device::CreateTexture2D` (slot 5).
@@ -278,11 +291,8 @@ impl ComPtr<ID3D11Device> {
             ) -> i32 = std::mem::transmute(self.vtable_slot(5));
             f(self.as_raw(), desc, init_ptr, &mut out)
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device::CreateTexture2D` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 
     /// `ID3D11Device::CreateShaderResourceView` (slot 7) with a null descriptor.
@@ -298,11 +308,8 @@ impl ComPtr<ID3D11Device> {
                 std::mem::transmute(self.vtable_slot(7));
             f(self.as_raw(), resource.as_raw(), 0, &mut out)
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device::CreateShaderResourceView` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 
     /// `ID3D11Device::CreateRenderTargetView` (slot 9) with a null descriptor.
@@ -318,11 +325,8 @@ impl ComPtr<ID3D11Device> {
                 std::mem::transmute(self.vtable_slot(9));
             f(self.as_raw(), resource.as_raw(), 0, &mut out)
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device::CreateRenderTargetView` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 
     /// `ID3D11Device::CreateInputLayout` (slot 11).
@@ -352,11 +356,8 @@ impl ComPtr<ID3D11Device> {
                 &mut out,
             )
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device::CreateInputLayout` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 
     /// `ID3D11Device::CreateVertexShader` (slot 12).
@@ -375,11 +376,8 @@ impl ComPtr<ID3D11Device> {
                 &mut out,
             )
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device::CreateVertexShader` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 
     /// `ID3D11Device::CreatePixelShader` (slot 15).
@@ -398,11 +396,8 @@ impl ComPtr<ID3D11Device> {
                 &mut out,
             )
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device::CreatePixelShader` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 
     /// `ID3D11Device::CreateBlendState` (slot 20).
@@ -418,11 +413,8 @@ impl ComPtr<ID3D11Device> {
                 std::mem::transmute(self.vtable_slot(20));
             f(self.as_raw(), desc.as_ptr(), &mut out)
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device::CreateBlendState` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 
     /// `ID3D11Device::CreateDepthStencilState` (slot 21).
@@ -438,11 +430,8 @@ impl ComPtr<ID3D11Device> {
                 std::mem::transmute(self.vtable_slot(21));
             f(self.as_raw(), desc.as_ptr(), &mut out)
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device::CreateDepthStencilState` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 
     /// `ID3D11Device::CreateRasterizerState` (slot 22).
@@ -458,11 +447,8 @@ impl ComPtr<ID3D11Device> {
                 std::mem::transmute(self.vtable_slot(22));
             f(self.as_raw(), desc.as_ptr(), &mut out)
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device::CreateRasterizerState` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 
     /// `ID3D11Device::CreateSamplerState` (slot 23).
@@ -478,17 +464,14 @@ impl ComPtr<ID3D11Device> {
                 std::mem::transmute(self.vtable_slot(23));
             f(self.as_raw(), desc.as_ptr(), &mut out)
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device::CreateSamplerState` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 
     /// `ID3D11Device::GetDeviceRemovedReason` (slot 39).
     #[inline]
     pub fn get_device_removed_reason(&self) -> i32 {
-        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 39 is `GetDeviceRemovedReason`, and all borrowed arguments/out-pointers stay valid for the call.
+        // SAFETY: `self.ptr` is a valid `ID3D11Device` whose vtable slot 39 is `GetDeviceRemovedReason`.
         unsafe {
             let f: unsafe extern "system" fn(usize) -> i32 =
                 std::mem::transmute(self.vtable_slot(39));
@@ -535,11 +518,8 @@ impl ID3D11DeviceExt for ComPtr<ID3D11Device> {
                 std::mem::transmute(self.vtable_slot(7));
             f(self.as_raw(), resource.as_raw(), desc.as_ptr(), &mut out)
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device::CreateShaderResourceView` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 }
 
@@ -557,11 +537,8 @@ impl ComPtr<ID3D11Device1> {
                 std::mem::transmute(self.vtable_slot(48));
             f(self.as_raw(), handle, &ID3D11Texture2D::IID, &mut out)
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device1::OpenSharedResource1` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 }
 
@@ -584,11 +561,8 @@ impl ComPtr<ID3D11Device5> {
                 &mut out,
             )
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device5::CreateFence` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 }
 
@@ -610,11 +584,8 @@ impl ID3D11Device5Ext for ComPtr<ID3D11Device5> {
                 std::mem::transmute(self.vtable_slot(67));
             f(self.as_raw(), handle, &ID3D11Fence::IID, &mut out)
         };
-        if hr < 0 {
-            return Err(hr);
-        }
         // SAFETY: On success, `ID3D11Device5::OpenSharedFence` writes an owned COM pointer to `out`.
-        unsafe { ComPtr::from_raw(out) }.ok_or(hr)
+        unsafe { finish_out(hr, out) }
     }
 }
 
@@ -631,8 +602,11 @@ impl ComPtr<ID3D11Fence> {
                 std::mem::transmute(self.vtable_slot(7));
             f(self.as_raw(), 0, access, 0, &mut handle)
         };
-        if hr < 0 || handle.is_null() {
+        if hr < 0 {
             return Err(hr);
+        }
+        if handle.is_null() {
+            return Err(E_POINTER);
         }
         Ok(handle)
     }
@@ -640,7 +614,7 @@ impl ComPtr<ID3D11Fence> {
     /// `ID3D11Fence::GetCompletedValue` (slot 8).
     #[inline]
     pub fn completed_value(&self) -> u64 {
-        // SAFETY: `self.ptr` is a valid `ID3D11Fence` whose vtable slot 8 is `GetCompletedValue`, and all borrowed arguments/out-pointers stay valid for the call.
+        // SAFETY: `self.ptr` is a valid `ID3D11Fence` whose vtable slot 8 is `GetCompletedValue`.
         unsafe {
             let f: unsafe extern "system" fn(usize) -> u64 =
                 std::mem::transmute(self.vtable_slot(8));

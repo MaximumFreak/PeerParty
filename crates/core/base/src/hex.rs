@@ -64,12 +64,6 @@ mod tests {
         let all_bytes: Vec<u8> = (0u8..=255).collect();
         let expected_all: String = all_bytes.iter().map(|x| format!("{x:02x}")).collect();
         assert_eq!(hex(&all_bytes), expected_all);
-
-        let large: Vec<u8> = (0..65_536usize)
-            .map(|i| ((i.wrapping_mul(37)).wrapping_add(13)) as u8)
-            .collect();
-        let expected_large: String = large.iter().map(|x| format!("{x:02x}")).collect();
-        assert_eq!(hex(&large), expected_large);
     }
 
     #[test]

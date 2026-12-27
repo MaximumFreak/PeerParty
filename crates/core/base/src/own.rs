@@ -13,10 +13,6 @@ use crate::sync::Mutex;
 
 static HELD: Mutex<Vec<(bool, u16)>> = Mutex::new(Vec::new());
 
-fn held() -> std::sync::MutexGuard<'static, Vec<(bool, u16)>> {
-    HELD.lock()
-}
-
 /// A port of ours, off limits to the forwarder until this is dropped (with its socket).
 #[derive(Debug)]
 pub struct Held {
@@ -33,7 +29,7 @@ impl Held {
 
 impl Drop for Held {
     fn drop(&mut self) {
-        let mut h = held();
+        let mut h = HELD.lock();
         if let Some(i) = h.iter().position(|e| *e == (self.tcp, self.port)) {
             h.swap_remove(i);
         }
@@ -41,7 +37,7 @@ impl Drop for Held {
 }
 
 fn hold(tcp: bool, port: u16) -> Held {
-    held().push((tcp, port));
+    HELD.lock().push((tcp, port));
     Held { tcp, port }
 }
 
@@ -57,7 +53,7 @@ pub fn udp(port: u16) -> Held {
 
 /// Whether a port is one of ours (the forwarder then leaves it alone).
 pub fn is_held(tcp: bool, port: u16) -> bool {
-    held().contains(&(tcp, port))
+    HELD.lock().contains(&(tcp, port))
 }
 
 #[cfg(test)]

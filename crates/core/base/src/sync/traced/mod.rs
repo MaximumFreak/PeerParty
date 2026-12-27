@@ -531,46 +531,47 @@ impl<T> Drop for MutexGuard<'_, T> {
 }
 
 impl<'a, T> MutexGuard<'a, T> {
-    /// `Condvar::wait_timeout` on this lock, for the guard's owner. The lock is free during the
-    /// wait (no holder), and the holder is this place again after it. Not a deadlock check: the
-    /// reacquisition is the condvar's.
-    #[track_caller]
-    pub fn wait_timeout(mut self, cv: &Condvar, dur: Duration) -> Self {
-        let site = Location::caller();
+    fn wait_with<R>(
+        mut self,
+        site: &'static Location<'static>,
+        f: impl FnOnce(std::sync::MutexGuard<'a, T>) -> (std::sync::MutexGuard<'a, T>, R),
+    ) -> (Self, R) {
         let had_sleepers = self.lock.unmark();
         // The condvar unlocks it without `wake`; a sleeper woken now sees no holder and yields
         // until it is free.
         if had_sleepers {
             self.lock.wake();
         }
-        if let Some(g) = self.inner.take() {
-            self.inner = Some(cv.wait_timeout(g, dur).0);
-        }
+        let Some(g) = self.inner.take() else {
+            unreachable!("a guard is empty only inside condvar wait");
+        };
+        let (guard, res) = f(g);
+        self.inner = Some(guard);
         self.lock.mark(current_thread_id(), site);
-        self
+        (self, res)
+    }
+
+    /// `Condvar::wait_timeout` on this lock, for the guard's owner. The lock is free during the
+    /// wait (no holder), and the holder is this place again after it. Not a deadlock check: the
+    /// reacquisition is the condvar's.
+    #[track_caller]
+    pub fn wait_timeout(self, cv: &Condvar, dur: Duration) -> Self {
+        self.wait_with(Location::caller(), |g| (cv.wait_timeout(g, dur).0, ()))
+            .0
     }
 
     /// `Condvar::wait` on this lock, for the guard's owner. The lock is free during the
     /// wait (no holder), and the holder is this place again after it.
     #[track_caller]
-    pub fn wait(mut self, cv: &Condvar) -> Self {
-        let site = Location::caller();
-        let had_sleepers = self.lock.unmark();
-        if had_sleepers {
-            self.lock.wake();
-        }
-        if let Some(g) = self.inner.take() {
-            self.inner = Some(cv.wait(g));
-        }
-        self.lock.mark(current_thread_id(), site);
-        self
+    pub fn wait(self, cv: &Condvar) -> Self {
+        self.wait_with(Location::caller(), |g| (cv.wait(g), ())).0
     }
 
     /// `Condvar::wait_timeout_while` on this lock, for the guard's owner. The lock is free
     /// during the wait (no holder), and the holder is this place again after it.
     #[track_caller]
     pub fn wait_timeout_while<F>(
-        mut self,
+        self,
         cv: &Condvar,
         dur: Duration,
         condition: F,
@@ -578,18 +579,9 @@ impl<'a, T> MutexGuard<'a, T> {
     where
         F: FnMut(&mut T) -> bool,
     {
-        let site = Location::caller();
-        let had_sleepers = self.lock.unmark();
-        if had_sleepers {
-            self.lock.wake();
-        }
-        let Some(g) = self.inner.take() else {
-            unreachable!("a guard is empty only inside condvar wait");
-        };
-        let (guard, res) = cv.wait_timeout_while(g, dur, condition);
-        self.inner = Some(guard);
-        self.lock.mark(current_thread_id(), site);
-        (self, res)
+        self.wait_with(Location::caller(), |g| {
+            cv.wait_timeout_while(g, dur, condition)
+        })
     }
 }
 
