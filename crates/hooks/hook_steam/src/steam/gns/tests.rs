@@ -517,3 +517,40 @@ fn explicit_init_auth_and_relay_queue_pending_callbacks() {
     );
     assert_eq!(pending_relay_bits(true, false), PENDING_RELAY_SERVER);
 }
+
+#[test]
+fn choose_listener_single_pass_preserves_precedence_and_ties() {
+    use super::connect::{Listener, choose_listener};
+    let mk = |b: u8, exact: bool, at_ip: bool| Listener {
+        peer: PeerId::of_key(&[b; 32]),
+        exact,
+        at_ip,
+    };
+    let p1 = PeerId::of_key(&[1u8; 32]);
+    let p2 = PeerId::of_key(&[2u8; 32]);
+    let p3 = PeerId::of_key(&[3u8; 32]);
+
+    assert_eq!(choose_listener(&[]), None);
+    assert_eq!(choose_listener(&[mk(1, false, false)]), Some(p1));
+    assert_eq!(
+        choose_listener(&[mk(1, false, false), mk(2, false, false)]),
+        None
+    );
+    assert_eq!(
+        choose_listener(&[mk(1, false, false), mk(2, true, false)]),
+        Some(p2)
+    );
+    assert_eq!(
+        choose_listener(&[mk(1, true, false), mk(2, true, false)]),
+        None
+    );
+    assert_eq!(
+        choose_listener(&[mk(1, true, false), mk(2, false, true), mk(3, true, true),]),
+        Some(p3)
+    );
+    // Equal-key at_ip tie picks the last entry, matching Iterator::max_by_key.
+    assert_eq!(
+        choose_listener(&[mk(1, true, true), mk(2, true, true)]),
+        Some(p2)
+    );
+}
