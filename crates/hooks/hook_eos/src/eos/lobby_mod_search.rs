@@ -119,7 +119,16 @@ eos_fn! {
             member_remove: Vec::new(),
         });
         let k = handle_key(&*m);
-        super::super::lock_sdk(&H, "eos.lobby.h").mods.insert(k, m);
+        {
+            let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
+            if h.mods.len() >= crate::eos::shared_handles::MAX_EOS_HANDLES
+                && !h.mods.contains_key(&k)
+                && let Some(&oldest) = h.mods.keys().next()
+            {
+                h.mods.remove(&oldest);
+            }
+            h.mods.insert(k, m);
+        }
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = k };
         SUCCESS
@@ -305,7 +314,7 @@ eos_fn! {
                         let q = s.query.clone();
                         trace("EOS_LobbySearch_Find", || format!("{q:?}"));
                         let id = lan.search(q);
-                        hs.search.finds.insert(id, (h, cb, cd, ()));
+                        hs.search.record_find(id, (h, cb, cd, ()));
                         None
                     }
                 }

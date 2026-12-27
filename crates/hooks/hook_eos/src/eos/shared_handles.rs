@@ -1,7 +1,7 @@
 //! Shared internal handle stores, attribute copy helpers, and FFI wrapper macros for
 //! EOS Lobby and EOS Sessions (keeping their C ABI structs completely distinct).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::c_char;
 
 use peerparty_core::{Attr, Filter, Lobby, Op, PeerId, Query, Value};
@@ -11,6 +11,9 @@ use super::ids::{self, text};
 use super::{call, hand_out, later, owned_str};
 
 pub(super) const MAX_INVITES: usize = 64;
+pub(super) const MAX_EOS_HANDLES: usize = 256;
+pub(super) const MAX_SEARCHES: usize = 64;
+pub(super) const MAX_FINDS: usize = 64;
 
 pub(super) fn filter_matches(f: &Filter, key: &str, op: Op, min_members_key: &str) -> bool {
     match f {
@@ -114,14 +117,18 @@ pub(super) struct SearchEntry {
 /// Store for active search handles and pending LAN find callbacks.
 pub(super) struct SearchStore<M> {
     pub searches: HashMap<usize, Box<SearchEntry>>,
+    pub search_order: VecDeque<usize>,
     pub finds: HashMap<u64, (usize, usize, usize, M)>,
+    pub find_order: VecDeque<u64>,
 }
 
 impl<M> Default for SearchStore<M> {
     fn default() -> Self {
         Self {
             searches: HashMap::new(),
+            search_order: VecDeque::new(),
             finds: HashMap::new(),
+            find_order: VecDeque::new(),
         }
     }
 }
@@ -154,10 +161,28 @@ impl<M> SearchStore<M> {
             searching: false,
         });
         let k = handle_key(&*s);
-        self.searches.insert(k, s);
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.searches,
+            &mut self.search_order,
+            k,
+            s,
+            MAX_SEARCHES,
+            false,
+        );
         // SAFETY: `out` was checked non-null and caller guarantees it is writable.
         unsafe { *out = k };
         SUCCESS
+    }
+
+    pub(super) fn record_find(&mut self, search: u64, entry: (usize, usize, usize, M)) {
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.finds,
+            &mut self.find_order,
+            search,
+            entry,
+            MAX_FINDS,
+            false,
+        );
     }
 
     pub(super) fn with_mut(&mut self, h: usize, f: impl FnOnce(&mut SearchEntry) -> i32) -> i32 {
@@ -222,8 +247,11 @@ impl<M> SearchStore<M> {
     }
 
     pub(super) fn release(&mut self, h: usize) {
-        self.searches.remove(&h);
+        if self.searches.remove(&h).is_some() {
+            self.search_order.retain(|&x| x != h);
+        }
         self.finds.retain(|_, (handle, _, _, _)| *handle != h);
+        self.find_order.retain(|id| self.finds.contains_key(id));
     }
 }
 

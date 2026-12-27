@@ -344,7 +344,7 @@ ffi_fn! {
                 filters: Vec::new(),
                 max_results,
             });
-            st.pending_searches.insert(
+            st.insert_pending_search(
                 sid,
                 PendingSearch {
                     filters: q.filters,
@@ -459,7 +459,7 @@ ffi_fn! {
         if !st.lobbies.contains_key(&lobby_id) {
             return DISCORD_RESULT_NOT_FOUND;
         }
-        st.lobby_network_connected.insert(lobby_id);
+        st.mark_lobby_network_connected(lobby_id);
         DISCORD_RESULT_OK
     }
 }
@@ -504,7 +504,7 @@ ffi_fn! {
         if !st.lobbies.contains_key(&lobby_id) {
             return DISCORD_RESULT_NOT_FOUND;
         }
-        st.lobby_channels.insert((lobby_id, channel_id), reliable);
+        st.open_lobby_channel(lobby_id, channel_id, reliable);
         DISCORD_RESULT_OK
     }
 }

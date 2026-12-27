@@ -23,7 +23,7 @@
 //! `PEERPARTY_XBL_REAL=0` turns it off (LAN answers only).
 
 use peerparty_core::sync::traced::Mutex;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -134,6 +134,8 @@ struct Learned {
     /// (target, permission lowercased) -> None allowed, Some(reason) refused. Target 0
     /// is the service's "cross-network user" (a LAN player without a real XUID).
     permissions: HashMap<(u64, String), Verdict>,
+    /// FIFO insertion order for `permissions`.
+    permissions_order: VecDeque<(u64, String)>,
 }
 
 /// Returns the monotonic counter incremented whenever learned real privacy state changes.
@@ -166,13 +168,14 @@ pub fn learn(method: &str, path_and_query: &str, request: &Json, answer: &str) {
 const MAX_LEARNED_PERMISSIONS: usize = 1024;
 
 fn insert_permission(l: &mut Learned, key: (u64, String), verdict: Verdict) {
-    if l.permissions.len() >= MAX_LEARNED_PERMISSIONS
-        && !l.permissions.contains_key(&key)
-        && let Some(oldest) = l.permissions.keys().next().cloned()
-    {
-        l.permissions.remove(&oldest);
-    }
-    l.permissions.insert(key, verdict);
+    crate::util::baas::bounded_fifo_insert(
+        &mut l.permissions,
+        &mut l.permissions_order,
+        key,
+        verdict,
+        MAX_LEARNED_PERMISSIONS,
+        false,
+    );
 }
 
 fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: &Json) {

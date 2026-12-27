@@ -137,7 +137,7 @@ fn presence_modification_validation_and_record_bounds() {
         SUCCESS
     );
     assert_eq!(
-        crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits")[&mh]
+        crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits").map[&mh]
             .join
             .as_deref(),
         Some("room=1")
@@ -157,7 +157,7 @@ fn presence_modification_validation_and_record_bounds() {
         SUCCESS
     );
     assert!(
-        crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits")[&mh]
+        crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits").map[&mh]
             .join
             .is_none()
     );
@@ -183,7 +183,7 @@ fn presence_modification_validation_and_record_bounds() {
         SUCCESS
     );
     assert_eq!(
-        crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits")[&mh]
+        crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits").map[&mh]
             .data
             .get("map")
             .map(String::as_str),
@@ -289,7 +289,7 @@ fn presence_modification_validation_and_record_bounds() {
         SUCCESS
     );
     assert!(
-        !crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits")[&mh]
+        !crate::eos::lock_sdk(&STATE.edits, "eos.presence.edits").map[&mh]
             .data
             .contains_key("map")
     );

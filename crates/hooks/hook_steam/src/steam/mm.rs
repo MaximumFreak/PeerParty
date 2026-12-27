@@ -29,7 +29,7 @@ use table::{
 };
 
 use peerparty_core::sync::traced::Mutex;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_char;
 use std::sync::LazyLock;
 
@@ -150,41 +150,49 @@ struct State {
     results: Vec<u64>,
     /// Lobbies seen in searches and invites.
     known: HashMap<u64, Lobby>,
+    known_order: VecDeque<u64>,
     /// core lobby id -> our JoinLobby call.
     joins: HashMap<String, u64>,
+    joins_order: VecDeque<String>,
     /// core search -> lobby, for RequestLobbyData.
     data_requests: HashMap<u64, u64>,
+    data_requests_order: VecDeque<u64>,
     /// Lobby chat for the game to read: (SteamID, entry type, body) by lobby.
     chat: crate::invite::lobbychat::Log<(u64, u8, Vec<u8>)>,
     /// Chat from players not (yet) known to be members.
     chat_inbox: crate::invite::lobbychat::Inbox,
     /// The game server each lobby last announced, to spot a new one.
     servers: HashMap<u64, String>,
+    servers_order: VecDeque<u64>,
     /// When RequestLobbyData last answered for a lobby we're in (`request_lobby_data`).
     data_answered: HashMap<u64, std::time::Instant>,
+    data_answered_order: VecDeque<u64>,
     /// Members already exposed to the game for each joined/created lobby, so initial
     /// `Msg::State` snapshots on `JoinLobby` do not fire spurious `LobbyChatUpdate_t`
     /// (`ENTERED`) callbacks for pre-existing members or for ourselves.
     entered_members: HashMap<u64, HashSet<PeerId>>,
+    entered_members_order: VecDeque<u64>,
     /// Joined lobbies whose `JoinDone(Ok)` arrived before the initial `Msg::State` roster
     /// included us: maps `lobby -> JoinLobby call` so `LobbyEnter_t` is held until the full
     /// member list is readable via `GetNumLobbyMembers` / `GetLobbyMemberByIndex`.
     pending_enter: HashMap<u64, u64>,
+    pending_enter_order: VecDeque<u64>,
 }
 
 const MAX_TRACKED_LOBBIES: usize = 128;
 
 impl State {
     fn note_lobby_entered(&mut self, lobby: u64, roster: impl IntoIterator<Item = PeerId>) {
-        self.pending_enter.remove(&lobby);
-        if self.entered_members.len() >= MAX_TRACKED_LOBBIES
-            && !self.entered_members.contains_key(&lobby)
-            && let Some(&oldest) = self.entered_members.keys().next()
-        {
-            self.entered_members.remove(&oldest);
+        if self.pending_enter.remove(&lobby).is_some() {
+            self.pending_enter_order.retain(|&id| id != lobby);
         }
-        self.entered_members
-            .insert(lobby, roster.into_iter().collect());
+        bounded_insert(
+            &mut self.entered_members,
+            &mut self.entered_members_order,
+            lobby,
+            roster.into_iter().collect(),
+            MAX_TRACKED_LOBBIES,
+        );
     }
 
     /// Called on `Event::JoinDone(Ok)`. Returns `true` if `roster` already includes `me`
@@ -199,23 +207,25 @@ impl State {
     ) -> bool {
         let members: HashSet<PeerId> = roster.into_iter().collect();
         let ready = members.contains(&me);
-        if self.entered_members.len() >= MAX_TRACKED_LOBBIES
-            && !self.entered_members.contains_key(&lobby)
-            && let Some(&oldest) = self.entered_members.keys().next()
-        {
-            self.entered_members.remove(&oldest);
-        }
-        self.entered_members.insert(lobby, members);
+        bounded_insert(
+            &mut self.entered_members,
+            &mut self.entered_members_order,
+            lobby,
+            members,
+            MAX_TRACKED_LOBBIES,
+        );
         if ready {
-            self.pending_enter.remove(&lobby);
-        } else {
-            if self.pending_enter.len() >= MAX_TRACKED_LOBBIES
-                && !self.pending_enter.contains_key(&lobby)
-                && let Some(&oldest) = self.pending_enter.keys().next()
-            {
-                self.pending_enter.remove(&oldest);
+            if self.pending_enter.remove(&lobby).is_some() {
+                self.pending_enter_order.retain(|&id| id != lobby);
             }
-            self.pending_enter.insert(lobby, call);
+        } else {
+            bounded_insert(
+                &mut self.pending_enter,
+                &mut self.pending_enter_order,
+                lobby,
+                call,
+                MAX_TRACKED_LOBBIES,
+            );
         }
         ready
     }
@@ -236,7 +246,14 @@ impl State {
             return None;
         }
         let call = self.pending_enter.remove(&lobby)?;
-        self.entered_members.insert(lobby, members);
+        self.pending_enter_order.retain(|&id| id != lobby);
+        bounded_insert(
+            &mut self.entered_members,
+            &mut self.entered_members_order,
+            lobby,
+            members,
+            MAX_TRACKED_LOBBIES,
+        );
         Some(call)
     }
 
@@ -324,24 +341,26 @@ pub fn remember(lobby: &Lobby) -> u64 {
     let id = steam_lobby(&lobby.id).unwrap_or(0);
     if id != 0 {
         let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
-        bounded_insert(&mut st.known, id, lobby.clone(), MAX_TRACKED_LOBBIES);
+        let st = &mut *st;
+        bounded_insert(
+            &mut st.known,
+            &mut st.known_order,
+            id,
+            lobby.clone(),
+            MAX_TRACKED_LOBBIES,
+        );
     }
     id
 }
 
 pub(super) fn bounded_insert<K: Eq + std::hash::Hash + Clone, V>(
     map: &mut HashMap<K, V>,
+    order: &mut VecDeque<K>,
     key: K,
     value: V,
     max: usize,
 ) {
-    if map.len() >= max
-        && !map.contains_key(&key)
-        && let Some(oldest) = map.keys().next().cloned()
-    {
-        map.remove(&oldest);
-    }
-    map.insert(key, value);
+    crate::util::baas::bounded_fifo_insert(map, order, key, value, max, false);
 }
 
 /// Our latest view of a lobby: as a member, else from a search or invite.
@@ -391,7 +410,14 @@ pub fn lobby_for(lobby: u64) -> Option<Lobby> {
         })?;
     let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
     if !st.known.contains_key(&lobby) {
-        bounded_insert(&mut st.known, lobby, found.clone(), MAX_TRACKED_LOBBIES);
+        let st = &mut *st;
+        bounded_insert(
+            &mut st.known,
+            &mut st.known_order,
+            lobby,
+            found.clone(),
+            MAX_TRACKED_LOBBIES,
+        );
     }
     Some(found)
 }
@@ -402,12 +428,25 @@ fn note_latest(lobby: u64) {
 
 fn forget_lobby(lobby: u64) -> Option<u64> {
     let mut st = crate::steam::lock_sdk(&STATE.inner, "steam.mm.s");
-    st.joins.remove(&core_id(lobby));
+    let core = core_id(lobby);
+    if st.joins.remove(&core).is_some() {
+        st.joins_order.retain(|id| id != &core);
+    }
     st.chat.forget(lobby);
-    st.servers.remove(&lobby);
-    st.data_answered.remove(&lobby);
-    st.entered_members.remove(&lobby);
-    st.pending_enter.remove(&lobby)
+    if st.servers.remove(&lobby).is_some() {
+        st.servers_order.retain(|&id| id != lobby);
+    }
+    if st.data_answered.remove(&lobby).is_some() {
+        st.data_answered_order.retain(|&id| id != lobby);
+    }
+    if st.entered_members.remove(&lobby).is_some() {
+        st.entered_members_order.retain(|&id| id != lobby);
+    }
+    let pending = st.pending_enter.remove(&lobby);
+    if pending.is_some() {
+        st.pending_enter_order.retain(|&id| id != lobby);
+    }
+    pending
 }
 
 /// k_ELobbyTypeInvisible: the one kind a player may be in besides a regular lobby.
@@ -646,7 +685,14 @@ fn finish_search(results: &[Lobby]) -> (u64, u32) {
     st.results = hits.iter().filter_map(|l| steam_lobby(&l.id)).collect();
     for l in hits {
         if let Some(id) = steam_lobby(&l.id) {
-            st.known.insert(id, l);
+            let st = &mut *st;
+            bounded_insert(
+                &mut st.known,
+                &mut st.known_order,
+                id,
+                l,
+                MAX_TRACKED_LOBBIES,
+            );
         }
     }
     (call, st.results.len() as u32)

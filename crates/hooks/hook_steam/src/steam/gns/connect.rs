@@ -93,6 +93,9 @@ pub(in crate::steam) fn connect_loopback(s: &mut State, params: LoopbackConnectP
     let global = s.global.get(&CB_STATUS).copied().unwrap_or(0);
     let hc = new_handle(s);
     let hs = new_handle(s);
+    if hc == 0 || hs == 0 {
+        return 0;
+    }
     let mut cc = new_conn(None, socket.clone(), 0, client_opts.status_cb, addr);
     cc.user_data = client_opts.user_data.or(s.default_user_data).unwrap_or(-1);
     cc.pair = Some(hs);
@@ -150,6 +153,9 @@ pub(in crate::steam) fn connect(
     let peer = resolve_online_peer(peer, lan);
     let mut s = crate::steam::lock_sdk(&STATE.inner, "steam.gns.s");
     let h = new_handle(&mut s);
+    if h == 0 {
+        return 0;
+    }
     let mut c = new_conn(peer, socket.clone(), 0, opts.status_cb, addr);
     c.user_data = opts.user_data.or(s.default_user_data).unwrap_or(-1);
     c.server = server;

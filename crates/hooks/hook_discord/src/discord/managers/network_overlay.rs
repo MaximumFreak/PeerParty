@@ -51,7 +51,7 @@ ffi_fn! {
         let route = read_cstr(route_data);
         let mut st = lock_sdk(&core.state, "discord.net");
         let resolved = peer_from_route(&route).or_else(|| peer_of_user(&mut st, peer_id as i64));
-        st.net_peers.insert(peer_id, resolved);
+        st.insert_net_peer(peer_id, resolved);
         DISCORD_RESULT_OK
     }
 }

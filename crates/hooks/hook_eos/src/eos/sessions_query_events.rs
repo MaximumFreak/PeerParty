@@ -264,7 +264,7 @@ eos_fn! {
                     // A search for one session or player that finds nothing is NotFound.
                     let specific = query.lobby_id.is_some() || query.member.is_some();
                     let search = lan.search(query);
-                    hs.search.finds.insert(search, (h, cb, cd, specific));
+                    hs.search.record_find(search, (h, cb, cd, specific));
                     None
                 }
                 None => Some(INVALID_PARAMETERS),
@@ -498,14 +498,15 @@ eos_fn! {
         let k = handle_key(&*a);
         const MAX_ACTIVE_HANDLES: usize = 256;
         let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
-        if h.actives.len() >= MAX_ACTIVE_HANDLES
-            && !h.actives.contains_key(&k)
-            && let Some(&oldest) = h.actives.keys().next()
-        {
-            h.actives.remove(&oldest);
-        }
-        h.actives.insert(k, a);
-        drop(h);
+        let h = &mut *h;
+        crate::util::baas::bounded_fifo_insert(
+            &mut h.actives,
+            &mut h.actives_order,
+            k,
+            a,
+            MAX_ACTIVE_HANDLES,
+            false,
+        );
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = k };
         SUCCESS
@@ -550,7 +551,12 @@ eos_release! {
     pub(super) mod_release(h) => { super::super::lock_sdk(&H, "eos.sessions.h").mods.remove(&h); };
     pub(super) search_release(h) => { super::super::lock_sdk(&H, "eos.sessions.h").search.release(h); };
     pub(super) details_release(h) => { super::super::lock_sdk(&H, "eos.sessions.h").details.remove(&h); };
-    pub(super) active_release(h) => { super::super::lock_sdk(&H, "eos.sessions.h").actives.remove(&h); };
+    pub(super) active_release(h) => {
+        let mut st = super::super::lock_sdk(&H, "eos.sessions.h");
+        if st.actives.remove(&h).is_some() {
+            st.actives_order.retain(|&x| x != h);
+        }
+    };
 }
 
 // ---- notifications ----
@@ -624,6 +630,12 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                     JoinResult::NotAllowed | JoinResult::WrongSecret => SESSION_NOT_ALLOWED,
                     JoinResult::NotFound | JoinResult::TimedOut => SESSION_INVALID,
                 };
+                const MAX_DELIVERING: usize = 128;
+                if h.delivering.len() >= MAX_DELIVERING
+                    && let Some(&oldest) = h.delivering.keys().min()
+                {
+                    h.delivering.remove(&oldest);
+                }
                 let token = h.next_delivery;
                 h.next_delivery = h.next_delivery.wrapping_add(1);
                 h.delivering.insert(token, (lobby.clone(), waiting));

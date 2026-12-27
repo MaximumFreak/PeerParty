@@ -213,8 +213,8 @@ ffi_fn! {
         }
 
         let c_lobby = local.to_c();
-        st.lan_to_discord_lobby.insert(local.lan_id.clone(), local.id);
-        st.lobbies.insert(local.id, local);
+        st.insert_lobby_map(local.lan_id.clone(), local.id);
+        st.insert_lobby(local.id, local);
         st.push_cb(move || {
             if let Some(f) = callback {
                 let mut out = c_lobby;
@@ -367,11 +367,14 @@ ffi_fn! {
             let lan_id = existing.lan_id.clone();
             if let Some(lan) = lan() {
                 if lan.join_by_id_with(NS, &lan_id, &secret_str).is_ok() {
-                    st.pending_joins.entry(lan_id).or_default().push(PendingJoin {
-                        discord_id: lobby_id,
-                        callback_data: data,
-                        callback,
-                    });
+                    st.push_pending_join(
+                        lan_id,
+                        PendingJoin {
+                            discord_id: lobby_id,
+                            callback_data: data,
+                            callback,
+                        },
+                    );
                     return;
                 }
             } else {
@@ -399,11 +402,14 @@ ffi_fn! {
         if let Some(lan) = lan()
             && lan.join_by_id_with(NS, &lan_id, &secret_str).is_ok()
         {
-            st.pending_joins.entry(lan_id).or_default().push(PendingJoin {
-                discord_id: lobby_id,
-                callback_data: data,
-                callback,
-            });
+            st.push_pending_join(
+                lan_id,
+                PendingJoin {
+                    discord_id: lobby_id,
+                    callback_data: data,
+                    callback,
+                },
+            );
             return;
         }
 
