@@ -216,9 +216,46 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
     // 1. Drain LAN events for Front::Discord via shared fan-out so Game SDK doesn't miss them.
     let events = crate::events::take(crate::events::Consumer::Social);
     if !events.is_empty() {
-        let mut st = lock_social(state, "discord.social.pump");
-        for ev in events {
-            handle_lan_event(&mut st, ev);
+        let mut pending_meta_updates = Vec::new();
+        {
+            let mut st = lock_social(state, "discord.social.pump");
+            for ev in events {
+                handle_lan_event(&mut st, ev, &mut pending_meta_updates);
+            }
+        }
+        if !pending_meta_updates.is_empty() {
+            let lan_ref = lan();
+            let mut results = Vec::with_capacity(pending_meta_updates.len());
+            for (lobby_id, mattrs, cb, lid) in pending_meta_updates {
+                let err = match lan_ref {
+                    Some(ln) => ln.update(&lobby_id, None, &mattrs, &[]).err(),
+                    None => None,
+                };
+                if let Some(ref e) = err {
+                    crate::log!(
+                        "discord social: join member metadata lan.update failed for {lobby_id}: {e:?}"
+                    );
+                }
+                results.push((cb, lid, err.is_some()));
+            }
+            let mut st = lock_social(state, "discord.social.pump");
+            for (cb, lid, failed) in results {
+                if failed {
+                    st.push_cb(move || {
+                        call_result_u64_cb(
+                            cb,
+                            ClientResultData::err(
+                                ERROR_TYPE_NETWORK_ERROR,
+                                500,
+                                "failed to update member metadata",
+                            ),
+                            0,
+                        );
+                    });
+                } else {
+                    st.push_cb(move || call_result_u64_cb(cb, ClientResultData::ok(), lid));
+                }
+            }
         }
     }
 
@@ -307,7 +344,13 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
     }
 }
 
-pub(crate) fn handle_lan_event(st: &mut SocialState, ev: Event) {
+type PendingJoinMetaUpdate = (String, Vec<Attr>, CallbackBox<ResultU64Cb>, u64);
+
+pub(crate) fn handle_lan_event(
+    st: &mut SocialState,
+    ev: Event,
+    pending_meta_updates: &mut Vec<PendingJoinMetaUpdate>,
+) {
     match ev {
         Event::PeerJoined(peer) => {
             st.refresh_relationships();
@@ -352,7 +395,9 @@ pub(crate) fn handle_lan_event(st: &mut SocialState, ev: Event) {
             }
         }
         Event::SearchDone { search, results } => handle_search_done(st, search, results),
-        Event::JoinDone { lobby, result } => handle_join_done(st, lobby, result),
+        Event::JoinDone { lobby, result } => {
+            handle_join_done(st, lobby, result, pending_meta_updates)
+        }
         Event::LobbyUpdated { lobby } => handle_lobby_updated(st, lobby),
         Event::MemberStatus {
             lobby,
@@ -447,7 +492,12 @@ fn handle_search_done(st: &mut SocialState, search: u64, results: Vec<peerparty_
     st.push_cb(move || call_result_u64_cb(cb, ClientResultData::ok(), lid));
 }
 
-fn handle_join_done(st: &mut SocialState, lobby: String, result: JoinResult) {
+fn handle_join_done(
+    st: &mut SocialState,
+    lobby: String,
+    result: JoinResult,
+    pending_meta_updates: &mut Vec<PendingJoinMetaUpdate>,
+) {
     let Some(ops) = st.pending_lobby_joins.remove(&lobby) else {
         return;
     };
@@ -468,9 +518,7 @@ fn handle_join_done(st: &mut SocialState, lobby: String, result: JoinResult) {
                     st.push_cb(move || unsafe { f(lid, cb.user_data()) });
                 }
                 for op in ops {
-                    if !op.member_metadata.is_empty()
-                        && let Some(ln) = lan_ref
-                    {
+                    if !op.member_metadata.is_empty() && lan_ref.is_some() {
                         let mattrs: Vec<Attr> = op
                             .member_metadata
                             .iter()
@@ -480,10 +528,11 @@ fn handle_join_done(st: &mut SocialState, lobby: String, result: JoinResult) {
                                 public: true,
                             })
                             .collect();
-                        let _ = ln.update(&lobby, None, &mattrs, &[]);
+                        pending_meta_updates.push((lobby.clone(), mattrs, op.callback, lid));
+                    } else {
+                        let cb = op.callback;
+                        st.push_cb(move || call_result_u64_cb(cb, ClientResultData::ok(), lid));
                     }
-                    let cb = op.callback;
-                    st.push_cb(move || call_result_u64_cb(cb, ClientResultData::ok(), lid));
                 }
                 return;
             }
