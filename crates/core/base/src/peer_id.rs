@@ -42,7 +42,7 @@ impl PeerId {
 const HEX: &[u8; 16] = b"0123456789abcdef";
 
 fn encode_hex_buf(bytes: &[u8], out: &mut [u8]) {
-    for (dst, &b) in out.chunks_exact_mut(2).zip(bytes) {
+    for (dst, &b) in out.as_chunks_mut::<2>().0.iter_mut().zip(bytes) {
         dst[0] = HEX[(b >> 4) as usize];
         dst[1] = HEX[(b & 0x0f) as usize];
     }
