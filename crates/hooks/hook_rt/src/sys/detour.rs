@@ -462,20 +462,18 @@ pub fn batch<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
-static FAILED_DEFERRED_TARGETS: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
+static FAILED_DEFERRED_TARGETS: peerparty_core::sync::traced::Mutex<Vec<usize>> =
+    peerparty_core::sync::traced::Mutex::new("rt.detour.failed_deferred", Vec::new());
 
 fn record_deferred_enable_failed(at: usize) {
-    if let Ok(mut list) = FAILED_DEFERRED_TARGETS.lock()
-        && !list.contains(&at)
-    {
+    let mut list = FAILED_DEFERRED_TARGETS.lock();
+    if !list.contains(&at) {
         list.push(at);
     }
 }
 
 fn is_deferred_enable_failed(at: usize) -> bool {
-    FAILED_DEFERRED_TARGETS
-        .lock()
-        .is_ok_and(|list| list.contains(&at))
+    FAILED_DEFERRED_TARGETS.lock().contains(&at)
 }
 
 #[inline(never)]

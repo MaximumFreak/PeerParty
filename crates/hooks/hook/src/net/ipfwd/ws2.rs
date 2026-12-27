@@ -968,6 +968,7 @@ crate::sys::ffi::ffi_fn! {
         let rc = unsafe { real.call(s) };
         let _err = LastErrorGuard::new();
         STATE.forget_local_port(s);
+        PENDING.forget_socket(s);
         rc
     }
 }
