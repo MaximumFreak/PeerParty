@@ -16,6 +16,8 @@ pub const PIPE: &str = "PEERPARTY_PIPE";
 pub const VERSION: &str = "PEERPARTY_VERSION";
 /// Where the hook writes its log.
 pub const LOG_DIR: &str = "PEERPARTY_LOG_DIR";
+/// `1` / `on`: emit redacted structured JSONL log lines instead of plain text.
+pub const LOG_JSON: &str = "PEERPARTY_LOG_JSON";
 /// The peerparty.exe that started the game (child processes start through it).
 pub const EXE: &str = "PEERPARTY_EXE";
 /// The folder the game was started from: child processes inside it are the game's.
