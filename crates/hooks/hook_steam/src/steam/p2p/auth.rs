@@ -55,7 +55,11 @@ pub(crate) fn verify_game_conn_blob(blob: &[u8]) -> GameConnBlob {
     if !peerparty_core::identity_key::ticket_proves(&key, &sig, "", &nonce) {
         return GameConnBlob::Invalid;
     }
-    GameConnBlob::Valid(peerparty_core::PeerId::of_key(&key))
+    let peer = peerparty_core::PeerId::of_key(&key);
+    if claimed_id != crate::steam::ids::lan_steam_id(peer) {
+        return GameConnBlob::Invalid;
+    }
+    GameConnBlob::Valid(peer)
 }
 
 pub(super) fn is_peerparty_game_server(server_id: u64, server_ip: u32) -> bool {
