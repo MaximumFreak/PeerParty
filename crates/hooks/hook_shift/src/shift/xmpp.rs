@@ -574,11 +574,7 @@ fn handle_iq(state: &mut SessionState, xml: &str) -> String {
                     continue;
                 }
                 let jid = peer_bare_jid(peer);
-                items.push_str(&format!(
-                    "<item jid='{}' name='{}' subscription='both'/>",
-                    xml_escape(&jid),
-                    xml_escape(&name)
-                ));
+                push_roster_item(&mut items, &jid, &name);
             }
         }
         return format!(
@@ -598,15 +594,31 @@ fn handle_iq(state: &mut SessionState, xml: &str) -> String {
     )
 }
 
+fn push_roster_item(items: &mut String, jid: &str, name: &str) {
+    let ejid = xml_escape(jid);
+    let ename = xml_escape(name);
+    items.reserve(41 + ejid.len() + ename.len());
+    items.push_str("<item jid='");
+    items.push_str(&ejid);
+    items.push_str("' name='");
+    items.push_str(&ename);
+    items.push_str("' subscription='both'/>");
+}
+
+fn is_hangouts_jid(to: &str) -> bool {
+    const NEEDLE_LEN: usize = 1 + XMPP_HANGOUTS_DOMAIN.len();
+    let domain = XMPP_HANGOUTS_DOMAIN.as_bytes();
+    to.as_bytes()
+        .windows(NEEDLE_LEN)
+        .any(|w| w[0] == b'@' && w[1..].eq_ignore_ascii_case(domain))
+}
+
 fn handle_presence(state: &mut SessionState, xml: &str) -> String {
     let to = extract_attr(xml, "to").unwrap_or_default();
     let ptype = extract_attr(xml, "type").unwrap_or_default();
 
     // MUC / hangout room presence (`room@hangouts.chat.services.gearboxsoftware.com/nick`).
-    if to
-        .to_ascii_lowercase()
-        .contains(&format!("@{XMPP_HANGOUTS_DOMAIN}"))
-    {
+    if is_hangouts_jid(&to) {
         return handle_muc_presence(state, &to, &ptype, xml);
     }
 
@@ -723,10 +735,7 @@ fn handle_message(state: &mut SessionState, xml: &str) -> String {
     let outgoing = stamp_from(xml, &state.full_jid);
 
     // MUC room groupchat message -> broadcast to LAN peers and echo back to sender.
-    if to
-        .to_ascii_lowercase()
-        .contains(&format!("@{XMPP_HANGOUTS_DOMAIN}"))
-    {
+    if is_hangouts_jid(&to) {
         broadcast_to_lan(outgoing.as_bytes());
         if mtype.eq_ignore_ascii_case("groupchat") {
             let room_bare = to.split('/').next().unwrap_or(&to);
@@ -795,10 +804,7 @@ fn format_incoming_lan_stanza(state: &SessionState, sender: PeerId, data: &[u8])
     let to = extract_attr(text, "to").unwrap_or_default();
 
     // MUC presence/groupchat from a peer in a room we've joined: rewrite `from` to `room/peer_nick`.
-    if to
-        .to_ascii_lowercase()
-        .contains(&format!("@{XMPP_HANGOUTS_DOMAIN}"))
-    {
+    if is_hangouts_jid(&to) {
         let room_bare = to.split('/').next().unwrap_or(&to);
         if !state.rooms.contains_key(&room_bare.to_ascii_lowercase()) {
             return None;

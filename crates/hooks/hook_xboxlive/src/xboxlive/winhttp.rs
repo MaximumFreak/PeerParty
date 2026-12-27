@@ -198,7 +198,10 @@ crate::sys::ffi::ffi_fn! {
         let h = CONNECT.call_or(0, |orig| unsafe { orig.call(session, server, port, reserved) });
         if h != 0 {
             let _err = LastErrorGuard::new();
-            let host = wstr(server).trim_end_matches('.').to_ascii_lowercase();
+            let mut host = wstr(server);
+            let trimmed_len = host.trim_end_matches('.').len();
+            host.truncate(trimmed_len);
+            host.make_ascii_lowercase();
             let is_xbl = host.ends_with(".xboxlive.com");
             let is_service = crate::curl::trace() && crate::net::is_service_host(&host);
             super::state()

@@ -170,30 +170,29 @@ pub fn is_refused_http_path(path: &str) -> bool {
 /// Refused brainCloud dispatcher `(service, operation)` pairs covering commerce, IAP,
 /// virtual currency, store, redemption codes, promotions, S2S, and entitlement grants (`LEGAL.md`).
 pub fn is_refused_service_op(service: &str, operation: &str) -> bool {
-    let svc = service.trim().to_ascii_lowercase();
-    let op = operation.trim().to_ascii_lowercase();
-
-    if matches!(
-        svc.as_str(),
-        "product"
-            | "virtualcurrency"
-            | "appstore"
-            | "itemcatalog"
-            | "redemptioncode"
-            | "promotion"
-            | "campaign"
-            | "gamestore"
-            | "billing"
-            | "s2s"
-            | "admin"
-            | "entitlement"
-            | "entitlements"
-            | "wallet"
-    ) {
+    let svc = service.trim();
+    const REFUSED_SERVICES: &[&str] = &[
+        "product",
+        "virtualcurrency",
+        "appstore",
+        "itemcatalog",
+        "redemptioncode",
+        "promotion",
+        "campaign",
+        "gamestore",
+        "billing",
+        "s2s",
+        "admin",
+        "entitlement",
+        "entitlements",
+        "wallet",
+    ];
+    if REFUSED_SERVICES.iter().any(|s| svc.eq_ignore_ascii_case(s)) {
         return true;
     }
 
-    if svc == "useritems"
+    let op = operation.trim().to_ascii_lowercase();
+    if svc.eq_ignore_ascii_case("useritems")
         && !matches!(
             op.as_str(),
             "get_user_items_page" | "get_user_items_page_offset" | "get_user_item"
@@ -809,5 +808,19 @@ mod tests {
             "api.braincloudservers.com",
         );
         assert_eq!(lang.get("status").as_i64(), Some(200));
+    }
+
+    #[test]
+    fn is_refused_service_op_checks_services_and_useritems_case_insensitively() {
+        assert!(is_refused_service_op(" Product ", "ANY_OP"));
+        assert!(is_refused_service_op("WALLET", "GET_BALANCE"));
+        assert!(is_refused_service_op("UserItems", "AWARD_USER_ITEM"));
+        assert!(!is_refused_service_op(
+            "  UserItems ",
+            "GET_USER_ITEMS_PAGE"
+        ));
+        assert!(!is_refused_service_op("useritems", "get_user_item"));
+        assert!(is_refused_service_op("custom", "FINALIZE_PURCHASE"));
+        assert!(!is_refused_service_op("playerState", "GET_ATTRIBUTES"));
     }
 }

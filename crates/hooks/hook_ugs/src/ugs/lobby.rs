@@ -199,21 +199,28 @@ fn bad_data(data: &Json, lobby_data: bool) -> Option<String> {
         let Json::Obj(_) = v else {
             return Some(format!("data '{k}' isn't an object"));
         };
-        let vis = v
-            .get("visibility")
-            .as_str()
-            .unwrap_or("public")
-            .to_ascii_lowercase();
-        if !["public", "member", "private"].contains(&vis.as_str()) {
-            return Some(format!("data '{k}' has visibility '{vis}'"));
+        let vis = v.get("visibility").as_str().unwrap_or("public");
+        if !vis.eq_ignore_ascii_case("public")
+            && !vis.eq_ignore_ascii_case("member")
+            && !vis.eq_ignore_ascii_case("private")
+        {
+            return Some(format!(
+                "data '{k}' has visibility '{}'",
+                vis.to_ascii_lowercase()
+            ));
         }
         let Some(index) = v.get("index").as_str().filter(|_| lobby_data) else {
             continue;
         };
-        let index = index.to_ascii_uppercase();
         let b = index.as_bytes();
-        if !(b.len() == 2 && matches!(b[0], b'S' | b'N') && (b'1'..=b'5').contains(&b[1])) {
-            return Some(format!("data '{k}' has index '{index}'"));
+        if !(b.len() == 2
+            && matches!(b[0], b'S' | b's' | b'N' | b'n')
+            && (b'1'..=b'5').contains(&b[1]))
+        {
+            return Some(format!(
+                "data '{k}' has index '{}'",
+                index.to_ascii_uppercase()
+            ));
         }
         let value = match v.get("value") {
             Json::Null => continue,
@@ -223,7 +230,7 @@ fn bad_data(data: &Json, lobby_data: bool) -> Option<String> {
         if value.len() >= 128 {
             return Some(format!("data '{k}' is indexed and 128 bytes or longer"));
         }
-        if b[0] == b'N' && !value.trim().parse::<f64>().is_ok_and(f64::is_finite) {
+        if matches!(b[0], b'N' | b'n') && !value.trim().parse::<f64>().is_ok_and(f64::is_finite) {
             return Some(format!(
                 "data '{k}' is under a numeric index but isn't a number"
             ));

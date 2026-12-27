@@ -340,8 +340,11 @@ pub fn discover_rooms() -> Vec<RoomRec> {
 /// Picks the preferred region from a list of requested regions, falling back to `"us-east"`.
 pub fn select_region(preferred: &[String]) -> String {
     for p in preferred {
-        let lower = p.trim().to_ascii_lowercase();
-        if let Some((code, _)) = CANONICAL_REGIONS.iter().find(|(c, _)| *c == lower) {
+        let trimmed = p.trim();
+        if let Some((code, _)) = CANONICAL_REGIONS
+            .iter()
+            .find(|(c, _)| c.eq_ignore_ascii_case(trimmed))
+        {
             return (*code).to_string();
         }
     }
@@ -824,5 +827,19 @@ mod tests {
             1
         ));
         assert!(!st.rooms.contains_key("coop"));
+    }
+
+    #[test]
+    fn select_region_matches_case_insensitively_and_trims() {
+        assert_eq!(
+            select_region(&[
+                "  UNKNOWN ".into(),
+                " EUROPE-WEST ".into(),
+                "us-east".into()
+            ]),
+            "europe-west"
+        );
+        assert_eq!(select_region(&["unknown".into()]), "us-east");
+        assert_eq!(select_region(&[]), "us-east");
     }
 }

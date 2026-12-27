@@ -200,3 +200,24 @@ fn muc_room_lookup_is_case_insensitive_and_xml_helpers_handle_edge_cases() {
     let stripped = strip_attr("<message from=unquoted to='b' id='1'", "from");
     assert_eq!(stripped, "<message to='b' id='1'");
 }
+
+#[test]
+fn is_hangouts_jid_and_push_roster_item_preserve_parity() {
+    assert!(is_hangouts_jid(&format!(
+        "room@{XMPP_HANGOUTS_DOMAIN}/nick"
+    )));
+    assert!(is_hangouts_jid(&format!(
+        "ROOM@{}/nick",
+        XMPP_HANGOUTS_DOMAIN.to_ascii_uppercase()
+    )));
+    assert!(!is_hangouts_jid(XMPP_HANGOUTS_DOMAIN));
+    assert!(!is_hangouts_jid("peer@example.com/res"));
+    assert!(!is_hangouts_jid(""));
+
+    let mut items = String::new();
+    push_roster_item(&mut items, "shift_1@chat.local", "A&B's <Nick>");
+    assert_eq!(
+        items,
+        "<item jid='shift_1@chat.local' name='A&amp;B&apos;s &lt;Nick&gt;' subscription='both'/>"
+    );
+}

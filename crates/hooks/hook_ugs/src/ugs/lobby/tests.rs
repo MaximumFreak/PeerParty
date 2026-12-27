@@ -463,3 +463,54 @@ fn record_view_publishes_changes_without_nested_sdk_locks() {
     assert_eq!(r2.get("version").as_f64(), Some(2.0));
     forget(id);
 }
+
+#[test]
+fn bad_data_validates_visibility_and_index_case_insensitively() {
+    let ok = Json::obj(vec![
+        (
+            "a",
+            Json::obj(vec![
+                ("visibility", Json::str("Public")),
+                ("index", Json::str("s1")),
+                ("value", Json::str("hello")),
+            ]),
+        ),
+        (
+            "b",
+            Json::obj(vec![
+                ("visibility", Json::str("MEMBER")),
+                ("index", Json::str("n5")),
+                ("value", Json::str("42.5")),
+            ]),
+        ),
+        ("c", Json::obj(vec![("visibility", Json::str("PrIvAtE"))])),
+    ]);
+    assert_eq!(bad_data(&ok, true), None);
+
+    let bad_vis = Json::obj(vec![(
+        "k",
+        Json::obj(vec![("visibility", Json::str("BoGuS"))]),
+    )]);
+    assert_eq!(
+        bad_data(&bad_vis, true).as_deref(),
+        Some("data 'k' has visibility 'bogus'")
+    );
+
+    let bad_idx = Json::obj(vec![("k", Json::obj(vec![("index", Json::str("x1"))]))]);
+    assert_eq!(
+        bad_data(&bad_idx, true).as_deref(),
+        Some("data 'k' has index 'X1'")
+    );
+
+    let bad_num = Json::obj(vec![(
+        "k",
+        Json::obj(vec![
+            ("index", Json::str("n2")),
+            ("value", Json::str("not-a-number")),
+        ]),
+    )]);
+    assert_eq!(
+        bad_data(&bad_num, true).as_deref(),
+        Some("data 'k' is under a numeric index but isn't a number")
+    );
+}
