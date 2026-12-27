@@ -713,11 +713,7 @@ mod tests {
             Op::AnyOf,
             &Value::Str("false ; true".into())
         ));
-        assert!(!compare(
-            &Value::Bool(false),
-            Op::AnyOf,
-            &Value::Bool(true)
-        ));
+        assert!(!compare(&Value::Bool(false), Op::AnyOf, &Value::Bool(true)));
         assert!(compare(
             &Value::Bool(false),
             Op::NotAnyOf,
