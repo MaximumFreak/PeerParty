@@ -274,3 +274,43 @@ fn find_lobby_by_id_and_code_match_local_state_and_prune_expired_reservations() 
         st.lobbies.remove(&id);
     }
 }
+
+#[test]
+fn notify_peer_presence_updates_existing_and_caps_new_entries() {
+    let mut keys = Vec::with_capacity(256);
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
+        st.peer_presence.clear();
+    }
+    let first_peer = PeerId([1; 16]);
+    let first_pid = player_id_of(first_peer);
+    notify_peer_presence(first_peer, true);
+    keys.push(first_pid.clone());
+    for i in 1..256u16 {
+        let mut raw = [0u8; 16];
+        raw[..2].copy_from_slice(&i.to_le_bytes());
+        let p = PeerId(raw);
+        let pid = player_id_of(p);
+        notify_peer_presence(p, true);
+        keys.push(pid);
+    }
+    // Existing peer updates in place even when at cap.
+    notify_peer_presence(first_peer, false);
+    // New peer is ignored when at cap.
+    let overflow_peer = PeerId([0xEE; 16]);
+    let overflow_pid = player_id_of(overflow_peer);
+    notify_peer_presence(overflow_peer, true);
+
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
+        assert_eq!(st.peer_presence.len(), 256);
+        assert_eq!(
+            st.peer_presence.get(&first_pid).map(|(_, o)| *o),
+            Some(false)
+        );
+        assert!(!st.peer_presence.contains_key(&overflow_pid));
+        for k in &keys {
+            st.peer_presence.remove(k);
+        }
+    }
+}

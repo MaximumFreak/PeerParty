@@ -115,26 +115,35 @@ impl SessionStore {
 
     pub(super) fn upsert_session(&mut self, rec: SessionRecord) {
         let id = rec.session_id;
-        if !self.sessions.contains_key(&id) {
-            while self.sessions.len() >= MAX_SESSIONS {
-                if let Some(old) = self.order.pop_front() {
-                    if let Some(old_rec) = self.sessions.remove(&old)
-                        && let Some(u) = old_rec.session_uuid
-                    {
-                        self.uuid_index.remove(&u.to_ascii_lowercase());
-                    }
-                } else {
-                    break;
+        if let Some(slot) = self.sessions.get_mut(&id) {
+            let uuid_unchanged = match (slot.session_uuid.as_deref(), rec.session_uuid.as_deref()) {
+                (Some(prev), Some(next)) => prev.eq_ignore_ascii_case(next),
+                (None, None) => true,
+                _ => false,
+            };
+            if !uuid_unchanged {
+                if let Some(prev_uuid) = slot.session_uuid.as_deref() {
+                    self.uuid_index.remove(&prev_uuid.to_ascii_lowercase());
+                }
+                if let Some(ref next_uuid) = rec.session_uuid {
+                    self.uuid_index.insert(next_uuid.to_ascii_lowercase(), id);
                 }
             }
-            self.order.push_back(id);
-        } else if let Some(prev_uuid) = self
-            .sessions
-            .get(&id)
-            .and_then(|old| old.session_uuid.as_deref())
-        {
-            self.uuid_index.remove(&prev_uuid.to_ascii_lowercase());
+            *slot = rec;
+            return;
         }
+        while self.sessions.len() >= MAX_SESSIONS {
+            if let Some(old) = self.order.pop_front() {
+                if let Some(old_rec) = self.sessions.remove(&old)
+                    && let Some(u) = old_rec.session_uuid
+                {
+                    self.uuid_index.remove(&u.to_ascii_lowercase());
+                }
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(id);
         if let Some(ref u) = rec.session_uuid {
             self.uuid_index.insert(u.to_ascii_lowercase(), id);
         }
@@ -678,5 +687,53 @@ mod tests {
         for &id in &ids {
             let _ = s.remove_session(id);
         }
+    }
+
+    #[test]
+    fn upsert_session_preserves_uuid_index_on_case_change_rename_and_clear() {
+        let mut s = SessionStore::new();
+
+        // Insert with mixed-case UUID.
+        let mut r1 = test_session(1, "alpha");
+        r1.session_uuid = Some("AbC-123".to_string());
+        s.upsert_session(r1);
+        assert_eq!(s.uuid_index.get("abc-123"), Some(&1));
+
+        // Update with same UUID in different case keeps index entry and updates record.
+        let mut r1_case = test_session(1, "alpha-case");
+        r1_case.session_uuid = Some("abc-123".to_string());
+        s.upsert_session(r1_case);
+        assert_eq!(s.uuid_index.get("abc-123"), Some(&1));
+        assert_eq!(
+            s.sessions.get(&1).map(|r| r.name.as_str()),
+            Some("alpha-case")
+        );
+
+        // Update with a new UUID replaces the index entry.
+        let mut r1_rename = test_session(1, "alpha-rename");
+        r1_rename.session_uuid = Some("DeF-456".to_string());
+        s.upsert_session(r1_rename);
+        assert!(!s.uuid_index.contains_key("abc-123"));
+        assert_eq!(s.uuid_index.get("def-456"), Some(&1));
+
+        // Clearing UUID removes the index entry.
+        s.upsert_session(test_session(1, "alpha-clear"));
+        assert!(!s.uuid_index.contains_key("def-456"));
+        assert!(s.uuid_index.is_empty());
+
+        // Reaching MAX_SESSIONS evicts oldest session and removes its UUID from uuid_index.
+        let mut first = test_session(100, "evict-me");
+        first.session_uuid = Some("EvIcT-000".to_string());
+        s.upsert_session(first);
+        for id in 101..(100 + MAX_SESSIONS as u32) {
+            s.upsert_session(test_session(id, "fill"));
+        }
+        assert_eq!(s.sessions.len(), MAX_SESSIONS);
+        assert!(!s.sessions.contains_key(&1));
+        assert!(s.sessions.contains_key(&100));
+        s.upsert_session(test_session(100 + MAX_SESSIONS as u32, "overflow"));
+        assert_eq!(s.sessions.len(), MAX_SESSIONS);
+        assert!(!s.sessions.contains_key(&100));
+        assert!(!s.uuid_index.contains_key("evict-000"));
     }
 }
