@@ -1,15 +1,10 @@
 //! Session spawning, invite signaling, bounded child stderr capture,
 //! and post-run log analysis helpers for [`super::AppBackendImpl`].
 
-use peerparty_shell_ui::backend::{LaunchArgsRequest, RunLogAnalysisRequest};
+use peerparty_shell_ui::backend::RunLogAnalysisRequest;
 use peerparty_sys::diagnostics::RunDiagnosis;
 
 const MAX_SESSION_STDERR_BYTES: usize = 256 * 1024;
-
-pub(super) fn build_launch_args(req: LaunchArgsRequest<'_>) -> Vec<String> {
-    let _ = req;
-    Vec::new()
-}
 
 pub(super) fn crt_quote(arg: &str) -> String {
     crate::crt_quote(arg)

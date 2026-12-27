@@ -1,6 +1,29 @@
-use egui::Pos2;
+use egui::{Pos2, Rect};
 
-use super::{NavDir, NavNode};
+/// Cardinal direction for D-pad / stick spatial focus moves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NavDir {
+    /// Move focus upward.
+    Up,
+    /// Move focus downward.
+    Down,
+    /// Move focus left.
+    Left,
+    /// Move focus right.
+    Right,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct NavNode {
+    pub(super) id: egui::Id,
+    pub(super) rect: Rect,
+    pub(super) scope: egui::Id,
+    pub(super) trapped: bool,
+    pub(super) is_popup: bool,
+    pub(super) locks_horizontal: bool,
+    pub(super) locks_vertical: bool,
+    pub(super) order: u32,
+}
 
 /// Distance from `v` to the closed interval `[lo, hi]` (0.0 if `v` lies inside).
 #[inline]
