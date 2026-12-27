@@ -483,7 +483,9 @@ ffi_fn! {
         };
         let mut st = lock_sdk(&core.state, "discord.lobby");
         st.lobby_network_connected.remove(&lobby_id);
+        st.order.lobby_network_connected.retain(|&id| id != lobby_id);
         st.lobby_channels.retain(|&(lid, _), _| lid != lobby_id);
+        st.order.lobby_channels.retain(|&(lid, _)| lid != lobby_id);
         DISCORD_RESULT_OK
     }
 }

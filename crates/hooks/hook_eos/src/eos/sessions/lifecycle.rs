@@ -324,25 +324,39 @@ eos_fn! {
             }
             match lan.join(&target) {
                 Ok(()) => {
-                    let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
-                    let h = &mut *h;
-                    crate::eos::shared_handles::fifo_evict_if_full(
-                        &mut h.joins,
-                        &mut h.joins_order,
-                        &target.id,
-                        MAX_SESSION_JOINS,
-                    );
-                    let pending = PendingJoin {
-                        name,
-                        presence,
-                        cb,
-                        cd,
+                    let evicted_waiters = {
+                        let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
+                        let h = &mut *h;
+                        let evicted = if h.joins.len() >= MAX_SESSION_JOINS
+                            && !h.joins.contains_key(&target.id)
+                        {
+                            let mut removed = Vec::new();
+                            while let Some(oldest) = h.joins_order.pop_front() {
+                                if let Some(waiters) = h.joins.remove(&oldest) {
+                                    removed = waiters;
+                                    break;
+                                }
+                            }
+                            removed
+                        } else {
+                            Vec::new()
+                        };
+                        let pending = PendingJoin {
+                            name,
+                            presence,
+                            cb,
+                            cd,
+                        };
+                        if let Some(slot) = h.joins.get_mut(&target.id) {
+                            slot.push(pending);
+                        } else {
+                            h.joins.insert(target.id.clone(), vec![pending]);
+                            h.joins_order.push_back(target.id);
+                        }
+                        evicted
                     };
-                    if let Some(slot) = h.joins.get_mut(&target.id) {
-                        slot.push(pending);
-                    } else {
-                        h.joins.insert(target.id.clone(), vec![pending]);
-                        h.joins_order.push_back(target.id);
+                    for w in evicted_waiters {
+                        done(w.cb, w.cd, LIMIT_EXCEEDED);
                     }
                     return;
                 }

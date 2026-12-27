@@ -796,3 +796,21 @@ fn user_data_direct_matches_local_and_remote_behavior() {
 
     crate::galaxy::lock_sdk(&S, "galaxy.s").user_data = saved_data;
 }
+
+#[test]
+fn fifo_insert_evicts_oldest_when_full() {
+    let mut map = HashMap::new();
+    let mut order = VecDeque::new();
+    fifo_insert(&mut map, &mut order, 1u64, "a", 2);
+    fifo_insert(&mut map, &mut order, 2u64, "b", 2);
+    // Updating existing key does not evict or duplicate order entries.
+    fifo_insert(&mut map, &mut order, 1u64, "a2", 2);
+    assert_eq!(map.len(), 2);
+    assert_eq!(order.len(), 2);
+    // Inserting a new key at capacity evicts key 1 (oldest).
+    fifo_insert(&mut map, &mut order, 3u64, "c", 2);
+    assert_eq!(map.len(), 2);
+    assert!(!map.contains_key(&1));
+    assert_eq!(map.get(&2).copied(), Some("b"));
+    assert_eq!(map.get(&3).copied(), Some("c"));
+}
