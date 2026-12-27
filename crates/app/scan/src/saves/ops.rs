@@ -114,6 +114,7 @@ impl GameSaves {
 
     /// Puts snapshot `snap` in place as player `slot`'s saves, its own replaced.
     fn install(&self, snap: &Path, slot: u32, report: &mut Report) -> Result<(), SaveError> {
+        let mut budget = MAX_COPY;
         let reg_file = snap.join("registry.json");
         if slot == 0 {
             // Clear player 1's existing discovered save folders and registry keys first so
@@ -163,7 +164,7 @@ impl GameSaves {
                 let from = layout::sandbox_path(&snap.join("fs"), zone, &rel);
                 let to = PathBuf::from(&real);
                 remove_any(&to).map_err(|e| io("replacing", &to, e))?;
-                report.files += copy_tree(&from, &to, &mut { u64::MAX }, &real)?;
+                report.files += copy_tree(&from, &to, &mut budget, &real)?;
                 if is_new {
                     known.push(Discovered::Files { zone, rel, real });
                     known_changed = true;
@@ -201,7 +202,7 @@ impl GameSaves {
                     report.files += copy_tree(
                         &snap.join(part),
                         &dir.join(part),
-                        &mut { u64::MAX },
+                        &mut budget,
                         &format!("player {}'s saves", slot + 1),
                     )?;
                 }
@@ -221,8 +222,7 @@ impl GameSaves {
         }
         let stores = snap.join("stores");
         if stores.exists() {
-            report.files +=
-                copy_tree(&stores, &self.data, &mut { u64::MAX }, "PeerParty's stores")?;
+            report.files += copy_tree(&stores, &self.data, &mut budget, "PeerParty's stores")?;
         }
         Ok(())
     }
@@ -406,7 +406,8 @@ impl GameSaves {
         // Copied out first: the backup made next may rotate this one away.
         let stage = self.staging("restore");
         let mut report = Report::default();
-        if let Err(e) = copy_tree(&src, &stage, &mut { u64::MAX }, id) {
+        let mut budget = MAX_COPY;
+        if let Err(e) = copy_tree(&src, &stage, &mut budget, id) {
             let _ = std::fs::remove_dir_all(&stage);
             return Err(e);
         }

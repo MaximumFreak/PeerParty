@@ -120,17 +120,10 @@ pub fn default_implicit_layer_dir() -> Option<PathBuf> {
 }
 
 fn write_manifest_atomic(dir: &Path, filename: &str, manifest: &str) -> io::Result<()> {
-    fs::create_dir_all(dir)?;
     let manifest_path = dir.join(filename);
     let manifest_current = fs::read_to_string(&manifest_path).ok().as_deref() == Some(manifest);
     if !manifest_current {
-        let tmp_json = unique_tmp_path(dir, filename);
-        if let Err(e) =
-            fs::write(&tmp_json, manifest).and_then(|_| fs::rename(&tmp_json, &manifest_path))
-        {
-            let _ = fs::remove_file(&tmp_json);
-            return Err(e);
-        }
+        peerparty_rt::store::atomic_write(&manifest_path, manifest.as_bytes())?;
     }
     Ok(())
 }

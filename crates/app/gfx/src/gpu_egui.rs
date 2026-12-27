@@ -264,10 +264,29 @@ impl EguiTextureCache {
                             if copy_w == 0 {
                                 continue;
                             }
-                            let dst_off = (dy * ew + pos[0]) * 4;
-                            let src_off = row * w * 4;
-                            existing.rgba[dst_off..dst_off + copy_w * 4]
-                                .copy_from_slice(&src[src_off..src_off + copy_w * 4]);
+                            let Some(dst_off) = dy
+                                .checked_mul(ew)
+                                .and_then(|n| n.checked_add(pos[0]))
+                                .and_then(|n| n.checked_mul(4))
+                            else {
+                                break;
+                            };
+                            let Some(src_off) = row.checked_mul(w).and_then(|n| n.checked_mul(4))
+                            else {
+                                break;
+                            };
+                            let Some(byte_len) = copy_w.checked_mul(4) else {
+                                break;
+                            };
+                            let (Some(dst_end), Some(src_end)) =
+                                (dst_off.checked_add(byte_len), src_off.checked_add(byte_len))
+                            else {
+                                break;
+                            };
+                            if dst_end > existing.rgba.len() || src_end > src.len() {
+                                break;
+                            }
+                            existing.rgba[dst_off..dst_end].copy_from_slice(&src[src_off..src_end]);
                         }
                         existing.options = img_delta.options;
                         existing.rev = rev;

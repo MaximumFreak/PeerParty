@@ -146,6 +146,16 @@ impl ImageLoader for FileImages {
             Some(Entry::Pending) => return Ok(ImagePoll::Pending { size: None }),
             None => {}
         }
+        const MAX_CACHE_ENTRIES: usize = 256;
+        if cache.len() >= MAX_CACHE_ENTRIES {
+            let evict_key = cache
+                .iter()
+                .find(|(_, v)| !matches!(v, Entry::Pending))
+                .map(|(k, _)| k.clone());
+            if let Some(k) = evict_key {
+                cache.remove(&k);
+            }
+        }
         cache.insert(uri.to_string(), Entry::Pending);
         drop(cache);
         self.start();

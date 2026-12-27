@@ -35,6 +35,7 @@ pub fn os_error(what: &str) -> String {
 
 /// The exe a running process was started from.
 pub fn process_exe(pid: u32) -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::ERROR_INSUFFICIENT_BUFFER;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
@@ -44,16 +45,31 @@ pub fn process_exe(pid: u32) -> Option<PathBuf> {
     if h.is_null() {
         return None;
     }
-    let mut buf = vec![0u16; 1024];
-    let mut len = buf.len() as u32;
-    // SAFETY: `h` is a valid queryable process handle, `buf` holds `len` UTF-16 code units,
-    // and `len` is initialized to the buffer capacity.
-    let ok =
-        unsafe { QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) }
-            != 0;
+    let mut cap = 1024usize;
+    let mut result = None;
+    for _ in 0..5 {
+        let mut buf = vec![0u16; cap];
+        let mut len = buf.len() as u32;
+        // SAFETY: `h` is a valid queryable process handle, `buf` holds `len` UTF-16 code units,
+        // and `len` is initialized to the buffer capacity.
+        let ok = unsafe {
+            QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
+        } != 0;
+        if ok {
+            result = Some(PathBuf::from(String::from_utf16_lossy(
+                &buf[..len as usize],
+            )));
+            break;
+        }
+        let err = std::io::Error::last_os_error().raw_os_error();
+        if err != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
+            break;
+        }
+        cap = cap.saturating_mul(2);
+    }
     // SAFETY: `h` is a non-null owned handle returned by `OpenProcess` above.
     unsafe { CloseHandle(h) };
-    ok.then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
+    result
 }
 
 /// A security descriptor (freed on drop).

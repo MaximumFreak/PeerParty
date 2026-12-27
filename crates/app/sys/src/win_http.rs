@@ -209,10 +209,11 @@ fn read_response_bytes(req: &H, max: usize) -> Result<Vec<u8>, HttpError> {
         if n == 0 {
             break;
         }
-        out.extend_from_slice(&buf[..n as usize]);
-        if out.len() > max {
+        let chunk = &buf[..n as usize];
+        if out.len().saturating_add(chunk.len()) > max {
             return Err(HttpError::AnswerTooLong);
         }
+        out.extend_from_slice(chunk);
     }
     Ok(out)
 }
