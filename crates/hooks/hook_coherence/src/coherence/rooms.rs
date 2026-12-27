@@ -694,6 +694,20 @@ pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
     }
 }
 
+pub(super) fn room_member_peers(room_uid: u64) -> Option<Vec<peerparty_core::PeerId>> {
+    let lan_lobby_id = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+        st.rooms.get(&room_uid)?.lan_lobby_id.clone()?
+    };
+    let lan = crate::net::lan_if_started()?;
+    let lobby = lan.lobby(&lan_lobby_id)?;
+    let mut peers: Vec<peerparty_core::PeerId> = lobby.members.iter().map(|m| m.id).collect();
+    if !peers.contains(&lobby.owner) {
+        peers.push(lobby.owner);
+    }
+    Some(peers)
+}
+
 fn gs_to_json(gs: &GameServerRecord) -> Json {
     Json::obj(vec![
         ("id", Json::str(&gs.id)),

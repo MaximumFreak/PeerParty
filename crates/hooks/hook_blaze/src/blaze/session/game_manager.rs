@@ -580,7 +580,9 @@ fn sync_game_to_lan(game: &LocalGame) {
         let existing_owner = lan.lobby(&game.lobby_id).map(|l| l.owner);
         let owner = existing_owner.unwrap_or_else(|| lan.me());
         let edited = lobby_from_game(game, owner);
-        let _ = lan.update(&game.lobby_id, Some(&edited), &[], &[]);
+        if let Err(err) = lan.update(&game.lobby_id, Some(&edited), &[], &[]) {
+            crate::log!("blaze gm: lan.update({}) failed: {err:?}", game.lobby_id);
+        }
     }
 }
 

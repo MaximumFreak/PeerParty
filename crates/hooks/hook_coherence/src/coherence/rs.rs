@@ -113,7 +113,7 @@ struct RsState {
     clients: HashMap<u32, RsClient>,
     room_hosts: HashMap<u64, u32>,
     udp_by_addr: HashMap<SocketAddr, u32>,
-    udp_socket: Option<UdpSocket>,
+    udp_socket: Option<Arc<UdpSocket>>,
 }
 
 fn remove_client(st: &mut RsState, cid: u32) -> Option<RsClient> {
@@ -271,7 +271,9 @@ fn handle_oob(
             if info.is_simulator {
                 st.room_hosts.entry(room_uid).or_insert(cid);
             }
-            send_to_sink(st.udp_socket.as_ref(), &sink, &resp);
+            let udp = st.udp_socket.clone();
+            drop(st);
+            send_to_sink(udp.as_deref(), &sink, &resp);
             Some(cid)
         }
         OOB_KEEP_ALIVE => {
@@ -299,10 +301,12 @@ fn handle_oob(
                     receive_mask: 0,
                 }
             };
+            let udp = st.udp_socket.clone();
+            drop(st);
             let ack = encode_oob_ack(ack_hdr);
             let ka = encode_oob_keep_alive();
-            send_to_sink(st.udp_socket.as_ref(), &sink, &ack);
-            send_to_sink(st.udp_socket.as_ref(), &sink, &ka);
+            send_to_sink(udp.as_deref(), &sink, &ack);
+            send_to_sink(udp.as_deref(), &sink, &ka);
             existing_client_id
         }
         OOB_ACK => {
@@ -344,8 +348,10 @@ fn handle_oob(
                     receive_mask: 0,
                 }
             };
+            let udp = st.udp_socket.clone();
+            drop(st);
             let ack = encode_oob_ack(ack_hdr);
-            send_to_sink(st.udp_socket.as_ref(), &sink, &ack);
+            send_to_sink(udp.as_deref(), &sink, &ack);
             existing_client_id
         }
         OOB_DISCONNECT_REQ => {
@@ -401,10 +407,6 @@ fn handle_normal_mode(tend: TendHeader, normal_payload: &[u8], sender_cid: Optio
         } else {
             None
         };
-        if let Some(hdr) = ack_hdr {
-            let ack = encode_oob_ack(hdr);
-            send_to_sink(st.udp_socket.as_ref(), &sender_sink, &ack);
-        }
 
         // Collect all other local clients in the same room (split-screen / multi-instance).
         let mut targets: Vec<(ClientSink, Vec<u8>)> = Vec::new();
@@ -433,13 +435,19 @@ fn handle_normal_mode(tend: TendHeader, normal_payload: &[u8], sender_cid: Optio
                 targets.push((other.sink.clone(), pkt));
             }
         }
+        let udp = st.udp_socket.clone();
+        drop(st);
+        if let Some(hdr) = ack_hdr {
+            let ack = encode_oob_ack(hdr);
+            send_to_sink(udp.as_deref(), &sender_sink, &ack);
+        }
         for (target_sink, pkt) in &targets {
-            send_to_sink(st.udp_socket.as_ref(), target_sink, pkt);
+            send_to_sink(udp.as_deref(), target_sink, pkt);
         }
         room_uid
     };
 
-    // Relay across PeerParty LAN P2P channel to remote peers.
+    // Relay across PeerParty LAN P2P channel to remote room members.
     if let Some(lan) = crate::net::lan_if_started() {
         let mut wire = Vec::with_capacity(13 + normal_payload.len());
         wire.extend_from_slice(&room_uid.to_le_bytes());
@@ -447,7 +455,10 @@ fn handle_normal_mode(tend: TendHeader, normal_payload: &[u8], sender_cid: Optio
         wire.push(u8::from(tend.is_reliable));
         wire.extend_from_slice(normal_payload);
         let me = lan.me();
-        for peer in lan.peer_ids() {
+        let Some(recipients) = super::rooms::room_member_peers(room_uid) else {
+            return;
+        };
+        for peer in recipients {
             if peer != me {
                 let _ = lan.send(
                     peer,
@@ -478,6 +489,12 @@ pub fn ingest_lan_rs_packet(from: PeerId, data: &[u8]) {
     ]);
     let is_reliable = data[12] != 0;
     let payload = &data[13..];
+    let Some(members) = super::rooms::room_member_peers(room_uid) else {
+        return;
+    };
+    if !members.contains(&from) {
+        return;
+    }
 
     let mut st = lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs");
     let matching: Vec<u32> = st
@@ -506,8 +523,10 @@ pub fn ingest_lan_rs_packet(from: PeerId, data: &[u8]) {
             outbound.push((c.sink.clone(), pkt));
         }
     }
+    let udp = st.udp_socket.clone();
+    drop(st);
     for (sink, pkt) in &outbound {
-        send_to_sink(st.udp_socket.as_ref(), sink, pkt);
+        send_to_sink(udp.as_deref(), sink, pkt);
     }
 }
 
@@ -727,7 +746,7 @@ fn spawn_rs_servers() -> (String, u16) {
         }
         if let Ok(sender_clone) = sock.try_clone() {
             lock_ordered(rs_state(), LockLevel::SdkState, "coherence.rs").udp_socket =
-                Some(sender_clone);
+                Some(Arc::new(sender_clone));
         }
         if let Err(e) = std::thread::Builder::new()
             .name("peerparty-coh-rs-udp".into())

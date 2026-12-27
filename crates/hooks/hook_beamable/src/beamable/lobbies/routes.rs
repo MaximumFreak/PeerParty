@@ -106,7 +106,9 @@ fn create_lobby(local_pid: String, parsed: &Json) -> (u16, String) {
         max_players,
         data,
     };
-    publish_lobby_to_lan(&mut rec);
+    if let Err(err) = publish_lobby_to_lan(&mut rec) {
+        return (500, error_json(500, "ERR_LAN_SYNC", &err));
+    }
     let resp = rec.to_json().to_string();
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
@@ -117,7 +119,7 @@ fn create_lobby(local_pid: String, parsed: &Json) -> (u16, String) {
 }
 
 fn update_lobby_metadata(id: &str, local_pid: &str, parsed: &Json) -> (u16, String) {
-    let mut updated: Option<LobbyRec> = None;
+    let mut updated: Option<(LobbyRec, LobbyRec)> = None;
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
         if let Some(lobby) = st.lobbies.get_mut(id) {
@@ -136,6 +138,7 @@ fn update_lobby_metadata(id: &str, local_pid: &str, parsed: &Json) -> (u16, Stri
                     error_json(400, "ERR_INVALID_INPUT", "newHost must be in lobby"),
                 );
             }
+            let prev = lobby.clone();
             if let Some(n) = parsed.get_str("name") {
                 lobby.name = n.chars().take(128).collect();
             }
@@ -175,16 +178,20 @@ fn update_lobby_metadata(id: &str, local_pid: &str, parsed: &Json) -> (u16, Stri
                     lobby.data.remove(k);
                 }
             }
-            updated = Some(lobby.clone());
+            updated = Some((prev, lobby.clone()));
         }
     }
-    let Some(mut snap) = updated else {
+    let Some((prev, mut snap)) = updated else {
         return (
             404,
             error_json(404, "ERR_LOBBY_NOT_FOUND", "lobby not found"),
         );
     };
-    publish_lobby_to_lan(&mut snap);
+    if let Err(err) = publish_lobby_to_lan(&mut snap) {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
+        st.lobbies.insert(id.to_string(), prev);
+        return (500, error_json(500, "ERR_LAN_SYNC", &err));
+    }
     sync_lobby_lan_id(id, snap.lan_id.as_deref());
     let resp = snap.to_json().to_string();
     emit_lobby_event("DataChanged", id);
@@ -197,7 +204,7 @@ fn update_lobby_tags(id: &str, local_pid: &str, parsed: &Json, delete: bool) -> 
         .filter(|s| !s.is_empty())
         .unwrap_or(local_pid)
         .to_string();
-    let mut updated: Option<LobbyRec> = None;
+    let mut updated: Option<(LobbyRec, LobbyRec)> = None;
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
         if let Some(lobby) = st.lobbies.get_mut(id) {
@@ -211,6 +218,7 @@ fn update_lobby_tags(id: &str, local_pid: &str, parsed: &Json, delete: bool) -> 
                     ),
                 );
             }
+            let prev = lobby.clone();
             if let Some(p) = lobby.players.iter_mut().find(|p| p.player_id == target_pid) {
                 if delete {
                     for item in parsed.get("tags").as_arr() {
@@ -231,17 +239,21 @@ fn update_lobby_tags(id: &str, local_pid: &str, parsed: &Json, delete: bool) -> 
                         }
                     }
                 }
-                updated = Some(lobby.clone());
+                updated = Some((prev, lobby.clone()));
             }
         }
     }
-    let Some(mut snap) = updated else {
+    let Some((prev, mut snap)) = updated else {
         return (
             404,
             error_json(404, "ERR_LOBBY_NOT_FOUND", "lobby or player not found"),
         );
     };
-    publish_lobby_to_lan(&mut snap);
+    if let Err(err) = publish_lobby_to_lan(&mut snap) {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
+        st.lobbies.insert(id.to_string(), prev);
+        return (500, error_json(500, "ERR_LAN_SYNC", &err));
+    }
     sync_lobby_lan_id(id, snap.lan_id.as_deref());
     let resp = snap.to_json().to_string();
     emit_lobby_event("DataChanged", id);

@@ -283,9 +283,14 @@ fn publish_lobby_to_lan(rec: &mut LobbyRec) {
         },
     ];
     if let Some(existing_id) = rec.lan_lobby_id.as_deref() {
-        let _ = lan.update(existing_id, Some(&lob), &[], &[]);
-    } else if let Ok(created) = lan.create_lobby(lob) {
-        rec.lan_lobby_id = Some(created.id);
+        if let Err(err) = lan.update(existing_id, Some(&lob), &[], &[]) {
+            crate::log!("coherence lobbies: lan.update({existing_id}) failed: {err:?}");
+        }
+    } else {
+        match lan.create_lobby(lob) {
+            Ok(created) => rec.lan_lobby_id = Some(created.id),
+            Err(err) => crate::log!("coherence lobbies: lan.create_lobby failed: {err:?}"),
+        }
     }
 }
 
