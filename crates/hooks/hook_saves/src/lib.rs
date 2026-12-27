@@ -82,11 +82,45 @@ pub(crate) mod gfwl {
 pub(crate) mod playfab {
     use peerparty_core::PeerId;
 
+    const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+    fn fallback_entity_of(peer: PeerId) -> String {
+        let mut out = String::with_capacity(16);
+        for &b in &peer.0[..8] {
+            out.push(HEX_UPPER[usize::from(b >> 4)] as char);
+            out.push(HEX_UPPER[usize::from(b & 0x0F)] as char);
+        }
+        out
+    }
+
     pub fn entity_of(peer: PeerId) -> String {
-        peerparty_hook_rt::host::bridge::<super::PlayFabBridge>().map_or_else(
-            || peer.0[..8].iter().map(|b| format!("{b:02X}")).collect(),
-            |b| (b.entity_of)(peer),
-        )
+        peerparty_hook_rt::host::bridge::<super::PlayFabBridge>()
+            .map_or_else(|| fallback_entity_of(peer), |b| (b.entity_of)(peer))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn fallback_entity_of_matches_uppercase_hex_for_all_bytes() {
+            for start in (0..=u8::MAX).step_by(8) {
+                let mut raw = [0u8; 16];
+                for (i, slot) in raw[..8].iter_mut().enumerate() {
+                    *slot = start.wrapping_add(i as u8);
+                }
+                let peer = PeerId(raw);
+                let expected: String = peer.0[..8].iter().map(|b| format!("{b:02X}")).collect();
+                let got = fallback_entity_of(peer);
+                assert_eq!(got, expected);
+                assert_eq!(got.len(), 16);
+            }
+            let sample = PeerId([
+                0x00, 0x12, 0x34, 0x56, 0x78, 0x9A, 0xBC, 0xEF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                0xFF, 0xFF,
+            ]);
+            assert_eq!(fallback_entity_of(sample), "00123456789ABCEF");
+        }
     }
 }
 
