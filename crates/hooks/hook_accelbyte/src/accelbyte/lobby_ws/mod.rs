@@ -642,8 +642,12 @@ fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
         if peers.len() < ticket.min_players.max(1) {
             continue;
         }
+        let cap = ticket.max_players.max(2);
+        if peers.len() > cap {
+            peers.select_nth_unstable_by_key(cap - 1, |(p, _)| p.0);
+            peers.truncate(cap);
+        }
         peers.sort_by_key(|(p, _)| p.0);
-        peers.truncate(ticket.max_players.max(2));
 
         let mut hash_input = format!("accelbyte.mm:{}:", ticket.match_pool).into_bytes();
         for (p, _) in &peers {

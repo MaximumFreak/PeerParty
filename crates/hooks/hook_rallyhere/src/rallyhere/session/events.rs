@@ -3,6 +3,7 @@ use super::*;
 use crate::net;
 use crate::rallyhere::notify;
 use crate::rallyhere::users::player_uuid;
+use std::collections::VecDeque;
 
 // ---- notifications ----
 
@@ -21,8 +22,8 @@ pub enum Why {
 
 /// What each copy last told its player about each session it is in, by our peer id (one
 /// process may hold two copies) and session id: the lobby as it was then.
-pub(super) static SEEN: Mutex<Vec<((PeerId, String), Lobby)>> =
-    Mutex::new("rallyhere.session.seen", Vec::new());
+pub(super) static SEEN: Mutex<VecDeque<((PeerId, String), Lobby)>> =
+    Mutex::new("rallyhere.session.seen", VecDeque::new());
 
 /// Sessions seen, for every copy in the process. Over it, the ones gone from this copy
 /// go first, then the oldest seen.
@@ -95,7 +96,7 @@ pub fn changes(old: &Lobby, new: &Lobby) -> Vec<&'static str> {
 /// Looks at session `id` on `lan`'s copy again: what changed since it was last seen goes
 /// to the player's queue, as (message, ETag after it).
 pub(super) fn observe(
-    seen: &mut Vec<((PeerId, String), Lobby)>,
+    seen: &mut VecDeque<((PeerId, String), Lobby)>,
     lan: &Lan,
     id: &str,
     why: Why,
@@ -105,7 +106,7 @@ pub(super) fn observe(
     let now = lan
         .lobby(id)
         .filter(|l| l.namespace == NS && l.member(me).is_some());
-    let old = at.map(|i| seen.remove(i).1);
+    let old = at.and_then(|i| seen.remove(i)).map(|(_, l)| l);
     let notes = match (why, old, &now) {
         (Why::Create | Why::Leave, _, _) => Vec::new(),
         (_, None, None) => Vec::new(),
@@ -131,9 +132,9 @@ pub(super) fn observe(
             seen.retain(|((p, i), _)| *p != me || lan.lobby(i).is_some());
         }
         if seen.len() >= MAX_SEEN {
-            seen.remove(0);
+            seen.pop_front();
         }
-        seen.push(((me, id.to_string()), l));
+        seen.push_back(((me, id.to_string()), l));
     }
     notes
 }

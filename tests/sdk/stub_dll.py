@@ -21,7 +21,7 @@ def build_x64_stub_dll(dll_name: str, exports: list[str]) -> bytes:
     fn_stub = b"\x48\x83\xec\x28\x31\xc0\x48\x83\xc4\x28\xc3".ljust(0x20, b"\x90")
     text = bytearray(dll_main)
     func_rvas = []
-    for i in range(n):
+    for _i in range(n):
         func_rvas.append(0x1000 + len(text))
         text.extend(fn_stub)
     assert len(text) <= 0x200

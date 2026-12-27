@@ -96,6 +96,7 @@ pub fn commerce_unavailable() -> (u16, Json) {
 #[derive(Default)]
 struct StoreState {
     loaded: bool,
+    rev: u64,
     session_token: Option<String>,
     /// `"<type>/<id>"` -> validated JSON value string.
     objects: BTreeMap<String, ValidatedJson>,
@@ -106,6 +107,11 @@ struct StoreState {
 fn state() -> &'static Mutex<StoreState> {
     static STATE: OnceLock<Mutex<StoreState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("hydra.auth", StoreState::default()))
+}
+
+fn persist_lock() -> &'static Mutex<u64> {
+    static LOCK: OnceLock<Mutex<u64>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new("hydra.auth.persist", 0))
 }
 
 fn slot_file_path() -> PathBuf {
@@ -207,11 +213,16 @@ fn serialize_store(st: &StoreState) -> String {
     out
 }
 
-fn write_store_bytes(bytes: &[u8]) -> std::io::Result<()> {
+fn write_store_snapshot(rev: u64, bytes: &[u8]) -> std::io::Result<()> {
+    let mut last_rev = lock_ordered(persist_lock(), LockLevel::SdkState, "hydra.auth.persist");
+    if rev <= *last_rev {
+        return Ok(());
+    }
     if let Err(e) = atomic_write(&slot_file_path(), bytes) {
         peerparty_hook_rt::log!("hydra auth: persist failed: {e}");
         return Err(e);
     }
+    *last_rev = rev;
     Ok(())
 }
 
@@ -488,20 +499,27 @@ pub fn handle_profiles(method: &str, path: &str, body: &Json) -> (u16, Json) {
         let id = parts.next().unwrap_or(&my_id);
         let sub = parts.next().unwrap_or("");
         if sub == "inventory" {
-            let (to_write, pairs) = {
+            let (write_plan, pairs) = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
                 ensure_loaded(&mut st);
-                let mut dirty = false;
+                let mut undo: Vec<(String, Option<ValidatedJson>)> = Vec::new();
+                let mut rev = st.rev;
                 if method == "PUT" || method == "POST" {
+                    let mut staged: Vec<(String, ValidatedJson)> = Vec::new();
+                    let mut new_keys: std::collections::HashSet<&str> =
+                        std::collections::HashSet::new();
                     for (k, v) in body.as_obj() {
-                        if st.inventory.len() >= MAX_OBJECTS && !st.inventory.contains_key(k) {
-                            return (
-                                507,
-                                Json::obj(vec![
-                                    ("msg", Json::str("Inventory object limit exceeded.")),
-                                    ("code", Json::U64(507)),
-                                ]),
-                            );
+                        if !st.inventory.contains_key(k) && !new_keys.contains(k.as_str()) {
+                            if st.inventory.len() + new_keys.len() >= MAX_OBJECTS {
+                                return (
+                                    507,
+                                    Json::obj(vec![
+                                        ("msg", Json::str("Inventory object limit exceeded.")),
+                                        ("code", Json::U64(507)),
+                                    ]),
+                                );
+                            }
+                            new_keys.insert(k.as_str());
                         }
                         let serialized = ValidatedJson::from_json(v);
                         if serialized.len() > MAX_OBJECT_BYTES {
@@ -513,21 +531,42 @@ pub fn handle_profiles(method: &str, path: &str, body: &Json) -> (u16, Json) {
                                 ]),
                             );
                         }
-                        st.inventory.insert(k.clone(), serialized);
-                        dirty = true;
+                        staged.push((k.clone(), serialized));
+                    }
+                    for (k, serialized) in staged {
+                        let prev = st.inventory.insert(k.clone(), serialized);
+                        undo.push((k, prev));
+                    }
+                    if !undo.is_empty() {
+                        st.rev = st.rev.saturating_add(1);
+                        rev = st.rev;
                     }
                 }
-                let to_write = dirty.then(|| serialize_store(&st).into_bytes());
+                let write_plan =
+                    (!undo.is_empty()).then(|| (rev, undo, serialize_store(&st).into_bytes()));
                 let pairs: Vec<(String, Json)> = st
                     .inventory
                     .iter()
                     .filter_map(|(k, v)| Json::parse(v.as_str()).map(|j| (k.clone(), j)))
                     .collect();
-                (to_write, pairs)
+                (write_plan, pairs)
             };
-            if let Some(bytes) = to_write
-                && let Err(e) = write_store_bytes(&bytes)
+            if let Some((rev, undo, bytes)) = write_plan
+                && let Err(e) = write_store_snapshot(rev, &bytes)
             {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
+                if st.rev == rev {
+                    for (k, prev) in undo.into_iter().rev() {
+                        match prev {
+                            Some(old) => {
+                                st.inventory.insert(k, old);
+                            }
+                            None => {
+                                st.inventory.remove(&k);
+                            }
+                        }
+                    }
+                }
                 return persist_err_response(&e);
             }
             return (200, Json::Obj(pairs));
@@ -551,16 +590,21 @@ pub fn handle_objects(method: &str, path: &str, body: &Json) -> (u16, Json) {
         .unwrap_or(without_prefix)
         .to_string();
     if method == "DELETE" {
-        let to_write = {
+        let write_plan = {
             let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
             ensure_loaded(&mut st);
-            st.objects
-                .remove(&key)
-                .map(|_| serialize_store(&st).into_bytes())
+            st.objects.remove(&key).map(|prev| {
+                st.rev = st.rev.saturating_add(1);
+                (st.rev, prev, serialize_store(&st).into_bytes())
+            })
         };
-        if let Some(bytes) = to_write
-            && let Err(e) = write_store_bytes(&bytes)
+        if let Some((rev, prev, bytes)) = write_plan
+            && let Err(e) = write_store_snapshot(rev, &bytes)
         {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
+            if st.rev == rev {
+                st.objects.insert(key, prev);
+            }
             return persist_err_response(&e);
         }
         return (
@@ -588,7 +632,7 @@ pub fn handle_objects(method: &str, path: &str, body: &Json) -> (u16, Json) {
                 ]),
             );
         }
-        let to_write = {
+        let (rev, prev, to_write) = {
             let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
             ensure_loaded(&mut st);
             if st.objects.len() >= MAX_OBJECTS && !st.objects.contains_key(&key) {
@@ -600,10 +644,22 @@ pub fn handle_objects(method: &str, path: &str, body: &Json) -> (u16, Json) {
                     ]),
                 );
             }
-            st.objects.insert(key.clone(), serialized);
-            serialize_store(&st).into_bytes()
+            let prev = st.objects.insert(key.clone(), serialized);
+            st.rev = st.rev.saturating_add(1);
+            (st.rev, prev, serialize_store(&st).into_bytes())
         };
-        if let Err(e) = write_store_bytes(&to_write) {
+        if let Err(e) = write_store_snapshot(rev, &to_write) {
+            let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.auth");
+            if st.rev == rev {
+                match prev {
+                    Some(old) => {
+                        st.objects.insert(key, old);
+                    }
+                    None => {
+                        st.objects.remove(&key);
+                    }
+                }
+            }
             return persist_err_response(&e);
         }
         return (

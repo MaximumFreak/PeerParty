@@ -247,20 +247,32 @@ fn search_lan_rooms() -> Vec<RoomRecord> {
     out
 }
 
-fn all_visible_rooms() -> Vec<RoomRecord> {
+fn merge_visible_rooms(
+    lan_rooms: impl IntoIterator<Item = RoomRecord>,
+    local_rooms: &HashMap<u64, RoomRecord>,
+) -> Vec<RoomRecord> {
     let mut by_uid: HashMap<u64, RoomRecord> = HashMap::new();
-    for rec in search_lan_rooms() {
-        by_uid.insert(rec.unique_id, rec);
+    for rec in lan_rooms {
+        if !rec.unlisted {
+            by_uid.insert(rec.unique_id, rec);
+        }
     }
-    {
-        let st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
-        for (uid, rec) in &st.rooms {
+    for (uid, rec) in local_rooms {
+        if rec.unlisted {
+            by_uid.remove(uid);
+        } else {
             by_uid.insert(*uid, rec.clone());
         }
     }
-    let mut list: Vec<RoomRecord> = by_uid.into_values().filter(|r| !r.unlisted).collect();
+    let mut list: Vec<RoomRecord> = by_uid.into_values().collect();
     list.sort_by_key(|r| r.unique_id);
     list
+}
+
+fn all_visible_rooms() -> Vec<RoomRecord> {
+    let lan_rooms = search_lan_rooms();
+    let st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
+    merge_visible_rooms(lan_rooms, &st.rooms)
 }
 
 /// Creates a Room on behalf of a Lobby (`POST /lobbies/{id}/play`) and returns it.
@@ -901,5 +913,35 @@ mod tests {
             borrowed.sim_slug,
             Some(std::borrow::Cow::Borrowed("abc"))
         ));
+    }
+
+    #[test]
+    fn merge_visible_rooms_filters_unlisted_and_shadows_lan() {
+        let mk = |uid: u64, unlisted: bool| RoomRecord {
+            room_id: uid as u16,
+            unique_id: uid,
+            host_ip: String::from("127.0.0.1"),
+            host_port: 32001,
+            region: String::from("lan"),
+            rs_version: String::new(),
+            max_players: 4,
+            kv: HashMap::new(),
+            tags: Vec::new(),
+            sim_slug: String::from("demo"),
+            secret: String::new(),
+            created_at: String::new(),
+            unlisted,
+            lan_lobby_id: None,
+        };
+        let lan = vec![mk(10, false), mk(20, true), mk(30, false)];
+        let mut local = HashMap::new();
+        // Local unlisted room shadows a listed LAN room with the same unique_id.
+        local.insert(10, mk(10, true));
+        local.insert(40, mk(40, false));
+        local.insert(50, mk(50, true));
+
+        let visible = merge_visible_rooms(lan, &local);
+        let ids: Vec<u64> = visible.into_iter().map(|r| r.unique_id).collect();
+        assert_eq!(ids, vec![30, 40]);
     }
 }

@@ -73,12 +73,18 @@ struct EosState {
     later: Mutex<Vec<Later>>,
     due: Mutex<Vec<(Instant, Later)>>,
     listeners: LazyLock<Mutex<BTreeMap<u64, Listener>>>,
-    /// Handed-out values by start address.
-    owned: LazyLock<Mutex<BTreeMap<usize, Owned>>>,
+    /// Handed-out values by start address, with FIFO insertion order for eviction.
+    owned: LazyLock<Mutex<OwnedRegistry>>,
     ticks: AtomicU32,
     product: OnceLock<String>,
     ours: LazyLock<Mutex<std::collections::HashMap<String, bool>>>,
     noted: LazyLock<Mutex<HashSet<String>>>,
+}
+
+#[derive(Default)]
+struct OwnedRegistry {
+    map: BTreeMap<usize, Owned>,
+    order: std::collections::VecDeque<usize>,
 }
 
 impl EosState {
@@ -87,7 +93,15 @@ impl EosState {
             later: Mutex::new("eos.later", Vec::new()),
             due: Mutex::new("eos.due", Vec::new()),
             listeners: LazyLock::new(|| Mutex::new("eos.listeners", BTreeMap::new())),
-            owned: LazyLock::new(|| Mutex::new("eos.owned", BTreeMap::new())),
+            owned: LazyLock::new(|| {
+                Mutex::new(
+                    "eos.owned",
+                    OwnedRegistry {
+                        map: BTreeMap::new(),
+                        order: std::collections::VecDeque::new(),
+                    },
+                )
+            }),
             ticks: AtomicU32::new(0),
             product: OnceLock::new(),
             ours: LazyLock::new(|| Mutex::new("eos.ours", std::collections::HashMap::new())),
@@ -293,10 +307,16 @@ pub(crate) fn hand_out<T: 'static>(value: T, strings: Vec<std::ffi::CString>) ->
     let b = Box::new(value);
     let p = &*b as *const T as usize;
     let mut owned = crate::sys::lock(&STATE.owned);
-    if owned.len() >= MAX_OWNED && !owned.contains_key(&p) {
-        owned.pop_first();
+    if !owned.map.contains_key(&p) {
+        while owned.map.len() >= MAX_OWNED {
+            let Some(oldest) = owned.order.pop_front() else {
+                break;
+            };
+            owned.map.remove(&oldest);
+        }
+        owned.order.push_back(p);
     }
-    owned.insert(
+    owned.map.insert(
         p,
         Owned {
             len: std::mem::size_of::<T>().max(1),
@@ -311,12 +331,14 @@ pub(crate) fn hand_out<T: 'static>(value: T, strings: Vec<std::ffi::CString>) ->
 pub(crate) fn release(p: usize) {
     let mut owned = crate::sys::lock(&STATE.owned);
     let start = owned
+        .map
         .range(..=p)
         .next_back()
         .filter(|(s, o)| p < **s + o.len)
         .map(|(s, _)| *s);
     if let Some(s) = start {
-        owned.remove(&s);
+        owned.map.remove(&s);
+        owned.order.retain(|&x| x != s);
     }
 }
 
@@ -788,7 +810,7 @@ mod tests {
             data: [u64; 4],
             info: u32,
         }
-        let held = |p: usize| crate::sys::lock(&STATE.owned).contains_key(&p);
+        let held = |p: usize| crate::sys::lock(&STATE.owned).map.contains_key(&p);
         let p = hand_out(
             Pair {
                 data: [0; 4],

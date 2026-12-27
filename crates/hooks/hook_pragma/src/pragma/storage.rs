@@ -34,6 +34,11 @@ fn state() -> &'static Mutex<PlayerDataState> {
     STATE.get_or_init(|| Mutex::new("pragma.storage", PlayerDataState::default()))
 }
 
+fn persist_lock() -> &'static Mutex<i64> {
+    static LOCK: OnceLock<Mutex<i64>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new("pragma.storage.persist", i64::MIN))
+}
+
 fn slot_file_path() -> PathBuf {
     let slot = HookConfig::global().split.player_slot.unwrap_or(0);
     config::storage_dir().join(format!("player_data_slot{slot}.json"))
@@ -224,8 +229,29 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
                 apply_operation(&mut next, payload);
                 (next, st.version)
             };
+            if next.version == prev_ver {
+                let sum = summary_json(&st);
+                let body = Json::obj(vec![("summary", sum.clone()), ("playerDataSummary", sum)]);
+                return (200, rpc_response(request_id, &resp_type, body));
+            }
             drop(st);
-            if let Err(e) = persist(&next) {
+            let persist_res = {
+                let mut last_ver = lock_ordered(
+                    persist_lock(),
+                    LockLevel::SdkState,
+                    "pragma.storage.persist",
+                );
+                if next.version > *last_ver {
+                    let res = persist(&next);
+                    if res.is_ok() {
+                        *last_ver = next.version;
+                    }
+                    res
+                } else {
+                    Ok(())
+                }
+            };
+            if let Err(e) = persist_res {
                 crate::log!("pragma storage: persist failed: {e}");
                 return (
                     500,
@@ -236,15 +262,37 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
                     ),
                 );
             }
-            let sum = {
+            let (sum, merged) = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.storage");
                 if st.version == prev_ver {
                     *st = next;
+                    (summary_json(&st), None)
                 } else {
                     apply_operation(&mut st, payload);
+                    (summary_json(&st), Some(st.clone()))
                 }
-                summary_json(&st)
             };
+            if let Some(merged) = merged {
+                let mut last_ver = lock_ordered(
+                    persist_lock(),
+                    LockLevel::SdkState,
+                    "pragma.storage.persist",
+                );
+                if merged.version > *last_ver {
+                    if let Err(e) = persist(&merged) {
+                        crate::log!("pragma storage: persist merged state failed: {e}");
+                        return (
+                            500,
+                            rpc_response(
+                                request_id,
+                                &resp_type,
+                                Json::obj(vec![("error", Json::str("storage write failed"))]),
+                            ),
+                        );
+                    }
+                    *last_ver = merged.version;
+                }
+            }
             let body = Json::obj(vec![("summary", sum.clone()), ("playerDataSummary", sum)]);
             (200, rpc_response(request_id, &resp_type, body))
         }
