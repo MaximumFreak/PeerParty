@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import pathlib
 import sys
 import unittest
@@ -12,7 +15,9 @@ _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent)
 if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
+import verify.diagnostics as vd  # noqa: E402
 import verify.plan as vp  # noqa: E402
+import verify.runner as vr  # noqa: E402
 import workspace_graph as wg  # noqa: E402
 
 
@@ -302,6 +307,338 @@ class VerifyPlanPathGatingTests(unittest.TestCase):
             "cargo-machete",
         ):
             self.assertIn(expected, names)
+
+    def test_build_fix_steps_includes_ruff_check_fix_when_available(self) -> None:
+        steps_with_ruff = vp.build_fix_steps("python3", has_ruff=True)
+        self.assertEqual(
+            [s.name for s in steps_with_ruff],
+            ["fix-fmt", "fix-ruff-check", "fix-ruff-fmt", "fix-map"],
+        )
+        by_name = {s.name: s for s in steps_with_ruff}
+        self.assertEqual(
+            by_name["fix-ruff-check"].cmd, ("ruff", "check", "--fix", "tools", "tests")
+        )
+        self.assertEqual(by_name["fix-ruff-fmt"].cmd, ("ruff", "format", "tools", "tests"))
+
+        steps_no_cargo_ruff = vp.build_fix_steps("python3", no_cargo=True, has_ruff=True)
+        self.assertEqual(
+            [s.name for s in steps_no_cargo_ruff],
+            ["fix-ruff-check", "fix-ruff-fmt", "fix-map"],
+        )
+
+        steps_without_ruff = vp.build_fix_steps("python3", has_ruff=False)
+        self.assertEqual([s.name for s in steps_without_ruff], ["fix-fmt", "fix-map"])
+
+    def test_build_plan_json_flags_for_optional_linters_and_cargo_deny(self) -> None:
+        _, json_steps, _ = vp.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=None,
+            run_all=True,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            has_cargo_deny=True,
+            has_cargo_machete=True,
+            has_actionlint=True,
+            has_shellcheck=True,
+            has_ruff=True,
+            has_typos=True,
+            shellcheck_files=(".githooks/pre-push",),
+            as_json=True,
+            check_linters=True,
+            python_exe="python3",
+        )
+        jmap = {s.name: s.cmd for s in json_steps}
+        self.assertEqual(jmap["actionlint"], ("actionlint", "-format", "{{json .}}"))
+        self.assertEqual(jmap["shellcheck"], ("shellcheck", "-f", "json", ".githooks/pre-push"))
+        self.assertEqual(jmap["ruff"], ("ruff", "check", "--output-format=json", "tools", "tests"))
+        self.assertEqual(jmap["ruff-format"], ("ruff", "format", "--check", "tools", "tests"))
+        self.assertEqual(jmap["typos"][:3], ("typos", "--format", "json"))
+        self.assertEqual(jmap["cargo-deny"][:4], ("cargo", "deny", "--format", "json"))
+        self.assertEqual(jmap["cargo-deny-fuzz"][:4], ("cargo", "deny", "--format", "json"))
+        self.assertEqual(jmap["cargo-machete"], ("cargo", "machete"))
+
+        _, text_steps, _ = vp.build_plan(
+            self.graph,
+            platform_name="linux",
+            changed_files=None,
+            run_all=True,
+            include_x86=False,
+            skip_tests=True,
+            has_nextest=False,
+            has_i686_target=False,
+            has_cargo_deny=True,
+            has_cargo_machete=True,
+            has_actionlint=True,
+            has_shellcheck=True,
+            has_ruff=True,
+            has_typos=True,
+            shellcheck_files=(".githooks/pre-push",),
+            as_json=False,
+            check_linters=True,
+            python_exe="python3",
+        )
+        tmap = {s.name: s.cmd for s in text_steps}
+        self.assertEqual(tmap["actionlint"], ("actionlint",))
+        self.assertEqual(tmap["shellcheck"], ("shellcheck", ".githooks/pre-push"))
+        self.assertEqual(tmap["ruff"], ("ruff", "check", "tools", "tests"))
+        self.assertEqual(tmap["typos"][0], "typos")
+        self.assertNotIn("--format", tmap["typos"])
+        self.assertNotIn("--format", tmap["cargo-deny"])
+        self.assertNotIn("--format", tmap["cargo-deny-fuzz"])
+
+
+class LinterDiagnosticsTests(unittest.TestCase):
+    def test_parse_ruff_diagnostics(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        item = {
+            "code": "F401",
+            "filename": str(root / "tools" / "demo.py"),
+            "location": {"row": 5, "column": 8},
+            "message": "`os` imported but unused",
+            "fix": {"message": "Remove unused import: `os`"},
+        }
+        syntax_item = {
+            "code": None,
+            "filename": "tools/bad.py",
+            "location": {"row": 1, "column": 1},
+            "message": "SyntaxError: invalid syntax",
+            "fix": None,
+        }
+        raw = json.dumps([item, item, syntax_item])
+        diags = vd.parse_ruff_diagnostics(raw, root=root)
+        self.assertEqual(len(diags), 2)
+        self.assertEqual(
+            diags[0],
+            {
+                "file": "tools/demo.py",
+                "line": 5,
+                "code": "F401",
+                "message": "`os` imported but unused",
+                "suggestion": "Remove unused import: `os`",
+            },
+        )
+        self.assertEqual(diags[1]["code"], "")
+        self.assertEqual(diags[1]["suggestion"], "")
+
+    def test_parse_typos_diagnostics(self) -> None:
+        sample = "t" + "eh"
+        raw = "\n".join(
+            [
+                json.dumps(
+                    {
+                        "type": "typo",
+                        "path": "./docs/guide.md",
+                        "line_num": 12,
+                        "typo": sample,
+                        "corrections": ["the"],
+                    }
+                ),
+                json.dumps(
+                    {
+                        "type": "typo",
+                        "path": "README.md",
+                        "line_num": 3,
+                        "typo": "fo",
+                        "corrections": ["for", "of"],
+                    }
+                ),
+                json.dumps({"type": "other", "path": "README.md", "line_num": 1}),
+            ]
+        )
+        diags = vd.parse_typos_diagnostics(raw)
+        self.assertEqual(len(diags), 2)
+        self.assertEqual(
+            diags[0],
+            {
+                "file": "docs/guide.md",
+                "line": 12,
+                "code": "typo",
+                "message": f"`{sample}` should be `the`",
+                "suggestion": "the",
+            },
+        )
+        self.assertEqual(diags[1]["suggestion"], "for, of")
+
+    def test_parse_shellcheck_diagnostics(self) -> None:
+        raw = json.dumps(
+            [
+                {
+                    "file": ".githooks/pre-push",
+                    "line": 15,
+                    "code": 2086,
+                    "message": "Double quote to prevent globbing and word splitting.",
+                    "fix": {"replacements": [{"replacement": '"$var"'}]},
+                },
+                {
+                    "file": ".githooks/pre-push",
+                    "line": 22,
+                    "code": 2034,
+                    "message": "foo appears unused.",
+                    "fix": None,
+                },
+            ]
+        )
+        diags = vd.parse_shellcheck_diagnostics(raw)
+        self.assertEqual(len(diags), 2)
+        self.assertEqual(diags[0]["code"], "SC2086")
+        self.assertEqual(diags[0]["suggestion"], '"$var"')
+        self.assertEqual(diags[1]["code"], "SC2034")
+        self.assertEqual(diags[1]["suggestion"], "")
+
+    def test_parse_actionlint_diagnostics(self) -> None:
+        self.assertEqual(vd.parse_actionlint_diagnostics("null"), [])
+        self.assertEqual(vd.parse_actionlint_diagnostics(""), [])
+        raw = json.dumps(
+            [
+                {
+                    "message": "shellcheck reported issue in this script",
+                    "filepath": ".github/workflows/ci.yml",
+                    "line": 42,
+                    "kind": "shellcheck",
+                },
+                {
+                    "message": "unexpected key",
+                    "filepath": ".github/workflows/ci.yml",
+                    "line": 7,
+                    "kind": "",
+                },
+            ]
+        )
+        diags = vd.parse_actionlint_diagnostics(raw)
+        self.assertEqual(len(diags), 2)
+        self.assertEqual(
+            diags[0],
+            {
+                "file": ".github/workflows/ci.yml",
+                "line": 42,
+                "code": "shellcheck",
+                "message": "shellcheck reported issue in this script",
+                "suggestion": "",
+            },
+        )
+        self.assertEqual(diags[1]["code"], "actionlint")
+
+    def test_parse_cargo_deny_diagnostics(self) -> None:
+        err_line = json.dumps(
+            {
+                "type": "diagnostic",
+                "fields": {
+                    "severity": "error",
+                    "code": "B0001",
+                    "message": "found 1 duplicate entry",
+                    "filename": "Cargo.lock",
+                    "labels": [{"line": 99, "message": "duplicate crate"}],
+                    "notes": ["upgrade crate to unify versions"],
+                },
+            }
+        )
+        warn_line = json.dumps(
+            {
+                "type": "diagnostic",
+                "fields": {
+                    "severity": "warning",
+                    "code": "L0002",
+                    "message": "unused allow rule",
+                },
+            }
+        )
+        summary_line = json.dumps({"type": "summary", "fields": {"errors": 1}})
+        raw = f"{err_line}\n{err_line}\n{summary_line}\n"
+        diags = vd.parse_cargo_deny_diagnostics(raw)
+        self.assertEqual(len(diags), 1)
+        self.assertEqual(
+            diags[0],
+            {
+                "file": "Cargo.lock",
+                "line": 99,
+                "code": "B0001",
+                "message": "found 1 duplicate entry",
+                "suggestion": "upgrade crate to unify versions",
+            },
+        )
+        self.assertTrue(vd._has_cargo_deny_error_diagnostic(raw))
+        self.assertFalse(vd._has_cargo_deny_error_diagnostic(warn_line))
+
+    def test_parse_cargo_machete_diagnostics(self) -> None:
+        raw = (
+            "cargo-machete found the following unused dependencies in this directory:\n"
+            "peerparty_core -- ./crates/core/core/Cargo.toml:\n"
+            "\tserde_json\n"
+            "\trand\n"
+            "\n"
+            "peerparty_base -- ./crates/core/base/Cargo.toml:\n"
+            "\tthiserror\n"
+            "\n"
+            "If you believe cargo-machete has made a mistake, please ignore it.\n"
+        )
+        diags = vd.parse_cargo_machete_diagnostics(raw)
+        self.assertEqual(len(diags), 3)
+        self.assertEqual(diags[0]["file"], "crates/core/core/Cargo.toml")
+        self.assertIsNone(diags[0]["line"])
+        self.assertEqual(diags[0]["code"], "unused-dependency")
+        self.assertIn("serde_json", str(diags[0]["message"]))
+        self.assertEqual(diags[2]["file"], "crates/core/base/Cargo.toml")
+        self.assertIn("thiserror", str(diags[2]["message"]))
+
+    def test_run_steps_dispatches_linter_diagnostics_and_warning_tail(self) -> None:
+        root = pathlib.Path(__file__).resolve().parent.parent
+        ruff_payload = json.dumps(
+            [
+                {
+                    "code": "F401",
+                    "filename": "tools/a.py",
+                    "location": {"row": 1, "column": 1},
+                    "message": "unused import",
+                    "fix": {"message": "Remove import"},
+                }
+            ]
+        )
+        deny_warn = json.dumps(
+            {
+                "type": "diagnostic",
+                "fields": {"severity": "warning", "code": "L0002", "message": "warn only"},
+            }
+        )
+        steps = [
+            vp.Step(
+                "ruff",
+                (sys.executable, "-c", f"import sys; print({ruff_payload!r}); sys.exit(1)"),
+            ),
+            vp.Step(
+                "cargo-deny",
+                (
+                    sys.executable,
+                    "-c",
+                    f"import sys; print({deny_warn!r}); print('fatal config error'); sys.exit(1)",
+                ),
+            ),
+            vp.Step(
+                "typos",
+                (sys.executable, "-c", "import sys; print('not json failure'); sys.exit(2)"),
+            ),
+        ]
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = vr.run_steps(
+                steps,
+                root=root,
+                warnings=[],
+                platform_name="linux",
+                as_json=True,
+                keep_going=True,
+            )
+        self.assertEqual(rc, 1)
+        data = json.loads(buf.getvalue())
+        by_name = {s["name"]: s for s in data["steps"]}
+        self.assertEqual(by_name["ruff"]["tail"], "")
+        self.assertEqual(len(by_name["ruff"]["diagnostics"]), 1)
+        self.assertEqual(len(by_name["cargo-deny"]["diagnostics"]), 1)
+        self.assertIn("fatal config error", by_name["cargo-deny"]["tail"])
+        self.assertNotIn("diagnostics", by_name["typos"])
+        self.assertIn("not json failure", by_name["typos"]["tail"])
 
 
 if __name__ == "__main__":
