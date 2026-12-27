@@ -3,23 +3,9 @@ name: Sanitizers & Coverage
 on:
   pull_request:
     branches: [main]
-    # PR runs only execute ASan/TSan (coverage runs on main push, nightly schedule,
-    # or PRs with the `coverage` label), so only trigger on sanitizer-relevant paths.
-    paths:
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".cargo/**"
-      - "rust-toolchain.toml"
-      - "vendor/**"
-      - "crates/core/base/**"
-      - "crates/core/protocol/**"
-      - "crates/core/vk_proto/**"
-      - "crates/core/core/**"
-      - "crates/hooks/hook_rt/**"
-      - "tools/workspace_graph.py"
-      - "tools/workspace_graph/**"
-      - ".github/actions/install-rustup-nightly/**"
-      - ".github/workflows/sanitizers.yml"
+    types: [opened, synchronize, reopened, labeled]
+    # PR runs execute ASan/TSan for sanitizer-relevant paths and coverage when labeled
+    # `coverage`; tools/workspace_graph/ci_plan.py gates which jobs actually run.
   push:
     branches: [main]
     paths:
