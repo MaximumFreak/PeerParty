@@ -129,8 +129,8 @@ pub type Events = Vec<(u64, EventMsg)>;
 #[derive(Default)]
 pub struct Chat {
     users: BTreeMap<u64, User>,
-    /// (app id, channel name).
-    channels: HashMap<(String, String), Channel>,
+    /// app id -> channel name -> Channel.
+    channels: HashMap<String, HashMap<String, Channel>>,
     /// (app id, low user id, high user id) -> (last MsgId, last active), kept separate
     /// from public channels so expire() and UNSUBSCRIBE don't wipe private MsgId
     /// counters and public channels with ':' in their name don't collide.
@@ -184,10 +184,33 @@ impl Chat {
         true
     }
 
+    fn channel(&self, app: &str, name: &str) -> Option<&Channel> {
+        self.channels.get(app).and_then(|m| m.get(name))
+    }
+
+    fn channel_mut(&mut self, app: &str, name: &str) -> Option<&mut Channel> {
+        self.channels.get_mut(app).and_then(|m| m.get_mut(name))
+    }
+
+    fn channel_count(&self) -> usize {
+        self.channels.values().map(HashMap::len).sum()
+    }
+
+    fn prune_empty_channels(&mut self) {
+        self.channels.retain(|_, app_channels| {
+            app_channels.retain(|_, c| !c.subscribers.is_empty() || !c.history.is_empty());
+            !app_channels.is_empty()
+        });
+    }
+
     /// Forgets channels nobody is subscribed to that have been quiet for IDLE_KEEP.
     fn expire(&mut self) {
-        self.channels.retain(|_, c| {
-            !c.subscribers.is_empty() || (!c.history.is_empty() && c.active.elapsed() < IDLE_KEEP)
+        self.channels.retain(|_, app_channels| {
+            app_channels.retain(|_, c| {
+                !c.subscribers.is_empty()
+                    || (!c.history.is_empty() && c.active.elapsed() < IDLE_KEEP)
+            });
+            !app_channels.is_empty()
         });
         self.private_ids
             .retain(|_, (_, active)| active.elapsed() < IDLE_KEEP);
@@ -195,10 +218,10 @@ impl Chat {
 
     /// Whether a new channel may be made.
     fn room_for_channel(&mut self) -> bool {
-        if self.channels.len() >= MAX_CHANNELS {
+        if self.channel_count() >= MAX_CHANNELS {
             self.expire();
         }
-        self.channels.len() < MAX_CHANNELS
+        self.channel_count() < MAX_CHANNELS
     }
 
     pub fn is_chat(&self, conn: u64) -> bool {
@@ -241,31 +264,32 @@ impl Chat {
             return vec![];
         };
         let mut out = Vec::new();
-        for ((app, name), ch) in self.channels.iter_mut() {
-            if *app == u.app && ch.subscribers.remove(&conn) && ch.publish_subscribers {
-                let still_in = ch.subscribers.iter().any(|s| {
-                    self.users
-                        .get(s)
-                        .is_some_and(|x| x.app == u.app && x.id == u.id)
-                });
-                if !still_in {
-                    for s in &ch.subscribers {
-                        out.push((
-                            *s,
-                            event(
-                                ev::USER_UNSUBSCRIBED,
-                                vec![
-                                    (key::CHANNEL, Value::Str(name.clone())),
-                                    (key::USER_ID, Value::Str(u.id.clone())),
-                                ],
-                            ),
-                        ));
+        if let Some(app_channels) = self.channels.get_mut(&u.app) {
+            for (name, ch) in app_channels.iter_mut() {
+                if ch.subscribers.remove(&conn) && ch.publish_subscribers {
+                    let still_in = ch.subscribers.iter().any(|s| {
+                        self.users
+                            .get(s)
+                            .is_some_and(|x| x.app == u.app && x.id == u.id)
+                    });
+                    if !still_in {
+                        for s in &ch.subscribers {
+                            out.push((
+                                *s,
+                                event(
+                                    ev::USER_UNSUBSCRIBED,
+                                    vec![
+                                        (key::CHANNEL, Value::Str(name.clone())),
+                                        (key::USER_ID, Value::Str(u.id.clone())),
+                                    ],
+                                ),
+                            ));
+                        }
                     }
                 }
             }
         }
-        self.channels
-            .retain(|_, c| !c.subscribers.is_empty() || !c.history.is_empty());
+        self.prune_empty_channels();
         // Still online through another connection: no change for friends.
         if self.conns_of(&u.app, &u.id).is_empty() {
             for w in self.watchers(&u.app, &u.id) {

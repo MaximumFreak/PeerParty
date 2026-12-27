@@ -382,3 +382,84 @@ fn set_properties_and_multi_channel_subscribe() {
         Some(&Value::Str("c1".into()))
     );
 }
+
+#[test]
+fn nested_channels_isolate_apps_and_prune_empty_entries() {
+    let mut chat = Chat::default();
+    chat.signed_in(1, "app-a", "ann", None);
+    chat.signed_in(2, "app-b", "bob", None);
+
+    // Subscribe both apps to the same channel name.
+    let sub = req(
+        op::SUBSCRIBE,
+        vec![(key::CHANNELS, Value::Strs(vec!["room".into()]))],
+    );
+    assert_eq!(chat.op(1, &sub).0, 0);
+    assert_eq!(chat.op(2, &sub).0, 0);
+    assert_eq!(chat.channel_count(), 2);
+    assert!(chat.channel("app-a", "room").is_some());
+    assert!(chat.channel("app-b", "room").is_some());
+    assert!(chat.channel("app-c", "room").is_none());
+
+    // Publish only reaches subscribers in the same app and records history only there.
+    let (_, e) = chat.op(
+        1,
+        &req(
+            op::PUBLISH,
+            vec![
+                (key::CHANNEL, Value::Str("room".into())),
+                (key::MESSAGE, Value::Str("hello-a".into())),
+            ],
+        ),
+    );
+    assert_eq!(codes(&e, 1), vec![ev::CHAT_MESSAGES]);
+    assert!(codes(&e, 2).is_empty());
+
+    let (_, hist_a) = chat.op(
+        1,
+        &req(
+            op::CHANNEL_HISTORY,
+            vec![(key::CHANNEL, Value::Str("room".into()))],
+        ),
+    );
+    assert_eq!(codes(&hist_a, 1), vec![ev::CHAT_MESSAGES]);
+    let (_, hist_b) = chat.op(
+        2,
+        &req(
+            op::CHANNEL_HISTORY,
+            vec![(key::CHANNEL, Value::Str("room".into()))],
+        ),
+    );
+    assert!(hist_b.is_empty());
+
+    // Unsubscribing from an empty-history channel prunes both inner channel and outer app entry.
+    let unsub = req(
+        op::UNSUBSCRIBE,
+        vec![(key::CHANNELS, Value::Strs(vec!["room".into()]))],
+    );
+    assert_eq!(chat.op(2, &unsub).0, 0);
+    assert!(chat.channel("app-b", "room").is_none());
+    assert!(!chat.channels.contains_key("app-b"));
+    assert_eq!(chat.channel_count(), 1);
+
+    // Channel with history stays until expire() or gone().
+    assert_eq!(chat.op(1, &unsub).0, 0);
+    assert!(chat.channel("app-a", "room").is_some());
+    assert_eq!(chat.channel_count(), 1);
+
+    // Subscribe and unsubscribe a fresh channel in app-c to verify complete cleanup.
+    chat.signed_in(3, "app-c", "cat", None);
+    let sub_tmp = req(
+        op::SUBSCRIBE,
+        vec![(key::CHANNELS, Value::Strs(vec!["tmp".into()]))],
+    );
+    let unsub_tmp = req(
+        op::UNSUBSCRIBE,
+        vec![(key::CHANNELS, Value::Strs(vec!["tmp".into()]))],
+    );
+    assert_eq!(chat.op(3, &sub_tmp).0, 0);
+    assert!(chat.channels.contains_key("app-c"));
+    assert_eq!(chat.op(3, &unsub_tmp).0, 0);
+    assert!(!chat.channels.contains_key("app-c"));
+    assert_eq!(chat.channel_count(), 1);
+}
