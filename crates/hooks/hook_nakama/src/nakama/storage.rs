@@ -95,7 +95,6 @@ pub fn read_objects(req: &Request) -> (u16, String) {
 }
 
 fn read_objects_in(req: &Request, override_dir: Option<&Path>) -> (u16, String) {
-    let _guard = lock_ordered(&STORAGE_LOCK, LockLevel::SdkState, "nakama.storage");
     let Some(root) = storage_root(override_dir) else {
         return (200, r#"{"objects":[]}"#.to_string());
     };
@@ -294,7 +293,6 @@ fn list_objects_in(
     query: &[(String, String)],
     override_dir: Option<&Path>,
 ) -> (u16, String) {
-    let _guard = lock_ordered(&STORAGE_LOCK, LockLevel::SdkState, "nakama.storage");
     let limit = query_one(query, "limit")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(100)

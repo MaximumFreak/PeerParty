@@ -363,6 +363,9 @@ crate::sys::ffi::ffi_fn! {
                 }
                 return h;
             }
+            if s.users.len() >= 256 {
+                return 0;
+            }
             let u = Box::new(ChatUser { xuid, local: true, context: 0 });
             let h = user_ptr(&u);
             s.users.push(u);
@@ -392,6 +395,9 @@ crate::sys::ffi::ffi_fn! {
                     s.handles.push(h);
                 }
                 return h;
+            }
+            if s.users.len() >= 256 {
+                return 0;
             }
             let u = Box::new(ChatUser { xuid, local: false, context: 0 });
             let h = user_ptr(&u);

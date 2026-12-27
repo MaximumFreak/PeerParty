@@ -34,6 +34,7 @@ struct Store {
     loaded: bool,
     rev: u64,
     records: HashMap<(String, String), ContainerRecord>,
+    key_revs: HashMap<(String, String), u64>,
 }
 
 fn store() -> &'static Mutex<Store> {
@@ -54,23 +55,20 @@ fn store_path() -> Option<PathBuf> {
 
 use crate::util::encoding::base64_decode as decode_base64;
 
-fn ensure_loaded(st: &mut Store) {
-    if st.loaded {
-        return;
-    }
-    st.loaded = true;
+fn load_records_from_disk() -> HashMap<(String, String), ContainerRecord> {
+    let mut out = HashMap::new();
     let Some(path) = store_path() else {
-        return;
+        return out;
     };
     let Ok(text) = crate::util::local_store::read_to_string_bounded(&path, MAX_STORE_FILE_BYTES)
     else {
-        return;
+        return out;
     };
     let Some(root) = Json::parse(&text) else {
-        return;
+        return out;
     };
     for item in root.get("records").as_arr() {
-        if st.records.len() >= MAX_RECORDS {
+        if out.len() >= MAX_RECORDS {
             break;
         }
         let Some(key) = item.get("key").as_str() else {
@@ -93,7 +91,7 @@ fn ensure_loaded(st: &mut Store) {
         }
         let layout = item.get("layout").as_i64().unwrap_or(0) as i32;
         let version = item.get("version").as_i64().unwrap_or(1) as i32;
-        st.records.insert(
+        out.insert(
             (key.to_string(), container.to_string()),
             ContainerRecord {
                 layout,
@@ -101,6 +99,32 @@ fn ensure_loaded(st: &mut Store) {
                 data,
             },
         );
+    }
+    out
+}
+
+fn ensure_loaded_unlocked() {
+    let already = lock_ordered(store(), LockLevel::SdkState, "pros.storage").loaded;
+    if already {
+        return;
+    }
+    let loaded_records = load_records_from_disk();
+    let mut st = lock_ordered(store(), LockLevel::SdkState, "pros.storage");
+    if !st.loaded {
+        st.loaded = true;
+        for (k, v) in loaded_records {
+            st.records.entry(k).or_insert(v);
+        }
+    }
+}
+
+fn ensure_loaded(st: &mut Store) {
+    if st.loaded {
+        return;
+    }
+    st.loaded = true;
+    for (k, v) in load_records_from_disk() {
+        st.records.entry(k).or_insert(v);
     }
 }
 
@@ -303,12 +327,14 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
         }
     }
 
+    ensure_loaded_unlocked();
     let mut resp = PbWriter::new();
     let mut prev_entries: Vec<((String, String), Option<ContainerRecord>)> = Vec::new();
     let mut status_ok: Vec<(String, Vec<(String, bool)>)> = Vec::new();
     let snapshot = {
         let mut st = lock_ordered(store(), LockLevel::SdkState, "pros.storage");
         ensure_loaded(&mut st);
+        let next_rev = st.rev.saturating_add(1);
         let mut mutated = false;
 
         for (key, containers) in updates {
@@ -321,6 +347,7 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
                     && (st.records.len() < MAX_RECORDS || st.records.contains_key(&k));
                 if ok {
                     let prev = st.records.insert(k.clone(), rec);
+                    st.key_revs.insert(k.clone(), next_rev);
                     prev_entries.push((k, prev));
                     mutated = true;
                 }
@@ -330,7 +357,7 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
         }
 
         if mutated {
-            st.rev = st.rev.saturating_add(1);
+            st.rev = next_rev;
             Some((st.rev, serialize_records(&st.records)))
         } else {
             None
@@ -342,12 +369,16 @@ fn handle_set_data(body: &[u8]) -> Vec<u8> {
             crate::log!("pros storage: persist_snapshot failed: {e}");
             let mut st = lock_ordered(store(), LockLevel::SdkState, "pros.storage");
             for (k, prev) in prev_entries.into_iter().rev() {
+                if st.key_revs.get(&k) != Some(&rev) {
+                    continue;
+                }
                 match prev {
                     Some(old) => {
                         st.records.insert(k, old);
                     }
                     None => {
                         st.records.remove(&k);
+                        st.key_revs.remove(&k);
                     }
                 }
             }
