@@ -60,6 +60,19 @@ pub(super) fn storage_list_files(core: &CoreObject) -> Vec<(String, u64, u64)> {
     files
 }
 
+fn read_storage_bounded(path: &std::path::Path) -> Result<Vec<u8>, i32> {
+    use std::io::Read;
+    let file = std::fs::File::open(path).map_err(|_| DISCORD_RESULT_NOT_FOUND)?;
+    let mut bytes = Vec::new();
+    file.take(MAX_STORAGE_WRITE_LEN as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| DISCORD_RESULT_INTERNAL_ERROR)?;
+    if bytes.len() > MAX_STORAGE_WRITE_LEN {
+        return Err(DISCORD_RESULT_INTERNAL_ERROR);
+    }
+    Ok(bytes)
+}
+
 ffi_fn! {
     unsafe extern "C" fn storage_read(
         mgr: *mut IDiscordStorageManager,
@@ -79,8 +92,9 @@ ffi_fn! {
             Ok(p) => p,
             Err(e) => return e,
         };
-        let Ok(bytes) = std::fs::read(&path) else {
-            return DISCORD_RESULT_NOT_FOUND;
+        let bytes = match read_storage_bounded(&path) {
+            Ok(b) => b,
+            Err(e) => return e,
         };
         let Ok(byte_len) = u32::try_from(bytes.len()) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
@@ -116,9 +130,7 @@ ffi_fn! {
             return;
         };
         let cb_data = callback_data as usize;
-        let outcome = storage_file_path(core, name).and_then(|p| {
-            std::fs::read(&p).map_err(|_| DISCORD_RESULT_NOT_FOUND)
-        });
+        let outcome = storage_file_path(core, name).and_then(|p| read_storage_bounded(&p));
         lock_sdk(&core.state, "discord.storage").push_cb(move || {
             if let Some(f) = callback {
                 match outcome {
@@ -177,9 +189,15 @@ ffi_fn! {
                 return Ok(Vec::new());
             }
             let to_read = length.min(file_len - offset);
+            if to_read > MAX_STORAGE_WRITE_LEN as u64 || to_read > u64::from(u32::MAX) {
+                return Err(DISCORD_RESULT_INTERNAL_ERROR);
+            }
             file.seek(SeekFrom::Start(offset))
                 .map_err(|_| DISCORD_RESULT_INTERNAL_ERROR)?;
-            let mut buf = Vec::with_capacity(usize::try_from(to_read).unwrap_or(0));
+            let Ok(cap) = usize::try_from(to_read) else {
+                return Err(DISCORD_RESULT_INTERNAL_ERROR);
+            };
+            let mut buf = Vec::with_capacity(cap);
             file.take(to_read)
                 .read_to_end(&mut buf)
                 .map_err(|_| DISCORD_RESULT_INTERNAL_ERROR)?;

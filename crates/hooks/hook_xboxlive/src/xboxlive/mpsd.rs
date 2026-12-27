@@ -48,6 +48,8 @@ const CONTRACT_VERSION: u64 = 107;
 const SEARCH_WAIT: Duration = Duration::from_secs(2);
 const JOIN_WAIT: Duration = Duration::from_secs(8);
 const MAX_HANDLES: usize = 512;
+const MAX_TRACKED_SESSIONS: usize = 512;
+const MAX_JSON_DEPTH: usize = 32;
 
 #[derive(Clone, Debug)]
 struct TrackedSession {
@@ -67,9 +69,15 @@ struct StoredHandle {
     name: String,
 }
 
+#[derive(Default)]
+struct TrackCache {
+    map: HashMap<String, TrackedSession>,
+    order: VecDeque<String>,
+}
+
 /// Per-instance MPSD session version tracking and local handle cache.
 pub(crate) struct MpsdState {
-    track: Mutex<HashMap<String, TrackedSession>>,
+    track: Mutex<TrackCache>,
     handles: Mutex<HandleCache>,
 }
 
@@ -82,26 +90,30 @@ struct HandleCache {
 impl MpsdState {
     pub(crate) fn new() -> Self {
         Self {
-            track: Mutex::new("xboxlive.mpsd.track", HashMap::new()),
+            track: Mutex::new("xboxlive.mpsd.track", TrackCache::default()),
             handles: Mutex::new("xboxlive.mpsd.handles", HandleCache::default()),
         }
     }
 
     pub(crate) fn tracked_ids(&self) -> Vec<String> {
         super::lock_sdk(&self.track, "xboxlive.mpsd.track")
+            .map
             .keys()
             .cloned()
             .collect()
     }
 
     fn forget(&self, id: &str) {
-        super::lock_sdk(&self.track, "xboxlive.mpsd.track").remove(id);
+        let mut t = super::lock_sdk(&self.track, "xboxlive.mpsd.track");
+        if t.map.remove(id).is_some() {
+            t.order.retain(|k| k != id);
+        }
     }
 
     /// Reads the current `(change_number, etag)` without mutating tracked state.
     fn peek_view(&self, id: &str, branch: &str) -> (u64, String) {
         let t = super::lock_sdk(&self.track, "xboxlive.mpsd.track");
-        match t.get(id) {
+        match t.map.get(id) {
             Some(entry) => (
                 entry.change_number,
                 format!("{}:{}", entry.branch, entry.change_number),
@@ -120,7 +132,7 @@ impl MpsdState {
         view: Json,
     ) -> (u64, String, bool) {
         let mut t = super::lock_sdk(&self.track, "xboxlive.mpsd.track");
-        match t.get_mut(id) {
+        match t.map.get_mut(id) {
             Some(entry) => {
                 let changed = entry.last_view != view;
                 if changed {
@@ -133,7 +145,10 @@ impl MpsdState {
             None => {
                 let change_number = 1;
                 let etag = format!("{branch}:{change_number}");
-                t.insert(
+                let t = &mut *t;
+                crate::util::baas::bounded_fifo_insert(
+                    &mut t.map,
+                    &mut t.order,
                     id.to_string(),
                     TrackedSession {
                         scid: scid.to_string(),
@@ -143,6 +158,8 @@ impl MpsdState {
                         change_number,
                         last_view: view,
                     },
+                    MAX_TRACKED_SESSIONS,
+                    true,
                 );
                 (change_number, etag, false)
             }
@@ -189,7 +206,14 @@ pub(crate) fn tracked() -> Vec<String> {
 pub(crate) fn on_lobby_change(id: &str) {
     let Some(lan) = net::lan() else { return };
     let Some(lobby) = lan.lobby(id).filter(|l| l.namespace == NS) else {
-        let removed = super::lock_sdk(&super::state().mpsd.track, "xboxlive.mpsd.track").remove(id);
+        let removed = {
+            let mut t = super::lock_sdk(&super::state().mpsd.track, "xboxlive.mpsd.track");
+            let val = t.map.remove(id);
+            if val.is_some() {
+                t.order.retain(|k| k != id);
+            }
+            val
+        };
         if let Some(t) = removed {
             super::rta::push_shoulder_tap(
                 &t.scid,
@@ -260,6 +284,13 @@ fn set_field(obj: &mut Json, key: &str, value: Json) {
 /// RFC 7396 / MPSD JSON merge-patch: merges object fields recursively and deletes keys
 /// mapped to `null`.
 pub(crate) fn merge_json(target: &mut Json, patch: &Json) {
+    merge_json_depth(target, patch, 0);
+}
+
+fn merge_json_depth(target: &mut Json, patch: &Json, depth: usize) {
+    if depth >= MAX_JSON_DEPTH {
+        return;
+    }
     let Json::Obj(patch_entries) = patch else {
         *target = patch.clone();
         return;
@@ -277,11 +308,11 @@ pub(crate) fn merge_json(target: &mut Json, patch: &Json) {
         }
         if let Some((_, existing)) = target_entries.iter_mut().find(|(tk, _)| tk == k) {
             if matches!(existing, Json::Obj(_)) && matches!(v, Json::Obj(_)) {
-                merge_json(existing, v);
+                merge_json_depth(existing, v, depth + 1);
             } else {
                 let mut clean = Json::Obj(Vec::new());
                 if matches!(v, Json::Obj(_)) {
-                    merge_json(&mut clean, v);
+                    merge_json_depth(&mut clean, v, depth + 1);
                     *existing = clean;
                 } else {
                     *existing = v.clone();
@@ -289,7 +320,7 @@ pub(crate) fn merge_json(target: &mut Json, patch: &Json) {
             }
         } else if matches!(v, Json::Obj(_)) {
             let mut clean = Json::Obj(Vec::new());
-            merge_json(&mut clean, v);
+            merge_json_depth(&mut clean, v, depth + 1);
             target_entries.push((k.clone(), clean));
         } else {
             target_entries.push((k.clone(), v.clone()));

@@ -226,7 +226,11 @@ fn write_file(dir: &Path, name: &str, data: &[u8]) -> bool {
 }
 
 fn read_file(dir: &Path, name: &str) -> Option<Vec<u8>> {
-    std::fs::read(file_in(dir, name)?).ok()
+    use std::io::Read;
+    let f = std::fs::File::open(file_in(dir, name)?).ok()?;
+    let mut buf = Vec::new();
+    f.take(MAX_FILE as u64 + 1).read_to_end(&mut buf).ok()?;
+    (buf.len() <= MAX_FILE).then_some(buf)
 }
 
 // ---- the methods ----
@@ -337,6 +341,9 @@ vmethod! {
                     let to_read = u64::from(len).min(file_len - off);
                     if to_read == 0 {
                         return Ok(Some(Vec::new()));
+                    }
+                    if to_read > MAX_FILE as u64 {
+                        return Ok(None);
                     }
                     f.seek(SeekFrom::Start(off))?;
                     let mut buf = Vec::with_capacity(usize::try_from(to_read).unwrap_or(0));

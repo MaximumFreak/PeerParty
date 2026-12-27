@@ -402,6 +402,9 @@ crate::sys::ffi::ffi_fn! {
         results: *mut u8,
         ov: *mut c_void,
     ) -> u32 {
+        if count > u16::MAX as u32 {
+            return ERROR_INVALID_PARAMETER;
+        }
         // Packed 32-bit STRING_VERIFY_RESPONSE (6 bytes): +0 u16 wNumStrings, +2 u32 pStringResult.
         let Some(needed) = (count as usize).checked_mul(4).and_then(|n| n.checked_add(6)) else {
             return ERROR_INVALID_PARAMETER;
@@ -412,9 +415,7 @@ crate::sys::ffi::ffi_fn! {
         // SAFETY: `results` is non-null and `cb_res >= needed`.
         unsafe {
             std::ptr::write_bytes(results, 0, needed);
-            results
-                .cast::<u16>()
-                .write_unaligned(count.min(u16::MAX as u32) as u16);
+            results.cast::<u16>().write_unaligned(count as u16);
             results
                 .add(2)
                 .cast::<u32>()

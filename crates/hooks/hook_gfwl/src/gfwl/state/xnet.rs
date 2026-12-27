@@ -19,7 +19,16 @@ use crate::gfwl::lock_sdk;
 
 // --- Protected Buffers ------------------------------------------------------------------
 
-static PBUFFERS: LazyLock<traced::Mutex<HashMap<usize, Vec<u8>>>> =
+/// Maximum aggregate bytes allocated across all active protected buffers (256 MiB).
+const MAX_TOTAL_PBUFFER_BYTES: usize = 256 << 20;
+
+#[derive(Default)]
+struct PBufferStore {
+    map: HashMap<usize, Vec<u8>>,
+    total_bytes: usize,
+}
+
+static PBUFFERS: LazyLock<traced::Mutex<PBufferStore>> =
     LazyLock::new(|| traced::Mutex::new("gfwl.state.pbuffers", Default::default()));
 
 /// Allocates a tracked protected buffer of `size` payload bytes (plus 4-byte length prefix).
@@ -35,16 +44,19 @@ pub unsafe fn pbuffer_alloc(size: u32, out_ptr: *mut *mut u8) -> u32 {
     let Some(total) = (size as usize).checked_add(4) else {
         return E_INVALIDARG;
     };
-    let mut map = lock_sdk(&PBUFFERS, "gfwl.state.pbuffers");
-    if map.len() >= MAX_PBUFFERS {
+    let mut store = lock_sdk(&PBUFFERS, "gfwl.state.pbuffers");
+    if store.map.len() >= MAX_PBUFFERS
+        || store.total_bytes.saturating_add(total) > MAX_TOTAL_PBUFFER_BYTES
+    {
         return E_INVALIDARG;
     }
     let mut buf = vec![0u8; total];
     buf[..4].copy_from_slice(&size.to_le_bytes());
     let ptr = buf.as_mut_ptr();
     let key = ptr as usize;
-    map.insert(key, buf);
-    drop(map);
+    store.total_bytes = store.total_bytes.saturating_add(total);
+    store.map.insert(key, buf);
+    drop(store);
     // SAFETY: `out_ptr` was checked non-null and caller guarantees it is writable.
     unsafe { out_ptr.write_unaligned(ptr) };
     ERROR_SUCCESS
@@ -52,7 +64,10 @@ pub unsafe fn pbuffer_alloc(size: u32, out_ptr: *mut *mut u8) -> u32 {
 
 pub fn pbuffer_free(ptr: *mut u8) -> u32 {
     if !ptr.is_null() {
-        lock_sdk(&PBUFFERS, "gfwl.state.pbuffers").remove(&(ptr as usize));
+        let mut store = lock_sdk(&PBUFFERS, "gfwl.state.pbuffers");
+        if let Some(removed) = store.map.remove(&(ptr as usize)) {
+            store.total_bytes = store.total_bytes.saturating_sub(removed.len());
+        }
     }
     ERROR_SUCCESS
 }
@@ -68,8 +83,8 @@ fn pbuffer_range(buf_len: usize, offset: u32, size: u32) -> Option<std::ops::Ran
 /// # Safety
 /// - If `dst` is non-null, it must be valid for writes of at least `size` bytes.
 pub unsafe fn pbuffer_get_bytes(ptr: *mut u8, offset: u32, dst: *mut u8, size: u32) -> u32 {
-    let map = lock_sdk(&PBUFFERS, "gfwl.state.pbuffers");
-    let Some(buf) = map.get(&(ptr as usize)) else {
+    let store = lock_sdk(&PBUFFERS, "gfwl.state.pbuffers");
+    let Some(buf) = store.map.get(&(ptr as usize)) else {
         return E_INVALIDARG;
     };
     let Some(range) = pbuffer_range(buf.len(), offset, size) else {
@@ -88,8 +103,8 @@ pub unsafe fn pbuffer_get_bytes(ptr: *mut u8, offset: u32, dst: *mut u8, size: u
 /// # Safety
 /// - If `src` is non-null, it must be valid for reads of at least `size` bytes.
 pub unsafe fn pbuffer_set_bytes(ptr: *mut u8, offset: u32, src: *const u8, size: u32) -> u32 {
-    let mut map = lock_sdk(&PBUFFERS, "gfwl.state.pbuffers");
-    let Some(buf) = map.get_mut(&(ptr as usize)) else {
+    let mut store = lock_sdk(&PBUFFERS, "gfwl.state.pbuffers");
+    let Some(buf) = store.map.get_mut(&(ptr as usize)) else {
         return E_INVALIDARG;
     };
     let Some(range) = pbuffer_range(buf.len(), offset, size) else {

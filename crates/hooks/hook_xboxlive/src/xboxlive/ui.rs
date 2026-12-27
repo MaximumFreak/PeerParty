@@ -26,7 +26,7 @@
 //! point inside xgameruntime.dll before it is hooked.
 
 use peerparty_core::sync::traced::Mutex;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 
 use crate::sys::detour::DetourSlot;
@@ -201,7 +201,7 @@ pub(crate) struct UiState {
     /// xgameruntime.dll's base: every vtable entry hooked must point inside it.
     module: OnceLock<usize>,
     /// The async blocks PeerParty finished, until the game asks for their result.
-    ours: Mutex<HashSet<usize>>,
+    ours: Mutex<FifoMap<()>>,
     /// Async blocks for `XNetworkingQuerySecurityInformationForUrl*` answered by PeerParty.
     sec_info: Mutex<FifoMap<()>>,
     /// Async blocks for `XUserGetTokenAndSignature*` answered by PeerParty (`true` = UTF-16).
@@ -216,7 +216,7 @@ impl UiState {
     pub(crate) fn new() -> Self {
         Self {
             module: OnceLock::new(),
-            ours: Mutex::new("xboxlive.ui.ours", HashSet::new()),
+            ours: Mutex::new("xboxlive.ui.ours", FifoMap::default()),
             sec_info: Mutex::new("xboxlive.ui.sec_info", FifoMap::default()),
             token_sig: Mutex::new("xboxlive.ui.token_sig", FifoMap::default()),
             hint_regs: Mutex::new("xboxlive.ui.hint_regs", HashMap::new()),
@@ -232,15 +232,17 @@ impl UiState {
     }
 
     pub(crate) fn mark_ours(&self, async_block: usize) {
-        super::lock_sdk(&self.ours, "xboxlive.ui.ours").insert(async_block);
+        super::lock_sdk(&self.ours, "xboxlive.ui.ours").insert(async_block, ());
     }
 
     pub(crate) fn is_ours(&self, async_block: usize) -> bool {
-        super::lock_sdk(&self.ours, "xboxlive.ui.ours").contains(&async_block)
+        super::lock_sdk(&self.ours, "xboxlive.ui.ours").contains(async_block)
     }
 
     pub(crate) fn take_ours(&self, async_block: usize) -> bool {
-        super::lock_sdk(&self.ours, "xboxlive.ui.ours").remove(&async_block)
+        super::lock_sdk(&self.ours, "xboxlive.ui.ours")
+            .remove(async_block)
+            .is_some()
     }
 
     pub(crate) fn mark_sec_info(&self, async_block: usize) {
