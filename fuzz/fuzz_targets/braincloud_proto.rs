@@ -4,7 +4,7 @@ use libfuzzer_sys::fuzz_target;
 use peerparty_hook_braincloud::{auth, lobbies, sdk_config, social, ws};
 
 fuzz_target!(|data: &[u8]| {
-    lobbies::on_lan_signal(data);
+    lobbies::on_lan_signal(peerparty_core::PeerId([1; 16]), data);
     social::on_lan_chat_packet(peerparty_core::PeerId([1; 16]), data);
 
     if let Ok(s) = std::str::from_utf8(data) {

@@ -6,14 +6,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Lobby, Permission, Query};
+use peerparty_core::{Lobby, PeerId, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::json::Json;
 
 use super::auth::{
-    REASON_BAD_REQUEST, REASON_NOT_FOUND, err_response, local_cx_id, local_player_name,
-    local_profile_id, now_ms, ok_response, truncate_utf8,
+    REASON_BAD_REQUEST, REASON_NOT_FOUND, cx_id_of, err_response, local_cx_id, local_player_name,
+    local_profile_id, now_ms, ok_response, profile_id_of, truncate_utf8,
 };
 use super::{LOBBY_NS, SIGNAL_SOCK, ws};
 
@@ -267,16 +267,51 @@ pub fn on_lan_lobby_updated(lobby: &Lobby) {
 }
 
 /// Called by the `Front::BrainCloud` pump when a LAN lobby signal arrives on `SIGNAL_SOCK`.
-pub fn on_lan_signal(bytes: &[u8]) {
+pub fn on_lan_signal(peer: PeerId, bytes: &[u8]) {
     if bytes.len() > MAX_SIGNAL_BYTES {
+        return;
+    }
+    let Some(lan) = crate::net::lan_if_started() else {
+        return;
+    };
+    if !lan.peers().iter().any(|(p, _)| *p == peer) {
         return;
     }
     let Ok(text) = std::str::from_utf8(bytes) else {
         return;
     };
-    let Some(payload) = Json::parse(text) else {
+    let Some(mut payload) = Json::parse(text) else {
         return;
     };
+    let verified_pid = profile_id_of(peer);
+    if let Some(lobby_id) = payload.get_str("lobbyId")
+        && !lobby_id.is_empty()
+    {
+        let st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
+        if let Some(rec) = st.lobbies.get(lobby_id)
+            && rec.owner_profile_id != verified_pid
+            && !rec.members.iter().any(|m| m.profile_id == verified_pid)
+        {
+            return;
+        }
+    }
+    let verified_from = Json::obj(vec![
+        ("profileId", Json::str(verified_pid)),
+        ("cxId", Json::str(cx_id_of(peer))),
+        (
+            "name",
+            Json::str(lan.peer_name(peer).unwrap_or_else(|| "Peer".to_string())),
+        ),
+    ]);
+    if let Json::Obj(fields) = &mut payload {
+        if let Some((_, val)) = fields.iter_mut().find(|(k, _)| k == "from") {
+            *val = verified_from;
+        } else {
+            fields.push(("from".to_string(), verified_from));
+        }
+    } else {
+        return;
+    }
     ws::broadcast_rtt("lobby", "SIGNAL", payload);
 }
 
@@ -651,11 +686,12 @@ fn handle_update_ready(data: &Json) -> Json {
         let Some(rec) = st.lobbies.get_mut(lobby_id) else {
             return err_response(404, REASON_NOT_FOUND, "lobby not found");
         };
-        if let Some(m) = rec.members.iter_mut().find(|m| m.profile_id == self_pid) {
-            m.is_ready = is_ready;
-            if !matches!(data.get("extraJson"), Json::Null) {
-                m.extra = data.get("extraJson").clone();
-            }
+        let Some(m) = rec.members.iter_mut().find(|m| m.profile_id == self_pid) else {
+            return err_response(403, REASON_BAD_REQUEST, "not a member of this lobby");
+        };
+        m.is_ready = is_ready;
+        if !matches!(data.get("extraJson"), Json::Null) {
+            m.extra = data.get("extraJson").clone();
         }
         rec.clone()
     };
@@ -701,9 +737,10 @@ fn handle_switch_team(data: &Json) -> Json {
         let Some(rec) = st.lobbies.get_mut(lobby_id) else {
             return err_response(404, REASON_NOT_FOUND, "lobby not found");
         };
-        if let Some(m) = rec.members.iter_mut().find(|m| m.profile_id == self_pid) {
-            m.team = to_team;
-        }
+        let Some(m) = rec.members.iter_mut().find(|m| m.profile_id == self_pid) else {
+            return err_response(403, REASON_BAD_REQUEST, "not a member of this lobby");
+        };
+        m.team = to_team;
         rec.clone()
     };
     let _ = publish_lobby_to_lan(&updated);
@@ -713,13 +750,23 @@ fn handle_switch_team(data: &Json) -> Json {
 
 fn handle_send_signal(data: &Json) -> Json {
     let lobby_id = data.get_str("lobbyId").unwrap_or("");
+    let self_pid = local_profile_id();
+    {
+        let st = lock_ordered(state(), LockLevel::SdkState, "braincloud.lobbies");
+        let Some(rec) = st.lobbies.get(lobby_id) else {
+            return err_response(404, REASON_NOT_FOUND, "lobby not found");
+        };
+        if !rec.members.iter().any(|m| m.profile_id == self_pid) {
+            return err_response(403, REASON_BAD_REQUEST, "not a member of this lobby");
+        }
+    }
     let signal_data = data.get("signalData").clone();
     let payload = Json::obj(vec![
         ("lobbyId", Json::str(lobby_id)),
         (
             "from",
             Json::obj(vec![
-                ("profileId", Json::str(local_profile_id())),
+                ("profileId", Json::str(self_pid)),
                 ("cxId", Json::str(local_cx_id())),
                 ("name", Json::str(local_player_name())),
             ]),
@@ -879,9 +926,9 @@ mod tests {
         assert_eq!(unknown_op.get("status").as_i64(), Some(404));
 
         // Malformed LAN signal payloads must be ignored safely.
-        on_lan_signal(&[]);
-        on_lan_signal(&[0xFF, 0xFE, 0x80]);
-        on_lan_signal(b"{truncated");
-        on_lan_signal(br#"{"lobbyId":"x","signalData":{}}"#);
+        on_lan_signal(PeerId([1; 16]), &[]);
+        on_lan_signal(PeerId([1; 16]), &[0xFF, 0xFE, 0x80]);
+        on_lan_signal(PeerId([1; 16]), b"{truncated");
+        on_lan_signal(PeerId([1; 16]), br#"{"lobbyId":"x","signalData":{}}"#);
     }
 }

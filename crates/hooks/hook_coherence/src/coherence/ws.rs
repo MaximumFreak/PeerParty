@@ -174,27 +174,82 @@ fn rewrite_play_push_endpoint(text: &str, rs_ip: &str, rs_port: u16) -> Option<S
     Some(root.to_string())
 }
 
+const MAX_RELAY_BYTES: usize = 64 * 1024;
+
 fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
     if data.is_empty() {
         return;
     }
+    let Some(lan) = crate::net::lan_if_started() else {
+        return;
+    };
+    if !lan.peers().iter().any(|(p, _)| *p == from) {
+        return;
+    }
     if socket == RS_SOCK {
         rs::ingest_lan_rs_packet(from, data);
-    } else if socket == SIG_SOCK {
-        if let Ok(text) = std::str::from_utf8(data) {
-            let (rs_ip, rs_port) = rs::rs_endpoint();
-            if let Some(rewritten) = rewrite_play_push_endpoint(text, &rs_ip, rs_port) {
-                broadcast_push("/lobbies/play", &rewritten);
-            }
+        return;
+    }
+    if data.len() > MAX_RELAY_BYTES {
+        return;
+    }
+    let Ok(text) = std::str::from_utf8(data) else {
+        return;
+    };
+    let verified_pid = super::auth::player_id_of(from);
+    if socket == SIG_SOCK {
+        let Some(root) = Json::parse(text) else {
+            return;
+        };
+        let lobby_id = root
+            .get_str("lobby_id")
+            .or_else(|| root.get("room").get_str("lobby_id"));
+        if let Some(lid) = lobby_id
+            && !lid.is_empty()
+            && lobbies::check_lobby_membership(lid, from) == Some(false)
+        {
+            return;
+        }
+        let (rs_ip, rs_port) = rs::rs_endpoint();
+        if let Some(rewritten) = rewrite_play_push_endpoint(text, &rs_ip, rs_port) {
+            broadcast_push("/lobbies/play", &rewritten);
         }
     } else if socket == CHAT_SOCK {
-        if let Ok(text) = std::str::from_utf8(data) {
-            broadcast_push("/lobbies/messages", text);
+        let Some(mut root) = Json::parse(text) else {
+            return;
+        };
+        if let Some(lid) = root.get_str("lobby_id")
+            && !lid.is_empty()
+            && lobbies::check_lobby_membership(lid, from) == Some(false)
+        {
+            return;
         }
-    } else if socket == INVITE_SOCK
-        && let Ok(text) = std::str::from_utf8(data)
-    {
-        broadcast_push("/friends/lobby-invite", text);
+        if let Json::Obj(fields) = &mut root {
+            if let Some((_, v)) = fields.iter_mut().find(|(k, _)| k == "sender_id") {
+                *v = Json::str(verified_pid);
+            } else {
+                fields.push(("sender_id".to_string(), Json::str(verified_pid)));
+            }
+            broadcast_push("/lobbies/messages", &root.to_string());
+        }
+    } else if socket == INVITE_SOCK {
+        let Some(mut root) = Json::parse(text) else {
+            return;
+        };
+        if let Some(lid) = root.get_str("lobby_id")
+            && !lid.is_empty()
+            && lobbies::check_lobby_membership(lid, from) == Some(false)
+        {
+            return;
+        }
+        if let Json::Obj(fields) = &mut root {
+            if let Some((_, v)) = fields.iter_mut().find(|(k, _)| k == "from_player_id") {
+                *v = Json::str(verified_pid);
+            } else {
+                fields.push(("from_player_id".to_string(), Json::str(verified_pid)));
+            }
+            broadcast_push("/friends/lobby-invite", &root.to_string());
+        }
     }
 }
 

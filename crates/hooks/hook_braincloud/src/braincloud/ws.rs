@@ -110,7 +110,7 @@ fn pump_loop() {
             }
             while let Some(pkt) = lan.receive_where(None, |s| s == SIGNAL_SOCK) {
                 had_work = true;
-                lobbies::on_lan_signal(&pkt.data);
+                lobbies::on_lan_signal(pkt.peer, &pkt.data);
             }
             while let Some(pkt) = lan.receive_where(None, |s| s == CHAT_SOCK) {
                 had_work = true;
