@@ -635,9 +635,9 @@ fn toast_expire_gate_skips_empty_unexpired_and_handles_out_of_order_expiry() {
     // Out-of-order expiry durations: later push has an earlier expiry.
     let exp_late = t0 + Duration::from_secs(10);
     let exp_early = t0 + Duration::from_secs(4);
-    o.toasts.push(mk_toast("late", exp_late));
+    o.toasts.push_back(mk_toast("late", exp_late));
     o.note_toast_expire(exp_late);
-    o.toasts.push(mk_toast("early", exp_early));
+    o.toasts.push_back(mk_toast("early", exp_early));
     o.note_toast_expire(exp_early);
     assert_eq!(o.next_toast_expire, Some(exp_early));
 

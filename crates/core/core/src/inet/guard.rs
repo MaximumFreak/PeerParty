@@ -88,18 +88,26 @@ impl AbuseGuard {
             }
             self.recent_blocks.push((fp, addr));
         }
-        if !self.blocked_addrs.contains_key(&addr) && self.blocked_addrs.len() >= 4096 {
-            self.blocked_addrs.retain(|_, until| *until > now);
-        }
-        if self.blocked_addrs.contains_key(&addr) || self.blocked_addrs.len() < 4096 {
-            self.blocked_addrs.insert(addr, now + BLOCKED_FOR);
+        if let Some(slot) = self.blocked_addrs.get_mut(&addr) {
+            *slot = now + BLOCKED_FOR;
+        } else {
+            if self.blocked_addrs.len() >= 4096 {
+                self.blocked_addrs.retain(|_, until| *until > now);
+            }
+            if self.blocked_addrs.len() < 4096 {
+                self.blocked_addrs.insert(addr, now + BLOCKED_FOR);
+            }
         }
         let key = public::limit_key(addr.ip());
-        if !self.cooldown.contains_key(&key) && self.cooldown.len() >= 4096 {
-            self.cooldown.retain(|_, until| *until > now);
-        }
-        if self.cooldown.contains_key(&key) || self.cooldown.len() < 4096 {
-            self.cooldown.insert(key, now + NEW_KEY_COOLDOWN);
+        if let Some(slot) = self.cooldown.get_mut(&key) {
+            *slot = now + NEW_KEY_COOLDOWN;
+        } else {
+            if self.cooldown.len() >= 4096 {
+                self.cooldown.retain(|_, until| *until > now);
+            }
+            if self.cooldown.len() < 4096 {
+                self.cooldown.insert(key, now + NEW_KEY_COOLDOWN);
+            }
         }
     }
 

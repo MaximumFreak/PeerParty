@@ -227,3 +227,38 @@ fn apply_progression_points_advances_thresholds() {
     assert_eq!(entry.next_threshold, PROGRESSION_STEP_SIZE * 2);
     assert!(out.contains("\"step\":2"));
 }
+
+#[test]
+fn member_rank_matches_ranked_board_including_ties() {
+    let mk = |member_id: &str, score: i64| LeaderboardScore {
+        member_id: member_id.to_string(),
+        score,
+        metadata: String::new(),
+        player_id: 1,
+        player_ulid: "01TEST".to_string(),
+        public_uid: "pub1".to_string(),
+        player_name: "p1".to_string(),
+    };
+    let mut board = HashMap::new();
+    for (id, score) in [
+        ("charlie", 100),
+        ("alpha", 100),
+        ("bravo", 100),
+        ("top", 250),
+        ("neg", -5),
+        ("zero", 0),
+        ("delta", 250),
+    ] {
+        board.insert(id.to_string(), mk(id, score));
+    }
+    let ranked = leaderboards::ranked_board(&board);
+    assert_eq!(ranked.len(), board.len());
+    for (idx, row) in ranked.iter().enumerate() {
+        assert_eq!(
+            leaderboards::member_rank(&board, row.score, &row.member_id),
+            idx + 1,
+            "rank mismatch for {}",
+            row.member_id
+        );
+    }
+}

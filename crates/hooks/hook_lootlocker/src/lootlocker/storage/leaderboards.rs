@@ -1,6 +1,6 @@
 use super::*;
 
-fn ranked_board(board: &HashMap<String, LeaderboardScore>) -> Vec<&LeaderboardScore> {
+pub(super) fn ranked_board(board: &HashMap<String, LeaderboardScore>) -> Vec<&LeaderboardScore> {
     let mut rows: Vec<&LeaderboardScore> = board.values().collect();
     rows.sort_by(|a, b| {
         b.score
@@ -8,6 +8,17 @@ fn ranked_board(board: &HashMap<String, LeaderboardScore>) -> Vec<&LeaderboardSc
             .then_with(|| a.member_id.cmp(&b.member_id))
     });
     rows
+}
+
+pub(super) fn member_rank(
+    board: &HashMap<String, LeaderboardScore>,
+    score: i64,
+    member_id: &str,
+) -> usize {
+    1 + board
+        .values()
+        .filter(|r| r.score > score || (r.score == score && r.member_id.as_str() < member_id))
+        .count()
 }
 
 fn score_item_json(rank: usize, row: &LeaderboardScore) -> Json {
@@ -92,11 +103,7 @@ pub fn handle_leaderboards(
                         board.insert(member_id.clone(), make_entry());
                         None
                     };
-                    let ranked = ranked_board(board);
-                    let rank = ranked
-                        .iter()
-                        .position(|r| r.member_id == member_id)
-                        .map_or(1, |i| i + 1);
+                    let rank = member_rank(board, score, &member_id);
                     (true, prev, rank)
                 } else {
                     if st.leaderboards.len() >= MAX_LEADERBOARDS {
@@ -197,15 +204,11 @@ pub fn handle_leaderboards(
             let Some(board) = st.leaderboards.get(&board_key) else {
                 return (404, error_json("member not found"));
             };
-            let ranked = ranked_board(board);
-            match ranked
-                .iter()
-                .enumerate()
-                .find(|(_, r)| r.member_id == member_id)
-            {
-                Some((idx, row)) => (200, score_item_json(idx + 1, row).to_string()),
-                None => (404, error_json("member not found")),
-            }
+            let Some(row) = board.get(member_id) else {
+                return (404, error_json("member not found"));
+            };
+            let rank = member_rank(board, row.score, &row.member_id);
+            (200, score_item_json(rank, row).to_string())
         }
         ("GET", Some("members"), None) => {
             let wanted = query_params_all(raw_path, "members");
