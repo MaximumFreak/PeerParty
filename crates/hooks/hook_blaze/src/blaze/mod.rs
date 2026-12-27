@@ -63,13 +63,7 @@ pub fn cert_names() -> Vec<&'static str> {
 ///
 /// Explicitly excludes account, storefront, licensing, and telemetry-report hosts.
 pub fn is_host(host: &str) -> bool {
-    let bare = host
-        .split(':')
-        .next()
-        .unwrap_or(host)
-        .trim()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+    let bare = peerparty_hook_rt::util::baas::normalize_host(host);
     if bare.is_empty() {
         return false;
     }

@@ -130,15 +130,16 @@ impl ExtInbox {
         Some(p)
     }
 
-    pub(super) fn drop_peer(
+    fn drop_matching(
         &mut self,
         server: bool,
+        chan: Option<i32>,
         peer: peerparty_core::PeerId,
         socket: Option<&str>,
     ) {
         let mut removed = Vec::new();
         self.queues.retain(|&key, q| {
-            if key.0 != server {
+            if key.0 != server || chan.is_some_and(|c| key.1 != c) {
                 return true;
             }
             q.retain(|p| {
@@ -156,6 +157,15 @@ impl ExtInbox {
         }
     }
 
+    pub(super) fn drop_peer(
+        &mut self,
+        server: bool,
+        peer: peerparty_core::PeerId,
+        socket: Option<&str>,
+    ) {
+        self.drop_matching(server, None, peer, socket);
+    }
+
     pub(super) fn drop_channel(
         &mut self,
         server: bool,
@@ -163,24 +173,7 @@ impl ExtInbox {
         socket: Option<&str>,
         chan: i32,
     ) {
-        let key = (server, chan);
-        let mut removed = Vec::new();
-        if let Some(q) = self.queues.get_mut(&key) {
-            q.retain(|p| {
-                if p.peer == peer && socket.is_none_or(|s| p.socket.as_ref() == s) {
-                    removed.push((key, p.peer, p.data.len()));
-                    false
-                } else {
-                    true
-                }
-            });
-            if q.is_empty() {
-                self.queues.remove(&key);
-            }
-        }
-        for (key, peer, len) in removed {
-            self.account_removed(key, peer, len);
-        }
+        self.drop_matching(server, Some(chan), peer, socket);
     }
 }
 

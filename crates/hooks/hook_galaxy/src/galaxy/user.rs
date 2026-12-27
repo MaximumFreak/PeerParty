@@ -50,7 +50,7 @@ vmethod! {
 // ---- IUser ----
 
 pub(super) fn user() -> Vec<(&'static str, usize)> {
-    let v = vec![
+    vec![
         ("SignedIn", signed_in as *const () as usize),
         ("GetGalaxyID", get_galaxy_id as *const () as usize),
         ("IsLoggedOn", signed_in as *const () as usize),
@@ -108,8 +108,7 @@ pub(super) fn user() -> Vec<(&'static str, usize)> {
             "GetUserDataByIndex~5",
             get_user_data_by_index_5 as *const () as usize,
         ),
-    ];
-    v
+    ]
 }
 
 // IUser's older shapes: the same calls without a listener (results go to the global

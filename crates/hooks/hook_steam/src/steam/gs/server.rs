@@ -689,12 +689,7 @@ pub(super) const GS_INIT_ALIASES: [&str; 3] = [
     "SteamGameServer_Init",
     "SteamGameServer_InitSafe",
 ];
-pub(super) const RUN_CALLBACKS_ALIASES: [&str; 4] = [
-    "SteamAPI_RunCallbacks",
-    "SteamGameServer_RunCallbacks",
-    "SteamContentServer_RunCallbacks",
-    "Steam_RunCallbacks",
-];
+pub(super) use crate::steam::RUN_CALLBACKS_ALIASES;
 
 pub(super) fn same_alias_group(a: &str, b: &str) -> bool {
     fn base(n: &str) -> &str {

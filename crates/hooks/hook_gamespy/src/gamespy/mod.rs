@@ -69,13 +69,7 @@ pub fn cert_names() -> Vec<&'static str> {
 /// Strictly excludes storefronts, account portals, CD-key validation servers, file
 /// distribution sites, DRM, and telemetry hosts.
 pub fn is_host(host: &str) -> bool {
-    let bare = host
-        .split(':')
-        .next()
-        .unwrap_or(host)
-        .trim()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+    let bare = peerparty_hook_rt::util::baas::normalize_host(host);
     if bare.is_empty() {
         return false;
     }

@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use peerparty_core::PeerId;
 use peerparty_core::sync::traced::Mutex;
@@ -192,9 +192,7 @@ pub(crate) fn note_lan_peer(peer: PeerId, name: &str) {
 }
 
 fn now_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+    peerparty_hook_rt::util::time::unix_u64()
 }
 
 fn next_sesskey() -> u32 {

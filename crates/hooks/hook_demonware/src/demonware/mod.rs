@@ -58,13 +58,7 @@ pub const PORT: u16 = 3074;
 
 /// Whether `host` is one of Demonware's (port and case aside).
 pub fn is_host(host: &str) -> bool {
-    let h = host
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    h.ends_with(HOST_SUFFIX)
+    crate::util::baas::normalize_host(host).ends_with(HOST_SUFFIX)
 }
 
 /// Whether the stand-in is on for this game (see the module comment).

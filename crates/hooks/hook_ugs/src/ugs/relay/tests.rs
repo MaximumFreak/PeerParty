@@ -117,9 +117,7 @@ fn bind_connect_relay_and_disconnect() {
         error(&[7u8; 16], ERR_CLIENT_MISMATCH)
     );
     // Ping is echoed (the client counts any packet as life).
-    let mut ping = header(PING).to_vec();
-    ping.extend_from_slice(&a);
-    ping.extend_from_slice(&1u16.to_le_bytes());
+    let ping = ping(&a);
     assert_eq!(ping.len(), 22, "RelayMessagePing.k_Length");
     assert_eq!(s.handle(addr(2), &ping, now), vec![(addr(2), ping.clone())]);
     // Disconnect goes to the other side and frees a slot.
@@ -160,11 +158,8 @@ fn an_allocation_stays_with_the_address_that_bound_it() {
     let (thief, soon) = (addr(66), now + Duration::from_secs(1));
     // A ping, a connect request, a packet and a disconnect, each naming the
     // joiner's allocation from somewhere else; then a Bind for it.
-    let mut ping = header(PING).to_vec();
-    ping.extend_from_slice(&a);
-    ping.extend_from_slice(&1u16.to_le_bytes());
     for forged in [
-        ping,
+        ping(&a),
         connect(&a, &host),
         relay_msg(&a, &host, b"x"),
         pair(DISCONNECT, &a, &host),

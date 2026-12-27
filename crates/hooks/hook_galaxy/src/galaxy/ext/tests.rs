@@ -1,9 +1,10 @@
 use super::chat::{
     MAX_CHAT_HISTORY, call_chat_message_at_for_test, longest, push_history, room_of, showing,
 };
-use super::social::{b64url, id_token_for, token};
+use super::social::{id_token_for, token};
 use super::utils::web_url;
 use super::*;
+use peerparty_hook_rt::util::encoding::base64url as b64url;
 
 #[test]
 fn only_plain_web_addresses_open_a_browser() {

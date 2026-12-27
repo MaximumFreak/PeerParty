@@ -143,13 +143,7 @@ pub(crate) fn sanitize_host_url(url: &str, lan_ip: Ipv4Addr) -> String {
 ///
 /// Strictly excludes Ubisoft account, login, launcher, store, commerce, DRM, and telemetry hosts.
 pub fn is_host(host: &str) -> bool {
-    let bare = host
-        .split(':')
-        .next()
-        .unwrap_or(host)
-        .trim()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+    let bare = crate::util::baas::normalize_host(host);
     if bare.is_empty() {
         return false;
     }

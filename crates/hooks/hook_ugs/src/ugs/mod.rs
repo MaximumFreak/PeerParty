@@ -194,8 +194,6 @@ pub fn error_body(status: u16, code: u32, title: &str, detail: &str) -> String {
 
 // ---- identities ----
 
-const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
-
 fn hex_nibble(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -226,12 +224,7 @@ fn find_peer_of(player: &str, peers: impl IntoIterator<Item = PeerId>) -> Option
 
 /// A peer's UGS player id: 28 characters, like Unity's (lowercase hex here).
 pub fn player_id(peer: PeerId) -> String {
-    let mut out = String::with_capacity(28);
-    for &b in &peer.0[..14] {
-        out.push(HEX_LOWER[(b >> 4) as usize] as char);
-        out.push(HEX_LOWER[(b & 0x0f) as usize] as char);
-    }
-    out
+    crate::util::encoding::hex(&peer.0[..14])
 }
 
 /// Returns the local player's 28-character UGS player id (empty if LAN is stopped).

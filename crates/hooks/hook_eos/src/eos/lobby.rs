@@ -469,16 +469,6 @@ eos_fn! {
 
 const CONNECT_STRING_PREFIX: &str = "peerparty:lobby:";
 
-/// Copies `s` plus a trailing NUL into `out` and updates `len`.
-///
-/// # Safety
-/// If `len` is non-null, it must be valid for reads and writes. If `out` is non-null and
-/// `*len >= s.len() + 1`, `out` must be writable for `*len` bytes.
-unsafe fn copy_connect_buffer(s: &str, out: *mut c_char, len: *mut u32) -> i32 {
-    // SAFETY: Caller upholds `ids::copy_cstr_u32`'s buffer/length contract.
-    unsafe { ids::copy_cstr_u32(s, out, len) }
-}
-
 fn parse_connect_lobby_id(raw: &str) -> Option<&str> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -508,8 +498,8 @@ crate::sys::ffi::ffi_fn! {
             return NOT_FOUND;
         }
         let connect = format!("{CONNECT_STRING_PREFIX}{id}");
-        // SAFETY: `len` is checked non-null; `copy_connect_buffer` checks `out` and capacity.
-        unsafe { copy_connect_buffer(&connect, out, len) }
+        // SAFETY: `len` is checked non-null; `ids::copy_cstr_u32` checks `out` and capacity.
+        unsafe { ids::copy_cstr_u32(&connect, out, len) }
     }
 }
 
@@ -530,8 +520,8 @@ crate::sys::ffi::ffi_fn! {
         let Some(id) = parse_connect_lobby_id(&raw) else {
             return INVALID_PARAMETERS;
         };
-        // SAFETY: `len` is checked non-null; `copy_connect_buffer` checks `out` and capacity.
-        unsafe { copy_connect_buffer(id, out, len) }
+        // SAFETY: `len` is checked non-null; `ids::copy_cstr_u32` checks `out` and capacity.
+        unsafe { ids::copy_cstr_u32(id, out, len) }
     }
 }
 
