@@ -107,7 +107,11 @@ fn detect_photon_assembly(data: &std::path::Path) -> Option<&'static str> {
     {
         return Some(dll);
     }
-    let assemblies = std::fs::read_to_string(data.join("ScriptingAssemblies.json")).ok()?;
+    let assemblies = crate::util::local_store::read_to_string_bounded(
+        &data.join("ScriptingAssemblies.json"),
+        4 * 1024 * 1024,
+    )
+    .ok()?;
     PHOTON_UNITY_DLLS
         .iter()
         .copied()

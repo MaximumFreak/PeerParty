@@ -38,6 +38,10 @@ const MESSAGE_MAX: usize = 1 << 20;
 const MAX_RELAY_PAYLOAD: usize = 64 * 1024;
 /// Maximum tracked subscriptions/tickets per socket.
 const MAX_PER_SOCKET: usize = 64;
+/// Maximum concurrent WebSocket sessions tracked by the realtime server.
+const MAX_SOCKETS: usize = 32;
+/// Maximum pending delayed matchmaking lobby leaves retained simultaneously.
+const MAX_DELAYED_LEAVES: usize = 256;
 /// Maximum pending LAN search or join records retained simultaneously.
 const MAX_PENDING_SEARCHES: usize = 256;
 const MAX_PENDING_JOINS: usize = 256;
@@ -307,6 +311,10 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, pending: Vec<
     let (tx, rx): (SyncSender<Out>, Receiver<Out>) = mpsc::sync_channel(OUT_QUEUE_CAP);
     {
         let mut sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
+        if sockets.len() >= MAX_SOCKETS {
+            crate::log!("nakama rt: socket cap ({MAX_SOCKETS}) reached, rejecting connection");
+            return;
+        }
         sockets.insert(
             conn_id,
             SocketEntry {

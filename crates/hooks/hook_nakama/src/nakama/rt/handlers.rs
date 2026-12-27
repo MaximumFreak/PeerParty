@@ -274,7 +274,13 @@ fn handle_party_envelope(
             Permission::InviteOnly
         };
         let lobby = make_lobby(party_id, PARTY_NS, lan.me(), max_size, perm, label);
-        let created = lan.create_lobby(lobby.clone()).unwrap_or(lobby);
+        let created = match lan.create_lobby(lobby) {
+            Ok(l) => l,
+            Err(e) => {
+                crate::log!("nakama rt: party_create failed: {e:?}");
+                return Some(Some(error_reply(cid, 13, "failed to create party")));
+            }
+        };
         let mut sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
         if let Some(s) = sockets.get_mut(&conn_id)
             && s.parties.len() < MAX_PER_SOCKET

@@ -135,13 +135,9 @@ fn ensure_loaded(st: &mut StoreState, player_ulid: &str) {
 
 fn load_from_dir(st: &mut StoreState, dir: &Path, player_ulid: &str) {
     let path = store_path_in(dir, player_ulid);
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return;
-    };
-    if meta.len() > MAX_STORE_FILE_BYTES as u64 {
-        return;
-    }
-    let Ok(text) = std::fs::read_to_string(&path) else {
+    let Ok(text) =
+        crate::util::local_store::read_to_string_bounded(&path, MAX_STORE_FILE_BYTES as u64)
+    else {
         return;
     };
     let Some(root) = Json::parse(&text) else {
@@ -212,13 +208,15 @@ fn load_from_dir(st: &mut StoreState, dir: &Path, player_ulid: &str) {
             continue;
         }
         let blob_path = file_blob_path(dir, player_ulid, id);
-        let bytes = match std::fs::metadata(&blob_path) {
-            Ok(m) if m.len() <= MAX_FILE_BYTES as u64 => match std::fs::read(&blob_path) {
-                Ok(b) => b,
-                Err(_) => continue,
-            },
-            Ok(_) => continue,
-            Err(_) if item.get_u64("size").unwrap_or(1) == 0 => Vec::new(),
+        let bytes = match crate::util::local_store::read_bounded(&blob_path, MAX_FILE_BYTES as u64)
+        {
+            Ok(b) => b,
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && item.get_u64("size").unwrap_or(1) == 0 =>
+            {
+                Vec::new()
+            }
             Err(_) => continue,
         };
         let name = item
@@ -638,6 +636,8 @@ pub fn handle_player_files(method: &str, clean_path: &str, body_bytes: &[u8]) ->
             if let Some(dir) = config::store_dir() {
                 write_file_blob(&dir, &me.player_ulid, id, body_bytes);
                 if let Err(code) = persist_to_dir(&st, &dir, &me.player_ulid) {
+                    st.files.remove(&id);
+                    remove_file_blob(&dir, &me.player_ulid, id);
                     return (code, error_json("failed to persist player files"));
                 }
             }

@@ -473,7 +473,7 @@ pub fn read_varint(r: &mut Rd, max_bytes: usize) -> R<u64> {
 }
 
 fn r_u32(r: &mut Rd) -> R<u32> {
-    Ok(read_varint(r, 5)? as u32)
+    u32::try_from(read_varint(r, 5)?).map_err(|_| "varint overflow")
 }
 
 fn r_len(r: &mut Rd) -> R<usize> {

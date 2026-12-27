@@ -79,7 +79,7 @@ fn create_lan_lobby(
     playlist_id: &str,
     data: &str,
     member_data: &str,
-) -> Lobby {
+) -> Option<Lobby> {
     let id = uuid();
     let code = generate_join_code();
     let mut lobby = Lobby::new(ns);
@@ -127,13 +127,19 @@ fn create_lan_lobby(
         id: lan.me(),
         attrs: m_attrs,
     }];
-    let created = lan.create_lobby(lobby.clone()).unwrap_or(lobby);
+    let created = match lan.create_lobby(lobby) {
+        Ok(l) => l,
+        Err(e) => {
+            crate::log!("pros: create_lan_lobby failed for {ns}: {e:?}");
+            return None;
+        }
+    };
     if ns == PARTY_NS {
         note_joined_party(&created.id);
     } else {
         note_joined_session(&created.id);
     }
-    created
+    Some(created)
 }
 
 fn find_lobby_by_code(lan: &Lan, ns: &str, code: &str) -> Option<Lobby> {
@@ -317,8 +323,9 @@ fn handle_party_create(body: &[u8]) -> Vec<u8> {
     }
 
     let corr = uuid();
-    if let Some(lan) = crate::net::lan() {
-        let lobby = create_lan_lobby(lan, PARTY_NS, max_players, "", &data, &member_data);
+    if let Some(lan) = crate::net::lan()
+        && let Some(lobby) = create_lan_lobby(lan, PARTY_NS, max_players, "", &data, &member_data)
+    {
         let upd = encode_party_update(&lobby, Some(&corr));
         broadcast_push(PUSH_MSG_PRESENCE_PARTY_UPDATE, Some(&upd));
     }
@@ -521,8 +528,9 @@ fn handle_session_create(body: &[u8]) -> Vec<u8> {
     }
 
     let corr = uuid();
-    if let Some(lan) = crate::net::lan() {
-        let lobby = create_lan_lobby(lan, SESSION_NS, max_players, &playlist_id, "", "");
+    if let Some(lan) = crate::net::lan()
+        && let Some(lobby) = create_lan_lobby(lan, SESSION_NS, max_players, &playlist_id, "", "")
+    {
         let upd = encode_session_update(&lobby, Some(&corr));
         broadcast_push(PUSH_MSG_PRESENCE_SESSION_UPDATE, Some(&upd));
     }
@@ -653,14 +661,7 @@ fn handle_quick_match(body: &[u8]) -> Vec<u8> {
     let lobby = if let Some(found) = existing {
         join_lobby_sync(lan, SESSION_NS, &found.id)
     } else {
-        Some(create_lan_lobby(
-            lan,
-            SESSION_NS,
-            4,
-            &extract_string_field(body, 2),
-            "",
-            "",
-        ))
+        create_lan_lobby(lan, SESSION_NS, 4, &extract_string_field(body, 2), "", "")
     };
     if let Some(l) = lobby {
         note_joined_session(&l.id);

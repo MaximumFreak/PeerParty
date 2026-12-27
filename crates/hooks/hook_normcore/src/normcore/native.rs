@@ -537,18 +537,21 @@ crate::sys::ffi::ffi_fn! {
             if data_len < 0 {
                 return 0;
             }
-            let cap = data_len as usize;
-            let Some(msg) = client::take_rpc_data_if_fits(h, cap, !data.is_null()) else {
+            let cap = (data_len as usize).min(MAX_CLIENT_MSG_LEN);
+            if data.is_null() || (cap > 0 && !crate::sys::win::writable(data as usize, cap)) {
+                return 0;
+            }
+            let Some(msg) = client::take_rpc_data_if_fits(h, cap, true) else {
                 return 0;
             };
             if !msg.is_empty() {
-                // SAFETY: `take_rpc_data_if_fits` ensures `data` is non-null and `msg.len() <= cap`.
+                // SAFETY: `data` was verified writable for `cap` bytes and `take_rpc_data_if_fits` ensures `msg.len() <= cap`.
                 unsafe {
                     std::ptr::copy_nonoverlapping(msg.as_ptr(), data, msg.len());
                 }
             }
-            if cap > msg.len() && !data.is_null() {
-                // SAFETY: `data` is non-null with capacity `cap > msg.len()`, so trailing bytes are in bounds.
+            if cap > msg.len() {
+                // SAFETY: `data` was verified writable for `cap > msg.len()` bytes, so trailing bytes are in bounds.
                 unsafe {
                     std::ptr::write_bytes(data.add(msg.len()), 0, cap - msg.len());
                 }

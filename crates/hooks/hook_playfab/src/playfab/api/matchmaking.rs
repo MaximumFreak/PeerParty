@@ -14,6 +14,10 @@ use super::state::{ENTITY_TYPE, MATCHING, NS, STATE, Ticket, entity_id, error, o
 
 /// How long a matched ticket stays visible so the other side can adopt the match.
 const MATCH_LINGER: Duration = Duration::from_secs(30);
+/// Maximum matchmaking tickets retained in memory.
+const MAX_TICKETS: usize = 64;
+/// Maximum matched peer lists retained in memory.
+const MAX_MATCHES: usize = 64;
 
 #[derive(Clone)]
 pub(super) struct View {
@@ -159,21 +163,50 @@ pub(super) fn cancel(which: impl Fn(&str, &Ticket) -> bool, reason: &'static str
 fn tidy(lan: &peerparty_core::Lan) {
     let expired: Vec<String> = {
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.api.state");
-        s.tickets
-            .iter_mut()
-            .filter_map(|(id, t)| {
-                if !t.cleaned
-                    && t.matched
-                        .as_ref()
-                        .is_some_and(|(_, at)| at.elapsed() > MATCH_LINGER)
-                {
-                    t.cleaned = true;
-                    Some(id.clone())
-                } else {
-                    None
-                }
-            })
-            .collect()
+        let mut to_destroy = Vec::new();
+        let mut active_matches = std::collections::HashSet::new();
+        s.tickets.retain(|id, t| {
+            let linger_expired = t
+                .matched
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() > MATCH_LINGER);
+            let canceled_expired = t.canceled.is_some()
+                && t.started.elapsed()
+                    > Duration::from_secs(t.give_up.clamp(0.0, 3600.0) as u64) + MATCH_LINGER;
+            if linger_expired && !t.cleaned {
+                t.cleaned = true;
+                to_destroy.push(id.clone());
+            }
+            if t.cleaned || canceled_expired {
+                return false;
+            }
+            if let Some((mid, _)) = &t.matched {
+                active_matches.insert(mid.clone());
+            }
+            true
+        });
+        s.matches.retain(|mid, _| active_matches.contains(mid));
+        if s.tickets.len() > MAX_TICKETS {
+            let excess = s.tickets.len() - MAX_TICKETS;
+            let mut by_age: Vec<(String, Instant)> = s
+                .tickets
+                .iter()
+                .map(|(id, t)| (id.clone(), t.started))
+                .collect();
+            by_age.sort_by_key(|(_, started)| *started);
+            for (id, _) in by_age.into_iter().take(excess) {
+                s.tickets.remove(&id);
+                to_destroy.push(id);
+            }
+        }
+        if s.matches.len() > MAX_MATCHES {
+            let excess = s.matches.len() - MAX_MATCHES;
+            let drop_ids: Vec<String> = s.matches.keys().take(excess).cloned().collect();
+            for id in drop_ids {
+                s.matches.remove(&id);
+            }
+        }
+        to_destroy
     };
     for id in expired {
         let _ = lan.destroy(&id);

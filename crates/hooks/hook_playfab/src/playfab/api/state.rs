@@ -26,28 +26,14 @@ fn encode_hex_8(bytes: &[u8]) -> String {
     out
 }
 
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
+const MAX_SAVED_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Decodes a 16-character ASCII hex PlayFab entity id onto the stack.
 pub(crate) fn decode_entity_id(s: &str) -> Option<[u8; 8]> {
-    let bytes = s.as_bytes();
-    if bytes.len() != 16 {
+    if s.len() != 16 {
         return None;
     }
-    let mut out = [0u8; 8];
-    for (dst, pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
-        let hi = hex_nibble(pair[0])?;
-        let lo = hex_nibble(pair[1])?;
-        *dst = (hi << 4) | lo;
-    }
-    Some(out)
+    crate::util::encoding::unhex(s)?.try_into().ok()
 }
 
 /// A peer's PlayFab entity id: 16 hex digits, like PlayFab's own.
@@ -134,7 +120,7 @@ pub(super) fn with_saved<T>(f: impl FnOnce(&mut Saved) -> T) -> T {
         && let Some(path) = saved_path()
     {
         s.loaded = true;
-        let text = std::fs::read(&path).ok();
+        let text = crate::util::local_store::read_bounded(&path, MAX_SAVED_BYTES).ok();
         let parsed = text
             .as_ref()
             .and_then(|t| Json::parse(std::str::from_utf8(t).ok()?));
@@ -213,9 +199,14 @@ pub(super) fn ok(data: Json) -> (u16, String) {
 }
 
 pub(super) fn error(code: u16, name: &str, number: u32, message: &str) -> (u16, String) {
+    let status = match code {
+        404 => "NotFound",
+        503 => "ServiceUnavailable",
+        _ => "BadRequest",
+    };
     let body = Json::obj(vec![
         ("code", Json::Num(code as f64)),
-        ("status", Json::str("BadRequest")),
+        ("status", Json::str(status)),
         ("error", Json::str(name)),
         ("errorCode", Json::Num(number as f64)),
         ("errorMessage", Json::str(message)),
