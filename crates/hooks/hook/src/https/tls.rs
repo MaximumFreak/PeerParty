@@ -159,7 +159,7 @@ impl Drop for Cert {
 
 pub(super) struct CertCache {
     current: Option<(u64, Arc<Cert>)>,
-    previous: Vec<Arc<Cert>>,
+    previous: std::collections::VecDeque<Arc<Cert>>,
     /// Per-SNI leaf certs signed by `RootCa` for offline-probed or dynamically learned hosts.
     by_host: BTreeMap<String, Arc<Cert>>,
 }
@@ -168,7 +168,7 @@ impl CertCache {
     pub(super) const fn new() -> Self {
         Self {
             current: None,
-            previous: Vec::new(),
+            previous: std::collections::VecDeque::new(),
             by_host: BTreeMap::new(),
         }
     }
@@ -190,9 +190,9 @@ impl CertCache {
 
     pub(super) fn push_previous(&mut self, cert: Arc<Cert>) {
         if self.previous.len() >= MAX_DYNAMIC_CERTS {
-            self.previous.remove(0);
+            self.previous.pop_front();
         }
-        self.previous.push(cert);
+        self.previous.push_back(cert);
     }
 
     pub(super) fn get_host(&self, host: &str) -> Option<Arc<Cert>> {

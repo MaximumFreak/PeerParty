@@ -385,3 +385,21 @@ fn winexinput_handles_table_untracks_closed_handles_lock_free() {
     handles.remove(0x124);
     assert!(!handles.contains(0x124));
 }
+
+#[test]
+fn opened_vecdeque_evicts_oldest_fifo_at_cap() {
+    let mut hs = STATE.opened.lock();
+    let saved: Vec<_> = hs.iter().copied().collect();
+    hs.clear();
+    for i in 0..65usize {
+        if hs.len() >= 64 {
+            hs.pop_front();
+        }
+        hs.push_back((i + 1, false, i as u64));
+    }
+    assert_eq!(hs.len(), 64);
+    assert_eq!(hs.front().copied(), Some((2, false, 1)));
+    assert_eq!(hs.back().copied(), Some((65, false, 64)));
+    hs.clear();
+    hs.extend(saved);
+}

@@ -227,3 +227,33 @@ fn apply_progression_points_advances_thresholds() {
     assert_eq!(entry.next_threshold, PROGRESSION_STEP_SIZE * 2);
     assert!(out.contains("\"step\":2"));
 }
+
+#[test]
+fn progressions_list_json_sorts_entries_by_key() {
+    let mut st = StoreState::default();
+    for (k, points) in [("zeta", 30_u64), ("alpha", 10), ("mid", 20)] {
+        st.progressions.insert(
+            k.to_string(),
+            ProgressionEntry {
+                key: k.to_string(),
+                points,
+                step: 1,
+                previous_threshold: 0,
+                next_threshold: PROGRESSION_STEP_SIZE,
+            },
+        );
+    }
+
+    let (status, body) = leaderboards::progressions_list_json(&st);
+    assert_eq!(status, 200);
+    let Some(parsed) = Json::parse(&body) else {
+        panic!("progressions_list_json must emit valid JSON");
+    };
+    let keys: Vec<&str> = parsed
+        .get("items")
+        .as_arr()
+        .iter()
+        .filter_map(|item| item.get_str("progression_key"))
+        .collect();
+    assert_eq!(keys, vec!["alpha", "mid", "zeta"]);
+}
