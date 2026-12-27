@@ -340,39 +340,53 @@ fn begin_join(id: String, cb: usize, cd: usize, start: impl FnOnce() -> Result<(
     let err = match start() {
         Ok(()) => {
             const MAX_JOINS: usize = 128;
-            let mut h = super::lock_sdk(&H, "eos.lobby.h");
-            let h = &mut *h;
-            if let Some(waiting) = h.joins.get_mut(&id) {
-                waiting.push((cb, cd));
-                return;
-            }
-            if let Some(evicted) = crate::eos::shared_handles::fifo_evict_if_full(
-                &mut h.joins,
-                &mut h.joins_order,
-                &id,
-                MAX_JOINS,
-            ) {
-                h.held.remove(&evicted);
-                h.held_order.retain(|k| k != &evicted);
-            }
-            if let Some(evicted) = crate::eos::shared_handles::fifo_evict_if_full(
-                &mut h.held,
-                &mut h.held_order,
-                &id,
-                MAX_JOINS,
-            ) {
-                h.joins.remove(&evicted);
-                h.joins_order.retain(|k| k != &evicted);
-            }
-            let is_new_join = !h.joins.contains_key(&id);
-            h.joins.entry(id.clone()).or_default().push((cb, cd));
-            if is_new_join {
-                h.joins_order.push_back(id.clone());
-            }
-            let is_new_held = !h.held.contains_key(&id);
-            h.held.entry(id.clone()).or_default();
-            if is_new_held {
-                h.held_order.push_back(id);
+            let evicted_cbs = {
+                let mut h = super::lock_sdk(&H, "eos.lobby.h");
+                let h = &mut *h;
+                if let Some(waiting) = h.joins.get_mut(&id) {
+                    waiting.push((cb, cd));
+                    return;
+                }
+                let mut evicted_cbs = Vec::new();
+                if h.joins.len() >= MAX_JOINS && !h.joins.contains_key(&id) {
+                    while let Some(oldest) = h.joins_order.pop_front() {
+                        if let Some(cbs) = h.joins.remove(&oldest) {
+                            for (ecb, ecd) in cbs {
+                                evicted_cbs.push((oldest.clone(), ecb, ecd));
+                            }
+                            h.held.remove(&oldest);
+                            h.held_order.retain(|k| k != &oldest);
+                            break;
+                        }
+                    }
+                }
+                if let Some(evicted) = crate::eos::shared_handles::fifo_evict_if_full(
+                    &mut h.held,
+                    &mut h.held_order,
+                    &id,
+                    MAX_JOINS,
+                ) {
+                    if let Some(cbs) = h.joins.remove(&evicted) {
+                        for (ecb, ecd) in cbs {
+                            evicted_cbs.push((evicted.clone(), ecb, ecd));
+                        }
+                    }
+                    h.joins_order.retain(|k| k != &evicted);
+                }
+                let is_new_join = !h.joins.contains_key(&id);
+                h.joins.entry(id.clone()).or_default().push((cb, cd));
+                if is_new_join {
+                    h.joins_order.push_back(id.clone());
+                }
+                let is_new_held = !h.held.contains_key(&id);
+                h.held.entry(id.clone()).or_default();
+                if is_new_held {
+                    h.held_order.push_back(id);
+                }
+                evicted_cbs
+            };
+            for (evicted_id, ecb, ecd) in evicted_cbs {
+                complete(ecb, ecd, LIMIT_EXCEEDED, &evicted_id);
             }
             return;
         }
@@ -662,7 +676,7 @@ fn notify(ev: &Event) {
         }
         Event::JoinDone { lobby, result } => {
             let joined = *result == JoinResult::Ok;
-            let (token, count) = {
+            let (token, count, evicted) = {
                 let mut h = super::lock_sdk(&H, "eos.lobby.h");
                 let Some(waiting) = h.joins.remove(lobby) else {
                     return;
@@ -670,16 +684,23 @@ fn notify(ev: &Event) {
                 h.joins_order.retain(|k| k != lobby);
                 let count = waiting.len();
                 const MAX_DELIVERING: usize = 128;
-                if h.delivering.len() >= MAX_DELIVERING
+                let evicted = if h.delivering.len() >= MAX_DELIVERING
                     && let Some(&oldest) = h.delivering.keys().min()
                 {
-                    h.delivering.remove(&oldest);
-                }
+                    h.delivering.remove(&oldest).map(|(l, _, w)| (l, w))
+                } else {
+                    None
+                };
                 let token = h.next_delivery;
                 h.next_delivery = h.next_delivery.wrapping_add(1);
                 h.delivering.insert(token, (lobby.clone(), joined, waiting));
-                (token, count)
+                (token, count, evicted)
             };
+            if let Some((evicted_lobby, evicted_cbs)) = evicted {
+                for (ecb, ecd) in evicted_cbs {
+                    complete(ecb, ecd, LIMIT_EXCEEDED, &evicted_lobby);
+                }
+            }
             trace("EOS_Lobby_JoinLobby(done)", || {
                 format!("{lobby} {result:?} ({count} call(s))")
             });

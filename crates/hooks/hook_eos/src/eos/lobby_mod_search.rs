@@ -7,7 +7,7 @@ use peerparty_core::{Attr, Filter, Lobby, LobbyError, Op, Permission, Value};
 use super::super::abi::{self, result::*};
 use super::super::ids::{self, text};
 use super::super::shared_handles::{
-    AttrCopy, eos_count_fn, eos_fn, hand_out_details as insert_details, handle_key,
+    AttrCopy, eos_count_fn, eos_fn, hand_out_details_fifo, handle_key,
 };
 use super::super::{hand_out, lan, later, owned_str, trace};
 use super::{H, ModObj, NS, call, complete, hand_out_attr, lobby_error};
@@ -67,9 +67,12 @@ eos_fn! {
         // SAFETY: `o` is checked non-null above; `Value` points to an optional C string.
         let id = unsafe { text((*o).Value as *const c_char) }.unwrap_or_default();
         let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
+        let h = &mut *h;
         match h.invites.by_invite_id(&id) {
             // SAFETY: `out` is a valid non-null out-pointer checked above.
-            Some(l) => unsafe { insert_details(&mut h.details, l, out) },
+            Some(l) => unsafe {
+                hand_out_details_fifo(&mut h.details, &mut h.details_order, l, out)
+            },
             None => NOT_FOUND,
         }
     };
@@ -82,9 +85,12 @@ eos_fn! {
         // SAFETY: `o` is checked non-null above.
         let ev = unsafe { (*o).UiEventId };
         let mut h = super::super::lock_sdk(&H, "eos.lobby.h");
+        let h = &mut *h;
         match h.invites.by_ui_event(ev) {
             // SAFETY: `out` is a valid non-null out-pointer checked above.
-            Some(l) => unsafe { insert_details(&mut h.details, l, out) },
+            Some(l) => unsafe {
+                hand_out_details_fifo(&mut h.details, &mut h.details_order, l, out)
+            },
             None => NOT_FOUND,
         }
     };
@@ -346,10 +352,13 @@ eos_fn! {
         // SAFETY: `out` is checked non-null above.
         unsafe { *out = 0 };
         let mut hs = super::super::lock_sdk(&H, "eos.lobby.h");
+        let hs = &mut *hs;
         // SAFETY: `o` is checked non-null above.
         match unsafe { hs.search.get_result(h, o, INVALID_PARAMETERS) } {
             // SAFETY: `out` is checked non-null above.
-            Ok(lobby) => unsafe { insert_details(&mut hs.details, lobby, out) },
+            Ok(lobby) => unsafe {
+                hand_out_details_fifo(&mut hs.details, &mut hs.details_order, lobby, out)
+            },
             Err(code) => code,
         }
     };

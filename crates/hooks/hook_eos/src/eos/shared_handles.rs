@@ -315,32 +315,6 @@ pub(super) fn fifo_insert_set<K: Eq + std::hash::Hash + Clone>(
     }
 }
 
-/// Inserts a boxed `Lobby` details handle into `details` and writes its handle to `*out`.
-///
-/// # Safety
-/// If non-null, `out` must be writable.
-pub(super) unsafe fn hand_out_details(
-    details: &mut HashMap<usize, Box<Lobby>>,
-    lobby: Lobby,
-    out: *mut usize,
-) -> i32 {
-    if out.is_null() {
-        return INVALID_PARAMETERS;
-    }
-    let d = Box::new(lobby);
-    let k = handle_key(&*d);
-    if details.len() >= MAX_EOS_HANDLES
-        && !details.contains_key(&k)
-        && let Some(&oldest) = details.keys().min()
-    {
-        details.remove(&oldest);
-    }
-    details.insert(k, d);
-    // SAFETY: `out` was checked non-null and caller guarantees it is writable.
-    unsafe { *out = k };
-    SUCCESS
-}
-
 /// Shared attribute conversion and handout helpers.
 pub(super) struct AttrCopy;
 
@@ -800,26 +774,34 @@ mod tests {
     }
 
     #[test]
-    fn hand_out_details_rejects_null_and_stores_valid_handle() {
+    fn hand_out_details_fifo_rejects_null_and_stores_valid_handle() {
         let mut details = HashMap::new();
+        let mut order = VecDeque::new();
         assert_eq!(
             // SAFETY: Null `out` pointer returns `INVALID_PARAMETERS` without writing.
             unsafe {
-                hand_out_details(&mut details, Lobby::new("eos.lobby"), std::ptr::null_mut())
+                hand_out_details_fifo(
+                    &mut details,
+                    &mut order,
+                    Lobby::new("eos.lobby"),
+                    std::ptr::null_mut(),
+                )
             },
             INVALID_PARAMETERS
         );
         assert!(details.is_empty());
+        assert!(order.is_empty());
 
         let mut out = 0usize;
         let mut l = Lobby::new("eos.lobby");
         l.id = "det-1".into();
         assert_eq!(
             // SAFETY: `out` is a valid mutable stack local.
-            unsafe { hand_out_details(&mut details, l, &mut out) },
+            unsafe { hand_out_details_fifo(&mut details, &mut order, l, &mut out) },
             SUCCESS
         );
         assert_ne!(out, 0);
         assert_eq!(details[&out].id, "det-1");
+        assert_eq!(order.len(), 1);
     }
 }

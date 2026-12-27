@@ -217,6 +217,7 @@ eos_fn! {
         let Some(name) = (unsafe { ptr_text(o) }) else { return done(cb, cd, INVALID_PARAMETERS); };
         let (s, cancelled_cbs, cancelled_ids) = {
             let mut h = crate::eos::lock_sdk(&H, "eos.sessions.h");
+            let h = &mut *h;
             let s = h.sessions.remove(&name);
             if let Some(s) = &s {
                 h.registered.remove(&s.id);
@@ -246,6 +247,7 @@ eos_fn! {
                 }
             };
             h.joins.retain(|id, waiters| cancel_waiters(id, waiters));
+            h.joins_order.retain(|k| h.joins.contains_key(k));
             h.delivering
                 .retain(|_, (id, waiters)| cancel_waiters(id, waiters));
             (s, cancelled_cbs, cancelled_ids)
