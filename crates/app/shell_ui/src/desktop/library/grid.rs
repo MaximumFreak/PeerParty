@@ -4,7 +4,10 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
 };
 
-use super::{QuickPlayStyle, pad_pill_layout, paint_live_badge, paint_quick_play_button};
+use super::chrome::{
+    PadPillStyle, QuickPlayStyle, pad_pill_layout, paint_live_badge, paint_pad_pill_chrome,
+    paint_quick_play_button,
+};
 use crate::backend::{GameEntry as Game, GameSource as Source};
 use crate::desktop::{Action, App, IconSlot, file_uri, fx, hover_in, widgets};
 use peerparty_rt::t;
@@ -452,11 +455,11 @@ impl App {
         );
 
         if let (Some((glyph_w, lg, _)), Some(pill)) = (play_info, play_rect) {
-            super::paint_pad_pill_chrome(
+            paint_pad_pill_chrome(
                 p,
                 pill,
                 sel,
-                super::PadPillStyle {
+                PadPillStyle {
                     radius: 12.5,
                     shadow_blur: 12,
                     shadow_alpha: 120.0,
@@ -483,11 +486,11 @@ impl App {
         }
 
         let pill = opt_rect;
-        super::paint_pad_pill_chrome(
+        paint_pad_pill_chrome(
             p,
             pill,
             sel,
-            super::PadPillStyle {
+            PadPillStyle {
                 radius: 12.5,
                 shadow_blur: 10,
                 shadow_alpha: 100.0,

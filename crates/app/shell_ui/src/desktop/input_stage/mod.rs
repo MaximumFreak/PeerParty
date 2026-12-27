@@ -7,10 +7,11 @@
 mod cards;
 mod dock;
 mod state;
+mod ui_helpers;
 
 use std::collections::HashMap;
 
-use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Sense, Stroke, pos2, vec2};
+use eframe::egui::{self, Color32, CornerRadius, Margin, Rect, Sense, Stroke, vec2};
 
 use super::{fx, widgets};
 use peerparty_input::input_hub::KbmDeviceInfo;
@@ -36,6 +37,7 @@ pub use state::{InputStage, profile_chips};
 use cards::draw_instance_cards_column;
 use dock::{draw_drag_ghost_pill, draw_hardware_dock_column, draw_live_monitor_drawer};
 use state::{StagePhase, WizardState, step_guided_wizard};
+use ui_helpers::{mini_btn, mini_btn_width};
 
 /// Renders the Input Stage modal over the launcher window. Returns `(closed, changed)`.
 pub fn show_modal(
@@ -551,39 +553,6 @@ fn button_width(ui: &egui::Ui, has_icon: bool, label: &str) -> f32 {
         0.0
     };
     galley.size().x + icon_w + if label.is_empty() { 18.0 } else { 30.0 }
-}
-
-pub(super) fn mini_btn_width(ui: &egui::Ui, label: &str) -> f32 {
-    ui.painter()
-        .layout_no_wrap(label.to_string(), theme::strong(11.0), TEXT)
-        .size()
-        .x
-        + 12.0
-}
-
-pub(super) fn mini_btn(ui: &mut egui::Ui, label: &str, color: Color32) -> bool {
-    let gal =
-        ui.painter()
-            .layout_no_wrap(label.to_string(), theme::strong(11.0), Color32::PLACEHOLDER);
-    let (r, resp) = ui.allocate_exact_size(vec2(gal.size().x + 12.0, 22.0), Sense::click());
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hot = theme::anim(
-        ui.ctx(),
-        resp.id.with("hot"),
-        resp.hovered() || widgets::is_focused(&resp),
-    );
-    ui.painter()
-        .rect_filled(r, 6.0, Color32::from_white_alpha((8.0 + 12.0 * hot) as u8));
-    ui.painter().galley(
-        pos2(
-            r.center().x - gal.size().x / 2.0,
-            r.center().y - gal.size().y / 2.0,
-        ),
-        gal,
-        theme::mix(color, TEXT, hot),
-    );
-    widgets::ring(ui, &resp, 6.0);
-    resp.clicked()
 }
 
 #[cfg(test)]

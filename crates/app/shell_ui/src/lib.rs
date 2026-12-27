@@ -84,6 +84,7 @@ mod perf_cards;
 mod perf_stage;
 mod players;
 mod players_rows;
+mod players_types;
 mod shell_impl;
 pub(crate) mod sync;
 #[cfg(test)]

@@ -4,6 +4,7 @@
 
 use eframe::egui::{self, RichText};
 
+pub use super::settings_help::sdk_name;
 use super::settings_help::{differs_from_recommended, overlay, reset_to_recommended, undo_reset};
 use super::{App, Category, View, first_focus};
 use peerparty_rt::store::sdk_modes;
@@ -49,8 +50,6 @@ impl Tab {
     }
 }
 
-#[cfg(test)]
-pub use peerparty_rt::game_state::layer_name;
 pub use peerparty_rt::game_state::{layer_off_effect, layers};
 
 /// The modes a service can be in, in the order the labels list them.
@@ -67,15 +66,6 @@ pub fn mode_labels(sdk: &str) -> [&'static str; 3] {
         ]
     } else {
         [t!("mode.lan"), t!("mode.auto"), t!("mode.official")]
-    }
-}
-
-/// A service's name as the list shows it.
-pub fn sdk_name(sdk: &str, label: &'static str) -> &'static str {
-    match sdk {
-        "steam" => t!("sdk.steam_lobbies"),
-        "steamid" => t!("sdk.steam_id"),
-        _ => label,
     }
 }
 

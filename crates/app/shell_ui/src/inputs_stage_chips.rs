@@ -1,9 +1,8 @@
 //! Pane chip collection, layout, and drag/drop FX helpers extracted from `inputs_stage.rs`.
 
-use eframe::egui::{self, Color32, Stroke, pos2};
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke, pos2};
 
 use super::inputs::PaneChip;
-use super::inputs_stage::StageDrawCtx;
 use super::{
     INPUT_DRAG_PICKUP_SECS, INPUT_DROP_RIPPLE_SECS, INPUT_SNAP_BACK_SECS, ShellSessionView, ShellUi,
 };
@@ -19,6 +18,28 @@ use peerparty_ui_kit::input_stage::{
     draw_drag_ghost_card, kbm_info_for, layout_pane_chips, owner_of_device,
 };
 use peerparty_ui_kit::theme::{self, GOOD, TEXT, TEXT2, WARN};
+
+pub(super) struct StagePointer {
+    pub(super) cursor: Pos2,
+    pub(super) pointer_down: bool,
+    pub(super) pressed_now: bool,
+    pub(super) released_now: bool,
+    pub(super) pointer_free: bool,
+}
+
+pub(super) struct StageDrawCtx<'a> {
+    pub(super) stage_rect: Rect,
+    pub(super) ease: f32,
+    pub(super) pulse_wave: f32,
+    pub(super) view: &'a ShellSessionView,
+    pub(super) profiles: &'a [InstanceInputs],
+    pub(super) pointer: StagePointer,
+    pub(super) has_active_drag: bool,
+    pub(super) is_targeting: bool,
+    pub(super) hovered_drag_pane: Option<usize>,
+    pub(super) hovered_select_pane: Option<usize>,
+    pub(super) drag_dev: Option<StageDevice>,
+}
 
 pub(super) struct ChipLayout {
     pub(super) chip_font: f32,

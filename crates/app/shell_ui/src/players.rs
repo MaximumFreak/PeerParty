@@ -1,9 +1,10 @@
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Color32, CornerRadius, RichText, Sense, Stroke, vec2};
+use eframe::egui::{self, CornerRadius, RichText, Sense, Stroke, vec2};
 
 use super::chrome::take_panel_focus;
 use super::players_rows::{draw_warn_card, peer_detail};
+use super::players_types::{LocalPlayerRowArgs, PeerRowArgs};
 use super::{ShellAction, ShellSessionView, ShellUi};
 use peerparty_input::pad;
 use peerparty_rt::store::Prefs;
@@ -24,36 +25,6 @@ struct PeerBucket<'a> {
     icon: Icon,
     id_prefix: &'a str,
     peers: &'a [&'a peerparty_rt::game_state::Peer],
-}
-
-pub(super) struct LocalRowCtx<'a> {
-    pub(super) view: &'a ShellSessionView,
-    pub(super) active_copy: usize,
-    pub(super) active_game: &'a peerparty_rt::game_state::GameState,
-    pub(super) pl: &'a super::ShellPlayerRow,
-    pub(super) col: Color32,
-    pub(super) is_active: bool,
-    pub(super) is_starting: bool,
-    pub(super) matched_peer: Option<&'a peerparty_rt::game_state::Peer>,
-    pub(super) expanded: bool,
-    pub(super) has_own_ip: bool,
-    pub(super) local_ip: Option<String>,
-    pub(super) internet_ip: Option<String>,
-}
-
-pub(super) struct LocalPlayerRowArgs<'a> {
-    pub(super) view: &'a ShellSessionView,
-    pub(super) active_copy: usize,
-    pub(super) active_game: &'a peerparty_rt::game_state::GameState,
-    pub(super) pl: &'a super::ShellPlayerRow,
-    pub(super) matched_peer: Option<&'a peerparty_rt::game_state::Peer>,
-}
-
-pub(super) struct PeerRowArgs<'a> {
-    pub(super) active_copy: usize,
-    pub(super) total_players: usize,
-    pub(super) game: &'a peerparty_rt::game_state::GameState,
-    pub(super) peer: &'a peerparty_rt::game_state::Peer,
 }
 
 impl ShellUi {

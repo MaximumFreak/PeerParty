@@ -3,7 +3,9 @@ use std::time::Instant;
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, StrokeKind, pos2, vec2};
 
 use super::inputs::{PaneChip, effective_profiles};
-use super::inputs_stage_chips::{collect_pane_chips, compute_chip_layout};
+use super::inputs_stage_chips::{
+    StageDrawCtx, StagePointer, collect_pane_chips, compute_chip_layout,
+};
 use super::{
     DragPhase, INPUT_DRAG_THRESHOLD, INPUT_DROP_RIPPLE_SECS, INPUT_SNAP_BACK_SECS, InputDrag,
     ShellAction, ShellSessionView, ShellUi, SnapBack, map_slot_to_stage,
@@ -14,28 +16,6 @@ use peerparty_rt::launch_types::{InstanceInputMode, InstanceInputs};
 use peerparty_rt::t;
 use peerparty_ui_kit::input_stage::{draw_dashed_pill, owner_of_device};
 use peerparty_ui_kit::theme::{self, ACCENT_HI, CARD_HI, GOOD, TEXT, TEXT2, TEXT3, WARN};
-
-pub(super) struct StagePointer {
-    cursor: Pos2,
-    pointer_down: bool,
-    pressed_now: bool,
-    released_now: bool,
-    pointer_free: bool,
-}
-
-pub(super) struct StageDrawCtx<'a> {
-    pub(super) stage_rect: Rect,
-    pub(super) ease: f32,
-    pub(super) pulse_wave: f32,
-    pub(super) view: &'a ShellSessionView,
-    pub(super) profiles: &'a [InstanceInputs],
-    pub(super) pointer: StagePointer,
-    pub(super) has_active_drag: bool,
-    pub(super) is_targeting: bool,
-    pub(super) hovered_drag_pane: Option<usize>,
-    pub(super) hovered_select_pane: Option<usize>,
-    pub(super) drag_dev: Option<StageDevice>,
-}
 
 struct PaneLayout {
     index: usize,
