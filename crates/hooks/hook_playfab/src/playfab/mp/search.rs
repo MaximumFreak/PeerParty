@@ -437,17 +437,14 @@ pub(super) fn match_mem(match_id: &str, members: &[(String, String)]) -> Box<Mat
 }
 
 pub(super) fn pump_tickets(s: &mut State) {
-    let hs: Vec<usize> = s.tickets.keys().copied().collect();
-    for h in hs {
-        let Some(t) = s.tickets.get_mut(&h) else {
-            continue;
-        };
+    let ticket_changes = &mut s.ticket_changes;
+    for (&h, t) in s.tickets.iter_mut() {
         if t.done {
             continue;
         }
         if t.status == TICKET_CREATING {
             t.status = TICKET_WAITING;
-            s.ticket_changes.push(
+            ticket_changes.push(
                 TicketChanged {
                     ty: TICKET_STATUS_CHANGED,
                     ticket: h,
@@ -485,14 +482,14 @@ pub(super) fn pump_tickets(s: &mut State) {
         };
         t.done = true;
         let ctx = t.ctx;
-        s.ticket_changes.push(
+        ticket_changes.push(
             TicketChanged {
                 ty: TICKET_STATUS_CHANGED,
                 ticket: h,
             },
             Vec::new(),
         );
-        s.ticket_changes.push(
+        ticket_changes.push(
             TicketCompleted {
                 ty: TICKET_COMPLETED,
                 result,
