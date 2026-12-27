@@ -2,7 +2,7 @@
 //! `/api/presence/query`), Social/Friends (`/basic/social/*`), and ChatV2
 //! (`/object/chatV2/*`) backed by PeerParty LAN.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -180,12 +180,15 @@ impl Default for PresenceRec {
 #[derive(Default)]
 struct SocialState {
     parties: HashMap<String, PartyRec>,
+    party_order: VecDeque<String>,
     party_invites: Vec<(String, String)>, // (party_id, invited_by)
     friends: BTreeSet<String>,
     blocked: BTreeSet<String>,
     friend_invites: Vec<(String, String)>, // (player_id, direction)
     presence: HashMap<String, PresenceRec>,
+    presence_order: VecDeque<String>,
     chat_rooms: HashMap<String, ChatRoomRec>,
+    chat_room_order: VecDeque<String>,
 }
 
 fn state() -> &'static Mutex<SocialState> {
@@ -317,13 +320,7 @@ pub fn on_lan_peer_presence(peer_tag: i64, online: bool) {
     let now = iso_utc(unix_secs());
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-        if st.presence.len() >= MAX_PRESENCE
-            && !st.presence.contains_key(&pid)
-            && let Some(first) = st.presence.keys().next().cloned()
-        {
-            st.presence.remove(&first);
-        }
-        st.presence.insert(
+        st.insert_presence(
             pid.clone(),
             PresenceRec {
                 online,
@@ -382,12 +379,7 @@ fn create_party(local_pid: &str, parsed: &Json) -> (u16, String) {
     let resp = rec.to_json().to_string();
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-        if st.parties.len() >= MAX_PARTIES
-            && let Some(first) = st.parties.keys().next().cloned()
-        {
-            st.parties.remove(&first);
-        }
-        st.parties.insert(id.clone(), rec);
+        st.insert_party(id.clone(), rec);
     }
     emit_party_event("PartyUpdated", &id);
     (200, resp)
@@ -439,7 +431,7 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
                 st.party_invites.retain(|(pid, _)| pid != *id);
-                st.parties.insert((*id).to_string(), rec);
+                st.insert_party((*id).to_string(), rec);
             }
             emit_party_event("PlayerJoined", id);
             (200, resp)
@@ -654,13 +646,7 @@ pub fn handle_presence(method: &str, path: &str, body: &str) -> (u16, String) {
         ("PUT", ["api", "players", player_id, "presence"]) => {
             let now = iso_utc(unix_secs());
             let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-            if st.presence.len() >= MAX_PRESENCE
-                && !st.presence.contains_key(*player_id)
-                && let Some(first) = st.presence.keys().next().cloned()
-            {
-                st.presence.remove(&first);
-            }
-            let entry = st.presence.entry((*player_id).to_string()).or_default();
+            let entry = st.presence_entry_mut(player_id);
             entry.online = true;
             entry.last_online = now;
             (200, "{}".to_string())
@@ -689,13 +675,7 @@ pub fn handle_presence(method: &str, path: &str, body: &str) -> (u16, String) {
             };
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-                if st.presence.len() >= MAX_PRESENCE
-                    && !st.presence.contains_key(*player_id)
-                    && let Some(first) = st.presence.keys().next().cloned()
-                {
-                    st.presence.remove(&first);
-                }
-                st.presence.insert((*player_id).to_string(), rec.clone());
+                st.insert_presence((*player_id).to_string(), rec.clone());
             }
             let notif = Json::obj(vec![
                 ("friendId", Json::str(*player_id)),
@@ -928,19 +908,14 @@ pub fn handle_chat(method: &str, path: &str, body: &str) -> (u16, String) {
             let room_json = rec.to_json();
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-                if st.chat_rooms.len() >= MAX_CHAT_ROOMS
-                    && let Some(first) = st.chat_rooms.keys().next().cloned()
-                {
-                    st.chat_rooms.remove(&first);
-                }
-                st.chat_rooms.insert(id, rec);
+                st.insert_chat_room(id, rec);
             }
             (200, Json::obj(vec![("room", room_json)]).to_string())
         }
         ("DELETE", ["object", "chatV2" | "chatv2", _, "rooms"]) => {
             if let Some(id) = parsed.get_str("roomId") {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
-                st.chat_rooms.remove(id);
+                st.remove_chat_room(id);
             }
             (
                 200,

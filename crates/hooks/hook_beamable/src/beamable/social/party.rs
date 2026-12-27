@@ -1,7 +1,80 @@
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 
 use super::super::auth::error_json;
-use super::{emit_party_event, publish_party_to_lan, state, sync_party_lan_id};
+use super::{
+    ChatRoomRec, MAX_CHAT_ROOMS, MAX_PARTIES, MAX_PRESENCE, PartyRec, PresenceRec, SocialState,
+    emit_party_event, publish_party_to_lan, state, sync_party_lan_id,
+};
+
+impl SocialState {
+    pub(super) fn insert_party(&mut self, id: String, rec: PartyRec) {
+        if !self.parties.contains_key(&id) {
+            while self.parties.len() >= MAX_PARTIES {
+                let Some(oldest) = self.party_order.pop_front() else {
+                    break;
+                };
+                self.parties.remove(&oldest);
+            }
+            self.party_order.push_back(id.clone());
+        }
+        self.parties.insert(id, rec);
+    }
+
+    pub(super) fn remove_party(&mut self, id: &str) -> Option<PartyRec> {
+        let removed = self.parties.remove(id);
+        if removed.is_some() {
+            self.party_order.retain(|k| k != id);
+        }
+        removed
+    }
+
+    pub(super) fn insert_presence(&mut self, pid: String, rec: PresenceRec) {
+        if !self.presence.contains_key(&pid) {
+            while self.presence.len() >= MAX_PRESENCE {
+                let Some(oldest) = self.presence_order.pop_front() else {
+                    break;
+                };
+                self.presence.remove(&oldest);
+            }
+            self.presence_order.push_back(pid.clone());
+        }
+        self.presence.insert(pid, rec);
+    }
+
+    pub(super) fn presence_entry_mut(&mut self, pid: &str) -> &mut PresenceRec {
+        if !self.presence.contains_key(pid) {
+            while self.presence.len() >= MAX_PRESENCE {
+                let Some(oldest) = self.presence_order.pop_front() else {
+                    break;
+                };
+                self.presence.remove(&oldest);
+            }
+            self.presence_order.push_back(pid.to_string());
+        }
+        self.presence.entry(pid.to_string()).or_default()
+    }
+
+    pub(super) fn insert_chat_room(&mut self, id: String, rec: ChatRoomRec) {
+        if !self.chat_rooms.contains_key(&id) {
+            while self.chat_rooms.len() >= MAX_CHAT_ROOMS {
+                let Some(oldest) = self.chat_room_order.pop_front() else {
+                    break;
+                };
+                self.chat_rooms.remove(&oldest);
+            }
+            self.chat_room_order.push_back(id.clone());
+        }
+        self.chat_rooms.insert(id, rec);
+    }
+
+    pub(super) fn remove_chat_room(&mut self, id: &str) -> Option<ChatRoomRec> {
+        let removed = self.chat_rooms.remove(id);
+        if removed.is_some() {
+            self.chat_room_order.retain(|k| k != id);
+        }
+        removed
+    }
+}
 
 pub(super) fn remove_member_from_party(
     id: &str,
@@ -25,10 +98,10 @@ pub(super) fn remove_member_from_party(
         }
         p.members.retain(|m| m != target);
         if p.members.is_empty() {
-            let removed = st.parties.remove(id);
+            let removed = st.remove_party(id);
             (None, removed.and_then(|r| r.lan_id), None)
         } else if !kicked {
-            let removed = st.parties.remove(id);
+            let removed = st.remove_party(id);
             (removed.and_then(|r| r.lan_id), None, None)
         } else {
             if p.leader == target

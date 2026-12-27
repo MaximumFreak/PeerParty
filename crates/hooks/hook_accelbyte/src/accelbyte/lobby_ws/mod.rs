@@ -82,6 +82,8 @@ struct LobbyState {
     sockets: HashMap<u64, SyncSender<Out>>,
     /// One-shot waiters for HTTP `POST .../join` waiting on `Event::JoinDone`.
     join_waiters: HashMap<String, VecDeque<(u64, Sender<JoinResult>)>>,
+    /// FIFO insertion order for `join_waiters` keys.
+    join_waiter_order: VecDeque<String>,
     /// Search IDs initiated by the background matchmaker pump.
     mm_searches: HashSet<u64>,
     /// Active Match2 tickets keyed by `ticket_id`.
@@ -286,6 +288,7 @@ impl Drop for JoinWaiter {
             list.retain(|(tok, _)| *tok != self.token);
             if list.is_empty() {
                 st.join_waiters.remove(&self.lobby_id);
+                st.join_waiter_order.retain(|k| k != &self.lobby_id);
             }
         }
     }
@@ -299,11 +302,13 @@ pub fn register_join_waiter(lobby_id: &str) -> JoinWaiter {
     let list = if let Some(list) = st.join_waiters.get_mut(lobby_id) {
         list
     } else {
-        if st.join_waiters.len() >= MAX_PENDING_JOINS
-            && let Some(first) = st.join_waiters.keys().next().cloned()
-        {
-            st.join_waiters.remove(&first);
+        while st.join_waiters.len() >= MAX_PENDING_JOINS {
+            let Some(oldest) = st.join_waiter_order.pop_front() else {
+                break;
+            };
+            st.join_waiters.remove(&oldest);
         }
+        st.join_waiter_order.push_back(lobby_id.to_string());
         st.join_waiters.entry(lobby_id.to_string()).or_default()
     };
     if list.len() >= MAX_WAITERS_PER_LOBBY {
@@ -501,6 +506,7 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
         Event::JoinDone { lobby, result } => {
             let waiters = {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+                st.join_waiter_order.retain(|k| k != &lobby);
                 st.join_waiters.remove(&lobby)
             };
             if let Some(list) = waiters {

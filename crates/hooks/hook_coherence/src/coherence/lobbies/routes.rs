@@ -161,7 +161,7 @@ fn handle_remove_player(id: &str, target_pid: &str) -> (u16, String) {
     .to_string();
     let mut owner_push: Option<String> = None;
     let destroy_lan_id = if lobby.players.is_empty() {
-        st.lobbies.remove(id).and_then(|l| l.lan_lobby_id)
+        st.remove_lobby(id).and_then(|l| l.lan_lobby_id)
     } else {
         if lobby.owner_id == target_pid {
             lobby.owner_id = lobby.players[0].player_id.clone();
@@ -310,7 +310,7 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
     match action {
         "messages" => {
             let (pid, _) = local_identity();
-            {
+            let member_pids: Vec<String> = {
                 let st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
                 let Some(lobby) = st.lobbies.get(id) else {
                     return (404, error_json("ERR_LOBBY_NOT_FOUND", "lobby not found"));
@@ -324,7 +324,13 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
                         ),
                     );
                 }
-            }
+                let mut pids: Vec<String> =
+                    lobby.players.iter().map(|p| p.player_id.clone()).collect();
+                if !lobby.owner_id.is_empty() && !pids.iter().any(|p| p == &lobby.owner_id) {
+                    pids.push(lobby.owner_id.clone());
+                }
+                pids
+            };
             let text: String = parsed
                 .get_str("message")
                 .or_else(|| parsed.get_str("text"))
@@ -342,8 +348,10 @@ fn handle_lobby_action(id: &str, action: &str, parsed: &Json) -> (u16, String) {
             ws::broadcast_push("/lobbies/messages", &push);
             if let Some(lan) = crate::net::lan_if_started() {
                 let me = lan.me();
-                for peer in lan.peer_ids() {
-                    if peer != me {
+                for mp in &member_pids {
+                    if let Some(peer) = peer_from_player_id(mp)
+                        && peer != me
+                    {
                         let _ = lan.send(
                             peer,
                             CHAT_SOCK,

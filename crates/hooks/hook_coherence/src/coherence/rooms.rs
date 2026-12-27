@@ -4,7 +4,7 @@
 //! Rooms and Worlds are advertised across PeerParty's LAN engine (`ROOM_NS`, `WORLD_NS`)
 //! and point clients at PeerParty's local Replication Server (`rs.rs`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -60,7 +60,53 @@ struct GameServerRecord {
 #[derive(Default)]
 struct RoomsState {
     rooms: HashMap<u64, RoomRecord>,
+    room_order: VecDeque<u64>,
     gameservers: HashMap<String, GameServerRecord>,
+    gameserver_order: VecDeque<String>,
+}
+
+impl RoomsState {
+    fn insert_room(&mut self, uid: u64, rec: RoomRecord) {
+        if !self.rooms.contains_key(&uid) {
+            while self.rooms.len() >= MAX_ROOMS {
+                let Some(oldest) = self.room_order.pop_front() else {
+                    break;
+                };
+                self.rooms.remove(&oldest);
+            }
+            self.room_order.push_back(uid);
+        }
+        self.rooms.insert(uid, rec);
+    }
+
+    fn remove_room(&mut self, uid: u64) -> Option<RoomRecord> {
+        let removed = self.rooms.remove(&uid);
+        if removed.is_some() {
+            self.room_order.retain(|k| *k != uid);
+        }
+        removed
+    }
+
+    fn insert_gameserver(&mut self, id: String, rec: GameServerRecord) {
+        if !self.gameservers.contains_key(&id) {
+            while self.gameservers.len() >= MAX_ROOMS {
+                let Some(oldest) = self.gameserver_order.pop_front() else {
+                    break;
+                };
+                self.gameservers.remove(&oldest);
+            }
+            self.gameserver_order.push_back(id.clone());
+        }
+        self.gameservers.insert(id, rec);
+    }
+
+    fn remove_gameserver(&mut self, id: &str) -> Option<GameServerRecord> {
+        let removed = self.gameservers.remove(id);
+        if removed.is_some() {
+            self.gameserver_order.retain(|k| k != id);
+        }
+        removed
+    }
 }
 
 fn state() -> &'static Mutex<RoomsState> {
@@ -310,12 +356,7 @@ pub fn create_room_for_lobby(
     };
     publish_room_to_lan(&mut room);
     let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
-    if st.rooms.len() >= MAX_ROOMS
-        && let Some(first) = st.rooms.keys().next().copied()
-    {
-        st.rooms.remove(&first);
-    }
-    st.rooms.insert(room.unique_id, room.clone());
+    st.insert_room(room.unique_id, room.clone());
     room
 }
 
@@ -582,12 +623,7 @@ pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
             publish_room_to_lan(&mut room);
             {
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
-                if st.rooms.len() >= MAX_ROOMS
-                    && let Some(first) = st.rooms.keys().next().copied()
-                {
-                    st.rooms.remove(&first);
-                }
-                st.rooms.insert(room.unique_id, room.clone());
+                st.insert_room(room.unique_id, room.clone());
             }
             (
                 200,
@@ -642,7 +678,7 @@ pub fn handle_rooms(method: &str, raw_path: &str, body: &str) -> (u16, String) {
                         error_json("ERR_ROOMS_INVALID_SECRET", "invalid room secret"),
                     );
                 }
-                st.rooms.remove(&uid).and_then(|r| r.lan_lobby_id)
+                st.remove_room(uid).and_then(|r| r.lan_lobby_id)
             };
             if let Some(lid) = lan_id
                 && let Some(lan) = crate::net::lan_if_started()
@@ -712,12 +748,7 @@ pub fn handle_gameservers(method: &str, raw_path: &str, body: &str) -> (u16, Str
                 kv: HashMap::new(),
             };
             let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.rooms");
-            if st.gameservers.len() >= MAX_ROOMS
-                && let Some(first) = st.gameservers.keys().next().cloned()
-            {
-                st.gameservers.remove(&first);
-            }
-            st.gameservers.insert(id, rec.clone());
+            st.insert_gameserver(id, rec.clone());
             (200, gs_to_json(&rec).to_string())
         }
         ("GET", ["gameservers", id]) => {
@@ -738,9 +769,7 @@ pub fn handle_gameservers(method: &str, raw_path: &str, body: &str) -> (u16, Str
             (200, gs_to_json(rec).to_string())
         }
         ("DELETE", ["gameservers", id]) => {
-            lock_ordered(state(), LockLevel::SdkState, "coherence.rooms")
-                .gameservers
-                .remove(*id);
+            lock_ordered(state(), LockLevel::SdkState, "coherence.rooms").remove_gameserver(id);
             (200, "{}".to_string())
         }
         _ => (

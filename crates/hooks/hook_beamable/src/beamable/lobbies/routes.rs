@@ -6,10 +6,10 @@ use crate::util::json::Json;
 
 use super::super::auth::{error_json, iso_utc, local_identity, unix_secs};
 use super::{
-    LobbyPlayerRec, LobbyRec, MAX_DATA_ENTRIES, MAX_LOBBIES, MAX_TAGS, PASSCODE_ALPHABET,
-    discover_all_lobbies, emit_lobby_event, find_lobby_by_id, find_lobby_by_passcode,
-    find_lobby_by_player, join_lobby_by_rec, parse_tags, publish_lobby_to_lan,
-    remove_player_from_lobby, state, sync_lobby_lan_id,
+    LobbyPlayerRec, LobbyRec, MAX_DATA_ENTRIES, MAX_TAGS, PASSCODE_ALPHABET, discover_all_lobbies,
+    emit_lobby_event, find_lobby_by_id, find_lobby_by_passcode, find_lobby_by_player,
+    join_lobby_by_rec, parse_tags, publish_lobby_to_lan, remove_player_from_lobby, state,
+    sync_lobby_lan_id,
 };
 
 fn list_lobbies(query: Option<&str>) -> (u16, String) {
@@ -110,12 +110,7 @@ fn create_lobby(local_pid: String, parsed: &Json) -> (u16, String) {
     let resp = rec.to_json().to_string();
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
-        if st.lobbies.len() >= MAX_LOBBIES
-            && let Some(first) = st.lobbies.keys().next().cloned()
-        {
-            st.lobbies.remove(&first);
-        }
-        st.lobbies.insert(lobby_id.clone(), rec);
+        st.insert_lobby(lobby_id.clone(), rec);
     }
     emit_lobby_event("LobbyCreated", &lobby_id);
     (200, resp)

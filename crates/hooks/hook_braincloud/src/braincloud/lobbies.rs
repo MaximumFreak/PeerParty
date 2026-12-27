@@ -304,11 +304,8 @@ pub fn on_lan_signal(peer: PeerId, bytes: &[u8]) {
         ),
     ]);
     if let Json::Obj(fields) = &mut payload {
-        if let Some((_, val)) = fields.iter_mut().find(|(k, _)| k == "from") {
-            *val = verified_from;
-        } else {
-            fields.push(("from".to_string(), verified_from));
-        }
+        fields.retain(|(k, _)| k != "from");
+        fields.push(("from".to_string(), verified_from));
     } else {
         return;
     }
