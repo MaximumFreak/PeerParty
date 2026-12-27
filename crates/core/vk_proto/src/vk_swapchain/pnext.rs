@@ -1,5 +1,26 @@
 use super::*;
 
+/// Walks a Vulkan `pNext` chain (bounded to `MAX_PNEXT_CHAIN_DEPTH`) and returns the first
+/// node matching `s_type`, if present.
+///
+/// # Safety
+/// Every non-null node reachable from `p_next` must be a valid `VkBaseInStructure`.
+unsafe fn find_pnext(p_next: *const c_void, s_type: u32) -> Option<*const VkBaseInStructure> {
+    let mut cur = p_next.cast::<VkBaseInStructure>();
+    for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
+        if cur.is_null() {
+            return None;
+        }
+        // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
+        if unsafe { (*cur).s_type } == s_type {
+            return Some(cur);
+        }
+        // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
+        cur = unsafe { (*cur).p_next };
+    }
+    None
+}
+
 /// Extracts `VkImageFormatListCreateInfo::pViewFormats` from a Vulkan `pNext` chain
 /// (bounded to 64 chain links and 64 format entries).
 ///
@@ -9,27 +30,21 @@ use super::*;
 /// valid `VkImageFormatListCreateInfo` whose `p_view_formats` pointer is valid for
 /// `view_format_count` reads when non-null.
 pub unsafe fn extract_image_format_list(p_next: *const c_void) -> Vec<VkFormat> {
-    let mut cur = p_next.cast::<VkBaseInStructure>();
-    for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
-        if cur.is_null() {
-            return Vec::new();
-        }
-        // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
-        if unsafe { (*cur).s_type } == VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO {
-            let list = cur.cast::<VkImageFormatListCreateInfo>();
-            // SAFETY: `s_type` matched `VkImageFormatListCreateInfo`.
-            let count = unsafe { (*list).view_format_count } as usize;
-            // SAFETY: `s_type` matched `VkImageFormatListCreateInfo`.
-            let ptr = unsafe { (*list).p_view_formats };
-            if count > 0 && !ptr.is_null() {
-                let bounded = count.min(MAX_VIEW_FORMATS);
-                // SAFETY: Caller guarantees `p_view_formats` is valid for `view_format_count` reads.
-                return (0..bounded).map(|i| unsafe { *ptr.add(i) }).collect();
-            }
-            return Vec::new();
-        }
-        // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
-        cur = unsafe { (*cur).p_next };
+    // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
+    let Some(cur) =
+        (unsafe { find_pnext(p_next, VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO) })
+    else {
+        return Vec::new();
+    };
+    let list = cur.cast::<VkImageFormatListCreateInfo>();
+    // SAFETY: `s_type` matched `VkImageFormatListCreateInfo`.
+    let count = unsafe { (*list).view_format_count } as usize;
+    // SAFETY: `s_type` matched `VkImageFormatListCreateInfo`.
+    let ptr = unsafe { (*list).p_view_formats };
+    if count > 0 && !ptr.is_null() {
+        let bounded = count.min(MAX_VIEW_FORMATS);
+        // SAFETY: Caller guarantees `p_view_formats` is valid for `view_format_count` reads.
+        return (0..bounded).map(|i| unsafe { *ptr.add(i) }).collect();
     }
     Vec::new()
 }
@@ -43,29 +58,19 @@ pub unsafe fn extract_image_format_list(p_next: *const c_void) -> Vec<VkFormat> 
 /// valid `VkSwapchainPresentFenceInfoEXT` whose `p_fences` pointer is valid for
 /// `swapchain_count` reads when non-null.
 pub unsafe fn extract_present_fence(p_next: *const c_void, batch_index: usize) -> Option<VkFence> {
-    let mut cur = p_next.cast::<VkBaseInStructure>();
-    for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
-        if cur.is_null() {
-            return None;
+    // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
+    let cur = unsafe { find_pnext(p_next, VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT) }?;
+    let info = cur.cast::<VkSwapchainPresentFenceInfoEXT>();
+    // SAFETY: `s_type` matched `VkSwapchainPresentFenceInfoEXT`.
+    let count = unsafe { (*info).swapchain_count } as usize;
+    // SAFETY: `s_type` matched `VkSwapchainPresentFenceInfoEXT`.
+    let ptr = unsafe { (*info).p_fences };
+    if batch_index < count && !ptr.is_null() {
+        // SAFETY: `batch_index < count` and caller guarantees `p_fences` is valid for `count` reads.
+        let fence = unsafe { *ptr.add(batch_index) };
+        if fence != 0 {
+            return Some(fence);
         }
-        // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
-        if unsafe { (*cur).s_type } == VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT {
-            let info = cur.cast::<VkSwapchainPresentFenceInfoEXT>();
-            // SAFETY: `s_type` matched `VkSwapchainPresentFenceInfoEXT`.
-            let count = unsafe { (*info).swapchain_count } as usize;
-            // SAFETY: `s_type` matched `VkSwapchainPresentFenceInfoEXT`.
-            let ptr = unsafe { (*info).p_fences };
-            if batch_index < count && !ptr.is_null() {
-                // SAFETY: `batch_index < count` and caller guarantees `p_fences` is valid for `count` reads.
-                let fence = unsafe { *ptr.add(batch_index) };
-                if fence != 0 {
-                    return Some(fence);
-                }
-            }
-            return None;
-        }
-        // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
-        cur = unsafe { (*cur).p_next };
     }
     None
 }
@@ -76,22 +81,17 @@ pub unsafe fn extract_present_fence(p_next: *const c_void, batch_index: usize) -
 /// # Safety
 /// Every non-null node reachable from `p_next` must be a valid `VkBaseInStructure`.
 pub unsafe fn calibrated_timestamp_swapchain(p_next: *const c_void) -> Option<VkSwapchainKHR> {
-    let mut cur = p_next.cast::<VkBaseInStructure>();
-    for _ in 0..MAX_PNEXT_CHAIN_DEPTH {
-        if cur.is_null() {
-            return None;
-        }
-        // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
-        if unsafe { (*cur).s_type } == VK_STRUCTURE_TYPE_SWAPCHAIN_CALIBRATED_TIMESTAMP_INFO_EXT {
-            let info = cur.cast::<VkSwapchainCalibratedTimestampInfoEXT>();
-            // SAFETY: `s_type` matched `VkSwapchainCalibratedTimestampInfoEXT`.
-            let sc = unsafe { (*info).swapchain };
-            return (sc != 0).then_some(sc);
-        }
-        // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
-        cur = unsafe { (*cur).p_next };
-    }
-    None
+    // SAFETY: Caller guarantees every reachable `p_next` node is a valid `VkBaseInStructure`.
+    let cur = unsafe {
+        find_pnext(
+            p_next,
+            VK_STRUCTURE_TYPE_SWAPCHAIN_CALIBRATED_TIMESTAMP_INFO_EXT,
+        )
+    }?;
+    let info = cur.cast::<VkSwapchainCalibratedTimestampInfoEXT>();
+    // SAFETY: `s_type` matched `VkSwapchainCalibratedTimestampInfoEXT`.
+    let sc = unsafe { (*info).swapchain };
+    (sc != 0).then_some(sc)
 }
 
 fn is_per_swapchain_present_pnext(s_type: u32) -> bool {
