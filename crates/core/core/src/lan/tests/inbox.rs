@@ -814,3 +814,109 @@ fn inbox_retain_large_session_and_dropped_connections() {
     assert!(inbox.per_peer.is_empty());
     assert!(inbox.queues.is_empty());
 }
+
+#[test]
+fn has_unread_from_respects_per_peer_fast_path_and_socket_match() {
+    let mut inbox = Inbox::default();
+    let p1 = PeerId([1; 16]);
+    let p2 = PeerId([2; 16]);
+
+    // Case 1: Peer has 0 unread packets (even when another peer has packets queued).
+    inbox.push_quiet(Packet {
+        peer: p2,
+        socket: Arc::from("game"),
+        channel: 0,
+        data: vec![1, 2, 3],
+        ordered: true,
+    });
+    assert!(!inbox.has_unread_from(p1, "game"));
+    assert!(inbox.has_unread_from(p2, "game"));
+
+    // Case 2: Peer has unread packet on the same socket -> true.
+    inbox.push_quiet(Packet {
+        peer: p1,
+        socket: Arc::from("game"),
+        channel: 1,
+        data: vec![4, 5],
+        ordered: false,
+    });
+    assert!(inbox.has_unread_from(p1, "game"));
+
+    // Case 3: Peer has unread packet only on a different socket -> false.
+    assert!(!inbox.has_unread_from(p1, "voice"));
+    inbox.push_quiet(Packet {
+        peer: p1,
+        socket: Arc::from("voice"),
+        channel: 0,
+        data: vec![6],
+        ordered: false,
+    });
+    assert!(inbox.has_unread_from(p1, "voice"));
+
+    // Case 4: After draining/popping unread packets -> false.
+    assert!(inbox.take(Some(1), |s| s == "game").is_some());
+    assert!(!inbox.has_unread_from(p1, "game"));
+    assert!(inbox.has_unread_from(p1, "voice"));
+
+    assert!(inbox.take(Some(0), |s| s == "voice").is_some());
+    assert!(!inbox.has_unread_from(p1, "voice"));
+    assert!(!inbox.per_peer.contains_key(&p1));
+}
+
+#[test]
+fn drop_from_peer_socket_skips_missing_and_preserves_other_entries() {
+    let mut inbox = Inbox::default();
+    let p1 = PeerId([1; 16]);
+    let p2 = PeerId([2; 16]);
+    let p3 = PeerId([3; 16]);
+
+    // p1 on game (2 channels) and voice; p2 on game.
+    inbox.push_quiet(Packet {
+        peer: p1,
+        socket: Arc::from("game"),
+        channel: 0,
+        data: vec![1, 2],
+        ordered: true,
+    });
+    inbox.push_quiet(Packet {
+        peer: p1,
+        socket: Arc::from("game"),
+        channel: 1,
+        data: vec![3, 4, 5],
+        ordered: false,
+    });
+    inbox.push_quiet(Packet {
+        peer: p1,
+        socket: Arc::from("voice"),
+        channel: 0,
+        data: vec![6],
+        ordered: false,
+    });
+    inbox.push_quiet(Packet {
+        peer: p2,
+        socket: Arc::from("game"),
+        channel: 0,
+        data: vec![7, 8, 9, 10],
+        ordered: true,
+    });
+
+    // Peer with 0 packets is an O(1) no-op.
+    inbox.drop_from_peer_socket(p3, "game");
+    assert_eq!(inbox.len, 4);
+    assert_inbox_counters_match_queues(&inbox);
+
+    // Dropping (p1, game) removes both p1 game packets and leaves (p1, voice) and (p2, game).
+    inbox.drop_from_peer_socket(p1, "game");
+    assert_eq!(inbox.len, 2);
+    assert!(!inbox.has_unread_from(p1, "game"));
+    assert!(inbox.has_unread_from(p1, "voice"));
+    assert!(inbox.has_unread_from(p2, "game"));
+    assert_inbox_counters_match_queues(&inbox);
+
+    // Dropping remaining (p1, voice) removes p1 from per_peer and keeps (p2, game).
+    inbox.drop_from_peer_socket(p1, "voice");
+    assert_eq!(inbox.len, 1);
+    assert!(!inbox.per_peer.contains_key(&p1));
+    assert!(inbox.has_unread_from(p2, "game"));
+    assert_inbox_counters_match_queues(&inbox);
+}

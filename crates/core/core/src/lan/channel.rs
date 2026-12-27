@@ -507,6 +507,30 @@ impl Inbox {
         )
     }
 
+    /// Whether `peer` currently has any unread packet queued on `socket`.
+    ///
+    /// Checks `per_peer` first so peers with zero unread packets return `false` in O(1)
+    /// without scanning every queue.
+    pub(super) fn has_unread_from(&self, peer: PeerId, socket: &str) -> bool {
+        if !self.per_peer.get(&peer).is_some_and(|&(n, _)| n > 0) {
+            return false;
+        }
+        self.queues
+            .iter()
+            .any(|((_, sock), q)| sock.as_ref() == socket && q.iter().any(|(_, p)| p.peer == peer))
+    }
+
+    /// Drops queued packets from `peer` on `socket`.
+    ///
+    /// Checks `per_peer` first so peers with zero unread packets return in O(1) without
+    /// scanning every queue.
+    pub(super) fn drop_from_peer_socket(&mut self, peer: PeerId, socket: &str) {
+        if !self.per_peer.get(&peer).is_some_and(|&(n, _)| n > 0) {
+            return;
+        }
+        self.retain(|p| !(p.peer == peer && p.socket.as_ref() == socket));
+    }
+
     /// Takes a packet that left the inbox off the counts.
     pub(super) fn forget(&mut self, p: &Packet) {
         self.len -= 1;
