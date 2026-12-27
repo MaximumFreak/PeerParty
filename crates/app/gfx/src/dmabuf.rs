@@ -33,11 +33,8 @@ mod imp {
     use super::wire::{MsgReader, SendQueue};
     use crate::ring::RingBlock;
 
-    fn token() -> String {
-        peerparty_base::random_array::<8>()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+    pub(super) fn token() -> String {
+        peerparty_base::hex(&peerparty_base::random_array::<8>())
     }
 
     /// One generation of DMA-BUF capture images announced by the Vulkan capture layer.
