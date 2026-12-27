@@ -70,14 +70,6 @@ fn handle_search_or_stats(is_stats: bool, parsed: &Json) -> (u16, String) {
         .filter(|l| !l.unlisted && !l.closed && eval_filter(l, filter, 0))
         .collect();
 
-    if let Some(sort_key) = parsed.get("sort").get_str("key") {
-        let desc = parsed
-            .get("sort")
-            .get_str("order")
-            .is_some_and(|o| o.eq_ignore_ascii_case("desc"));
-        sort_lobbies_by_field(&mut matched, sort_key, desc);
-    }
-
     if is_stats {
         let player_total: usize = matched.iter().map(|l| l.players.len()).sum();
         let resp = Json::obj(vec![
@@ -85,6 +77,14 @@ fn handle_search_or_stats(is_stats: bool, parsed: &Json) -> (u16, String) {
             ("players", Json::int(player_total as i64)),
         ]);
         return (200, resp.to_string());
+    }
+
+    if let Some(sort_key) = parsed.get("sort").get_str("key") {
+        let desc = parsed
+            .get("sort")
+            .get_str("order")
+            .is_some_and(|o| o.eq_ignore_ascii_case("desc"));
+        sort_lobbies_by_field(&mut matched, sort_key, desc);
     }
 
     matched.truncate(limit);
