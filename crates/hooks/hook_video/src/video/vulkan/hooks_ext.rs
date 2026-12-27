@@ -237,12 +237,21 @@ crate::sys::ffi::ffi_fn! {
         info: *const VkPastPresentationTimingInfoEXT,
         props: *mut VkPastPresentationTimingPropertiesEXT,
     ) -> i32 {
-        if !info.is_null() {
-            // SAFETY: Caller checked `info` is non-null.
+        if !info.is_null()
+            && info.is_aligned()
+            && crate::sys::win::readable(info as usize, size_of::<VkPastPresentationTimingInfoEXT>())
+        {
+            // SAFETY: `info` is non-null, aligned, and verified readable.
             let sc = unsafe { (*info).swapchain };
             if std::panic::catch_unwind(|| virtual_swapchain::is_virtual(sc)).unwrap_or(false) {
-                if !props.is_null() {
-                    // SAFETY: Caller checked `props` is non-null.
+                if !props.is_null()
+                    && props.is_aligned()
+                    && crate::sys::win::writable(
+                        props as usize,
+                        size_of::<VkPastPresentationTimingPropertiesEXT>(),
+                    )
+                {
+                    // SAFETY: `props` is non-null, aligned, and verified writable.
                     unsafe {
                         (*props).timing_properties_counter = 1;
                         (*props).time_domains_counter = 1;
@@ -276,31 +285,49 @@ unsafe fn get_calibrated_timestamps_common(
     max_deviation: *mut u64,
     which: DispatchFn,
 ) -> i32 {
+    const MAX_CALIBRATED_TIMESTAMPS: usize = 64;
     if !infos.is_null() && timestamp_count > 0 {
-        let mut has_virtual = false;
-        for i in 0..timestamp_count as usize {
-            // SAFETY: `infos` is valid for `timestamp_count` elements per caller contract.
-            let p_next = unsafe { (*infos.add(i)).p_next };
-            // SAFETY: `p_next` is a Vulkan struct chain head or null.
-            if let Some(sc) = unsafe { calibrated_timestamp_swapchain(p_next) }
-                && std::panic::catch_unwind(|| virtual_swapchain::is_virtual(sc)).unwrap_or(false)
-            {
-                has_virtual = true;
-                break;
-            }
-        }
-        if has_virtual {
-            if !timestamps.is_null() {
-                for i in 0..timestamp_count as usize {
-                    // SAFETY: `timestamps` is valid for `timestamp_count` writes per caller contract.
-                    unsafe { *timestamps.add(i) = 0 };
+        let count = timestamp_count as usize;
+        let infos_ok = count <= MAX_CALIBRATED_TIMESTAMPS
+            && infos.is_aligned()
+            && count
+                .checked_mul(size_of::<VkCalibratedTimestampInfoKHR>())
+                .is_some_and(|n| crate::sys::win::readable(infos as usize, n));
+        if infos_ok {
+            let mut has_virtual = false;
+            for i in 0..count {
+                // SAFETY: `infos` is non-null, aligned, and verified readable for `count` elements.
+                let p_next = unsafe { (*infos.add(i)).p_next };
+                // SAFETY: `p_next` is a Vulkan struct chain head or null.
+                if let Some(sc) = unsafe { calibrated_timestamp_swapchain(p_next) }
+                    && std::panic::catch_unwind(|| virtual_swapchain::is_virtual(sc))
+                        .unwrap_or(false)
+                {
+                    has_virtual = true;
+                    break;
                 }
             }
-            if !max_deviation.is_null() {
-                // SAFETY: Caller checked `max_deviation` is non-null.
-                unsafe { *max_deviation = 1 };
+            if has_virtual {
+                if !timestamps.is_null()
+                    && timestamps.is_aligned()
+                    && count
+                        .checked_mul(size_of::<u64>())
+                        .is_some_and(|n| crate::sys::win::writable(timestamps as usize, n))
+                {
+                    for i in 0..count {
+                        // SAFETY: `timestamps` is non-null, aligned, and verified writable for `count` elements.
+                        unsafe { *timestamps.add(i) = 0 };
+                    }
+                }
+                if !max_deviation.is_null()
+                    && max_deviation.is_aligned()
+                    && crate::sys::win::writable(max_deviation as usize, size_of::<u64>())
+                {
+                    // SAFETY: `max_deviation` is non-null, aligned, and verified writable for a `u64`.
+                    unsafe { *max_deviation = 1 };
+                }
+                return VK_SUCCESS;
             }
-            return VK_SUCCESS;
         }
     }
     let pfn = real_for(Some(dev), which);
@@ -364,42 +391,56 @@ crate::sys::ffi::ffi_fn! {
         swapchains: *const u64,
         metadata: *const VkHdrMetadataEXT,
     ) {
+        const MAX_HDR_SWAPCHAINS: usize = 64;
         if swapchain_count == 0 || swapchains.is_null() {
             return;
         }
         let count = swapchain_count as usize;
+        if count > MAX_HDR_SWAPCHAINS
+            || !swapchains.is_aligned()
+            || !count
+                .checked_mul(size_of::<u64>())
+                .is_some_and(|n| crate::sys::win::readable(swapchains as usize, n))
+        {
+            return;
+        }
+        let meta_ok = !metadata.is_null()
+            && metadata.is_aligned()
+            && count
+                .checked_mul(size_of::<VkHdrMetadataEXT>())
+                .is_some_and(|n| crate::sys::win::readable(metadata as usize, n));
         let filtered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let w = crate::sys::lock(&STATE.world);
             let mut saw_virtual = false;
             let mut real_scs: Option<Vec<u64>> = None;
             let mut real_meta: Option<Vec<VkHdrMetadataEXT>> = None;
             for i in 0..count {
-                // SAFETY: `swapchains` is valid for `swapchain_count` elements per Vulkan contract.
+                // SAFETY: `swapchains` is non-null, aligned, and verified readable for `count` elements.
                 let sc = unsafe { *swapchains.add(i) };
                 let is_virtual = sc != 0 && w.virtual_swaps.contains_key(&sc);
                 if is_virtual {
                     if !saw_virtual {
                         saw_virtual = true;
-                        if i > 0 && !metadata.is_null() {
+                        if i > 0 && meta_ok {
                             let mut scs = Vec::with_capacity(count - 1);
                             let mut meta = Vec::with_capacity(count - 1);
                             for j in 0..i {
-                                // SAFETY: `j < i < count`; both pointers are valid for `count` items.
+                                // SAFETY: `j < i < count`; both pointers are aligned and readable for `count` items.
                                 scs.push(unsafe { *swapchains.add(j) });
-                                // SAFETY: `metadata` was checked non-null and `j < count`.
+                                // SAFETY: `meta_ok` verified alignment and readability for `count` items.
                                 meta.push(unsafe { *metadata.add(j) });
                             }
                             real_scs = Some(scs);
                             real_meta = Some(meta);
                         }
                     }
-                } else if saw_virtual && !metadata.is_null() {
+                } else if saw_virtual && meta_ok {
                     real_scs
                         .get_or_insert_with(|| Vec::with_capacity(count - i))
                         .push(sc);
                     real_meta
                         .get_or_insert_with(|| Vec::with_capacity(count - i))
-                        // SAFETY: `metadata` was checked non-null and `i < count`.
+                        // SAFETY: `meta_ok` verified alignment and readability for `count` items.
                         .push(unsafe { *metadata.add(i) });
                 }
             }

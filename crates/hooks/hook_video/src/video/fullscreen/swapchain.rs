@@ -129,42 +129,20 @@ pub fn install_dxgi(swap: usize) -> usize {
         }
     }
     drop(unwrapped_swap);
+    macro_rules! count_enabled {
+        ($($field:ident),* $(,)?) => {
+            0usize $(+ usize::from(SWAPCHAIN_HOOKS.$field.get().is_some_and(|h| h.is_enabled())))*
+        };
+    }
     let enabled_count = || {
-        usize::from(
-            SWAPCHAIN_HOOKS
-                .set_fullscreen
-                .get()
-                .is_some_and(|h| h.is_enabled()),
-        ) + usize::from(
-            SWAPCHAIN_HOOKS
-                .get_fullscreen
-                .get()
-                .is_some_and(|h| h.is_enabled()),
-        ) + usize::from(
-            SWAPCHAIN_HOOKS
-                .resize_target
-                .get()
-                .is_some_and(|h| h.is_enabled()),
-        ) + usize::from(
-            SWAPCHAIN_HOOKS
-                .create_swap_chain
-                .get()
-                .is_some_and(|h| h.is_enabled()),
-        ) + usize::from(
-            SWAPCHAIN_HOOKS
-                .make_association
-                .get()
-                .is_some_and(|h| h.is_enabled()),
-        ) + usize::from(
-            SWAPCHAIN_HOOKS
-                .create_for_hwnd
-                .get()
-                .is_some_and(|h| h.is_enabled()),
-        ) + usize::from(
-            SWAPCHAIN_HOOKS
-                .create_for_composition
-                .get()
-                .is_some_and(|h| h.is_enabled()),
+        count_enabled!(
+            set_fullscreen,
+            get_fullscreen,
+            resize_target,
+            create_swap_chain,
+            make_association,
+            create_for_hwnd,
+            create_for_composition,
         )
     };
     let before = enabled_count();
@@ -335,9 +313,9 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn resize_target(swap: usize, mode: usize) -> i32 {
         if keep_windowed() {
-            if mode != 0 {
-                // SAFETY: `mode` is a non-zero caller pointer to `DXGI_MODE_DESC`.
-                let m = unsafe { *(mode as *const ModeDesc) };
+            if mode != 0 && crate::sys::win::readable(mode, std::mem::size_of::<ModeDesc>()) {
+                // SAFETY: `mode` is non-zero and verified readable for `size_of::<ModeDesc>()`.
+                let m = unsafe { (mode as *const ModeDesc).read_unaligned() };
                 crate::log_throttled!(4, |n| {
                     log!("video: the game asks for its window or display mode at {}x{} (ResizeTarget, call {n}): left as it is, the pane sizes the window", m.width, m.height);
                 });
@@ -371,78 +349,83 @@ crate::sys::ffi::ffi_fn! {
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn create_swap_chain(factory: usize, device: usize, desc: *mut SwapChainDesc, out: *mut usize) -> i32 {
-        if !desc.is_null()
+        let desc_readable = !desc.is_null()
+            && crate::sys::win::readable(desc as usize, std::mem::size_of::<SwapChainDesc>());
+        let desc_writable = desc_readable
+            && crate::sys::win::writable(desc as usize, std::mem::size_of::<SwapChainDesc>());
+        if desc_readable
             && !out.is_null()
             && crate::video::virtual_swapchain::should_try()
-            // SAFETY: `desc` was checked non-null above.
-            && !crate::video::lower_layer_presents(|| unsafe { (*desc).window })
+            // SAFETY: `desc_readable` verified readability of `SwapChainDesc`.
+            && !crate::video::lower_layer_presents(|| unsafe { (&raw const (*desc).window).read_unaligned() })
         {
             let keep_win = keep_windowed();
-            // SAFETY: `desc` was checked non-null above.
-            let want_fs = keep_win && unsafe { (*desc).windowed } == 0;
-            // SAFETY: `factory`, `device`, and `desc` are valid caller arguments to `CreateSwapChain`.
-            if let Some((swap, w, h)) = unsafe { crate::video::virtual_swapchain::try_create_swap_chain(factory, device, &*desc, keep_win) } {
-                // SAFETY: `out` and `desc` were checked non-null above.
-                return unsafe { finish_virtual_create(out, swap, device, w, h, (*desc).window, want_fs) };
+            // SAFETY: `desc_readable` verified readability of `SwapChainDesc`.
+            let desc_val = unsafe { desc.read_unaligned() };
+            let want_fs = keep_win && desc_val.windowed == 0;
+            // SAFETY: `factory`, `device`, and `&desc_val` are valid arguments to `try_create_swap_chain`.
+            if let Some((swap, w, h)) = unsafe { crate::video::virtual_swapchain::try_create_swap_chain(factory, device, &desc_val, keep_win) } {
+                // SAFETY: `out` was checked non-null above.
+                return unsafe { finish_virtual_create(out, swap, device, w, h, desc_val.window, want_fs) };
             }
         }
-        if !keep_windowed() || desc.is_null() {
+        if !keep_windowed() || !desc_readable {
             let hr = SWAPCHAIN_HOOKS
                 .create_swap_chain
                 // SAFETY: `real` is the original `CreateSwapChain` trampoline; forwarding args verbatim.
                 .call_or(E_FAIL, |real| unsafe { real.call(factory, device, desc, out) });
             if hr >= 0 && !out.is_null() {
-                // SAFETY: `desc` is checked non-null before reading.
-                let dims = (!desc.is_null() && unsafe { (*desc).windowed } != 0)
-                    // SAFETY: `desc` was checked non-null above.
-                    .then(|| unsafe { ((*desc).width, (*desc).height, (*desc).window) });
+                let dims = desc_readable
+                    .then(|| {
+                        // SAFETY: `desc_readable` verified readability of `SwapChainDesc`.
+                        let d = unsafe { desc.read_unaligned() };
+                        (d.windowed != 0).then_some((d.width, d.height, d.window))
+                    })
+                    .flatten();
                 // SAFETY: `out` is non-null and populated by a successful `CreateSwapChain` call.
-                finish_create(unsafe { out.read() }, device, false, dims);
+                finish_create(unsafe { out.read_unaligned() }, device, false, dims);
             }
             return hr;
         }
-        // SAFETY: `desc` was checked non-null above.
+        // SAFETY: `desc_readable` verified readability of `SwapChainDesc`.
+        let orig_desc = unsafe { desc.read_unaligned() };
+        // SAFETY: `desc_readable` verified `desc` is non-null and points to `SwapChainDesc`.
         let windowed_ptr = unsafe { &raw mut (*desc).windowed };
-        // SAFETY: `desc` was checked non-null above.
+        // SAFETY: `desc_readable` verified `desc` is non-null and points to `SwapChainDesc`.
         let flags_ptr = unsafe { &raw mut (*desc).flags };
-        // SAFETY: `windowed_ptr` points to a valid field in `desc`.
-        let orig_windowed = unsafe { windowed_ptr.read() };
-        // SAFETY: `flags_ptr` points to a valid field in `desc`.
-        let orig_flags = unsafe { flags_ptr.read() };
-        // SAFETY: `desc` was checked non-null above.
-        let (req_w, req_h, req_hwnd) = unsafe { ((*desc).width, (*desc).height, (*desc).window) };
+        let orig_windowed = orig_desc.windowed;
+        let orig_flags = orig_desc.flags;
+        let (req_w, req_h, req_hwnd) = (orig_desc.width, orig_desc.height, orig_desc.window);
         let want_fs = orig_windowed == 0;
         crate::log_throttled!(3, |n| {
             log!("video: the game creates a DXGI swap chain {req_w}x{req_h} (windowed={orig_windowed}, hwnd=0x{req_hwnd:x}, call {n})");
         });
         let new_flags = keep_flags(orig_flags, true);
-        if want_fs {
+        if want_fs && desc_writable {
             told("a fullscreen swap chain");
             // The game's own description, windowed for the call and put back after.
-            // SAFETY: `windowed_ptr` points to the caller's mutable `desc.Windowed` field.
-            unsafe { windowed_ptr.write(1) };
+            // SAFETY: `desc_writable` verified writability of `SwapChainDesc`.
+            unsafe { windowed_ptr.write_unaligned(1) };
         }
-        if new_flags != orig_flags {
-            // SAFETY: `flags_ptr` points to the caller's mutable `desc.Flags` field.
-            unsafe { flags_ptr.write(new_flags) };
+        if new_flags != orig_flags && desc_writable {
+            // SAFETY: `desc_writable` verified writability of `SwapChainDesc`.
+            unsafe { flags_ptr.write_unaligned(new_flags) };
         }
         let hr = SWAPCHAIN_HOOKS
             .create_swap_chain
             // SAFETY: `real` is the original `CreateSwapChain` trampoline; forwarding args verbatim.
             .call_or(E_FAIL, |real| unsafe { real.call(factory, device, desc, out) });
-        if want_fs {
-            // SAFETY: Restoring caller's original `desc.Windowed` value.
-            unsafe { windowed_ptr.write(orig_windowed) };
+        if want_fs && desc_writable {
+            // SAFETY: `desc_writable` verified writability of `SwapChainDesc`.
+            unsafe { windowed_ptr.write_unaligned(orig_windowed) };
         }
-        if new_flags != orig_flags {
-            // SAFETY: Restoring caller's original `desc.Flags` value.
-            unsafe { flags_ptr.write(orig_flags) };
+        if new_flags != orig_flags && desc_writable {
+            // SAFETY: `desc_writable` verified writability of `SwapChainDesc`.
+            unsafe { flags_ptr.write_unaligned(orig_flags) };
         }
         if hr >= 0 && !out.is_null() {
-            // SAFETY: `desc` was checked non-null above.
-            let (w, h) = unsafe { ((*desc).width, (*desc).height) };
             // SAFETY: `out` is non-null and populated by a successful `CreateSwapChain` call.
-            finish_create(unsafe { out.read() }, device, want_fs, Some((w, h, req_hwnd)));
+            finish_create(unsafe { out.read_unaligned() }, device, want_fs, Some((req_w, req_h, req_hwnd)));
         }
         hr
     }
@@ -458,20 +441,24 @@ crate::sys::ffi::ffi_fn! {
         output: usize,
         out: *mut usize,
     ) -> i32 {
-        if desc != 0
+        let fs_val = (!fs.is_null()
+            && crate::sys::win::readable(fs as usize, std::mem::size_of::<FullscreenDesc>()))
+            // SAFETY: `fs` is non-null and verified readable for `FullscreenDesc`.
+            .then(|| unsafe { fs.read_unaligned() });
+        let desc1_readable = desc != 0
+            && crate::sys::win::readable(desc, std::mem::size_of::<crate::video::virtual_swapchain::SwapChainDesc1>());
+        if desc1_readable
             && !out.is_null()
             && output == 0
             && crate::video::virtual_swapchain::should_try()
             && !crate::video::lower_layer_presents(|| hwnd)
         {
             let keep_win = keep_windowed();
-            // SAFETY: `fs` is checked non-null before dereferencing.
-            let fs_val = (!fs.is_null()).then(|| unsafe { *fs });
             let want_fs = keep_win && fs_val.is_some_and(|f| f.windowed == 0);
-            // SAFETY: `desc` is non-zero and points to `DXGI_SWAP_CHAIN_DESC1`.
-            let desc_ref = unsafe { &*(desc as *const crate::video::virtual_swapchain::SwapChainDesc1) };
-            // SAFETY: `factory`, `device`, `hwnd`, and `desc_ref` are valid caller arguments.
-            if let Some((swap, w, h)) = unsafe { crate::video::virtual_swapchain::try_create_for_hwnd(factory, device, hwnd, desc_ref, fs_val, keep_win) } {
+            // SAFETY: `desc1_readable` verified readability of `SwapChainDesc1`.
+            let desc_val = unsafe { (desc as *const crate::video::virtual_swapchain::SwapChainDesc1).read_unaligned() };
+            // SAFETY: `factory`, `device`, `hwnd`, and `&desc_val` are valid caller arguments.
+            if let Some((swap, w, h)) = unsafe { crate::video::virtual_swapchain::try_create_for_hwnd(factory, device, hwnd, &desc_val, fs_val, keep_win) } {
                 // SAFETY: `out` was checked non-null above.
                 return unsafe { finish_virtual_create(out, swap, device, w, h, hwnd, want_fs) };
             }
@@ -482,38 +469,37 @@ crate::sys::ffi::ffi_fn! {
                 // SAFETY: `real` is the original `CreateSwapChainForHwnd` trampoline; forwarding args verbatim.
                 .call_or(E_FAIL, |real| unsafe { real.call(factory, device, hwnd, desc, fs, output, out) });
             if hr >= 0 && !out.is_null() {
-                // SAFETY: `fs` is checked non-null before reading.
-                let dims = (desc != 0 && (fs.is_null() || unsafe { (*fs).windowed } != 0)).then(|| {
-                    // SAFETY: `desc` is non-zero and starts with `[Width, Height]` `u32` fields.
-                    let d = unsafe { *(desc as *const [u32; 2]) };
+                let dims = (desc != 0
+                    && fs_val.is_none_or(|f| f.windowed != 0)
+                    && crate::sys::win::readable(desc, std::mem::size_of::<[u32; 2]>()))
+                .then(|| {
+                    // SAFETY: `desc` is non-zero and verified readable for `[Width, Height]`.
+                    let d = unsafe { (desc as *const [u32; 2]).read_unaligned() };
                     (d[0], d[1], hwnd)
                 });
                 // SAFETY: `out` is non-null and populated by a successful `CreateSwapChainForHwnd` call.
-                finish_create(unsafe { out.read() }, device, false, dims);
+                finish_create(unsafe { out.read_unaligned() }, device, false, dims);
             }
             return hr;
         }
         // Copy DXGI_SWAP_CHAIN_DESC1 (12 u32s, Flags at index 11) so we can strip mode switch
         // without mutating the caller's const struct.
-        let desc1 = (desc != 0).then(|| {
-            // SAFETY: `desc` is non-zero and points to `DXGI_SWAP_CHAIN_DESC1` (12 u32s).
-            let mut d = unsafe { *(desc as *const [u32; 12]) };
+        let desc1 = (desc != 0 && crate::sys::win::readable(desc, std::mem::size_of::<[u32; 12]>())).then(|| {
+            // SAFETY: `desc` is non-zero and verified readable for `DXGI_SWAP_CHAIN_DESC1` (12 u32s).
+            let mut d = unsafe { (desc as *const [u32; 12]).read_unaligned() };
             d[11] = keep_flags(d[11], true);
             d
         });
         let desc_arg = desc1.as_ref().map_or(0, |d| d.as_ptr() as usize);
-        // SAFETY: `fs` is checked non-null before reading.
-        let want_fs = !fs.is_null() && unsafe { (*fs).windowed } == 0;
+        let want_fs = fs_val.is_some_and(|f| f.windowed == 0);
         if let Some(d) = desc1 {
             let (req_w, req_h) = (d[0], d[1]);
             crate::log_throttled!(3, |n| {
                 log!("video: the game creates a DXGI swap chain for hwnd 0x{hwnd:x} at {req_w}x{req_h} (fullscreen={want_fs}, call {n})");
             });
         }
-        let windowed = if want_fs {
+        let windowed = if let Some(mut w) = fs_val.filter(|f| f.windowed == 0) {
             told("a fullscreen swap chain");
-            // SAFETY: `want_fs` implies `fs` is non-null.
-            let mut w = unsafe { *fs };
             w.windowed = 1;
             w
         } else {
@@ -526,7 +512,7 @@ crate::sys::ffi::ffi_fn! {
             .call_or(E_FAIL, |real| unsafe { real.call(factory, device, hwnd, desc_arg, fs_arg, output, out) });
         if hr >= 0 && !out.is_null() {
             // SAFETY: `out` is non-null and populated by a successful `CreateSwapChainForHwnd` call.
-            finish_create(unsafe { out.read() }, device, want_fs, desc1.map(|d| (d[0], d[1], hwnd)));
+            finish_create(unsafe { out.read_unaligned() }, device, want_fs, desc1.map(|d| (d[0], d[1], hwnd)));
         }
         hr
     }

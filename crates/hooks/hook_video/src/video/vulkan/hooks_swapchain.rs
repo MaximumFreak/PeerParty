@@ -139,8 +139,11 @@ pub(in crate::video::vulkan) fn creating_swapchain(
         })
         .ok()
         .flatten();
-        if let Some((handle, images)) = created {
+        if let Some((handle, images, deferred_report)) = created {
             let _ = std::panic::catch_unwind(|| {
+                if let Some(report) = deferred_report {
+                    report.report("vulkan");
+                }
                 let hwnd = surface_window(given.surface);
                 crate::video::report_viewport(given.width, given.height, hwnd, "vulkan");
                 let mut s = Swap::new(

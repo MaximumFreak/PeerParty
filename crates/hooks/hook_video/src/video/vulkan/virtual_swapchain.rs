@@ -246,13 +246,14 @@ unsafe impl Send for VirtualSwapchain {}
 
 impl VirtualSwapchain {
     /// Attempts to create a virtual swapchain on `dev` for `info`. Returns
-    /// `Some((synthetic_handle, imported_vk_images))` on success, or `None` to fall back
-    /// cleanly to a real WSI swapchain.
+    /// `Some((synthetic_handle, imported_vk_images, deferred_report))` on success, or
+    /// `None` to fall back cleanly to a real WSI swapchain. Callers must invoke
+    /// `deferred_report.report("vulkan")` after releasing `STATE.world`.
     pub(super) fn try_create(
         world: &mut World,
         dev: usize,
         info: &SwapchainInfo,
-    ) -> Option<(u64, Vec<u64>)> {
+    ) -> Option<(u64, Vec<u64>, Option<capture::DeferredRingReport>)> {
         if !is_eligible_info(info) {
             return None;
         }
@@ -350,10 +351,12 @@ impl VirtualSwapchain {
             vkcapture::import_fence(fx, more, dev, ring.release_handle() as usize).unwrap_or(0);
 
         let mut reported_epoch = 0u64;
-        if capture::enabled() {
-            ring.report_replacing(prev_gen, "vulkan");
+        let deferred_report = if capture::enabled() {
             reported_epoch = capture::epoch();
-        }
+            Some(ring.deferred_report(prev_gen))
+        } else {
+            None
+        };
 
         let (vk_images, image_memories): (Vec<u64>, Vec<u64>) = images.into_iter().unzip();
         let handle = NEXT_VIRTUAL_HANDLE.alloc();
@@ -379,7 +382,7 @@ impl VirtualSwapchain {
             info.height,
             info.format,
         );
-        Some((handle, vk_images))
+        Some((handle, vk_images, deferred_report))
     }
 
     pub(super) fn retire(&mut self) {

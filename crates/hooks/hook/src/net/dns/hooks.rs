@@ -14,6 +14,22 @@ thread_local! {
     static IN_DNS_OUTER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
+unsafe fn gai_outer_dispatch<T>(
+    node: *const T,
+    host: impl FnOnce(*const T) -> String,
+    pass: impl FnOnce() -> i32,
+    redirected_call: impl FnOnce() -> i32,
+    chained_call: impl FnOnce() -> i32,
+) -> i32 {
+    if IN_DNS_OUTER.with(|f| f.get()) {
+        return pass();
+    }
+    if !node.is_null() && redirect(&host(node)).is_some() {
+        return redirected_call();
+    }
+    crate::sys::detour::with_reentry_guard(&IN_DNS_OUTER, chained_call)
+}
+
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_gai(
         node: *const i8,
@@ -36,16 +52,16 @@ crate::sys::ffi::ffi_fn! {
         node: *const i8, service: *const i8, hints: *const core::ffi::c_void, result: *mut *mut u8,
     ) -> i32  {
         let Some(hook) = HOOKS.gai.get() else { return 11001 };
-        // SAFETY: Pass-through if a third-party hook re-enters the exported `getaddrinfo`.
-        if IN_DNS_OUTER.with(|f| f.get()) { return unsafe { hook.call(node, service, hints, result) }; }
-        if !node.is_null() && redirect(&host_a(node)).is_some() {
-            // SAFETY: Redirected PeerParty host bypasses third-party DNS patch via clean trampoline.
-            return unsafe { gai_impl("dns getaddrinfo", node, service, result, |n| hook.call(n, service, hints, result)) };
+        // SAFETY: Re-entry, redirect, and third-party hook chaining handled by `gai_outer_dispatch`.
+        unsafe {
+            gai_outer_dispatch(
+                node,
+                host_a,
+                || hook.call(node, service, hints, result),
+                || gai_impl("dns getaddrinfo", node, service, result, |n| hook.call(n, service, hints, result)),
+                || HOOKS.gai.call_chained(11001, |next| next.call(node, service, hints, result)),
+            )
         }
-        crate::sys::detour::with_reentry_guard(&IN_DNS_OUTER, || {
-            // SAFETY: Non-PeerParty host chains through the third-party DNS hook.
-            HOOKS.gai.call_chained(11001, |next| unsafe { next.call(node, service, hints, result) })
-        })
     }
 }
 
@@ -71,16 +87,16 @@ crate::sys::ffi::ffi_fn! {
         node: *const u16, service: *const u16, hints: *const core::ffi::c_void, result: *mut *mut u8,
     ) -> i32  {
         let Some(hook) = HOOKS.gaiw.get() else { return 11001 };
-        // SAFETY: Pass-through if a third-party hook re-enters the exported `GetAddrInfoW`.
-        if IN_DNS_OUTER.with(|f| f.get()) { return unsafe { hook.call(node, service, hints, result) }; }
-        if !node.is_null() && redirect(&host_w(node)).is_some() {
-            // SAFETY: Redirected PeerParty host bypasses third-party DNS patch via clean trampoline.
-            return unsafe { gai_impl("dns GetAddrInfoW", node, service, result, |n| hook.call(n, service, hints, result)) };
+        // SAFETY: Re-entry, redirect, and third-party hook chaining handled by `gai_outer_dispatch`.
+        unsafe {
+            gai_outer_dispatch(
+                node,
+                host_w,
+                || hook.call(node, service, hints, result),
+                || gai_impl("dns GetAddrInfoW", node, service, result, |n| hook.call(n, service, hints, result)),
+                || HOOKS.gaiw.call_chained(11001, |next| next.call(node, service, hints, result)),
+            )
         }
-        crate::sys::detour::with_reentry_guard(&IN_DNS_OUTER, || {
-            // SAFETY: Non-PeerParty host chains through the third-party DNS hook.
-            HOOKS.gaiw.call_chained(11001, |next| unsafe { next.call(node, service, hints, result) })
-        })
     }
 }
 
@@ -115,22 +131,24 @@ crate::sys::ffi::ffi_fn! {
         completion: *mut core::ffi::c_void, handle: *mut *mut core::ffi::c_void,
     ) -> i32  {
         let Some(hook) = HOOKS.gaiexw.get() else { return 11001 };
-        // SAFETY: Pass-through if a third-party hook re-enters the exported `GetAddrInfoExW`.
-        if IN_DNS_OUTER.with(|f| f.get()) { return unsafe { hook.call(name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle) }; }
-        if !name.is_null() && redirect(&host_w(name)).is_some() {
-            // SAFETY: Redirected PeerParty host bypasses third-party DNS patch via clean trampoline.
-            return unsafe {
-                gaiex_impl("dns GetAddrInfoExW", name, service, result, overlapped, |n| {
-                    hook.call(n, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle)
-                })
-            };
+        // SAFETY: Re-entry, redirect, and third-party hook chaining handled by `gai_outer_dispatch`.
+        unsafe {
+            gai_outer_dispatch(
+                name,
+                host_w,
+                || hook.call(name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle),
+                || {
+                    gaiex_impl("dns GetAddrInfoExW", name, service, result, overlapped, |n| {
+                        hook.call(n, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle)
+                    })
+                },
+                || {
+                    HOOKS.gaiexw.call_chained(11001, |next| {
+                        next.call(name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle)
+                    })
+                },
+            )
         }
-        crate::sys::detour::with_reentry_guard(&IN_DNS_OUTER, || {
-            // SAFETY: Non-PeerParty host chains through the third-party DNS hook.
-            HOOKS.gaiexw.call_chained(11001, |next| unsafe {
-                next.call(name, service, namespace, nsp, hints, result, timeout, overlapped, completion, handle)
-            })
-        })
     }
 }
 
@@ -230,48 +248,67 @@ unsafe fn write_dns_answer(
         Err(code) => (code, std::ptr::null_mut()),
     };
     // SAFETY: Caller guarantees `res` is non-null and writable per `DnsQueryEx` contract.
-    unsafe { ((*res).status, (*res).records) = (status, records) };
+    unsafe {
+        (&raw mut (*res).status).write_unaligned(status);
+        (&raw mut (*res).records).write_unaligned(records);
+    }
     status
 }
 
 crate::sys::ffi::ffi_fn! {
     pub(super) unsafe extern "system" fn detour_dnsex(req: *const DnsQueryRequest, res: *mut DnsQueryResult, cancel: *mut core::ffi::c_void) -> i32 {
         let Some(hook) = HOOKS.dnsex.get() else { return 9003 };
-        if !req.is_null() && !res.is_null() {
-            // SAFETY: `req` is non-null and points to a valid `DnsQueryRequest` per `DnsQueryEx` contract.
-            let (name, ty) = unsafe { ((*req).name, (*req).ty) };
+        let req_ok = !req.is_null()
+            && crate::sys::win::readable(req as usize, std::mem::size_of::<DnsQueryRequest>());
+        let res_writable = !res.is_null()
+            && crate::sys::win::writable(res as usize, std::mem::size_of::<DnsQueryResult>());
+        if req_ok && res_writable {
+            // SAFETY: `req_ok` verified `req` is non-null and readable for `DnsQueryRequest`.
+            let (name, ty) = unsafe {
+                (
+                    (&raw const (*req).name).read_unaligned(),
+                    (&raw const (*req).ty).read_unaligned(),
+                )
+            };
             let host = host_w(name);
             if !name.is_null()
                 && let Some(answer) = dns_answer(&host, ty, name.cast(), CHARSET_UNICODE)
             {
                 // Answered at once: a request with a callback may complete synchronously.
                 log!("dns DnsQueryEx host={host} type={ty} -> answered here");
-                // SAFETY: `res` is non-null and writable per `DnsQueryEx` contract.
+                // SAFETY: `res_writable` verified `res` is non-null and writable for `DnsQueryResult`.
                 return unsafe { write_dns_answer(res, answer) };
             }
         }
         // SAFETY: Forwards caller-provided `DnsQueryEx` arguments directly to the real function.
         let rc = unsafe { hook.call(req, res, cancel) };
         let _err = LastErrorGuard::new();
-        if rc != 0
-            && !req.is_null()
-            && !res.is_null()
-            // SAFETY: `req` is non-null and points to a valid `DnsQueryRequest`.
-            && unsafe { (*req).callback.is_null() }
-        {
-            // SAFETY: `req` is non-null and points to a valid `DnsQueryRequest`.
-            let (name, ty) = unsafe { ((*req).name, (*req).ty) };
-            let host = host_w(name);
-            if !name.is_null()
-                && let Some(answer) = dns_probe_answer(&host, ty, name.cast(), CHARSET_UNICODE)
-            {
-                // SAFETY: `res` is non-null and writable per `DnsQueryEx` contract.
-                return unsafe { write_dns_answer(res, answer) };
+        if rc != 0 && req_ok && res_writable {
+            // SAFETY: `req_ok` verified `req` is non-null and readable for `DnsQueryRequest`.
+            let callback = unsafe { (&raw const (*req).callback).read_unaligned() };
+            if callback.is_null() {
+                // SAFETY: `req_ok` verified `req` is non-null and readable for `DnsQueryRequest`.
+                let (name, ty) = unsafe {
+                    (
+                        (&raw const (*req).name).read_unaligned(),
+                        (&raw const (*req).ty).read_unaligned(),
+                    )
+                };
+                let host = host_w(name);
+                if !name.is_null()
+                    && let Some(answer) = dns_probe_answer(&host, ty, name.cast(), CHARSET_UNICODE)
+                {
+                    // SAFETY: `res_writable` verified `res` is non-null and writable for `DnsQueryResult`.
+                    return unsafe { write_dns_answer(res, answer) };
+                }
             }
         }
-        if rc == 0 && !res.is_null() {
-            // SAFETY: `res` is non-null and `hook.call` succeeded, initializing `(*res).records`.
-            note_dns_records(unsafe { (*res).records });
+        if rc == 0
+            && !res.is_null()
+            && crate::sys::win::readable(res as usize, std::mem::size_of::<DnsQueryResult>())
+        {
+            // SAFETY: `res` is non-null, verified readable, and `hook.call` succeeded.
+            note_dns_records(unsafe { (&raw const (*res).records).read_unaligned() });
         }
         rc
     }
