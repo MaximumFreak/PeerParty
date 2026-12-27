@@ -4,7 +4,7 @@ use std::ffi::c_void;
 
 use windows_sys::Win32::Foundation::{HANDLE, HWND};
 
-use super::d3d11::{ID3D11Device, ID3D11Texture2D};
+use super::d3d11::types::{ID3D11Device, ID3D11Texture2D};
 use super::{ComIid, ComInterface, ComPtr, E_POINTER, Guid, finish_out};
 
 /// Win32 `LUID` (locally unique adapter identifier).

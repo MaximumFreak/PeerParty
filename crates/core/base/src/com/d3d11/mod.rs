@@ -6,6 +6,10 @@ use std::marker::PhantomData;
 
 use windows_sys::Win32::Foundation::HANDLE;
 
+pub(super) mod types;
+
+pub use types::{ID3D11Device, ID3D11Texture2D};
+
 // Re-export the core DXGI types previously hosted directly in `d3d11` so existing callers
 // keep compiling without churn.
 pub use super::dxgi::{AdapterDesc, IDXGIAdapter, IDXGIFactory1, IDXGIResource1};
@@ -85,8 +89,6 @@ pub struct InputElementDesc {
 
 // --- Interface marker types ---
 
-/// `ID3D11Device` COM interface marker.
-pub struct ID3D11Device;
 /// `ID3D11Device1` COM interface marker.
 pub struct ID3D11Device1;
 /// `ID3D11Device5` COM interface marker.
@@ -95,8 +97,6 @@ pub struct ID3D11Device5;
 pub struct ID3D11DeviceContext(PhantomData<Cell<()>>);
 /// Single-threaded `ID3D11DeviceContext4` (`Send`, `!Sync`).
 pub struct ID3D11DeviceContext4(PhantomData<Cell<()>>);
-/// `ID3D11Texture2D` COM interface marker.
-pub struct ID3D11Texture2D;
 /// `ID3D11ShaderResourceView` COM interface marker.
 pub struct ID3D11ShaderResourceView;
 /// `ID3D11RenderTargetView` COM interface marker.
@@ -122,8 +122,6 @@ pub struct ID3D11Fence;
 /// `ID3DBlob` COM interface marker.
 pub struct ID3DBlob;
 
-// SAFETY: `ID3D11Device` is a Windows COM interface whose vtable inherits from `IUnknown`.
-unsafe impl ComInterface for ID3D11Device {}
 // SAFETY: `ID3D11Device1` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11Device1 {}
 // SAFETY: `ID3D11Device5` is a Windows COM interface whose vtable inherits from `IUnknown`.
@@ -132,8 +130,6 @@ unsafe impl ComInterface for ID3D11Device5 {}
 unsafe impl ComInterface for ID3D11DeviceContext {}
 // SAFETY: `ID3D11DeviceContext4` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11DeviceContext4 {}
-// SAFETY: `ID3D11Texture2D` is a Windows COM interface whose vtable inherits from `IUnknown`.
-unsafe impl ComInterface for ID3D11Texture2D {}
 // SAFETY: `ID3D11ShaderResourceView` is a Windows COM interface whose vtable inherits from `IUnknown`.
 unsafe impl ComInterface for ID3D11ShaderResourceView {}
 // SAFETY: `ID3D11RenderTargetView` is a Windows COM interface whose vtable inherits from `IUnknown`.
@@ -186,16 +182,6 @@ unsafe impl ComIid for ID3D11DeviceContext4 {
         0xf58c,
         0x4c33,
         [0x98, 0xd8, 0x3e, 0x15, 0xb3, 0x90, 0xfa, 0x24],
-    );
-}
-
-// SAFETY: Matches the documented Windows COM IID for `ID3D11Texture2D`.
-unsafe impl ComIid for ID3D11Texture2D {
-    const IID: Guid = Guid(
-        0x6f15aaf2,
-        0xd208,
-        0x4e89,
-        [0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c],
     );
 }
 

@@ -816,7 +816,7 @@ fn first_byte_gated_scrubbers_cover_boundaries_case_and_utf8() {
 
 #[test]
 fn non_personal_user_dir_case_insensitive_and_edge_cases() {
-    use super::log_pii::is_non_personal_user_dir;
+    use super::patterns::is_non_personal_user_dir;
 
     for hit in [
         "public",

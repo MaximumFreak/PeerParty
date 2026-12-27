@@ -1,6 +1,66 @@
 //! Pattern-based redactors for tokens, emails, SIDs, room codes, and user paths.
 
-use super::log_pii::{is_non_personal_user_dir, is_path_or_file_uri_start, rewrite_matches};
+pub(super) fn is_non_personal_user_dir(seg: &str) -> bool {
+    const NAMES: &[&str] = &[
+        "public",
+        "default",
+        "default user",
+        "all users",
+        "defaultapppool",
+    ];
+    NAMES.iter().any(|k| seg.eq_ignore_ascii_case(k))
+}
+
+pub(super) fn is_path_token_start(s: &str, i: usize, allow_backslash: bool) -> bool {
+    if i == 0 {
+        return true;
+    }
+    let prev = s.as_bytes()[i - 1];
+    matches!(
+        prev,
+        b' ' | b'\t'
+            | b'\r'
+            | b'\n'
+            | b'"'
+            | b'\''
+            | b'='
+            | b'('
+            | b'['
+            | b'{'
+            | b','
+            | b';'
+            | b':'
+            | b'<'
+            | b'>'
+    ) || (allow_backslash && prev == b'\\')
+}
+
+pub(super) fn is_path_or_file_uri_start(s: &str, i: usize) -> bool {
+    is_path_token_start(s, i, false)
+        || (i >= 7 && s.as_bytes()[i - 7..i].eq_ignore_ascii_case(b"file://"))
+}
+
+pub(super) fn rewrite_matches(
+    s: &str,
+    repl: &str,
+    mut find_next: impl FnMut(&str, usize) -> Option<(usize, usize)>,
+) -> Option<String> {
+    let mut out: Option<String> = None;
+    let mut last = 0;
+    while last < s.len() {
+        let Some((start, end)) = find_next(s, last) else {
+            break;
+        };
+        let buf = out.get_or_insert_with(|| String::with_capacity(s.len()));
+        buf.push_str(&s[last..start]);
+        buf.push_str(repl);
+        last = end;
+    }
+    out.map(|mut buf| {
+        buf.push_str(&s[last..]);
+        buf
+    })
+}
 
 /// Replaces PeerParty room codes (`PP1-XXXX-...`) with `<room-code>`.
 pub(super) fn scrub_room_codes(s: &str) -> Option<String> {

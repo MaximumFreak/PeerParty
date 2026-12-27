@@ -47,7 +47,7 @@ use registry::{
     snap_thread, who,
 };
 
-use super::Condvar;
+use super::primitives::Condvar;
 
 /// When a wait without a cycle is reported, and how often after that.
 #[derive(Clone, Copy, Debug)]
@@ -107,7 +107,7 @@ pub struct Mutex<T> {
     contended: AtomicU64,
     /// Waiters currently asleep on `released` (slow path / diagnostics).
     sleepers: AtomicU32,
-    gate: super::Mutex<()>,
+    gate: super::primitives::Mutex<()>,
     released: Condvar,
     inner: std::sync::Mutex<T>,
 }
@@ -134,7 +134,7 @@ impl<T> Mutex<T> {
             site: AtomicPtr::new(ptr::null_mut()),
             contended: AtomicU64::new(0),
             sleepers: AtomicU32::new(0),
-            gate: super::Mutex::new(()),
+            gate: super::primitives::Mutex::new(()),
             released: Condvar::new(),
             inner: std::sync::Mutex::new(value),
         }

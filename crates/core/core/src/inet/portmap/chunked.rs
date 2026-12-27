@@ -1,6 +1,8 @@
 //! HTTP chunked transfer-encoding framing and decoding helpers for UPnP replies.
 
-use super::find;
+pub(super) fn find(h: &[u8], n: &[u8]) -> Option<usize> {
+    h.windows(n.len()).position(|w| w == n)
+}
 
 /// Decodes a `Transfer-Encoding: chunked` body (stopping cleanly on truncation or bad input).
 pub(super) fn dechunk(mut b: &[u8]) -> Vec<u8> {
