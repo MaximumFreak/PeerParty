@@ -200,15 +200,20 @@ fn format_entry(entry: &RawEntry) -> String {
 }
 
 fn append_capped(buf: &mut Vec<u8>, written: &AtomicU64, mut text: String) {
-    let before = written.fetch_add(text.len() as u64, Ordering::Relaxed);
-    if before >= MAX_BYTES {
+    let len = text.len() as u64;
+    let Ok(before) = written.try_update(Ordering::Relaxed, Ordering::Relaxed, |cur| {
+        (cur < MAX_BYTES).then_some(cur.saturating_add(len))
+    }) else {
         return;
-    }
-    if before + text.len() as u64 >= MAX_BYTES {
-        text.push_str(&format!(
+    };
+    if before.saturating_add(len) >= MAX_BYTES {
+        let trailer = format!(
             "[log] this log reached {} MiB: nothing more is written to it this run\r\n",
             MAX_BYTES >> 20
-        ));
+        );
+        let tlen = trailer.len() as u64;
+        written.fetch_add(tlen, Ordering::Relaxed);
+        text.push_str(&trailer);
     }
     buf.extend_from_slice(text.as_bytes());
 }

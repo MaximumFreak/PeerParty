@@ -483,7 +483,10 @@ pub(super) fn other_window_place(
         {
             return None;
         }
-        (r.right - r.left, r.bottom - r.top)
+        (
+            r.right.saturating_sub(r.left),
+            r.bottom.saturating_sub(r.top),
+        )
     } else {
         (w, ht)
     };
@@ -513,7 +516,10 @@ pub(super) fn current_other_window_place(h: isize) -> Option<WindowMove> {
     if unsafe { GetWindowRect(h as HWND, &mut r) } == 0 {
         return None;
     }
-    let (w, ht) = (r.right - r.left, r.bottom - r.top);
+    let (w, ht) = (
+        r.right.saturating_sub(r.left),
+        r.bottom.saturating_sub(r.top),
+    );
     let (nx, ny, is_dlg) = other_window_place(h, r.left, r.top, w, ht, false)?;
     Some(((r.left, r.top), (nx, ny), is_dlg))
 }

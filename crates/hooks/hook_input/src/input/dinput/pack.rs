@@ -451,6 +451,9 @@ pub(super) fn keep_events(
     n: u32,
     keep: impl Fn(u32, u32) -> bool,
 ) -> u32 {
+    if size < 8 {
+        return 0;
+    }
     let mut w = 0usize;
     for r in 0..n as usize {
         // SAFETY: Caller passes a `DIDEVICEOBJECTDATA` buffer holding `n` entries of `size >= 8` bytes.
