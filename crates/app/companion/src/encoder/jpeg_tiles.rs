@@ -30,6 +30,8 @@ pub struct DirtyTileEncoder {
     quality: u8,
     qt_y: [i32; 64],
     qt_c: [i32; 64],
+    qt_y_recip: [u64; 64],
+    qt_c_recip: [u64; 64],
     qt_y_u8: [u8; 64],
     qt_c_u8: [u8; 64],
     tile_buf: Vec<u8>,
@@ -55,6 +57,8 @@ impl DirtyTileEncoder {
             quality: 0,
             qt_y: [16; 64],
             qt_c: [16; 64],
+            qt_y_recip: [quant_recip(16); 64],
+            qt_c_recip: [quant_recip(16); 64],
             qt_y_u8: [16; 64],
             qt_c_u8: [16; 64],
             tile_buf: Vec::with_capacity(8192),
@@ -80,6 +84,8 @@ impl DirtyTileEncoder {
             let cv = ((i32::from(BASE_CHROMA_QT[i]) * scale + 50) / 100).clamp(1, 255);
             self.qt_y[i] = yv;
             self.qt_c[i] = cv;
+            self.qt_y_recip[i] = quant_recip(yv);
+            self.qt_c_recip[i] = quant_recip(cv);
             self.qt_y_u8[i] = yv as u8;
             self.qt_c_u8[i] = cv as u8;
         }
@@ -232,6 +238,7 @@ impl DirtyTileEncoder {
                     encode_block(
                         yb,
                         &self.qt_y,
+                        &self.qt_y_recip,
                         &mut prev_dc[0],
                         &DC_LUMA_CODES,
                         &AC_LUMA_CODES,
@@ -242,6 +249,7 @@ impl DirtyTileEncoder {
                 encode_block(
                     &cb_block,
                     &self.qt_c,
+                    &self.qt_c_recip,
                     &mut prev_dc[1],
                     &DC_CHROMA_CODES,
                     &AC_CHROMA_CODES,
@@ -251,6 +259,7 @@ impl DirtyTileEncoder {
                 encode_block(
                     &cr_block,
                     &self.qt_c,
+                    &self.qt_c_recip,
                     &mut prev_dc[2],
                     &DC_CHROMA_CODES,
                     &AC_CHROMA_CODES,
@@ -513,9 +522,23 @@ fn fdct_8x8(block: &mut [i32; 64]) {
     }
 }
 
+#[inline]
+const fn quant_recip(q: i32) -> u64 {
+    let qu = q as u64;
+    ((1u64 << 32) + qu - 1) / qu
+}
+
+#[inline]
+fn quant_coeff(v: i32, q: i32, recip: u64) -> i32 {
+    let half = (q >> 1) as u64;
+    let mag = ((v.unsigned_abs() as u64 + half) * recip) >> 32;
+    if v >= 0 { mag as i32 } else { -(mag as i32) }
+}
+
 fn encode_block(
     dct: &[i32; 64],
     qt: &[i32; 64],
+    qt_recip: &[u64; 64],
     prev_dc: &mut i32,
     dc_table: &[(u16, u8); 12],
     ac_table: &[(u16, u8); 256],
@@ -523,13 +546,7 @@ fn encode_block(
 ) {
     let mut zz = [0i32; 64];
     for i in 0..64 {
-        let v = dct[ZIGZAG[i]];
-        let q = qt[i];
-        zz[i] = if v >= 0 {
-            (v + q / 2) / q
-        } else {
-            (v - q / 2) / q
-        };
+        zz[i] = quant_coeff(dct[ZIGZAG[i]], qt[i], qt_recip[i]);
     }
     let dc = zz[0];
     let diff = dc - *prev_dc;
@@ -948,5 +965,24 @@ mod tests {
                 assert_eq!((yf, cbf, crf), (yr, cbr, crr));
             }
         }
+    }
+
+    #[test]
+    fn quant_coeff_recip_matches_exact_division() {
+        let mut mismatches = 0usize;
+        for q in 1..=255i32 {
+            let recip = quant_recip(q);
+            for v in (-4096..=4096i32).chain([-32768, -32767, -16384, 16384, 32766, 32767]) {
+                let ref_q = if v >= 0 {
+                    (v + q / 2) / q
+                } else {
+                    (v - q / 2) / q
+                };
+                if quant_coeff(v, q, recip) != ref_q {
+                    mismatches += 1;
+                }
+            }
+        }
+        assert_eq!(mismatches, 0);
     }
 }
