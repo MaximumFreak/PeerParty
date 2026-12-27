@@ -211,7 +211,7 @@ pub(super) fn tick_loop(sh: &Arc<Shared>) {
 }
 
 pub(super) fn run(sh: &Arc<Shared>, acts: &mut ActBuf) {
-    let mut dgrams: Vec<(SocketAddr, &[u8])> = Vec::new();
+    let mut dgrams: Vec<(SocketAddr, &[u8])> = Vec::with_capacity(acts.acts.len());
     let flush_dgrams = |dgrams: &mut Vec<(SocketAddr, &[u8])>| {
         if !dgrams.is_empty() {
             sh.host.tunnel_dgrams(dgrams);

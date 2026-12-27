@@ -337,7 +337,7 @@ impl Forwarder {
             };
             (count, public_total)
         };
-        let target = match self.for_peer(peer, Proto::Tcp, port) {
+        let target = match self.for_peer(is_public, Proto::Tcp, port) {
             Ok(t)
                 if count < MAX_TCP_PER_PEER
                     && (!is_public || public_total < MAX_PUBLIC_TCP_TOTAL) =>

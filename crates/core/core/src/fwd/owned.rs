@@ -139,33 +139,38 @@ impl Owned {
         self.ports.get(&(proto, port)).copied()
     }
 
+    #[cfg(test)]
     pub(super) fn add(&mut self, proto: Proto, rows: &[Row]) {
         for r in rows {
-            let p = self.ports.entry((proto, r.port)).or_insert(Port {
-                ip: Ipv4Addr::LOCALHOST,
-                loopback4: false,
-                loopback6: false,
-                v4: false,
-                v6: false,
-            });
-            match r.v4 {
-                Some(ip) => {
-                    // The first IPv4 row gives the address, as it did when one port was
-                    // looked up at a time.
-                    if !p.v4 {
-                        p.ip = if ip.is_unspecified() {
-                            Ipv4Addr::LOCALHOST
-                        } else {
-                            ip
-                        };
-                    }
-                    p.v4 = true;
-                    p.loopback4 |= r.loopback;
+            self.add_row(proto, r);
+        }
+    }
+
+    fn add_row(&mut self, proto: Proto, r: &Row) {
+        let p = self.ports.entry((proto, r.port)).or_insert(Port {
+            ip: Ipv4Addr::LOCALHOST,
+            loopback4: false,
+            loopback6: false,
+            v4: false,
+            v6: false,
+        });
+        match r.v4 {
+            Some(ip) => {
+                // The first IPv4 row gives the address, as it did when one port was
+                // looked up at a time.
+                if !p.v4 {
+                    p.ip = if ip.is_unspecified() {
+                        Ipv4Addr::LOCALHOST
+                    } else {
+                        ip
+                    };
                 }
-                None => {
-                    p.v6 = true;
-                    p.loopback6 |= r.loopback;
-                }
+                p.v4 = true;
+                p.loopback4 |= r.loopback;
+            }
+            None => {
+                p.v6 = true;
+                p.loopback6 |= r.loopback;
             }
         }
     }
@@ -183,14 +188,12 @@ impl Owned {
             };
         };
         let mut owned = Owned::default();
-        owned.add(
-            Proto::Tcp,
-            &tcp.into_iter().map(Row::of).collect::<Vec<_>>(),
-        );
-        owned.add(
-            Proto::Udp,
-            &udp.into_iter().map(Row::of).collect::<Vec<_>>(),
-        );
+        for s in tcp {
+            owned.add_row(Proto::Tcp, &Row::of(s));
+        }
+        for s in udp {
+            owned.add_row(Proto::Udp, &Row::of(s));
+        }
         owned
     }
 }
