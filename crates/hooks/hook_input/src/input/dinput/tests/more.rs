@@ -548,3 +548,88 @@ fn buffered_joystick_emits_release_events_on_transition_to_rest() {
     };
     assert_eq!(w_again, 0, "subsequent rest poll should emit no duplicates");
 }
+
+#[test]
+fn pack_keyboard_word_scan_matches_is_down_for_boundary_and_multi_keys() {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    // Unique non-zero scan code for every vk (including 0 and 255 to prove masking).
+    let map: [AtomicU8; 256] = std::array::from_fn(|i| AtomicU8::new(((i % 254) + 1) as u8));
+    let reference = |kb: &VirtualKeyboard| {
+        let mut out = [0u8; 256];
+        for vk in 1u8..=254 {
+            if kb.is_down(vk) {
+                let sc = map[vk as usize].load(Ordering::Relaxed) as usize;
+                if sc > 0 && sc < out.len() {
+                    out[sc] = 0x80;
+                }
+            }
+        }
+        out
+    };
+
+    let cases: [&[u8]; 9] = [
+        &[],
+        &[0],
+        &[1],
+        &[31, 32],
+        &[63],
+        &[64],
+        &[254],
+        &[255],
+        &[0, 1, 31, 32, 63, 64, 127, 128, 223, 224, 254, 255],
+    ];
+    for keys in cases {
+        let mut kb = VirtualKeyboard::default();
+        for &vk in keys {
+            kb.set(vk, true);
+        }
+        let mut got = [0u8; 256];
+        super::super::pack::pack_keyboard_with_map(&mut got, &kb, &map);
+        assert_eq!(got, reference(&kb), "mismatch for keys={keys:?}");
+    }
+}
+
+#[test]
+fn emit_joystick_events_handles_stack_and_heap_fallback_sizes() {
+    let Some(f_stack) = standard_joystick(272) else {
+        panic!("standard DIJOYSTATE2 (272 B) format");
+    };
+    let mut f_heap = (*f_stack).clone();
+    f_heap.size = 300;
+
+    let pad = VirtualPad {
+        connected: true,
+        buttons: 0x1000,
+        thumb_lx: i16::MAX,
+        ..Default::default()
+    };
+    for f in [f_stack.as_ref(), &f_heap] {
+        let mut seq = 1u32;
+        let mut next_seq = || {
+            let s = seq;
+            seq += 1;
+            s
+        };
+        let mut buf = [0u8; 20 * 16];
+        // SAFETY: `buf` is a live mutable array holding 16 records of 20 bytes each.
+        let (w, next_last) = unsafe {
+            emit_joystick_events(
+                EventBuffer {
+                    data: buf.as_mut_ptr(),
+                    sz: 20,
+                    room: 16,
+                    at: 42,
+                },
+                f,
+                &[],
+                Some(&pad),
+                None,
+                &mut next_seq,
+            )
+        };
+        assert_eq!(next_last.len(), f.size as usize);
+        assert!(w >= 2, "expected axis + button events for size={}", f.size);
+        assert_eq!(next_last[48], 0x80);
+    }
+}
