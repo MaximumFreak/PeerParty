@@ -255,6 +255,66 @@ impl<M> SearchStore<M> {
     }
 }
 
+/// Inserts a boxed `Lobby` details handle into `details` with FIFO eviction tracked by `order`.
+///
+/// # Safety
+/// If non-null, `out` must be writable.
+pub(super) unsafe fn hand_out_details_fifo(
+    details: &mut HashMap<usize, Box<Lobby>>,
+    order: &mut VecDeque<usize>,
+    lobby: Lobby,
+    out: *mut usize,
+) -> i32 {
+    if out.is_null() {
+        return INVALID_PARAMETERS;
+    }
+    let d = Box::new(lobby);
+    let k = handle_key(&*d);
+    fifo_evict_if_full(details, order, &k, MAX_EOS_HANDLES);
+    if details.insert(k, d).is_none() {
+        order.push_back(k);
+    }
+    // SAFETY: `out` was checked non-null and caller guarantees it is writable.
+    unsafe { *out = k };
+    SUCCESS
+}
+
+/// Evicts the oldest live entry from `map` using `order` when inserting a new `key` would exceed `max`.
+pub(super) fn fifo_evict_if_full<K: Eq + std::hash::Hash, V>(
+    map: &mut HashMap<K, V>,
+    order: &mut VecDeque<K>,
+    key: &K,
+    max: usize,
+) -> Option<K> {
+    if map.len() >= max && !map.contains_key(key) {
+        while let Some(oldest) = order.pop_front() {
+            if map.remove(&oldest).is_some() {
+                return Some(oldest);
+            }
+        }
+    }
+    None
+}
+
+/// Inserts `key` into `set` with FIFO eviction tracked by `order` when `set.len() >= max`.
+pub(super) fn fifo_insert_set<K: Eq + std::hash::Hash + Clone>(
+    set: &mut std::collections::HashSet<K>,
+    order: &mut VecDeque<K>,
+    key: K,
+    max: usize,
+) {
+    if set.len() >= max && !set.contains(&key) {
+        while let Some(oldest) = order.pop_front() {
+            if set.remove(&oldest) {
+                break;
+            }
+        }
+    }
+    if set.insert(key.clone()) {
+        order.push_back(key);
+    }
+}
+
 /// Inserts a boxed `Lobby` details handle into `details` and writes its handle to `*out`.
 ///
 /// # Safety
@@ -269,10 +329,9 @@ pub(super) unsafe fn hand_out_details(
     }
     let d = Box::new(lobby);
     let k = handle_key(&*d);
-    const MAX_EOS_HANDLES: usize = 256;
     if details.len() >= MAX_EOS_HANDLES
         && !details.contains_key(&k)
-        && let Some(&oldest) = details.keys().next()
+        && let Some(&oldest) = details.keys().min()
     {
         details.remove(&oldest);
     }

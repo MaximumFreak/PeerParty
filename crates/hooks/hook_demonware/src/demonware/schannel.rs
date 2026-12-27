@@ -140,6 +140,9 @@ fn key(h: *const SecHandle) -> Option<Handle> {
     (h.dwLower != 0 || h.dwUpper != 0).then_some((h.dwLower, h.dwUpper))
 }
 
+const MAX_TWINS: usize = 512;
+const MAX_CONTEXTS: usize = 1024;
+
 /// Per-instance SChannel credential-twin and context tracking state.
 pub(crate) struct SchannelState {
     /// Credential -> its manual-validation twin.
@@ -157,7 +160,11 @@ impl SchannelState {
     }
 
     pub(crate) fn remember_twin(&self, k: Handle, twin: SecHandle) -> Option<SecHandle> {
-        super::lock_sdk(&self.twins, "demonware.schannel.twins").insert(k, twin)
+        let mut map = super::lock_sdk(&self.twins, "demonware.schannel.twins");
+        if map.len() >= MAX_TWINS && !map.contains_key(&k) {
+            return Some(twin);
+        }
+        map.insert(k, twin)
     }
 
     pub(crate) fn get_twin(&self, k: Handle) -> Option<SecHandle> {
@@ -171,7 +178,10 @@ impl SchannelState {
     }
 
     pub(crate) fn note_context(&self, c: Handle) {
-        super::lock_sdk(&self.ours, "demonware.schannel.ours").insert(c);
+        let mut set = super::lock_sdk(&self.ours, "demonware.schannel.ours");
+        if set.len() < MAX_CONTEXTS || set.contains(&c) {
+            set.insert(c);
+        }
     }
 
     pub(crate) fn is_ours(&self, c: Handle) -> bool {
@@ -247,11 +257,17 @@ fn remember_twin(real: *const SecHandle, twin: SecHandle) {
     } else {
         Some(twin)
     };
-    if let Some(mut old) = displaced
-        && let Some(orig) = FREE_CRED.get()
-    {
-        // SAFETY: `orig` is the real `FreeCredentialsHandle` and `old` is an owned displaced twin handle.
-        unsafe { orig.call(&mut old) };
+    if let Some(mut old) = displaced {
+        if let Some(orig) = FREE_CRED.get() {
+            // SAFETY: `orig` is the real `FreeCredentialsHandle` and `old` is an owned displaced twin handle.
+            unsafe { orig.call(&mut old) };
+        } else {
+            log!(
+                "schannel: displaced twin ({:#x}, {:#x}) leaked because FreeCredentialsHandle is unarmed",
+                old.dwLower,
+                old.dwUpper
+            );
+        }
     }
 }
 

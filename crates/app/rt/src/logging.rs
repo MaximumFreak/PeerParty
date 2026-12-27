@@ -488,30 +488,47 @@ pub fn remember(exe: &Path) {
 /// How many launches recent.tsv keeps (trimmed back to that once it has twice as many).
 pub const RECENT_KEEP: usize = 200;
 
+fn recent_lock_path(file: &Path) -> PathBuf {
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    file.with_file_name(name)
+}
+
 /// Appends `line` to `file` in one write, then, once the file has `2 * keep` lines, cuts
 /// it to its last `keep` through a new file renamed over it: a reader sees the old file
-/// or the new one, whole.
+/// or the new one, whole. An advisory lock file (`<file>.lock`) serializes concurrent
+/// PeerParty processes across the append, read, and trim-rename sequence.
 pub fn note_recent(file: &Path, line: &str, keep: usize) {
     static TRIM_LOCK: peerparty_base::sync::Mutex<()> = peerparty_base::sync::Mutex::new(());
     let _guard = TRIM_LOCK.lock();
+    let lock_path = recent_lock_path(file);
+    let lock_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock_path)
+        .ok()
+        .filter(|lf| lf.lock().is_ok());
     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(file) {
         use std::io::Write;
         let _ = f.write_all(format!("{line}\n").as_bytes());
     }
-    let Ok(text) = fs::read_to_string(file) else {
-        return;
-    };
-    let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
-    if lines.len() < keep * 2 {
-        return;
+    if let Ok(text) = fs::read_to_string(file) {
+        let lines: Vec<&str> = text.lines().filter(|l| !l.is_empty()).collect();
+        if lines.len() >= keep * 2 {
+            static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let tmp = file.with_extension(format!("tsv.{}.{seq}.tmp", std::process::id()));
+            if fs::write(&tmp, lines[lines.len() - keep..].join("\n") + "\n").is_err()
+                || fs::rename(&tmp, file).is_err()
+            {
+                let _ = fs::remove_file(&tmp);
+            }
+        }
     }
-    static TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = file.with_extension(format!("tsv.{}.{seq}.tmp", std::process::id()));
-    if fs::write(&tmp, lines[lines.len() - keep..].join("\n") + "\n").is_err()
-        || fs::rename(&tmp, file).is_err()
-    {
-        let _ = fs::remove_file(&tmp);
+    if let Some(lf) = lock_file {
+        let _ = lf.unlock();
     }
 }
 
@@ -705,6 +722,7 @@ mod tests {
             .filter(|e| e.path().extension().is_some_and(|x| x == "tmp"))
             .collect();
         assert!(leftovers.is_empty(), "unexpected temp files: {leftovers:?}");
+        assert!(dir.join("recent.tsv.lock").is_file());
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

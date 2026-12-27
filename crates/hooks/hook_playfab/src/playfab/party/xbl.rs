@@ -68,7 +68,7 @@ struct State {
     out: VecDeque<(Vec<*const u32>, Vec<Change>)>,
     /// Chat user lists handed out by PartyXblGetChatUsers, kept until the next Start (as
     /// party.rs keeps its Get* arrays): creating a user mustn't move one the game reads.
-    lists: Vec<Vec<usize>>,
+    lists: VecDeque<Vec<usize>>,
 }
 
 /// Unfinished batches kept before the oldest is let go (a game that never finishes).
@@ -428,7 +428,7 @@ crate::sys::ffi::ffi_fn! {
         }
         with(|s| {
             if s.lists.len() >= 64 {
-                s.lists.remove(0);
+                s.lists.pop_front();
             }
             let list = s.handles.clone();
             // SAFETY: Checked non-null; caller guarantees `count` and `users` are valid for writes.
@@ -436,7 +436,7 @@ crate::sys::ffi::ffi_fn! {
                 *count = list.len() as u32;
                 *users = if list.is_empty() { std::ptr::null() } else { list.as_ptr() };
             }
-            s.lists.push(list);
+            s.lists.push_back(list);
         });
         OK
     }

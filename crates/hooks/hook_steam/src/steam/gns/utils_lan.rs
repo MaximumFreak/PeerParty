@@ -352,9 +352,7 @@ pub fn on_event(ev: &Event) {
             socket,
             reason,
         } if socket == MSG_SOCKET => {
-            crate::steam::lock_sdk(&STATE.inner, "steam.gns.s")
-                .sessions
-                .remove(peer);
+            crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").remove_session(peer);
             if matches!(reason, CloseReason::Lost) {
                 log!(
                     "steam-lan messages session with {} failed: PeerParty lost the player (SteamNetworkingMessagesSessionFailed_t to the game)",
@@ -366,9 +364,7 @@ pub fn on_event(ev: &Event) {
             }
         }
         Event::PeerLeft(peer) => {
-            crate::steam::lock_sdk(&STATE.inner, "steam.gns.s")
-                .sessions
-                .remove(peer);
+            crate::steam::lock_sdk(&STATE.inner, "steam.gns.s").remove_session(peer);
         }
         _ => {}
     }
@@ -418,6 +414,14 @@ pub(super) fn incoming(peer: PeerId, socket: &str) {
         },
     );
     let h = new_handle(&mut s);
+    if h == 0 {
+        drop(s);
+        log!(
+            "steam-lan gns: connection handle table full; dropping incoming from {peer} on {socket}"
+        );
+        lan.close(peer, Some(socket));
+        return;
+    }
     let mut c = new_conn(Some(peer), socket.into(), listen, cb, addr);
     c.user_data = listen_user_data.or(s.default_user_data).unwrap_or(-1);
     c.server = server;

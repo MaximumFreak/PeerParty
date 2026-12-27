@@ -261,12 +261,16 @@ fn progression_json(p: &ProgressionEntry) -> Json {
     ])
 }
 
-fn progressions_list_json(st: &StoreState) -> (u16, String) {
-    let mut keys: Vec<&String> = st.progressions.keys().collect();
-    keys.sort_unstable();
-    let items: Vec<Json> = keys
+pub(super) fn progressions_list_json(st: &StoreState) -> (u16, String) {
+    let mut entries: Vec<(&str, &ProgressionEntry)> = st
+        .progressions
+        .iter()
+        .map(|(k, p)| (k.as_str(), p))
+        .collect();
+    entries.sort_unstable_by_key(|(k, _)| *k);
+    let items: Vec<Json> = entries
         .into_iter()
-        .filter_map(|k| st.progressions.get(k).map(progression_json))
+        .map(|(_, p)| progression_json(p))
         .collect();
     let total = items.len() as i64;
     (

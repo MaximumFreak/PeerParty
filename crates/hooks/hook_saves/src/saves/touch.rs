@@ -102,7 +102,7 @@ fn seen(path: &str) {
         }
         return;
     };
-    let _copying = crate::sys::lock(&STATE.copying);
+    let _copying = crate::saves::state::lock_copy(&root);
     if !lock_sdk(&STATE.done, "saves.done").insert(root.to_ascii_lowercase()) {
         return;
     }

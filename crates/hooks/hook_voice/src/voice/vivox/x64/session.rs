@@ -220,6 +220,9 @@ impl State {
         const MAX_ACCOUNTS: usize = 32;
         if self.accounts.len() >= MAX_ACCOUNTS && !self.accounts.contains_key(&handle) {
             log!("vivox: account cap ({MAX_ACCOUNTS}) reached; ignoring login for {name}");
+            outs[0]
+                .i32(RESP_RETURN_CODE, 1)
+                .i32(RESP_STATUS_CODE, E_INVALID_ARGUMENT);
             return;
         }
         log!("vivox: logged in as {name} ({display})");
@@ -383,9 +386,16 @@ impl State {
             .collect();
         let answer = match op {
             COMMS_BLOCK | COMMS_UNBLOCK => {
+                const MAX_BLOCKED: usize = 256;
                 for n in &names {
                     if op == COMMS_BLOCK {
-                        self.blocked.insert(n.clone());
+                        if self.blocked.len() < MAX_BLOCKED || self.blocked.contains(n) {
+                            self.blocked.insert(n.clone());
+                        } else {
+                            log!(
+                                "vivox: blocked cap ({MAX_BLOCKED}) reached; ignoring block for {n}"
+                            );
+                        }
                     } else {
                         self.blocked.remove(n);
                     }
@@ -420,6 +430,11 @@ impl State {
             log!("vivox: a channel join for account '{account}', which isn't logged in");
             return Err(E_NO_EXIST);
         };
+        const MAX_SESSIONS: usize = 32;
+        if self.sessions.len() >= MAX_SESSIONS && !self.sessions.contains_key(&handle) {
+            log!("vivox: session cap ({MAX_SESSIONS}) reached; ignoring join for {uri}");
+            return Err(E_INVALID_ARGUMENT);
+        }
         let domain = domain_of(&uri).to_string();
         let self_uri = account_uri(&acct.name, &domain);
         let room = room_of(&uri);

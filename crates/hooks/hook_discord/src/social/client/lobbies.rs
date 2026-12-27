@@ -32,18 +32,20 @@ pub(super) fn create_or_join_lobby_impl(
         return;
     }
     let lid = social_lobby_id(&secret_str);
-    let mut st = lock_social(&state, "discord.social.lobby");
-    // Already in this lobby?
-    if st.lobbies.contains_key(&lid) {
-        st.push_cb(move || call_result_u64_cb(boxed, ClientResultData::ok(), lid));
-        return;
+    {
+        let mut st = lock_social(&state, "discord.social.lobby");
+        // Already in this lobby?
+        if st.lobbies.contains_key(&lid) {
+            st.push_cb(move || call_result_u64_cb(boxed, ClientResultData::ok(), lid));
+            return;
+        }
     }
     // Search LAN first so peers using the same secret join the same lobby.
     if let Some(lan_ref) = lan() {
         let mut q = peerparty_core::Query::new(NS);
         q.max_results = 64;
         let search_id = lan_ref.search(q);
-        st.insert_pending_search(
+        lock_social(&state, "discord.social.lobby").insert_pending_search(
             search_id,
             PendingLobbyOp {
                 secret: secret_str,
@@ -55,6 +57,7 @@ pub(super) fn create_or_join_lobby_impl(
         );
         return;
     }
+    let mut st = lock_social(&state, "discord.social.lobby");
     // Offline / unit-test path: create locally immediately.
     st.create_local_lobby(secret_str, lid, lobby_metadata, member_metadata);
     if let Some(created_cb) = st.on_lobby_created.clone()
@@ -117,21 +120,29 @@ ffi_fn! {
         ud: *mut c_void,
     ) {
         if let Some(state) = client_state(client) {
-            let mut st = lock_social(&state, "discord.social.leave");
-            if let Some(removed) = st.lobbies.remove(&lobby_id) {
-                st.lan_to_social_lobby.remove(&removed.lan_id);
-                if let Some(lan_ref) = lan() {
-                    let _ = lan_ref.leave(&removed.lan_id);
-                }
-                if let Some(del_cb) = st.on_lobby_deleted.clone()
-                    && let Some(f) = del_cb.func
-                {
-                    // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
-                    st.push_cb(move || unsafe { f(lobby_id, del_cb.user_data()) });
-                }
+            let removed_lan_id = {
+                let mut st = lock_social(&state, "discord.social.leave");
+                let lan_id = if let Some(removed) = st.lobbies.remove(&lobby_id) {
+                    st.lan_to_social_lobby.remove(&removed.lan_id);
+                    if let Some(del_cb) = st.on_lobby_deleted.clone()
+                        && let Some(f) = del_cb.func
+                    {
+                        // SAFETY: `f` is the registered C callback invoked with its paired `user_data`.
+                        st.push_cb(move || unsafe { f(lobby_id, del_cb.user_data()) });
+                    }
+                    Some(removed.lan_id)
+                } else {
+                    None
+                };
+                let boxed = CallbackBox::new(cb, free, ud);
+                st.push_cb(move || call_result_cb(boxed, ClientResultData::ok()));
+                lan_id
+            };
+            if let Some(lan_id) = removed_lan_id
+                && let Some(lan_ref) = lan()
+            {
+                let _ = lan_ref.leave(&lan_id);
             }
-            let boxed = CallbackBox::new(cb, free, ud);
-            st.push_cb(move || call_result_cb(boxed, ClientResultData::ok()));
         } else {
             queue_result_cb(client, cb, free, ud, ClientResultData::ok());
         }

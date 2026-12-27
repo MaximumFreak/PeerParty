@@ -110,7 +110,7 @@ pub fn next_xml_event(buf: &mut Vec<u8>) -> Option<XmlEvent> {
             }
             pos = tag_end + 1;
             if stack.is_empty() {
-                let raw: Vec<u8> = buf.drain(..pos).collect();
+                let raw = take_prefix(buf, pos);
                 let Ok(s) = String::from_utf8(raw) else {
                     return Some(XmlEvent::Invalid);
                 };
@@ -118,6 +118,14 @@ pub fn next_xml_event(buf: &mut Vec<u8>) -> Option<XmlEvent> {
             }
         }
         return None;
+    }
+}
+
+fn take_prefix(buf: &mut Vec<u8>, len: usize) -> Vec<u8> {
+    if len == buf.len() {
+        std::mem::take(buf)
+    } else {
+        buf.drain(..len).collect()
     }
 }
 
@@ -461,5 +469,20 @@ mod tests {
             "<a attr=\"1&2\">'x'</a>"
         );
         assert_eq!(xml_unescape("plain & unknown;"), "plain & unknown;");
+    }
+
+    #[test]
+    fn take_prefix_handles_exact_and_partial_lengths() {
+        let mut partial = b"<a/><b/>".to_vec();
+        assert_eq!(super::take_prefix(&mut partial, 4), b"<a/>");
+        assert_eq!(partial, b"<b/>");
+
+        let mut exact = b"<c/>".to_vec();
+        assert_eq!(super::take_prefix(&mut exact, 4), b"<c/>");
+        assert!(exact.is_empty());
+
+        let mut empty = Vec::new();
+        assert!(super::take_prefix(&mut empty, 0).is_empty());
+        assert!(empty.is_empty());
     }
 }

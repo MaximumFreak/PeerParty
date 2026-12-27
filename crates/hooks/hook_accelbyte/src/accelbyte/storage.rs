@@ -90,23 +90,20 @@ fn store_path() -> Option<PathBuf> {
     super::config::store_dir().map(|d| d.join("cloudsave.json"))
 }
 
-fn ensure_loaded(st: &mut Store) {
-    if st.loaded {
-        return;
-    }
-    st.loaded = true;
+fn load_records_from_disk() -> HashMap<(String, String, String), Record> {
+    let mut records = HashMap::new();
     let Some(path) = store_path() else {
-        return;
+        return records;
     };
     let Ok(text) = crate::util::local_store::read_to_string_bounded(&path, MAX_STORE_FILE_BYTES)
     else {
-        return;
+        return records;
     };
     let Some(root) = Json::parse(&text) else {
-        return;
+        return records;
     };
     for item in root.get("records").as_arr() {
-        if st.records.len() >= MAX_RECORDS {
+        if records.len() >= MAX_RECORDS {
             break;
         }
         let Some(ns) = item.get_str("namespace") else {
@@ -126,9 +123,25 @@ fn ensure_loaded(st: &mut Store) {
             created_at: item.get_str("created_at").unwrap_or("").to_string(),
             updated_at: item.get_str("updated_at").unwrap_or("").to_string(),
         };
-        st.records
-            .insert((ns.to_string(), uid, key.to_string()), rec);
+        records.insert((ns.to_string(), uid, key.to_string()), rec);
     }
+    records
+}
+
+fn lock_loaded()
+-> crate::sys::lock_order::OrderedGuard<peerparty_core::sync::traced::MutexGuard<'static, Store>> {
+    let needs_load = {
+        let st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
+        !st.loaded
+    };
+    let loaded = needs_load.then(load_records_from_disk);
+    let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
+    if !st.loaded {
+        st.loaded = true;
+        st.records = loaded.unwrap_or_default();
+        st.rev = st.rev.saturating_add(1);
+    }
+    st
 }
 
 /// Serializes `snapshot` directly into a pre-sized buffer without re-parsing each
@@ -185,6 +198,12 @@ fn persist_snapshot_to(
         return Ok(false);
     }
     let payload = serialize_snapshot(snapshot);
+    if payload.len() as u64 > MAX_STORE_FILE_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "cloudsave snapshot exceeds MAX_STORE_FILE_BYTES",
+        ));
+    }
     crate::util::local_store::write_atomic(path, payload.as_bytes())?;
     *last_rev = rev;
     Ok(true)
@@ -296,8 +315,7 @@ fn handle_record_inner(
     match req.method.as_str() {
         "GET" => {
             let found = {
-                let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
-                ensure_loaded(&mut st);
+                let st = lock_loaded();
                 st.records.get(&map_key).cloned()
             };
             match found {
@@ -324,8 +342,7 @@ fn handle_record_inner(
             };
             let now = now_iso();
             let (rec, snapshot) = {
-                let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
-                ensure_loaded(&mut st);
+                let mut st = lock_loaded();
                 if !st.records.contains_key(&map_key) && st.records.len() >= MAX_RECORDS {
                     (None, None)
                 } else {
@@ -387,8 +404,7 @@ fn handle_record_inner(
         }
         "DELETE" => {
             let snapshot = {
-                let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
-                ensure_loaded(&mut st);
+                let mut st = lock_loaded();
                 st.records.remove(&map_key).map(|prev| {
                     let prev_rev = st.rev;
                     st.rev = st.rev.saturating_add(1);
@@ -438,8 +454,7 @@ pub fn list_player_records(ns: &str, user_id: &str, public_only: bool) -> (u16, 
         user_id.to_string()
     };
     let records = {
-        let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
-        ensure_loaded(&mut st);
+        let st = lock_loaded();
         st.records
             .values()
             .filter(|r| {
@@ -492,8 +507,7 @@ pub fn bulk_player_records(
         }
     }
     let data: Vec<Json> = {
-        let mut st = lock_ordered(store(), LockLevel::SdkState, "accelbyte.storage");
-        ensure_loaded(&mut st);
+        let st = lock_loaded();
         let mut key = (ns.to_string(), scope_uid, String::new());
         let mut out = Vec::with_capacity(keys.len());
         for k in &keys {

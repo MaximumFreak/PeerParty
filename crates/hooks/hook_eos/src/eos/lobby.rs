@@ -58,11 +58,14 @@ type PendingDelivery = (String, bool, Vec<(usize, usize)>);
 #[derive(Default)]
 struct Handles {
     details: HashMap<usize, Box<Lobby>>,
+    details_order: VecDeque<usize>,
     search: SearchStore<()>,
     mods: HashMap<usize, Box<ModObj>>,
+    mods_order: VecDeque<usize>,
     /// Lobby id -> (callback, client data) of each JoinLobby / JoinLobbyById waiting on
     /// the join in flight (a game may ask twice; every call is answered).
     joins: HashMap<String, Vec<(usize, usize)>>,
+    joins_order: VecDeque<String>,
     /// Join answers already received from the LAN and waiting out JOIN_LATENCY before
     /// firing, keyed by a monotonic token so LeaveLobby/DestroyLobby can still cancel
     /// them and prevent a stale timer from firing SUCCESS or draining a newer join's
@@ -73,6 +76,7 @@ struct Handles {
     /// is in flight or its answer waits out JOIN_LATENCY: a game hears of the lobby
     /// only once its join has been answered, as from Epic.
     held: HashMap<String, VecDeque<Event>>,
+    held_order: VecDeque<String>,
     invites: InviteQueue,
 }
 
@@ -300,7 +304,9 @@ fn drop_join(id: &str) {
     let waiting = {
         let mut h = super::lock_sdk(&H, "eos.lobby.h");
         h.held.remove(id);
+        h.held_order.retain(|k| k != id);
         let mut waiting = h.joins.remove(id).unwrap_or_default();
+        h.joins_order.retain(|k| k != id);
         h.delivering.retain(|_, (lobby, _, w)| {
             if lobby == id {
                 waiting.append(w);
@@ -319,7 +325,7 @@ fn drop_join(id: &str) {
 /// Starts a join (`start`), or adds the call to the one already in flight (or waiting
 /// out JOIN_LATENCY after succeeding) for `id`.
 fn begin_join(id: String, cb: usize, cd: usize, start: impl FnOnce() -> Result<(), LobbyError>) {
-    let err = {
+    {
         let mut h = super::lock_sdk(&H, "eos.lobby.h");
         if let Some(waiting) = h.joins.get_mut(&id) {
             waiting.push((cb, cd));
@@ -330,29 +336,47 @@ fn begin_join(id: String, cb: usize, cd: usize, start: impl FnOnce() -> Result<(
             waiting.push((cb, cd));
             return;
         }
-        match start() {
-            Ok(()) => {
-                const MAX_JOINS: usize = 128;
-                if h.joins.len() >= MAX_JOINS
-                    && !h.joins.contains_key(&id)
-                    && let Some(evicted) = h.joins.keys().next().cloned()
-                {
-                    h.joins.remove(&evicted);
-                    h.held.remove(&evicted);
-                }
-                if h.held.len() >= MAX_JOINS
-                    && !h.held.contains_key(&id)
-                    && let Some(evicted) = h.held.keys().next().cloned()
-                {
-                    h.held.remove(&evicted);
-                    h.joins.remove(&evicted);
-                }
-                h.joins.entry(id.clone()).or_default().push((cb, cd));
-                h.held.entry(id).or_default();
+    }
+    let err = match start() {
+        Ok(()) => {
+            const MAX_JOINS: usize = 128;
+            let mut h = super::lock_sdk(&H, "eos.lobby.h");
+            let h = &mut *h;
+            if let Some(waiting) = h.joins.get_mut(&id) {
+                waiting.push((cb, cd));
                 return;
             }
-            Err(e) => e,
+            if let Some(evicted) = crate::eos::shared_handles::fifo_evict_if_full(
+                &mut h.joins,
+                &mut h.joins_order,
+                &id,
+                MAX_JOINS,
+            ) {
+                h.held.remove(&evicted);
+                h.held_order.retain(|k| k != &evicted);
+            }
+            if let Some(evicted) = crate::eos::shared_handles::fifo_evict_if_full(
+                &mut h.held,
+                &mut h.held_order,
+                &id,
+                MAX_JOINS,
+            ) {
+                h.joins.remove(&evicted);
+                h.joins_order.retain(|k| k != &evicted);
+            }
+            let is_new_join = !h.joins.contains_key(&id);
+            h.joins.entry(id.clone()).or_default().push((cb, cd));
+            if is_new_join {
+                h.joins_order.push_back(id.clone());
+            }
+            let is_new_held = !h.held.contains_key(&id);
+            h.held.entry(id.clone()).or_default();
+            if is_new_held {
+                h.held_order.push_back(id);
+            }
+            return;
         }
+        Err(e) => e,
     };
     complete(cb, cd, lobby_error(err), &id);
 }
@@ -555,9 +579,19 @@ eos_notify_pair! {
 
 eos_release! {
     free(p) => release(p);
-    mod_release(h) => { super::lock_sdk(&H, "eos.lobby.h").mods.remove(&h); };
+    mod_release(h) => {
+        let mut st = super::lock_sdk(&H, "eos.lobby.h");
+        if st.mods.remove(&h).is_some() {
+            st.mods_order.retain(|&x| x != h);
+        }
+    };
     search_release(h) => { super::lock_sdk(&H, "eos.lobby.h").search.release(h); };
-    details_release(h) => { super::lock_sdk(&H, "eos.lobby.h").details.remove(&h); };
+    details_release(h) => {
+        let mut st = super::lock_sdk(&H, "eos.lobby.h");
+        if st.details.remove(&h).is_some() {
+            st.details_order.retain(|&x| x != h);
+        }
+    };
 }
 
 /// Lobby events for another front end's lobbies (Steam's are "steam:<id>").
@@ -633,6 +667,7 @@ fn notify(ev: &Event) {
                 let Some(waiting) = h.joins.remove(lobby) else {
                     return;
                 };
+                h.joins_order.retain(|k| k != lobby);
                 let count = waiting.len();
                 const MAX_DELIVERING: usize = 128;
                 if h.delivering.len() >= MAX_DELIVERING
@@ -674,6 +709,7 @@ fn notify(ev: &Event) {
                     if newer {
                         VecDeque::new()
                     } else {
+                        h.held_order.retain(|k| k != &lobby_cb);
                         h.held.remove(&lobby_cb).unwrap_or_default()
                     }
                 };
@@ -689,6 +725,7 @@ fn notify(ev: &Event) {
                     || h.delivering.values().any(|(l, _, _)| l == lobby);
                 if !newer {
                     h.held.remove(lobby);
+                    h.held_order.retain(|k| k != lobby);
                 }
             }
         }

@@ -33,16 +33,28 @@ struct SaveEntry {
 #[derive(Default)]
 struct StorageState {
     loaded_stats: bool,
+    stats_rev: u64,
     /// Map of `object_id` (e.g. `client.public.player.<tag>`) -> stat map.
     stats: BTreeMap<String, BTreeMap<String, String>>,
     /// Cloud save manifest entries keyed by sanitized `objectKey`.
     saves: BTreeMap<String, SaveEntry>,
     loaded_saves: bool,
+    saves_rev: u64,
 }
 
 fn state() -> &'static Mutex<StorageState> {
     static STATE: OnceLock<Mutex<StorageState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("beamable.storage", StorageState::default()))
+}
+
+fn stats_persist_lock() -> &'static Mutex<u64> {
+    static LOCK: OnceLock<Mutex<u64>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new("beamable.storage.stats.persist", 0))
+}
+
+fn saves_persist_lock() -> &'static Mutex<u64> {
+    static LOCK: OnceLock<Mutex<u64>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new("beamable.storage.saves.persist", 0))
 }
 
 fn stats_file_path() -> PathBuf {
@@ -97,22 +109,19 @@ fn blob_path_for(key: &str) -> Option<PathBuf> {
 
 use crate::util::local_store::write_atomic as atomic_write;
 
-fn ensure_stats_loaded(st: &mut StorageState) {
-    if st.loaded_stats {
-        return;
-    }
-    st.loaded_stats = true;
+fn load_stats_from_disk() -> BTreeMap<String, BTreeMap<String, String>> {
+    let mut stats = BTreeMap::new();
     let Ok(text) = crate::util::local_store::read_to_string_bounded(
         &stats_file_path(),
         MAX_SAVE_BLOB_BYTES as u64,
     ) else {
-        return;
+        return stats;
     };
     let Some(root) = Json::parse(&text) else {
-        return;
+        return stats;
     };
     for (obj_id, val) in root.as_obj() {
-        if st.stats.len() >= MAX_STAT_OBJECTS && !st.stats.contains_key(obj_id) {
+        if stats.len() >= MAX_STAT_OBJECTS && !stats.contains_key(obj_id) {
             break;
         }
         let mut map = BTreeMap::new();
@@ -124,8 +133,26 @@ fn ensure_stats_loaded(st: &mut StorageState) {
                 map.insert(k.clone(), s.to_string());
             }
         }
-        st.stats.insert(obj_id.clone(), map);
+        stats.insert(obj_id.clone(), map);
     }
+    stats
+}
+
+fn lock_stats_loaded() -> crate::sys::lock_order::OrderedGuard<
+    peerparty_core::sync::traced::MutexGuard<'static, StorageState>,
+> {
+    let needs_load = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
+        !st.loaded_stats
+    };
+    let loaded = needs_load.then(load_stats_from_disk);
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
+    if !st.loaded_stats {
+        st.loaded_stats = true;
+        st.stats = loaded.unwrap_or_default();
+        st.stats_rev = st.stats_rev.saturating_add(1);
+    }
+    st
 }
 
 fn snapshot_stats(st: &StorageState) -> String {
@@ -138,36 +165,43 @@ fn snapshot_stats(st: &StorageState) -> String {
     Json::Obj(top).to_string()
 }
 
-fn write_stats_snapshot(bytes: &str) -> std::io::Result<()> {
-    atomic_write(&stats_file_path(), bytes.as_bytes())
+fn write_stats_snapshot(rev: u64, bytes: &str) -> std::io::Result<()> {
+    let mut last_rev = lock_ordered(
+        stats_persist_lock(),
+        LockLevel::SdkState,
+        "beamable.storage.stats.persist",
+    );
+    if rev <= *last_rev {
+        return Ok(());
+    }
+    atomic_write(&stats_file_path(), bytes.as_bytes())?;
+    *last_rev = rev;
+    Ok(())
 }
 
-fn ensure_saves_loaded(st: &mut StorageState) {
-    if st.loaded_saves {
-        return;
-    }
-    st.loaded_saves = true;
+fn load_saves_from_disk() -> BTreeMap<String, SaveEntry> {
+    let mut saves = BTreeMap::new();
     let manifest_path = saves_dir().join("manifest.json");
     let Ok(text) = crate::util::local_store::read_to_string_bounded(
         &manifest_path,
         MAX_SAVE_BLOB_BYTES as u64,
     ) else {
-        return;
+        return saves;
     };
     let Some(root) = Json::parse(&text) else {
-        return;
+        return saves;
     };
     for item in root.get("manifest").as_arr() {
         if let Some(key) = item.get_str("key")
             && let Some(clean) = sanitize_object_key(key)
         {
-            if st.saves.len() >= MAX_SAVE_OBJECTS && !st.saves.contains_key(&clean) {
+            if saves.len() >= MAX_SAVE_OBJECTS && !saves.contains_key(&clean) {
                 break;
             }
             let size = item.get("size").as_u64().unwrap_or(0);
             let last_modified = item.get("lastModified").as_i64().unwrap_or(0);
             let etag = item.get_str("eTag").unwrap_or("").to_string();
-            st.saves.insert(
+            saves.insert(
                 clean.clone(),
                 SaveEntry {
                     key: clean,
@@ -178,6 +212,24 @@ fn ensure_saves_loaded(st: &mut StorageState) {
             );
         }
     }
+    saves
+}
+
+fn lock_saves_loaded() -> crate::sys::lock_order::OrderedGuard<
+    peerparty_core::sync::traced::MutexGuard<'static, StorageState>,
+> {
+    let needs_load = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
+        !st.loaded_saves
+    };
+    let loaded = needs_load.then(load_saves_from_disk);
+    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
+    if !st.loaded_saves {
+        st.loaded_saves = true;
+        st.saves = loaded.unwrap_or_default();
+        st.saves_rev = st.saves_rev.saturating_add(1);
+    }
+    st
 }
 
 fn manifest_json(st: &StorageState, player_id: i64) -> Json {
@@ -202,8 +254,18 @@ fn manifest_json(st: &StorageState, player_id: i64) -> Json {
     ])
 }
 
-fn write_manifest_snapshot(bytes: &str) -> std::io::Result<()> {
-    atomic_write(&saves_dir().join("manifest.json"), bytes.as_bytes())
+fn write_manifest_snapshot(rev: u64, bytes: &str) -> std::io::Result<()> {
+    let mut last_rev = lock_ordered(
+        saves_persist_lock(),
+        LockLevel::SdkState,
+        "beamable.storage.saves.persist",
+    );
+    if rev <= *last_rev {
+        return Ok(());
+    }
+    atomic_write(&saves_dir().join("manifest.json"), bytes.as_bytes())?;
+    *last_rev = rev;
+    Ok(())
 }
 
 fn extract_tag_from_object_id(object_id: &str, fallback: i64) -> i64 {
@@ -243,8 +305,7 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
     let clean = clean.trim_end_matches('/');
     let segs: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
 
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
-    ensure_stats_loaded(&mut st);
+    let mut st = lock_stats_loaded();
 
     match (method, segs.as_slice()) {
         ("GET", ["object", "stats", object_id])
@@ -268,6 +329,8 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
                         error_json(429, "ERR_LIMIT_REACHED", "stat object limit reached"),
                     );
                 }
+                let prev_stats = st.stats.clone();
+                let prev_rev = st.stats_rev;
                 let map = st.stats.entry((*object_id).to_string()).or_default();
                 for (k, v) in parsed.get("set").as_obj() {
                     if map.len() >= MAX_STAT_KEYS && !map.contains_key(k) {
@@ -309,9 +372,16 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
                     };
                     map.insert(k.clone(), formatted);
                 }
+                st.stats_rev = st.stats_rev.saturating_add(1);
+                let my_rev = st.stats_rev;
                 let snap = snapshot_stats(&st);
                 drop(st);
-                if let Err(e) = write_stats_snapshot(&snap) {
+                if let Err(e) = write_stats_snapshot(my_rev, &snap) {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
+                    if st.stats_rev == my_rev {
+                        st.stats_rev = prev_rev;
+                        st.stats = prev_stats;
+                    }
                     return (
                         500,
                         error_json(500, "ERR_STORAGE_IO", &format!("stats persist failed: {e}")),
@@ -324,22 +394,32 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
             )
         }
         ("DELETE", ["object", "stats", object_id]) => {
-            let snap = if let Some(parsed) = Json::parse(body)
-                && let Some(map) = st.stats.get_mut(*object_id)
+            let pending = if let Some(parsed) = Json::parse(body)
+                && st.stats.contains_key(*object_id)
             {
-                for item in parsed.get("stats").as_arr() {
-                    if let Some(k) = item.as_str() {
-                        map.remove(k);
+                let prev_stats = st.stats.clone();
+                let prev_rev = st.stats_rev;
+                if let Some(map) = st.stats.get_mut(*object_id) {
+                    for item in parsed.get("stats").as_arr() {
+                        if let Some(k) = item.as_str() {
+                            map.remove(k);
+                        }
                     }
                 }
-                Some(snapshot_stats(&st))
+                st.stats_rev = st.stats_rev.saturating_add(1);
+                Some((st.stats_rev, prev_rev, prev_stats, snapshot_stats(&st)))
             } else {
                 None
             };
             drop(st);
-            if let Some(snap) = snap
-                && let Err(e) = write_stats_snapshot(&snap)
+            if let Some((my_rev, prev_rev, prev_stats, snap)) = pending
+                && let Err(e) = write_stats_snapshot(my_rev, &snap)
             {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
+                if st.stats_rev == my_rev {
+                    st.stats_rev = prev_rev;
+                    st.stats = prev_stats;
+                }
                 return (
                     500,
                     error_json(500, "ERR_STORAGE_IO", &format!("stats persist failed: {e}")),
@@ -422,8 +502,7 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
         config::normalize_host(host)
     };
 
-    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
-    ensure_saves_loaded(&mut st);
+    let mut st = lock_saves_loaded();
 
     match (method, clean) {
         ("GET", "/basic/cloudsaving") => (200, manifest_json(&st, tag).to_string()),
@@ -460,6 +539,8 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
             let mut to_remove = Vec::new();
             let parsed_opt = Json::parse(body);
             if let Some(parsed) = parsed_opt {
+                let prev_saves = st.saves.clone();
+                let prev_rev = st.saves_rev;
                 for req in parsed.get("request").as_arr().iter().take(MAX_SAVE_OBJECTS) {
                     if let Some(key) = req.get_str("objectKey")
                         && let Some(clean_key) = sanitize_object_key(key)
@@ -496,12 +577,16 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                         );
                     }
                 }
+                st.saves_rev = st.saves_rev.saturating_add(1);
+                let my_rev = st.saves_rev;
                 let manifest_bytes = manifest_json(&st, tag).to_string();
                 drop(st);
-                for p in to_remove {
-                    let _ = std::fs::remove_file(p);
-                }
-                if let Err(e) = write_manifest_snapshot(&manifest_bytes) {
+                if let Err(e) = write_manifest_snapshot(my_rev, &manifest_bytes) {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
+                    if st.saves_rev == my_rev {
+                        st.saves_rev = prev_rev;
+                        st.saves = prev_saves;
+                    }
                     return (
                         500,
                         error_json(
@@ -511,6 +596,9 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                         ),
                     );
                 }
+                for p in to_remove {
+                    let _ = std::fs::remove_file(p);
+                }
                 (200, manifest_bytes)
             } else {
                 (200, manifest_json(&st, tag).to_string())
@@ -519,6 +607,8 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
         ("DELETE", "/basic/cloudsaving/data") => {
             let mut to_remove = Vec::new();
             if let Some(parsed) = Json::parse(body) {
+                let prev_saves = st.saves.clone();
+                let prev_rev = st.saves_rev;
                 for req in parsed.get("request").as_arr().iter().take(MAX_SAVE_OBJECTS) {
                     if let Some(key) = req.get_str("objectKey")
                         && let Some(clean_key) = sanitize_object_key(key)
@@ -529,12 +619,16 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                         }
                     }
                 }
+                st.saves_rev = st.saves_rev.saturating_add(1);
+                let my_rev = st.saves_rev;
                 let manifest_bytes = manifest_json(&st, tag).to_string();
                 drop(st);
-                for p in to_remove {
-                    let _ = std::fs::remove_file(p);
-                }
-                if let Err(e) = write_manifest_snapshot(&manifest_bytes) {
+                if let Err(e) = write_manifest_snapshot(my_rev, &manifest_bytes) {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
+                    if st.saves_rev == my_rev {
+                        st.saves_rev = prev_rev;
+                        st.saves = prev_saves;
+                    }
                     return (
                         500,
                         error_json(
@@ -543,6 +637,9 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                             &format!("manifest persist failed: {e}"),
                         ),
                     );
+                }
+                for p in to_remove {
+                    let _ = std::fs::remove_file(p);
                 }
                 (200, manifest_bytes)
             } else {
@@ -585,6 +682,18 @@ pub fn handle_cloudsave_blob(method: &str, key: &str, body: &[u8]) -> (u16, Vec<
                     error_json(413, "ERR_TOO_LARGE", "cloudsave blob exceeds limit").into_bytes(),
                 );
             }
+            let (is_new, limit_reached) = {
+                let st = lock_saves_loaded();
+                let exists = st.saves.contains_key(&clean_key);
+                (!exists, !exists && st.saves.len() >= MAX_SAVE_OBJECTS)
+            };
+            if limit_reached {
+                return (
+                    429,
+                    error_json(429, "ERR_LIMIT_REACHED", "cloudsave object limit reached")
+                        .into_bytes(),
+                );
+            }
             if let Err(e) = atomic_write(&path, body) {
                 return (
                     500,
@@ -592,36 +701,67 @@ pub fn handle_cloudsave_blob(method: &str, key: &str, body: &[u8]) -> (u16, Vec<
                         .into_bytes(),
                 );
             }
-            let manifest_bytes = {
-                let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
-                ensure_saves_loaded(&mut st);
+            let pending = {
+                let mut st = lock_saves_loaded();
                 let now = unix_secs();
                 if st.saves.len() < MAX_SAVE_OBJECTS || st.saves.contains_key(&clean_key) {
+                    let prev_entry = st.saves.get(&clean_key).cloned();
+                    let prev_rev = st.saves_rev;
                     st.saves.insert(
                         clean_key.clone(),
                         SaveEntry {
-                            key: clean_key,
+                            key: clean_key.clone(),
                             size: body.len() as u64,
                             last_modified: now,
                             etag: format!("etag-{now}"),
                         },
                     );
-                    Some(manifest_json(&st, tag).to_string())
+                    st.saves_rev = st.saves_rev.saturating_add(1);
+                    Some((
+                        st.saves_rev,
+                        prev_rev,
+                        prev_entry,
+                        manifest_json(&st, tag).to_string(),
+                    ))
                 } else {
                     None
                 }
             };
-            if let Some(manifest_bytes) = manifest_bytes
-                && let Err(e) = write_manifest_snapshot(&manifest_bytes)
-            {
-                return (
-                    500,
-                    error_json(
+            if let Some((my_rev, prev_rev, prev_entry, manifest_bytes)) = pending {
+                if let Err(e) = write_manifest_snapshot(my_rev, &manifest_bytes) {
+                    let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
+                    if st.saves_rev == my_rev {
+                        st.saves_rev = prev_rev;
+                        match prev_entry {
+                            Some(old) => {
+                                st.saves.insert(clean_key, old);
+                            }
+                            None => {
+                                st.saves.remove(&clean_key);
+                            }
+                        }
+                    }
+                    if is_new {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                    return (
                         500,
-                        "ERR_STORAGE_IO",
-                        &format!("manifest persist failed: {e}"),
-                    )
-                    .into_bytes(),
+                        error_json(
+                            500,
+                            "ERR_STORAGE_IO",
+                            &format!("manifest persist failed: {e}"),
+                        )
+                        .into_bytes(),
+                    );
+                }
+            } else {
+                if is_new {
+                    let _ = std::fs::remove_file(&path);
+                }
+                return (
+                    429,
+                    error_json(429, "ERR_LIMIT_REACHED", "cloudsave object limit reached")
+                        .into_bytes(),
                 );
             }
             (200, Vec::new())
@@ -752,154 +892,5 @@ pub fn handle_liveops_stub(method: &str, path: &str) -> (u16, String) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn stats_set_add_and_read_roundtrip() {
-        let obj = "client.public.player.12345";
-        let (c1, _) = handle_stats(
-            "POST",
-            &format!("/object/stats/{obj}/client"),
-            r#"{"set":{"alias":"Alice","wins":"3"}}"#,
-        );
-        assert_eq!(c1, 200);
-
-        let (c2, _) = handle_stats(
-            "POST",
-            &format!("/object/stats/{obj}/client"),
-            r#"{"add":{"wins":"2"}}"#,
-        );
-        assert_eq!(c2, 200);
-
-        let (c3, body) = handle_stats(
-            "GET",
-            &format!("/object/stats/{obj}/client?stats=alias,wins"),
-            "",
-        );
-        assert_eq!(c3, 200);
-        let j = Json::parse(&body).expect("json");
-        assert_eq!(j.get("stats").get_str("alias"), Some("Alice"));
-        assert_eq!(j.get("stats").get_str("wins"), Some("5"));
-    }
-
-    #[test]
-    fn cloudsave_presigned_url_and_manifest_roundtrip() {
-        let (c1, b1) = handle_cloudsaving(
-            "POST",
-            "/basic/cloudsaving/data/uploadURL",
-            r#"{"request":[{"objectKey":"slot1/save.dat","sizeInBytes":5}]}"#,
-            "api.beamable.com",
-        );
-        assert_eq!(c1, 200);
-        let j1 = Json::parse(&b1).expect("json");
-        assert_eq!(
-            j1.get("response")
-                .as_arr()
-                .first()
-                .and_then(|v| v.get_str("url")),
-            Some("https://api.beamable.com/pp-cloudsave/slot1/save.dat")
-        );
-    }
-
-    #[test]
-    fn stats_batch_post_reads_json_body_object_ids() {
-        let obj = "client.public.player.54321";
-        let (c1, _) = handle_stats(
-            "POST",
-            &format!("/object/stats/{obj}/client"),
-            r#"{"set":{"rank":"gold"}}"#,
-        );
-        assert_eq!(c1, 200);
-
-        let (c2, b2) = handle_stats(
-            "POST",
-            "/basic/stats/batch",
-            &format!(r#"{{"objectIds":["{obj}"]}}"#),
-        );
-        assert_eq!(c2, 200);
-        let j2 = Json::parse(&b2).expect("json");
-        let first = j2.get("results").as_arr().first().expect("result");
-        assert_eq!(first.get("stats").get_str("rank"), Some("gold"));
-    }
-
-    #[test]
-    fn cloudsave_binary_blob_roundtrips_without_utf8_corruption() {
-        let raw = vec![0x1f, 0x8b, 0x08, 0x00, 0xff, 0xfe, 0x00, 0x42];
-        let (c1, _) = handle_cloudsave_blob("PUT", "slot_bin/save.bin", &raw);
-        assert_eq!(c1, 200);
-        let (c2, got) = handle_cloudsave_blob("GET", "slot_bin/save.bin", &[]);
-        assert_eq!(c2, 200);
-        assert_eq!(got, raw);
-    }
-
-    #[test]
-    fn blob_path_for_does_not_collide_slash_and_double_underscore() {
-        let p_slash = blob_path_for("a/b").expect("slash path");
-        let p_under = blob_path_for("a__b").expect("underscore path");
-        let p_pct = blob_path_for("a%2Fb").expect("percent path");
-        assert_ne!(p_slash, p_under);
-        assert_ne!(p_slash, p_pct);
-        assert_ne!(p_under, p_pct);
-    }
-
-    #[test]
-    fn blob_path_for_handles_flat_nested_percent_special_and_empty_keys() {
-        let name = |key: &str| {
-            blob_path_for(key).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        };
-
-        // Flat keys and leading slashes / whitespace.
-        assert_eq!(name("save1.dat").as_deref(), Some("save1.dat.bin"));
-        assert_eq!(
-            name("  /save-1_a.dat ").as_deref(),
-            Some("save-1_a.dat.bin")
-        );
-
-        // Nested slashes encoded as %2F.
-        assert_eq!(
-            name("slot1/sub/save.dat").as_deref(),
-            Some("slot1%2Fsub%2Fsave.dat.bin"),
-        );
-
-        // '%' and other non-allowed chars map to '_'.
-        assert_eq!(name("a%2Fb").as_deref(), Some("a_2Fb.bin"));
-        assert_eq!(name("a b:c?d!").as_deref(), Some("a_b_c_d_.bin"));
-        assert_eq!(name("aé/b").as_deref(), Some("a_%2Fb.bin"));
-
-        // Empty, traversal, backslash, and overlong keys are rejected.
-        assert_eq!(name(""), None);
-        assert_eq!(name("   "), None);
-        assert_eq!(name("///"), None);
-        assert_eq!(name(" /  "), None);
-        assert_eq!(name("../secret"), None);
-        assert_eq!(name("a/..b"), None);
-        assert_eq!(name(r"a\b"), None);
-        let too_long = "x".repeat(241);
-        assert_eq!(name(&too_long), None);
-    }
-
-    #[test]
-    fn blob_path_for_matches_legacy_sanitize_and_replace() {
-        let cases = [
-            "flat",
-            "slot1/save.dat",
-            "///a/b/c",
-            "a%2Fb%25c",
-            "a__b",
-            "sp ce$#@",
-            "a/../b",
-            r"a\b",
-            "",
-            "   ///",
-            "café/slot",
-        ];
-        for key in cases {
-            let expected = sanitize_object_key(key).map(|safe| {
-                let flat = safe.replace('%', "%25").replace('/', "%2F");
-                saves_dir().join(format!("{flat}.bin"))
-            });
-            assert_eq!(blob_path_for(key), expected, "mismatch for key {key:?}");
-        }
-    }
-}
+#[path = "storage_tests.rs"]
+mod tests;

@@ -94,7 +94,8 @@ fn a_shared_queue_keeps_the_other_waiters_answers() {
 
 #[test]
 fn version_lines_are_bounded() {
-    let mut seen: Vec<Said> = Vec::new();
+    use std::collections::VecDeque;
+    let mut seen: VecDeque<Said> = VecDeque::new();
     let p = peerparty_core::PeerId([1; 16]);
     let v = |s: &str| Some(s.to_string());
     assert!(note_version(&mut seen, p, &v("1")));
@@ -109,13 +110,26 @@ fn version_lines_are_bounded() {
         .count();
     assert_eq!(logged as u32, VERSION_LINES - 2);
     assert_eq!(seen.len(), 1);
-    // Many peers: the oldest are forgotten.
+    // Many peers: the oldest are forgotten in FIFO order.
     for i in 0..(VERSION_PEERS as u32 + 10) {
         let mut id = [2u8; 16];
         id[..4].copy_from_slice(&i.to_le_bytes());
         note_version(&mut seen, peerparty_core::PeerId(id), &None);
     }
     assert_eq!(seen.len(), VERSION_PEERS);
+    assert!(seen.iter().all(|s| s.peer != p));
+    let mut first_kept = [2u8; 16];
+    first_kept[..4].copy_from_slice(&10u32.to_le_bytes());
+    let mut last_kept = [2u8; 16];
+    last_kept[..4].copy_from_slice(&(VERSION_PEERS as u32 + 9).to_le_bytes());
+    assert_eq!(
+        seen.front().map(|s| s.peer),
+        Some(peerparty_core::PeerId(first_kept))
+    );
+    assert_eq!(
+        seen.back().map(|s| s.peer),
+        Some(peerparty_core::PeerId(last_kept))
+    );
 }
 
 #[test]

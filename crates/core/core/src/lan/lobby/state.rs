@@ -420,7 +420,15 @@ impl State {
                 self.handle(me, f, state, true);
             }
         }
-        let ids: Vec<String> = self.lobbies.keys().cloned().collect();
+        let ids: Vec<String> = self
+            .lobbies
+            .iter()
+            .filter(|(_, held)| {
+                (held.role != Role::Hosting && held.lobby.owner == peer)
+                    || (held.role == Role::Hosting && held.lobby.member(peer).is_some())
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
         for id in ids {
             let Some(held) = self.lobbies.get_mut(&id) else {
                 continue;

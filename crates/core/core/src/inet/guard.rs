@@ -1,6 +1,6 @@
 //! Public-session abuse protection, stateless rotating HMAC cookies, and control bookkeeping.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
@@ -33,7 +33,7 @@ pub(super) struct AbuseGuard {
     cooldown: HashMap<IpAddr, Instant>,
     /// The addresses players were dropped from when blocked (newest last, at most
     /// `RECENT_BLOCKS`), so an unblock forgives them too.
-    recent_blocks: Vec<(String, SocketAddr)>,
+    recent_blocks: VecDeque<(String, SocketAddr)>,
     /// Addresses whose handshake was turned away with every session in use, logged once each.
     full_logged: HashSet<SocketAddr>,
 }
@@ -45,7 +45,7 @@ impl AbuseGuard {
             cookies: public::RateLimit::new(COOKIE_BURST, COOKIE_RATE),
             blocked_addrs: HashMap::new(),
             cooldown: HashMap::new(),
-            recent_blocks: Vec::new(),
+            recent_blocks: VecDeque::new(),
             full_logged: HashSet::new(),
         }
     }
@@ -84,9 +84,9 @@ impl AbuseGuard {
     pub(super) fn block_addr(&mut self, addr: SocketAddr, fp: Option<&str>, now: Instant) {
         if let Some(fp) = fp.and_then(public::normalize_fingerprint) {
             if self.recent_blocks.len() >= RECENT_BLOCKS {
-                self.recent_blocks.remove(0);
+                self.recent_blocks.pop_front();
             }
-            self.recent_blocks.push((fp, addr));
+            self.recent_blocks.push_back((fp, addr));
         }
         if !self.blocked_addrs.contains_key(&addr) && self.blocked_addrs.len() >= 4096 {
             self.blocked_addrs.retain(|_, until| *until > now);
@@ -164,7 +164,7 @@ pub(super) struct ControlState {
     /// Cached IPv6 addresses as `F_ADDRS6` sends them, and when they were looked up.
     own6: (Option<Instant>, Vec<SocketAddr>),
     /// Sessions that ended since the last `disc_tick`, as `(addr, was_up)` (capped at `MAX_ENDED`).
-    ended: Vec<(SocketAddr, bool)>,
+    ended: VecDeque<(SocketAddr, bool)>,
     /// Monotonic session epoch counter.
     next_gen: u64,
 }
@@ -176,15 +176,14 @@ impl ControlState {
     }
 
     pub(super) fn push_ended(&mut self, addr: SocketAddr, up: bool) {
-        if self.ended.len() >= MAX_ENDED {
-            let overflow = self.ended.len() + 1 - MAX_ENDED;
-            self.ended.drain(..overflow);
+        while self.ended.len() >= MAX_ENDED {
+            self.ended.pop_front();
         }
-        self.ended.push((addr, up));
+        self.ended.push_back((addr, up));
     }
 
     pub(super) fn take_ended(&mut self) -> Vec<(SocketAddr, bool)> {
-        std::mem::take(&mut self.ended)
+        Vec::from(std::mem::take(&mut self.ended))
     }
 
     pub(super) fn cached_own6(&self, now: Instant) -> Option<Vec<SocketAddr>> {
@@ -430,5 +429,33 @@ mod tests {
             ))
         );
         assert!(ctrl.take_ended().is_empty());
+    }
+
+    #[test]
+    fn recent_blocks_caps_and_evicts_oldest_in_fifo_order() {
+        let mut guard = AbuseGuard::new();
+        let now = Instant::now();
+        for i in 0..(RECENT_BLOCKS + 2) {
+            let a = SocketAddr::from((Ipv4Addr::new(203, 0, 113, 1), (40000 + i) as u16));
+            let fp = format!("{i:04x}-1111-1111-1111");
+            guard.block_addr(a, Some(&fp), now);
+        }
+        assert_eq!(guard.recent_blocks.len(), RECENT_BLOCKS);
+        assert_eq!(
+            guard.recent_blocks.front().map(|(f, _)| f.as_str()),
+            Some("0002-1111-1111-1111")
+        );
+        let last_fp = format!("{:04x}-1111-1111-1111", RECENT_BLOCKS + 1);
+        assert_eq!(
+            guard.recent_blocks.back().map(|(f, _)| f.as_str()),
+            Some(last_fp.as_str())
+        );
+        // Oldest entries were evicted, so unblocking them returns empty.
+        assert!(guard.unblock_fingerprint("0000-1111-1111-1111").is_empty());
+        assert!(guard.unblock_fingerprint("0001-1111-1111-1111").is_empty());
+        assert_eq!(
+            guard.unblock_fingerprint("0002-1111-1111-1111"),
+            vec![SocketAddr::from((Ipv4Addr::new(203, 0, 113, 1), 40002))]
+        );
     }
 }

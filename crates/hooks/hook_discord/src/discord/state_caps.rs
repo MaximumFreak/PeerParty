@@ -16,6 +16,7 @@ pub(crate) const MAX_CHANNELS: usize = 512;
 pub(crate) const MAX_NET_PEERS: usize = 256;
 pub(crate) const MAX_IDS: usize = 512;
 pub(crate) const MAX_ACHIEVEMENTS: usize = 1024;
+pub(crate) const MAX_VOICE_USERS: usize = 512;
 
 #[derive(Default)]
 pub(crate) struct StateOrder {
@@ -27,6 +28,9 @@ pub(crate) struct StateOrder {
     pub(crate) lobby_network_connected: VecDeque<DiscordLobbyId>,
     pub(crate) lobby_channels: VecDeque<(DiscordLobbyId, u8)>,
     pub(crate) net_peers: VecDeque<DiscordNetworkPeerId>,
+    pub(crate) net_channels: VecDeque<(DiscordNetworkPeerId, u8)>,
+    pub(crate) voice_local_mute: VecDeque<i64>,
+    pub(crate) voice_local_volume: VecDeque<i64>,
     pub(crate) ids: VecDeque<DiscordUserId>,
     pub(crate) achievements: VecDeque<i64>,
 }
@@ -184,6 +188,44 @@ impl State {
             id,
             val,
             MAX_ACHIEVEMENTS,
+        );
+    }
+
+    pub(crate) fn open_net_channel(
+        &mut self,
+        peer_id: DiscordNetworkPeerId,
+        channel_id: u8,
+        reliable: bool,
+    ) {
+        bounded_fifo_insert(
+            &mut self.net_channels,
+            &mut self.order.net_channels,
+            (peer_id, channel_id),
+            reliable,
+            MAX_CHANNELS,
+            false,
+        );
+    }
+
+    pub(crate) fn set_voice_local_mute(&mut self, user_id: i64, mute: bool) {
+        bounded_fifo_insert(
+            &mut self.voice_local_mute,
+            &mut self.order.voice_local_mute,
+            user_id,
+            mute,
+            MAX_VOICE_USERS,
+            false,
+        );
+    }
+
+    pub(crate) fn set_voice_local_volume(&mut self, user_id: i64, volume: u8) {
+        bounded_fifo_insert(
+            &mut self.voice_local_volume,
+            &mut self.order.voice_local_volume,
+            user_id,
+            volume,
+            MAX_VOICE_USERS,
+            false,
         );
     }
 }

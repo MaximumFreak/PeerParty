@@ -45,6 +45,8 @@ const MAX_DELAYED_LEAVES: usize = 256;
 /// Maximum pending LAN search or join records retained simultaneously.
 const MAX_PENDING_SEARCHES: usize = 256;
 const MAX_PENDING_JOINS: usize = 256;
+/// Maximum pending join waiters queued per lobby ID.
+const MAX_WAITERS_PER_LOBBY: usize = 16;
 /// Interval between matchmaking lobby discovery polls while tickets are active.
 const MM_POLL_INTERVAL: Duration = Duration::from_millis(500);
 /// Grace period before leaving a matched `MM_NS` lobby so peers polling shortly after still converge.

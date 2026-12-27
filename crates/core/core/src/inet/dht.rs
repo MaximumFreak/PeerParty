@@ -233,8 +233,12 @@ impl Dht {
                 .iter()
                 .map(|&(n, a)| (std::array::from_fn(|i| n[i] ^ target[i]), a, n))
                 .collect();
-            closest.sort_by_key(|(dist, _, _)| *dist);
-            for (_, a, n) in closest.into_iter().take(cached_cap) {
+            if closest.len() > cached_cap {
+                closest.select_nth_unstable_by_key(cached_cap, |(dist, _, n)| (*dist, *n));
+                closest.truncate(cached_cap);
+            }
+            closest.sort_unstable_by_key(|(dist, _, n)| (*dist, *n));
+            for (_, a, n) in closest {
                 l.add(a, Some(n));
             }
         }

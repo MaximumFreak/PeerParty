@@ -153,16 +153,6 @@ const HOTKEY_OWNERS: [(&str, &str); 4] = [
     ("ea", "EA"),
     ("ubisoft", "Ubisoft"),
 ];
-/// A split-screen session's keys, with Ctrl+Alt held while its window or a copy is in
-/// front: L the next layout, Z the focused copy on the whole window, 1 to 9 and 0 (the
-/// number row's, then the number pad's) the focus to copies 1–10, E the live Layout
-/// Studio, `[` / `]` to step focus across all copies (including 11–16), and P to cycle
-/// the in-game performance HUD.
-const SESSION_KEYS: [i32; 26] = [
-    0x4C, 0x5A, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x61, 0x62, 0x63, 0x64, 0x65,
-    0x66, 0x67, 0x68, 0x69, 0x45, 0x30, 0x60, 0xDB, 0xDD, 0x50,
-];
-
 /// Smart ready-gate launch staggering timings: wait for the previous copy to create its
 /// window (plus a brief settle) or render its first frame, with a safety timeout.
 const SMART_STAGGER_WINDOW_SETTLE: Duration = Duration::from_millis(500);

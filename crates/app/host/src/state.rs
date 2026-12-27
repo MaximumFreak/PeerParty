@@ -12,6 +12,7 @@ use peerparty_ui_kit::shared::{EdgeLatch, KeyEdges};
 
 use crate::audio::AudioMixer;
 use crate::firewall_watch::FirewallWatcher;
+use crate::gamebar;
 use crate::gpu_egui;
 use crate::input_hub::{self, InputHub};
 use crate::layout_studio::LayoutStudio;
@@ -21,10 +22,20 @@ use crate::perf_hud;
 use crate::pipe;
 use crate::platform;
 use crate::prefs_sync::PrefsSync;
+use crate::session_launch::PendingSpawner;
 use crate::shell_ui;
 use crate::tracked::Tracked;
 use crate::ui::{self, Overlay};
-use crate::{PendingSpawner, SESSION_KEYS, gamebar};
+
+/// A split-screen session's keys, with Ctrl+Alt held while its window or a copy is in
+/// front: L the next layout, Z the focused copy on the whole window, 1 to 9 and 0 (the
+/// number row's, then the number pad's) the focus to copies 1–10, E the live Layout
+/// Studio, `[` / `]` to step focus across all copies (including 11–16), and P to cycle
+/// the in-game performance HUD.
+pub(crate) const SESSION_KEYS: [i32; 26] = [
+    0x4C, 0x5A, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39, 0x61, 0x62, 0x63, 0x64, 0x65,
+    0x66, 0x67, 0x68, 0x69, 0x45, 0x30, 0x60, 0xDB, 0xDD, 0x50,
+];
 
 /// Where the keyboard's presses were counted (`SessionHost::watch_keyboard`).
 #[derive(Default)]

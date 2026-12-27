@@ -313,8 +313,20 @@ fn commands(text: &str, conn: u64, tx: &SyncSender<Out>) -> Vec<String> {
                 .as_str()
                 .unwrap_or_default()
                 .to_string();
-            subscribe(&ch, conn, tx);
-            Json::obj(vec![("id", id), ("subscribe", subscribe_result(&ch))])
+            if subscribe(&ch, conn, tx) {
+                Json::obj(vec![("id", id), ("subscribe", subscribe_result(&ch))])
+            } else {
+                Json::obj(vec![
+                    ("id", id),
+                    (
+                        "error",
+                        Json::obj(vec![
+                            ("code", Json::Num(102.0)),
+                            ("message", Json::str("subscription limit reached")),
+                        ]),
+                    ),
+                ])
+            }
         } else if !cmd.get("unsubscribe").is_null() {
             let ch = cmd
                 .get("unsubscribe")
