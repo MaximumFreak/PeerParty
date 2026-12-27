@@ -2,7 +2,7 @@
 //! who-can-join card, Steam app ID check, root program hint, and folding option sections.
 
 use crate::backend::{CompatInfo, GameEntry as Game, GameSource as Source};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -572,7 +572,7 @@ impl App {
             // with the known program(s) so opening the menu never stalls on deep folders.
             let mut seed: Vec<PathBuf> = Vec::new();
             for p in [Some(g.exe.clone()), o.exe.clone()].into_iter().flatten() {
-                if !seed.iter().any(|l| store::key_of(l) == store::key_of(&p)) {
+                if !seed.iter().any(|l| same_key(l, &p)) {
                     seed.push(p);
                 }
             }
@@ -585,7 +585,7 @@ impl App {
             std::thread::spawn(move || {
                 let mut list = backend.list_programs(&dir_bg);
                 for p in [Some(g_exe), o_exe].into_iter().flatten().rev() {
-                    if !list.iter().any(|l| store::key_of(l) == store::key_of(&p)) {
+                    if !list.iter().any(|l| same_key(l, &p)) {
                         list.insert(0, p);
                     }
                 }
@@ -612,9 +612,7 @@ impl App {
                     } else {
                         rel
                     };
-                    if widgets::menu_item(ui, None, &label, store::key_of(p) == store::key_of(&exe))
-                        .clicked()
-                    {
+                    if widgets::menu_item(ui, None, &label, same_key(p, &exe)).clicked() {
                         o.exe = (!found).then(|| p.clone());
                         ui.close();
                     }
@@ -735,6 +733,50 @@ impl App {
             } else {
                 self.sessions.spark = None;
             }
+        }
+    }
+}
+
+/// Zero-allocation equality for `store::key_of(a) == store::key_of(b)` on ASCII UTF-8 paths,
+/// falling back to `store::key_of` for non-ASCII or non-UTF-8 paths so full Unicode
+/// case-folding parity is preserved.
+fn same_key(a: &Path, b: &Path) -> bool {
+    if let (Some(sa), Some(sb)) = (a.to_str(), b.to_str())
+        && sa.is_ascii()
+        && sb.is_ascii()
+    {
+        return sa.eq_ignore_ascii_case(sb);
+    }
+    store::key_of(a) == store::key_of(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_key_matches_store_key_of_parity() {
+        let pairs = [
+            (r"C:\Apps\MyApp\App.exe", r"c:\apps\myapp\app.exe"),
+            (r"C:\Apps\MyApp\App.exe", "C:/Apps/MyApp/App.exe"),
+            ("C:/Apps/A/App.exe", "C:/Apps/B/App.exe"),
+            ("C:/Apps/Short.exe", "C:/Apps/MuchLonger.exe"),
+            ("", ""),
+            ("", "a"),
+            ("C:/Apps/Café/App.exe", "c:/apps/café/app.exe"),
+            ("C:/Apps/CAFÉ/App.exe", "c:/apps/café/app.exe"),
+            ("C:/Apps/İ/App.exe", "c:/apps/i\u{0307}/app.exe"),
+            ("C:/Apps/ß/App.exe", "C:/Apps/SS/App.exe"),
+            ("C:/Apps/日本語/App.exe", "c:/apps/日本語/app.exe"),
+        ];
+        for (a, b) in pairs {
+            let pa = Path::new(a);
+            let pb = Path::new(b);
+            assert_eq!(
+                same_key(pa, pb),
+                store::key_of(pa) == store::key_of(pb),
+                "a={a:?}, b={b:?}"
+            );
         }
     }
 }
