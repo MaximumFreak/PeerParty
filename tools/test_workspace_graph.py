@@ -1194,7 +1194,7 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertTrue(json.loads(buf_san_env.getvalue())["coverage"])
 
-        for bad_labels in ("{not-json", "123"):
+        for bad_labels in ("{not-json", "123", '"coverage"', '{"a": 1}', '["coverage", 123]'):
             buf_out = io.StringIO()
             buf_err = io.StringIO()
             with (

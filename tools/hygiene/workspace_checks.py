@@ -400,6 +400,15 @@ _INSTALL_ACTION_CACHE_KEY_RE = re.compile(
 _INSTALL_ACTION_TOOL_RE = re.compile(
     r"^\s*tool:\s*([a-z0-9-]+)@([0-9]+\.[0-9]+\.[0-9]+[^\s\"']*)"
 )
+_ACTIONLINT_URL_RE = re.compile(
+    r"actionlint/releases/download/v([0-9]+\.[0-9]+\.[0-9]+[^/\s\"']*)/"
+)
+_ACTIONLINT_ARCHIVE_RE = re.compile(
+    r"actionlint_([0-9]+\.[0-9]+\.[0-9]+[^_\s\"']*)_"
+)
+_ACTIONLINT_CACHE_KEY_RE = re.compile(
+    r"^\s*key:\s*tool-actionlint-([0-9]+\.[0-9]+\.[0-9]+[^-\s\"']*)(?:-|\s|$)"
+)
 
 
 def check_ci_image_tags(root: pathlib.Path) -> list[str]:
@@ -528,30 +537,52 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
                 )
 
     # Cross-check taiki-e/install-action `tool: <name>@<ver>` pins against adjacent
-    # `actions/cache` `key: tool-<name>-<ver>-...` keys in `.github/workflows/*.yml`.
-    if workflows_dir.is_dir():
-        for wf in sorted(workflows_dir.glob("*.yml")):
-            rel = wf.relative_to(root).as_posix()
-            last_tool_cache: tuple[int, str, str] | None = None
-            last_install_action_ln: int | None = None
-            for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
-                km = _INSTALL_ACTION_CACHE_KEY_RE.match(line)
-                if km:
-                    last_tool_cache = (ln, km.group(1), km.group(2))
-                    continue
-                if "taiki-e/install-action" in line:
-                    last_install_action_ln = ln
-                    continue
-                tm = _INSTALL_ACTION_TOOL_RE.match(line)
+    # `actions/cache/restore` and trailing `actions/cache/save` `key: tool-<name>-<ver>-...`
+    # keys in both `.github/workflows/*.yml` and `.github/actions/*/action.yml`.
+    for wf in scan_files:
+        rel = wf.relative_to(root).as_posix()
+        last_tool_cache: tuple[int, str, str] | None = None
+        last_tool_pin: tuple[int, str, str] | None = None
+        last_cache_kind: str | None = None
+        last_install_action_ln: int | None = None
+        for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
+            if "actions/cache/restore" in line:
+                last_cache_kind = "restore"
+                last_tool_pin = None
+                continue
+            if "actions/cache/save" in line:
+                last_cache_kind = "save"
+                continue
+            km = _INSTALL_ACTION_CACHE_KEY_RE.match(line)
+            if km:
+                cache_name, cache_ver = km.group(1), km.group(2)
                 if (
-                    tm
-                    and last_install_action_ln is not None
-                    and ln - last_install_action_ln <= 4
-                    and last_tool_cache is not None
-                    and ln - last_tool_cache[0] <= 12
+                    last_tool_pin is not None
+                    and ln - last_tool_pin[0] <= 12
+                    and last_cache_kind != "restore"
                 ):
+                    pin_ln, tool_name, tool_ver = last_tool_pin
+                    if cache_name == tool_name or cache_name == f"cargo-{tool_name}":
+                        if cache_ver != tool_ver:
+                            errors.append(
+                                f"{rel}:{pin_ln} installs {tool_name}@{tool_ver}, "
+                                f"but trailing save cache key at line {ln} uses "
+                                f"tool-{cache_name}-{cache_ver}"
+                            )
+                        last_tool_pin = None
+                        last_cache_kind = None
+                        continue
+                    last_tool_pin = None
+                last_tool_cache = (ln, cache_name, cache_ver)
+                continue
+            if "taiki-e/install-action" in line:
+                last_install_action_ln = ln
+                continue
+            tm = _INSTALL_ACTION_TOOL_RE.match(line)
+            if tm and last_install_action_ln is not None and ln - last_install_action_ln <= 4:
+                tool_name, tool_ver = tm.group(1), tm.group(2)
+                if last_tool_cache is not None and ln - last_tool_cache[0] <= 12:
                     cache_ln, cache_name, cache_ver = last_tool_cache
-                    tool_name, tool_ver = tm.group(1), tm.group(2)
                     if cache_name == tool_name or cache_name == f"cargo-{tool_name}":
                         if cache_ver != tool_ver:
                             errors.append(
@@ -560,7 +591,37 @@ def check_ci_image_tags(root: pathlib.Path) -> list[str]:
                                 f"tool-{cache_name}-{cache_ver}"
                             )
                         last_tool_cache = None
-                    last_install_action_ln = None
+                last_tool_pin = (ln, tool_name, tool_ver)
+                last_cache_kind = None
+                last_install_action_ln = None
+
+    # Cross-check actionlint curl download URL/archive versions against its restore/save
+    # `key: tool-actionlint-<ver>-...` cache keys in `.github/workflows/*.yml`.
+    if workflows_dir.is_dir():
+        actionlint_url_hits: list[tuple[str, int, str]] = []
+        actionlint_cache_hits: list[tuple[str, int, str]] = []
+        for wf in sorted(workflows_dir.glob("*.yml")):
+            rel = wf.relative_to(root).as_posix()
+            for ln, line in enumerate(wf.read_text(encoding="utf-8").splitlines(), 1):
+                for pat in (_ACTIONLINT_URL_RE, _ACTIONLINT_ARCHIVE_RE):
+                    for m in pat.finditer(line):
+                        actionlint_url_hits.append((rel, ln, m.group(1)))
+                cm = _ACTIONLINT_CACHE_KEY_RE.match(line)
+                if cm:
+                    actionlint_cache_hits.append((rel, ln, cm.group(1)))
+        if actionlint_url_hits:
+            expected_al = actionlint_url_hits[0][2]
+            for rel, ln, ver in actionlint_url_hits:
+                if ver != expected_al:
+                    errors.append(
+                        f"{rel}:{ln} pins actionlint {ver}, expected {expected_al}"
+                    )
+            for rel, ln, ver in actionlint_cache_hits:
+                if ver != expected_al:
+                    errors.append(
+                        f"{rel}:{ln} uses cache key tool-actionlint-{ver}, "
+                        f"expected {expected_al} (from actionlint download URL)"
+                    )
 
     return errors
 
