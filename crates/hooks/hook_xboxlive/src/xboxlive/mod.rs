@@ -204,28 +204,21 @@ pub fn own_xuid_in(host: &str, path: &str) -> Option<u64> {
         .split(':')
         .next()
         .unwrap_or_default()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    let mine = matches!(
-        (host.as_str(), segs.as_slice()),
-        ("social.xboxlive.com", ["users", _, "people"])
-            | (
-                "profile.xboxlive.com",
-                ["users", _, "profile", "settings", "people", _]
-            )
-            | (
-                "userpresence.xboxlive.com",
-                ["users", _, "devices", "current", ..] | ["users", _, "groups", _]
-            )
-            | (
-                "privacy.xboxlive.com",
-                ["users", _, "people", "avoid" | "mute"] | ["users", _, "permission", "validate"]
-            )
-            | (
-                "achievements.xboxlive.com",
-                ["users", _, "achievements", ..]
-            )
-    );
+        .trim_end_matches('.');
+    let mine = match segs.as_slice() {
+        ["users", _, "people"] => host.eq_ignore_ascii_case("social.xboxlive.com"),
+        ["users", _, "profile", "settings", "people", _] => {
+            host.eq_ignore_ascii_case("profile.xboxlive.com")
+        }
+        ["users", _, "devices", "current", ..] | ["users", _, "groups", _] => {
+            host.eq_ignore_ascii_case("userpresence.xboxlive.com")
+        }
+        ["users", _, "people", "avoid" | "mute"] | ["users", _, "permission", "validate"] => {
+            host.eq_ignore_ascii_case("privacy.xboxlive.com")
+        }
+        ["users", _, "achievements", ..] => host.eq_ignore_ascii_case("achievements.xboxlive.com"),
+        _ => false,
+    };
     if mine {
         return api::parse_xuid(segs[1]);
     }
@@ -248,9 +241,8 @@ pub fn own_xuid_for(method: &str, host: &str, path: &str) -> Option<u64> {
         .split(':')
         .next()
         .unwrap_or_default()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
-    if host == "multiplayeractivity.xboxlive.com"
+        .trim_end_matches('.');
+    if host.eq_ignore_ascii_case("multiplayeractivity.xboxlive.com")
         && let ["titles", _, "users", user_seg, "activities"] = segs.as_slice()
     {
         return mpa::parse_user_id(user_seg);
@@ -768,5 +760,45 @@ mod tests {
         assert!(w.joins.contains_key("l-0"));
         assert!(!w.joins.contains_key("l-1"));
         assert!(w.joins.contains_key(&format!("l-{MAX_WAITS}")));
+    }
+
+    #[test]
+    fn own_xuid_helpers_handle_mixed_case_short_and_utf8_hosts() {
+        let xuid = 2533274790395904u64;
+        assert_eq!(
+            own_xuid_in(
+                "SOCIAL.XBOXLIVE.COM:443",
+                &format!("/users/xuid({xuid})/people?maxItems=10")
+            ),
+            Some(xuid)
+        );
+        assert_eq!(
+            own_xuid_in(
+                "Profile.XboxLive.Com.",
+                &format!("/users/xuid({xuid})/profile/settings/people/x")
+            ),
+            Some(xuid)
+        );
+        assert_eq!(own_xuid_in("", "/users/xuid(1)/people"), None);
+        assert_eq!(
+            own_xuid_in("café.xboxlive.com", "/users/xuid(1)/people"),
+            None
+        );
+        assert_eq!(
+            own_xuid_for(
+                "put",
+                "MULTIPLAYERACTIVITY.XBOXLIVE.COM.",
+                &format!("/titles/1234/users/{xuid}/activities")
+            ),
+            Some(xuid)
+        );
+        assert_eq!(
+            own_xuid_for(
+                "GET",
+                "multiplayeractivity.xboxlive.com",
+                &format!("/titles/1234/users/{xuid}/activities")
+            ),
+            None
+        );
     }
 }

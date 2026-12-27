@@ -242,12 +242,14 @@ pub(crate) fn on_lobby_change(id: &str) {
 // ---- JSON helpers ----
 
 pub(crate) fn session_id(scid: &str, template: &str, name: &str) -> String {
-    format!(
-        "{}~{}~{}",
-        scid.to_ascii_lowercase(),
-        template.to_ascii_lowercase(),
-        name.to_ascii_lowercase()
-    )
+    let mut out = String::with_capacity(scid.len() + template.len() + name.len() + 2);
+    out.push_str(scid);
+    out.push('~');
+    out.push_str(template);
+    out.push('~');
+    out.push_str(name);
+    out.make_ascii_lowercase();
+    out
 }
 
 fn jattr(attrs: &[Attr], key: &str) -> Json {
@@ -342,16 +344,15 @@ pub(crate) fn json_xuid(j: &Json) -> Option<u64> {
 }
 
 fn permission_from_visibility(constants: &Json) -> Permission {
-    match constants
+    let v = constants
         .get("system")
         .get("visibility")
         .as_str()
-        .unwrap_or("open")
-        .to_ascii_lowercase()
-        .as_str()
-    {
-        "private" | "local" => Permission::Unlisted,
-        _ => Permission::Public,
+        .unwrap_or("open");
+    if v.eq_ignore_ascii_case("private") || v.eq_ignore_ascii_case("local") {
+        Permission::Unlisted
+    } else {
+        Permission::Public
     }
 }
 
@@ -917,6 +918,41 @@ mod token_tests {
         assert!(
             st.get_handle(&format!("h-{}", super::MAX_HANDLES))
                 .is_some()
+        );
+    }
+
+    #[test]
+    fn session_id_and_permission_ascii_case_folding_parity() {
+        for (a, b, c) in [
+            ("AB-12", "MainTemplate", "Room_XYZ"),
+            ("", "", ""),
+            ("Café", "ÜBER", "Ωmega"),
+        ] {
+            let expected = format!(
+                "{}~{}~{}",
+                a.to_ascii_lowercase(),
+                b.to_ascii_lowercase(),
+                c.to_ascii_lowercase()
+            );
+            assert_eq!(super::session_id(a, b, c), expected);
+        }
+
+        for (raw, expected) in [
+            ("private", super::Permission::Unlisted),
+            ("Private", super::Permission::Unlisted),
+            ("LOCAL", super::Permission::Unlisted),
+            ("open", super::Permission::Public),
+            ("", super::Permission::Public),
+            ("p", super::Permission::Public),
+            ("privaté", super::Permission::Public),
+        ] {
+            let j = super::Json::parse(&format!(r#"{{"system":{{"visibility":"{raw}"}}}}"#))
+                .unwrap_or(super::Json::Null);
+            assert_eq!(super::permission_from_visibility(&j), expected, "{raw}");
+        }
+        assert_eq!(
+            super::permission_from_visibility(&super::Json::Null),
+            super::Permission::Public
         );
     }
 }
