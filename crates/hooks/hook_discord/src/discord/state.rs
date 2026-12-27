@@ -221,22 +221,22 @@ fn parse_route_peer_id(route_data: &str) -> Option<PeerId> {
     PeerId::from_hex(hex)
 }
 
-fn resolve_route_peer<I: IntoIterator<Item = PeerId>>(
+fn resolve_route_peer(
     route_data: &str,
     me: PeerId,
-    peers: impl FnOnce() -> I,
+    has_peer: impl FnOnce(PeerId) -> bool,
 ) -> Option<PeerId> {
     let target = parse_route_peer_id(route_data)?;
     if me == target {
         return Some(me);
     }
-    peers().into_iter().find(|&p| p == target)
+    has_peer(target).then_some(target)
 }
 
 pub fn peer_from_route(route_data: &str) -> Option<PeerId> {
     let lan = lan()?;
-    resolve_route_peer(route_data, lan.me(), || {
-        lan.peers().into_iter().map(|(p, _)| p)
+    resolve_route_peer(route_data, lan.me(), |target| {
+        lan.peer_name(target).is_some()
     })
 }
 
@@ -887,9 +887,9 @@ mod route_tests {
         // Me match does not need to consult peers.
         let mut called = false;
         assert_eq!(
-            resolve_route_peer(&format!("peerparty:{me_hex}"), me, || {
+            resolve_route_peer(&format!("peerparty:{me_hex}"), me, |p| {
                 called = true;
-                peers
+                peers.contains(&p)
             }),
             Some(me)
         );
@@ -897,38 +897,54 @@ mod route_tests {
 
         // Peer match: lowercase, mixed-case, and uppercase hex.
         assert_eq!(
-            resolve_route_peer(&format!("peerparty:{peer_a_hex}"), me, || peers),
+            resolve_route_peer(&format!("peerparty:{peer_a_hex}"), me, |p| peers
+                .contains(&p)),
             Some(peer_a)
         );
         assert_eq!(
-            resolve_route_peer(&format!("peerparty:{peer_a_mixed}"), me, || peers),
+            resolve_route_peer(&format!("peerparty:{peer_a_mixed}"), me, |p| peers
+                .contains(&p)),
             Some(peer_a)
         );
         assert_eq!(
-            resolve_route_peer(&format!("peerparty:{peer_b_upper}"), me, || peers),
+            resolve_route_peer(&format!("peerparty:{peer_b_upper}"), me, |p| peers
+                .contains(&p)),
             Some(peer_b)
         );
 
         // Unknown peer, wrong prefix, wrong length, and whitespace-padded hex are rejected.
         assert_eq!(
-            resolve_route_peer(&format!("peerparty:{}", unknown.hex()), me, || peers),
-            None
-        );
-        assert_eq!(resolve_route_peer(&peer_a_hex, me, || peers), None);
-        assert_eq!(
-            resolve_route_peer(&format!("peerparty:{}", &peer_a_hex[..31]), me, || peers),
+            resolve_route_peer(&format!("peerparty:{}", unknown.hex()), me, |p| {
+                peers.contains(&p)
+            }),
             None
         );
         assert_eq!(
-            resolve_route_peer(&format!("peerparty:{peer_a_hex}00"), me, || peers),
+            resolve_route_peer(&peer_a_hex, me, |p| peers.contains(&p)),
             None
         );
         assert_eq!(
-            resolve_route_peer(&format!("peerparty: {peer_a_hex}"), me, || peers),
+            resolve_route_peer(&format!("peerparty:{}", &peer_a_hex[..31]), me, |p| {
+                peers.contains(&p)
+            }),
             None
         );
         assert_eq!(
-            resolve_route_peer(&format!("peerparty:{peer_a_hex} "), me, || peers),
+            resolve_route_peer(&format!("peerparty:{peer_a_hex}00"), me, |p| {
+                peers.contains(&p)
+            }),
+            None
+        );
+        assert_eq!(
+            resolve_route_peer(&format!("peerparty: {peer_a_hex}"), me, |p| {
+                peers.contains(&p)
+            }),
+            None
+        );
+        assert_eq!(
+            resolve_route_peer(&format!("peerparty:{peer_a_hex} "), me, |p| {
+                peers.contains(&p)
+            }),
             None
         );
     }
