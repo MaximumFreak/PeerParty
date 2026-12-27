@@ -270,32 +270,39 @@ fn join_code(body: &Json) -> Reply {
         .as_str()
         .unwrap_or_default()
         .to_ascii_lowercase();
-    let mut allocs =
-        super::super::lock_sdk(&super::super::state().relay.allocs, "ugs.relay.allocs");
-    let Some(a) = allocs.get_mut(&key) else {
-        return err(
-            404,
-            15008,
-            "Allocation Not Found",
-            "no such allocation on this copy",
-        );
+    let existing = {
+        let allocs =
+            super::super::lock_sdk(&super::super::state().relay.allocs, "ugs.relay.allocs");
+        let Some(a) = allocs.get(&key) else {
+            return err(
+                404,
+                15008,
+                "Allocation Not Found",
+                "no such allocation on this copy",
+            );
+        };
+        match &a.code {
+            Some(c) => Ok(c.clone()),
+            None => Err((a.id, a.data.clone())),
+        }
     };
-    let code = match &a.code {
-        Some(c) => c.clone(),
-        None => {
+    let code = match existing {
+        Ok(c) => c,
+        Err((alloc_id, alloc_data)) => {
             let Some(r) = relay() else {
                 return err(503, 15010, "No Suitable Relay", "no relay");
             };
             let code = random_text(6, CODE_ALPHABET);
+            let lobby_id = format!("relay:{code}");
             let mut l = Lobby::new(NS);
-            l.id = format!("relay:{code}");
+            l.id = lobby_id.clone();
             l.bucket = code.clone();
             l.max_members = 1;
             l.host_migration = false;
             for (k, v) in [
                 ("port", Value::Int(r.port as i64)),
-                ("data", Value::Str(base64(&a.data))),
-                ("alloc", Value::Str(guid(&a.id))),
+                ("data", Value::Str(base64(&alloc_data))),
+                ("alloc", Value::Str(guid(&alloc_id))),
             ] {
                 l.attrs.push(Attr {
                     key: k.into(),
@@ -311,9 +318,32 @@ fn join_code(body: &Json) -> Reply {
                     &format!("couldn't publish the code: {e:?}"),
                 );
             }
-            log!("ugs relay: join code {code} for allocation {key}");
-            a.code = Some(code.clone());
-            code
+            let mut allocs =
+                super::super::lock_sdk(&super::super::state().relay.allocs, "ugs.relay.allocs");
+            match allocs.get_mut(&key) {
+                None => {
+                    drop(allocs);
+                    let _ = lan.leave(&lobby_id);
+                    return err(
+                        404,
+                        15008,
+                        "Allocation Not Found",
+                        "no such allocation on this copy",
+                    );
+                }
+                Some(a) => {
+                    if let Some(winner) = a.code.clone() {
+                        drop(allocs);
+                        let _ = lan.leave(&lobby_id);
+                        winner
+                    } else {
+                        a.code = Some(code.clone());
+                        drop(allocs);
+                        log!("ugs relay: join code {code} for allocation {key}");
+                        code
+                    }
+                }
+            }
         }
     };
     let out = Json::obj(vec![

@@ -34,16 +34,27 @@ const NOT_FOUND: u32 = 7006;
 const CONFLICT: u32 = 7008;
 const LOCK_ALPHABET: &[u8] = b"0123456789abcdef";
 
-/// One write at a time: a read-modify-write of an owner's file.
+/// One write at a time per Cloud Save file: read-modify-write without blocking unrelated stores.
 pub(crate) struct DataState {
-    files: traced::Mutex<()>,
+    files: traced::Mutex<std::collections::HashMap<PathBuf, std::sync::Arc<traced::Mutex<()>>>>,
 }
 
 impl DataState {
     pub(crate) fn new() -> Self {
         Self {
-            files: traced::Mutex::new("ugs.data.files", ()),
+            files: traced::Mutex::new("ugs.data.files", std::collections::HashMap::new()),
         }
+    }
+
+    fn path_lock(&self, path: &Path) -> std::sync::Arc<traced::Mutex<()>> {
+        let mut map = super::lock_sdk(&self.files, "ugs.data.files");
+        if map.len() > 256 {
+            map.retain(|_, lock| std::sync::Arc::strong_count(lock) > 1);
+        }
+        std::sync::Arc::clone(
+            map.entry(path.to_path_buf())
+                .or_insert_with(|| std::sync::Arc::new(traced::Mutex::new("ugs.data.file", ()))),
+        )
     }
 }
 
@@ -326,7 +337,12 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
             }
         };
     let path_buf = store_path(base, &owner, access);
-    let _guard = super::lock_sdk(&super::state().data.files, "ugs.data.files");
+    let path_lock = path_buf
+        .as_deref()
+        .map(|p| super::state().data.path_lock(p));
+    let _guard = path_lock
+        .as_deref()
+        .map(|l| super::lock_sdk(l, "ugs.data.file"));
     let mut items = load(&path_buf);
     let keys: Vec<String> = query_params(path, "keys")
         .into_iter()

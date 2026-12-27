@@ -388,16 +388,43 @@ unsafe fn create(name: &str, kind: i32, out: *mut usize) -> i32 {
 
 // ---- requests ----
 
+fn req_min_size(kind: i32) -> usize {
+    match kind {
+        req::CONNECTOR_CREATE => CONNECTOR_CREATE_HANDLE + size_of::<usize>(),
+        req::ACCOUNT_ANONYMOUS_LOGIN => LOGIN_ACCT_NAME + size_of::<usize>(),
+        req::ACCOUNT_LOGOUT => LOGOUT_ACCOUNT_HANDLE + size_of::<usize>(),
+        req::SESSIONGROUP_ADD_SESSION => ADD_ACCOUNT + size_of::<usize>(),
+        req::SESSIONGROUP_REMOVE_SESSION => REMOVE_SESSION + size_of::<usize>(),
+        req::SESSIONGROUP_SET_TX_SESSION => TX_SESSION + size_of::<usize>(),
+        req::SESSION_SET_LOCAL_RENDER_VOLUME => RENDER_VOLUME + size_of::<i32>(),
+        req::SESSION_SET_PARTICIPANT_VOLUME_FOR_ME => VOLUME_FOR_ME_VOLUME + size_of::<i32>(),
+        req::SESSION_SET_PARTICIPANT_MUTE_FOR_ME => MUTE_FOR_ME_MUTE + size_of::<i32>(),
+        req::SESSION_SET_3D_POSITION => POS_LISTENER_UP + 24,
+        req::CONNECTOR_MUTE_LOCAL_MIC | req::CONNECTOR_MUTE_LOCAL_SPEAKER => {
+            MUTE_LEVEL + size_of::<i32>()
+        }
+        req::AUX_SET_RENDER_DEVICE | req::AUX_SET_CAPTURE_DEVICE => {
+            DEVICE_SPECIFIER + size_of::<usize>()
+        }
+        req::AUX_SET_SPEAKER_LEVEL => LEVEL + size_of::<i32>(),
+        req::ACCOUNT_CONTROL_COMMUNICATIONS => COMMS_USER_URIS + size_of::<usize>(),
+        _ => REQ_TYPE + size_of::<i32>(),
+    }
+}
+
 fn issue(req: usize) -> i32 {
-    if req == 0 {
+    if req == 0 || !crate::sys::read::readable(req, REQ_TYPE + size_of::<i32>()) {
         return E_INVALID_ARGUMENT;
     }
     let mut s = crate::voice::lock_sdk(&STATE, "voice.vivox.x64.state");
     if !s.initialized {
         return E_NOT_INITIALIZED;
     }
-    // SAFETY: `req` was checked non-null and points to a Vivox request header.
+    // SAFETY: `req` was checked non-null and readable for `REQ_TYPE + size_of::<i32>()` bytes.
     let kind = unsafe { rd_i32(req, REQ_TYPE) };
+    if !crate::sys::read::readable(req, req_min_size(kind)) {
+        return E_INVALID_ARGUMENT;
+    }
     crate::log::throttled_key(("vivox request", &kind), 3, |n| {
         log!("vivox request {} n={n}", request_name(kind))
     });

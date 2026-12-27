@@ -422,12 +422,20 @@ pub fn leave_session(session_id: u32, pid: u32, delete: bool) -> bool {
 }
 
 /// Removes only `target_pid` from a session (for `DELETE /sessions/<id>/players/<pid>`).
-/// Leaves the session alive if other players remain.
-pub fn remove_player_from_session(session_id: u32, target_pid: u32) -> bool {
+/// Leaves the session alive if other players remain. Returns `Err(_)` unless `caller_pid`
+/// is the session host or `target_pid`.
+pub fn remove_player_from_session(
+    session_id: u32,
+    caller_pid: u32,
+    target_pid: u32,
+) -> Result<bool, &'static str> {
     let mut s = store().lock();
     let Some(rec) = s.sessions.get_mut(&session_id) else {
-        return false;
+        return Ok(false);
     };
+    if caller_pid != rec.host_pid && caller_pid != target_pid {
+        return Err("forbidden");
+    }
     let before = rec.participants.len();
     rec.participants.retain(|&p| p != target_pid);
     let removed_any = rec.participants.len() != before;
@@ -440,7 +448,7 @@ pub fn remove_player_from_session(session_id: u32, target_pid: u32) -> bool {
     if empty && let (Some(lan), Some(lid)) = (crate::net::lan_if_started(), lobby_id.as_deref()) {
         let _ = lan.leave(lid);
     }
-    removed_any || empty
+    Ok(removed_any || empty)
 }
 
 fn session_from_lobby(lobby: &Lobby) -> SessionRecord {

@@ -497,9 +497,28 @@ fn merged(old: Vec<(String, Json)>, new: Vec<(String, Json)>) -> Vec<(String, Js
 /// Writes `v` (from `filter`) as `r`'s file in `dir`; an instance shape is merged with the
 /// file's. True when the file changed.
 pub fn keep(dir: &Path, r: Resource, v: Json) -> Result<bool, HarvestError> {
-    // Two calls finishing at once on two threads of the game write one after the other.
-    static WRITING: Mutex<()> = Mutex::new("rallyhere.harvest.writing", ());
-    let _one = super::lock_sdk(&WRITING, "rallyhere.harvest.writing");
+    // Two calls finishing at once for the same file write one after the other without blocking
+    // unrelated config harvests.
+    type FileLocks = std::collections::HashMap<std::path::PathBuf, std::sync::Arc<Mutex<()>>>;
+    static WRITING: std::sync::OnceLock<Mutex<FileLocks>> = std::sync::OnceLock::new();
+    let path = r.file().path(dir);
+    let file_lock = {
+        let table = WRITING.get_or_init(|| {
+            Mutex::new(
+                "rallyhere.harvest.writing",
+                std::collections::HashMap::new(),
+            )
+        });
+        let mut map = super::lock_sdk(table, "rallyhere.harvest.writing");
+        if map.len() > 256 {
+            map.retain(|_, lock| std::sync::Arc::strong_count(lock) > 1);
+        }
+        std::sync::Arc::clone(
+            map.entry(path)
+                .or_insert_with(|| std::sync::Arc::new(Mutex::new("rallyhere.harvest.file", ()))),
+        )
+    };
+    let _one = super::lock_sdk(&file_lock, "rallyhere.harvest.file");
     let v = if r == Resource::Instance {
         let new = config::instance_value(&v)?;
         let old = match read(dir, r) {

@@ -180,7 +180,7 @@ impl Conn {
     fn open_connect(&mut self, payload: &[u8]) -> Option<Vec<u8>> {
         let payload = unwrap(payload)?;
         let mut r = DdlReader::new(&payload);
-        let (pid, key) = decode_session_ticket(&r.read_buffer()?)?;
+        let (pid, key) = valid_session_ticket(&r.read_buffer()?)?;
         let mut proof = r.read_buffer()?;
         let sealed = proof.len().checked_sub(16)?;
         let mac = proof.split_off(sealed);
@@ -396,6 +396,7 @@ pub(super) fn user_key(pid: u32) -> [u8; 16] {
 /// back unread to that server (our own ticket blob, with the same key).
 fn ticket(pid: u32, target: u32) -> Vec<u8> {
     let session_key = generate_session_rc4_key();
+    store().lock().store_session_key(pid, session_key);
     let mut w = DdlWriter::new();
     w.write_u32(target);
     w.write_buffer(&encode_session_ticket(pid, &session_key));
