@@ -884,5 +884,25 @@ fn mute_and_block_flush_queued_playback_buffers() {
     assert!(!devices::has_queued_for_test(&room, p1));
     set_player_muted(p1, false);
 
+    // `mix_into` zeroes `dst` on the empty fast path.
+    let mut dst = [1234i16; FRAME * 2];
+    devices::mix_into(&mut dst);
+    assert!(dst.iter().all(|&s| s == 0));
+
+    // Active queued frames are summed across peers, drained, and clamped identically.
+    devices::seed_queue_for_test(&room, p1);
+    devices::seed_queue_for_test(&room, p2);
+    let mut mixed = [999i16; FRAME * 2];
+    devices::mix_into(&mut mixed);
+    assert_eq!(mixed[0], 200);
+    assert_eq!(mixed[1], 200);
+    assert!(mixed[2..].iter().all(|&s| s == 0));
+    assert!(!devices::has_queued_for_test(&room, p1));
+    assert!(!devices::has_queued_for_test(&room, p2));
+
+    // Subsequent call after draining hits the empty fast path and zeroes again.
+    devices::mix_into(&mut mixed);
+    assert!(mixed.iter().all(|&s| s == 0));
+
     crate::sys::lock(&S).rooms.remove(&room);
 }
