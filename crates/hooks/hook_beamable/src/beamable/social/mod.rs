@@ -246,6 +246,27 @@ fn discover_all_parties() -> Vec<PartyRec> {
     by_id.into_values().collect()
 }
 
+fn find_party_by_id(id: &str) -> Option<PartyRec> {
+    let lan = crate::net::lan_if_started();
+    let local = {
+        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.social");
+        st.parties.get(id).cloned()
+    };
+    if let Some(rec) = local {
+        let is_authoritative = match (lan, rec.lan_id.as_deref()) {
+            (None, _) => true,
+            (Some(lan), Some(lid)) => lan.is_owner(lid),
+            (Some(_), None) => false,
+        };
+        if is_authoritative {
+            return Some(rec);
+        }
+    } else if lan.is_none() {
+        return None;
+    }
+    discover_all_parties().into_iter().find(|p| p.id == id)
+}
+
 fn emit_party_event(event: &str, party_id: &str) {
     let payload = Json::obj(vec![
         ("Event", Json::str(event)),
@@ -364,18 +385,15 @@ pub fn handle_parties(method: &str, path: &str, body: &str) -> (u16, String) {
             emit_party_event("PartyUpdated", &id);
             (200, resp)
         }
-        ("GET", ["api", "parties", id]) => {
-            let found = discover_all_parties().into_iter().find(|p| p.id == *id);
-            match found {
-                Some(p) => (200, p.to_json().to_string()),
-                None => (
-                    404,
-                    error_json(404, "ERR_PARTY_NOT_FOUND", "party not found"),
-                ),
-            }
-        }
+        ("GET", ["api", "parties", id]) => match find_party_by_id(id) {
+            Some(p) => (200, p.to_json().to_string()),
+            None => (
+                404,
+                error_json(404, "ERR_PARTY_NOT_FOUND", "party not found"),
+            ),
+        },
         ("PUT", ["api", "parties", id]) => {
-            let Some(mut rec) = discover_all_parties().into_iter().find(|p| p.id == *id) else {
+            let Some(mut rec) = find_party_by_id(id) else {
                 return (
                     404,
                     error_json(404, "ERR_PARTY_NOT_FOUND", "party not found"),
