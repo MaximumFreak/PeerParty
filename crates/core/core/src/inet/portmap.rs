@@ -622,9 +622,11 @@ fn parse_http(raw: &[u8]) -> Result<(u16, String), PortMapError> {
         .ok_or(PortMapError::NotHttp)?;
     let mut body = &raw[end + 4..];
     let owned;
-    if header(&head, "transfer-encoding")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
-    {
+    if header(&head, "transfer-encoding").is_some_and(|v| {
+        v.as_bytes()
+            .windows(7)
+            .any(|w| w.eq_ignore_ascii_case(b"chunked"))
+    }) {
         owned = dechunk(body);
         body = &owned;
     } else if let Some(n) = header(&head, "content-length").and_then(|v| v.parse::<usize>().ok()) {
@@ -640,9 +642,11 @@ fn complete(raw: &[u8]) -> bool {
     };
     let head = String::from_utf8_lossy(&raw[..end]);
     let body = &raw[end + 4..];
-    if header(&head, "transfer-encoding")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"))
-    {
+    if header(&head, "transfer-encoding").is_some_and(|v| {
+        v.as_bytes()
+            .windows(7)
+            .any(|w| w.eq_ignore_ascii_case(b"chunked"))
+    }) {
         return chunked_complete(body);
     }
     if let Some(n) = header(&head, "content-length").and_then(|v| v.parse::<usize>().ok()) {

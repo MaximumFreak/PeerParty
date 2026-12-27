@@ -645,6 +645,9 @@ impl Lan {
     /// Drains all pending engine events since the previous call.
     pub fn poll(&self) -> Vec<Event> {
         let mut s = self.inner.state.lock();
+        if s.events.is_empty() {
+            return Vec::new();
+        }
         s.events.drain(..).collect()
     }
 
