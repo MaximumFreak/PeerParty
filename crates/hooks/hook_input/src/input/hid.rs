@@ -170,7 +170,7 @@ struct HidState {
     /// standby handles, so reads never leak another player's live inputs while unseated.
     standby_rest: Mutex<VecDeque<(usize, Vec<u8>)>>,
     /// Overlapped reads in flight: `(overlapped, handle, buffer, is_standby)`.
-    pending: Mutex<Vec<(usize, usize, usize, bool)>>,
+    pending: Mutex<std::collections::VecDeque<(usize, usize, usize, bool)>>,
     pending_any: AtomicBool,
     /// `ReadFileEx` reads held still in flight: `(overlapped, handle, buffer, completion)`.
     ex_pending: Mutex<Vec<(usize, usize, usize, usize)>>,
@@ -192,7 +192,7 @@ impl HidState {
             gone_any: AtomicBool::new(false),
             held: Mutex::new("input.hid.held", VecDeque::new()),
             standby_rest: Mutex::new("input.hid.standby_rest", VecDeque::new()),
-            pending: Mutex::new("input.hid.pending", Vec::new()),
+            pending: Mutex::new("input.hid.pending", VecDeque::new()),
             pending_any: AtomicBool::new(false),
             ex_pending: Mutex::new("input.hid.ex_pending", Vec::new()),
             last_read: Mutex::new("input.hid.last_read", VecDeque::new()),

@@ -424,12 +424,11 @@ fn kv_payload_json(st: &StoreState, filter_key: Option<&str>) -> String {
             items.push(kv_entry_json(k, entry));
         }
     } else {
-        let mut keys: Vec<&String> = st.kv.keys().collect();
-        keys.sort_unstable();
-        for k in keys {
-            if let Some(entry) = st.kv.get(k) {
-                items.push(kv_entry_json(k, entry));
-            }
+        let mut entries: Vec<(&str, &KvEntry)> =
+            st.kv.iter().map(|(k, e)| (k.as_str(), e)).collect();
+        entries.sort_unstable_by_key(|(k, _)| *k);
+        for (k, entry) in entries {
+            items.push(kv_entry_json(k, entry));
         }
     }
     Json::obj(vec![

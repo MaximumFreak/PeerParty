@@ -115,9 +115,9 @@ fn opened(path: &[u16], h: isize) {
     let mut hs = super::super::lock_state(&STATE.opened, "device::opened");
     hs.retain(|(k, _, _)| *k != h as usize);
     if hs.len() >= 64 {
-        hs.remove(0);
+        hs.pop_front();
     }
-    hs.push((h as usize, xinput, inst));
+    hs.push_back((h as usize, xinput, inst));
     STATE.opened_any.store(true, Ordering::Release);
     drop(hs);
     super::super::hid::reopened(h as usize);
