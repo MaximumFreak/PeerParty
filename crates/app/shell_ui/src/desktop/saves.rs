@@ -130,9 +130,9 @@ pub fn save_target(
 /// A size in KB or MB.
 fn size(bytes: u64) -> String {
     if bytes >= 10 << 20 {
-        format!("{} MB", bytes >> 20)
+        t!("unit.mb", n = bytes >> 20)
     } else {
-        format!("{} KB", bytes.div_ceil(1024))
+        t!("unit.kb", n = bytes.div_ceil(1024))
     }
 }
 
@@ -140,10 +140,10 @@ fn size(bytes: u64) -> String {
 fn ago(t: SystemTime) -> String {
     let s = t.elapsed().map_or(0, |d| d.as_secs());
     match s {
-        0..=59 => format!("{s} s"),
-        60..=3599 => format!("{} min", s / 60),
-        3600..=172_799 => format!("{} h", s / 3600),
-        _ => format!("{} d", s / 86_400),
+        0..=59 => t!("unit.sec_short", n = s),
+        60..=3599 => t!("unit.min_short", n = s / 60),
+        3600..=172_799 => t!("unit.hour_short", n = s / 3600),
+        _ => t!("unit.day_short", n = s / 86_400),
     }
 }
 

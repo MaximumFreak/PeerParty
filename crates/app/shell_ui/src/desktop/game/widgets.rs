@@ -130,7 +130,7 @@ pub(in super::super) fn stacked(
 ) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        let w = ui.available_width() - 56.0;
+        let w = (ui.available_width() - 56.0).max(0.0);
         ui.vertical(|ui| {
             ui.set_width(w);
             ui.add(egui::Label::new(egui::RichText::new(title).size(13.5).color(TEXT)).wrap());

@@ -450,12 +450,12 @@ fn draw_row_buttons(
 ) -> Action {
     let mut rx = layout.rx;
     let mut clicked_action = Action::None;
-    for (action, label, g, w) in btns {
+    for (btn_idx, (action, label, g, w)) in btns.into_iter().enumerate() {
         let br = Rect::from_min_size(Pos2::new(rx - w, layout.btn_cy - 15.0), Vec2::new(w, 30.0));
         let bresp = ui
             .interact(
                 br,
-                ui.scope_id().with(("btn", layout.row_idx, label)),
+                ui.scope_id().with(("btn", layout.row_idx, btn_idx)),
                 egui::Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);

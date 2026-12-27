@@ -3,15 +3,18 @@
 
 use eframe::egui::{self, Color32, RichText, pos2, vec2};
 
-use super::{App, View, fx, settings};
+use super::{App, View, settings};
 use crate::backend::{UpdateChannel as Channel, UpdateStatus as Status};
 use peerparty_rt::t;
 use peerparty_ui_kit::icons::Icon;
-use peerparty_ui_kit::theme::{self, ACCENT, ACCENT_HI, TEXT, TEXT2, TEXT3};
+use peerparty_ui_kit::theme::{self, ACCENT_HI, TEXT, TEXT2, TEXT3};
 use peerparty_ui_kit::widgets::{self, Kind};
 
 fn format_mb(bytes: u64) -> String {
-    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    t!(
+        "unit.mb",
+        n = format!("{:.1}", bytes as f64 / (1024.0 * 1024.0))
+    )
 }
 
 fn draw_download_progress(ui: &mut egui::Ui, downloaded: u64, total: Option<u64>) {
@@ -213,6 +216,8 @@ impl App {
             self.checks.update_auto_install = false;
             if self.backend.update_install(&r, &file) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            } else if let Some(Status::Failed(why)) = self.backend.update_status() {
+                self.say(why, false);
             }
         } else if act.cancel {
             self.checks.update_auto_install = false;
@@ -472,30 +477,7 @@ struct CardAction {
 }
 
 fn paint_update_modal_chrome(ui: &mut egui::Ui, shell: egui::layers::ShapeIdx, r: egui::Rect) {
-    ui.painter().set(
-        shell,
-        egui::Shape::Vec(vec![
-            fx::glow_shape(r, 18.0, ACCENT.gamma_multiply(0.16), 42.0),
-            egui::Shadow {
-                offset: [0, 16],
-                blur: 44,
-                spread: 0,
-                color: Color32::from_black_alpha(160),
-            }
-            .as_shape(r, 18.0)
-            .into(),
-        ]),
-    );
-    let p = ui.painter();
-    fx::spotlight(
-        p,
-        r,
-        18.0,
-        pos2(r.center().x, r.top() + 2.0),
-        r.width() * 0.6,
-        ACCENT.gamma_multiply(0.12),
-    );
-    fx::paint_top_hairline(p, r, 18.0, 28);
+    super::chrome::paint_modal_chrome(ui, shell, r, 16, 44, 42.0);
 }
 
 fn updates_channel_row(ui: &mut egui::Ui, channel: &mut Channel, restarting: bool) -> bool {

@@ -249,11 +249,11 @@ impl App {
                 .into_iter()
                 .partition(|p| p.at <= now);
         self.sessions.pending = wait;
-        self.sessions.sync_pending_count();
         let mut started = false;
         for p in due {
             started |= self.spawn(&p.key, &p.name, p.args, p.player, 0);
         }
+        self.sessions.sync_pending_count();
         if started {
             // Two players on this PC: the window kept the countdown in view until now.
             self.minimize_after_start();

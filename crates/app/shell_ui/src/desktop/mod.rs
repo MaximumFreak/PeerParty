@@ -615,7 +615,12 @@ impl DesktopState {
             && code != 0
         {
             self.say(
-                format!("{name} ({split_players}P) exited with code {code}"),
+                t!(
+                    "snack.exited_with_code",
+                    name = name,
+                    players = split_players,
+                    code = code
+                ),
                 false,
             );
         }

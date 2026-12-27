@@ -184,7 +184,7 @@ impl App {
         };
         let args = self.command(&g, &o);
         let second_after = (!split && o.players >= 2 && g.source != GameSource::Xbox)
-            .then_some(self.settings.second_delay);
+            .then_some(self.settings.second_delay.max(1));
         let text = bat_file(&g.name, &pp, &args, second_after, |a| {
             self.backend.crt_quote(a)
         });

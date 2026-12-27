@@ -105,9 +105,21 @@ pub fn sparkline(
     let scrub_id = resp.id.with("scrub");
     handle_sparkline_scrub(ui, &resp, scrub_id, n);
 
-    let target = target_fps.max(30.0);
-    let max_sample = samples.iter().copied().fold(0.0f32, f32::max);
-    let min_sample = samples.iter().copied().fold(f32::INFINITY, f32::min);
+    let target = if target_fps.is_finite() {
+        target_fps.max(30.0)
+    } else {
+        30.0
+    };
+    let max_sample = samples
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(0.0f32, f32::max);
+    let min_sample = samples
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(f32::INFINITY, f32::min);
     let y_max = (max_sample * 1.12).max(target * 1.08).max(30.0);
     let inner = rect.shrink2(vec2(4.0, 4.0));
     let dx = inner.width() / (n.saturating_sub(1).max(1) as f32);
@@ -122,6 +134,7 @@ pub fn sparkline(
 
     let mut pts = Vec::with_capacity(n);
     for (i, &fps) in samples.iter().enumerate() {
+        let fps = if fps.is_finite() { fps } else { 0.0 };
         let x = inner.left() + i as f32 * dx;
         let y = (inner.bottom() - (fps / y_max).clamp(0.0, 1.0) * inner.height())
             .clamp(inner.top(), inner.bottom());
@@ -171,14 +184,19 @@ pub fn sparkline(
     };
 
     if let Some(last_pt) = last_pt {
-        let last_fps = *samples.last().unwrap_or(&0.0);
+        let last_fps = samples
+            .last()
+            .copied()
+            .filter(|v| v.is_finite())
+            .unwrap_or(0.0);
         let dot_col = dot_color_for(last_fps);
         p.circle_filled(last_pt, 4.5, dot_col.gamma_multiply(0.28));
         p.circle_filled(last_pt, 2.5, dot_col);
     }
 
     if let (Some(idx), Some(pt)) = (inspect_idx, inspect_pt) {
-        let fps = samples[idx];
+        let raw_fps = samples[idx];
+        let fps = if raw_fps.is_finite() { raw_fps } else { 0.0 };
         let dot_col = dot_color_for(fps);
         paint_sparkline_tooltip(SparklineTooltip {
             ui,

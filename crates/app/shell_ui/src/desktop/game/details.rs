@@ -623,7 +623,7 @@ impl App {
             {
                 if self.shell.embedded_live_session {
                     self.say(t!("shell.file_dialogs_desktop"), false);
-                } else if let Some(p) = self.backend.pick_exe(Some(&g.dir), "Programs") {
+                } else if let Some(p) = self.backend.pick_exe(Some(&g.dir), t!("dialog.programs")) {
                     o.exe = (store::key_of(&p) != key).then_some(p);
                 }
                 ui.close();
