@@ -736,8 +736,7 @@ fn handle_message(state: &mut SessionState, xml: &str) -> String {
             );
         }
     } else if !to.is_empty() {
-        // Fallback: broadcast when the peer JID format differs (e.g., session resource alias).
-        broadcast_to_lan(outgoing.as_bytes());
+        log!("shift xmpp: dropping direct message to unresolved peer jid");
     }
     String::new()
 }

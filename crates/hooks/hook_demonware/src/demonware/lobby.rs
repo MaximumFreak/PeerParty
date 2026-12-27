@@ -333,7 +333,12 @@ pub fn open(keys: &Keys, msg: &[u8]) -> Option<Vec<u8>> {
     let mut signed = Vec::with_capacity(4 + mac_off);
     signed.extend_from_slice(&(msg.len() as i32).to_le_bytes());
     signed.extend_from_slice(&msg[..mac_off]);
-    if msg[mac_off..] != crypto::hmac_sha1(&keys.hmac, &signed)[..8] {
+    let expected = crypto::hmac_sha1(&keys.hmac, &signed);
+    let mut diff = 0u8;
+    for (a, b) in msg[mac_off..].iter().zip(&expected[..8]) {
+        diff |= a ^ b;
+    }
+    if diff != 0 {
         return None;
     }
     let iv: [u8; 16] = msg[6..22].try_into().ok()?;

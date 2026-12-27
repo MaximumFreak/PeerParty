@@ -379,8 +379,10 @@ fn create_local_game(me: PeerId, local_uid: i64, fields: &[(TdfTag, TdfValue)]) 
     let host_net = hub().net_info.lock().clone();
 
     let seq = NEXT_GAME_ID.fetch_add(1, Ordering::Relaxed);
-    let peer_mix = (local_uid as u64).wrapping_mul(0x9E37_79B9) & 0x7FFF_0000;
-    let raw_gid = (peer_mix ^ ((now_unix_secs() as u64 & 0xFFFF) << 8) ^ seq) & 0x7FFF_FFFF;
+    let peer_mix = ((local_uid as u64).wrapping_mul(0x9E37_79B9) & 0xFF) << 23;
+    let ts_bits = (now_unix_secs() as u64 & 0x1FFF) << 10;
+    let seq_bits = seq & 0x03FF;
+    let raw_gid = (peer_mix | ts_bits | seq_bits) & 0x7FFF_FFFF;
     let gid = if raw_gid == 0 { 1 } else { raw_gid as i64 };
     let lobby_id = lobby_id_from_game_id(gid);
 

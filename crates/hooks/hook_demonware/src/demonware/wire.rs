@@ -3,10 +3,7 @@
 //! Zero `super::` imports: `lobby`, `mm`, `storage`, and `mod` all depend downward on
 //! `wire` rather than cross-importing `typed`, `Reader`, `blob`, `hex`, and `lock_sdk`.
 
-/// Bytes as lowercase hex, for logging and LAN presence encoding.
-pub(crate) fn hex(data: &[u8]) -> String {
-    peerparty_base::hex(data)
-}
+pub(crate) use peerparty_base::hex;
 
 pub(crate) use crate::sys::lock_order::lock_sdk;
 

@@ -318,23 +318,28 @@ pub fn handle(req: &Request) -> crate::host::https::server::HttpResponse {
         .unwrap_or_else(|| HOST_EXACT.to_string());
     let sub = subdomain_of(&host);
     let path_only = req.path.split('?').next().unwrap_or(req.path.as_str());
-    let path_lower = path_only.to_ascii_lowercase();
+    let (normalized_path, saw_nul) = crate::util::http::normalize_refusal_path(path_only);
     let shape = trace::path_shape(&req.path);
     let method = req.method.as_str();
 
-    let handled = handle_store(req, &path_lower)
-        .map(|(h, s, b)| (h, HttpResponse::from((s, b))))
-        .or_else(|| discovery::handle(sub, req, path_only))
-        .or_else(|| {
-            session::handle(sub, req, path_only).map(|(h, s, b)| (h, HttpResponse::from((s, b))))
-        })
-        .or_else(|| {
-            whisper::handle_http(sub, req, path_only)
-                .map(|(h, s, b)| (h, HttpResponse::from((s, b))))
-        })
-        .or_else(|| {
-            account::handle(sub, req, path_only).map(|(h, s, b)| (h, HttpResponse::from((s, b))))
-        });
+    let handled = if saw_nul {
+        Some((
+            "invalid.nul",
+            HttpResponse::from((400u16, r#"{"error":"invalid_path"}"#.to_string())),
+        ))
+    } else {
+        handle_store(req, &normalized_path).map(|(h, s, b)| (h, HttpResponse::from((s, b))))
+    }
+    .or_else(|| discovery::handle(sub, req, path_only))
+    .or_else(|| {
+        session::handle(sub, req, path_only).map(|(h, s, b)| (h, HttpResponse::from((s, b))))
+    })
+    .or_else(|| {
+        whisper::handle_http(sub, req, path_only).map(|(h, s, b)| (h, HttpResponse::from((s, b))))
+    })
+    .or_else(|| {
+        account::handle(sub, req, path_only).map(|(h, s, b)| (h, HttpResponse::from((s, b))))
+    });
 
     let resp = match handled {
         Some((handler, resp)) => {

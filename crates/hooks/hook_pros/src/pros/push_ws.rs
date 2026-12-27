@@ -14,7 +14,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -44,6 +44,7 @@ const MESSAGE_MAX: usize = 1 << 20;
 const MAX_RELAY_PAYLOAD: usize = 64 * 1024;
 /// Bounds for internal state tables.
 const MAX_SOCKETS: usize = 32;
+const OUT_QUEUE_CAP: usize = 256;
 const MAX_PENDING_JOINS: usize = 64;
 const MAX_WAITERS_PER_LOBBY: usize = 16;
 const MAX_TRACKED_LOBBIES: usize = 64;
@@ -80,7 +81,7 @@ enum Out {
 
 #[derive(Default)]
 struct PushState {
-    sockets: HashMap<u64, Sender<Out>>,
+    sockets: HashMap<u64, SyncSender<Out>>,
     join_waiters: HashMap<String, Vec<(u64, Sender<JoinResult>)>>,
     join_waiter_order: VecDeque<String>,
     joined_sessions: HashSet<String>,
@@ -134,7 +135,7 @@ pub fn encode_push_config(heartbeat_secs: i64) -> Vec<u8> {
     w.into_bytes()
 }
 
-fn broadcast_to_sockets(txs: &[Sender<Out>], msg_type: i32, payload: Option<&[u8]>) {
+fn broadcast_to_sockets(txs: &[SyncSender<Out>], msg_type: i32, payload: Option<&[u8]>) {
     if txs.is_empty() {
         return;
     }
@@ -147,14 +148,14 @@ fn broadcast_to_sockets(txs: &[Sender<Out>], msg_type: i32, payload: Option<&[u8
             Some(body) => Out::Batch(vec![Arc::clone(&header), Arc::clone(body)]),
             None => Out::Single(Arc::clone(&header)),
         };
-        let _ = tx.send(msg);
+        let _ = tx.try_send(msg);
     }
 }
 
 /// Broadcasts a two-part Hydra Push server notification (`header` frame followed by
 /// optional `payload` frame) to all connected Push WebSocket clients.
 pub fn broadcast_push(msg_type: i32, payload: Option<&[u8]>) {
-    let txs: Vec<Sender<Out>> = {
+    let txs: Vec<SyncSender<Out>> = {
         let st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
         st.sockets.values().cloned().collect()
     };
@@ -439,7 +440,7 @@ fn ensure_signaling_sender(raw: &[u8], sender_uid: &str) -> Vec<u8> {
     out
 }
 
-fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
+fn handle_client_binary(payload: &[u8], tx: &SyncSender<Out>, authed: &mut bool) {
     let (uid, _) = local_identity();
     if !*authed {
         // First binary frame on a Hydra Push WebSocket is `PushAuthorizationData` or
@@ -448,7 +449,7 @@ fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
         let token = encode_push_token(1, &uid);
         let header = encode_push_header(&token, PUSH_MSG_CONFIGURATION, 1);
         let cfg = encode_push_config(15);
-        let _ = tx.send(Out::Batch(vec![
+        let _ = tx.try_send(Out::Batch(vec![
             Arc::from(token),
             Arc::from(header),
             Arc::from(cfg),
@@ -486,7 +487,7 @@ fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
         CLIENT_MSG_HEARTBEAT => {
             let token = encode_push_token(1, &uid);
             let header = encode_push_header(&token, PUSH_MSG_SERVER_PONG, 1);
-            let _ = tx.send(Out::Single(Arc::from(header)));
+            let _ = tx.try_send(Out::Single(Arc::from(header)));
         }
         CLIENT_MSG_SIGNALING => {
             if let Some(sig) = signal_bytes
@@ -498,7 +499,8 @@ fn handle_client_binary(payload: &[u8], tx: &Sender<Out>, authed: &mut bool) {
                     if target_uid == uid {
                         let token = encode_push_token(1, &uid);
                         let header = encode_push_header(&token, PUSH_MSG_SIGNALING, 1);
-                        let _ = tx.send(Out::Batch(vec![Arc::from(header), Arc::from(patched)]));
+                        let _ =
+                            tx.try_send(Out::Batch(vec![Arc::from(header), Arc::from(patched)]));
                     } else if let Some(target_peer) = peer_from_user_id(&target_uid)
                         && let Some(lan) = crate::net::lan()
                     {
@@ -557,7 +559,7 @@ pub fn serve_stream<S: Read + Write>(
     }
 
     let conn_id = next_id();
-    let (tx, rx) = mpsc::channel::<Out>();
+    let (tx, rx) = mpsc::sync_channel::<Out>(OUT_QUEUE_CAP);
 
     let registered = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "pros.push_ws");
@@ -603,7 +605,7 @@ mod tests {
 
     #[test]
     fn handshake_sends_push_token_and_config_and_heartbeat_replies_pong() {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(OUT_QUEUE_CAP);
         let mut authed = false;
 
         // First frame triggers atomic Batch(PushToken, PushMessageHeader(CONFIG), PushConfigurationMessage).
@@ -681,7 +683,7 @@ mod tests {
         let mut txs = Vec::with_capacity(MAX_SOCKETS);
         let mut rxs = Vec::with_capacity(MAX_SOCKETS);
         for _ in 0..MAX_SOCKETS {
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = mpsc::sync_channel(OUT_QUEUE_CAP);
             txs.push(tx);
             rxs.push(rx);
         }
