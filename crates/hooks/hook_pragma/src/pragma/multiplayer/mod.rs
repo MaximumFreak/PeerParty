@@ -488,7 +488,7 @@ fn broadcast_game_ready(rec: &GameInstanceRec) {
 }
 
 /// Called by the `Front::Pragma` pump when a party invite P2P packet arrives over `pragma:invite`.
-pub fn on_lan_party_invite(data: &[u8]) {
+pub fn on_lan_party_invite(from: peerparty_core::PeerId, data: &[u8]) {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
@@ -498,11 +498,12 @@ pub fn on_lan_party_invite(data: &[u8]) {
     let Some(party_id) = j.get_str("partyId") else {
         return;
     };
+    let sender_key = super::auth::social_id_of(from);
     let invite = InviteRec {
         invite_id: j.get_str("inviteId").map(String::from).unwrap_or_else(uuid),
         party_id: clamp_str(party_id, 64),
         invite_code: clamp_str(j.get_str("inviteCode").unwrap_or(""), 16),
-        inviter_id: clamp_str(j.get_str("inviterId").unwrap_or(""), 64),
+        inviter_id: clamp_str(j.get_str("inviterId").unwrap_or(&sender_key), 64),
         invitee_id: clamp_str(j.get_str("inviteeId").unwrap_or(""), 64),
     };
     let notif = Json::obj(vec![("partyInvite", invite.to_json())]);
@@ -511,25 +512,21 @@ pub fn on_lan_party_invite(data: &[u8]) {
         const MAX_SENDERS: usize = 64;
         let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
         let now = std::time::Instant::now();
-        if !invite.inviter_id.is_empty() {
-            if st
-                .invite_last
-                .get(&invite.inviter_id)
-                .is_some_and(|t| now.duration_since(*t) < INVITE_COOLDOWN)
-            {
+        if st
+            .invite_last
+            .get(&sender_key)
+            .is_some_and(|t| now.duration_since(*t) < INVITE_COOLDOWN)
+        {
+            return;
+        }
+        if st.invite_last.len() >= MAX_SENDERS && !st.invite_last.contains_key(&sender_key) {
+            st.invite_last
+                .retain(|_, t| now.duration_since(*t) < INVITE_COOLDOWN * 10);
+            if st.invite_last.len() >= MAX_SENDERS {
                 return;
             }
-            if st.invite_last.len() >= MAX_SENDERS
-                && !st.invite_last.contains_key(&invite.inviter_id)
-            {
-                st.invite_last
-                    .retain(|_, t| now.duration_since(*t) < INVITE_COOLDOWN * 10);
-                if st.invite_last.len() >= MAX_SENDERS {
-                    return;
-                }
-            }
-            st.invite_last.insert(invite.inviter_id.clone(), now);
         }
+        st.invite_last.insert(sender_key, now);
         let st_ref = &mut *st;
         crate::util::baas::bounded_fifo_insert(
             &mut st_ref.invites,

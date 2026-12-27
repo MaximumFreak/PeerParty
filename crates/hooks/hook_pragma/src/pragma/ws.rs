@@ -120,7 +120,9 @@ fn pump_loop() {
             }
             while let Some(pkt) = lan.receive_where(None, |s| s == INVITE_SOCK) {
                 had_work = true;
-                multiplayer::on_lan_party_invite(&pkt.data);
+                if lan.peers().iter().any(|(p, _)| *p == pkt.peer) {
+                    multiplayer::on_lan_party_invite(pkt.peer, &pkt.data);
+                }
             }
         }
         if !had_work {

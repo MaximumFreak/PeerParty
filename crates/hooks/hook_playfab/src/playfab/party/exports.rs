@@ -596,7 +596,16 @@ crate::sys::ffi::ffi_fn! {
             config.max_devices
         );
         let mut s = crate::playfab::lock_sdk(&STATE, "playfab.party.state");
-        s.hosted.insert(guid, (config, invitation_id.clone(), entities, revocability));
+        const MAX_HOSTED: usize = 64;
+        let st_ref = &mut *s;
+        crate::util::baas::bounded_fifo_insert(
+            &mut st_ref.hosted,
+            &mut st_ref.hosted_order,
+            guid,
+            (config, invitation_id.clone(), entities, revocability),
+            MAX_HOSTED,
+            false,
+        );
         s.push_with(
             CreateNewNetworkCompleted {
                 ty: CREATE_NEW_NETWORK_COMPLETED,
@@ -647,6 +656,7 @@ crate::sys::ffi::ffi_fn! {
             unsafe { put(out, h) };
             return OK;
         }
+        s.hosted_order.retain(|g| g != &guid);
         let (config, invitation, entities, revocability) = s.hosted.remove(&guid).unwrap_or((
             NetConfig {
                 max_users: 32,

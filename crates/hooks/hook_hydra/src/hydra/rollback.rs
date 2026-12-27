@@ -27,6 +27,8 @@ pub const MATCH_DURATION_FRAMES: u32 = 36_000;
 const PLAYER_CONFIG_VALUES: [u16; 4] = [0, 256, 513, 769];
 /// Maximum concurrent active rollback matches retained in memory.
 const MAX_MATCHES: usize = 32;
+/// Maximum unverified matches auto-created by `NewConnection` packets.
+const MAX_UNVERIFIED_MATCHES: usize = 8;
 /// Maximum buffered input history frames per player slot.
 const MAX_INPUT_HISTORY: usize = 128;
 /// Idle timeout after which an inactive match is evicted.
@@ -450,18 +452,29 @@ fn evict_idle_matches_at(st: &mut RollbackState, now: Instant) {
 }
 
 /// Registers an expected match before clients connect.
-pub fn register_match(match_id: &str, expected_players: u8) {
+pub fn register_match(match_id: &str, expected_players: u8, expected_key: Option<&str>) {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.rollback");
     let now = Instant::now();
     evict_idle_matches_at(&mut st, now);
-    if st.matches.contains_key(match_id) || st.matches.len() >= MAX_MATCHES {
+    if st.matches.contains_key(match_id) {
         return;
+    }
+    if st.matches.len() >= MAX_MATCHES {
+        let victim = st
+            .matches
+            .iter()
+            .filter(|(_, m)| m.expected_key.is_none())
+            .min_by_key(|(_, m)| m.last_activity)
+            .map(|(id, _)| id.clone());
+        let Some(vid) = victim else { return };
+        st.matches.remove(&vid);
+        st.addr_to_match.retain(|_, mid| mid != &vid);
     }
     st.matches.insert(
         match_id.to_string(),
         RollbackMatch {
             expected_players: expected_players.clamp(1, MAX_SLOTS as u8),
-            expected_key: None,
+            expected_key: expected_key.filter(|k| !k.is_empty()).map(str::to_string),
             started: false,
             server_seq: 0,
             last_activity: now,
@@ -557,8 +570,15 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                 return out;
             }
             leave_other_match(&mut st, src, &mid);
-            if st.matches.len() >= MAX_MATCHES && !st.matches.contains_key(&mid) {
-                return out;
+            if !st.matches.contains_key(&mid) {
+                let unverified = st
+                    .matches
+                    .values()
+                    .filter(|m| m.expected_key.is_none())
+                    .count();
+                if st.matches.len() >= MAX_MATCHES || unverified >= MAX_UNVERIFIED_MATCHES {
+                    return out;
+                }
             }
             let m = st
                 .matches
@@ -966,10 +986,14 @@ mod tests {
     #[test]
     fn register_match_keeps_existing_entry_without_overwrite() {
         let id = "r114-idempotent-match";
-        register_match(id, 3);
-        register_match(id, 1);
+        register_match(id, 3, Some("key-1"));
+        register_match(id, 1, Some("key-2"));
         let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.rollback");
         assert_eq!(st.matches.get(id).map(|m| m.expected_players), Some(3));
+        assert_eq!(
+            st.matches.get(id).and_then(|m| m.expected_key.as_deref()),
+            Some("key-1")
+        );
         st.matches.remove(id);
     }
 }

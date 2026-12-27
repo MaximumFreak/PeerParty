@@ -418,14 +418,21 @@ fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
         return;
     }
     if socket == SIG_SOCK {
+        let Some(lan) = crate::net::lan_if_started() else {
+            return;
+        };
+        if !lan.peers().iter().any(|(p, _)| *p == from) {
+            return;
+        }
         // Relay raw SignalingMessage protobuf directly to local Push WebSocket listeners.
         broadcast_push(PUSH_MSG_SIGNALING, Some(data));
     } else if socket == CHAT_SOCK {
         super::presence::ingest_lan_chat(from, data);
     } else if socket == INVITE_SOCK {
-        // Re-notify on invite packet if the peer referenced a lobby.
+        // Re-notify on invite packet if the peer is known and referenced a lobby.
         let text = String::from_utf8_lossy(data);
         if let Some(lan) = crate::net::lan_if_started()
+            && lan.peers().iter().any(|(p, _)| *p == from)
             && !text.is_empty()
         {
             notify_lobby_updated(lan, text.trim());

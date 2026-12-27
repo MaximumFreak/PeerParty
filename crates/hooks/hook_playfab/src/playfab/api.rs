@@ -55,8 +55,8 @@ pub(crate) use matchmaking::{Poll, cancel_ticket, open_ticket, poll_ticket};
 use matchmaking::{cancel, create_ticket, get_match, get_ticket};
 pub(crate) use state::decode_entity_id;
 use state::{
-    STATE, data_json, display_name, entity_key, entity_token, error, ok, playfab_id, playfab_of,
-    save, strings_of, with_saved,
+    STATE, data_json, display_name, entity_key, entity_token, error, ok, persist_saved, playfab_id,
+    playfab_of, serialize_saved, strings_of, with_saved,
 };
 pub use state::{entity_id, entity_of};
 
@@ -219,7 +219,7 @@ fn handle_client(path: &str, body: &Json, title_id: &str, now: &str) -> Option<(
             leaderboard(body, title_id, false)
         }
         "/Client/UpdatePlayerStatistics" => {
-            let res = with_saved(|s| {
+            let (prev, rev, doc) = with_saved(|s| {
                 let prev = s.stats.clone();
                 for st in body.get("Statistics").as_arr() {
                     if let (Some(name), Some(value)) =
@@ -229,20 +229,26 @@ fn handle_client(path: &str, body: &Json, title_id: &str, now: &str) -> Option<(
                         s.stats.insert(name.to_string(), value);
                     }
                 }
-                if let Err(e) = save(s) {
-                    s.stats = prev;
-                    return Err(e);
-                }
-                Ok(())
+                s.rev = s.rev.saturating_add(1);
+                let rev = s.rev;
+                let doc = serialize_saved(s);
+                (prev, rev, doc)
             });
-            match res {
+            match persist_saved(rev, doc) {
                 Ok(()) => ok(Json::Obj(vec![])),
-                Err(_) => error(
-                    503,
-                    "ServiceUnavailable",
-                    1123,
-                    "Couldn't save player statistics.",
-                ),
+                Err(_) => {
+                    with_saved(|s| {
+                        if s.rev == rev {
+                            s.stats = prev;
+                        }
+                    });
+                    error(
+                        503,
+                        "ServiceUnavailable",
+                        1123,
+                        "Couldn't save player statistics.",
+                    )
+                }
             }
         }
         "/Client/GetPlayerStatistics" => {
@@ -471,7 +477,7 @@ fn user_data(body: &Json, publisher: bool, now: &str) -> (u16, String) {
 }
 
 fn update_user_data(body: &Json, publisher: bool) -> (u16, String) {
-    let res = with_saved(|s| {
+    let (prev, prev_version, version, rev, doc) = with_saved(|s| {
         let prev_version = s.version;
         let prev = if publisher {
             s.publisher.clone()
@@ -503,20 +509,27 @@ fn update_user_data(body: &Json, publisher: bool) -> (u16, String) {
             m.remove(k);
         }
         s.version += 1.0;
-        if let Err(e) = save(s) {
-            if publisher {
-                s.publisher = prev;
-            } else {
-                s.user = prev;
-            }
-            s.version = prev_version;
-            return Err(e);
-        }
-        Ok(s.version)
+        s.rev = s.rev.saturating_add(1);
+        let rev = s.rev;
+        let version = s.version;
+        let doc = serialize_saved(s);
+        (prev, prev_version, version, rev, doc)
     });
-    match res {
-        Ok(version) => ok(Json::obj(vec![("DataVersion", Json::Num(version))])),
-        Err(_) => error(503, "ServiceUnavailable", 1123, "Couldn't save user data."),
+    match persist_saved(rev, doc) {
+        Ok(()) => ok(Json::obj(vec![("DataVersion", Json::Num(version))])),
+        Err(_) => {
+            with_saved(|s| {
+                if s.rev == rev {
+                    if publisher {
+                        s.publisher = prev;
+                    } else {
+                        s.user = prev;
+                    }
+                    s.version = prev_version;
+                }
+            });
+            error(503, "ServiceUnavailable", 1123, "Couldn't save user data.")
+        }
     }
 }
 
