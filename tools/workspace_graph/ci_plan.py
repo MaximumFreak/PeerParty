@@ -10,6 +10,8 @@ from .graph import WorkspaceGraph, compute_hook_hash
 # rules in `compute_ci_plan`. Verified on disk by `tools/test_workspace_graph.py`.
 NON_CODE_FILES = (
     ".github/PULL_REQUEST_TEMPLATE.md",
+    ".github/CODEOWNERS",
+    ".github/dependabot.yml",
     ".github/workflows/nightly.yml",
     ".github/workflows/release.yml",
     ".github/workflows/auto-merge.yml",

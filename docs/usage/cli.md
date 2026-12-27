@@ -44,6 +44,8 @@ both.
   Bind it to a hotkey for games without an invite button.
 - `--room CODE`, `--public`, `--relay HOST:PORT`: play over the internet with a room
   code, as a public session, or via a specific zero-knowledge UDP relay server.
+- `--log-dir DIR`: write this run's logs to `DIR` instead of the default logs directory
+  (creating `DIR` if needed, and skipping automatic old-log pruning).
 - `--why`: print structured exit reason lines to `stderr` when the game exits or fails
   to start.
 - `--hosted`: mark a split-screen launch as hosted inside the unified shell.
