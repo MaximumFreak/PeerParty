@@ -47,6 +47,7 @@ struct RealSwapchainEntry {
     meta: SwapchainMeta,
     capture: Option<SwapchainCapture>,
     capture_failed: bool,
+    capture_failures: u8,
     force_linear: bool,
 }
 

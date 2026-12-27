@@ -378,17 +378,31 @@ pub(crate) struct PresentCaptureParams<'a> {
     pub(crate) local_mods: Option<&'a LocalModifierSupport>,
 }
 
+/// Classifies why [`SwapchainCapture::new`] failed to initialize capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CaptureInitError {
+    /// Permanent failure (unsupported format, invalid dimensions/generation, or dead IPC).
+    Permanent,
+    /// Potentially transient Vulkan or IPC failure that may succeed on a later present.
+    Transient,
+}
+
 impl SwapchainCapture {
     /// Allocates `SLOTS` DMA-BUF-exportable images and announces them to the host
     /// compositor via `DmabufMsg::Surface`. Prefers mutually negotiated tiled/compressed
     /// DRM format modifiers on the same GPU and automatically falls back to
     /// `DRM_FORMAT_MOD_LINEAR` if unavailable or if allocation fails.
-    /// Returns `None` on any unsupported format or Vulkan/IPC error (fail-open).
+    /// Returns [`CaptureInitError::Permanent`] for unsupported formats, invalid
+    /// metadata, or dead IPC, and [`CaptureInitError::Transient`] for retryable
+    /// Vulkan/IPC failures (fail-open).
     ///
     /// # Safety
     /// `init.device` must be live, `init.funcs` must match `init.device`, and
     /// `init.mem_props` must come from `init.device`'s physical device.
-    pub(crate) unsafe fn new(init: CaptureInit<'_>, client: &mut DmabufClient) -> Option<Self> {
+    pub(crate) unsafe fn new(
+        init: CaptureInit<'_>,
+        client: &mut DmabufClient,
+    ) -> Result<Self, CaptureInitError> {
         let CaptureInit {
             device,
             funcs,
@@ -401,18 +415,20 @@ impl SwapchainCapture {
             local_mods,
             force_linear,
         } = init;
-        let dxgi_format = vk_format_to_dxgi(meta.vk_format)?;
-        let capture_vk_format = vk_format_raw_unorm(meta.vk_format)?;
+        let dxgi_format = vk_format_to_dxgi(meta.vk_format).ok_or(CaptureInitError::Permanent)?;
+        let capture_vk_format =
+            vk_format_raw_unorm(meta.vk_format).ok_or(CaptureInitError::Permanent)?;
         if generation == 0
             || !(1..=MAX_DIMENSION).contains(&meta.width)
             || !(1..=MAX_DIMENSION).contains(&meta.height)
         {
-            return None;
+            return Err(CaptureInitError::Permanent);
         }
 
         // SAFETY: Caller guarantees `device` and `funcs` are valid.
         let (cmd_pool, cmds) =
-            unsafe { create_capture_cmd_pool(device, funcs, queue_family, SLOTS) }?;
+            unsafe { create_capture_cmd_pool(device, funcs, queue_family, SLOTS) }
+                .ok_or(CaptureInitError::Transient)?;
 
         let use_fence_fd = has_external_fence_fd && funcs.get_fence_fd.is_some();
         let can_drm_mod =
@@ -423,9 +439,9 @@ impl SwapchainCapture {
             client.wait_for_host_caps(Duration::from_millis(10));
         }
         if client.is_dead() {
-            // SAFETY: Destroying the newly created `cmd_pool` before returning `None`.
+            // SAFETY: Destroying the newly created `cmd_pool` before returning an error.
             unsafe { (funcs.destroy_command_pool)(device, cmd_pool, ptr::null()) };
-            return None;
+            return Err(CaptureInitError::Permanent);
         }
         let negotiated_with_caps = force_linear || !can_drm_mod || client.host_caps().is_some();
         let negotiated = if can_drm_mod {
@@ -487,7 +503,7 @@ impl SwapchainCapture {
         else {
             // SAFETY: Slot allocation failed; destroying owned `cmd_pool`.
             unsafe { (funcs.destroy_command_pool)(device, cmd_pool, ptr::null()) };
-            return None;
+            return Err(CaptureInitError::Transient);
         };
         let slots: Vec<CaptureSlot> = res_slots
             .into_iter()
@@ -539,9 +555,13 @@ impl SwapchainCapture {
         if send_res.is_err() {
             // SAFETY: Cleaning up the newly allocated capture state after IPC failure.
             unsafe { capture.destroy(device, funcs) };
-            return None;
+            return Err(if client.is_dead() {
+                CaptureInitError::Permanent
+            } else {
+                CaptureInitError::Transient
+            });
         }
-        Some(capture)
+        Ok(capture)
     }
 
     unsafe fn destroy_slot(device: vk::VkDevice, funcs: &CaptureFuncs, mut slot: CaptureSlot) {

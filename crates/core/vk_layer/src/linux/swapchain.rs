@@ -150,9 +150,10 @@ pub(super) fn prepare_connected_client(
 }
 
 /// Connects the shared device-level `DmabufClient` outside `state.inner` when it has
-/// not been attempted yet, then returns the locked `DeviceInner` without an extra
-/// unlock/relock round-trip.
-fn lock_inner_for_virtual_create(
+/// not been attempted yet. Serializes concurrent connection attempts with
+/// `state.client_connect_lock` so blocking socket I/O never runs under `state.inner`,
+/// then returns the locked `DeviceInner` without an extra unlock/relock round-trip.
+pub(super) fn lock_inner_with_client(
     state: &DeviceState,
     client_attempted: bool,
     wait_for_caps: bool,
@@ -253,7 +254,7 @@ ffi_fn! {
             {
                 let can_drm_mod = state.has_drm_modifier
                     && funcs.get_image_drm_format_modifier_properties.is_some();
-                let mut inner = lock_inner_for_virtual_create(
+                let mut inner = lock_inner_with_client(
                     &state,
                     client_attempted,
                     can_drm_mod && !inherited_force_linear,
@@ -378,6 +379,7 @@ ffi_fn! {
                                 meta,
                                 capture: None,
                                 capture_failed: false,
+                                capture_failures: 0,
                                 force_linear: inherited_force_linear,
                             }),
                         )
