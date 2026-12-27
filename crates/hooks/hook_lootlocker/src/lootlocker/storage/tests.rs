@@ -210,3 +210,20 @@ fn storage_files_iterate_in_ascending_id_order() {
         .collect();
     assert_eq!(serialized_ids, vec![1, 3, 19, 42, 100]);
 }
+
+#[test]
+fn apply_progression_points_advances_thresholds() {
+    let mut entry = ProgressionEntry {
+        key: "xp".to_string(),
+        points: 0,
+        step: 1,
+        previous_threshold: 0,
+        next_threshold: PROGRESSION_STEP_SIZE,
+    };
+    let out = leaderboards::apply_progression_points(&mut entry, PROGRESSION_STEP_SIZE + 5);
+    assert_eq!(entry.points, PROGRESSION_STEP_SIZE + 5);
+    assert_eq!(entry.step, 2);
+    assert_eq!(entry.previous_threshold, PROGRESSION_STEP_SIZE);
+    assert_eq!(entry.next_threshold, PROGRESSION_STEP_SIZE * 2);
+    assert!(out.contains("\"step\":2"));
+}
