@@ -7,6 +7,8 @@ use super::*;
 pub struct Opus {
     enc: Option<((u32, u32), Box<rusty_opus::OpusEncoder>)>,
     pub(super) dec: HashMap<PeerId, ((u32, u32), Box<rusty_opus::OpusDecoder>)>,
+    enc_pcm: Vec<f32>,
+    dec_pcm: Vec<f32>,
 }
 
 /// Opus's rates, and a frame's length (samples per channel) when it's one Opus takes:
@@ -77,8 +79,11 @@ impl Opus {
         out[1..5].copy_from_slice(&f.rate.to_le_bytes());
         out[5] = f.channels as u8;
         out[6..8].copy_from_slice(&(n as u16).to_le_bytes());
-        let pcm: Vec<f32> = f.samples.iter().map(|s| f32::from(*s) / 32768.0).collect();
-        let len = match e.encode(&pcm, n, &mut out[8..]) {
+        const INV_I16_SCALE: f32 = 1.0 / 32768.0;
+        self.enc_pcm.clear();
+        self.enc_pcm
+            .extend(f.samples.iter().map(|&s| f32::from(s) * INV_I16_SCALE));
+        let len = match e.encode(&self.enc_pcm, n, &mut out[8..]) {
             Ok(len) => len,
             Err(_) => {
                 self.enc = None;
@@ -105,28 +110,39 @@ impl Opus {
             return None;
         }
         let shape = (rate, channels);
-        if self.dec.get(&from).is_none_or(|(s, _)| *s != shape) {
-            if self.dec.len() >= 64 && !self.dec.contains_key(&from) {
-                crate::log_throttled!(1, |n| {
-                    crate::log!(
-                        "voice: a room already decodes 64 speakers: another one isn't heard ({n} packet(s) so far)"
-                    );
-                });
-                return None;
+        let dec_len = self.dec.len();
+        let d = match self.dec.entry(from) {
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                if e.get().0 != shape {
+                    let d = rusty_opus::OpusDecoder::new(rate as i32, channels as usize).ok()?;
+                    e.insert((shape, Box::new(d)));
+                }
+                &mut e.into_mut().1
             }
-            let d = rusty_opus::OpusDecoder::new(rate as i32, channels as usize).ok()?;
-            self.dec.insert(from, (shape, Box::new(d)));
-        }
-        let (_, d) = self.dec.get_mut(&from)?;
-        let mut pcm = vec![0f32; n * channels as usize];
+            std::collections::hash_map::Entry::Vacant(e) => {
+                if dec_len >= 64 {
+                    crate::log_throttled!(1, |n| {
+                        crate::log!(
+                            "voice: a room already decodes 64 speakers: another one isn't heard ({n} packet(s) so far)"
+                        );
+                    });
+                    return None;
+                }
+                let d = rusty_opus::OpusDecoder::new(rate as i32, channels as usize).ok()?;
+                &mut e.insert((shape, Box::new(d))).1
+            }
+        };
+        self.dec_pcm.clear();
+        self.dec_pcm.resize(n * channels as usize, 0.0);
         // A decoder is someone else's code reading a stranger's bytes: if it ever
         // panics on one (it is written not to), that stays with this packet.
         let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            d.decode(&b[8..], n, &mut pcm)
+            d.decode(&b[8..], n, &mut self.dec_pcm)
         }));
         match got {
             Ok(Ok(got)) if got == n => {
-                let samples = pcm
+                let samples = self
+                    .dec_pcm
                     .iter()
                     .map(|s| (s * 32768.0).clamp(-32768.0, 32767.0) as i16)
                     .collect();
@@ -315,11 +331,22 @@ pub fn resample(f: &Frame, rate: u32) -> Vec<i16> {
     if ch == 1 {
         return resample_mono_q32(&f.samples, f.rate, rate);
     }
-    let mono: Vec<i16> = f
-        .samples
-        .chunks(ch)
-        .map(|c| (c.iter().map(|s| *s as i32).sum::<i32>() / c.len() as i32) as i16)
-        .collect();
+    let mono: Vec<i16> = if ch == 2 {
+        let (pairs, rem) = f.samples.as_chunks::<2>();
+        let mut out = Vec::with_capacity(pairs.len() + usize::from(!rem.is_empty()));
+        for &[l, r] in pairs {
+            out.push(((l as i32 + r as i32) / 2) as i16);
+        }
+        if let Some(&s) = rem.first() {
+            out.push(s);
+        }
+        out
+    } else {
+        f.samples
+            .chunks(ch)
+            .map(|c| (c.iter().map(|s| *s as i32).sum::<i32>() / c.len() as i32) as i16)
+            .collect()
+    };
     if f.rate == rate {
         return mono;
     }
@@ -356,14 +383,12 @@ pub(super) struct Gate {
 #[cfg(any(windows, test))]
 impl Gate {
     pub(super) fn open(&mut self, samples: &[i16]) -> bool {
-        let n = samples.len().max(1) as f64;
-        let rms = (samples
-            .iter()
-            .map(|s| (*s as f64) * (*s as f64))
-            .sum::<f64>()
-            / n)
-            .sqrt();
-        if rms > 500.0 {
+        let n = samples.len().max(1) as u64;
+        let sum_sq = samples.iter().fold(0u64, |acc, &s| {
+            let v = s as i64;
+            acc.saturating_add((v * v) as u64)
+        });
+        if sum_sq > 250_000u64.saturating_mul(n) {
             self.hold = 15;
         } else if self.hold > 0 {
             self.hold -= 1;
@@ -637,5 +662,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn resample_stereo_fast_path_matches_exact_including_odd_remainder() {
+        let f_even = Frame {
+            rate: 48_000,
+            channels: 2,
+            samples: vec![-32_768, -32_768, 32_767, 32_767, -101, 100, 1, 2],
+        };
+        assert_eq!(resample(&f_even, 48_000), vec![-32_768, 32_767, 0, 1]);
+        let f_odd = Frame {
+            rate: 48_000,
+            channels: 2,
+            samples: vec![100, 200, -300, 100, -777],
+        };
+        assert_eq!(resample(&f_odd, 48_000), vec![150, -100, -777]);
+        assert_eq!(resample(&f_odd, 48_000), resample_f64_ref(&f_odd, 48_000));
+    }
+
+    #[test]
+    fn gate_open_int_sq_exact_boundary_and_hold() {
+        let mut g = Gate { hold: 0 };
+        assert!(!g.open(&[]));
+        assert!(!g.open(&[500, 500]));
+        assert_eq!(g.hold, 0);
+        assert!(g.open(&[500, 501]));
+        assert_eq!(g.hold, 15);
+        for expected in (0..15).rev() {
+            assert!(g.open(&[0, 0]));
+            assert_eq!(g.hold, expected);
+        }
+        assert!(!g.open(&[0, 0]));
+        assert!(g.open(&[i16::MIN, i16::MIN]));
+        assert_eq!(g.hold, 15);
     }
 }
