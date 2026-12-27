@@ -29,15 +29,13 @@ def check_py_file_sizes(
     *,
     max_lines: int = DEFAULT_MAX_PY_FILE_LINES,
 ) -> list[str]:
-    """Enforce max line count on non-test Python files under `tools/` (excluding `__pycache__`)."""
+    """Enforce max line count on all Python files under `tools/` (excluding `__pycache__`)."""
     tools_dir = root / "tools"
     if not tools_dir.is_dir():
         return []
     errors: list[str] = []
     for path in sorted(tools_dir.rglob("*.py")):
         if "__pycache__" in path.parts or not path.is_file():
-            continue
-        if path.name.startswith("test_"):
             continue
         rel = path.relative_to(root).as_posix()
         line_count = len(path.read_text(encoding="utf-8").splitlines())

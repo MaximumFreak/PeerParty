@@ -1,0 +1,558 @@
+#!/usr/bin/env python3
+"""Unit tests for CI image tag, cache key parity, and nightly pin hygiene checks."""
+
+from __future__ import annotations
+
+import pathlib
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import hygiene_check as hc  # noqa: E402
+
+
+class HygieneCiTests(unittest.TestCase):
+    def test_ci_image_tag_matches_toolchain(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.100.0"\n', encoding="utf-8"
+            )
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0\n"
+                "image: ghcr.io/maximumfreak/peerparty-ci-linux:latest\n"
+                "image: ghcr.io/maximumfreak/peerparty-ci-linux:${{ steps.rust.outputs.channel }}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+    def test_ci_image_tag_detects_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("1.100.0", errs[0])
+            self.assertIn("1.101.0", errs[0])
+
+    def test_ci_image_tag_checks_dockerfile_rust_channel(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
+            ci_dir = root / ".github" / "ci"
+            ci_dir.mkdir(parents=True)
+            df = ci_dir / "Dockerfile.linux"
+            df.write_text("FROM ubuntu:22.04\nARG RUST_CHANNEL=1.101.0\n", encoding="utf-8")
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            df.write_text("FROM ubuntu:22.04\nARG RUST_CHANNEL=1.100.0\n", encoding="utf-8")
+            errs = hc.check_ci_image_tags(root)
+            self.assertEqual(len(errs), 1)
+            self.assertIn("Dockerfile.linux", errs[0])
+            self.assertIn("1.100.0", errs[0])
+            self.assertIn("1.101.0", errs[0])
+
+    def test_ci_image_tag_checks_actions_rust_version_nextest_and_appimagetool(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
+            (root / "Cargo.toml").write_text(
+                '[workspace.package]\nrust-version = "1.101.0"\n', encoding="utf-8"
+            )
+            fuzz_dir = root / "fuzz"
+            fuzz_dir.mkdir()
+            (fuzz_dir / "Cargo.toml").write_text(
+                '[package]\nrust-version = "1.101.0"\n', encoding="utf-8"
+            )
+            ci_dir = root / ".github" / "ci"
+            ci_dir.mkdir(parents=True)
+            sha_ok = "a" * 64
+            (ci_dir / "Dockerfile.linux").write_text(
+                "FROM ubuntu:22.04\n"
+                "ARG RUST_CHANNEL=1.101.0\n"
+                'NEXTEST_VERSION="0.9.154"\n'
+                'APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"\n'
+                f'APPIMAGETOOL_SHA256="{sha_ok}"\n',
+                encoding="utf-8",
+            )
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                "key: tool-cargo-nextest-0.9.154-Linux-X64\ntool: nextest@0.9.154\n",
+                encoding="utf-8",
+            )
+            (wf / "release.yml").write_text(
+                "tool: nextest@0.9.154\n",
+                encoding="utf-8",
+            )
+            act_dir = root / ".github" / "actions" / "package-appimage"
+            act_dir.mkdir(parents=True)
+            (act_dir / "action.yml").write_text(
+                "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0\n"
+                f"key: appimagetool-1.9.1-{sha_ok}\n"
+                'APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"\n'
+                f'APPIMAGETOOL_SHA256="{sha_ok}"\n',
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            sha_bad = "b" * 64
+            (root / "Cargo.toml").write_text(
+                '[workspace.package]\nrust-version = "1.100.0"\n', encoding="utf-8"
+            )
+            (fuzz_dir / "Cargo.toml").write_text(
+                '[package]\nrust-version = "1.99.0"\n', encoding="utf-8"
+            )
+            (wf / "ci.yml").write_text(
+                "key: tool-cargo-nextest-0.9.153-Linux-X64\ntool: nextest@0.9.153\n",
+                encoding="utf-8",
+            )
+            (wf / "release.yml").write_text(
+                "tool: nextest@0.9.152\n",
+                encoding="utf-8",
+            )
+            (act_dir / "action.yml").write_text(
+                "image: ghcr.io/maximumfreak/peerparty-ci-linux:1.100.0\n"
+                f"key: appimagetool-1.9.0-{sha_bad}\n"
+                'APPIMAGETOOL_URL="https://github.com/AppImage/appimagetool/releases/download/1.9.0/appimagetool-x86_64.AppImage"\n'
+                f'APPIMAGETOOL_SHA256="{sha_bad}"\n',
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any("package-appimage/action.yml:1" in e and "1.100.0" in e for e in errs), errs
+            )
+            self.assertTrue(
+                any("Cargo.toml" in e and "rust-version" in e and "1.100.0" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any("fuzz/Cargo.toml" in e and "rust-version" in e and "1.99.0" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(any("ci.yml" in e and "cargo-nextest 0.9.153" in e for e in errs), errs)
+            self.assertTrue(
+                any("release.yml" in e and "cargo-nextest 0.9.152" in e for e in errs), errs
+            )
+            self.assertTrue(any("appimagetool version 1.9.0" in e for e in errs), errs)
+            self.assertTrue(any(f"appimagetool SHA-256 {sha_bad}" in e for e in errs), errs)
+
+    def test_ci_image_tag_checks_install_action_cache_key_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                "      - name: Restore ruff\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n"
+                "      - name: Restore cargo-nextest\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/cargo-nextest\n"
+                "          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install cargo-nextest\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: nextest@0.9.154\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            (wf / "ci.yml").write_text(
+                "      - name: Restore ruff\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n"
+                "      - name: Restore cargo-nextest\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/cargo-nextest\n"
+                "          key: tool-cargo-nextest-0.9.153-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install cargo-nextest\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: nextest@0.9.154\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any("ruff@0.17.8" in e and "tool-ruff-0.17.7" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any("nextest@0.9.154" in e and "tool-cargo-nextest-0.9.153" in e for e in errs),
+                errs,
+            )
+
+    def test_ci_image_tag_checks_install_action_save_key_and_composite_action(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                "      - name: Restore ruff\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n"
+                "      - name: Save ruff\n"
+                "        uses: actions/cache/save@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            act_dir = root / ".github" / "actions" / "lint"
+            act_dir.mkdir(parents=True)
+            (act_dir / "action.yml").write_text(
+                "    - name: Restore typos\n"
+                "      uses: actions/cache/restore@v4\n"
+                "      with:\n"
+                "        key: tool-typos-1.53.0-${{ runner.os }}\n"
+                "    - name: Install typos\n"
+                "      uses: taiki-e/install-action@v2\n"
+                "      with:\n"
+                "        tool: typos@1.53.0\n"
+                "    - name: Save typos\n"
+                "      uses: actions/cache/save@v4\n"
+                "      with:\n"
+                "        key: tool-typos-1.52.0-${{ runner.os }}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any(
+                    "ruff@0.17.8" in e
+                    and "trailing save cache key" in e
+                    and "tool-ruff-0.17.7" in e
+                    for e in errs
+                ),
+                errs,
+            )
+            self.assertTrue(
+                any(
+                    "lint/action.yml" in e and "typos@1.53.0" in e and "tool-typos-1.52.0" in e
+                    for e in errs
+                ),
+                errs,
+            )
+
+    def test_ci_image_tag_step_boundary_save_key_and_composite_actionlint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                "jobs:\n"
+                "  lint:\n"
+                "    steps:\n"
+                "      - name: Restore ruff\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n"
+                "      - name: Save ruff\n"
+                "        # Comment padding to push key more than 12 lines past tool:\n"
+                "        # Line 2\n"
+                "        # Line 3\n"
+                "        # Line 4\n"
+                "        # Line 5\n"
+                "        # Line 6\n"
+                "        # Line 7\n"
+                "        if: >-\n"
+                "          steps.restore-ruff.outputs.cache-hit != 'true'\n"
+                "          && runner.os == 'Linux'\n"
+                "          && runner.arch == 'X64'\n"
+                "        uses: actions/cache/save@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any(
+                    "ruff@0.17.8" in e
+                    and "trailing save cache key" in e
+                    and "tool-ruff-0.17.7" in e
+                    for e in errs
+                ),
+                errs,
+            )
+
+            (wf / "ci.yml").write_text(
+                "jobs:\n"
+                "  lint:\n"
+                "    steps:\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n"
+                "      - name: Run ruff\n"
+                "        run: ruff check .\n"
+                "      - name: Save unrelated ruff cache\n"
+                "        uses: actions/cache/save@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            act_dir = root / ".github" / "actions" / "check-workflows"
+            act_dir.mkdir(parents=True)
+            (act_dir / "action.yml").write_text(
+                "runs:\n"
+                "  using: composite\n"
+                "  steps:\n"
+                "    - name: Restore actionlint\n"
+                "      uses: actions/cache/restore@v4\n"
+                "      with:\n"
+                "        key: tool-actionlint-1.7.11-${{ runner.os }}-${{ runner.arch }}\n"
+                "    - name: Install actionlint\n"
+                "      shell: bash\n"
+                "      run: |\n"
+                '        url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"\n'
+                "    - name: Save actionlint\n"
+                "      uses: actions/cache/save@v4\n"
+                "      with:\n"
+                "        key: tool-actionlint-1.7.10-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any(
+                    "check-workflows/action.yml" in e
+                    and "tool-actionlint-1.7.11" in e
+                    and "expected 1.7.12" in e
+                    for e in errs
+                ),
+                errs,
+            )
+            self.assertTrue(
+                any(
+                    "check-workflows/action.yml" in e
+                    and "tool-actionlint-1.7.10" in e
+                    and "expected 1.7.12" in e
+                    for e in errs
+                ),
+                errs,
+            )
+
+    def test_ci_image_tag_symmetric_restore_step_boundary_and_uses_anchor(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                "jobs:\n"
+                "  lint:\n"
+                "    steps:\n"
+                "      - name: Restore ruff\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install ruff\n"
+                "        # Comment padding to push tool: more than 12 lines past key:\n"
+                "        # Line 2\n"
+                "        # Line 3\n"
+                "        # Line 4\n"
+                "        # Line 5\n"
+                "        # Line 6\n"
+                "        # Line 7\n"
+                "        if: >-\n"
+                "          steps.restore-ruff.outputs.cache-hit != 'true'\n"
+                "          && runner.os == 'Linux'\n"
+                "          && runner.arch == 'X64'\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any(
+                    "ruff@0.17.8" in e and "adjacent cache key" in e and "tool-ruff-0.17.7" in e
+                    for e in errs
+                ),
+                errs,
+            )
+
+            (wf / "ci.yml").write_text(
+                "jobs:\n"
+                "  lint:\n"
+                "    steps:\n"
+                "      - name: Restore ruff\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Prepare workspace\n"
+                "        run: echo ok\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            (wf / "ci.yml").write_text(
+                "jobs:\n"
+                "  lint:\n"
+                "    steps:\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n"
+                "      - name: Note about actions/cache/save@v4\n"
+                "        run: echo 'not actions/cache/save@v4'\n"
+                "        with:\n"
+                "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+    def test_ci_image_tag_checks_actionlint_cache_key_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text(
+                '[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8"
+            )
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                "      - name: Restore actionlint\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          key: tool-actionlint-1.7.12-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install actionlint\n"
+                "        run: |\n"
+                '          url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"\n'
+                "      - name: Save actionlint\n"
+                "        uses: actions/cache/save@v4\n"
+                "        with:\n"
+                "          key: tool-actionlint-1.7.12-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            (wf / "ci.yml").write_text(
+                "      - name: Restore actionlint\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          key: tool-actionlint-1.7.10-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install actionlint\n"
+                "        run: |\n"
+                '          url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"\n'
+                "      - name: Save actionlint\n"
+                "        uses: actions/cache/save@v4\n"
+                "        with:\n"
+                "          key: tool-actionlint-1.7.11-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any("tool-actionlint-1.7.10" in e and "expected 1.7.12" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any("tool-actionlint-1.7.11" in e and "expected 1.7.12" in e for e in errs),
+                errs,
+            )
+
+            (wf / "ci.yml").write_text(
+                "      - name: Restore actionlint\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          key: tool-actionlint-1.7.12-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install actionlint\n"
+                "        run: |\n"
+                '          url="https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"\n'
+                "      - name: Save actionlint\n"
+                "        uses: actions/cache/save@v4\n"
+                "        with:\n"
+                "          key: tool-actionlint-1.7.11-${{ runner.os }}-${{ runner.arch }}\n",
+                encoding="utf-8",
+            )
+            save_only_errs = hc.check_ci_image_tags(root)
+            self.assertEqual(len(save_only_errs), 1, save_only_errs)
+            self.assertIn("tool-actionlint-1.7.11", save_only_errs[0])
+            self.assertIn("expected 1.7.12", save_only_errs[0])
+
+    def test_check_nightly_pins_detects_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "fuzz.yml").write_text(
+                "run: rustup install nightly-2026-12-01\n", encoding="utf-8"
+            )
+            (wf / "miri.yml").write_text(
+                "run: rustup install nightly-2026-12-01\n", encoding="utf-8"
+            )
+            (wf / "sanitizers.yml").write_text(
+                "run: rustup install nightly-2026-12-01\n", encoding="utf-8"
+            )
+            self.assertEqual(hc.check_nightly_pins(root), [])
+
+            (wf / "sanitizers.yml").write_text(
+                "run: rustup install nightly-2026-11-15\n", encoding="utf-8"
+            )
+            errs = hc.check_nightly_pins(root)
+            self.assertEqual(len(errs), 1, errs)
+            self.assertIn("sanitizers.yml:1", errs[0])
+            self.assertIn("nightly-2026-11-15", errs[0])
+            self.assertIn("nightly-2026-12-01", errs[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

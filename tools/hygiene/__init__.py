@@ -89,6 +89,7 @@ from .security_checks import (
     check_own_socket_registration,
 )
 from .doc_checks import (
+    check_agents_symbols,
     check_doc_links,
     check_doc_paths,
     check_env_vars_doc,
@@ -158,6 +159,7 @@ __all__ = [
     "_scan_code_line",
     "_scan_fn_delims",
     "check_agents_guide_sync",
+    "check_agents_symbols",
     "check_architecture_map",
     "check_bare_ffi",
     "check_brittle_unwraps",

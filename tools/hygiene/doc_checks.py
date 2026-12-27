@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import pathlib
 import re
+import tomllib
 from urllib.parse import unquote
 
 from .common import (
     DOC_PATH_EXT_RE,
     ROOT_DOC_FILES,
     read_cached_lines,
+    read_cached_text,
 )
 
 
@@ -378,4 +380,222 @@ def check_stale_doc_comments(root: pathlib.Path) -> list[str]:
                 errors.append(
                     f"{rel}:{ln}: stale retired launcher or app path in shader comment ({stripped})"
                 )
+    return errors
+
+
+_AGENTS_SYMBOL_RE = re.compile(
+    r"`([A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+)(?:\([^)]*\))?`"
+)
+_RUST_PUB_ITEM_RE = re.compile(
+    r"(?m)^\s*(?:pub(?:\s*\([^)]*\))?\s+)?"
+    r"(?:async\s+|const\s+|unsafe\s+)*"
+    r"(?:fn|struct|enum|trait|type|const|static|mod)\s+([A-Za-z_][A-Za-z0-9_]*)\b"
+)
+_RUST_MACRO_RULES_RE = re.compile(r"(?m)^\s*macro_rules!\s+([A-Za-z_][A-Za-z0-9_]*)\b")
+_RUST_PUB_USE_RE = re.compile(r"(?m)^\s*pub(?:\s*\([^)]*\))?\s+use\s+([^;]+);")
+_IGNORED_SYMBOL_ROOTS = frozenset(
+    {
+        "std",
+        "core",
+        "alloc",
+        "clippy",
+        "rustc",
+        "rustdoc",
+        "tokio",
+        "windows",
+        "winapi",
+        "serde",
+        "tracing",
+        "log",
+        "self",
+        "super",
+        "env",
+        "fs",
+        "io",
+        "net",
+        "path",
+        "sync",
+        "thread",
+        "time",
+        "mem",
+        "ptr",
+        "fmt",
+        "ops",
+        "cmp",
+        "str",
+        "vec",
+        "collections",
+        "ffi",
+        "os",
+    }
+)
+
+
+def _extract_pub_use_names(use_expr: str) -> set[str]:
+    """Extract exported symbol names from a `pub use ...;` path expression."""
+    names: set[str] = set()
+    cleaned = re.sub(r"//.*", "", use_expr).strip()
+    if "{" in cleaned and "}" in cleaned:
+        inner = cleaned[cleaned.find("{") + 1 : cleaned.rfind("}")]
+        for part in inner.split(","):
+            tok = part.strip()
+            if not tok or tok in ("self", "*"):
+                continue
+            if " as " in tok:
+                alias = tok.rsplit(" as ", 1)[1].strip()
+                if alias and alias != "_":
+                    names.add(alias)
+            else:
+                last = tok.rsplit("::", 1)[-1].strip()
+                if last and last != "*" and last != "self":
+                    names.add(last)
+    elif " as " in cleaned:
+        alias = cleaned.rsplit(" as ", 1)[1].strip()
+        if alias and alias != "_":
+            names.add(alias)
+    else:
+        last = cleaned.rsplit("::", 1)[-1].strip()
+        if last and last != "*" and last != "self":
+            names.add(last)
+    return names
+
+
+def _build_workspace_symbol_index(
+    root: pathlib.Path, members: list[str]
+) -> tuple[
+    dict[str, str],
+    dict[str, set[str]],
+    dict[str, set[str]],
+    dict[str, set[str]],
+]:
+    """Build cached regex symbol/module index across workspace crates."""
+    crate_to_member: dict[str, str] = {}
+    crate_modules: dict[str, set[str]] = {}
+    crate_symbols: dict[str, set[str]] = {}
+    global_mod_symbols: dict[str, set[str]] = {}
+
+    for member in members:
+        member_dir = root / member
+        leaf = member.rsplit("/", 1)[-1]
+        crate_to_member[leaf] = member
+        manifest = member_dir / "Cargo.toml"
+        if manifest.is_file():
+            try:
+                data = tomllib.loads(read_cached_text(manifest))
+                pkg_name = data.get("package", {}).get("name")
+                if isinstance(pkg_name, str) and pkg_name:
+                    crate_to_member[pkg_name] = member
+            except tomllib.TOMLDecodeError:
+                pass
+
+        src_dir = member_dir / "src"
+        mods: set[str] = set()
+        syms: set[str] = set()
+        if src_dir.is_dir():
+            for rs_file in sorted(src_dir.rglob("*.rs")):
+                if not rs_file.is_file():
+                    continue
+                rel_src = rs_file.relative_to(src_dir)
+                file_mods: set[str] = set()
+                for part in rel_src.parts[:-1]:
+                    if part != "tests":
+                        mods.add(part)
+                        file_mods.add(part)
+                stem = rs_file.stem
+                if stem not in ("lib", "main", "mod", "tests"):
+                    mods.add(stem)
+                    file_mods.add(stem)
+                text = read_cached_text(rs_file)
+                file_syms: set[str] = set()
+                for m in _RUST_PUB_ITEM_RE.finditer(text):
+                    name = m.group(1)
+                    syms.add(name)
+                    file_syms.add(name)
+                for m in _RUST_MACRO_RULES_RE.finditer(text):
+                    name = m.group(1)
+                    syms.add(name)
+                    file_syms.add(name)
+                for m in _RUST_PUB_USE_RE.finditer(text):
+                    for name in _extract_pub_use_names(m.group(1)):
+                        syms.add(name)
+                        file_syms.add(name)
+                if stem not in ("lib", "main", "mod", "tests"):
+                    global_mod_symbols.setdefault(stem, set()).update(file_syms)
+                elif len(rel_src.parts) >= 2 and rel_src.parts[-2] != "tests":
+                    parent_mod = rel_src.parts[-2]
+                    global_mod_symbols.setdefault(parent_mod, set()).update(file_syms)
+                for m_name in file_mods:
+                    global_mod_symbols.setdefault(m_name, set()).update(file_syms)
+        crate_modules[member] = mods
+        crate_symbols[member] = syms
+
+    return crate_to_member, crate_modules, crate_symbols, global_mod_symbols
+
+
+def check_agents_symbols(root: pathlib.Path, members: list[str]) -> list[str]:
+    """Verify backticked qualified Rust symbol paths in `AGENTS.md` files exist."""
+    agents_files: list[tuple[pathlib.Path, str | None]] = []
+    root_agents = root / "AGENTS.md"
+    if root_agents.is_file():
+        agents_files.append((root_agents, None))
+    for member in sorted(members):
+        p = root / member / "AGENTS.md"
+        if p.is_file():
+            agents_files.append((p, member))
+    if not agents_files:
+        return []
+
+    crate_to_member, crate_modules, crate_symbols, global_mod_symbols = (
+        _build_workspace_symbol_index(root, members)
+    )
+    errors: list[str] = []
+
+    for doc_path, owner_member in agents_files:
+        rel_doc = doc_path.relative_to(root).as_posix()
+        fence_char: str | None = None
+        fence_len = 0
+        for ln, line in enumerate(doc_path.read_text(encoding="utf-8").splitlines(), 1):
+            fence_char, fence_len, skip = _step_md_fence(line, fence_char, fence_len)
+            if skip:
+                continue
+            seen: set[str] = set()
+            for m in _AGENTS_SYMBOL_RE.finditer(line):
+                raw = m.group(1)
+                if raw in seen:
+                    continue
+                seen.add(raw)
+                segs = raw.split("::")
+                head = segs[0]
+                if head in _IGNORED_SYMBOL_ROOTS:
+                    continue
+                if head == "crate":
+                    if owner_member is None:
+                        continue
+                    target_member = owner_member
+                    mods = crate_modules.get(target_member, set())
+                    syms = crate_symbols.get(target_member, set())
+                    rest = segs[1:]
+                    if not rest:
+                        continue
+                    inter_ok = all(s in mods for s in rest[:-1])
+                    leaf_ok = rest[-1] in syms or rest[-1] in mods
+                    if not (inter_ok and leaf_ok):
+                        errors.append(f"{rel_doc}:{ln}: stale or unknown symbol `{raw}`")
+                    continue
+                if head in crate_to_member:
+                    target_member = crate_to_member[head]
+                    mods = crate_modules.get(target_member, set())
+                    syms = crate_symbols.get(target_member, set())
+                    rest = segs[1:]
+                    if not rest:
+                        continue
+                    inter_ok = all(s in mods for s in rest[:-1])
+                    leaf_ok = rest[-1] in syms or rest[-1] in mods
+                    if not (inter_ok and leaf_ok):
+                        errors.append(f"{rel_doc}:{ln}: stale or unknown symbol `{raw}`")
+                    continue
+                if head.islower() and head in global_mod_symbols:
+                    if segs[-1] not in global_mod_symbols[head]:
+                        errors.append(f"{rel_doc}:{ln}: stale or unknown symbol `{raw}`")
+
     return errors

@@ -96,6 +96,11 @@ def _needs_supply_chain(changed_files: list[str]) -> bool:
     return False
 
 
+def _needs_vendor_retour(changed_files: list[str]) -> bool:
+    """Return True if any changed file can affect `check_vendor_retour.py`."""
+    return any(wg.normalize_path(raw).startswith("vendor/") for raw in changed_files)
+
+
 def _missing_tool_warning(tool: str, *, strict: bool) -> str:
     return (
         f"Missing required optional tool `{tool}` (--strict)."
@@ -480,6 +485,9 @@ def build_plan(
     run_rustfmt = True if not gate_steps else _needs_rustfmt_workspace(norm_changed)
     run_rustfmt_fuzz = True if not gate_steps else _needs_rustfmt_fuzz(norm_changed)
     run_supply_chain = True if not gate_steps else _needs_supply_chain(norm_changed)
+    run_vendor_retour = (
+        True if not gate_steps else (run_supply_chain or _needs_vendor_retour(norm_changed))
+    )
     has_rs = True if not gate_steps else any(p.endswith(".rs") for p in norm_changed)
     run_machete = True if not gate_steps else (run_supply_chain or has_rs)
     run_actionlint = True if not gate_steps else _needs_actionlint(norm_changed)
@@ -559,6 +567,8 @@ def build_plan(
         )
     if run_supply_chain:
         steps.append(Step("check-notices", (python_exe, "tools/check_notices.py")))
+    if run_vendor_retour:
+        steps.append(Step("check-vendor-retour", (python_exe, "tools/check_vendor_retour.py")))
 
     if run_machete and not skip_machete:
         _add_optional_tool(
