@@ -182,7 +182,7 @@ impl Inner {
         }
         match prior {
             Some(i) if ordered && i > 0 => {
-                p.held_bytes += weight(&msg);
+                p.held_bytes = p.held_bytes.saturating_add(weight(&msg));
                 p.prior[i].held.push(msg);
                 self.check_hold(s, conn.peer);
                 return;
@@ -190,7 +190,7 @@ impl Inner {
             Some(_) => {}
             None if current => {
                 if ordered && !p.prior.is_empty() {
-                    p.held_bytes += weight(&msg);
+                    p.held_bytes = p.held_bytes.saturating_add(weight(&msg));
                     p.held.push(msg);
                     self.check_hold(s, conn.peer);
                     return;
@@ -270,7 +270,7 @@ impl Inner {
                 // Never seen: its Session is the first thing it sends.
                 p.conn.close();
             } else {
-                p.early_bytes += weight(msg);
+                p.early_bytes = p.early_bytes.saturating_add(weight(msg));
                 p.early.push_back((conn.clone(), msg.clone()));
             }
             return false;
@@ -298,7 +298,7 @@ impl Inner {
                         p.link.recv() + 1
                     ));
                 }
-                p.gap_bytes += weight(msg);
+                p.gap_bytes = p.gap_bytes.saturating_add(weight(msg));
                 p.gap.insert(n, (conn.clone(), msg.clone()));
                 if p.gap.len() > MOVE_HOLD_MAX || p.gap_bytes > MOVE_HOLD_BYTES {
                     (self.log)(&format!(
