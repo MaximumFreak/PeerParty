@@ -301,6 +301,7 @@ pub fn handle_http(
 ) -> (u16, String) {
     let path_only = req.path.split('?').next().unwrap_or(req.path.as_str());
     let lower = path_only.to_ascii_lowercase();
+    let (norm, has_nul) = peerparty_hook_rt::util::http::normalize_refusal_path(&req.path);
     let method = req.method.to_ascii_uppercase();
     // Where other players reach this PC. PeerParty's own servers listen on `server_ip` only
     // (this copy's loopback address): the URLs of those give the game that one.
@@ -311,7 +312,7 @@ pub fn handle_http(
     }
 
     // 1. Store / commerce / subscription / wallet endpoints: strictly forbidden (LEGAL.md).
-    if is_store_path(&lower) {
+    if has_nul || is_store_path(&norm) || is_store_path(&lower) {
         return (
             403,
             r#"{"errorCode":403,"message":"Store and commerce endpoints are disabled on LAN"}"#
@@ -320,7 +321,7 @@ pub fn handle_http(
     }
 
     // 2. Entitlement / ownership / inventory / reward / unlock endpoints: strictly empty (LEGAL.md).
-    if is_entitlement_path(&lower) {
+    if is_entitlement_path(&norm) || is_entitlement_path(&lower) {
         return (
             200,
             r#"{"entitlements":[],"items":[],"rewards":[],"unlocks":[],"actions":[]}"#.to_string(),

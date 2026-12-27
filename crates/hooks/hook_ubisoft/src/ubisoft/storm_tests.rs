@@ -124,6 +124,25 @@ fn is_store_path_matches_whole_segments_only() {
 }
 
 #[test]
+fn handle_http_rejects_encoded_params_and_nul_store_paths() {
+    for path in [
+        "/v1/%73tore/offers",
+        "/v1/store;v=1/offers",
+        "/v1/commerce%2Fcheckout",
+        "/v1/store%00/offers",
+    ] {
+        let req = Request {
+            method: "GET".into(),
+            path: path.into(),
+            headers: vec![],
+            body: Vec::new(),
+        };
+        let (status, _) = handle_http(&req, Ipv4Addr::LOCALHOST, 21000, 21037);
+        assert_eq!(status, 403, "{path}");
+    }
+}
+
+#[test]
 fn render_session_json_parity_and_escaping() {
     let mut cases: Vec<String> = [
         "",

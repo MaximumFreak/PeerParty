@@ -169,31 +169,6 @@ fn is_entitlement_path_normalized(path_lc: &str) -> bool {
         || path_lc.contains("/license")
 }
 
-fn matches_path(path: &str, reject_nul: bool, pred: fn(&str) -> bool) -> bool {
-    let (normalized, has_nul) = peerparty_hook_rt::util::http::normalize_refusal_path(path);
-    if reject_nul && has_nul {
-        return true;
-    }
-    if pred(&normalized) {
-        return true;
-    }
-    let raw_lower = path
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(path)
-        .replace('\\', "/")
-        .to_ascii_lowercase();
-    pred(&raw_lower)
-}
-
-fn is_store_or_key_path(path: &str) -> bool {
-    matches_path(path, true, is_store_or_key_path_normalized)
-}
-
-fn is_entitlement_path(path: &str) -> bool {
-    matches_path(path, false, is_entitlement_path_normalized)
-}
-
 /// Dispatches HTTP / HTTPS requests routed to the GameSpy stand-in (MOTD & Sake).
 pub fn handle(req: &Request) -> (u16, String) {
     let ip = BOUND_IP
@@ -204,11 +179,21 @@ pub fn handle(req: &Request) -> (u16, String) {
     ensure_servers(ip);
 
     let (path_lc, has_nul) = peerparty_hook_rt::util::http::normalize_refusal_path(&req.path);
+    let raw_lower = req
+        .path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(&req.path)
+        .replace('\\', "/")
+        .to_ascii_lowercase();
 
-    if has_nul || is_store_or_key_path(&req.path) {
+    if has_nul
+        || is_store_or_key_path_normalized(&path_lc)
+        || is_store_or_key_path_normalized(&raw_lower)
+    {
         return (403, r#"{"error":"forbidden"}"#.to_string());
     }
-    if is_entitlement_path(&req.path) {
+    if is_entitlement_path_normalized(&path_lc) || is_entitlement_path_normalized(&raw_lower) {
         return (200, r#"{"items":[]}"#.to_string());
     }
 
