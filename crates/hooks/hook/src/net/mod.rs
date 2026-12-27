@@ -340,20 +340,23 @@ pub fn my_companions() -> Vec<peerparty_core::PeerId> {
     companions_of(lan.me())
 }
 
+fn parse_host_id(host: &str) -> Option<peerparty_core::PeerId> {
+    if host.len() != 32 {
+        return None;
+    }
+    peerparty_core::PeerId::from_hex(host)
+}
+
 /// Whether `peer` is a companion server whose host player (`peerparty:host`) is this
 /// process or another live peer on the LAN.
 pub fn has_live_host(peer: peerparty_core::PeerId) -> bool {
     let Some(lan) = lan_if_started() else {
         return false;
     };
-    let Some(host) = companion_host(peer) else {
+    let Some(host) = companion_host(peer).and_then(|h| parse_host_id(&h)) else {
         return false;
     };
-    lan.me().hex().eq_ignore_ascii_case(&host)
-        || lan
-            .peers()
-            .iter()
-            .any(|(p, _)| p.hex().eq_ignore_ascii_case(&host))
+    lan.me() == host || lan.peers().iter().any(|(p, _)| *p == host)
 }
 
 /// Whether `PEERPARTY_SKIP` (a list of `catalog::LAYERS` ids: swap, invite, eos, steam,

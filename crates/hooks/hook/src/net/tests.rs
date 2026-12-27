@@ -513,3 +513,45 @@ fn wait_events_handles_burst_across_multiple_fronts() {
         assert_eq!(w.join().unwrap(), burst);
     }
 }
+
+#[test]
+fn parse_host_id_matches_hex_eq_ignore_ascii_case_and_rejects_padding() {
+    use peerparty_core::PeerId;
+
+    let me = PeerId([
+        0x00, 0x0f, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f, 0x70, 0x81, 0x92, 0xa3, 0xb4, 0xc5, 0xd6,
+        0xef,
+    ]);
+    let other = PeerId([0xaa; 16]);
+    let lower = me.hex();
+    let upper = lower.to_ascii_uppercase();
+    let mixed: String = lower
+        .chars()
+        .enumerate()
+        .map(|(i, c)| {
+            if i % 2 == 0 {
+                c.to_ascii_uppercase()
+            } else {
+                c
+            }
+        })
+        .collect();
+    let padded_both = format!(" {lower} ");
+    let padded_left = format!(" {lower}");
+    let padded_right = format!("{lower} ");
+    let short = &lower[..31];
+    let long = format!("{lower}0");
+    let unknown = PeerId([0x55; 16]).hex();
+
+    assert_eq!(super::parse_host_id(&lower), Some(me));
+    assert_eq!(super::parse_host_id(&upper), Some(me));
+    assert_eq!(super::parse_host_id(&mixed), Some(me));
+    assert_eq!(super::parse_host_id(&padded_both), None);
+    assert_eq!(super::parse_host_id(&padded_left), None);
+    assert_eq!(super::parse_host_id(&padded_right), None);
+    assert_eq!(super::parse_host_id(short), None);
+    assert_eq!(super::parse_host_id(&long), None);
+    assert_eq!(super::parse_host_id("not-hex"), None);
+    assert_ne!(super::parse_host_id(&unknown), Some(me));
+    assert_ne!(super::parse_host_id(&unknown), Some(other));
+}
