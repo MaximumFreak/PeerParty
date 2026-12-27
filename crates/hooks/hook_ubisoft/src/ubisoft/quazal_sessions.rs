@@ -50,6 +50,7 @@ pub(super) struct SessionStore {
     pub(super) session_keys: HashMap<u32, [u8; 16]>,
     key_order: VecDeque<u32>,
     pub(super) search_results: HashMap<u64, (Instant, Vec<Lobby>)>,
+    next_search_expire: Option<Instant>,
     last_lan_search: Option<Instant>,
     pub(super) cached_lan_lobbies: Vec<Lobby>,
     pub(super) local_presence: String,
@@ -66,10 +67,50 @@ impl SessionStore {
             session_keys: HashMap::new(),
             key_order: VecDeque::new(),
             search_results: HashMap::new(),
+            next_search_expire: None,
             last_lan_search: None,
             cached_lan_lobbies: Vec::new(),
             local_presence: "Online".to_string(),
         }
+    }
+
+    pub(super) fn note_search_expire(&mut self, deadline: Instant) {
+        self.next_search_expire = Some(
+            self.next_search_expire
+                .map_or(deadline, |existing| existing.min(deadline)),
+        );
+    }
+
+    pub(super) fn prune_search_results(&mut self, now: Instant, max_age: Duration) {
+        if self.next_search_expire.is_none_or(|t| now < t) {
+            return;
+        }
+        let mut next: Option<Instant> = None;
+        self.search_results.retain(|_, (ts, _)| {
+            let keep = now.saturating_duration_since(*ts) < max_age;
+            if keep {
+                let expire_at = *ts + max_age;
+                next = Some(next.map_or(expire_at, |existing| existing.min(expire_at)));
+            }
+            keep
+        });
+        self.next_search_expire = next;
+    }
+
+    pub(super) fn record_search_result(
+        &mut self,
+        search: u64,
+        now: Instant,
+        results: Vec<Lobby>,
+        max_age: Duration,
+        max_pending: usize,
+    ) {
+        self.prune_search_results(now, max_age);
+        if self.search_results.len() < max_pending {
+            self.search_results.insert(search, (now, results.clone()));
+            self.note_search_expire(now + max_age);
+        }
+        self.cached_lan_lobbies = results;
     }
 
     pub(super) fn upsert_session(&mut self, rec: SessionRecord) {
@@ -213,7 +254,9 @@ fn search_lan_lobbies_nonblocking(lan: &Lan) -> Vec<Lobby> {
     let should_kick = {
         let mut s = store().lock();
         // Harvest any completed search results without waiting.
-        if let Some((_, latest)) = s.search_results.drain().max_by_key(|(_, (ts, _))| *ts) {
+        let latest = s.search_results.drain().max_by_key(|(_, (ts, _))| *ts);
+        s.next_search_expire = None;
+        if let Some((_, latest)) = latest {
             s.cached_lan_lobbies = latest.1;
         }
         let due = s
@@ -477,4 +520,89 @@ fn attr_str(attrs: &[Attr], key: &str) -> Option<String> {
         }
         None
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TEST_TTL: Duration = Duration::from_secs(30);
+    const TEST_CAP: usize = 32;
+
+    #[test]
+    fn search_results_empty_fast_path_skips_sweep() {
+        let mut s = SessionStore::new();
+        let base = Instant::now();
+        assert_eq!(s.next_search_expire, None);
+        s.prune_search_results(base, TEST_TTL);
+        assert_eq!(s.next_search_expire, None);
+        assert!(s.search_results.is_empty());
+    }
+
+    #[test]
+    fn search_results_unexpired_fast_path_and_exact_boundary() {
+        let mut s = SessionStore::new();
+        let base = Instant::now();
+        s.record_search_result(1, base, Vec::new(), TEST_TTL, TEST_CAP);
+        assert_eq!(s.next_search_expire, Some(base + TEST_TTL));
+
+        // 1 ns before expiry: fast path keeps entry and cached deadline.
+        s.prune_search_results(base + TEST_TTL - Duration::from_nanos(1), TEST_TTL);
+        assert!(s.search_results.contains_key(&1));
+        assert_eq!(s.next_search_expire, Some(base + TEST_TTL));
+
+        // Exact boundary (now == ts + max_age): must sweep and evict.
+        s.prune_search_results(base + TEST_TTL, TEST_TTL);
+        assert!(!s.search_results.contains_key(&1));
+        assert_eq!(s.next_search_expire, None);
+    }
+
+    #[test]
+    fn search_results_partial_expiry_advances_next_expire() {
+        let mut s = SessionStore::new();
+        let base = Instant::now();
+        let t2 = base + Duration::from_secs(10);
+        s.record_search_result(1, base, Vec::new(), TEST_TTL, TEST_CAP);
+        s.record_search_result(2, t2, Vec::new(), TEST_TTL, TEST_CAP);
+        assert_eq!(s.next_search_expire, Some(base + TEST_TTL));
+
+        // Sweep at entry 1's expiry evicts entry 1 and advances next_search_expire to entry 2.
+        s.prune_search_results(base + TEST_TTL, TEST_TTL);
+        assert!(!s.search_results.contains_key(&1));
+        assert!(s.search_results.contains_key(&2));
+        assert_eq!(s.next_search_expire, Some(t2 + TEST_TTL));
+
+        // Before entry 2's expiry: entry 2 stays.
+        s.prune_search_results(t2 + TEST_TTL - Duration::from_nanos(1), TEST_TTL);
+        assert!(s.search_results.contains_key(&2));
+        assert_eq!(s.next_search_expire, Some(t2 + TEST_TTL));
+
+        // At entry 2's exact expiry: map empties and next_search_expire resets to None.
+        s.prune_search_results(t2 + TEST_TTL, TEST_TTL);
+        assert!(s.search_results.is_empty());
+        assert_eq!(s.next_search_expire, None);
+    }
+
+    #[test]
+    fn search_results_refresh_before_expiry_survives_and_advances() {
+        let mut s = SessionStore::new();
+        let base = Instant::now();
+        let refresh = base + Duration::from_secs(10);
+        s.record_search_result(1, base, Vec::new(), TEST_TTL, TEST_CAP);
+        assert_eq!(s.next_search_expire, Some(base + TEST_TTL));
+
+        // Refreshing search 1 keeps next_search_expire as conservative lower bound.
+        s.record_search_result(1, refresh, Vec::new(), TEST_TTL, TEST_CAP);
+        assert_eq!(s.next_search_expire, Some(base + TEST_TTL));
+
+        // At original expiry, sweep sees refreshed timestamp, keeps entry 1, and advances deadline.
+        s.prune_search_results(base + TEST_TTL, TEST_TTL);
+        assert!(s.search_results.contains_key(&1));
+        assert_eq!(s.next_search_expire, Some(refresh + TEST_TTL));
+
+        // At refreshed expiry, entry 1 is evicted and deadline clears.
+        s.prune_search_results(refresh + TEST_TTL, TEST_TTL);
+        assert!(!s.search_results.contains_key(&1));
+        assert_eq!(s.next_search_expire, None);
+    }
 }
