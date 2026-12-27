@@ -545,15 +545,13 @@ pub fn resolve_display_name(
             if lan.me() == target_peer {
                 return (fallback_name.to_string(), fallback_disc.to_string());
             }
-            for (p, pname) in lan.peers() {
-                if p == target_peer {
-                    let n = if pname.trim().is_empty() {
-                        format!("Player{target_disc}")
-                    } else {
-                        pname
-                    };
-                    return (n, target_disc);
-                }
+            if let Some(pname) = lan.peer_name(target_peer) {
+                let n = if pname.trim().is_empty() {
+                    format!("Player{target_disc}")
+                } else {
+                    pname
+                };
+                return (n, target_disc);
             }
         }
         return (format!("Player{target_disc}"), target_disc);
