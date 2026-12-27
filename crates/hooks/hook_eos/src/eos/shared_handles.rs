@@ -4,13 +4,24 @@
 use std::collections::HashMap;
 use std::ffi::c_char;
 
-use peerparty_core::{Attr, Lobby, Op, PeerId, Query, Value};
+use peerparty_core::{Attr, Filter, Lobby, Op, PeerId, Query, Value};
 
 use super::abi::{self, result::*};
 use super::ids::{self, text};
 use super::{call, hand_out, later, owned_str};
 
 pub(super) const MAX_INVITES: usize = 64;
+
+pub(super) fn filter_matches(f: &Filter, key: &str, op: Op, min_members_key: &str) -> bool {
+    match f {
+        Filter::Attr {
+            key: k, op: fop, ..
+        } => k.eq_ignore_ascii_case(key) && *fop == op,
+        Filter::Bucket { op: fop, .. } => key.eq_ignore_ascii_case("bucket") && *fop == op,
+        Filter::MinMembers(_) => key.eq_ignore_ascii_case(min_members_key),
+        Filter::MinSlots(_) => key.eq_ignore_ascii_case("minslotsavailable"),
+    }
+}
 
 pub(super) fn handle_key<T>(b: &T) -> usize {
     b as *const T as usize

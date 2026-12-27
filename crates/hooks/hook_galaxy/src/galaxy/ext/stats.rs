@@ -48,10 +48,6 @@ fn stored(listener: usize, reset: bool) {
 
 // Leaderboards live on GOG's servers: every request fails as if offline.
 
-fn leaderboard_gap() {
-    crate::log_gap!("galaxy", "leaderboards (answered as offline)");
-}
-
 fn leaderboard_fail(
     name: *const c_char,
     event: &'static str,
@@ -59,7 +55,7 @@ fn leaderboard_fail(
     call: impl Fn(usize, *const c_char) + Send + 'static,
 ) {
     ours();
-    leaderboard_gap();
+    crate::log_gap!("galaxy", "leaderboards (answered as offline)");
     let n = owned(&s(name));
     notify(event, listener, move |l| call(l, n.as_ptr()));
 }
@@ -196,7 +192,7 @@ vtable_group! {
         "GetLeaderboardSortMethod" | "GetLeaderboardDisplayType" | "GetLeaderboardEntryCount" fn zero_for_name(_this: usize, _name: *const c_char) -> u32 { ours(); 0 }
         "RequestLeaderboards" fn request_leaderboards(_this: usize, listener: usize) {
             ours();
-            leaderboard_gap();
+            crate::log_gap!("galaxy", "leaderboards (answered as offline)");
             notify(LEADERBOARDS_RETRIEVE, listener, |l| virt!(l, 2, fn(u32), STATS_CONNECTION_FAILURE));
         }
         "RequestLeaderboardEntriesGlobal" fn entries_global(_this: usize, name: *const c_char, _start: u32, _end: u32, listener: usize) { entries_failed(name, listener) }

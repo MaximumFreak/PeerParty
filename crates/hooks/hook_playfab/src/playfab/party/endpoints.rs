@@ -591,19 +591,26 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
+/// # Safety
+/// If `count > 0`, `values` must be non-null and valid for writing `count` `u64` entries.
+unsafe fn zero_statistics(count: u32, values: *mut u64) -> u32 {
+    // `put` skips only a null pointer, not the ones past it.
+    if (values.is_null() && count > 0) || count > 1024 {
+        return E_BAD_ARG;
+    }
+    for i in 0..count as usize {
+        // SAFETY: Caller guarantees `values` holds at least `count` writable entries.
+        unsafe { put(values.add(i), 0) };
+    }
+    OK
+}
+
 crate::sys::ffi::ffi_fn! {
     /// # Safety
     /// If `count > 0`, `values` must be non-null and valid for writing `count` `u64` entries.
     pub(super) unsafe extern "system" fn party_network_statistics(_0: usize, count: u32, _types: usize, values: *mut u64) -> u32 {
-        // `put` skips only a null pointer, not the ones past it.
-        if (values.is_null() && count > 0) || count > 1024 {
-            return E_BAD_ARG;
-        }
-        for i in 0..count as usize {
-            // SAFETY: Caller guarantees `values` holds at least `count` writable entries.
-            unsafe { put(values.add(i), 0) };
-        }
-        OK
+        // SAFETY: Caller guarantees `values` holds at least `count` writable entries.
+        unsafe { zero_statistics(count, values) }
     }
 }
 
@@ -843,15 +850,8 @@ crate::sys::ffi::ffi_fn! {
         _types: usize,
         values: *mut u64,
     ) -> u32 {
-        // `put` skips only a null pointer, not the ones past it.
-        if (values.is_null() && count > 0) || count > 1024 {
-            return E_BAD_ARG;
-        }
-        for i in 0..count as usize {
-            // SAFETY: Caller guarantees `values` holds at least `count` writable entries.
-            unsafe { put(values.add(i), 0) };
-        }
-        OK
+        // SAFETY: Caller guarantees `values` holds at least `count` writable entries.
+        unsafe { zero_statistics(count, values) }
     }
 }
 

@@ -48,7 +48,6 @@ pub use devices_lobby::{on_event, pump};
 const LOBBY_ROOM_SUFFIX: &str = ":peerparty-voice";
 /// EOS_RTCDATA_MAX_PACKET_SIZE.
 const MAX_DATA: u32 = 1170;
-const LIMIT_EXCEEDED: i32 = 22;
 const AUDIO_ENABLED: i32 = 1;
 const DATA_ENABLED: i32 = 1;
 const STATUS_JOINED: i32 = 0;

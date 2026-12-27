@@ -9,17 +9,13 @@ fn ticket() -> Vec<u8> {
     format!("peerparty-galaxy-ticket:{}", my_id()).into_bytes()
 }
 
-pub(super) fn b64url(data: &[u8]) -> String {
-    peerparty_hook_rt::util::encoding::base64url(data)
-}
-
 pub(super) fn id_token_for(id: u64, raw_name: &str, t: u64) -> String {
-    let header = b64url(br#"{"alg":"none","typ":"JWT"}"#);
+    let header = peerparty_hook_rt::util::encoding::base64url(br#"{"alg":"none","typ":"JWT"}"#);
     let name: String = raw_name
         .chars()
         .filter(|c| !matches!(c, '"' | '\\') && !c.is_control())
         .collect();
-    let body = b64url(
+    let body = peerparty_hook_rt::util::encoding::base64url(
         format!(
             r#"{{"iss":"peerparty","sub":"{id}","name":"{name}","iat":{t},"exp":{}}}"#,
             t + 86400

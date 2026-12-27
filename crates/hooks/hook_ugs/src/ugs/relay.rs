@@ -150,10 +150,6 @@ pub fn bind_hmac(key: &[u8], bind: &[u8]) -> Option<[u8; 32]> {
     Some(crate::util::crypto::hmac_sha256(key, &m))
 }
 
-fn same(a: &[u8], b: &[u8]) -> bool {
-    dtls::ct_eq(a, b)
-}
-
 fn id_at(pkt: &[u8], at: usize) -> Option<AllocId> {
     pkt.get(at..at + 16)?.try_into().ok()
 }
@@ -439,7 +435,7 @@ impl Server {
                     ));
                     return vec![];
                 };
-                if !bind_hmac(key, pkt).is_some_and(|h| same(&h, mac)) {
+                if !bind_hmac(key, pkt).is_some_and(|h| dtls::ct_eq(&h, mac)) {
                     crate::log_throttled!(3, |n| log!(
                         "ugs relay: Bind from {from} for {} without its key's HMAC, dropped n={n}",
                         hex(&id)

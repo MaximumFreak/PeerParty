@@ -504,19 +504,8 @@ crate::sys::ffi::ffi_fn! {
         };
         trace("EOS_Connect_GetProductUserIdMapping", || format!("type {kind} {peer:?} -> {text}"));
         // SAFETY: `len` was checked non-null above and `buf` is the caller's output buffer.
-        unsafe { copy_text(&text, buf, len) }
+        unsafe { ids::copy_cstr_i32(&text, buf, len) }
     }
-}
-
-/// Copies `text` and its terminator into an EOS caller's buffer, or says how long it
-/// must be (EOS_LimitExceeded).
-///
-/// # Safety
-/// `len` must be valid to read and write an `i32`. If `buf` is non-null and `*len >= text.len() + 1`,
-/// `buf` must be writable for `text.len() + 1` bytes.
-unsafe fn copy_text(text: &str, buf: *mut c_char, len: *mut i32) -> i32 {
-    // SAFETY: Caller upholds `ids::copy_cstr_i32`'s buffer/length contract.
-    unsafe { ids::copy_cstr_i32(text, buf, len) }
 }
 
 crate::sys::ffi::ffi_fn! {
@@ -526,7 +515,8 @@ crate::sys::ffi::ffi_fn! {
         }
         // SAFETY: `o` was checked non-null above.
         let (kind, id) = unsafe { ((*o).AccountIdType, (*o).TargetExternalUserId) };
-        let id = if id.is_null() { String::new() } else { crate::sys::read::cstr(id as usize).unwrap_or_default() };
+        // SAFETY: `id` is a game-supplied C string pointer; `ids::text` handles null and validates UTF-8.
+        let id = unsafe { ids::text(id) }.unwrap_or_default();
         let peer = peer_of_external(kind, &id);
         trace("EOS_Connect_GetExternalAccountMapping", || format!("type {kind} {id} -> {peer:?}"));
         peer.map_or(0, ids::puid)
@@ -595,7 +585,8 @@ crate::sys::ffi::ffi_fn! {
         if account_ptr.is_null() {
             return INVALID_PARAMETERS;
         }
-        let wanted = crate::sys::read::cstr(account_ptr as usize).unwrap_or_default();
+        // SAFETY: `account_ptr` was checked non-null above; `ids::text` validates UTF-8.
+        let wanted = unsafe { ids::text(account_ptr) }.unwrap_or_default();
         let wanted = wanted.trim();
         let (kind, ext) = if wanted.eq_ignore_ascii_case(&peer.hex()) {
             (EAT_EPIC, peer.hex())

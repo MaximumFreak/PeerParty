@@ -212,14 +212,7 @@ eos_fn! {
 // ---- search ----
 
 fn filter_matches(f: &Filter, key: &str, op: Op) -> bool {
-    match f {
-        Filter::Attr {
-            key: k, op: fop, ..
-        } => k.eq_ignore_ascii_case(key) && *fop == op,
-        Filter::Bucket { op: fop, .. } => key.eq_ignore_ascii_case("bucket") && *fop == op,
-        Filter::MinMembers(_) => key.eq_ignore_ascii_case("mincurrentmembers"),
-        Filter::MinSlots(_) => key.eq_ignore_ascii_case("minslotsavailable"),
-    }
+    super::super::shared_handles::filter_matches(f, key, op, "mincurrentmembers")
 }
 
 eos_fn! {

@@ -152,18 +152,15 @@ impl MpsdState {
     fn put_handle(&self, h: StoredHandle) {
         let key = h.id.to_ascii_lowercase();
         let mut cache = super::lock_sdk(&self.handles, "xboxlive.mpsd.handles");
-        if cache.map.contains_key(&key) {
-            cache.order.retain(|k| k != &key);
-        } else {
-            while cache.map.len() >= MAX_HANDLES {
-                let Some(oldest) = cache.order.pop_front() else {
-                    break;
-                };
-                cache.map.remove(&oldest);
-            }
-        }
-        cache.order.push_back(key.clone());
-        cache.map.insert(key, h);
+        let cache = &mut *cache;
+        crate::util::baas::bounded_fifo_insert(
+            &mut cache.map,
+            &mut cache.order,
+            key,
+            h,
+            MAX_HANDLES,
+            true,
+        );
     }
 
     fn get_handle(&self, id: &str) -> Option<StoredHandle> {
@@ -301,12 +298,8 @@ pub(crate) fn merge_json(target: &mut Json, patch: &Json) {
 }
 
 fn peer_device_token(peer: PeerId) -> String {
-    const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(32);
-    for &byte in &peer.0[..8] {
-        out.push(HEX_LOWER[(byte >> 4) as usize] as char);
-        out.push(HEX_LOWER[(byte & 0x0f) as usize] as char);
-    }
+    out.push_str(&crate::util::encoding::hex(&peer.0[..8]));
     out.push_str("0000000000000000");
     out
 }

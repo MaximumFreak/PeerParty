@@ -253,34 +253,29 @@ pub fn on_event(ev: &Event) {
                         chat_update(lobby, who, who, ENTERED);
                     }
                 }
-                MemberStatus::Left if *member == lan.me() => {
+                MemberStatus::Left | MemberStatus::Disconnected if *member == lan.me() => {
                     if let Some(call) = forget_lobby(lobby) {
                         enter_result(lobby, call, ENTER_DOESNT_EXIST);
                         return;
                     }
-                    chat_update(lobby, who, who, LEFT);
+                    let flag = if matches!(status, MemberStatus::Left) {
+                        LEFT
+                    } else {
+                        DISCONNECTED
+                    };
+                    chat_update(lobby, who, who, flag);
                     publish_presence();
                 }
-                MemberStatus::Left => {
+                MemberStatus::Left | MemberStatus::Disconnected => {
                     if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
                         .on_member_left(lobby, *member)
                     {
-                        chat_update(lobby, who, who, LEFT);
-                    }
-                }
-                MemberStatus::Disconnected if *member == lan.me() => {
-                    if let Some(call) = forget_lobby(lobby) {
-                        enter_result(lobby, call, ENTER_DOESNT_EXIST);
-                        return;
-                    }
-                    chat_update(lobby, who, who, DISCONNECTED);
-                    publish_presence();
-                }
-                MemberStatus::Disconnected => {
-                    if crate::steam::lock_sdk(&STATE.inner, "steam.mm.s")
-                        .on_member_left(lobby, *member)
-                    {
-                        chat_update(lobby, who, who, DISCONNECTED);
+                        let flag = if matches!(status, MemberStatus::Left) {
+                            LEFT
+                        } else {
+                            DISCONNECTED
+                        };
+                        chat_update(lobby, who, who, flag);
                     }
                 }
                 MemberStatus::Kicked if *member == lan.me() => {

@@ -478,13 +478,13 @@ pub fn delivers(id: i32) -> bool {
 
 /// Exports that legitimately share one entry point (same signature and behaviour).
 const INIT_ALIASES: &[&str] = &["SteamAPI_Init", "SteamAPI_InitSafe"];
-/// steam_api's dispatch entry points (gs.rs `RUN_CALLBACKS_ALIASES` has the same list). A
-/// steam_api built with identical-code folding can give them all one body: that body is
-/// the dispatch whichever name the game calls, so a hook on it is PeerParty's dispatch
-/// too, and gs.rs delivers the game server's callbacks there (`piggyback_run_callbacks`).
-/// Left unhooked, nothing of PeerParty's ever reached such a game: no server list, lobby,
-/// invite or join, and a hosted game server never listed on the LAN.
-const RUN_CALLBACKS_ALIASES: &[&str] = &[
+/// steam_api's dispatch entry points. A steam_api built with identical-code folding can
+/// give them all one body: that body is the dispatch whichever name the game calls, so a
+/// hook on it is PeerParty's dispatch too, and gs.rs delivers the game server's callbacks
+/// there (`piggyback_run_callbacks`). Left unhooked, nothing of PeerParty's ever reached
+/// such a game: no server list, lobby, invite or join, and a hosted game server never
+/// listed on the LAN.
+pub(super) const RUN_CALLBACKS_ALIASES: &[&str] = &[
     "SteamAPI_RunCallbacks",
     "SteamGameServer_RunCallbacks",
     "SteamContentServer_RunCallbacks",

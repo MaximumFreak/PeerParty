@@ -24,8 +24,6 @@ pub(super) struct View {
     pub(super) matched: String,
 }
 
-use crate::playfab::new_guid as new_ticket_id;
-
 pub(super) fn create_ticket(body: &Json) -> (u16, String) {
     let attrs = body.get("Creator").get("Attributes");
     let data = match attrs.get("EscapedDataObject").as_str() {
@@ -81,7 +79,7 @@ pub(crate) fn open_ticket(
         data.to_string()
     };
     let queue = queue.to_string();
-    let id = new_ticket_id();
+    let id = crate::playfab::new_guid();
     let created = SystemTime::now();
     let mut lobby = Lobby::new(NS);
     lobby.id = id.clone();

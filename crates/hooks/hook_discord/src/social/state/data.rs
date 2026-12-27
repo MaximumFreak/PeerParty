@@ -556,7 +556,7 @@ impl SocialLobbyData {
                     lid = parsed;
                 }
             } else if !a.key.starts_with(HIDDEN_PREFIX) {
-                metadata.insert(a.key.clone(), value_to_string(&a.value));
+                metadata.insert(a.key.clone(), a.value.text());
             }
         }
         if lid == 0 {
@@ -588,7 +588,7 @@ impl SocialLobbyData {
             let mut mm = BTreeMap::new();
             for a in &m.attrs {
                 if !a.key.starts_with(HIDDEN_PREFIX) {
-                    mm.insert(a.key.clone(), value_to_string(&a.value));
+                    mm.insert(a.key.clone(), a.value.text());
                 }
             }
             let user = if lan_ref.is_some_and(|l| l.me() == m.id) {
@@ -633,15 +633,6 @@ impl SocialLobbyData {
             });
         }
         attrs
-    }
-}
-
-fn value_to_string(v: &Value) -> String {
-    match v {
-        Value::Str(s) => s.clone(),
-        Value::Int(i) => i.to_string(),
-        Value::Double(f) => f.to_string(),
-        Value::Bool(b) => b.to_string(),
     }
 }
 

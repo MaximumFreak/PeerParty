@@ -171,18 +171,14 @@ impl<V> Default for FifoMap<V> {
 
 impl<V> FifoMap<V> {
     fn insert(&mut self, async_block: usize, val: V) {
-        if self.map.contains_key(&async_block) {
-            self.order.retain(|k| *k != async_block);
-        } else {
-            while self.map.len() >= SEC_INFO_KEEP {
-                let Some(oldest) = self.order.pop_front() else {
-                    break;
-                };
-                self.map.remove(&oldest);
-            }
-        }
-        self.map.insert(async_block, val);
-        self.order.push_back(async_block);
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.map,
+            &mut self.order,
+            async_block,
+            val,
+            SEC_INFO_KEEP,
+            true,
+        );
     }
 
     fn contains(&self, async_block: usize) -> bool {

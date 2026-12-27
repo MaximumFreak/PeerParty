@@ -34,17 +34,9 @@ pub(crate) mod api;
 pub(crate) mod mp;
 pub(crate) mod party;
 
-/// Generates a random lowercase UUID string from a fresh `PeerId`.
+/// Generates a random lowercase UUID string.
 pub(crate) fn new_guid() -> String {
-    let h = peerparty_core::PeerId::random().hex();
-    format!(
-        "{}-{}-{}-{}-{}",
-        &h[0..8],
-        &h[8..12],
-        &h[12..16],
-        &h[16..20],
-        &h[20..32]
-    )
+    crate::util::encoding::uuid()
 }
 
 /// Converts `s` to a `CString`, stripping any interior NUL bytes.
@@ -170,12 +162,7 @@ pub const HOST_SUFFIX: &str = ".playfabapi.com";
 
 /// Whether `host` (a lookup or a Host header, port and case aside) is PlayFab's.
 pub fn is_host(host: &str) -> bool {
-    let h = host
-        .split(':')
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches('.')
-        .to_ascii_lowercase();
+    let h = crate::util::baas::normalize_host(host);
     h.ends_with(HOST_SUFFIX) || h == "playfabapi.com"
 }
 

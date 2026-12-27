@@ -68,19 +68,16 @@ impl WinHttpState {
 
     pub(crate) fn note_host(&self, conn: usize, host: Option<String>) {
         let mut s = super::lock_sdk(&self.handles, "xboxlive.winhttp.h");
+        let s = &mut *s;
         if let Some(host) = host {
-            if s.hosts.contains_key(&conn) {
-                s.hosts_order.retain(|&k| k != conn);
-            } else {
-                while s.hosts.len() >= KEEP {
-                    let Some(oldest) = s.hosts_order.pop_front() else {
-                        break;
-                    };
-                    s.hosts.remove(&oldest);
-                }
-            }
-            s.hosts.insert(conn, host);
-            s.hosts_order.push_back(conn);
+            crate::util::baas::bounded_fifo_insert(
+                &mut s.hosts,
+                &mut s.hosts_order,
+                conn,
+                host,
+                KEEP,
+                true,
+            );
         } else if s.hosts.remove(&conn).is_some() {
             s.hosts_order.retain(|&k| k != conn);
         }
@@ -116,18 +113,15 @@ impl WinHttpState {
 
     fn note_request(&self, req: usize, call: String) {
         let mut s = super::lock_sdk(&self.handles, "xboxlive.winhttp.h");
-        if s.requests.contains_key(&req) {
-            s.requests_order.retain(|&k| k != req);
-        } else {
-            while s.requests.len() >= KEEP {
-                let Some(oldest) = s.requests_order.pop_front() else {
-                    break;
-                };
-                s.requests.remove(&oldest);
-            }
-        }
-        s.requests.insert(req, call);
-        s.requests_order.push_back(req);
+        let s = &mut *s;
+        crate::util::baas::bounded_fifo_insert(
+            &mut s.requests,
+            &mut s.requests_order,
+            req,
+            call,
+            KEEP,
+            true,
+        );
     }
 
     fn request_call(&self, req: usize) -> Option<String> {

@@ -6,17 +6,17 @@ fn external_ids_copy_like_the_sdk() {
     let mut len = 3;
     assert_eq!(
         // SAFETY: `buf` and `len` are valid stack locals.
-        unsafe { super::copy_text("12345", buf.as_mut_ptr(), &mut len) },
+        unsafe { super::ids::copy_cstr_i32("12345", buf.as_mut_ptr(), &mut len) },
         super::LIMIT_EXCEEDED
     );
     assert_eq!(len, 6);
     assert_eq!(
         // SAFETY: `buf` has space for 8 bytes and `len` is valid.
-        unsafe { super::copy_text("12345", buf.as_mut_ptr(), &mut len) },
+        unsafe { super::ids::copy_cstr_i32("12345", buf.as_mut_ptr(), &mut len) },
         super::SUCCESS
     );
     assert_eq!(
-        // SAFETY: `copy_text` wrote a NUL-terminated string into `buf`.
+        // SAFETY: `copy_cstr_i32` wrote a NUL-terminated string into `buf`.
         unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) }
             .to_str()
             .unwrap(),

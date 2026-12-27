@@ -76,7 +76,7 @@ impl LocalLobby {
                     lid = parsed;
                 }
             } else if !a.key.starts_with(HIDDEN_PREFIX) {
-                metadata.insert(a.key.clone(), value_to_string(&a.value));
+                metadata.insert(a.key.clone(), a.value.text());
             }
         }
         let mut members = Vec::with_capacity(lobby.members.len());
@@ -98,7 +98,7 @@ impl LocalLobby {
             let mut mm = BTreeMap::new();
             for a in &m.attrs {
                 if !a.key.starts_with(HIDDEN_PREFIX) {
-                    mm.insert(a.key.clone(), value_to_string(&a.value));
+                    mm.insert(a.key.clone(), a.value.text());
                 }
             }
             member_metadata.insert(uid, mm);
@@ -149,10 +149,6 @@ impl LocalLobby {
         }
         attrs
     }
-}
-
-fn value_to_string(v: &Value) -> String {
-    v.text()
 }
 
 pub fn parse_activity_secret(s: &str) -> Option<(DiscordLobbyId, &str)> {
