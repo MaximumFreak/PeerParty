@@ -138,11 +138,7 @@ impl DxgiState {
         if swap == 0 {
             return;
         }
-        let mut pending = lock_ordered(
-            &self.pending_evicts,
-            LockLevel::Video,
-            "video.dxgi.pending_evicts",
-        );
+        let mut pending = crate::sys::lock(&self.pending_evicts);
         let entry = (swap, epoch);
         if !pending.contains(&entry) {
             pending.push(entry);
@@ -154,11 +150,7 @@ impl DxgiState {
         if !self.has_pending_evicts.swap(false, Ordering::AcqRel) {
             return Vec::new();
         }
-        let mut pending = lock_ordered(
-            &self.pending_evicts,
-            LockLevel::Video,
-            "video.dxgi.pending_evicts",
-        );
+        let mut pending = crate::sys::lock(&self.pending_evicts);
         std::mem::take(&mut *pending)
     }
 
