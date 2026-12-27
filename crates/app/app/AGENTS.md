@@ -8,7 +8,7 @@ Top-level `peerparty` / `peerparty.exe` binary composition root: CLI dispatch, g
 - `crates/app/app/src/launch/`: game startup and child environment wiring (`mod.rs`, `child_env.rs`, `tests.rs`).
 - `crates/app/app/src/backend/`: OS-specific process spawning and injection (`windows/` with `launch/`, `packaged.rs`, `tree.rs`, `wow64.rs`, `wrapper.rs`, `invite.rs`; `linux/` with `launch/`).
 - `crates/app/app/src/platform/`: OS windowing/system bridge (`windows.rs`, `linux.rs`).
-- `crates/app/app/src/ui/`: host window wiring (`backend_impl.rs`, `covers.rs`, `shell_chrome.rs`, `shell_win/`).
+- `crates/app/app/src/ui/`: host window wiring (`backend_impl.rs` & `backend_impl/`, `covers.rs`, `shell_chrome.rs`, `shell_win/`).
 - `crates/app/app/src/update.rs` & `update/install.rs`: HTTPS update verification and atomic self-replace.
 - `crates/app/app/src/hooks.rs`, `log_upload.rs`, `icon_art.rs`: embedded hook extraction, redacted Gist log upload, icon helpers.
 
