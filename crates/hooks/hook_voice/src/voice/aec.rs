@@ -516,11 +516,8 @@ impl Capture {
                 log!("voice: Voice Capture DSP stopped ({hr:#x})");
                 return false;
             }
-            let n = self.buf.len as usize / 2;
-            out.extend(
-                (0..n)
-                    .map(|i| i16::from_le_bytes([self.buf.data[i * 2], self.buf.data[i * 2 + 1]])),
-            );
+            let n = (self.buf.len as usize).min(self.buf.data.len()) / 2;
+            append_pcm_le_i16(&self.buf.data[..n * 2], out);
             // DMO_OUTPUT_DATA_BUFFERF_INCOMPLETE: more is ready.
             if ob.status & 0x0100_0000 == 0 || n == 0 {
                 return true;
@@ -535,6 +532,16 @@ impl Drop for Capture {
         vcall!(self.dmo, 19, fn() -> Hresult); // FreeStreamingResources
         release(self.dmo);
     }
+}
+
+/// Decodes complete little-endian `i16` PCM frames from `data` into `out`.
+fn append_pcm_le_i16(data: &[u8], out: &mut Vec<i16>) {
+    out.extend(
+        data.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| i16::from_le_bytes(b)),
+    );
 }
 
 /// Packs `(mic, speakers)` into `MFPKEY_WMAAECMA_DEVICE_INDEXES`: high 16 bits are the
@@ -670,5 +677,24 @@ mod tests {
         assert_eq!(std::mem::offset_of!(WaveFormatEx, block_align), 12);
         assert_eq!(std::mem::offset_of!(WaveFormatEx, bits_per_sample), 14);
         assert_eq!(std::mem::offset_of!(WaveFormatEx, cb_size), 16);
+    }
+
+    #[test]
+    fn append_pcm_le_i16_matches_empty_even_and_odd_inputs() {
+        let mut out = Vec::new();
+        append_pcm_le_i16(&[], &mut out);
+        assert!(out.is_empty());
+
+        let even = [0x01, 0x00, 0xFF, 0xFF, 0x00, 0x80, 0xFF, 0x7F];
+        append_pcm_le_i16(&even, &mut out);
+        assert_eq!(out, vec![1, -1, i16::MIN, i16::MAX]);
+
+        let mut odd_out = Vec::new();
+        let odd = [0x34, 0x12, 0xAB, 0xCD, 0x99];
+        append_pcm_le_i16(&odd, &mut odd_out);
+        let expected: Vec<i16> = (0..odd.len() / 2)
+            .map(|i| i16::from_le_bytes([odd[i * 2], odd[i * 2 + 1]]))
+            .collect();
+        assert_eq!(odd_out, expected);
     }
 }
