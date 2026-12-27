@@ -349,16 +349,28 @@ impl PaneProjection {
         ((self.flags & POINTER_ROTATION_MASK) >> POINTER_ROTATION_SHIFT) as u8
     }
 
-    /// Projects a physical screen point `(sx, sy)` on the compositor into game client
-    /// pixels `(0..cw, 0..ch)`, accounting for UV crop and quarter-turn pane rotation.
-    pub fn project_to_client(&self, sx: i32, sy: i32, cw: u32, ch: u32) -> Option<(i32, i32)> {
-        if self.dest_w == 0 || self.dest_h == 0 || cw == 0 || ch == 0 {
+    fn finite_uv(&self) -> Option<[f32; 4]> {
+        if self.dest_w == 0 || self.dest_h == 0 {
             return None;
         }
         let uv = self.uv();
-        if !uv.iter().all(|v| v.is_finite()) {
+        uv.iter().all(|v| v.is_finite()).then_some(uv)
+    }
+
+    fn uv_with_span(&self) -> Option<([f32; 4], f64, f64)> {
+        let uv = self.finite_uv()?;
+        let uw = f64::from(uv[2] - uv[0]);
+        let vh = f64::from(uv[3] - uv[1]);
+        (uw > 1e-6 && vh > 1e-6).then_some((uv, uw, vh))
+    }
+
+    /// Projects a physical screen point `(sx, sy)` on the compositor into game client
+    /// pixels `(0..cw, 0..ch)`, accounting for UV crop and quarter-turn pane rotation.
+    pub fn project_to_client(&self, sx: i32, sy: i32, cw: u32, ch: u32) -> Option<(i32, i32)> {
+        if cw == 0 || ch == 0 {
             return None;
         }
+        let uv = self.finite_uv()?;
         let rx =
             ((f64::from(sx) - f64::from(self.dest_x)) / f64::from(self.dest_w)).clamp(0.0, 1.0);
         let ry =
@@ -383,18 +395,10 @@ impl PaneProjection {
     /// Inverse of `project_to_client`: maps a game client pixel `(gx, gy)` back to
     /// physical screen coordinates inside the compositor's drawn frame rect.
     pub fn unproject_from_client(&self, gx: i32, gy: i32, cw: u32, ch: u32) -> Option<(i32, i32)> {
-        if self.dest_w == 0 || self.dest_h == 0 || cw == 0 || ch == 0 {
+        if cw == 0 || ch == 0 {
             return None;
         }
-        let uv = self.uv();
-        if !uv.iter().all(|v| v.is_finite()) {
-            return None;
-        }
-        let uw = f64::from(uv[2] - uv[0]);
-        let vh = f64::from(uv[3] - uv[1]);
-        if !(uw > 1e-6 && vh > 1e-6) {
-            return None;
-        }
+        let (uv, uw, vh) = self.uv_with_span()?;
         let u = (f64::from(gx) + 0.5) / f64::from(cw);
         let v = (f64::from(gy) + 0.5) / f64::from(ch);
         let ru = ((u - f64::from(uv[0])) / uw).clamp(0.0, 1.0);
@@ -419,18 +423,10 @@ impl PaneProjection {
     /// Maps a normalized game client clip rect `[left, top, right, bottom]` in `0.0..=1.0`
     /// to a physical screen rect `[left, top, right, bottom]` clamped inside `dest`.
     pub fn project_clip_rect(&self, norm: [f32; 4]) -> Option<[i32; 4]> {
-        if self.dest_w == 0 || self.dest_h == 0 || !norm.iter().all(|v| v.is_finite()) {
+        if !norm.iter().all(|v| v.is_finite()) {
             return None;
         }
-        let uv = self.uv();
-        if !uv.iter().all(|v| v.is_finite()) {
-            return None;
-        }
-        let uw = f64::from(uv[2] - uv[0]);
-        let vh = f64::from(uv[3] - uv[1]);
-        if !(uw > 1e-6 && vh > 1e-6) {
-            return None;
-        }
+        let (uv, uw, vh) = self.uv_with_span()?;
         let max_r =
             (i64::from(self.dest_x) + i64::from(self.dest_w)).min(i64::from(i32::MAX)) as i32;
         let max_b =

@@ -93,6 +93,9 @@ unsafe fn create_raw_instance() -> Option<RawVkInstance> {
 
     // SAFETY: `instance` is valid; loading `vkDestroyInstance` before wrapping in `RawVkInstance`.
     let Some(destroy_fn) = (unsafe { gipa(instance, c"vkDestroyInstance".as_ptr()) }) else {
+        eprintln!(
+            "peerparty-gl: vkGetInstanceProcAddr(vkDestroyInstance) returned null; closing Vulkan loader"
+        );
         // SAFETY: `lib` is valid; cannot destroy instance without `vkDestroyInstance`.
         unsafe { libc::dlclose(lib) };
         return None;

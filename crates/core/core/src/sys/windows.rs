@@ -374,15 +374,7 @@ pub fn recv_batch_nonblocking(
 /// Sends `pkts` (`(payload, destination)`) over `sock`. Returns the number of datagrams
 /// accepted by the OS.
 pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
-    let mut sent = 0usize;
-    for &(data, dst) in pkts {
-        match sock.send_to(data, dst) {
-            Ok(_) => sent += 1,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-            Err(_) => {}
-        }
-    }
-    sent
+    super::send_batch_seq(sock, pkts)
 }
 
 /// with broadcast on. std can't set SO_REUSEADDR before bind, so this builds the socket

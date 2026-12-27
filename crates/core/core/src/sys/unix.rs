@@ -469,15 +469,7 @@ pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
 /// accepted by the OS.
 #[cfg(not(target_os = "linux"))]
 pub fn send_batch(sock: &UdpSocket, pkts: &[(&[u8], SocketAddr)]) -> usize {
-    let mut sent = 0usize;
-    for &(data, dst) in pkts {
-        match sock.send_to(data, dst) {
-            Ok(_) => sent += 1,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-            Err(_) => {}
-        }
-    }
-    sent
+    super::send_batch_seq(sock, pkts)
 }
 
 fn set_int(fd: RawFd, level: libc::c_int, opt: libc::c_int, v: libc::c_int) -> io::Result<()> {

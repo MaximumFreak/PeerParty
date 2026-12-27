@@ -80,24 +80,7 @@ const K: [u32; 64] = [
 pub fn md5(data: &[u8]) -> [u8; 16] {
     let mut state: [u32; 4] = [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
     let bits = (data.len() as u64).wrapping_mul(8);
-    let (blocks, rem) = data.as_chunks::<64>();
-    for block in blocks {
-        compress_block(&mut state, block);
-    }
-    let mut tail = [0u8; 128];
-    tail[..rem.len()].copy_from_slice(rem);
-    tail[rem.len()] = 0x80;
-    let total_tail_len = if rem.len() < 56 { 64 } else { 128 };
-    tail[total_tail_len - 8..total_tail_len].copy_from_slice(&bits.to_le_bytes());
-    let (tail_blocks, _) = tail[..total_tail_len].as_chunks::<64>();
-    for block in tail_blocks {
-        compress_block(&mut state, block);
-    }
-    let mut out = [0u8; 16];
-    for (i, x) in state.iter().enumerate() {
-        out[4 * i..4 * i + 4].copy_from_slice(&x.to_le_bytes());
-    }
-    out
+    finalize_md5(&mut state, data, bits)
 }
 
 /// Computes the MD5 digest of `data` as 32 lowercase hexadecimal characters.
@@ -122,23 +105,7 @@ pub fn hmac_md5(key: &[u8], data: &[u8]) -> [u8; 16] {
     compress_block(&mut inner_state, &ipad);
 
     let total_inner_bits = (64u64 + data.len() as u64).wrapping_mul(8);
-    let (blocks, rem) = data.as_chunks::<64>();
-    for block in blocks {
-        compress_block(&mut inner_state, block);
-    }
-    let mut tail = [0u8; 128];
-    tail[..rem.len()].copy_from_slice(rem);
-    tail[rem.len()] = 0x80;
-    let total_tail_len = if rem.len() < 56 { 64 } else { 128 };
-    tail[total_tail_len - 8..total_tail_len].copy_from_slice(&total_inner_bits.to_le_bytes());
-    let (tail_blocks, _) = tail[..total_tail_len].as_chunks::<64>();
-    for block in tail_blocks {
-        compress_block(&mut inner_state, block);
-    }
-    let mut inner_digest = [0u8; 16];
-    for (i, x) in inner_state.iter().enumerate() {
-        inner_digest[4 * i..4 * i + 4].copy_from_slice(&x.to_le_bytes());
-    }
+    let inner_digest = finalize_md5(&mut inner_state, data, total_inner_bits);
 
     let mut outer = [0u8; 80];
     for (dst, &k) in outer[..64].iter_mut().zip(k_pad.iter()) {
@@ -146,6 +113,27 @@ pub fn hmac_md5(key: &[u8], data: &[u8]) -> [u8; 16] {
     }
     outer[64..80].copy_from_slice(&inner_digest);
     md5(&outer)
+}
+
+fn finalize_md5(state: &mut [u32; 4], data: &[u8], total_bits: u64) -> [u8; 16] {
+    let (blocks, rem) = data.as_chunks::<64>();
+    for block in blocks {
+        compress_block(state, block);
+    }
+    let mut tail = [0u8; 128];
+    tail[..rem.len()].copy_from_slice(rem);
+    tail[rem.len()] = 0x80;
+    let total_tail_len = if rem.len() < 56 { 64 } else { 128 };
+    tail[total_tail_len - 8..total_tail_len].copy_from_slice(&total_bits.to_le_bytes());
+    let (tail_blocks, _) = tail[..total_tail_len].as_chunks::<64>();
+    for block in tail_blocks {
+        compress_block(state, block);
+    }
+    let mut out = [0u8; 16];
+    for (i, x) in state.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&x.to_le_bytes());
+    }
+    out
 }
 
 fn compress_block(state: &mut [u32; 4], block: &[u8; 64]) {

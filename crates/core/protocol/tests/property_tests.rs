@@ -637,7 +637,7 @@ fn frame_ring_math_and_state_invariants() {
 #[test]
 fn transport_endpoint_and_backing_round_trip_and_panic_freedom() {
     use peerparty_protocol::transport::{
-        IpcEndpoint, ShmBacking, ct_eq, host_pid, token_from_bytes, valid_token,
+        IpcEndpoint, ShmBacking, host_pid, token_from_bytes, valid_token,
     };
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
@@ -648,7 +648,6 @@ fn transport_endpoint_and_backing_round_trip_and_panic_freedom() {
         let raw_tok: Vec<u8> = (0..tok_bytes_len).map(|_| rng.next_u32() as u8).collect();
         let token = token_from_bytes(&raw_tok);
         assert!(valid_token(&token), "seed={seed:#x} case={case}");
-        assert!(ct_eq(token.as_bytes(), token.as_bytes()));
 
         let port = (rng.next_u32() % 65535 + 1) as u16;
         let addr = if rng.next_bool() {

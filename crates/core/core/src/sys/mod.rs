@@ -54,6 +54,20 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
     data_dir_override().or_else(os_data_dir)
 }
 
+/// Fallback sequential UDP send loop shared by Windows and non-Linux Unix targets.
+#[cfg(any(windows, not(target_os = "linux")))]
+fn send_batch_seq(sock: &std::net::UdpSocket, pkts: &[(&[u8], std::net::SocketAddr)]) -> usize {
+    let mut sent = 0usize;
+    for &(data, dst) in pkts {
+        match sock.send_to(data, dst) {
+            Ok(_) => sent += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(_) => {}
+        }
+    }
+    sent
+}
+
 /// `PEERPARTY_DATA_DIR`, when it's set to an absolute path.
 pub(crate) fn data_dir_override() -> Option<PathBuf> {
     std::env::var_os(crate::env::DATA_DIR)
