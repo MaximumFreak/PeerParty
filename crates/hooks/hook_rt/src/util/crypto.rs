@@ -144,12 +144,14 @@ impl Aes {
             }
             shift_rows(b);
             if round != last {
-                for c in 0..4 {
-                    let col = [b[c * 4], b[c * 4 + 1], b[c * 4 + 2], b[c * 4 + 3]];
-                    let all = col[0] ^ col[1] ^ col[2] ^ col[3];
-                    for r in 0..4 {
-                        b[c * 4 + r] = col[r] ^ all ^ xtime(col[r] ^ col[(r + 1) % 4]);
-                    }
+                let (cols, _) = b.as_chunks_mut::<4>();
+                for col in cols {
+                    let [a0, a1, a2, a3] = *col;
+                    let all = a0 ^ a1 ^ a2 ^ a3;
+                    col[0] = a0 ^ all ^ xtime(a0 ^ a1);
+                    col[1] = a1 ^ all ^ xtime(a1 ^ a2);
+                    col[2] = a2 ^ all ^ xtime(a2 ^ a3);
+                    col[3] = a3 ^ all ^ xtime(a3 ^ a0);
                 }
             }
             xor16(b, rk);
@@ -378,9 +380,14 @@ pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
 pub fn sign_hs256_jwt(payload: &crate::util::json::Json, key: &[u8]) -> String {
     let header = crate::util::encoding::base64url(br#"{"alg":"HS256","typ":"JWT"}"#);
     let body = crate::util::encoding::base64url(payload.to_string().as_bytes());
-    let signing_input = format!("{header}.{body}");
-    let sig = hmac_sha256(key, signing_input.as_bytes());
-    format!("{signing_input}.{}", crate::util::encoding::base64url(&sig))
+    let mut out = String::with_capacity(header.len() + 1 + body.len() + 1 + 43);
+    out.push_str(&header);
+    out.push('.');
+    out.push_str(&body);
+    let sig = hmac_sha256(key, out.as_bytes());
+    out.push('.');
+    out.push_str(&crate::util::encoding::base64url(&sig));
+    out
 }
 
 fn xor16(a: &mut [u8; 16], b: &[u8; 16]) {
@@ -392,20 +399,18 @@ fn xor16(a: &mut [u8; 16], b: &[u8; 16]) {
 // State is column-major: byte (row r, column c) is b[c * 4 + r].
 fn shift_rows(b: &mut [u8; 16]) {
     let t = *b;
-    for c in 0..4 {
-        for r in 0..4 {
-            b[c * 4 + r] = t[((c + r) % 4) * 4 + r];
-        }
-    }
+    *b = [
+        t[0], t[5], t[10], t[15], t[4], t[9], t[14], t[3], t[8], t[13], t[2], t[7], t[12], t[1],
+        t[6], t[11],
+    ];
 }
 
 fn inv_shift_rows(b: &mut [u8; 16]) {
     let t = *b;
-    for c in 0..4 {
-        for r in 0..4 {
-            b[((c + r) % 4) * 4 + r] = t[c * 4 + r];
-        }
-    }
+    *b = [
+        t[0], t[13], t[10], t[7], t[4], t[1], t[14], t[11], t[8], t[5], t[2], t[15], t[12], t[9],
+        t[6], t[3],
+    ];
 }
 
 // ---------------------------------------------------------------- SHA-1
@@ -947,5 +952,21 @@ mod tests {
             assert_eq!(sealed.len(), pt.len() + 16);
             assert_eq!(aes.gcm_open(&iv, aad, &sealed), Some(pt));
         }
+    }
+
+    #[test]
+    fn shift_rows_matches_formula_and_inverts() {
+        let orig: [u8; 16] = std::array::from_fn(|i| i as u8);
+        let mut expected = [0u8; 16];
+        for c in 0..4 {
+            for r in 0..4 {
+                expected[c * 4 + r] = orig[((c + r) % 4) * 4 + r];
+            }
+        }
+        let mut got = orig;
+        shift_rows(&mut got);
+        assert_eq!(got, expected);
+        inv_shift_rows(&mut got);
+        assert_eq!(got, orig);
     }
 }
