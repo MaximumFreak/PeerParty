@@ -213,7 +213,10 @@ impl Inet {
                 statics: Vec::new(),
                 selves: HashSet::new(),
                 banned: HashMap::new(),
+                next_banned_expire: None,
                 given_up: HashMap::new(),
+                next_given_up_expire: None,
+                next_cand_expire: None,
                 next_resolve: now,
                 next_save: now + Duration::from_secs(60),
                 relay: RelayState::Unconfigured,
@@ -382,6 +385,7 @@ impl Inet {
                     }
                     None if given_up => {
                         d.cands.insert(*a, disc::Cand::new(true, now));
+                        d.note_cand_expiry(now);
                     }
                     None => {}
                 }
