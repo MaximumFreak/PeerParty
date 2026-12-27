@@ -445,14 +445,21 @@ impl Dht {
             .get("id")
             .and_then(B::bytes)
             .and_then(|i| <[u8; 20]>::try_from(i).ok());
+        let mut dist_changed = false;
         if let Some(c) = cand {
             c.ask = Ask::Replied;
             c.token = r.get("token").and_then(B::bytes).map(<[u8]>::to_vec);
             if let Some(n) = node {
-                c.dist = std::array::from_fn(|i| n[i] ^ lookup.target[i]);
+                let dist = std::array::from_fn(|i| n[i] ^ lookup.target[i]);
+                if c.dist != dist {
+                    c.dist = dist;
+                    dist_changed = true;
+                }
             }
         }
-        lookup.cands.sort_by_key(|a| a.dist);
+        if dist_changed {
+            lookup.cands.sort_by_key(|a| a.dist);
+        }
         if let Some(n) = node {
             self.nodes.retain(|(_, a)| *a != from);
             if self.nodes.len() >= MAX_NODES {

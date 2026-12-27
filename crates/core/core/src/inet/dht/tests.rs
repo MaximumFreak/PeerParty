@@ -419,3 +419,122 @@ fn pending_retain_gate_skips_unexpired_and_advances_on_partial_expiry() {
     assert!(d.pending.is_empty());
     assert_eq!(d.next_pending_expire, None);
 }
+
+fn reply_with_r(query: &[u8], r_entries: Vec<(&str, B)>) -> Option<Vec<u8>> {
+    let decoded = B::decode(query)?;
+    let tx = decoded.get("t")?.bytes()?.to_vec();
+    let msg = dict(vec![
+        ("t", B::Bytes(tx)),
+        ("y", B::Bytes(b"r".to_vec())),
+        ("r", dict(r_entries)),
+    ]);
+    Some(msg.to_vec())
+}
+
+#[test]
+fn reply_skip_sort_preserves_order_and_resorts_on_dist_change() {
+    let target = [0u8; 20];
+    let a1 = test_node_addr(11);
+    let a2 = test_node_addr(12);
+    let a3 = test_node_addr(13);
+    let id1 = [1u8; 20];
+    let id2 = [2u8; 20];
+    let id3 = [3u8; 20];
+    let now = Instant::now();
+
+    let mut d = Dht::new(Vec::new(), Vec::new());
+    d.allow_private = true;
+    d.lookups.push(Lookup {
+        id: 7,
+        target,
+        announce: None,
+        started: now,
+        cands: Vec::new(),
+        values: 0,
+        evicted: 0,
+        seeded: false,
+    });
+    d.lookups[0].add(a1, Some(id1));
+    d.lookups[0].add(a2, Some(id2));
+    d.lookups[0].add(a3, Some(id3));
+    assert_eq!(
+        d.lookups[0]
+            .cands
+            .iter()
+            .map(|c| c.addr)
+            .collect::<Vec<_>>(),
+        vec![a1, a2, a3]
+    );
+
+    // 1. Reply with node == None preserves sorted order and marks Replied.
+    d.query(a2, "get_peers", vec![("info_hash", bytes(&target))], 7, now);
+    let (to, q) = &d.drain_out()[0];
+    let Some(reply_none) = reply_with_r(q, vec![]) else {
+        panic!("failed to encode reply without id");
+    };
+    assert!(d.handle(*to, &reply_none));
+    assert_eq!(
+        d.lookups[0]
+            .cands
+            .iter()
+            .map(|c| c.addr)
+            .collect::<Vec<_>>(),
+        vec![a1, a2, a3]
+    );
+    assert_eq!(d.lookups[0].cands[1].ask, Ask::Replied);
+
+    // 2. Reply with unchanged node id preserves order and distance.
+    d.query(a1, "get_peers", vec![("info_hash", bytes(&target))], 7, now);
+    let (to, q) = &d.drain_out()[0];
+    let Some(reply_same) = reply_with_id(q, id1) else {
+        panic!("failed to encode reply with same id");
+    };
+    assert!(d.handle(*to, &reply_same));
+    assert_eq!(
+        d.lookups[0]
+            .cands
+            .iter()
+            .map(|c| c.addr)
+            .collect::<Vec<_>>(),
+        vec![a1, a2, a3]
+    );
+
+    // 3. Reply changing a3's node id to [0; 20] triggers re-sort so a3 moves to front.
+    d.query(a3, "get_peers", vec![("info_hash", bytes(&target))], 7, now);
+    let (to, q) = &d.drain_out()[0];
+    let Some(reply_closer) = reply_with_id(q, [0u8; 20]) else {
+        panic!("failed to encode reply with closer id");
+    };
+    assert!(d.handle(*to, &reply_closer));
+    assert_eq!(
+        d.lookups[0]
+            .cands
+            .iter()
+            .map(|c| c.addr)
+            .collect::<Vec<_>>(),
+        vec![a3, a1, a2]
+    );
+
+    // 4. Reply carrying a compact `nodes` entry inserts it in sorted order via Lookup::add.
+    let a4 = test_node_addr(14);
+    let SocketAddr::V4(a4_v4) = a4 else {
+        panic!("expected IPv4 test address");
+    };
+    let mut compact_node = [0u8; 26];
+    compact_node[19] = 1;
+    compact_node[20..26].copy_from_slice(&to_compact(a4_v4));
+    d.query(a2, "get_peers", vec![("info_hash", bytes(&target))], 7, now);
+    let (to, q) = &d.drain_out()[0];
+    let Some(reply_nodes) = reply_with_r(q, vec![("nodes", bytes(&compact_node))]) else {
+        panic!("failed to encode reply with nodes");
+    };
+    assert!(d.handle(*to, &reply_nodes));
+    assert_eq!(
+        d.lookups[0]
+            .cands
+            .iter()
+            .map(|c| c.addr)
+            .collect::<Vec<_>>(),
+        vec![a3, a4, a1, a2]
+    );
+}
