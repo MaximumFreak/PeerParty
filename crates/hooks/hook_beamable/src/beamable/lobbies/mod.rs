@@ -129,19 +129,26 @@ impl LobbyRec {
         let max_players = (l.max_members as i32).clamp(1, 100);
 
         let mut players = Vec::new();
+        let max_cap = max_players as usize;
         if let Some(pj) = attr_str(l, "beam_players")
             && let Some(parsed) = Json::parse(&pj)
         {
             for item in parsed.as_arr() {
+                if players.len() >= max_cap {
+                    break;
+                }
                 if let Some(p) = LobbyPlayerRec::from_json(item) {
                     players.push(p);
                 }
             }
         }
-        if !l.members.is_empty() {
+        if !l.members.is_empty() && players.len() < max_cap {
             const LINEAR_DEDUP_THRESHOLD: usize = 16;
             if players.len() + l.members.len() <= LINEAR_DEDUP_THRESHOLD {
                 for m in &l.members {
+                    if players.len() >= max_cap {
+                        break;
+                    }
                     let mut buf = [0u8; 20];
                     let pid = format_i64_tag(gamer_tag_of(m.id), &mut buf);
                     if !players.iter().any(|p| p.player_id == pid) {
@@ -153,10 +160,14 @@ impl LobbyRec {
                     }
                 }
             } else {
+                let remaining = max_cap.saturating_sub(players.len());
                 let seen: HashSet<&str> = players.iter().map(|p| p.player_id.as_str()).collect();
                 let mut extra_tags: HashSet<i64> = HashSet::new();
                 let mut to_add: Vec<LobbyPlayerRec> = Vec::new();
                 for m in &l.members {
+                    if to_add.len() >= remaining {
+                        break;
+                    }
                     let tag = gamer_tag_of(m.id);
                     let mut buf = [0u8; 20];
                     let pid = format_i64_tag(tag, &mut buf);
@@ -349,9 +360,9 @@ fn lobby_to_lan_attrs(rec: &LobbyRec) -> Vec<Attr> {
     ]
 }
 
-fn publish_lobby_to_lan(rec: &mut LobbyRec) {
+fn publish_lobby_to_lan(rec: &mut LobbyRec) -> Result<(), String> {
     let Some(lan) = crate::net::lan_if_started() else {
-        return;
+        return Ok(());
     };
     let mut lob = Lobby::new(LOBBY_NS);
     lob.id = rec.lobby_id.clone();
@@ -359,12 +370,22 @@ fn publish_lobby_to_lan(rec: &mut LobbyRec) {
     lob.permission = Permission::Public;
     lob.attrs = lobby_to_lan_attrs(rec);
     if let Some(lan_id) = rec.lan_id.as_deref() {
-        if lan.is_owner(lan_id) {
-            let _ = lan.update(lan_id, Some(&lob), &[], &[]);
+        if lan.is_owner(lan_id)
+            && let Err(err) = lan.update(lan_id, Some(&lob), &[], &[])
+        {
+            crate::log!("beamable lobbies: lan.update({lan_id}) failed: {err:?}");
+            return Err(format!("lan.update failed: {err:?}"));
         }
-    } else if let Ok(created) = lan.create_lobby(lob) {
-        rec.lan_id = Some(created.id);
+    } else {
+        match lan.create_lobby(lob) {
+            Ok(created) => rec.lan_id = Some(created.id),
+            Err(err) => {
+                crate::log!("beamable lobbies: lan.create_lobby failed: {err:?}");
+                return Err(format!("lan.create_lobby failed: {err:?}"));
+            }
+        }
     }
+    Ok(())
 }
 
 fn sync_lobby_lan_id(lobby_id: &str, lan_id: Option<&str>) {
@@ -504,7 +525,9 @@ fn join_lobby_by_rec(
             }
         }
     }
-    publish_lobby_to_lan(&mut rec);
+    if let Err(err) = publish_lobby_to_lan(&mut rec) {
+        return (500, error_json(500, "ERR_LAN_SYNC", &err));
+    }
     let lobby_id = rec.lobby_id.clone();
     let resp = rec.to_json().to_string();
     {
@@ -565,7 +588,9 @@ fn remove_player_from_lobby(
         }
         emit_lobby_event("PlayerLeft", id);
     } else if let Some(mut s) = snap {
-        publish_lobby_to_lan(&mut s);
+        if let Err(err) = publish_lobby_to_lan(&mut s) {
+            crate::log!("beamable lobbies: kick publish failed for {id}: {err}");
+        }
         sync_lobby_lan_id(id, s.lan_id.as_deref());
         emit_lobby_event("PlayerKicked", id);
     } else {

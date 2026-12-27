@@ -687,7 +687,10 @@ fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
                 id: me,
                 attrs: Vec::new(),
             }];
-            let _ = lan.create_lobby(lobby);
+            if let Err(err) = lan.create_lobby(lobby) {
+                crate::log!("accelbyte lobby_ws: mm create_lobby({session_id}) failed: {err:?}");
+                continue;
+            }
             note_joined_lobby(false, &session_id);
         }
 

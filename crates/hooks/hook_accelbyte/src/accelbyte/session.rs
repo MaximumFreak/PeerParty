@@ -627,6 +627,7 @@ pub fn promote_leader(ns: &str, session_id: &str, is_party: bool, req: &Request)
         && let Err(e) = lan.promote(session_id, peer)
     {
         crate::log!("accelbyte session: lan.promote({session_id}) failed: {e:?}");
+        return json_error(500, 20000, "failed to promote session leader");
     }
     match lan.lobby(session_id) {
         Some(lobby) => (200, session_resp_json(ns, &lobby, is_party)),

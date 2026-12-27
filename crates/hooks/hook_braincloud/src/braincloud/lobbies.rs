@@ -231,8 +231,10 @@ fn publish_lobby_to_lan(rec: &LobbyRecord) -> Option<String> {
     let lan = crate::net::lan_if_started()?;
     let lob = build_lan_lobby(rec);
     if let Some(ref lan_id) = rec.lan_id {
-        if lan.is_owner(lan_id) {
-            let _ = lan.update(lan_id, Some(&lob), &[], &[]);
+        if lan.is_owner(lan_id)
+            && let Err(err) = lan.update(lan_id, Some(&lob), &[], &[])
+        {
+            crate::log!("braincloud lobbies: lan.update({lan_id}) failed: {err:?}");
         }
         return Some(lan_id.clone());
     }

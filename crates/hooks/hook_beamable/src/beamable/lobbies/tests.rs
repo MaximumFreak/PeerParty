@@ -252,7 +252,7 @@ fn from_lan_lobby_handles_512_members_with_duplicates() {
         panic!("parsed lobby");
     };
     let actual: Vec<String> = rec.players.iter().map(|p| p.player_id.clone()).collect();
-    assert_eq!(actual, expected);
+    assert_eq!(actual, &expected[..100]);
 }
 
 #[test]
@@ -393,4 +393,41 @@ fn find_lobby_by_player_matches_local_hit_and_missing_player() {
     assert_eq!(found_rec.lobby_id, hit_id);
     assert_eq!(found_rec.name, "player-lookup-test");
     assert!(missing.is_none());
+}
+
+#[test]
+fn from_lan_lobby_caps_oversized_players_and_members() {
+    let mut lobby = Lobby::new(LOBBY_NS);
+    lobby.id = "beam-cap-test".to_string();
+    lobby.max_members = 3;
+    let players_json = Json::Arr(
+        (0..10)
+            .map(|i| Json::obj(vec![("playerId", Json::str(format!("p{i}")))]))
+            .collect(),
+    )
+    .to_string();
+    lobby.attrs = vec![
+        pub_attr("beam_lobby_id", "beam-cap-test"),
+        pub_attr("beam_players", &players_json),
+    ];
+    for i in 0u8..8 {
+        lobby.members.push(peerparty_core::Member {
+            id: peerparty_core::PeerId([i; 16]),
+            attrs: Vec::new(),
+        });
+    }
+    let rec = LobbyRec::from_lan_lobby(&lobby).expect("lobby rec");
+    assert_eq!(rec.max_players, 3);
+    assert_eq!(rec.players.len(), 3);
+    assert_eq!(rec.players[0].player_id, "p0");
+    assert_eq!(rec.players[2].player_id, "p2");
+
+    // Also verify capping when beam_players has fewer entries than max_members and members overflows.
+    let small_json = Json::Arr(vec![Json::obj(vec![("playerId", Json::str("seed"))])]).to_string();
+    lobby.attrs = vec![
+        pub_attr("beam_lobby_id", "beam-cap-test-2"),
+        pub_attr("beam_players", &small_json),
+    ];
+    let rec2 = LobbyRec::from_lan_lobby(&lobby).expect("lobby rec");
+    assert_eq!(rec2.players.len(), 3);
 }
