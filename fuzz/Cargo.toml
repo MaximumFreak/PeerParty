@@ -94,7 +94,7 @@ shift_xmpp = ["dep:peerparty_hook_shift"]
 ubisoft_proto = ["dep:peerparty_hook_ubisoft"]
 ugs_wire = ["dep:peerparty_hook_ugs"]
 vk_dmabuf = ["dep:peerparty_vk_proto"]
-xboxlive_proto = ["dep:peerparty_hook_xboxlive"]
+xboxlive_proto = ["dep:peerparty_hook_xboxlive", "dep:peerparty_hook_rt"]
 
 [dependencies]
 libfuzzer-sys = "0.4"
