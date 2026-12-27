@@ -30,12 +30,32 @@ from workspace_graph import (  # noqa: E402
 from workspace_graph.cli import fetch_pr_files, write_github_outputs  # noqa: E402
 
 _CRATE_REF_RE = re.compile(r"\b(peerparty_[a-z0-9_]+)\b")
+_PATH_MOD_RE = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
 _FULL_TRIGGER_RE = re.compile(
     r"^(?:Cargo\.(?:toml|lock)|\.cargo/|rust-toolchain\.toml|"
     r"vendor/|fuzz/Cargo\.(?:toml|lock)|\.github/actions/install-rustup-nightly/|"
     r"\.github/workflows/fuzz\.yml|"
     r"tools/fuzz_plan\.py|tools/workspace_graph(?:\.py|/))"
 )
+
+
+def _read_target_sources(target_file: pathlib.Path) -> list[str]:
+    """Read a fuzz target and any local modules referenced via `#[path = "..."]`."""
+    sources: list[str] = []
+    seen: set[pathlib.Path] = set()
+    stack = [target_file.resolve()]
+    while stack:
+        current = stack.pop()
+        if current in seen or not current.is_file():
+            continue
+        seen.add(current)
+        text = current.read_text(encoding="utf-8")
+        sources.append(text)
+        for rel in _PATH_MOD_RE.findall(text):
+            mod_path = (current.parent / rel).resolve()
+            if mod_path.is_file() and mod_path not in seen:
+                stack.append(mod_path)
+    return sources
 
 
 def discover_fuzz_target_closures(
@@ -46,12 +66,10 @@ def discover_fuzz_target_closures(
     pkg_to_member = {pkg: member for member, pkg in graph.pkg_name.items()}
     closures: dict[str, tuple[str, ...]] = {}
     for target_file in sorted(targets_dir.glob("*.rs")):
-        text = target_file.read_text(encoding="utf-8")
-        direct_members = [
-            pkg_to_member[pkg]
-            for pkg in sorted(set(_CRATE_REF_RE.findall(text)))
-            if pkg in pkg_to_member
-        ]
+        pkgs: set[str] = set()
+        for text in _read_target_sources(target_file):
+            pkgs.update(_CRATE_REF_RE.findall(text))
+        direct_members = [pkg_to_member[pkg] for pkg in sorted(pkgs) if pkg in pkg_to_member]
         closures[target_file.stem] = graph.transitive_deps(direct_members, include_dev=False)
     return closures
 

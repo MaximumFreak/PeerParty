@@ -33,9 +33,10 @@ runs:
           echo "prebaked=false" >> "$GITHUB_OUTPUT"
         fi
 
-    - name: Cache appimagetool
+    - name: Restore appimagetool
+      id: appimagetool_cache
       if: steps.tool_check.outputs.prebaked != 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: appimagetool-x86_64.AppImage
         key: appimagetool-1.9.1-ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
@@ -103,3 +104,11 @@ runs:
         HASH="$(sha256sum "$OUT_PATH" | awk '{print $1}')"
         printf "%s  %s\n" "$HASH" "$(basename "$OUT_PATH")" > "${OUT_PATH}.sha256"
         echo "sha256=$HASH" >> "$GITHUB_OUTPUT"
+
+    - name: Save appimagetool
+      if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && steps.tool_check.outputs.prebaked != 'true' && steps.appimagetool_cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: appimagetool-x86_64.AppImage
+        key: appimagetool-1.9.1-ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
