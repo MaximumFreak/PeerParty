@@ -308,26 +308,26 @@ pub fn get_users(query: &[(String, String)]) -> (u16, String) {
 /// `GET /v2/friend` — lists connected LAN peers as mutual friends (`state: 0`).
 pub fn list_friends(query: &[(String, String)]) -> (u16, String) {
     let filter_state = query_one(query, "state").and_then(|s| s.parse::<i32>().ok());
+    let peers = crate::net::lan().map(|l| l.peers()).unwrap_or_default();
     let overrides = lock_ordered(
         &state().friend_overrides,
         LockLevel::SdkState,
         "nakama.friends",
-    );
+    )
+    .clone();
     let now = now_iso();
     let mut friends = Vec::new();
-    if let Some(lan) = crate::net::lan() {
-        for (peer, name) in lan.peers() {
-            let pid = super::peer_uuid(peer);
-            let st = overrides.get(&pid).copied().unwrap_or(0);
-            if filter_state.is_some_and(|want| want != st) {
-                continue;
-            }
-            friends.push(Json::obj(vec![
-                ("user", user_json(&pid, &name, &name, true, None)),
-                ("state", Json::int(i64::from(st))),
-                ("update_time", Json::str(&now)),
-            ]));
+    for (peer, name) in peers {
+        let pid = super::peer_uuid(peer);
+        let st = overrides.get(&pid).copied().unwrap_or(0);
+        if filter_state.is_some_and(|want| want != st) {
+            continue;
         }
+        friends.push(Json::obj(vec![
+            ("user", user_json(&pid, &name, &name, true, None)),
+            ("state", Json::int(i64::from(st))),
+            ("update_time", Json::str(&now)),
+        ]));
     }
     let out = Json::obj(vec![
         ("friends", Json::Arr(friends)),

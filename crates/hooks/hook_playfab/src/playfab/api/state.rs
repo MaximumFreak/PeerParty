@@ -84,6 +84,7 @@ pub(super) struct State {
 #[derive(Default)]
 pub(super) struct Saved {
     pub(super) loaded: bool,
+    pub(super) rev: u64,
     pub(super) stats: BTreeMap<String, f64>,
     pub(super) user: BTreeMap<String, String>,
     pub(super) publisher: BTreeMap<String, String>,
@@ -156,10 +157,8 @@ pub(super) fn with_saved<T>(f: impl FnOnce(&mut Saved) -> T) -> T {
     f(s)
 }
 
-pub(super) fn save(s: &Saved) -> std::io::Result<()> {
-    let Some(p) = saved_path() else {
-        return Ok(());
-    };
+pub(super) fn serialize_saved(s: &Saved) -> Option<(PathBuf, String)> {
+    let p = saved_path()?;
     let map = |m: &BTreeMap<String, String>| {
         Json::Obj(
             m.iter()
@@ -181,20 +180,33 @@ pub(super) fn save(s: &Saved) -> std::io::Result<()> {
         ("UserPublisherData", map(&s.publisher)),
         ("DataVersion", Json::Num(s.version)),
     ]);
+    Some((p, j.to_string()))
+}
+
+pub(super) fn persist_saved(rev: u64, doc: Option<(PathBuf, String)>) -> std::io::Result<()> {
+    let Some((p, body)) = doc else {
+        return Ok(());
+    };
+    let mut last_rev = crate::playfab::lock_sdk(&PERSIST, "playfab.api.persist");
+    if *last_rev >= rev {
+        return Ok(());
+    }
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d)?;
     }
     crate::ipc::local_store("PlayFab", &p);
-    if let Err(e) = crate::saves::write_whole(&p, j.to_string().as_bytes()) {
+    if let Err(e) = crate::saves::write_whole(&p, body.as_bytes()) {
         log!(
             "playfab: couldn't save the player's data to {}: {e}",
             p.display()
         );
         return Err(e);
     }
+    *last_rev = rev;
     Ok(())
 }
 
+static PERSIST: Mutex<u64> = Mutex::new("playfab.api.persist", 0);
 pub(super) static STATE: LazyLock<Mutex<State>> =
     LazyLock::new(|| Mutex::new("playfab.api.state", Default::default()));
 /// Matchmaking decides one ticket at a time (the LAN search before it runs without it:

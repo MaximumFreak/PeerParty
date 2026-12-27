@@ -36,6 +36,19 @@ struct LobbyMember {
 }
 
 impl LobbyMember {
+    fn new(account_id: String, team_index: i32) -> Self {
+        Self {
+            account_id,
+            team_index,
+            ready: false,
+            loadout_locked: false,
+            handicap: 0,
+            character_slug: String::new(),
+            skin_slug: String::new(),
+            is_bot: false,
+        }
+    }
+
     fn to_json(&self) -> Json {
         Json::obj(vec![
             ("AccountId", Json::str(&self.account_id)),
@@ -85,16 +98,7 @@ impl HydraLobby {
             match_time_secs: 420,
             enabled_maps: Vec::new(),
             world_buffs: Vec::new(),
-            members: vec![LobbyMember {
-                account_id: leader_id,
-                team_index: 0,
-                ready: false,
-                loadout_locked: false,
-                handicap: 0,
-                character_slug: String::new(),
-                skin_slug: String::new(),
-                is_bot: false,
-            }],
+            members: vec![LobbyMember::new(leader_id, 0)],
             lan_lobby_id: None,
             match_id: None,
             match_key: None,
@@ -446,7 +450,7 @@ fn launch_lobby_match(lobby: &mut HydraLobby, template_id: &str) {
         return;
     }
     let expected = (lobby.members.iter().filter(|m| !m.is_bot).count() as u8).clamp(1, 4);
-    rollback::register_match(&match_id, expected);
+    rollback::register_match(&match_id, expected, Some(&match_key));
     let host_ip = resolve_host_ip(crate::net::lan().map(|l| l.me()));
 
     lobby.match_id = Some(match_id.clone());
@@ -517,16 +521,7 @@ pub fn handle_ssc(verb: &str, body: &Json) -> (u16, Json) {
                 {
                     if !rec.members.iter().any(|m| m.account_id == my_id) {
                         let team = (rec.members.len() % 2) as i32;
-                        rec.members.push(LobbyMember {
-                            account_id: my_id.clone(),
-                            team_index: team,
-                            ready: false,
-                            loadout_locked: false,
-                            handicap: 0,
-                            character_slug: String::new(),
-                            skin_slug: String::new(),
-                            is_bot: false,
-                        });
+                        rec.members.push(LobbyMember::new(my_id.clone(), team));
                     }
                     let doc = rec.to_document();
                     st.active_lobby_id = Some(fid);
@@ -543,16 +538,7 @@ pub fn handle_ssc(verb: &str, body: &Json) -> (u16, Json) {
                     let _ = lan.join(&lan_l);
                 }
                 if !hl.members.iter().any(|m| m.account_id == my_id) {
-                    hl.members.push(LobbyMember {
-                        account_id: my_id,
-                        team_index: 1,
-                        ready: false,
-                        loadout_locked: false,
-                        handicap: 0,
-                        character_slug: String::new(),
-                        skin_slug: String::new(),
-                        is_bot: false,
-                    });
+                    hl.members.push(LobbyMember::new(my_id, 1));
                 }
                 let doc = hl.to_document();
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
@@ -673,10 +659,21 @@ pub fn handle_ssc(verb: &str, body: &Json) -> (u16, Json) {
             };
             if let Some(ref mut rec) = rec_opt {
                 let mode = rec.game_mode.clone();
+                let lobby_id = rec.lobby_id.clone();
                 launch_lobby_match(rec, &mode);
-                let doc = rec.to_document();
                 let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.lobby");
-                st.lobbies.insert(rec.lobby_id.clone(), rec.clone());
+                let doc = if let Some(cur) = st.lobbies.get_mut(&lobby_id) {
+                    cur.match_id = rec.match_id.clone();
+                    cur.match_key = rec.match_key.clone();
+                    cur.server_host = rec.server_host.clone();
+                    cur.server_port = rec.server_port;
+                    if rec.lan_lobby_id.is_some() {
+                        cur.lan_lobby_id = rec.lan_lobby_id.clone();
+                    }
+                    cur.to_document()
+                } else {
+                    rec.to_document()
+                };
                 return ssc_ok(Json::obj(vec![("lobby", doc)]));
             }
             let mut fresh = HydraLobby::new_local(my_id, true);

@@ -409,7 +409,8 @@ pub(super) fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
     let my_pres = peer_presence_with_name(lan, lan.me(), &my_name);
     let mut matches_to_create: Vec<String> = Vec::new();
     let mut mm_to_leave: Vec<(bool, String)> = Vec::new();
-    let mut outbound: Vec<(SyncSender<Out>, Json)> = Vec::new();
+    type PendingMatch = (SyncSender<Out>, String, String, Vec<(PeerId, String)>);
+    let mut pending_outbound: Vec<PendingMatch> = Vec::new();
 
     {
         let mut sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
@@ -432,24 +433,12 @@ pub(super) fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
                         matches_to_create.push(shared_match_id.clone());
                     }
                     let has_remote = candidates.iter().any(|(p, _)| *p != lan.me());
-                    let users: Vec<Json> = candidates
-                        .iter()
-                        .map(|(p, _)| {
-                            Json::obj(vec![
-                                ("presence", peer_presence_with_name(lan, *p, &my_name)),
-                                ("string_properties", Json::obj(vec![])),
-                                ("numeric_properties", Json::obj(vec![])),
-                            ])
-                        })
-                        .collect();
-                    let self_user = Json::obj(vec![
-                        ("presence", my_pres.clone()),
-                        ("string_properties", Json::obj(vec![])),
-                        ("numeric_properties", Json::obj(vec![])),
-                    ]);
-                    let matched =
-                        build_matchmaker_matched(&t.ticket, &shared_match_id, users, self_user);
-                    outbound.push((sock.tx.clone(), matched));
+                    pending_outbound.push((
+                        sock.tx.clone(),
+                        t.ticket.clone(),
+                        shared_match_id,
+                        candidates,
+                    ));
                     mm_to_leave.push((has_remote, t.lobby_id.clone()));
                     completed.push(idx);
                 }
@@ -459,6 +448,29 @@ pub(super) fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
             }
         }
     }
+
+    let outbound: Vec<(SyncSender<Out>, Json)> = pending_outbound
+        .into_iter()
+        .map(|(tx, ticket, shared_match_id, candidates)| {
+            let users: Vec<Json> = candidates
+                .iter()
+                .map(|(p, _)| {
+                    Json::obj(vec![
+                        ("presence", peer_presence_with_name(lan, *p, &my_name)),
+                        ("string_properties", Json::obj(vec![])),
+                        ("numeric_properties", Json::obj(vec![])),
+                    ])
+                })
+                .collect();
+            let self_user = Json::obj(vec![
+                ("presence", my_pres.clone()),
+                ("string_properties", Json::obj(vec![])),
+                ("numeric_properties", Json::obj(vec![])),
+            ]);
+            let matched = build_matchmaker_matched(&ticket, &shared_match_id, users, self_user);
+            (tx, matched)
+        })
+        .collect();
 
     // Create deterministic host match lobbies before notifying sockets so remote peers
     // calling `match_join` with the token immediately find the lobby on LAN.

@@ -165,6 +165,14 @@ impl ClientHandle {
         }
     }
 
+    fn push_state_event(&mut self, ev: StateEvent) {
+        const MAX_STATE_EVENTS: usize = 64;
+        if self.state_events.len() >= MAX_STATE_EVENTS {
+            self.state_events.pop_front();
+        }
+        self.state_events.push_back(ev);
+    }
+
     fn reset_session_state(&mut self) {
         self.connected_at = None;
         self.room_time_base = 0.0;
@@ -368,12 +376,12 @@ pub fn connect(handle: usize, server_answer: &str) -> bool {
         c.connected_at = Some(Instant::now());
         c.stats = StatsSnapshot::default();
 
-        c.state_events.push_back(StateEvent {
+        c.push_state_event(StateEvent {
             code: EVENT_CONNECTING,
             message: String::new(),
             internals: String::new(),
         });
-        c.state_events.push_back(StateEvent {
+        c.push_state_event(StateEvent {
             code: EVENT_CONNECTED,
             message: String::new(),
             internals: String::new(),
@@ -422,7 +430,7 @@ pub fn disconnect(handle: usize) {
         };
         c.connected = false;
         c.reset_session_state();
-        c.state_events.push_back(StateEvent {
+        c.push_state_event(StateEvent {
             code: EVENT_DISCONNECTED_BY_USER,
             message: String::new(),
             internals: String::new(),

@@ -498,6 +498,7 @@ struct State {
     /// Networks we created and haven't connected to yet: guid -> (config, invitation id,
     /// the entity ids it is for, its revocability).
     hosted: HashMap<String, (NetConfig, String, Vec<String>, u32)>,
+    hosted_order: VecDeque<String>,
     queue: Vec<Change>,
     /// Batches handed out by PartyStartProcessingStateChanges that the game hasn't
     /// returned all of yet, oldest first. Games may hold several, and return their

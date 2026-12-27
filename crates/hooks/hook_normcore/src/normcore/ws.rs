@@ -103,7 +103,8 @@ fn pump_loop() {
                 lan.receive_where(None, |s| s == SIG_SOCK || s == DATA_SOCK || s == AUDIO_SOCK)
             {
                 had_work = true;
-                handle_lan_packet(pkt.peer, &pkt.socket, &pkt.data);
+                let known_peer = lan.peers().iter().any(|(p, _)| *p == pkt.peer);
+                handle_lan_packet(pkt.peer, known_peer, &pkt.socket, &pkt.data);
             }
         }
         if !had_work {
@@ -138,11 +139,15 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
     }
 }
 
-fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
+fn handle_lan_packet(from: PeerId, known_peer: bool, socket: &str, data: &[u8]) {
     if socket == DATA_SOCK {
         super::client::on_lan_packet(from, data);
     } else if socket == SIG_SOCK
+        && known_peer
+        && !data.is_empty()
+        && data.len() <= MESSAGE_MAX
         && let Ok(text) = std::str::from_utf8(data)
+        && Json::parse(text).is_some()
     {
         broadcast(text);
     }

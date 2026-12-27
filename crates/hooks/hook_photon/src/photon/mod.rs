@@ -582,21 +582,19 @@ fn target() -> Option<(IpAddr, String)> {
         // Release `STATE` while waiting so concurrent `redirect()` / `STATE` callers aren't blocked.
         let _ = wait_for_peer_host(DISCOVERY_WAIT, peer_host);
     }
-    let mut st = lock_sdk(&STATE, "photon.state");
     if let Some(chosen) = peer_host() {
-        // A non-public peer with a lower id hosts too (both started at once): its rooms
-        // win for new connections, and we clear our `photon=host` presence so other peers
-        // don't split-brain between us. Never yield to a public stranger while we host.
+        let mut st = lock_sdk(&STATE, "photon.state");
         let running = matches!(st.host, HostState::Running(_));
-        let yield_to_peer = !running || lan.is_some_and(|l| should_yield_to(l.me(), &chosen));
-        if yield_to_peer {
-            if running && st.advertising {
+        // Never yield to a public stranger while we host; yield to lower-id non-public peers.
+        if !running || lan.is_some_and(|l| should_yield_to(l.me(), &chosen)) {
+            let clear_adv = running && st.advertising;
+            if clear_adv {
                 st.advertising = false;
+            }
+            drop(st);
+            if clear_adv {
                 crate::net::set_presence(PRESENCE, vec![]);
-                log!(
-                    "photon: yielding host presence to lower-id peer {}",
-                    chosen.name
-                );
+                log!("photon: yielding host to lower-id peer {}", chosen.name);
             }
             return Some((chosen.ip, format!("Photon servers on {}", chosen.name)));
         }
@@ -605,80 +603,87 @@ fn target() -> Option<(IpAddr, String)> {
         .sdk
         .photon_ip
         .unwrap_or_else(peerparty_core::bind_ip);
-    if matches!(st.host, HostState::ExistingLocal) && local_port_free(bind, server::PORTS[0][0]) {
-        log!(
-            "photon: local port {} became free; starting our own Photon servers",
-            server::PORTS[0][0]
-        );
-        st.host = HostState::Idle;
-    }
-    if let Some(found) = local_target(&st.host, own_ip()) {
-        if matches!(st.host, HostState::Running(_)) && !st.advertising {
-            st.advertising = true;
+    let was_existing = matches!(
+        lock_sdk(&STATE, "photon.state").host,
+        HostState::ExistingLocal
+    );
+    let port_free = was_existing && local_port_free(bind, server::PORTS[0][0]);
+    let (found, set_adv) = {
+        let mut st = lock_sdk(&STATE, "photon.state");
+        if port_free && matches!(st.host, HostState::ExistingLocal) {
+            log!("photon: port {} free; starting host", server::PORTS[0][0]);
+            st.host = HostState::Idle;
+        }
+        if let Some(found) = local_target(&st.host, own_ip()) {
+            let adv = matches!(st.host, HostState::Running(_)) && !st.advertising;
+            if adv {
+                st.advertising = true;
+            }
+            (Some(found), adv)
+        } else if matches!(st.host, HostState::Failed) {
+            return None;
+        } else {
+            (None, false)
+        }
+    };
+    if let Some(found) = found {
+        if set_adv {
             crate::net::set_presence(PRESENCE, vec![(PRESENCE.into(), "host".into())]);
         }
         return Some(found);
     }
-    if matches!(st.host, HostState::Failed) {
-        return None;
-    }
     if bind != peerparty_core::bind_ip() {
         log!("photon: serving on {bind} (PEERPARTY_PHOTON_IP)");
     }
+    let peer_id = |addr| crate::net::lan().and_then(|l| peer_at(l, addr));
     let opts = host::Options::standard(
         IpAddr::V4(bind),
         Box::new(advertise),
-        Box::new(|addr| {
-            crate::net::lan()
-                .and_then(|lan| peer_at(lan, addr))
-                .map(|p| p.0)
-        }),
-        Arc::new(|addr: SocketAddr| {
-            addr.ip().is_loopback()
-                || crate::net::lan()
-                    .and_then(|lan| peer_at(lan, addr))
-                    .is_some()
-        }),
+        Box::new(move |addr| peer_id(addr).map(|p| p.0)),
+        Arc::new(move |addr: SocketAddr| addr.ip().is_loopback() || peer_id(addr).is_some()),
         Arc::new(|s: &str| log!("{s}")),
     );
     match host::Host::start(opts) {
         Ok(h) => {
-            st.host = HostState::Running(h);
-            st.advertising = true;
-            crate::net::set_presence(PRESENCE, vec![(PRESENCE.into(), "host".into())]);
-            log!("photon servers started; Photon lookups resolve here (LAN peers come to this PC)");
+            let (installed, extra_host) = {
+                let mut st = lock_sdk(&STATE, "photon.state");
+                if matches!(st.host, HostState::Running(_)) {
+                    (false, Some(h))
+                } else {
+                    st.host = HostState::Running(h);
+                    st.advertising = true;
+                    (true, None)
+                }
+            };
+            drop(extra_host);
+            if installed {
+                crate::net::set_presence(PRESENCE, vec![(PRESENCE.into(), "host".into())]);
+                log!("photon servers started; routing LAN peers to this PC");
+            }
             Some((IpAddr::V4(own_ip()), "PeerParty's Photon servers".into()))
         }
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            // In split-screen, another slot on this PC may have just bound the ports
-            // before its `photon=host` presence reached us. Wait briefly (without holding
-            // `STATE`) so we route to its virtual LAN address (`10.240.x.y` -> `ipfwd`)
-            // instead of falling back to `127.0.0.1`.
-            if crate::net::vlan::active() && lan.is_some() {
-                drop(st);
-                if let Some(chosen) = wait_for_peer_host(SPLIT_SCREEN_HOST_WAIT, peer_host) {
-                    log!(
-                        "photon: split-screen host {} appeared after AddrInUse; routing via {}",
-                        chosen.name,
-                        chosen.ip
-                    );
-                    return Some((chosen.ip, format!("Photon servers on {}", chosen.name)));
-                }
-                st = lock_sdk(&STATE, "photon.state");
-                if let Some(found) = local_target(&st.host, own_ip()) {
-                    return Some(found);
-                }
+            if crate::net::vlan::active()
+                && lan.is_some()
+                && let Some(chosen) = wait_for_peer_host(SPLIT_SCREEN_HOST_WAIT, peer_host)
+            {
+                log!("photon: routing via {} after AddrInUse", chosen.name);
+                return Some((chosen.ip, format!("Photon servers on {}", chosen.name)));
             }
-            // Another copy on this PC (or a local Photon server) has the ports.
+            let mut st = lock_sdk(&STATE, "photon.state");
+            if let Some(found) = local_target(&st.host, own_ip()) {
+                return Some(found);
+            }
             st.host = HostState::ExistingLocal;
-            log!("photon ports already in use on this PC ({e}); using the servers already there");
-            Some((
-                IpAddr::V4(own_ip()),
-                "Photon servers already on this PC".into(),
-            ))
+            log!("photon ports already in use ({e}); using existing servers");
+            let msg = "Photon servers already on this PC".into();
+            Some((IpAddr::V4(own_ip()), msg))
         }
         Err(e) => {
-            st.host = HostState::Failed;
+            let mut st = lock_sdk(&STATE, "photon.state");
+            if !matches!(st.host, HostState::Running(_)) {
+                st.host = HostState::Failed;
+            }
             log!("photon servers could not start: {e}; Photon lookups are left alone");
             None
         }

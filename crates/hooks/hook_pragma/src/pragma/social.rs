@@ -98,27 +98,29 @@ fn friend_entry_json(social_id: &str, name: &str, disc: &str, presence: &Presenc
     ])
 }
 
-fn build_friend_list_payload(st: &SocialState, local_social_id: &str) -> Json {
+fn build_friend_list_payload(
+    st: &SocialState,
+    local_social_id: &str,
+    peers: &[(peerparty_core::PeerId, String)],
+) -> Json {
     let mut seen = BTreeSet::new();
     let mut friends_json = Vec::new();
     let default_pres = PresenceRec::default();
 
-    if let Some(lan) = crate::net::lan_if_started() {
-        for (peer_id, peer_name) in lan.peers() {
-            let sid = social_id_of(peer_id);
-            if sid == local_social_id || st.blocked.contains(&sid) {
-                continue;
-            }
-            if seen.insert(sid.clone()) {
-                let disc = discriminator_of(peer_id);
-                let name = if peer_name.trim().is_empty() {
-                    format!("Player{disc}")
-                } else {
-                    peer_name
-                };
-                let pres = st.peer_presence.get(&sid).unwrap_or(&default_pres);
-                friends_json.push(friend_entry_json(&sid, &name, &disc, pres));
-            }
+    for (peer_id, peer_name) in peers {
+        let sid = social_id_of(*peer_id);
+        if sid == local_social_id || st.blocked.contains(&sid) {
+            continue;
+        }
+        if seen.insert(sid.clone()) {
+            let disc = discriminator_of(*peer_id);
+            let name = if peer_name.trim().is_empty() {
+                format!("Player{disc}")
+            } else {
+                peer_name.clone()
+            };
+            let pres = st.peer_presence.get(&sid).unwrap_or(&default_pres);
+            friends_json.push(friend_entry_json(&sid, &name, &disc, pres));
         }
     }
 
@@ -199,7 +201,11 @@ pub fn on_lan_peer_presence(social_id: String, online: bool) {
     ws::broadcast_notification("PresenceRpc.PresenceUpdateV1Notification", notif);
 }
 
-fn build_presences_list(st: &SocialState, local_social_id: &str) -> Vec<Json> {
+fn build_presences_list(
+    st: &SocialState,
+    local_social_id: &str,
+    peers: &[(peerparty_core::PeerId, String)],
+) -> Vec<Json> {
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     let default_pres = PresenceRec::default();
@@ -207,15 +213,13 @@ fn build_presences_list(st: &SocialState, local_social_id: &str) -> Vec<Json> {
     seen.insert(local_social_id.to_string());
     out.push(st.local_presence.to_json(local_social_id));
 
-    if let Some(lan) = crate::net::lan_if_started() {
-        for (peer_id, _) in lan.peers() {
-            let sid = social_id_of(peer_id);
-            if st.blocked.contains(&sid) || !seen.insert(sid.clone()) {
-                continue;
-            }
-            let pres = st.peer_presence.get(&sid).unwrap_or(&default_pres);
-            out.push(pres.to_json(&sid));
+    for (peer_id, _) in peers {
+        let sid = social_id_of(*peer_id);
+        if st.blocked.contains(&sid) || !seen.insert(sid.clone()) {
+            continue;
         }
+        let pres = st.peer_presence.get(&sid).unwrap_or(&default_pres);
+        out.push(pres.to_json(&sid));
     }
 
     for (sid, pres) in &st.peer_presence {
@@ -236,11 +240,14 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
     match rpc_type {
         "FriendRpc.GetFriendListAndRegisterOnlineV1Request"
         | "FriendRpc.GetFriendListV1Request" => {
+            let peers = crate::net::lan_if_started()
+                .map(|l| l.peers())
+                .unwrap_or_default();
             let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.social");
             if rpc_type == "FriendRpc.GetFriendListAndRegisterOnlineV1Request" {
                 st.local_presence.basic_presence = "ONLINE".to_string();
             }
-            let body = build_friend_list_payload(&st, &local_social_id);
+            let body = build_friend_list_payload(&st, &local_social_id, &peers);
             (200, rpc_response(request_id, &resp_type, body))
         }
         "FriendRpc.SendFriendInviteBySocialIdV1Request" => {
@@ -433,8 +440,11 @@ pub fn handle_rpc(request_id: u64, rpc_type: &str, payload: &Json) -> (u16, Stri
         "PresenceRpc.GetPresencesV1Request"
         | "PresenceRpc.SyncPresenceV1Request"
         | "PresenceRpc.GetPresenceCacheV1Request" => {
+            let peers = crate::net::lan_if_started()
+                .map(|l| l.peers())
+                .unwrap_or_default();
             let st = lock_ordered(state(), LockLevel::SdkState, "pragma.social");
-            let presences = build_presences_list(&st, &local_social_id);
+            let presences = build_presences_list(&st, &local_social_id, &peers);
             let body = Json::obj(vec![("presences", Json::Arr(presences))]);
             (200, rpc_response(request_id, &resp_type, body))
         }
