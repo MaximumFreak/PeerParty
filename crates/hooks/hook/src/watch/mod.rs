@@ -227,7 +227,11 @@ fn resolve_plugin_dll(plugin_dir: &Path, name: &str) -> Option<PathBuf> {
     if exact.is_file() {
         return Some(exact);
     }
-    if !name.to_ascii_lowercase().ends_with(".dll") {
+    if name
+        .as_bytes()
+        .last_chunk::<4>()
+        .is_none_or(|s| !s.eq_ignore_ascii_case(b".dll"))
+    {
         let with_ext = plugin_dir.join(format!("{name}.dll"));
         if with_ext.is_file() {
             return Some(with_ext);

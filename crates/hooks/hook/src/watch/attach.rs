@@ -224,7 +224,9 @@ pub(super) fn consider_non_sdk_module(
 }
 
 fn is_input_module(name: &str) -> bool {
-    name.to_ascii_lowercase().starts_with("xinput")
+    name.as_bytes()
+        .get(..6)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"xinput"))
         || name.eq_ignore_ascii_case("dinput8.dll")
         || name.eq_ignore_ascii_case("dinput.dll")
         || name.eq_ignore_ascii_case("winmm.dll")
@@ -426,4 +428,20 @@ fn attach_dnsapi(m: &Mod, exports: &[pe::Export]) {
         crate::net::dns::attach_dnsapi(exports)
     };
     log!("dns {} hooked {n}", m.full);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_input_module;
+
+    #[test]
+    fn is_input_module_handles_case_short_and_utf8() {
+        assert!(is_input_module("xinput1_4.dll"));
+        assert!(is_input_module("XINPUT9_1_0.dll"));
+        assert!(is_input_module("XiNpUt"));
+        assert!(!is_input_module(""));
+        assert!(!is_input_module("xinp"));
+        assert!(!is_input_module("éxinput1_4.dll"));
+        assert!(!is_input_module("d3d11.dll"));
+    }
 }
