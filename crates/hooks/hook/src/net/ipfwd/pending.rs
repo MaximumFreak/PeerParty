@@ -170,7 +170,6 @@ impl PendingTable {
         dropped_events || self.map.is_empty()
     }
 
-    #[cfg(test)]
     fn clear(&mut self) {
         self.map.clear();
         self.event_buckets = [0; 64];
@@ -242,20 +241,74 @@ impl PendingState {
     }
 
     pub(super) fn note_pending(&self, ov: usize, p: Pending) {
-        let mut t = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
-        if t.map.len() >= MAX_PENDING && !t.map.contains_key(&ov) {
-            log!(
-                "ipfwd: {MAX_PENDING} overlapped receives never collected through a hooked call; forgetting them"
-            );
-            // Not the ones with a completion routine: ours has to find the game's to call.
-            if t.retain_routines() {
+        let mut clear_routines = false;
+        {
+            let mut t = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
+            if t.map.len() >= MAX_PENDING && !t.map.contains_key(&ov) {
+                log!(
+                    "ipfwd: {MAX_PENDING} overlapped receives never collected through a hooked call; forgetting them"
+                );
+                // First drop entries without a completion routine.
+                if t.retain_routines() {
+                    self.publish_counts(&t);
+                }
+                // If routine-bearing entries alone still fill the table, clear them too so
+                // memory stays bounded.
+                if t.map.len() >= MAX_PENDING {
+                    log!(
+                        "ipfwd: {MAX_PENDING} routine-bearing overlapped receives still pending; clearing table"
+                    );
+                    t.clear();
+                    self.publish_counts(&t);
+                    clear_routines = true;
+                }
+            }
+            if t.insert(ov, p) {
                 self.publish_counts(&t);
+            } else {
+                self.any_pending.store(true, Ordering::Relaxed);
             }
         }
-        if t.insert(ov, p) {
-            self.publish_counts(&t);
-        } else {
-            self.any_pending.store(true, Ordering::Relaxed);
+        if clear_routines {
+            lock_ordered(&self.routines, LockLevel::Net, "net.ipfwd.routines").clear();
+        }
+    }
+
+    /// Drops any tracked pending receives (and their saved completion routines) on socket `s`
+    /// when it is closed via `closesocket`.
+    pub(super) fn forget_socket(&self, s: usize) {
+        if s == 0 || !self.any_pending() {
+            return;
+        }
+        let removed_routines = {
+            let mut guard = lock_ordered(&self.table, LockLevel::Net, "net.ipfwd.pending");
+            let t = &mut *guard;
+            let mut removed_events = false;
+            let mut removed_routines = Vec::new();
+            let buckets = &mut t.event_buckets;
+            let count = &mut t.event_count;
+            let mask = &mut t.event_mask;
+            t.map.retain(|ov, p| {
+                if p.socket == s {
+                    removed_events |= PendingTable::dec_event_fields(buckets, count, mask, p.event);
+                    if p.routine.is_some() {
+                        removed_routines.push(*ov);
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            if removed_events || t.map.is_empty() {
+                self.publish_counts(t);
+            }
+            removed_routines
+        };
+        if !removed_routines.is_empty() {
+            let mut routines = lock_ordered(&self.routines, LockLevel::Net, "net.ipfwd.routines");
+            for ov in removed_routines {
+                routines.remove(&ov);
+            }
         }
     }
 
@@ -309,7 +362,12 @@ impl PendingState {
     }
 
     pub(super) fn insert_routine(&self, ov: usize, f: Completion) {
-        lock_ordered(&self.routines, LockLevel::Net, "net.ipfwd.routines").insert(ov, f);
+        let mut routines = lock_ordered(&self.routines, LockLevel::Net, "net.ipfwd.routines");
+        if routines.len() >= MAX_PENDING && !routines.contains_key(&ov) {
+            log!("ipfwd: {MAX_PENDING} completion routines never ran; clearing stale routines");
+            routines.clear();
+        }
+        routines.insert(ov, f);
     }
 
     pub(super) fn take_routine(&self, ov: usize) -> Option<Completion> {

@@ -33,6 +33,7 @@ crate::sys::ffi::ffi_fn! {
     ) {
         // SAFETY: `relay_ptr` is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback`.
         let r = unsafe { &*(relay_ptr as *const DeviceRelay) };
+        let _guard = InFlight::enter(r);
         let _ = r.token.compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire);
         if r.stopped.load(Ordering::Acquire) {
             return;
@@ -106,6 +107,7 @@ crate::sys::ffi::ffi_fn! {
     ) {
         // SAFETY: `relay_ptr` is the live `Arc<DeviceRelay>` raw pointer passed to `RegisterDeviceCallback` (v4).
         let r = unsafe { &*(relay_ptr as *const DeviceRelay) };
+        let _guard = InFlight::enter(r);
         let _ = r.token.compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire);
         if r.stopped.load(Ordering::Acquire) {
             return;
@@ -454,17 +456,6 @@ fn probe_loop() {
 
 /// A callback registered through a relay: kept by its token, freed when it's
 /// unregistered (`unregister`).
-fn registered(token: *mut u64, relay: usize) {
-    if token.is_null() {
-        return;
-    }
-    let mut relays = STATE.relays.lock();
-    if relays.len() < 256 {
-        // SAFETY: Checked `token` is non-null and the registration call succeeded.
-        relays.push((unsafe { *token }, relay));
-    }
-}
-
 fn register_reading(
     kind: u32,
     callback: usize,
@@ -474,16 +465,38 @@ fn register_reading(
     passthrough: impl FnOnce() -> i32,
     with_relay: impl FnOnce(usize) -> i32,
 ) -> i32 {
-    if callback == 0 || STATE.relays.lock().len() >= 256 {
+    if callback == 0 || token.is_null() {
         return passthrough();
     }
-    let r = relay_for(callback, context, kind);
+    let r = {
+        let mut relays = STATE.relays.lock();
+        if relays.len() >= 256 {
+            drop(relays);
+            return passthrough();
+        }
+        let r = relay_for(callback, context, kind);
+        relays.push((0, r));
+        r
+    };
     let hr = with_relay(r);
     if hr < 0 {
+        {
+            let mut relays = STATE.relays.lock();
+            if let Some(k) = relays.iter().position(|(_, p)| *p == r) {
+                relays.swap_remove(k);
+            }
+        }
         // SAFETY: Registration failed, so GameInput never retained `r` created by `relay_for`.
         drop(unsafe { Box::from_raw(r as *mut Relay) });
     } else {
-        registered(token, r);
+        // SAFETY: Checked `token` is non-null above and the registration call succeeded.
+        let t = unsafe { *token };
+        {
+            let mut relays = STATE.relays.lock();
+            if let Some(entry) = relays.iter_mut().find(|(_, p)| *p == r) {
+                entry.0 = t;
+            }
+        }
         log!("input: GameInput reading callback ({label}kinds {kind:#x}) gated");
     }
     hr
@@ -616,9 +629,14 @@ fn register_device_common(
     let raw = Arc::into_raw(arc.clone()) as usize;
     {
         let mut relays = STATE.device_relays.lock();
-        if relays.len() < 256 {
-            relays.push((raw, arc.clone()));
+        if relays.len() >= 256 {
+            drop(relays);
+            // SAFETY: `raw` was never exposed to GameInput; drop it and `arc` (which releases `this`).
+            drop(unsafe { Arc::from_raw(raw as *const DeviceRelay) });
+            drop(arc);
+            return passthrough();
         }
+        relays.push((raw, arc.clone()));
     }
     let hr = with_relay(raw);
     if hr < 0 {
