@@ -413,6 +413,24 @@ fn find_lobby_by_passcode(code: &str) -> Option<LobbyRec> {
         .find(|l| !l.passcode.is_empty() && l.passcode.eq_ignore_ascii_case(code))
 }
 
+/// Fast path for single-lobby lookups by member player ID.
+///
+/// Matches `find_lobby_by_id`: only skips `discover_all_lobbies()` when LAN discovery
+/// is not started so non-owned LAN entries preserve exact overwrite precedence.
+fn find_lobby_by_player(player_id: &str) -> Option<LobbyRec> {
+    if crate::net::lan_if_started().is_none() {
+        let st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
+        return st
+            .lobbies
+            .values()
+            .find(|l| l.players.iter().any(|p| p.player_id == player_id))
+            .cloned();
+    }
+    discover_all_lobbies()
+        .into_iter()
+        .find(|l| l.players.iter().any(|p| p.player_id == player_id))
+}
+
 fn emit_lobby_event(event: &str, lobby_id: &str) {
     let payload = Json::obj(vec![
         ("Event", Json::str(event)),

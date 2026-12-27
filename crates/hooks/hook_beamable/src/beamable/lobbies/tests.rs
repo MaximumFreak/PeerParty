@@ -342,3 +342,55 @@ fn find_lobby_by_passcode_matches_case_insensitive_hit_and_missing_code() {
     assert_eq!(found_rec.name, "passcode-lookup-test");
     assert!(missing.is_none());
 }
+
+#[test]
+fn find_lobby_by_player_matches_local_hit_and_missing_player() {
+    let hit_id = "test-find-by-player-direct-hit";
+    let hit_pid = "9000000042";
+    let miss_pid = "9000000099";
+    let players_json = Json::Arr(vec![Json::obj(vec![
+        ("playerId", Json::str(hit_pid)),
+        ("tags", Json::Arr(Vec::new())),
+        ("joined", Json::str("2026-01-01T00:07:00Z")),
+    ])])
+    .to_string();
+    let mut lob = Lobby::new(LOBBY_NS);
+    lob.id = hit_id.to_string();
+    lob.max_members = 4;
+    lob.attrs = vec![
+        pub_attr("beam_lobby_id", hit_id),
+        pub_attr("beam_created", "2026-01-01T00:07:00Z"),
+        pub_attr("beam_name", "player-lookup-test"),
+        pub_attr("beam_players", &players_json),
+    ];
+    let Some(rec) = LobbyRec::from_lan_lobby(&lob) else {
+        panic!("parsed lobby");
+    };
+    {
+        let mut st = crate::sys::lock_order::lock_ordered(
+            state(),
+            crate::sys::lock_order::LockLevel::SdkState,
+            "beamable.lobbies",
+        );
+        st.lobbies.insert(hit_id.to_string(), rec);
+    }
+
+    let found = find_lobby_by_player(hit_pid);
+    let missing = find_lobby_by_player(miss_pid);
+
+    {
+        let mut st = crate::sys::lock_order::lock_ordered(
+            state(),
+            crate::sys::lock_order::LockLevel::SdkState,
+            "beamable.lobbies",
+        );
+        st.lobbies.remove(hit_id);
+    }
+
+    let Some(found_rec) = found else {
+        panic!("expected local player lobby hit");
+    };
+    assert_eq!(found_rec.lobby_id, hit_id);
+    assert_eq!(found_rec.name, "player-lookup-test");
+    assert!(missing.is_none());
+}
