@@ -22,5 +22,3 @@ crate::sdk_shim::https_dns_service! {
         peerparty_hook_ugs::wire::serve
     ),
 }
-
-pub(crate) use crate::register_host_services as register_host;

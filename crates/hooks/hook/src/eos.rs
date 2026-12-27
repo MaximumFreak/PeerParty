@@ -40,6 +40,3 @@ pub(crate) static INVITES: crate::invite::InviteCarrier = crate::invite::InviteC
     }),
     diagnosis: || None,
 };
-
-/// Wires the host `hook` crate's callbacks into `peerparty_hook_rt::host`.
-pub(crate) use crate::register_host_services as register_host;

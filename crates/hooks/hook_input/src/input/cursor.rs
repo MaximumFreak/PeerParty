@@ -397,7 +397,7 @@ fn live_screen_pos(pane: &PaneProjection) -> Option<(i32, i32)> {
 
 /// Builds the `CursorFeedback` value from `own` and publishes it into `CursorChannel`,
 /// then wakes the compositor window immediately via `WM_APP_CURSOR`.
-fn publish_own(_own: &Own) {
+fn publish_own() {
     let Some(ch) = shm::cursor_channel() else {
         return;
     };
@@ -456,7 +456,7 @@ pub(super) fn on_shm_attached() {
         if own.has_shape {
             publish_bitmap(own.shape_handle as usize as isize, own.shape_gen);
         }
-        publish_own(&own);
+        publish_own();
     }
 }
 
@@ -511,8 +511,8 @@ pub(super) fn now(snap: &InputSnapshot) -> (i32, i32) {
         };
         pos = clamp_clip(raw, clip);
     }
-    if let Some(copy) = expired_copy {
-        publish_own(&copy);
+    if let Some(_copy) = expired_copy {
+        publish_own();
     }
     pos
 }
@@ -596,8 +596,8 @@ pub fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
             });
             (pos, expired_copy)
         };
-        if let Some(copy) = expired_copy {
-            publish_own(&copy);
+        if let Some(_copy) = expired_copy {
+            publish_own();
         }
         if let Some((sx, sy)) = screen_pos {
             if !h.is_null() {

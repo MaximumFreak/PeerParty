@@ -9,7 +9,7 @@ pub enum Sdk {
     PartyXbl,
     PlayFabMultiplayer,
     PlayFabCore,
-    /// Logged only. The EOS front end is a later phase.
+    /// Epic Online Services SDK (`EOSSDK-Win64-Shipping.dll` / `EOSSDK-Win32-Shipping.dll`).
     Eos,
     /// GOG Galaxy (Galaxy64.dll / Galaxy.dll): decorated C++ exports in galaxy::api.
     Galaxy,

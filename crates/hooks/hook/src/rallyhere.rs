@@ -11,6 +11,3 @@ crate::sdk_shim::https_dns_service! {
     reads_root_early: || false,
     redirect: peerparty_hook_rallyhere::redirect,
 }
-
-/// Wires the host `hook` crate's callbacks into `peerparty_hook_rt::host`.
-pub(crate) use crate::register_host_services as register_host;
