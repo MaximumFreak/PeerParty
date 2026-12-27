@@ -326,7 +326,7 @@ impl LayoutStudio {
     ) {
         let active_div = match &self.drag {
             Some(DragMode::Divider { divider, .. }) => Some(divider.clone()),
-            _ => hovered_divider.and_then(|di| dividers.get(di).cloned()),
+            _ => None,
         };
         for (di, d) in dividers.iter().enumerate() {
             let is_hot = hovered_divider == Some(di)

@@ -448,9 +448,6 @@ pub fn fit_session_status(
             best = Some(cand);
             lo = mid + 1;
         } else {
-            if mid == 0 {
-                break;
-            }
             hi = mid - 1;
         }
     }

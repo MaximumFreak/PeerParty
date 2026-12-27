@@ -99,10 +99,18 @@ impl WgiPads {
         let list = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let (l, s) = (list.clone(), stop.clone());
-        let thread = std::thread::Builder::new()
+        let thread = match std::thread::Builder::new()
             .name("peerparty-wgi-pads".into())
             .spawn(move || win::run(l, s))
-            .ok();
+        {
+            Ok(h) => Some(h),
+            Err(e) => {
+                peerparty_rt::logging::shell_note(&format!(
+                    "wgi_pads: failed to spawn reader thread: {e}"
+                ));
+                None
+            }
+        };
         WgiPads { list, stop, thread }
     }
 

@@ -114,7 +114,7 @@ impl DrmDisplayInfo {
 
 /// Reads all physically connected DRM displays from `drm_root` (normally `/sys/class/drm`),
 /// including outputs currently disabled by Gamescope, with EDID product names and preferred
-/// modes. External displays (HDMI/DP) are ordered ahead of internal panels (`eDP`).
+/// modes. Internal panels (`eDP`/`DSI`/`LVDS`) are ordered ahead of external displays (`HDMI`/`DP`).
 pub fn read_drm_displays_with_edid(drm_root: &Path) -> Vec<DrmDisplayInfo> {
     let Ok(entries) = std::fs::read_dir(drm_root) else {
         return Vec::new();

@@ -372,8 +372,12 @@ fn xrr_fns() -> Option<&'static XrrFns> {
 
 /// Reuses a persistent mutex-guarded X11 `Display*` across periodic monitor polls so
 /// 2s/5s topology checks never `dlopen`/`XOpenDisplay`/`XCloseDisplay`/`dlclose` on
-/// the host main thread. Reopens once automatically if the X11 connection dropped.
-fn with_display<T>(x11: &X11Fns, mut f: impl FnMut(*mut Display) -> Option<T>) -> Option<T> {
+/// the host main thread. Reopens once automatically only if `f` reports a connection
+/// error (`Err(())`), keeping the connection open on benign `Ok(None)` results.
+fn with_display<T>(
+    x11: &X11Fns,
+    mut f: impl FnMut(*mut Display) -> Result<Option<T>, ()>,
+) -> Option<T> {
     static CONN: Mutex<Option<usize>> = Mutex::new(None);
     let mut guard = CONN.lock();
     for attempt in 0..2 {
@@ -389,8 +393,8 @@ fn with_display<T>(x11: &X11Fns, mut f: impl FnMut(*mut Display) -> Option<T>) -
                 opened
             }
         };
-        if let Some(res) = f(dpy) {
-            return Some(res);
+        if let Ok(res) = f(dpy) {
+            return res;
         }
         // Query failed (e.g. X11/XWayland server restarted): drop stale handle and retry once.
         *guard = None;
@@ -463,9 +467,9 @@ pub fn x11_desktop_dpi() -> Option<u32> {
         let scr = unsafe { (x11.default_screen)(dpy) };
         // SAFETY: `dpy` and `scr` are valid for the active X11 connection.
         let root = unsafe { (x11.root_win)(dpy, scr) };
-        read_resource_manager(x11, dpy, root)
+        Ok(read_resource_manager(x11, dpy, root)
             .as_deref()
-            .and_then(parse_xft_dpi)
+            .and_then(parse_xft_dpi))
     })
 }
 
@@ -485,14 +489,18 @@ pub fn x11_root_size() -> Option<(u32, u32)> {
                 )
             };
             if got != 0 && w > 0 && h > 0 {
-                return Some((w, h));
+                return Ok(Some((w, h)));
             }
         }
         // SAFETY: `dpy` and `scr` are valid for the active X11 connection.
         let w = unsafe { (x11.width)(dpy, scr) };
         // SAFETY: `dpy` and `scr` are valid for the active X11 connection.
         let h = unsafe { (x11.height)(dpy, scr) };
-        (w > 0 && h > 0).then_some((w as u32, h as u32))
+        if w > 0 && h > 0 {
+            Ok(Some((w as u32, h as u32)))
+        } else {
+            Err(())
+        }
     })
 }
 
@@ -507,7 +515,7 @@ pub fn enumerate() -> Option<Vec<MonitorInfo>> {
         // SAFETY: `dpy` and `root` are valid; non-null `res` is freed with `xrr.free_res` below.
         let res = unsafe { (xrr.get_res)(dpy, root) };
         if res.is_null() {
-            return None;
+            return Err(());
         }
         let desktop_dpi = read_resource_manager(x11, dpy, root)
             .as_deref()
@@ -641,7 +649,7 @@ pub fn enumerate() -> Option<Vec<MonitorInfo>> {
             }
             out_list.sort_by_key(|m| (!m.primary, m.bounds.x, m.bounds.y));
         }
-        Some(out_list)
+        Ok(Some(out_list))
     })
     .filter(|list| !list.is_empty())
 }

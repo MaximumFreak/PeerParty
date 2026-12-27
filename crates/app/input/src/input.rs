@@ -306,10 +306,12 @@ pub fn start() {
         return;
     }
     let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::Builder::new()
+    if let Err(e) = std::thread::Builder::new()
         .name("peerparty-input".into())
         .spawn(move || run(tx))
-        .ok();
+    {
+        peerparty_rt::logging::shell_note(&format!("input: failed to spawn hook thread: {e}"));
+    }
     if let Ok(id) = rx.recv() {
         STATE.thread.store(id, Ordering::Relaxed);
     }

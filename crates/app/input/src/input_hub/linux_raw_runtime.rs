@@ -754,9 +754,14 @@ fn run_evdev_monitor() {
 pub fn ensure_global_monitor() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        let _ = std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name("peerparty-kbm-evdev".into())
-            .spawn(run_evdev_monitor);
+            .spawn(run_evdev_monitor)
+        {
+            peerparty_rt::logging::shell_note(&format!(
+                "input_hub: failed to spawn evdev monitor thread: {e}"
+            ));
+        }
     });
 }
 
