@@ -453,23 +453,20 @@ pub fn register_match(match_id: &str, expected_players: u8) {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.rollback");
     let now = Instant::now();
     evict_idle_matches_at(&mut st, now);
-    if st.matches.len() >= MAX_MATCHES && !st.matches.contains_key(match_id) {
+    if st.matches.contains_key(match_id) || st.matches.len() >= MAX_MATCHES {
         return;
     }
-    let mut inserted = false;
-    st.matches.entry(match_id.to_string()).or_insert_with(|| {
-        inserted = true;
+    st.matches.insert(
+        match_id.to_string(),
         RollbackMatch {
             expected_players: expected_players.clamp(1, MAX_SLOTS as u8),
             started: false,
             server_seq: 0,
             last_activity: now,
             players: Vec::new(),
-        }
-    });
-    if inserted {
-        st.note_activity(now);
-    }
+        },
+    );
+    st.note_activity(now);
 }
 
 /// Starts the embedded local UDP rollback match server once and returns its bound port.
@@ -945,5 +942,15 @@ mod tests {
         assert_eq!(st.matches.len(), 1);
         assert!(st.matches.contains_key("live"));
         assert_eq!(st.next_expire, Some(refreshed + MATCH_IDLE_TTL));
+    }
+
+    #[test]
+    fn register_match_keeps_existing_entry_without_overwrite() {
+        let id = "r114-idempotent-match";
+        register_match(id, 3);
+        register_match(id, 1);
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.rollback");
+        assert_eq!(st.matches.get(id).map(|m| m.expected_players), Some(3));
+        st.matches.remove(id);
     }
 }
