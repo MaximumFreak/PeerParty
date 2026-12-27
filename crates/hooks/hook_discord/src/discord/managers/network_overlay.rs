@@ -76,13 +76,18 @@ ffi_fn! {
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<NetworkManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
-        let mut st = lock_sdk(&core.state, "discord.net");
-        if let Some(Some(peer)) = st.net_peers.remove(&peer_id)
+        let peer_to_close = {
+            let mut st = lock_sdk(&core.state, "discord.net");
+            let p = st.net_peers.remove(&peer_id).flatten();
+            st.net_channels.retain(|&(pid, _), _| pid != peer_id);
+            st.order.net_channels.retain(|&(pid, _)| pid != peer_id);
+            p
+        };
+        if let Some(peer) = peer_to_close
             && let Some(lan) = lan()
         {
             lan.close(peer, Some(SOCK_NET));
         }
-        st.net_channels.retain(|&(pid, _), _| pid != peer_id);
         DISCORD_RESULT_OK
     }
 }
@@ -98,9 +103,7 @@ ffi_fn! {
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<NetworkManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
-        lock_sdk(&core.state, "discord.net")
-            .net_channels
-            .insert((peer_id, channel_id), reliable);
+        lock_sdk(&core.state, "discord.net").open_net_channel(peer_id, channel_id, reliable);
         DISCORD_RESULT_OK
     }
 }
@@ -115,9 +118,11 @@ ffi_fn! {
         let Some(core) = (unsafe { core_of_mgr(mgr.cast::<NetworkManagerObj>(), |m| m.core) }) else {
             return DISCORD_RESULT_INTERNAL_ERROR;
         };
-        lock_sdk(&core.state, "discord.net")
+        let mut st = lock_sdk(&core.state, "discord.net");
+        st.net_channels.remove(&(peer_id, channel_id));
+        st.order
             .net_channels
-            .remove(&(peer_id, channel_id));
+            .retain(|&k| k != (peer_id, channel_id));
         DISCORD_RESULT_OK
     }
 }
@@ -139,18 +144,21 @@ ffi_fn! {
         else {
             return DISCORD_RESULT_INVALID_PAYLOAD;
         };
-        let mut st = lock_sdk(&core.state, "discord.net");
-        let reliable = st
-            .net_channels
-            .get(&(peer_id, channel_id))
-            .copied()
-            .unwrap_or(true);
-        let peer = st
-            .net_peers
-            .get(&peer_id)
-            .copied()
-            .flatten()
-            .or_else(|| peer_of_user(&mut st, peer_id as i64));
+        let (reliable, peer) = {
+            let mut st = lock_sdk(&core.state, "discord.net");
+            let reliable = st
+                .net_channels
+                .get(&(peer_id, channel_id))
+                .copied()
+                .unwrap_or(true);
+            let peer = st
+                .net_peers
+                .get(&peer_id)
+                .copied()
+                .flatten()
+                .or_else(|| peer_of_user(&mut st, peer_id as i64));
+            (reliable, peer)
+        };
         let Some(peer) = peer else {
             return DISCORD_RESULT_NOT_FOUND;
         };

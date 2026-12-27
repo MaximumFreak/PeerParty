@@ -239,9 +239,12 @@ struct Handles {
     sessions: HashMap<String, Session>,
     /// Every core id known to be a session, ours or seen.
     ids: HashSet<String>,
+    ids_order: std::collections::VecDeque<String>,
     mods: HashMap<usize, Box<ModObj>>,
+    mods_order: std::collections::VecDeque<usize>,
     search: SearchStore<bool>,
     details: HashMap<usize, Box<Lobby>>,
+    details_order: std::collections::VecDeque<usize>,
     // Box keeps the String's heap address stable for the FFI handle key.
     #[expect(
         clippy::box_collection,
@@ -251,6 +254,7 @@ struct Handles {
     actives_order: std::collections::VecDeque<usize>,
     /// core id -> waiters for a join in flight.
     joins: HashMap<String, Vec<PendingJoin>>,
+    joins_order: std::collections::VecDeque<String>,
     /// Join answers received from the LAN and waiting out JOIN_LATENCY before firing,
     /// keyed by a monotonic token so DestroySession or MemberStatus::Closed can still
     /// cancel them instead of letting a stale timer fire SUCCESS.

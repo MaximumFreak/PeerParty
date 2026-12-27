@@ -161,6 +161,7 @@ ffi_fn! {
         };
 
         if let Some(lan) = lan() {
+            drop(st);
             let lan_lobby = Lobby {
                 id: local.lan_id.clone(),
                 namespace: NS.into(),
@@ -200,7 +201,7 @@ ffi_fn! {
                 }
                 Err(e) => {
                     log!("discord: create_lobby LAN error: {e:?}");
-                    st.push_cb(move || {
+                    lock_sdk(&core.state, "discord.lobby").push_cb(move || {
                         if let Some(f) = callback {
                             let mut out = DiscordLobby::default();
                             // SAFETY: Callback pointer and `data` come from the game; `out` is live.
@@ -210,6 +211,7 @@ ffi_fn! {
                     return;
                 }
             }
+            st = lock_sdk(&core.state, "discord.lobby");
         }
 
         let c_lobby = local.to_c();
@@ -272,24 +274,30 @@ ffi_fn! {
                     }
                 }
             }
+            let lan_id = local.lan_id.clone();
+            let capacity = local.capacity;
+            let lobby_type = local.r#type;
+            let attrs = local.build_lan_attrs();
+            drop(st);
             if let Some(lan) = lan() {
                 if let Some(owner_peer) = new_owner_peer
                     && owner_peer != lan.me()
                 {
-                    let _ = lan.promote(&local.lan_id, owner_peer);
+                    let _ = lan.promote(&lan_id, owner_peer);
                 }
-                if let Some(mut cur) = lan.lobby(&local.lan_id) {
-                    cur.max_members = local.capacity;
-                    cur.permission = if local.r#type == DISCORD_LOBBY_TYPE_PUBLIC {
+                if let Some(mut cur) = lan.lobby(&lan_id) {
+                    cur.max_members = capacity;
+                    cur.permission = if lobby_type == DISCORD_LOBBY_TYPE_PUBLIC {
                         Permission::Public
                     } else {
                         Permission::InviteOnly
                     };
-                    cur.attrs = local.build_lan_attrs();
-                    let _ = lan.update(&local.lan_id, Some(&cur), &[], &[]);
+                    cur.attrs = attrs;
+                    let _ = lan.update(&lan_id, Some(&cur), &[], &[]);
                 }
             }
-            DISCORD_RESULT_OK
+            lock_sdk(&core.state, "discord.lobby").push_cb(move || invoke_result(callback, data, DISCORD_RESULT_OK));
+            return;
         } else {
             DISCORD_RESULT_NOT_FOUND
         };
@@ -309,19 +317,26 @@ ffi_fn! {
             return;
         };
         let data = callback_data as usize;
-        let mut st = lock_sdk(&core.state, "discord.lobby");
-        let res = if let Some(local) = st.lobbies.remove(&lobby_id) {
-            st.lan_to_discord_lobby.remove(&local.lan_id);
-            st.lobby_network_connected.remove(&lobby_id);
-            st.lobby_channels.retain(|&(lid, _), _| lid != lobby_id);
+        let removed_lan_id = {
+            let mut st = lock_sdk(&core.state, "discord.lobby");
+            if let Some(local) = st.lobbies.remove(&lobby_id) {
+                st.lan_to_discord_lobby.remove(&local.lan_id);
+                st.lobby_network_connected.remove(&lobby_id);
+                st.lobby_channels.retain(|&(lid, _), _| lid != lobby_id);
+                Some(local.lan_id)
+            } else {
+                None
+            }
+        };
+        let res = if let Some(lan_id) = removed_lan_id {
             if let Some(lan) = lan() {
-                let _ = lan.destroy(&local.lan_id);
+                let _ = lan.destroy(&lan_id);
             }
             DISCORD_RESULT_OK
         } else {
             DISCORD_RESULT_NOT_FOUND
         };
-        st.push_cb(move || invoke_result(callback, data, res));
+        lock_sdk(&core.state, "discord.lobby").push_cb(move || invoke_result(callback, data, res));
     }
 }
 
@@ -366,8 +381,9 @@ ffi_fn! {
             }
             let lan_id = existing.lan_id.clone();
             if let Some(lan) = lan() {
+                drop(st);
                 if lan.join_by_id_with(NS, &lan_id, &secret_str).is_ok() {
-                    st.push_pending_join(
+                    lock_sdk(&core.state, "discord.lobby").push_pending_join(
                         lan_id,
                         PendingJoin {
                             discord_id: lobby_id,
@@ -377,6 +393,7 @@ ffi_fn! {
                     );
                     return;
                 }
+                st = lock_sdk(&core.state, "discord.lobby");
             } else {
                 existing.connected = true;
                 let me = my_user_id();
@@ -399,10 +416,11 @@ ffi_fn! {
 
         // Not yet known locally: ask LAN to join by id.
         let lan_id = lobby_id.to_string();
+        drop(st);
         if let Some(lan) = lan()
             && lan.join_by_id_with(NS, &lan_id, &secret_str).is_ok()
         {
-            st.push_pending_join(
+            lock_sdk(&core.state, "discord.lobby").push_pending_join(
                 lan_id,
                 PendingJoin {
                     discord_id: lobby_id,
@@ -413,7 +431,7 @@ ffi_fn! {
             return;
         }
 
-        st.push_cb(move || {
+        lock_sdk(&core.state, "discord.lobby").push_cb(move || {
             if let Some(f) = callback {
                 let mut l = DiscordLobby::default();
                 // SAFETY: Callback pointer and `data` come from the game; `l` is live.
@@ -474,12 +492,19 @@ ffi_fn! {
             return;
         };
         let data = callback_data as usize;
-        let mut st = lock_sdk(&core.state, "discord.lobby");
-        let res = if let Some(local) = st.lobbies.get_mut(&lobby_id) {
-            local.connected = false;
-            let lan_id = local.lan_id.clone();
-            st.lobby_network_connected.remove(&lobby_id);
-            st.lobby_channels.retain(|&(lid, _), _| lid != lobby_id);
+        let lan_id = {
+            let mut st = lock_sdk(&core.state, "discord.lobby");
+            if let Some(local) = st.lobbies.get_mut(&lobby_id) {
+                local.connected = false;
+                let lan_id = local.lan_id.clone();
+                st.lobby_network_connected.remove(&lobby_id);
+                st.lobby_channels.retain(|&(lid, _), _| lid != lobby_id);
+                Some(lan_id)
+            } else {
+                None
+            }
+        };
+        let res = if let Some(lan_id) = lan_id {
             if let Some(lan) = lan() {
                 let _ = lan.leave(&lan_id);
             }
@@ -487,7 +512,7 @@ ffi_fn! {
         } else {
             DISCORD_RESULT_NOT_FOUND
         };
-        st.push_cb(move || invoke_result(callback, data, res));
+        lock_sdk(&core.state, "discord.lobby").push_cb(move || invoke_result(callback, data, res));
     }
 }
 
