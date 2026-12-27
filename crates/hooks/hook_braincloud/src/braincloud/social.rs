@@ -78,6 +78,52 @@ fn next_id() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+fn format_peer_display_name(id: peerparty_core::PeerId, peer_name: String) -> String {
+    if peer_name.trim().is_empty() {
+        let suffix = u16::from_be_bytes([id.0[14], id.0[15]]);
+        format!("Player-{suffix:04x}")
+    } else {
+        peer_name
+    }
+}
+
+/// Parses a lowercase `bc-profile-<16 hex>` ID back to the first 8 bytes of a `PeerId`.
+///
+/// `profile_id_of` only encodes `&peer_id.0[..8]` in lowercase hex, so the full 16-byte
+/// `PeerId` is not recoverable from `pid` alone.
+fn parse_profile_id_prefix(pid: &str) -> Option<[u8; 8]> {
+    let hex = pid.strip_prefix("bc-profile-")?;
+    let (chunks, rem) = hex.as_bytes().as_chunks::<2>();
+    if chunks.len() != 8 || !rem.is_empty() {
+        return None;
+    }
+    let mut out = [0u8; 8];
+    for (dst, &[hi, lo]) in out.iter_mut().zip(chunks) {
+        let h = lower_hex_nibble(hi)?;
+        let l = lower_hex_nibble(lo)?;
+        *dst = (h << 4) | l;
+    }
+    Some(out)
+}
+
+fn lower_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    }
+}
+
+fn find_lan_peer_by_profile_id(pid: &str) -> Option<String> {
+    let prefix = parse_profile_id_prefix(pid)?;
+    let lan = crate::net::lan_if_started()?;
+    let self_id = lan.me();
+    lan.peers()
+        .into_iter()
+        .find(|(id, _)| *id != self_id && id.0[..8] == prefix)
+        .map(|(id, peer_name)| format_peer_display_name(id, peer_name))
+}
+
 fn lan_peers() -> Vec<(String, String)> {
     let Some(lan) = crate::net::lan_if_started() else {
         return Vec::new();
@@ -86,15 +132,7 @@ fn lan_peers() -> Vec<(String, String)> {
     lan.peers()
         .into_iter()
         .filter(|(id, _)| *id != self_id)
-        .map(|(id, peer_name)| {
-            let name = if peer_name.trim().is_empty() {
-                let suffix = u16::from_be_bytes([id.0[14], id.0[15]]);
-                format!("Player-{suffix:04x}")
-            } else {
-                peer_name
-            };
-            (profile_id_of(id), name)
-        })
+        .map(|(id, peer_name)| (profile_id_of(id), format_peer_display_name(id, peer_name)))
         .collect()
 }
 
@@ -289,8 +327,8 @@ fn handle_friend(op: &str, data: &Json) -> Json {
                 .get_str("searchText")
                 .or_else(|| data.get_str("externalId"))
                 .unwrap_or("");
-            if let Some((id, name)) = lan_peers().into_iter().find(|(id, _)| id == pid) {
-                ok_response(friend_json(&id, &name, true))
+            if let Some(name) = find_lan_peer_by_profile_id(pid) {
+                ok_response(friend_json(pid, &name, true))
             } else {
                 ok_response(Json::obj(vec![]))
             }
@@ -804,5 +842,39 @@ mod tests {
         on_lan_chat_packet(&[]);
         on_lan_chat_packet(&[0xFF, 0xFE]);
         on_lan_chat_packet(b"{bad json");
+    }
+
+    #[test]
+    fn parse_profile_id_prefix_matches_profile_id_of_strictly() {
+        let id = peerparty_core::PeerId([
+            0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0xde, 0xad, 0xbe, 0xef, 0x00, 0x00,
+            0x0a, 0xbc,
+        ]);
+        let pid = profile_id_of(id);
+        assert_eq!(
+            parse_profile_id_prefix(&pid),
+            Some([0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef])
+        );
+        // Reject uppercase hex, wrong prefix, wrong length, and non-hex characters.
+        assert_eq!(parse_profile_id_prefix("bc-profile-0123456789ABCDEF"), None);
+        assert_eq!(parse_profile_id_prefix("bc-cx-0123456789abcdef"), None);
+        assert_eq!(parse_profile_id_prefix("bc-profile-0123456789abcde"), None);
+        assert_eq!(
+            parse_profile_id_prefix("bc-profile-0123456789abcdef00"),
+            None
+        );
+        assert_eq!(parse_profile_id_prefix("bc-profile-0123456789abcdeg"), None);
+        assert_eq!(parse_profile_id_prefix(""), None);
+    }
+
+    #[test]
+    fn format_peer_display_name_falls_back_on_blank() {
+        let id = peerparty_core::PeerId([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x0a, 0xbc]);
+        assert_eq!(format_peer_display_name(id, String::new()), "Player-0abc");
+        assert_eq!(
+            format_peer_display_name(id, "   \t ".to_string()),
+            "Player-0abc"
+        );
+        assert_eq!(format_peer_display_name(id, "Alice".to_string()), "Alice");
     }
 }
