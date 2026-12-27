@@ -53,6 +53,7 @@ use lobby::{
 pub(crate) use lobby::{wait_after_miss, waited_for};
 pub(crate) use matchmaking::{Poll, cancel_ticket, open_ticket, poll_ticket};
 use matchmaking::{cancel, create_ticket, get_match, get_ticket};
+pub(crate) use state::decode_entity_id;
 use state::{
     STATE, data_json, display_name, entity_key, entity_token, error, ok, playfab_id, playfab_of,
     save, strings_of, with_saved,
@@ -530,23 +531,51 @@ fn entity_profile(entity: &str, name: &str, master: &str) -> Json {
     ])
 }
 
+fn profiles_from(
+    entities: &[Json],
+    mine: &str,
+    my_profile: impl Fn() -> Json,
+    peers: &[(peerparty_core::PeerId, String)],
+) -> Json {
+    let index = if peers.len() > 8 {
+        let mut map = std::collections::HashMap::with_capacity(peers.len());
+        for (idx, (p, _)) in peers.iter().enumerate() {
+            let mut key = [0u8; 8];
+            key.copy_from_slice(&p.0[..8]);
+            map.entry(key).or_insert(idx);
+        }
+        Some(map)
+    } else {
+        None
+    };
+    let found = entities.iter().filter_map(|e| {
+        let id = e.get("Id").as_str()?;
+        if !mine.is_empty() && id.eq_ignore_ascii_case(mine) {
+            return Some(my_profile());
+        }
+        let want = decode_entity_id(id)?;
+        let (p, name) = if let Some(map) = &index {
+            peers.get(*map.get(&want)?)?
+        } else {
+            peers.iter().find(|(p, _)| p.0[..8] == want)?
+        };
+        Some(entity_profile(&entity_of(*p), name, &playfab_of(*p)))
+    });
+    Json::Arr(found.collect())
+}
+
 /// The profiles of the asked `Entities` that are us or a LAN player; others aren't
 /// known, and PlayFab leaves unknown entities out of its answer.
 fn profiles(body: &Json) -> Json {
     let lan = net::lan();
     let peers = lan.map(|l| l.peers()).unwrap_or_default();
     let mine = entity_id();
-    let found = body.get("Entities").as_arr().iter().filter_map(|e| {
-        let id = e.get("Id").as_str()?;
-        if !mine.is_empty() && id.eq_ignore_ascii_case(&mine) {
-            return Some(entity_profile(&mine, &display_name(), &playfab_id()));
-        }
-        let (p, name) = peers
-            .iter()
-            .find(|(p, _)| entity_of(*p).eq_ignore_ascii_case(id))?;
-        Some(entity_profile(&entity_of(*p), name, &playfab_of(*p)))
-    });
-    Json::Arr(found.collect())
+    profiles_from(
+        body.get("Entities").as_arr(),
+        &mine,
+        || entity_profile(&mine, &display_name(), &playfab_id()),
+        &peers,
+    )
 }
 
 /// LAN players, as PlayFab friends.

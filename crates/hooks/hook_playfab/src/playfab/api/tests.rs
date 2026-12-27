@@ -328,3 +328,85 @@ fn wait_after_miss_handles_final_deadline_check_and_sub_ms_backoff() {
         assert!(wait_next(deadline).is_none());
     }
 }
+
+#[test]
+fn entity_and_playfab_ids_encode_uppercase_hex() {
+    let peer = peerparty_core::PeerId([
+        0x00, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x0f, 0xaa, 0x55, 0x01, 0x23, 0x45,
+        0xfe,
+    ]);
+    assert_eq!(super::entity_of(peer), "00123456789ABCDE");
+    assert_eq!(super::playfab_of(peer), "F00FAA55012345FE");
+}
+
+#[test]
+fn decode_entity_id_validates_case_length_and_hex() {
+    let expected = [0x00, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde];
+    assert_eq!(super::decode_entity_id("00123456789aBcDe"), Some(expected));
+    assert_eq!(super::decode_entity_id("00123456789abcde"), Some(expected));
+    assert_eq!(super::decode_entity_id("00123456789ABCDE"), Some(expected));
+    assert_eq!(super::decode_entity_id(""), None);
+    assert_eq!(super::decode_entity_id("00123456789abcd"), None);
+    assert_eq!(super::decode_entity_id("00123456789abcde0"), None);
+    assert_eq!(super::decode_entity_id("00123456789abcde00"), None);
+    assert_eq!(super::decode_entity_id("00123456789abcdg"), None);
+    assert_eq!(super::decode_entity_id("00123456789abcd "), None);
+    assert_eq!(super::decode_entity_id("00123456789abcé"), None);
+}
+
+#[test]
+fn profiles_from_matches_linear_and_indexed_paths_preserving_first_peer() {
+    let make_peer = |tag: u8, tail: u8| {
+        let mut b = [tag; 16];
+        b[15] = tail;
+        peerparty_core::PeerId(b)
+    };
+    let dup_first = make_peer(0x22, 0x01);
+    let dup_second = make_peer(0x22, 0x02);
+    let query = vec![
+        Json::obj(vec![("Id", Json::str("0101010101010101"))]),
+        Json::obj(vec![("Id", Json::str("2222222222222222"))]),
+        Json::obj(vec![("Id", Json::str("aaaaaaaaaaaaaaaa"))]),
+        Json::obj(vec![("Id", Json::str("bad-id"))]),
+        Json::obj(vec![("Id", Json::str("9999999999999999"))]),
+    ];
+
+    // Linear path (peers.len() <= 8)
+    let small_peers = vec![
+        (dup_first, "first".to_string()),
+        (dup_second, "second".to_string()),
+        (make_peer(0xaa, 0x0a), "alpha".to_string()),
+    ];
+    let small = super::profiles_from(
+        &query,
+        "0101010101010101",
+        || super::entity_profile("0101010101010101", "me", "0000000000000000"),
+        &small_peers,
+    );
+    let small_names: Vec<&str> = small
+        .as_arr()
+        .iter()
+        .filter_map(|p| p.get("DisplayName").as_str())
+        .collect();
+    assert_eq!(small_names, vec!["me", "first", "alpha"]);
+
+    // Indexed path (peers.len() > 8)
+    let mut large_peers = small_peers;
+    for tag in 0x30..0x38u8 {
+        large_peers.push((make_peer(tag, tag), format!("p-{tag:02x}")));
+    }
+    assert!(large_peers.len() > 8);
+    let large = super::profiles_from(
+        &query,
+        "0101010101010101",
+        || super::entity_profile("0101010101010101", "me", "0000000000000000"),
+        &large_peers,
+    );
+    let large_names: Vec<&str> = large
+        .as_arr()
+        .iter()
+        .filter_map(|p| p.get("DisplayName").as_str())
+        .collect();
+    assert_eq!(large_names, vec!["me", "first", "alpha"]);
+    assert_eq!(small.to_string(), large.to_string());
+}
