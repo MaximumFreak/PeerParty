@@ -410,3 +410,24 @@ fn live_router() {
     m.remove();
     println!("deleted");
 }
+
+#[test]
+fn chunked_transfer_encoding_handles_mixed_case_short_and_utf8() {
+    let chunked_mixed =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: ChUnKeD\r\n\r\n2\r\nok\r\n0\r\n\r\n";
+    assert!(complete(chunked_mixed));
+    assert_eq!(
+        parse_http(chunked_mixed).ok(),
+        Some((200, "ok".to_string()))
+    );
+
+    let chunked_utf8 =
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: café, cHuNkEd\r\n\r\n2\r\nok\r\n0\r\n\r\n"
+            .as_bytes();
+    assert!(complete(chunked_utf8));
+    assert_eq!(parse_http(chunked_utf8).ok(), Some((200, "ok".to_string())));
+
+    let short_te = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: gz\r\nContent-Length: 2\r\n\r\nok";
+    assert!(complete(short_te));
+    assert_eq!(parse_http(short_te).ok(), Some((200, "ok".to_string())));
+}

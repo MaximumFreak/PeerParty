@@ -10,6 +10,12 @@ use std::path::Path;
 
 use peerparty_protocol::catalog::is_anticheat_name;
 
+fn is_dll_name(name: &str) -> bool {
+    name.as_bytes()
+        .last_chunk::<4>()
+        .is_some_and(|s| s.eq_ignore_ascii_case(b".dll"))
+}
+
 /// Why `exe` won't be started, when it's anti-cheat's own starter or has an anti-cheat
 /// module (a .dll) in its folder.
 fn check_one(exe: &Path) -> Option<String> {
@@ -24,7 +30,7 @@ fn check_one(exe: &Path) -> Option<String> {
     let entries = std::fs::read_dir(dir).ok()?;
     entries.flatten().find_map(|e| {
         let n = e.file_name().to_string_lossy().into_owned();
-        let module = n.to_ascii_lowercase().ends_with(".dll");
+        let module = is_dll_name(&n);
         (module && is_anticheat_name(&n) && e.path().is_file()).then_some(n)
     })
 }
@@ -73,5 +79,16 @@ mod tests {
             Some("BEClient_x64.dll")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn is_dll_name_handles_mixed_case_short_and_utf8() {
+        assert!(is_dll_name(".dll"));
+        assert!(is_dll_name("mod.DlL"));
+        assert!(is_dll_name("café.DLL"));
+        assert!(!is_dll_name(""));
+        assert!(!is_dll_name(".dl"));
+        assert!(!is_dll_name("café.dlß"));
+        assert!(!is_dll_name("mod.dll.bak"));
     }
 }

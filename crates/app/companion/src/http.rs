@@ -25,6 +25,9 @@ pub struct HttpRequest {
 impl HttpRequest {
     /// Returns a header value by case-insensitive name.
     pub fn header(&self, name: &str) -> Option<&str> {
+        if name.bytes().all(|b| !b.is_ascii_uppercase()) {
+            return self.headers.get(name).map(String::as_str);
+        }
         self.headers
             .get(&name.to_ascii_lowercase())
             .map(String::as_str)
@@ -39,8 +42,11 @@ impl HttpRequest {
 
     /// True if the client accepts gzip response encoding.
     pub fn accepts_gzip(&self) -> bool {
-        self.header("accept-encoding")
-            .is_some_and(|v| v.to_ascii_lowercase().contains("gzip"))
+        self.header("accept-encoding").is_some_and(|v| {
+            v.as_bytes()
+                .windows(4)
+                .any(|w| w.eq_ignore_ascii_case(b"gzip"))
+        })
     }
 }
 
@@ -444,5 +450,41 @@ mod tests {
         if let Err(err) = empty_res {
             assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
         }
+    }
+
+    #[test]
+    fn header_and_accepts_gzip_handle_case_short_and_utf8() {
+        let mut headers = HashMap::new();
+        headers.insert("accept-encoding".to_string(), "br, GzIp;q=1.0".to_string());
+        headers.insert("x-café".to_string(), "espresso".to_string());
+        let mut req = HttpRequest {
+            method: "GET".to_string(),
+            path: "/".to_string(),
+            query: String::new(),
+            headers,
+        };
+
+        assert_eq!(req.header("accept-encoding"), Some("br, GzIp;q=1.0"));
+        assert_eq!(req.header("Accept-Encoding"), Some("br, GzIp;q=1.0"));
+        assert_eq!(req.header("x-café"), Some("espresso"));
+        assert_eq!(req.header("X-CAFé"), Some("espresso"));
+        assert_eq!(req.header(""), None);
+        assert_eq!(req.header("a"), None);
+        assert!(req.accepts_gzip());
+
+        req.headers
+            .insert("accept-encoding".to_string(), "café, gZiP".to_string());
+        assert!(req.accepts_gzip());
+
+        req.headers
+            .insert("accept-encoding".to_string(), "gz".to_string());
+        assert!(!req.accepts_gzip());
+
+        req.headers
+            .insert("accept-encoding".to_string(), "café".to_string());
+        assert!(!req.accepts_gzip());
+
+        req.headers.remove("accept-encoding");
+        assert!(!req.accepts_gzip());
     }
 }
