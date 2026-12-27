@@ -1,0 +1,10 @@
+line-length = 100
+target-version = "py310"
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501", "E401", "E402", "E701", "E702", "E731", "E741", "I001", "UP031"]
+
+[lint.per-file-ignores]
+"tools/hygiene/__init__.py" = ["F401"]
+"tests/sdk/eos_*.py" = ["F403", "F405"]

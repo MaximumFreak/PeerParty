@@ -676,7 +676,7 @@ class SyntheticWorkspaceTests(unittest.TestCase):
                 mdir = root / member
                 (mdir / "src").mkdir(parents=True)
                 (mdir / "Cargo.toml").write_text(textwrap.dedent(content), encoding="utf-8")
-                (mdir / "src/lib.rs").write_bytes(f"// {member}\n".encode("utf-8"))
+                (mdir / "src/lib.rs").write_bytes(f"// {member}\n".encode())
 
             g_std = wg.load_workspace(root, force_fallback=False)
             g_fb = wg.load_workspace(root, force_fallback=True)
