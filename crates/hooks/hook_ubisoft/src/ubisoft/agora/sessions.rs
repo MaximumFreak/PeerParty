@@ -22,6 +22,8 @@ const KEY: &str = "ubisoft-agora:session:";
 pub(super) const ADDRESS_LEN: usize = 25;
 /// The most the game asks for is a few dozen.
 const MAX_FOUND: usize = 50;
+/// Maximum number of locally owned sessions kept in `MINE`.
+const MAX_MINE: usize = 64;
 
 /// Where these are in what follows a session's key: the first of its four numbers of places,
 /// and the second of its settings.
@@ -116,9 +118,16 @@ fn publish() {
 pub(super) fn create(args: &[Value]) -> Option<Vec<Value>> {
     let mut s = Session::read(args)?;
     (s.id, s.key) = (random(), random());
-    crate::log!("ubisoft agora: match {} opened", hex(&s.id));
     let given = vec![Value::Blob(s.id.to_vec()), Value::Blob(s.key.to_vec())];
-    MINE.lock().insert(s.id, s);
+    {
+        let mut mine = MINE.lock();
+        if mine.len() >= MAX_MINE && !mine.contains_key(&s.id) {
+            crate::log!("ubisoft agora: match cap ({MAX_MINE}) reached, rejecting create");
+            return None;
+        }
+        crate::log!("ubisoft agora: match {} opened", hex(&s.id));
+        mine.insert(s.id, s);
+    }
     publish();
     Some(given)
 }

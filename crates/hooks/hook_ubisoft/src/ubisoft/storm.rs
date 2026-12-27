@@ -770,42 +770,13 @@ fn render_session_json(rec: &quazal::SessionRecord) -> String {
 }
 
 fn escape_json_into(out: &mut String, s: &str) {
-    out.push('"');
-    let bytes = s.as_bytes();
-    let mut start = 0;
-    // Scan raw bytes for `"`, `\`, or ASCII control bytes (< 0x20). All three are ASCII (< 0x80),
-    // so they cannot appear inside a multi-byte UTF-8 sequence and every slice boundary stays valid.
-    for (i, &b) in bytes.iter().enumerate() {
-        let esc = match b {
-            b'"' => "\\\"",
-            b'\\' => "\\\\",
-            b'\n' => "\\n",
-            b'\r' => "\\r",
-            b'\t' => "\\t",
-            0..0x20 => {
-                if start < i {
-                    out.push_str(&s[start..i]);
-                }
-                let _ = write!(out, "\\u{b:04x}");
-                start = i + 1;
-                continue;
-            }
-            _ => continue,
-        };
-        if start < i {
-            out.push_str(&s[start..i]);
-        }
-        out.push_str(esc);
-        start = i + 1;
-    }
-    if start < bytes.len() {
-        out.push_str(&s[start..]);
-    }
-    out.push('"');
+    crate::util::json::push_json_str(out, s);
 }
 
 fn json_str(s: &str) -> String {
-    Json::Str(s.to_string()).to_string()
+    let mut out = String::with_capacity(s.len() + 2);
+    crate::util::json::push_json_str(&mut out, s);
+    out
 }
 
 #[cfg(test)]

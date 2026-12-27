@@ -172,8 +172,14 @@ crate::sys::ffi::ffi_fn! {
             fwd_iris!(CreateIrisEventHandler, unsafe extern "C" fn(*mut c_void) -> *mut c_void, (handler_marshal) -> std::ptr::null_mut());
         }
         let handle = next_handle();
-        if !handler_marshal.is_null() {
-            // SAFETY: Caller passes a valid pointer to `IrisRtcCEventHandlerNative`.
+        if !handler_marshal.is_null()
+            && (handler_marshal as *const IrisRtcCEventHandlerNative).is_aligned()
+            && crate::sys::read::readable(
+                handler_marshal as usize,
+                std::mem::size_of::<IrisRtcCEventHandlerNative>(),
+            )
+        {
+            // SAFETY: Caller passes an aligned, readable pointer to `IrisRtcCEventHandlerNative`.
             let native = unsafe { &*(handler_marshal as *const IrisRtcCEventHandlerNative) };
             if let Some(cb) = native.on_event {
                 let mut st = crate::sys::lock(&STATE);

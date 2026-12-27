@@ -16,9 +16,6 @@ use crate::util::json::Json;
 /// Validation or I/O error returned while reading or parsing RallyHere config files.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
-    /// Opening the config file failed.
-    #[error("can't be opened ({0:?})")]
-    Open(std::io::ErrorKind),
     /// Reading the config file failed.
     #[error("can't be read ({0:?})")]
     Read(std::io::ErrorKind),

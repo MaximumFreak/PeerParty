@@ -104,9 +104,7 @@ fn ships_multiplayer() -> bool {
             }
         }
         let meta = data.join("il2cpp_data").join("Metadata").join("global-metadata.dat");
-        if let Ok(bytes) = std::fs::read(&meta)
-            && let Some(m) = MARKERS.iter().find(|m| contains(&bytes, m))
-        {
+        if let Some(m) = scan_file_for_markers(&meta, MARKERS) {
             log!(
                 "ugs: the game's IL2CPP metadata names {}: Unity's Lobby and Relay come to peerparty",
                 String::from_utf8_lossy(m)
@@ -115,6 +113,33 @@ fn ships_multiplayer() -> bool {
         }
         false
     })
+}
+
+fn scan_file_for_markers<'a>(path: &std::path::Path, markers: &'a [&'a [u8]]) -> Option<&'a [u8]> {
+    use std::io::Read;
+    const CHUNK: usize = 64 * 1024;
+    let overlap = markers
+        .iter()
+        .map(|m| m.len())
+        .max()
+        .unwrap_or(0)
+        .saturating_sub(1);
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut buf = vec![0u8; overlap + CHUNK];
+    let mut carry = 0usize;
+    loop {
+        let n = file.read(&mut buf[carry..]).ok()?;
+        if n == 0 {
+            return None;
+        }
+        let end = carry + n;
+        if let Some(m) = markers.iter().copied().find(|m| contains(&buf[..end], m)) {
+            return Some(m);
+        }
+        let keep = overlap.min(end);
+        buf.copy_within(end - keep..end, 0);
+        carry = keep;
+    }
 }
 
 pub(crate) fn contains(hay: &[u8], needle: &[u8]) -> bool {
@@ -194,27 +219,11 @@ pub fn error_body(status: u16, code: u32, title: &str, detail: &str) -> String {
 
 // ---- identities ----
 
-fn hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        b'A'..=b'F' => Some(b - b'A' + 10),
-        _ => None,
-    }
-}
-
 fn decode_player_id(player: &str) -> Option<[u8; 14]> {
-    let bytes = player.as_bytes();
-    if bytes.len() != 28 {
+    if player.len() != 28 {
         return None;
     }
-    let mut out = [0u8; 14];
-    for (dst, pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
-        let hi = hex_nibble(pair[0])?;
-        let lo = hex_nibble(pair[1])?;
-        *dst = (hi << 4) | lo;
-    }
-    Some(out)
+    crate::util::encoding::unhex(player)?.try_into().ok()
 }
 
 fn find_peer_of(player: &str, peers: impl IntoIterator<Item = PeerId>) -> Option<PeerId> {

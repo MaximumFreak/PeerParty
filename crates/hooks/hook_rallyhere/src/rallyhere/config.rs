@@ -22,7 +22,6 @@
 //! why; a refused config.json keeps the layer off, `refused`). Unknown keys and keys
 //! starting with `_` (notes) are ignored.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -105,21 +104,18 @@ pub fn read(path: &Path) -> Result<Option<Config>, ConfigError> {
 /// The text of the file at `path`, at most `MAX_FILE` bytes of UTF-8: None when it doesn't
 /// exist, Err (what is wrong) when it can't be used.
 pub fn read_text(path: &Path) -> Result<Option<String>, ConfigError> {
-    let file = match std::fs::File::open(path) {
-        Ok(f) => f,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(ConfigError::Open(e.kind())),
-    };
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| ConfigError::Read(e.kind()))?;
-    if bytes.len() as u64 > MAX_FILE {
-        return Err(ConfigError::FileTooLarge(MAX_FILE / 1024));
+    match local_store::read_to_string_bounded(path, MAX_FILE) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            if e.to_string().contains("maximum allowed size") {
+                Err(ConfigError::FileTooLarge(MAX_FILE / 1024))
+            } else {
+                Err(ConfigError::InvalidUtf8)
+            }
+        }
+        Err(e) => Err(ConfigError::Read(e.kind())),
     }
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|_| ConfigError::InvalidUtf8)
 }
 
 #[cfg(test)]

@@ -69,20 +69,17 @@ const MAX_STORE_BYTES: u64 = 16 * 1024 * 1024;
 /// A file there that isn't such an object is kept aside (`saves::set_aside_unreadable`)
 /// rather than overwritten by the next write.
 fn load(path: &Option<PathBuf>) -> Vec<(String, Json)> {
-    use std::io::Read;
     let Some(p) = path else { return Vec::new() };
-    let Ok(f) = std::fs::File::open(p) else {
-        return Vec::new();
+    let text = match local_store::read_to_string_bounded(p, MAX_STORE_BYTES) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            crate::saves::set_aside_unreadable(p, "ugs cloud-save");
+            return Vec::new();
+        }
+        Err(_) => return Vec::new(),
     };
-    let mut text = Vec::new();
-    if f.take(MAX_STORE_BYTES + 1).read_to_end(&mut text).is_err() {
-        return Vec::new();
-    }
-    if text.len() as u64 > MAX_STORE_BYTES {
-        crate::saves::set_aside_unreadable(p, "ugs cloud-save");
-        return Vec::new();
-    }
-    match std::str::from_utf8(&text).ok().and_then(Json::parse) {
+    match Json::parse(&text) {
         Some(Json::Obj(items)) => items,
         _ => {
             crate::saves::set_aside_unreadable(p, "ugs cloud-save");
@@ -417,7 +414,7 @@ fn remote_config_in(base: Option<&Path>, method: &str, path: &str) -> Reply {
     let file = base.map(|r| r.join("remote-config.json"));
     let settings = match file
         .as_ref()
-        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|p| local_store::read_to_string_bounded(p, MAX_STORE_BYTES).ok())
         .and_then(|t| Json::parse(&t))
     {
         Some(j @ Json::Obj(_)) => j,

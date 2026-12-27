@@ -115,7 +115,10 @@ crate::sys::ffi::ffi_fn! {
         let payload = if len == 0 {
             &[]
         } else {
-            // SAFETY: `message` was checked non-null when `len > 0` and caller provides `len` readable bytes.
+            if !crate::sys::read::readable(message as usize, len) {
+                return err(OdinError::ArgumentNull, "message buffer is not readable");
+            }
+            // SAFETY: `message` is non-null and readable for `len` bytes.
             unsafe { std::slice::from_raw_parts(message, len) }
         };
         // SAFETY: `socket` was checked non-null and points to a valid `OdinSocket` handle.

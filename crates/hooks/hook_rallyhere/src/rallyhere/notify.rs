@@ -103,7 +103,7 @@ fn push_at(player: &str, session: &str, notes: &[(&str, String)], at: Option<i64
         let q = queue(&mut all, &player.to_ascii_lowercase());
         let now = at.unwrap_or_else(now_ms);
         for (message, etag) in notes {
-            let ms = now.max(q.last + 1);
+            let ms = now.max(q.last.saturating_add(1));
             q.last = ms;
             let json = Json::obj(vec![
                 ("message", Json::str(*message)),

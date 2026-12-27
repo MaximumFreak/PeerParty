@@ -347,20 +347,14 @@ impl State {
         let Some(path) = self.dir.as_ref().map(|d| d.join("matches.json")) else {
             return;
         };
-        let Ok(file) = std::fs::File::open(&path) else {
-            return;
+        let text = match crate::util::local_store::read_to_string_bounded(&path, MAX_MATCHES_FILE) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(_) => {
+                log!("rallyhere: matches.json is unreadable or too big: ignored");
+                return;
+            }
         };
-        let mut text = String::new();
-        if std::io::Read::read_to_string(
-            &mut std::io::Read::take(file, MAX_MATCHES_FILE + 1),
-            &mut text,
-        )
-        .is_err()
-            || text.len() as u64 > MAX_MATCHES_FILE
-        {
-            log!("rallyhere: matches.json is unreadable or too big: ignored");
-            return;
-        }
         match Json::parse(&text) {
             Some(Json::Arr(a)) => {
                 let valid: Vec<Json> = a

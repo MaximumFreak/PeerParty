@@ -32,6 +32,10 @@ pub const POLL: Duration = Duration::from_millis(50);
 /// Upper bound on stored per-channel publication offsets so long sessions cannot leak
 /// entries for channels that were never explicitly cleared.
 const MAX_OFFSETS: usize = 1024;
+/// Upper bound on distinct subscribed channels in `WireState::subs`.
+const MAX_CHANNELS: usize = 1024;
+/// Upper bound on channel name length in bytes.
+const MAX_CHANNEL_LEN: usize = 256;
 
 pub(crate) enum Out {
     Text(String),
@@ -185,7 +189,18 @@ impl WireState {
     }
 
     pub(crate) fn subscribe(&self, channel: &str, conn: u64, tx: &SyncSender<Out>) {
+        if channel.len() > MAX_CHANNEL_LEN {
+            log!(
+                "ugs wire: rejecting overlong channel name ({} bytes)",
+                channel.len()
+            );
+            return;
+        }
         let mut s = super::lock_sdk(&self.subs, "ugs.wire.subs");
+        if !s.contains_key(channel) && s.len() >= MAX_CHANNELS {
+            log!("ugs wire: channel cap ({MAX_CHANNELS}) reached, rejecting subscribe");
+            return;
+        }
         let list = s.entry(channel.to_string()).or_default();
         if !list.iter().any(|(c, _)| *c == conn) {
             list.push((conn, tx.clone()));

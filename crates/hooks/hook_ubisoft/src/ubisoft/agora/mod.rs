@@ -18,7 +18,8 @@ pub(crate) mod sessions;
 mod tests;
 
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 pub use auth::is_our_certificate;
 pub(in crate::ubisoft) use sessions::invited;
@@ -29,6 +30,27 @@ pub(super) const LOBBY_PORT: u16 = 3105;
 pub(super) const TITLE: u32 = 0xA004;
 /// More than the game ever sends at once; it takes no more itself.
 const MAX_MESSAGE: usize = 0xFFF5;
+/// Maximum concurrent client threads per Agora TCP listener.
+const MAX_CONNS: usize = 32;
+
+struct ConnGuard(Arc<AtomicUsize>);
+
+impl ConnGuard {
+    fn try_acquire(active: &Arc<AtomicUsize>) -> Option<Self> {
+        active
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < MAX_CONNS).then_some(n + 1)
+            })
+            .ok()?;
+        Some(Self(Arc::clone(active)))
+    }
+}
+
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Release);
+    }
+}
 
 /// Starts both servers once, on this copy's own address `ip`.
 pub(super) fn ensure(ip: Ipv4Addr) {
@@ -47,16 +69,24 @@ fn start(ip: Ipv4Addr, port: u16, what: &'static str, serve: fn(TcpStream)) {
             return;
         }
     };
+    let active = Arc::new(AtomicUsize::new(0));
     let accept = std::thread::Builder::new()
         .name(format!("peerparty-agora-{what}"))
         .spawn(move || {
             for conn in listener.incoming().flatten() {
+                let Some(guard) = ConnGuard::try_acquire(&active) else {
+                    crate::log!("ubisoft agora {what}: connection cap ({MAX_CONNS}) reached");
+                    continue;
+                };
                 let _ = conn.set_nodelay(true);
                 if traced() {
                     crate::log!("ubisoft agora {what}: the game connects");
                 }
                 let one = std::thread::Builder::new().name(format!("peerparty-agora-{what}-conn"));
-                if let Err(e) = one.spawn(move || serve(conn)) {
+                if let Err(e) = one.spawn(move || {
+                    let _guard = guard;
+                    serve(conn);
+                }) {
                     crate::log!("ubisoft agora {what} thread spawn failed: {e}");
                 }
             }

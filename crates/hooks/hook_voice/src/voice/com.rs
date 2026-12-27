@@ -79,17 +79,19 @@ pub fn enumerator() -> Option<usize> {
     (hr >= 0 && e != 0).then_some(e)
 }
 
+const MAX_WIDE_LEN: usize = 32_768;
+
 /// A string COM allocated, freed.
 pub fn take_wide(p: *mut u16) -> Option<String> {
     if p.is_null() {
         return None;
     }
     let mut n = 0;
-    // SAFETY: `p` is a non-null NUL-terminated UTF-16 string allocated by COM.
-    while unsafe { *p.add(n) } != 0 {
+    // SAFETY: `p` is a non-null NUL-terminated UTF-16 string allocated by COM, bounded by `MAX_WIDE_LEN`.
+    while n < MAX_WIDE_LEN && unsafe { *p.add(n) } != 0 {
         n += 1;
     }
-    // SAFETY: `p` is valid for reads of `n` UTF-16 code units up to the NUL terminator.
+    // SAFETY: `p` is valid for reads of `n` UTF-16 code units up to the NUL terminator or `MAX_WIDE_LEN`.
     let s = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p, n) });
     // SAFETY: `p` was allocated by COM task memory and is freed exactly once here.
     unsafe { CoTaskMemFree(p as *const c_void) };
@@ -140,11 +142,11 @@ pub fn device_name(dev: usize) -> Option<String> {
         let p = v.value[0] as usize as *const u16;
         if !p.is_null() {
             let mut n = 0;
-            // SAFETY: `v.vt == VT_LPWSTR` and `p` is a non-null NUL-terminated UTF-16 string owned by `v`.
-            while unsafe { *p.add(n) } != 0 {
+            // SAFETY: `v.vt == VT_LPWSTR` and `p` is a non-null NUL-terminated UTF-16 string owned by `v`, bounded by `MAX_WIDE_LEN`.
+            while n < MAX_WIDE_LEN && unsafe { *p.add(n) } != 0 {
                 n += 1;
             }
-            // SAFETY: `p` is valid for reads of `n` UTF-16 code units up to the NUL terminator.
+            // SAFETY: `p` is valid for reads of `n` UTF-16 code units up to the NUL terminator or `MAX_WIDE_LEN`.
             Some(String::from_utf16_lossy(unsafe {
                 std::slice::from_raw_parts(p, n)
             }))

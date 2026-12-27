@@ -142,10 +142,17 @@ crate::sys::ffi::ffi_fn! {
         if buf_len == 0 {
             return OK;
         }
-        if buf.is_null() || buf_len > MAX_RING_SAMPLES {
+        let Some(byte_len) = buf_len.checked_mul(std::mem::size_of::<f32>()) else {
+            return ERR_INVALID_ARGUMENT;
+        };
+        if buf.is_null()
+            || buf_len > MAX_RING_SAMPLES
+            || !buf.is_aligned()
+            || !crate::sys::read::readable(buf as usize, byte_len)
+        {
             return ERR_INVALID_ARGUMENT;
         }
-        // SAFETY: `buf` is non-null and `buf_len <= MAX_RING_SAMPLES` for the caller-provided float buffer.
+        // SAFETY: `buf` is non-null, aligned, readable for `byte_len`, and `buf_len <= MAX_RING_SAMPLES`.
         let samples = unsafe { std::slice::from_raw_parts(buf, buf_len) };
         let send_info = {
             let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
