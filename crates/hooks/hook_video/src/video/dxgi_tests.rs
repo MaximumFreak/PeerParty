@@ -331,7 +331,7 @@ fn swap_state_table_lookup_lru_eviction_and_window_cleanup() {
         window: usize,
         tag: u32,
     }
-    let mut table = SwapStateTable::new();
+    let mut table = SwapStateTable::new(MAX_STATES);
     let mut evicted = Vec::new();
     for i in 1..=MAX_STATES {
         table.insert(
@@ -434,6 +434,7 @@ fn forget_and_nonblocking_evict_clear_swap_state_and_color_space() {
             swap_a,
             State {
                 swap: swap_a,
+                epoch: 101,
                 window: 0,
                 kind: Kind::Other,
                 drawer: None,
@@ -447,6 +448,7 @@ fn forget_and_nonblocking_evict_clear_swap_state_and_color_space() {
             swap_b,
             State {
                 swap: swap_b,
+                epoch: 102,
                 window: 0,
                 kind: Kind::Other,
                 drawer: None,
@@ -464,7 +466,12 @@ fn forget_and_nonblocking_evict_clear_swap_state_and_color_space() {
     assert!(!crate::sys::lock(&STATE.states).any(|s| s.swap == swap_a));
     assert_eq!(color_space(swap_a, 24), COLOR_SPACE_SRGB);
 
-    evict_swap_nonblocking(swap_b);
+    // A stale epoch callback for a reused address must NOT evict the live swap chain.
+    evict_swap_nonblocking(swap_b, 99);
+    assert!(crate::sys::lock(&STATE.states).any(|s| s.swap == swap_b));
+    assert_eq!(color_space(swap_b, 24), COLOR_SPACE_HDR10);
+
+    evict_swap_nonblocking(swap_b, 102);
     assert!(!crate::sys::lock(&STATE.states).any(|s| s.swap == swap_b));
     assert_eq!(color_space(swap_b, 24), COLOR_SPACE_SRGB);
 }
@@ -500,6 +507,7 @@ fn nonblocking_evict_queues_and_drains_when_states_contended() {
             swap_c,
             State {
                 swap: swap_c,
+                epoch: 103,
                 window: 0,
                 kind: Kind::Other,
                 drawer: None,
@@ -509,8 +517,9 @@ fn nonblocking_evict_queues_and_drains_when_states_contended() {
             },
             &mut evicted,
         );
-        // Simulate a destruction callback arriving while `STATE.states` is held.
-        evict_swap_nonblocking(swap_c);
+        // Simulate a stale epoch callback and a matching destruction callback while held.
+        evict_swap_nonblocking(swap_c, 98);
+        evict_swap_nonblocking(swap_c, 103);
         assert!(st.peek_mut(swap_c).is_some());
     }
     drain_pending_evicts();

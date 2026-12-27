@@ -216,7 +216,11 @@ impl D3d12Capture {
                 return false;
             };
             // A new list is open: closed until it's used.
-            let _ = list.close();
+            let close_hr = list.close();
+            if close_hr < 0 {
+                log!("video: a Direct3D 12 command list couldn't be closed ({close_hr:#x})");
+                return false;
+            }
             self.lists.push(CommandListEntry {
                 list,
                 allocator: alloc,

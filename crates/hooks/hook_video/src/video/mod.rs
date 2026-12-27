@@ -17,6 +17,7 @@ mod dxgi;
 pub(crate) mod fullscreen;
 mod gl;
 mod layers;
+mod lru_table;
 mod overlay;
 mod pixels;
 mod source;
@@ -39,6 +40,8 @@ pub(super) use overlay::{Frame, frame};
 
 /// Standard COM `E_FAIL` HRESULT shared across video submodules.
 pub(super) const E_FAIL: i32 = 0x8000_4005_u32 as i32;
+/// Standard COM `E_POINTER` HRESULT shared across video submodules.
+pub(super) const E_POINTER: i32 = 0x8000_4003_u32 as i32;
 
 struct Pace {
     since: Instant,

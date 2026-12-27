@@ -1,13 +1,14 @@
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
+use peerparty_base::com::ComPtr;
 use peerparty_base::seqlock::SeqLock;
 use peerparty_base::sync::traced::Mutex;
 
+use super::super::com::{self, IDXGISwapChain};
+use super::super::lru_table::LruTable;
 use super::{
     CreateDevice11, CreateDevice12, CreateDeviceAndSwap11, CreateFactory, CreateFactory2, Present,
-    Present1, Resize, Resize1, SetColorSpace, State,
+    Present1, Resize, Resize1, SetColorSpace, State, evict_swap_nonblocking,
 };
 use crate::sys::detour::DetourSlot;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
@@ -16,7 +17,6 @@ pub(super) const DXGI_ERROR_DEVICE_REMOVED: i32 = 0x887A_0005u32 as i32;
 pub(super) const DXGI_ERROR_DEVICE_RESET: i32 = 0x887A_0007u32 as i32;
 pub(super) const MAX_COLOR_SPACES: usize = 8;
 pub(super) const MAX_STATES: usize = 4;
-const PENDING_EVICT_CAP: usize = 32;
 
 pub(super) fn is_device_removed_hr(hr: i32) -> bool {
     matches!(hr, DXGI_ERROR_DEVICE_REMOVED | DXGI_ERROR_DEVICE_RESET)
@@ -65,157 +65,33 @@ impl DxgiHooks {
     }
 }
 
-/// Bounded map of swap chains to their last `SetColorSpace1` value (`swap -> (space, tick)`).
-pub(super) struct ColorSpaceTable {
-    entries: BTreeMap<usize, (u32, u64)>,
-    clock: u64,
-}
+/// Bounded map of swap chains to their last `SetColorSpace1` value (`swap -> (last_used, space)`).
+pub(super) struct ColorSpaceTable(LruTable<usize, u32>);
 
 impl ColorSpaceTable {
     pub(super) const fn new() -> Self {
-        Self {
-            entries: BTreeMap::new(),
-            clock: 0,
-        }
+        Self(LruTable::new(MAX_COLOR_SPACES))
     }
 
     pub(super) fn set(&mut self, swap: usize, space: u32) {
-        self.clock = self.clock.wrapping_add(1);
-        if let Some(entry) = self.entries.get_mut(&swap) {
-            *entry = (space, self.clock);
-            return;
-        }
-        if self.entries.len() >= MAX_COLOR_SPACES
-            && let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, (_, tick))| *tick)
-                .map(|(s, _)| *s)
-        {
-            self.entries.remove(&oldest);
-        }
-        self.entries.insert(swap, (space, self.clock));
+        let _ = self.0.insert_replacing(swap, space);
     }
 
     pub(super) fn get(&self, swap: usize) -> Option<u32> {
-        self.entries.get(&swap).map(|(space, _)| *space)
+        self.0.get(swap).copied()
     }
 
     pub(super) fn forget(&mut self, swap: usize) -> bool {
-        self.entries.remove(&swap).is_some()
+        self.0.remove(swap).is_some()
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.0.is_empty()
     }
 }
 
-/// Bounded LRU map of per-swap-chain runtime states (`swap -> (last_used, T)`),
-/// providing O(log N) lookup and in-place LRU timestamp updates without `Vec` shifts.
-pub(super) struct SwapStateTable<T> {
-    entries: BTreeMap<usize, (u64, T)>,
-    clock: u64,
-}
-
-impl<T> SwapStateTable<T> {
-    pub(super) const fn new() -> Self {
-        Self {
-            entries: BTreeMap::new(),
-            clock: 0,
-        }
-    }
-
-    fn next_tick(&mut self) -> u64 {
-        self.clock = self.clock.wrapping_add(1);
-        self.clock
-    }
-
-    #[cfg(test)]
-    pub(super) fn get_mut(&mut self, swap: usize) -> Option<&mut T> {
-        let tick = self.next_tick();
-        let entry = self.entries.get_mut(&swap)?;
-        entry.0 = tick;
-        Some(&mut entry.1)
-    }
-
-    pub(super) fn touch_or_insert(
-        &mut self,
-        swap: usize,
-        make: impl FnOnce() -> T,
-        evicted: &mut Vec<T>,
-    ) -> &mut T {
-        if !self.entries.contains_key(&swap) {
-            self.insert(swap, make(), evicted)
-        } else {
-            let tick = self.next_tick();
-            match self.entries.entry(swap) {
-                Entry::Occupied(o) => {
-                    let entry = o.into_mut();
-                    entry.0 = tick;
-                    &mut entry.1
-                }
-                Entry::Vacant(v) => &mut v.insert((tick, make())).1,
-            }
-        }
-    }
-
-    pub(super) fn peek_mut(&mut self, swap: usize) -> Option<&mut T> {
-        self.entries.get_mut(&swap).map(|(_, v)| v)
-    }
-
-    pub(super) fn insert(&mut self, swap: usize, value: T, evicted: &mut Vec<T>) -> &mut T {
-        let tick = self.next_tick();
-        if !self.entries.contains_key(&swap)
-            && self.entries.len() >= MAX_STATES
-            && let Some(oldest) = self
-                .entries
-                .iter()
-                .min_by_key(|(_, (last_used, _))| *last_used)
-                .map(|(s, _)| *s)
-            && let Some((_, old)) = self.entries.remove(&oldest)
-        {
-            evicted.push(old);
-        }
-        match self.entries.entry(swap) {
-            Entry::Occupied(o) => {
-                let entry = o.into_mut();
-                entry.0 = tick;
-                let old = std::mem::replace(&mut entry.1, value);
-                evicted.push(old);
-                &mut entry.1
-            }
-            Entry::Vacant(v) => &mut v.insert((tick, value)).1,
-        }
-    }
-
-    pub(super) fn remove(&mut self, swap: usize) -> Option<T> {
-        self.entries.remove(&swap).map(|(_, v)| v)
-    }
-
-    pub(super) fn remove_where(&mut self, mut pred: impl FnMut(&T) -> bool) -> Vec<T> {
-        let keys: Vec<usize> = self
-            .entries
-            .iter()
-            .filter(|(_, (_, v))| pred(v))
-            .map(|(k, _)| *k)
-            .collect();
-        let mut removed = Vec::with_capacity(keys.len());
-        for key in keys {
-            if let Some((_, v)) = self.entries.remove(&key) {
-                removed.push(v);
-            }
-        }
-        removed
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.entries.len()
-    }
-
-    pub(super) fn any(&self, mut pred: impl FnMut(&T) -> bool) -> bool {
-        self.entries.values().any(|(_, v)| pred(v))
-    }
-}
+/// Bounded LRU map of per-swap-chain runtime states (`swap -> (last_used, T)`).
+pub(super) type SwapStateTable<T> = LruTable<usize, T>;
 
 /// Consolidated DXGI swap-chain, color-space, and lifecycle state.
 pub(super) struct DxgiState {
@@ -227,8 +103,8 @@ pub(super) struct DxgiState {
     pub(super) cs_last_swap: AtomicUsize,
     cs_last_space: AtomicU32,
     pub(super) states: Mutex<SwapStateTable<State>>,
-    pending_evicts: [AtomicUsize; PENDING_EVICT_CAP],
-    pending_evict_cursor: AtomicUsize,
+    next_epoch: AtomicU64,
+    pending_evicts: Mutex<Vec<(usize, u64)>>,
     has_pending_evicts: AtomicBool,
 }
 
@@ -242,49 +118,48 @@ impl DxgiState {
             cs_seq: AtomicU32::new(0),
             cs_last_swap: AtomicUsize::new(0),
             cs_last_space: AtomicU32::new(0),
-            states: Mutex::new("video.dxgi.states", SwapStateTable::new()),
-            pending_evicts: [const { AtomicUsize::new(0) }; PENDING_EVICT_CAP],
-            pending_evict_cursor: AtomicUsize::new(0),
+            states: Mutex::new("video.dxgi.states", SwapStateTable::new(MAX_STATES)),
+            next_epoch: AtomicU64::new(1),
+            pending_evicts: Mutex::new("video.dxgi.pending_evicts", Vec::new()),
             has_pending_evicts: AtomicBool::new(false),
         }
     }
 
-    pub(super) fn queue_pending_evict(&self, swap: usize) {
+    pub(super) fn next_swap_epoch(&self) -> u64 {
+        let e = self.next_epoch.fetch_add(1, Ordering::Relaxed);
+        if e == 0 {
+            self.next_epoch.fetch_add(1, Ordering::Relaxed)
+        } else {
+            e
+        }
+    }
+
+    pub(super) fn queue_pending_evict(&self, swap: usize, epoch: u64) {
         if swap == 0 {
             return;
         }
-        for slot in &self.pending_evicts {
-            let cur = slot.load(Ordering::Relaxed);
-            if cur == swap {
-                self.has_pending_evicts.store(true, Ordering::Release);
-                return;
-            }
-            if cur == 0
-                && slot
-                    .compare_exchange(0, swap, Ordering::AcqRel, Ordering::Relaxed)
-                    .is_ok()
-            {
-                self.has_pending_evicts.store(true, Ordering::Release);
-                return;
-            }
+        let mut pending = lock_ordered(
+            &self.pending_evicts,
+            LockLevel::Video,
+            "video.dxgi.pending_evicts",
+        );
+        let entry = (swap, epoch);
+        if !pending.contains(&entry) {
+            pending.push(entry);
         }
-        let idx = self.pending_evict_cursor.fetch_add(1, Ordering::Relaxed) % PENDING_EVICT_CAP;
-        self.pending_evicts[idx].store(swap, Ordering::Release);
         self.has_pending_evicts.store(true, Ordering::Release);
     }
 
-    pub(super) fn take_pending_evicts(&self) -> Vec<usize> {
+    pub(super) fn take_pending_evicts(&self) -> Vec<(usize, u64)> {
         if !self.has_pending_evicts.swap(false, Ordering::AcqRel) {
             return Vec::new();
         }
-        let mut out = Vec::with_capacity(PENDING_EVICT_CAP);
-        for slot in &self.pending_evicts {
-            let swap = slot.swap(0, Ordering::AcqRel);
-            if swap != 0 {
-                out.push(swap);
-            }
-        }
-        out
+        let mut pending = lock_ordered(
+            &self.pending_evicts,
+            LockLevel::Video,
+            "video.dxgi.pending_evicts",
+        );
+        std::mem::take(&mut *pending)
     }
 
     /// Updates the lock-free seqlock cache (must only be called while holding `color_spaces`).
@@ -345,5 +220,63 @@ impl DxgiState {
         }
         self.has_color_spaces
             .store(!table.is_empty(), Ordering::Release);
+    }
+}
+
+type DestructionCallback = unsafe extern "system" fn(*mut std::ffi::c_void);
+
+com::com_interfaces! {
+    /// `ID3DDestructionNotifier` (`{a06eb39a-50da-425b-8c31-4eecd6c270f3}`).
+    struct ID3DDestructionNotifier = peerparty_base::com::Guid(
+        0xa06e_b39a,
+        0x50da,
+        0x425b,
+        [0x8c, 0x31, 0x4e, 0xec, 0xd6, 0xc2, 0x70, 0xf3],
+    );
+}
+
+struct SwapDestructionToken {
+    swap: usize,
+    epoch: u64,
+}
+
+crate::sys::ffi::ffi_fn! {
+    unsafe extern "system" fn swap_destroyed_callback(data: *mut std::ffi::c_void) {
+        if data.is_null() {
+            return;
+        }
+        // SAFETY: `data` was allocated with `Box::into_raw` in `register_swap_destruction_notifier`
+        // and transferred to this one-shot COM destruction callback.
+        let token = unsafe { Box::from_raw(data.cast::<SwapDestructionToken>()) };
+        let _ = std::panic::catch_unwind(|| evict_swap_nonblocking(token.swap, token.epoch));
+    }
+}
+
+/// Registers an `ID3DDestructionNotifier` callback on `swap_ref` so its tracked state
+/// and colour space are evicted automatically when the swap chain is destroyed, without
+/// holding a COM reference to the swap chain. Pairs the raw address with `epoch` so
+/// address reuse before the callback fires cannot evict a newer swap chain.
+/// Must be called outside `STATE.states`.
+pub(super) fn register_swap_destruction_notifier(swap_ref: &ComPtr<IDXGISwapChain>, epoch: u64) {
+    let Some(notifier) = swap_ref.query::<ID3DDestructionNotifier>() else {
+        return;
+    };
+    let token = Box::into_raw(Box::new(SwapDestructionToken {
+        swap: swap_ref.as_raw(),
+        epoch,
+    }));
+    let mut callback_id = 0u32;
+    let hr: i32 = com::com_call!(
+        notifier.as_raw(),
+        3,
+        (
+            swap_destroyed_callback as DestructionCallback => DestructionCallback,
+            token.cast::<std::ffi::c_void>() => *mut std::ffi::c_void,
+            &mut callback_id => *mut u32,
+        ) -> i32
+    );
+    if hr < 0 {
+        // SAFETY: Registration failed so COM never took ownership of `token`.
+        unsafe { drop(Box::from_raw(token)) };
     }
 }

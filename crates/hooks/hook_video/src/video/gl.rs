@@ -18,7 +18,6 @@
 //! there (`super::lower_layer_presents`).
 
 use peerparty_base::sync::traced::Mutex;
-use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -145,82 +144,7 @@ impl CtxKey {
 }
 
 /// Bounded LRU table of per-window OpenGL contexts keyed by [`CtxKey`].
-struct CtxTable<T> {
-    entries: BTreeMap<CtxKey, (u64, T)>,
-    clock: u64,
-}
-
-impl<T> CtxTable<T> {
-    const fn new() -> Self {
-        Self {
-            entries: BTreeMap::new(),
-            clock: 0,
-        }
-    }
-
-    fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    fn contains(&self, key: CtxKey) -> bool {
-        self.entries.contains_key(&key)
-    }
-
-    fn any(&self, mut pred: impl FnMut(&T) -> bool) -> bool {
-        self.entries.values().any(|(_, v)| pred(v))
-    }
-
-    #[cfg(test)]
-    fn iter(&self) -> impl Iterator<Item = &T> {
-        self.entries.values().map(|(_, v)| v)
-    }
-
-    fn iter_mut(&mut self) -> impl Iterator<Item = &mut T> {
-        self.entries.values_mut().map(|(_, v)| v)
-    }
-
-    fn get_mut(&mut self, key: CtxKey) -> Option<&mut T> {
-        let (tick, val) = self.entries.get_mut(&key)?;
-        self.clock = self.clock.wrapping_add(1);
-        *tick = self.clock;
-        Some(val)
-    }
-
-    fn peek_mut(&mut self, key: CtxKey) -> Option<&mut T> {
-        self.entries.get_mut(&key).map(|(_, v)| v)
-    }
-
-    fn insert(&mut self, key: CtxKey, val: T) -> Option<T> {
-        let evicted = if !self.entries.contains_key(&key) && self.entries.len() >= MAX_CTX {
-            self.entries
-                .iter()
-                .min_by_key(|(_, (t, _))| *t)
-                .map(|(k, _)| *k)
-                .and_then(|old| self.entries.remove(&old).map(|(_, v)| v))
-        } else {
-            None
-        };
-        self.clock = self.clock.wrapping_add(1);
-        self.entries.insert(key, (self.clock, val));
-        evicted
-    }
-
-    fn remove(&mut self, key: CtxKey) -> Option<T> {
-        self.entries.remove(&key).map(|(_, v)| v)
-    }
-
-    fn remove_where(&mut self, mut pred: impl FnMut(&T) -> bool) -> Vec<T> {
-        let doomed: Vec<CtxKey> = self
-            .entries
-            .iter()
-            .filter_map(|(k, (_, v))| pred(v).then_some(*k))
-            .collect();
-        doomed
-            .into_iter()
-            .filter_map(|k| self.entries.remove(&k).map(|(_, v)| v))
-            .collect()
-    }
-}
+type CtxTable<T> = super::lru_table::LruTable<CtxKey, T>;
 
 /// Consolidated OpenGL backend state.
 ///
@@ -259,7 +183,7 @@ impl GlState {
     const fn new() -> Self {
         Self {
             gl: OnceLock::new(),
-            ctx: Mutex::new("video.gl.ctx", CtxTable::new()),
+            ctx: Mutex::new("video.gl.ctx", CtxTable::new(MAX_CTX)),
             has_ctx: AtomicBool::new(false),
             dmabuf_bypass: AtomicBool::new(false),
             evict_counter: AtomicU32::new(0),
@@ -666,7 +590,7 @@ fn own<'a>(
     } else {
         0
     };
-    if let Some(evicted) = all.insert(
+    if let Some(evicted) = all.insert_replacing(
         key,
         Ctx {
             dc,
