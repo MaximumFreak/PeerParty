@@ -1,7 +1,7 @@
 //! RFC 8446 TLS 1.3 handshake record parsing, message construction, and HKDF helpers.
 
 use std::io::{self, Read};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
@@ -10,11 +10,10 @@ use zeroize::Zeroize;
 
 use super::p256::P256SigningKey;
 use super::{
-    CIPHER_CHACHA20_POLY1305_SHA256, GROUP_X25519, HANDSHAKE_TIMEOUT, HS_CERTIFICATE,
-    HS_CERTIFICATE_VERIFY, HS_ENCRYPTED_EXTENSIONS, HS_FINISHED, HS_SERVER_HELLO, MAX_CCS_RECORDS,
-    MAX_HANDSHAKE_LEN, MAX_RECORD_PLAINTEXT, MAX_SKIPPED_RECORDS, REC_ALERT, REC_APP_DATA,
-    REC_CHANGE_CIPHER_SPEC, REC_HANDSHAKE, SIG_ECDSA_SECP256R1_SHA256, TLS_1_3_VERSION,
-    TrafficCipher,
+    CIPHER_CHACHA20_POLY1305_SHA256, GROUP_X25519, HS_CERTIFICATE, HS_CERTIFICATE_VERIFY,
+    HS_ENCRYPTED_EXTENSIONS, HS_FINISHED, HS_SERVER_HELLO, MAX_CCS_RECORDS, MAX_HANDSHAKE_LEN,
+    MAX_RECORD_PLAINTEXT, MAX_SKIPPED_RECORDS, REC_ALERT, REC_APP_DATA, REC_CHANGE_CIPHER_SPEC,
+    REC_HANDSHAKE, SIG_ECDSA_SECP256R1_SHA256, TLS_1_3_VERSION, TrafficCipher,
 };
 
 pub(super) struct ParsedClientHello {
@@ -43,8 +42,43 @@ pub(super) fn read_exact_or_eof<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Resul
     Ok(true)
 }
 
-pub(super) fn read_plaintext_handshake<R: Read>(r: &mut R) -> io::Result<Vec<u8>> {
-    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+pub(super) fn read_exact_with_deadline<R: Read>(
+    r: &mut R,
+    buf: &mut [u8],
+    deadline: Instant,
+    set_timeout: &mut impl FnMut(&R, Duration),
+) -> io::Result<()> {
+    let mut read = 0;
+    while read < buf.len() {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "TLS handshake timed out",
+            ));
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        set_timeout(r, remaining.max(Duration::from_millis(1)));
+        match r.read(&mut buf[read..]) {
+            Ok(0) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "unexpected EOF during TLS handshake",
+                ));
+            }
+            Ok(n) => read += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn read_plaintext_handshake<R: Read>(
+    r: &mut R,
+    deadline: Instant,
+    set_timeout: &mut impl FnMut(&R, Duration),
+) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut expected_total: Option<usize> = None;
     let mut record_count = 0usize;
@@ -63,7 +97,7 @@ pub(super) fn read_plaintext_handshake<R: Read>(r: &mut R) -> io::Result<Vec<u8>
             ));
         }
         let mut hdr = [0u8; 5];
-        r.read_exact(&mut hdr)?;
+        read_exact_with_deadline(r, &mut hdr, deadline, set_timeout)?;
         if hdr[0] != REC_HANDSHAKE {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -91,7 +125,7 @@ pub(super) fn read_plaintext_handshake<R: Read>(r: &mut R) -> io::Result<Vec<u8>
         }
         let start = out.len();
         out.resize(start + len, 0);
-        r.read_exact(&mut out[start..])?;
+        read_exact_with_deadline(r, &mut out[start..], deadline, set_timeout)?;
         if expected_total.is_none() && out.len() >= 4 {
             let hs_len = ((out[1] as usize) << 16) | ((out[2] as usize) << 8) | (out[3] as usize);
             if hs_len + 4 > MAX_HANDSHAKE_LEN {
@@ -114,8 +148,9 @@ pub(super) fn read_plaintext_handshake<R: Read>(r: &mut R) -> io::Result<Vec<u8>
 pub(super) fn read_encrypted_client_finished<R: Read>(
     r: &mut R,
     c_hs_cipher: &mut TrafficCipher,
+    deadline: Instant,
+    set_timeout: &mut impl FnMut(&R, Duration),
 ) -> io::Result<Vec<u8>> {
-    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     let mut hs_buf = Vec::new();
     let mut ccs_count = 0usize;
     let mut skipped_count = 0usize;
@@ -127,7 +162,7 @@ pub(super) fn read_encrypted_client_finished<R: Read>(
             ));
         }
         let mut hdr = [0u8; 5];
-        r.read_exact(&mut hdr)?;
+        read_exact_with_deadline(r, &mut hdr, deadline, set_timeout)?;
         let len = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
         if len > MAX_RECORD_PLAINTEXT + 256 {
             return Err(io::Error::new(
@@ -136,7 +171,7 @@ pub(super) fn read_encrypted_client_finished<R: Read>(
             ));
         }
         let mut payload = vec![0u8; len];
-        r.read_exact(&mut payload)?;
+        read_exact_with_deadline(r, &mut payload, deadline, set_timeout)?;
         if hdr[0] == REC_CHANGE_CIPHER_SPEC {
             ccs_count += 1;
             if ccs_count > MAX_CCS_RECORDS {
@@ -444,4 +479,41 @@ pub(super) fn hkdf_expand_label(
     let hk = Hkdf::<Sha256>::from_prk(secret).map_err(|_| io::Error::other("hkdf invalid prk"))?;
     hk.expand(&info, out)
         .map_err(|_| io::Error::other("hkdf expand failed"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct SlowReader {
+        delay: Duration,
+    }
+
+    impl Read for SlowReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            std::thread::sleep(self.delay);
+            buf[0] = REC_HANDSHAKE;
+            Ok(1)
+        }
+    }
+
+    #[test]
+    fn read_plaintext_handshake_enforces_total_deadline() {
+        let mut reader = SlowReader {
+            delay: Duration::from_millis(25),
+        };
+        let mut timeouts = Vec::new();
+        let deadline = Instant::now() + Duration::from_millis(60);
+        let err = read_plaintext_handshake(&mut reader, deadline, &mut |_, rem| {
+            timeouts.push(rem);
+        })
+        .expect_err("expected TimedOut when slow reader exceeds total deadline");
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            timeouts.len() >= 2,
+            "expected timeout callback before each read, got {timeouts:?}"
+        );
+        assert!(timeouts.iter().all(|d| !d.is_zero()));
+        assert!(timeouts[timeouts.len() - 1] < timeouts[0]);
+    }
 }

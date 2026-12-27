@@ -53,7 +53,8 @@ pub(super) const MAX_RECORD_PLAINTEXT: usize = 16_384;
 pub(super) const MAX_HANDSHAKE_LEN: usize = 65_536;
 pub(super) const MAX_CCS_RECORDS: usize = 4;
 pub(super) const MAX_SKIPPED_RECORDS: usize = 16;
-pub(super) const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+/// Total wall-clock deadline for completing a TLS 1.3 handshake.
+pub const HANDSHAKE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Ephemeral self-signed ECDSA P-256 certificate and signing key shared by a `CompanionServer`.
 #[derive(Clone)]
@@ -409,11 +410,23 @@ impl<W: Write> Write for TlsWriter<W> {
 
 impl<S: Read + Write> TlsServerStream<S> {
     /// Performs an RFC 8446 TLS 1.3 server handshake over `inner`.
-    pub fn accept(mut inner: S, identity: &SelfSignedIdentity) -> io::Result<Self> {
+    pub fn accept(inner: S, identity: &SelfSignedIdentity) -> io::Result<Self> {
+        Self::accept_with_deadline(inner, identity, HANDSHAKE_TIMEOUT, |_, _| {})
+    }
+
+    /// Performs an RFC 8446 TLS 1.3 server handshake over `inner`, enforcing a single
+    /// wall-clock `timeout` across ClientHello and client Finished reads via `set_timeout`.
+    pub fn accept_with_deadline(
+        mut inner: S,
+        identity: &SelfSignedIdentity,
+        timeout: std::time::Duration,
+        mut set_timeout: impl FnMut(&S, std::time::Duration),
+    ) -> io::Result<Self> {
+        let deadline = std::time::Instant::now() + timeout;
         let mut transcript = Sha256::new();
 
         // 1. Read ClientHello handshake message.
-        let ch_msg = read_plaintext_handshake(&mut inner)?;
+        let ch_msg = read_plaintext_handshake(&mut inner, deadline, &mut set_timeout)?;
         if ch_msg.first().copied() != Some(HS_CLIENT_HELLO) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -519,7 +532,12 @@ impl<S: Read + Write> TlsServerStream<S> {
         inner.flush()?;
 
         // 4. Read client Finished (skipping bounded optional client ChangeCipherSpec).
-        let client_fin = read_encrypted_client_finished(&mut inner, &mut c_hs_cipher)?;
+        let client_fin = read_encrypted_client_finished(
+            &mut inner,
+            &mut c_hs_cipher,
+            deadline,
+            &mut set_timeout,
+        )?;
         let expected_cfin = compute_finished_verify_data(&c_hs_secret, &server_fin_hash)?;
         if client_fin.len() != 36
             || client_fin[0] != HS_FINISHED

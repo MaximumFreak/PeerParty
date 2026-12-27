@@ -23,7 +23,14 @@ fn cert_der_is_valid_ecdsa_p256_asn1_sequence() {
 #[test]
 fn rejects_zero_length_handshake_record_and_unsupported_sig_alg() {
     let mut cursor = std::io::Cursor::new([REC_HANDSHAKE, 0x03, 0x03, 0x00, 0x00]);
-    assert!(read_plaintext_handshake(&mut cursor).is_err());
+    assert!(
+        read_plaintext_handshake(
+            &mut cursor,
+            std::time::Instant::now() + HANDSHAKE_TIMEOUT,
+            &mut |_, _| {},
+        )
+        .is_err()
+    );
 
     let c_priv = StaticSecret::from([9u8; 32]);
     let c_pub = X25519Public::from(&c_priv);
@@ -66,7 +73,12 @@ fn tls13_full_handshake_and_split_appdata_roundtrip() {
     client_sock.write_all(&ch_rec).expect("send CH");
     client_sock.flush().expect("flush CH");
 
-    let sh = read_plaintext_handshake(&mut client_sock).expect("read SH");
+    let sh = read_plaintext_handshake(
+        &mut client_sock,
+        std::time::Instant::now() + HANDSHAKE_TIMEOUT,
+        &mut |_, _| {},
+    )
+    .expect("read SH");
     assert_eq!(sh[0], HS_SERVER_HELLO);
     transcript.update(&sh);
     let sh_hash: [u8; 32] = transcript.clone().finalize().into();
