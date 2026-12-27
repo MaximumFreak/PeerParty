@@ -275,3 +275,54 @@ fn friends_list_and_status_requests_return_bracketed_fields() {
         assert!(val.starts_with('[') && val.ends_with(']'));
     }
 }
+
+#[test]
+fn party_info_fields_member_list_matches_legacy_for_empty_single_and_sixteen() {
+    let make_member = |seed: u8| Member {
+        id: peerparty_core::PeerId([seed; 16]),
+        attrs: Vec::new(),
+    };
+    let legacy = |members: &[Member]| -> String {
+        let ids: Vec<String> = members
+            .iter()
+            .map(|m| super::super::auth::peer_user_id(m.id))
+            .collect();
+        format!("[{}]", ids.join(","))
+    };
+
+    for count in [0usize, 1, 16] {
+        let members: Vec<Member> = (0u8..16).take(count).map(make_member).collect();
+        let expected = legacy(&members);
+        let got = handlers::join_bracketed_members(&members);
+        assert_eq!(got, expected);
+        assert_eq!(got.capacity(), got.len());
+
+        let mut lobby = Lobby::new(PARTY_NS);
+        lobby.id = "party-1".into();
+        lobby.owner = peerparty_core::PeerId([0xAB; 16]);
+        lobby.members = members;
+
+        let resp = handlers::party_info_fields("partyInfoResponse", "pi-1", &lobby);
+        let parsed = parse_lobby_message(&resp);
+        assert_eq!(
+            parsed.get("type").map(String::as_str),
+            Some("partyInfoResponse")
+        );
+        assert_eq!(parsed.get("id").map(String::as_str), Some("pi-1"));
+        assert_eq!(parsed.get("code").map(String::as_str), Some("0"));
+        assert_eq!(parsed.get("partyId").map(String::as_str), Some("party-1"));
+        assert_eq!(
+            parsed.get("leaderId").map(String::as_str),
+            Some(super::super::auth::peer_user_id(lobby.owner).as_str())
+        );
+        assert_eq!(
+            parsed.get("members").map(String::as_str),
+            Some(expected.as_str())
+        );
+        assert_eq!(parsed.get("invitees").map(String::as_str), Some("[]"));
+        assert_eq!(
+            parsed.get("invitationToken").map(String::as_str),
+            Some("party-1")
+        );
+    }
+}
