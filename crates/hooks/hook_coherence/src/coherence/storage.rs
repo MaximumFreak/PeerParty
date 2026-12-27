@@ -98,13 +98,7 @@ fn ensure_loaded(st: &mut StorageState, player_id: &str) {
     }
 }
 
-fn persist(st: &StorageState, player_id: &str) -> Result<(), String> {
-    let Some(path) = store_path(player_id) else {
-        return Ok(());
-    };
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
-    }
+fn snapshot_json(st: &StorageState) -> String {
     let objs: Vec<Json> = st
         .objects
         .iter()
@@ -121,13 +115,22 @@ fn persist(st: &StorageState, player_id: &str) -> Result<(), String> {
         .iter()
         .map(|(k, v)| (k.clone(), Json::str(v)))
         .collect();
-    let doc = Json::obj(vec![
+    Json::obj(vec![
         ("objects", Json::Arr(objs)),
         ("kv", Json::Obj(kv_pairs)),
     ])
-    .to_string();
+    .to_string()
+}
+
+fn persist_snapshot(player_id: &str, doc: &str) -> Result<(), String> {
+    let Some(path) = store_path(player_id) else {
+        return Ok(());
+    };
     if doc.len() > MAX_STORE_FILE_BYTES {
         return Err("storage document exceeds size limit".to_string());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create_dir_all: {e}"))?;
     }
     crate::util::local_store::write_atomic(&path, doc.as_bytes())
         .map_err(|e| format!("write_atomic: {e}"))
@@ -165,8 +168,12 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
                 changed = true;
             }
         }
-        if changed && let Err(e) = persist(&st, &player_id) {
-            st.objects = prev_objects;
+        let doc = changed.then(|| snapshot_json(&st));
+        drop(st);
+        if let Some(doc) = doc
+            && let Err(e) = persist_snapshot(&player_id, &doc)
+        {
+            lock_ordered(state(), LockLevel::SdkState, "coherence.storage").objects = prev_objects;
             return (
                 500,
                 error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
@@ -230,8 +237,12 @@ pub fn handle_cloud_storage(method: &str, path: &str, body: &str) -> (u16, Strin
             );
             changed = true;
         }
-        if changed && let Err(e) = persist(&st, &player_id) {
-            st.objects = prev_objects;
+        let doc = changed.then(|| snapshot_json(&st));
+        drop(st);
+        if let Some(doc) = doc
+            && let Err(e) = persist_snapshot(&player_id, &doc)
+        {
+            lock_ordered(state(), LockLevel::SdkState, "coherence.storage").objects = prev_objects;
             return (
                 500,
                 error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
@@ -277,19 +288,22 @@ pub fn handle_kv(body: &str) -> (u16, String) {
             changed = true;
         }
     }
-    if changed && let Err(e) = persist(&st, &player_id) {
-        st.kv = prev_kv;
-        return (
-            500,
-            error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
-        );
-    }
-
+    let doc = changed.then(|| snapshot_json(&st));
     let pairs: Vec<Json> = st
         .kv
         .iter()
         .map(|(k, v)| Json::obj(vec![("key", Json::str(k)), ("value", Json::str(v))]))
         .collect();
+    drop(st);
+    if let Some(doc) = doc
+        && let Err(e) = persist_snapshot(&player_id, &doc)
+    {
+        lock_ordered(state(), LockLevel::SdkState, "coherence.storage").kv = prev_kv;
+        return (
+            500,
+            error_json("ERR_INTERNAL", &format!("storage persist failed: {e}")),
+        );
+    }
     (200, Json::obj(vec![("kv", Json::Arr(pairs))]).to_string())
 }
 

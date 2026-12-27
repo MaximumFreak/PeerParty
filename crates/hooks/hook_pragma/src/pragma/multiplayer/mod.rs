@@ -320,6 +320,8 @@ struct MpState {
     party_order: VecDeque<String>,
     current_party_id: Option<String>,
     invites: HashMap<String, InviteRec>,
+    invite_order: VecDeque<String>,
+    invite_last: HashMap<String, std::time::Instant>,
     games: HashMap<String, GameInstanceRec>,
     game_order: VecDeque<String>,
     current_game_id: Option<String>,
@@ -504,13 +506,44 @@ pub fn on_lan_party_invite(data: &[u8]) {
         invitee_id: clamp_str(j.get_str("inviteeId").unwrap_or(""), 64),
     };
     let notif = Json::obj(vec![("partyInvite", invite.to_json())]);
-    {
+    let stored = {
+        const INVITE_COOLDOWN: Duration = Duration::from_secs(2);
+        const MAX_SENDERS: usize = 64;
         let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.multiplayer");
-        if st.invites.len() < MAX_INVITES {
-            st.invites.insert(invite.invite_id.clone(), invite);
+        let now = std::time::Instant::now();
+        if !invite.inviter_id.is_empty() {
+            if st
+                .invite_last
+                .get(&invite.inviter_id)
+                .is_some_and(|t| now.duration_since(*t) < INVITE_COOLDOWN)
+            {
+                return;
+            }
+            if st.invite_last.len() >= MAX_SENDERS
+                && !st.invite_last.contains_key(&invite.inviter_id)
+            {
+                st.invite_last
+                    .retain(|_, t| now.duration_since(*t) < INVITE_COOLDOWN * 10);
+                if st.invite_last.len() >= MAX_SENDERS {
+                    return;
+                }
+            }
+            st.invite_last.insert(invite.inviter_id.clone(), now);
         }
+        let st_ref = &mut *st;
+        crate::util::baas::bounded_fifo_insert(
+            &mut st_ref.invites,
+            &mut st_ref.invite_order,
+            invite.invite_id.clone(),
+            invite,
+            MAX_INVITES,
+            false,
+        );
+        true
+    };
+    if stored {
+        ws::broadcast_notification("PartyRpc.InviteReceivedV1Notification", notif);
     }
-    ws::broadcast_notification("PartyRpc.InviteReceivedV1Notification", notif);
 }
 
 /// Called by the `Front::Pragma` pump when a `pragma.party` or `pragma.game` LAN lobby updates.

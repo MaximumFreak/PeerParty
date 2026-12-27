@@ -128,14 +128,17 @@ fn ensure_stats_loaded(st: &mut StorageState) {
     }
 }
 
-fn persist_stats(st: &StorageState) -> std::io::Result<()> {
+fn snapshot_stats(st: &StorageState) -> String {
     let mut top = Vec::new();
     for (obj_id, map) in &st.stats {
         let pairs: Vec<(String, Json)> =
             map.iter().map(|(k, v)| (k.clone(), Json::str(v))).collect();
         top.push((obj_id.clone(), Json::Obj(pairs)));
     }
-    let bytes = Json::Obj(top).to_string();
+    Json::Obj(top).to_string()
+}
+
+fn write_stats_snapshot(bytes: &str) -> std::io::Result<()> {
     atomic_write(&stats_file_path(), bytes.as_bytes())
 }
 
@@ -199,8 +202,7 @@ fn manifest_json(st: &StorageState, player_id: i64) -> Json {
     ])
 }
 
-fn persist_saves_manifest(st: &StorageState, player_id: i64) -> std::io::Result<()> {
-    let bytes = manifest_json(st, player_id).to_string();
+fn write_manifest_snapshot(bytes: &str) -> std::io::Result<()> {
     atomic_write(&saves_dir().join("manifest.json"), bytes.as_bytes())
 }
 
@@ -307,7 +309,9 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
                     };
                     map.insert(k.clone(), formatted);
                 }
-                if let Err(e) = persist_stats(&st) {
+                let snap = snapshot_stats(&st);
+                drop(st);
+                if let Err(e) = write_stats_snapshot(&snap) {
                     return (
                         500,
                         error_json(500, "ERR_STORAGE_IO", &format!("stats persist failed: {e}")),
@@ -320,7 +324,7 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
             )
         }
         ("DELETE", ["object", "stats", object_id]) => {
-            if let Some(parsed) = Json::parse(body)
+            let snap = if let Some(parsed) = Json::parse(body)
                 && let Some(map) = st.stats.get_mut(*object_id)
             {
                 for item in parsed.get("stats").as_arr() {
@@ -328,12 +332,18 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
                         map.remove(k);
                     }
                 }
-                if let Err(e) = persist_stats(&st) {
-                    return (
-                        500,
-                        error_json(500, "ERR_STORAGE_IO", &format!("stats persist failed: {e}")),
-                    );
-                }
+                Some(snapshot_stats(&st))
+            } else {
+                None
+            };
+            drop(st);
+            if let Some(snap) = snap
+                && let Err(e) = write_stats_snapshot(&snap)
+            {
+                return (
+                    500,
+                    error_json(500, "ERR_STORAGE_IO", &format!("stats persist failed: {e}")),
+                );
             }
             (
                 200,
@@ -447,7 +457,9 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
         }
         ("PUT", "/basic/cloudsaving/data/commitManifest") => {
             let now = unix_secs();
-            if let Some(parsed) = Json::parse(body) {
+            let mut to_remove = Vec::new();
+            let parsed_opt = Json::parse(body);
+            if let Some(parsed) = parsed_opt {
                 for req in parsed.get("request").as_arr().iter().take(MAX_SAVE_OBJECTS) {
                     if let Some(key) = req.get_str("objectKey")
                         && let Some(clean_key) = sanitize_object_key(key)
@@ -455,7 +467,7 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                         if req.get_bool("deleted") == Some(true) {
                             st.saves.remove(&clean_key);
                             if let Some(p) = blob_path_for(&clean_key) {
-                                let _ = std::fs::remove_file(p);
+                                to_remove.push(p);
                             }
                             continue;
                         }
@@ -484,7 +496,12 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                         );
                     }
                 }
-                if let Err(e) = persist_saves_manifest(&st, tag) {
+                let manifest_bytes = manifest_json(&st, tag).to_string();
+                drop(st);
+                for p in to_remove {
+                    let _ = std::fs::remove_file(p);
+                }
+                if let Err(e) = write_manifest_snapshot(&manifest_bytes) {
                     return (
                         500,
                         error_json(
@@ -494,10 +511,13 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                         ),
                     );
                 }
+                (200, manifest_bytes)
+            } else {
+                (200, manifest_json(&st, tag).to_string())
             }
-            (200, manifest_json(&st, tag).to_string())
         }
         ("DELETE", "/basic/cloudsaving/data") => {
+            let mut to_remove = Vec::new();
             if let Some(parsed) = Json::parse(body) {
                 for req in parsed.get("request").as_arr().iter().take(MAX_SAVE_OBJECTS) {
                     if let Some(key) = req.get_str("objectKey")
@@ -505,11 +525,16 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                     {
                         st.saves.remove(&clean_key);
                         if let Some(p) = blob_path_for(&clean_key) {
-                            let _ = std::fs::remove_file(p);
+                            to_remove.push(p);
                         }
                     }
                 }
-                if let Err(e) = persist_saves_manifest(&st, tag) {
+                let manifest_bytes = manifest_json(&st, tag).to_string();
+                drop(st);
+                for p in to_remove {
+                    let _ = std::fs::remove_file(p);
+                }
+                if let Err(e) = write_manifest_snapshot(&manifest_bytes) {
                     return (
                         500,
                         error_json(
@@ -519,8 +544,10 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
                         ),
                     );
                 }
+                (200, manifest_bytes)
+            } else {
+                (200, manifest_json(&st, tag).to_string())
             }
-            (200, manifest_json(&st, tag).to_string())
         }
         ("POST", "/basic/cloudsaving/data/replace")
         | ("PUT", "/basic/cloudsaving/data/move" | "/basic/cloudsaving/data/moveFromPortal") => {
@@ -565,30 +592,37 @@ pub fn handle_cloudsave_blob(method: &str, key: &str, body: &[u8]) -> (u16, Vec<
                         .into_bytes(),
                 );
             }
-            let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
-            ensure_saves_loaded(&mut st);
-            let now = unix_secs();
-            if st.saves.len() < MAX_SAVE_OBJECTS || st.saves.contains_key(&clean_key) {
-                st.saves.insert(
-                    clean_key.clone(),
-                    SaveEntry {
-                        key: clean_key,
-                        size: body.len() as u64,
-                        last_modified: now,
-                        etag: format!("etag-{now}"),
-                    },
-                );
-                if let Err(e) = persist_saves_manifest(&st, tag) {
-                    return (
-                        500,
-                        error_json(
-                            500,
-                            "ERR_STORAGE_IO",
-                            &format!("manifest persist failed: {e}"),
-                        )
-                        .into_bytes(),
+            let manifest_bytes = {
+                let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.storage");
+                ensure_saves_loaded(&mut st);
+                let now = unix_secs();
+                if st.saves.len() < MAX_SAVE_OBJECTS || st.saves.contains_key(&clean_key) {
+                    st.saves.insert(
+                        clean_key.clone(),
+                        SaveEntry {
+                            key: clean_key,
+                            size: body.len() as u64,
+                            last_modified: now,
+                            etag: format!("etag-{now}"),
+                        },
                     );
+                    Some(manifest_json(&st, tag).to_string())
+                } else {
+                    None
                 }
+            };
+            if let Some(manifest_bytes) = manifest_bytes
+                && let Err(e) = write_manifest_snapshot(&manifest_bytes)
+            {
+                return (
+                    500,
+                    error_json(
+                        500,
+                        "ERR_STORAGE_IO",
+                        &format!("manifest persist failed: {e}"),
+                    )
+                    .into_bytes(),
+                );
             }
             (200, Vec::new())
         }

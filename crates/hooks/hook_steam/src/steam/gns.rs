@@ -149,6 +149,32 @@ pub(super) struct State {
     pending: VecDeque<(usize, StatusChanged, bool)>,
     /// Messages sessions the game has heard about, by peer.
     sessions: HashSet<PeerId>,
+    /// FIFO insertion order for `sessions`.
+    session_order: VecDeque<PeerId>,
+}
+
+pub(super) const MAX_SESSIONS: usize = 256;
+
+impl State {
+    pub(super) fn track_session(&mut self, peer: PeerId) {
+        if self.sessions.contains(&peer) {
+            return;
+        }
+        while self.sessions.len() >= MAX_SESSIONS {
+            let Some(oldest) = self.session_order.pop_front() else {
+                break;
+            };
+            self.sessions.remove(&oldest);
+        }
+        self.sessions.insert(peer);
+        self.session_order.push_back(peer);
+    }
+
+    pub(super) fn remove_session(&mut self, peer: &PeerId) {
+        if self.sessions.remove(peer) {
+            self.session_order.retain(|p| p != peer);
+        }
+    }
 }
 
 pub(super) fn init_gns_state() -> Mutex<State> {

@@ -31,6 +31,20 @@ pub enum EnumKind {
     Empty,
 }
 
+const MAX_ENUMS: usize = 256;
+const MAX_SESSIONS: usize = 256;
+
+fn insert_bounded<V>(map: &mut HashMap<usize, V>, key: usize, val: V, max: usize) {
+    // Handles from `alloc_handle()` are strictly monotonic, so the smallest key is oldest.
+    if map.len() >= max
+        && !map.contains_key(&key)
+        && let Some(&oldest) = map.keys().min()
+    {
+        map.remove(&oldest);
+    }
+    map.insert(key, val);
+}
+
 pub(super) static ENUMS: LazyLock<traced::Mutex<HashMap<usize, EnumKind>>> =
     LazyLock::new(|| traced::Mutex::new("gfwl.state.enums", Default::default()));
 
@@ -40,7 +54,12 @@ pub fn create_empty_enum(buf_size: *mut u32, out_handle: *mut usize) -> u32 {
         unsafe { buf_size.write_unaligned(64) };
     }
     let h = alloc_handle();
-    lock_sdk(&ENUMS, "gfwl.state.enums").insert(h, EnumKind::Empty);
+    insert_bounded(
+        &mut lock_sdk(&ENUMS, "gfwl.state.enums"),
+        h,
+        EnumKind::Empty,
+        MAX_ENUMS,
+    );
     if !out_handle.is_null() {
         // SAFETY: Caller supplied a non-null `phEnum` out-pointer.
         unsafe { out_handle.write_unaligned(h) };
@@ -59,12 +78,18 @@ pub fn create_friends_enum(buf_size: *mut u32, out_handle: *mut usize) -> u32 {
         })
         .unwrap_or_default();
     if !buf_size.is_null() {
-        let needed = items.len().max(1).saturating_mul(XONLINE_FRIEND_SIZE) as u32;
+        let needed = u32::try_from(items.len().max(1).saturating_mul(XONLINE_FRIEND_SIZE))
+            .unwrap_or(u32::MAX);
         // SAFETY: Caller supplied a non-null `pcbBuffer` out-pointer.
         unsafe { buf_size.write_unaligned(needed) };
     }
     let h = alloc_handle();
-    lock_sdk(&ENUMS, "gfwl.state.enums").insert(h, EnumKind::Friends { items, pos: 0 });
+    insert_bounded(
+        &mut lock_sdk(&ENUMS, "gfwl.state.enums"),
+        h,
+        EnumKind::Friends { items, pos: 0 },
+        MAX_ENUMS,
+    );
     if !out_handle.is_null() {
         // SAFETY: Caller supplied a non-null `phEnum` out-pointer.
         unsafe { out_handle.write_unaligned(h) };
@@ -82,12 +107,18 @@ pub fn create_presence_enum(xuids: &[u64], buf_size: *mut u32, out_handle: *mut 
             .unwrap_or_default()
     };
     if !buf_size.is_null() {
-        let needed = items.len().max(1).saturating_mul(XONLINE_PRESENCE_SIZE) as u32;
+        let needed = u32::try_from(items.len().max(1).saturating_mul(XONLINE_PRESENCE_SIZE))
+            .unwrap_or(u32::MAX);
         // SAFETY: Caller supplied a non-null `pcbBuffer` out-pointer.
         unsafe { buf_size.write_unaligned(needed) };
     }
     let h = alloc_handle();
-    lock_sdk(&ENUMS, "gfwl.state.enums").insert(h, EnumKind::Presence { items, pos: 0 });
+    insert_bounded(
+        &mut lock_sdk(&ENUMS, "gfwl.state.enums"),
+        h,
+        EnumKind::Presence { items, pos: 0 },
+        MAX_ENUMS,
+    );
     if !out_handle.is_null() {
         // SAFETY: Caller supplied a non-null `phEnum` out-pointer.
         unsafe { out_handle.write_unaligned(h) };
@@ -149,7 +180,7 @@ pub unsafe fn enumerate(
                 } else {
                     ERROR_SUCCESS
                 };
-                (st, n as u32)
+                (st, u32::try_from(n).unwrap_or(u32::MAX))
             }
         }
         EnumKind::Friends { items, pos } => {
@@ -182,7 +213,7 @@ pub unsafe fn enumerate(
                 } else {
                     ERROR_SUCCESS
                 };
-                (st, n as u32)
+                (st, u32::try_from(n).unwrap_or(u32::MAX))
             }
         }
     };
@@ -278,7 +309,12 @@ pub unsafe fn session_create(
         }
     }
     let h = alloc_handle();
-    lock_sdk(&SESSIONS, "gfwl.state.sessions").insert(h, SessionState { lobby_id });
+    insert_bounded(
+        &mut lock_sdk(&SESSIONS, "gfwl.state.sessions"),
+        h,
+        SessionState { lobby_id },
+        MAX_SESSIONS,
+    );
     if !out_handle.is_null() {
         // SAFETY: Caller guarantees non-null `out_handle` is writable for a `usize`.
         unsafe { out_handle.write_unaligned(h) };
@@ -349,14 +385,17 @@ pub unsafe fn session_search_filtered(
     // Two-call size probe: answer from `max_results` immediately without blocking on a
     // LAN search (avoids double-blocking and TOCTOU size mismatches).
     if results.is_null() {
+        let Ok(max_needed_u32) = u32::try_from(max_needed) else {
+            return ERROR_INVALID_PARAMETER;
+        };
         // SAFETY: Checked non-null above; caller guarantees writable `cb_buf`.
-        unsafe { cb_buf.write_unaligned(max_needed as u32) };
+        unsafe { cb_buf.write_unaligned(max_needed_u32) };
         return ERROR_INSUFFICIENT_BUFFER;
     }
     let query_limit = if filter_sid.is_some() {
         100
     } else {
-        capped as u32
+        u32::try_from(capped).unwrap_or(100)
     };
     let mut lobbies = if capped == 0 {
         Vec::new()
@@ -378,19 +417,23 @@ pub unsafe fn session_search_filtered(
     else {
         return ERROR_INVALID_PARAMETER;
     };
+    let Ok(needed_u32) = u32::try_from(needed) else {
+        return ERROR_INVALID_PARAMETER;
+    };
     // SAFETY: Checked non-null above; caller guarantees writable `cb_buf`.
-    unsafe { cb_buf.write_unaligned(needed as u32) };
+    unsafe { cb_buf.write_unaligned(needed_u32) };
     if provided < needed {
         return ERROR_INSUFFICIENT_BUFFER;
     }
+    let count_u32 = u32::try_from(count).unwrap_or(u32::MAX);
     // SAFETY: `provided >= needed` and `results` is non-null, so `needed` bytes are writable.
     unsafe {
         let base = results.cast::<u8>();
         std::ptr::write_bytes(base, 0, needed);
         let hdr = base.cast::<u32>();
-        hdr.add(0).write_unaligned(count as u32);
+        hdr.add(0).write_unaligned(count_u32);
         hdr.add(1).write_unaligned(if count > 0 {
-            base.add(8) as usize as u32
+            u32::try_from(base.add(8) as usize).unwrap_or(0)
         } else {
             0
         });
@@ -401,7 +444,9 @@ pub unsafe fn session_search_filtered(
             // XSESSION_INFO: +0 sessionID (8), +8 hostAddress XNADDR (36), +44 keyExchangeKey (16)
             std::ptr::copy_nonoverlapping(sid.to_le_bytes().as_ptr(), entry, 8);
             fill_xnaddr(entry.add(8), ip, peer_xuid(lobby.owner));
-            let filled = lobby.members.len().min(lobby.max_members as usize) as u32;
+            let filled = u32::try_from(lobby.members.len())
+                .unwrap_or(u32::MAX)
+                .min(lobby.max_members);
             let open = lobby.max_members.saturating_sub(filled);
             entry.add(60).cast::<u32>().write_unaligned(open);
             entry.add(64).cast::<u32>().write_unaligned(0);
@@ -410,7 +455,7 @@ pub unsafe fn session_search_filtered(
         }
     }
     // SAFETY: Caller guarantees `overlapped` is null or a valid 28-byte `XOVERLAPPED`.
-    unsafe { complete_overlapped(overlapped, ERROR_SUCCESS, count as u32) }
+    unsafe { complete_overlapped(overlapped, ERROR_SUCCESS, count_u32) }
 }
 
 /// Searches all LAN sessions.

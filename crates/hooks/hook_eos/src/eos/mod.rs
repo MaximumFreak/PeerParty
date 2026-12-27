@@ -183,6 +183,9 @@ struct Listener {
     socket: Option<String>,
 }
 
+const MAX_LISTENERS: usize = 1024;
+const MAX_OWNED: usize = 4096;
+
 pub(crate) fn add_listener(
     kind: Kind,
     func: usize,
@@ -193,7 +196,11 @@ pub(crate) fn add_listener(
         return 0;
     }
     let id = fail::next_notify();
-    crate::sys::lock(&STATE.listeners).insert(
+    let mut listeners = crate::sys::lock(&STATE.listeners);
+    if listeners.len() >= MAX_LISTENERS && !listeners.contains_key(&id) {
+        listeners.pop_first();
+    }
+    listeners.insert(
         id,
         Listener {
             kind,
@@ -285,7 +292,11 @@ unsafe impl Send for Owned {}
 pub(crate) fn hand_out<T: 'static>(value: T, strings: Vec<std::ffi::CString>) -> usize {
     let b = Box::new(value);
     let p = &*b as *const T as usize;
-    crate::sys::lock(&STATE.owned).insert(
+    let mut owned = crate::sys::lock(&STATE.owned);
+    if owned.len() >= MAX_OWNED && !owned.contains_key(&p) {
+        owned.pop_first();
+    }
+    owned.insert(
         p,
         Owned {
             len: std::mem::size_of::<T>().max(1),

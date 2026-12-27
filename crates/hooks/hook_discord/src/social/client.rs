@@ -243,7 +243,7 @@ pub(crate) fn pump_social(state: &Arc<Mutex<SocialState>>) {
                     continue;
                 };
                 let sender_id = social_user_id(pkt.peer);
-                st.ids.insert(sender_id, pkt.peer);
+                st.insert_id(sender_id, pkt.peer);
                 let author = st.find_user(sender_id).or_else(|| {
                     lan_ref
                         .peer_name(pkt.peer)
@@ -413,8 +413,8 @@ fn handle_join_done(st: &mut SocialState, lobby: String, result: JoinResult) {
             if let Some(l) = lan_ref.and_then(|ln| ln.lobby(&lobby)) {
                 let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, app_id);
                 let lid = local.id;
-                st.lan_to_social_lobby.insert(local.lan_id.clone(), lid);
-                st.lobbies.insert(lid, local);
+                st.insert_lobby_map(local.lan_id.clone(), lid);
+                st.insert_lobby(lid, local);
                 if let Some(cb) = st.on_lobby_created.clone()
                     && let Some(f) = cb.func
                 {
@@ -485,8 +485,8 @@ fn handle_lobby_updated(st: &mut SocialState, lobby: String) {
     }
     let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
     let lid = local.id;
-    st.lan_to_social_lobby.insert(local.lan_id.clone(), lid);
-    st.lobbies.insert(lid, local);
+    st.insert_lobby_map(local.lan_id.clone(), lid);
+    st.insert_lobby(lid, local);
     if let Some(cb) = st.on_lobby_updated.clone()
         && let Some(f) = cb.func
     {
@@ -514,8 +514,8 @@ fn handle_member_status(
     {
         let local = SocialLobbyData::from_lan_lobby(l, lan_ref, st.application_id);
         let id = local.id;
-        st.lan_to_social_lobby.insert(local.lan_id.clone(), id);
-        st.lobbies.insert(id, local);
+        st.insert_lobby_map(local.lan_id.clone(), id);
+        st.insert_lobby(id, local);
         id
     } else {
         st.lan_to_social_lobby
@@ -580,8 +580,8 @@ fn handle_member_updated(st: &mut SocialState, lobby: String, member: peerparty_
     {
         let local = SocialLobbyData::from_lan_lobby(&l, lan_ref, st.application_id);
         let id = local.id;
-        st.lan_to_social_lobby.insert(local.lan_id.clone(), id);
-        st.lobbies.insert(id, local);
+        st.insert_lobby_map(local.lan_id.clone(), id);
+        st.insert_lobby(id, local);
         id
     } else {
         st.lan_to_social_lobby
@@ -630,7 +630,7 @@ fn handle_invite(
     }
     let decision = invite::decision(from, &secret, lobby.as_ref());
     let sender_uid = social_user_id(from);
-    st.ids.insert(sender_uid, from);
+    st.insert_id(sender_uid, from);
     let msg_id = st.next_message_id();
     const MAX_INVITE_SECRETS: usize = 256;
     let SocialState {

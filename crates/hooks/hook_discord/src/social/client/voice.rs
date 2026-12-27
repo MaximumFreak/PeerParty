@@ -27,7 +27,7 @@ pub(super) fn start_call_impl(
             "discord.social.call_inner",
             CallInner::new(channel_id, participants),
         ));
-        st.calls.insert(channel_id, Arc::clone(&c));
+        st.insert_call(channel_id, Arc::clone(&c));
         c
     };
     if !out.is_null() {

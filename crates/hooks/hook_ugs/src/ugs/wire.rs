@@ -197,13 +197,16 @@ impl WireState {
             return false;
         }
         let mut s = super::lock_sdk(&self.subs, "ugs.wire.subs");
-        if !s.contains_key(channel) && s.len() >= MAX_CHANNELS {
-            log!("ugs wire: channel cap ({MAX_CHANNELS}) reached, rejecting subscribe");
-            return false;
-        }
-        let list = s.entry(channel.to_string()).or_default();
-        if !list.iter().any(|(c, _)| *c == conn) {
-            list.push((conn, tx.clone()));
+        if let Some(list) = s.get_mut(channel) {
+            if !list.iter().any(|(c, _)| *c == conn) {
+                list.push((conn, tx.clone()));
+            }
+        } else {
+            if s.len() >= MAX_CHANNELS {
+                log!("ugs wire: channel cap ({MAX_CHANNELS}) reached, rejecting subscribe");
+                return false;
+            }
+            s.insert(channel.to_string(), vec![(conn, tx.clone())]);
         }
         log!("ugs wire: subscribed to {channel}");
         true
@@ -539,5 +542,24 @@ mod tests {
         let rest = &stream.written[header_end + 4..];
         let (fin, op, payload, _) = parse_frame(rest).expect("PONG frame after EINTR");
         assert!(fin && op == OP_PONG && payload == b"hi");
+    }
+
+    #[test]
+    fn subscribe_reuses_existing_channel_and_enforces_cap() {
+        let ws = WireState::new();
+        let (tx1, _rx1) = mpsc::sync_channel(4);
+        let (tx2, _rx2) = mpsc::sync_channel(4);
+        for i in 0..MAX_CHANNELS {
+            ws.subscribe(&format!("ch:{i}"), 1, &tx1);
+        }
+        // Existing channel still accepts a new connection at cap, and deduplicates repeat conn.
+        ws.subscribe("ch:0", 1, &tx1);
+        ws.subscribe("ch:0", 2, &tx2);
+        // New channel beyond cap is rejected.
+        ws.subscribe("ch:overflow", 3, &tx1);
+        let s = super::super::lock_sdk(&ws.subs, "ugs.wire.subs");
+        assert_eq!(s.len(), MAX_CHANNELS);
+        assert!(!s.contains_key("ch:overflow"));
+        assert_eq!(s.get("ch:0").map(Vec::len), Some(2));
     }
 }

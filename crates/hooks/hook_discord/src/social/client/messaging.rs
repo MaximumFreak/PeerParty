@@ -248,7 +248,12 @@ ffi_fn! {
         let new_content = read_string(content);
         if let Some(state) = client_state(client) {
             let mut st = lock_social(&state, "discord.social.edit");
-            if let Some(m) = st.messages.iter_mut().find(|m| m.id == message_id) {
+            let me_id = st.current_user().id;
+            if let Some(m) = st
+                .messages
+                .iter_mut()
+                .find(|m| m.id == message_id && m.author_id == me_id)
+            {
                 m.content = new_content;
                 m.edited_timestamp = now_unix_ms();
                 if let Some(upd) = st.on_message_updated.clone()
@@ -277,12 +282,14 @@ ffi_fn! {
     ) {
         if let Some(state) = client_state(client) {
             let mut st = lock_social(&state, "discord.social.del");
+            let me_id = st.current_user().id;
             let chan = st
                 .messages
                 .iter()
-                .find(|m| m.id == message_id)
+                .find(|m| m.id == message_id && m.author_id == me_id)
                 .map(|m| m.channel_id);
-            st.messages.retain(|m| m.id != message_id);
+            st.messages
+                .retain(|m| !(m.id == message_id && m.author_id == me_id));
             if let Some(cid) = chan
                 && let Some(del) = st.on_message_deleted.clone()
                 && let Some(f) = del.func

@@ -96,14 +96,14 @@ fn insert_match_ticket_prunes_matched_tickets_when_full() {
 fn broadcast_raw_shares_arc_across_max_sockets_and_skips_dropped() {
     let mut txs = Vec::with_capacity(MAX_SOCKETS);
     let mut active_rxs = Vec::with_capacity(MAX_SOCKETS);
-    for _ in 0..MAX_SOCKETS {
-        let (tx, rx) = mpsc::channel();
-        txs.push(tx);
+    for i in 0..MAX_SOCKETS {
+        let (tx, rx) = mpsc::sync_channel(SOCKET_QUEUE_CAP);
+        txs.push((i as u64, tx));
         active_rxs.push(rx);
     }
 
     let payload = format!("type: testNotif\npayload: {}\n", "a".repeat(4096));
-    broadcast_to_sockets(&txs, payload.clone());
+    assert!(broadcast_to_sockets(&txs, payload.clone()).is_empty());
     let mut first: Option<Arc<str>> = None;
     for rx in &active_rxs {
         let Out::Text(msg) = rx.try_recv().expect("expected broadcast message");
@@ -123,7 +123,8 @@ fn broadcast_raw_shares_arc_across_max_sockets_and_skips_dropped() {
         .filter_map(|(i, rx)| if i % 2 == 0 { Some(rx) } else { None })
         .collect();
     let payload2 = format!("type: testNotif\npayload: {}\n", "b".repeat(4096));
-    broadcast_to_sockets(&txs, payload2.clone());
+    let dead = broadcast_to_sockets(&txs, payload2.clone());
+    assert_eq!(dead.len(), MAX_SOCKETS - kept.len());
     let mut delivered = Vec::with_capacity(kept.len());
     for rx in &kept {
         let Out::Text(msg) = rx.try_recv().expect("active socket should receive message");

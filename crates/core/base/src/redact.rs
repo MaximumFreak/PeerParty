@@ -433,73 +433,84 @@ fn hides(ip: Ipv4Addr, port: bool, apart: bool) -> bool {
     !says_nothing(ip) && (port || apart || is_local(ip.into()))
 }
 
+fn ends_with_ascii_ci(word: &[u8], suffix: &[u8]) -> bool {
+    word.len() >= suffix.len() && word[word.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+}
+
 /// Whether an attribute's name says its value is a version: one of its words is "ver",
 /// "rev" or "v", or ends in "version", "build" or "revision" ("game_ver", "BuildVersion").
 /// Words, not letters anywhere: "server" and "driver" have "ver" in them, and a server's
 /// address under such a key was kept as if it were a version.
 fn names_a_version(key: &str) -> bool {
-    key_words(key).iter().any(|w| {
-        matches!(w.as_str(), "ver" | "rev" | "v")
-            || ["version", "build", "revision"]
-                .iter()
-                .any(|s| w.ends_with(s))
+    any_word(key, |w| {
+        w.eq_ignore_ascii_case(b"ver")
+            || w.eq_ignore_ascii_case(b"rev")
+            || w.eq_ignore_ascii_case(b"v")
+            || ends_with_ascii_ci(w, b"version")
+            || ends_with_ascii_ci(w, b"build")
+            || ends_with_ascii_ci(w, b"revision")
     })
 }
 
-/// An attribute name's words, lower case: split at anything not a letter or digit, and
-/// where a capital follows a small letter ("ServerAddress": "server", "address").
-fn key_words(key: &str) -> Vec<String> {
-    let (mut words, mut cur, mut was_lower) = (Vec::new(), String::new(), false);
-    for c in key.chars().chain(std::iter::once('\0')) {
-        let alnum = c.is_ascii_alphanumeric();
-        if (!alnum || (c.is_ascii_uppercase() && was_lower)) && !cur.is_empty() {
-            words.push(std::mem::take(&mut cur));
+/// Calls `f` for each ASCII-alphanumeric word in `key`, splitting at anything not an
+/// ASCII letter or digit and where an ASCII capital follows an ASCII small letter
+/// ("ServerAddress": b"Server", b"Address"). Returns `true` on the first match.
+fn any_word(key: &str, mut f: impl FnMut(&[u8]) -> bool) -> bool {
+    let bytes = key.as_bytes();
+    let mut start: Option<usize> = None;
+    let mut was_lower = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        let alnum = b.is_ascii_alphanumeric();
+        if (!alnum || (b.is_ascii_uppercase() && was_lower))
+            && let Some(s) = start.take()
+            && f(&bytes[s..i])
+        {
+            return true;
         }
-        if alnum {
-            cur.push(c.to_ascii_lowercase());
+        if alnum && start.is_none() {
+            start = Some(i);
         }
-        was_lower = c.is_ascii_lowercase();
+        was_lower = b.is_ascii_lowercase();
     }
-    words
+    if let Some(s) = start {
+        return f(&bytes[s..]);
+    }
+    false
 }
 
 /// Whether an attribute's name says its value is an address ("ip", "HostAddr",
 /// "server_ip"), and not a number about one ("host_port", "server_id").
 fn names_an_address(key: &str) -> bool {
-    let words = key_words(key);
-    let addressy = |w: &str| {
-        matches!(
-            w,
-            "ip" | "ipv4"
-                | "addr"
-                | "address"
-                | "host"
-                | "server"
-                | "endpoint"
-                | "hostip"
-                | "serverip"
-                | "ipaddr"
-                | "ipaddress"
-                | "hostaddr"
-                | "serveraddr"
-        )
-    };
-    let other = |w: &str| {
-        matches!(
-            w,
-            "port"
-                | "id"
-                | "count"
-                | "num"
-                | "number"
-                | "time"
-                | "score"
-                | "version"
-                | "ver"
-                | "build"
-        )
-    };
-    words.iter().any(|w| addressy(w)) && !words.iter().any(|w| other(w))
+    const ADDR_WORDS: &[&[u8]] = &[
+        b"ip",
+        b"ipv4",
+        b"addr",
+        b"address",
+        b"host",
+        b"server",
+        b"endpoint",
+        b"hostip",
+        b"serverip",
+        b"ipaddr",
+        b"ipaddress",
+        b"hostaddr",
+        b"serveraddr",
+    ];
+    const OTHER_WORDS: &[&[u8]] = &[
+        b"port", b"id", b"count", b"num", b"number", b"time", b"score", b"version", b"ver",
+        b"build",
+    ];
+    let mut has_addr = false;
+    let has_other = any_word(key, |w| {
+        if OTHER_WORDS.iter().any(|o| w.eq_ignore_ascii_case(o)) {
+            return true;
+        }
+        if !has_addr && ADDR_WORDS.iter().any(|a| w.eq_ignore_ascii_case(a)) {
+            has_addr = true;
+        }
+        false
+    });
+    has_addr && !has_other
 }
 
 /// An integer that holds an IPv4 address (`Value::Int`), under a key that names one

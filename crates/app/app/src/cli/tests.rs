@@ -329,3 +329,24 @@ fn guards_relay_server_optional_bind_arg() {
         matches!(parse(args(&["--relay-server", "--help"])), Ok(Command::RelayServer(ref b)) if b == &default_bind)
     );
 }
+
+#[test]
+fn rejects_trailing_args_on_standalone_utility_flags() {
+    for flag in [
+        "--new-room",
+        "--net-test",
+        "--remove-firewall",
+        "--upload-logs",
+        "--pads",
+        "--invite",
+    ] {
+        assert!(
+            parse(args(&[flag])).is_ok(),
+            "{flag} without extra args should parse"
+        );
+        assert!(
+            parse(args(&[flag, "unexpected"])).is_err(),
+            "{flag} with trailing arg should return Err(usage)"
+        );
+    }
+}

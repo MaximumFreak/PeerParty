@@ -332,6 +332,19 @@ fn begin_join(id: String, cb: usize, cd: usize, start: impl FnOnce() -> Result<(
         }
         match start() {
             Ok(()) => {
+                const MAX_JOINS: usize = 128;
+                if h.joins.len() >= MAX_JOINS
+                    && !h.joins.contains_key(&id)
+                    && let Some(oldest) = h.joins.keys().next().cloned()
+                {
+                    h.joins.remove(&oldest);
+                }
+                if h.held.len() >= MAX_JOINS
+                    && !h.held.contains_key(&id)
+                    && let Some(oldest) = h.held.keys().next().cloned()
+                {
+                    h.held.remove(&oldest);
+                }
                 h.joins.entry(id.clone()).or_default().push((cb, cd));
                 h.held.entry(id).or_default();
                 return;
@@ -619,6 +632,12 @@ fn notify(ev: &Event) {
                     return;
                 };
                 let count = waiting.len();
+                const MAX_DELIVERING: usize = 128;
+                if h.delivering.len() >= MAX_DELIVERING
+                    && let Some(&oldest) = h.delivering.keys().min()
+                {
+                    h.delivering.remove(&oldest);
+                }
                 let token = h.next_delivery;
                 h.next_delivery = h.next_delivery.wrapping_add(1);
                 h.delivering.insert(token, (lobby.clone(), joined, waiting));

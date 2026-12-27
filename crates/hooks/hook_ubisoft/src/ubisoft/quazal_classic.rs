@@ -85,10 +85,6 @@ impl Classic {
         }
         if pkt.pkt_type == TYPE_SYN {
             let key = (peer, id);
-            if !self.conns.contains_key(&key) {
-                self.evict_oldest_conn();
-                self.conn_order.push_back(key);
-            }
             let conn = Conn {
                 checksum_key: pkt.infer_v0_checksum_key(data)?,
                 their_sig: pkt.signature.clone(),
@@ -101,7 +97,13 @@ impl Classic {
                 calls: 0,
             };
             let ack = conn.ack(&pkt, &conn_sig_for(pkt.version, 0x42), Vec::new());
-            self.conns.insert(key, conn);
+            if let Some(slot) = self.conns.get_mut(&key) {
+                *slot = conn;
+            } else {
+                self.evict_oldest_conn();
+                self.conn_order.push_back(key);
+                self.conns.insert(key, conn);
+            }
             return Some(vec![ack]);
         }
         let conn = self.conns.get_mut(&(peer, id))?;

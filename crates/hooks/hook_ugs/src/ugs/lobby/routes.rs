@@ -16,6 +16,9 @@ pub fn passes(view: &Json, filter: &Json) -> bool {
         Json::Str(s) => s.clone(),
         other => other.to_string(),
     };
+    if op == "CONTAINS" {
+        return contains_icase(&have_text, &want);
+    }
     use std::cmp::Ordering;
     let ord = if numeric(field) {
         match (have_text.trim().parse::<f64>(), want.trim().parse::<f64>()) {
@@ -28,7 +31,6 @@ pub fn passes(view: &Json, filter: &Json) -> bool {
         Some(have_text.as_str().cmp(want.as_str()))
     };
     match op.as_str() {
-        "CONTAINS" => have_text.to_lowercase().contains(&want.to_lowercase()),
         "EQ" => ord == Some(Ordering::Equal),
         "NE" => ord != Some(Ordering::Equal),
         "LT" => ord == Some(Ordering::Less),
@@ -37,6 +39,14 @@ pub fn passes(view: &Json, filter: &Json) -> bool {
         "GE" => matches!(ord, Some(Ordering::Greater | Ordering::Equal)),
         _ => false,
     }
+}
+
+fn contains_icase(haystack: &str, needle: &str) -> bool {
+    if haystack.is_ascii() && needle.is_ascii() {
+        let (hb, nb) = (haystack.as_bytes(), needle.as_bytes());
+        return nb.is_empty() || hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    haystack.to_lowercase().contains(&needle.to_lowercase())
 }
 
 fn cmp_text_field(a: &Json, b: &Json, key: &str) -> std::cmp::Ordering {
@@ -960,5 +970,14 @@ mod tests {
             reference_sort(&mut expected, &order);
             assert_eq!(view_ids(&got), view_ids(&expected), "order={order:?}");
         }
+    }
+
+    #[test]
+    fn contains_icase_matches_ascii_and_unicode() {
+        assert!(contains_icase("Hello World", ""));
+        assert!(contains_icase("Hello World", "wOrLd"));
+        assert!(!contains_icase("Hi", "longer"));
+        assert!(contains_icase("Café", "cafÉ"));
+        assert!(!contains_icase("Café", "tee"));
     }
 }

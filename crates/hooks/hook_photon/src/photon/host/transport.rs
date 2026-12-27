@@ -29,10 +29,16 @@ pub(super) enum Input {
     TcpClosed(usize, SocketAddr),
 }
 
+/// Maximum queued outbound frames per TCP/WebSocket client before closing a stalled peer.
+const MAX_SEND_QUEUE: usize = 64;
+
 /// A TCP client's ENet stand-in.
 pub(super) struct Adapter {
     pub(super) peer: Peer,
     pub(super) stream: TcpStream,
+    /// Bounded outbound queue drained by a dedicated writer thread so a stalled
+    /// client never blocks `run_server_loop`.
+    wtx: mpsc::SyncSender<Vec<u8>>,
     /// Frames that came before the peer was connected.
     pub(super) queued: Vec<(u8, bool, Vec<u8>)>,
     /// A WebSocket client: messages go out as WebSocket frames.
@@ -56,9 +62,23 @@ impl Adapter {
         ws: bool,
         drop_init_response: bool,
     ) -> Adapter {
+        let (wtx, wrx) = mpsc::sync_channel::<Vec<u8>>(MAX_SEND_QUEUE);
+        if let Ok(mut wstream) = stream.try_clone() {
+            let _ = std::thread::Builder::new()
+                .name("photon-tcp-write".into())
+                .spawn(move || {
+                    while let Ok(bytes) = wrx.recv() {
+                        if wstream.write_all(&bytes).is_err() {
+                            let _ = wstream.shutdown(std::net::Shutdown::Both);
+                            break;
+                        }
+                    }
+                });
+        }
         Adapter {
             peer,
             stream,
+            wtx,
             queued: Vec::new(),
             ws,
             drop_init_response,
@@ -87,11 +107,10 @@ impl Adapter {
         self.put(&f);
     }
 
-    /// Writes to the client, on the one thread that runs every Photon server: a client
-    /// that stops reading may hold it for `WRITE_TIMEOUT` once, and is then closed (a
-    /// write cut short leaves the stream out of step anyway).
+    /// Enqueues bytes for the per-client writer thread without blocking `run_server_loop`.
+    /// If the client stalls and fills `MAX_SEND_QUEUE`, the socket is shut down immediately.
     pub(super) fn put(&mut self, bytes: &[u8]) {
-        if self.stream.write_all(bytes).is_err() {
+        if self.wtx.try_send(bytes.to_vec()).is_err() {
             let _ = self.stream.shutdown(std::net::Shutdown::Both);
         }
     }

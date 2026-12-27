@@ -818,11 +818,11 @@ pub fn notify_peer_presence(peer: PeerId, online: bool) {
     let pid = player_id_of(peer);
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
-        if st.peer_presence.contains_key(&pid) || st.peer_presence.len() < MAX_PEER_PRESENCE {
+        if let Some((_, o)) = st.peer_presence.get_mut(&pid) {
+            *o = online;
+        } else if st.peer_presence.len() < MAX_PEER_PRESENCE {
             st.peer_presence
-                .entry(pid.clone())
-                .and_modify(|(_, o)| *o = online)
-                .or_insert_with(|| (String::new(), online));
+                .insert(pid.clone(), (String::new(), online));
         }
     }
     let push = Json::obj(vec![

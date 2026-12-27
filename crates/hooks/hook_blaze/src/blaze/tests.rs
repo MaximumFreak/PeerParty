@@ -524,7 +524,7 @@ fn blaze_hub_broadcast_shares_frame_across_large_session() {
         let hub = session::BlazeHub::new();
         let mut rxs = Vec::with_capacity(CLIENTS);
         for id in 1..=(CLIENTS as u64) {
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = mpsc::sync_channel(128);
             hub.clients.lock().insert(id, tx);
             rxs.push(rx);
         }
@@ -561,7 +561,7 @@ fn blaze_hub_broadcast_prunes_dropped_receivers() {
     let hub = session::BlazeHub::new();
     let mut alive = Vec::new();
     for id in 1..=8u64 {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(128);
         hub.clients.lock().insert(id, tx);
         if id.is_multiple_of(2) {
             alive.push((id, rx));
