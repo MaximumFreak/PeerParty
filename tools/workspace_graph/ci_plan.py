@@ -262,11 +262,11 @@ def compute_ci_plan(
     }
 
 
-SANITIZER_CORE_MAP = (
-    ("crates/core/base", "peerparty_base"),
-    ("crates/core/protocol", "peerparty_protocol"),
-    ("crates/core/vk_proto", "peerparty_vk_proto"),
-    ("crates/core/core", "peerparty_core"),
+SANITIZER_CORE_MEMBERS = (
+    "crates/core/base",
+    "crates/core/protocol",
+    "crates/core/vk_proto",
+    "crates/core/core",
 )
 SANITIZER_FULL_RE = re.compile(
     r"^(?:vendor/|tools/workspace_graph(?:\.py|/)|\.cargo/|\.github/actions/install-rustup-nightly/|"
@@ -306,13 +306,13 @@ MIRI_FULL_RE = re.compile(
 
 
 def sanitizer_core_pkgs(graph: WorkspaceGraph) -> list[str]:
-    """Return canonical Cargo package names for Tier 0/1 core crates in `SANITIZER_CORE_MAP`."""
-    missing = [m for m, _ in SANITIZER_CORE_MAP if m not in graph.pkg_name]
+    """Return canonical Cargo package names for Tier 0/1 core crates in `SANITIZER_CORE_MEMBERS`."""
+    missing = [m for m in SANITIZER_CORE_MEMBERS if m not in graph.pkg_name]
     if missing:
         raise ValueError(
-            f"SANITIZER_CORE_MAP contains unknown workspace member(s): {', '.join(missing)}"
+            f"SANITIZER_CORE_MEMBERS contains unknown workspace member(s): {', '.join(missing)}"
         )
-    return [graph.pkg_name[m] for m, _ in SANITIZER_CORE_MAP]
+    return [graph.pkg_name[m] for m in SANITIZER_CORE_MEMBERS]
 
 
 def sanitizer_cov_app_pkgs(graph: WorkspaceGraph) -> list[str]:
@@ -354,7 +354,7 @@ def _is_coverage_relevant_file(graph: WorkspaceGraph, path: str) -> bool:
         return True
     if path.startswith(SANITIZER_COV_APP_PREFIXES):
         return True
-    if any(path.startswith(m + "/") for m, _ in SANITIZER_CORE_MAP):
+    if any(path.startswith(m + "/") for m in SANITIZER_CORE_MEMBERS):
         return True
     return any(path.startswith(m + "/") for m in graph.linux_hook_test_members)
 
@@ -414,7 +414,7 @@ def compute_sanitizer_plan(
             coverage = True
     else:
         affected = graph.affected_members(changed_members)
-        core_pkgs = [graph.pkg_name[m] for m, _ in SANITIZER_CORE_MAP if m in affected]
+        core_pkgs = [graph.pkg_name[m] for m in SANITIZER_CORE_MEMBERS if m in affected]
         hook_rt = "crates/hooks/hook_rt" in affected
 
     return {

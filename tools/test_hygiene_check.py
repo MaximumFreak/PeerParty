@@ -164,6 +164,66 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertTrue(any("appimagetool version 1.9.0" in e for e in errs), errs)
             self.assertTrue(any(f"appimagetool SHA-256 {sha_bad}" in e for e in errs), errs)
 
+    def test_ci_image_tag_checks_install_action_cache_key_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.101.0"\n', encoding="utf-8")
+            wf = root / ".github" / "workflows"
+            wf.mkdir(parents=True)
+            (wf / "ci.yml").write_text(
+                "      - name: Restore ruff\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.8-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n"
+                "      - name: Restore cargo-nextest\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/cargo-nextest\n"
+                "          key: tool-cargo-nextest-0.9.154-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install cargo-nextest\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: nextest@0.9.154\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.check_ci_image_tags(root), [])
+
+            (wf / "ci.yml").write_text(
+                "      - name: Restore ruff\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/ruff\n"
+                "          key: tool-ruff-0.17.7-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install ruff\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: ruff@0.17.8\n"
+                "      - name: Restore cargo-nextest\n"
+                "        uses: actions/cache/restore@v4\n"
+                "        with:\n"
+                "          path: ~/.cargo/bin/cargo-nextest\n"
+                "          key: tool-cargo-nextest-0.9.153-${{ runner.os }}-${{ runner.arch }}\n"
+                "      - name: Install cargo-nextest\n"
+                "        uses: taiki-e/install-action@v2\n"
+                "        with:\n"
+                "          tool: nextest@0.9.154\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ci_image_tags(root)
+            self.assertTrue(
+                any("ruff@0.17.8" in e and "tool-ruff-0.17.7" in e for e in errs),
+                errs,
+            )
+            self.assertTrue(
+                any("nextest@0.9.154" in e and "tool-cargo-nextest-0.9.153" in e for e in errs),
+                errs,
+            )
+
     def test_regex_rules(self) -> None:
         self.assertIsNotNone(hc.BRITTLE_UNWRAP_RE.search("map.get(&k).unwrap()"))
         self.assertIsNone(hc.BRITTLE_UNWRAP_RE.search("ONCE.get().unwrap()"))
@@ -1156,8 +1216,8 @@ class HygieneCheckTests(unittest.TestCase):
                 mock.patch("workspace_graph.HOOK_ROOT_FILES", ("Cargo.toml",)),
                 mock.patch("workspace_graph.SANITIZER_COV_APP_PREFIXES", ("crates/app/app/",)),
                 mock.patch(
-                    "workspace_graph.SANITIZER_CORE_MAP",
-                    (("crates/core/base", "peerparty_base"), ("crates/core/core", "peerparty_core")),
+                    "workspace_graph.SANITIZER_CORE_MEMBERS",
+                    ("crates/core/base", "crates/core/core"),
                 ),
             ):
                 self.assertEqual(hc.check_workspace_parity(root, [*members, "crates/core/core"]), [])
@@ -1170,7 +1230,7 @@ class HygieneCheckTests(unittest.TestCase):
                 mock.patch("workspace_graph.LINUX_HOOK_TEST_MEMBERS", frozenset({"hook_demo"})),
                 mock.patch("workspace_graph.HOOK_ROOT_FILES", ("Cargo.toml",)),
                 mock.patch("workspace_graph.SANITIZER_COV_APP_PREFIXES", ("crates/app/app/",)),
-                mock.patch("workspace_graph.SANITIZER_CORE_MAP", (("crates/core/base", "peerparty_base"),)),
+                mock.patch("workspace_graph.SANITIZER_CORE_MEMBERS", ("crates/core/base",)),
             ):
                 missing_errs = hc.check_workspace_parity(root, [*members, "crates/app/missing_app"])
                 self.assertTrue(
@@ -1178,7 +1238,7 @@ class HygieneCheckTests(unittest.TestCase):
                     missing_errs,
                 )
                 self.assertTrue(
-                    any("SANITIZER_CORE_MAP missing" in e and "missing_t0" in e and "core" in e for e in missing_errs),
+                    any("SANITIZER_CORE_MEMBERS missing" in e and "missing_t0" in e and "core" in e for e in missing_errs),
                     missing_errs,
                 )
 
@@ -1194,11 +1254,11 @@ class HygieneCheckTests(unittest.TestCase):
                     ("crates/app/app/", "crates/app/ghost/", "crates/core/base/"),
                 ),
                 mock.patch(
-                    "workspace_graph.SANITIZER_CORE_MAP",
+                    "workspace_graph.SANITIZER_CORE_MEMBERS",
                     (
-                        ("crates/core/base", "peerparty_base"),
-                        ("crates/core/ghost", "peerparty_ghost"),
-                        ("crates/app/app", "peerparty"),
+                        "crates/core/base",
+                        "crates/core/ghost",
+                        "crates/app/app",
                     ),
                 ),
             ):
@@ -1219,11 +1279,11 @@ class HygieneCheckTests(unittest.TestCase):
                     errs,
                 )
                 self.assertTrue(
-                    any("stale SANITIZER_CORE_MAP" in e and "crates/core/ghost" in e for e in errs),
+                    any("stale SANITIZER_CORE_MEMBERS" in e and "crates/core/ghost" in e for e in errs),
                     errs,
                 )
                 self.assertTrue(
-                    any("SANITIZER_CORE_MAP entries outside TIER0_MEMBERS + core" in e and "crates/app/app" in e for e in errs),
+                    any("SANITIZER_CORE_MEMBERS entries outside TIER0_MEMBERS + core" in e and "crates/app/app" in e for e in errs),
                     errs,
                 )
                 self.assertTrue(any("ROOT_WATCH_FILES" in e and "Cargo.lock" in e for e in errs), errs)
