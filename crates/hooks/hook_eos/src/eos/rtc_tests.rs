@@ -270,3 +270,28 @@ fn with_key_matches_key_for_short_exact_60_over_60_and_non_utf8() {
     let got_bad = with_key_bytes(&bad, |k| k.to_string());
     assert_eq!(got_bad, "eos:a\u{FFFD}b");
 }
+
+#[test]
+fn snapshot_device_bounds_and_puid_idempotent() {
+    let snap = voice::snapshot();
+    for output in [false, true] {
+        let side = snap.side(output);
+        let len = side.list.len();
+        assert!(side.list.get(len).is_none());
+        assert!(side.list.get(usize::MAX).is_none());
+        if let Some(first) = side.list.first() {
+            let expected = side.system.as_deref() == Some(first.id.as_str());
+            assert_eq!(
+                side.list
+                    .first()
+                    .map(|e| side.system.as_deref() == Some(e.id.as_str())),
+                Some(expected)
+            );
+        }
+    }
+
+    let peer = PeerId([0x42; 16]);
+    let p1 = ids::puid(peer);
+    assert_eq!(p1, ids::puid(peer));
+    assert_eq!(p1, ids::puid(peer));
+}
