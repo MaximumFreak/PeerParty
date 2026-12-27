@@ -162,12 +162,22 @@ pub fn redact_body(bytes: &[u8], max_chars: usize) -> String {
         }
         return truncate(&redact_plain(trimmed), max_chars);
     }
+    truncate(&format_binary_preview(slice, bytes.len()), max_chars)
+}
+
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+fn format_binary_preview(slice: &[u8], total_len: usize) -> String {
+    use std::fmt::Write as _;
     let hex_len = slice.len().min(64);
-    let hex: String = slice[..hex_len]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    truncate(&format!("<binary {} bytes: {hex}>", bytes.len()), max_chars)
+    let mut out = String::with_capacity(24 + hex_len * 2);
+    let _ = write!(out, "<binary {total_len} bytes: ");
+    for &b in &slice[..hex_len] {
+        out.push(HEX_LOWER[(b >> 4) as usize] as char);
+        out.push(HEX_LOWER[(b & 0x0f) as usize] as char);
+    }
+    out.push('>');
+    out
 }
 
 fn redact_json(val: &Json, depth: usize) -> Json {
@@ -312,5 +322,28 @@ mod tests {
         assert!(redact_body(&bin, 64).starts_with("<binary 4 bytes: fffe0001>"));
         assert_eq!(truncate("abcdef", 3), "abc...");
         assert_eq!(truncate("abc", 3), "abc");
+    }
+
+    #[test]
+    fn format_binary_preview_matches_legacy_hex_format() {
+        let legacy = |slice: &[u8], total_len: usize| {
+            let hex_len = slice.len().min(64);
+            let hex: String = slice[..hex_len]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            format!("<binary {total_len} bytes: {hex}>")
+        };
+        let long: Vec<u8> = (0x80u8..=0xff).collect();
+        for (slice, total) in [
+            (&[][..], 0usize),
+            (&[0x00, 0x0a, 0x1f, 0xff][..], 4),
+            (&long[..64], 64),
+            (&long[..], 128),
+        ] {
+            assert_eq!(format_binary_preview(slice, total), legacy(slice, total));
+        }
+        assert_eq!(redact_body(&long, 256), legacy(&long, 128));
+        assert_eq!(redact_body(&long, 16), "<binary 128 byte...");
     }
 }
