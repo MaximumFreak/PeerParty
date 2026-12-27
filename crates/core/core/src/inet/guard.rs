@@ -1,6 +1,6 @@
 //! Public-session abuse protection, stateless rotating HMAC cookies, and control bookkeeping.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
@@ -164,7 +164,7 @@ pub(super) struct ControlState {
     /// Cached IPv6 addresses as `F_ADDRS6` sends them, and when they were looked up.
     own6: (Option<Instant>, Vec<SocketAddr>),
     /// Sessions that ended since the last `disc_tick`, as `(addr, was_up)` (capped at `MAX_ENDED`).
-    ended: Vec<(SocketAddr, bool)>,
+    ended: VecDeque<(SocketAddr, bool)>,
     /// Monotonic session epoch counter.
     next_gen: u64,
 }
@@ -176,15 +176,14 @@ impl ControlState {
     }
 
     pub(super) fn push_ended(&mut self, addr: SocketAddr, up: bool) {
-        if self.ended.len() >= MAX_ENDED {
-            let overflow = self.ended.len() + 1 - MAX_ENDED;
-            self.ended.drain(..overflow);
+        while self.ended.len() >= MAX_ENDED {
+            self.ended.pop_front();
         }
-        self.ended.push((addr, up));
+        self.ended.push_back((addr, up));
     }
 
     pub(super) fn take_ended(&mut self) -> Vec<(SocketAddr, bool)> {
-        std::mem::take(&mut self.ended)
+        Vec::from(std::mem::take(&mut self.ended))
     }
 
     pub(super) fn cached_own6(&self, now: Instant) -> Option<Vec<SocketAddr>> {
