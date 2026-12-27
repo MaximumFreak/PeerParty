@@ -154,7 +154,7 @@ fn merge_remote_rooms(st: &mut RoomsState, lobbies: Vec<Lobby>) {
             continue;
         };
         let rid = clamp_id(rid);
-        if rid.is_empty() || st.rooms.contains_key(&rid) || st.rooms.len() >= MAX_ROOMS {
+        if rid.is_empty() {
             continue;
         }
         let name = crate::util::baas::attr_str(&lobby, "name")
@@ -164,12 +164,25 @@ fn merge_remote_rooms(st: &mut RoomsState, lobbies: Vec<Lobby>) {
         let metadata_json = crate::util::baas::attr_str(&lobby, "metadata")
             .unwrap_or("{}")
             .to_string();
+        let max_clients = (lobby.max_members as usize).clamp(1, MAX_SEATS_PER_ROOM);
+        if let Some(existing) = st.rooms.get_mut(&rid) {
+            if existing.active_sessions.is_empty() && existing.seats.is_empty() {
+                existing.name = name;
+                existing.metadata_json = metadata_json;
+                existing.max_clients = max_clients;
+                existing.lan_lobby_id = Some(lobby.id);
+            }
+            continue;
+        }
+        if st.rooms.len() >= MAX_ROOMS {
+            continue;
+        }
         st.rooms.insert(
             rid.clone(),
             RoomRecord {
                 room_id: rid,
                 name,
-                max_clients: (lobby.max_members as usize).clamp(1, MAX_SEATS_PER_ROOM),
+                max_clients,
                 locked: false,
                 private: false,
                 unlisted: false,

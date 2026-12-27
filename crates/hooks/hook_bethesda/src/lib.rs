@@ -48,14 +48,20 @@ pub fn redirect(host: &str) -> Option<String> {
     Some(ip.to_string())
 }
 
-fn parse_body(req: &Request) -> Json {
-    if req.body.is_empty() || req.body.len() > MAX_HTTP_BODY {
-        return Json::obj(vec![]);
+fn parse_body(req: &Request) -> Result<Json, (u16, Json)> {
+    if req.body.is_empty() {
+        return Ok(Json::obj(vec![]));
+    }
+    if req.body.len() > MAX_HTTP_BODY {
+        return Err((
+            413,
+            Json::obj(vec![("error", Json::str("payload_too_large"))]),
+        ));
     }
     std::str::from_utf8(&req.body)
         .ok()
         .and_then(Json::parse)
-        .unwrap_or_else(|| Json::obj(vec![]))
+        .ok_or_else(|| (400, Json::obj(vec![("error", Json::str("invalid_json"))])))
 }
 
 fn handle_auxiliary(clean_path: &str) -> Option<(u16, Json)> {
@@ -144,7 +150,17 @@ pub fn handle(req: &Request) -> HttpResponse {
     let host = req.header("host").unwrap_or("api.bethesda.net");
     let has_tok = sdk_config::read_access_token(req).is_some();
     let has_key = sdk_config::read_client_api_key(req).is_some();
-    let body = parse_body(req);
+    let body = match parse_body(req) {
+        Ok(b) => b,
+        Err((status, resp)) => {
+            let log_path = req.path.split(['?', '#']).next().unwrap_or(&req.path);
+            crate::log!(
+                "bethesda: {method} {log_path} (host={host}, tok={has_tok}, key={has_key}, body={}B) -> {status}",
+                req.body.len()
+            );
+            return HttpResponse::json(status, resp.to_string());
+        }
+    };
     let (status, resp) = dispatch(&method, &req.path, req, &body);
     let log_path = req.path.split(['?', '#']).next().unwrap_or(&req.path);
     crate::log!(

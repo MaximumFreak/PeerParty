@@ -297,7 +297,6 @@ fn handle_chat_or_signal(
 }
 
 pub(super) fn join_bracketed_members(members: &[Member]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     if members.is_empty() {
         return String::from("[]");
     }
@@ -307,10 +306,7 @@ pub(super) fn join_bracketed_members(members: &[Member]) -> String {
         if i > 0 {
             out.push(',');
         }
-        for &b in &m.id.0 {
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0f) as usize] as char);
-        }
+        out.push_str(&crate::util::encoding::hex(&m.id.0));
     }
     out.push(']');
     out

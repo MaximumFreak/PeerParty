@@ -516,7 +516,24 @@ fn handle_lan_event(lan: &Lan, ev: Event) {
                     }
                     let name = lan.peer_name(member).unwrap_or_else(|| "Player".into());
                     let net = peer_net_info(lan, member);
-                    let joining = build_notify_player_joining(gid, uid, &name, &net);
+                    let slot = lan
+                        .lobby(&lobby)
+                        .and_then(|l| {
+                            let host_uid = hub().games.lock().get(&gid).map(|g| g.host_uid);
+                            let mut ids: Vec<PeerId> = l.members.iter().map(|m| m.id).collect();
+                            if !ids.contains(&member) {
+                                ids.push(member);
+                            }
+                            if let Some(huid) = host_uid
+                                && let Some(pos) = ids.iter().position(|&id| blaze_id(id) == huid)
+                                && pos != 0
+                            {
+                                ids.swap(0, pos);
+                            }
+                            ids.iter().position(|&id| id == member).map(|i| i as i64)
+                        })
+                        .unwrap_or(1);
+                    let joining = build_notify_player_joining(gid, uid, &name, slot, &net);
                     hub().broadcast(FireFrame::notify(
                         COMP_GAMEMANAGER,
                         NOTIFY_GM_PLAYER_JOINING,

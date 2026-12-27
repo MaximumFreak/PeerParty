@@ -93,25 +93,11 @@ fn format_peer_display_name(id: peerparty_core::PeerId, peer_name: String) -> St
 /// `PeerId` is not recoverable from `pid` alone.
 fn parse_profile_id_prefix(pid: &str) -> Option<[u8; 8]> {
     let hex = pid.strip_prefix("bc-profile-")?;
-    let (chunks, rem) = hex.as_bytes().as_chunks::<2>();
-    if chunks.len() != 8 || !rem.is_empty() {
+    if hex.len() != 16 || hex.bytes().any(|b| b.is_ascii_uppercase()) {
         return None;
     }
-    let mut out = [0u8; 8];
-    for (dst, &[hi, lo]) in out.iter_mut().zip(chunks) {
-        let h = lower_hex_nibble(hi)?;
-        let l = lower_hex_nibble(lo)?;
-        *dst = (h << 4) | l;
-    }
-    Some(out)
-}
-
-fn lower_hex_nibble(b: u8) -> Option<u8> {
-    match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        _ => None,
-    }
+    let bytes = crate::util::encoding::unhex(hex)?;
+    bytes.try_into().ok()
 }
 
 fn find_lan_peer_by_profile_id(pid: &str) -> Option<String> {

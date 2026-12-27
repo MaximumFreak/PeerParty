@@ -178,14 +178,19 @@ pub(super) fn handle_util(
             w.string("KEY", key);
         }
         CMD_UTIL_USER_SETTINGS_SAVE => {
+            const MAX_USER_SETTINGS: usize = 256;
+            const MAX_SETTING_KEY_LEN: usize = 128;
+            const MAX_SETTING_VAL_LEN: usize = 16 * 1024;
             if let Some(key) = find_field(fields, "KEY").and_then(TdfValue::as_str) {
                 let data = find_field(fields, "DATA")
                     .and_then(TdfValue::as_str)
                     .unwrap_or("");
-                hub()
-                    .user_settings
-                    .lock()
-                    .insert(key.to_string(), data.to_string());
+                if key.len() <= MAX_SETTING_KEY_LEN && data.len() <= MAX_SETTING_VAL_LEN {
+                    let mut map = hub().user_settings.lock();
+                    if map.contains_key(key) || map.len() < MAX_USER_SETTINGS {
+                        map.insert(key.to_string(), data.to_string());
+                    }
+                }
             }
         }
         CMD_UTIL_USER_SETTINGS_LOAD_ALL => {

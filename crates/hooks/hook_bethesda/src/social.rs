@@ -84,6 +84,9 @@ fn presence_snapshot_json(st: &LocalPresence) -> Json {
     ])
 }
 
+const MAX_STATUS_LEN: usize = 512;
+const MAX_FRIENDS_LIST: usize = 256;
+
 /// Handles `/presence/v1/*` routes.
 pub fn handle_presence(method: &str, clean_path: &str, body: &Json) -> Option<(u16, Json)> {
     match clean_path {
@@ -92,7 +95,12 @@ pub fn handle_presence(method: &str, clean_path: &str, body: &Json) -> Option<(u
             if matches!(method, "POST" | "PUT" | "PATCH")
                 && let Some(status) = body.get_str("status").filter(|s| !s.trim().is_empty())
             {
-                st.status = status.trim().to_ascii_lowercase();
+                st.status = status
+                    .trim()
+                    .to_ascii_lowercase()
+                    .chars()
+                    .take(MAX_STATUS_LEN)
+                    .collect();
             }
             Some((200, presence_snapshot_json(&st)))
         }
@@ -144,7 +152,7 @@ pub fn handle_friends(clean_path: &str, body: &Json) -> Option<(u16, Json)> {
             if requested.is_empty() {
                 profiles = current_lan_friends();
             } else {
-                for item in requested {
+                for item in requested.iter().take(MAX_FRIENDS_LIST) {
                     if let Some(id) = item.as_str().filter(|s| !s.trim().is_empty()) {
                         let name = resolve_display_name(id);
                         profiles.push(Json::obj(vec![

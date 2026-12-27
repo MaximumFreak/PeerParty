@@ -143,11 +143,10 @@ fn read_publisher_file_in(storage: &StorageDirs, name: &str) -> Option<(Vec<u8>,
 }
 
 fn read_bounded(path: &Path) -> Option<Vec<u8>> {
-    let meta = fs::metadata(path).ok()?;
-    if !meta.is_file() || meta.len() > MAX_FILE_SIZE as u64 {
+    if !path.is_file() {
         return None;
     }
-    fs::read(path).ok().filter(|b| b.len() <= MAX_FILE_SIZE)
+    local_store::read_bounded(path, MAX_FILE_SIZE as u64).ok()
 }
 
 fn title_folder() -> String {

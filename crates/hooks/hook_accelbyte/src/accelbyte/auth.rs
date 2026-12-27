@@ -308,9 +308,19 @@ pub fn get_user(ns: &str, uid: &str) -> (u16, String) {
 pub fn bulk_basic_users(ns: &str, req: &Request) -> (u16, String) {
     note_namespace(ns);
     let mut ids = Vec::new();
-    if let Ok(body) = std::str::from_utf8(&req.body)
-        && let Some(json) = Json::parse(body)
-    {
+    if !req.body.is_empty() {
+        let Ok(body) = std::str::from_utf8(&req.body) else {
+            return (
+                400,
+                r#"{"errorCode":20002,"errorMessage":"body must be UTF-8 JSON"}"#.to_string(),
+            );
+        };
+        let Some(json) = Json::parse(body) else {
+            return (
+                400,
+                r#"{"errorCode":20002,"errorMessage":"invalid JSON body"}"#.to_string(),
+            );
+        };
         for item in json.get("userIds").as_arr() {
             if ids.len() >= 100 {
                 break;

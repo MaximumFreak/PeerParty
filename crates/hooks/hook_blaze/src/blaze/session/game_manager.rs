@@ -212,13 +212,16 @@ fn handle_gm_set_capacity(fields: &[(TdfTag, TdfValue)]) {
 }
 
 fn handle_gm_set_game_attrs(fields: &[(TdfTag, TdfValue)]) {
+    const MAX_GAME_ATTRS: usize = 64;
     let gid = find_field(fields, "GID")
         .and_then(TdfValue::as_i64)
         .unwrap_or(0);
     if let Some(attrs) = find_field(fields, "ATTR").map(TdfValue::as_string_map) {
         update_game(gid, |game| {
             for (k, v) in attrs {
-                game.attrs.insert(k, v);
+                if game.attrs.contains_key(&k) || game.attrs.len() < MAX_GAME_ATTRS {
+                    game.attrs.insert(k, v);
+                }
             }
         });
     }
@@ -396,10 +399,16 @@ fn create_local_game(me: PeerId, local_uid: i64, fields: &[(TdfTag, TdfValue)]) 
 
     if let Some(lan) = crate::net::lan() {
         let lobby = lobby_from_game(&game, me);
-        let _ = lan.create_lobby(lobby);
+        if let Err(err) = lan.create_lobby(lobby) {
+            crate::log!("blaze: create_lobby failed for game {gid}: {err:?}");
+        }
     }
 
-    hub().games.lock().insert(gid, game.clone());
+    const MAX_GAMES: usize = 64;
+    let mut games = hub().games.lock();
+    if games.contains_key(&gid) || games.len() < MAX_GAMES {
+        games.insert(gid, game.clone());
+    }
     game
 }
 

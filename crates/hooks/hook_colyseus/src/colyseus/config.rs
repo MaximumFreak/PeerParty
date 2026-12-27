@@ -54,13 +54,7 @@ pub fn is_host(host: &str) -> bool {
 
 fn electron_package_has_colyseus(dir: &Path) -> bool {
     let pkg = dir.join("resources").join("app").join("package.json");
-    let Ok(meta) = std::fs::metadata(&pkg) else {
-        return false;
-    };
-    if meta.len() > MAX_CONFIG_BYTES as u64 {
-        return false;
-    }
-    let Ok(text) = std::fs::read_to_string(&pkg) else {
+    let Ok(text) = local_store::read_to_string_bounded(&pkg, MAX_CONFIG_BYTES as u64) else {
         return false;
     };
     text.to_ascii_lowercase().contains("colyseus")

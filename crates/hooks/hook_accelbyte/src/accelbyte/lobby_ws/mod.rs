@@ -185,7 +185,15 @@ pub fn encode_lobby_message(fields: &[(&str, &str)]) -> String {
     let cap = fields.iter().map(|(k, v)| k.len() + v.len() + 3).sum();
     let mut out = String::with_capacity(cap);
     for (k, v) in fields {
-        out.push_str(k);
+        if k.as_bytes().iter().any(|&b| b == b'\r' || b == b'\n') {
+            for c in k.chars() {
+                if c != '\r' && c != '\n' {
+                    out.push(c);
+                }
+            }
+        } else {
+            out.push_str(k);
+        }
         out.push_str(": ");
         if v.as_bytes().iter().any(|&b| b == b'\r' || b == b'\n') {
             for c in v.chars() {
@@ -838,6 +846,11 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
                     return;
                 }
                 OP_PING => {
+                    if payload.len() > 125 {
+                        let _ = tls.write_all(&frame(OP_CLOSE, &1002u16.to_be_bytes()));
+                        cleanup_socket(conn_id);
+                        return;
+                    }
                     if tls.write_all(&frame(OP_PONG, &payload)).is_err() || tls.flush().is_err() {
                         cleanup_socket(conn_id);
                         return;
@@ -845,7 +858,7 @@ pub fn serve_stream<S: Read + Write>(mut tls: S, req: &Request, initial: Vec<u8>
                 }
                 OP_PONG => {}
                 OP_TEXT | OP_BINARY | 0 => {
-                    if opcode == 0 && frag_op == 0 {
+                    if (opcode == 0 && frag_op == 0) || (opcode != 0 && frag_op != 0) {
                         let _ = tls.write_all(&frame(OP_CLOSE, &1002u16.to_be_bytes()));
                         cleanup_socket(conn_id);
                         return;

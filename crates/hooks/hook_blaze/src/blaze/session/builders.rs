@@ -234,11 +234,12 @@ pub(super) fn build_notify_player_joining(
     gid: i64,
     uid: i64,
     name: &str,
+    slot: i64,
     net: &NetInfo,
 ) -> Vec<u8> {
     let mut w = TdfWriter::new();
     w.int("GID", gid);
-    w.field("PDAT", &build_player_data_group(gid, uid, name, 1, net));
+    w.field("PDAT", &build_player_data_group(gid, uid, name, slot, net));
     w.into_bytes()
 }
 

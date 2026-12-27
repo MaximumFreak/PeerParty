@@ -714,7 +714,7 @@ pub fn handle_gameservers(method: &str, raw_path: &str, body: &str) -> (u16, Str
                 return (404, error_json("ERR_NOT_FOUND", "gameserver not found"));
             };
             if let Some(status) = parsed.as_ref().and_then(|o| o.get_str("status")) {
-                rec.status = status.to_string();
+                rec.status = status.chars().take(64).collect();
             }
             (200, gs_to_json(rec).to_string())
         }

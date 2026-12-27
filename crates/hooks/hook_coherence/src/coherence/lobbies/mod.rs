@@ -276,6 +276,7 @@ fn lobby_from_lan(lobby: &Lobby) -> Option<LobbyRec> {
         .get("players")
         .as_arr()
         .iter()
+        .take(100)
         .filter_map(|p| {
             let pid = p.get_str("player_id")?.to_string();
             let attrs = p
@@ -813,13 +814,16 @@ pub fn handle_friends_or_presence(method: &str, path: &str, body: &str) -> (u16,
 
 /// Pushes a friend online/offline presence notification when a PeerParty LAN peer changes.
 pub fn notify_peer_presence(peer: PeerId, online: bool) {
+    const MAX_PEER_PRESENCE: usize = 256;
     let pid = player_id_of(peer);
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
-        st.peer_presence
-            .entry(pid.clone())
-            .and_modify(|(_, o)| *o = online)
-            .or_insert_with(|| (String::new(), online));
+        if st.peer_presence.contains_key(&pid) || st.peer_presence.len() < MAX_PEER_PRESENCE {
+            st.peer_presence
+                .entry(pid.clone())
+                .and_modify(|(_, o)| *o = online)
+                .or_insert_with(|| (String::new(), online));
+        }
     }
     let push = Json::obj(vec![
         ("player_id", Json::str(pid)),

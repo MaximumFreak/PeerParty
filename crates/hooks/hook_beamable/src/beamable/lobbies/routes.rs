@@ -39,14 +39,31 @@ fn list_lobbies(query: Option<&str>) -> (u16, String) {
 fn create_lobby(local_pid: String, parsed: &Json) -> (u16, String) {
     let lobby_id = uuid();
     let now = iso_utc(unix_secs());
-    let name = parsed.get_str("name").unwrap_or("LAN Lobby").to_string();
-    let description = parsed.get_str("description").unwrap_or("").to_string();
-    let restriction = parsed
+    let name: String = parsed
+        .get_str("name")
+        .unwrap_or("LAN Lobby")
+        .chars()
+        .take(128)
+        .collect();
+    let description: String = parsed
+        .get_str("description")
+        .unwrap_or("")
+        .chars()
+        .take(512)
+        .collect();
+    let restriction: String = parsed
         .get_str("restriction")
         .filter(|s| !s.is_empty())
         .unwrap_or("Open")
-        .to_string();
-    let match_type = parsed.get_str("matchType").unwrap_or("").to_string();
+        .chars()
+        .take(64)
+        .collect();
+    let match_type: String = parsed
+        .get_str("matchType")
+        .unwrap_or("")
+        .chars()
+        .take(64)
+        .collect();
     let max_players = parsed.get("maxPlayers").as_i64().unwrap_or(8).clamp(1, 100) as i32;
     let passcode_len = parsed
         .get("passcodeLength")
@@ -125,16 +142,16 @@ fn update_lobby_metadata(id: &str, local_pid: &str, parsed: &Json) -> (u16, Stri
                 );
             }
             if let Some(n) = parsed.get_str("name") {
-                lobby.name = n.to_string();
+                lobby.name = n.chars().take(128).collect();
             }
             if let Some(d) = parsed.get_str("description") {
-                lobby.description = d.to_string();
+                lobby.description = d.chars().take(512).collect();
             }
             if let Some(r) = parsed.get_str("restriction") {
-                lobby.restriction = r.to_string();
+                lobby.restriction = r.chars().take(64).collect();
             }
             if let Some(mt) = parsed.get_str("matchType") {
-                lobby.match_type = mt.to_string();
+                lobby.match_type = mt.chars().take(64).collect();
             }
             if let Some(mp) = parsed.get("maxPlayers").as_i64() {
                 lobby.max_players = mp.clamp(1, 100) as i32;

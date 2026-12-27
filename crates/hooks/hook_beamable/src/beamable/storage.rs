@@ -101,7 +101,10 @@ fn ensure_stats_loaded(st: &mut StorageState) {
         return;
     }
     st.loaded_stats = true;
-    let Ok(text) = std::fs::read_to_string(stats_file_path()) else {
+    let Ok(text) = crate::util::local_store::read_to_string_bounded(
+        &stats_file_path(),
+        MAX_SAVE_BLOB_BYTES as u64,
+    ) else {
         return;
     };
     let Some(root) = Json::parse(&text) else {
@@ -135,7 +138,10 @@ fn ensure_saves_loaded(st: &mut StorageState) {
     }
     st.loaded_saves = true;
     let manifest_path = saves_dir().join("manifest.json");
-    let Ok(text) = std::fs::read_to_string(manifest_path) else {
+    let Ok(text) = crate::util::local_store::read_to_string_bounded(
+        &manifest_path,
+        MAX_SAVE_BLOB_BYTES as u64,
+    ) else {
         return;
     };
     let Some(root) = Json::parse(&text) else {
@@ -197,14 +203,19 @@ fn extract_tag_from_object_id(object_id: &str, fallback: i64) -> i64 {
 }
 
 fn filter_stats_map(map: &BTreeMap<String, String>, query: Option<&str>) -> Json {
-    let wanted: Vec<&str> = query
+    let wanted: Vec<String> = query
         .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("stats=")))
-        .map(|v| v.split(',').filter(|s| !s.is_empty()).collect())
+        .map(|v| {
+            v.split(',')
+                .filter(|s| !s.is_empty())
+                .map(crate::util::http::url_decode)
+                .collect()
+        })
         .unwrap_or_default();
 
     let pairs: Vec<(String, Json)> = map
         .iter()
-        .filter(|(k, _)| wanted.is_empty() || wanted.contains(&k.as_str()))
+        .filter(|(k, _)| wanted.is_empty() || wanted.iter().any(|w| w == k.as_str()))
         .map(|(k, v)| (k.clone(), Json::str(v)))
         .collect();
     Json::Obj(pairs)
@@ -314,11 +325,13 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
             )
         }
         ("GET", ["basic", "stats", "client", "batch"]) | ("POST", ["basic", "stats", "batch"]) => {
+            const MAX_BATCH_IDS: usize = 128;
             let mut ids: Vec<String> = query
                 .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("objectIds=")))
                 .unwrap_or("")
                 .split(',')
                 .filter(|s| !s.is_empty())
+                .take(MAX_BATCH_IDS)
                 .map(String::from)
                 .collect();
             if ids.is_empty()
@@ -326,9 +339,14 @@ pub fn handle_stats(method: &str, path: &str, body: &str) -> (u16, String) {
             {
                 let field = parsed.get("objectIds");
                 if let Some(csv) = field.as_str() {
-                    ids.extend(csv.split(',').filter(|s| !s.is_empty()).map(String::from));
+                    ids.extend(
+                        csv.split(',')
+                            .filter(|s| !s.is_empty())
+                            .take(MAX_BATCH_IDS)
+                            .map(String::from),
+                    );
                 } else {
-                    for item in field.as_arr() {
+                    for item in field.as_arr().iter().take(MAX_BATCH_IDS) {
                         if let Some(s) = item.as_str()
                             && !s.is_empty()
                         {
@@ -392,7 +410,7 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
         ) => {
             let mut urls = Vec::new();
             if let Some(parsed) = Json::parse(body) {
-                for req in parsed.get("request").as_arr() {
+                for req in parsed.get("request").as_arr().iter().take(MAX_SAVE_OBJECTS) {
                     if let Some(key) = req.get_str("objectKey")
                         && let Some(clean_key) = sanitize_object_key(key)
                     {
@@ -414,7 +432,7 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
         ("PUT", "/basic/cloudsaving/data/commitManifest") => {
             let now = unix_secs();
             if let Some(parsed) = Json::parse(body) {
-                for req in parsed.get("request").as_arr() {
+                for req in parsed.get("request").as_arr().iter().take(MAX_SAVE_OBJECTS) {
                     if let Some(key) = req.get_str("objectKey")
                         && let Some(clean_key) = sanitize_object_key(key)
                     {
@@ -465,7 +483,7 @@ pub fn handle_cloudsaving(method: &str, path: &str, body: &str, host: &str) -> (
         }
         ("DELETE", "/basic/cloudsaving/data") => {
             if let Some(parsed) = Json::parse(body) {
-                for req in parsed.get("request").as_arr() {
+                for req in parsed.get("request").as_arr().iter().take(MAX_SAVE_OBJECTS) {
                     if let Some(key) = req.get_str("objectKey")
                         && let Some(clean_key) = sanitize_object_key(key)
                     {
@@ -558,7 +576,7 @@ pub fn handle_cloudsave_blob(method: &str, key: &str, body: &[u8]) -> (u16, Vec<
             }
             (200, Vec::new())
         }
-        "GET" => match std::fs::read(&path) {
+        "GET" => match crate::util::local_store::read_bounded(&path, MAX_SAVE_BLOB_BYTES as u64) {
             Ok(bytes) => (200, bytes),
             Err(_) => (
                 404,
