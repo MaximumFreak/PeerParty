@@ -1,5 +1,6 @@
 //! Overlay state struct and selection/toast/notice helpers.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use egui::{Color32, Rect};
@@ -28,7 +29,7 @@ pub struct Overlay {
     /// Display name of the running game.
     pub game_name: String,
     /// Active corner toast notifications.
-    pub toasts: Vec<Toast>,
+    pub toasts: VecDeque<Toast>,
     /// Earliest expiry among `toasts`, used to skip `retain` on unexpired frames.
     pub(crate) next_toast_expire: Option<Instant>,
     /// What closes the overlay besides B (the footer).
@@ -79,7 +80,7 @@ impl Overlay {
             sel_moved: None,
             state: GameState::default(),
             game_name,
-            toasts: Vec::new(),
+            toasts: VecDeque::new(),
             next_toast_expire: None,
             hotkey_hint: "Esc".into(),
             style: Style::Xbox,
@@ -213,14 +214,14 @@ impl Overlay {
         let now = Instant::now();
         self.prune_toasts_at(now);
         let until = now + d;
-        self.toasts.push(Toast {
+        self.toasts.push_back(Toast {
             title,
             detail,
             until,
         });
         self.note_toast_expire(until);
         if self.toasts.len() > 3 {
-            self.toasts.remove(0);
+            self.toasts.pop_front();
         }
     }
 
