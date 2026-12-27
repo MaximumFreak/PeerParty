@@ -2,9 +2,9 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use peerparty_base::sync::Mutex;
+pub(crate) use peerparty_rt::store::unique_tmp_path;
 use peerparty_sys::linux_vk_layer;
 
 use crate::artwork::write_artwork;
@@ -19,17 +19,6 @@ use crate::vdf::upsert_shortcuts_vdf;
 /// Serializes writes to `~/.local/share/peerparty` so startup auto-sync and a manual
 /// "Add to Steam Gaming Mode" click can never race on the install directory.
 static INSTALL_LOCK: Mutex<()> = Mutex::new(());
-static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-pub(crate) fn unique_tmp_path(dst: &Path) -> PathBuf {
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let mut name = dst
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    name.push(format!(".tmp.{}.{seq}", std::process::id()));
-    dst.with_file_name(name)
-}
 
 /// Target filesystem paths for user-local SteamOS installation.
 #[derive(Clone, Debug)]
@@ -75,32 +64,10 @@ fn copy_atomic(src: &Path, dst: &Path, executable: bool) -> Result<(), SteamosEr
     if same_file(src, dst) {
         return Ok(());
     }
-    if let Some(parent) = dst.parent() {
-        fs::create_dir_all(parent).map_err(|e| SteamosError::io(parent, e))?;
-    }
-    let tmp = unique_tmp_path(dst);
-    if let Err(e) = fs::copy(src, &tmp) {
-        let _ = fs::remove_file(&tmp);
-        return Err(SteamosError::Copy {
-            src: src.display().to_string(),
-            dst: dst.display().to_string(),
-            source: e,
-        });
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = if executable { 0o755 } else { 0o644 };
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(mode));
-    }
-    #[cfg(not(unix))]
-    let _ = executable;
-    fs::rename(&tmp, dst).map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        SteamosError::Install {
-            path: dst.display().to_string(),
-            source: e,
-        }
+    let mode = Some(if executable { 0o755 } else { 0o644 });
+    peerparty_rt::store::copy_atomic(src, dst, mode).map_err(|e| SteamosError::Install {
+        path: dst.display().to_string(),
+        source: e,
     })
 }
 
