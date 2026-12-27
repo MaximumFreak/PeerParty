@@ -352,6 +352,19 @@ pub enum HttpClientError {
     Truncated,
 }
 
+/// Maximum concurrent detached `peerparty-https-pass-on` threads so stalled hosts
+/// cannot exhaust OS thread limits.
+const MAX_PASS_ON_THREADS: usize = 32;
+static ACTIVE_PASS_ON: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct PassOnGuard;
+
+impl Drop for PassOnGuard {
+    fn drop(&mut self) {
+        ACTIVE_PASS_ON.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
 /// The game's request passed on to the real `host`, unchanged but for the headers about
 /// the connection: (status, body). It runs on a thread of its own, whose lookups aren't
 /// redirected (dns.rs), and the caller waits at most `waits.answer`.
@@ -360,11 +373,25 @@ pub fn pass_on(
     req: &Request,
     waits: Waits,
 ) -> Result<(u16, String), HttpClientError> {
+    ACTIVE_PASS_ON
+        .try_update(
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+            |n| (n < MAX_PASS_ON_THREADS).then_some(n + 1),
+        )
+        .map_err(|_| {
+            HttpClientError::Spawn(std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "too many concurrent pass_on requests",
+            ))
+        })?;
+    let guard = PassOnGuard;
     let raw = request_bytes(host, req);
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("peerparty-https-pass-on".into())
         .spawn(move || {
+            let _guard = guard;
             crate::net::dns::bypass_this_thread();
             let _ = tx.send(exchange(host, &raw, waits));
         })

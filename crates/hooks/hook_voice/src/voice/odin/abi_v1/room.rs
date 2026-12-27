@@ -476,10 +476,13 @@ crate::sys::ffi::ffi_fn! {
         if user_data_length > MAX_USER_DATA {
             return ERR_INVALID_ARGUMENT;
         }
+        if user_data_length > 0 && !crate::sys::read::readable(user_data as usize, user_data_length) {
+            return ERR_INVALID_ARGUMENT;
+        }
         let data = if user_data_length == 0 {
             Vec::new()
         } else {
-            // SAFETY: `user_data` is non-null and `user_data_length <= MAX_USER_DATA` from the caller's buffer.
+            // SAFETY: `user_data` was verified non-null and readable for `user_data_length` bytes.
             unsafe { std::slice::from_raw_parts(user_data, user_data_length) }.to_vec()
         };
         let to_send = {

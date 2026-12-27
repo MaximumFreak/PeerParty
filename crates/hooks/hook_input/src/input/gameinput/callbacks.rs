@@ -474,7 +474,7 @@ fn register_reading(
     passthrough: impl FnOnce() -> i32,
     with_relay: impl FnOnce(usize) -> i32,
 ) -> i32 {
-    if callback == 0 {
+    if callback == 0 || STATE.relays.lock().len() >= 256 {
         return passthrough();
     }
     let r = relay_for(callback, context, kind);
@@ -593,7 +593,7 @@ fn register_device_common(
         context,
         token,
     } = reg;
-    if callback == 0 {
+    if callback == 0 || STATE.device_relays.lock().len() >= 256 {
         return passthrough();
     }
     if this != 0 {

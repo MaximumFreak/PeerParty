@@ -196,14 +196,17 @@ impl Drop for ConnectGuard {
                 if *pp == 0 {
                     let saved = *saved_cb;
                     if saved != 0
+                        && crate::sys::read::readable(slot_addr, std::mem::size_of::<usize>())
                         && crate::sys::win::writable(slot_addr, std::mem::size_of::<usize>())
                     {
-                        // Restore while holding `map` so neither external nor subsequent
-                        // PeerParty `SSL_connect` calls can observe a stale zeroed slot.
-                        // SAFETY: `slot_addr` was validated as aligned and writable, and holds the
-                        // saved callback pointer slot we temporarily cleared.
+                        // Restore while holding `map` using CAS from 0 so we never overwrite
+                        // memory if the SSL_CTX was freed and reused by another object while
+                        // `SSL_connect` was running.
+                        // SAFETY: `slot_addr` was validated as aligned, readable, and writable;
+                        // CAS(0 -> saved) only writes if the slot still holds our cleared zero.
                         let slot = unsafe { AtomicUsize::from_ptr(slot_addr as *mut usize) };
-                        slot.store(saved, Ordering::Release);
+                        let _ =
+                            slot.compare_exchange(0, saved, Ordering::AcqRel, Ordering::Acquire);
                     }
                     if *ext == 0 {
                         map.remove(&slot_addr);

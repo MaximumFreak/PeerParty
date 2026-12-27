@@ -534,10 +534,10 @@ pub fn note_game_window(hwnd: usize) {
 
 fn set_primary_window(hwnd: usize, drawn: bool) {
     if hwnd != 0 {
+        let prev = STATE.primary_hwnd.swap(hwnd, Ordering::Release);
         if drawn {
             STATE.primary_drawn.store(true, Ordering::Release);
         }
-        let prev = STATE.primary_hwnd.swap(hwnd, Ordering::Relaxed);
         if prev != hwnd && prev != 0 {
             log!("window: the game draws in window 0x{hwnd:x} now (0x{prev:x} before)");
         }
