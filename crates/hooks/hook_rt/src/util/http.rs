@@ -294,7 +294,8 @@ pub fn normalize_refusal_path(path: &str) -> (String, bool) {
         decoded = next;
     }
     let has_nul = decoded.contains('\0');
-    let replaced = decoded.replace('\\', "/").to_ascii_lowercase();
+    let decoded_path = decoded.split(['?', '#']).next().unwrap_or(&decoded);
+    let replaced = decoded_path.replace('\\', "/").to_ascii_lowercase();
     let mut resolved: Vec<&str> = Vec::new();
     for raw_seg in replaced.split('/') {
         let seg = raw_seg.split(';').next().unwrap_or(raw_seg);
