@@ -2,7 +2,7 @@
 
 use crate::json::{Json, json_obj};
 
-use super::{MAX_TEXT, Notice, flag, msg_type, text};
+use super::notice::{MAX_TEXT, Notice, flag, msg_type, text};
 
 /// The launcher's commands to the hook.
 #[derive(Clone, Debug, PartialEq, Eq)]

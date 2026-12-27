@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use peerparty_rt::t;
 
-use super::{
+use super::state::{
     DOWNLOAD_GEN, Release, Status, UpdateError, cancel_active_download, set, state, verify,
 };
 

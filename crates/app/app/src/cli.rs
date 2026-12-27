@@ -15,12 +15,8 @@ use peerparty_protocol::session::LayoutPreset;
 use peerparty_sys::firewall;
 
 mod commands;
+pub use commands::{CliError, SaveOp};
 use commands::{block_list, net_test, relay_server, save_command};
-
-/// Error returned by CLI argument parsing or utility commands.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct CliError(pub String);
 
 pub const USAGE: &str = "usage: peerparty [-h|--help] [--room CODE] [--public] [--relay HOST:PORT] [--set key=value]... [--log-dir DIR] [--multi-instance] [--copy-saves] [--player N] [--why] [--hosted] [--split-screen [--instances N] [--layout horizontal|vertical|top2|bottom2|grid|monitors|slots:...] [--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|display|1/2|half|1/3|third|15..240] [--render-scale auto|33..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--audio-per-display] [--audio-outputs AUTO|SINK,...] [--companion] [--names A,B,...] [--monitor N]] <game.exe> [args...]\n         plays the game through peerparty: the local network, plus the internet with --room or --public\n         a simple .bat or .cmd that starts the game works too: peerparty starts the program it runs\n         --set changes one setting for this run: name=Alex, voice=off, internet=off, overlay=off, auto_accept=on, ... (docs/usage/cli.md)\n         --player N plays alone as player N (1-16): that player's saves, name and identity\n         --why prints structured exit reason lines to stderr\n         --hosted marks the split-screen launch as hosted inside the unified shell\n       peerparty --saves <game.exe>   (each player's saves for the game, and their backups)\n       peerparty --copy-save FROM TO <game.exe> | --swap-saves A B <game.exe> | --reset-save N <game.exe> | --restore-save N BACKUP <game.exe>   (players 1-16; the one replaced is backed up first)\n       peerparty --invite   (invites every other player to the game in front)\n       peerparty --new-room   (makes a room code for internet play)\n       peerparty --net-test   (checks this PC's internet path: STUN, NAT type, the DHT)\n       peerparty --relay-server [BIND_ADDR]   (runs a zero-knowledge UDP relay for symmetric NAT / CGNAT peers, default 0.0.0.0:3479)\n       peerparty --upload-logs   (uploads recent redacted logs as a secret GitHub Gist via Device Flow)\n       peerparty --pads   (lists the controllers the overlay reads, and their buttons)\n       peerparty --firewall <game.exe>   (whether Windows Firewall lets other players connect to it)\n       peerparty --fix-firewall <game.exe> [--public]   (as administrator: lets them, on private and domain networks, and public ones with --public)\n       peerparty --remove-firewall   (as administrator: removes every firewall rule peerparty added)\n       peerparty --blocked | --block FINGERPRINT | --unblock FINGERPRINT|all   (public players you blocked)\n       peerparty --friends | --friend FINGERPRINT | --unfriend FINGERPRINT|all   (friends for PEERPARTY_PUBLIC_FRIENDS_ONLY=1)";
 
@@ -131,16 +127,6 @@ pub enum Command {
         launch: Launch,
         why_lines: bool,
     },
-}
-
-/// A save manager command (saves.rs); players from 0.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SaveOp {
-    List,
-    Copy(u32, u32),
-    Swap(u32, u32),
-    Reset(u32),
-    Restore(u32, String),
 }
 
 /// A player number on the command line (1 to 16), from 0.

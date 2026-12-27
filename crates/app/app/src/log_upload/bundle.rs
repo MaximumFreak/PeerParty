@@ -5,7 +5,18 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use super::LogUploadError;
+use crate::backend::http;
+
+/// Error returned while bundling logs or talking to GitHub during log upload.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct LogUploadError(pub String);
+
+impl From<http::HttpError> for LogUploadError {
+    fn from(e: http::HttpError) -> Self {
+        Self(e.to_string())
+    }
+}
 
 const BUILD_SHA: &str = env!("PEERPARTY_BUILD_SHA");
 const MAX_FILES: usize = 12;

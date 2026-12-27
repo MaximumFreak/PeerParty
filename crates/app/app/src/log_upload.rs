@@ -24,6 +24,7 @@ use peerparty_sys::qr::QrCode;
 mod bundle;
 mod token;
 
+pub use bundle::LogUploadError;
 use bundle::{LogBundle, build_bundle, collect_log_paths};
 pub use token::{forget_saved_token, has_saved_token};
 use token::{is_auth_error, is_forbidden_error, load_saved_token, save_token, token_path};
@@ -42,16 +43,6 @@ const GIST_HOST: &str = "https://gist.github.com";
 const MAX_RESPONSE_BYTES: usize = 128 * 1024;
 // GitHub's POST /gists response echoes every uploaded file's JSON-escaped content.
 const MAX_GIST_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
-
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct LogUploadError(pub String);
-
-impl From<http::HttpError> for LogUploadError {
-    fn from(e: http::HttpError) -> Self {
-        Self(e.to_string())
-    }
-}
 
 #[derive(Clone, Debug)]
 pub enum Status {
