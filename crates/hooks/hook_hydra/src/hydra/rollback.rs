@@ -544,6 +544,95 @@ fn leave_other_match(st: &mut RollbackState, src: SocketAddr, mid: &str) {
     }
 }
 
+fn handle_new_connection(
+    st: &mut RollbackState,
+    src: SocketAddr,
+    player_index: u16,
+    match_id: String,
+    key: String,
+) -> Vec<(SocketAddr, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mid = if match_id.is_empty() {
+        "default-lan-match".to_string()
+    } else {
+        match_id
+    };
+    let now = Instant::now();
+    evict_idle_matches_at(st, now);
+    if st
+        .matches
+        .get(&mid)
+        .and_then(|m| m.expected_key.as_deref())
+        .is_some_and(|exp| !exp.is_empty() && exp != key)
+    {
+        return out;
+    }
+    if let Some(m) = st.matches.get(&mid) {
+        if !m.players.iter().any(|p| p.addr == src) && m.players.len() >= MAX_SLOTS {
+            return out;
+        }
+    } else {
+        let unverified = st
+            .matches
+            .values()
+            .filter(|m| m.expected_key.is_none())
+            .count();
+        if st.matches.len() >= MAX_MATCHES || unverified >= MAX_UNVERIFIED_MATCHES {
+            return out;
+        }
+    }
+    leave_other_match(st, src, &mid);
+    let m = st
+        .matches
+        .entry(mid.clone())
+        .or_insert_with(|| RollbackMatch {
+            expected_players: 2,
+            expected_key: None,
+            started: false,
+            server_seq: 0,
+            last_activity: now,
+            players: Vec::new(),
+        });
+    m.last_activity = now;
+    let assigned = if let Some(existing) = m.players.iter_mut().find(|p| p.addr == src) {
+        existing.player_index
+    } else if m.players.len() < MAX_SLOTS {
+        let desired = (player_index as u8).min((MAX_SLOTS - 1) as u8);
+        let taken = m.players.iter().any(|p| p.player_index == desired);
+        let idx = if taken {
+            (0..MAX_SLOTS as u8)
+                .find(|cand| !m.players.iter().any(|p| p.player_index == *cand))
+                .unwrap_or(0)
+        } else {
+            desired
+        };
+        m.players.push(RollbackPlayer {
+            addr: src,
+            player_index: idx,
+            ready: false,
+            last_frame: 0,
+            frames: BTreeMap::new(),
+        });
+        idx
+    } else {
+        st.note_activity(now);
+        return out;
+    };
+    let num_players = (m.players.len() as u8)
+        .max(m.expected_players)
+        .min(MAX_SLOTS as u8);
+    let s1 = m.next_seq();
+    out.push((
+        src,
+        encode_new_connection_reply(s1, 1, num_players, assigned, MATCH_DURATION_FRAMES),
+    ));
+    let s2 = m.next_seq();
+    out.push((src, encode_players_config(s2, num_players)));
+    st.note_activity(now);
+    st.addr_to_match.insert(src, mid);
+    out
+}
+
 fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>)> {
     let mut out = Vec::new();
     let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.rollback");
@@ -553,82 +642,7 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
             match_id,
             key,
             ..
-        } => {
-            let mid = if match_id.is_empty() {
-                "default-lan-match".to_string()
-            } else {
-                match_id
-            };
-            let now = Instant::now();
-            evict_idle_matches_at(&mut st, now);
-            if st
-                .matches
-                .get(&mid)
-                .and_then(|m| m.expected_key.as_deref())
-                .is_some_and(|exp| !exp.is_empty() && exp != key)
-            {
-                return out;
-            }
-            leave_other_match(&mut st, src, &mid);
-            if !st.matches.contains_key(&mid) {
-                let unverified = st
-                    .matches
-                    .values()
-                    .filter(|m| m.expected_key.is_none())
-                    .count();
-                if st.matches.len() >= MAX_MATCHES || unverified >= MAX_UNVERIFIED_MATCHES {
-                    return out;
-                }
-            }
-            let m = st
-                .matches
-                .entry(mid.clone())
-                .or_insert_with(|| RollbackMatch {
-                    expected_players: 2,
-                    expected_key: None,
-                    started: false,
-                    server_seq: 0,
-                    last_activity: now,
-                    players: Vec::new(),
-                });
-            m.last_activity = now;
-            let assigned = if let Some(existing) = m.players.iter_mut().find(|p| p.addr == src) {
-                existing.player_index
-            } else if m.players.len() < MAX_SLOTS {
-                let desired = (player_index as u8).min((MAX_SLOTS - 1) as u8);
-                let taken = m.players.iter().any(|p| p.player_index == desired);
-                let idx = if taken {
-                    (0..MAX_SLOTS as u8)
-                        .find(|cand| !m.players.iter().any(|p| p.player_index == *cand))
-                        .unwrap_or(0)
-                } else {
-                    desired
-                };
-                m.players.push(RollbackPlayer {
-                    addr: src,
-                    player_index: idx,
-                    ready: false,
-                    last_frame: 0,
-                    frames: BTreeMap::new(),
-                });
-                idx
-            } else {
-                st.note_activity(now);
-                return out;
-            };
-            let num_players = (m.players.len() as u8)
-                .max(m.expected_players)
-                .min(MAX_SLOTS as u8);
-            let s1 = m.next_seq();
-            out.push((
-                src,
-                encode_new_connection_reply(s1, 1, num_players, assigned, MATCH_DURATION_FRAMES),
-            ));
-            let s2 = m.next_seq();
-            out.push((src, encode_players_config(s2, num_players)));
-            st.note_activity(now);
-            st.addr_to_match.insert(src, mid);
-        }
+        } => return handle_new_connection(&mut st, src, player_index, match_id, key),
         ClientPacket::ReadyToStartMatch { ready } => {
             let Some(mid) = st.addr_to_match.get(&src).cloned() else {
                 return out;
@@ -795,205 +809,5 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn parses_new_connection_and_input_packets() {
-        let mut raw = Vec::new();
-        raw.push(ClientMsgType::NewConnection as u8);
-        raw.extend_from_slice(&7u32.to_le_bytes());
-        raw.extend_from_slice(&1u16.to_le_bytes()); // version
-        raw.extend_from_slice(&0u16.to_le_bytes()); // team
-        raw.extend_from_slice(&1u16.to_le_bytes()); // player_index
-        let mut mid = [0u8; 25];
-        mid[..6].copy_from_slice(b"match1");
-        raw.extend_from_slice(&mid);
-        let mut key = [0u8; 45];
-        key[..4].copy_from_slice(b"key1");
-        raw.extend_from_slice(&key);
-        let mut env = [0u8; 25];
-        env[..3].copy_from_slice(b"lan");
-        raw.extend_from_slice(&env);
-
-        let (seq, pkt) = parse_client_packet(&raw).expect("parse new conn");
-        assert_eq!(seq, 7);
-        assert_eq!(
-            pkt,
-            ClientPacket::NewConnection {
-                version: 1,
-                team_id: 0,
-                player_index: 1,
-                match_id: "match1".into(),
-                key: "key1".into(),
-                env_id: "lan".into(),
-            }
-        );
-
-        let mut inp = Vec::new();
-        inp.push(ClientMsgType::Input as u8);
-        inp.extend_from_slice(&8u32.to_le_bytes());
-        inp.extend_from_slice(&10u32.to_le_bytes()); // start_frame
-        inp.extend_from_slice(&11u32.to_le_bytes()); // client_frame
-        inp.push(2); // num_frames
-        inp.push(1); // num_checksums
-        inp.extend_from_slice(&0x1122_3344u32.to_le_bytes());
-        inp.extend_from_slice(&0x5566_7788u32.to_le_bytes());
-        inp.extend_from_slice(&0xDEAD_BEEFu32.to_le_bytes());
-
-        let (seq2, pkt2) = parse_client_packet(&inp).expect("parse input");
-        assert_eq!(seq2, 8);
-        assert_eq!(
-            pkt2,
-            ClientPacket::Input {
-                start_frame: 10,
-                client_frame: 11,
-                inputs: vec![0x1122_3344, 0x5566_7788],
-                checksums: vec![0xDEAD_BEEF],
-            }
-        );
-    }
-
-    #[test]
-    fn encodes_server_packets_with_expected_lengths() {
-        let reply = encode_new_connection_reply(1, 1, 2, 0, MATCH_DURATION_FRAMES);
-        assert_eq!(reply.len(), 5 + 9);
-        assert_eq!(reply[0], ServerMsgType::NewConnectionReply as u8);
-
-        let pi = encode_player_input(2, 2, &[10, 10], &[vec![1, 2], vec![3]], 10);
-        assert_eq!(pi[0], ServerMsgType::PlayerInput as u8);
-        assert_eq!(pi[5], 2);
-        // 5 header + 1 num_players + 2*4 start_frames + 2*1 num_frames + 14 footer + 3*4 inputs
-        assert_eq!(pi.len(), 5 + 1 + 8 + 2 + 14 + 12);
-    }
-
-    #[test]
-    fn rejects_truncated_packets() {
-        // Truncated NewConnection (missing env_id bytes).
-        let mut short_conn = vec![ClientMsgType::NewConnection as u8];
-        short_conn.extend_from_slice(&1u32.to_le_bytes());
-        short_conn.extend_from_slice(&[0u8; 6 + 25 + 45 + 10]);
-        assert!(parse_client_packet(&short_conn).is_none());
-
-        // Truncated Input claiming 2 frames but supplying only 1.
-        let mut short_inp = vec![ClientMsgType::Input as u8];
-        short_inp.extend_from_slice(&2u32.to_le_bytes());
-        short_inp.extend_from_slice(&0u32.to_le_bytes());
-        short_inp.extend_from_slice(&0u32.to_le_bytes());
-        short_inp.push(2);
-        short_inp.push(0);
-        short_inp.extend_from_slice(&0x1234u32.to_le_bytes());
-        assert!(parse_client_packet(&short_inp).is_none());
-
-        // Truncated PlayerInputAck missing server_seq.
-        let mut short_ack = vec![ClientMsgType::PlayerInputAck as u8];
-        short_ack.extend_from_slice(&3u32.to_le_bytes());
-        short_ack.push(1);
-        short_ack.extend_from_slice(&5u32.to_le_bytes());
-        assert!(parse_client_packet(&short_ack).is_none());
-    }
-
-    #[test]
-    fn evict_idle_matches_preserves_live_and_cleans_expired() {
-        let mut st = RollbackState::default();
-        let base = Instant::now();
-        let live_addr = SocketAddr::from(([127, 0, 0, 1], 40001));
-        let stale_addr = SocketAddr::from(([127, 0, 0, 1], 40002));
-
-        // Empty map stays None without panicking.
-        evict_idle_matches_at(&mut st, base);
-        assert!(st.next_expire.is_none());
-
-        st.matches.insert(
-            "live".to_string(),
-            RollbackMatch {
-                expected_players: 2,
-                expected_key: None,
-                started: false,
-                server_seq: 0,
-                last_activity: base,
-                players: Vec::new(),
-            },
-        );
-        st.addr_to_match.insert(live_addr, "live".to_string());
-        st.note_activity(base);
-        let live_exp = base + MATCH_IDLE_TTL;
-        assert_eq!(st.next_expire, Some(live_exp));
-
-        // Unexpired fast-path: just before deadline keeps entry and cached next_expire.
-        evict_idle_matches_at(&mut st, base + MATCH_IDLE_TTL - Duration::from_millis(1));
-        assert_eq!(st.matches.len(), 1);
-        assert_eq!(st.next_expire, Some(live_exp));
-
-        // Exact boundary expiry (now == last_activity + MATCH_IDLE_TTL): evicts entry.
-        evict_idle_matches_at(&mut st, live_exp);
-        assert!(st.matches.is_empty());
-        assert!(st.addr_to_match.is_empty());
-        assert!(st.next_expire.is_none());
-
-        // Partial expiry advances next_expire to the earliest surviving match.
-        let t1 = base + Duration::from_secs(10);
-        let t2 = base + Duration::from_secs(50);
-        st.matches.insert(
-            "stale".to_string(),
-            RollbackMatch {
-                expected_players: 2,
-                expected_key: None,
-                started: false,
-                server_seq: 0,
-                last_activity: t1,
-                players: Vec::new(),
-            },
-        );
-        st.addr_to_match.insert(stale_addr, "stale".to_string());
-        st.note_activity(t1);
-        st.matches.insert(
-            "live".to_string(),
-            RollbackMatch {
-                expected_players: 2,
-                expected_key: None,
-                started: false,
-                server_seq: 0,
-                last_activity: t2,
-                players: Vec::new(),
-            },
-        );
-        st.addr_to_match.insert(live_addr, "live".to_string());
-        st.note_activity(t2);
-        assert_eq!(st.next_expire, Some(t1 + MATCH_IDLE_TTL));
-
-        evict_idle_matches_at(&mut st, t1 + MATCH_IDLE_TTL);
-        assert_eq!(st.matches.len(), 1);
-        assert!(st.matches.contains_key("live"));
-        assert!(!st.matches.contains_key("stale"));
-        assert!(!st.addr_to_match.contains_key(&stale_addr));
-        assert_eq!(st.next_expire, Some(t2 + MATCH_IDLE_TTL));
-
-        // Refresh-before-expiry: old deadline sweeps safely and advances next_expire.
-        let refreshed = t2 + Duration::from_secs(40);
-        if let Some(m) = st.matches.get_mut("live") {
-            m.last_activity = refreshed;
-        }
-        st.note_activity(refreshed);
-        assert_eq!(st.next_expire, Some(t2 + MATCH_IDLE_TTL));
-
-        evict_idle_matches_at(&mut st, t2 + MATCH_IDLE_TTL);
-        assert_eq!(st.matches.len(), 1);
-        assert!(st.matches.contains_key("live"));
-        assert_eq!(st.next_expire, Some(refreshed + MATCH_IDLE_TTL));
-    }
-
-    #[test]
-    fn register_match_keeps_existing_entry_without_overwrite() {
-        let id = "r114-idempotent-match";
-        register_match(id, 3, Some("key-1"));
-        register_match(id, 1, Some("key-2"));
-        let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.rollback");
-        assert_eq!(st.matches.get(id).map(|m| m.expected_players), Some(3));
-        assert_eq!(
-            st.matches.get(id).and_then(|m| m.expected_key.as_deref()),
-            Some("key-1")
-        );
-        st.matches.remove(id);
-    }
-}
+#[path = "rollback_tests.rs"]
+mod tests;
