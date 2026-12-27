@@ -357,3 +357,65 @@ fn nodes_dedup_updates_id_and_moves_to_back() {
     assert_eq!(d_full.good_node_count(), MAX_NODES);
     assert_eq!(d_full.good_nodes(), expected_full);
 }
+
+#[test]
+fn pending_retain_gate_skips_unexpired_and_advances_on_partial_expiry() {
+    let mut d = Dht::new(Vec::new(), Vec::new());
+    let ttl = QUERY_TIMEOUT * 2;
+    let t0 = Instant::now();
+
+    // Empty pending stays None across ticks.
+    assert!(d.pending.is_empty());
+    assert_eq!(d.next_pending_expire, None);
+    d.tick(t0);
+    assert!(d.pending.is_empty());
+    assert_eq!(d.next_pending_expire, None);
+
+    // Insert first query at t0; tick before expiry keeps entry and cached deadline.
+    let addr1 = test_node_addr(1);
+    d.query(
+        addr1,
+        "get_peers",
+        vec![("info_hash", bytes(&[1u8; 20]))],
+        1,
+        t0,
+    );
+    assert_eq!(d.pending.len(), 1);
+    assert_eq!(d.next_pending_expire, Some(t0 + ttl));
+    d.tick(t0 + QUERY_TIMEOUT);
+    assert_eq!(d.pending.len(), 1);
+    assert_eq!(d.next_pending_expire, Some(t0 + ttl));
+
+    // Exact boundary expiry sweeps and clears next_pending_expire.
+    d.tick(t0 + ttl);
+    assert!(d.pending.is_empty());
+    assert_eq!(d.next_pending_expire, None);
+
+    // Partial expiry advances next_pending_expire to the next remaining query.
+    let t1 = t0 + Duration::from_secs(1);
+    let addr2 = test_node_addr(2);
+    d.query(
+        addr1,
+        "get_peers",
+        vec![("info_hash", bytes(&[1u8; 20]))],
+        1,
+        t0,
+    );
+    d.query(
+        addr2,
+        "get_peers",
+        vec![("info_hash", bytes(&[2u8; 20]))],
+        2,
+        t1,
+    );
+    assert_eq!(d.pending.len(), 2);
+    assert_eq!(d.next_pending_expire, Some(t0 + ttl));
+
+    d.tick(t0 + ttl);
+    assert_eq!(d.pending.len(), 1);
+    assert_eq!(d.next_pending_expire, Some(t1 + ttl));
+
+    d.tick(t1 + ttl);
+    assert!(d.pending.is_empty());
+    assert_eq!(d.next_pending_expire, None);
+}
