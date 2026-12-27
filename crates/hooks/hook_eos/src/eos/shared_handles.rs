@@ -33,7 +33,7 @@ pub(super) fn handle_key<T>(b: &T) -> usize {
 /// Bounded queue of received invites and UI event IDs shared by Lobby and Sessions.
 #[derive(Default)]
 pub(super) struct InviteQueue {
-    pub invites: Vec<(String, Lobby, PeerId)>,
+    pub invites: VecDeque<(String, Lobby, PeerId)>,
     pub ui_events: HashMap<u64, Lobby>,
     next_invite: u64,
 }
@@ -44,9 +44,9 @@ impl InviteQueue {
         let n = self.next_invite;
         let id = format!("{prefix}{n}");
         while self.invites.len() >= MAX_INVITES {
-            self.invites.remove(0);
+            self.invites.pop_front();
         }
-        self.invites.push((id.clone(), lobby.clone(), from));
+        self.invites.push_back((id.clone(), lobby.clone(), from));
         while self.ui_events.len() >= MAX_INVITES {
             let Some(&oldest) = self.ui_events.keys().min() else {
                 break;
@@ -480,6 +480,15 @@ mod tests {
         assert_eq!(q.invites.len(), MAX_INVITES);
         assert_eq!(q.ui_events.len(), MAX_INVITES);
         assert_eq!(q.count(), MAX_INVITES as u32);
+        let expected_last = format!("lob-{}", MAX_INVITES + 9);
+        assert_eq!(
+            q.invites.front().map(|(_, l, _)| l.id.as_str()),
+            Some("lob-10")
+        );
+        assert_eq!(
+            q.invites.back().map(|(_, l, _)| l.id.as_str()),
+            Some(expected_last.as_str())
+        );
     }
 
     #[test]
