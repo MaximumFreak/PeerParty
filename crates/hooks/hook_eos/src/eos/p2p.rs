@@ -4,6 +4,7 @@
 //! the network ends it.
 
 use peerparty_core::sync::traced::Mutex;
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use peerparty_core::{CloseReason, Event, Lan, SendResult};
@@ -68,14 +69,20 @@ pub fn resolve(name: &str) -> Option<usize> {
 ///
 /// # Safety
 /// If `s` is non-null, it must point to a readable `abi::SocketId`.
-unsafe fn socket_name(s: *const abi::SocketId) -> Option<String> {
+unsafe fn socket_name<'a>(s: *const abi::SocketId) -> Option<Cow<'a, str>> {
     if s.is_null() {
         return None;
     }
     // SAFETY: Caller guarantees non-null `s` points to a readable `abi::SocketId`.
     let raw = unsafe { &(*s).SocketName };
     let end = raw.iter().position(|&b| b == 0)?;
-    (end > 0).then(|| String::from_utf8_lossy(&raw[..end]).into_owned())
+    if end == 0 {
+        return None;
+    }
+    Some(match std::str::from_utf8(&raw[..end]) {
+        Ok(valid) => Cow::Borrowed(valid),
+        Err(_) => String::from_utf8_lossy(&raw[..end]),
+    })
 }
 
 fn socket_id(name: &str) -> abi::SocketId {
@@ -119,10 +126,11 @@ crate::sys::ffi::ffi_fn! {
         if data_len > 0 && data_ptr.is_null() {
             return INVALID_PARAMETERS;
         }
-        let Some(remote) = ids::peer_of_puid(remote_user) else {
+        let (remote, local) = ids::peer_pair(ids::Kind::Product, remote_user, local_user);
+        let Some(remote) = remote else {
             return INVALID_USER;
         };
-        if !is_me(local_user) {
+        if local != Some(lan.me()) {
             return INVALID_USER;
         }
         if data_len > abi::P2P_MAX_PACKET_SIZE {
@@ -290,7 +298,7 @@ fn is_eos_socket(name: &str) -> bool {
 ///
 /// # Safety
 /// If `s` is non-null, it must point to a readable `abi::SocketId`.
-unsafe fn optional_socket(s: *const abi::SocketId) -> Result<Option<String>, i32> {
+unsafe fn optional_socket<'a>(s: *const abi::SocketId) -> Result<Option<Cow<'a, str>>, i32> {
     if s.is_null() {
         return Ok(None);
     }
@@ -386,7 +394,7 @@ unsafe fn notify(kind: Kind, o: *const abi::LocalSocketOptions, cd: usize, f: us
         };
         socket
     };
-    add_listener(kind, f, cd, socket)
+    add_listener(kind, f, cd, socket.map(Cow::into_owned))
 }
 
 crate::sys::ffi::ffi_fn! {

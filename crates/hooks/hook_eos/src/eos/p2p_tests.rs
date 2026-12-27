@@ -481,3 +481,23 @@ fn notify_rejects_invalid_non_null_socket_id_instead_of_wildcard() {
     // SAFETY: `wild_id` was returned by `notify_request` above.
     unsafe { remove_notify(0, wild_id) };
 }
+
+#[test]
+fn socket_name_borrows_valid_utf8_and_owns_lossy() {
+    let valid = socket_id("AlphaSock");
+    // SAFETY: `valid` is a valid stack-allocated `SocketId`.
+    let res = unsafe { socket_name(&valid) };
+    assert!(matches!(res, Some(Cow::Borrowed("AlphaSock"))));
+
+    let mut bad = abi::SocketId {
+        ApiVersion: abi::P2P_SOCKETID_API,
+        SocketName: [0; abi::SOCKET_NAME_SIZE],
+    };
+    bad.SocketName[0] = b'a';
+    bad.SocketName[1] = 0xFF;
+    bad.SocketName[2] = b'z';
+    // SAFETY: `bad` is a valid stack-allocated `SocketId`.
+    let res_bad = unsafe { socket_name(&bad) };
+    assert!(matches!(res_bad, Some(Cow::Owned(_))));
+    assert_eq!(res_bad.as_deref(), Some("a\u{FFFD}z"));
+}

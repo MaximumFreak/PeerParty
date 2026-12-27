@@ -102,6 +102,25 @@ fn key(room: &str) -> String {
     format!("eos:{room}")
 }
 
+/// Builds `"eos:{room}"` in a stack `[u8; 64]` buffer for rooms up to 60 valid
+/// UTF-8 bytes, falling back to an owned lossy `String` otherwise.
+fn with_key_bytes<R>(room: &[u8], f: impl FnOnce(&str) -> R) -> R {
+    let mut buf = [0u8; 64];
+    if room.len() <= buf.len() - 4 {
+        buf[..4].copy_from_slice(b"eos:");
+        buf[4..4 + room.len()].copy_from_slice(room);
+        if let Ok(k) = std::str::from_utf8(&buf[..4 + room.len()]) {
+            return f(k);
+        }
+    }
+    let lossy = String::from_utf8_lossy(room);
+    f(&key(&lossy))
+}
+
+fn with_key<R>(room: &str, f: impl FnOnce(&str) -> R) -> R {
+    with_key_bytes(room.as_bytes(), f)
+}
+
 pub(crate) fn lobby_room(lobby: &str) -> String {
     format!("{lobby}{LOBBY_ROOM_SUFFIX}")
 }
@@ -541,7 +560,7 @@ crate::sys::ffi::ffi_fn! {
         };
         let room = str_of(o.RoomName);
         let f = Frame { rate: b.SampleRate, channels: b.Channels, samples };
-        if voice::send_audio(lan, &key(&room), &f) { SUCCESS } else { NOT_FOUND }
+        if with_key(&room, |k| voice::send_audio(lan, k, &f)) { SUCCESS } else { NOT_FOUND }
     }
 }
 
@@ -562,7 +581,7 @@ crate::sys::ffi::ffi_fn! {
         // SAFETY: `o` was checked non-null above and points to a `StatusOptions`.
         let o = unsafe { &*o };
         let room = str_of(o.RoomName);
-        let ok = voice::set_sending(&key(&room), o.Status == AUDIO_ENABLED);
+        let ok = with_key(&room, |k| voice::set_sending(k, o.Status == AUDIO_ENABLED));
         complete(cb, cd, if ok { SUCCESS } else { NOT_FOUND }, o.LocalUserId, &room, o.Status);
     }
 }
@@ -587,7 +606,8 @@ crate::sys::ffi::ffi_fn! {
         let o = unsafe { &*o };
         let room = str_of(o.RoomName);
         let peer = ids::peer_of_puid(o.ParticipantId);
-        let ok = (o.ParticipantId == 0 || peer.is_some()) && voice::set_receiving(&key(&room), peer, o.bEnabled != 0);
+        let ok = (o.ParticipantId == 0 || peer.is_some())
+            && with_key(&room, |k| voice::set_receiving(k, peer, o.bEnabled != 0));
         complete(cb, cd, if ok { SUCCESS } else { NOT_FOUND }, o.LocalUserId, &room, PeerFlag { peer: o.ParticipantId, flag: o.bEnabled });
     }
 }
@@ -622,7 +642,7 @@ fn update_volume(o: *const VolumeOptions, cd: usize, cb: usize, set: impl Fn(&st
     // SAFETY: `o` was checked non-null above and points to a `VolumeOptions`.
     let o = unsafe { &*o };
     let room = str_of(o.RoomName);
-    let ok = set(&key(&room), o.Volume);
+    let ok = with_key(&room, |k| set(k, o.Volume));
     complete(
         cb,
         cd,
@@ -651,7 +671,8 @@ crate::sys::ffi::ffi_fn! {
         // SAFETY: `o` was checked non-null above and points to a `ParticipantVolumeOptions`.
         let o = unsafe { &*o };
         let room = str_of(o.RoomName);
-        let ok = ids::peer_of_puid(o.ParticipantId).is_some_and(|p| voice::set_volume(&key(&room), Some(p), o.Volume));
+        let ok = ids::peer_of_puid(o.ParticipantId)
+            .is_some_and(|p| with_key(&room, |k| voice::set_volume(k, Some(p), o.Volume)));
         complete(cb, cd, if ok { SUCCESS } else { NOT_FOUND }, o.LocalUserId, &room, PeerVolume { peer: o.ParticipantId, volume: o.Volume });
     }
 }
