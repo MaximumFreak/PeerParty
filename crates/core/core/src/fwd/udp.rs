@@ -802,27 +802,30 @@ impl Forwarder {
     pub(super) fn take_public_udp_budget(&self, peer: PeerId) -> bool {
         let mut st = self.st.lock();
         let now = Instant::now();
-        if !st.pub_udp_budget.contains_key(&peer)
-            && st.pub_udp_budget.len() >= MAX_PUBLIC_BUDGET_PEERS
-        {
+        if let Some(entry) = st.pub_udp_budget.get_mut(&peer) {
+            let elapsed = now.saturating_duration_since(entry.1).as_secs_f32();
+            let tokens = (entry.0 + elapsed / PUBLIC_UNSOLICITED_UDP_EVERY.as_secs_f32())
+                .min(PUBLIC_UNSOLICITED_UDP_BURST);
+            entry.1 = now;
+            if tokens < 1.0 {
+                entry.0 = tokens;
+                return false;
+            }
+            entry.0 = tokens - 1.0;
+            return true;
+        }
+        if st.pub_udp_budget.len() >= MAX_PUBLIC_BUDGET_PEERS {
             // Evict the oldest idle entry to keep memory bounded.
             if let Some((&oldest, _)) = st.pub_udp_budget.iter().min_by_key(|(_, (_, at))| *at) {
                 st.pub_udp_budget.remove(&oldest);
             }
         }
-        let entry = st
-            .pub_udp_budget
-            .entry(peer)
-            .or_insert((PUBLIC_UNSOLICITED_UDP_BURST, now));
-        let elapsed = now.saturating_duration_since(entry.1).as_secs_f32();
-        let tokens = (entry.0 + elapsed / PUBLIC_UNSOLICITED_UDP_EVERY.as_secs_f32())
-            .min(PUBLIC_UNSOLICITED_UDP_BURST);
-        entry.1 = now;
+        let tokens = PUBLIC_UNSOLICITED_UDP_BURST;
         if tokens < 1.0 {
-            entry.0 = tokens;
+            st.pub_udp_budget.insert(peer, (tokens, now));
             return false;
         }
-        entry.0 = tokens - 1.0;
+        st.pub_udp_budget.insert(peer, (tokens - 1.0, now));
         true
     }
 }

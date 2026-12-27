@@ -253,7 +253,7 @@ impl Msg {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        self.encode_onto(Vec::new())
+        self.encode_onto(Vec::with_capacity(self.encode_hint()))
     }
 
     define_wire_msgs! {
