@@ -53,7 +53,7 @@ enum Out {
     Text(String),
 }
 
-pub(super) fn try_send_out(tx: &SyncSender<Out>, msg: Out) {
+fn try_send_out(tx: &SyncSender<Out>, msg: Out) {
     if let Err(TrySendError::Full(_)) = tx.try_send(msg) {
         crate::log!("nakama rt: outbound queue full, dropping frame");
     }
