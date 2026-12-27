@@ -200,10 +200,15 @@ impl Server {
         });
     }
 
-    pub fn add_host(&mut self, id: AllocId, max: u16, key: Vec<u8>, now: Instant) {
+    /// A host's allocation on this relay. False when the relay holds too many.
+    pub fn add_host(&mut self, id: AllocId, max: u16, key: Vec<u8>, now: Instant) -> bool {
+        if self.keys.len() >= MAX_BOUND && !self.keys.contains_key(&id) {
+            return false;
+        }
         self.hosts.insert(id, max);
         self.keys.insert(id, (key, now));
         self.note_expire(now + UNBOUND_KEY_LIFE);
+        true
     }
 
     /// A joiner's allocation on this relay. False when the relay holds too many.

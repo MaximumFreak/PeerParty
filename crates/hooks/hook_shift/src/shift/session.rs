@@ -12,6 +12,7 @@ use peerparty_core::{Attr, Event, JoinResult, Lobby, Permission, Query, Value};
 
 use crate::host::Request;
 use crate::host::net::Front;
+use crate::log;
 use crate::util::json::Json;
 
 use super::Subdomain;
@@ -292,9 +293,35 @@ fn handle_session(req: &Request, path: &str) -> (&'static str, u16, String) {
         && let Some(id) = id_in_path
     {
         if let Some(mut lobby) = lan.lobby(&id) {
+            if lobby.owner != lan.me() {
+                return (
+                    "session.update.forbidden",
+                    403,
+                    Json::obj(vec![("error", Json::str("not_session_owner"))]).to_string(),
+                );
+            }
             apply_body_attrs(&mut lobby, &req.body);
-            let _ = lan.update(&id, Some(&lobby), &[], &[]);
-            return ("session.update", 200, render_lobby(&lobby, lan).to_string());
+            if let Err(err) = lan.update(&id, Some(&lobby), &[], &[]) {
+                log!("shift: session update for {id} failed: {err:?}");
+                return (
+                    "session.update.error",
+                    500,
+                    Json::obj(vec![("error", Json::str("update_failed"))]).to_string(),
+                );
+            }
+            if !lan.is_owner(&id) {
+                return (
+                    "session.update.forbidden",
+                    403,
+                    Json::obj(vec![("error", Json::str("not_session_owner"))]).to_string(),
+                );
+            }
+            let current = lan.lobby(&id).unwrap_or(lobby);
+            return (
+                "session.update",
+                200,
+                render_lobby(&current, lan).to_string(),
+            );
         }
         return (
             "session.update.missing",
