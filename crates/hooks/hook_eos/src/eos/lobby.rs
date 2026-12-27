@@ -335,15 +335,17 @@ fn begin_join(id: String, cb: usize, cd: usize, start: impl FnOnce() -> Result<(
                 const MAX_JOINS: usize = 128;
                 if h.joins.len() >= MAX_JOINS
                     && !h.joins.contains_key(&id)
-                    && let Some(oldest) = h.joins.keys().next().cloned()
+                    && let Some(evicted) = h.joins.keys().next().cloned()
                 {
-                    h.joins.remove(&oldest);
+                    h.joins.remove(&evicted);
+                    h.held.remove(&evicted);
                 }
                 if h.held.len() >= MAX_JOINS
                     && !h.held.contains_key(&id)
-                    && let Some(oldest) = h.held.keys().next().cloned()
+                    && let Some(evicted) = h.held.keys().next().cloned()
                 {
-                    h.held.remove(&oldest);
+                    h.held.remove(&evicted);
+                    h.joins.remove(&evicted);
                 }
                 h.joins.entry(id.clone()).or_default().push((cb, cd));
                 h.held.entry(id).or_default();
