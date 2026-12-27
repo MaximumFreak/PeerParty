@@ -152,6 +152,18 @@ pub fn handle(method: &str, path: &str, body: &Json) -> (u16, String) {
     }
 }
 
+fn sanitize_name_base(raw: &str, split_hash: bool) -> String {
+    let part = if split_hash {
+        raw.split('#').next().unwrap_or(raw)
+    } else {
+        raw
+    };
+    part.chars()
+        .filter(|c| !c.is_whitespace() && *c != '#')
+        .take(50)
+        .collect()
+}
+
 /// A player's display name: their LAN name and a four-digit tag, as Unity's look
 /// ("Name#1234"), the tag from the player id so every copy agrees.
 pub fn name_of(player: &str) -> String {
@@ -162,11 +174,7 @@ pub fn name_of(player: &str) -> String {
         (Some(p), Some(l)) => l.peer_name(p).unwrap_or_else(|| "Player".into()),
         _ => "Player".into(),
     };
-    let base: String = base
-        .chars()
-        .filter(|c| !c.is_whitespace() && *c != '#')
-        .take(50)
-        .collect();
+    let base = sanitize_name_base(&base, false);
     let tag = u16::from_str_radix(player.get(..4).unwrap_or("0"), 16).unwrap_or(0) % 10_000;
     format!(
         "{}#{tag:04}",
@@ -186,14 +194,7 @@ pub fn names(method: &str, path: &str, body: &Json) -> (u16, String) {
         // A game may set a name; it keeps its own text with our tag, for this run.
         "POST" | "PUT" => match body.get("name").as_str() {
             Some(n) if !n.trim().is_empty() => {
-                let base: String = n
-                    .split('#')
-                    .next()
-                    .unwrap_or(n)
-                    .chars()
-                    .filter(|c| !c.is_whitespace())
-                    .take(50)
-                    .collect();
+                let base = sanitize_name_base(n, true);
                 let tag = name_of(player)
                     .rsplit('#')
                     .next()

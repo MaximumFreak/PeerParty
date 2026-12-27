@@ -23,13 +23,19 @@ impl Server {
         if d < 0 && (c.recv_mask & (1u64 << (-d) as u32)) != 0 {
             return;
         }
-        if data.len() == wire::HEADER {
+        let record_recv = |c: &mut Conn| -> bool {
             if d > 0 {
                 c.recv_mask = if d >= 64 { 1 } else { (c.recv_mask << d) | 1 };
                 c.recv_seq = h.seq;
-                self.acks(actor, h);
+                true
             } else {
                 c.recv_mask |= 1u64 << (-d) as u32;
+                false
+            }
+        };
+        if data.len() == wire::HEADER {
+            if record_recv(c) {
+                self.acks(actor, h);
             }
             return;
         }
@@ -42,39 +48,30 @@ impl Server {
             wire::GAME_RELIABLE => 2,
             _ => return,
         };
-        let r = &mut c.recv[ch];
         let body = &data[wire::HEADER..];
         // Already delivered: still record the packet's sequence and process its acks so a
         // retransmitting client stops resending it.
-        if h.group <= r.group {
-            if d > 0 {
-                c.recv_mask = if d >= 64 { 1 } else { (c.recv_mask << d) | 1 };
-                c.recv_seq = h.seq;
-                c.acks_dirty = true;
+        if h.group <= c.recv[ch].group {
+            let is_new = record_recv(c);
+            c.acks_dirty = true;
+            if is_new {
                 self.acks(actor, h);
-            } else {
-                c.recv_mask |= 1u64 << (-d) as u32;
-                c.acks_dirty = true;
             }
             return;
         }
         // More than this server holds for a client: not taken (and not acknowledged: a
         // reliable one comes again).
-        if h.index >= GROUP_FRAGMENTS_MAX || r.bytes + body.len() > RECV_BYTES_MAX {
+        if h.index >= GROUP_FRAGMENTS_MAX || c.recv[ch].bytes + body.len() > RECV_BYTES_MAX {
             return;
         }
-        if d > 0 {
-            c.recv_mask = if d >= 64 { 1 } else { (c.recv_mask << d) | 1 };
-            c.recv_seq = h.seq;
-        } else {
-            c.recv_mask |= 1u64 << (-d) as u32;
-        }
+        let is_new = record_recv(c);
         c.acks_dirty = true;
+        let r = &mut c.recv[ch];
         if let std::collections::btree_map::Entry::Vacant(e) = r.queue.entry((h.group, h.index)) {
             r.bytes += body.len();
             e.insert((h.last(), body.to_vec()));
         }
-        if d > 0 {
+        if is_new {
             self.acks(actor, h);
         }
         self.deliver(actor, ch, now, out);
