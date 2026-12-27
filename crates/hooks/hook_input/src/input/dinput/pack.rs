@@ -138,12 +138,29 @@ const EXTENDED: [(u8, usize); 19] = [
 /// divide) is its scan code with 0x80, as DirectInput numbers it; the rest are the
 /// keyboard layout's scan codes.
 pub(super) fn pack_keyboard(out: &mut [u8], kb: &VirtualKeyboard) {
-    let map = dik_map();
-    for vk in 1u8..=254 {
-        if kb.is_down(vk) {
-            let sc = map[vk as usize].load(Ordering::Relaxed) as usize;
-            if sc > 0 && sc < out.len() {
-                out[sc] = 0x80;
+    pack_keyboard_with_map(out, kb, dik_map());
+}
+
+pub(super) fn pack_keyboard_with_map(out: &mut [u8], kb: &VirtualKeyboard, map: &[AtomicU8; 256]) {
+    let last_word = kb.keys.len().saturating_sub(1);
+    for (word_idx, &raw) in kb.keys.iter().enumerate() {
+        let mut w = raw;
+        if word_idx == 0 {
+            w &= !1u32;
+        }
+        if word_idx == last_word {
+            w &= !(1u32 << 31);
+        }
+        let base = word_idx * 32;
+        while w != 0 {
+            let bit = w.trailing_zeros() as usize;
+            w &= w - 1;
+            let vk = base + bit;
+            if let Some(entry) = map.get(vk) {
+                let sc = entry.load(Ordering::Relaxed) as usize;
+                if sc > 0 && sc < out.len() {
+                    out[sc] = 0x80;
+                }
             }
         }
     }
@@ -264,8 +281,16 @@ pub(super) unsafe fn emit_joystick_events(
     mut next_seq: impl FnMut() -> u32,
 ) -> (u32, Vec<u8>) {
     let EventBuffer { data, sz, room, at } = buf;
-    let mut now = vec![0u8; f.size as usize];
-    pack(f, ranges, &mut now, pad);
+    let size = f.size as usize;
+    let mut stack_now = [0u8; 272];
+    let mut heap_now = Vec::new();
+    let now: &mut [u8] = if size <= stack_now.len() {
+        &mut stack_now[..size]
+    } else {
+        heap_now.resize(size, 0);
+        &mut heap_now
+    };
+    pack(f, ranges, now, pad);
     let mut given = match prev {
         Some(l) if l.len() == now.len() => l.to_vec(),
         _ => {
