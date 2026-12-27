@@ -234,29 +234,89 @@ pub(super) struct BlazeHub {
     pub(super) user_settings: Mutex<BTreeMap<String, String>>,
     pub(super) net_info: Mutex<NetInfo>,
     pub(super) searches: peerparty_hook_rt::util::baas::SearchHub,
-    pub(super) join_results: Mutex<HashMap<String, (Instant, JoinResult)>>,
+    pub(super) join_results: Mutex<BoundedResults<String, JoinResult>>,
     join_cv: Condvar,
     join_epoch: AtomicU64,
     pub(super) messages: Mutex<VecDeque<(i64, i64, String)>>,
 }
 
-fn insert_bounded<K: Eq + std::hash::Hash + Clone, V>(
-    map: &mut HashMap<K, (Instant, V)>,
-    key: K,
-    val: V,
-    now: Instant,
-) {
-    map.retain(|_, (ts, _)| now.saturating_duration_since(*ts) < STALE_RESULT_AGE);
-    if map.len() >= MAX_PENDING_RESULTS
-        && !map.contains_key(&key)
-        && let Some(oldest) = map
-            .iter()
-            .min_by_key(|(_, (ts, _))| *ts)
-            .map(|(k, _)| k.clone())
-    {
-        map.remove(&oldest);
+pub(super) struct BoundedResults<K, V> {
+    map: HashMap<K, (Instant, V)>,
+    next_expire: Option<Instant>,
+}
+
+impl<K: Eq + std::hash::Hash + Clone, V> BoundedResults<K, V> {
+    fn new() -> Self {
+        Self {
+            map: HashMap::new(),
+            next_expire: None,
+        }
     }
-    map.insert(key, (now, val));
+
+    fn insert(&mut self, key: K, val: V, now: Instant) {
+        let should_sweep = match self.next_expire {
+            None => false,
+            Some(t) => now >= t,
+        };
+        if should_sweep {
+            let mut min_ts: Option<Instant> = None;
+            self.map.retain(|_, (ts, _)| {
+                let keep = now.saturating_duration_since(*ts) < STALE_RESULT_AGE;
+                if keep {
+                    min_ts = Some(match min_ts {
+                        None => *ts,
+                        Some(m) => m.min(*ts),
+                    });
+                }
+                keep
+            });
+            self.next_expire = min_ts.map(|ts| ts.checked_add(STALE_RESULT_AGE).unwrap_or(now));
+        }
+        if self.map.len() >= MAX_PENDING_RESULTS
+            && !self.map.contains_key(&key)
+            && let Some(oldest) = self
+                .map
+                .iter()
+                .min_by_key(|(_, (ts, _))| *ts)
+                .map(|(k, _)| k.clone())
+        {
+            self.map.remove(&oldest);
+        }
+        self.map.insert(key, (now, val));
+        let exp = now.checked_add(STALE_RESULT_AGE).unwrap_or(now);
+        self.next_expire = Some(match self.next_expire {
+            None => exp,
+            Some(cur) => cur.min(exp),
+        });
+    }
+
+    fn remove<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: Eq + std::hash::Hash + ?Sized,
+    {
+        let (_, val) = self.map.remove(key)?;
+        if self.map.is_empty() {
+            self.next_expire = None;
+        }
+        Some(val)
+    }
+
+    #[cfg(test)]
+    fn clear(&mut self) {
+        self.map.clear();
+        self.next_expire = None;
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    #[cfg(test)]
+    fn contains_key(&self, key: &K) -> bool {
+        self.map.contains_key(key)
+    }
 }
 
 impl BlazeHub {
@@ -272,7 +332,7 @@ impl BlazeHub {
                 MAX_PENDING_RESULTS,
                 STALE_RESULT_AGE,
             ),
-            join_results: Mutex::new("blaze.join_results", HashMap::new()),
+            join_results: Mutex::new("blaze.join_results", BoundedResults::new()),
             join_cv: Condvar::new(),
             join_epoch: AtomicU64::new(0),
             messages: Mutex::new("blaze.messages", VecDeque::new()),
@@ -294,7 +354,7 @@ impl BlazeHub {
     pub(super) fn complete_join(&self, lobby: String, result: JoinResult) {
         let now = Instant::now();
         let mut map = self.join_results.lock();
-        insert_bounded(&mut map, lobby, result, now);
+        map.insert(lobby, result, now);
         self.join_cv.notify_all();
     }
 
@@ -321,14 +381,14 @@ impl BlazeHub {
                 return None;
             }
             let mut map = self.join_results.lock();
-            if let Some((_, res)) = map.remove(lobby_id) {
+            if let Some(res) = map.remove(lobby_id) {
                 return Some(res);
             }
             if self.join_epoch.load(Ordering::Acquire) != seen {
                 continue;
             }
             map = map.wait_timeout(&self.join_cv, remaining);
-            if let Some((_, res)) = map.remove(lobby_id) {
+            if let Some(res) = map.remove(lobby_id) {
                 return Some(res);
             }
         }
@@ -760,229 +820,4 @@ pub fn dispatch_rpc(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wait_search_result_wakes_immediately_on_completion() {
-        let test_hub = Arc::new(BlazeHub::new());
-        let h = Arc::clone(&test_hub);
-        let producer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(5));
-            h.complete_search(77, vec![Lobby::new(NS)]);
-        });
-        let start = Instant::now();
-        let got = test_hub.wait_search_result(77, Duration::from_millis(400));
-        let elapsed = start.elapsed();
-        let _ = producer.join();
-
-        assert_eq!(got.map(|v| v.len()), Some(1));
-        assert!(
-            elapsed < Duration::from_millis(100),
-            "expected immediate search wakeup, took {elapsed:?}"
-        );
-    }
-
-    #[test]
-    fn wait_search_result_handles_precompleted_without_lost_wakeup() {
-        let test_hub = BlazeHub::new();
-        test_hub.complete_search(88, vec![Lobby::new(NS)]);
-        let start = Instant::now();
-        let got = test_hub.wait_search_result(88, Duration::from_millis(400));
-        let elapsed = start.elapsed();
-
-        assert_eq!(got.map(|v| v.len()), Some(1));
-        assert!(
-            elapsed < Duration::from_millis(50),
-            "expected instant return for precompleted search, took {elapsed:?}"
-        );
-    }
-
-    #[test]
-    fn wait_search_result_times_out_when_no_completion() {
-        let test_hub = BlazeHub::new();
-        let start = Instant::now();
-        let got = test_hub.wait_search_result(99, Duration::from_millis(30));
-        let elapsed = start.elapsed();
-
-        assert!(got.is_none());
-        assert!(
-            elapsed >= Duration::from_millis(20),
-            "expected timeout wait, returned early in {elapsed:?}"
-        );
-    }
-
-    #[test]
-    fn wait_join_result_wakes_immediately_and_avoids_lost_wakeup() {
-        let test_hub = Arc::new(BlazeHub::new());
-        let h = Arc::clone(&test_hub);
-        let producer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(5));
-            h.complete_join("blaze-42".to_string(), JoinResult::Ok);
-        });
-        let start = Instant::now();
-        let got = test_hub.wait_join_result("blaze-42", Duration::from_millis(500), || false);
-        let elapsed = start.elapsed();
-        let _ = producer.join();
-
-        assert_eq!(got, Some(JoinResult::Ok));
-        assert!(
-            elapsed < Duration::from_millis(100),
-            "expected immediate join wakeup, took {elapsed:?}"
-        );
-
-        // Pre-completed result returns immediately without waiting.
-        test_hub.complete_join("blaze-43".to_string(), JoinResult::Full);
-        let start = Instant::now();
-        let pre = test_hub.wait_join_result("blaze-43", Duration::from_millis(500), || false);
-        let pre_elapsed = start.elapsed();
-        assert_eq!(pre, Some(JoinResult::Full));
-        assert!(
-            pre_elapsed < Duration::from_millis(50),
-            "expected instant return for precompleted join, took {pre_elapsed:?}"
-        );
-    }
-
-    #[test]
-    fn wait_join_result_wakes_promptly_when_already_joined_after_notify() {
-        let test_hub = Arc::new(BlazeHub::new());
-        let joined = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let h = Arc::clone(&test_hub);
-        let j = Arc::clone(&joined);
-        let producer = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(5));
-            j.store(true, Ordering::Release);
-            h.notify_join_waiters();
-        });
-        let start = Instant::now();
-        let got = test_hub.wait_join_result("blaze-99", Duration::from_millis(500), || {
-            joined.load(Ordering::Acquire)
-        });
-        let elapsed = start.elapsed();
-        let _ = producer.join();
-
-        assert_eq!(got, Some(JoinResult::Ok));
-        assert!(
-            elapsed < Duration::from_millis(100),
-            "expected immediate early-exit wakeup, took {elapsed:?}"
-        );
-    }
-
-    #[test]
-    fn insert_bounded_evicts_single_oldest_entry_preserving_newer_entries() {
-        let mut map: HashMap<u64, (Instant, u64)> = HashMap::new();
-        let base = Instant::now();
-        for i in 0..MAX_PENDING_RESULTS as u64 {
-            let ts = base + Duration::from_millis(i);
-            insert_bounded(&mut map, i, i, ts);
-        }
-        assert_eq!(map.len(), MAX_PENDING_RESULTS);
-
-        // Inserting one more must evict only key 0 (oldest) and keep keys 1..MAX_PENDING_RESULTS.
-        let newest_key = MAX_PENDING_RESULTS as u64;
-        let newest_ts = base + Duration::from_millis(newest_key);
-        insert_bounded(&mut map, newest_key, newest_key, newest_ts);
-
-        assert_eq!(map.len(), MAX_PENDING_RESULTS);
-        assert!(!map.contains_key(&0), "oldest entry should be evicted");
-        assert!(map.contains_key(&1), "second-oldest entry must remain");
-        assert!(
-            map.contains_key(&newest_key),
-            "newest entry must be inserted"
-        );
-    }
-
-    enum ReadStep {
-        Data(VecDeque<u8>),
-        WouldBlock,
-    }
-
-    struct ScriptedReader {
-        steps: VecDeque<ReadStep>,
-        max_chunk: usize,
-    }
-
-    impl Read for ScriptedReader {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            let Some(front) = self.steps.front_mut() else {
-                return Ok(0);
-            };
-            match front {
-                ReadStep::WouldBlock => {
-                    self.steps.pop_front();
-                    Err(io::Error::from(io::ErrorKind::WouldBlock))
-                }
-                ReadStep::Data(bytes) => {
-                    let take = buf.len().min(self.max_chunk).min(bytes.len());
-                    for slot in buf.iter_mut().take(take) {
-                        if let Some(b) = bytes.pop_front() {
-                            *slot = b;
-                        }
-                    }
-                    if bytes.is_empty() {
-                        self.steps.pop_front();
-                    }
-                    Ok(take)
-                }
-            }
-        }
-    }
-
-    fn test_frame(seq: u16, payload: Vec<u8>) -> FireFrame {
-        FireFrame {
-            component: COMP_UTIL,
-            command: CMD_UTIL_PING,
-            error: 0,
-            msg_type: MsgType::Request,
-            seq,
-            payload,
-        }
-    }
-
-    #[test]
-    fn buf_read_write_handles_back_to_back_and_jumbo_frames_to_eof() {
-        let f1 = test_frame(1, b"hello".to_vec());
-        let f2 = test_frame(2, vec![0xAB; u16::MAX as usize + 17]);
-        let mut wire = f1.encode();
-        wire.extend_from_slice(&f2.encode());
-        let mut reader = BufReadWrite::new(ScriptedReader {
-            steps: VecDeque::from([ReadStep::Data(wire.into())]),
-            max_chunk: usize::MAX,
-        });
-
-        let got1 = FireFrame::read_from(&mut reader);
-        let got2 = FireFrame::read_from(&mut reader);
-        let eof = FireFrame::read_from(&mut reader);
-
-        assert!(matches!(got1, Ok(Some(ref f)) if f == &f1));
-        assert!(matches!(got2, Ok(Some(ref f)) if f == &f2));
-        assert!(matches!(eof, Ok(None)));
-    }
-
-    #[test]
-    fn buf_read_write_handles_one_byte_chunks_and_would_block_between_frames() {
-        let f1 = test_frame(10, b"first".to_vec());
-        let f2 = test_frame(11, b"second".to_vec());
-        let mut reader = BufReadWrite::new(ScriptedReader {
-            steps: VecDeque::from([
-                ReadStep::Data(f1.encode().into()),
-                ReadStep::WouldBlock,
-                ReadStep::Data(f2.encode().into()),
-            ]),
-            max_chunk: 1,
-        });
-
-        let got1 = FireFrame::read_from(&mut reader);
-        let blocked = FireFrame::read_from(&mut reader);
-        let got2 = FireFrame::read_from(&mut reader);
-        let eof = FireFrame::read_from(&mut reader);
-
-        assert!(matches!(got1, Ok(Some(ref f)) if f == &f1));
-        assert!(matches!(
-            blocked,
-            Err(ref e) if e.kind() == io::ErrorKind::WouldBlock
-        ));
-        assert!(matches!(got2, Ok(Some(ref f)) if f == &f2));
-        assert!(matches!(eof, Ok(None)));
-    }
-}
+mod tests;
