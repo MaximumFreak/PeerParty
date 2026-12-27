@@ -104,17 +104,32 @@ impl PendingTable {
         }
     }
 
-    fn dec_event(&mut self, event: usize) {
+    fn dec_event_fields(
+        buckets: &mut [u32; 64],
+        count: &mut usize,
+        mask: &mut u64,
+        event: usize,
+    ) -> bool {
         if event == 0 {
-            return;
+            return false;
         }
         let idx = event_bit_index(event);
-        let next = self.event_buckets[idx].saturating_sub(1);
-        self.event_buckets[idx] = next;
-        self.event_count = self.event_count.saturating_sub(1);
+        let next = buckets[idx].saturating_sub(1);
+        buckets[idx] = next;
+        *count = count.saturating_sub(1);
         if next == 0 {
-            self.event_mask &= !(1u64 << idx);
+            *mask &= !(1u64 << idx);
         }
+        true
+    }
+
+    fn dec_event(&mut self, event: usize) {
+        Self::dec_event_fields(
+            &mut self.event_buckets,
+            &mut self.event_count,
+            &mut self.event_mask,
+            event,
+        );
     }
 
     /// Inserts `p` for `ov`. Returns `true` if event counts/mask changed.
@@ -148,16 +163,7 @@ impl PendingTable {
             if p.routine.is_some() {
                 true
             } else {
-                if p.event != 0 {
-                    let idx = event_bit_index(p.event);
-                    let next = buckets[idx].saturating_sub(1);
-                    buckets[idx] = next;
-                    *count = count.saturating_sub(1);
-                    if next == 0 {
-                        *mask &= !(1u64 << idx);
-                    }
-                    dropped_events = true;
-                }
+                dropped_events |= Self::dec_event_fields(buckets, count, mask, p.event);
                 false
             }
         });

@@ -443,17 +443,12 @@ crate::sys::ffi::ffi_fn! {
 
 const WSAEFAULT: i32 = 10014;
 
-/// Writes a synthetic ANSI hostname into `name` if it fits with a NUL terminator.
-///
-/// # Safety
-/// If `name` is non-null and `namelen > 0`, `name` must be writable for `namelen` bytes.
-pub(super) unsafe fn write_synthetic_hostname_a(synth: &str, name: *mut u8, namelen: i32) -> i32 {
-    let bytes = synth.as_bytes();
-    if !name.is_null() && namelen > 0 && bytes.len() < namelen as usize {
-        // SAFETY: Checked `name` is non-null and `bytes.len() + 1 <= namelen`.
+unsafe fn write_synthetic_hostname<T: Copy>(src: &[T], name: *mut T, namelen: i32, zero: T) -> i32 {
+    if !name.is_null() && namelen > 0 && src.len() < namelen as usize {
+        // SAFETY: Checked `name` is non-null and `src.len() + 1 <= namelen`.
         unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), name, bytes.len());
-            *name.add(bytes.len()) = 0;
+            std::ptr::copy_nonoverlapping(src.as_ptr(), name, src.len());
+            *name.add(src.len()) = zero;
         }
         return 0;
     }
@@ -462,23 +457,23 @@ pub(super) unsafe fn write_synthetic_hostname_a(synth: &str, name: *mut u8, name
     -1
 }
 
+/// Writes a synthetic ANSI hostname into `name` if it fits with a NUL terminator.
+///
+/// # Safety
+/// If `name` is non-null and `namelen > 0`, `name` must be writable for `namelen` bytes.
+pub(super) unsafe fn write_synthetic_hostname_a(synth: &str, name: *mut u8, namelen: i32) -> i32 {
+    // SAFETY: Caller upholds writability contract for `name` and `namelen`.
+    unsafe { write_synthetic_hostname(synth.as_bytes(), name, namelen, 0u8) }
+}
+
 /// Writes a synthetic UTF-16 hostname into `name` if it fits with a NUL terminator.
 ///
 /// # Safety
 /// If `name` is non-null and `namelen > 0`, `name` must be writable for `namelen` `u16` code units.
 pub(super) unsafe fn write_synthetic_hostname_w(synth: &str, name: *mut u16, namelen: i32) -> i32 {
     let w: Vec<u16> = synth.encode_utf16().collect();
-    if !name.is_null() && namelen > 0 && w.len() < namelen as usize {
-        // SAFETY: Checked `name` is non-null and `w.len() + 1 <= namelen`.
-        unsafe {
-            std::ptr::copy_nonoverlapping(w.as_ptr(), name, w.len());
-            *name.add(w.len()) = 0;
-        }
-        return 0;
-    }
-    // SAFETY: `WSASetLastError` sets the calling thread's Winsock error code.
-    unsafe { WSASetLastError(WSAEFAULT) };
-    -1
+    // SAFETY: Caller upholds writability contract for `name` and `namelen`.
+    unsafe { write_synthetic_hostname(&w, name, namelen, 0u16) }
 }
 
 crate::sys::ffi::ffi_fn! {
