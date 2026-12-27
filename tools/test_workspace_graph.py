@@ -995,22 +995,43 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
             ],
         )
 
-        with mock.patch.object(
-            wg,
-            "SANITIZER_COV_APP_PREFIXES",
-            (*wg.SANITIZER_COV_APP_PREFIXES, "crates/app/ghost/"),
-        ):
-            # Import the module where sanitizer_cov_app_pkgs reads the constant.
-            import workspace_graph.ci_plan as ci_plan
+        # Import the module where sanitizer_cov_app_pkgs reads the constant.
+        import workspace_graph.ci_plan as ci_plan
 
-            with mock.patch.object(
-                ci_plan,
-                "SANITIZER_COV_APP_PREFIXES",
-                (*ci_plan.SANITIZER_COV_APP_PREFIXES, "crates/app/ghost/"),
-            ):
-                with self.assertRaises(ValueError) as ctx:
-                    wg.sanitizer_cov_app_pkgs(self.graph)
-                self.assertIn("crates/app/ghost", str(ctx.exception))
+        with mock.patch.object(
+            ci_plan,
+            "SANITIZER_COV_APP_PREFIXES",
+            (*ci_plan.SANITIZER_COV_APP_PREFIXES, "crates/app/ghost/"),
+        ):
+            with self.assertRaises(ValueError) as ctx:
+                wg.sanitizer_cov_app_pkgs(self.graph)
+            self.assertIn("crates/app/ghost", str(ctx.exception))
+
+        self.assertEqual(
+            wg.sanitizer_core_pkgs(self.graph),
+            ["peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"],
+        )
+        with mock.patch.object(
+            ci_plan,
+            "SANITIZER_CORE_MAP",
+            (*ci_plan.SANITIZER_CORE_MAP, ("crates/core/ghost", "peerparty_ghost")),
+        ):
+            with self.assertRaises(ValueError) as ctx:
+                wg.sanitizer_core_pkgs(self.graph)
+            self.assertIn("crates/core/ghost", str(ctx.exception))
+
+        hook_cov_pkgs = wg.sanitizer_cov_hook_pkgs(self.graph)
+        self.assertNotIn("peerparty_hook_rt", hook_cov_pkgs)
+        self.assertIn("peerparty_hook_photon", hook_cov_pkgs)
+        self.assertEqual(hook_cov_pkgs, sorted(hook_cov_pkgs))
+        with mock.patch.object(
+            ci_plan,
+            "LINUX_HOOK_TEST_MEMBERS",
+            ci_plan.LINUX_HOOK_TEST_MEMBERS | {"hook_ghost"},
+        ):
+            with self.assertRaises(ValueError) as ctx:
+                wg.sanitizer_cov_hook_pkgs(self.graph)
+            self.assertIn("hook_ghost", str(ctx.exception))
 
         plan_wg = wg.compute_sanitizer_plan(
             self.graph,

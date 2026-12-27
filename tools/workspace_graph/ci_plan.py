@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from .graph import WorkspaceGraph, compute_hook_hash
+from .graph import LINUX_HOOK_TEST_MEMBERS, WorkspaceGraph, compute_hook_hash
 
 # Static repo-relative paths watched by NON_CODE_RE, FULL_TRIGGER_RE, and cross-crate
 # rules in `compute_ci_plan`. Verified on disk by `tools/test_workspace_graph.py`.
@@ -305,6 +305,16 @@ MIRI_FULL_RE = re.compile(
 )
 
 
+def sanitizer_core_pkgs(graph: WorkspaceGraph) -> list[str]:
+    """Return canonical Cargo package names for Tier 0/1 core crates in `SANITIZER_CORE_MAP`."""
+    missing = [m for m, _ in SANITIZER_CORE_MAP if m not in graph.pkg_name]
+    if missing:
+        raise ValueError(
+            f"SANITIZER_CORE_MAP contains unknown workspace member(s): {', '.join(missing)}"
+        )
+    return [graph.pkg_name[m] for m, _ in SANITIZER_CORE_MAP]
+
+
 def sanitizer_cov_app_pkgs(graph: WorkspaceGraph) -> list[str]:
     """Return sorted Cargo package names covered by Tier 1/2a app coverage in `sanitizers.yml`."""
     missing = [
@@ -317,6 +327,25 @@ def sanitizer_cov_app_pkgs(graph: WorkspaceGraph) -> list[str]:
             f"SANITIZER_COV_APP_PREFIXES contains unknown workspace member(s): {', '.join(missing)}"
         )
     return sorted(graph.pkg_name[p.rstrip("/")] for p in SANITIZER_COV_APP_PREFIXES)
+
+
+def sanitizer_cov_hook_pkgs(graph: WorkspaceGraph) -> list[str]:
+    """Return sorted Cargo package names for Linux-tested hook crates excluding `hook_rt`."""
+    pkgs: list[str] = []
+    missing: list[str] = []
+    for name in sorted(LINUX_HOOK_TEST_MEMBERS):
+        if name == "hook_rt":
+            continue
+        member = graph.find_member(name)
+        if member is None or member not in graph.pkg_name:
+            missing.append(name)
+            continue
+        pkgs.append(graph.pkg_name[member])
+    if missing:
+        raise ValueError(
+            f"LINUX_HOOK_TEST_MEMBERS contains unknown workspace member(s): {', '.join(missing)}"
+        )
+    return sorted(pkgs)
 
 
 def _is_coverage_relevant_file(graph: WorkspaceGraph, path: str) -> bool:

@@ -297,8 +297,15 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p coverage
-          cargo +nightly-2026-12-01 llvm-cov --no-report --locked \
-            -p peerparty_base -p peerparty_protocol -p peerparty_vk_proto -p peerparty_core
+          CORE_COV_PKGS="$(python3 - << 'EOF'
+          import sys
+          sys.path.insert(0, "tools")
+          from workspace_graph import load_workspace, sanitizer_core_pkgs
+          print(" ".join(f"-p {pkg}" for pkg in sanitizer_core_pkgs(load_workspace())))
+          EOF
+          )"
+          # shellcheck disable=SC2086
+          cargo +nightly-2026-12-01 llvm-cov --no-report --locked $CORE_COV_PKGS
           APP_COV_PKGS="$(python3 - << 'EOF'
           import sys
           sys.path.insert(0, "tools")
@@ -315,8 +322,8 @@ jobs:
           HOOK_PKGS="$(python3 - << 'EOF'
           import sys
           sys.path.insert(0, "tools")
-          from workspace_graph import LINUX_HOOK_TEST_MEMBERS
-          print(" ".join(f"-p peerparty_{m}" for m in sorted(LINUX_HOOK_TEST_MEMBERS) if m != "hook_rt"))
+          from workspace_graph import load_workspace, sanitizer_cov_hook_pkgs
+          print(" ".join(f"-p {pkg}" for pkg in sanitizer_cov_hook_pkgs(load_workspace())))
           EOF
           )"
           if [ -n "$HOOK_PKGS" ]; then
