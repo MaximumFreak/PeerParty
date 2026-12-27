@@ -198,3 +198,79 @@ fn filter_ne_on_missing_key_and_saturating_sum() {
         Some(Json::int(i64::MAX))
     );
 }
+
+#[test]
+fn find_lobby_by_id_and_code_match_local_state_and_prune_expired_reservations() {
+    let id = "lob-direct-lookup-test".to_string();
+    let code = "DRCT99".to_string();
+    let rec = LobbyRec {
+        id: id.clone(),
+        name: "Direct".into(),
+        region: "lan".into(),
+        tag: String::new(),
+        max_players: 4,
+        closed: false,
+        unlisted: false,
+        is_private: false,
+        secret: String::new(),
+        invite_permissions: "owner".into(),
+        join_code: code.clone(),
+        hide_from_presence: false,
+        max_reservations_per_req: 0,
+        max_reservation_timeout_secs: 30,
+        owner_id: "p1".into(),
+        sim_slug: String::new(),
+        room: None,
+        players: Vec::new(),
+        attributes: Vec::new(),
+        reservations: vec![
+            ReservationRec {
+                player_id: "expired-p".into(),
+                expires_at: 1,
+            },
+            ReservationRec {
+                player_id: "live-p".into(),
+                expires_at: i64::MAX,
+            },
+        ],
+        created_at: 0,
+        lan_lobby_id: None,
+    };
+
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
+        st.lobbies.insert(id.clone(), rec);
+    }
+
+    // Local hit by ID prunes expired reservation and keeps the live one.
+    let by_id = find_lobby_by_id(&id);
+    assert!(by_id.is_some());
+    if let Some(l) = by_id {
+        assert_eq!(l.id, id);
+        assert_eq!(l.reservations.len(), 1);
+        assert_eq!(l.reservations[0].player_id, "live-p");
+    }
+
+    // Local hit by join code is case-insensitive and matches parity with discover_all_lobbies.
+    let by_code = find_lobby_by_join_code("drct99");
+    let expected = discover_all_lobbies()
+        .into_iter()
+        .find(|l| l.join_code.eq_ignore_ascii_case(&code));
+    assert_eq!(
+        by_code.as_ref().map(|l| l.id.as_str()),
+        expected.as_ref().map(|l| l.id.as_str())
+    );
+    assert_eq!(
+        by_code.as_ref().map(|l| l.reservations.len()),
+        expected.as_ref().map(|l| l.reservations.len())
+    );
+
+    // Missing ID and code return None.
+    assert!(find_lobby_by_id("lob-does-not-exist-direct-test").is_none());
+    assert!(find_lobby_by_join_code("NOPE00").is_none());
+
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
+        st.lobbies.remove(&id);
+    }
+}

@@ -7,8 +7,9 @@ use super::super::rooms::{self, room_to_json};
 use super::{
     CHAT_SOCK, CloudAttr, INVITE_SOCK, JOIN_CODE_ALPHABET, LobbyRec, MAX_CHAT_LEN,
     MAX_INVITE_TOKENS, MAX_RESERVATIONS, ReservationRec, SIG_SOCK, apply_attr_patch,
-    create_lobby_internal, discover_all_lobbies, eval_filter, join_lobby_internal,
-    publish_lobby_to_lan, resolve_lobby_field, state, ws,
+    create_lobby_internal, discover_all_lobbies, eval_filter, find_lobby_by_id,
+    find_lobby_by_join_code, join_lobby_internal, publish_lobby_to_lan, resolve_lobby_field, state,
+    ws,
 };
 
 fn handle_search_or_stats(is_stats: bool, parsed: &Json) -> (u16, String) {
@@ -421,7 +422,7 @@ pub fn handle_lobbies(method: &str, raw_path: &str, body: &str) -> (u16, String)
         }
         ("GET", ["lobbies", id]) => {
             let (pid, _) = local_identity();
-            match discover_all_lobbies().into_iter().find(|l| l.id == *id) {
+            match find_lobby_by_id(id) {
                 Some(l) => {
                     let is_member = l.players.iter().any(|p| p.player_id == pid);
                     (200, l.to_json(is_member).to_string())
@@ -440,10 +441,7 @@ pub fn handle_lobbies(method: &str, raw_path: &str, body: &str) -> (u16, String)
                     error_json("ERR_LOBBY_JOIN_CODE_INVALID", "join code required"),
                 );
             }
-            match discover_all_lobbies()
-                .into_iter()
-                .find(|l| l.join_code.eq_ignore_ascii_case(code))
-            {
+            match find_lobby_by_join_code(code) {
                 Some(l) => join_lobby_internal(&l.id, &parsed),
                 None => (
                     404,

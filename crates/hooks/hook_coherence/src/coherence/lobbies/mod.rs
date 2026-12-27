@@ -374,6 +374,34 @@ fn discover_all_lobbies() -> Vec<LobbyRec> {
     by_id.into_values().collect()
 }
 
+fn find_lobby_by_id(id: &str) -> Option<LobbyRec> {
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
+        if let Some(rec) = st.lobbies.get_mut(id) {
+            rec.prune_expired_reservations();
+            return Some(rec.clone());
+        }
+    }
+    discover_all_lobbies().into_iter().find(|l| l.id == id)
+}
+
+fn find_lobby_by_join_code(code: &str) -> Option<LobbyRec> {
+    {
+        let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
+        if let Some(rec) = st
+            .lobbies
+            .values_mut()
+            .find(|l| l.join_code.eq_ignore_ascii_case(code))
+        {
+            rec.prune_expired_reservations();
+            return Some(rec.clone());
+        }
+    }
+    discover_all_lobbies()
+        .into_iter()
+        .find(|l| l.join_code.eq_ignore_ascii_case(code))
+}
+
 /// Evaluates an aggregated numeric index (`sum`, `avg`, `min`, `max`, `owner`) across
 /// lobby players for a given index name (e.g., `int1`, `n1`, or attribute key).
 fn resolve_lobby_field(lobby: &LobbyRec, key: &str) -> Option<Json> {
