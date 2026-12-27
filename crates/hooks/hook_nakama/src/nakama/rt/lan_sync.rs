@@ -33,11 +33,7 @@ fn peer_presence_with_name(lan: &Lan, peer: PeerId, my_name: &str) -> Json {
         owned_name = lan.peer_name(peer).unwrap_or_else(|| "Player".to_string());
         &owned_name
     };
-    let status = lan
-        .presence(peer)
-        .into_iter()
-        .find(|(k, _)| k == "nakama:status")
-        .map(|(_, v)| v);
+    let status = lan.presence_value(peer, "nakama:status");
     let sid = peer_uuid(peer);
     presence_json(peer, name, &sid, status.as_deref())
 }

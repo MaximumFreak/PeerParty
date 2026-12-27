@@ -359,6 +359,29 @@ impl Lan {
         self.peer_ip(id) == Some(ip) || self.peer_direct_ip(id) == Some(ip)
     }
 
+    /// Whether any connected peer has `ip` as its shown IP or direct LAN IP.
+    pub fn any_peer_has_ip(&self, ip: IpAddr) -> bool {
+        let candidates: Vec<_> = {
+            let s = self.inner.state.lock();
+            if s.peers.values().any(|p| p.shown == ip) {
+                return true;
+            }
+            s.peers
+                .values()
+                .filter(|p| p.conn.addr.ip() == ip)
+                .map(|p| p.conn.clone())
+                .collect()
+        };
+        candidates
+            .into_iter()
+            .any(|conn| self.inner.tunnel(&conn).is_none())
+    }
+
+    /// Whether `id` is this copy or a currently connected peer.
+    pub fn has_peer(&self, id: PeerId) -> bool {
+        id == self.inner.me || self.inner.state.lock().peers.contains_key(&id)
+    }
+
     /// Players on our network whose beacons we hear but whose LAN port never answers:
     /// three or more dials in a row timed out, the last in the past minute, and we have
     /// no connection to them any other way. Most often their firewall drops PeerParty's
@@ -634,6 +657,12 @@ impl Lan {
         find_peer_by_presence_in(&s, self.inner.me, key, value)
     }
 
+    /// Connected peers (excluding self) whose presence has `key` matching `value` ASCII case-insensitively.
+    pub fn peers_matching_presence_ci(&self, key: &str, value: &str) -> Vec<PeerId> {
+        let s = self.inner.state.lock();
+        peers_matching_presence_ci_in(&s, self.inner.me, key, value)
+    }
+
     /// Asks `to` (or every peer) to join us. Returns how many peers it went to.
     pub fn invite(&self, to: Option<PeerId>, connect: &str, lobby: Option<&Lobby>) -> usize {
         let mut s = self.inner.state.lock();
@@ -680,4 +709,18 @@ fn find_peer_by_presence_in(s: &State, me: PeerId, key: &str, value: &str) -> Op
         (*id != me && s.peers.contains_key(id) && kv.iter().any(|(k, v)| k == key && v == value))
             .then_some(*id)
     })
+}
+
+fn peers_matching_presence_ci_in(s: &State, me: PeerId, key: &str, value: &str) -> Vec<PeerId> {
+    s.presence
+        .iter()
+        .filter_map(|(id, kv)| {
+            (*id != me
+                && s.peers.contains_key(id)
+                && kv
+                    .iter()
+                    .any(|(k, v)| k == key && v.eq_ignore_ascii_case(value)))
+            .then_some(*id)
+        })
+        .collect()
 }

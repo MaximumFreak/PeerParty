@@ -40,3 +40,49 @@ fn find_peer_by_presence_excludes_self_and_disconnected_peers() {
     assert_eq!(find_peer_by_presence_in(&s, me, key, val), None);
     assert_eq!(find_peer_by_presence_in(&s, me, key, "other"), None);
 }
+
+#[test]
+fn peers_matching_presence_ci_excludes_self_and_disconnected_peers() {
+    let mut s = State::default();
+    let me = PeerId([1; 16]);
+    let disconnected = PeerId([2; 16]);
+    let key = "peerparty:host";
+    let val = "aabbccdd";
+
+    s.presence.insert(me, vec![(key.into(), val.into())]);
+    s.presence
+        .insert(disconnected, vec![(key.into(), "AABBCCDD".into())]);
+
+    assert!(peers_matching_presence_ci_in(&s, me, key, val).is_empty());
+    assert!(peers_matching_presence_ci_in(&s, me, key, "other").is_empty());
+}
+
+#[test]
+fn lan_helpers_handle_self_and_missing_peer_without_connecting() {
+    let port = crate::test_ports::claim(1);
+    let Ok(lan) = Lan::start(Options {
+        game: "test-presence-helpers".into(),
+        identity: Identity::ephemeral("presence-helper-test"),
+        discovery_port: port,
+        extra_targets: Vec::new(),
+        log: |_| {},
+        internet: None,
+        public: None,
+        lan_discovery: false,
+        public_voice: None,
+    }) else {
+        panic!("Lan::start must succeed in test");
+    };
+    let me = lan.me();
+    let missing = PeerId([0xEE; 16]);
+
+    assert!(lan.has_peer(me));
+    assert!(!lan.has_peer(missing));
+    assert!(!lan.any_peer_has_ip(IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 1))));
+    assert!(
+        lan.peers_matching_presence_ci("peerparty:host", "deadbeef")
+            .is_empty()
+    );
+    assert_eq!(lan.presence_value(missing, "peerparty:version"), None);
+    lan.shutdown();
+}

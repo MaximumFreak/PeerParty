@@ -255,10 +255,7 @@ crate::sys::ffi::ffi_fn! {
         }
         if !out.is_null() {
             let peer_lobby = |lan: &peerparty_core::Lan, p: PeerId| {
-                lan.presence(p)
-                    .into_iter()
-                    .find(|(k, _)| k == KEY_STEAM_LOBBY)?
-                    .1
+                lan.presence_value(p, KEY_STEAM_LOBBY)?
                     .parse::<u64>()
                     .ok()
             };

@@ -568,10 +568,8 @@ pub fn server_id_of(peer: PeerId) -> Option<u64> {
     if peer == lan.me() {
         return Some(my_server_id()).filter(|id| *id != 0);
     }
-    lan.presence(peer)
-        .iter()
-        .find(|(k, _)| k == KEY_GS)
-        .and_then(|(_, v)| v.parse().ok())
+    lan.presence_value(peer, KEY_GS)
+        .and_then(|v| v.parse().ok())
         .filter(|id| hosted_by(*id, peer))
 }
 

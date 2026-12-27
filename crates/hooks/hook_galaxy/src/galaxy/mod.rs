@@ -771,11 +771,8 @@ fn galaxy_id(peer: PeerId) -> u64 {
         return my_id();
     }
     let told = lan()
-        .map(|l| l.presence(peer))
-        .unwrap_or_default()
-        .iter()
-        .find(|(k, _)| k == KEY_ID)
-        .and_then(|(_, v)| v.parse::<u64>().ok());
+        .and_then(|l| l.presence_value(peer, KEY_ID))
+        .and_then(|v| v.parse::<u64>().ok());
     let id = id_of(peer, told);
     crate::galaxy::lock_sdk(&S, "galaxy.s").ids.insert(id, peer);
     id

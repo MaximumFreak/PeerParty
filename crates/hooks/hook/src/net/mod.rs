@@ -299,20 +299,15 @@ fn dedicated_for(stem: &str, env: Option<&str>, steam_alone: bool) -> (bool, &'s
 
 /// Whether a LAN peer is a dedicated server (its presence says so).
 pub fn is_server_peer(peer: peerparty_core::PeerId) -> bool {
-    lan_if_started().is_some_and(|l| {
-        l.presence(peer)
-            .iter()
-            .any(|(k, v)| k == SERVER_KEY && v == "1")
-    })
+    lan_if_started().is_some_and(|l| l.presence_value(peer, SERVER_KEY).as_deref() == Some("1"))
 }
 
 /// The host peer id (hex) a companion server advertises in `peerparty:host`, if any.
 pub fn companion_host(peer: peerparty_core::PeerId) -> Option<String> {
     lan_if_started()?
-        .presence(peer)
-        .into_iter()
-        .find(|(k, v)| k == HOST_KEY && !v.trim().is_empty())
-        .map(|(_, v)| v.trim().to_ascii_lowercase())
+        .presence_value(peer, HOST_KEY)
+        .map(|v| v.trim().to_ascii_lowercase())
+        .filter(|v| !v.is_empty())
 }
 
 /// Companion server peers spawned by `host` that are currently on the LAN.
@@ -320,16 +315,7 @@ pub fn companions_of(host: peerparty_core::PeerId) -> Vec<peerparty_core::PeerId
     let Some(lan) = lan_if_started() else {
         return Vec::new();
     };
-    let wanted = host.hex();
-    lan.peers()
-        .into_iter()
-        .map(|(p, _)| p)
-        .filter(|&p| {
-            lan.presence(p)
-                .iter()
-                .any(|(k, v)| k == HOST_KEY && v.eq_ignore_ascii_case(&wanted))
-        })
-        .collect()
+    lan.peers_matching_presence_ci(HOST_KEY, &host.hex())
 }
 
 /// Companion server peers spawned by this process that are currently on the LAN.
@@ -356,7 +342,7 @@ pub fn has_live_host(peer: peerparty_core::PeerId) -> bool {
     let Some(host) = companion_host(peer).and_then(|h| parse_host_id(&h)) else {
         return false;
     };
-    lan.me() == host || lan.peers().iter().any(|(p, _)| *p == host)
+    lan.has_peer(host)
 }
 
 /// Whether `PEERPARTY_SKIP` (a list of `catalog::LAYERS` ids: swap, invite, eos, steam,
@@ -545,11 +531,7 @@ pub fn version() -> String {
 /// one that says none is older): messages older copies would take for something else go
 /// only to newer ones.
 pub fn peer_at_least(lan: &Lan, peer: peerparty_core::PeerId, at_least: (u32, u32, u32)) -> bool {
-    let theirs = lan
-        .presence(peer)
-        .into_iter()
-        .find(|(k, _)| k == VERSION_KEY)
-        .map(|(_, v)| v);
+    let theirs = lan.presence_value(peer, VERSION_KEY);
     theirs
         .as_deref()
         .and_then(version_numbers)
@@ -567,12 +549,8 @@ fn version_numbers(v: &str) -> Option<(u32, u32, u32)> {
 }
 
 fn check_version(lan: &Lan, peer: peerparty_core::PeerId) {
-    let theirs = lan
-        .presence(peer)
-        .into_iter()
-        .find(|(k, _)| k == VERSION_KEY)
-        .map(|(_, v)| v);
-    let here = lan.peers().iter().any(|(p, _)| *p == peer);
+    let theirs = lan.presence_value(peer, VERSION_KEY);
+    let here = peer != lan.me() && lan.has_peer(peer);
     if !says_version(here, theirs.as_deref()) {
         return;
     }
@@ -673,11 +651,7 @@ pub fn same_build(peer: peerparty_core::PeerId) -> bool {
     if lan.server() || is_server_peer(peer) {
         return true;
     }
-    let theirs = lan
-        .presence(peer)
-        .into_iter()
-        .find(|(k, _)| k == BUILD_KEY)
-        .map(|(_, v)| v);
+    let theirs = lan.presence_value(peer, BUILD_KEY);
     let mine = crate::sys::lock(&STATE.presence)
         .get("build")
         .and_then(|v| v.first().map(|(_, b)| b.clone()));

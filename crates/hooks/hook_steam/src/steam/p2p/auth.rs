@@ -81,7 +81,7 @@ pub(super) fn is_peerparty_game_server(server_id: u64, server_ip: u32) -> bool {
     }
     if let Some(lan) = lan() {
         let addr = std::net::IpAddr::V4(v4);
-        if lan.peers().iter().any(|(p, _)| lan.peer_has_ip(*p, addr)) {
+        if lan.any_peer_has_ip(addr) {
             return true;
         }
     }
