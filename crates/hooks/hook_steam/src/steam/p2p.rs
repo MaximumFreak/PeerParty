@@ -132,10 +132,16 @@ static STATE: P2pState = P2pState::new();
 const MAX_GAME_CONNS: usize = 64;
 
 fn used(server: bool, remote: u64, chan: i32) {
-    crate::steam::lock_sdk(&STATE.used, "steam.p2p.used")
-        .entry((server, remote))
-        .or_default()
-        .insert(chan);
+    const MAX_USED_REMOTES: usize = 256;
+    const MAX_USED_CHANNELS_PER_REMOTE: usize = 256;
+    let mut m = crate::steam::lock_sdk(&STATE.used, "steam.p2p.used");
+    if m.len() >= MAX_USED_REMOTES && !m.contains_key(&(server, remote)) {
+        return;
+    }
+    let set = m.entry((server, remote)).or_default();
+    if set.len() < MAX_USED_CHANNELS_PER_REMOTE {
+        set.insert(chan);
+    }
 }
 
 /// Closes one channel; true when it was the last one with that remote.

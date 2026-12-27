@@ -98,6 +98,9 @@ pub(crate) struct MpaState {
     local: Mutex<HashMap<(u32, u64), Activity>>,
 }
 
+/// Maximum cached local multiplayer activity entries.
+const MAX_MPA_ACTIVITIES: usize = 256;
+
 impl MpaState {
     pub(crate) fn new() -> Self {
         Self {
@@ -106,8 +109,15 @@ impl MpaState {
     }
 
     pub(crate) fn set(&self, xuid: u64, activity: Activity) {
-        super::lock_sdk(&self.local, "xboxlive.mpa.local")
-            .insert((activity.title_id, xuid), activity);
+        let mut local = super::lock_sdk(&self.local, "xboxlive.mpa.local");
+        let key = (activity.title_id, xuid);
+        if local.len() >= MAX_MPA_ACTIVITIES
+            && !local.contains_key(&key)
+            && let Some(oldest) = local.keys().next().copied()
+        {
+            local.remove(&oldest);
+        }
+        local.insert(key, activity);
     }
 
     #[cfg(test)]

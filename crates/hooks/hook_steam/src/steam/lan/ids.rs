@@ -556,7 +556,15 @@ pub fn app_id() -> u32 {
                 .and_then(|e| e.parent().map(|p| p.to_path_buf())),
         );
         dirs.iter()
-            .find_map(|d| appid_in(&std::fs::read_to_string(d.join("steam_appid.txt")).ok()?))
+            .find_map(|d| {
+                appid_in(
+                    &crate::util::local_store::read_to_string_bounded(
+                        &d.join("steam_appid.txt"),
+                        64,
+                    )
+                    .ok()?,
+                )
+            })
             .unwrap_or(0)
     })
 }

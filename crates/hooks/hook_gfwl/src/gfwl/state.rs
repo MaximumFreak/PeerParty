@@ -158,10 +158,17 @@ pub fn push_notification(id: u32, param: u32) {
     push_notification_locked(&mut n, id, param);
 }
 
+const MAX_NOTIFY_LISTENERS: usize = 64;
+
 pub fn create_listener(areas: u64) -> usize {
     mark_initialized();
     let h = alloc_handle();
     let mut n = super::lock_sdk(&NOTIFY, "gfwl.state.notify");
+    if n.listeners.len() >= MAX_NOTIFY_LISTENERS
+        && let Some(&oldest) = n.listeners.keys().min()
+    {
+        n.listeners.remove(&oldest);
+    }
     let mut queue = VecDeque::new();
     let mut remaining = VecDeque::with_capacity(n.retained.len());
     while let Some((id, param)) = n.retained.pop_front() {
@@ -384,9 +391,6 @@ pub unsafe fn complete_overlapped(overlapped: *mut c_void, status: u32, count: u
         words.add(2).write_unaligned(0); // InternalContext
         let event = words.add(3).read_unaligned() as usize as HANDLE;
         words.add(6).write_unaligned(status); // dwExtendedError
-        if !event.is_null() {
-            SetEvent(event);
-        }
         #[cfg(target_pointer_width = "32")]
         {
             let routine = words.add(4).read_unaligned() as usize;
@@ -398,6 +402,9 @@ pub unsafe fn complete_overlapped(overlapped: *mut c_void, status: u32, count: u
                     overlapped as usize,
                 );
             }
+        }
+        if !event.is_null() {
+            SetEvent(event);
         }
     }
     ERROR_IO_PENDING

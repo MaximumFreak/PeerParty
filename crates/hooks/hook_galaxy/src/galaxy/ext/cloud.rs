@@ -250,17 +250,13 @@ vtable_group! {
                 .map(|(n, size, t)| {
                     let hash = cloud_path(&c, &n)
                         .and_then(|p| {
-                            use std::io::Read;
                             let f = std::fs::File::open(p).ok()?;
                             let len = f.metadata().ok()?.len();
                             if len > MAX_CLOUD_FILE as u64 {
                                 return None;
                             }
-                            let mut buf = Vec::with_capacity(len as usize);
-                            f.take(MAX_CLOUD_FILE as u64).read_to_end(&mut buf).ok()?;
-                            Some(buf)
+                            crate::util::crypto::md5_hex_reader(f, MAX_CLOUD_FILE as u64).ok()
                         })
-                        .map(|d| crate::util::crypto::md5_hex(&d))
                         .unwrap_or_default();
                     (n, size, t, hash)
                 })

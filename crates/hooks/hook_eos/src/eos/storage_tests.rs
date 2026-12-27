@@ -5,7 +5,7 @@ use super::*;
 /// of a released request is still good.
 #[test]
 fn released_and_made_up_transfer_handles_are_refused() {
-    let req = new_request("save.dat");
+    let req = new_request("save.dat").expect("request slot available");
     let h = handle_of(&req);
     // SAFETY: `request_*` look up handles in `REQUESTS` and never dereference invalid handles.
     unsafe {
@@ -36,7 +36,7 @@ fn title_and_player_query_file_resolve_to_distinct_handlers() {
 
 #[test]
 fn request_lifecycle_filename_bounds_and_cancel() {
-    let req = new_request("slot_01.sav");
+    let req = new_request("slot_01.sav").expect("request slot available");
     let h = handle_of(&req);
     let mut buf = [0 as c_char; 32];
     let mut out_len = 0i32;
@@ -76,7 +76,7 @@ fn request_lifecycle_filename_bounds_and_cancel() {
         request_release(h);
     }
 
-    let req2 = new_request("done.sav");
+    let req2 = new_request("done.sav").expect("request slot available");
     let h2 = handle_of(&req2);
     req2.done.store(true, Ordering::Relaxed);
     // SAFETY: `h2` is a live request handle created above.

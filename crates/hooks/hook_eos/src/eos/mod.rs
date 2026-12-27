@@ -119,9 +119,10 @@ pub(crate) fn later(f: impl FnOnce() + Send + 'static) {
     q.push(Box::new(f));
 }
 
-/// Runs `f` on the first tick after `wait`. For calls a LAN finishes so much faster than
+/// Runs `f` on the first tick after `wait`. Returns `false` if the delayed callback
+/// queue is full and `f` was dropped. For calls a LAN finishes so much faster than
 /// Epic's servers that games racing their own UI against them break.
-pub(crate) fn later_after(wait: Duration, f: impl FnOnce() + Send + 'static) {
+pub(crate) fn later_after(wait: Duration, f: impl FnOnce() + Send + 'static) -> bool {
     let mut q = crate::sys::lock(&STATE.due);
     if q.len() >= MAX_QUEUED_CALLBACKS {
         crate::log::throttled("eos.due_full", 1, |n| {
@@ -129,9 +130,10 @@ pub(crate) fn later_after(wait: Duration, f: impl FnOnce() + Send + 'static) {
                 "eos-lan delayed callback queue full ({MAX_QUEUED_CALLBACKS}), dropping callback n={n}"
             );
         });
-        return;
+        return false;
     }
     q.push((Instant::now() + wait, Box::new(f)));
+    true
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

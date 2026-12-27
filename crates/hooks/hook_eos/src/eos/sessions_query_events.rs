@@ -616,7 +616,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                 format!("{lobby} {result:?} ({count} call(s))")
             });
             // As with lobbies: a LAN join beats any game's "joining" screen otherwise.
-            later_after(super::super::lobby::JOIN_LATENCY, move || {
+            if !later_after(super::super::lobby::JOIN_LATENCY, move || {
                 let waiting = {
                     let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
                     let Some((_lobby_id, waiting)) = h.delivering.remove(&token) else {
@@ -632,7 +632,11 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                     // SAFETY: `w.cb` is the game-supplied EOS completion callback for `join_session`.
                     unsafe { call(w.cb, &info) };
                 }
-            });
+            }) {
+                super::super::lock_sdk(&H, "eos.sessions.h")
+                    .delivering
+                    .remove(&token);
+            }
         }
         Event::LobbyUpdated { lobby } if !lan.is_owner(lobby) => {
             super::super::lock_sdk(&H, "eos.sessions.h")

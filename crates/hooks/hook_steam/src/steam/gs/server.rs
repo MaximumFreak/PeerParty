@@ -168,8 +168,11 @@ vmethod! {
     fn set_key_value(this: usize, k: *const c_char, v: *const c_char) {
         let (key, value) = (s(k), s(v));
         if !key.is_empty() {
+            const MAX_SERVER_RULES: usize = 256;
             with_server(|s| {
-                s.rules.insert(key, value);
+                if s.rules.len() < MAX_SERVER_RULES || s.rules.contains_key(&key) {
+                    s.rules.insert(key, value);
+                }
             });
         }
         call_real!(this, "SetKeyValue", fn(*const c_char, *const c_char) -> (), (), k, v);
@@ -347,11 +350,15 @@ pub(super) fn unauthenticated_bot_id() -> u64 {
     (1u64 << 56) | (4u64 << 52) | account as u64
 }
 
+const MAX_SERVER_PLAYERS: usize = 256;
+
 vmethod! {
     fn create_unauthenticated(_this: usize, ret: *mut u64) -> *mut u64 {
         let id = unauthenticated_bot_id();
         with_server(|s| {
-            s.players.insert(id, (String::new(), 0));
+            if s.players.len() < MAX_SERVER_PLAYERS || s.players.contains_key(&id) {
+                s.players.insert(id, (String::new(), 0));
+            }
         });
         if !ret.is_null() {
             // SAFETY: Non-null `ret` is the caller's hidden `CSteamID` return slot.
@@ -376,7 +383,9 @@ vmethod! {
     fn update_user_data(_this: usize, user: u64, name: *const c_char, score: u32) -> bool {
         let name = s(name);
         with_server(|s| {
-            s.players.insert(user, (name, score));
+            if s.players.len() < MAX_SERVER_PLAYERS || s.players.contains_key(&user) {
+                s.players.insert(user, (name, score));
+            }
         });
         true
     }

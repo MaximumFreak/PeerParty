@@ -172,9 +172,17 @@ struct State {
     pending_enter: HashMap<u64, u64>,
 }
 
+const MAX_TRACKED_LOBBIES: usize = 128;
+
 impl State {
     fn note_lobby_entered(&mut self, lobby: u64, roster: impl IntoIterator<Item = PeerId>) {
         self.pending_enter.remove(&lobby);
+        if self.entered_members.len() >= MAX_TRACKED_LOBBIES
+            && !self.entered_members.contains_key(&lobby)
+            && let Some(&oldest) = self.entered_members.keys().next()
+        {
+            self.entered_members.remove(&oldest);
+        }
         self.entered_members
             .insert(lobby, roster.into_iter().collect());
     }
@@ -191,10 +199,22 @@ impl State {
     ) -> bool {
         let members: HashSet<PeerId> = roster.into_iter().collect();
         let ready = members.contains(&me);
+        if self.entered_members.len() >= MAX_TRACKED_LOBBIES
+            && !self.entered_members.contains_key(&lobby)
+            && let Some(&oldest) = self.entered_members.keys().next()
+        {
+            self.entered_members.remove(&oldest);
+        }
         self.entered_members.insert(lobby, members);
         if ready {
             self.pending_enter.remove(&lobby);
         } else {
+            if self.pending_enter.len() >= MAX_TRACKED_LOBBIES
+                && !self.pending_enter.contains_key(&lobby)
+                && let Some(&oldest) = self.pending_enter.keys().next()
+            {
+                self.pending_enter.remove(&oldest);
+            }
             self.pending_enter.insert(lobby, call);
         }
         ready

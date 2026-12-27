@@ -442,7 +442,9 @@ crate::sys::ffi::ffi_fn! {
         };
         with_edit(h, |m| {
             for (k, v) in rs {
-                m.data.insert(k, v.unwrap_or_default());
+                if m.data.len() < MAX_DATA_KEYS || m.data.contains_key(&k) {
+                    m.data.insert(k, v.unwrap_or_default());
+                }
             }
             SUCCESS
         })

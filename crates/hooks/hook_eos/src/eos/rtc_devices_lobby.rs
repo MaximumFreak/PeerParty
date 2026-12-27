@@ -149,18 +149,24 @@ fn device_by_index(o: *const IndexOptions, output: bool) -> usize {
     else {
         return 0;
     };
+    const MAX_KEPT_DEVICES: usize = 64;
     let mut kept = super::super::lock_sdk(&STATE.kept, "eos.rtc.kept");
-    *kept
-        .entry((output, e.id.clone(), e.name.clone(), default))
-        .or_insert_with(|| {
-            let info = Box::leak(Box::new(Kept(DeviceInfo {
-                ApiVersion: 1,
-                bDefaultDevice: default as i32,
-                DeviceId: intern(&e.id),
-                DeviceName: intern(&e.name),
-            })));
-            &info.0 as *const DeviceInfo as usize
-        })
+    let key = (output, e.id.clone(), e.name.clone(), default);
+    if let Some(&ptr) = kept.get(&key) {
+        return ptr;
+    }
+    if kept.len() >= MAX_KEPT_DEVICES {
+        return 0;
+    }
+    let info = Box::leak(Box::new(Kept(DeviceInfo {
+        ApiVersion: 1,
+        bDefaultDevice: default as i32,
+        DeviceId: intern(&e.id),
+        DeviceName: intern(&e.name),
+    })));
+    let ptr = &info.0 as *const DeviceInfo as usize;
+    kept.insert(key, ptr);
+    ptr
 }
 
 crate::sys::ffi::ffi_fn! {

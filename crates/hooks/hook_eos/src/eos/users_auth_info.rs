@@ -445,7 +445,8 @@ crate::sys::ffi::ffi_fn! {
             let name = if ptr.is_null() {
                 String::new()
             } else {
-                crate::sys::read::cstr(ptr as usize).unwrap_or_default()
+                // SAFETY: `ptr` was checked non-null; `ids::text` reads a bounded C string safely.
+                unsafe { ids::text(ptr) }.unwrap_or_default()
             };
             // SAFETY: `o` was checked non-null above.
             (unsafe { (*o).LocalUserId }, name)
@@ -489,7 +490,8 @@ crate::sys::ffi::ffi_fn! {
             let ext = if ptr.is_null() {
                 String::new()
             } else {
-                crate::sys::read::cstr(ptr as usize).unwrap_or_default()
+                // SAFETY: `ptr` was checked non-null; `ids::text` reads a bounded C string safely.
+                unsafe { ids::text(ptr) }.unwrap_or_default()
             };
             // SAFETY: `o` was checked non-null above.
             unsafe { ((*o).LocalUserId, ext, (*o).AccountType) }

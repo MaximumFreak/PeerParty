@@ -61,16 +61,13 @@ pub(super) fn storage_list_files(core: &CoreObject) -> Vec<(String, u64, u64)> {
 }
 
 fn read_storage_bounded(path: &std::path::Path) -> Result<Vec<u8>, i32> {
-    use std::io::Read;
-    let file = std::fs::File::open(path).map_err(|_| DISCORD_RESULT_NOT_FOUND)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_STORAGE_WRITE_LEN as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| DISCORD_RESULT_INTERNAL_ERROR)?;
-    if bytes.len() > MAX_STORAGE_WRITE_LEN {
-        return Err(DISCORD_RESULT_INTERNAL_ERROR);
-    }
-    Ok(bytes)
+    crate::util::local_store::read_bounded(path, MAX_STORAGE_WRITE_LEN as u64).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            DISCORD_RESULT_NOT_FOUND
+        } else {
+            DISCORD_RESULT_INTERNAL_ERROR
+        }
+    })
 }
 
 ffi_fn! {
@@ -260,7 +257,7 @@ ffi_fn! {
             }
             ipc::local_store("Discord", parent);
         }
-        if std::fs::write(&path, bytes).is_err() {
+        if crate::util::local_store::write_atomic(&path, bytes).is_err() {
             return DISCORD_RESULT_INTERNAL_ERROR;
         }
         DISCORD_RESULT_OK

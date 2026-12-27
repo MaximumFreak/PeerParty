@@ -189,6 +189,8 @@ ffi_fn! {
     }
 }
 
+const MAX_LOG_CALLBACKS: usize = 32;
+
 ffi_fn! {
     pub unsafe extern "C" fn Discord_Client_AddLogCallback(
         client: *mut Discord_Client,
@@ -199,7 +201,10 @@ ffi_fn! {
     ) {
         let boxed = Arc::new(CallbackBox::new(cb, free, ud));
         if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.log").on_log.push(boxed);
+            let mut st = lock_social(&state, "discord.social.log");
+            if st.on_log.len() < MAX_LOG_CALLBACKS {
+                st.on_log.push(boxed);
+            }
         }
     }
 }
@@ -214,7 +219,10 @@ ffi_fn! {
     ) {
         let boxed = Arc::new(CallbackBox::new(cb, free, ud));
         if let Some(state) = client_state(client) {
-            lock_social(&state, "discord.social.log").on_log.push(boxed);
+            let mut st = lock_social(&state, "discord.social.log");
+            if st.on_log.len() < MAX_LOG_CALLBACKS {
+                st.on_log.push(boxed);
+            }
         }
     }
 }
