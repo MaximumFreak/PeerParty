@@ -134,18 +134,15 @@ impl Fmp4Muxer {
         if !self.init_sent || vcl_nals.is_empty() {
             return (init_seg, None);
         }
-        let mut avcc_sample = Vec::with_capacity(annex_b.len() + 16);
-        for nal in vcl_nals {
-            avcc_sample.extend_from_slice(&(nal.len() as u32).to_be_bytes());
-            avcc_sample.extend_from_slice(nal);
-        }
-        let frag = build_media_fragment(
+        let Some(frag) = build_media_fragment_nals(
             self.seq_number,
             self.decode_time,
             self.sample_duration,
             is_idr,
-            &avcc_sample,
-        );
+            &vcl_nals,
+        ) else {
+            return (init_seg, None);
+        };
         self.seq_number = self.seq_number.wrapping_add(1);
         self.decode_time = self
             .decode_time
@@ -301,41 +298,73 @@ fn build_init_segment(width: u16, height: u16, timescale: u32, sps: &[u8], pps: 
     concat_boxes(&[ftyp, moov])
 }
 
-fn build_media_fragment(
+const MOOF_SIZE: u32 = 100;
+const FRAG_HEADER_SIZE: usize = MOOF_SIZE as usize + 8;
+
+/// Builds a single-sample `moof+mdat` fragment directly into one allocation.
+///
+/// Layout (108-byte fixed header followed by AVCC length-prefixed NAL units):
+/// `moof(8) + mfhd(16) + traf(8 + tfhd(20) + tfdt(20) + trun(28)) + mdat_hdr(8)`.
+fn build_media_fragment_nals(
     seq_number: u32,
     decode_time: u64,
     sample_duration: u32,
     is_idr: bool,
-    sample_data: &[u8],
-) -> Vec<u8> {
-    let mfhd = full_box(b"mfhd", 0, 0, &seq_number.to_be_bytes());
-    // tfhd: flags = default-base-is-moof (0x020000) | default-sample-duration (0x000008)
-    let mut tfhd_b = Vec::with_capacity(8);
-    tfhd_b.extend_from_slice(&1u32.to_be_bytes()); // track_ID
-    tfhd_b.extend_from_slice(&sample_duration.to_be_bytes());
-    let tfhd = full_box(b"tfhd", 0, 0x020008, &tfhd_b);
-    let tfdt = full_box(b"tfdt", 1, 0, &decode_time.to_be_bytes());
-
-    // trun: flags = data-offset-present (0x001) | first-sample-flags (0x004) | sample-size (0x200)
+    vcl_nals: &[&[u8]],
+) -> Option<Vec<u8>> {
+    if vcl_nals.is_empty() {
+        return None;
+    }
+    let mut sample_len: usize = 0;
+    for nal in vcl_nals {
+        sample_len = sample_len.checked_add(4)?.checked_add(nal.len())?;
+    }
+    let sample_len_u32 = u32::try_from(sample_len).ok()?;
+    let mdat_size = 8u32.checked_add(sample_len_u32)?;
+    let total_len = FRAG_HEADER_SIZE.checked_add(sample_len)?;
     let first_flags: u32 = if is_idr { 0x0200_0000 } else { 0x0101_0000 };
-    // Compute data_offset once moof length is known:
-    // moof(8) + mfhd(16) + traf(8 + tfhd(20) + tfdt(20) + trun(28)) + mdat_hdr(8)
-    let mut trun_b = Vec::with_capacity(16);
-    trun_b.extend_from_slice(&1u32.to_be_bytes()); // sample_count = 1
-    trun_b.extend_from_slice(&0i32.to_be_bytes()); // placeholder for data_offset
-    trun_b.extend_from_slice(&first_flags.to_be_bytes());
-    trun_b.extend_from_slice(&(sample_data.len() as u32).to_be_bytes());
-    let trun = full_box(b"trun", 0, 0x000205, &trun_b);
 
-    let traf = mp4_box(b"traf", &concat_boxes(&[tfhd, tfdt, trun]));
-    let mut moof = mp4_box(b"moof", &concat_boxes(&[mfhd, traf]));
-    let data_offset = (moof.len() + 8) as i32;
-    // Patch trun data_offset (12 bytes before the end of moof: offset(4) + flags(4) + size(4)).
-    let patch_pos = moof.len() - 12;
-    moof[patch_pos..patch_pos + 4].copy_from_slice(&data_offset.to_be_bytes());
-
-    let mdat = mp4_box(b"mdat", sample_data);
-    concat_boxes(&[moof, mdat])
+    let mut out = Vec::with_capacity(total_len);
+    // moof (100 bytes)
+    out.extend_from_slice(&MOOF_SIZE.to_be_bytes());
+    out.extend_from_slice(b"moof");
+    // mfhd (16 bytes, v0, flags=0)
+    out.extend_from_slice(&16u32.to_be_bytes());
+    out.extend_from_slice(b"mfhd");
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&seq_number.to_be_bytes());
+    // traf (76 bytes)
+    out.extend_from_slice(&76u32.to_be_bytes());
+    out.extend_from_slice(b"traf");
+    // tfhd (20 bytes, v0, flags = default-base-is-moof | default-sample-duration)
+    out.extend_from_slice(&20u32.to_be_bytes());
+    out.extend_from_slice(b"tfhd");
+    out.extend_from_slice(&0x0002_0008u32.to_be_bytes());
+    out.extend_from_slice(&1u32.to_be_bytes()); // track_ID
+    out.extend_from_slice(&sample_duration.to_be_bytes());
+    // tfdt (20 bytes, v1, flags=0)
+    out.extend_from_slice(&20u32.to_be_bytes());
+    out.extend_from_slice(b"tfdt");
+    out.extend_from_slice(&0x0100_0000u32.to_be_bytes());
+    out.extend_from_slice(&decode_time.to_be_bytes());
+    // trun (28 bytes, v0, flags = data-offset | first-sample-flags | sample-size)
+    out.extend_from_slice(&28u32.to_be_bytes());
+    out.extend_from_slice(b"trun");
+    out.extend_from_slice(&0x0000_0205u32.to_be_bytes());
+    out.extend_from_slice(&1u32.to_be_bytes()); // sample_count = 1
+    out.extend_from_slice(&(FRAG_HEADER_SIZE as i32).to_be_bytes()); // data_offset = 108
+    out.extend_from_slice(&first_flags.to_be_bytes());
+    out.extend_from_slice(&sample_len_u32.to_be_bytes());
+    // mdat header (8 bytes)
+    out.extend_from_slice(&mdat_size.to_be_bytes());
+    out.extend_from_slice(b"mdat");
+    // AVCC length-prefixed NAL payloads
+    for nal in vcl_nals {
+        let nal_len = u32::try_from(nal.len()).ok()?;
+        out.extend_from_slice(&nal_len.to_be_bytes());
+        out.extend_from_slice(nal);
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -478,5 +507,112 @@ mod tests {
                 assert_parity(&buf[..len]);
             }
         }
+    }
+
+    fn build_media_fragment_ref(
+        seq_number: u32,
+        decode_time: u64,
+        sample_duration: u32,
+        is_idr: bool,
+        vcl_nals: &[&[u8]],
+    ) -> Vec<u8> {
+        let mut sample_data = Vec::new();
+        for nal in vcl_nals {
+            sample_data.extend_from_slice(&(nal.len() as u32).to_be_bytes());
+            sample_data.extend_from_slice(nal);
+        }
+        let mfhd = full_box(b"mfhd", 0, 0, &seq_number.to_be_bytes());
+        let mut tfhd_b = Vec::with_capacity(8);
+        tfhd_b.extend_from_slice(&1u32.to_be_bytes());
+        tfhd_b.extend_from_slice(&sample_duration.to_be_bytes());
+        let tfhd = full_box(b"tfhd", 0, 0x020008, &tfhd_b);
+        let tfdt = full_box(b"tfdt", 1, 0, &decode_time.to_be_bytes());
+        let first_flags: u32 = if is_idr { 0x0200_0000 } else { 0x0101_0000 };
+        let mut trun_b = Vec::with_capacity(16);
+        trun_b.extend_from_slice(&1u32.to_be_bytes());
+        trun_b.extend_from_slice(&0i32.to_be_bytes());
+        trun_b.extend_from_slice(&first_flags.to_be_bytes());
+        trun_b.extend_from_slice(&(sample_data.len() as u32).to_be_bytes());
+        let trun = full_box(b"trun", 0, 0x000205, &trun_b);
+        let traf = mp4_box(b"traf", &concat_boxes(&[tfhd, tfdt, trun]));
+        let mut moof = mp4_box(b"moof", &concat_boxes(&[mfhd, traf]));
+        let data_offset = (moof.len() + 8) as i32;
+        let patch_pos = moof.len() - 12;
+        moof[patch_pos..patch_pos + 4].copy_from_slice(&data_offset.to_be_bytes());
+        let mdat = mp4_box(b"mdat", &sample_data);
+        concat_boxes(&[moof, mdat])
+    }
+
+    #[test]
+    fn build_media_fragment_nals_matches_reference_byte_for_byte() {
+        assert!(build_media_fragment_nals(1, 0, 1500, true, &[]).is_none());
+
+        let cases: &[(u32, u64, u32, bool, &[&[u8]])] = &[
+            (1, 0, 1500, true, &[&[0x65, 0x88, 0x84, 0x01, 0x02]]),
+            (
+                2,
+                1500,
+                1500,
+                false,
+                &[&[0x41, 0x9A, 0x22, 0x03], &[0x06, 0x05, 0x01, 0x00]],
+            ),
+            (
+                u32::MAX,
+                0x0001_0002_0003_0004,
+                3000,
+                false,
+                &[&[0x41; 128], &[0x41; 32], &[0x06, 0xFF]],
+            ),
+        ];
+        for &(seq, dt, dur, is_idr, nals) in cases {
+            let expected = build_media_fragment_ref(seq, dt, dur, is_idr, nals);
+            let sample_len: usize = nals.iter().map(|n| 4 + n.len()).sum();
+            let Some(got) = build_media_fragment_nals(seq, dt, dur, is_idr, nals) else {
+                panic!("expected Some fragment for seq={seq}");
+            };
+            assert_eq!(got, expected);
+            assert_eq!(got.len(), 108 + sample_len);
+            assert_eq!(got.capacity(), 108 + sample_len);
+        }
+    }
+
+    #[test]
+    fn mux_access_unit_matches_reference_for_mixed_start_codes() {
+        let mut idr_au = Vec::new();
+        idr_au.extend_from_slice(&[0, 0, 0, 1, 0x67, 0x42, 0xE0, 0x28, 0xDA]); // SPS (4-byte sc)
+        idr_au.extend_from_slice(&[0, 0, 1, 0x68, 0xCE, 0x3C, 0x80]); // PPS (3-byte sc)
+        idr_au.extend_from_slice(&[0, 0, 1, 0x06, 0x05, 0x01]); // SEI (3-byte sc)
+        idr_au.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84, 0x01, 0x02]); // IDR (4-byte sc)
+
+        let mut p_au = Vec::new();
+        p_au.extend_from_slice(&[0, 0, 1, 0x41, 0x9A, 0x24, 0x6C]); // P-slice (3-byte sc)
+        p_au.extend_from_slice(&[0, 0, 0, 1, 0x41, 0x9B, 0x11]); // P-slice (4-byte sc)
+
+        let mut mux = Fmp4Muxer::new(1280, 720, 60);
+        let (init, frag_idr) = mux.mux_access_unit(&idr_au);
+        assert!(init.is_some());
+        let expected_idr = build_media_fragment_ref(
+            1,
+            0,
+            1500,
+            true,
+            &[&[0x06, 0x05, 0x01], &[0x65, 0x88, 0x84, 0x01, 0x02]],
+        );
+        assert_eq!(frag_idr.as_deref(), Some(expected_idr.as_slice()));
+
+        let (init_p, frag_p) = mux.mux_access_unit(&p_au);
+        assert!(init_p.is_none());
+        let expected_p = build_media_fragment_ref(
+            2,
+            1500,
+            1500,
+            false,
+            &[&[0x41, 0x9A, 0x24, 0x6C], &[0x41, 0x9B, 0x11]],
+        );
+        assert_eq!(frag_p.as_deref(), Some(expected_p.as_slice()));
+
+        // No VCL NALs -> returns None for fragment.
+        let (_, frag_empty) = mux.mux_access_unit(&[0, 0, 0, 1, 0x09, 0xF0]);
+        assert!(frag_empty.is_none());
     }
 }
