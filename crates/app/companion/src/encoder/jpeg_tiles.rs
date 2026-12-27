@@ -525,7 +525,7 @@ fn fdct_8x8(block: &mut [i32; 64]) {
 #[inline]
 const fn quant_recip(q: i32) -> u64 {
     let qu = q as u64;
-    ((1u64 << 32) + qu - 1) / qu
+    (1u64 << 32).div_ceil(qu)
 }
 
 #[inline]
