@@ -493,19 +493,17 @@ impl WgiState {
         }
     }
 
-    /// Resets all mutable runtime/session state for test isolation.
-    /// Process-lifetime installed detours (`detours`, `counters.enabled`, `counters.busy`)
-    /// are intentionally left intact.
-    #[cfg(test)]
-    pub(super) fn reset(&self) {
-        self.gamepads.forget();
-        self.navs.forget();
-        self.raws.forget();
+    fn clear_cached(&self, reset_multi_epoch: bool) {
+        for l in [&self.gamepads, &self.navs, &self.raws] {
+            l.forget();
+        }
         *super::super::lock_state(&self.one, "wgi::one") = None;
         *super::super::lock_state(&self.nav_one, "wgi::nav_one") = None;
         {
             let mut g = super::super::lock_state(&self.multi_gamepads, "wgi::multi_gamepads");
-            g.0 = 0;
+            if reset_multi_epoch {
+                g.0 = 0;
+            }
             g.1.clear();
         }
         super::super::lock_state(&self.stamps, "wgi::stamps").clear();
@@ -513,6 +511,14 @@ impl WgiState {
         self.rest.lock().clear();
         self.raw_meta.clear(release);
         self.counters.tried.store(0, Ordering::Relaxed);
+    }
+
+    /// Resets all mutable runtime/session state for test isolation.
+    /// Process-lifetime installed detours (`detours`, `counters.enabled`, `counters.busy`)
+    /// are intentionally left intact.
+    #[cfg(test)]
+    pub(super) fn reset(&self) {
+        self.clear_cached(true);
         self.counters.reads.store(0, Ordering::Relaxed);
         self.counters.poll.reset_session();
     }
@@ -538,19 +544,7 @@ pub fn hidden() {
 /// Controllers changed: the copy's own controllers are learnt again, and what has no
 /// controller to hook through yet is tried again (`input::devices_changed`).
 pub fn devices_changed() {
-    for l in [&STATE.gamepads, &STATE.navs, &STATE.raws] {
-        l.forget();
-    }
-    *super::super::lock_state(&STATE.one, "wgi::one") = None;
-    *super::super::lock_state(&STATE.nav_one, "wgi::nav_one") = None;
-    super::super::lock_state(&STATE.multi_gamepads, "wgi::multi_gamepads")
-        .1
-        .clear();
-    super::super::lock_state(&STATE.stamps, "wgi::stamps").clear();
-    super::super::lock_state(&STATE.axes, "wgi::axes").clear();
-    STATE.rest.lock().clear();
-    STATE.raw_meta.clear(release);
-    STATE.counters.tried.store(0, Ordering::Relaxed);
+    STATE.clear_cached(false);
     STATE.counters.poll.mark_devices_changed();
 }
 

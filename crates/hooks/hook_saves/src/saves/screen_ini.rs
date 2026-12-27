@@ -251,16 +251,7 @@ enum Enc {
 
 fn decode(b: &[u8]) -> Option<(Enc, String)> {
     if let Some(rest) = b.strip_prefix(&[0xFF, 0xFE]) {
-        if rest.len() % 2 != 0 {
-            return None;
-        }
-        let w: Vec<u16> = rest
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| u16::from_le_bytes(c))
-            .collect();
-        return String::from_utf16(&w).ok().map(|s| (Enc::Utf16, s));
+        return super::screen_learn::decode_utf16_le(rest).map(|s| (Enc::Utf16, s));
     }
     if let Some(rest) = b.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return std::str::from_utf8(rest)
@@ -274,10 +265,7 @@ fn decode(b: &[u8]) -> Option<(Enc, String)> {
 
 fn encode(enc: Enc, s: &str) -> Vec<u8> {
     match enc {
-        Enc::Utf16 => [0xFF, 0xFE]
-            .into_iter()
-            .chain(s.encode_utf16().flat_map(u16::to_le_bytes))
-            .collect(),
+        Enc::Utf16 => super::screen_learn::encode_utf16_le_bom(s),
         Enc::Utf8Bom => [0xEF, 0xBB, 0xBF].into_iter().chain(s.bytes()).collect(),
         Enc::Plain => s.as_bytes().to_vec(),
     }

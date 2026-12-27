@@ -60,9 +60,9 @@ pub(crate) use guess::{display_mode, guess_rules, settings_named};
 #[cfg(test)]
 pub(crate) use scan::{apply, find_rules, pair_of, restore};
 use scan::{as_text, excluded, plausible_h, plausible_w};
+pub(crate) use scan::{decode_utf16_le, encode_utf16_le_bom, restore_bytes, view_bytes};
 #[cfg(not(test))]
 use scan::{find_rules, pair_of};
-pub(crate) use scan::{restore_bytes, view_bytes};
 
 #[cfg(test)]
 use state::parse_cache;

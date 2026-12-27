@@ -197,6 +197,28 @@ fn resample_mono_q32(src: &[i16], src_rate: u32, dst_rate: u32) -> Vec<i16> {
     out
 }
 
+fn resample_to_stereo(
+    frames: usize,
+    rate: u32,
+    sample_pair: impl Fn(usize, usize, u32) -> [i16; 2],
+) -> Vec<[i16; 2]> {
+    let n = (frames as u64 * DEVICE_RATE as u64 / rate as u64) as usize;
+    if n == 0 {
+        return Vec::new();
+    }
+    let step = step_q32(rate, DEVICE_RATE);
+    let last = frames - 1;
+    let mut out = Vec::with_capacity(n);
+    let mut pos_q32 = 0u64;
+    for _ in 0..n {
+        let a = ((pos_q32 >> 32) as usize).min(last);
+        let b = (a + 1).min(last);
+        out.push(sample_pair(a, b, pos_q32 as u32));
+        pos_q32 = pos_q32.saturating_add(step);
+    }
+    out
+}
+
 /// A frame as 16 kHz stereo: its first two channels, or a mono frame on both sides.
 pub fn to_stereo(f: &Frame) -> Vec<[i16; 2]> {
     if f.rate == 0 || f.samples.is_empty() {
@@ -207,23 +229,10 @@ pub fn to_stereo(f: &Frame) -> Vec<[i16; 2]> {
         if f.rate == DEVICE_RATE {
             return f.samples.iter().map(|&s| [s, s]).collect();
         }
-        let n = (f.samples.len() as u64 * DEVICE_RATE as u64 / f.rate as u64) as usize;
-        if n == 0 {
-            return Vec::new();
-        }
-        let step = step_q32(f.rate, DEVICE_RATE);
-        let last = f.samples.len() - 1;
-        let mut out = Vec::with_capacity(n);
-        let mut pos_q32 = 0u64;
-        for _ in 0..n {
-            let a = ((pos_q32 >> 32) as usize).min(last);
-            let b = (a + 1).min(last);
-            let frac = pos_q32 as u32;
+        return resample_to_stereo(f.samples.len(), f.rate, |a, b, frac| {
             let s = lerp_q32(f.samples[a], f.samples[b], frac);
-            out.push([s, s]);
-            pos_q32 = pos_q32.saturating_add(step);
-        }
-        return out;
+            [s, s]
+        });
     }
     if f.samples.len() < 2 {
         return Vec::new();
@@ -237,26 +246,14 @@ pub fn to_stereo(f: &Frame) -> Vec<[i16; 2]> {
         }
         return out;
     }
-    let n = (frames as u64 * DEVICE_RATE as u64 / f.rate as u64) as usize;
-    if n == 0 {
-        return Vec::new();
-    }
-    let step = step_q32(f.rate, DEVICE_RATE);
-    let last = frames - 1;
-    let mut out = Vec::with_capacity(n);
-    let mut pos_q32 = 0u64;
-    for _ in 0..n {
-        let a = ((pos_q32 >> 32) as usize).min(last);
-        let b = (a + 1).min(last);
-        let frac = pos_q32 as u32;
+    resample_to_stereo(frames, f.rate, |a, b, frac| {
         let base_a = a * ch;
         let base_b = b * ch;
-        let l = lerp_q32(f.samples[base_a], f.samples[base_b], frac);
-        let r = lerp_q32(f.samples[base_a + 1], f.samples[base_b + 1], frac);
-        out.push([l, r]);
-        pos_q32 = pos_q32.saturating_add(step);
-    }
-    out
+        [
+            lerp_q32(f.samples[base_a], f.samples[base_b], frac),
+            lerp_q32(f.samples[base_a + 1], f.samples[base_b + 1], frac),
+        ]
+    })
 }
 
 pub(super) fn encode_audio(f: &Frame) -> Vec<u8> {

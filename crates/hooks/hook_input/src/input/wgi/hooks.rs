@@ -335,66 +335,43 @@ fn hook_nav_item(c: usize) -> usize {
     k
 }
 
+fn hook_first_in_view(
+    slot: &DetourSlot<GetVectorView>,
+    this: usize,
+    out: *mut usize,
+    bit: u32,
+    hook_item: fn(usize) -> usize,
+) -> i32 {
+    let Some(h) = slot.get() else { return -1 };
+    // SAFETY: Forwards the caller's `IVectorView` getter arguments to the real method.
+    let hr = unsafe { h.call(this, out) };
+    if hr >= 0 && !out.is_null() && STATE.counters.enabled.load(Ordering::Relaxed) & bit == 0 {
+        // SAFETY: `out` is non-null and the real getter succeeded.
+        let view = unsafe { *out };
+        // SAFETY: `view` is either null or a live `IVectorView` returned by the real call.
+        if let Some(c) = unsafe { first_in_view(view) } {
+            hook_item(c);
+            release(c);
+        }
+    }
+    hr
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_gamepads(this: usize, out: *mut usize) -> i32 {
-        let Some(h) = STATE.detours.get_gamepads.get() else { return -1 };
-        // SAFETY: Forwards the caller's `get_Gamepads` arguments to the real method.
-        let hr = unsafe { h.call(this, out) };
-        if hr >= 0
-            && !out.is_null()
-            && STATE.counters.enabled.load(Ordering::Relaxed) & GAMEPAD_BIT == 0
-        {
-            // SAFETY: `out` is non-null and the real `get_Gamepads` call succeeded.
-            let view = unsafe { *out };
-            // SAFETY: `view` is either null or a live `IVectorView<Gamepad>` returned by `get_Gamepads`.
-            if let Some(c) = unsafe { first_in_view(view) } {
-                hook_gamepad_item(c);
-                release(c);
-            }
-        }
-        hr
+        hook_first_in_view(&STATE.detours.get_gamepads, this, out, GAMEPAD_BIT, hook_gamepad_item)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_raws(this: usize, out: *mut usize) -> i32 {
-        let Some(h) = STATE.detours.get_raws.get() else { return -1 };
-        // SAFETY: Forwards the caller's `get_RawGameControllers` arguments to the real method.
-        let hr = unsafe { h.call(this, out) };
-        if hr >= 0
-            && !out.is_null()
-            && STATE.counters.enabled.load(Ordering::Relaxed) & RAW_BIT == 0
-        {
-            // SAFETY: `out` is non-null and the real `get_RawGameControllers` call succeeded.
-            let view = unsafe { *out };
-            // SAFETY: `view` is either null or a live `IVectorView<RawGameController>` returned by the real call.
-            if let Some(c) = unsafe { first_in_view(view) } {
-                hook_raw_item(c);
-                release(c);
-            }
-        }
-        hr
+        hook_first_in_view(&STATE.detours.get_raws, this, out, RAW_BIT, hook_raw_item)
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn get_navs(this: usize, out: *mut usize) -> i32 {
-        let Some(h) = STATE.detours.get_navs.get() else { return -1 };
-        // SAFETY: Forwards the caller's `get_UINavigationControllers` arguments to the real method.
-        let hr = unsafe { h.call(this, out) };
-        if hr >= 0
-            && !out.is_null()
-            && STATE.counters.enabled.load(Ordering::Relaxed) & NAV_BIT == 0
-        {
-            // SAFETY: `out` is non-null and the real `get_UINavigationControllers` call succeeded.
-            let view = unsafe { *out };
-            // SAFETY: `view` is either null or a live `IVectorView<UINavigationController>` returned by the real call.
-            if let Some(c) = unsafe { first_in_view(view) } {
-                hook_nav_item(c);
-                release(c);
-            }
-        }
-        hr
+        hook_first_in_view(&STATE.detours.get_navs, this, out, NAV_BIT, hook_nav_item)
     }
 }
 
