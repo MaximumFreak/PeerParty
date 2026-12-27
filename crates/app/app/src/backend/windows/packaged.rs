@@ -119,10 +119,13 @@ fn same_package_dir(registered: &Path, content: &Path) -> bool {
 /// or else (the launch helper, a tool) the package's main one.
 fn pick(exe: &Path, content: &Path, config: &str, manifest: &str) -> Option<(PathBuf, String)> {
     let programs = executables(config);
-    let wanted = exe.to_string_lossy().to_ascii_lowercase();
-    let listed = programs
-        .iter()
-        .find(|(n, _)| content.join(n).to_string_lossy().to_ascii_lowercase() == wanted);
+    let wanted = exe.to_string_lossy();
+    let listed = programs.iter().find(|(n, _)| {
+        content
+            .join(n)
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&wanted)
+    });
     let main = main_program(config);
     let chosen = listed.or_else(|| programs.iter().find(|(n, _)| Some(n) == main.as_ref()));
     let apps: Vec<String> = tags(manifest, "Application")
@@ -326,13 +329,13 @@ pub fn wait_for_game(pkg: &Package, helper: u32) -> Option<(HANDLE, u32)> {
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     };
-    let want = pkg.game.to_string_lossy().to_ascii_lowercase();
+    let want = pkg.game.to_string_lossy();
     let deadline = Instant::now() + Duration::from_secs(120);
     while Instant::now() < deadline {
         for pid in processes() {
             // The process started may be the game itself (no launch helper in between):
             // then it's the one, not one to pass over.
-            if image(pid).is_some_and(|p| p.to_ascii_lowercase() == want) {
+            if image(pid).is_some_and(|p| p.eq_ignore_ascii_case(&want)) {
                 // SAFETY: `OpenProcess` takes plain integer access flags and PID; result is null-checked.
                 let h = unsafe {
                     OpenProcess(

@@ -329,11 +329,8 @@ pub fn copies_running(exe: &Path) -> usize {
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
-    let mine = exe.to_string_lossy().to_ascii_lowercase();
-    let Some(name) = exe
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-    else {
+    let mine = exe.to_string_lossy();
+    let Some(name) = exe.file_name().map(|n| n.to_string_lossy()) else {
         return 0;
     };
     let own = std::process::id();
@@ -355,9 +352,9 @@ pub fn copies_running(exe: &Path) -> usize {
                 .position(|&c| c == 0)
                 .unwrap_or(e.szExeFile.len());
             if e.th32ProcessID != own
-                && String::from_utf16_lossy(&e.szExeFile[..len]).to_ascii_lowercase() == name
+                && String::from_utf16_lossy(&e.szExeFile[..len]).eq_ignore_ascii_case(&name)
                 && process_exe(e.th32ProcessID)
-                    .is_some_and(|p| p.to_string_lossy().to_ascii_lowercase() == mine)
+                    .is_some_and(|p| p.to_string_lossy().eq_ignore_ascii_case(&mine))
             {
                 n += 1;
             }

@@ -138,7 +138,12 @@ pub(crate) fn event_node_num(path: &str) -> Option<u32> {
 /// True for Steam Input's virtual Xbox 360 `uinput` pad (`BUS_VIRTUAL = 0x06`).
 #[cfg(any(unix, test))]
 pub(crate) fn is_virtual_xbox_pad(bus: u16, product: &str) -> bool {
-    bus == 0x06 && product.to_ascii_lowercase().contains("microsoft x-box")
+    const NEEDLE: &[u8] = b"microsoft x-box";
+    bus == 0x06
+        && product
+            .as_bytes()
+            .windows(NEEDLE.len())
+            .any(|w| w.eq_ignore_ascii_case(NEEDLE))
 }
 
 /// Extracts the trailing numeric pad index from a Steam Input virtual Xbox 360 name
