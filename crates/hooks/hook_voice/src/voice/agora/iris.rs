@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::voice::{self, Frame};
 
-use super::api::handle_call;
+use super::api::{handle_call, handle_snapshot_api};
 use super::state::{IrisEventCallback, STATE, dispatch_event};
 use super::x64::{active, real};
 
@@ -91,15 +91,17 @@ pub(super) fn register_engine(st: &mut super::state::AgoraState, handle: usize) 
     st.active_engines.insert(handle);
 }
 
-pub(super) fn destroy_engine(st: &mut super::state::AgoraState, engine_ptr: usize) -> bool {
+pub(super) fn destroy_engine(
+    st: &mut super::state::AgoraState,
+    engine_ptr: usize,
+) -> Option<Vec<String>> {
     if !st.active_engines.remove(&engine_ptr) {
-        return false;
+        return None;
     }
     if st.active_engines.is_empty() {
-        st.reset();
-        return true;
+        return Some(st.reset());
     }
-    false
+    None
 }
 
 macro_rules! fwd_iris {
@@ -142,11 +144,16 @@ crate::sys::ffi::ffi_fn! {
         if !active() {
             fwd_iris!(DestroyIrisApiEngine, unsafe extern "C" fn(*mut c_void), (engine_ptr));
         }
-        let should_stop = {
+        let rooms_to_leave = {
             let mut st = crate::sys::lock(&STATE);
             destroy_engine(&mut st, engine_ptr as usize)
         };
-        if should_stop {
+        if let Some(rooms) = rooms_to_leave {
+            if let Some(lan) = crate::net::lan() {
+                for room in rooms {
+                    voice::leave(lan, &room);
+                }
+            }
             super::state::stop_pump();
         }
     }
@@ -249,9 +256,14 @@ pub(super) fn call_iris_api_inner(
         &[]
     };
 
-    let (ret, result_json, callbacks, pending) = {
+    if let Some((ret, result_json)) = handle_snapshot_api(event_str) {
+        write_result_buf(param.result, &result_json);
+        return ret;
+    }
+
+    let (ret, result_json, callbacks, pending, ops) = {
         let mut st = crate::sys::lock(&STATE);
-        let (ret, res, evs) = handle_call(
+        let (ret, res, evs, ops) = handle_call(
             &mut st,
             engine_ptr as usize,
             event_str,
@@ -259,9 +271,10 @@ pub(super) fn call_iris_api_inner(
             buffers,
             lengths,
         );
-        (ret, res, st.active_callbacks(), evs)
+        (ret, res, st.active_callbacks(), evs, ops)
     };
 
+    ops.flush();
     write_result_buf(param.result, &result_json);
     for ev in pending {
         dispatch_event(&callbacks, ev);
@@ -320,8 +333,10 @@ crate::sys::ffi::ffi_fn! {
         _frame: *mut c_void,
         is_new_frame: *mut bool,
     ) -> c_int {
-        if !is_new_frame.is_null() {
-            // SAFETY: Checked non-null output bool pointer.
+        if !is_new_frame.is_null()
+            && crate::sys::win::writable(is_new_frame as usize, std::mem::size_of::<bool>())
+        {
+            // SAFETY: Checked non-null and writable for `size_of::<bool>()` bytes.
             unsafe { *is_new_frame = false };
         }
         IRIS_VIDEO_ERR_NO_CACHE
@@ -462,11 +477,7 @@ crate::sys::ffi::ffi_fn! {
         mute: bool,
     ) -> c_int {
         let mut st = crate::sys::lock(&STATE);
-        if mute {
-            st.spatial.muted_remotes.insert(uid);
-        } else {
-            st.spatial.muted_remotes.remove(&uid);
-        }
+        st.spatial.set_remote_muted(uid, mute);
         st.sync_all_rooms();
         0
     }

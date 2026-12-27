@@ -79,14 +79,14 @@ fn spatial_audio_gain_and_pan() {
 fn call_iris_api_lifecycle_and_events() {
     let mut st = AgoraState::default();
 
-    let (rc, res, _) = handle_call(&mut st, 0x1234, "RtcEngine_getNativeHandle", "{}", &[], &[]);
+    let (rc, res, _, _) = handle_call(&mut st, 0x1234, "RtcEngine_getNativeHandle", "{}", &[], &[]);
     assert_eq!(rc, 0);
     assert_eq!(
         Json::parse(&res).expect("json").get_u64("result"),
         Some(0x1234)
     );
 
-    let (rc, _, _) = handle_call(
+    let (rc, _, _, _) = handle_call(
         &mut st,
         0x1234,
         "RtcEngine_initialize_0320339",
@@ -98,7 +98,7 @@ fn call_iris_api_lifecycle_and_events() {
     assert!(st.initialized);
     assert_eq!(st.channel_profile, 1);
 
-    let (rc, _, evs) = handle_call(
+    let (rc, _, evs, ops) = handle_call(
         &mut st,
         0x1234,
         "RtcEngine_joinChannel_cdbb747",
@@ -107,6 +107,7 @@ fn call_iris_api_lifecycle_and_events() {
         &[],
     );
     assert_eq!(rc, 0);
+    assert_eq!(ops.joins.len(), 1);
     assert!(st.channels.contains_key("lobby-1"));
     assert!(
         evs.iter()
@@ -117,7 +118,7 @@ fn call_iris_api_lifecycle_and_events() {
             .any(|e| e.name == events::ON_CONNECTION_STATE_CHANGED)
     );
 
-    let (rc, res, _) = handle_call(
+    let (rc, res, _, _) = handle_call(
         &mut st,
         0x1234,
         "RtcEngine_getConnectionState",
@@ -131,7 +132,7 @@ fn call_iris_api_lifecycle_and_events() {
         Some(3)
     );
 
-    let (rc, res, _) = handle_call(
+    let (rc, res, _, _) = handle_call(
         &mut st,
         0x1234,
         "RtcEngine_createDataStream_5862815",
@@ -145,13 +146,15 @@ fn call_iris_api_lifecycle_and_events() {
         Some(1)
     );
 
-    let (rc, _, evs) = handle_call(&mut st, 0x1234, "RtcEngine_leaveChannel", "{}", &[], &[]);
+    let (rc, _, evs, ops) = handle_call(&mut st, 0x1234, "RtcEngine_leaveChannel", "{}", &[], &[]);
     assert_eq!(rc, 0);
+    assert_eq!(ops.leaves.len(), 1);
     assert!(st.channels.is_empty());
     assert!(evs.iter().any(|e| e.name == events::ON_LEAVE_CHANNEL));
 
-    let (rc, _, _) = handle_call(&mut st, 0x1234, "RtcEngine_release", "{}", &[], &[]);
+    let (rc, _, _, ops) = handle_call(&mut st, 0x1234, "RtcEngine_release", "{}", &[], &[]);
     assert_eq!(rc, 0);
+    assert!(ops.stop_pump);
     assert!(!st.initialized);
 }
 
@@ -313,7 +316,7 @@ fn device_volume_is_separate_from_signal_volume() {
     let mut st = AgoraState::default();
     let doc_sig_play = Json::parse(r#"{"volume":250}"#).unwrap();
     let doc_sig_rec = Json::parse(r#"{"volume":320}"#).unwrap();
-    let (rc, _, _) = handle_call(
+    let (rc, _, _, _) = handle_call(
         &mut st,
         1,
         "RtcEngine_adjustPlaybackSignalVolume",
@@ -322,7 +325,7 @@ fn device_volume_is_separate_from_signal_volume() {
         &[],
     );
     assert_eq!(rc, 0);
-    let (rc, _, _) = handle_call(
+    let (rc, _, _, _) = handle_call(
         &mut st,
         1,
         "RtcEngine_adjustRecordingSignalVolume",
@@ -335,7 +338,7 @@ fn device_volume_is_separate_from_signal_volume() {
     assert_eq!(st.recording_volume, 320);
 
     // Reading device volume must report default 255 (100%), not truncated signal volume.
-    let (rc, res, _) = handle_call(
+    let (rc, res, _, _) = handle_call(
         &mut st,
         1,
         "AudioDeviceManager_getPlaybackDeviceVolume",
@@ -347,7 +350,7 @@ fn device_volume_is_separate_from_signal_volume() {
     assert_eq!(Json::parse(&res).unwrap().get("volume").as_i64(), Some(255));
 
     // Setting device volume must not overwrite >100% signal boost.
-    let (rc, _, _) = handle_call(
+    let (rc, _, _, _) = handle_call(
         &mut st,
         1,
         "AudioDeviceManager_setPlaybackDeviceVolume",
@@ -359,7 +362,7 @@ fn device_volume_is_separate_from_signal_volume() {
     assert_eq!(st.playback_device_volume, 50);
     assert_eq!(st.playback_volume, 250);
 
-    let (rc, _, _) = handle_call(
+    let (rc, _, _, _) = handle_call(
         &mut st,
         1,
         "AudioDeviceManager_setRecordingDeviceVolume",
@@ -370,6 +373,23 @@ fn device_volume_is_separate_from_signal_volume() {
     assert_eq!(rc, 0);
     assert_eq!(st.recording_device_volume, 25);
     assert_eq!(st.recording_volume, 320);
+}
+
+#[test]
+fn spatial_muted_remotes_is_capped() {
+    use super::state::MAX_SPATIAL_REMOTES;
+
+    let mut sp = SpatialState::default();
+    for uid in 0..(MAX_SPATIAL_REMOTES as u32 + 32) {
+        sp.set_remote_muted(uid, true);
+    }
+    assert_eq!(sp.muted_remotes.len(), MAX_SPATIAL_REMOTES);
+
+    // Re-muting an existing uid stays valid and unmuting frees a slot.
+    sp.set_remote_muted(0, true);
+    assert_eq!(sp.muted_remotes.len(), MAX_SPATIAL_REMOTES);
+    sp.set_remote_muted(0, false);
+    assert_eq!(sp.muted_remotes.len(), MAX_SPATIAL_REMOTES - 1);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -383,17 +403,17 @@ fn destroy_engine_tracks_active_handles_and_ignores_unknown() {
     super::iris::register_engine(&mut st, 0x1002);
 
     // Unknown pointer must not reset state or stop pump.
-    assert!(!super::iris::destroy_engine(&mut st, 0xDEAD));
+    assert!(super::iris::destroy_engine(&mut st, 0xDEAD).is_none());
     assert!(st.initialized);
     assert_eq!(st.active_engines.len(), 2);
 
     // Destroying one of two active engines must leave state initialized.
-    assert!(!super::iris::destroy_engine(&mut st, 0x1001));
+    assert!(super::iris::destroy_engine(&mut st, 0x1001).is_none());
     assert!(st.initialized);
     assert_eq!(st.active_engines.len(), 1);
 
-    // Destroying the last active engine resets state and requests pump stop.
-    assert!(super::iris::destroy_engine(&mut st, 0x1002));
+    // Destroying the last active engine resets state and returns rooms to leave.
+    assert!(super::iris::destroy_engine(&mut st, 0x1002).is_some());
     assert!(!st.initialized);
     assert!(st.active_engines.is_empty());
 }
