@@ -584,3 +584,30 @@ fn listed_server_address_prefers_virtual_lan_ip() {
     );
     assert_eq!(advert::listed_server_address(None, None, 27015), None);
 }
+
+#[test]
+fn wildcard_matches_edge_cases_case_insensitively_and_utf8() {
+    assert!(advert::wildcard("", ""));
+    assert!(!advert::wildcard("", "a"));
+    assert!(advert::wildcard("*", ""));
+    assert!(advert::wildcard("**", ""));
+    assert!(advert::wildcard("***", "anything"));
+    assert!(advert::wildcard("abc", "AbC"));
+    assert!(!advert::wildcard("abc", "abcd"));
+    assert!(!advert::wildcard("abcd", "abc"));
+    assert!(advert::wildcard("a*", "ab"));
+    assert!(advert::wildcard("a*", "A"));
+    assert!(!advert::wildcard("a*", "ba"));
+    assert!(advert::wildcard("*b", "ab"));
+    assert!(advert::wildcard("*B", "b"));
+    assert!(!advert::wildcard("*b", "ba"));
+    assert!(advert::wildcard("foo*bar*baz", "FOOxBARbarBAZ"));
+    assert!(!advert::wildcard("foo*bar*baz", "fooxbarxba"));
+    assert!(advert::wildcard("*a*a", "aa"));
+    assert!(!advert::wildcard("*a*a", "a"));
+    assert!(advert::wildcard("*a*b*", "xxAyyBzz"));
+    assert!(advert::wildcard("café*LAN", "CAFé server lan"));
+    assert!(!advert::wildcard("café*LAN", "cafe server lan"));
+    assert!(advert::wildcard("日本語*テスト", "日本語-123-テスト"));
+    assert!(!advert::wildcard("日本語*テスト", "日本語-123-テス"));
+}

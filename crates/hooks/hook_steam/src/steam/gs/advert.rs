@@ -693,32 +693,34 @@ pub(super) fn version_number(v: &str) -> i32 {
 
 /// Steam's `*` wildcards, case-insensitive.
 pub(super) fn wildcard(pattern: &str, text: &str) -> bool {
-    let p = pattern.to_ascii_lowercase();
-    let t = text.to_ascii_lowercase();
-    let parts: Vec<&str> = p.split('*').collect();
-    if parts.len() == 1 {
-        return p == t;
-    }
-    let mut rest = t.as_str();
-    for (i, part) in parts.iter().enumerate() {
-        if part.is_empty() {
-            continue;
-        }
-        if i == 0 {
-            let Some(r) = rest.strip_prefix(part) else {
-                return false;
-            };
-            rest = r;
-        } else if i == parts.len() - 1 {
-            return rest.ends_with(part);
+    let pat = pattern.as_bytes();
+    let txt = text.as_bytes();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut match_ti = 0usize;
+    while ti < txt.len() {
+        if let Some(&pb) = pat.get(pi)
+            && pb != b'*'
+            && pb.eq_ignore_ascii_case(&txt[ti])
+        {
+            pi += 1;
+            ti += 1;
+        } else if pat.get(pi) == Some(&b'*') {
+            star = Some(pi);
+            pi += 1;
+            match_ti = ti;
+        } else if let Some(si) = star {
+            pi = si + 1;
+            match_ti += 1;
+            ti = match_ti;
         } else {
-            let Some(at) = rest.find(part) else {
-                return false;
-            };
-            rest = &rest[at + part.len()..];
+            return false;
         }
     }
-    true
+    while pat.get(pi) == Some(&b'*') {
+        pi += 1;
+    }
+    pi == pat.len()
 }
 
 pub(super) fn tag_list(v: &str) -> Vec<String> {
