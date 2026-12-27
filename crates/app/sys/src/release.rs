@@ -65,20 +65,21 @@ pub fn read_checksum(text: &str, file: &str) -> Option<([u8; 32], Option<u64>)> 
             .split_once(char::is_whitespace)
             .map(|(a, b)| (a, b.trim()))
             .unwrap_or((line, ""));
-        match first.to_ascii_lowercase().as_str() {
-            "sha256" | "sha256:" => sha = unhex::<32>(rest.trim_start_matches("sha256:")).or(sha),
-            "size" => size = rest.parse().ok().or(size),
-            "file" | "name" => other |= !same_file(rest, file),
-            "version" | "peerparty-release" => {}
-            _ => {
-                // sha256sum's form: the hash, then the file it is for (or nothing). Lines
-                // for other files are skipped.
-                if let Some(h) = unhex::<32>(first.trim_start_matches("sha256:"))
-                    && (rest.is_empty() || same_file(rest, file))
-                {
-                    sha = Some(h);
-                }
-            }
+        if first.eq_ignore_ascii_case("sha256") || first.eq_ignore_ascii_case("sha256:") {
+            sha = unhex::<32>(rest.trim_start_matches("sha256:")).or(sha);
+        } else if first.eq_ignore_ascii_case("size") {
+            size = rest.parse().ok().or(size);
+        } else if first.eq_ignore_ascii_case("file") || first.eq_ignore_ascii_case("name") {
+            other |= !same_file(rest, file);
+        } else if first.eq_ignore_ascii_case("version")
+            || first.eq_ignore_ascii_case("peerparty-release")
+        {
+        } else if let Some(h) = unhex::<32>(first.trim_start_matches("sha256:"))
+            && (rest.is_empty() || same_file(rest, file))
+        {
+            // sha256sum's form: the hash, then the file it is for (or nothing). Lines
+            // for other files are skipped.
+            sha = Some(h);
         }
     }
     // A `file` line naming another file: not this one's.
@@ -149,6 +150,22 @@ mod tests {
             None
         );
         assert_eq!(read_checksum("", "peerparty.exe"), None);
+    }
+
+    #[test]
+    fn reads_mixed_case_keywords() {
+        let h = sha256(b"exe");
+        let x = hex(&h);
+        let text = format!("VERSION 1.0\nFILE peerparty.exe\nSize 42\nSHA256: {x}\n");
+        assert_eq!(read_checksum(&text, "peerparty.exe"), Some((h, Some(42))));
+        let text2 = format!("Sha256 {x}\n");
+        assert_eq!(read_checksum(&text2, "peerparty.exe"), Some((h, None)));
+        let text3 = format!("NAME peerparty.exe\nSiZe 7\nsha256 {x}\n");
+        assert_eq!(read_checksum(&text3, "peerparty.exe"), Some((h, Some(7))));
+        assert_eq!(
+            read_checksum("PEErPaRtY-ReLeAsE 1\n", "peerparty.exe"),
+            None
+        );
     }
 
     #[test]

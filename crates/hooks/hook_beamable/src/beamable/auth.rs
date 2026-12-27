@@ -133,12 +133,13 @@ pub fn is_commerce_or_payment_path(path: &str) -> bool {
     if matches_commerce_path(&normalized) {
         return true;
     }
-    let raw_lower = path
-        .split(['?', '#'])
-        .next()
-        .unwrap_or(path)
-        .replace('\\', "/")
-        .to_ascii_lowercase();
+    let raw = path.split(['?', '#']).next().unwrap_or(path);
+    let raw_lower: std::borrow::Cow<'_, str> =
+        if raw.contains('\\') || raw.bytes().any(|b| b.is_ascii_uppercase()) {
+            std::borrow::Cow::Owned(raw.replace('\\', "/").to_ascii_lowercase())
+        } else {
+            std::borrow::Cow::Borrowed(raw)
+        };
     matches_commerce_path(&raw_lower)
 }
 
