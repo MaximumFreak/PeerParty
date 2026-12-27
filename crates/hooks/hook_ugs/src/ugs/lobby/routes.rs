@@ -157,12 +157,7 @@ fn query(body: &Json) -> Reply {
 }
 
 fn parse_max_players(v: &Json) -> Option<u32> {
-    let n = v.as_f64()?;
-    if n.is_finite() && n.fract() == 0.0 && (1.0..=100.0).contains(&n) {
-        Some(n as u32)
-    } else {
-        None
-    }
+    crate::ugs::parse_max_count(v)
 }
 
 // ---- create and join ----

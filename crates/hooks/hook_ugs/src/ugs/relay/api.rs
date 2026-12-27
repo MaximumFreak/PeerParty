@@ -63,7 +63,17 @@ pub(super) fn relay() -> Option<&'static Running> {
                     Ok(r) => r,
                     // Windows reports an ICMP "port unreachable" from a client that went
                     // away as an error on the next receive.
-                    Err(_) => continue,
+                    Err(e) => {
+                        if !matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock
+                                | std::io::ErrorKind::TimedOut
+                                | std::io::ErrorKind::Interrupted
+                        ) {
+                            std::thread::sleep(Duration::from_millis(15));
+                        }
+                        continue;
+                    }
                 };
                 let out = super::super::lock_sdk(&running.server, "ugs.relay.server").datagram(
                     from,
@@ -188,12 +198,7 @@ pub(super) fn allocation(
 }
 
 fn parse_max_connections(v: &Json) -> Option<u16> {
-    let n = v.as_f64()?;
-    if n.is_finite() && n.fract() == 0.0 && (1.0..=100.0).contains(&n) {
-        Some(n as u16)
-    } else {
-        None
-    }
+    crate::ugs::parse_max_count(v).map(|n| n as u16)
 }
 
 fn allocate(body: &Json) -> Reply {

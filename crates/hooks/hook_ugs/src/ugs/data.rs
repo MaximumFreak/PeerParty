@@ -62,8 +62,14 @@ fn store_path(root: Option<&Path>, owner: &str, access: &str) -> Option<PathBuf>
     )
 }
 
-/// Maximum bytes read from a local Cloud Save JSON file.
+/// Maximum bytes read from or written to a local Cloud Save JSON file.
 const MAX_STORE_BYTES: u64 = 16 * 1024 * 1024;
+/// Maximum number of items stored in a single local Cloud Save file.
+const MAX_STORE_ITEMS: usize = 4_096;
+/// Maximum UTF-8 byte length of a single Cloud Save item key.
+const MAX_KEY_BYTES: usize = 256;
+/// Maximum serialized JSON byte length of a single Cloud Save item value.
+const MAX_VALUE_BYTES: usize = 1024 * 1024;
 
 /// key -> {value, writeLock, created, modified}, in key order.
 /// A file there that isn't such an object is kept aside (`saves::set_aside_unreadable`)
@@ -88,17 +94,46 @@ fn load(path: &Option<PathBuf>) -> Vec<(String, Json)> {
     }
 }
 
-fn save(path: &Option<PathBuf>, items: &[(String, Json)]) -> bool {
+fn save_serialized(path: &Option<PathBuf>, encoded: &str) -> bool {
     let Some(p) = path else { return false };
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);
     }
     crate::ipc::local_store("Unity Cloud Save", p);
-    let ok = crate::saves::write_whole(p, Json::Obj(items.to_vec()).to_string().as_bytes()).is_ok();
+    let ok = crate::saves::write_whole(p, encoded.as_bytes()).is_ok();
     if !ok {
         log!("ugs cloud-save: couldn't write {}", p.display());
     }
     ok
+}
+
+fn save(path: &Option<PathBuf>, items: &[(String, Json)]) -> bool {
+    save_serialized(path, &Json::Obj(items.to_vec()).to_string())
+}
+
+fn payload_too_large(msg: &str) -> Reply {
+    (413, error_body(413, 0, "Payload Too Large", msg))
+}
+
+fn validate_item(key: &str, value: &Json) -> Result<(), Reply> {
+    if key.len() > MAX_KEY_BYTES {
+        return Err(payload_too_large("cloud save key exceeds maximum length"));
+    }
+    if value.to_string().len() > MAX_VALUE_BYTES {
+        return Err(payload_too_large("cloud save value exceeds maximum size"));
+    }
+    Ok(())
+}
+
+fn validate_and_encode(items: &[(String, Json)]) -> Result<String, Reply> {
+    if items.len() > MAX_STORE_ITEMS {
+        return Err(payload_too_large("cloud save item limit exceeded"));
+    }
+    let encoded = Json::Obj(items.to_vec()).to_string();
+    if encoded.len() as u64 > MAX_STORE_BYTES {
+        return Err(payload_too_large("cloud save exceeds maximum size"));
+    }
+    Ok(encoded)
 }
 
 fn query_param(path: &str, name: &str) -> Option<String> {
@@ -292,14 +327,23 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
         ("GET", ["keys"]) => listing(&items, &keys, false),
         ("POST", ["items"]) if writable => {
             let key = body.get("key").as_str().unwrap_or_default().to_string();
+            let value = body.get("value");
+            if let Err(reply) = validate_item(&key, value) {
+                return reply;
+            }
+            let mut next = items.clone();
             match set(
-                &mut items,
+                &mut next,
                 &key,
-                body.get("value").clone(),
+                value.clone(),
                 body.get("writeLock").as_str(),
             ) {
                 Ok(lock) => {
-                    if !save(&path_buf, &items) {
+                    let encoded = match validate_and_encode(&next) {
+                        Ok(s) => s,
+                        Err(reply) => return reply,
+                    };
+                    if !save_serialized(&path_buf, &encoded) {
                         return not_saved();
                     }
                     (
@@ -315,12 +359,11 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
             let mut next = items.clone();
             for d in body.get("data").as_arr() {
                 let key = d.get("key").as_str().unwrap_or_default().to_string();
-                match set(
-                    &mut next,
-                    &key,
-                    d.get("value").clone(),
-                    d.get("writeLock").as_str(),
-                ) {
+                let value = d.get("value");
+                if let Err(reply) = validate_item(&key, value) {
+                    return reply;
+                }
+                match set(&mut next, &key, value.clone(), d.get("writeLock").as_str()) {
                     Ok(lock) => results.push(Json::obj(vec![
                         ("key", Json::str(key)),
                         ("writeLock", Json::str(lock)),
@@ -328,8 +371,11 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
                     Err(k) => return conflict(&k.0),
                 }
             }
-            items = next;
-            if !save(&path_buf, &items) {
+            let encoded = match validate_and_encode(&next) {
+                Ok(s) => s,
+                Err(reply) => return reply,
+            };
+            if !save_serialized(&path_buf, &encoded) {
                 return not_saved();
             }
             (

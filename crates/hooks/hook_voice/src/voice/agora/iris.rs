@@ -484,7 +484,7 @@ crate::sys::ffi::ffi_fn! {
         _fwd_z: f32,
     ) -> c_int {
         let mut st = crate::sys::lock(&STATE);
-        st.spatial.remote_pos.insert(uid, [pos_x, pos_y, pos_z]);
+        st.spatial.set_remote_pos(uid, [pos_x, pos_y, pos_z]);
         st.sync_all_rooms();
         0
     }
@@ -564,7 +564,7 @@ crate::sys::ffi::ffi_fn! {
         _force_set: bool,
     ) -> c_int {
         let mut st = crate::sys::lock(&STATE);
-        st.spatial.remote_attenuation.insert(uid, attenuation as f32);
+        st.spatial.set_remote_attenuation(uid, attenuation as f32);
         st.sync_all_rooms();
         0
     }

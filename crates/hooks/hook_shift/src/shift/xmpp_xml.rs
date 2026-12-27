@@ -63,7 +63,7 @@ pub fn next_xml_event(buf: &mut Vec<u8>) -> Option<XmlEvent> {
 
         // Scan one complete top-level XML element with bounded nesting depth.
         let mut pos = 0usize;
-        let mut depth = 0usize;
+        let mut stack: Vec<(usize, usize)> = Vec::new();
         while pos < buf.len() {
             if pos > MAX_STANZA_LEN {
                 return Some(XmlEvent::Invalid);
@@ -91,19 +91,25 @@ pub fn next_xml_event(buf: &mut Vec<u8>) -> Option<XmlEvent> {
             let tag_end = find_tag_end(buf, pos)?;
             let is_close = buf.get(pos + 1) == Some(&b'/');
             let is_self_close = tag_end > pos + 1 && buf[tag_end - 1] == b'/';
+            let name_range = tag_name_range(buf, pos, is_close);
+            if name_range.0 == name_range.1 {
+                return Some(XmlEvent::Invalid);
+            }
             if is_close {
-                if depth == 0 {
+                let Some(open_range) = stack.pop() else {
+                    return Some(XmlEvent::Invalid);
+                };
+                if buf[open_range.0..open_range.1] != buf[name_range.0..name_range.1] {
                     return Some(XmlEvent::Invalid);
                 }
-                depth -= 1;
             } else if !is_self_close {
-                depth += 1;
-                if depth > MAX_XML_DEPTH {
+                if stack.len() >= MAX_XML_DEPTH {
                     return Some(XmlEvent::Invalid);
                 }
+                stack.push(name_range);
             }
             pos = tag_end + 1;
-            if depth == 0 {
+            if stack.is_empty() {
                 let raw: Vec<u8> = buf.drain(..pos).collect();
                 let Ok(s) = String::from_utf8(raw) else {
                     return Some(XmlEvent::Invalid);
@@ -113,6 +119,16 @@ pub fn next_xml_event(buf: &mut Vec<u8>) -> Option<XmlEvent> {
         }
         return None;
     }
+}
+
+fn tag_name_range(buf: &[u8], start: usize, is_close: bool) -> (usize, usize) {
+    let name_start = start + if is_close { 2 } else { 1 };
+    let rest = &buf[name_start..];
+    let len = rest
+        .iter()
+        .position(|&b| b.is_ascii_whitespace() || b == b'>' || b == b'/')
+        .unwrap_or(rest.len());
+    (name_start, name_start + len)
 }
 
 pub(super) fn is_valid_single_stanza(xml: &str) -> bool {

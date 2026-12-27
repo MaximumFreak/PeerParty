@@ -252,20 +252,7 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-/// Windows `WAVEFORMATEX` (`mmreg.h` under `pshpack1.h`): 18 bytes with no tail padding.
-#[repr(C, packed(2))]
-struct WaveFormatEx {
-    format_tag: u16,
-    channels: u16,
-    samples_per_sec: u32,
-    avg_bytes_per_sec: u32,
-    block_align: u16,
-    bits_per_sample: u16,
-    cb_size: u16,
-}
-
-const _: () =
-    assert!(size_of::<WaveFormatEx>() == 18 && std::mem::offset_of!(WaveFormatEx, cb_size) == 16);
+use super::WaveFormatEx;
 
 #[repr(C)]
 struct MediaType {
@@ -295,6 +282,7 @@ struct Silence {
     client: usize,
     render: usize,
     frames: u32,
+    started: bool,
 }
 
 impl Silence {
@@ -348,14 +336,16 @@ impl Silence {
             release(client);
             return None;
         }
-        let s = Silence {
+        let mut s = Silence {
             client,
             render,
             frames,
+            started: false,
         };
         if !s.top_up() || vcall!(client, 10, fn() -> Hresult) < 0 {
             return None;
         }
+        s.started = true;
         Some(s)
     }
 
@@ -392,7 +382,9 @@ impl Silence {
 
 impl Drop for Silence {
     fn drop(&mut self) {
-        vcall!(self.client, 11, fn() -> Hresult);
+        if self.started {
+            vcall!(self.client, 11, fn() -> Hresult);
+        }
         release(self.render);
         release(self.client);
     }

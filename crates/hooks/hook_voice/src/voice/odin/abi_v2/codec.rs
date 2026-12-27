@@ -154,6 +154,12 @@ crate::sys::ffi::ffi_fn! {
                 }
                 pcm
             } else {
+                if !unpacked.payload.len().is_multiple_of(2) {
+                    return err(
+                        OdinError::AudioDecodingFailed,
+                        "unaligned PCM payload length",
+                    );
+                }
                 unpacked
                     .payload
                     .as_chunks::<2>()

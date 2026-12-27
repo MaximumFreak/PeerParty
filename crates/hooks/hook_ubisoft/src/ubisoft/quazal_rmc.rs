@@ -78,13 +78,18 @@ impl QuazalEndpoint {
         }
     }
 
-    fn handle_secure_connection(&mut self, req: &RmcRequest, peer: SocketAddr) -> Vec<u8> {
+    fn peer_url(&self, peer: SocketAddr) -> (std::net::Ipv4Addr, String) {
         let lan_ip = super::super::reachable_lan_ip(self.server_ip);
         let peer_ip = match peer.ip() {
             std::net::IpAddr::V4(v4) if !super::super::is_process_loopback(v4) => v4,
             _ => lan_ip,
         };
-        let public_url = format!("prudp:/address={};port={}", peer_ip, peer.port());
+        let url = format!("prudp:/address={};port={}", peer_ip, peer.port());
+        (lan_ip, url)
+    }
+
+    fn handle_secure_connection(&mut self, req: &RmcRequest, peer: SocketAddr) -> Vec<u8> {
+        let (lan_ip, public_url) = self.peer_url(peer);
 
         let mut w = DdlWriter::new();
         match req.method_id {
@@ -263,12 +268,7 @@ impl QuazalEndpoint {
 
     fn handle_game_session(&mut self, req: &RmcRequest, peer: SocketAddr) -> Vec<u8> {
         let pid = self.peer_state(peer).pid;
-        let lan_ip = super::super::reachable_lan_ip(self.server_ip);
-        let peer_ip = match peer.ip() {
-            std::net::IpAddr::V4(v4) if !super::super::is_process_loopback(v4) => v4,
-            _ => lan_ip,
-        };
-        let default_url = format!("prudp:/address={};port={}", peer_ip, peer.port());
+        let (_lan_ip, default_url) = self.peer_url(peer);
 
         let mut r = DdlReader::new(&req.params);
         let mut w = DdlWriter::new();

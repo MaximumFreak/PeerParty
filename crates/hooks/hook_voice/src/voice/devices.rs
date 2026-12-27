@@ -3,23 +3,6 @@
 use super::opus::from_microphone;
 use super::*;
 
-/// Windows `WAVEFORMATEX` (`mmreg.h` under `pshpack1.h`): 18 bytes with no tail padding.
-#[cfg(windows)]
-#[repr(C, packed(2))]
-struct WaveFormatEx {
-    format_tag: u16,
-    channels: u16,
-    samples_per_sec: u32,
-    avg_bytes_per_sec: u32,
-    block_align: u16,
-    bits_per_sample: u16,
-    cb_size: u16,
-}
-
-#[cfg(windows)]
-const _: () =
-    assert!(size_of::<WaveFormatEx>() == 18 && std::mem::offset_of!(WaveFormatEx, cb_size) == 16);
-
 #[cfg(windows)]
 #[repr(C)]
 struct WaveHdr {
