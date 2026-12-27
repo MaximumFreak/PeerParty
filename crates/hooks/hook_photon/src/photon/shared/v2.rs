@@ -707,11 +707,17 @@ impl Server {
             wr.varlen(fixed(v), 6);
         }
         let n = c.destroys.len().min(PER_PACKET);
-        let destroys: Vec<u32> = c.destroys.drain(..n).collect();
-        for id in &destroys {
-            wr.varlen(u64::from(*id), 8);
+        let destroys: Vec<u32> = if n == 0 {
+            Vec::new()
+        } else if n == c.destroys.len() {
+            std::mem::take(&mut c.destroys)
+        } else {
+            c.destroys.drain(..n).collect()
+        };
+        for &id in &destroys {
+            wr.varlen(u64::from(id), 8);
         }
-        head.destroys = destroys.len() as u8;
+        head.destroys = n as u8;
         // Objects: the server's structs (the lowest ids) first, then dynamic objects from a
         // rotating cursor so >255 objects or >4 KB/tick churn can't starve higher-id objects.
         let state_at = wr.bit_len();

@@ -146,3 +146,29 @@ fn stream_bounds_and_bad_sink_buffers_are_rejected() {
     assert_eq!(removed.queue.len(), 1);
     assert!(removed.lent.is_empty());
 }
+
+#[test]
+fn voice_stream_feed_preserves_multi_frame_order_and_remainder() {
+    let mut st = Stream::new(1, StreamKind::Voice, voice_format(false), 200);
+    let mut input = Vec::with_capacity(BUFFER_SAMPLES * 2 + 123);
+    input.extend((0..BUFFER_SAMPLES).map(|_| 11i16));
+    input.extend((0..BUFFER_SAMPLES).map(|_| 22i16));
+    input.extend((0..123).map(|_| 33i16));
+    st.feed(&input);
+    assert_eq!(st.queue.len(), 2);
+    assert!(
+        st.queue
+            .front()
+            .is_some_and(|b| b.len() == BUFFER_SAMPLES && b.iter().all(|&x| x == 11))
+    );
+    assert!(
+        st.queue
+            .back()
+            .is_some_and(|b| b.len() == BUFFER_SAMPLES && b.iter().all(|&x| x == 22))
+    );
+    assert_eq!(st.partial.len(), 123);
+    assert!(st.partial.iter().all(|&x| x == 33));
+    st.feed(&vec![44i16; BUFFER_SAMPLES - 123]);
+    assert_eq!(st.queue.len(), 3);
+    assert!(st.partial.is_empty());
+}

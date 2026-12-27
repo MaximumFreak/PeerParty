@@ -20,105 +20,114 @@ pub enum XmlEvent {
 /// Pops the next XMPP stream event or complete top-level XML stanza from `buf`.
 /// Returns `None` when more bytes are needed. Enforces `MAX_XML_DEPTH` and `MAX_STANZA_LEN`.
 pub fn next_xml_event(buf: &mut Vec<u8>) -> Option<XmlEvent> {
-    loop {
-        // Strip leading whitespace / keepalive spaces.
-        let lead = buf
-            .iter()
-            .position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
-            .unwrap_or(buf.len());
-        if lead > 0 {
-            buf.drain(..lead);
-        }
-        if buf.is_empty() {
+    let mut cursor = 0usize;
+    let ev = (|| {
+        loop {
+            let rem = &buf[cursor..];
+            // Strip leading whitespace / keepalive spaces.
+            let lead = rem
+                .iter()
+                .position(|b| !matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+                .unwrap_or(rem.len());
+            cursor += lead;
+            let rem = &buf[cursor..];
+            if rem.is_empty() {
+                return None;
+            }
+            if rem[0] != b'<' {
+                return Some(XmlEvent::Invalid);
+            }
+
+            // Processing instruction `<?xml ... ?>` or comment `<!-- ... -->`.
+            if rem.starts_with(b"<?") {
+                let end = find_bytes(rem, b"?>")?;
+                cursor += end + 2;
+                continue;
+            }
+            if rem.starts_with(b"<!--") {
+                let end = find_bytes(rem, b"-->")?;
+                cursor += end + 3;
+                continue;
+            }
+
+            // Stream closing tag `</stream:stream>`.
+            if rem.starts_with(b"</stream:stream") {
+                let end = find_tag_end(rem, 0)?;
+                cursor += end + 1;
+                return Some(XmlEvent::StreamClose);
+            }
+            // Stream opening tag `<stream:stream ...>`.
+            if rem.starts_with(b"<stream:stream") {
+                let end = find_tag_end(rem, 0)?;
+                cursor += end + 1;
+                return Some(XmlEvent::StreamOpen);
+            }
+
+            // Scan one complete top-level XML element with bounded nesting depth.
+            let mut pos = 0usize;
+            let mut stack: Vec<(usize, usize)> = Vec::new();
+            while pos < rem.len() {
+                if pos > MAX_STANZA_LEN {
+                    return Some(XmlEvent::Invalid);
+                }
+                if rem[pos] != b'<' {
+                    let rel = rem[pos..].iter().position(|&b| b == b'<')?;
+                    pos += rel;
+                    continue;
+                }
+                if rem[pos..].starts_with(b"<![CDATA[") {
+                    let end = find_bytes(&rem[pos..], b"]]>")?;
+                    pos += end + 3;
+                    continue;
+                }
+                if rem[pos..].starts_with(b"<!--") {
+                    let end = find_bytes(&rem[pos..], b"-->")?;
+                    pos += end + 3;
+                    continue;
+                }
+                if rem[pos..].starts_with(b"<?") {
+                    let end = find_bytes(&rem[pos..], b"?>")?;
+                    pos += end + 2;
+                    continue;
+                }
+                let tag_end = find_tag_end(rem, pos)?;
+                let is_close = rem.get(pos + 1) == Some(&b'/');
+                let is_self_close = tag_end > pos + 1 && rem[tag_end - 1] == b'/';
+                let name_range = tag_name_range(rem, pos, is_close);
+                if name_range.0 == name_range.1 {
+                    return Some(XmlEvent::Invalid);
+                }
+                if is_close {
+                    let Some(open_range) = stack.pop() else {
+                        return Some(XmlEvent::Invalid);
+                    };
+                    if rem[open_range.0..open_range.1] != rem[name_range.0..name_range.1] {
+                        return Some(XmlEvent::Invalid);
+                    }
+                } else if !is_self_close {
+                    if stack.len() >= MAX_XML_DEPTH {
+                        return Some(XmlEvent::Invalid);
+                    }
+                    stack.push(name_range);
+                }
+                pos = tag_end + 1;
+                if stack.is_empty() {
+                    cursor += pos;
+                    let Ok(s) = std::str::from_utf8(&rem[..pos]) else {
+                        return Some(XmlEvent::Invalid);
+                    };
+                    return Some(XmlEvent::Stanza(s.to_owned()));
+                }
+            }
             return None;
         }
-        if buf[0] != b'<' {
-            return Some(XmlEvent::Invalid);
-        }
-
-        // Processing instruction `<?xml ... ?>` or comment `<!-- ... -->`.
-        if buf.starts_with(b"<?") {
-            let end = find_bytes(buf, b"?>")?;
-            buf.drain(..end + 2);
-            continue;
-        }
-        if buf.starts_with(b"<!--") {
-            let end = find_bytes(buf, b"-->")?;
-            buf.drain(..end + 3);
-            continue;
-        }
-
-        // Stream closing tag `</stream:stream>`.
-        if buf.starts_with(b"</stream:stream") {
-            let end = find_tag_end(buf, 0)?;
-            buf.drain(..end + 1);
-            return Some(XmlEvent::StreamClose);
-        }
-        // Stream opening tag `<stream:stream ...>`.
-        if buf.starts_with(b"<stream:stream") {
-            let end = find_tag_end(buf, 0)?;
-            buf.drain(..end + 1);
-            return Some(XmlEvent::StreamOpen);
-        }
-
-        // Scan one complete top-level XML element with bounded nesting depth.
-        let mut pos = 0usize;
-        let mut stack: Vec<(usize, usize)> = Vec::new();
-        while pos < buf.len() {
-            if pos > MAX_STANZA_LEN {
-                return Some(XmlEvent::Invalid);
-            }
-            if buf[pos] != b'<' {
-                let rel = buf[pos..].iter().position(|&b| b == b'<')?;
-                pos += rel;
-                continue;
-            }
-            if buf[pos..].starts_with(b"<![CDATA[") {
-                let end = find_bytes(&buf[pos..], b"]]>")?;
-                pos += end + 3;
-                continue;
-            }
-            if buf[pos..].starts_with(b"<!--") {
-                let end = find_bytes(&buf[pos..], b"-->")?;
-                pos += end + 3;
-                continue;
-            }
-            if buf[pos..].starts_with(b"<?") {
-                let end = find_bytes(&buf[pos..], b"?>")?;
-                pos += end + 2;
-                continue;
-            }
-            let tag_end = find_tag_end(buf, pos)?;
-            let is_close = buf.get(pos + 1) == Some(&b'/');
-            let is_self_close = tag_end > pos + 1 && buf[tag_end - 1] == b'/';
-            let name_range = tag_name_range(buf, pos, is_close);
-            if name_range.0 == name_range.1 {
-                return Some(XmlEvent::Invalid);
-            }
-            if is_close {
-                let Some(open_range) = stack.pop() else {
-                    return Some(XmlEvent::Invalid);
-                };
-                if buf[open_range.0..open_range.1] != buf[name_range.0..name_range.1] {
-                    return Some(XmlEvent::Invalid);
-                }
-            } else if !is_self_close {
-                if stack.len() >= MAX_XML_DEPTH {
-                    return Some(XmlEvent::Invalid);
-                }
-                stack.push(name_range);
-            }
-            pos = tag_end + 1;
-            if stack.is_empty() {
-                let raw: Vec<u8> = buf.drain(..pos).collect();
-                let Ok(s) = String::from_utf8(raw) else {
-                    return Some(XmlEvent::Invalid);
-                };
-                return Some(XmlEvent::Stanza(s));
-            }
-        }
-        return None;
+    })();
+    if cursor == buf.len() {
+        buf.clear();
+    } else if cursor > 0 {
+        buf.drain(..cursor);
     }
+    ev
 }
 
 fn tag_name_range(buf: &[u8], start: usize, is_close: bool) -> (usize, usize) {
@@ -450,7 +459,7 @@ fn xml_unescape(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::xml_unescape;
+    use super::{XmlEvent, next_xml_event, xml_unescape};
 
     #[test]
     fn xml_unescape_is_single_pass() {
@@ -461,5 +470,21 @@ mod tests {
             "<a attr=\"1&2\">'x'</a>"
         );
         assert_eq!(xml_unescape("plain & unknown;"), "plain & unknown;");
+    }
+
+    #[test]
+    fn next_xml_event_skips_preamble_and_drains_cursor() {
+        let mut buf =
+            b" \t\r\n<?xml version=\"1.0\"?><!-- hi --><stream:stream to=\"x\"><iq/>".to_vec();
+        assert_eq!(next_xml_event(&mut buf), Some(XmlEvent::StreamOpen));
+        assert_eq!(
+            next_xml_event(&mut buf),
+            Some(XmlEvent::Stanza("<iq/>".to_string()))
+        );
+        assert!(buf.is_empty());
+
+        let mut partial = b"  <?xml version=\"1.0\"".to_vec();
+        assert_eq!(next_xml_event(&mut partial), None);
+        assert_eq!(partial, b"<?xml version=\"1.0\"");
     }
 }
