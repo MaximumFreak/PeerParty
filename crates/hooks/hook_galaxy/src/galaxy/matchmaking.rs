@@ -299,9 +299,15 @@ vmethod! {
         q.max_results = 500;
         let search = lan.search(q);
         listener_live(listener);
+        const MAX_SEARCHES: usize = 64;
         let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
         let filters = std::mem::take(&mut st.filters);
         let count = st.count.take();
+        if st.searches.len() >= MAX_SEARCHES
+            && let Some(&oldest) = st.searches.keys().min()
+        {
+            st.searches.remove(&oldest);
+        }
         st.searches.insert(search, Search { listener, allow_full, filters, count });
         log!("galaxy RequestLobbyList");
     }
@@ -309,24 +315,35 @@ vmethod! {
 
 vmethod! { fn add_count_filter(_this: usize, n: u32) { ours(); crate::galaxy::lock_sdk(&S, "galaxy.s").count = Some(n as usize); } }
 
+const MAX_FILTERS: usize = 64;
+
 vmethod! {
     fn add_string_filter(_this: usize, key: *const c_char, value: *const c_char, cmp: u32) {
         ours();
-        crate::galaxy::lock_sdk(&S, "galaxy.s").filters.push(Filter::Str(s(key), s(value), cmp));
+        let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+        if st.filters.len() < MAX_FILTERS {
+            st.filters.push(Filter::Str(s(key), s(value), cmp));
+        }
     }
 }
 
 vmethod! {
     fn add_numerical_filter(_this: usize, key: *const c_char, value: i32, cmp: u32) {
         ours();
-        crate::galaxy::lock_sdk(&S, "galaxy.s").filters.push(Filter::Num(s(key), value as i64, cmp));
+        let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+        if st.filters.len() < MAX_FILTERS {
+            st.filters.push(Filter::Num(s(key), value as i64, cmp));
+        }
     }
 }
 
 vmethod! {
     fn add_near_filter(_this: usize, key: *const c_char, value: i32) {
         ours();
-        crate::galaxy::lock_sdk(&S, "galaxy.s").filters.push(Filter::Near(s(key), value as i64));
+        let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+        if st.filters.len() < MAX_FILTERS {
+            st.filters.push(Filter::Near(s(key), value as i64));
+        }
     }
 }
 

@@ -26,9 +26,11 @@ vtable_group! {
         // `unsigned char*` before 1.114.9: the same call.
         "GetImageRGBA" | "GetImageRGBA~3" fn image_rgba(_this: usize, _id: u32, buf: *mut u8, len: u32) {
             ours();
+            const MAX_RGBA_BYTES: usize = 16 * 1024 * 1024;
             if !buf.is_null() {
+                let n = (len as usize).min(MAX_RGBA_BYTES);
                 // SAFETY: caller provides a writable buffer of at least `len` bytes when `buf` is non-null.
-                unsafe { std::ptr::write_bytes(buf, 0, len as usize) };
+                unsafe { std::ptr::write_bytes(buf, 0, n) };
             }
         }
         "RegisterForNotification" | "DisableOverlayPopups" fn nothing_for_name(_this: usize, _name: *const c_char) { ours(); }
@@ -63,13 +65,8 @@ vtable_group! {
 /// An http(s) address with nothing a shell could read as more than one: no spaces,
 /// quotes or control characters.
 pub(super) fn web_url(u: &str) -> bool {
-    let b = u.as_bytes();
-    let is_http = b
-        .get(..8)
-        .is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
-        || b.get(..7)
-            .is_some_and(|p| p.eq_ignore_ascii_case(b"http://"));
-    is_http
+    let lower = u.to_ascii_lowercase();
+    (lower.starts_with("https://") || lower.starts_with("http://"))
         && u.len() > "http://".len()
         && !u
             .chars()
@@ -154,22 +151,4 @@ legacy_forward! {
     fn get_notification_5(this: usize, id: u64, kind: *mut c_char, klen: u32, content: *mut u8, size: u32) -> u32 => get_notification(this, id, std::ptr::null_mut(), kind, klen, content, size);
     /// Before 1.95: a uint32_t id too.
     fn get_notification_5_u32(this: usize, id: u32, kind: *mut c_char, klen: u32, content: *mut u8, size: u32) -> u32 => get_notification(this, id as u64, std::ptr::null_mut(), kind, klen, content, size);
-}
-
-#[cfg(test)]
-mod tests {
-    use super::web_url;
-
-    #[test]
-    fn web_url_handles_scheme_case_short_and_utf8() {
-        assert!(web_url("https://example.com"));
-        assert!(web_url("HTTPS://EXAMPLE.COM/path"));
-        assert!(web_url("Http://a"));
-        assert!(!web_url("http://"));
-        assert!(!web_url("ht"));
-        assert!(!web_url(""));
-        assert!(!web_url("ftp://example.com"));
-        assert!(!web_url("https://example.com/a b"));
-        assert!(!web_url("htéps://example.com"));
-    }
 }

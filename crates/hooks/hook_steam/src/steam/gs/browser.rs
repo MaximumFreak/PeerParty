@@ -80,7 +80,6 @@ pub(super) fn start_list(kind: ListKind, filters: Vec<(String, String)>, respons
         .then(|| lan().map(|l| l.search(Query::new(NS))))
         .flatten();
     log!("steam-lan server list {kind:?} request={handle:#x} filters={filters:?}");
-    const MAX_SERVER_LISTS: usize = 64;
     let mut inner = crate::steam::lock_sdk(&STATE.inner, "steam.gs.inner");
     if inner.lists.len() >= MAX_SERVER_LISTS
         && let Some(&oldest) = inner.lists.keys().min()
@@ -451,7 +450,12 @@ pub fn on_event(ev: &Event) {
             let Some(q) = st.queries.remove(&id) else {
                 continue;
             };
-            crate::sys::lock(&STATE.delivering).push(id);
+            let mut del = crate::sys::lock(&STATE.delivering);
+            if del.len() >= MAX_SERVER_LISTS {
+                del.remove(0);
+            }
+            del.push(id);
+            drop(del);
             let found = results
                 .iter()
                 .find(|l| l.namespace == NS && matches_address(l, q.ip, q.port));

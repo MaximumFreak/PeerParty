@@ -241,6 +241,13 @@ pub(super) unsafe fn hand_out_details(
     }
     let d = Box::new(lobby);
     let k = handle_key(&*d);
+    const MAX_EOS_HANDLES: usize = 256;
+    if details.len() >= MAX_EOS_HANDLES
+        && !details.contains_key(&k)
+        && let Some(&oldest) = details.keys().next()
+    {
+        details.remove(&oldest);
+    }
     details.insert(k, d);
     // SAFETY: `out` was checked non-null and caller guarantees it is writable.
     unsafe { *out = k };

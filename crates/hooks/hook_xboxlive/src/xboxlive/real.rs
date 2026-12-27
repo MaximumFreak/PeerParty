@@ -163,6 +163,18 @@ pub fn learn(method: &str, path_and_query: &str, request: &Json, answer: &str) {
         .learn(method, path_and_query, request, answer);
 }
 
+const MAX_LEARNED_PERMISSIONS: usize = 1024;
+
+fn insert_permission(l: &mut Learned, key: (u64, String), verdict: Verdict) {
+    if l.permissions.len() >= MAX_LEARNED_PERMISSIONS
+        && !l.permissions.contains_key(&key)
+        && let Some(oldest) = l.permissions.keys().next().cloned()
+    {
+        l.permissions.remove(&oldest);
+    }
+    l.permissions.insert(key, verdict);
+}
+
 fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: &Json) {
     let (path, q) = path_and_query
         .split_once('?')
@@ -198,8 +210,7 @@ fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: 
                 return;
             };
             let verdict = (!*allowed).then(|| first_reason(a));
-            l.permissions
-                .insert((target, setting.to_ascii_lowercase()), verdict);
+            insert_permission(l, (target, setting.to_ascii_lowercase()), verdict);
         }
         ["users", _, "permission", "validate"] => {
             let asked: Vec<String> = request
@@ -228,8 +239,7 @@ fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: 
                         continue;
                     };
                     let verdict = (!*allowed).then(|| first_reason(p));
-                    l.permissions
-                        .insert((target, name.to_ascii_lowercase()), verdict);
+                    insert_permission(l, (target, name.to_ascii_lowercase()), verdict);
                 }
             }
         }

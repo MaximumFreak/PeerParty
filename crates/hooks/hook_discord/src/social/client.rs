@@ -633,20 +633,29 @@ fn handle_invite(
     st.ids.insert(sender_uid, from);
     let msg_id = st.next_message_id();
     const MAX_INVITE_SECRETS: usize = 256;
-    if st.invite_secrets_by_msg.len() >= MAX_INVITE_SECRETS
-        && let Some(&oldest) = st.invite_secrets_by_msg.keys().min()
-    {
-        st.invite_secrets_by_msg.remove(&oldest);
-    }
-    st.invite_secrets_by_msg.insert(msg_id, secret.clone());
-    if st.invite_secrets_by_sender.len() >= MAX_INVITE_SECRETS
-        && !st.invite_secrets_by_sender.contains_key(&sender_uid)
-        && let Some(&oldest) = st.invite_secrets_by_sender.keys().next()
-    {
-        st.invite_secrets_by_sender.remove(&oldest);
-    }
-    st.invite_secrets_by_sender
-        .insert(sender_uid, secret.clone());
+    let SocialState {
+        invite_secrets_by_msg,
+        invite_secrets_by_msg_order,
+        invite_secrets_by_sender,
+        invite_secrets_by_sender_order,
+        ..
+    } = &mut *st;
+    crate::util::baas::bounded_fifo_insert(
+        invite_secrets_by_msg,
+        invite_secrets_by_msg_order,
+        msg_id,
+        secret.clone(),
+        MAX_INVITE_SECRETS,
+        true,
+    );
+    crate::util::baas::bounded_fifo_insert(
+        invite_secrets_by_sender,
+        invite_secrets_by_sender_order,
+        sender_uid,
+        secret.clone(),
+        MAX_INVITE_SECRETS,
+        true,
+    );
 
     let app_id = st.application_id;
     let inv = ActivityInviteData {

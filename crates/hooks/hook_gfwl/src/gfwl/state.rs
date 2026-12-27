@@ -351,24 +351,29 @@ pub fn get_user_property(prop_id: u32) -> Option<Vec<u8>> {
 // --- XOVERLAPPED ------------------------------------------------------------------------
 
 #[cfg(target_pointer_width = "32")]
+struct OverlappedApc {
+    status: u32,
+    count: u32,
+    routine: usize,
+    overlapped: usize,
+}
+
+#[cfg(target_pointer_width = "32")]
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn overlapped_completion_apc(param: usize) {
         if param == 0 {
             return;
         }
-        let words = param as *const u32;
-        // SAFETY: `param` was queued from a valid 28-byte `XOVERLAPPED` pointer in `complete_overlapped`.
-        let status = unsafe { words.add(0).read_unaligned() };
-        // SAFETY: Offset 1 word (`InternalHigh`) lies within the 28-byte `XOVERLAPPED`.
-        let count = unsafe { words.add(1).read_unaligned() };
-        // SAFETY: Offset 4 words (`pCompletionRoutine`) lies within the 28-byte `XOVERLAPPED`.
-        let routine = unsafe { words.add(4).read_unaligned() } as usize;
-        if routine != 0 {
+        // SAFETY: `param` was allocated with `Box::into_raw` in `complete_overlapped` and is
+        // reclaimed exactly once here.
+        let apc = unsafe { Box::from_raw(param as *mut OverlappedApc) };
+        if apc.routine != 0 {
             // SAFETY: `pCompletionRoutine` follows the 32-bit `XOVERLAPPED` completion callback ABI.
             let f: unsafe extern "system" fn(u32, u32, *mut c_void) =
-                unsafe { std::mem::transmute(routine) };
-            // SAFETY: Invokes the caller-supplied completion routine with the completed status and count.
-            unsafe { f(status, count, param as *mut c_void) };
+                unsafe { std::mem::transmute(apc.routine) };
+            // SAFETY: Invokes the caller-supplied completion routine with the completed status,
+            // count, and original `XOVERLAPPED` pointer without dereferencing it here.
+            unsafe { f(apc.status, apc.count, apc.overlapped as *mut c_void) };
         }
     }
 }
@@ -396,11 +401,20 @@ pub unsafe fn complete_overlapped(overlapped: *mut c_void, status: u32, count: u
             let routine = words.add(4).read_unaligned() as usize;
             if routine != 0 {
                 use windows_sys::Win32::System::Threading::{GetCurrentThread, QueueUserAPC};
-                let _ = QueueUserAPC(
+                let apc = Box::into_raw(Box::new(OverlappedApc {
+                    status,
+                    count,
+                    routine,
+                    overlapped: overlapped as usize,
+                }));
+                if QueueUserAPC(
                     Some(overlapped_completion_apc),
                     GetCurrentThread(),
-                    overlapped as usize,
-                );
+                    apc as usize,
+                ) == 0
+                {
+                    drop(Box::from_raw(apc));
+                }
             }
         }
         if !event.is_null() {

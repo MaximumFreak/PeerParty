@@ -250,9 +250,13 @@ eos_fn! {
         } else {
             Filter::Attr { key: a.key.clone(), op, value: a.value.clone() }
         };
+        const MAX_SEARCH_FILTERS: usize = 64;
         let key = a.key;
         super::super::lock_sdk(&H, "eos.lobby.h").search.with_mut(h, |s| {
             s.query.filters.retain(|f| !filter_matches(f, &key, op));
+            if s.query.filters.len() >= MAX_SEARCH_FILTERS {
+                return LIMIT_EXCEEDED;
+            }
             s.query.filters.push(filter);
             SUCCESS
         })

@@ -234,7 +234,7 @@ crate::sys::ffi::ffi_fn! {
             return complete(cb, cd, INVALID_PARAMETERS, "");
         };
         let mut spec = Lobby::new(NS);
-        spec.max_members = max_members.max(1);
+        spec.max_members = max_members.clamp(1, 256);
         spec.permission = permission;
         spec.allow_invites = v < abi::CREATELOBBY_ALLOW_INVITES
             // SAFETY: `v >= CREATELOBBY_ALLOW_INVITES` guarantees `bAllowInvites` is in bounds.

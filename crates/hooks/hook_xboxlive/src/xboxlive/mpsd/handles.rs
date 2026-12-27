@@ -20,6 +20,8 @@ fn collect_handles(lobby: &Lobby) -> Vec<Json> {
     out
 }
 
+const MAX_HANDLES_PER_LIST: usize = 64;
+
 pub(super) fn upsert_handle_in_list(list: &mut Vec<Json>, handle_json: &Json) {
     if handle_json
         .get("type")
@@ -33,6 +35,16 @@ pub(super) fn upsert_handle_in_list(list: &mut Vec<Json>, handle_json: &Json) {
                 .is_some_and(|t| t.eq_ignore_ascii_case("activity"))
                 && h.get("ownerXuid").as_str() == Some(owner))
         });
+    } else if let Some(id) = handle_json.get("id").as_str() {
+        list.retain(|h| {
+            !h.get("id")
+                .as_str()
+                .is_some_and(|existing| existing.eq_ignore_ascii_case(id))
+        });
+    }
+    if list.len() >= MAX_HANDLES_PER_LIST {
+        let drop_n = list.len() + 1 - MAX_HANDLES_PER_LIST;
+        list.drain(..drop_n);
     }
     list.push(handle_json.clone());
 }
@@ -180,14 +192,15 @@ pub(super) fn resolve_handle(handle_id: &str) -> Option<(String, String, String)
 }
 
 pub(super) fn query_handles(q: &str, body: &Json) -> (u16, String) {
-    let want_type = body.get("type").as_str().unwrap_or("activity");
+    let want_type = body
+        .get("type")
+        .as_str()
+        .unwrap_or("activity")
+        .to_ascii_lowercase();
     let scid = body.get("scid").as_str().filter(|s| !s.is_empty());
     let template = body.get("templateName").as_str().filter(|s| !s.is_empty());
-    let include_related = super::super::api::query(q, "include").is_some_and(|v| {
-        v.as_bytes()
-            .windows(11)
-            .any(|w| w.eq_ignore_ascii_case(b"relatedinfo"))
-    });
+    let include_related = super::super::api::query(q, "include")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("relatedinfo"));
 
     let mut owner_filter: Option<Vec<u64>> = None;
     let owners = body.get("owners");
@@ -220,7 +233,7 @@ pub(super) fn query_handles(q: &str, body: &Json) -> (u16, String) {
                 .get("type")
                 .as_str()
                 .unwrap_or_default()
-                .eq_ignore_ascii_case(want_type)
+                .eq_ignore_ascii_case(&want_type)
             {
                 continue;
             }

@@ -290,6 +290,16 @@ fn storage_read_null_buffer_and_partial_u64_bounds() {
             DISCORD_RESULT_INVALID_PAYLOAD
         );
 
+        let wait_cb = |core: *mut IDiscordCore| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while LAST_RES.load(Ordering::SeqCst) == -1 && std::time::Instant::now() < deadline {
+                ((*core).run_callbacks)(core);
+                if LAST_RES.load(Ordering::SeqCst) == -1 {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        };
+
         // Out-of-range u64 offsets (including >= 4 GiB on 32-bit targets) must clamp to EOF.
         for offset in [1u64 << 32, u64::MAX] {
             LAST_RES.store(-1, Ordering::SeqCst);
@@ -302,7 +312,7 @@ fn storage_read_null_buffer_and_partial_u64_bounds() {
                 std::ptr::null_mut(),
                 Some(on_read),
             );
-            ((*core).run_callbacks)(core);
+            wait_cb(core);
             assert_eq!(LAST_RES.load(Ordering::SeqCst), DISCORD_RESULT_OK);
             assert_eq!(LAST_LEN.load(Ordering::SeqCst), 0);
         }
@@ -318,7 +328,7 @@ fn storage_read_null_buffer_and_partial_u64_bounds() {
             std::ptr::null_mut(),
             Some(on_read),
         );
-        ((*core).run_callbacks)(core);
+        wait_cb(core);
         assert_eq!(LAST_RES.load(Ordering::SeqCst), DISCORD_RESULT_OK);
         assert_eq!(LAST_LEN.load(Ordering::SeqCst), 4);
 

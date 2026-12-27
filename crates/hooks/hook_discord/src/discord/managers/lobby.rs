@@ -443,6 +443,15 @@ ffi_fn! {
         if let Ok(c_sec) = CString::new(sec) {
             // SAFETY: Forwards valid `mgr`, parsed `lid`, NUL-terminated `c_sec`, and callback args.
             unsafe { lobby_connect(mgr, lid, c_sec.as_ptr(), callback_data, callback) };
+        } else {
+            let data = callback_data as usize;
+            lock_sdk(&core.state, "discord.lobby").push_cb(move || {
+                if let Some(f) = callback {
+                    let mut l = DiscordLobby::default();
+                    // SAFETY: Callback pointer and `data` come from the game; `l` is live.
+                    unsafe { f(data as *mut c_void, DISCORD_RESULT_INVALID_LOBBY_SECRET, &mut l) };
+                }
+            });
         }
     }
 }

@@ -167,7 +167,7 @@ ffi_fn! {
         if out.is_null() {
             return;
         }
-        let handles: Vec<Discord_Call> = client_state(client)
+        let mut handles: Vec<Discord_Call> = client_state(client)
             .map(|s| {
                 let st = lock_social(&s, "discord.social.calls");
                 st.calls
@@ -183,6 +183,12 @@ ffi_fn! {
             })
             .unwrap_or_default();
         let (ptr, size) = alloc_span_raw(&handles);
+        if ptr.is_null() && !handles.is_empty() {
+            for h in &mut handles {
+                // SAFETY: `h.opaque[0]` was just created by `box_opaque(CallHandleData)` above and not returned.
+                unsafe { super::super::handles::drop_opaque::<CallHandleData>(&mut h.opaque[0]) };
+            }
+        }
         // SAFETY: `out` was checked non-null and is valid for writing a `Discord_CallSpan`.
         unsafe { *out = Discord_CallSpan { ptr, size } };
     }

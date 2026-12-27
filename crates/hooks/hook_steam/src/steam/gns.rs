@@ -230,13 +230,14 @@ pub(super) fn lan() -> Option<&'static Lan> {
 /// A connection, listen socket or poll group handle: 0x5050xxxx, skipping any still in
 /// use when the 16-bit counter wraps.
 pub(super) fn new_handle(s: &mut State) -> u32 {
-    loop {
+    for _ in 0..65_536 {
         s.next = s.next.wrapping_add(1);
         let h = 0x5050_0000 | (s.next & 0xffff);
         if !s.conns.contains_key(&h) && !s.listens.contains_key(&h) && !s.groups.contains(&h) {
             return h;
         }
     }
+    0
 }
 
 pub(super) fn now_us() -> i64 {

@@ -136,9 +136,11 @@ vtable_group! {
         "GetFriendAvatarImageRGBA" fn avatar_rgba(this: usize, user: Gid, kind: u32, buf: *mut u8, len: u32) {
             if peer_of(gid(user)).is_some() {
                 ours();
+                const MAX_RGBA_BYTES: usize = 16 * 1024 * 1024;
                 if !buf.is_null() {
+                    let n = (len as usize).min(MAX_RGBA_BYTES);
                     // SAFETY: caller provides a writable buffer of at least `len` bytes when `buf` is non-null.
-                    unsafe { std::ptr::write_bytes(buf, 0, len as usize) };
+                    unsafe { std::ptr::write_bytes(buf, 0, n) };
                 }
                 return;
             }

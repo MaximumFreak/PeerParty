@@ -93,9 +93,14 @@ impl Activity {
     }
 }
 
+type LocalActivities = (
+    HashMap<(u32, u64), Activity>,
+    std::collections::VecDeque<(u32, u64)>,
+);
+
 /// Per-instance Multiplayer Activity cache (keyed by `(title_id, xuid)`).
 pub(crate) struct MpaState {
-    local: Mutex<HashMap<(u32, u64), Activity>>,
+    local: Mutex<LocalActivities>,
 }
 
 /// Maximum cached local multiplayer activity entries.
@@ -104,31 +109,40 @@ const MAX_MPA_ACTIVITIES: usize = 256;
 impl MpaState {
     pub(crate) fn new() -> Self {
         Self {
-            local: Mutex::new("xboxlive.mpa.local", HashMap::new()),
+            local: Mutex::new(
+                "xboxlive.mpa.local",
+                (HashMap::new(), std::collections::VecDeque::new()),
+            ),
         }
     }
 
     pub(crate) fn set(&self, xuid: u64, activity: Activity) {
-        let mut local = super::lock_sdk(&self.local, "xboxlive.mpa.local");
+        let mut guard = super::lock_sdk(&self.local, "xboxlive.mpa.local");
+        let (local, order) = &mut *guard;
         let key = (activity.title_id, xuid);
-        if local.len() >= MAX_MPA_ACTIVITIES
-            && !local.contains_key(&key)
-            && let Some(oldest) = local.keys().next().copied()
-        {
-            local.remove(&oldest);
-        }
-        local.insert(key, activity);
+        crate::util::baas::bounded_fifo_insert(
+            local,
+            order,
+            key,
+            activity,
+            MAX_MPA_ACTIVITIES,
+            true,
+        );
     }
 
     #[cfg(test)]
     pub(crate) fn clear(&self, title_id: u32, xuid: u64) {
-        super::lock_sdk(&self.local, "xboxlive.mpa.local").remove(&(title_id, xuid));
+        let mut guard = super::lock_sdk(&self.local, "xboxlive.mpa.local");
+        guard.0.remove(&(title_id, xuid));
+        guard.1.retain(|k| *k != (title_id, xuid));
     }
 
     pub(crate) fn clear_and_remaining(&self, title_id: u32, xuid: u64) -> Option<Activity> {
-        let mut local = super::lock_sdk(&self.local, "xboxlive.mpa.local");
-        local.remove(&(title_id, xuid));
-        local
+        let mut guard = super::lock_sdk(&self.local, "xboxlive.mpa.local");
+        guard.0.remove(&(title_id, xuid));
+        guard.1.retain(|k| *k != (title_id, xuid));
+        guard
+            .0
             .values()
             .max_by_key(|a| (a.sequence_number, a.title_id))
             .cloned()
@@ -136,6 +150,7 @@ impl MpaState {
 
     pub(crate) fn get(&self, title_id: u32, xuid: u64) -> Option<Activity> {
         super::lock_sdk(&self.local, "xboxlive.mpa.local")
+            .0
             .get(&(title_id, xuid))
             .cloned()
     }

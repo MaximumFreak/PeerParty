@@ -248,10 +248,15 @@ fn load(st: &mut Stats) {
     load_from(root().as_deref(), st);
 }
 
+const MAX_STATS_FILE_BYTES: u64 = 1024 * 1024;
+
 fn load_from(dir: Option<&std::path::Path>, st: &mut Stats) {
-    let Some(text) = dir.and_then(|r| std::fs::read_to_string(r.join("stats.tsv")).ok()) else {
+    let Some(bytes) = dir.and_then(|r| {
+        crate::util::local_store::read_bounded(&r.join("stats.tsv"), MAX_STATS_FILE_BYTES).ok()
+    }) else {
         return;
     };
+    let text = String::from_utf8_lossy(&bytes);
     for line in text.lines() {
         let mut it = line.splitn(3, '\t');
         let (Some(kind), Some(name), Some(value)) = (it.next(), it.next(), it.next()) else {

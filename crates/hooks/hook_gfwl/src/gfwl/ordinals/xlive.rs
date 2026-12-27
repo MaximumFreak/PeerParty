@@ -234,7 +234,7 @@ crate::sys::ffi::ffi_fn! {
         out_size: *mut u32,
         _ctx: *mut c_void,
     ) -> i32 {
-        if out_size.is_null() {
+        if out_size.is_null() || (in_buf.is_null() && in_size > 0) {
             return E_INVALIDARG as i32;
         }
         // SAFETY: `out_size` was checked non-null and caller guarantees it is readable.
