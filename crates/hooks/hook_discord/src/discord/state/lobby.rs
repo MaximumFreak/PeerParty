@@ -260,19 +260,32 @@ pub fn lobby_matches_filters(lobby: &LocalLobby, filters: &[SearchFilter]) -> bo
 pub fn sort_search_results(results: &mut [LocalLobby], sort: Option<&SearchSort>) {
     let Some(sort) = sort else { return };
     if sort.cast == DISCORD_SEARCH_CAST_NUMBER {
+        struct TotalF64(f64);
+        impl PartialEq for TotalF64 {
+            fn eq(&self, other: &Self) -> bool {
+                self.0.total_cmp(&other.0).is_eq()
+            }
+        }
+        impl Eq for TotalF64 {}
+        impl PartialOrd for TotalF64 {
+            fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+        impl Ord for TotalF64 {
+            fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+                self.0.total_cmp(&other.0)
+            }
+        }
         let target = sort.target.parse::<f64>().unwrap_or(0.0);
-        results.sort_by(|a, b| {
-            let da = a
-                .metadata
-                .get(&sort.key)
-                .and_then(|v| v.parse::<f64>().ok())
-                .map_or(f64::INFINITY, |v| (v - target).abs());
-            let db = b
-                .metadata
-                .get(&sort.key)
-                .and_then(|v| v.parse::<f64>().ok())
-                .map_or(f64::INFINITY, |v| (v - target).abs());
-            da.total_cmp(&db)
+        results.sort_by_cached_key(|lobby| {
+            TotalF64(
+                lobby
+                    .metadata
+                    .get(&sort.key)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .map_or(f64::INFINITY, |v| (v - target).abs()),
+            )
         });
     } else {
         results.sort_by(|a, b| {
@@ -368,5 +381,34 @@ mod tests {
             &lobby_flt,
             &num_filter("rating", DISCORD_SEARCH_CMP_NE, "10.001")
         ));
+    }
+
+    #[test]
+    fn sort_search_results_numeric_handles_ties_non_numeric_and_missing() {
+        let make = |id: i64, val: Option<&str>| {
+            let mut l = lobby_with("other", "x");
+            l.id = id;
+            if let Some(v) = val {
+                l.metadata.insert("score".into(), v.into());
+            }
+            l
+        };
+        let mut results = vec![
+            make(1, None),
+            make(2, Some("not-a-number")),
+            make(3, Some("15")),
+            make(4, Some("12")),
+            make(5, Some("8")),
+            make(6, Some("10")),
+        ];
+        let sort = SearchSort {
+            key: "score".into(),
+            cast: DISCORD_SEARCH_CAST_NUMBER,
+            target: "10".into(),
+        };
+        sort_search_results(&mut results, Some(&sort));
+        let ids: Vec<i64> = results.iter().map(|l| l.id).collect();
+        // Distances from 10: 6->0, 4->2, 5->2 (stable tie), 3->5, 1->inf, 2->inf (stable tie).
+        assert_eq!(ids, vec![6, 4, 5, 3, 1, 2]);
     }
 }
