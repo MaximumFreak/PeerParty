@@ -8,6 +8,7 @@
 //!   empty lists.
 
 use std::collections::{HashMap, VecDeque};
+use std::fmt::Write as _;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::OnceLock;
@@ -706,29 +707,89 @@ fn handle_storm_sessions(
 }
 
 fn render_session_json(rec: &quazal::SessionRecord) -> String {
-    let players: Vec<String> = rec.participants.iter().map(|p| p.to_string()).collect();
-    let mut attr_pairs: Vec<String> = rec
+    let mut attr_pairs: Vec<(&str, &str)> = rec
         .attrs
         .iter()
-        .map(|(k, v)| format!("{}:{}", json_str(k), json_str(v)))
+        .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    attr_pairs.sort();
-    let uuid_field = match rec.session_uuid {
-        Some(ref u) => format!(r#","sessionUuid":{}"#, json_str(u)),
-        None => String::new(),
-    };
-    format!(
-        r#"{{"sessionId":{},"typeId":{},"name":{},"hostPid":{},"hostPeerUrl":{},"maxPlayers":{},"players":[{}],"attributes":{{{}}}{}}}"#,
-        rec.session_id,
-        rec.type_id,
-        json_str(&rec.name),
-        rec.host_pid,
-        json_str(&rec.host_url),
-        rec.max_players,
-        players.join(","),
-        attr_pairs.join(","),
-        uuid_field,
-    )
+    attr_pairs.sort_unstable_by_key(|(k, _)| *k);
+
+    let est_attrs: usize = attr_pairs.iter().map(|(k, v)| k.len() + v.len() + 6).sum();
+    let est_uuid = rec.session_uuid.as_ref().map_or(0, |u| u.len() + 18);
+    let cap = 128
+        + rec.name.len()
+        + rec.host_url.len()
+        + rec.participants.len() * 11
+        + est_attrs
+        + est_uuid;
+    let mut out = String::with_capacity(cap);
+
+    let _ = write!(
+        out,
+        r#"{{"sessionId":{},"typeId":{},"name":"#,
+        rec.session_id, rec.type_id
+    );
+    escape_json_into(&mut out, &rec.name);
+    let _ = write!(out, r#","hostPid":{},"hostPeerUrl":"#, rec.host_pid);
+    escape_json_into(&mut out, &rec.host_url);
+    let _ = write!(out, r#","maxPlayers":{},"players":["#, rec.max_players);
+    for (i, pid) in rec.participants.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{pid}");
+    }
+    out.push_str(r#"],"attributes":{"#);
+    for (i, (k, v)) in attr_pairs.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        escape_json_into(&mut out, k);
+        out.push(':');
+        escape_json_into(&mut out, v);
+    }
+    out.push('}');
+    if let Some(ref u) = rec.session_uuid {
+        out.push_str(r#","sessionUuid":"#);
+        escape_json_into(&mut out, u);
+    }
+    out.push('}');
+    out
+}
+
+fn escape_json_into(out: &mut String, s: &str) {
+    out.push('"');
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    // Scan raw bytes for `"`, `\`, or ASCII control bytes (< 0x20). All three are ASCII (< 0x80),
+    // so they cannot appear inside a multi-byte UTF-8 sequence and every slice boundary stays valid.
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0..0x20 => {
+                if start < i {
+                    out.push_str(&s[start..i]);
+                }
+                let _ = write!(out, "\\u{b:04x}");
+                start = i + 1;
+                continue;
+            }
+            _ => continue,
+        };
+        if start < i {
+            out.push_str(&s[start..i]);
+        }
+        out.push_str(esc);
+        start = i + 1;
+    }
+    if start < bytes.len() {
+        out.push_str(&s[start..]);
+    }
+    out.push('"');
 }
 
 fn json_str(s: &str) -> String {
@@ -860,5 +921,79 @@ mod ws_tests {
         assert!(!is_store_path("/v1/catalogs_info"));
         assert!(!is_store_path("/v1/orders_history"));
         assert!(!is_store_path("/v1/profiles/sessions"));
+    }
+
+    #[test]
+    fn render_session_json_parity_and_escaping() {
+        let mut cases: Vec<String> = [
+            "",
+            "plain ascii 123",
+            "quote\"slash\\nl\ncr\rtab\t",
+            "café 日本語 🎮",
+            "mix\x00\x08\x0c\x1f\"\\✓",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        cases.extend((0u8..0x20).map(|b| (b as char).to_string()));
+        let mut buf = String::new();
+        for s in &cases {
+            buf.clear();
+            escape_json_into(&mut buf, s);
+            assert_eq!(buf, json_str(s), "mismatch for {s:?}");
+        }
+        let rec = quazal::SessionRecord {
+            session_id: 42,
+            session_uuid: Some("123e4567-e89b-12d3-a456-426614174000".into()),
+            type_id: 7,
+            host_pid: 1001,
+            host_url: "udp:/address=127.0.0.1;port=21037\\path".into(),
+            name: "Room \"A\"\n日本語".into(),
+            max_players: 8,
+            participants: vec![1001, 2002],
+            lobby_id: None,
+            attrs: HashMap::from([("k\"\\1".into(), "v\n\r\t\x00\x1f café".into())]),
+        };
+        let got = render_session_json(&rec);
+        let expected = concat!(
+            r#"{"sessionId":42,"typeId":7,"name":"Room \"A\"\n日本語","#,
+            r#""hostPid":1001,"hostPeerUrl":"udp:/address=127.0.0.1;port=21037\\path","#,
+            r#""maxPlayers":8,"players":[1001,2002],"#,
+            r#""attributes":{"k\"\\1":"v\n\r\t\u0000\u001f café"},"#,
+            r#""sessionUuid":"123e4567-e89b-12d3-a456-426614174000"}"#,
+        );
+        assert_eq!(got, expected);
+        assert!(Json::parse(&got).is_some());
+    }
+
+    #[test]
+    fn render_session_json_empty_players_and_sorted_attrs() {
+        let empty = quazal::SessionRecord {
+            session_id: 1,
+            session_uuid: None,
+            type_id: 2,
+            host_pid: 3,
+            host_url: "udp:/address=10.0.0.1;port=21037".into(),
+            name: "empty".into(),
+            max_players: 4,
+            participants: Vec::new(),
+            lobby_id: None,
+            attrs: HashMap::new(),
+        };
+        assert_eq!(
+            render_session_json(&empty),
+            r#"{"sessionId":1,"typeId":2,"name":"empty","hostPid":3,"hostPeerUrl":"udp:/address=10.0.0.1;port=21037","maxPlayers":4,"players":[],"attributes":{}}"#
+        );
+        let sorted = quazal::SessionRecord {
+            participants: vec![10, 20, 30],
+            attrs: [("z", "4"), ("a", "1"), ("m", "3"), ("b", "2")]
+                .map(|(k, v)| (k.into(), v.into()))
+                .into(),
+            ..empty
+        };
+        assert_eq!(
+            render_session_json(&sorted),
+            r#"{"sessionId":1,"typeId":2,"name":"empty","hostPid":3,"hostPeerUrl":"udp:/address=10.0.0.1;port=21037","maxPlayers":4,"players":[10,20,30],"attributes":{"a":"1","b":"2","m":"3","z":"4"}}"#
+        );
     }
 }
