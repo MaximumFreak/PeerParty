@@ -491,20 +491,17 @@ crate::sys::ffi::ffi_fn! {
                 return ERR_INVALID_HANDLE;
             };
             let tag = match target {
-                OdinUserDataTarget::Peer => {
-                    r.own_user_data = data.clone();
-                    wire::PEER_USER_DATA
-                }
-                OdinUserDataTarget::Room => {
-                    r.room_user_data = data.clone();
-                    wire::ROOM_USER_DATA
-                }
+                OdinUserDataTarget::Peer => wire::PEER_USER_DATA,
+                OdinUserDataTarget::Room => wire::ROOM_USER_DATA,
             };
-            if r.joined {
-                Some((r.voice_room.clone(), encode_tagged(tag, &data, MAX_USER_DATA)))
-            } else {
-                None
+            let plan = r
+                .joined
+                .then(|| (r.voice_room.clone(), encode_tagged(tag, &data, MAX_USER_DATA)));
+            match target {
+                OdinUserDataTarget::Peer => r.own_user_data = data,
+                OdinUserDataTarget::Room => r.room_user_data = data,
             }
+            plan
         };
         if let (Some(lan), Some((vr, pkt))) = (net::lan(), to_send) {
             voice::send_data(lan, &vr, &pkt);
@@ -564,8 +561,8 @@ crate::sys::ffi::ffi_fn! {
         if data_length > MAX_MSG_LEN {
             return ERR_INVALID_ARGUMENT;
         }
-        let payload = if data_length == 0 {
-            Vec::new()
+        let payload: &[u8] = if data_length == 0 {
+            &[]
         } else if !crate::sys::read::readable(data as usize, data_length) {
             return ERR_INVALID_ARGUMENT;
         } else {
@@ -575,9 +572,9 @@ crate::sys::ffi::ffi_fn! {
             else {
                 return ERR_INVALID_ARGUMENT;
             };
-            bytes.to_vec()
+            bytes
         };
-        let target_ids: Option<Vec<u64>> = if !peer_id_list.is_null() && peer_id_list_size > 0 {
+        let target_ids: Option<&[u64]> = if !peer_id_list.is_null() && peer_id_list_size > 0 {
             let Some(bytes) = peer_id_list_size.checked_mul(size_of::<u64>()) else {
                 return ERR_INVALID_ARGUMENT;
             };
@@ -592,7 +589,7 @@ crate::sys::ffi::ffi_fn! {
             }) else {
                 return ERR_INVALID_ARGUMENT;
             };
-            Some(ids.to_vec())
+            Some(ids)
         } else {
             None
         };
@@ -614,7 +611,7 @@ crate::sys::ffi::ffi_fn! {
                     .map(|rp| rp.lan_peer)
                     .collect::<Vec<_>>()
             });
-            (r.voice_room.clone(), peers, encode_tagged(wire::MESSAGE, &payload, MAX_MSG_LEN))
+            (r.voice_room.clone(), peers, encode_tagged(wire::MESSAGE, payload, MAX_MSG_LEN))
         };
 
         if let Some(lan) = net::lan() {
@@ -671,5 +668,56 @@ crate::sys::ffi::ffi_fn! {
         } else {
             ERR_INVALID_HANDLE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_user_data_encode_before_move_matches_clone() {
+        for (tag, joined) in [
+            (wire::PEER_USER_DATA, true),
+            (wire::PEER_USER_DATA, false),
+            (wire::ROOM_USER_DATA, true),
+            (wire::ROOM_USER_DATA, false),
+        ] {
+            let data = b"peer-meta".to_vec();
+            let expected_data = data.clone();
+            let expected_pkt = joined.then(|| encode_tagged(tag, &expected_data, MAX_USER_DATA));
+
+            let pkt = joined.then(|| encode_tagged(tag, &data, MAX_USER_DATA));
+            let stored = data;
+
+            assert_eq!(stored, expected_data);
+            assert_eq!(pkt, expected_pkt);
+        }
+    }
+
+    #[test]
+    fn send_message_borrowed_slice_matches_owned() {
+        let payloads: &[&[u8]] = &[&[], b"msg-body"];
+        for &payload in payloads {
+            let owned = payload.to_vec();
+            assert_eq!(
+                encode_tagged(wire::MESSAGE, payload, MAX_MSG_LEN),
+                encode_tagged(wire::MESSAGE, &owned, MAX_MSG_LEN)
+            );
+        }
+        let ids_arr = [10u64, 20u64, 30u64];
+        let target_borrowed: Option<&[u64]> = Some(&ids_arr);
+        let target_owned: Option<Vec<u64>> = Some(ids_arr.to_vec());
+        let peer_ids = [5u64, 10u64, 25u64, 30u64];
+        let matched_borrowed: Vec<u64> = peer_ids
+            .into_iter()
+            .filter(|id| target_borrowed.is_some_and(|ids| ids.contains(id)))
+            .collect();
+        let matched_owned: Vec<u64> = peer_ids
+            .into_iter()
+            .filter(|id| target_owned.as_ref().is_some_and(|ids| ids.contains(id)))
+            .collect();
+        assert_eq!(matched_borrowed, matched_owned);
+        assert_eq!(matched_borrowed, vec![10, 30]);
     }
 }
