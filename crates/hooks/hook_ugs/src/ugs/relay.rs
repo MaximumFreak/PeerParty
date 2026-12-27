@@ -174,13 +174,16 @@ fn pair(kind: u8, from: &AllocId, to: &AllocId) -> Vec<u8> {
 
 /// The relay itself, without sockets: packets in, packets out.
 #[derive(Default)]
-pub struct Server {
+pub type SeenNonces = (HashSet<u16>, VecDeque<u16>);
+type BoundAlloc = (SocketAddr, Instant, SeenNonces);
+
+struct Server {
     /// Every allocation this relay made: its key, and when (a joiner's that is never
     /// bound goes after `UNBOUND_KEY_LIFE`).
     keys: HashMap<AllocId, (Vec<u8>, Instant)>,
     /// Where each bound allocation is, when it last spoke, and the recent Bind nonces
     /// that put it there (bounded FIFO so attackers cannot grow it unboundedly).
-    bound: HashMap<AllocId, (SocketAddr, Instant, (HashSet<u16>, VecDeque<u16>))>,
+    bound: HashMap<AllocId, BoundAlloc>,
     /// Host allocations made on this copy, and their connection limits.
     hosts: HashMap<AllocId, u16>,
     /// Joiner -> host, once connected.

@@ -268,8 +268,12 @@ pub fn connect_upstream(
 }
 
 /// A LAN, loopback or stand-in address as it is; a public one isn't logged.
-fn redact(ip: IpAddr) -> peerparty_core::redact::RedactedLanAddr {
-    peerparty_core::redact::RedactedLanAddr(ip)
+fn redact(ip: IpAddr) -> String {
+    if peerparty_core::redact::is_local(ip) {
+        ip.to_string()
+    } else {
+        "an internet address".to_string()
+    }
 }
 
 /// Per-direction buffer size for [`splice`] (allocated once per connection).

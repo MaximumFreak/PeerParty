@@ -262,9 +262,9 @@ fn mask(seed: &[u8], len: usize) -> Vec<u8> {
 pub(super) mod tests {
     use super::*;
 
-    pub(super) struct OneByteReader {
-        pub(super) data: Vec<u8>,
-        pub(super) pos: usize,
+    pub(in crate::ubisoft::agora) struct OneByteReader {
+        pub(in crate::ubisoft::agora) data: Vec<u8>,
+        pub(in crate::ubisoft::agora) pos: usize,
     }
 
     impl Read for OneByteReader {
