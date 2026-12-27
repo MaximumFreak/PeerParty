@@ -186,32 +186,69 @@ pub fn learn(xuid: u64) {
     net::set_presence("xboxlive", vec![(XUID_KEY.into(), xuid.to_string())]);
 }
 
+/// Splits a URL path on `/` into `out` without allocating.
+/// Returns `None` if the path has more segments than `out.len()`, so callers
+/// never falsely match a truncated prefix of a longer route.
+pub(crate) fn split_route<'a, 'b, const N: usize>(
+    path: &'a str,
+    out: &'b mut [&'a str; N],
+) -> Option<&'b [&'a str]> {
+    let mut n = 0;
+    for seg in path.trim_matches('/').split('/') {
+        let slot = out.get_mut(n)?;
+        *slot = seg;
+        n += 1;
+    }
+    Some(&out[..n])
+}
+
 /// The requester's XUID in a request to `host`, for the requests whose path names the
 /// player making them (their own friends, presence, privacy lists, achievements).
 pub fn own_xuid_in(host: &str, path: &str) -> Option<u64> {
     let path = path.split('?').next().unwrap_or_default();
-    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let mut it = path.trim_matches('/').split('/');
     let host = host
         .split(':')
         .next()
         .unwrap_or_default()
         .trim_end_matches('.');
-    let mine = match segs.as_slice() {
-        ["users", _, "people"] => host.eq_ignore_ascii_case("social.xboxlive.com"),
-        ["users", _, "profile", "settings", "people", _] => {
-            host.eq_ignore_ascii_case("profile.xboxlive.com")
+    let (s0, s1, s2, s3, s4, s5) = (
+        it.next(),
+        it.next(),
+        it.next(),
+        it.next(),
+        it.next(),
+        it.next(),
+    );
+    let extra = it.next().is_some();
+    let mine = match (s0, s1, s2, s3, s4, s5, extra) {
+        (Some("users"), Some(_), Some("people"), None, None, None, false) => {
+            host.eq_ignore_ascii_case("social.xboxlive.com")
         }
-        ["users", _, "devices", "current", ..] | ["users", _, "groups", _] => {
+        (
+            Some("users"),
+            Some(_),
+            Some("profile"),
+            Some("settings"),
+            Some("people"),
+            Some(_),
+            false,
+        ) => host.eq_ignore_ascii_case("profile.xboxlive.com"),
+        (Some("users"), Some(_), Some("devices"), Some("current"), ..)
+        | (Some("users"), Some(_), Some("groups"), Some(_), None, None, false) => {
             host.eq_ignore_ascii_case("userpresence.xboxlive.com")
         }
-        ["users", _, "people", "avoid" | "mute"] | ["users", _, "permission", "validate"] => {
+        (Some("users"), Some(_), Some("people"), Some("avoid" | "mute"), None, None, false)
+        | (Some("users"), Some(_), Some("permission"), Some("validate"), None, None, false) => {
             host.eq_ignore_ascii_case("privacy.xboxlive.com")
         }
-        ["users", _, "achievements", ..] => host.eq_ignore_ascii_case("achievements.xboxlive.com"),
+        (Some("users"), Some(_), Some("achievements"), ..) => {
+            host.eq_ignore_ascii_case("achievements.xboxlive.com")
+        }
         _ => false,
     };
-    if mine {
-        return api::parse_xuid(segs[1]);
+    if mine && let Some(seg) = s1 {
+        return api::parse_xuid(seg);
     }
     None
 }
@@ -227,14 +264,15 @@ pub fn own_xuid_for(method: &str, host: &str, path: &str) -> Option<u64> {
         return None;
     }
     let path = path.split('?').next().unwrap_or_default();
-    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let mut buf = [""; 5];
+    let segs = split_route(path, &mut buf).unwrap_or(&[]);
     let host = host
         .split(':')
         .next()
         .unwrap_or_default()
         .trim_end_matches('.');
     if host.eq_ignore_ascii_case("multiplayeractivity.xboxlive.com")
-        && let ["titles", _, "users", user_seg, "activities"] = segs.as_slice()
+        && let ["titles", _, "users", user_seg, "activities"] = segs
     {
         return mpa::parse_user_id(user_seg);
     }
@@ -791,5 +829,14 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn split_route_exact_empty_and_overflow_none() {
+        let mut buf = [""; 3];
+        assert_eq!(split_route("/", &mut buf), Some(&[""][..]));
+        assert_eq!(split_route("/a/b/c/", &mut buf), Some(&["a", "b", "c"][..]));
+        assert_eq!(split_route("/a/b/c/d", &mut buf), None);
+        assert_eq!(split_route("a/b", &mut buf), Some(&["a", "b"][..]));
     }
 }

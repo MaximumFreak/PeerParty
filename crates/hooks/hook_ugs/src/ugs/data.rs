@@ -224,9 +224,14 @@ pub fn cloud_save(method: &str, path: &str, body: &Json) -> Reply {
 
 fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> Reply {
     let route = path.split('?').next().unwrap_or_default();
-    let parts: Vec<&str> = route.trim_matches('/').split('/').collect();
+    let mut it = route.trim_matches('/').split('/');
     // v1 / data / projects / <project> / ...
-    if parts.len() < 5 || parts[0] != "v1" || parts[1] != "data" || parts[2] != "projects" {
+    let valid_prefix = matches!(
+        (it.next(), it.next(), it.next(), it.next()),
+        (Some("v1"), Some("data"), Some("projects"), Some(_))
+    );
+    let r0 = it.next();
+    if !valid_prefix || r0.is_none() {
         crate::log::gap(
             "ugs",
             &format!("{method} cloud-save{route} (not carried, 404)"),
@@ -241,39 +246,50 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
             ),
         );
     }
-    let rest = &parts[4..];
+    let (r1, r2, r3, r4) = (it.next(), it.next(), it.next(), it.next());
+    let extra = it.next().is_some();
     // players/<id>[/public|/protected|/default]/<op...> or custom/<id>/<op...>
-    let (owner, access, op): (String, &str, &[&str]) = match rest {
-        ["players", "public", "query"] | ["custom", "query"] => {
-            return (
-                200,
-                Json::obj(vec![("results", Json::Arr(vec![]))]).to_string(),
-            );
-        }
-        [
-            "players",
-            id,
-            kind @ ("public" | "protected" | "default"),
-            op @ ..,
-        ] => (id.to_string(), kind, op),
-        ["players", id, op @ ..] => (id.to_string(), "default", op),
-        ["custom", id, op @ ..] => (format!("custom-{id}"), "custom", op),
-        _ => {
-            crate::log::gap(
-                "ugs",
-                &format!("{method} cloud-save{route} (not carried, 404)"),
-            );
-            return (
-                404,
-                error_body(
+    let (owner, access, op): (String, &str, (Option<&str>, Option<&str>, bool)) =
+        match (r0, r1, r2, r3, r4, extra) {
+            (Some("players"), Some("public"), Some("query"), None, None, false)
+            | (Some("custom"), Some("query"), None, None, None, false) => {
+                return (
+                    200,
+                    Json::obj(vec![("results", Json::Arr(vec![]))]).to_string(),
+                );
+            }
+            (
+                Some("players"),
+                Some(id),
+                Some(kind @ ("public" | "protected" | "default")),
+                a,
+                b,
+                more,
+            ) => (id.to_string(), kind, (a, b, more)),
+            (Some("players"), Some(id), a, b, c, more) => {
+                (id.to_string(), "default", (a, b, c.is_some() || more))
+            }
+            (Some("custom"), Some(id), a, b, c, more) => (
+                format!("custom-{id}"),
+                "custom",
+                (a, b, c.is_some() || more),
+            ),
+            _ => {
+                crate::log::gap(
+                    "ugs",
+                    &format!("{method} cloud-save{route} (not carried, 404)"),
+                );
+                return (
                     404,
-                    NOT_FOUND,
-                    "Not Found",
-                    "not a peerparty Cloud Save route",
-                ),
-            );
-        }
-    };
+                    error_body(
+                        404,
+                        NOT_FOUND,
+                        "Not Found",
+                        "not a peerparty Cloud Save route",
+                    ),
+                );
+            }
+        };
     let path_buf = store_path(base, &owner, access);
     let _guard = super::lock_sdk(&super::state().data.files, "ugs.data.files");
     let mut items = load(&path_buf);
@@ -288,9 +304,9 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
         .collect();
     let writable = access != "protected" && access != "custom";
     let reply = match (method, op) {
-        ("GET", ["items"]) => listing(&items, &keys, true),
-        ("GET", ["keys"]) => listing(&items, &keys, false),
-        ("POST", ["items"]) if writable => {
+        ("GET", (Some("items"), None, false)) => listing(&items, &keys, true),
+        ("GET", (Some("keys"), None, false)) => listing(&items, &keys, false),
+        ("POST", (Some("items"), None, false)) if writable => {
             let key = body.get("key").as_str().unwrap_or_default().to_string();
             match set(
                 &mut items,
@@ -310,7 +326,7 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
                 Err(k) => conflict(&k.0),
             }
         }
-        ("POST", ["item-batch"]) if writable => {
+        ("POST", (Some("item-batch"), None, false)) if writable => {
             let mut results = Vec::new();
             let mut next = items.clone();
             for d in body.get("data").as_arr() {
@@ -337,7 +353,7 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
                 Json::obj(vec![("results", Json::Arr(results))]).to_string(),
             )
         }
-        ("DELETE", ["items", key]) if writable => {
+        ("DELETE", (Some("items"), Some(key), false)) if writable => {
             let key = http::url_decode(key);
             let lock = query_param(path, "writeLock");
             match items.iter().position(|(k, _)| *k == key) {
@@ -361,7 +377,7 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
                 ),
             }
         }
-        ("DELETE", ["items"]) if writable => {
+        ("DELETE", (Some("items"), None, false)) if writable => {
             items.clear();
             if !save(&path_buf, &items) {
                 return not_saved();
@@ -386,8 +402,7 @@ fn cloud_save_in(base: Option<&Path>, method: &str, path: &str, body: &Json) -> 
     };
     crate::log::throttled_key(("ugs cloud-save", &method, &access), 3, |n| {
         log!(
-            "ugs cloud-save {method} {access} {} n={n} -> {}",
-            op.join("/"),
+            "ugs cloud-save {method} {access} {route} n={n} -> {}",
             reply.0
         )
     });

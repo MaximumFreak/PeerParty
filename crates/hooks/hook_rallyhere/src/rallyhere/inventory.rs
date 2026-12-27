@@ -44,22 +44,23 @@ fn ok(status: u16, j: Json) -> (u16, String) {
 
 fn handle_in(inv: &mut Inventory, method: &str, path: &str, body: &Json) -> (u16, String) {
     let bare = path.split('?').next().unwrap_or_default();
-    let segs: Vec<&str> = bare.trim_matches('/').split('/').collect();
     // inventory / v2 / player / {uuid} / <what> [/ <id>]
-    let what: &[&str] = if segs.len() >= 5 && segs[1] == "v2" && segs[2] == "player" {
-        &segs[4..]
-    } else {
-        &[]
+    let mut it = bare.trim_matches('/').split('/');
+    let what = match (it.next(), it.next(), it.next(), it.next()) {
+        (Some(_), Some("v2"), Some("player"), Some(_)) => {
+            (it.next(), it.next(), it.next().is_some())
+        }
+        _ => (None, None, false),
     };
     match (method, what) {
-        ("GET", ["inventory"]) => ok(
+        ("GET", (Some("inventory"), None, false)) => ok(
             200,
             Json::obj(vec![(
                 "inventory",
                 Json::obj(vec![("items", Json::Obj(Vec::new()))]),
             )]),
         ),
-        ("POST", ["session"]) => {
+        ("POST", (Some("session"), None, false)) => {
             let platform = body
                 .get("session_platform")
                 .as_str()
@@ -75,7 +76,7 @@ fn handle_in(inv: &mut Inventory, method: &str, path: &str, body: &Json) -> (u16
             inv.session = Some((id.clone(), platform.clone()));
             ok(202, session_json(&id, &platform))
         }
-        ("GET", ["session"]) => match &inv.session {
+        ("GET", (Some("session"), None, false)) => match &inv.session {
             Some((id, platform)) => ok(200, session_json(id, platform)),
             None => (
                 404,
@@ -86,8 +87,8 @@ fn handle_in(inv: &mut Inventory, method: &str, path: &str, body: &Json) -> (u16
                 ),
             ),
         },
-        ("POST", ["entitlement"]) => entitlement(body),
-        ("GET", ["order"]) => {
+        ("POST", (Some("entitlement"), None, false)) => entitlement(body),
+        ("GET", (Some("order"), None, false)) => {
             let q = query(path);
             let mut page = Vec::new();
             if let Some((_, v)) = q.iter().find(|(k, _)| k == "starting_position") {
@@ -103,7 +104,9 @@ fn handle_in(inv: &mut Inventory, method: &str, path: &str, body: &Json) -> (u16
             ));
             ok(200, Json::obj(vec![("page", Json::obj(page))]))
         }
-        ("GET", ["order", _]) => (404, error_body(true, "order_not_found", "no such order")),
+        ("GET", (Some("order"), Some(_), false)) => {
+            (404, error_body(true, "order_not_found", "no such order"))
+        }
         ("GET", _) => super::not_implemented(method, "", bare),
         _ => {
             // A write the store owns. Refused, and said so in the log: not a gap.

@@ -245,24 +245,31 @@ pub fn handle_webhook(body: &str) -> (u16, String) {
 /// Handles HTTP REST endpoints exposed by the Normcore Matcher stand-in.
 pub fn handle_http(method: &str, path: &str, body: &str, host: &str) -> (u16, String) {
     let clean = path.split('?').next().unwrap_or(path);
-    let segs: Vec<&str> = clean.split('/').filter(|s| !s.is_empty()).collect();
+    let mut it = clean.split('/').filter(|s| !s.is_empty());
+    let segs = (it.next(), it.next(), it.next(), it.next().is_some());
 
-    match (method, segs.as_slice()) {
-        ("GET", ["health"] | ["healthz"] | ["ping"]) => (
+    match (method, segs) {
+        ("GET", (Some("health" | "healthz" | "ping"), None, None, false)) => (
             200,
             Json::obj(vec![("status", Json::str("ok"))]).to_string(),
         ),
-        ("GET", ["regions"] | ["v1", "regions"]) => {
-            (200, room::regions_response_json().to_string())
-        }
-        ("GET", ["rooms"] | ["v1", "rooms"]) => {
+        (
+            "GET",
+            (Some("regions"), None, None, false) | (Some("v1"), Some("regions"), None, false),
+        ) => (200, room::regions_response_json().to_string()),
+        ("GET", (Some("rooms"), None, None, false) | (Some("v1"), Some("rooms"), None, false)) => {
             let list: Vec<Json> = room::discover_rooms()
                 .into_iter()
                 .map(|r| r.to_json(host))
                 .collect();
             (200, Json::obj(vec![("rooms", Json::Arr(list))]).to_string())
         }
-        ("POST", ["rooms"] | ["v1", "rooms"] | ["rooms", "connect"]) => {
+        (
+            "POST",
+            (Some("rooms"), None, None, false)
+            | (Some("v1"), Some("rooms"), None, false)
+            | (Some("rooms"), Some("connect"), None, false),
+        ) => {
             let parsed = Json::parse(body).unwrap_or(Json::Null);
             let room_name = parsed.get_str("roomName").unwrap_or("");
             let app_key = parsed.get_str("appKey").unwrap_or("");
@@ -275,7 +282,11 @@ pub fn handle_http(method: &str, path: &str, body: &str, host: &str) -> (u16, St
                 Err((code, msg)) => (400, error_json(400, code, msg)),
             }
         }
-        ("DELETE", ["rooms", room_name] | ["v1", "rooms", room_name]) => {
+        (
+            "DELETE",
+            (Some("rooms"), Some(room_name), None, false)
+            | (Some("v1"), Some("rooms"), Some(room_name), false),
+        ) => {
             let ok = room::leave_room(room_name);
             (
                 if ok { 200 } else { 404 },
@@ -286,7 +297,10 @@ pub fn handle_http(method: &str, path: &str, body: &str, host: &str) -> (u16, St
                 .to_string(),
             )
         }
-        ("POST", ["quickmatch"] | ["v1", "quickmatch"]) => {
+        (
+            "POST",
+            (Some("quickmatch"), None, None, false) | (Some("v1"), Some("quickmatch"), None, false),
+        ) => {
             let parsed = Json::parse(body).unwrap_or(Json::Null);
             let group = parsed.get_str("roomGroupName").unwrap_or("");
             let app_key = parsed.get_str("appKey").unwrap_or("");
@@ -311,7 +325,11 @@ pub fn handle_http(method: &str, path: &str, body: &str, host: &str) -> (u16, St
                 }
             }
         }
-        ("POST", ["webhook"] | ["webhooks"] | ["v1", "webhook"]) => handle_webhook(body),
+        (
+            "POST",
+            (Some("webhook" | "webhooks"), None, None, false)
+            | (Some("v1"), Some("webhook"), None, false),
+        ) => handle_webhook(body),
         _ => (
             404,
             error_json(404, "ERR_NOT_FOUND", "normcore endpoint not found"),
@@ -353,5 +371,19 @@ mod tests {
         }
         assert!(!is_commerce_or_billing_path("/v1/rooms"));
         assert!(!is_commerce_or_billing_path("/health"));
+    }
+
+    #[test]
+    fn handle_http_routes_and_rejects_extra_segments() {
+        assert_eq!(handle_http("GET", "/health", "", "localhost").0, 200);
+        assert_eq!(handle_http("GET", "/v1/regions/", "", "localhost").0, 200);
+        assert_eq!(
+            handle_http("GET", "/v1/rooms/extra", "", "localhost").0,
+            404
+        );
+        assert_eq!(
+            handle_http("DELETE", "/v1/rooms/nope/extra", "", "localhost").0,
+            404
+        );
     }
 }

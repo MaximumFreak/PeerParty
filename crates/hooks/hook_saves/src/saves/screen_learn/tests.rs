@@ -302,9 +302,11 @@ fn settings_like_paths_and_cache_lines() {
         r"my games\x\cfg.ini"
     );
     let l = parse_cache(
-        "file\tmy games\\x\\cfg.ini\tpair\tscreenwidth\tscreenheight\nfile\tmy games\\x\\cfg.ini\tpair\tscreenwidth\tscreenheight\nfile\ta\\b\\c.txt\tjoined\tresolution\nreg\tcompany\\game\twidth\theight\njunk\n",
+        "file\tmy games\\x\\cfg.ini\tpair\tscreenwidth\tscreenheight\nfile\tmy games\\x\\cfg.ini\tpair\tscreenwidth\tscreenheight\nfile\tbad\tpair\tw\th\textra\nfile\ta\\b\\c.txt\tjoined\tresolution\ntried\tid1\nconfirmed\tid2\nreg\tcompany\\game\twidth\theight\njunk\n",
     );
-    assert_eq!(l.files.len(), 2, "duplicates once");
+    assert_eq!(l.files.len(), 2, "duplicates once and rejects extra field");
+    assert_eq!(l.tried.get("id1").copied(), Some(1));
+    assert!(l.confirmed.contains("id2"));
     assert_eq!(
         l.regs,
         vec![(

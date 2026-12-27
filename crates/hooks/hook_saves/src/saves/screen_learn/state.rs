@@ -170,26 +170,28 @@ fn cache_path() -> Option<PathBuf> {
 pub(super) fn parse_cache(text: &str) -> Learned {
     let mut l = Learned::default();
     for line in text.lines() {
-        let f: Vec<&str> = line.split('\t').collect();
-        match f.as_slice() {
-            ["file", id, "pair", a, b] => {
-                let r = Rule::Pair((*a).to_owned(), (*b).to_owned());
+        let mut it = line.split('\t');
+        match (it.next(), it.next(), it.next(), it.next(), it.next()) {
+            (Some("file"), Some(id), Some("pair"), Some(a), Some(b)) if it.next().is_none() => {
+                let r = Rule::Pair(a.to_owned(), b.to_owned());
                 if !l.files.iter().any(|(i, x)| i == id && *x == r) {
-                    l.files.push(((*id).to_owned(), r));
+                    l.files.push((id.to_owned(), r));
                 }
             }
-            ["file", id, "joined", k] => {
-                let r = Rule::Joined((*k).to_owned());
+            (Some("file"), Some(id), Some("joined"), Some(k), None) => {
+                let r = Rule::Joined(k.to_owned());
                 if !l.files.iter().any(|(i, x)| i == id && *x == r) {
-                    l.files.push(((*id).to_owned(), r));
+                    l.files.push((id.to_owned(), r));
                 }
             }
-            ["tried", id] => *l.tried.entry((*id).to_owned()).or_default() += 1,
-            ["confirmed", id] => {
-                l.confirmed.insert((*id).to_owned());
+            (Some("tried"), Some(id), None, None, None) => {
+                *l.tried.entry(id.to_owned()).or_default() += 1
             }
-            ["reg", id, a, b] => {
-                let r = ((*id).to_owned(), (*a).to_owned(), (*b).to_owned());
+            (Some("confirmed"), Some(id), None, None, None) => {
+                l.confirmed.insert(id.to_owned());
+            }
+            (Some("reg"), Some(id), Some(a), Some(b), None) => {
+                let r = (id.to_owned(), a.to_owned(), b.to_owned());
                 if !l.regs.contains(&r) {
                     l.regs.push(r);
                 }

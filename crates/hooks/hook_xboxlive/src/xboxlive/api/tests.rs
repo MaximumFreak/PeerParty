@@ -525,3 +525,18 @@ fn communicate_using_permission_prefix_check() {
         );
     }
 }
+
+#[test]
+fn merge_privacy_dedups_and_preserves_order_and_rejects_long_path() {
+    let ours = r#"{"users":[{"xuid":"100"},{"xuid":200}]}"#;
+    let real = r#"{"users":[{"xuid":"200"},{"xuid":"300"},{"xuid":"300"},{"xuid":"bad"}]}"#;
+    let merged = merge_privacy("GET", "/users/me/people/avoid", ours, real);
+    assert_eq!(
+        merged.as_deref(),
+        Some(r#"{"users":[{"xuid":"100"},{"xuid":200},{"xuid":"300"}]}"#)
+    );
+    assert_eq!(
+        merge_privacy("GET", "/users/me/people/avoid/extra", ours, real),
+        None
+    );
+}

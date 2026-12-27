@@ -175,13 +175,16 @@ fn lan_activity(title_id: u32, xuid: u64) -> Option<Activity> {
 /// Answers one request to `multiplayeractivity.xboxlive.com`.
 pub fn handle(method: &str, path_and_query: &str, body: &Json) -> (u16, String) {
     let path = path_and_query.split('?').next().unwrap_or_default();
-    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let mut buf = [""; 5];
+    let Some(segs) = super::split_route(path, &mut buf) else {
+        return (404, String::new());
+    };
     let get = method.eq_ignore_ascii_case("GET");
     let put = method.eq_ignore_ascii_case("PUT");
     let post = method.eq_ignore_ascii_case("POST");
     let delete = method.eq_ignore_ascii_case("DELETE");
 
-    match segs.as_slice() {
+    match segs {
         // GET /titles/{titleId}/users/{xuid}/activities
         ["titles", title_seg, "users", user_seg, "activities"] if get => {
             let Some(title_id) = parse_title_id(title_seg) else {

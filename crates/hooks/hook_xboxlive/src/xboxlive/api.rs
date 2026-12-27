@@ -87,16 +87,15 @@ fn xuid_json(x: u64) -> Json {
     Json::str(x.to_string())
 }
 
+fn parse_xuid_value(x: &Json) -> Option<u64> {
+    x.as_str()
+        .and_then(|s| s.parse().ok())
+        .or_else(|| x.as_u64())
+}
+
 /// XUIDs in a request body, as strings or numbers.
 fn xuids(v: &Json) -> Vec<u64> {
-    v.as_arr()
-        .iter()
-        .filter_map(|x| {
-            x.as_str()
-                .and_then(|s| s.parse().ok())
-                .or_else(|| x.as_u64())
-        })
-        .collect()
+    v.as_arr().iter().filter_map(parse_xuid_value).collect()
 }
 
 fn not_found() -> (u16, String) {
@@ -114,11 +113,12 @@ pub fn route(
     let (path, q) = path_and_query
         .split_once('?')
         .unwrap_or((path_and_query, ""));
-    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let mut buf = [""; 6];
+    let segs = super::split_route(path, &mut buf).unwrap_or(&[]);
     let get = method.eq_ignore_ascii_case("GET");
     let post = method.eq_ignore_ascii_case("POST");
     let ok = |j: Json| (200, j.to_string());
-    match (service, segs.as_slice()) {
+    match (service, segs) {
         // GET /users/xuid(X)/people?view=FriendList&startIndex=0&maxItems=100
         ("social", ["users", w, "people"]) if get => {
             let Some(w) = who(w, dir) else {
@@ -511,16 +511,18 @@ fn same_user(a: &Json, b: &Json) -> bool {
 pub fn merge_privacy(method: &str, path_and_query: &str, ours: &str, real: &str) -> Option<String> {
     let (o, r) = (Json::parse(ours)?, Json::parse(real)?);
     let path = path_and_query.split('?').next().unwrap_or_default();
-    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
-    let merged = match segs.as_slice() {
+    let mut buf = [""; 4];
+    let segs = super::split_route(path, &mut buf)?;
+    let merged = match segs {
         ["users", _, "people", "avoid" | "mute"] => {
             let mut users: Vec<Json> = o.get("users").as_arr().to_vec();
+            let mut seen: std::collections::HashSet<u64> = users
+                .iter()
+                .filter_map(|v| parse_xuid_value(v.get("xuid")))
+                .collect();
             for u in r.get("users").as_arr() {
-                let x = xuids(&Json::Arr(vec![u.get("xuid").clone()]));
-                if !x.is_empty()
-                    && !users
-                        .iter()
-                        .any(|v| xuids(&Json::Arr(vec![v.get("xuid").clone()])) == x)
+                if let Some(x) = parse_xuid_value(u.get("xuid"))
+                    && seen.insert(x)
                 {
                     users.push(u.clone());
                 }
