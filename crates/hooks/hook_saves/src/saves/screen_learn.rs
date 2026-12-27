@@ -167,13 +167,9 @@ fn learn(w: u32, h: u32) {
     let files: Vec<String> = super::lock_sdk(&STATE.files, "saves.screen_learn.files").clone();
     let l = learned();
     for path in files {
-        let Ok(meta) = std::fs::metadata(&path) else {
-            continue;
-        };
-        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(bytes) =
+            crate::util::local_store::read_bounded(std::path::Path::new(&path), MAX_FILE_BYTES)
+        else {
             continue;
         };
         let Some((_, text)) = as_text(&bytes) else {

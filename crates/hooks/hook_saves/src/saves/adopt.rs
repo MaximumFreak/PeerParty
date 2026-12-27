@@ -151,6 +151,8 @@ pub fn adopt_earlier_ids(lan: &peerparty_core::Lan) {
     }
 }
 
+const MAX_KEY_FILE_BYTES: u64 = 64 * 1024;
+
 fn for_each_slot_id(skip_slot_zero_keys: bool, mut f: impl FnMut(peerparty_core::PeerId)) {
     let dir = peerparty_core::Identity::default_dir();
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -162,9 +164,10 @@ fn for_each_slot_id(skip_slot_zero_keys: bool, mut f: impl FnMut(peerparty_core:
             if skip_slot_zero_keys && stem.parse::<u32>().ok().is_none_or(|n| n == 0) {
                 continue;
             }
-            if let Some(id) = std::fs::read_to_string(e.path())
-                .ok()
-                .and_then(|t| id_of_key_file(&t))
+            if let Some(id) =
+                crate::util::local_store::read_to_string_bounded(&e.path(), MAX_KEY_FILE_BYTES)
+                    .ok()
+                    .and_then(|t| id_of_key_file(&t))
             {
                 f(id);
             }
@@ -266,7 +269,7 @@ pub fn learn_lan(lan: &peerparty_core::Lan) {
 /// (core's `Identity::claim`). Only read: a missing key isn't made here.
 pub fn first_slot() -> Option<peerparty_core::PeerId> {
     let first = peerparty_core::Identity::default_dir().join("slot-0.ed25519");
-    let id = std::fs::read_to_string(&first)
+    let id = crate::util::local_store::read_to_string_bounded(&first, MAX_KEY_FILE_BYTES)
         .ok()
         .and_then(|s| id_of_key_file(&s));
     if id.is_none() {

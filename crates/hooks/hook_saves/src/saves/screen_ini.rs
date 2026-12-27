@@ -321,6 +321,7 @@ static STATE: ScreenIniState = ScreenIniState::new();
 /// long after that, so it doesn't take the file before the game has it.
 const GRACE: Duration = Duration::from_millis(300);
 const ERROR_SHARING_VIOLATION: i32 = 32;
+const MAX_SCREEN_INI_BYTES: u64 = 4 * 1024 * 1024;
 
 /// `<data>\screen\<pid>`: this copy's files.
 fn dir() -> Option<PathBuf> {
@@ -482,7 +483,7 @@ pub fn route(path: &str, intent: Intent) -> Option<String> {
         // pane's view of it, and its screen values go back on the merge as for any write.
         let viewed = matches!(e.kind, Kind::Options | Kind::Learned)
             .then(|| {
-                std::fs::read(&e.real)
+                crate::util::local_store::read_bounded(&e.real, MAX_SCREEN_INI_BYTES)
                     .ok()
                     .and_then(|b| view_of(e, &b, w, h))
             })
@@ -536,7 +537,7 @@ fn restored(e: &Entry, written: &[u8], before: &[u8]) -> Option<Vec<u8>> {
 
 /// A copy of the real file with the pane's screen values, for the game to read.
 fn view(e: &mut Entry, dir: &Path, w: u32, h: u32) -> Option<String> {
-    let bytes = match std::fs::read(&e.real) {
+    let bytes = match crate::util::local_store::read_bounded(&e.real, MAX_SCREEN_INI_BYTES) {
         Ok(b) => b,
         Err(err) => {
             crate::log_throttled!(1, |_| {
@@ -613,8 +614,11 @@ fn merge(e: &mut Entry, dir: &Path, force: bool) -> bool {
     };
     let mut bytes = Vec::new();
     match opened {
-        Ok(mut f) => {
-            if f.read_to_end(&mut bytes).is_err() {
+        Ok(f) => {
+            if f.take(MAX_SCREEN_INI_BYTES.saturating_add(1))
+                .read_to_end(&mut bytes)
+                .is_err()
+            {
                 return false;
             }
         }
@@ -629,7 +633,11 @@ fn merge(e: &mut Entry, dir: &Path, force: bool) -> bool {
         if bytes.is_empty() {
             return "nothing written: its own file left as it was".to_owned();
         }
-        let before = std::fs::read(&e.real).unwrap_or_default();
+        if (bytes.len() as u64) > MAX_SCREEN_INI_BYTES {
+            return "too large: its own file left as it was".to_owned();
+        }
+        let before = crate::util::local_store::read_bounded(&e.real, MAX_SCREEN_INI_BYTES)
+            .unwrap_or_default();
         let Some(merged) = restored(e, &bytes, &before) else {
             return "not text PeerParty reads: its own file left as it was".to_owned();
         };

@@ -29,7 +29,7 @@ fn learned() -> Option<String> {
     let mut l = crate::sys::lock(&LEARNED);
     if matches!(*l, LearnState::Unprobed) {
         let loaded = learned_path()
-            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|p| crate::util::local_store::read_to_string_bounded(&p, 64 * 1024).ok())
             .map(|t| t.trim().to_string())
             .filter(|t| t.contains(LOBBY_MARK));
         *l = match loaded {

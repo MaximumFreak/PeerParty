@@ -485,6 +485,77 @@ pub fn md5_hex(data: &[u8]) -> String {
     out
 }
 
+/// Computes the MD5 digest of `r` in streaming 64 KiB chunks, failing with
+/// `ErrorKind::InvalidData` if more than `max_bytes` are read.
+pub fn md5_reader<R: std::io::Read>(mut r: R, max_bytes: u64) -> std::io::Result<[u8; 16]> {
+    let mut state = [0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32];
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut block = [0u8; 64];
+    let mut block_len = 0usize;
+    let mut total = 0u64;
+    loop {
+        let n = match r.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        total = total.checked_add(n as u64).ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "input exceeds maximum size",
+            )
+        })?;
+        if total > max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "input exceeds maximum size",
+            ));
+        }
+        let mut slice = &buf[..n];
+        if block_len > 0 {
+            let need = 64 - block_len;
+            let take = slice.len().min(need);
+            block[block_len..block_len + take].copy_from_slice(&slice[..take]);
+            block_len += take;
+            slice = &slice[take..];
+            if block_len == 64 {
+                md5_compress(&mut state, &block);
+                block_len = 0;
+            }
+        }
+        let (chunks, rem) = slice.as_chunks::<64>();
+        for chunk in chunks {
+            md5_compress(&mut state, chunk);
+        }
+        if !rem.is_empty() {
+            block[..rem.len()].copy_from_slice(rem);
+            block_len = rem.len();
+        }
+    }
+    let mut tail = [0u8; 128];
+    tail[..block_len].copy_from_slice(&block[..block_len]);
+    tail[block_len] = 0x80;
+    let total_len = if block_len < 56 { 64 } else { 128 };
+    let bits = total.wrapping_mul(8);
+    tail[total_len - 8..total_len].copy_from_slice(&bits.to_le_bytes());
+    let (tail_chunks, _) = tail[..total_len].as_chunks::<64>();
+    for chunk in tail_chunks {
+        md5_compress(&mut state, chunk);
+    }
+    let mut digest = [0u8; 16];
+    for (i, word) in state.into_iter().enumerate() {
+        digest[i * 4..i * 4 + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    Ok(digest)
+}
+
+/// Computes the lowercase hex MD5 digest of `r` in streaming 64 KiB chunks, failing with
+/// `ErrorKind::InvalidData` if more than `max_bytes` are read.
+pub fn md5_hex_reader<R: std::io::Read>(r: R, max_bytes: u64) -> std::io::Result<String> {
+    md5_reader(r, max_bytes).map(|d| crate::util::encoding::hex(&d))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -727,6 +798,23 @@ mod tests {
             let buf: Vec<u8> = (0..len).map(|i| (i * 37 + 13) as u8).collect();
             assert_eq!(md5_hex(&buf), md5_ref(&buf), "len={len}");
         }
+    }
+
+    #[test]
+    fn md5_reader_matches_md5_hex_and_enforces_limit() {
+        for len in [0usize, 1, 55, 56, 63, 64, 65, 119, 120, 128, 65_536, 70_000] {
+            let buf: Vec<u8> = (0..len).map(|i| (i * 37 + 13) as u8).collect();
+            assert_eq!(
+                md5_hex_reader(std::io::Cursor::new(&buf), len as u64).unwrap(),
+                md5_hex(&buf),
+                "len={len}"
+            );
+        }
+        let sample = vec![0x42u8; 65_537];
+        let err = md5_reader(std::io::Cursor::new(&sample), 65_536).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        let err = md5_hex_reader(std::io::Cursor::new(&sample), 65_536).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     }
 
     #[test]

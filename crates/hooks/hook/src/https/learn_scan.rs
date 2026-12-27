@@ -322,7 +322,8 @@ pub fn scan_game_dir_configs(game_dir: &Path, active: &[Service]) -> Vec<(Servic
     collect_config_files(game_dir, 2, &mut files);
     let mut out = Vec::new();
     for path in files {
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let Ok(text) = crate::util::local_store::read_to_string_bounded(&path, MAX_SCAN_FILE_BYTES)
+        else {
             continue;
         };
         let fname = path

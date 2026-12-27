@@ -97,6 +97,27 @@ pub fn hex(data: &[u8]) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
+/// Decodes an even-length hexadecimal string (upper or lower case) into bytes.
+/// Returns `None` if `s` has odd length or contains any non-hex character.
+pub fn unhex(s: &str) -> Option<Vec<u8>> {
+    let bytes = s.as_bytes();
+    if !bytes.len().is_multiple_of(2) {
+        return None;
+    }
+    let val = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    let (pairs, _) = bytes.as_chunks::<2>();
+    let mut out = Vec::with_capacity(pairs.len());
+    for &[hi, lo] in pairs {
+        out.push((val(hi)? << 4) | val(lo)?);
+    }
+    Some(out)
+}
+
 /// 16 bytes as a GUID's text (`8-4-4-4-12` lowercase hex digits).
 pub fn guid(id: &[u8; 16]) -> String {
     let mut buf = [0u8; 36];
@@ -365,6 +386,22 @@ mod tests {
         assert_eq!(hex(&all_bytes), legacy(&all_bytes));
         let large: Vec<u8> = (0..65536).map(|i| (i * 73 + 5) as u8).collect();
         assert_eq!(hex(&large), legacy(&large));
+    }
+
+    #[test]
+    fn unhex_round_trips_and_rejects_invalid_input() {
+        assert_eq!(unhex(""), Some(vec![]));
+        assert_eq!(
+            unhex("000f10FFaB"),
+            Some(vec![0x00, 0x0f, 0x10, 0xff, 0xab])
+        );
+        assert_eq!(unhex("0"), None);
+        assert_eq!(unhex("abc"), None);
+        assert_eq!(unhex("zz"), None);
+        assert_eq!(unhex("0g"), None);
+        assert_eq!(unhex("éé"), None);
+        let all_bytes: Vec<u8> = (0u8..=255).collect();
+        assert_eq!(unhex(&hex(&all_bytes)), Some(all_bytes));
     }
 
     #[test]

@@ -527,7 +527,7 @@ struct ChunkedState {
 }
 
 /// (status, body, whether the whole body is here) of an HTTP/1.1 answer read so far.
-#[cfg_attr(not(test), expect(dead_code, reason = "used only by unit tests"))]
+#[cfg(test)]
 pub fn parse_response(got: &[u8]) -> Option<(u16, String, bool)> {
     let (mut header_start, mut scan_from, mut chunked_state) = (0usize, 0usize, None);
     let (status, body, complete, _) = parse_response_framed_at(

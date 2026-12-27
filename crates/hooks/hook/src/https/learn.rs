@@ -480,12 +480,9 @@ fn parse_existing_hosts(text: &str) -> Vec<String> {
 /// `MAX_HOSTS` and `MAX_CONFIG_BYTES`. Returns `Ok(true)` if the file was updated.
 pub fn persist_host(path: &Path, host: &str) -> std::io::Result<bool> {
     let _guard = crate::sys::lock(&STATE.persist);
-    let mut hosts = match std::fs::metadata(path) {
-        Ok(meta) if meta.len() <= MAX_CONFIG_BYTES as u64 => std::fs::read_to_string(path)
-            .map(|t| parse_existing_hosts(&t))
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    };
+    let mut hosts = crate::util::local_store::read_to_string_bounded(path, MAX_CONFIG_BYTES as u64)
+        .map(|t| parse_existing_hosts(&t))
+        .unwrap_or_default();
     if hosts.contains(&host.to_string()) || hosts.len() >= MAX_HOSTS {
         return Ok(false);
     }

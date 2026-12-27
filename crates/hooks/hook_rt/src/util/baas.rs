@@ -113,9 +113,8 @@ pub fn load_custom_hosts(env_hosts: &[String], store_dir: Option<&Path>) -> Vec<
     }
     if let Some(dir) = store_dir {
         let path = dir.join("config.json");
-        if let Ok(meta) = std::fs::metadata(&path)
-            && meta.len() <= MAX_CONFIG_BYTES as u64
-            && let Ok(text) = std::fs::read_to_string(&path)
+        if let Ok(text) =
+            crate::util::local_store::read_to_string_bounded(&path, MAX_CONFIG_BYTES as u64)
         {
             for pat in parse_config_hosts(&text) {
                 if hosts.len() >= MAX_HOSTS {

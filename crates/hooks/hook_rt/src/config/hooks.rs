@@ -126,17 +126,19 @@ fn for_module_in(dir: &Path, name: &str, base: usize, path: &str) -> Option<Modu
         return None;
     }
     let file = dir.join(format!("{name}.json"));
-    let size = std::fs::metadata(&file).ok().filter(|m| m.is_file())?.len();
-    if size > MAX_FILE {
-        log!(
-            "hooks: {} is over {MAX_FILE} bytes; not read",
-            file.display()
-        );
-        return None;
-    }
-    let Ok(text) = std::fs::read_to_string(&file) else {
-        log!("hooks: {} can't be read", file.display());
-        return None;
+    let text = match crate::util::local_store::read_to_string_bounded(&file, MAX_FILE) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            log!(
+                "hooks: {} is over {MAX_FILE} bytes or not valid UTF-8; not read",
+                file.display()
+            );
+            return None;
+        }
+        Err(_) => {
+            log!("hooks: {} can't be read", file.display());
+            return None;
+        }
     };
     let (entries, problems) = parse(&text);
     for p in &problems {
