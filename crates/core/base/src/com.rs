@@ -20,6 +20,24 @@ pub mod dcomp;
 #[cfg(windows)]
 pub mod dxgi;
 
+#[cfg(windows)]
+pub(crate) const E_POINTER: i32 = 0x8000_4003_u32 as i32;
+
+/// Converts a COM `(hr, out)` pair into `Result<ComPtr<T>, i32>`, mapping a null
+/// out-pointer paired with a non-negative `hr` to `E_POINTER` instead of `Err(0)`.
+///
+/// # Safety
+///
+/// When `hr >= 0` and `out != 0`, `out` must be a valid owned pointer to `T`.
+#[cfg(windows)]
+pub(crate) unsafe fn finish_out<T: ComInterface>(hr: i32, out: usize) -> Result<ComPtr<T>, i32> {
+    if hr < 0 {
+        return Err(hr);
+    }
+    // SAFETY: Caller guarantees `out` is either null or a valid owned `T` pointer when `hr >= 0`.
+    unsafe { ComPtr::from_raw(out) }.ok_or(E_POINTER)
+}
+
 /// A COM GUID, laid out as Windows' `(Data1, Data2, Data3, Data4)`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

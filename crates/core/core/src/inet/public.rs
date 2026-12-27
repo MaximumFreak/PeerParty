@@ -551,23 +551,29 @@ impl Pins {
     /// session, then not at all: a list that is full never keeps a player out). It
     /// writes the file: never under the sessions' lock (see `Act::RememberPin`).
     pub fn remember(&self, id: PeerId, key: &[u8; KEY_LEN]) {
-        let line = {
+        let (p, line) = {
             let mut st = self.st.lock();
-            if !st.add(id, *key) || self.path.is_none() || st.in_file >= MAX_PINS {
+            if !st.add(id, *key) {
                 return;
             }
-            format!("{} {}", id.hex(), hex(key))
+            let Some(p) = &self.path else { return };
+            if st.in_file >= MAX_PINS {
+                return;
+            }
+            st.in_file += 1;
+            (p, format!("{} {}", id.hex(), hex(key)))
         };
-        let Some(p) = &self.path else { return };
         use std::io::Write;
         let _ = ensure_parent_dir(p);
-        if let Ok(mut f) = std::fs::OpenOptions::new()
+        let written = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(p)
-            && writeln!(f, "{line}").is_ok()
-        {
-            self.st.lock().in_file += 1;
+            .and_then(|mut f| writeln!(f, "{line}"))
+            .is_ok();
+        if !written {
+            let mut st = self.st.lock();
+            st.in_file = st.in_file.saturating_sub(1);
         }
     }
 }
