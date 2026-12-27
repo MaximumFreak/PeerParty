@@ -323,7 +323,7 @@ struct DeviceState {
     /// `wine_xinput_hid_update` worker thread (exempt from HID read/write blocking).
     winexinput_handles: WinexinputHandles,
     /// Pre-hook handles placed against `CM_Get_Device_Interface_ListW`.
-    sides: Mutex<Vec<Placed>>,
+    sides: Mutex<VecDeque<Placed>>,
     /// Lock-free Raw Input `hDevice` -> `kbm_device_key` cache.
     kbm_cache: KbmDeviceCache,
 }
@@ -340,7 +340,7 @@ impl DeviceState {
             opened: Mutex::new("input.device.opened", std::collections::VecDeque::new()),
             opened_any: AtomicBool::new(false),
             winexinput_handles: WinexinputHandles::new(),
-            sides: Mutex::new("input.device.sides", Vec::new()),
+            sides: Mutex::new("input.device.sides", VecDeque::new()),
             kbm_cache: KbmDeviceCache::new(),
         }
     }

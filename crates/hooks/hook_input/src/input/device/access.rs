@@ -247,9 +247,9 @@ pub(in crate::input) fn place(d: &Hid) -> Option<(u64, bool)> {
     );
     let mut s = super::super::lock_state(&STATE.sides, "device::sides");
     if s.len() >= 64 {
-        s.remove(0);
+        s.pop_front();
     }
-    s.push((d.vid, d.pid, d.key, side));
+    s.push_back((d.vid, d.pid, d.key, side));
     side
 }
 

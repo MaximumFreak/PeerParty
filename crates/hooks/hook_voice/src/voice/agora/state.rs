@@ -411,10 +411,7 @@ impl AgoraState {
             && !self.spatial.all_remote_muted
     }
 
-    pub fn sync_room_audio(&self, channel_id: &str) {
-        let Some(ch) = self.channels.get(channel_id) else {
-            return;
-        };
+    fn sync_channel(&self, ch: &ChannelState) {
         let sending = self.effective_local_sending(ch);
         let receiving = self.effective_remote_receiving(ch);
         voice::set_sending(&ch.room_name, sending);
@@ -460,10 +457,16 @@ impl AgoraState {
         }
     }
 
+    pub fn sync_room_audio(&self, channel_id: &str) {
+        let Some(ch) = self.channels.get(channel_id) else {
+            return;
+        };
+        self.sync_channel(ch);
+    }
+
     pub fn sync_all_rooms(&self) {
-        let ids: Vec<String> = self.channels.keys().cloned().collect();
-        for id in ids {
-            self.sync_room_audio(&id);
+        for ch in self.channels.values() {
+            self.sync_channel(ch);
         }
     }
 }
