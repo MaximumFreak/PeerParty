@@ -42,7 +42,7 @@ pub(crate) fn decode_entity_id(s: &str) -> Option<[u8; 8]> {
         return None;
     }
     let mut out = [0u8; 8];
-    for (dst, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+    for (dst, pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
         let hi = hex_nibble(pair[0])?;
         let lo = hex_nibble(pair[1])?;
         *dst = (hi << 4) | lo;
