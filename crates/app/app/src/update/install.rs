@@ -167,8 +167,18 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
         return Err(cant(e));
     }
     if let Err(e) = std::process::Command::new(&target).arg("--updated").spawn() {
-        let _ = std::fs::rename(&old, &target);
-        return Err(UpdateError(t!("update.err_start", error = e)));
+        let msg = if let Err(re) = std::fs::rename(&old, &target) {
+            let rollback = format!(
+                "rollback of {} from {} failed: {re}",
+                target.display(),
+                old.display()
+            );
+            peerparty_rt::logging::shell_note(&format!("update: {rollback}"));
+            format!("{}; {rollback}", t!("update.err_start", error = e))
+        } else {
+            t!("update.err_start", error = e)
+        };
+        return Err(UpdateError(msg));
     }
     let _ = std::fs::remove_file(file);
     Ok(())

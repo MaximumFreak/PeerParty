@@ -10,6 +10,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+#[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Shared library filename for the 64-bit native Linux Vulkan capture layer.
@@ -26,12 +27,8 @@ pub const LAYER_DIR_NAME: &str = "vk_layer";
 /// Registered Khronos layer name in `VkLayer_peerparty_capture.json`.
 pub const LAYER_NAME: &str = "VK_LAYER_PEERPARTY_capture";
 
+#[cfg(test)]
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
-fn unique_tmp_path(dir: &Path, stem: &str) -> PathBuf {
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!(".{stem}.tmp.{}.{seq}", std::process::id()))
-}
 
 fn json_escape(s: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -129,8 +126,6 @@ fn write_manifest_atomic(dir: &Path, filename: &str, manifest: &str) -> io::Resu
 }
 
 fn copy_so_atomic(src_so: &Path, dst_so: &Path) -> io::Result<()> {
-    let parent = dst_so.parent().unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent)?;
     let up_to_date = match (fs::metadata(src_so), fs::metadata(dst_so)) {
         (Ok(src), Ok(dst)) => {
             src.len() == dst.len()
@@ -144,20 +139,7 @@ fn copy_so_atomic(src_so: &Path, dst_so: &Path) -> io::Result<()> {
     if up_to_date {
         return Ok(());
     }
-    let tmp_so = unique_tmp_path(parent, LAYER_SO_NAME);
-    let copy_res = fs::copy(src_so, &tmp_so).and_then(|_| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&tmp_so, fs::Permissions::from_mode(0o755))?;
-        }
-        fs::rename(&tmp_so, dst_so)
-    });
-    if let Err(e) = copy_res {
-        let _ = fs::remove_file(&tmp_so);
-        return Err(e);
-    }
-    Ok(())
+    peerparty_rt::store::copy_atomic(src_so, dst_so, Some(0o755))
 }
 
 /// Ensures a per-arch 64-bit `LD_PRELOAD` alias (`lib/` for Arch/SteamOS hosts,
@@ -176,7 +158,7 @@ fn ensure_arch_preload_link(
         if fs::read_link(link_path).ok().as_deref() == Some(Path::new(target_rel)) {
             return Ok(());
         }
-        let tmp = unique_tmp_path(parent, LAYER_SO_NAME);
+        let tmp = peerparty_rt::store::unique_tmp_path(link_path);
         if std::os::unix::fs::symlink(target_rel, &tmp).is_ok() {
             if fs::rename(&tmp, link_path).is_ok() {
                 return Ok(());

@@ -71,54 +71,6 @@ fn start_has_quoted_title(line: &str) -> bool {
     line[end..].trim_start().starts_with('"')
 }
 
-/// Splits a command line the way cmd and the C runtime (`CommandLineToArgvW`) do:
-/// spaces separate, double quotes group (and are dropped), `2n` backslashes before `"`
-/// emit `n` backslashes and toggle quoting, and `2n + 1` backslashes before `"` emit
-/// `n` backslashes plus a literal `"`.
-fn split(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let (mut quoted, mut any) = (false, false);
-    let mut backslashes = 0usize;
-    for c in line.chars() {
-        match c {
-            '\\' => {
-                backslashes += 1;
-                any = true;
-            }
-            '"' => {
-                cur.extend(std::iter::repeat_n('\\', backslashes / 2));
-                if backslashes & 1 != 0 {
-                    cur.push('"');
-                } else {
-                    quoted = !quoted;
-                }
-                backslashes = 0;
-                any = true;
-            }
-            ' ' | '\t' if !quoted => {
-                cur.extend(std::iter::repeat_n('\\', backslashes));
-                backslashes = 0;
-                if any {
-                    out.push(std::mem::take(&mut cur));
-                    any = false;
-                }
-            }
-            c => {
-                cur.extend(std::iter::repeat_n('\\', backslashes));
-                backslashes = 0;
-                cur.push(c);
-                any = true;
-            }
-        }
-    }
-    cur.extend(std::iter::repeat_n('\\', backslashes));
-    if any {
-        out.push(cur);
-    }
-    out
-}
-
 pub fn parse(
     script: &Path,
     text: &str,
@@ -211,7 +163,7 @@ pub fn parse(
                 if found.is_some() {
                     return Err(unsupported(script, n, raw));
                 }
-                let mut words = split(&line);
+                let mut words = peerparty_rt::store::split_args(&line);
                 let mut start_dir = None;
                 if words
                     .first()

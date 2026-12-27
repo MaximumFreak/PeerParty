@@ -325,7 +325,10 @@ impl GameSaves {
         report.notes.extend(put.notes);
         if let Err(e) = done {
             // What was there comes back.
-            let _ = self.restore_from(to, &self.player_dir(to).join(layout::BACKUPS).join(&backup));
+            let backup_dir = self.player_dir(to).join(layout::BACKUPS).join(&backup);
+            if let Some(note) = self.restore_or_note(to, &backup_dir) {
+                return Err(SaveError::Io(format!("{e}; {note}")));
+            }
             return Err(e);
         }
         Ok(report)
@@ -375,8 +378,18 @@ impl GameSaves {
         report.notes.extend(put.notes);
         report.backup = Some(format!("{ba}, {bb}"));
         if let Err(e) = done {
-            let _ = self.restore_from(a, &self.player_dir(a).join(layout::BACKUPS).join(&ba));
-            let _ = self.restore_from(b, &self.player_dir(b).join(layout::BACKUPS).join(&bb));
+            let mut rollback_errs = Vec::new();
+            let dir_a = self.player_dir(a).join(layout::BACKUPS).join(&ba);
+            let dir_b = self.player_dir(b).join(layout::BACKUPS).join(&bb);
+            if let Some(note) = self.restore_or_note(a, &dir_a) {
+                rollback_errs.push(note);
+            }
+            if let Some(note) = self.restore_or_note(b, &dir_b) {
+                rollback_errs.push(note);
+            }
+            if !rollback_errs.is_empty() {
+                return Err(SaveError::Io(format!("{e}; {}", rollback_errs.join("; "))));
+            }
             return Err(e);
         }
         Ok(report)
@@ -423,13 +436,28 @@ impl GameSaves {
         report.backup = Some(backup.clone());
         if let Err(e) = done {
             // What was there comes back.
-            let _ = self.restore_from(
-                slot,
-                &self.player_dir(slot).join(layout::BACKUPS).join(&backup),
-            );
+            let backup_dir = self.player_dir(slot).join(layout::BACKUPS).join(&backup);
+            if let Some(note) = self.restore_or_note(slot, &backup_dir) {
+                return Err(SaveError::Io(format!("{e}; {note}")));
+            }
             return Err(e);
         }
         Ok(report)
+    }
+
+    fn restore_or_note(&self, slot: u32, backup: &Path) -> Option<String> {
+        match self.restore_from(slot, backup) {
+            Ok(()) => None,
+            Err(re) => {
+                let msg = format!(
+                    "rollback of player {} from {} failed: {re}",
+                    slot + 1,
+                    backup.display()
+                );
+                peerparty_rt::logging::shell_note(&format!("saves: {msg}"));
+                Some(msg)
+            }
+        }
     }
 
     fn restore_from(&self, slot: u32, backup: &Path) -> Result<(), SaveError> {
