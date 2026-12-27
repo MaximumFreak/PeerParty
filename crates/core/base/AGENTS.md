@@ -6,7 +6,7 @@ Low-level primitives shared across hooks, app crates, and the LAN engine (`peerp
 - `crates/core/base/src/sync.rs` & `crates/core/base/src/sync/traced/`: non-poisoning `Mutex`, `RwLock`, `Condvar`, and lock-order-checked `traced::Mutex` (thread registry & formatting in `registry.rs`).
 - `crates/core/base/src/seqlock.rs`: lock-free-reader `SeqLock` over `AtomicU32` / `AtomicU64`.
 - `crates/core/base/src/com.rs` & `crates/core/base/src/com/`: RAII `ComPtr<T>` / `ComRef<'a, T>` wrappers and D3D11/DXGI/DirectComposition helpers (`d3d11`, `dxgi.rs`, `dcomp.rs`).
-- `crates/core/base/src/redact.rs` & `crates/core/base/src/redact/`: peer IP and personal path/PII redaction (`log_pii.rs`, `patterns.rs`).
+- `crates/core/base/src/redact.rs` & `crates/core/base/src/redact/`: peer IP and personal path/PII redaction (`log_pii.rs`, `patterns.rs`), plus zero-cost `RedactedIp`, `RedactedAddr`, `RedactedOwnAddr`, and `RedactedLanAddr` newtypes whose `Display`/`Debug` always route through `redact::*`.
 - `crates/core/base/src/own.rs`: registry of PeerParty's own listening TCP/UDP ports so the typed-IP forwarder skips them.
 - `crates/core/base/src/md5.rs` & `crates/core/base/src/sha1.rs`: zero-allocation MD5 / HMAC-MD5 (RFC 1321 / RFC 2104) and SHA-1 (FIPS 180-4).
 - `crates/core/base/src/peer_id.rs`: `PeerId` identifier type re-exported at the crate root.

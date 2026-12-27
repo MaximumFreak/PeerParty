@@ -22,7 +22,7 @@ fn key() -> &'static [u8; 32] {
     K.get_or_init(crate::random_array)
 }
 
-/// Fixed stack buffer for formatting a [`SocketAddr`] without heap allocation.
+/// Fixed stack buffer for formatting a [`SocketAddr`] or [`IpAddr`] without heap allocation.
 struct StackFmtBuf {
     buf: [u8; 64],
     len: usize,
@@ -38,6 +38,18 @@ impl StackFmtBuf {
         // IPv4/IPv6 SocketAddr <= 58 bytes (IPv6 with %scope_id) < 64-byte StackFmtBuf.
         let ok = write!(buf, "{a}").is_ok();
         debug_assert!(ok, "SocketAddr formatting exceeded 64-byte StackFmtBuf");
+        buf
+    }
+
+    fn fmt_ip(ip: IpAddr) -> Self {
+        use std::fmt::Write as _;
+        let mut buf = Self {
+            buf: [0u8; 64],
+            len: 0,
+        };
+        // IPv4/IPv6 IpAddr <= 45 bytes (IPv4-mapped IPv6) < 64-byte StackFmtBuf.
+        let ok = write!(buf, "{ip}").is_ok();
+        debug_assert!(ok, "IpAddr formatting exceeded 64-byte StackFmtBuf");
         buf
     }
 
@@ -68,6 +80,15 @@ fn fmt_addr(a: SocketAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result 
     write!(f, "peer-{:02x}{:02x}{:02x}", m[0], m[1], m[2])
 }
 
+fn fmt_ip(ip: IpAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    if debug() {
+        return write!(f, "{ip}");
+    }
+    let buf = StackFmtBuf::fmt_ip(ip);
+    let m = crate::mac16(key(), &[buf.as_bytes()]);
+    write!(f, "peer-{:02x}{:02x}{:02x}", m[0], m[1], m[2])
+}
+
 fn fmt_own(a: SocketAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
     if debug() {
         write!(f, "{a}")
@@ -81,6 +102,60 @@ fn fmt_lan(a: SocketAddr, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{a}")
     } else {
         fmt_addr(a, f)
+    }
+}
+
+/// Zero-cost wrapper around an [`IpAddr`] whose [`std::fmt::Display`] and
+/// [`std::fmt::Debug`] implementations always format through [`ip`], ensuring raw
+/// external peer IP addresses cannot accidentally be formatted into logs.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct RedactedIp(IpAddr);
+
+impl RedactedIp {
+    /// Wraps `ip` so any `Display` or `Debug` formatting is automatically redacted.
+    pub const fn new(ip: IpAddr) -> Self {
+        Self(ip)
+    }
+
+    /// Returns the underlying IP address for networking operations.
+    pub const fn get(self) -> IpAddr {
+        self.0
+    }
+
+    /// Returns the underlying IP address for networking operations.
+    pub const fn into_inner(self) -> IpAddr {
+        self.0
+    }
+}
+
+impl From<IpAddr> for RedactedIp {
+    fn from(ip: IpAddr) -> Self {
+        Self(ip)
+    }
+}
+
+impl From<Ipv4Addr> for RedactedIp {
+    fn from(ip: Ipv4Addr) -> Self {
+        Self(IpAddr::V4(ip))
+    }
+}
+
+impl From<std::net::Ipv6Addr> for RedactedIp {
+    fn from(ip: std::net::Ipv6Addr) -> Self {
+        Self(IpAddr::V6(ip))
+    }
+}
+
+impl std::fmt::Display for RedactedIp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt_ip(self.0, f)
+    }
+}
+
+impl std::fmt::Debug for RedactedIp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt_ip(self.0, f)
     }
 }
 
@@ -100,6 +175,21 @@ macro_rules! define_redacted_addr {
             /// Returns the underlying socket address for networking operations.
             pub const fn get(self) -> SocketAddr {
                 self.0
+            }
+
+            /// Returns the underlying socket address for networking operations.
+            pub const fn into_inner(self) -> SocketAddr {
+                self.0
+            }
+
+            /// Returns the underlying socket address for networking operations.
+            pub const fn addr(self) -> SocketAddr {
+                self.0
+            }
+
+            /// Returns the redacted IP component so it stays wrapped against raw formatting.
+            pub const fn ip(self) -> RedactedIp {
+                RedactedIp::new(self.0.ip())
             }
         }
 
@@ -150,6 +240,11 @@ define_redacted_addr!(
 /// An internet address as logs show it: a tag, or the address with `debug()`.
 pub fn addr(a: SocketAddr) -> String {
     RedactedAddr::new(a).to_string()
+}
+
+/// An IP address as logs show it: a tag, or the address with `debug()`.
+pub fn ip(a: IpAddr) -> String {
+    RedactedIp::new(a).to_string()
 }
 
 /// Our own public address as logs show it: hidden but for the port (which tells NAT
@@ -628,6 +723,8 @@ pub fn log_line(s: &str) -> Cow<'_, str> {
 
 mod log_pii;
 mod patterns;
+#[cfg(test)]
+mod redacted_types_tests;
 #[cfg(test)]
 mod tests;
 
