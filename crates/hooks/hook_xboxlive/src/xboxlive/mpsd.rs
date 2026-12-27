@@ -715,13 +715,16 @@ fn query_sessions(
 /// Answers one request to `sessiondirectory.xboxlive.com`.
 pub fn handle(req: &Request, body: &Json) -> HttpResponse {
     let (path, q) = req.path.split_once('?').unwrap_or((&req.path, ""));
-    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
+    let mut buf = [""; 8];
+    let Some(segs) = super::split_route(path, &mut buf) else {
+        return HttpResponse::empty(404);
+    };
     let get = req.method.eq_ignore_ascii_case("GET");
     let put = req.method.eq_ignore_ascii_case("PUT");
     let post = req.method.eq_ignore_ascii_case("POST");
     let delete = req.method.eq_ignore_ascii_case("DELETE");
 
-    match segs.as_slice() {
+    match segs {
         // PUT/GET /serviceconfigs/{scid}/sessiontemplates/{template}/sessions/{name}
         [
             "serviceconfigs",

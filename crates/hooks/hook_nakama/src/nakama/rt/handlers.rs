@@ -156,15 +156,20 @@ fn handle_match_envelope(
                 LockLevel::SdkState,
                 "nakama.rt.joins",
             );
-            if joins.len() < MAX_PENDING_JOINS || joins.contains_key(match_id) {
-                joins.entry(match_id.into()).or_default().push(PendingJoin {
-                    conn_id,
-                    cid: cid.map(String::from),
-                    session_id: session_id.to_string(),
-                    kind: JoinKind::Match {
-                        create_on_not_found: is_token,
-                    },
-                });
+            let make_join = || PendingJoin {
+                conn_id,
+                cid: cid.map(String::from),
+                session_id: session_id.to_string(),
+                kind: JoinKind::Match {
+                    create_on_not_found: is_token,
+                },
+            };
+            if let Some(v) = joins.get_mut(match_id) {
+                v.push(make_join());
+                return Some(None);
+            }
+            if joins.len() < MAX_PENDING_JOINS {
+                joins.insert(match_id.into(), vec![make_join()]);
                 return Some(None);
             }
             return Some(Some(error_reply(cid, 0, "too many pending joins")));
@@ -322,13 +327,18 @@ fn handle_party_envelope(
                 LockLevel::SdkState,
                 "nakama.rt.joins",
             );
-            if joins.len() < MAX_PENDING_JOINS || joins.contains_key(party_id) {
-                joins.entry(party_id.into()).or_default().push(PendingJoin {
-                    conn_id,
-                    cid: cid.map(String::from),
-                    session_id: session_id.to_string(),
-                    kind: JoinKind::Party,
-                });
+            let make_join = || PendingJoin {
+                conn_id,
+                cid: cid.map(String::from),
+                session_id: session_id.to_string(),
+                kind: JoinKind::Party,
+            };
+            if let Some(v) = joins.get_mut(party_id) {
+                v.push(make_join());
+                return Some(None);
+            }
+            if joins.len() < MAX_PENDING_JOINS {
+                joins.insert(party_id.into(), vec![make_join()]);
                 return Some(None);
             }
             return Some(Some(error_reply(cid, 0, "too many pending joins")));

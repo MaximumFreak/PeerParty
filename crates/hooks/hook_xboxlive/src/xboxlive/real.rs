@@ -179,8 +179,11 @@ fn note(l: &mut Learned, method: &str, path_and_query: &str, request: &Json, a: 
     let (path, q) = path_and_query
         .split_once('?')
         .unwrap_or((path_and_query, ""));
-    let segs: Vec<&str> = path.trim_matches('/').split('/').collect();
-    match segs.as_slice() {
+    let mut buf = [""; 4];
+    let Some(segs) = super::split_route(path, &mut buf) else {
+        return;
+    };
+    match segs {
         ["users", _, "people", list @ ("avoid" | "mute")] => {
             if !matches!(a.get("users"), Json::Arr(_)) {
                 return;
