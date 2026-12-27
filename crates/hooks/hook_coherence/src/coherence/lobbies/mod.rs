@@ -211,11 +211,35 @@ impl LobbyRec {
 #[derive(Default)]
 struct LobbiesState {
     lobbies: HashMap<String, LobbyRec>,
+    lobby_order: VecDeque<String>,
     invite_tokens: HashMap<String, String>, // token -> lobby_id
     invite_token_order: VecDeque<String>,
     local_presence: String,
     appear_offline: bool,
     peer_presence: HashMap<String, (String, bool)>, // player_id -> (presence, online)
+}
+
+impl LobbiesState {
+    fn insert_lobby(&mut self, id: String, rec: LobbyRec) {
+        if !self.lobbies.contains_key(&id) {
+            while self.lobbies.len() >= MAX_LOBBIES {
+                let Some(oldest) = self.lobby_order.pop_front() else {
+                    break;
+                };
+                self.lobbies.remove(&oldest);
+            }
+            self.lobby_order.push_back(id.clone());
+        }
+        self.lobbies.insert(id, rec);
+    }
+
+    fn remove_lobby(&mut self, id: &str) -> Option<LobbyRec> {
+        let removed = self.lobbies.remove(id);
+        if removed.is_some() {
+            self.lobby_order.retain(|k| k != id);
+        }
+        removed
+    }
 }
 
 fn state() -> &'static Mutex<LobbiesState> {
@@ -648,12 +672,7 @@ fn create_lobby_internal(req: &Json) -> LobbyRec {
 
     publish_lobby_to_lan(&mut rec);
     let mut st = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
-    if st.lobbies.len() >= MAX_LOBBIES
-        && let Some(first) = st.lobbies.keys().next().cloned()
-    {
-        st.lobbies.remove(&first);
-    }
-    st.lobbies.insert(id, rec.clone());
+    st.insert_lobby(id, rec.clone());
     rec
 }
 
@@ -668,7 +687,7 @@ fn join_lobby_internal(lobby_id: &str, req: &Json) -> (u16, String) {
         let discovered = discover_all_lobbies();
         let mut st2 = lock_ordered(state(), LockLevel::SdkState, "coherence.lobbies");
         if let Some(found) = discovered.into_iter().find(|l| l.id == lobby_id) {
-            st2.lobbies.insert(found.id.clone(), found);
+            st2.insert_lobby(found.id.clone(), found);
         }
         st = st2;
     }

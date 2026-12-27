@@ -286,10 +286,34 @@ impl MatchRec {
 #[derive(Default)]
 struct LobbyState {
     lobbies: HashMap<String, LobbyRec>,
+    lobby_order: VecDeque<String>,
     tickets: HashMap<String, TicketRec>,
     ticket_order: VecDeque<String>,
     matches: HashMap<String, MatchRec>,
     match_order: VecDeque<String>,
+}
+
+impl LobbyState {
+    fn insert_lobby(&mut self, id: String, rec: LobbyRec) {
+        if !self.lobbies.contains_key(&id) {
+            while self.lobbies.len() >= MAX_LOBBIES {
+                let Some(oldest) = self.lobby_order.pop_front() else {
+                    break;
+                };
+                self.lobbies.remove(&oldest);
+            }
+            self.lobby_order.push_back(id.clone());
+        }
+        self.lobbies.insert(id, rec);
+    }
+
+    fn remove_lobby(&mut self, id: &str) -> Option<LobbyRec> {
+        let removed = self.lobbies.remove(id);
+        if removed.is_some() {
+            self.lobby_order.retain(|k| k != id);
+        }
+        removed
+    }
 }
 
 use super::social::format_i64_stack as format_i64_tag;
@@ -485,7 +509,7 @@ fn join_lobby_by_rec(
     let resp = rec.to_json().to_string();
     {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "beamable.lobbies");
-        st.lobbies.insert(lobby_id.clone(), rec);
+        st.insert_lobby(lobby_id.clone(), rec);
     }
     emit_lobby_event("PlayerJoined", &lobby_id);
     (200, resp)
@@ -513,10 +537,10 @@ fn remove_player_from_lobby(
         }
         lobby.players.retain(|p| p.player_id != target_pid);
         if lobby.players.is_empty() {
-            let removed = st.lobbies.remove(id);
+            let removed = st.remove_lobby(id);
             (true, None, removed.and_then(|r| r.lan_id), None)
         } else if !kicked {
-            let removed = st.lobbies.remove(id);
+            let removed = st.remove_lobby(id);
             (false, removed.and_then(|r| r.lan_id), None, None)
         } else {
             if lobby.host == target_pid

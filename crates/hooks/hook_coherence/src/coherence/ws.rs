@@ -218,18 +218,15 @@ fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
         let Some(mut root) = Json::parse(text) else {
             return;
         };
-        if let Some(lid) = root.get_str("lobby_id")
-            && !lid.is_empty()
-            && lobbies::check_lobby_membership(lid, from) == Some(false)
-        {
+        let Some(lid) = root.get_str("lobby_id").filter(|s| !s.is_empty()) else {
+            return;
+        };
+        if lobbies::check_lobby_membership(lid, from) != Some(true) {
             return;
         }
         if let Json::Obj(fields) = &mut root {
-            if let Some((_, v)) = fields.iter_mut().find(|(k, _)| k == "sender_id") {
-                *v = Json::str(verified_pid);
-            } else {
-                fields.push(("sender_id".to_string(), Json::str(verified_pid)));
-            }
+            fields.retain(|(k, _)| k != "sender_id");
+            fields.push(("sender_id".to_string(), Json::str(verified_pid)));
             broadcast_push("/lobbies/messages", &root.to_string());
         }
     } else if socket == INVITE_SOCK {
@@ -243,11 +240,8 @@ fn handle_lan_packet(from: PeerId, socket: &str, data: &[u8]) {
             return;
         }
         if let Json::Obj(fields) = &mut root {
-            if let Some((_, v)) = fields.iter_mut().find(|(k, _)| k == "from_player_id") {
-                *v = Json::str(verified_pid);
-            } else {
-                fields.push(("from_player_id".to_string(), Json::str(verified_pid)));
-            }
+            fields.retain(|(k, _)| k != "from_player_id");
+            fields.push(("from_player_id".to_string(), Json::str(verified_pid)));
             broadcast_push("/friends/lobby-invite", &root.to_string());
         }
     }

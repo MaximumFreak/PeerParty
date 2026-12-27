@@ -267,19 +267,32 @@ fn handle_chat_or_signal(
             if pkt.len() <= MAX_RELAY_PAYLOAD
                 && let Some(lan) = crate::net::lan()
             {
-                for peer in lan.peer_ids() {
-                    let res = lan.send(
-                        peer,
-                        CHAT_SOCK,
-                        0,
-                        pkt.as_bytes(),
-                        peerparty_core::SendOpts::RELIABLE,
-                    );
-                    if !matches!(
-                        res,
-                        peerparty_core::SendResult::Sent | peerparty_core::SendResult::Held
-                    ) {
-                        crate::log!("accelbyte lobby_ws: chat lan.send returned {res:?}");
+                let party_id = {
+                    let st = lock_ordered(state(), LockLevel::SdkState, "accelbyte.lobby_ws");
+                    st.ws_party_id
+                        .clone()
+                        .or_else(|| st.joined_parties.iter().next().cloned())
+                };
+                if let Some(pid) = party_id
+                    && let Some(lobby) = lan.lobby(&pid)
+                {
+                    let me = lan.me();
+                    for member in &lobby.members {
+                        if member.id != me {
+                            let res = lan.send(
+                                member.id,
+                                CHAT_SOCK,
+                                0,
+                                pkt.as_bytes(),
+                                peerparty_core::SendOpts::RELIABLE,
+                            );
+                            if !matches!(
+                                res,
+                                peerparty_core::SendResult::Sent | peerparty_core::SendResult::Held
+                            ) {
+                                crate::log!("accelbyte lobby_ws: chat lan.send returned {res:?}");
+                            }
+                        }
                     }
                 }
             }
