@@ -507,6 +507,12 @@ pub fn x11_root_size() -> Option<(u32, u32)> {
 pub fn enumerate() -> Option<Vec<MonitorInfo>> {
     let x11 = x11_fns()?;
     let xrr = xrr_fns()?;
+    let wl_scales = if super::in_gamescope() {
+        Vec::new()
+    } else {
+        super::wayland_outputs::scale_map()
+    };
+    let (qt_scales, kwin_scales) = super::read_kde_scale_maps();
     with_display(x11, |dpy| {
         // SAFETY: `dpy` is valid for the active X11 connection.
         let scr = unsafe { (x11.default_screen)(dpy) };
@@ -548,12 +554,6 @@ pub fn enumerate() -> Option<Vec<MonitorInfo>> {
         } else {
             &[]
         };
-        let wl_scales = if super::in_gamescope() {
-            Vec::new()
-        } else {
-            super::wayland_outputs::scale_map()
-        };
-        let (qt_scales, kwin_scales) = super::read_kde_scale_maps();
         let mut out_list: Vec<MonitorInfo> = Vec::new();
         for &oid in outputs {
             // SAFETY: `dpy`, `res`, and `oid` are valid; non-null `oi_ptr` is freed via `free_out`.

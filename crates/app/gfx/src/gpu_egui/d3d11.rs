@@ -127,7 +127,13 @@ impl LayerMesh {
         if verts > self.vb_cap {
             self.vb = None;
             let cap = verts.next_power_of_two().max(1024);
-            let bytes = (cap * std::mem::size_of::<EguiVertex>()) as u32;
+            let Some(bytes) = cap
+                .checked_mul(std::mem::size_of::<EguiVertex>())
+                .and_then(|n| u32::try_from(n).ok())
+            else {
+                self.vb_cap = 0;
+                return false;
+            };
             // D3D11_USAGE_DYNAMIC = 2, D3D11_BIND_VERTEX_BUFFER = 1, D3D11_CPU_ACCESS_WRITE = 0x10000.
             let desc: [u32; 6] = [bytes, 2, 1, 0x10000, 0, 0];
             let Ok(vb) = dev.create_buffer(&desc) else {
@@ -140,7 +146,13 @@ impl LayerMesh {
         if idxs > self.ib_cap {
             self.ib = None;
             let cap = idxs.next_power_of_two().max(2048);
-            let bytes = (cap * std::mem::size_of::<u32>()) as u32;
+            let Some(bytes) = cap
+                .checked_mul(std::mem::size_of::<u32>())
+                .and_then(|n| u32::try_from(n).ok())
+            else {
+                self.ib_cap = 0;
+                return false;
+            };
             // D3D11_USAGE_DYNAMIC = 2, D3D11_BIND_INDEX_BUFFER = 2, D3D11_CPU_ACCESS_WRITE = 0x10000.
             let desc: [u32; 6] = [bytes, 2, 2, 0x10000, 0, 0];
             let Ok(ib) = dev.create_buffer(&desc) else {

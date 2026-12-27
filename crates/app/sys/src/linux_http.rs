@@ -295,9 +295,10 @@ pub fn post(
     let cfg_text = format_curl_headers(headers)?;
 
     // Put headers (including any Authorization bearer token) in a 0600 temp config file
-    // rather than argv so they stay out of `/proc/<pid>/cmdline`.
-    let cfg_path = std::env::temp_dir().join(format!(
-        "peerparty-http-{}-{}.cfg",
+    // inside the user's private runtime dir rather than argv or predictable /tmp paths.
+    let rand = u64::from_le_bytes(peerparty_base::random_array::<8>());
+    let cfg_path = peerparty_rt::os::linux::runtime_dir().join(format!(
+        "peerparty-http-{}-{}-{rand:016x}.cfg",
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));

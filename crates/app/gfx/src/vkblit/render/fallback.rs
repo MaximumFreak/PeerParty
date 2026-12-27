@@ -30,15 +30,17 @@ impl Blitter {
         let slot = self.slot;
         let cmd = self.cmds[slot];
         let any_rotated = drawn.iter().any(|&i| (panes[i].rotation & 3) != 0);
+        let out_bytes = (size.0 as usize)
+            .checked_mul(size.1 as usize)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|&n| n > 0);
         if (valid_ov.is_some() || any_rotated)
-            && size.0 > 0
-            && size.1 > 0
+            && let Some(out_len) = out_bytes
             && self.ensure_overlay_stage(slot, size)
             && let Some(stage) = self.overlay_stage[slot].as_ref()
         {
             let stage_ptr = stage.mapped;
             let stage_buf = stage.buffer;
-            let out_len = size.0 as usize * size.1 as usize * 4;
             // SAFETY: `overlay_stage[slot]` is persistently mapped for at least `size.0 * size.1 * 4` bytes and its slot fence has signaled.
             let dst = unsafe { std::slice::from_raw_parts_mut(stage_ptr, out_len) };
             for px in dst.as_chunks_mut::<4>().0 {
@@ -249,7 +251,13 @@ impl Blitter {
                 self.destroy_overlay_stage(old);
             }
         }
-        let bytes = size.0 as usize * size.1 as usize * 4;
+        let Some(bytes) = (size.0 as usize)
+            .checked_mul(size.1 as usize)
+            .and_then(|n| n.checked_mul(4))
+            .filter(|&n| n > 0)
+        else {
+            return false;
+        };
         let Some((buffer, memory, mapped)) = self.buffer(bytes, 0x1) else {
             return false;
         };

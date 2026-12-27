@@ -46,7 +46,13 @@ pub fn install(r: Release, file: PathBuf) -> bool {
         )));
         return false;
     }
-    set(Status::Restarting);
+    {
+        let mut guard = state().lock();
+        if matches!(*guard, Some(Status::Restarting)) {
+            return false;
+        }
+        *guard = Some(Status::Restarting);
+    }
     match swap_in(&r, &file) {
         Ok(()) => true,
         Err(e) => {
@@ -148,11 +154,20 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
         let _ = std::fs::remove_file(&staged);
         return Err(UpdateError(t!("update.err_copy").into()));
     }
+    let old = old_path(&target);
+    let _ = std::fs::remove_file(&old);
+    if let Err(e) =
+        std::fs::hard_link(&target, &old).or_else(|_| std::fs::copy(&target, &old).map(|_| ()))
+    {
+        let _ = std::fs::remove_file(&staged);
+        return Err(cant(e));
+    }
     if let Err(e) = std::fs::rename(&staged, &target) {
         let _ = std::fs::remove_file(&staged);
         return Err(cant(e));
     }
     if let Err(e) = std::process::Command::new(&target).arg("--updated").spawn() {
+        let _ = std::fs::rename(&old, &target);
         return Err(UpdateError(t!("update.err_start", error = e)));
     }
     let _ = std::fs::remove_file(file);

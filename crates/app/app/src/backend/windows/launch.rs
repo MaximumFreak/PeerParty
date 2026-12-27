@@ -853,6 +853,7 @@ impl SpawnCtx {
             starter_loaded,
             dll: self.dll.clone(),
         });
+        let job_closer = tree.as_ref().map(|tr| tr.closer(pi.hProcess));
         let watch =
             tree.and_then(|tr| tr.watch(pi.hProcess, pi.dwProcessId, self.exe.clone(), fallback));
         let done = watch.as_ref().map_or(pi.hProcess, |w| w.0);
@@ -865,7 +866,11 @@ impl SpawnCtx {
             input_block,
             stop: Some(Box::new(closer)),
         };
-        let copy = SessionCopy { pi, watch };
+        let copy = SessionCopy {
+            pi,
+            watch,
+            job_closer,
+        };
         Ok((launch, copy))
     }
 }

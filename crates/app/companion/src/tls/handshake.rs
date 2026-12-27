@@ -1,6 +1,7 @@
 //! RFC 8446 TLS 1.3 handshake record parsing, message construction, and HKDF helpers.
 
 use std::io::{self, Read};
+use std::time::Instant;
 
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
@@ -9,10 +10,11 @@ use zeroize::Zeroize;
 
 use super::p256::P256SigningKey;
 use super::{
-    CIPHER_CHACHA20_POLY1305_SHA256, GROUP_X25519, HS_CERTIFICATE, HS_CERTIFICATE_VERIFY,
-    HS_ENCRYPTED_EXTENSIONS, HS_FINISHED, HS_SERVER_HELLO, MAX_CCS_RECORDS, MAX_HANDSHAKE_LEN,
-    MAX_RECORD_PLAINTEXT, REC_ALERT, REC_APP_DATA, REC_CHANGE_CIPHER_SPEC, REC_HANDSHAKE,
-    SIG_ECDSA_SECP256R1_SHA256, TLS_1_3_VERSION, TrafficCipher,
+    CIPHER_CHACHA20_POLY1305_SHA256, GROUP_X25519, HANDSHAKE_TIMEOUT, HS_CERTIFICATE,
+    HS_CERTIFICATE_VERIFY, HS_ENCRYPTED_EXTENSIONS, HS_FINISHED, HS_SERVER_HELLO, MAX_CCS_RECORDS,
+    MAX_HANDSHAKE_LEN, MAX_RECORD_PLAINTEXT, MAX_SKIPPED_RECORDS, REC_ALERT, REC_APP_DATA,
+    REC_CHANGE_CIPHER_SPEC, REC_HANDSHAKE, SIG_ECDSA_SECP256R1_SHA256, TLS_1_3_VERSION,
+    TrafficCipher,
 };
 
 pub(super) struct ParsedClientHello {
@@ -42,9 +44,24 @@ pub(super) fn read_exact_or_eof<R: Read>(r: &mut R, buf: &mut [u8]) -> io::Resul
 }
 
 pub(super) fn read_plaintext_handshake<R: Read>(r: &mut R) -> io::Result<Vec<u8>> {
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     let mut out = Vec::new();
     let mut expected_total: Option<usize> = None;
+    let mut record_count = 0usize;
     loop {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "TLS handshake timed out",
+            ));
+        }
+        record_count += 1;
+        if record_count > MAX_SKIPPED_RECORDS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "too many TLS ClientHello records",
+            ));
+        }
         let mut hdr = [0u8; 5];
         r.read_exact(&mut hdr)?;
         if hdr[0] != REC_HANDSHAKE {
@@ -98,9 +115,17 @@ pub(super) fn read_encrypted_client_finished<R: Read>(
     r: &mut R,
     c_hs_cipher: &mut TrafficCipher,
 ) -> io::Result<Vec<u8>> {
+    let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
     let mut hs_buf = Vec::new();
     let mut ccs_count = 0usize;
+    let mut skipped_count = 0usize;
     loop {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "TLS handshake timed out",
+            ));
+        }
         let mut hdr = [0u8; 5];
         r.read_exact(&mut hdr)?;
         let len = u16::from_be_bytes([hdr[3], hdr[4]]) as usize;
@@ -142,6 +167,13 @@ pub(super) fn read_encrypted_client_finished<R: Read>(
             ));
         }
         if inner_type != REC_HANDSHAKE {
+            skipped_count += 1;
+            if skipped_count > MAX_SKIPPED_RECORDS {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "too many non-handshake records during client Finished",
+                ));
+            }
             continue;
         }
         if hs_buf.len() + plain_len > MAX_HANDSHAKE_LEN {

@@ -103,10 +103,11 @@ impl RegKey {
 
     /// Enumerates all `(name, type_code, raw_bytes)` values directly on this key.
     pub fn enum_values(&self) -> Vec<(String, u32, Vec<u8>)> {
+        const MAX_VALUE_BYTES: u32 = 16 * 1024 * 1024;
         let mut out = Vec::new();
+        let mut name = vec![0u16; 16384];
         let mut i = 0;
         loop {
-            let mut name = vec![0u16; 16384];
             let mut name_len = name.len() as u32;
             let mut kind = 0u32;
             let mut len = 0u32;
@@ -125,6 +126,10 @@ impl RegKey {
             };
             if rc != 0 {
                 break;
+            }
+            if len > MAX_VALUE_BYTES {
+                i += 1;
+                continue;
             }
             let mut data = vec![0u8; len as usize];
             name_len = name.len() as u32;
