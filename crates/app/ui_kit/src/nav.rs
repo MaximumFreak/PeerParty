@@ -21,7 +21,8 @@ mod pick;
 #[cfg(test)]
 mod tests;
 
-use self::pick::{pick_bridged_horizontal, pick_in_list};
+pub use self::pick::NavDir;
+use self::pick::{NavNode, pick_bridged_horizontal, pick_in_list};
 use super::widgets;
 
 /// Bitmask of the four cardinal D-pad / left-stick navigation directions.
@@ -203,19 +204,6 @@ pub fn dispatch_pad_keys(
     out
 }
 
-/// Cardinal direction for D-pad / stick spatial focus moves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NavDir {
-    /// Move focus upward.
-    Up,
-    /// Move focus downward.
-    Down,
-    /// Move focus left.
-    Left,
-    /// Move focus right.
-    Right,
-}
-
 /// Optional directional axis locks for controls that consume Left/Right or Up/Down
 /// internally (such as `stepper`, `sparkline`, or desktop `TextEdit`).
 #[derive(Clone, Copy, Debug, Default)]
@@ -239,18 +227,6 @@ pub enum StepOutcome {
     PassThrough,
     /// No navigation nodes have been recorded yet; caller may fall back to default keys.
     Unhandled,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct NavNode {
-    id: egui::Id,
-    rect: Rect,
-    scope: egui::Id,
-    trapped: bool,
-    is_popup: bool,
-    locks_horizontal: bool,
-    locks_vertical: bool,
-    order: u32,
 }
 
 #[derive(Clone, Copy, Debug)]

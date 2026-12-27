@@ -4,9 +4,7 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use peerparty_shell_ui::backend::{
-    LogUploadStatus, UpdateChannel, UpdatePreview, UpdateRelease, UpdateStatus,
-};
+use peerparty_shell_ui::backend::{LogUploadStatus, UpdateChannel, UpdateRelease, UpdateStatus};
 
 fn map_release(
     last_release: &Mutex<Option<crate::update::Release>>,
@@ -92,10 +90,6 @@ pub(super) fn update_now_secs() -> u64 {
 
 pub(super) fn update_every_secs() -> u64 {
     crate::update::EVERY.as_secs()
-}
-
-pub(super) fn update_preview() -> Option<UpdatePreview> {
-    None
 }
 
 pub(super) fn update_check(channel: UpdateChannel, wake: Box<dyn Fn() + Send + Sync>) {

@@ -22,7 +22,7 @@ mod pacing;
 mod tests;
 
 use pacing::{
-    CoalesceAction, FrameCoalescer, PaceAction, PaceTimer, idle_poll_timeout_ms,
+    CoalesceAction, FrameCoalescer, PaceAction, PaceTimer, PollSummary, idle_poll_timeout_ms,
     next_present_timestamp, pace_action,
 };
 #[cfg(test)]
@@ -119,22 +119,6 @@ pub(super) fn sync_wants(
     takes.resize(wants.len(), None);
     dmabuf_seqs.resize(wants.len(), 0);
     true
-}
-
-/// Result of polling all panes' DMA-BUF and shared-memory frame sources for one loop pass.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct PollSummary {
-    /// Bitmask of visible panes (`i < 64`) that delivered a newly published frame on this poll.
-    pub fresh_mask: u64,
-    /// True if any visible pane (including indices >= 64) delivered a newly published frame.
-    pub any_fresh: bool,
-    /// Bitmask of visible panes (`i < 64`) that currently have an active DMA-BUF or SHM source.
-    pub visible_source_mask: u64,
-    /// True if any visible pane is backed by SHM `PixelFrames` without an active DMA-BUF surface
-    /// (requires short poll timeouts since SHM rings do not signal the compositor wake pipe).
-    pub any_visible_shm: bool,
-    /// True if any visible pane (including indices >= 64) has an active source.
-    pub any_visible_source: bool,
 }
 
 /// Updates `RingHeader` live/hidden pacing flags, polls DMA-BUF & ring-buffer sources
