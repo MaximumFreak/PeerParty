@@ -56,15 +56,19 @@ pub(super) fn props_of(uri: &str) -> Option<Props> {
     }
     let start = uri.find("!p-")? + 3;
     let end = uri.rfind('@').filter(|&e| e > start).unwrap_or(uri.len());
-    let parts: Vec<&str> = uri[start..end].split('-').collect();
-    if parts.len() != 4 {
+    let mut parts = uri[start..end].split('-');
+    let p0 = parts.next()?;
+    let p1 = parts.next()?;
+    let p2 = parts.next()?;
+    let p3 = parts.next()?;
+    if parts.next().is_some() {
         return None;
     }
     Some(Props {
-        audible: parts[0].parse().ok()?,
-        conversational: parts[1].parse().ok()?,
-        rolloff: parts[2].parse().ok()?,
-        model: parts[3].parse().ok()?,
+        audible: p0.parse().ok()?,
+        conversational: p1.parse().ok()?,
+        rolloff: p2.parse().ok()?,
+        model: p3.parse().ok()?,
     })
 }
 
@@ -173,5 +177,25 @@ pub(super) fn choice_of(key: &str) -> voice::Choice {
         "" | DEFAULT_SYSTEM => voice::Choice::System,
         DEFAULT_COMMUNICATION => voice::Choice::Communications,
         id => voice::Choice::Device(id.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn props_of_requires_exactly_four_fields() {
+        let p = props_of("sip:confctl-d-room!p-32-1-1.5-2@example.com");
+        assert!(p.is_some());
+        if let Some(p) = p {
+            assert_eq!(
+                (p.audible, p.conversational, p.rolloff, p.model),
+                (32.0, 1.0, 1.5, 2)
+            );
+        }
+        assert!(props_of("sip:confctl-d-room!p-32-1-1.5@example.com").is_none());
+        assert!(props_of("sip:confctl-d-room!p-32-1-1.5-2-9@example.com").is_none());
+        assert!(props_of("sip:other!p-32-1-1.5-2@example.com").is_none());
     }
 }

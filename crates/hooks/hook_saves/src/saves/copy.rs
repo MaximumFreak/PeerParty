@@ -217,15 +217,16 @@ pub(super) fn worth_copying(root: &str, temp: Option<&str>) -> bool {
     {
         return false;
     }
-    let parts: Vec<&str> = lower.trim_end_matches('\\').split('\\').collect();
-    if parts.len() >= 2 && parts[parts.len() - 2] == "userdata" {
+    let trimmed = lower.trim_end_matches('\\');
+    if trimmed.rsplit('\\').nth(1) == Some("userdata") {
         return false;
     }
-    if parts
-        .windows(2)
-        .any(|w| w[0] == "peerparty" && (w[1] == "peers" || w[1] == "identity"))
-    {
-        return false;
+    let mut prev: Option<&str> = None;
+    for part in trimmed.split('\\') {
+        if prev == Some("peerparty") && (part == "peers" || part == "identity") {
+            return false;
+        }
+        prev = Some(part);
     }
     let temp = temp
         .map(|t| {
@@ -291,4 +292,22 @@ pub fn write_whole(path: &Path, data: &[u8]) -> std::io::Result<()> {
     }
     let _ = std::fs::remove_dir(&work);
     done
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worth_copying_rejects_userdata_and_peerparty_paths() {
+        assert!(!worth_copying(r"C:\Steam\userdata\12345\", None));
+        assert!(!worth_copying(r"userdata\12345", None));
+        assert!(!worth_copying(r"C:\App\PeerParty\Peers\abc", None));
+        assert!(!worth_copying(r"C:\App\peerparty\identity\key", None));
+        assert!(worth_copying(r"userdata", None));
+        assert!(worth_copying(r"C:\PeerParty\Other\Peers\abc", None));
+        assert!(worth_copying("", None));
+        assert!(worth_copying(r"C:\Games\SaveData", Some(r"C:\Temp")));
+        assert!(!worth_copying(r"C:\Temp\sub\save", Some(r"C:\Temp\")));
+    }
 }

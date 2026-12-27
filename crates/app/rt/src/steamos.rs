@@ -3,6 +3,16 @@
 #[cfg(unix)]
 use std::fs;
 
+fn contains_ascii_ci(haystack: &str, needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
+
 /// Parses `/etc/os-release` content to detect SteamOS / handheld gaming OSes (SteamOS,
 /// ChimeraOS, Bazzite-Deck, etc.).
 pub fn is_steamos_os_release(content: &str) -> bool {
@@ -21,11 +31,12 @@ pub fn is_steamos_os_release(content: &str) -> bool {
         {
             return true;
         }
-        if key == "VARIANT_ID" {
-            let lower = val.to_ascii_lowercase();
-            if lower == "steamdeck" || lower.contains("deck") || lower.contains("handheld") {
-                return true;
-            }
+        if key == "VARIANT_ID"
+            && (val.eq_ignore_ascii_case("steamdeck")
+                || contains_ascii_ci(val, b"deck")
+                || contains_ascii_ci(val, b"handheld"))
+        {
+            return true;
         }
         if key == "ID_LIKE"
             && val
@@ -51,8 +62,11 @@ pub fn is_steamos_env(
         return true;
     }
     if let Some(prod) = dmi_product {
-        let lower = prod.trim().to_ascii_lowercase();
-        if lower == "jupiter" || lower == "galileo" || lower.contains("steam deck") {
+        let trimmed = prod.trim();
+        if trimmed.eq_ignore_ascii_case("jupiter")
+            || trimmed.eq_ignore_ascii_case("galileo")
+            || contains_ascii_ci(trimmed, b"steam deck")
+        {
             return true;
         }
     }
@@ -112,5 +126,23 @@ pub fn is_steamos() -> bool {
     #[cfg(not(unix))]
     {
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steamos_detection_matches_case_insensitively() {
+        assert!(is_steamos_os_release("VARIANT_ID=\"SteamDeck\"\n"));
+        assert!(is_steamos_os_release("VARIANT_ID=MyHandHeld\n"));
+        assert!(!is_steamos_os_release("ID=ubuntu\nVARIANT_ID=desktop\n"));
+        assert!(is_steamos_env(None, None, Some(" Jupiter \n")));
+        assert!(is_steamos_env(None, None, Some("GALILEO")));
+        assert!(is_steamos_env(None, None, Some("Valve Steam Deck OLED")));
+        assert!(!is_steamos_env(None, None, Some("ThinkPad")));
+        assert!(contains_ascii_ci("abc", b""));
+        assert!(!contains_ascii_ci("ab", b"abc"));
     }
 }
