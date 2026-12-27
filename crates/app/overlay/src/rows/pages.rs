@@ -214,7 +214,8 @@ impl Overlay {
         let mut rows = vec![Row::info(p.name.clone(), self.peer_detail(p))];
         let mut conn = p.connection();
         if let Some(ping) = self.ping_of(p) {
-            conn.push_str(&format!("  \u{b7}  {ping}"));
+            conn.push_str("  \u{b7}  ");
+            conn.push_str(&ping);
         }
         if let Some(ip) = self.ip_to_type(p) {
             conn.push_str(&t!("overlay.d_ip_to_type", ip = ip));

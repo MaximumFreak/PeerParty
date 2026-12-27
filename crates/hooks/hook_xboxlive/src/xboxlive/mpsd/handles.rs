@@ -180,15 +180,14 @@ pub(super) fn resolve_handle(handle_id: &str) -> Option<(String, String, String)
 }
 
 pub(super) fn query_handles(q: &str, body: &Json) -> (u16, String) {
-    let want_type = body
-        .get("type")
-        .as_str()
-        .unwrap_or("activity")
-        .to_ascii_lowercase();
+    let want_type = body.get("type").as_str().unwrap_or("activity");
     let scid = body.get("scid").as_str().filter(|s| !s.is_empty());
     let template = body.get("templateName").as_str().filter(|s| !s.is_empty());
-    let include_related = super::super::api::query(q, "include")
-        .is_some_and(|v| v.to_ascii_lowercase().contains("relatedinfo"));
+    let include_related = super::super::api::query(q, "include").is_some_and(|v| {
+        v.as_bytes()
+            .windows(11)
+            .any(|w| w.eq_ignore_ascii_case(b"relatedinfo"))
+    });
 
     let mut owner_filter: Option<Vec<u64>> = None;
     let owners = body.get("owners");
@@ -221,7 +220,7 @@ pub(super) fn query_handles(q: &str, body: &Json) -> (u16, String) {
                 .get("type")
                 .as_str()
                 .unwrap_or_default()
-                .eq_ignore_ascii_case(&want_type)
+                .eq_ignore_ascii_case(want_type)
             {
                 continue;
             }
