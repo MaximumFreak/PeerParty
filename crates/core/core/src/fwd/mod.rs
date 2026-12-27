@@ -613,14 +613,13 @@ impl Forwarder {
     /// PeerParty's own ports, and for a public player not one the game keeps to this PC.
     /// Also says whether the peer is kept off what the game keeps to this PC (for
     /// `Port::connect_to`).
-    fn for_peer(&self, peer: PeerId, proto: Proto, port: u16) -> Result<(Port, bool), Refused> {
+    fn for_peer(&self, is_public: bool, proto: Proto, port: u16) -> Result<(Port, bool), Refused> {
         if crate::own::is_held(proto == Proto::Tcp, port) {
             return Err(Refused::Own);
         }
         let found = self.owner(proto, port).ok_or(Refused::NotOpen)?;
         // A peer that's gone counts as a stranger.
-        let strict = self.loopback_private.load(Ordering::Relaxed)
-            && self.lan.peer_trust(peer).is_none_or(|t| t == Trust::Public);
+        let strict = self.loopback_private.load(Ordering::Relaxed) && is_public;
         let kept = match proto {
             Proto::Udp => found.kept_local(),
             Proto::Tcp => found.connect_to(true).is_empty(),
@@ -683,18 +682,17 @@ impl Forwarder {
                         if is_excluded_broadcast(SocketAddrV4::new(Ipv4Addr::BROADCAST, dst)) {
                             return;
                         }
-                        if self
+                        let is_public = self
                             .lan
                             .peer_trust(p.peer)
-                            .is_none_or(|t| t == Trust::Public)
-                            && !self.take_public_udp_budget(p.peer)
-                        {
+                            .is_none_or(|t| t == Trust::Public);
+                        if is_public && !self.take_public_udp_budget(p.peer) {
                             self.log_refused(
                                 "ipfwd: rate-limited unsolicited UDP from a public peer",
                             );
                             return;
                         }
-                        if let Err(r) = self.for_peer(p.peer, Proto::Udp, dst) {
+                        if let Err(r) = self.for_peer(is_public, Proto::Udp, dst) {
                             if r == Refused::LoopbackOnly {
                                 self.log_refused(&format!(
                                     "ipfwd: dropped datagrams for port {dst}: {}",
