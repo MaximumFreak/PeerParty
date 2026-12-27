@@ -133,16 +133,16 @@ jobs:
 
       - name: Miri test peerparty_protocol (skip OS transport and large payloads)
         if: matrix.shard == 'protocol'
+        # transport:: uses OS TCP/UDP loopback sockets.
+        # json::tests::parses_large_payloads_and_mixed_escapes parses 256 KiB UTF-8/escape payloads (excessive Miri runtime).
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_protocol --
           --skip transport::
           --skip json::tests::parses_large_payloads_and_mixed_escapes
 
-      - name: Miri test peerparty_vk_proto (skip OS swapchain lifecycle)
+      - name: Miri test peerparty_vk_proto (includes pure mock swapchain_lifecycle)
         if: matrix.shard == 'vk_proto'
-        run: >
-          cargo +nightly-2026-12-01 miri test --locked -p peerparty_vk_proto --
-          --skip swapchain_lifecycle::
+        run: cargo +nightly-2026-12-01 miri test --locked -p peerparty_vk_proto
 
       - name: Miri test peerparty_hook_rt (pure modules)
         if: matrix.shard == 'hook_rt'
@@ -152,13 +152,16 @@ jobs:
 
       - name: Miri test peerparty_core (wire, sha1)
         if: matrix.shard == 'core-wire'
+        # Remaining skips allocate multi-megabyte frames or 200k elements (excessive Miri runtime):
+        # - numbers_wrap_one_counted_message: decodes ~2 MiB nested frame.
+        # - tiny_elements_cant_blow_up_in_memory: encodes/decodes 200,000 Attr elements.
+        # - a_count_without_its_elements_costs_nothing: allocates two 16 MiB MAX_FRAME buffers.
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_core --lib --
           wire::tests sha1::tests
           --skip wire::tests::numbers_wrap_one_counted_message
           --skip wire::tests::tiny_elements_cant_blow_up_in_memory
           --skip wire::tests::a_count_without_its_elements_costs_nothing
-          --skip wire::tests::long_lists_outgrow_the_room_set_aside
 
       - name: Miri test peerparty_core (crypto)
         if: matrix.shard == 'core-crypto'
@@ -168,6 +171,14 @@ jobs:
 
       - name: Miri test peerparty_core (mesh)
         if: matrix.shard == 'core-mesh'
+        # Skipped tests either touch OS sockets/interfaces or exceed Miri runtime budgets:
+        # - each_network_gets_its_own_broadcast: calls subnet_broadcasts() (OS interface enumeration).
+        # - keepalive_is_accepted: OS TCP pair + setsockopt keepalive.
+        # - a_peer_that_stops_reading_is_cut: OS TCP/UDP sockets.
+        # - direct_tunnel_ignores_os_udp_datagrams: OS TCP/UDP sockets + thread::sleep.
+        # - wanted_large_session_enforces_4096_cap_and_lazy_expiry: 4,096 HashMap entries + eviction sweeps (slow under Miri).
+        # - wanted_nat_churn_backoff_and_immediate_retry_after_expiry: 40ms wall-clock backoff expires during interpreted loop under Miri.
+        # - writer::*: construct Conn with real OS TCP/UDP sockets (pump_udp_once also binds 3 UDP sockets).
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_core --lib --
           mesh::tests::
@@ -184,6 +195,8 @@ jobs:
 
       - name: Miri test peerparty_core (lan inbox)
         if: matrix.shard == 'core-inbox'
+        # - a_push_wakes_a_waiting_reader: multi-threaded Condvar wait + spin-yield under Miri.
+        # - loopback_channel_delivers_held_and_live_packets: calls Lan::start() (OS TCP/UDP sockets).
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_core --lib --
           lan::tests::inbox::
@@ -192,11 +205,10 @@ jobs:
 
       - name: Miri test peerparty_core (lan lobby keys)
         if: matrix.shard == 'core-lobby'
+        # - timed_out_join_clears_join_secret: calls Lan::start() (OS TCP/UDP sockets).
         run: >
           cargo +nightly-2026-12-01 miri test --locked -p peerparty_core --lib --
           lan::tests::lobby_keys::
-          --skip lan::tests::lobby_keys::application_signatures_name_their_player
-          --skip lan::tests::lobby_keys::auth_ticket_proof_found_in_suffix_and_padded_buffers
           --skip lan::tests::lobby_keys::timed_out_join_clears_join_secret
 
       - name: Save Miri sysroot and target (${{ matrix.shard }})

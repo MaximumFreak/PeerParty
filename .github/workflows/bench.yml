@@ -1,4 +1,4 @@
-name: Benchmarks (Smoke)
+name: Benchmarks
 
 on:
   schedule:
@@ -14,15 +14,15 @@ permissions:
   packages: read
 
 jobs:
-  bench-smoke:
-    name: Compile & Smoke-Run Criterion Benchmarks
+  bench:
+    name: Compile & Run Criterion Benchmarks
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0
       credentials:
         username: ${{ github.actor }}
         password: ${{ secrets.GITHUB_TOKEN }}
-    timeout-minutes: 25
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -37,6 +37,14 @@ jobs:
           shared-key: bench-smoke-linux-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Restore Criterion baselines
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/criterion
+          key: criterion-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: |
+            criterion-${{ runner.os }}-${{ runner.arch }}-
+
       - name: Compile all criterion benchmarks
         env:
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
@@ -47,13 +55,84 @@ jobs:
             -p peerparty_core \
             -p peerparty_gfx
 
-      - name: Smoke-run criterion benchmarks (--test)
+      - name: Run criterion benchmarks and save main baseline
         env:
           RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
         run: |
           set -euo pipefail
-          cargo bench --locked -p peerparty_base --bench traced_mutex -- --test
-          cargo bench --locked -p peerparty_protocol --bench protocol_hot_paths -- --test
-          cargo bench --locked -p peerparty_core --bench core_hot_paths -- --test
-          cargo bench --locked -p peerparty_core --bench wire_crypto -- --test
-          cargo bench --locked -p peerparty_gfx --bench frame_ring -- --test
+          BENCH_ARGS=(
+            --warm-up-time 1
+            --measurement-time 1
+            --sample-size 10
+            --save-baseline main
+          )
+          cargo bench --locked -p peerparty_base --bench traced_mutex -- "${BENCH_ARGS[@]}"
+          cargo bench --locked -p peerparty_protocol --bench protocol_hot_paths -- "${BENCH_ARGS[@]}"
+          cargo bench --locked -p peerparty_core --bench core_hot_paths -- "${BENCH_ARGS[@]}"
+          cargo bench --locked -p peerparty_core --bench wire_crypto -- "${BENCH_ARGS[@]}"
+          cargo bench --locked -p peerparty_gfx --bench frame_ring -- "${BENCH_ARGS[@]}"
+
+      - name: Summarize Criterion benchmark results
+        if: always()
+        run: |
+          python3 - << 'EOF'
+          import json, os, pathlib
+
+          root = pathlib.Path("target/criterion")
+          def fmt_ns(ns: float) -> str:
+              if ns >= 1_000_000_000:
+                  return f"{ns / 1_000_000_000:.2f} s"
+              if ns >= 1_000_000:
+                  return f"{ns / 1_000_000:.2f} ms"
+              if ns >= 1_000:
+                  return f"{ns / 1_000:.2f} us"
+              return f"{ns:.1f} ns"
+
+          rows = []
+          if root.is_dir():
+              for est_path in sorted(root.rglob("main/estimates.json")):
+                  bench_name = est_path.parent.parent.relative_to(root).as_posix()
+                  if bench_name == "report":
+                      continue
+                  data = json.loads(est_path.read_text(encoding="utf-8"))
+                  mean = data.get("mean", {}).get("point_estimate")
+                  median = data.get("median", {}).get("point_estimate")
+                  std_dev = data.get("std_dev", {}).get("point_estimate")
+                  if mean is None:
+                      continue
+                  rows.append((
+                      bench_name,
+                      fmt_ns(mean),
+                      fmt_ns(median) if median is not None else "-",
+                      fmt_ns(std_dev) if std_dev is not None else "-",
+                  ))
+
+          lines = [
+              "## Criterion Benchmark Baseline (`main`)",
+              "",
+              "_Settings: `--warm-up-time 1 --measurement-time 1 --sample-size 10 --save-baseline main`_",
+              "",
+          ]
+          if rows:
+              lines.append("| Benchmark | Mean | Median | Std Dev |")
+              lines.append("| --- | ---: | ---: | ---: |")
+              for name, mean, median, std_dev in rows:
+                  lines.append(f"| `{name}` | {mean} | {median} | {std_dev} |")
+          else:
+              lines.append("_No Criterion estimates found under `target/criterion/**/main/estimates.json`._")
+
+          output = "\n".join(lines) + "\n"
+          print(output)
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write(output)
+          EOF
+
+      - name: Save Criterion baselines
+        if: github.ref == 'refs/heads/main' || github.event_name == 'schedule'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/criterion
+          key: criterion-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}

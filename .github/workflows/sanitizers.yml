@@ -331,6 +331,7 @@ jobs:
             cargo +nightly-2026-12-01 llvm-cov --no-report --locked --lib $HOOK_PKGS
           fi
           cargo +nightly-2026-12-01 llvm-cov report --lcov --output-path coverage/lcov.info
+          cargo +nightly-2026-12-01 llvm-cov report --json --output-path coverage/coverage.json
           cargo +nightly-2026-12-01 llvm-cov report --summary-only > coverage/summary.txt
           {
             echo "## Tier 0/1, Tier 2a & Linux Hook Coverage Summary"
@@ -350,9 +351,12 @@ jobs:
           # input, layout, overlay, perf, scan, shell_ui, steamos, sys, ui_kit),
           # and LINUX_HOOK_TEST_MEMBERS.
           MIN_LINE_COVERAGE: "45.0"
+          # Conservative initial floor for Tier 0/1 core crates (`peerparty_base`,
+          # `peerparty_protocol`, `peerparty_core`).
+          MIN_TIER01_LINE_COVERAGE: "55.0"
         run: |
           python3 - << 'EOF'
-          import os, pathlib, re, sys
+          import json, os, pathlib, re, sys
 
           text = pathlib.Path("coverage/summary.txt").read_text(encoding="utf-8")
           lines = text.splitlines()
@@ -385,12 +389,57 @@ jobs:
           line_cov = float(m.group(1))
           floor = float(os.environ["MIN_LINE_COVERAGE"])
           print(f"Line coverage: {line_cov:.2f}% (floor: {floor:.2f}%)")
+
+          # Compute Tier 0/1 (`peerparty_base`, `peerparty_protocol`, `peerparty_core`) line coverage from JSON.
+          cov_json = json.loads(pathlib.Path("coverage/coverage.json").read_text(encoding="utf-8"))
+          tier_crates = (
+              ("peerparty_base", "crates/core/base/"),
+              ("peerparty_protocol", "crates/core/protocol/"),
+              ("peerparty_core", "crates/core/core/"),
+          )
+          totals_by_crate = {name: [0, 0] for name, _ in tier_crates}
+          for entry in cov_json.get("data", []):
+              for f in entry.get("files", []):
+                  fname = f.get("filename", "").replace("\\", "/")
+                  lines_info = f.get("summary", {}).get("lines", {})
+                  count = int(lines_info.get("count", 0))
+                  covered = int(lines_info.get("covered", 0))
+                  for name, prefix in tier_crates:
+                      if fname.startswith(prefix) or f"/{prefix}" in fname:
+                          totals_by_crate[name][0] += covered
+                          totals_by_crate[name][1] += count
+                          break
+
+          tier_covered = sum(c for c, _ in totals_by_crate.values())
+          tier_count = sum(n for _, n in totals_by_crate.values())
+          if tier_count == 0:
+              sys.exit("Could not find Tier 0/1 files (base/protocol/core) in coverage/coverage.json")
+          tier_cov = (tier_covered / tier_count) * 100.0
+          tier_floor = float(os.environ["MIN_TIER01_LINE_COVERAGE"])
+          print(f"Tier 0/1 line coverage: {tier_cov:.2f}% ({tier_covered}/{tier_count}, floor: {tier_floor:.2f}%)")
+
           summary = os.environ.get("GITHUB_STEP_SUMMARY")
           if summary:
               with open(summary, "a", encoding="utf-8") as fh:
                   fh.write(f"\nLine coverage: **{line_cov:.2f}%** (floor: **{floor:.2f}%**)\n")
+                  fh.write("\n### Tier 0/1 Core Line Coverage\n\n")
+                  fh.write("| Crate | Covered | Lines | Coverage |\n")
+                  fh.write("| --- | ---: | ---: | ---: |\n")
+                  for name, _ in tier_crates:
+                      cov, cnt = totals_by_crate[name]
+                      pct = (cov / cnt * 100.0) if cnt else 0.0
+                      fh.write(f"| `{name}` | {cov} | {cnt} | {pct:.2f}% |\n")
+                  fh.write(f"| **Tier 0/1 Total** | **{tier_covered}** | **{tier_count}** | **{tier_cov:.2f}%** (floor: **{tier_floor:.2f}%**) |\n")
+
+          failed = False
           if line_cov < floor:
-              sys.exit(f"Line coverage {line_cov:.2f}% dropped below floor {floor:.2f}%")
+              print(f"ERROR: Line coverage {line_cov:.2f}% dropped below floor {floor:.2f}%", file=sys.stderr)
+              failed = True
+          if tier_cov < tier_floor:
+              print(f"ERROR: Tier 0/1 line coverage {tier_cov:.2f}% dropped below floor {tier_floor:.2f}%", file=sys.stderr)
+              failed = True
+          if failed:
+              sys.exit(1)
           EOF
 
       - name: Upload coverage report artifact
