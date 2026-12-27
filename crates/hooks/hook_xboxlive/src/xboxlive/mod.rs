@@ -265,6 +265,21 @@ fn published_xuid(lan: &peerparty_core::Lan, peer: PeerId) -> Option<u64> {
         .and_then(|v| v.parse().ok())
 }
 
+fn log_xuid_clash(peer: PeerId, published: Option<u64>, shared: bool) {
+    crate::log::throttled_key(("xboxlive clash", peer), 1, |_| {
+        log!(
+            "xboxlive: XUID clash: a LAN player publishes xuid {}, which {} also uses; listed under stand-in {} here",
+            published.unwrap_or(0),
+            if shared {
+                "another LAN player"
+            } else {
+                "this copy"
+            },
+            stand_in(peer)
+        )
+    });
+}
+
 /// Returns the XUID representing `peer`, falling back to a deterministic stand-in on missing or clashing IDs.
 pub fn xuid_of(peer: PeerId) -> u64 {
     let lan = net::lan();
@@ -281,18 +296,7 @@ pub fn xuid_of(peer: PeerId) -> u64 {
     });
     let mine = my_xuid();
     if published.is_some_and(|x| shared || Some(x) == mine) {
-        crate::log::throttled_key(("xboxlive clash", peer), 1, |_| {
-            log!(
-                "xboxlive: XUID clash: a LAN player publishes xuid {}, which {} also uses; listed under stand-in {} here",
-                published.unwrap_or(0),
-                if shared {
-                    "another LAN player"
-                } else {
-                    "this copy"
-                },
-                stand_in(peer)
-            )
-        });
+        log_xuid_clash(peer, published, shared);
     }
     xuid_given(peer, published, mine, shared)
 }
@@ -303,13 +307,34 @@ pub fn peer_of(xuid: u64) -> Option<PeerId> {
         return None;
     }
     let lan = net::lan()?;
-    if xuid == xuid_of(lan.me()) {
-        return Some(lan.me());
+    let me = lan.me();
+    let mine = my_xuid();
+    if xuid == mine.unwrap_or_else(|| stand_in(me)) {
+        return Some(me);
     }
-    lan.peers()
+    let entries: Vec<(PeerId, Option<u64>)> = lan
+        .peers()
         .into_iter()
-        .map(|(p, _)| p)
-        .find(|p| xuid_of(*p) == xuid)
+        .filter(|(p, _)| *p != me)
+        .map(|(p, _)| (p, published_xuid(lan, p)))
+        .collect();
+    for &(peer, published) in &entries {
+        if published != Some(xuid) && stand_in(peer) != xuid {
+            continue;
+        }
+        let shared = published.is_some_and(|x| {
+            entries
+                .iter()
+                .any(|&(q, q_pub)| q != peer && q_pub == Some(x))
+        });
+        if published.is_some_and(|x| shared || Some(x) == mine) {
+            log_xuid_clash(peer, published, shared);
+        }
+        if xuid_given(peer, published, mine, shared) == xuid {
+            return Some(peer);
+        }
+    }
+    None
 }
 
 fn directory() -> api::Directory {
