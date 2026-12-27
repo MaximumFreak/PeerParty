@@ -301,7 +301,14 @@ pub(crate) fn merge_json(target: &mut Json, patch: &Json) {
 }
 
 fn peer_device_token(peer: PeerId) -> String {
-    format!("{}0000000000000000", peerparty_core::hex(&peer.0[..8]))
+    const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(32);
+    for &byte in &peer.0[..8] {
+        out.push(HEX_LOWER[(byte >> 4) as usize] as char);
+        out.push(HEX_LOWER[(byte & 0x0f) as usize] as char);
+    }
+    out.push_str("0000000000000000");
+    out
 }
 
 pub(crate) fn json_xuid(j: &Json) -> Option<u64> {
@@ -803,6 +810,28 @@ mod token_tests {
 
         let max = PeerId([0xff; 16]);
         assert_eq!(peer_device_token(max), "ffffffffffffffff0000000000000000");
+    }
+
+    #[test]
+    fn peer_device_token_all_bytes_exact_len_and_capacity() {
+        let zeros = peer_device_token(PeerId([0x00; 16]));
+        assert_eq!(zeros.len(), 32);
+        assert_eq!(zeros.capacity(), 32);
+        assert_eq!(zeros, "00000000000000000000000000000000");
+
+        for chunk in 0u8..32 {
+            let base = chunk * 8;
+            let mut raw = [0u8; 16];
+            for (i, slot) in raw[..8].iter_mut().enumerate() {
+                *slot = base + i as u8;
+            }
+            let id = PeerId(raw);
+            let actual = peer_device_token(id);
+            let expected = format!("{}0000000000000000", peerparty_core::hex(&id.0[..8]));
+            assert_eq!(actual.len(), 32);
+            assert_eq!(actual.capacity(), 32);
+            assert_eq!(actual, expected);
+        }
     }
 
     #[test]
