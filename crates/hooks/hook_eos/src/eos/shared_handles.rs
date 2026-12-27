@@ -186,6 +186,9 @@ impl<M> SearchStore<M> {
                     break;
                 };
                 if let Some(old) = self.finds.remove(&oldest) {
+                    if let Some(s) = self.searches.get_mut(&old.0) {
+                        s.searching = false;
+                    }
                     evicted = Some(old);
                     break;
                 }
