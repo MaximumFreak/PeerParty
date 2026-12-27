@@ -77,19 +77,38 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
             file = file.display()
         ))
     };
-    std::fs::rename(&exe, &old).map_err(cant)?;
+    let staged = peerparty_rt::store::unique_tmp_path(&exe);
+    let copy_res = (|| -> std::io::Result<()> {
+        let mut src = std::fs::File::open(file)?;
+        let mut dst = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staged)?;
+        std::io::copy(&mut src, &mut dst)?;
+        dst.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = copy_res {
+        let _ = std::fs::remove_file(&staged);
+        return Err(cant(e));
+    }
+    // The staged copy must be the checked file, byte for byte.
+    if verify(r, &staged).is_err() {
+        let _ = std::fs::remove_file(&staged);
+        return Err(UpdateError(t!("update.err_copy").into()));
+    }
+    std::fs::rename(&exe, &old).map_err(|e| {
+        let _ = std::fs::remove_file(&staged);
+        cant(e)
+    })?;
     let back = || {
         let _ = std::fs::remove_file(&exe);
         let _ = std::fs::rename(&old, &exe);
     };
-    if let Err(e) = std::fs::copy(file, &exe) {
+    if let Err(e) = std::fs::rename(&staged, &exe) {
+        let _ = std::fs::remove_file(&staged);
         back();
         return Err(cant(e));
-    }
-    // The copy must be the checked file, byte for byte.
-    if verify(r, &exe).is_err() {
-        back();
-        return Err(UpdateError(t!("update.err_copy").into()));
     }
     if let Err(e) = std::process::Command::new(&exe).arg("--updated").spawn() {
         back();

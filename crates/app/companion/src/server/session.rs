@@ -244,7 +244,7 @@ pub(super) fn run_ws_session(
         g.status.codec = active_codec;
         g.status.encoder_name = encoder_label.clone();
         g.status.client_renderer = hello.renderer.chars().take(32).collect();
-        g.events.push(CompanionEvent::Connected {
+        g.push_event(CompanionEvent::Connected {
             device: device_name,
             width: cur_w,
             height: cur_h,
@@ -618,7 +618,7 @@ fn drain_mailbox(
             st.cur_hz = nhz;
             g.status.viewport = (st.cur_w, st.cur_h);
             g.status.refresh_hz = st.cur_hz;
-            g.events.push(CompanionEvent::Resized {
+            g.push_event(CompanionEvent::Resized {
                 width: st.cur_w,
                 height: st.cur_h,
                 refresh_hz: st.cur_hz,
@@ -721,7 +721,7 @@ fn finish_session_inner(
         g.status.client_renderer.clear();
         g.status.codec = ActiveCodec::Idle;
         g.status.telemetry = Default::default();
-        g.events.push(CompanionEvent::Disconnected);
+        g.push_event(CompanionEvent::Disconnected);
     }
     source_ack_cv.notify_all();
 }
