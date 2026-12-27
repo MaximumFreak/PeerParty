@@ -27,7 +27,8 @@ pub(super) struct EscDismissFlags {
 pub struct ShellOpenArgs {
     /// Initial layout pane slots.
     pub slots: Vec<PaneSlot>,
-    /// Initial Layout Studio synchronization mode.
+    /// Initial Layout Studio synchronization mode (reserved; `ShellUi::open` currently
+    /// leaves sync owned by the host's `ShellPerfView`).
     pub sync: StudioSync,
     /// Whether zoom/glide animations are enabled.
     pub animations: bool,
@@ -489,11 +490,11 @@ impl ShellUi {
         }
     }
 
-    pub(super) fn handle_esc_dismiss(
+    pub(super) fn dismiss_topmost(
         &mut self,
-        esc_handled: &mut bool,
         flags: EscDismissFlags,
         events: &mut Vec<egui::Event>,
+        reason: &'static str,
         close_reason: &mut Option<&'static str>,
     ) {
         let EscDismissFlags {
@@ -502,10 +503,6 @@ impl ShellUi {
             wants_kb,
             push_release,
         } = flags;
-        if *esc_handled {
-            return;
-        }
-        *esc_handled = true;
         if modal_open {
             self.with_desktop_mut(|d| d.dismiss_embedded_modal());
         } else if popup_open {
@@ -551,8 +548,22 @@ impl ShellUi {
         } else if self.has_error_toast() {
             self.dismiss_toast();
         } else {
-            *close_reason = Some("Esc");
+            *close_reason = Some(reason);
         }
+    }
+
+    pub(super) fn handle_esc_dismiss(
+        &mut self,
+        esc_handled: &mut bool,
+        flags: EscDismissFlags,
+        events: &mut Vec<egui::Event>,
+        close_reason: &mut Option<&'static str>,
+    ) {
+        if *esc_handled {
+            return;
+        }
+        *esc_handled = true;
+        self.dismiss_topmost(flags, events, "Esc", close_reason);
     }
 
     pub(super) fn handle_inputs_targeting_key(

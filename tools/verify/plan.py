@@ -77,6 +77,63 @@ def _needs_supply_chain(changed_files: list[str]) -> bool:
     return False
 
 
+def _missing_tool_warning(tool: str, *, strict: bool) -> str:
+    return (
+        f"Missing required optional tool `{tool}` (--strict)."
+        if strict
+        else f"Skipping {tool}: `{tool}` is not installed on PATH."
+    )
+
+
+def _add_optional_tool(
+    steps: list[Step],
+    warnings: list[str],
+    *,
+    tool: str,
+    available: bool,
+    strict: bool,
+    tool_steps: list[Step],
+) -> None:
+    if available:
+        steps.extend(tool_steps)
+    else:
+        warnings.append(_missing_tool_warning(tool, strict=strict))
+
+
+def _clippy_step(
+    name: str,
+    pkgs: list[str],
+    msg_fmt: tuple[str, ...],
+    cargo_env: dict[str, str],
+    *,
+    lib_only: bool = False,
+    target: str | None = None,
+) -> Step:
+    scope = "--lib" if lib_only else "--all-targets"
+    target_args = ("--target", target) if target else ()
+    return Step(
+        name,
+        (
+            "cargo",
+            "clippy",
+            "--locked",
+            "--no-deps",
+            scope,
+            *msg_fmt,
+            *_pkg_args(pkgs),
+            *target_args,
+            "--",
+            "-D",
+            "warnings",
+            "-D",
+            "dead_code",
+            "-D",
+            "unused_imports",
+        ),
+        cargo_env,
+    )
+
+
 def _needs_rustfmt_workspace(changed_files: list[str]) -> bool:
     """Return True if any changed file can affect workspace `cargo fmt --check`."""
     for raw in changed_files:
@@ -178,8 +235,13 @@ def build_plan(
         )
 
     if run_supply_chain and not skip_deny:
-        if has_cargo_deny:
-            steps.append(
+        _add_optional_tool(
+            steps,
+            warnings,
+            tool="cargo-deny",
+            available=has_cargo_deny,
+            strict=strict,
+            tool_steps=[
                 Step(
                     "cargo-deny",
                     (
@@ -192,9 +254,7 @@ def build_plan(
                         "advisories",
                         "--locked",
                     ),
-                )
-            )
-            steps.append(
+                ),
                 Step(
                     "cargo-deny-fuzz",
                     (
@@ -209,66 +269,60 @@ def build_plan(
                         "--manifest-path",
                         "fuzz/Cargo.toml",
                     ),
-                )
-            )
-        else:
-            msg = (
-                "Missing required optional tool `cargo-deny` (--strict)."
-                if strict
-                else "Skipping cargo-deny: `cargo-deny` is not installed on PATH."
-            )
-            warnings.append(msg)
+                ),
+            ],
+        )
     if run_supply_chain:
         steps.append(Step("check-notices", (python_exe, "tools/check_notices.py")))
 
     if run_machete and not skip_machete:
-        if has_cargo_machete:
-            steps.append(Step("cargo-machete", ("cargo", "machete")))
-        else:
-            msg = (
-                "Missing required optional tool `cargo-machete` (--strict)."
-                if strict
-                else "Skipping cargo-machete: `cargo-machete` is not installed on PATH."
-            )
-            warnings.append(msg)
+        _add_optional_tool(
+            steps,
+            warnings,
+            tool="cargo-machete",
+            available=has_cargo_machete,
+            strict=strict,
+            tool_steps=[Step("cargo-machete", ("cargo", "machete"))],
+        )
 
     if check_linters:
         if run_actionlint:
-            if has_actionlint:
-                steps.append(Step("actionlint", ("actionlint",)))
-            else:
-                msg = (
-                    "Missing required optional tool `actionlint` (--strict)."
-                    if strict
-                    else "Skipping actionlint: `actionlint` is not installed on PATH."
-                )
-                warnings.append(msg)
+            _add_optional_tool(
+                steps,
+                warnings,
+                tool="actionlint",
+                available=has_actionlint,
+                strict=strict,
+                tool_steps=[Step("actionlint", ("actionlint",))],
+            )
         if run_shellcheck:
-            if has_shellcheck:
-                if shellcheck_files:
-                    steps.append(Step("shellcheck", ("shellcheck", *shellcheck_files)))
-            else:
-                msg = (
-                    "Missing required optional tool `shellcheck` (--strict)."
-                    if strict
-                    else "Skipping shellcheck: `shellcheck` is not installed on PATH."
-                )
-                warnings.append(msg)
+            _add_optional_tool(
+                steps,
+                warnings,
+                tool="shellcheck",
+                available=has_shellcheck,
+                strict=strict,
+                tool_steps=[Step("shellcheck", ("shellcheck", *shellcheck_files))] if shellcheck_files else [],
+            )
         if run_ruff:
-            if has_ruff:
-                steps.append(
+            _add_optional_tool(
+                steps,
+                warnings,
+                tool="ruff",
+                available=has_ruff,
+                strict=strict,
+                tool_steps=[
                     Step("ruff", ("ruff", "check", "--select", "E9,F63,F7,F82", "tools", "tests"))
-                )
-            else:
-                msg = (
-                    "Missing required optional tool `ruff` (--strict)."
-                    if strict
-                    else "Skipping ruff: `ruff` is not installed on PATH."
-                )
-                warnings.append(msg)
+                ],
+            )
         if run_typos:
-            if has_typos:
-                steps.append(
+            _add_optional_tool(
+                steps,
+                warnings,
+                tool="typos",
+                available=has_typos,
+                strict=strict,
+                tool_steps=[
                     Step(
                         "typos",
                         (
@@ -288,14 +342,8 @@ def build_plan(
                             "CHANGELOG.md",
                         ),
                     )
-                )
-            else:
-                msg = (
-                    "Missing required optional tool `typos` (--strict)."
-                    if strict
-                    else "Skipping typos: `typos` is not installed on PATH."
-                )
-                warnings.append(msg)
+                ],
+            )
 
     is_windows = platform_name.startswith("win")
     is_linux = platform_name.startswith("linux")
@@ -317,50 +365,8 @@ def build_plan(
         doc_pkgs = [*core_pkgs, *hook_pkgs, *app_pkgs]
         msg_fmt = ("--message-format=json",) if as_json else ()
         if core_hook:
-            steps.append(
-                Step(
-                    "clippy-x64",
-                    (
-                        "cargo",
-                        "clippy",
-                        "--locked",
-                        "--no-deps",
-                        "--all-targets",
-                        *msg_fmt,
-                        *_pkg_args(core_hook),
-                        "--",
-                        "-D",
-                        "warnings",
-                        "-D",
-                        "dead_code",
-                        "-D",
-                        "unused_imports",
-                    ),
-                    cargo_env,
-                )
-            )
-            steps.append(
-                Step(
-                    "clippy-lib",
-                    (
-                        "cargo",
-                        "clippy",
-                        "--locked",
-                        "--no-deps",
-                        "--lib",
-                        *msg_fmt,
-                        *_pkg_args(core_hook),
-                        "--",
-                        "-D",
-                        "warnings",
-                        "-D",
-                        "dead_code",
-                        "-D",
-                        "unused_imports",
-                    ),
-                    cargo_env,
-                )
-            )
+            steps.append(_clippy_step("clippy-x64", core_hook, msg_fmt, cargo_env))
+            steps.append(_clippy_step("clippy-lib", core_hook, msg_fmt, cargo_env, lib_only=True))
             if doc_pkgs:
                 steps.append(
                     Step(
@@ -372,27 +378,12 @@ def build_plan(
         if hook_x86_pkgs and include_x86:
             if has_i686_target:
                 steps.append(
-                    Step(
+                    _clippy_step(
                         "clippy-x86",
-                        (
-                            "cargo",
-                            "clippy",
-                            "--locked",
-                            "--no-deps",
-                            "--all-targets",
-                            *msg_fmt,
-                            *_pkg_args(hook_x86_pkgs),
-                            "--target",
-                            "i686-pc-windows-msvc",
-                            "--",
-                            "-D",
-                            "warnings",
-                            "-D",
-                            "dead_code",
-                            "-D",
-                            "unused_imports",
-                        ),
+                        hook_x86_pkgs,
+                        msg_fmt,
                         cargo_env,
+                        target="i686-pc-windows-msvc",
                     )
                 )
             else:
@@ -401,28 +392,7 @@ def build_plan(
                     "(run `rustup target add i686-pc-windows-msvc`)."
                 )
         if app_pkgs:
-            steps.append(
-                Step(
-                    "clippy-app",
-                    (
-                        "cargo",
-                        "clippy",
-                        "--locked",
-                        "--no-deps",
-                        "--all-targets",
-                        *msg_fmt,
-                        *_pkg_args(app_pkgs),
-                        "--",
-                        "-D",
-                        "warnings",
-                        "-D",
-                        "dead_code",
-                        "-D",
-                        "unused_imports",
-                    ),
-                    cargo_env,
-                )
-            )
+            steps.append(_clippy_step("clippy-app", app_pkgs, msg_fmt, cargo_env))
             if not core_hook and doc_pkgs:
                 steps.append(
                     Step(
@@ -494,28 +464,7 @@ def build_plan(
         doc_crates_linux = linux_doc_crates(graph)
         msg_fmt = ("--message-format=json",) if as_json else ()
         if pkgs:
-            steps.append(
-                Step(
-                    "clippy-linux",
-                    (
-                        "cargo",
-                        "clippy",
-                        "--locked",
-                        "--no-deps",
-                        "--all-targets",
-                        *msg_fmt,
-                        *_pkg_args(pkgs),
-                        "--",
-                        "-D",
-                        "warnings",
-                        "-D",
-                        "dead_code",
-                        "-D",
-                        "unused_imports",
-                    ),
-                    cargo_env,
-                )
-            )
+            steps.append(_clippy_step("clippy-linux", pkgs, msg_fmt, cargo_env))
             doc_pkgs = [p for p in pkgs if p in doc_crates_linux]
             if doc_pkgs:
                 steps.append(

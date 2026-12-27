@@ -57,6 +57,14 @@ fn game_conn_blob_round_trip_and_tamper_rejection() {
         GameConnBlob::Invalid
     );
 
+    // Mismatched claimed SteamID is rejected as Invalid even with a valid signature.
+    let mut bad_id = buf;
+    bad_id[4] ^= 0x01;
+    assert_eq!(
+        verify_game_conn_blob(&bad_id[..n as usize]),
+        GameConnBlob::Invalid
+    );
+
     // Truncated PPGC blob is rejected as Invalid.
     assert_eq!(verify_game_conn_blob(&buf[..20]), GameConnBlob::Invalid);
 
@@ -286,4 +294,48 @@ fn get_steam_id_handles_unaligned_csteamid_sret_pointer() {
     assert_eq!(ret, unaligned);
     assert_eq!(buf[0], 0xAA);
     assert_eq!(buf[9], 0xAA);
+}
+
+#[test]
+fn record_failure_at_preserves_window_and_lazy_retain_semantics() {
+    let mut m = std::collections::HashMap::new();
+    let t0 = std::time::Instant::now();
+    let key = (false, 100u64);
+    let other_side = (true, 100u64);
+
+    // First failure reports true; distinct side is tracked independently.
+    assert!(record_failure_at(&mut m, key, t0));
+    assert!(record_failure_at(&mut m, other_side, t0));
+
+    // Repeat within < 2s returns false and refreshes the stored timestamp.
+    let t1 = t0 + std::time::Duration::from_millis(1500);
+    assert!(!record_failure_at(&mut m, key, t1));
+    assert_eq!(m.get(&key), Some(&t1));
+
+    // 1.5s after t1 (3.0s after t0) is still within the refreshed window -> false.
+    let t2 = t1 + std::time::Duration::from_millis(1500);
+    assert!(!record_failure_at(&mut m, key, t2));
+    assert_eq!(m.get(&key), Some(&t2));
+
+    // Exactly >= 2s after t2 reports true and refreshes the timestamp.
+    let t3 = t2 + FAILURE_WINDOW;
+    assert!(record_failure_at(&mut m, key, t3));
+    assert_eq!(m.get(&key), Some(&t3));
+
+    // Lazy retain does not run below FAILURE_RETAIN_THRESHOLD.
+    m.clear();
+    for id in 0..FAILURE_RETAIN_THRESHOLD as u64 {
+        assert!(record_failure_at(&mut m, (false, id), t0));
+    }
+    assert_eq!(m.len(), FAILURE_RETAIN_THRESHOLD);
+
+    // Inserting a new key at len >= FAILURE_RETAIN_THRESHOLD prunes expired entries first.
+    let t_expired = t0 + FAILURE_WINDOW;
+    assert!(record_failure_at(
+        &mut m,
+        (false, FAILURE_RETAIN_THRESHOLD as u64),
+        t_expired
+    ));
+    assert_eq!(m.len(), 1);
+    assert!(m.contains_key(&(false, FAILURE_RETAIN_THRESHOLD as u64)));
 }

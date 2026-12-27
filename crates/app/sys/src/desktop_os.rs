@@ -1,12 +1,9 @@
 //! Desktop clipboard, URL-opening, and keyboard-text helpers shared by UI crates.
 
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::HWND;
-
+use peerparty_rt::os::windows::wide;
 #[cfg(windows)]
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(Some(0)).collect()
-}
+use windows_sys::Win32::Foundation::HWND;
 
 /// Reads UTF-16 text from the Windows clipboard for window handle `hwnd`.
 #[cfg(windows)]
@@ -92,7 +89,7 @@ pub fn write_clipboard_text(hwnd: usize, text: &str) {
     }
 }
 
-/// Opens an `http(s)://` URL in the user's default browser without inheriting exe-dir DLL search.
+/// Opens an `https://` URL in the user's default browser without inheriting exe-dir DLL search.
 #[cfg(windows)]
 pub fn open_url(url: &str) {
     use windows_sys::Win32::Foundation::FreeLibrary;
@@ -101,7 +98,7 @@ pub fn open_url(url: &str) {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    if !url.starts_with("https://") && !url.starts_with("http://") {
+    if !url.starts_with("https://") {
         return;
     }
     let dll = wide("shell32.dll");

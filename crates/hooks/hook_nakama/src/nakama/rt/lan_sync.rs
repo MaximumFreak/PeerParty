@@ -119,9 +119,9 @@ pub(super) fn lobby_to_party_json(lan: &Lan, lobby: &Lobby, my_sid: &str) -> Jso
     ])
 }
 
-pub(super) fn push_envelope(tx: &Sender<Out>, key: &str, body: Json) {
+pub(super) fn push_envelope(tx: &SyncSender<Out>, key: &str, body: Json) {
     let env = Json::obj(vec![(key, body)]).to_string();
-    let _ = tx.send(Out::Text(env));
+    try_send_out(tx, Out::Text(env));
 }
 
 pub(super) fn handle_lan_event(lan: &Lan, ev: Event) {
@@ -291,7 +291,7 @@ fn handle_join_done(lan: &Lan, lobby_id: &str, result: JoinResult) {
                 if set.len() < MAX_PER_SOCKET {
                     set.insert(lobby.id.clone());
                 }
-                let _ = s.tx.send(Out::Text(reply));
+                try_send_out(&s.tx, Out::Text(reply));
             }
         }
         return;
@@ -361,7 +361,7 @@ fn handle_join_done(lan: &Lan, lobby_id: &str, result: JoinResult) {
             {
                 s.matches.insert(mid);
             }
-            let _ = s.tx.send(Out::Text(reply));
+            try_send_out(&s.tx, Out::Text(reply));
         }
     }
 }
@@ -382,6 +382,41 @@ pub(super) fn build_matchmaker_matched(
     ])
 }
 
+const SMALL_CANDIDATE_DEDUP_LIMIT: usize = 16;
+
+pub(super) fn collect_matchmaker_candidates(
+    me: PeerId,
+    ticket_lobby_id: &str,
+    ticket_query: &str,
+    found: &[Lobby],
+) -> Vec<(PeerId, String)> {
+    let mut candidates: Vec<(PeerId, String)> = Vec::new();
+    candidates.push((me, ticket_lobby_id.to_owned()));
+    let mut seen: Option<HashSet<PeerId>> =
+        (found.len() > SMALL_CANDIDATE_DEDUP_LIMIT).then(|| {
+            let mut set = HashSet::with_capacity(found.len() + 1);
+            set.insert(me);
+            set
+        });
+    for lob in found {
+        if lob.namespace != MM_NS {
+            continue;
+        }
+        let q = lobby_attr_str(lob, "query").unwrap_or("*");
+        if ticket_query != "*" && q != "*" && ticket_query != q {
+            continue;
+        }
+        let is_new = match &mut seen {
+            Some(set) => set.insert(lob.owner),
+            None => !candidates.iter().any(|(p, _)| *p == lob.owner),
+        };
+        if is_new {
+            candidates.push((lob.owner, lob.id.clone()));
+        }
+    }
+    candidates
+}
+
 pub(super) fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
     // Resolve local username before locking `sockets` so we never nest `nakama.profile`
     // (`LockLevel::SdkState`) inside `nakama.rt.sockets` (`LockLevel::SdkState`).
@@ -389,7 +424,7 @@ pub(super) fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
     let my_pres = peer_presence_with_name(lan, lan.me(), &my_name);
     let mut matches_to_create: Vec<String> = Vec::new();
     let mut mm_to_leave: Vec<(bool, String)> = Vec::new();
-    let mut outbound: Vec<(Sender<Out>, Json)> = Vec::new();
+    let mut outbound: Vec<(SyncSender<Out>, Json)> = Vec::new();
 
     {
         let mut sockets = lock_ordered(&state().sockets, LockLevel::SdkState, "nakama.rt.sockets");
@@ -397,20 +432,8 @@ pub(super) fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
             let mut completed = Vec::new();
             for (idx, t) in sock.tickets.iter().enumerate() {
                 // Collect all peers searching with a compatible query (including ourselves).
-                let mut candidates: Vec<(PeerId, String)> = Vec::new();
-                candidates.push((lan.me(), t.lobby_id.clone()));
-                for lob in found {
-                    if lob.namespace != MM_NS {
-                        continue;
-                    }
-                    let q = lobby_attr_str(lob, "query").unwrap_or("*");
-                    if t.query != "*" && q != "*" && t.query != q {
-                        continue;
-                    }
-                    if !candidates.iter().any(|(p, _)| *p == lob.owner) {
-                        candidates.push((lob.owner, lob.id.clone()));
-                    }
-                }
+                let mut candidates =
+                    collect_matchmaker_candidates(lan.me(), &t.lobby_id, &t.query, found);
                 if candidates.len() >= t.min_count {
                     candidates.sort_by_key(|(p, _)| p.0);
                     candidates.truncate(t.max_count.max(t.min_count));

@@ -32,11 +32,31 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
         return unsafe { h.call(this, kind, device, out) };
     }
     if let Some(snap) = filtered(kind) {
-        return own_current(h, this, kind, device, out, &snap);
+        return own_current(
+            |t, k, d, o| {
+                // SAFETY: Forwards `GetCurrentReading` arguments to the real method.
+                unsafe { h.call(t, k, d, o) }
+            },
+            this,
+            kind,
+            device,
+            out,
+            &snap,
+        );
     }
     if !should_hold(kind) {
         if let Some(snap) = filtered_kbm(kind) {
-            return own_kbm_current(h, this, kind, device, out, &snap);
+            return own_kbm_current(
+                |t, k, d, o| {
+                    // SAFETY: Forwards `GetCurrentReading` arguments to the real method.
+                    unsafe { h.call(t, k, d, o) }
+                },
+                this,
+                kind,
+                device,
+                out,
+                &snap,
+            );
         }
         // SAFETY: Forwards the caller's `GetCurrentReading` arguments to the real method.
         let hr = unsafe { h.call(this, kind, device, out) };
@@ -74,10 +94,97 @@ fn current(i: usize, this: usize, kind: u32, device: usize, out: *mut usize) -> 
     hr
 }
 
+fn walk_current(
+    call: impl Fn(usize, u32, usize, *mut usize) -> i32,
+    this: usize,
+    kind: u32,
+    device: usize,
+    out: *mut usize,
+    can_walk: bool,
+    matches: impl Fn(usize) -> bool,
+) -> i32 {
+    let hr = call(this, kind, device, out);
+    // SAFETY: `out` is non-null and `GetCurrentReading` succeeded.
+    if hr < 0 || unsafe { *out } == 0 {
+        return hr;
+    }
+    // SAFETY: `out` is non-null and holds the returned reading pointer.
+    let mut r = unsafe { *out };
+    // SAFETY: Clears `out` until a matching reading is found.
+    unsafe { *out = 0 };
+    if matches(r) {
+        // SAFETY: Returns the matching reading via non-null `out`.
+        unsafe { *out = r };
+        return hr;
+    }
+    if !has_previous(this) || !can_walk {
+        release(r);
+        return NOT_FOUND;
+    }
+    // IGameInput::GetPreviousReading (slot 6 on v0..v4): (this, reference, kind, device, out).
+    // SAFETY: `has_previous(this)` verified vtable slot 6 is `GetPreviousReading`.
+    let previous: Next = unsafe { std::mem::transmute(*(*(this as *const *const usize)).add(6)) };
+    for _ in 0..WALK {
+        let mut p = 0usize;
+        // SAFETY: `this` and `r` are live COM pointers and `p` is a writable stack out-pointer.
+        let found = unsafe { previous(this, r, kind, device, &mut p) } >= 0 && p != 0;
+        release(r);
+        if !found {
+            return NOT_FOUND;
+        }
+        if matches(p) {
+            // SAFETY: Returns the matching reading via non-null `out`.
+            unsafe { *out = p };
+            return 0;
+        }
+        r = p;
+    }
+    release(r);
+    NOT_FOUND
+}
+
+fn walk_next(
+    call: impl Fn(usize, usize, u32, usize, *mut usize) -> i32,
+    this: usize,
+    reference: usize,
+    kind: u32,
+    device: usize,
+    out: *mut usize,
+    matches: impl Fn(usize) -> bool,
+) -> i32 {
+    let mut at = reference;
+    let mut taken = 0usize;
+    for _ in 0..WALK {
+        let mut r = 0usize;
+        let hr = call(this, at, kind, device, &mut r);
+        if taken != 0 {
+            release(taken);
+        }
+        if hr < 0 || r == 0 {
+            // SAFETY: Caller verified `out` is non-null.
+            unsafe { *out = 0 };
+            return if hr < 0 { hr } else { NOT_FOUND };
+        }
+        if matches(r) {
+            // SAFETY: Caller verified `out` is non-null.
+            unsafe { *out = r };
+            return hr;
+        }
+        at = r;
+        taken = r;
+    }
+    if taken != 0 {
+        release(taken);
+    }
+    // SAFETY: Caller verified `out` is non-null.
+    unsafe { *out = 0 };
+    NOT_FOUND
+}
+
 /// A split-screen copy's current reading of `kind`: the latest one of its own device.
 /// Walks `GetPreviousReading` (slot 6 on v0..v3) when another device's reading is newer.
 fn own_current(
-    h: &retour::GenericDetour<Current>,
+    call: impl Fn(usize, u32, usize, *mut usize) -> i32,
     this: usize,
     kind: u32,
     device: usize,
@@ -89,51 +196,21 @@ fn own_current(
         unsafe { *out = 0 };
         return NOT_FOUND;
     }
-    // SAFETY: Forwards the caller's `GetCurrentReading` arguments to the real method.
-    let hr = unsafe { h.call(this, kind, device, out) };
-    // SAFETY: `out` is non-null and `GetCurrentReading` succeeded.
-    if hr < 0 || unsafe { *out } == 0 {
-        return hr;
-    }
-    // SAFETY: `out` is non-null and holds the returned reading pointer.
-    let mut r = unsafe { *out };
-    // SAFETY: Clears `out` until a matching reading is found.
-    unsafe { *out = 0 };
-    if own_reading(r, snap) {
-        // SAFETY: Returns the matching reading via non-null `out`.
-        unsafe { *out = r };
-        return hr;
-    }
-    if !has_previous(this) || !(any_own_known() || any_own_pad_active(snap)) {
-        release(r);
-        return NOT_FOUND;
-    }
-    // IGameInput::GetPreviousReading (slot 6 on v0..v3): (this, reference, kind, device, out).
-    // SAFETY: `has_previous(this)` verified vtable slot 6 is `GetPreviousReading`.
-    let previous: Next = unsafe { std::mem::transmute(*(*(this as *const *const usize)).add(6)) };
-    for _ in 0..WALK {
-        let mut p = 0usize;
-        // SAFETY: `this` and `r` are live COM pointers and `p` is a writable stack out-pointer.
-        let found = unsafe { previous(this, r, kind, device, &mut p) } >= 0 && p != 0;
-        release(r);
-        if !found {
-            return NOT_FOUND;
-        }
-        if own_reading(p, snap) {
-            // SAFETY: Returns the matching reading via non-null `out`.
-            unsafe { *out = p };
-            return 0;
-        }
-        r = p;
-    }
-    release(r);
-    NOT_FOUND
+    walk_current(
+        call,
+        this,
+        kind,
+        device,
+        out,
+        any_own_known() || any_own_pad_active(snap),
+        |r| own_reading(r, snap),
+    )
 }
 
 /// A split-screen copy's current KBM reading when pinned to a physical `device_key`:
 /// walks `GetPreviousReading` (slot 6 on v0..v4) when another seat's KBM reading is newer.
 fn own_kbm_current(
-    h: &retour::GenericDetour<Current>,
+    call: impl Fn(usize, u32, usize, *mut usize) -> i32,
     this: usize,
     kind: u32,
     device: usize,
@@ -145,44 +222,9 @@ fn own_kbm_current(
         unsafe { *out = 0 };
         return NOT_FOUND;
     }
-    // SAFETY: Forwards the caller's `GetCurrentReading` arguments to the real method.
-    let hr = unsafe { h.call(this, kind, device, out) };
-    // SAFETY: `out` is non-null and `GetCurrentReading` succeeded.
-    if hr < 0 || unsafe { *out } == 0 {
-        return hr;
-    }
-    // SAFETY: `out` is non-null and holds the returned reading pointer.
-    let mut r = unsafe { *out };
-    // SAFETY: Clears `out` until a matching reading is found.
-    unsafe { *out = 0 };
-    if own_kbm_reading(r, kind, snap) {
-        // SAFETY: Returns the matching reading via non-null `out`.
-        unsafe { *out = r };
-        return hr;
-    }
-    if !has_previous(this) {
-        release(r);
-        return NOT_FOUND;
-    }
-    // SAFETY: `has_previous(this)` verified vtable slot 6 is `GetPreviousReading`.
-    let previous: Next = unsafe { std::mem::transmute(*(*(this as *const *const usize)).add(6)) };
-    for _ in 0..WALK {
-        let mut p = 0usize;
-        // SAFETY: `this` and `r` are live COM pointers and `p` is a writable stack out-pointer.
-        let found = unsafe { previous(this, r, kind, device, &mut p) } >= 0 && p != 0;
-        release(r);
-        if !found {
-            return NOT_FOUND;
-        }
-        if own_kbm_reading(p, kind, snap) {
-            // SAFETY: Returns the matching reading via non-null `out`.
-            unsafe { *out = p };
-            return 0;
-        }
-        r = p;
-    }
-    release(r);
-    NOT_FOUND
+    walk_current(call, this, kind, device, out, true, |r| {
+        own_kbm_reading(r, kind, snap)
+    })
 }
 
 pub(super) fn next_detours() -> [Next; 8] {
@@ -207,34 +249,18 @@ fn next(i: usize, this: usize, reference: usize, kind: u32, device: usize, out: 
             return NOT_FOUND;
         }
         // The next reading of the copy's own device: the others' are stepped over.
-        let mut at = reference;
-        let mut taken = 0usize;
-        for _ in 0..WALK {
-            let mut r = 0usize;
-            // SAFETY: Calls the real `GetNextReading` with valid stack out-pointer `r`.
-            let hr = unsafe { h.call(this, at, kind, device, &mut r) };
-            if taken != 0 {
-                release(taken);
-            }
-            if hr < 0 || r == 0 {
-                // SAFETY: Checked `out` is non-null.
-                unsafe { *out = 0 };
-                return if hr < 0 { hr } else { NOT_FOUND };
-            }
-            if own_reading(r, &snap) {
-                // SAFETY: Checked `out` is non-null.
-                unsafe { *out = r };
-                return hr;
-            }
-            at = r;
-            taken = r;
-        }
-        if taken != 0 {
-            release(taken);
-        }
-        // SAFETY: Checked `out` is non-null.
-        unsafe { *out = 0 };
-        return NOT_FOUND;
+        return walk_next(
+            |t, at, k, d, o| {
+                // SAFETY: Calls the real `GetNextReading` with valid out-pointer `o`.
+                unsafe { h.call(t, at, k, d, o) }
+            },
+            this,
+            reference,
+            kind,
+            device,
+            out,
+            |r| own_reading(r, &snap),
+        );
     }
     if should_hold(kind) {
         // SAFETY: Checked `out` is non-null.
@@ -247,34 +273,18 @@ fn next(i: usize, this: usize, reference: usize, kind: u32, device: usize, out: 
             unsafe { *out = 0 };
             return NOT_FOUND;
         }
-        let mut at = reference;
-        let mut taken = 0usize;
-        for _ in 0..WALK {
-            let mut r = 0usize;
-            // SAFETY: Calls the real `GetNextReading` with valid stack out-pointer `r`.
-            let hr = unsafe { h.call(this, at, kind, device, &mut r) };
-            if taken != 0 {
-                release(taken);
-            }
-            if hr < 0 || r == 0 {
-                // SAFETY: Checked `out` is non-null.
-                unsafe { *out = 0 };
-                return if hr < 0 { hr } else { NOT_FOUND };
-            }
-            if own_kbm_reading(r, kind, &snap) {
-                // SAFETY: Checked `out` is non-null.
-                unsafe { *out = r };
-                return hr;
-            }
-            at = r;
-            taken = r;
-        }
-        if taken != 0 {
-            release(taken);
-        }
-        // SAFETY: Checked `out` is non-null.
-        unsafe { *out = 0 };
-        return NOT_FOUND;
+        return walk_next(
+            |t, at, k, d, o| {
+                // SAFETY: Calls the real `GetNextReading` with valid out-pointer `o`.
+                unsafe { h.call(t, at, k, d, o) }
+            },
+            this,
+            reference,
+            kind,
+            device,
+            out,
+            |r| own_kbm_reading(r, kind, &snap),
+        );
     }
     // SAFETY: Forwards the caller's `GetNextReading` arguments to the real method.
     let hr = unsafe { h.call(this, reference, kind, device, out) };

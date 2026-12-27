@@ -194,9 +194,44 @@ pub fn error_body(status: u16, code: u32, title: &str, detail: &str) -> String {
 
 // ---- identities ----
 
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decode_player_id(player: &str) -> Option<[u8; 14]> {
+    let bytes = player.as_bytes();
+    if bytes.len() != 28 {
+        return None;
+    }
+    let mut out = [0u8; 14];
+    for (dst, pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        *dst = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
+fn find_peer_of(player: &str, peers: impl IntoIterator<Item = PeerId>) -> Option<PeerId> {
+    let target = decode_player_id(player)?;
+    peers.into_iter().find(|p| p.0[..14] == target)
+}
+
 /// A peer's UGS player id: 28 characters, like Unity's (lowercase hex here).
 pub fn player_id(peer: PeerId) -> String {
-    peer.0[..14].iter().map(|b| format!("{b:02x}")).collect()
+    let mut out = String::with_capacity(28);
+    for &b in &peer.0[..14] {
+        out.push(HEX_LOWER[(b >> 4) as usize] as char);
+        out.push(HEX_LOWER[(b & 0x0f) as usize] as char);
+    }
+    out
 }
 
 /// Returns the local player's 28-character UGS player id (empty if LAN is stopped).
@@ -207,9 +242,10 @@ pub fn my_player_id() -> String {
 /// The LAN peer (us included) whose player id this is.
 pub fn peer_of(player: &str) -> Option<PeerId> {
     let lan = net::lan()?;
-    std::iter::once(lan.me())
-        .chain(lan.peers().into_iter().map(|(p, _)| p))
-        .find(|p| player_id(*p).eq_ignore_ascii_case(player))
+    find_peer_of(
+        player,
+        std::iter::once(lan.me()).chain(lan.peers().into_iter().map(|(p, _)| p)),
+    )
 }
 
 // ---- the LAN's events ----
@@ -228,18 +264,14 @@ pub(crate) struct Waits {
 
 impl Waits {
     fn record_search(&mut self, search: u64, results: Vec<Lobby>) {
-        if self.searches.contains_key(&search) {
-            self.search_order.retain(|k| *k != search);
-        } else {
-            while self.searches.len() >= MAX_WAITS {
-                let Some(oldest) = self.search_order.pop_front() else {
-                    break;
-                };
-                self.searches.remove(&oldest);
-            }
-        }
-        self.searches.insert(search, results);
-        self.search_order.push_back(search);
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.searches,
+            &mut self.search_order,
+            search,
+            results,
+            MAX_WAITS,
+            true,
+        );
     }
 
     fn take_search(&mut self, search: u64) -> Option<Vec<Lobby>> {
@@ -249,18 +281,14 @@ impl Waits {
     }
 
     fn record_join(&mut self, lobby: String, result: JoinResult) {
-        if self.joins.contains_key(&lobby) {
-            self.join_order.retain(|k| k != &lobby);
-        } else {
-            while self.joins.len() >= MAX_WAITS {
-                let Some(oldest) = self.join_order.pop_front() else {
-                    break;
-                };
-                self.joins.remove(&oldest);
-            }
-        }
-        self.join_order.push_back(lobby.clone());
-        self.joins.insert(lobby, result);
+        crate::util::baas::bounded_fifo_insert(
+            &mut self.joins,
+            &mut self.join_order,
+            lobby,
+            result,
+            MAX_WAITS,
+            true,
+        );
     }
 
     fn take_join(&mut self, lobby: &str) -> Option<JoinResult> {
@@ -385,10 +413,73 @@ mod tests {
     fn player_ids_are_28_characters_and_found_by_host_name() {
         let id = player_id(PeerId([0xab; 16]));
         assert_eq!(id.len(), 28);
+        assert_eq!(id, "abababababababababababababab");
         assert!(is_host("Lobby.Services.Api.Unity.Com:443"));
         assert!(is_host("wire.unity3d.com"));
         assert!(!is_host("qos-discovery.services.api.unity.com"));
         assert!(!is_host("a3cac.playfabapi.com"));
+    }
+
+    #[test]
+    fn player_id_lut_encodes_all_hex_nibbles() {
+        let peer = PeerId([
+            0x00, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x0f, 0xaa, 0x55, 0x01, 0xfe,
+            0x99, 0x88,
+        ]);
+        assert_eq!(player_id(peer), "00123456789abcdef00faa5501fe");
+    }
+
+    #[test]
+    fn decode_player_id_validates_case_length_and_hex() {
+        let expected = [
+            0x00, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, 0x0f, 0xaa, 0x55, 0x01, 0xfe,
+        ];
+        assert_eq!(
+            decode_player_id("00123456789AbCdEf00FaA5501FE"),
+            Some(expected)
+        );
+        assert_eq!(
+            decode_player_id("00123456789ABCDEF00FAA5501FE"),
+            Some(expected)
+        );
+        assert_eq!(decode_player_id(""), None);
+        assert_eq!(decode_player_id("00123456789abcdef00faa5501f"), None);
+        assert_eq!(decode_player_id("00123456789abcdef00faa5501fe0"), None);
+        assert_eq!(decode_player_id("00123456789abcdef00faa5501fe00"), None);
+        assert_eq!(decode_player_id("00123456789abcdef00faa5501fg"), None);
+        assert_eq!(decode_player_id("zz123456789abcdef00faa5501fe"), None);
+        assert_eq!(decode_player_id("00123456789abcdef00faa5501f "), None);
+        assert_eq!(decode_player_id("00123456789abcdef00faa5501é"), None);
+    }
+
+    #[test]
+    fn find_peer_of_matches_mixed_case_and_ignores_trailing_bytes() {
+        let p1 = PeerId([
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+            0xaa, 0xbb,
+        ]);
+        let p2 = PeerId([
+            0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xd0, 0xe0,
+            0xcc, 0xdd,
+        ]);
+        let p3 = PeerId([
+            0xfe, 0xdc, 0xba, 0x98, 0x76, 0x54, 0x32, 0x10, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab,
+            0xee, 0xff,
+        ]);
+        let peers = [p1, p2, p3];
+
+        assert_eq!(find_peer_of(&player_id(p2), peers), Some(p2));
+        assert_eq!(
+            find_peer_of("FEdCbA98765432100123456789Ab", peers),
+            Some(p3)
+        );
+        // Bytes 14..16 are not part of the UGS player id.
+        assert_eq!(
+            find_peer_of("0102030405060708090a0b0c0d0e", peers),
+            Some(p1)
+        );
+        assert_eq!(find_peer_of("ffffffffffffffffffffffffffff", peers), None);
+        assert_eq!(find_peer_of("not-hex", peers), None);
     }
 
     #[test]

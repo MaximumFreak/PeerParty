@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use super::abi::result::*;
 use super::abi::{CompletionId, CompletionTwoIds};
 use super::ids;
-use super::{Kind, add_listener, call, for_each_listener, later, remove_listener};
+use super::{Kind, call, for_each_listener, later};
 
-/// EOS_NotConfigured (31 is EOS_Invalid_Sandbox).
+/// EOS_NotConfigured.
 const NOT_CONFIGURED: i32 = 14;
 /// EOS_UI_ENotificationLocation::EOS_UNL_TopRight.
 const NOTIFY_TOP_RIGHT: i32 = 1;
@@ -167,16 +167,9 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn notify_display(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-        add_listener(Kind::DisplaySettings, f, cd, None)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
-        remove_listener(id);
-    }
+super::shared_handles::eos_notify_pair! {
+    remove: remove_notify;
+    notify_display => Kind::DisplaySettings,
 }
 
 crate::sys::ffi::ffi_fn! {

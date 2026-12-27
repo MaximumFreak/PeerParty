@@ -290,15 +290,20 @@ pub fn slot_cpu_partition(slot: usize, count: usize) -> Option<(Vec<usize>, usiz
 /// Formats a logical CPU list as Proton's `PROTON_CPU_TOPOLOGY` / `WINE_CPU_TOPOLOGY`
 /// value (`"<count>:<c0>,<c1>,..."`).
 pub fn format_proton_cpu_topology(cpus: &[usize]) -> Option<String> {
+    use std::fmt::Write as _;
+
     if cpus.is_empty() {
         return None;
     }
-    let list = cpus
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
-    Some(format!("{}:{list}", cpus.len()))
+    let mut out = String::with_capacity(cpus.len().saturating_mul(4).saturating_add(8));
+    let _ = write!(out, "{}:", cpus.len());
+    for (i, cpu) in cpus.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{cpu}");
+    }
+    Some(out)
 }
 
 /// Applies topology-aware physical-core CPU affinity to `pid` for copy `slot` of `count`

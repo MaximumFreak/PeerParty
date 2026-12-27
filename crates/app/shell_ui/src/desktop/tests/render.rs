@@ -83,7 +83,9 @@ fn window_renders() {
             Box::new(|a: &mut App| {
                 let w = a.modals.welcome.as_mut().unwrap();
                 w.step = welcome::WelcomeStep::Who;
-                w.preview_choices(true, true, false);
+                w.split = true;
+                w.friends = true;
+                w.public = false;
             }),
         ),
         (
@@ -260,9 +262,9 @@ fn window_renders() {
     }
 }
 
-/// Multi-frame full-window render pass used to verify README screenshot layout.
+/// Multi-frame full-window smoke render pass verifying the populated desktop layout renders.
 #[test]
-#[ignore = "makes the README's screenshots; run by hand"]
+#[ignore = "heavy multi-frame full-window layout smoke test; run by hand"]
 fn readme_app_screenshot() {
     i18n::set("en");
     let ctx = egui::Context::default();

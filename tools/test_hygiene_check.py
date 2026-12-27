@@ -379,6 +379,62 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertEqual(hc.count_undocumented_unsafe(f, rel="base/src/mem.rs"), 1)
             self.assertEqual(hc.count_undocumented_unsafe(f, rel="base/src/tests/mem.rs"), 0)
 
+    def test_count_undocumented_unsafe_rejects_trailing_and_string_safety(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "base" / "src"
+            src.mkdir(parents=True)
+            f = src / "strict.rs"
+            f.write_text(
+                "fn after_line() {\n"
+                "    unsafe {}\n"
+                "    // SAFETY: on the line after unsafe must not count\n"
+                "}\n"
+                "\n"
+                "\n"
+                "\n"
+                "\n"
+                "fn string_literal() {\n"
+                '    let _ = "SAFETY: not a comment";\n'
+                "    unsafe {}\n"
+                "}\n"
+                "fn block_comment_ok() {\n"
+                "    /*\n"
+                "     * SAFETY: multiline block comment\n"
+                "     */\n"
+                "    unsafe {}\n"
+                "}\n"
+                "fn same_line_comment_before_unsafe() {\n"
+                "    /* SAFETY: before */ unsafe {}\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(hc.count_undocumented_unsafe(f, rel="base/src/strict.rs"), 2)
+
+    def test_check_ip_redaction_covers_println_writeln_dbg_and_unqualified_log_macros(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "core" / "src"
+            src.mkdir(parents=True)
+            (src / "macros.rs").write_text(
+                "fn f(peer_addr: SocketAddr, remote_ip: IpAddr, dst: &mut String) {\n"
+                '    println!("a {peer_addr}");\n'
+                '    writeln!(dst, "b {remote_ip}");\n'
+                "    dbg!(peer_addr);\n"
+                '    info!("c {peer_addr}");\n'
+                '    warn!("d {remote_ip}");\n'
+                '    error!("e {peer_addr}");\n'
+                '    debug!("f {remote_ip}");\n'
+                '    trace!("g {peer_addr}");\n'
+                '    println!("ok {}", redact::addr(peer_addr));\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ip_redaction(root, ["core/src"], allowlist=frozenset())
+            for ln in range(2, 10):
+                self.assertTrue(any(f"macros.rs:{ln}" in e for e in errs), (ln, errs))
+            self.assertFalse(any("macros.rs:10" in e for e in errs), errs)
+
     def test_check_unsafe_safety_ratchet_and_tighten(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
@@ -1788,6 +1844,110 @@ class HygieneCheckTests(unittest.TestCase):
             self.assertEqual(
                 len(hc.check_raw_env_literals(root, ["crates/hooks/hook_foo"])),
                 1,
+            )
+
+    def test_check_ip_redaction_structured_tracing_and_print_eprint_write(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            src = root / "core" / "src"
+            src.mkdir(parents=True)
+            (src / "tracing_cases.rs").write_text(
+                "fn f(peer_addr: SocketAddr, remote_addr: SocketAddr, buf: &mut String) {\n"
+                '    info!(peer_addr = %peer_addr, "connected");\n'
+                '    tracing::warn!(remote_addr = ?remote_addr, "drop");\n'
+                "    tracing::info!(?peer_addr);\n"
+                '    print!("a {peer_addr}");\n'
+                '    eprint!("b {remote_addr}");\n'
+                '    write!(buf, "c {peer_addr}");\n'
+                '    tracing::info!(peer_addr = redact::addr(peer_addr), "{peer_addr}");\n'
+                '    info!(peer_addr = %redact::addr(peer_addr), "ok");\n'
+                '    tracing::info!(port = peer_addr.port(), "ok");\n'
+                '    write!(buf, "ok {}", redact::addr(peer_addr));\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_ip_redaction(root, ["core/src"], allowlist=frozenset())
+            for ln in range(2, 9):
+                self.assertTrue(
+                    any(f"tracing_cases.rs:{ln}" in e for e in errs),
+                    (ln, errs),
+                )
+            for ln in range(9, 12):
+                self.assertFalse(
+                    any(f"tracing_cases.rs:{ln}" in e for e in errs),
+                    (ln, errs),
+                )
+
+    def test_check_doc_links_valid_missing_anchor_and_fences(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs" / "sub").mkdir(parents=True)
+            (root / "docs" / "guide.md").write_text(
+                "# Title\n\n"
+                "## Repeated\n\n"
+                "## Repeated\n\n"
+                "## Code `fn` & Stuff!\n\n"
+                "```\n"
+                "## Not A Heading\n"
+                "```\n",
+                encoding="utf-8",
+            )
+            (root / "README.md").write_text(
+                "Valid [guide](docs/guide.md#repeated-1).\n"
+                "Valid [code](docs/guide.md#code-fn--stuff).\n"
+                "Valid [ext](https://example.com/nope#bad).\n"
+                "Valid [same](#local-section).\n"
+                "Inline `[ignored](docs/missing.md)`.\n"
+                "Missing [file](docs/missing.md).\n"
+                "Broken [anchor](docs/guide.md#not-a-heading).\n"
+                "Broken [same](#does-not-exist).\n"
+                "```\n"
+                "[fenced](docs/missing.md#bad)\n"
+                "```\n\n"
+                "## Local Section\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_links(root)
+            self.assertEqual(
+                errs,
+                [
+                    "README.md:6: broken link `docs/missing.md`",
+                    "README.md:7: broken anchor `docs/guide.md#not-a-heading`",
+                    "README.md:8: broken anchor `#does-not-exist`",
+                ],
+            )
+
+    def test_check_doc_links_scans_all_doc_sets_and_angle_bracket_spaces(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "docs").mkdir()
+            (root / "docs" / "my file.md").write_text("# My File\n", encoding="utf-8")
+            (root / "SECURITY.md").write_text(
+                "Valid [space](<docs/my file.md#my-file>).\n"
+                "Broken [sec](docs/no_sec.md).\n",
+                encoding="utf-8",
+            )
+            crate_dir = root / "crates" / "core" / "demo"
+            crate_dir.mkdir(parents=True)
+            (crate_dir / "AGENTS.md").write_text(
+                "Valid [space](<../../../docs/my file.md>).\n"
+                "Broken [missing](<../../../docs/no file.md>).\n",
+                encoding="utf-8",
+            )
+            gh_dir = root / ".github"
+            gh_dir.mkdir()
+            (gh_dir / "PULL_REQUEST_TEMPLATE.md").write_text(
+                "Broken [gh](../docs/no_gh.md).\n",
+                encoding="utf-8",
+            )
+            errs = hc.check_doc_links(root)
+            self.assertEqual(
+                errs,
+                [
+                    "SECURITY.md:2: broken link `docs/no_sec.md`",
+                    "crates/core/demo/AGENTS.md:2: broken link `../../../docs/no file.md`",
+                    ".github/PULL_REQUEST_TEMPLATE.md:1: broken link `../docs/no_gh.md`",
+                ],
             )
 
 

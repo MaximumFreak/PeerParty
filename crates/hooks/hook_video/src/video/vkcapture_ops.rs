@@ -496,6 +496,93 @@ fn copies_on(d: &mut super::super::Dev, family: u32) -> bool {
     true
 }
 
+/// Drops any CPU readback buffers on `queue`'s device once zero-copy DMA-BUF is active,
+/// waiting on pending fences/workers and freeing buffers outside `STATE.world`.
+fn bypass_readback_for_dmabuf(queue: usize) {
+    let pending = {
+        let mut w = crate::sys::lock(&STATE.world);
+        let dev = w.queues.get(&queue).map(|&(dev, _)| dev);
+        if let Some(dev) = dev
+            && let Some(d) = w.devices.get_mut(&dev)
+        {
+            let fx = d
+                .funcs
+                .as_ref()
+                .map(|f| (f.wait_fences, f.destroy_buffer, f.free_mem));
+            if let Some(c) = d.capture.as_mut() {
+                if !c.dmabuf_bypass {
+                    c.dmabuf_bypass = true;
+                    log!("video: zero-copy DMA-BUF active; skipping CPU pixel readback");
+                }
+                if c.readback.is_some()
+                    && let Some((wait_fences, destroy_buffer, free_mem)) = fx
+                {
+                    let (fences, busy) = c.pending_for_idle();
+                    Some((dev, wait_fences, destroy_buffer, free_mem, fences, busy))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    let Some((dev, wait_fences, destroy_buffer, free_mem, fences, busy)) = pending else {
+        return;
+    };
+    let start = std::time::Instant::now();
+    let mut done_fences = Vec::new();
+    let mut all_idle = true;
+    for fence in fences {
+        let rem_ns = 1_000_000_000u64.saturating_sub(start.elapsed().as_nanos() as u64);
+        // SAFETY: `dev` and `fence` were snapshotted from live state before releasing `STATE.world`.
+        let r = unsafe { wait_fences(dev, 1, &fence, 1, rem_ns) };
+        if r <= 0 {
+            done_fences.push(fence);
+        } else {
+            all_idle = false;
+            break;
+        }
+    }
+    if all_idle {
+        while busy.iter().any(|b| b.load(Ordering::Acquire)) {
+            if start.elapsed().as_millis() >= 1000 {
+                all_idle = false;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    let buffers = {
+        let mut w = crate::sys::lock(&STATE.world);
+        if let Some(c) = w.devices.get_mut(&dev).and_then(|d| d.capture.as_mut()) {
+            c.mark_idle_completed(&done_fences);
+            let still_idle = all_idle
+                && c.entries
+                    .iter()
+                    .all(|e| !e.gpu_pending && !e.busy.load(Ordering::Acquire));
+            if still_idle {
+                c.readback.take().map(|r| r.buffers)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(buffers) = buffers {
+        for (buf, mem, _, _) in buffers {
+            // SAFETY: All pending fences and worker jobs completed; freeing readback buffers outside `STATE.world`.
+            unsafe {
+                destroy_buffer(dev, buf, 0);
+                free_mem(dev, mem, 0);
+            }
+        }
+    }
+}
+
 /// Pixel mode: copies the image `info` presents into a host-visible buffer, after `wait`
 /// or the game's semaphores; the thread hands it over once finished. The semaphore the
 /// present must wait on instead, or None when this frame isn't copied.
@@ -504,24 +591,7 @@ fn read_back(queue: usize, info: &PresentInfo, wait: Option<u64>) -> Option<u64>
         return None;
     }
     if capture::dmabuf_active() {
-        let mut w = crate::sys::lock(&STATE.world);
-        let dev = w.queues.get(&queue).map(|&(dev, _)| dev);
-        if let Some(dev) = dev
-            && let Some(d) = w.devices.get_mut(&dev)
-        {
-            let fx = d.funcs.as_ref();
-            if let Some(c) = d.capture.as_mut() {
-                if c.readback.is_some()
-                    && let Some(fx) = fx
-                {
-                    c.drop_readback(fx, dev);
-                }
-                if !c.dmabuf_bypass {
-                    c.dmabuf_bypass = true;
-                    log!("video: zero-copy DMA-BUF active; skipping CPU pixel readback");
-                }
-            }
-        }
+        bypass_readback_for_dmabuf(queue);
         return None;
     }
     let mut w = crate::sys::lock(&STATE.world);

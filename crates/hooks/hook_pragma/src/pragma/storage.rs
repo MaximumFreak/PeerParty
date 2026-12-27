@@ -105,24 +105,16 @@ fn summary_json(st: &PlayerDataState) -> Json {
         .entities
         .iter()
         .map(|(ename, comps)| {
-            let comp_arr: Vec<Json> = comps
-                .iter()
-                .map(|(cname, cval)| {
-                    Json::obj(vec![
-                        ("name", Json::str(cname)),
-                        ("data", Json::parse(cval).unwrap_or_else(|| Json::str(cval))),
-                    ])
-                })
-                .collect();
-            let comp_obj: Vec<(String, Json)> = comps
-                .iter()
-                .map(|(cname, cval)| {
-                    (
-                        cname.clone(),
-                        Json::parse(cval).unwrap_or_else(|| Json::str(cval)),
-                    )
-                })
-                .collect();
+            let mut comp_arr = Vec::with_capacity(comps.len());
+            let mut comp_obj = Vec::with_capacity(comps.len());
+            for (cname, cval) in comps {
+                let parsed = Json::parse(cval).unwrap_or_else(|| Json::str(cval));
+                comp_arr.push(Json::obj(vec![
+                    ("name", Json::str(cname)),
+                    ("data", parsed.clone()),
+                ]));
+                comp_obj.push((cname.clone(), parsed));
+            }
             Json::obj(vec![
                 ("instanceId", Json::str(ename)),
                 ("name", Json::str(ename)),

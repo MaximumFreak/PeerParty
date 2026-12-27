@@ -259,13 +259,6 @@ fn build_address_reply(
     pkt
 }
 
-/// Returns the bound NatNeg UDP port.
-#[cfg(test)]
-#[expect(dead_code, reason = "test-only port helper")]
-pub(crate) fn natneg_port() -> u16 {
-    NATNEG_PORT.load(Ordering::Relaxed)
-}
-
 /// Starts the local GameSpy NatNeg UDP server on `ip:27901` (once per process).
 pub(crate) fn ensure_udp_server(ip: Ipv4Addr) -> Option<u16> {
     static STARTED: OnceLock<Option<u16>> = OnceLock::new();

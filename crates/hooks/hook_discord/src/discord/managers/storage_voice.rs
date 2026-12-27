@@ -179,10 +179,24 @@ ffi_fn! {
         lock_sdk(&core.state, "discord.storage").push_cb(move || {
             if let Some(f) = callback {
                 match outcome {
-                    // SAFETY: `slice` lives for the duration of the callback call.
-                    Ok(mut slice) => unsafe {
-                        f(cb_data as *mut c_void, DISCORD_RESULT_OK, slice.as_mut_ptr(), slice.len() as u32);
-                    },
+                    Ok(mut slice) => {
+                        if let Ok(len) = u32::try_from(slice.len()) {
+                            // SAFETY: `slice` lives for the duration of the callback call, and callback/cb_data come from the game.
+                            unsafe {
+                                f(cb_data as *mut c_void, DISCORD_RESULT_OK, slice.as_mut_ptr(), len);
+                            }
+                        } else {
+                            // SAFETY: Callback pointer and `cb_data` come from the game.
+                            unsafe {
+                                f(
+                                    cb_data as *mut c_void,
+                                    DISCORD_RESULT_INTERNAL_ERROR,
+                                    std::ptr::null_mut(),
+                                    0,
+                                );
+                            }
+                        }
+                    }
                     // SAFETY: Callback pointer and `cb_data` come from the game.
                     Err(e) => unsafe {
                         f(cb_data as *mut c_void, e, std::ptr::null_mut(), 0);
@@ -810,6 +824,24 @@ ffi_fn! {
     }
 }
 
+unsafe fn write_achievement_out(
+    achievement_id: DiscordSnowflake,
+    pct: u8,
+    unlocked_at: &str,
+    out: *mut DiscordUserAchievement,
+) -> i32 {
+    let mut a = DiscordUserAchievement {
+        user_id: my_user_id(),
+        achievement_id,
+        percent_complete: pct,
+        ..Default::default()
+    };
+    write_fixed_cstr(&mut a.unlocked_at, unlocked_at);
+    // SAFETY: Caller verified `out` is non-null and valid for writes.
+    unsafe { *out = a };
+    DISCORD_RESULT_OK
+}
+
 ffi_fn! {
     unsafe extern "C" fn ach_get(
         mgr: *mut IDiscordAchievementManager,
@@ -827,16 +859,8 @@ ffi_fn! {
         let Some((pct, unlocked_at)) = st.achievements.get(&achievement_id) else {
             return DISCORD_RESULT_NOT_FOUND;
         };
-        let mut a = DiscordUserAchievement {
-            user_id: my_user_id(),
-            achievement_id,
-            percent_complete: *pct,
-            ..Default::default()
-        };
-        write_fixed_cstr(&mut a.unlocked_at, unlocked_at);
-        // SAFETY: Non-null `out` is the out-parameter provided by the caller.
-        unsafe { *out = a };
-        DISCORD_RESULT_OK
+        // SAFETY: `out` was verified non-null above.
+        unsafe { write_achievement_out(achievement_id, *pct, unlocked_at, out) }
     }
 }
 
@@ -857,15 +881,7 @@ ffi_fn! {
         let Some((aid, (pct, unlocked_at))) = st.achievements.iter().nth(index as usize) else {
             return DISCORD_RESULT_NOT_FOUND;
         };
-        let mut a = DiscordUserAchievement {
-            user_id: my_user_id(),
-            achievement_id: *aid,
-            percent_complete: *pct,
-            ..Default::default()
-        };
-        write_fixed_cstr(&mut a.unlocked_at, unlocked_at);
-        // SAFETY: Non-null `out` is the out-parameter provided by the caller.
-        unsafe { *out = a };
-        DISCORD_RESULT_OK
+        // SAFETY: `out` was verified non-null above.
+        unsafe { write_achievement_out(*aid, *pct, unlocked_at, out) }
     }
 }

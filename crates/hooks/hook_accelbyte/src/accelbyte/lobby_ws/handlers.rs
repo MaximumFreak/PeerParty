@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::time::Duration;
 
 use peerparty_core::{Attr, Lobby, Member, Permission, Value};
@@ -15,6 +16,39 @@ use super::{
     register_join_waiter, state,
 };
 
+pub(super) fn join_bracketed(items: &[String]) -> String {
+    if items.is_empty() {
+        return String::from("[]");
+    }
+    let content_len: usize = items.iter().map(String::len).sum();
+    let mut out = String::with_capacity(1 + content_len + items.len());
+    out.push('[');
+    for (i, item) in items.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(item);
+    }
+    out.push(']');
+    out
+}
+
+pub(super) fn repeat_bracketed(item: &str, count: usize) -> String {
+    if count == 0 {
+        return String::from("[]");
+    }
+    let mut out = String::with_capacity(1 + (item.len() + 1) * count);
+    out.push('[');
+    for i in 0..count {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str(item);
+    }
+    out.push(']');
+    out
+}
+
 fn handle_friend_or_status(
     msg_type: &str,
     id: &str,
@@ -27,8 +61,7 @@ fn handle_friend_or_status(
             ("code", "0"),
         ])),
         "listOfFriendsRequest" => {
-            let friends = all_friend_ids().join(",");
-            let list = format!("[{friends}]");
+            let list = join_bracketed(&all_friend_ids());
             Some(encode_lobby_message(&[
                 ("type", "listOfFriendsResponse"),
                 ("id", id),
@@ -50,14 +83,12 @@ fn handle_friend_or_status(
         ])),
         "friendsStatusRequest" => {
             let friends = all_friend_ids();
-            let avail: Vec<&str> = friends.iter().map(|_| "online").collect();
-            let act: Vec<&str> = friends.iter().map(|_| "").collect();
+            let count = friends.len();
             let seen_now = now_iso();
-            let seen: Vec<&str> = friends.iter().map(|_| seen_now.as_str()).collect();
-            let f_str = format!("[{}]", friends.join(","));
-            let a_str = format!("[{}]", avail.join(","));
-            let act_str = format!("[{}]", act.join(","));
-            let s_str = format!("[{}]", seen.join(","));
+            let f_str = join_bracketed(&friends);
+            let a_str = repeat_bracketed("online", count);
+            let act_str = repeat_bracketed("", count);
+            let s_str = repeat_bracketed(&seen_now, count);
             Some(encode_lobby_message(&[
                 ("type", "friendsStatusResponse"),
                 ("id", id),
@@ -266,10 +297,27 @@ fn handle_chat_or_signal(
     }
 }
 
-fn party_info_fields(resp_type: &str, id: &str, l: &Lobby) -> String {
+pub(super) fn join_bracketed_members(members: &[Member]) -> String {
+    if members.is_empty() {
+        return String::from("[]");
+    }
+    let mut out = String::with_capacity(1 + 33 * members.len());
+    out.push('[');
+    for (i, m) in members.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        for &b in &m.id.0 {
+            let _ = write!(out, "{b:02x}");
+        }
+    }
+    out.push(']');
+    out
+}
+
+pub(super) fn party_info_fields(resp_type: &str, id: &str, l: &Lobby) -> String {
     let leader = peer_user_id(l.owner);
-    let members: Vec<String> = l.members.iter().map(|m| peer_user_id(m.id)).collect();
-    let m_str = format!("[{}]", members.join(","));
+    let m_str = join_bracketed_members(&l.members);
     encode_lobby_message(&[
         ("type", resp_type),
         ("id", id),

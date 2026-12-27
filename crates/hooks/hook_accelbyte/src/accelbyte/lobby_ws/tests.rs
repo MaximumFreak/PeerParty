@@ -212,3 +212,117 @@ fn encode_lobby_message_handles_clean_dirty_utf8_and_empty() {
         ),
     );
 }
+
+#[test]
+fn bracketed_helpers_match_join_for_empty_single_and_multiple() {
+    assert_eq!(handlers::join_bracketed(&[]), "[]");
+    let single = vec!["u1".to_string()];
+    let single_out = handlers::join_bracketed(&single);
+    assert_eq!(single_out, "[u1]");
+    assert_eq!(single_out.capacity(), single_out.len());
+    let multi = vec!["u1".to_string(), "u2".to_string(), "u3".to_string()];
+    let joined = handlers::join_bracketed(&multi);
+    assert_eq!(joined, "[u1,u2,u3]");
+    assert_eq!(joined.capacity(), joined.len());
+
+    assert_eq!(handlers::repeat_bracketed("online", 0), "[]");
+    assert_eq!(handlers::repeat_bracketed("", 0), "[]");
+    let one_online = handlers::repeat_bracketed("online", 1);
+    assert_eq!(one_online, "[online]");
+    assert_eq!(one_online.capacity(), one_online.len());
+    let many_online = handlers::repeat_bracketed("online", 3);
+    assert_eq!(many_online, "[online,online,online]");
+    assert_eq!(many_online.capacity(), many_online.len());
+    let one_empty = handlers::repeat_bracketed("", 1);
+    assert_eq!(one_empty, "[]");
+    assert_eq!(one_empty.capacity(), one_empty.len());
+    let many_empty = handlers::repeat_bracketed("", 3);
+    assert_eq!(many_empty, "[,,]");
+    assert_eq!(many_empty.capacity(), many_empty.len());
+}
+
+#[test]
+fn friends_list_and_status_requests_return_bracketed_fields() {
+    let Some(list_reply) = handle_lobby_message("type: listOfFriendsRequest\nid: fl-1\n") else {
+        panic!("expected listOfFriendsResponse");
+    };
+    let lp = parse_lobby_message(&list_reply);
+    assert_eq!(
+        lp.get("type").map(String::as_str),
+        Some("listOfFriendsResponse")
+    );
+    assert_eq!(lp.get("id").map(String::as_str), Some("fl-1"));
+    assert_eq!(lp.get("code").map(String::as_str), Some("0"));
+    let Some(list_ids) = lp.get("friendsId") else {
+        panic!("missing friendsId field");
+    };
+    assert!(list_ids.starts_with('[') && list_ids.ends_with(']'));
+
+    let Some(status_reply) = handle_lobby_message("type: friendsStatusRequest\nid: fs-1\n") else {
+        panic!("expected friendsStatusResponse");
+    };
+    let sp = parse_lobby_message(&status_reply);
+    assert_eq!(
+        sp.get("type").map(String::as_str),
+        Some("friendsStatusResponse")
+    );
+    assert_eq!(sp.get("id").map(String::as_str), Some("fs-1"));
+    assert_eq!(sp.get("code").map(String::as_str), Some("0"));
+    for field in ["friendsId", "availability", "activity", "lastSeenAt"] {
+        let Some(val) = sp.get(field) else {
+            panic!("missing {field} field");
+        };
+        assert!(val.starts_with('[') && val.ends_with(']'));
+    }
+}
+
+#[test]
+fn party_info_fields_member_list_matches_legacy_for_empty_single_and_sixteen() {
+    let make_member = |seed: u8| Member {
+        id: peerparty_core::PeerId([seed; 16]),
+        attrs: Vec::new(),
+    };
+    let legacy = |members: &[Member]| -> String {
+        let ids: Vec<String> = members
+            .iter()
+            .map(|m| super::super::auth::peer_user_id(m.id))
+            .collect();
+        format!("[{}]", ids.join(","))
+    };
+
+    for count in [0usize, 1, 16] {
+        let members: Vec<Member> = (0u8..16).take(count).map(make_member).collect();
+        let expected = legacy(&members);
+        let got = handlers::join_bracketed_members(&members);
+        assert_eq!(got, expected);
+        assert_eq!(got.capacity(), got.len());
+
+        let mut lobby = Lobby::new(PARTY_NS);
+        lobby.id = "party-1".into();
+        lobby.owner = peerparty_core::PeerId([0xAB; 16]);
+        lobby.members = members;
+
+        let resp = handlers::party_info_fields("partyInfoResponse", "pi-1", &lobby);
+        let parsed = parse_lobby_message(&resp);
+        assert_eq!(
+            parsed.get("type").map(String::as_str),
+            Some("partyInfoResponse")
+        );
+        assert_eq!(parsed.get("id").map(String::as_str), Some("pi-1"));
+        assert_eq!(parsed.get("code").map(String::as_str), Some("0"));
+        assert_eq!(parsed.get("partyId").map(String::as_str), Some("party-1"));
+        assert_eq!(
+            parsed.get("leaderId").map(String::as_str),
+            Some(super::super::auth::peer_user_id(lobby.owner).as_str())
+        );
+        assert_eq!(
+            parsed.get("members").map(String::as_str),
+            Some(expected.as_str())
+        );
+        assert_eq!(parsed.get("invitees").map(String::as_str), Some("[]"));
+        assert_eq!(
+            parsed.get("invitationToken").map(String::as_str),
+            Some("party-1")
+        );
+    }
+}

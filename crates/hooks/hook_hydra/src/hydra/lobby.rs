@@ -7,17 +7,13 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Attr, Lobby, PeerId, Permission, Query, Value};
+use peerparty_core::{Lobby, PeerId, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::{random_text, uuid};
 use crate::util::json::Json;
-use crate::util::time::unix_now;
 
-fn now_u64() -> u64 {
-    u64::try_from(unix_now()).unwrap_or(0)
-}
-
+use super::auth::now_u64;
 use super::config::{account_id_of, local_identity, peer_from_account_id};
 use super::{INVITE_SOCK, MATCH_NS, PARTY_NS, rollback, ws};
 
@@ -214,23 +210,10 @@ fn resolve_host_ip(host_peer: Option<PeerId>) -> String {
     "127.0.0.1".to_string()
 }
 
-fn pub_attr(k: &str, v: &str) -> Attr {
-    Attr {
-        key: k.to_string(),
-        value: Value::Str(v.to_string()),
-        public: true,
-    }
-}
+use crate::util::baas::pub_attr;
 
 fn attr_str(l: &Lobby, key: &str) -> Option<String> {
-    l.attrs.iter().find_map(|a| {
-        if a.key == key
-            && let Value::Str(s) = &a.value
-        {
-            return Some(s.clone());
-        }
-        None
-    })
+    crate::util::baas::attr_str(l, key).map(str::to_string)
 }
 
 fn publish_lan_lobby(rec: &HydraLobby, ns: &str) -> Option<String> {

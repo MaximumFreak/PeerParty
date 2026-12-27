@@ -26,6 +26,8 @@ import re
 import sys
 from pathlib import Path
 
+from _vtable_common import strip_comments
+
 # Families the real SDK keeps answering. Anything that could receive a ProductUserId,
 # EpicAccountId or lobby/session handle minted by peerparty is not in here.
 PASS_PREFIXES = (
@@ -44,11 +46,6 @@ PASS_PREFIXES = (
 )
 
 U64_TYPES = {"uint64_t", "int64_t", "double", "EOS_NotificationId", "EOS_UI_EventId"}
-
-
-def strip_comments(text):
-    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
-    return re.sub(r"//[^\n]*", "", text)
 
 
 def parse(headers):

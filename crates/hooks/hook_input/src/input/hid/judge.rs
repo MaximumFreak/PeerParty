@@ -153,6 +153,18 @@ pub(super) enum Read {
     Unplugged,
 }
 
+fn mark_gone_unplugged(h: usize) {
+    let mut g = lock_state(&STATE.gone, "input.hid.gone");
+    if !g.contains(&h) && g.len() < 64 {
+        g.push(h);
+    }
+    STATE.gone_any.store(true, Ordering::Release);
+    STATE
+        .counters
+        .unplugged_reads
+        .fetch_add(1, Ordering::Relaxed);
+}
+
 pub(super) fn judge(h: usize) -> Read {
     if super::super::in_xinput() {
         return Read::Real;
@@ -237,15 +249,7 @@ pub(super) fn judge(h: usize) -> Read {
                 (Some(d), Some(seat))
                     if device::is_others(&d, &seat) && device::may_unplug_for(h, &d, &seat) =>
                 {
-                    let mut g = lock_state(&STATE.gone, "input.hid.gone");
-                    if !g.contains(&h) && g.len() < 64 {
-                        g.push(h);
-                    }
-                    STATE.gone_any.store(true, Ordering::Release);
-                    STATE
-                        .counters
-                        .unplugged_reads
-                        .fetch_add(1, Ordering::Relaxed);
+                    mark_gone_unplugged(h);
                     Read::Unplugged
                 }
                 (Some(d), Some(_)) if !d.controller => Read::Real,
@@ -274,15 +278,7 @@ pub(super) fn judge(h: usize) -> Read {
             } else if device::is_standby_handle(h, &d, &snap) {
                 (Read::Standby, "cloaked &IG_ standby anchor at rest")
             } else if device::may_unplug_for(h, &d, &snap) {
-                let mut g = lock_state(&STATE.gone, "input.hid.gone");
-                if !g.contains(&h) && g.len() < 64 {
-                    g.push(h);
-                }
-                STATE.gone_any.store(true, Ordering::Release);
-                STATE
-                    .counters
-                    .unplugged_reads
-                    .fetch_add(1, Ordering::Relaxed);
+                mark_gone_unplugged(h);
                 (
                     Read::Unplugged,
                     if snap.any_pad_connected() {

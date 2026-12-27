@@ -78,46 +78,41 @@ static HANDLES: std::sync::LazyLock<HandleState> = std::sync::LazyLock::new(Hand
 
 const MAX_TRACKED_HANDLES: usize = 4096;
 
-fn note_conn(handle: usize, peerparty: bool) {
+fn note_handle(set: &Mutex<HashSet<usize>>, label: &'static str, handle: usize, peerparty: bool) {
     if handle == 0 {
         return;
     }
-    let mut conns = lock_ordered(&HANDLES.conns, LockLevel::Net, "winhttp_guard.conns");
+    let mut guard = lock_ordered(set, LockLevel::Net, label);
     if peerparty {
-        if conns.len() < MAX_TRACKED_HANDLES {
-            conns.insert(handle);
+        if guard.len() < MAX_TRACKED_HANDLES {
+            guard.insert(handle);
         }
     } else {
-        conns.remove(&handle);
+        guard.remove(&handle);
     }
+}
+
+fn is_pp_handle(set: &Mutex<HashSet<usize>>, label: &'static str, handle: usize) -> bool {
+    if handle == 0 {
+        return false;
+    }
+    lock_ordered(set, LockLevel::Net, label).contains(&handle)
+}
+
+fn note_conn(handle: usize, peerparty: bool) {
+    note_handle(&HANDLES.conns, "winhttp_guard.conns", handle, peerparty);
 }
 
 fn is_pp_conn(handle: usize) -> bool {
-    if handle == 0 {
-        return false;
-    }
-    lock_ordered(&HANDLES.conns, LockLevel::Net, "winhttp_guard.conns").contains(&handle)
+    is_pp_handle(&HANDLES.conns, "winhttp_guard.conns", handle)
 }
 
 fn note_req(handle: usize, peerparty: bool) {
-    if handle == 0 {
-        return;
-    }
-    let mut reqs = lock_ordered(&HANDLES.reqs, LockLevel::Net, "winhttp_guard.reqs");
-    if peerparty {
-        if reqs.len() < MAX_TRACKED_HANDLES {
-            reqs.insert(handle);
-        }
-    } else {
-        reqs.remove(&handle);
-    }
+    note_handle(&HANDLES.reqs, "winhttp_guard.reqs", handle, peerparty);
 }
 
 fn is_pp_req(handle: usize) -> bool {
-    if handle == 0 {
-        return false;
-    }
-    lock_ordered(&HANDLES.reqs, LockLevel::Net, "winhttp_guard.reqs").contains(&handle)
+    is_pp_handle(&HANDLES.reqs, "winhttp_guard.reqs", handle)
 }
 
 fn forget_handle(handle: usize) {

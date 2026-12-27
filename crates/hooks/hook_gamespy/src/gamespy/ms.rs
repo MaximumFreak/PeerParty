@@ -273,44 +273,48 @@ fn serve_v1_conn(mut stream: TcpStream) {
     }
 }
 
+fn start_tcp_server(
+    ip: Ipv4Addr,
+    default_port: u16,
+    port_slot: &AtomicU16,
+    accept_name: &'static str,
+    conn_name: &'static str,
+    handler: fn(TcpStream),
+    label: &str,
+) {
+    if let Ok(listener) = TcpListener::bind(SocketAddrV4::new(ip, default_port))
+        .or_else(|_| TcpListener::bind(SocketAddrV4::new(ip, 0)))
+    {
+        let port = listener.local_addr().map_or(default_port, |a| a.port());
+        if crate::https::spawn_accept_loop(listener, accept_name, conn_name, handler) {
+            port_slot.store(port, Ordering::Relaxed);
+            peerparty_core::own::tcp(port).forever();
+            crate::log!("gamespy {label} on {ip}:{port}");
+        }
+    }
+}
+
 /// Starts Master Server Browser V2 (TCP 28910) and V1 (TCP 28900) on `ip`.
 pub(crate) fn ensure_tcp_servers(ip: Ipv4Addr) {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        if let Ok(listener) = TcpListener::bind(SocketAddrV4::new(ip, MS_V2_PORT_DEFAULT))
-            .or_else(|_| TcpListener::bind(SocketAddrV4::new(ip, 0)))
-        {
-            let port = listener
-                .local_addr()
-                .map_or(MS_V2_PORT_DEFAULT, |a| a.port());
-            if crate::https::spawn_accept_loop(
-                listener,
-                "peerparty-gamespy-ms2-accept",
-                "peerparty-gamespy-ms2-conn",
-                serve_v2_conn,
-            ) {
-                MS_V2_PORT.store(port, Ordering::Relaxed);
-                peerparty_core::own::tcp(port).forever();
-                crate::log!("gamespy master v2 on {ip}:{port}");
-            }
-        }
-
-        if let Ok(listener) = TcpListener::bind(SocketAddrV4::new(ip, MS_V1_PORT_DEFAULT))
-            .or_else(|_| TcpListener::bind(SocketAddrV4::new(ip, 0)))
-        {
-            let port = listener
-                .local_addr()
-                .map_or(MS_V1_PORT_DEFAULT, |a| a.port());
-            if crate::https::spawn_accept_loop(
-                listener,
-                "peerparty-gamespy-ms1-accept",
-                "peerparty-gamespy-ms1-conn",
-                serve_v1_conn,
-            ) {
-                MS_V1_PORT.store(port, Ordering::Relaxed);
-                peerparty_core::own::tcp(port).forever();
-                crate::log!("gamespy master v1 on {ip}:{port}");
-            }
-        }
+        start_tcp_server(
+            ip,
+            MS_V2_PORT_DEFAULT,
+            &MS_V2_PORT,
+            "peerparty-gamespy-ms2-accept",
+            "peerparty-gamespy-ms2-conn",
+            serve_v2_conn,
+            "master v2",
+        );
+        start_tcp_server(
+            ip,
+            MS_V1_PORT_DEFAULT,
+            &MS_V1_PORT,
+            "peerparty-gamespy-ms1-accept",
+            "peerparty-gamespy-ms1-conn",
+            serve_v1_conn,
+            "master v1",
+        );
     });
 }

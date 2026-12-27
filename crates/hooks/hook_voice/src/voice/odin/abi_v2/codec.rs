@@ -96,10 +96,15 @@ crate::sys::ffi::ffi_fn! {
         if datagram_length as usize > MAX_DATAGRAM_LEN {
             return err(OdinError::ArgumentTooLarge, "datagram too large");
         }
+        if datagram_length > 0
+            && !crate::sys::read::readable(datagram as usize, datagram_length as usize)
+        {
+            return err(OdinError::ArgumentNull, "datagram unreadable");
+        }
         let bytes = if datagram_length == 0 {
             &[]
         } else {
-            // SAFETY: `datagram` is non-null and `datagram_length <= MAX_DATAGRAM_LEN`.
+            // SAFETY: `datagram` was verified non-null and readable for `datagram_length` bytes.
             unsafe { std::slice::from_raw_parts(datagram, datagram_length as usize) }
         };
         let Some(unpacked) = unpack_v2_audio_datagram(bytes) else {
@@ -575,7 +580,14 @@ crate::sys::ffi::ffi_fn! {
         if samples_count as usize > MAX_RING_SAMPLES {
             return err(OdinError::ArgumentTooLarge, "samples_count too large");
         }
-        // SAFETY: `samples` is non-null and `samples_count <= MAX_RING_SAMPLES`.
+        let Some(byte_len) = (samples_count as usize).checked_mul(std::mem::size_of::<f32>())
+        else {
+            return err(OdinError::ArgumentTooLarge, "samples_count overflow");
+        };
+        if !crate::sys::read::readable(samples as usize, byte_len) {
+            return err(OdinError::ArgumentNull, "samples unreadable");
+        }
+        // SAFETY: `samples` was verified non-null and readable for `samples_count * size_of::<f32>()` bytes.
         let mut work = unsafe { std::slice::from_raw_parts(samples, samples_count as usize) }.to_vec();
         // SAFETY: `encoder` was verified non-null above and created by `odin_encoder_create(_ex)`.
         let id = unsafe { (*encoder).id };

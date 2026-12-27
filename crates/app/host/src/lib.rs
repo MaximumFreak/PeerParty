@@ -192,10 +192,8 @@ mod session_tests_state;
 mod session_util;
 
 use session_host::{ShellPresentMode, prepare};
-#[cfg(test)]
-pub(crate) use session_util::should_open_full_shell_on_trigger;
 pub(crate) use session_util::{
-    COUCH_CHORD_HOLD, ctrl_alt, effective_chord, full_shell_monitor_on_trigger, guide_opens,
+    COUCH_CHORD_HOLD, ctrl_alt, effective_chord, guide_opens, should_open_full_shell_on_trigger,
     should_open_launching_shell,
 };
 pub use session_util::{COUCH_DEFAULT_CHORD, is_couch_session, print_pads};

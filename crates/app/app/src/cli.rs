@@ -22,7 +22,7 @@ use commands::{block_list, net_test, relay_server, save_command};
 #[error("{0}")]
 pub struct CliError(pub String);
 
-pub const USAGE: &str = "usage: peerparty [--room CODE] [--public] [--relay HOST:PORT] [--set key=value] [--log-dir DIR] [--multi-instance] [--copy-saves] [--player N] [--why] [--hosted] [--split-screen [--instances N] [--layout horizontal|vertical|top2|bottom2|grid|monitors|slots:...] [--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|display|1/2|half|1/3|third|15..240] [--render-scale auto|33..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--audio-per-display] [--audio-outputs AUTO|SINK,...] [--companion] [--names A,B,...] [--monitor N]] <game.exe> [args...]\n         plays the game through peerparty: the local network, plus the internet with --room or --public\n         a simple .bat or .cmd that starts the game works too: peerparty starts the program it runs\n         --set changes one setting for this run: name=Alex, voice=off, internet=off, overlay=off, auto_accept=on, ... (docs/usage.md)\n         --player N plays alone as player N (1-16): that player's saves, name and identity\n         --why prints structured exit reason lines to stderr\n         --hosted marks the split-screen launch as hosted inside the unified shell\n       peerparty --saves <game.exe>   (each player's saves for the game, and their backups)\n       peerparty --copy-save FROM TO <game.exe> | --swap-saves A B <game.exe> | --reset-save N <game.exe> | --restore-save N BACKUP <game.exe>   (players 1-16; the one replaced is backed up first)\n       peerparty --invite   (invites every other player to the game in front)\n       peerparty --new-room   (makes a room code for internet play)\n       peerparty --net-test   (checks this PC's internet path: STUN, NAT type, the DHT)\n       peerparty --relay-server [BIND_ADDR]   (runs a zero-knowledge UDP relay for symmetric NAT / CGNAT peers, default 0.0.0.0:3479)\n       peerparty --upload-logs   (uploads recent redacted logs as a secret GitHub Gist via Device Flow)\n       peerparty --pads   (lists the controllers the overlay reads, and their buttons)\n       peerparty --firewall <game.exe>   (whether Windows Firewall lets other players connect to it)\n       peerparty --fix-firewall <game.exe> [--public]   (as administrator: lets them, on private and domain networks, and public ones with --public)\n       peerparty --remove-firewall   (as administrator: removes every firewall rule peerparty added)\n       peerparty --blocked | --block FINGERPRINT | --unblock FINGERPRINT|all   (public players you blocked)\n       peerparty --friends | --friend FINGERPRINT | --unfriend FINGERPRINT|all   (friends for PEERPARTY_PUBLIC_FRIENDS_ONLY=1)";
+pub const USAGE: &str = "usage: peerparty [-h|--help] [--room CODE] [--public] [--relay HOST:PORT] [--set key=value]... [--log-dir DIR] [--multi-instance] [--copy-saves] [--player N] [--why] [--hosted] [--split-screen [--instances N] [--layout horizontal|vertical|top2|bottom2|grid|monitors|slots:...] [--inputs auto|kbm|pad|xinput:N|wgi:ID|hid:ID,...] [--no-kbm] [--stagger smart|0..60] [--no-sync] [--fps 0|display|1/2|half|1/3|third|15..240] [--render-scale auto|33..100] [--no-upscale] [--no-vram-budget] [--no-cpu-balance] [--audio-per-display] [--audio-outputs AUTO|SINK,...] [--companion] [--names A,B,...] [--monitor N]] <game.exe> [args...]\n         plays the game through peerparty: the local network, plus the internet with --room or --public\n         a simple .bat or .cmd that starts the game works too: peerparty starts the program it runs\n         --set changes one setting for this run: name=Alex, voice=off, internet=off, overlay=off, auto_accept=on, ... (docs/usage/cli.md)\n         --player N plays alone as player N (1-16): that player's saves, name and identity\n         --why prints structured exit reason lines to stderr\n         --hosted marks the split-screen launch as hosted inside the unified shell\n       peerparty --saves <game.exe>   (each player's saves for the game, and their backups)\n       peerparty --copy-save FROM TO <game.exe> | --swap-saves A B <game.exe> | --reset-save N <game.exe> | --restore-save N BACKUP <game.exe>   (players 1-16; the one replaced is backed up first)\n       peerparty --invite   (invites every other player to the game in front)\n       peerparty --new-room   (makes a room code for internet play)\n       peerparty --net-test   (checks this PC's internet path: STUN, NAT type, the DHT)\n       peerparty --relay-server [BIND_ADDR]   (runs a zero-knowledge UDP relay for symmetric NAT / CGNAT peers, default 0.0.0.0:3479)\n       peerparty --upload-logs   (uploads recent redacted logs as a secret GitHub Gist via Device Flow)\n       peerparty --pads   (lists the controllers the overlay reads, and their buttons)\n       peerparty --firewall <game.exe>   (whether Windows Firewall lets other players connect to it)\n       peerparty --fix-firewall <game.exe> [--public]   (as administrator: lets them, on private and domain networks, and public ones with --public)\n       peerparty --remove-firewall   (as administrator: removes every firewall rule peerparty added)\n       peerparty --blocked | --block FINGERPRINT | --unblock FINGERPRINT|all   (public players you blocked)\n       peerparty --friends | --friend FINGERPRINT | --unfriend FINGERPRINT|all   (friends for PEERPARTY_PUBLIC_FRIENDS_ONLY=1)";
 
 /// Layout names accepted by `--layout` (single source of truth for errors and tests).
 pub(crate) const SUPPORTED_LAYOUTS: &[&str] = &[
@@ -35,13 +35,15 @@ pub(crate) const SUPPORTED_LAYOUTS: &[&str] = &[
     "slots:...",
 ];
 
-/// Declarative metadata for every long flag handled by `parse` / `parse_split_flag`.
+/// Declarative metadata for every flag handled by `parse` / `parse_split_flag`.
 /// Each entry is `(flag, documented_in_usage)`.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "verified against USAGE in unit tests")
 )]
 pub(crate) const KNOWN_FLAGS: &[(&str, bool)] = &[
+    ("-h", true),
+    ("--help", true),
     ("--hosted", true),
     ("--split-screen", true),
     ("--instances", true),
@@ -89,6 +91,7 @@ pub(crate) const KNOWN_FLAGS: &[(&str, bool)] = &[
     ("--remove-firewall", true),
     ("--upload-logs", true),
     ("--pads", true),
+    // Internal / host-only flags intentionally omitted from user-facing USAGE.
     ("--attach", false),
     ("--resume-handoff", false),
     ("--report", false),
@@ -364,11 +367,13 @@ fn parse_split_flag(
                 .ok_or_else(usage)?
                 .to_string_lossy()
                 .into_owned();
-            let outputs: Vec<String> = list
-                .split(',')
-                .take(SplitScreen::MAX_INSTANCES as usize)
-                .map(|s| s.trim().to_string())
-                .collect();
+            let outputs: Vec<String> = list.split(',').map(|s| s.trim().to_string()).collect();
+            if outputs.len() > SplitScreen::MAX_INSTANCES as usize {
+                return Err(CliError(format!(
+                    "bad --audio-outputs {list:?} (expected up to {} entries, comma-separated)",
+                    SplitScreen::MAX_INSTANCES
+                )));
+            }
             launch
                 .split
                 .get_or_insert_with(SplitScreen::default)
@@ -490,7 +495,7 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
             Some("--relay-server") => {
                 args.next();
                 let bind = args
-                    .next()
+                    .next_if(|a| !a.to_string_lossy().starts_with('-'))
                     .map(|a| a.to_string_lossy().into_owned())
                     .unwrap_or_else(|| {
                         format!("0.0.0.0:{}", peerparty_core::inet::relay::DEFAULT_PORT)
@@ -552,6 +557,7 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
                 return Ok(Command::Attach(rest));
             }
             Some("--resume-handoff") => return Ok(Command::ResumeHandoff),
+            // `/?` is accepted as a Windows help alias (intentionally omitted from USAGE).
             Some("-h" | "--help" | "/?") => return Ok(Command::Help),
             _ => break,
         }
@@ -588,63 +594,40 @@ pub fn execute(args: Vec<OsString>) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    let util = match cmd {
-        Command::Launch { launch, why_lines } => {
-            return match launch::start(launch) {
-                Ok(exited) => {
-                    if why_lines && let Some((reason, value)) = exited.why() {
-                        eprintln!("{}", launch::why_line(reason, &value));
-                    }
-                    std::process::exit(exited.code() as i32);
+    match cmd {
+        Command::Launch { launch, why_lines } => match launch::start(launch) {
+            Ok(exited) => {
+                if why_lines && let Some((reason, value)) = exited.why() {
+                    eprintln!("{}", launch::why_line(reason, &value));
                 }
-                Err(e) => {
-                    eprintln!("peerparty: {e}");
-                    if why_lines && let Some((reason, value)) = e.why() {
-                        eprintln!("{}", launch::why_line(reason, &value));
-                    }
-                    ExitCode::from(1)
+                std::process::exit(exited.code() as i32);
+            }
+            Err(e) => {
+                eprintln!("peerparty: {e}");
+                if why_lines && let Some((reason, value)) = e.why() {
+                    eprintln!("{}", launch::why_line(reason, &value));
                 }
-            };
-        }
+                ExitCode::from(1)
+            }
+        },
         Command::ResumeHandoff => {
             #[cfg(unix)]
             {
-                return crate::backend::linux::handoff::run_resume_handoff();
+                crate::backend::linux::handoff::run_resume_handoff()
             }
             #[cfg(not(unix))]
             {
                 eprintln!("peerparty: --resume-handoff is only supported on Linux/SteamOS");
-                return ExitCode::from(1);
+                ExitCode::from(1)
             }
         }
-        Command::Help => UtilityCommand::Help,
-        Command::NewRoom => UtilityCommand::NewRoom,
-        Command::NetTest => UtilityCommand::NetTest,
-        Command::RelayServer(bind) => UtilityCommand::RelayServer(bind),
-        Command::UploadLogs => UtilityCommand::UploadLogs,
-        Command::BlockList { what, arg } => UtilityCommand::BlockList { what, arg },
-        Command::Invite => UtilityCommand::Invite,
-        Command::Firewall(exe) => UtilityCommand::Firewall(exe),
-        Command::FixFirewall {
-            exe,
-            public,
-            report,
-        } => UtilityCommand::FixFirewall {
-            exe,
-            public,
-            report,
+        other => match run_utility(other) {
+            Ok(code) => std::process::exit(code as i32),
+            Err(e) => {
+                eprintln!("peerparty: {e}");
+                ExitCode::from(1)
+            }
         },
-        Command::RemoveFirewall => UtilityCommand::RemoveFirewall,
-        Command::Pads => UtilityCommand::Pads,
-        Command::Attach(rest) => UtilityCommand::Attach(rest),
-        Command::Saves { op, game } => UtilityCommand::Saves { op, game },
-    };
-    match run_utility(util) {
-        Ok(code) => std::process::exit(code as i32),
-        Err(e) => {
-            eprintln!("peerparty: {e}");
-            ExitCode::from(1)
-        }
     }
 }
 
@@ -665,39 +648,16 @@ pub fn run_launch_in_process(args: &[String]) -> Result<u32, CliError> {
     }
 }
 
-enum UtilityCommand {
-    Help,
-    NewRoom,
-    NetTest,
-    RelayServer(String),
-    UploadLogs,
-    BlockList {
-        what: String,
-        arg: Option<String>,
-    },
-    Invite,
-    Firewall(PathBuf),
-    FixFirewall {
-        exe: PathBuf,
-        public: bool,
-        report: Option<String>,
-    },
-    RemoveFirewall,
-    Pads,
-    Attach(Vec<String>),
-    Saves {
-        op: SaveOp,
-        game: PathBuf,
-    },
-}
-
-fn run_utility(cmd: UtilityCommand) -> Result<u32, LaunchError> {
+fn run_utility(cmd: Command) -> Result<u32, LaunchError> {
     match cmd {
-        UtilityCommand::Help => {
+        Command::Launch { .. } | Command::ResumeHandoff => {
+            unreachable!("handled directly in cli::execute")
+        }
+        Command::Help => {
             println!("{USAGE}");
             Ok(0)
         }
-        UtilityCommand::NewRoom => {
+        Command::NewRoom => {
             let code = peerparty_core::inet::RoomCode::generate();
             println!("{code}");
             eprintln!(
@@ -705,17 +665,13 @@ fn run_utility(cmd: UtilityCommand) -> Result<u32, LaunchError> {
             );
             Ok(0)
         }
-        UtilityCommand::NetTest => net_test().map_err(|e| LaunchError::Other(e.0)),
-        UtilityCommand::RelayServer(bind) => {
-            relay_server(&bind).map_err(|e| LaunchError::Other(e.0))
-        }
-        UtilityCommand::UploadLogs => {
-            crate::log_upload::run_cli().map_err(|e| LaunchError::Other(e.0))
-        }
-        UtilityCommand::BlockList { what, arg } => {
+        Command::NetTest => net_test().map_err(|e| LaunchError::Other(e.0)),
+        Command::RelayServer(bind) => relay_server(&bind).map_err(|e| LaunchError::Other(e.0)),
+        Command::UploadLogs => crate::log_upload::run_cli().map_err(|e| LaunchError::Other(e.0)),
+        Command::BlockList { what, arg } => {
             block_list(&what, arg).map_err(|e| LaunchError::Other(e.0))
         }
-        UtilityCommand::Invite => {
+        Command::Invite => {
             #[cfg(unix)]
             let Ok(taken) = backend::signal_invite(false);
             #[cfg(windows)]
@@ -728,7 +684,7 @@ fn run_utility(cmd: UtilityCommand) -> Result<u32, LaunchError> {
                 Err(LaunchError::Other("no game took the invite: it goes to a game started through peerparty whose window is in front".into()))
             }
         }
-        UtilityCommand::Firewall(exe) => {
+        Command::Firewall(exe) => {
             let exe = std::path::absolute(&exe).unwrap_or(exe);
             let v = firewall::Checker::default().verdict(&exe);
             match (v.warning(), v.note()) {
@@ -744,7 +700,7 @@ fn run_utility(cmd: UtilityCommand) -> Result<u32, LaunchError> {
             }
             Ok(if v.blocked() { 1 } else { 0 })
         }
-        UtilityCommand::FixFirewall {
+        Command::FixFirewall {
             exe,
             public,
             report,
@@ -765,7 +721,7 @@ fn run_utility(cmd: UtilityCommand) -> Result<u32, LaunchError> {
                 }
             }
         }
-        UtilityCommand::RemoveFirewall => match firewall::remove_all() {
+        Command::RemoveFirewall => match firewall::remove_all() {
             Ok(msg) => {
                 eprintln!("peerparty: {msg}");
                 Ok(0)
@@ -774,14 +730,12 @@ fn run_utility(cmd: UtilityCommand) -> Result<u32, LaunchError> {
                 "removing the firewall rules failed (run it as administrator): {e}"
             ))),
         },
-        UtilityCommand::Pads => {
+        Command::Pads => {
             host::print_pads(30);
             Ok(0)
         }
-        UtilityCommand::Attach(rest) => backend::attach(&rest),
-        UtilityCommand::Saves { op, game } => {
-            save_command(op, &game).map_err(|e| LaunchError::Other(e.0))
-        }
+        Command::Attach(rest) => backend::attach(&rest),
+        Command::Saves { op, game } => save_command(op, &game).map_err(|e| LaunchError::Other(e.0)),
     }
 }
 

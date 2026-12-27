@@ -80,9 +80,7 @@ fn state() -> &'static Mutex<SocialState> {
     })
 }
 
-fn clamp_str(s: &str, max: usize) -> String {
-    s.trim().chars().take(max).collect()
-}
+use crate::util::baas::clamp_trimmed_chars as clamp_str;
 
 fn friend_entry_json(social_id: &str, name: &str, disc: &str, presence: &PresenceRec) -> Json {
     Json::obj(vec![
@@ -132,41 +130,21 @@ fn build_friend_list_payload(st: &SocialState, local_social_id: &str) -> Json {
         friends_json.push(friend_entry_json(sid, &name, &disc, &pres));
     }
 
-    let sent_json: Vec<Json> = st
-        .sent_invites
-        .iter()
-        .map(|sid| {
-            let (name, disc) = resolve_display_name(sid, "Player", "0001");
-            Json::obj(vec![
-                ("socialId", Json::str(sid)),
-                (
-                    "displayName",
-                    Json::obj(vec![
-                        ("displayName", Json::str(name)),
-                        ("discriminator", Json::str(disc)),
-                    ]),
-                ),
-            ])
-        })
-        .collect();
-
-    let recv_json: Vec<Json> = st
-        .received_invites
-        .iter()
-        .map(|sid| {
-            let (name, disc) = resolve_display_name(sid, "Player", "0001");
-            Json::obj(vec![
-                ("socialId", Json::str(sid)),
-                (
-                    "displayName",
-                    Json::obj(vec![
-                        ("displayName", Json::str(name)),
-                        ("discriminator", Json::str(disc)),
-                    ]),
-                ),
-            ])
-        })
-        .collect();
+    let invite_json = |sid: &String| {
+        let (name, disc) = resolve_display_name(sid, "Player", "0001");
+        Json::obj(vec![
+            ("socialId", Json::str(sid)),
+            (
+                "displayName",
+                Json::obj(vec![
+                    ("displayName", Json::str(name)),
+                    ("discriminator", Json::str(disc)),
+                ]),
+            ),
+        ])
+    };
+    let sent_json: Vec<Json> = st.sent_invites.iter().map(invite_json).collect();
+    let recv_json: Vec<Json> = st.received_invites.iter().map(invite_json).collect();
 
     let blocked_json: Vec<Json> = st
         .blocked

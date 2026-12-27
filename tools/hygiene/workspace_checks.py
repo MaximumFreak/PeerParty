@@ -6,6 +6,7 @@ import pathlib
 import re
 import sys
 import tomllib
+from urllib.parse import unquote
 
 _TOOLS_DIR = str(pathlib.Path(__file__).resolve().parent.parent)
 if _TOOLS_DIR not in sys.path:
@@ -23,6 +24,33 @@ from .common import (  # noqa: E402
     _strip_rust_line_comments,
     read_cached_lines,
 )
+
+
+def _collect_doc_files(
+    root: pathlib.Path, members: list[str] | None = None
+) -> list[pathlib.Path]:
+    """Return all repo Markdown docs scanned by `check_doc_paths` and `check_doc_links`."""
+    doc_files: list[pathlib.Path] = []
+    for name in ROOT_DOC_FILES:
+        p = root / name
+        if p.is_file():
+            doc_files.append(p)
+    if members is not None:
+        for member in sorted(members):
+            p = root / member / "AGENTS.md"
+            if p.is_file():
+                doc_files.append(p)
+    else:
+        doc_files.extend(
+            sorted(p for p in root.glob("crates/*/*/AGENTS.md") if p.is_file())
+        )
+    docs_dir = root / "docs"
+    if docs_dir.is_dir():
+        doc_files.extend(sorted(p for p in docs_dir.rglob("*.md") if p.is_file()))
+    github_dir = root / ".github"
+    if github_dir.is_dir():
+        doc_files.extend(sorted(p for p in github_dir.rglob("*.md") if p.is_file()))
+    return doc_files
 
 
 def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
@@ -50,21 +78,7 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
                 return True
         return False
 
-    doc_files: list[pathlib.Path] = []
-    for name in ROOT_DOC_FILES:
-        p = root / name
-        if p.is_file():
-            doc_files.append(p)
-    for member in sorted(members):
-        p = root / member / "AGENTS.md"
-        if p.is_file():
-            doc_files.append(p)
-    docs_dir = root / "docs"
-    if docs_dir.is_dir():
-        doc_files.extend(sorted(docs_dir.rglob("*.md")))
-    github_dir = root / ".github"
-    if github_dir.is_dir():
-        doc_files.extend(sorted(p for p in github_dir.rglob("*.md") if p.is_file()))
+    doc_files = _collect_doc_files(root, members)
 
     def _scan_lines(rel_doc: str, lines: list[tuple[int, str]], errors: list[str]) -> None:
         for ln, line in lines:
@@ -124,6 +138,108 @@ def check_doc_paths(root: pathlib.Path, members: list[str]) -> list[str]:
             if doc_lines:
                 _scan_lines(rel, doc_lines, errors)
 
+    return errors
+
+
+_MD_FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+_MD_INLINE_CODE_RE = re.compile(r"`+[^`]*`+")
+_MD_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+(.+?)\s*#*\s*$")
+_MD_LINK_RE = re.compile(r"\[[^\]]*\]\((<[^>]+>|[^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
+_EXTERNAL_URL_RE = re.compile(r"^(?:https?|mailto|ftp|data|tel):", re.IGNORECASE)
+_GITHUB_TAB_REL_RE = re.compile(
+    r"^(?:\.\./){2,}(?:issues|releases|pulls|actions|discussions|wiki)(?:[/?#].*)?$"
+)
+
+
+def _github_heading_slug(text: str) -> str:
+    """Convert a Markdown heading string to a GitHub-style anchor slug."""
+    cleaned = _MD_LINK_RE.sub(lambda m: m.group(0)[1 : m.group(0).find("]")], text)
+    cleaned = cleaned.replace("`", "").strip().lower()
+    cleaned = re.sub(r"[^\w\s-]", "", cleaned)
+    return cleaned.replace(" ", "-")
+
+
+def _step_md_fence(
+    line: str, fence_char: str | None, fence_len: int
+) -> tuple[str | None, int, bool]:
+    """Advance Markdown fenced code-block state; return `(char, len, skip_line)`."""
+    fm = _MD_FENCE_RE.match(line)
+    if fm:
+        marker = fm.group(1)
+        if fence_char is None:
+            return marker[0], len(marker), True
+        if marker[0] == fence_char and len(marker) >= fence_len:
+            return None, 0, True
+        return fence_char, fence_len, True
+    return fence_char, fence_len, fence_char is not None
+
+
+def _extract_heading_slugs(md_path: pathlib.Path) -> set[str]:
+    """Return all deduplicated GitHub-style heading anchor slugs in a Markdown file."""
+    slugs: set[str] = set()
+    counts: dict[str, int] = {}
+    fence_char: str | None = None
+    fence_len = 0
+    for line in md_path.read_text(encoding="utf-8").splitlines():
+        fence_char, fence_len, skip = _step_md_fence(line, fence_char, fence_len)
+        if skip:
+            continue
+        hm = _MD_HEADING_RE.match(line)
+        if not hm:
+            continue
+        base = _github_heading_slug(hm.group(1))
+        if not base:
+            continue
+        idx = counts.get(base, 0)
+        counts[base] = idx + 1
+        slug = base if idx == 0 else f"{base}-{idx}"
+        slugs.add(slug)
+    return slugs
+
+
+def check_doc_links(
+    root: pathlib.Path, members: list[str] | None = None
+) -> list[str]:
+    """Verify relative Markdown links and `#heading` anchors across repo docs."""
+    doc_files = _collect_doc_files(root, members)
+
+    slug_cache: dict[pathlib.Path, set[str]] = {}
+    errors: list[str] = []
+    for doc in doc_files:
+        rel_doc = doc.relative_to(root).as_posix()
+        fence_char: str | None = None
+        fence_len = 0
+        for ln, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+            fence_char, fence_len, skip = _step_md_fence(line, fence_char, fence_len)
+            if skip:
+                continue
+            scrubbed = _MD_INLINE_CODE_RE.sub("", line)
+            for lm in _MD_LINK_RE.finditer(scrubbed):
+                raw_target = lm.group(1).strip()
+                if raw_target.startswith("<") and raw_target.endswith(">"):
+                    raw_target = raw_target[1:-1].strip()
+                if not raw_target or _EXTERNAL_URL_RE.match(raw_target):
+                    continue
+                # Skip fork-safe GitHub repo-tab links (e.g. `../../issues` from README.md).
+                if _GITHUB_TAB_REL_RE.match(raw_target):
+                    continue
+                path_part, _, anchor = raw_target.partition("#")
+                path_part = unquote(path_part.split("?", 1)[0])
+                anchor = unquote(anchor)
+                if not path_part:
+                    if not anchor:
+                        continue
+                    target_path = doc.resolve()
+                else:
+                    target_path = (doc.parent / path_part).resolve()
+                    if not target_path.exists():
+                        errors.append(f"{rel_doc}:{ln}: broken link `{raw_target}`")
+                        continue
+                if anchor and target_path.is_file() and target_path.suffix.lower() == ".md":
+                    if target_path not in slug_cache:
+                        slug_cache[target_path] = _extract_heading_slugs(target_path)
+                    if anchor.lower() not in slug_cache[target_path]:
+                        errors.append(f"{rel_doc}:{ln}: broken anchor `{raw_target}`")
     return errors
 
 

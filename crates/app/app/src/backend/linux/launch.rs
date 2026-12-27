@@ -358,6 +358,21 @@ fn resolve_initial_display_sink(
     routes.get(mon_idx).and_then(|r| r.sink_name.clone())
 }
 
+#[cfg_attr(
+    all(not(unix), not(test)),
+    expect(dead_code, reason = "used only on Unix targets")
+)]
+fn command_has_launcher(command: &[OsString], launcher: &str) -> bool {
+    command
+        .iter()
+        .take_while(|arg| !is_exe_name(arg))
+        .any(|arg| {
+            Path::new(arg)
+                .file_name()
+                .is_some_and(|n| n.eq_ignore_ascii_case(launcher))
+        })
+}
+
 /// Whether `command` launches through `umu-run` (by basename of the executable or any
 /// wrapper argument before the Windows `.exe`).
 #[cfg_attr(
@@ -365,18 +380,7 @@ fn resolve_initial_display_sink(
     expect(dead_code, reason = "used only on Unix targets")
 )]
 fn is_umu_command(command: &[OsString]) -> bool {
-    for arg in command {
-        if is_exe_name(arg) {
-            break;
-        }
-        if Path::new(arg)
-            .file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case("umu-run"))
-        {
-            return true;
-        }
-    }
-    false
+    command_has_launcher(command, "umu-run")
 }
 
 /// Whether `command` invokes a Proton launcher (`proton`) before the Windows `.exe`.
@@ -385,18 +389,7 @@ fn is_umu_command(command: &[OsString]) -> bool {
     expect(dead_code, reason = "used only on Unix targets")
 )]
 fn is_proton_command(command: &[OsString]) -> bool {
-    for arg in command {
-        if is_exe_name(arg) {
-            break;
-        }
-        if Path::new(arg)
-            .file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case("proton"))
-        {
-            return true;
-        }
-    }
-    false
+    command_has_launcher(command, "proton")
 }
 
 /// Ensures `STEAM_COMPAT_CLIENT_INSTALL_PATH` is non-empty on Proton launches when

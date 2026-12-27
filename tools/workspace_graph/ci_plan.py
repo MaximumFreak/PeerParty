@@ -10,6 +10,8 @@ from .graph import WorkspaceGraph, compute_hook_hash
 # rules in `compute_ci_plan`. Verified on disk by `tools/test_workspace_graph.py`.
 NON_CODE_FILES = (
     ".github/PULL_REQUEST_TEMPLATE.md",
+    ".github/CODEOWNERS",
+    ".github/dependabot.yml",
     ".github/workflows/nightly.yml",
     ".github/workflows/release.yml",
     ".github/workflows/auto-merge.yml",
@@ -44,6 +46,8 @@ FULL_TRIGGER_FILES = (
     "crates/app/app/build.rs",
     "crates/hooks/hook/build.rs",
     ".github/workflows/ci.yml",
+    "tools/workspace_graph.py",
+    "tools/workspace_graph/__init__.py",
     "tools/workspace_graph/ci_plan.py",
     "tools/workspace_graph/cli.py",
     "tools/workspace_graph/graph.py",
@@ -95,7 +99,7 @@ def normalize_path(path: str) -> str:
 
 # PR path filters matching `.github/workflows/ci.yml` behavior.
 NON_CODE_RE = re.compile(
-    r"^(docs/|fuzz/|\.githooks/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|ci/|"
+    r"^(docs/|fuzz/|\.githooks/|\.github/(ISSUE_TEMPLATE/|PULL_REQUEST_TEMPLATE\.md$|CODEOWNERS$|dependabot\.yml$|ci/|"
     r"workflows/(nightly|release|auto-merge|ci-image|miri|fuzz|sanitizers|bench)\.yml$)|"
     r"(?:deny|rustfmt)\.toml$|"
     r"[^/]+\.md$|(?:crates/[^/]+/)?[^/]+/AGENTS\.md$|LICENSE$|\.gitignore$|\.git-blame-ignore-revs$|"
@@ -105,7 +109,7 @@ FULL_TRIGGER_RE = re.compile(
     r"^(Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|clippy\.toml$|\.config/nextest\.toml$|\.cargo/|"
     r"crates/(?:app/app|hooks/hook)/build\.rs$|crates/app/app/build_support/|"
     r"\.github/(actions/|workflows/ci\.yml$)|"
-    r"tools/workspace_graph/(?:ci_plan|cli|graph|toml_fallback)\.py$|vendor/)"
+    r"tools/workspace_graph(?:\.py$|/(?:__init__|ci_plan|cli|graph|toml_fallback)\.py$)|vendor/)"
 )
 
 
@@ -136,7 +140,7 @@ def compute_ci_plan(
             elif f == "tools/dll-search-check.ps1":
                 win_dll_check = True
                 continue
-            elif f.startswith("crates/core/core/tests/") or f.startswith("core/tests/"):
+            elif f.startswith("crates/core/core/tests/"):
                 core_tests_only = True
             elif f.startswith("docs/examples/patterns/"):
                 # hook_rt unit tests include_str! docs/examples/patterns/*.json.
@@ -265,14 +269,23 @@ SANITIZER_CORE_MAP = (
     ("crates/core/core", "peerparty_core"),
 )
 SANITIZER_FULL_RE = re.compile(
-    r"^(?:vendor/|tools/workspace_graph/|"
-    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/sanitizers\.yml)$)"
+    r"^(?:vendor/|tools/workspace_graph(?:\.py|/)|\.cargo/|\.github/actions/install-rustup-nightly/|"
+    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.github/workflows/sanitizers\.yml)$)"
 )
-SANITIZER_COV_RE = re.compile(
-    r"^(?:crates/core/(?:base|protocol|vk_proto|core)/|"
-    r"crates/app/(?:companion|display|gfx|input|layout|overlay|perf|rt|scan|shell_ui|steamos|sys|ui_kit)/|"
-    r"crates/hooks/|tools/workspace_graph/|vendor/|"
-    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|\.cargo/config\.toml|\.github/workflows/sanitizers\.yml)$)"
+SANITIZER_COV_APP_PREFIXES = (
+    "crates/app/companion/",
+    "crates/app/display/",
+    "crates/app/gfx/",
+    "crates/app/input/",
+    "crates/app/layout/",
+    "crates/app/overlay/",
+    "crates/app/perf/",
+    "crates/app/rt/",
+    "crates/app/scan/",
+    "crates/app/shell_ui/",
+    "crates/app/steamos/",
+    "crates/app/sys/",
+    "crates/app/ui_kit/",
 )
 MIRI_ALL_SHARDS = (
     "base",
@@ -281,13 +294,26 @@ MIRI_ALL_SHARDS = (
     "hook_rt",
     "core-wire",
     "core-crypto",
-    "core-net",
+    "core-mesh",
+    "core-inbox",
+    "core-lobby",
 )
 MIRI_FULL_RE = re.compile(
-    r"^(?:vendor/|tools/workspace_graph/|"
-    r"(?:Cargo\.(?:toml|lock)|\.cargo/config\.toml|rust-toolchain\.toml|"
+    r"^(?:vendor/|tools/workspace_graph(?:\.py|/)|\.cargo/|\.github/actions/install-rustup-nightly/|"
+    r"(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml|"
     r"\.github/workflows/miri\.yml)$)"
 )
+
+
+def _is_coverage_relevant_file(graph: WorkspaceGraph, path: str) -> bool:
+    """Return True if `path` can affect the Linux coverage suite in `sanitizers.yml`."""
+    if SANITIZER_FULL_RE.match(path):
+        return True
+    if path.startswith(SANITIZER_COV_APP_PREFIXES):
+        return True
+    if any(path.startswith(m + "/") for m, _ in SANITIZER_CORE_MAP):
+        return True
+    return any(path.startswith(m + "/") for m in graph.linux_hook_test_members)
 
 
 def compute_sanitizer_plan(
@@ -295,32 +321,55 @@ def compute_sanitizer_plan(
     *,
     event_name: str,
     changed_files: list[str] | None,
+    pr_labels: set[str] | None = None,
 ) -> dict[str, object]:
     """Compute affected ASan/TSan/coverage targets for `.github/workflows/sanitizers.yml`."""
     all_core = [pkg for _, pkg in SANITIZER_CORE_MAP]
-    if event_name != "pull_request" or changed_files is None:
+    labels = pr_labels or set()
+    if event_name != "pull_request":
+        if changed_files is None:
+            return {
+                "sanitizers": True,
+                "sanitizer_core_pkgs": all_core,
+                "sanitizer_hook_rt": True,
+                "coverage": True,
+            }
+        norm_files = [normalize_path(f) for f in changed_files if f.strip()]
+        coverage = any(_is_coverage_relevant_file(graph, f) for f in norm_files)
+        full = any(SANITIZER_FULL_RE.match(f) for f in norm_files)
+    elif changed_files is None:
         return {
             "sanitizers": True,
             "sanitizer_core_pkgs": all_core,
             "sanitizer_hook_rt": True,
-            "coverage": True,
+            "coverage": "coverage" in labels,
         }
-
-    norm_files = [normalize_path(f) for f in changed_files if f.strip()]
-    coverage = any(SANITIZER_COV_RE.match(f) for f in norm_files)
-    full = any(SANITIZER_FULL_RE.match(f) for f in norm_files)
-    if full:
-        core_pkgs = list(all_core)
-        hook_rt = True
     else:
+        norm_files = [normalize_path(f) for f in changed_files if f.strip()]
+        # Full workspace coverage (~3m+ containerized) runs on main/schedule by default
+        # so PRs don't saturate the 20-runner queue; PRs can still opt in via `coverage` label.
+        coverage = "coverage" in labels
+        full = any(SANITIZER_FULL_RE.match(f) for f in norm_files)
+
+    changed_members: set[str] = set()
+    if not full:
         members_by_len = sorted(graph.members, key=len, reverse=True)
-        changed_members: set[str] = set()
         for f in norm_files:
             if NON_CODE_RE.match(f):
                 continue
             owner = next((m for m in members_by_len if f == m or f.startswith(m + "/")), None)
             if owner is not None:
                 changed_members.add(owner)
+            else:
+                # Fail open on unrecognized paths outside NON_CODE_RE and workspace members.
+                full = True
+                break
+    if full:
+        core_pkgs = list(all_core)
+        hook_rt = True
+        if event_name != "pull_request":
+            coverage = True
+    else:
         affected = graph.affected_members(changed_members)
         core_pkgs = [pkg for m, pkg in SANITIZER_CORE_MAP if m in affected]
         hook_rt = "crates/hooks/hook_rt" in affected
@@ -372,7 +421,7 @@ def compute_miri_plan(
         if "crates/hooks/hook_rt" in affected:
             shards.append("hook_rt")
         if "crates/core/core" in affected:
-            shards.extend(["core-wire", "core-crypto", "core-net"])
+            shards.extend(["core-wire", "core-crypto", "core-mesh", "core-inbox", "core-lobby"])
 
     return {
         "run_all": run_all,

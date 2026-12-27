@@ -78,7 +78,7 @@ pub fn serve_stream<S: Read + Write>(mut stream: S, req: &Request, buf: Vec<u8>)
         trace::safe_headers(req)
     );
 
-    let (_tx, rx) = std::sync::mpsc::channel::<()>();
+    let (_tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
     serve_frames(
         &mut stream,
         buf,

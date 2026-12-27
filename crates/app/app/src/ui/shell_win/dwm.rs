@@ -61,7 +61,7 @@ pub(super) use win_dwm::{
 };
 
 pub(super) fn create_icon(size: usize) -> HICON {
-    let rgba = crate::icon_art::icon_rgba(size);
+    let rgba = peerparty_rt::icon_art::icon_rgba(size);
     let mut bgra = vec![0u8; rgba.len()];
     for (src, dst) in rgba
         .as_chunks::<4>()

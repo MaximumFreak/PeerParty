@@ -10,6 +10,11 @@ pub fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
+/// Current Unix timestamp in seconds as `u64` (0 before 1970).
+pub fn unix_u64() -> u64 {
+    unix_now().max(0) as u64
+}
+
 /// Milliseconds since 1970 (0 before it).
 pub fn millis(t: SystemTime) -> i64 {
     t.duration_since(UNIX_EPOCH)

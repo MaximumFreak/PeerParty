@@ -8,6 +8,8 @@ import json
 import os
 import pathlib
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -200,9 +202,6 @@ class LiveWorkspaceTests(unittest.TestCase):
             )
 
     def test_workspace_rs_matches_workspace_graph(self) -> None:
-        import shutil
-        import subprocess
-
         g = wg.load_workspace()
         ws_rs = (g.root / "crates" / "app" / "app" / "build_support" / "workspace.rs").read_text(encoding="utf-8")
         m = re.search(r"const ROOT_WATCH_FILES: &\[&str\] = &\[(.*?)\];", ws_rs, re.S)
@@ -789,6 +788,8 @@ class SyntheticWorkspaceTests(unittest.TestCase):
             self.assertFalse(p_dll["linux_full_build"])
 
             for rel in (
+                "tools/workspace_graph.py",
+                "tools/workspace_graph/__init__.py",
                 "tools/workspace_graph/ci_plan.py",
                 "tools/workspace_graph/cli.py",
                 "tools/workspace_graph/graph.py",
@@ -936,7 +937,31 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         )
         self.assertTrue(plan_proto["sanitizers"])
         self.assertIn("peerparty_vk_proto", plan_proto["sanitizer_core_pkgs"])
-        self.assertTrue(plan_proto["coverage"])
+        self.assertFalse(plan_proto["coverage"])
+
+        plan_proto_labeled = wg.compute_sanitizer_plan(
+            self.graph,
+            event_name="pull_request",
+            changed_files=["crates/core/vk_proto/src/lib.rs"],
+            pr_labels={"coverage"},
+        )
+        self.assertTrue(plan_proto_labeled["coverage"])
+
+        plan_win_hook_push = wg.compute_sanitizer_plan(
+            self.graph,
+            event_name="push",
+            changed_files=["crates/hooks/hook_video/src/lib.rs"],
+        )
+        self.assertFalse(plan_win_hook_push["sanitizers"])
+        self.assertFalse(plan_win_hook_push["coverage"])
+
+        plan_linux_hook_push = wg.compute_sanitizer_plan(
+            self.graph,
+            event_name="push",
+            changed_files=["crates/hooks/hook_photon/src/lib.rs"],
+        )
+        self.assertFalse(plan_linux_hook_push["sanitizers"])
+        self.assertTrue(plan_linux_hook_push["coverage"])
 
         plan_full = wg.compute_sanitizer_plan(
             self.graph,
@@ -962,7 +987,7 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
             ["peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"],
         )
         self.assertTrue(plan_wg["sanitizer_hook_rt"])
-        self.assertTrue(plan_wg["coverage"])
+        self.assertFalse(plan_wg["coverage"])
 
     def test_cli_sanitizer_plan_empty_changed_fails_safe(self) -> None:
         for env in ({}, {"CHANGED": ""}, {"CHANGED": "   \n\n  "}):
@@ -972,6 +997,7 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
                 contextlib.redirect_stdout(buf),
             ):
                 os.environ.pop("CHANGED", None) if not env else None
+                os.environ.pop("PR_LABELS", None)
                 rc = wg.main(["sanitizer-plan", "--event", "pull_request", "--dry-run"])
             self.assertEqual(rc, 0)
             data = json.loads(buf.getvalue())
@@ -981,7 +1007,7 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
                 ["peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"],
             )
             self.assertTrue(data["sanitizer_hook_rt"])
-            self.assertTrue(data["coverage"])
+            self.assertFalse(data["coverage"])
 
     def test_miri_plan_scoped_and_full(self) -> None:
         plan_docs = wg.compute_miri_plan(
@@ -1001,13 +1027,20 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
         )
         self.assertFalse(plan_core["run_all"])
         self.assertTrue(plan_core["run_miri"])
-        self.assertEqual(plan_core["shards"], ["hook_rt", "core-wire", "core-crypto", "core-net"])
+        self.assertEqual(
+            plan_core["shards"],
+            ["hook_rt", "core-wire", "core-crypto", "core-mesh", "core-inbox", "core-lobby"],
+        )
         self.assertEqual(plan_core["first_shard"], "hook_rt")
 
         for full_path in (
             "Cargo.toml",
+            ".cargo/other.toml",
+            ".github/actions/install-rustup-nightly/action.yml",
             "vendor/retour/src/lib.rs",
+            "tools/workspace_graph.py",
             "tools/workspace_graph/ci_plan.py",
+            "unrecognized/path/foo.txt",
         ):
             plan_full = wg.compute_miri_plan(
                 self.graph,
@@ -1018,6 +1051,20 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
             self.assertTrue(plan_full["run_miri"], full_path)
             self.assertEqual(plan_full["shards"], list(wg.MIRI_ALL_SHARDS), full_path)
             self.assertEqual(plan_full["first_shard"], "base", full_path)
+
+            san_full = wg.compute_sanitizer_plan(
+                self.graph,
+                event_name="pull_request",
+                changed_files=[full_path],
+            )
+            self.assertTrue(san_full["sanitizers"], full_path)
+            self.assertEqual(
+                san_full["sanitizer_core_pkgs"],
+                ["peerparty_base", "peerparty_protocol", "peerparty_vk_proto", "peerparty_core"],
+                full_path,
+            )
+            self.assertTrue(san_full["sanitizer_hook_rt"], full_path)
+            self.assertFalse(san_full["coverage"], full_path)
 
     def test_cli_doctest_crates(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -1061,6 +1108,45 @@ class SanitizerAndMiriPlanTests(unittest.TestCase):
             )
         self.assertEqual(rc, 0)
         self.assertFalse(json.loads(buf_san.getvalue())["sanitizers"])
+
+        buf_san_lbl = io.StringIO()
+        with contextlib.redirect_stdout(buf_san_lbl):
+            rc = wg.main(
+                [
+                    "sanitizer-plan",
+                    "--event",
+                    "pull_request",
+                    "--file",
+                    "README.md",
+                    "--label",
+                    "coverage",
+                    "--dry-run",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        self.assertTrue(json.loads(buf_san_lbl.getvalue())["coverage"])
+
+        buf_san_env = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"PR_LABELS": '["coverage"]'}, clear=False),
+            contextlib.redirect_stdout(buf_san_env),
+        ):
+            rc = wg.main(
+                ["sanitizer-plan", "--event", "pull_request", "--file", "README.md", "--dry-run"]
+            )
+        self.assertEqual(rc, 0)
+        self.assertTrue(json.loads(buf_san_env.getvalue())["coverage"])
+
+        for nc_path in (".github/dependabot.yml", ".github/CODEOWNERS"):
+            self.assertRegex(nc_path, wg.NON_CODE_RE, nc_path)
+            plan_nc = wg.compute_ci_plan(
+                self.graph,
+                event_name="pull_request",
+                changed_files=[nc_path],
+                pr_labels=set(),
+            )
+            self.assertFalse(plan_nc["run_all"], nc_path)
+            self.assertFalse(plan_nc["test_core"], nc_path)
 
         buf_miri = io.StringIO()
         with contextlib.redirect_stdout(buf_miri):

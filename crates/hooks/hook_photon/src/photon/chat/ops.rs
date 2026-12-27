@@ -270,7 +270,7 @@ impl Chat {
             .entry(key)
             .or_insert_with(|| (0, std::time::Instant::now()));
         *active = std::time::Instant::now();
-        *last_id += 1;
+        *last_id = last_id.wrapping_add(1);
         let id = *last_id;
         let base = vec![
             (key::SENDER, Value::Str(me.to_string())),

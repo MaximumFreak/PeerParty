@@ -148,4 +148,9 @@ fn format_proton_cpu_topology_formats_expected_syntax() {
         format_proton_cpu_topology(&[0, 1, 4, 5]),
         Some("4:0,1,4,5".into())
     );
+    let sixteen: Vec<usize> = (0..16).collect();
+    assert_eq!(
+        format_proton_cpu_topology(&sixteen),
+        Some("16:0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15".into())
+    );
 }

@@ -30,7 +30,7 @@ impl State {
             .filter(|((peer, _), c)| c.traffic.any() || self.inbox.per_peer.contains_key(peer))
             .map(|((peer, _), _)| *peer)
             .collect();
-        peers.sort_by_key(|p| p.to_string());
+        peers.sort_unstable();
         peers.dedup();
         let span = ago(now.saturating_duration_since(since));
         let mut lines: Vec<String> = peers
@@ -113,7 +113,7 @@ impl State {
         let Some(chan) = self.chans.get_mut(key) else {
             return;
         };
-        chan.traffic.note_got(data.len());
+        chan.traffic.note_got_at(data.len(), Instant::now());
         let socket = Arc::clone(&chan.socket);
         self.inbox.push(Packet {
             peer: key.0,
@@ -132,7 +132,7 @@ impl State {
         let delayed = chan.take_delayed();
         let socket = Arc::clone(&chan.socket);
         for (channel, reliable, data) in delayed {
-            chan.traffic.note_got(data.len());
+            chan.traffic.note_got_at(data.len(), Instant::now());
             self.inbox.push(Packet {
                 peer: key.0,
                 socket: Arc::clone(&socket),
@@ -285,7 +285,7 @@ impl State {
                 ..
             } => match self.chans.get_mut(by(&(from, socket.as_str()))) {
                 Some(c) if c.state == ChanState::Open => {
-                    c.traffic.note_got(data.len());
+                    c.traffic.note_got_at(data.len(), Instant::now());
                     let p = Packet {
                         peer: from,
                         socket: Arc::clone(&c.socket),
@@ -367,5 +367,33 @@ impl State {
             }
             Some(_) => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PeerId;
+
+    #[test]
+    fn peer_id_sort_unstable_matches_display_hex_order() {
+        let mut by_bytes = vec![
+            PeerId([0xff; 16]),
+            PeerId([0x0a; 16]),
+            PeerId([0x09; 16]),
+            PeerId([0x10; 16]),
+            PeerId([0x00; 16]),
+            PeerId([0x0f; 16]),
+            PeerId([0xab, 0xcd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]),
+            PeerId([0xab, 0xcd, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+            PeerId([0x0f; 16]),
+        ];
+        let mut by_string = by_bytes.clone();
+
+        by_bytes.sort_unstable();
+        by_bytes.dedup();
+        by_string.sort_by_key(ToString::to_string);
+        by_string.dedup();
+
+        assert_eq!(by_bytes, by_string);
     }
 }

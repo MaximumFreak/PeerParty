@@ -3,7 +3,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use peerparty_core::PeerId;
 use peerparty_core::sync::traced::Mutex;
@@ -59,18 +58,12 @@ fn state() -> &'static Mutex<AccountState> {
 
 /// Current UNIX timestamp in seconds.
 pub fn unix_secs() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    crate::util::time::unix_now()
 }
 
 /// Current UNIX timestamp in milliseconds.
 pub fn unix_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    crate::util::time::unix_ms()
 }
 
 /// Encodes a `PeerId` as a 32-character lowercase hex coherence `PlayerAccountId`.
@@ -146,7 +139,7 @@ pub fn error_json(code: &str, message: &str) -> String {
 }
 
 fn clamp_str(s: &str) -> String {
-    s.trim().chars().take(MAX_FIELD_LEN).collect()
+    crate::util::baas::clamp_trimmed_chars(s, MAX_FIELD_LEN)
 }
 
 fn ensure_session_token(st: &mut AccountState, player_id: &str) -> String {

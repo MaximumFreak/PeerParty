@@ -97,25 +97,12 @@ pub(super) fn detach() {
 /// mapped, so a frame can't be read past the block's end whatever its header says.
 fn open(name: &str) -> Option<(usize, usize)> {
     use windows_sys::Win32::System::Memory::{
-        FILE_MAP_READ, MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
-        OpenFileMappingW, UnmapViewOfFile, VirtualQuery,
+        MEMORY_BASIC_INFORMATION, MEMORY_MAPPED_VIEW_ADDRESS, UnmapViewOfFile, VirtualQuery,
     };
     let (base, file_size) = match ShmBacking::parse(name) {
         Some(ShmBacking::FileMmap { path }) => map_file(&path)?,
         Some(ShmBacking::WinMapping { name: mapping }) => open_mapping(&mapping)?,
-        None => {
-            let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
-            // SAFETY: `wide` is NUL-terminated and valid for `OpenFileMappingW`.
-            let map = unsafe { OpenFileMappingW(FILE_MAP_READ, 0, wide.as_ptr()) };
-            if map.is_null() {
-                return None;
-            }
-            // SAFETY: `map` is a valid read-only file mapping handle.
-            let view = unsafe { MapViewOfFile(map, FILE_MAP_READ, 0, 0, 0) };
-            // SAFETY: Closing `map` does not invalidate the mapped view.
-            unsafe { windows_sys::Win32::Foundation::CloseHandle(map) };
-            (view.Value as usize, usize::MAX)
-        }
+        None => open_mapping(name)?,
     };
     if base == 0 {
         return None;

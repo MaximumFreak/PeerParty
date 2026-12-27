@@ -39,9 +39,6 @@ pub use crate::identity_key::{
     IdentityKey, KEY_LEN, SIG_LEN, fingerprint, hello_proves, normalize_fingerprint, relay_proves,
     ticket_proves, verify_bytes,
 };
-fn local_dir() -> Option<PathBuf> {
-    crate::sys::data_dir()
-}
 
 const CONFIRM_CONTEXT: &[u8] = b"peerparty public v1 confirm";
 /// Longest name shown for a public player, in characters.
@@ -217,7 +214,7 @@ fn mtime(p: &Path) -> Option<SystemTime> {
 impl Blocklist {
     /// Default on-disk path for the public-session block list.
     pub fn default_path() -> Option<PathBuf> {
-        local_dir().map(|d| d.join("blocked-players.txt"))
+        crate::sys::data_dir().map(|d| d.join("blocked-players.txt"))
     }
 
     /// Opens a block list backed by `path` (or in-memory when `None`).
@@ -249,7 +246,7 @@ impl Blocklist {
 
     /// Default on-disk path for the friends-only allow list.
     pub fn friends_path() -> Option<PathBuf> {
-        local_dir().map(|d| d.join("public-friends.txt"))
+        crate::sys::data_dir().map(|d| d.join("public-friends.txt"))
     }
 
     /// Creates an empty in-memory block list not backed by disk.
@@ -497,7 +494,7 @@ fn read_pins(p: &Path) -> Vec<(PeerId, [u8; KEY_LEN])> {
 impl Pins {
     /// Default on-disk path for remembered public-session peer keys.
     pub fn default_path() -> Option<PathBuf> {
-        local_dir().map(|d| d.join("public-keys.txt"))
+        crate::sys::data_dir().map(|d| d.join("public-keys.txt"))
     }
 
     /// Opens a key pin store backed by `path` (or in-memory when `None`).

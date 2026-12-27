@@ -107,7 +107,7 @@ RAW_BIND_RE = re.compile(r"\b(TcpListener|UdpSocket)::bind\s*\(")
 OWN_REG_TCP_RE = re.compile(r"\bown::tcp\s*\(")
 OWN_REG_UDP_RE = re.compile(r"\bown::udp\s*\(")
 LOG_OR_NOTE_RE = re.compile(
-    r"(?:\b(?:log|eprintln)!\s*[\(\[\{]|\btracing::[A-Za-z_][A-Za-z0-9_]*!\s*[\(\[\{]|\bnote\s*\()"
+    r"(?:\b(?:log|print|eprint|println|eprintln|write|writeln|dbg|info|warn|error|debug|trace)!\s*[\(\[\{]|\btracing::[A-Za-z_][A-Za-z0-9_]*!\s*[\(\[\{]|\bnote\s*\()"
 )
 SENSITIVE_ADDR_VAR_NAMES = (
     r"(?:peer_addr|remote_addr|src_addr|dst_addr|from_addr|client_addr|socket_addr|"
@@ -140,6 +140,22 @@ CROSS_CRATE_REACH_RE = re.compile(
 )
 OR_ELSE_FALLBACK_RE = re.compile(r"\.or_else\s*\(\s*\|[^|]*\|\s*\Z")
 _VIOLATION_LOC_RE = re.compile(r"^([A-Za-z0-9_./\\-]+):(\d+)(?::|\s)\s*(.*)$")
+
+
+def _skip_block_comment(line: str, i: int, block_depth: int) -> tuple[int, int]:
+    """Advance `i` through a nested `/* ... */` block comment."""
+    n = len(line)
+    while i < n and block_depth > 0:
+        c = line[i]
+        if c == "/" and i + 1 < n and line[i + 1] == "*":
+            block_depth += 1
+            i += 2
+        elif c == "*" and i + 1 < n and line[i + 1] == "/":
+            block_depth -= 1
+            i += 2
+        else:
+            i += 1
+    return i, block_depth
 
 
 def _scan_rust_line(
@@ -195,16 +211,7 @@ def _scan_rust_line(
             if code_parts is None:
                 code_parts = [line[:chunk_start]]
             comment_start = i
-            while i < n and block_depth > 0:
-                c = line[i]
-                if c == "/" and i + 1 < n and line[i + 1] == "*":
-                    block_depth += 1
-                    i += 2
-                elif c == "*" and i + 1 < n and line[i + 1] == "/":
-                    block_depth -= 1
-                    i += 2
-                else:
-                    i += 1
+            i, block_depth = _skip_block_comment(line, i, block_depth)
             code_parts.append(" " * (i - comment_start))
             chunk_start = i
             continue
@@ -220,19 +227,8 @@ def _scan_rust_line(
                 code_parts = [line[:i]]
             else:
                 code_parts.append(line[chunk_start:i])
-            block_depth = 1
             comment_start = i
-            i += 2
-            while i < n and block_depth > 0:
-                c = line[i]
-                if c == "/" and i + 1 < n and line[i + 1] == "*":
-                    block_depth += 1
-                    i += 2
-                elif c == "*" and i + 1 < n and line[i + 1] == "/":
-                    block_depth -= 1
-                    i += 2
-                else:
-                    i += 1
+            i, block_depth = _skip_block_comment(line, i + 2, 1)
             code_parts.append(" " * (i - comment_start))
             chunk_start = i
             continue

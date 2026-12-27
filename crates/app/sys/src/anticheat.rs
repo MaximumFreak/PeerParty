@@ -8,17 +8,13 @@
 
 use std::path::Path;
 
-/// Whether a file name is an anti-cheat program or module: the names the hook checks
-/// too (`catalog::ANTICHEAT_PATTERNS`).
-fn is_anticheat(file: &str) -> bool {
-    peerparty_protocol::catalog::is_anticheat_name(file)
-}
+use peerparty_protocol::catalog::is_anticheat_name;
 
 /// Why `exe` won't be started, when it's anti-cheat's own starter or has an anti-cheat
 /// module (a .dll) in its folder.
 fn check_one(exe: &Path) -> Option<String> {
     let name = exe.file_name()?.to_string_lossy().into_owned();
-    if is_anticheat(&name) {
+    if is_anticheat_name(&name) {
         return Some(name);
     }
     let dir = match exe.parent() {
@@ -29,7 +25,7 @@ fn check_one(exe: &Path) -> Option<String> {
     entries.flatten().find_map(|e| {
         let n = e.file_name().to_string_lossy().into_owned();
         let module = n.to_ascii_lowercase().ends_with(".dll");
-        (module && is_anticheat(&n) && e.path().is_file()).then_some(n)
+        (module && is_anticheat_name(&n) && e.path().is_file()).then_some(n)
     })
 }
 

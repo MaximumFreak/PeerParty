@@ -386,16 +386,12 @@ fn accept_loop(listener: TcpListener, identity: Arc<SelfSignedIdentity>, ctx: Se
                 };
                 let id = Arc::clone(&identity);
                 let conn_ctx = ctx.clone();
-                if thread::Builder::new()
+                let _ = thread::Builder::new()
                     .name("peerparty-companion-conn".into())
                     .spawn(move || {
                         let _slot = guard;
                         handle_connection(stream, id, conn_ctx);
-                    })
-                    .is_err()
-                {
-                    // Guard drops automatically here if spawn fails.
-                }
+                    });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(250));

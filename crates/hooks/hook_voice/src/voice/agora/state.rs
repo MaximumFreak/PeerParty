@@ -62,23 +62,14 @@ pub struct IrisRtcCEventParam {
 
 pub type IrisEventCallback = unsafe extern "C" fn(*const IrisRtcCEventParam);
 
-fn fnv1a_uid(bytes: impl IntoIterator<Item = u8>) -> u32 {
-    let mut h: u32 = 0x811c_9dc5;
-    for b in bytes {
-        h ^= u32::from(b);
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    if h == 0 { 1 } else { h }
-}
-
 /// Deterministic non-zero 32-bit Agora UID derived from a 16-byte `PeerId`.
 pub fn peer_uid(peer: PeerId) -> u32 {
-    fnv1a_uid(peer.0)
+    crate::voice::fnv1a_u32(peer.0)
 }
 
 /// Deterministic non-zero 32-bit Agora UID derived from a string user account.
 pub fn account_uid(account: &str) -> u32 {
-    fnv1a_uid(account.bytes())
+    crate::voice::fnv1a_u32(account.bytes())
 }
 
 pub fn voice_room_name(channel_id: &str) -> String {
@@ -303,6 +294,8 @@ pub struct AgoraState {
     pub local_audio_enabled: bool,
     pub recording_volume: i32,
     pub playback_volume: i32,
+    pub recording_device_volume: i32,
+    pub playback_device_volume: i32,
     pub recording_muted: bool,
     pub playback_muted: bool,
     pub local_user_account: String,
@@ -312,6 +305,8 @@ pub struct AgoraState {
     pub spatial: SpatialState,
     pub volume_indication_ms: i32,
     pub last_volume_indication: Instant,
+    #[cfg(target_arch = "x86_64")]
+    pub active_engines: HashSet<usize>,
     pub event_handler_handles: HashMap<usize, IrisEventCallback>,
     pub active_event_handlers: HashSet<usize>,
     pub pull_ring: VecDeque<i16>,
@@ -329,6 +324,8 @@ impl Default for AgoraState {
             local_audio_enabled: true,
             recording_volume: 100,
             playback_volume: 100,
+            recording_device_volume: 100,
+            playback_device_volume: 100,
             recording_muted: false,
             playback_muted: false,
             local_user_account: String::new(),
@@ -338,6 +335,8 @@ impl Default for AgoraState {
             spatial: SpatialState::default(),
             volume_indication_ms: 0,
             last_volume_indication: Instant::now(),
+            #[cfg(target_arch = "x86_64")]
+            active_engines: HashSet::new(),
             event_handler_handles: HashMap::new(),
             active_event_handlers: HashSet::new(),
             pull_ring: VecDeque::new(),
@@ -404,9 +403,12 @@ impl AgoraState {
         voice::set_receiving(&ch.room_name, None, receiving);
         voice::set_sending_volume(
             &ch.room_name,
-            (self.recording_volume as f32 * 0.5).clamp(0.0, 100.0),
+            (self.recording_volume as f32 * (self.recording_device_volume as f32 / 100.0) * 0.5)
+                .clamp(0.0, 100.0),
         );
-        let base_out = (self.playback_volume as f32 * 0.5).clamp(0.0, 100.0);
+        let base_out =
+            (self.playback_volume as f32 * (self.playback_device_volume as f32 / 100.0) * 0.5)
+                .clamp(0.0, 100.0);
         voice::set_volume(&ch.room_name, None, base_out);
 
         for (&peer, &uid) in &ch.peers {

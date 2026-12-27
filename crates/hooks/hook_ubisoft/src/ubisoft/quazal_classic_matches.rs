@@ -222,7 +222,8 @@ fn open(kind: u32, properties: BTreeMap<u32, u32>) -> u32 {
     }
     // Small enough to go through a menu's floats, and never 0.
     let id = loop {
-        let id = RandomState::new().hash_one(kind) as u32 & 0x00FF_FFFF;
+        let bytes = peerparty_hook_rt::util::crypto::random_bytes(4);
+        let id = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) & 0x00FF_FFFF;
         if id != 0 && mine.find(id).is_none() {
             break id;
         }

@@ -15,9 +15,44 @@ use crate::util::json::Json;
 pub(super) const NS: &str = "playfab.ticket";
 pub(super) const ENTITY_TYPE: &str = "title_player_account";
 
+const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+
+fn encode_hex_8(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(16);
+    for &b in bytes {
+        out.push(HEX_UPPER[(b >> 4) as usize] as char);
+        out.push(HEX_UPPER[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Decodes a 16-character ASCII hex PlayFab entity id onto the stack.
+pub(crate) fn decode_entity_id(s: &str) -> Option<[u8; 8]> {
+    let bytes = s.as_bytes();
+    if bytes.len() != 16 {
+        return None;
+    }
+    let mut out = [0u8; 8];
+    for (dst, pair) in out.iter_mut().zip(bytes.as_chunks::<2>().0) {
+        let hi = hex_nibble(pair[0])?;
+        let lo = hex_nibble(pair[1])?;
+        *dst = (hi << 4) | lo;
+    }
+    Some(out)
+}
+
 /// A peer's PlayFab entity id: 16 hex digits, like PlayFab's own.
 pub fn entity_of(peer: PeerId) -> String {
-    peer.0[..8].iter().map(|b| format!("{b:02X}")).collect()
+    encode_hex_8(&peer.0[..8])
 }
 
 /// Our entity id, or empty before the LAN is up.
@@ -31,7 +66,7 @@ pub(super) fn playfab_id() -> String {
 
 /// A peer's PlayFab (master player) id.
 pub(super) fn playfab_of(peer: PeerId) -> String {
-    peer.0[8..].iter().map(|b| format!("{b:02X}")).collect()
+    encode_hex_8(&peer.0[8..])
 }
 
 pub(super) fn display_name() -> String {

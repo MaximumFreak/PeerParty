@@ -169,18 +169,10 @@ impl ChanTraffic {
         self.last_sent = Some(Instant::now());
     }
 
-    fn note_got(&mut self, bytes: usize) {
-        self.note_got_at(bytes, Instant::now());
-    }
-
     fn note_got_at(&mut self, bytes: usize, now: Instant) {
         self.got += 1;
         self.got_bytes += bytes as u64;
         self.last_got = Some(now);
-    }
-
-    fn note_read(&mut self) {
-        self.note_read_at(1, Instant::now());
     }
 
     fn note_read_at(&mut self, count: u64, now: Instant) {

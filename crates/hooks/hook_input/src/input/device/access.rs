@@ -395,6 +395,21 @@ pub unsafe fn opened_w(name: *const u16, h: isize) {
 }
 
 /// # Safety
+/// Non-null `name` must be NUL-terminated ANSI.
+unsafe fn ansi_path(name: *const u8) -> Vec<u16> {
+    let mut path = Vec::with_capacity(128);
+    for i in 0..1024 {
+        // SAFETY: Non-null `name` is NUL-terminated ANSI per caller contract.
+        let c = unsafe { *name.add(i) };
+        if c == 0 {
+            break;
+        }
+        path.push(u16::from(c));
+    }
+    path
+}
+
+/// # Safety
 /// CreateFileA of `name` returned `h`; non-null `name` must be NUL-terminated ANSI.
 pub unsafe fn opened_a(name: *const u8, h: isize) {
     if name.is_null()
@@ -405,16 +420,8 @@ pub unsafe fn opened_a(name: *const u8, h: isize) {
     {
         return;
     }
-    let mut path = Vec::with_capacity(128);
-    for i in 0..1024 {
-        // SAFETY: Non-null `name` is NUL-terminated ANSI per caller contract.
-        let c = unsafe { *name.add(i) };
-        if c == 0 {
-            break;
-        }
-        path.push(u16::from(c));
-    }
-    opened(&path, h);
+    // SAFETY: Non-null `name` is NUL-terminated ANSI per caller contract.
+    opened(&unsafe { ansi_path(name) }, h);
 }
 
 /// # Safety
@@ -423,16 +430,8 @@ pub unsafe fn refuse_open_w(name: *const u16) -> bool {
     if name.is_null() || !super::super::shm::attached() || !hid_prefix(name.cast(), true) {
         return false;
     }
-    let mut path = Vec::with_capacity(128);
-    for i in 0..1024 {
-        // SAFETY: Non-null `name` is NUL-terminated UTF-16 per caller contract.
-        let c = unsafe { *name.add(i) };
-        if c == 0 {
-            break;
-        }
-        path.push(c);
-    }
-    refuse_open(&path)
+    // SAFETY: Non-null `name` is NUL-terminated UTF-16 per caller contract.
+    refuse_open(&unsafe { wide_path(name) })
 }
 
 /// # Safety
@@ -441,14 +440,6 @@ pub unsafe fn refuse_open_a(name: *const u8) -> bool {
     if name.is_null() || !super::super::shm::attached() || !hid_prefix(name, false) {
         return false;
     }
-    let mut path = Vec::with_capacity(128);
-    for i in 0..1024 {
-        // SAFETY: Non-null `name` is NUL-terminated ANSI per caller contract.
-        let c = unsafe { *name.add(i) };
-        if c == 0 {
-            break;
-        }
-        path.push(u16::from(c));
-    }
-    refuse_open(&path)
+    // SAFETY: Non-null `name` is NUL-terminated ANSI per caller contract.
+    refuse_open(&unsafe { ansi_path(name) })
 }

@@ -87,39 +87,68 @@ pub(super) fn write_result_buf(dst: *mut c_char, text: &str) {
     }
 }
 
+pub(super) fn register_engine(st: &mut super::state::AgoraState, handle: usize) {
+    st.active_engines.insert(handle);
+}
+
+pub(super) fn destroy_engine(st: &mut super::state::AgoraState, engine_ptr: usize) -> bool {
+    if !st.active_engines.remove(&engine_ptr) {
+        return false;
+    }
+    if st.active_engines.is_empty() {
+        st.reset();
+        return true;
+    }
+    false
+}
+
+macro_rules! fwd_iris {
+    ($name:ident, $ty:ty, ($($arg:expr),*)) => {{
+        let f = real(stringify!($name));
+        if f != 0 {
+            // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
+            let real_fn: $ty = unsafe { std::mem::transmute(f) };
+            // SAFETY: Forwarding unchanged arguments to the real DLL export.
+            unsafe { real_fn($($arg),*) };
+        }
+        return;
+    }};
+    ($name:ident, $ty:ty, ($($arg:expr),*) -> $fallback:expr) => {{
+        let f = real(stringify!($name));
+        if f != 0 {
+            // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
+            let real_fn: $ty = unsafe { std::mem::transmute(f) };
+            // SAFETY: Forwarding unchanged arguments to the real DLL export.
+            return unsafe { real_fn($($arg),*) };
+        }
+        return $fallback;
+    }};
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn CreateIrisApiEngine(engine: *mut c_void) -> *mut c_void {
         if !active() {
-            let f = real("CreateIrisApiEngine");
-            if f != 0 {
-                // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
-                let real_fn: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
-                    unsafe { std::mem::transmute(f) };
-                // SAFETY: Forwarding unchanged `engine` pointer to the real DLL export.
-                return unsafe { real_fn(engine) };
-            }
-            return std::ptr::null_mut();
+            fwd_iris!(CreateIrisApiEngine, unsafe extern "C" fn(*mut c_void) -> *mut c_void, (engine) -> std::ptr::null_mut());
         }
-        next_handle()
+        let handle = next_handle();
+        let mut st = crate::sys::lock(&STATE);
+        register_engine(&mut st, handle as usize);
+        handle
     }
 }
 
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn DestroyIrisApiEngine(engine_ptr: *mut c_void) {
         if !active() {
-            let f = real("DestroyIrisApiEngine");
-            if f != 0 {
-                // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
-                let real_fn: unsafe extern "C" fn(*mut c_void) =
-                    unsafe { std::mem::transmute(f) };
-                // SAFETY: Forwarding unchanged `engine_ptr` to the real DLL export.
-                unsafe { real_fn(engine_ptr) };
-            }
-            return;
+            fwd_iris!(DestroyIrisApiEngine, unsafe extern "C" fn(*mut c_void), (engine_ptr));
         }
-        let mut st = crate::sys::lock(&STATE);
-        st.reset();
-        super::state::stop_pump();
+        let should_stop = {
+            let mut st = crate::sys::lock(&STATE);
+            destroy_engine(&mut st, engine_ptr as usize)
+        };
+        if should_stop {
+            super::state::stop_pump();
+        }
     }
 }
 
@@ -140,15 +169,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn CreateIrisEventHandler(handler_marshal: *mut c_void) -> *mut c_void {
         if !active() {
-            let f = real("CreateIrisEventHandler");
-            if f != 0 {
-                // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
-                let real_fn: unsafe extern "C" fn(*mut c_void) -> *mut c_void =
-                    unsafe { std::mem::transmute(f) };
-                // SAFETY: Forwarding unchanged `handler_marshal` pointer to the real DLL export.
-                return unsafe { real_fn(handler_marshal) };
-            }
-            return std::ptr::null_mut();
+            fwd_iris!(CreateIrisEventHandler, unsafe extern "C" fn(*mut c_void) -> *mut c_void, (handler_marshal) -> std::ptr::null_mut());
         }
         let handle = next_handle();
         if !handler_marshal.is_null() {
@@ -166,15 +187,7 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "C" fn DestroyIrisEventHandler(handle: *mut c_void) {
         if !active() {
-            let f = real("DestroyIrisEventHandler");
-            if f != 0 {
-                // SAFETY: Forwarding to the real DLL export when PeerParty's layer is off.
-                let real_fn: unsafe extern "C" fn(*mut c_void) =
-                    unsafe { std::mem::transmute(f) };
-                // SAFETY: Forwarding unchanged `handle` to the real DLL export.
-                unsafe { real_fn(handle) };
-            }
-            return;
+            fwd_iris!(DestroyIrisEventHandler, unsafe extern "C" fn(*mut c_void), (handle));
         }
         let mut st = crate::sys::lock(&STATE);
         st.event_handler_handles.remove(&(handle as usize));

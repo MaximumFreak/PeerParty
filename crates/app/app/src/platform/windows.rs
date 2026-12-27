@@ -160,7 +160,6 @@ pub fn open_url(url: &str) {
     if !url.starts_with("https://") {
         return;
     }
-    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let (verb, file) = (wide("open"), wide(url));
     // SAFETY: `verb` and `file` are live NUL-terminated UTF-16 buffers; optional pointers are null.
     unsafe {
@@ -321,32 +320,6 @@ pub fn physical_on_screen(x: i32, y: i32) -> bool {
     let p = POINT { x, y };
     // SAFETY: `MonitorFromPoint` takes `POINT` and flag constants by value with no pointers.
     !unsafe { MonitorFromPoint(p, MONITOR_DEFAULTTONULL) }.is_null()
-}
-
-/// Whether a point (egui points, at `dpi` or the system's scale) is on a monitor connected
-/// now: a window put back where it was on a monitor since unplugged would be out of reach.
-#[expect(dead_code, reason = "kept for Windows window-bounds placement checks")]
-pub fn on_screen(x: f32, y: f32, dpi: Option<u32>) -> bool {
-    if !x.is_finite() || !y.is_finite() {
-        return false;
-    }
-    use windows_sys::Win32::UI::HiDpi::GetDpiForSystem;
-    let scale = dpi.filter(|&d| (48..=576).contains(&d)).map_or_else(
-        // SAFETY: `GetDpiForSystem` takes no arguments and has no aliasing invariants.
-        || unsafe { GetDpiForSystem() } as f32 / 96.0,
-        |d| d as f32 / 96.0,
-    );
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    let px = (x * scale).round();
-    let py = (y * scale).round();
-    if !px.is_finite() || !py.is_finite() {
-        return false;
-    }
-    physical_on_screen(px as i32, py as i32)
 }
 
 /// How many other processes run the program `exe` (by its full path, case ignored).

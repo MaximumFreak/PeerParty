@@ -128,32 +128,37 @@ def detect_i686_target() -> bool:
     return "i686-pc-windows-msvc" in res.stdout.splitlines()
 
 
+def detect_tool(name: str) -> bool:
+    """Return True if executable `name` is available on PATH."""
+    return shutil.which(name) is not None
+
+
 def detect_nextest() -> bool:
-    return shutil.which("cargo-nextest") is not None
+    return detect_tool("cargo-nextest")
 
 
 def detect_cargo_deny() -> bool:
-    return shutil.which("cargo-deny") is not None
+    return detect_tool("cargo-deny")
 
 
 def detect_cargo_machete() -> bool:
-    return shutil.which("cargo-machete") is not None
+    return detect_tool("cargo-machete")
 
 
 def detect_actionlint() -> bool:
-    return shutil.which("actionlint") is not None
+    return detect_tool("actionlint")
 
 
 def detect_shellcheck() -> bool:
-    return shutil.which("shellcheck") is not None
+    return detect_tool("shellcheck")
 
 
 def detect_ruff() -> bool:
-    return shutil.which("ruff") is not None
+    return detect_tool("ruff")
 
 
 def detect_typos() -> bool:
-    return shutil.which("typos") is not None
+    return detect_tool("typos")
 
 
 def resolve_target_platform(

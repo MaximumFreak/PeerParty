@@ -111,3 +111,64 @@ fn matchmaker_matched_sets_only_token_oneof_arm() {
     assert_eq!(matched.get_str("token"), Some("mm-abc.peerparty"));
     assert!(matched.get("match_id").is_null());
 }
+
+fn pid(n: u64) -> peerparty_core::PeerId {
+    let mut bytes = [0u8; 16];
+    bytes[..8].copy_from_slice(&n.to_le_bytes());
+    peerparty_core::PeerId(bytes)
+}
+
+fn mm_lobby(id: &str, ns: &str, owner: u64, query: &str) -> Lobby {
+    let mut lobby = Lobby::new(ns);
+    lobby.id = id.to_owned();
+    lobby.owner = pid(owner);
+    lobby.attrs.push(peerparty_core::Attr {
+        key: "query".to_owned(),
+        value: peerparty_core::Value::Str(query.to_owned()),
+        public: true,
+    });
+    lobby
+}
+
+#[test]
+fn collect_matchmaker_candidates_small_dedups_and_preserves_order() {
+    let me = pid(10);
+    let found = vec![
+        mm_lobby("me-dup", MM_NS, 10, "mode:a"),
+        mm_lobby("p30-first", MM_NS, 30, "mode:a"),
+        mm_lobby("wrong-ns", MATCH_NS, 40, "mode:a"),
+        mm_lobby("wrong-q", MM_NS, 50, "mode:b"),
+        mm_lobby("p20-first", MM_NS, 20, "*"),
+        mm_lobby("p30-second", MM_NS, 30, "mode:a"),
+        mm_lobby("p20-second", MM_NS, 20, "mode:a"),
+    ];
+    let got = collect_matchmaker_candidates(me, "my-ticket-lobby", "mode:a", &found);
+    assert_eq!(
+        got,
+        vec![
+            (pid(10), "my-ticket-lobby".to_owned()),
+            (pid(30), "p30-first".to_owned()),
+            (pid(20), "p20-first".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn collect_matchmaker_candidates_large_uses_hashset_and_preserves_order() {
+    let me = pid(1);
+    let mut found = Vec::with_capacity(512);
+    let mut expected = vec![(me, "self-lobby".to_owned())];
+    for i in 0..512u64 {
+        let owner = (i % 128) + 1;
+        let id = format!("lob-{i}");
+        let ns = if i % 17 == 0 { MATCH_NS } else { MM_NS };
+        let q = if i % 13 == 0 { "other" } else { "ranked" };
+        found.push(mm_lobby(&id, ns, owner, q));
+        let owner_id = pid(owner);
+        if ns == MM_NS && q == "ranked" && !expected.iter().any(|(p, _)| *p == owner_id) {
+            expected.push((owner_id, id));
+        }
+    }
+    let got = collect_matchmaker_candidates(me, "self-lobby", "ranked", &found);
+    assert_eq!(got, expected);
+}

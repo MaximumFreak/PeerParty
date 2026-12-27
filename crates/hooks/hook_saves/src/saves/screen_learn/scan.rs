@@ -82,11 +82,18 @@ pub(crate) fn pair_of(a: &str, b: &str) -> bool {
         let mut from = 0;
         while let Some(off) = a[from..].find(w) {
             let i = from + off;
-            if format!("{}{}{}", &a[..i], h, &a[i + w.len()..]) == b {
-                let rest = format!("{}{}", &a[..i], &a[i + w.len()..]);
-                if !need_context || ["res", "size", "dim"].iter().any(|c| rest.contains(c)) {
-                    return true;
-                }
+            let prefix = &a[..i];
+            let suffix = &a[i + w.len()..];
+            if b.len() == prefix.len() + h.len() + suffix.len()
+                && b.starts_with(prefix)
+                && b[prefix.len()..].starts_with(h)
+                && b.ends_with(suffix)
+                && (!need_context
+                    || ["res", "size", "dim"]
+                        .iter()
+                        .any(|c| contains_split(prefix, suffix, c)))
+            {
+                return true;
             }
             from = i + w.len();
         }
@@ -94,6 +101,24 @@ pub(crate) fn pair_of(a: &str, b: &str) -> bool {
     // Source's `setting.defaultres` / `setting.defaultresheight`.
     b.strip_suffix("height")
         .is_some_and(|base| base == a && a.contains("res"))
+}
+
+fn contains_split(prefix: &str, suffix: &str, needle: &str) -> bool {
+    if prefix.contains(needle) || suffix.contains(needle) {
+        return true;
+    }
+    let nb = needle.as_bytes();
+    let max_left = nb.len().saturating_sub(1).min(prefix.len());
+    for left in 1..=max_left {
+        let right = nb.len() - left;
+        if right <= suffix.len()
+            && prefix.as_bytes().ends_with(&nb[..left])
+            && suffix.as_bytes().starts_with(&nb[left..])
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// A number in the text, the key before it, and the number joined to it in one value.
@@ -358,20 +383,33 @@ pub(crate) fn restore(written: &[u8], before: &[u8], rules: &[Rule]) -> Vec<u8> 
     splice(written, edits)
 }
 
+/// Decodes a UTF-16LE byte slice starting after its `0xFF 0xFE` BOM.
+pub(crate) fn decode_utf16_le(rest: &[u8]) -> Option<String> {
+    if !rest.len().is_multiple_of(2) {
+        return None;
+    }
+    let w: Vec<u16> = rest
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&c| u16::from_le_bytes(c))
+        .collect();
+    String::from_utf16(&w).ok()
+}
+
+/// Encodes `s` as UTF-16LE with a leading `0xFF 0xFE` BOM.
+pub(crate) fn encode_utf16_le_bom(s: &str) -> Vec<u8> {
+    [0xFF, 0xFE]
+        .into_iter()
+        .chain(s.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect()
+}
+
 /// A file's bytes as text the scanner reads: UTF-16 (with its byte-order mark) as
 /// UTF-8, anything ASCII-based as it is; a binary file (NUL bytes) is none.
 pub(super) fn as_text(bytes: &[u8]) -> Option<(bool, Vec<u8>)> {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        if rest.len() % 2 != 0 {
-            return None;
-        }
-        let w: Vec<u16> = rest
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|&c| u16::from_le_bytes(c))
-            .collect();
-        return String::from_utf16(&w).ok().map(|s| (true, s.into_bytes()));
+        return decode_utf16_le(rest).map(|s| (true, s.into_bytes()));
     }
     if bytes.contains(&0) {
         return None;
@@ -386,10 +424,7 @@ fn from_text(utf16: bool, t: Vec<u8>) -> Vec<u8> {
     }
     // Only ASCII digits changed in text that came from a string: still UTF-8.
     let s = String::from_utf8_lossy(&t);
-    [0xFF, 0xFE]
-        .into_iter()
-        .chain(s.encode_utf16().flat_map(u16::to_le_bytes))
-        .collect()
+    encode_utf16_le_bom(&s)
 }
 
 /// A learned file's bytes as a copy in a `w`×`h` pane reads them, and what changed.

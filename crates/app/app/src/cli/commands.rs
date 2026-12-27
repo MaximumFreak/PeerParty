@@ -89,12 +89,6 @@ pub(super) fn block_list(what: &str, arg: Option<String>) -> Result<u32, CliErro
     } else {
         Blocklist::open(Blocklist::default_path())
     };
-    let what = match what {
-        "--friends" => "--blocked",
-        "--friend" => "--block",
-        "--unfriend" => "--unblock",
-        w => w,
-    };
     let (noun, did) = if friends {
         ("friend(s)", "added")
     } else {
@@ -106,13 +100,13 @@ pub(super) fn block_list(what: &str, arg: Option<String>) -> Result<u32, CliErro
         })
     };
     match what {
-        "--blocked" => {
+        "--blocked" | "--friends" => {
             for (fp, note) in list.list() {
                 println!("{fp}  {note}");
             }
             eprintln!("peerparty: {} {noun}", list.len());
         }
-        "--block" => {
+        "--block" | "--friend" => {
             let f = fp(&arg)?;
             list.add(&f, "from the command line")
                 .map_err(|e| CliError(e.to_string()))?;

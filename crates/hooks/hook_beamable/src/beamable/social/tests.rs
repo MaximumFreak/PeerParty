@@ -78,3 +78,109 @@ fn from_lan_lobby_preserves_remote_party_and_members() {
     let peer_tag = gamer_tag_of(peer).to_string();
     assert!(rec.members.iter().any(|m| m == &peer_tag));
 }
+
+fn make_peer(index: u32) -> peerparty_core::PeerId {
+    let mut bytes = [0u8; 16];
+    bytes[..4].copy_from_slice(&index.to_le_bytes());
+    peerparty_core::PeerId(bytes)
+}
+
+#[test]
+fn from_lan_lobby_dedup_small_preserves_order() {
+    let p1 = make_peer(1);
+    let p2 = make_peer(2);
+    let p3 = make_peer(3);
+    let t1 = gamer_tag_of(p1).to_string();
+    let t2 = gamer_tag_of(p2).to_string();
+    let t3 = gamer_tag_of(p3).to_string();
+    let initial_json = Json::Arr(vec![Json::str("seed-0"), Json::str(&t1)]).to_string();
+
+    let mut lob = Lobby::new(PARTY_NS);
+    lob.id = "small-dedup".to_string();
+    lob.max_members = 8;
+    lob.attrs = vec![
+        pub_attr("beam_party_id", "small-dedup"),
+        pub_attr("beam_party_members", &initial_json),
+    ];
+    for peer in [p2, p1, p3, p2, p3] {
+        lob.members.push(peerparty_core::Member {
+            id: peer,
+            attrs: Vec::new(),
+        });
+    }
+
+    let Some(rec) = PartyRec::from_lan_lobby(&lob) else {
+        panic!("parsed party");
+    };
+    assert_eq!(rec.members, vec!["seed-0".to_string(), t1, t2, t3]);
+}
+
+#[test]
+fn from_lan_lobby_dedup_large_preserves_order_and_suppresses_dups() {
+    let mut expected = Vec::new();
+    let mut initial_json_items = Vec::new();
+    let mut seed_peers = Vec::new();
+    for i in 0..32u32 {
+        let peer = make_peer(i);
+        let tag = gamer_tag_of(peer).to_string();
+        if i % 2 == 0 {
+            initial_json_items.push(Json::str(&tag));
+            expected.push(tag);
+            seed_peers.push(peer);
+        }
+    }
+    let initial_json = Json::Arr(initial_json_items).to_string();
+
+    let mut lob = Lobby::new(PARTY_NS);
+    lob.id = "large-dedup".to_string();
+    lob.max_members = 64;
+    lob.attrs = vec![
+        pub_attr("beam_party_id", "large-dedup"),
+        pub_attr("beam_party_members", &initial_json),
+    ];
+
+    // Push duplicates of initial members first.
+    for peer in &seed_peers {
+        lob.members.push(peerparty_core::Member {
+            id: *peer,
+            attrs: Vec::new(),
+        });
+    }
+    // Push 512 distinct peers, tracking expected order and repeating some entries.
+    let mut seen = HashSet::new();
+    for t in &expected {
+        seen.insert(t.clone());
+    }
+    for i in 100..612u32 {
+        let peer = make_peer(i);
+        let tag = gamer_tag_of(peer).to_string();
+        lob.members.push(peerparty_core::Member {
+            id: peer,
+            attrs: Vec::new(),
+        });
+        if seen.insert(tag.clone()) {
+            expected.push(tag);
+        }
+        if i % 17 == 0 {
+            lob.members.push(peerparty_core::Member {
+                id: peer,
+                attrs: Vec::new(),
+            });
+        }
+    }
+
+    let Some(rec) = PartyRec::from_lan_lobby(&lob) else {
+        panic!("parsed party");
+    };
+    assert_eq!(rec.members, expected);
+}
+
+#[test]
+fn format_i64_stack_handles_boundaries() {
+    let mut buf = [0u8; 20];
+    assert_eq!(format_i64_stack(0, &mut buf), "0");
+    assert_eq!(format_i64_stack(-1, &mut buf), "-1");
+    assert_eq!(format_i64_stack(1_000_000_000, &mut buf), "1000000000");
+    assert_eq!(format_i64_stack(i64::MAX, &mut buf), "9223372036854775807");
+    assert_eq!(format_i64_stack(i64::MIN, &mut buf), "-9223372036854775808");
+}

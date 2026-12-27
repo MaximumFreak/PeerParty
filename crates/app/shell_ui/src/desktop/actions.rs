@@ -92,26 +92,21 @@ impl App {
     /// Picks up settings a running game's overlay changed (they live in the same file).
     pub(super) fn reload_prefs(&mut self) {
         // Looked at twice a second, not every frame (a file's time is a system call).
-        thread_local!(static CHECKED: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
         let polled = self.settings_sync.saver.poll_done();
         match self
             .settings_sync
             .apply_poll_done(&mut self.settings, polled)
         {
             settings_sync::PollAction::FlushSync => self.save_settings(),
-            settings_sync::PollAction::ForceReload => CHECKED.set(None),
+            settings_sync::PollAction::ForceReload => self.settings_sync.checked_at = None,
             settings_sync::PollAction::None => {}
         }
         if self.settings_sync.saver.in_flight() {
             return;
         }
-        if CHECKED
-            .get()
-            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500))
-        {
+        if !self.settings_sync.should_check_disk(Instant::now()) {
             return;
         }
-        CHECKED.set(Some(std::time::Instant::now()));
         let m = store::Settings::modified();
         if m.is_some() && m != self.settings_sync.seen {
             let loaded = Settings::load();

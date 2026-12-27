@@ -216,11 +216,3 @@ fn as_void_fn(ptr: *const ()) -> vk::PfnVkVoidFunction {
     // SAFETY: Caller passes a valid `extern "C"` function pointer to be returned as `PFN_vkVoidFunction`.
     unsafe { peerparty_vk_proto::vk_dispatch::as_void_fn(ptr) }
 }
-
-unsafe fn load_capture_funcs(
-    gdpa: vk::PfnVkGetDeviceProcAddr,
-    device: vk::VkDevice,
-) -> Option<CaptureFuncs> {
-    // SAFETY: Caller supplies a live `VkDevice` and its chained `vkGetDeviceProcAddr`.
-    unsafe { CaptureFuncs::load(gdpa, device) }
-}

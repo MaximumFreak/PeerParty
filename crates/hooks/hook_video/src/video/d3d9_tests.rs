@@ -139,3 +139,20 @@ fn fpu_guard_restores_x87_precision_control() {
         "FpuGuard must restore the calling thread's x87 control word"
     );
 }
+
+#[test]
+fn implicit_presented_evicts_oldest_fifo_at_capacity() {
+    let state = super::D3d9State::new();
+    for i in 1..=super::MAX_IMPLICIT_DEVICES {
+        state.mark_implicit_presented(i);
+    }
+    assert!(state.has_implicit_presented(1));
+    assert!(state.has_implicit_presented(super::MAX_IMPLICIT_DEVICES));
+
+    let next = super::MAX_IMPLICIT_DEVICES + 1;
+    state.mark_implicit_presented(next);
+    assert!(!state.has_implicit_presented(1));
+    assert!(state.has_implicit_presented(2));
+    assert!(state.has_implicit_presented(super::MAX_IMPLICIT_DEVICES));
+    assert!(state.has_implicit_presented(next));
+}

@@ -87,14 +87,60 @@ class FuzzPlanTests(unittest.TestCase):
             ("push", None),
             ("schedule", None),
             ("pull_request", ["Cargo.lock"]),
+            ("pull_request", [".cargo/other.toml"]),
+            ("pull_request", [".github/actions/install-rustup-nightly/action.yml"]),
             ("pull_request", [".github/workflows/fuzz.yml"]),
             ("pull_request", ["fuzz/Cargo.toml"]),
+            ("pull_request", ["tools/workspace_graph.py"]),
         ]:
             plan = fp.compute_fuzz_plan(self.graph, event_name=event, changed_files=files)
             self.assertTrue(plan["run_all"], f"{event} {files}")
             self.assertTrue(plan["run_fuzz"])
             self.assertEqual(plan["targets"], all_targets)
             self.assertEqual(plan["shards"], [0, 1, 2, 3])
+
+    def test_fuzz_cargo_toml_features_match_targets(self) -> None:
+        import re
+        import tomllib
+
+        manifest = tomllib.loads(
+            (self.graph.root / "fuzz" / "Cargo.toml").read_text(encoding="utf-8")
+        )
+        features = manifest.get("features", {})
+        all_feat = set(features.get("all", []))
+        bins = manifest.get("bin", [])
+        self.assertGreaterEqual(len(bins), 20)
+        pat = re.compile(r"\b(peerparty_[a-z0-9_]+)\b")
+        for b in bins:
+            name = b["name"]
+            self.assertEqual(b.get("required-features"), [name], name)
+            self.assertIn(name, features, name)
+            self.assertIn(name, all_feat, name)
+            target_path = self.graph.root / "fuzz" / b["path"]
+            sources = fp._read_target_sources(target_path)
+            expected_deps = {f"dep:{pkg}" for s in sources for pkg in pat.findall(s)}
+            self.assertEqual(set(features[name]), expected_deps, name)
+
+    def test_discover_follows_path_module_refs(self) -> None:
+        import dataclasses
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            targets_dir = root / "fuzz" / "fuzz_targets"
+            targets_dir.mkdir(parents=True)
+            (targets_dir / "helper_mod.rs").write_text(
+                "pub fn check() { let _ = peerparty_hook_photon::VERSION; }\n",
+                encoding="utf-8",
+            )
+            (targets_dir / "sample.rs").write_text(
+                '#[path = "helper_mod.rs"]\nmod helper_mod;\n',
+                encoding="utf-8",
+            )
+            fake_graph = dataclasses.replace(self.graph, root=root)
+            closures = fp.discover_fuzz_target_closures(fake_graph)
+            self.assertIn("sample", closures)
+            self.assertIn("crates/hooks/hook_photon", closures["sample"])
 
 
 if __name__ == "__main__":

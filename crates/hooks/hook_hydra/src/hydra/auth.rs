@@ -12,11 +12,7 @@ use crate::config::HookConfig;
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::random_text;
 use crate::util::json::Json;
-use crate::util::time::unix_now;
-
-fn now_u64() -> u64 {
-    u64::try_from(unix_now()).unwrap_or(0)
-}
+pub(super) use crate::util::time::unix_u64 as now_u64;
 
 use super::config::{
     account_id_of, local_identity, peer_from_account_id, public_id_of, resolve_display_name,

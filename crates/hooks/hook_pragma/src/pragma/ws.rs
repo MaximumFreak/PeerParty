@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, SyncSender};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -32,10 +32,11 @@ const PUMP_POLL: Duration = Duration::from_millis(20);
 /// Maximum accepted WebSocket text frame payload size in bytes.
 pub const MESSAGE_MAX: usize = 1 << 20;
 const MAX_SOCKETS: usize = 32;
+const OUT_QUEUE_CAP: usize = 256;
 
 #[derive(Default)]
 struct WsState {
-    sockets: HashMap<u64, Sender<Arc<str>>>,
+    sockets: HashMap<u64, SyncSender<Arc<str>>>,
 }
 
 fn state() -> &'static Mutex<WsState> {
@@ -71,19 +72,19 @@ pub fn extract_ws_token(req: &Request) -> Option<String> {
         .map(str::to_string)
 }
 
-fn broadcast_to_sockets(txs: &[Sender<Arc<str>>], notif_type: &str, payload: Json) {
+fn broadcast_to_sockets(txs: &[SyncSender<Arc<str>>], notif_type: &str, payload: Json) {
     if txs.is_empty() {
         return;
     }
     let text: Arc<str> = Arc::from(rpc_notification(notif_type, payload));
     for tx in txs {
-        let _ = tx.send(Arc::clone(&text));
+        let _ = tx.try_send(Arc::clone(&text));
     }
 }
 
 /// Broadcasts a Pragma JSON-RPC notification to all connected local WebSocket clients.
 pub fn broadcast_notification(notif_type: &str, payload: Json) {
-    let txs: Vec<Sender<Arc<str>>> = {
+    let txs: Vec<SyncSender<Arc<str>>> = {
         let st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
         st.sockets.values().cloned().collect()
     };
@@ -205,7 +206,7 @@ pub fn serve_stream<S: Read + Write>(
     }
 
     let conn_id = next_conn_id();
-    let (tx, rx) = mpsc::channel::<Arc<str>>();
+    let (tx, rx) = mpsc::sync_channel::<Arc<str>>(OUT_QUEUE_CAP);
 
     let registered = {
         let mut st = lock_ordered(state(), LockLevel::SdkState, "pragma.ws");
@@ -235,7 +236,7 @@ pub fn serve_stream<S: Read + Write>(
                 && let Ok(text) = std::str::from_utf8(data)
             {
                 let reply = handle_ws_text_frame(text, &host);
-                let _ = tx.send(Arc::from(reply));
+                let _ = tx.try_send(Arc::from(reply));
             }
             FrameAction::Continue
         },
@@ -327,11 +328,11 @@ mod tests {
         let mut sockets = HashMap::with_capacity(MAX_SOCKETS);
         let mut rxs = Vec::with_capacity(MAX_SOCKETS);
         for i in 0..MAX_SOCKETS {
-            let (tx, rx) = mpsc::channel();
+            let (tx, rx) = mpsc::sync_channel(OUT_QUEUE_CAP);
             sockets.insert(i as u64, tx);
             rxs.push(rx);
         }
-        let txs: Vec<Sender<Arc<str>>> = sockets.values().cloned().collect();
+        let txs: Vec<SyncSender<Arc<str>>> = sockets.values().cloned().collect();
 
         let data = "a".repeat(4096);
         let payload = Json::obj(vec![("data", Json::str(data.clone()))]);

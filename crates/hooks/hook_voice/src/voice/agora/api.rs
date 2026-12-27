@@ -611,68 +611,50 @@ fn handle_media_and_streams(
     }
 }
 
+fn device_list_json(is_output: bool, type_name: &str) -> (i32, String) {
+    let snap = voice::snapshot();
+    let list = if is_output {
+        &snap.output.list
+    } else {
+        &snap.input.list
+    };
+    let arr: Vec<Json> = list
+        .iter()
+        .map(|ep| {
+            Json::obj(vec![
+                ("deviceId", Json::str(&ep.id)),
+                ("deviceName", Json::str(&ep.name)),
+                ("deviceTypeName", Json::str(type_name)),
+            ])
+        })
+        .collect();
+    (0, Json::obj(vec![("result", Json::Arr(arr))]).to_string())
+}
+
+fn default_device_json(is_output: bool, type_name: &str) -> (i32, String) {
+    let (id, name) = default_device_info(is_output);
+    let res = Json::obj(vec![
+        ("result", Json::int(0)),
+        ("deviceId", Json::str(&id)),
+        ("deviceName", Json::str(&name)),
+        ("deviceTypeName", Json::str(type_name)),
+    ])
+    .to_string();
+    (0, res)
+}
+
 fn handle_audio_device(st: &mut AgoraState, api: &str, doc: &Json) -> Option<(i32, String)> {
     match api {
-        "AudioDeviceManager_enumeratePlaybackDevices" => {
-            let snap = voice::snapshot();
-            let arr: Vec<Json> = snap
-                .output
-                .list
-                .iter()
-                .map(|ep| {
-                    Json::obj(vec![
-                        ("deviceId", Json::str(&ep.id)),
-                        ("deviceName", Json::str(&ep.name)),
-                        ("deviceTypeName", Json::str("Speaker")),
-                    ])
-                })
-                .collect();
-            let res = Json::obj(vec![("result", Json::Arr(arr))]).to_string();
-            Some((0, res))
-        }
+        "AudioDeviceManager_enumeratePlaybackDevices" => Some(device_list_json(true, "Speaker")),
         "AudioDeviceManager_enumerateRecordingDevices" => {
-            let snap = voice::snapshot();
-            let arr: Vec<Json> = snap
-                .input
-                .list
-                .iter()
-                .map(|ep| {
-                    Json::obj(vec![
-                        ("deviceId", Json::str(&ep.id)),
-                        ("deviceName", Json::str(&ep.name)),
-                        ("deviceTypeName", Json::str("Microphone")),
-                    ])
-                })
-                .collect();
-            let res = Json::obj(vec![("result", Json::Arr(arr))]).to_string();
-            Some((0, res))
+            Some(device_list_json(false, "Microphone"))
         }
         "AudioDeviceManager_getPlaybackDefaultDevice"
         | "AudioDeviceManager_getPlaybackDeviceInfo"
-        | "AudioDeviceManager_getPlaybackDevice" => {
-            let (id, name) = default_device_info(true);
-            let res = Json::obj(vec![
-                ("result", Json::int(0)),
-                ("deviceId", Json::str(&id)),
-                ("deviceName", Json::str(&name)),
-                ("deviceTypeName", Json::str("Speaker")),
-            ])
-            .to_string();
-            Some((0, res))
-        }
+        | "AudioDeviceManager_getPlaybackDevice" => Some(default_device_json(true, "Speaker")),
         "AudioDeviceManager_getRecordingDefaultDevice"
         | "AudioDeviceManager_getRecordingDeviceInfo"
-        | "AudioDeviceManager_getRecordingDevice" => {
-            let (id, name) = default_device_info(false);
-            let res = Json::obj(vec![
-                ("result", Json::int(0)),
-                ("deviceId", Json::str(&id)),
-                ("deviceName", Json::str(&name)),
-                ("deviceTypeName", Json::str("Microphone")),
-            ])
-            .to_string();
-            Some((0, res))
-        }
+        | "AudioDeviceManager_getRecordingDevice" => Some(default_device_json(false, "Microphone")),
         "AudioDeviceManager_setPlaybackDevice" => {
             if let Some(id) = doc.get_str("deviceId") {
                 voice::choose_device(
@@ -714,13 +696,13 @@ fn handle_audio_device(st: &mut AgoraState, api: &str, doc: &Json) -> Option<(i3
         "AudioDeviceManager_setPlaybackDeviceVolume" => {
             if let Some(v) = doc.get("volume").as_i64() {
                 // Agora device volume is 0..=255; map to 0..=100% scale.
-                st.playback_volume = ((v.clamp(0, 255) * 100) / 255) as i32;
+                st.playback_device_volume = ((v.clamp(0, 255) * 100) / 255) as i32;
                 st.sync_all_rooms();
             }
             Some((0, ok_json()))
         }
         "AudioDeviceManager_getPlaybackDeviceVolume" => {
-            let v = ((st.playback_volume.clamp(0, 100) * 255) / 100).clamp(0, 255);
+            let v = ((st.playback_device_volume.clamp(0, 100) * 255) / 100).clamp(0, 255);
             let res = Json::obj(vec![
                 ("result", Json::int(0)),
                 ("volume", Json::int(i64::from(v))),
@@ -730,13 +712,13 @@ fn handle_audio_device(st: &mut AgoraState, api: &str, doc: &Json) -> Option<(i3
         }
         "AudioDeviceManager_setRecordingDeviceVolume" => {
             if let Some(v) = doc.get("volume").as_i64() {
-                st.recording_volume = ((v.clamp(0, 255) * 100) / 255) as i32;
+                st.recording_device_volume = ((v.clamp(0, 255) * 100) / 255) as i32;
                 st.sync_all_rooms();
             }
             Some((0, ok_json()))
         }
         "AudioDeviceManager_getRecordingDeviceVolume" => {
-            let v = ((st.recording_volume.clamp(0, 100) * 255) / 100).clamp(0, 255);
+            let v = ((st.recording_device_volume.clamp(0, 100) * 255) / 100).clamp(0, 255);
             let res = Json::obj(vec![
                 ("result", Json::int(0)),
                 ("volume", Json::int(i64::from(v))),

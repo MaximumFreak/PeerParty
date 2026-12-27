@@ -220,8 +220,11 @@ pub(super) struct Disc {
     pub(super) statics: Vec<SocketAddr>,
     pub(super) selves: HashSet<SocketAddr>,
     pub(super) banned: HashMap<SocketAddr, Instant>,
+    pub(super) next_banned_expire: Option<Instant>,
     /// DHT finds given up on (CAND_MAX_FAILS), until then.
     pub(super) given_up: HashMap<SocketAddr, Instant>,
+    pub(super) next_given_up_expire: Option<Instant>,
+    pub(super) next_cand_expire: Option<Instant>,
     pub(super) next_resolve: Instant,
     pub(super) next_save: Instant,
     pub(super) relay: RelayState,
@@ -230,6 +233,34 @@ pub(super) struct Disc {
 
 const MAX_BANNED: usize = 4096;
 const BAN_FOR: Duration = Duration::from_secs(600);
+
+fn bump_min_expire(slot: &mut Option<Instant>, exp: Instant) {
+    *slot = Some(slot.map_or(exp, |cur| cur.min(exp)));
+}
+
+fn prune_until_map(
+    map: &mut HashMap<SocketAddr, Instant>,
+    next: &mut Option<Instant>,
+    now: Instant,
+) {
+    if map.is_empty() {
+        *next = None;
+        return;
+    }
+    if next.is_none_or(|t| now < t) {
+        return;
+    }
+    let mut min_next: Option<Instant> = None;
+    map.retain(|_, until| {
+        if *until > now {
+            bump_min_expire(&mut min_next, *until);
+            true
+        } else {
+            false
+        }
+    });
+    *next = min_next;
+}
 
 impl Disc {
     /// Replaces the tracked relay peer set with the latest snapshot from the relay,
@@ -244,15 +275,57 @@ impl Disc {
         }
     }
 
+    pub(super) fn prune_banned(&mut self, now: Instant) {
+        prune_until_map(&mut self.banned, &mut self.next_banned_expire, now);
+    }
+
+    pub(super) fn prune_given_up(&mut self, now: Instant) {
+        prune_until_map(&mut self.given_up, &mut self.next_given_up_expire, now);
+    }
+
+    pub(super) fn record_given_up(&mut self, addr: SocketAddr, until: Instant) {
+        self.given_up.insert(addr, until);
+        bump_min_expire(&mut self.next_given_up_expire, until);
+    }
+
+    pub(super) fn note_cand_expiry(&mut self, seen: Instant) {
+        bump_min_expire(&mut self.next_cand_expire, seen + CAND_STALE);
+    }
+
+    pub(super) fn prune_cands(&mut self, now: Instant) {
+        if self.cands.is_empty() {
+            self.next_cand_expire = None;
+            return;
+        }
+        if self.next_cand_expire.is_none_or(|t| now < t) {
+            return;
+        }
+        let mut min_next: Option<Instant> = None;
+        self.cands.retain(|_, c| {
+            if !c.from_dht || c.answered {
+                return true;
+            }
+            if now.duration_since(c.seen) < CAND_STALE {
+                bump_min_expire(&mut min_next, c.seen + CAND_STALE);
+                true
+            } else {
+                false
+            }
+        });
+        self.next_cand_expire = min_next;
+    }
+
     /// Temporarily bans `addr` from outbound punches, bounded at `MAX_BANNED` entries
     /// (pruning expired entries first) so remote public-session rejections cannot grow
     /// the table without bound.
     pub(super) fn ban(&mut self, addr: SocketAddr, now: Instant) {
         if !self.banned.contains_key(&addr) && self.banned.len() >= MAX_BANNED {
-            self.banned.retain(|_, until| *until > now);
+            self.prune_banned(now);
         }
         if self.banned.contains_key(&addr) || self.banned.len() < MAX_BANNED {
-            self.banned.insert(addr, now + BAN_FOR);
+            let until = now + BAN_FOR;
+            self.banned.insert(addr, until);
+            bump_min_expire(&mut self.next_banned_expire, until);
         }
     }
 }
@@ -291,17 +364,25 @@ pub(super) fn load_nodes(path: &Option<PathBuf>) -> Vec<([u8; 20], SocketAddr)> 
     text.lines()
         .filter_map(|l| {
             let (id, addr) = l.trim().split_once(' ')?;
-            if id.len() != 40 || !id.is_ascii() {
-                return None;
-            }
-            let mut b = [0u8; 20];
-            for (i, x) in b.iter_mut().enumerate() {
-                *x = u8::from_str_radix(&id[i * 2..i * 2 + 2], 16).ok()?;
-            }
-            Some((b, addr.parse().ok()?))
+            Some((crate::unhex::<20>(id)?, addr.parse().ok()?))
         })
         .take(200)
         .collect()
+}
+
+fn format_nodes(nodes: &[([u8; 20], SocketAddr)]) -> String {
+    use std::fmt::Write as _;
+    const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+    let take_n = nodes.len().min(200);
+    let mut out = String::with_capacity(take_n * 64);
+    for (id, addr) in nodes.iter().rev().take(take_n) {
+        for &b in id {
+            out.push(HEX_LOWER[(b >> 4) as usize] as char);
+            out.push(HEX_LOWER[(b & 0x0f) as usize] as char);
+        }
+        let _ = writeln!(out, " {addr}");
+    }
+    out
 }
 
 pub(super) fn save_nodes(path: &Option<PathBuf>, nodes: &[([u8; 20], SocketAddr)]) {
@@ -309,17 +390,7 @@ pub(super) fn save_nodes(path: &Option<PathBuf>, nodes: &[([u8; 20], SocketAddr)
     if nodes.is_empty() {
         return;
     }
-    let text: String = nodes
-        .iter()
-        .rev()
-        .take(200)
-        .map(|(id, a)| {
-            format!(
-                "{} {a}\n",
-                id.iter().map(|b| format!("{b:02x}")).collect::<String>()
-            )
-        })
-        .collect();
+    let text = format_nodes(nodes);
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -466,8 +537,8 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
     for &a in &d.statics {
         d.cands.entry(a).or_insert_with(|| Cand::new(false, now));
     }
-    d.banned.retain(|_, until| *until > now);
-    d.given_up.retain(|_, until| *until > now);
+    d.prune_banned(now);
+    d.prune_given_up(now);
     if d.next_save <= now {
         d.next_save = now + Duration::from_secs(300);
         if let Some(x) = &d.dht {
@@ -476,8 +547,7 @@ pub(super) fn disc_tick(sh: &Arc<Shared>, now: Instant) {
     }
     punch_due_candidates(sh, d, local, now);
     // DHT finds that never answered and no lookup returns any more go.
-    d.cands
-        .retain(|_, c| !c.from_dht || c.answered || now.duration_since(c.seen) < CAND_STALE);
+    d.prune_cands(now);
     poll_relay(sh, d, now);
 }
 
@@ -569,7 +639,7 @@ fn process_ended_sessions(
         }
         if give_up {
             d.cands.remove(&addr);
-            d.given_up.insert(addr, now + GIVE_UP_FOR);
+            d.record_given_up(addr, now + GIVE_UP_FOR);
             sh.log(&format!(
                 "giving up on {}: no answer after several tries",
                 redact::RedactedAddr::new(addr)
@@ -676,9 +746,16 @@ fn poll_dht(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
             if d.cands.len() >= MAX_CANDS && !d.cands.contains_key(&a) {
                 continue;
             }
-            let c = d.cands.entry(a).or_insert_with(|| Cand::new(true, now));
+            let mut inserted = false;
+            let c = d.cands.entry(a).or_insert_with(|| {
+                inserted = true;
+                Cand::new(true, now)
+            });
             c.seen = now;
             c.current |= topic == this_hour;
+            if inserted {
+                d.note_cand_expiry(now);
+            }
         }
     }
 }
@@ -810,5 +887,67 @@ fn poll_relay(sh: &Arc<Shared>, d: &mut Disc, now: Instant) {
             "relay: initiating encrypted tunnel to {}",
             redact::RedactedAddr::new(synth)
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_nodes;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+
+    fn legacy_format_nodes(nodes: &[([u8; 20], SocketAddr)]) -> String {
+        nodes
+            .iter()
+            .rev()
+            .take(200)
+            .map(|(id, a)| format!("{} {a}\n", crate::hex(id)))
+            .collect()
+    }
+
+    #[test]
+    fn format_nodes_empty() {
+        assert_eq!(format_nodes(&[]), "");
+    }
+
+    #[test]
+    fn format_nodes_ipv4_ipv6_and_all_byte_values() {
+        let mut nodes = Vec::new();
+        for chunk in 0u8..13 {
+            let mut id = [0u8; 20];
+            for (i, slot) in id.iter_mut().enumerate() {
+                *slot = (chunk as usize * 20 + i) as u8;
+            }
+            let addr = if chunk % 2 == 0 {
+                SocketAddr::new(
+                    IpAddr::V4(Ipv4Addr::new(203, 0, 113, chunk + 1)),
+                    4000 + u16::from(chunk),
+                )
+            } else {
+                SocketAddr::new(
+                    IpAddr::V6(Ipv6Addr::new(0x2001, 0x0db8, 0, 0, 0, 0, 0, chunk.into())),
+                    5000 + u16::from(chunk),
+                )
+            };
+            nodes.push((id, addr));
+        }
+        assert_eq!(format_nodes(&nodes), legacy_format_nodes(&nodes));
+    }
+
+    #[test]
+    fn format_nodes_truncates_at_200_in_reverse_order() {
+        let mut nodes = Vec::with_capacity(205);
+        for i in 0u16..205 {
+            let mut id = [0u8; 20];
+            id[0] = (i >> 8) as u8;
+            id[19] = (i & 0xff) as u8;
+            let addr = SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::new(198, 51, 100, (i % 250) as u8)),
+                6000 + i,
+            );
+            nodes.push((id, addr));
+        }
+        let got = format_nodes(&nodes);
+        assert_eq!(got.lines().count(), 200);
+        assert_eq!(got, legacy_format_nodes(&nodes));
     }
 }

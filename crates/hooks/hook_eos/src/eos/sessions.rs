@@ -428,7 +428,7 @@ fn registered(l: &Lobby) -> Vec<peerparty_core::PeerId> {
 fn set_registered(l: &mut Lobby, players: &[peerparty_core::PeerId]) {
     let v = players
         .iter()
-        .map(|p| p.hex())
+        .map(peerparty_core::PeerId::hex)
         .collect::<Vec<_>>()
         .join(",");
     set_hidden(l, KEY_REGISTERED, v);

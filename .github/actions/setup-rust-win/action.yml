@@ -35,17 +35,25 @@ runs:
         $rustupHome = if ($env:RUSTUP_HOME) { $env:RUSTUP_HOME } else { Join-Path $env:USERPROFILE ".rustup" }
         $toolchainsPath = (Join-Path $rustupHome "toolchains\$channel*").Replace('\', '/')
         $rawTarget = ([string]$env:EXTRA_TARGET).Trim()
+        # Always include clippy (~5 MiB) so build-only and check jobs share one cache per target
+        # instead of storing separate `-none` and `-clippy` copies (~375 MiB saved).
         $rawComponent = ([string]$env:EXTRA_COMPONENT).Trim()
+        if (-not $rawComponent) {
+          $rawComponent = "clippy"
+        } elseif ($rawComponent -notmatch '(^|[,\s])clippy([,\s]|$)') {
+          $rawComponent = "$rawComponent,clippy"
+        }
         $targetKey = if ($rawTarget) { $rawTarget -replace '[\s,]+', '-' } else { "default" }
-        $componentKey = if ($rawComponent) { $rawComponent -replace '[\s,]+', '-' } else { "none" }
+        $componentKey = $rawComponent -replace '[\s,]+', '-'
         "channel=$channel" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         "toolchains_path=$toolchainsPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         "target_key=$targetKey" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
         "component_key=$componentKey" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+        "components=$rawComponent" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-    - name: Cache pinned Rust toolchain
+    - name: Restore pinned Rust toolchain
       id: toolchain_cache
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.rust.outputs.toolchains_path }}
         key: rustup-win-${{ steps.rust.outputs.channel }}-${{ steps.rust.outputs.target_key }}-${{ steps.rust.outputs.component_key }}
@@ -56,7 +64,7 @@ runs:
       env:
         CHANNEL: ${{ steps.rust.outputs.channel }}
         EXTRA_TARGET: ${{ inputs.target }}
-        EXTRA_COMPONENT: ${{ inputs.component }}
+        EXTRA_COMPONENT: ${{ steps.rust.outputs.components }}
       run: |
         $ErrorActionPreference = "Stop"
         $extra = @()
@@ -68,6 +76,14 @@ runs:
           if ($i -eq 3) { throw "rustup toolchain install failed" }
           Start-Sleep -Seconds ($i * 5)
         }
+
+    - name: Save pinned Rust toolchain
+      if: (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')) && steps.toolchain_cache.outputs.cache-hit != 'true'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.rust.outputs.toolchains_path }}
+        key: rustup-win-${{ steps.rust.outputs.channel }}-${{ steps.rust.outputs.target_key }}-${{ steps.rust.outputs.component_key }}
 
     - name: Configure RUSTUP_TOOLCHAIN and lld-link
       shell: pwsh

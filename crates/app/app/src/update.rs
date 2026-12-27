@@ -101,20 +101,13 @@ const ASSET: &str = "peerparty.exe";
 
 /// Plain checksum files a release may carry beside the asset, for when GitHub has no
 /// digest for it; the first one present is used.
-#[cfg(windows)]
-const CHECKSUM_FILES: &[&str] = &[
-    "peerparty.exe.sha256",
-    "peerparty-release.txt",
-    "SHA256SUMS",
-    "SHA256SUMS.txt",
-];
 #[cfg(target_os = "linux")]
 const CHECKSUM_FILES: &[&str] = &[
     "PeerParty-Linux-SteamOS.AppImage.sha256",
     "SHA256SUMS",
     "SHA256SUMS.txt",
 ];
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(target_os = "linux"))]
 const CHECKSUM_FILES: &[&str] = &[
     "peerparty.exe.sha256",
     "peerparty-release.txt",

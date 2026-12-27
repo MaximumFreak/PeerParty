@@ -109,7 +109,16 @@
   function probeRefreshHz() {
     return new Promise((resolve) => {
       const times = [];
+      let done = false;
+      const finish = (hz) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(hz);
+      };
+      const timer = setTimeout(() => finish(60), 350);
       const step = (ts) => {
+        if (done) return;
         times.push(ts);
         if (times.length >= 9) {
           const diffs = [];
@@ -118,13 +127,12 @@
           const med = diffs[Math.floor(diffs.length / 2)] || 16.67;
           const raw = Math.round(1000 / Math.max(4, med));
           const snapped = raw >= 132 ? 144 : raw >= 105 ? 120 : raw >= 80 ? 90 : 60;
-          resolve(snapped);
+          finish(snapped);
         } else {
           requestAnimationFrame(step);
         }
       };
       requestAnimationFrame(step);
-      setTimeout(() => resolve(60), 350);
     });
   }
   detectedHz = await probeRefreshHz();
@@ -447,7 +455,7 @@
         if (st.codec) activeCodecLabel = st.codec;
         if (st.encoder) encoderName = st.encoder;
         if (typeof st.input_enabled === 'boolean') input.enabled = st.input_enabled;
-        if (st.https_url) {
+        if (typeof st.https_url === 'string' && st.https_url.startsWith('https://')) {
           httpsUrl = st.https_url;
           document.getElementById('httpsBanner').style.display =
             (!window.isSecureContext && httpsUrl) ? 'flex' : 'none';
@@ -636,21 +644,23 @@
     sendBinary(new Uint8Array(tel));
   }, 250);
 
+  function sendViewportResize() {
+    if (!connected) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    sendJson(0x17, {
+      width: Math.round(window.innerWidth * dpr),
+      height: Math.round(window.innerHeight * dpr),
+      refresh_hz: detectedHz,
+      quality: qualityPreset,
+    });
+  }
+
   // Dynamic resize / tablet orientation rotation
   let resizeTimer = null;
   window.addEventListener('resize', () => {
     resizeStage();
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => {
-      if (!connected) return;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      sendJson(0x17, {
-        width: Math.round(window.innerWidth * dpr),
-        height: Math.round(window.innerHeight * dpr),
-        refresh_hz: detectedHz,
-        quality: qualityPreset,
-      });
-    }, 220);
+    resizeTimer = setTimeout(sendViewportResize, 220);
   });
 
   // UI interactions
@@ -680,15 +690,7 @@
     if (!btn) return;
     qualityPreset = btn.dataset.val;
     document.querySelectorAll('#presetSeg button').forEach((b) => b.classList.toggle('active', b === btn));
-    if (connected) {
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      sendJson(0x17, {
-        width: Math.round(window.innerWidth * dpr),
-        height: Math.round(window.innerHeight * dpr),
-        refresh_hz: detectedHz,
-        quality: qualityPreset,
-      });
-    }
+    sendViewportResize();
   });
   document.getElementById('fitSeg').addEventListener('click', (e) => {
     const btn = e.target.closest('button');

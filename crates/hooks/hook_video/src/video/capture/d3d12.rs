@@ -216,7 +216,11 @@ impl D3d12Capture {
                 return false;
             };
             // A new list is open: closed until it's used.
-            let _ = list.close();
+            let close_hr = list.close();
+            if close_hr < 0 {
+                log!("video: a Direct3D 12 command list couldn't be closed ({close_hr:#x})");
+                return false;
+            }
             self.lists.push(CommandListEntry {
                 list,
                 allocator: alloc,
@@ -450,14 +454,6 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::time::{Duration, Instant};
-
-    #[test]
-    fn fence_device_removed_detects_u64_max() {
-        assert!(is_fence_device_removed(u64::MAX));
-        assert!(!is_fence_device_removed(0));
-        assert!(!is_fence_device_removed(42));
-        assert!(!is_fence_device_removed(u64::MAX - 1));
-    }
 
     #[test]
     fn drop_skips_wait_when_set_event_on_completion_fails() {

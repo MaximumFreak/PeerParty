@@ -2,7 +2,7 @@ use std::time::Instant;
 
 use egui::{self, Align2, Color32, CornerRadius, Pos2, Rect, Stroke, Vec2};
 
-use super::{FrameCtx, brand, telemetry_health_color, telemetry_text};
+use super::{FrameCtx, telemetry_health_color, telemetry_text};
 use crate::{Action, DIM, Icon, LIST_ROOM, Overlay, Page, ROW_SEL, Row, TEXT, tab_icon, tab_name};
 use peerparty_rt::t;
 use peerparty_ui_kit::fx;
@@ -51,7 +51,7 @@ impl Overlay {
         let mark_sz = if narrow { 32.0 } else { 38.0 };
         let mark =
             Rect::from_min_size(inner.left_top() + Vec2::new(0.0, 2.0), Vec2::splat(mark_sz));
-        brand(painter, mark);
+        peerparty_ui_kit::shared::brand_mark(painter, mark);
         painter.text(
             mark.right_top() + Vec2::new(10.0, 0.0),
             Align2::LEFT_TOP,

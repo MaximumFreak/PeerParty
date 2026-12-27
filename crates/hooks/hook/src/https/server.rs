@@ -24,52 +24,46 @@ fn connection_closes(req: &Request) -> bool {
 pub(crate) fn serve(conn: TcpStream) {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(120)));
     let _ = conn.set_nodelay(true);
-    let mut tls = match TlsStream::accept(conn) {
+    let tls = match TlsStream::accept(conn) {
         Ok(t) => t,
         Err(e) => {
             log!("https tls handshake failed: {e}");
             return;
         }
     };
-    let mut pending = Vec::new();
-    loop {
-        let Some(req) = next_request(&mut tls, &mut pending, "https") else {
-            return;
-        };
-        let close = connection_closes(&req);
-        if let Some(raw_host) = req.header("Host")
-            && (super::learn::is_rejected_probe(raw_host)
-                || (super::learn::is_pending_probe(raw_host)
-                    && super::learn::resolve_probe(raw_host, &req.path).is_none()))
-        {
-            let _ = tls.write_all(
-                b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            );
-            return;
+    serve_loop(tls, "https", |service, stream, req, pending| {
+        if let Some(upgrade) = service.upgrade {
+            upgrade(stream, req, pending);
+            None
+        } else {
+            Some((stream, pending))
         }
-        let service = super::service_for(req.header("Host"));
-        if let Some(upgrade) = service.upgrade
-            && req
-                .header("Upgrade")
-                .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
-        {
-            upgrade(tls, &req, pending);
-            return;
-        }
-        if !dispatch_request(&mut tls, service, &req, close) {
-            return;
-        }
-    }
+    });
 }
 
 /// Serves plain HTTP/1.1 requests (and cleartext WebSocket upgrades for services that
 /// support them, e.g. Nakama on port 80 or 7350) on this process's loopback address.
-pub(crate) fn serve_plain(mut conn: TcpStream) {
+pub(crate) fn serve_plain(conn: TcpStream) {
     let _ = conn.set_read_timeout(Some(Duration::from_secs(120)));
     let _ = conn.set_nodelay(true);
+    serve_loop(conn, "http", |service, stream, req, pending| {
+        if let Some(upgrade) = service.plain_upgrade {
+            upgrade(stream, req, pending);
+            None
+        } else {
+            Some((stream, pending))
+        }
+    });
+}
+
+fn serve_loop<S: Read + Write>(
+    mut stream: S,
+    scheme: &str,
+    on_upgrade: impl Fn(&'static super::HttpsService, S, &Request, Vec<u8>) -> Option<(S, Vec<u8>)>,
+) {
     let mut pending = Vec::new();
     loop {
-        let Some(req) = next_request(&mut conn, &mut pending, "http") else {
+        let Some(req) = next_request(&mut stream, &mut pending, scheme) else {
             return;
         };
         let close = connection_closes(&req);
@@ -78,21 +72,25 @@ pub(crate) fn serve_plain(mut conn: TcpStream) {
                 || (super::learn::is_pending_probe(raw_host)
                     && super::learn::resolve_probe(raw_host, &req.path).is_none()))
         {
-            let _ = conn.write_all(
+            let _ = stream.write_all(
                 b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
             );
             return;
         }
         let service = super::service_for(req.header("Host"));
-        if let Some(upgrade) = service.plain_upgrade
-            && req
-                .header("Upgrade")
-                .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
+        if req
+            .header("Upgrade")
+            .is_some_and(|v| v.eq_ignore_ascii_case("websocket"))
         {
-            upgrade(conn, &req, pending);
-            return;
+            match on_upgrade(service, stream, &req, pending) {
+                None => return,
+                Some((returned, kept_pending)) => {
+                    stream = returned;
+                    pending = kept_pending;
+                }
+            }
         }
-        if !dispatch_request(&mut conn, service, &req, close) {
+        if !dispatch_request(&mut stream, service, &req, close) {
             return;
         }
     }

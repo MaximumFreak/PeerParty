@@ -22,6 +22,125 @@ use super::swapchain::{
 };
 use super::{DeviceState, as_void_fn, devices, dispatch_key, instances};
 
+type DeviceProcEntry = (&'static CStr, *const (), Option<fn(&DeviceState) -> bool>);
+
+const DEVICE_PROCS: &[DeviceProcEntry] = &[
+    (c"vkGetDeviceQueue", get_device_queue as *const (), None),
+    (c"vkGetDeviceQueue2", get_device_queue2 as *const (), None),
+    (
+        c"vkCreateSwapchainKHR",
+        create_swapchain_khr as *const (),
+        None,
+    ),
+    (
+        c"vkDestroySwapchainKHR",
+        destroy_swapchain_khr as *const (),
+        None,
+    ),
+    (
+        c"vkGetSwapchainImagesKHR",
+        get_swapchain_images_khr as *const (),
+        None,
+    ),
+    (
+        c"vkAcquireNextImageKHR",
+        acquire_next_image_khr as *const (),
+        None,
+    ),
+    (
+        c"vkAcquireNextImage2KHR",
+        acquire_next_image2_khr as *const (),
+        Some(|s| s.acquire_next_image2.is_some()),
+    ),
+    (
+        c"vkReleaseSwapchainImagesEXT",
+        release_swapchain_images_ext as *const (),
+        Some(|s| s.release_swapchain_images_ext.is_some()),
+    ),
+    (
+        c"vkReleaseSwapchainImagesKHR",
+        release_swapchain_images_khr as *const (),
+        Some(|s| s.release_swapchain_images_khr.is_some()),
+    ),
+    (
+        c"vkWaitForPresentKHR",
+        wait_for_present_khr as *const (),
+        Some(|s| s.wait_for_present_khr.is_some()),
+    ),
+    (
+        c"vkWaitForPresent2KHR",
+        wait_for_present2_khr as *const (),
+        Some(|s| s.wait_for_present2_khr.is_some()),
+    ),
+    (
+        c"vkSetSwapchainPresentTimingQueueSizeEXT",
+        set_swapchain_present_timing_queue_size_ext as *const (),
+        Some(|s| s.set_swapchain_present_timing_queue_size_ext.is_some()),
+    ),
+    (
+        c"vkGetSwapchainTimingPropertiesEXT",
+        get_swapchain_timing_properties_ext as *const (),
+        Some(|s| s.get_swapchain_timing_properties_ext.is_some()),
+    ),
+    (
+        c"vkGetSwapchainTimeDomainPropertiesEXT",
+        get_swapchain_time_domain_properties_ext as *const (),
+        Some(|s| s.get_swapchain_time_domain_properties_ext.is_some()),
+    ),
+    (
+        c"vkGetPastPresentationTimingEXT",
+        get_past_presentation_timing_ext as *const (),
+        Some(|s| s.get_past_presentation_timing_ext.is_some()),
+    ),
+    (
+        c"vkGetCalibratedTimestampsKHR",
+        get_calibrated_timestamps_khr as *const (),
+        Some(|s| s.get_calibrated_timestamps_khr.is_some()),
+    ),
+    (
+        c"vkGetCalibratedTimestampsEXT",
+        get_calibrated_timestamps_ext as *const (),
+        Some(|s| s.get_calibrated_timestamps_ext.is_some()),
+    ),
+    (
+        c"vkSetHdrMetadataEXT",
+        set_hdr_metadata_ext as *const (),
+        Some(|s| s.set_hdr_metadata_ext.is_some()),
+    ),
+    (
+        c"vkSetLatencySleepModeNV",
+        set_latency_sleep_mode_nv as *const (),
+        Some(|s| s.set_latency_sleep_mode_nv.is_some()),
+    ),
+    (
+        c"vkSetLatencyMarkerNV",
+        set_latency_marker_nv as *const (),
+        Some(|s| s.set_latency_marker_nv.is_some()),
+    ),
+    (
+        c"vkLatencySleepNV",
+        latency_sleep_nv as *const (),
+        Some(|s| s.latency_sleep_nv.is_some()),
+    ),
+    (
+        c"vkGetLatencyTimingsNV",
+        get_latency_timings_nv as *const (),
+        Some(|s| s.get_latency_timings_nv.is_some()),
+    ),
+    (c"vkQueuePresentKHR", queue_present_khr as *const (), None),
+    (c"vkQueueSubmit", queue_submit as *const (), None),
+    (
+        c"vkQueueSubmit2",
+        queue_submit2 as *const (),
+        Some(|s| s.queue_submit2.is_some()),
+    ),
+    (
+        c"vkQueueSubmit2KHR",
+        queue_submit2_khr as *const (),
+        Some(|s| s.queue_submit2_khr.is_some()),
+    ),
+];
+
 pub(super) fn intercepted_device_proc(
     name: &CStr,
     capture_enabled: bool,
@@ -36,102 +155,10 @@ pub(super) fn intercepted_device_proc(
     if !capture_enabled {
         return None;
     }
-    if name == c"vkGetDeviceQueue" {
-        return as_void_fn(get_device_queue as *const ());
-    }
-    if name == c"vkGetDeviceQueue2" {
-        return as_void_fn(get_device_queue2 as *const ());
-    }
-    if name == c"vkCreateSwapchainKHR" {
-        return as_void_fn(create_swapchain_khr as *const ());
-    }
-    if name == c"vkDestroySwapchainKHR" {
-        return as_void_fn(destroy_swapchain_khr as *const ());
-    }
-    if name == c"vkGetSwapchainImagesKHR" {
-        return as_void_fn(get_swapchain_images_khr as *const ());
-    }
-    if name == c"vkAcquireNextImageKHR" {
-        return as_void_fn(acquire_next_image_khr as *const ());
-    }
-    if name == c"vkAcquireNextImage2KHR" && state.is_none_or(|s| s.acquire_next_image2.is_some()) {
-        return as_void_fn(acquire_next_image2_khr as *const ());
-    }
-    if name == c"vkReleaseSwapchainImagesEXT"
-        && state.is_none_or(|s| s.release_swapchain_images_ext.is_some())
-    {
-        return as_void_fn(release_swapchain_images_ext as *const ());
-    }
-    if name == c"vkReleaseSwapchainImagesKHR"
-        && state.is_none_or(|s| s.release_swapchain_images_khr.is_some())
-    {
-        return as_void_fn(release_swapchain_images_khr as *const ());
-    }
-    if name == c"vkWaitForPresentKHR" && state.is_none_or(|s| s.wait_for_present_khr.is_some()) {
-        return as_void_fn(wait_for_present_khr as *const ());
-    }
-    if name == c"vkWaitForPresent2KHR" && state.is_none_or(|s| s.wait_for_present2_khr.is_some()) {
-        return as_void_fn(wait_for_present2_khr as *const ());
-    }
-    if name == c"vkSetSwapchainPresentTimingQueueSizeEXT"
-        && state.is_none_or(|s| s.set_swapchain_present_timing_queue_size_ext.is_some())
-    {
-        return as_void_fn(set_swapchain_present_timing_queue_size_ext as *const ());
-    }
-    if name == c"vkGetSwapchainTimingPropertiesEXT"
-        && state.is_none_or(|s| s.get_swapchain_timing_properties_ext.is_some())
-    {
-        return as_void_fn(get_swapchain_timing_properties_ext as *const ());
-    }
-    if name == c"vkGetSwapchainTimeDomainPropertiesEXT"
-        && state.is_none_or(|s| s.get_swapchain_time_domain_properties_ext.is_some())
-    {
-        return as_void_fn(get_swapchain_time_domain_properties_ext as *const ());
-    }
-    if name == c"vkGetPastPresentationTimingEXT"
-        && state.is_none_or(|s| s.get_past_presentation_timing_ext.is_some())
-    {
-        return as_void_fn(get_past_presentation_timing_ext as *const ());
-    }
-    if name == c"vkGetCalibratedTimestampsKHR"
-        && state.is_none_or(|s| s.get_calibrated_timestamps_khr.is_some())
-    {
-        return as_void_fn(get_calibrated_timestamps_khr as *const ());
-    }
-    if name == c"vkGetCalibratedTimestampsEXT"
-        && state.is_none_or(|s| s.get_calibrated_timestamps_ext.is_some())
-    {
-        return as_void_fn(get_calibrated_timestamps_ext as *const ());
-    }
-    if name == c"vkSetHdrMetadataEXT" && state.is_none_or(|s| s.set_hdr_metadata_ext.is_some()) {
-        return as_void_fn(set_hdr_metadata_ext as *const ());
-    }
-    if name == c"vkSetLatencySleepModeNV"
-        && state.is_none_or(|s| s.set_latency_sleep_mode_nv.is_some())
-    {
-        return as_void_fn(set_latency_sleep_mode_nv as *const ());
-    }
-    if name == c"vkSetLatencyMarkerNV" && state.is_none_or(|s| s.set_latency_marker_nv.is_some()) {
-        return as_void_fn(set_latency_marker_nv as *const ());
-    }
-    if name == c"vkLatencySleepNV" && state.is_none_or(|s| s.latency_sleep_nv.is_some()) {
-        return as_void_fn(latency_sleep_nv as *const ());
-    }
-    if name == c"vkGetLatencyTimingsNV" && state.is_none_or(|s| s.get_latency_timings_nv.is_some())
-    {
-        return as_void_fn(get_latency_timings_nv as *const ());
-    }
-    if name == c"vkQueuePresentKHR" {
-        return as_void_fn(queue_present_khr as *const ());
-    }
-    if name == c"vkQueueSubmit" {
-        return as_void_fn(queue_submit as *const ());
-    }
-    if name == c"vkQueueSubmit2" && state.is_none_or(|s| s.queue_submit2.is_some()) {
-        return as_void_fn(queue_submit2 as *const ());
-    }
-    if name == c"vkQueueSubmit2KHR" && state.is_none_or(|s| s.queue_submit2_khr.is_some()) {
-        return as_void_fn(queue_submit2_khr as *const ());
+    for &(entry_name, proc_ptr, enabled) in DEVICE_PROCS {
+        if name == entry_name && enabled.is_none_or(|pred| state.is_none_or(pred)) {
+            return as_void_fn(proc_ptr);
+        }
     }
     None
 }

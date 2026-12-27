@@ -8,6 +8,7 @@
 //!   empty lists.
 
 use std::collections::{HashMap, VecDeque};
+use std::fmt::Write as _;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::OnceLock;
@@ -51,12 +52,21 @@ impl RelayPeers {
     }
 
     fn record_and_targets(&mut self, sender: SocketAddr) -> Vec<SocketAddr> {
-        let now = Instant::now();
-        self.peers
-            .retain(|_, ts| now.saturating_duration_since(*ts) < RELAY_PEER_TTL);
-        self.order.retain(|addr| self.peers.contains_key(addr));
+        self.record_and_targets_at(sender, Instant::now())
+    }
 
-        if !self.peers.contains_key(&sender) {
+    fn record_and_targets_at(&mut self, sender: SocketAddr, now: Instant) -> Vec<SocketAddr> {
+        if let Some(ts) = self.peers.get_mut(&sender)
+            && now.saturating_duration_since(*ts) < RELAY_PEER_TTL
+        {
+            *ts = now;
+        } else {
+            let before = self.peers.len();
+            self.peers
+                .retain(|_, ts| now.saturating_duration_since(*ts) < RELAY_PEER_TTL);
+            if self.peers.len() != before {
+                self.order.retain(|addr| self.peers.contains_key(addr));
+            }
             while self.peers.len() >= MAX_RELAY_PEERS {
                 if let Some(old) = self.order.pop_front() {
                     self.peers.remove(&old);
@@ -65,13 +75,15 @@ impl RelayPeers {
                 }
             }
             self.order.push_back(sender);
+            self.peers.insert(sender, now);
         }
-        self.peers.insert(sender, now);
-        self.peers
-            .keys()
-            .copied()
-            .filter(|&addr| addr != sender)
-            .collect()
+        let mut targets = Vec::with_capacity(self.peers.len().saturating_sub(1));
+        for (&addr, &ts) in &self.peers {
+            if addr != sender && now.saturating_duration_since(ts) < RELAY_PEER_TTL {
+                targets.push(addr);
+            }
+        }
+        targets
     }
 }
 
@@ -706,29 +718,89 @@ fn handle_storm_sessions(
 }
 
 fn render_session_json(rec: &quazal::SessionRecord) -> String {
-    let players: Vec<String> = rec.participants.iter().map(|p| p.to_string()).collect();
-    let mut attr_pairs: Vec<String> = rec
+    let mut attr_pairs: Vec<(&str, &str)> = rec
         .attrs
         .iter()
-        .map(|(k, v)| format!("{}:{}", json_str(k), json_str(v)))
+        .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    attr_pairs.sort();
-    let uuid_field = match rec.session_uuid {
-        Some(ref u) => format!(r#","sessionUuid":{}"#, json_str(u)),
-        None => String::new(),
-    };
-    format!(
-        r#"{{"sessionId":{},"typeId":{},"name":{},"hostPid":{},"hostPeerUrl":{},"maxPlayers":{},"players":[{}],"attributes":{{{}}}{}}}"#,
-        rec.session_id,
-        rec.type_id,
-        json_str(&rec.name),
-        rec.host_pid,
-        json_str(&rec.host_url),
-        rec.max_players,
-        players.join(","),
-        attr_pairs.join(","),
-        uuid_field,
-    )
+    attr_pairs.sort_unstable_by_key(|(k, _)| *k);
+
+    let est_attrs: usize = attr_pairs.iter().map(|(k, v)| k.len() + v.len() + 6).sum();
+    let est_uuid = rec.session_uuid.as_ref().map_or(0, |u| u.len() + 18);
+    let cap = 128
+        + rec.name.len()
+        + rec.host_url.len()
+        + rec.participants.len() * 11
+        + est_attrs
+        + est_uuid;
+    let mut out = String::with_capacity(cap);
+
+    let _ = write!(
+        out,
+        r#"{{"sessionId":{},"typeId":{},"name":"#,
+        rec.session_id, rec.type_id
+    );
+    escape_json_into(&mut out, &rec.name);
+    let _ = write!(out, r#","hostPid":{},"hostPeerUrl":"#, rec.host_pid);
+    escape_json_into(&mut out, &rec.host_url);
+    let _ = write!(out, r#","maxPlayers":{},"players":["#, rec.max_players);
+    for (i, pid) in rec.participants.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{pid}");
+    }
+    out.push_str(r#"],"attributes":{"#);
+    for (i, (k, v)) in attr_pairs.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        escape_json_into(&mut out, k);
+        out.push(':');
+        escape_json_into(&mut out, v);
+    }
+    out.push('}');
+    if let Some(ref u) = rec.session_uuid {
+        out.push_str(r#","sessionUuid":"#);
+        escape_json_into(&mut out, u);
+    }
+    out.push('}');
+    out
+}
+
+fn escape_json_into(out: &mut String, s: &str) {
+    out.push('"');
+    let bytes = s.as_bytes();
+    let mut start = 0;
+    // Scan raw bytes for `"`, `\`, or ASCII control bytes (< 0x20). All three are ASCII (< 0x80),
+    // so they cannot appear inside a multi-byte UTF-8 sequence and every slice boundary stays valid.
+    for (i, &b) in bytes.iter().enumerate() {
+        let esc = match b {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0..0x20 => {
+                if start < i {
+                    out.push_str(&s[start..i]);
+                }
+                let _ = write!(out, "\\u{b:04x}");
+                start = i + 1;
+                continue;
+            }
+            _ => continue,
+        };
+        if start < i {
+            out.push_str(&s[start..i]);
+        }
+        out.push_str(esc);
+        start = i + 1;
+    }
+    if start < bytes.len() {
+        out.push_str(&s[start..]);
+    }
+    out.push('"');
 }
 
 fn json_str(s: &str) -> String {
@@ -736,129 +808,5 @@ fn json_str(s: &str) -> String {
 }
 
 #[cfg(test)]
-mod ws_tests {
-    use super::*;
-
-    struct Duplex {
-        rx: io::Cursor<Vec<u8>>,
-        tx: Vec<u8>,
-        flushes: usize,
-    }
-
-    impl Read for Duplex {
-        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            self.rx.read(buf)
-        }
-    }
-
-    impl Write for Duplex {
-        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-            self.tx.extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            self.flushes += 1;
-            Ok(())
-        }
-    }
-
-    fn ws_req() -> Request {
-        Request {
-            method: "GET".into(),
-            path: "/v1/notifications".into(),
-            headers: vec![(
-                "Sec-WebSocket-Key".into(),
-                "dGhlIHNhbXBsZSBub25jZQ==".into(),
-            )],
-            body: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn orphan_continuation_closes_with_1002_and_flushes() {
-        let mut sock = Duplex {
-            rx: io::Cursor::new(Vec::new()),
-            tx: Vec::new(),
-            flushes: 0,
-        };
-        serve_ws(&mut sock, &ws_req(), frame(0, b"stray"), |_, _| {});
-        assert!(sock.flushes >= 2);
-        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
-        let (fin, op, payload, _) = parse_frame(&sock.tx[head_end..]).expect("close");
-        assert!(fin);
-        assert_eq!(op, OP_CLOSE);
-        assert_eq!(payload, 1002u16.to_be_bytes());
-    }
-
-    #[test]
-    fn oversized_ping_closes_with_flush() {
-        let mut sock = Duplex {
-            rx: io::Cursor::new(Vec::new()),
-            tx: Vec::new(),
-            flushes: 0,
-        };
-        serve_ws(&mut sock, &ws_req(), frame(OP_PING, &[1u8; 126]), |_, _| {});
-        assert!(sock.flushes >= 2);
-        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
-        let (fin, op, _, _) = parse_frame(&sock.tx[head_end..]).expect("close");
-        assert!(fin);
-        assert_eq!(op, OP_CLOSE);
-    }
-
-    #[test]
-    fn fragmented_message_reassembles_then_answers_ping() {
-        let mut pending = vec![0x01, 3]; // FIN=0, OP_TEXT
-        pending.extend_from_slice(b"abc");
-        pending.extend_from_slice(&[0x80, 3]); // FIN=1, OP_CONT
-        pending.extend_from_slice(b"def");
-        pending.extend_from_slice(&frame(OP_PING, b"ok"));
-        pending.extend_from_slice(&frame(OP_CLOSE, &[]));
-        let mut sock = Duplex {
-            rx: io::Cursor::new(Vec::new()),
-            tx: Vec::new(),
-            flushes: 0,
-        };
-        serve_ws(&mut sock, &ws_req(), pending, |_, _| {});
-        assert!(sock.flushes >= 3);
-        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
-        let (fin1, op1, p1, n1) = parse_frame(&sock.tx[head_end..]).expect("pong");
-        assert!(fin1);
-        assert_eq!((op1, p1.as_slice()), (OP_PONG, b"ok".as_slice()));
-        let (fin2, op2, _, _) = parse_frame(&sock.tx[head_end + n1..]).expect("close");
-        assert!(fin2);
-        assert_eq!(op2, OP_CLOSE);
-    }
-
-    #[test]
-    fn interleaved_data_frame_closes_with_1002_and_flushes() {
-        let mut pending = vec![0x01, 3]; // FIN=0, OP_TEXT
-        pending.extend_from_slice(b"abc");
-        pending.extend_from_slice(&frame(OP_BINARY, b"interleaved"));
-        let mut sock = Duplex {
-            rx: io::Cursor::new(Vec::new()),
-            tx: Vec::new(),
-            flushes: 0,
-        };
-        serve_ws(&mut sock, &ws_req(), pending, |_, _| {});
-        assert!(sock.flushes >= 2);
-        let head_end = crate::util::http::find(&sock.tx, b"\r\n\r\n").expect("http head") + 4;
-        let (fin, op, payload, _) = parse_frame(&sock.tx[head_end..]).expect("close");
-        assert!(fin);
-        assert_eq!(op, OP_CLOSE);
-        assert_eq!(payload, 1002u16.to_be_bytes());
-    }
-
-    #[test]
-    fn is_store_path_matches_whole_segments_only() {
-        assert!(is_store_path("/v1/store/items"));
-        assert!(is_store_path("/v2/commerce"));
-        assert!(is_store_path("/v1/users/me/wallet/balance"));
-        assert!(is_store_path("/checkout"));
-        assert!(is_store_path("/v1/subscriptions/active"));
-        assert!(!is_store_path("/v1/storefront_meta"));
-        assert!(!is_store_path("/v1/catalogs_info"));
-        assert!(!is_store_path("/v1/orders_history"));
-        assert!(!is_store_path("/v1/profiles/sessions"));
-    }
-}
+#[path = "storm_tests.rs"]
+mod ws_tests;

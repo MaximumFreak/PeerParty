@@ -3,23 +3,119 @@ use super::*;
 impl Inner {
     /// A message from a peer's connection (`Sink::message`), or (`drain`, the peer's
     /// `drain_cut` when it was taken) one `deliver_early` takes off its early queue;
-    /// then what that let out of the peer's gap (`release_gap`).
+    /// then, under the same lock, what that let out of the peer's gap
+    /// (`release_gap_locked`).
     pub(super) fn receive(&self, conn: &Arc<Conn>, msg: Msg, ordered: bool, drain: Option<u64>) {
-        self.receive_one(conn, msg, ordered, drain);
-        if ordered {
-            self.release_gap(conn.peer);
+        let draining = drain.is_some();
+        // A number belongs to the ordered stream; a datagram with one is a lie.
+        if !ordered && matches!(msg, Msg::Numbered { .. }) {
+            return;
+        }
+        // What a public player sends is bounded and scrubbed first, outside the lock;
+        // whether it's then dropped is decided below, under the same lock that counts
+        // its number (see `refused`).
+        let mut msg = msg;
+        let public = conn.is_public();
+        let refused = if public {
+            let body = match &mut msg {
+                Msg::Numbered { msg, .. } => &mut **msg,
+                m => m,
+            };
+            self.bound_public(conn, body)
+        } else {
+            Ok(())
+        };
+        let mut drops: Vec<(PeerId, String, &'static str)> = Vec::new();
+        {
+            // One lock from here through gap draining: the session (see `link`), what is
+            // about the session itself, what waits for the peer's `Msg::Session`, the
+            // numbers of what came, delivery, and any messages held past a gap that this
+            // message unlocked. Holding the lock across gap draining prevents a
+            // concurrent ordered connection thread from overtaking a buffered N+1 with
+            // N+2 after `link.received(N)` advances `recv`.
+            let mut s = self.state.lock();
+            let mut dispatch = true;
+            let mut drain_gap = ordered;
+            if ordered {
+                if let Some(p) = s.peers.get_mut(&conn.peer) {
+                    if drain.is_some_and(|cut| cut != p.drain_cut) {
+                        return;
+                    }
+                    if Arc::ptr_eq(&p.conn, conn)
+                        || p.prior.iter().any(|x| Arc::ptr_eq(&x.conn, conn))
+                        || conn.retired()
+                    {
+                        if let &Msg::Session {
+                            mine,
+                            yours,
+                            sent,
+                            recv,
+                            first,
+                        } = &msg
+                        {
+                            self.session_from(s, conn, mine, yours, Standing { sent, recv, first });
+                            return;
+                        }
+                        let recv_before = p.link.recv();
+                        if !self.accept_ordered_msg(p, conn, &msg, draining, refused.is_err()) {
+                            dispatch = false;
+                            // `accept_ordered_msg` can advance `recv` via `give_up_gap()`
+                            // when `p.gap` or `p.link.beyond` overflows; drain what that
+                            // unlocked right away under the same lock so nothing stalls.
+                            drain_gap = p.link.recv() > recv_before;
+                        }
+                    }
+                } else {
+                    return;
+                }
+            }
+            if dispatch {
+                let msg = match msg {
+                    Msg::Numbered { msg, .. } => *msg,
+                    m => m,
+                };
+                if let Err(why) = refused {
+                    if let Some((socket, why)) = why {
+                        drops.push((conn.peer, socket, why));
+                    }
+                } else {
+                    self.dispatch_locked(&mut s, conn, msg, ordered, public, &mut drops);
+                }
+            }
+            if drain_gap {
+                self.release_gap_locked(&mut s, conn.peer, &mut drops);
+            }
+        }
+        for (peer, socket, why) in drops {
+            self.note_drop(peer, &socket, why);
         }
     }
 
     /// The peer's messages held past a gap (`Peer::gap`) that it has now reached (the
-    /// gap filled, or was given up on), in order, the lock let go between each
-    /// (delivering takes it). One whose connection is gone comes as on the live one:
-    /// it's counted, so nothing would send it again.
+    /// gap filled, or was given up on), delivered in order while holding `state.lock()`
+    /// so no concurrent ordered connection thread can overtake a buffered message. One
+    /// whose connection is gone comes as on the live one: it's counted, so nothing
+    /// would send it again.
     pub(super) fn release_gap(&self, peer: PeerId) {
+        let mut drops: Vec<(PeerId, String, &'static str)> = Vec::new();
+        {
+            let mut s = self.state.lock();
+            self.release_gap_locked(&mut s, peer, &mut drops);
+        }
+        for (peer, socket, why) in drops {
+            self.note_drop(peer, &socket, why);
+        }
+    }
+
+    fn release_gap_locked(
+        &self,
+        s: &mut State,
+        peer: PeerId,
+        drops: &mut Vec<(PeerId, String, &'static str)>,
+    ) {
         let mut n = 0u64;
         loop {
             let (c, m) = {
-                let mut s = self.state.lock();
                 let Some(p) = s.peers.get_mut(&peer) else {
                     return;
                 };
@@ -43,83 +139,27 @@ impl Inner {
                 (if usable { c } else { p.conn.clone() }, m)
             };
             n += 1;
+            let public = c.is_public();
             let m = match m {
                 Msg::Numbered { msg, .. } => *msg,
                 m => m,
             };
-            self.receive_one(&c, m, true, None);
+            self.dispatch_locked(s, &c, m, true, public, drops);
         }
     }
 
-    fn receive_one(&self, conn: &Arc<Conn>, msg: Msg, ordered: bool, drain: Option<u64>) {
-        let draining = drain.is_some();
-        // A number belongs to the ordered stream; a datagram with one is a lie.
-        if !ordered && matches!(msg, Msg::Numbered { .. }) {
-            return;
-        }
-        // What a public player sends is bounded and scrubbed first, outside the lock;
-        // whether it's then dropped is decided below, under the same lock that counts
-        // its number (see `refused`).
-        let mut msg = msg;
-        let public = conn.is_public();
-        let refused = if public {
-            let body = match &mut msg {
-                Msg::Numbered { msg, .. } => &mut **msg,
-                m => m,
-            };
-            self.bound_public(conn, body)
-        } else {
-            Ok(())
-        };
-        // One lock from here to delivery: the session (see `link`), what is about the
-        // session itself, what waits for the peer's `Msg::Session`, and the numbers of
-        // what came, which drop what we already have. A number counted (and
-        // acknowledged) is a message delivered, held, or dropped on purpose, never one
-        // lost because the peer went, or started waiting, between the two.
-        let mut s = self.state.lock();
-        if ordered {
-            if let Some(p) = s.peers.get_mut(&conn.peer) {
-                if drain.is_some_and(|cut| cut != p.drain_cut) {
-                    return;
-                }
-                if Arc::ptr_eq(&p.conn, conn)
-                    || p.prior.iter().any(|x| Arc::ptr_eq(&x.conn, conn))
-                    || conn.retired()
-                {
-                    if let &Msg::Session {
-                        mine,
-                        yours,
-                        sent,
-                        recv,
-                        first,
-                    } = &msg
-                    {
-                        self.session_from(s, conn, mine, yours, Standing { sent, recv, first });
-                        return;
-                    }
-                    if !self.accept_ordered_msg(p, conn, &msg, draining) {
-                        return;
-                    }
-                }
-            } else {
-                return;
-            }
-        }
-        let msg = match msg {
-            Msg::Numbered { msg, .. } => *msg,
-            m => m,
-        };
-        if let Err(why) = refused {
-            drop(s);
-            if let Some((socket, why)) = why {
-                self.note_drop(conn.peer, &socket, why);
-            }
-            return;
-        }
-        if public && let Some(drop_msg) = check_public_rate(&mut s, conn.peer, &msg) {
-            drop(s);
+    fn dispatch_locked(
+        &self,
+        s: &mut State,
+        conn: &Arc<Conn>,
+        msg: Msg,
+        ordered: bool,
+        public: bool,
+        drops: &mut Vec<(PeerId, String, &'static str)>,
+    ) {
+        if public && let Some(drop_msg) = check_public_rate(s, conn.peer, &msg) {
             if let Some((socket, why)) = drop_msg {
-                self.note_drop(conn.peer, socket, why);
+                drops.push((conn.peer, socket.to_owned(), why));
             }
             return;
         }
@@ -144,7 +184,7 @@ impl Inner {
             Some(i) if ordered && i > 0 => {
                 p.held_bytes += weight(&msg);
                 p.prior[i].held.push(msg);
-                self.check_hold(&mut s, conn.peer);
+                self.check_hold(s, conn.peer);
                 return;
             }
             Some(_) => {}
@@ -152,7 +192,7 @@ impl Inner {
                 if ordered && !p.prior.is_empty() {
                     p.held_bytes += weight(&msg);
                     p.held.push(msg);
-                    self.check_hold(&mut s, conn.peer);
+                    self.check_hold(s, conn.peer);
                     return;
                 }
             }
@@ -168,7 +208,7 @@ impl Inner {
         }
         let (dropped, over) = (s.inbox.dropped, s.inbox.over_share);
         s.handle(self.me, conn.peer, msg, ordered);
-        relay::drain(self, &mut s);
+        relay::drain(self, s);
         self.log_inbox_drops(
             conn.peer,
             dropped,
@@ -186,6 +226,7 @@ impl Inner {
         conn: &Arc<Conn>,
         msg: &Msg,
         draining: bool,
+        refused: bool,
     ) -> bool {
         match msg {
             &Msg::Ack { recv } => {
@@ -245,7 +286,10 @@ impl Inner {
                 p.conn.send(&Msg::Ack { recv: n });
             }
             if n > p.link.recv() {
-                // Past a gap: held until what's before it comes (`release_gap`).
+                if refused {
+                    return true;
+                }
+                // Past a gap: held until what's before it comes (`release_gap_locked`).
                 if p.gap.is_empty() {
                     (self.log)(&format!(
                         "lan peer {} ({}): message {n} came before {}: holding it until that comes",
@@ -261,8 +305,16 @@ impl Inner {
                         "lan peer {}: too much waiting on a gap in its messages; delivering without it",
                         conn.peer
                     ));
-                    let (mut rem_len, mut rem_bytes) = (p.gap.len(), p.gap_bytes);
                     let mut released = p.link.recv();
+                    let (mut rem_len, mut rem_bytes) = p
+                        .gap
+                        .range((
+                            std::ops::Bound::Excluded(released),
+                            std::ops::Bound::Unbounded,
+                        ))
+                        .fold((0usize, 0usize), |(l, b), (_, (_, m))| {
+                            (l + 1, b + weight(m))
+                        });
                     while rem_len > MOVE_HOLD_MAX || rem_bytes > MOVE_HOLD_BYTES {
                         p.link.give_up_gap();
                         let now_recv = p.link.recv();
@@ -285,9 +337,8 @@ impl Inner {
         true
     }
 
-    /// Zero-allocation fast path for unreliable `Msg::ChanData` datagrams (`ordered = false`).
-    /// Mirrors `receive_one` for `Msg::ChanData` without allocating owned `String`/`Vec<u8>`
-    /// fields until a packet is actually queued into the inbox or opens a new channel request.
+    /// Single-item convenience wrapper over `receive_chan_data_batch` for unreliable
+    /// `Msg::ChanData` datagrams (`ordered = false`).
     fn receive_chan_data(&self, conn: &Arc<Conn>, socket: &str, channel: u8, data: &[u8]) {
         self.receive_chan_data_batch(&[crate::mesh::ChanDataItem {
             conn: conn.clone(),
@@ -715,203 +766,5 @@ fn check_public_rate(
 }
 
 #[cfg(test)]
-mod chan_count_tests {
-    use super::*;
-
-    fn assert_counts_match_chans(s: &State) {
-        let mut expected: HashMap<PeerId, usize> = HashMap::new();
-        for (peer, _) in s.chans.keys() {
-            *expected.entry(*peer).or_insert(0) += 1;
-        }
-        assert_eq!(
-            s.chans_per_peer, expected,
-            "chans_per_peer drifted from chans"
-        );
-    }
-
-    #[test]
-    fn high_channel_count_enforces_public_limit_and_stays_consistent() {
-        let mut s = State::default();
-        // Seed 1,024 open channels across many unrelated peers.
-        for i in 0..1024usize {
-            let p = PeerId((i as u128 + 1).to_le_bytes());
-            let sock = format!("other:{i}");
-            s.insert_chan((p, sock.clone()), Chan::new(ChanState::Open, sock.as_str()));
-        }
-        let pub_peer = PeerId([0xF0; 16]);
-        // Fill pub_peer up to PUBLIC_CHANNELS using ChanRequest and ChanData.
-        for i in 0..PUBLIC_CHANNELS {
-            let sock = format!("pub:{i}");
-            let msg = if i % 2 == 0 {
-                Msg::ChanRequest {
-                    socket: sock.clone(),
-                }
-            } else {
-                Msg::ChanData {
-                    socket: sock.clone(),
-                    channel: 0,
-                    reliable: false,
-                    data: vec![1, 2, 3],
-                }
-            };
-            assert!(check_public_rate(&mut s, pub_peer, &msg).is_none());
-            s.handle_chan(pub_peer, msg, false);
-        }
-        assert_eq!(s.peer_chan_count(pub_peer), PUBLIC_CHANNELS);
-        assert_counts_match_chans(&s);
-
-        // Unopened ChanRequest and ChanData bursts must be rejected once at limit.
-        let extra_req = Msg::ChanRequest {
-            socket: "pub:overflow-req".into(),
-        };
-        let extra_data = Msg::ChanData {
-            socket: "pub:overflow-data".into(),
-            channel: 0,
-            reliable: false,
-            data: vec![9],
-        };
-        for _ in 0..32 {
-            assert!(check_public_rate(&mut s, pub_peer, &extra_req).is_some());
-            assert!(check_public_rate(&mut s, pub_peer, &extra_data).is_some());
-        }
-
-        // Traffic on an already-open socket from pub_peer is still allowed.
-        let existing_data = Msg::ChanData {
-            socket: "pub:0".into(),
-            channel: 0,
-            reliable: false,
-            data: vec![42],
-        };
-        assert!(check_public_rate(&mut s, pub_peer, &existing_data).is_none());
-        assert_counts_match_chans(&s);
-    }
-
-    #[test]
-    fn duplicate_chan_request_retries_never_double_increment() {
-        let mut s = State::default();
-        let peer = PeerId([0x22; 16]);
-        let key = (peer, "retry:sock".to_string());
-        // Direct insert_chan with duplicate key must not double-count.
-        assert!(
-            s.insert_chan(key.clone(), Chan::new(ChanState::Requested, "retry:sock"))
-                .is_none()
-        );
-        assert!(
-            s.insert_chan(key.clone(), Chan::new(ChanState::Open, "retry:sock"))
-                .is_some()
-        );
-        assert_eq!(s.peer_chan_count(peer), 1);
-        assert_counts_match_chans(&s);
-
-        // Repeated ChanRequest retries on an unopened/requested socket via handle_chan.
-        for _ in 0..10 {
-            s.handle_chan(
-                peer,
-                Msg::ChanRequest {
-                    socket: "retry:sock2".into(),
-                },
-                true,
-            );
-        }
-        assert_eq!(s.peer_chan_count(peer), 2);
-        assert_counts_match_chans(&s);
-    }
-
-    #[test]
-    fn mixed_open_unopened_chan_data_handles_under_single_state_lock() {
-        let mut s = State::default();
-        let peer = PeerId([0x33; 16]);
-        let open_sock = "open:0";
-        s.insert_chan(
-            (peer, open_sock.to_string()),
-            Chan::new(ChanState::Open, open_sock),
-        );
-        let now = Instant::now();
-        // Mix of open and unopened sockets processed sequentially under the same State.
-        let sockets = [open_sock, "new:a", open_sock, "new:b", "new:a", open_sock];
-        let mut pushed = 0usize;
-        for sock in sockets {
-            if !s.chans.contains_key(by(&(peer, sock)))
-                && s.peer_chan_count(peer) >= PUBLIC_CHANNELS
-            {
-                continue;
-            }
-            if s.handle_chan_data_at(
-                crate::lan::channel::IncomingChanData {
-                    from: peer,
-                    socket: sock,
-                    channel: 0,
-                    data: b"payload",
-                    ordered: false,
-                },
-                now,
-                false,
-            ) {
-                pushed += 1;
-            }
-        }
-        assert_eq!(pushed, 3);
-        assert_eq!(s.peer_chan_count(peer), 3);
-        assert_counts_match_chans(&s);
-    }
-
-    #[test]
-    fn peer_gone_close_and_retain_clean_up_chans_per_peer_without_leaks() {
-        let mut s = State::default();
-        let me = PeerId([0x01; 16]);
-        let p1 = PeerId([0x11; 16]);
-        let p2 = PeerId([0x12; 16]);
-        let p3 = PeerId([0x13; 16]);
-
-        for i in 0..4 {
-            let sock = format!("p1:{i}");
-            s.insert_chan(
-                (p1, sock.clone()),
-                Chan::new(ChanState::Open, sock.as_str()),
-            );
-        }
-        for i in 0..3 {
-            let sock = format!("p2:{i}");
-            s.insert_chan(
-                (p2, sock.clone()),
-                Chan::new(ChanState::Open, sock.as_str()),
-            );
-        }
-        for i in 0..2 {
-            let sock = format!("p3:{i}");
-            s.insert_chan(
-                (p3, sock.clone()),
-                Chan::new(ChanState::Open, sock.as_str()),
-            );
-        }
-        assert_counts_match_chans(&s);
-
-        // Close a single channel on p1.
-        s.close_chan((p1, "p1:0".to_string()), false);
-        assert_eq!(s.peer_chan_count(p1), 3);
-        assert_counts_match_chans(&s);
-
-        // Closing a non-existent channel is a no-op.
-        s.close_chan((p1, "missing".to_string()), false);
-        assert_eq!(s.peer_chan_count(p1), 3);
-        assert_counts_match_chans(&s);
-
-        // peer_gone removes all remaining channels for p1 and drops its counter entry.
-        s.peer_gone(me, p1);
-        assert_eq!(s.peer_chan_count(p1), 0);
-        assert!(!s.chans_per_peer.contains_key(&p1));
-        assert_counts_match_chans(&s);
-
-        // retain_chans removes selected channels and drops zeroed PeerId entries.
-        s.retain_chans(|(p, k), _| !(*p == p2 && k != "p2:0") && *p != p3);
-        assert_eq!(s.peer_chan_count(p2), 1);
-        assert_eq!(s.peer_chan_count(p3), 0);
-        assert!(!s.chans_per_peer.contains_key(&p3));
-        assert_counts_match_chans(&s);
-
-        // Removing the final channel for p2 deletes its entry too.
-        assert!(s.remove_chan(&(p2, "p2:0".to_string())).is_some());
-        assert!(s.chans.is_empty());
-        assert!(s.chans_per_peer.is_empty());
-    }
-}
+#[path = "tests/chan_count.rs"]
+mod chan_count_tests;

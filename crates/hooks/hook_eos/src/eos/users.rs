@@ -15,7 +15,7 @@ use super::abi::{self, result::*};
 use super::ids::{self, Kind};
 use super::{
     Kind as Listen, add_listener, call, for_each_listener, hand_out, lan, later, owned_str,
-    release, remove_listener, trace,
+    release, trace,
 };
 
 #[path = "users_auth_info.rs"]
@@ -166,16 +166,10 @@ crate::sys::ffi::ffi_fn! {
     }
 }
 
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn notify_never(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-        add_listener(Listen::Never, f, cd, None)
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn remove_notify(_h: usize, id: u64) {
-        remove_listener(id);
-    }
+super::shared_handles::eos_notify_pair! {
+    remove: remove_notify;
+    notify_never => Listen::Never,
+    connect_notify_status => Listen::ConnectLoginStatus,
 }
 
 // ---- Connect ----
@@ -391,12 +385,6 @@ crate::sys::ffi::ffi_fn! {
         } else {
             0
         }
-    }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn connect_notify_status(_h: usize, _o: usize, cd: usize, f: usize) -> u64 {
-        add_listener(Listen::ConnectLoginStatus, f, cd, None)
     }
 }
 

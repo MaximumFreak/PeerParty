@@ -473,7 +473,7 @@ unsafe fn set_device(
     let changed = prev.ty != ty
         || prev.state != state
         || prev.device_id.to_bytes() != found.as_deref().unwrap_or("").as_bytes();
-    if is_active && changed && found.is_some() {
+    if is_active && changed && (found.is_some() || ty == SELECTION_NONE) {
         voice::choose_device(!input, choice);
     }
     let new = Selection {

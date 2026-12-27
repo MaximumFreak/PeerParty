@@ -30,7 +30,10 @@ pub fn error_json(status: u16, code: &str, message: &str) -> String {
 /// Returns `true` when `path` targets commerce, billing, store, payment, purchase,
 /// or entitlement endpoints that PeerParty strictly refuses with `403`.
 pub fn is_commerce_or_billing_path(path: &str) -> bool {
-    let lower = path.split('?').next().unwrap_or(path).to_ascii_lowercase();
+    let (lower, has_nul) = crate::util::http::normalize_refusal_path(path);
+    if has_nul {
+        return true;
+    }
     lower.split('/').filter(|s| !s.is_empty()).any(|seg| {
         matches!(
             seg,
@@ -333,5 +336,22 @@ mod tests {
         assert_eq!(rd.get_str("roomGroupName"), Some("classic"));
         assert_eq!(rd.get("totalCapacity").as_u64(), Some(2));
         assert_eq!(rd.get("quickmatchRoom").as_bool(), Some(true));
+    }
+
+    #[test]
+    fn commerce_refusal_normalizes_obfuscated_paths() {
+        for p in [
+            "/v1/billing/ws",
+            "/v1/%62illing/ws",
+            "/v1/%2562illing/ws",
+            "/\\billing",
+            "/v1/rooms/../billing",
+            "/v1//store",
+            "/v1/%00health",
+        ] {
+            assert!(is_commerce_or_billing_path(p), "expected refused: {p}");
+        }
+        assert!(!is_commerce_or_billing_path("/v1/rooms"));
+        assert!(!is_commerce_or_billing_path("/health"));
     }
 }

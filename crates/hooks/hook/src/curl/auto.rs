@@ -22,7 +22,7 @@
 //! `SSL_CTX`, and their original `SSL_CTX_set_verify` callback runs untouched.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_char;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
@@ -196,14 +196,17 @@ impl Drop for ConnectGuard {
                 if *pp == 0 {
                     let saved = *saved_cb;
                     if saved != 0
+                        && crate::sys::read::readable(slot_addr, std::mem::size_of::<usize>())
                         && crate::sys::win::writable(slot_addr, std::mem::size_of::<usize>())
                     {
-                        // Restore while holding `map` so neither external nor subsequent
-                        // PeerParty `SSL_connect` calls can observe a stale zeroed slot.
-                        // SAFETY: `slot_addr` was validated as aligned and writable, and holds the
-                        // saved callback pointer slot we temporarily cleared.
+                        // Restore while holding `map` using CAS from 0 so we never overwrite
+                        // memory if the SSL_CTX was freed and reused by another object while
+                        // `SSL_connect` was running.
+                        // SAFETY: `slot_addr` was validated as aligned, readable, and writable;
+                        // CAS(0 -> saved) only writes if the slot still holds our cleared zero.
                         let slot = unsafe { AtomicUsize::from_ptr(slot_addr as *mut usize) };
-                        slot.store(saved, Ordering::Release);
+                        let _ =
+                            slot.compare_exchange(0, saved, Ordering::AcqRel, Ordering::Acquire);
                     }
                     if *ext == 0 {
                         map.remove(&slot_addr);
@@ -243,17 +246,39 @@ impl Drop for ConnectGuard {
 #[derive(Default)]
 struct Tracked {
     ssl_to_ctx: HashMap<usize, usize>,
+    ssl_to_ctx_order: VecDeque<usize>,
     ctx_verify_cb: HashMap<usize, usize>,
     /// Bitmask of zero `usize` words in `ctx[0..CTX_SCAN_WORDS]` recorded when libcurl
     /// calls `SSL_CTX_set_verify(ctx, mode, NULL)` before `CURLOPT_SSL_CTX_FUNCTION`.
     ctx_zero_mask: HashMap<usize, u64>,
+    ctx_zero_mask_order: VecDeque<usize>,
     /// `(slot_addr, callback_addr)` for an `app_verify_callback` installed inside
     /// `CURLOPT_SSL_CTX_FUNCTION` (via `SSL_CTX_set_cert_verify_callback`).
     ssl_app_verify: HashMap<usize, (usize, usize)>,
+    ssl_app_verify_order: VecDeque<usize>,
     /// `ctx -> slot_addr` for any `SSL_CTX` whose `app_verify_callback` slot was observed.
     ctx_app_verify: HashMap<usize, usize>,
+    ctx_app_verify_order: VecDeque<usize>,
     ssl_verify_cb: HashMap<usize, usize>,
     peerparty_ssls: HashSet<usize>,
+    peerparty_ssls_order: VecDeque<usize>,
+}
+
+impl Tracked {
+    fn insert_peerparty_ssl(&mut self, ssl: usize) {
+        if self.peerparty_ssls.contains(&ssl) {
+            return;
+        }
+        while self.peerparty_ssls.len() >= MAX_TRACKED {
+            if let Some(old) = self.peerparty_ssls_order.pop_front() {
+                self.peerparty_ssls.remove(&old);
+            } else {
+                break;
+            }
+        }
+        self.peerparty_ssls_order.push_back(ssl);
+        self.peerparty_ssls.insert(ssl);
+    }
 }
 
 struct OsslCopy {
@@ -439,10 +464,15 @@ fn handle_set_verify(index: usize, ctx: usize, mode: i32, cb: usize) {
         } else if cb == 0 {
             t.ctx_verify_cb.remove(&ctx);
             if let Some(mask) = zero_word_mask(ctx) {
-                if t.ctx_zero_mask.len() >= MAX_TRACKED && !t.ctx_zero_mask.contains_key(&ctx) {
-                    t.ctx_zero_mask.clear();
-                }
-                t.ctx_zero_mask.insert(ctx, mask);
+                let t = &mut *t;
+                crate::util::baas::bounded_fifo_insert(
+                    &mut t.ctx_zero_mask,
+                    &mut t.ctx_zero_mask_order,
+                    ctx,
+                    mask,
+                    MAX_TRACKED,
+                    true,
+                );
             }
         }
     }
@@ -458,10 +488,15 @@ fn handle_ssl_new(index: usize, ctx: usize) -> usize {
     let ssl = unsafe { orig.call(ctx) };
     if ssl != 0 && ctx != 0 {
         let mut t = crate::sys::lock(&OSSL.tracked);
-        if t.ssl_to_ctx.len() >= MAX_TRACKED && !t.ssl_to_ctx.contains_key(&ssl) {
-            t.ssl_to_ctx.clear();
-        }
-        t.ssl_to_ctx.insert(ssl, ctx);
+        let t = &mut *t;
+        crate::util::baas::bounded_fifo_insert(
+            &mut t.ssl_to_ctx,
+            &mut t.ssl_to_ctx_order,
+            ssl,
+            ctx,
+            MAX_TRACKED,
+            true,
+        );
         if let Some(cb) = t.ctx_verify_cb.get(&ctx).copied() {
             // Never wipe ssl_verify_cb: live SSL handles on wrapped contexts rely on it
             // to invoke the game's callback for external hosts.
@@ -473,14 +508,22 @@ fn handle_ssl_new(index: usize, ctx: usize) -> usize {
             && let Some(ranges) = OSSL.copies[index].code_ranges.get()
             && let Some(app_cb) = find_new_ctx_code_cb(ctx, zero_mask, ranges)
         {
-            if t.ssl_app_verify.len() >= MAX_TRACKED && !t.ssl_app_verify.contains_key(&ssl) {
-                t.ssl_app_verify.clear();
-            }
-            t.ssl_app_verify.insert(ssl, app_cb);
-            if t.ctx_app_verify.len() >= MAX_TRACKED && !t.ctx_app_verify.contains_key(&ctx) {
-                t.ctx_app_verify.clear();
-            }
-            t.ctx_app_verify.insert(ctx, app_cb.0);
+            crate::util::baas::bounded_fifo_insert(
+                &mut t.ssl_app_verify,
+                &mut t.ssl_app_verify_order,
+                ssl,
+                app_cb,
+                MAX_TRACKED,
+                true,
+            );
+            crate::util::baas::bounded_fifo_insert(
+                &mut t.ctx_app_verify,
+                &mut t.ctx_app_verify_order,
+                ctx,
+                app_cb.0,
+                MAX_TRACKED,
+                true,
+            );
         } else {
             t.ssl_app_verify.remove(&ssl);
         }
@@ -565,10 +608,7 @@ fn maybe_trust_peerparty_ca(index: usize, ssl: usize, host_ptr: usize) {
     if rc == 1 {
         let mut t = crate::sys::lock(&OSSL.tracked);
         t.ssl_to_ctx.remove(&ssl);
-        if t.peerparty_ssls.len() >= MAX_TRACKED {
-            t.peerparty_ssls.clear();
-        }
-        t.peerparty_ssls.insert(ssl);
+        t.insert_peerparty_ssl(ssl);
     }
     let label = OSSL.copies[index].label();
     crate::log::throttled_key(("curl ossl ca", label, &host), 1, |_| {

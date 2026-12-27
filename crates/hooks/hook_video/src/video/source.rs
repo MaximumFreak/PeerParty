@@ -436,7 +436,7 @@ fn screen_size_matches(sw: i32, sh: i32, vw: u32, vh: u32, tw: u32, th: u32) -> 
     near(sw, sh, vw, vh) || near(sw, sh, tw, th)
 }
 
-/// Issues `mat_setvideomode <tw> <th 1>` through `engine.dll`'s `IVEngineClient`.
+/// Issues `mat_setvideomode <tw> <th> 1` through `engine.dll`'s `IVEngineClient`.
 fn issue_resize(tw: u32, th: u32, vw: u32, vh: u32) -> Option<(usize, u32)> {
     let cmd = format_videomode_cmd(tw, th)?;
     let engine = com::module("engine.dll");

@@ -182,9 +182,10 @@ impl Peer {
     /// Whether there is room to hold `len` more bytes. A peer over the limit is one that
     /// isn't following the protocol; it is dropped, and what it had held with it.
     fn room_for(&mut self, len: usize) -> bool {
-        self.held += len + CMD_COST;
+        let cost = len.saturating_add(CMD_COST);
+        self.held = self.held.saturating_add(cost);
         if self.held > HOLD_MAX {
-            self.held = self.holding() + len + CMD_COST;
+            self.held = self.holding().saturating_add(cost);
             if self.held > HOLD_MAX {
                 self.channels.clear();
                 self.state = State::Disconnected;

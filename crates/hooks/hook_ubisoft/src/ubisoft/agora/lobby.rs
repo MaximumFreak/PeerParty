@@ -25,6 +25,7 @@ const MATCHMAKING: u8 = 5;
 const NOT_HERE: u32 = 1;
 
 pub(super) fn serve(conn: TcpStream) {
+    let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(120)));
     let mut reader = BufReader::new(&conn);
     let mut header = [0; 8];
     if reader.read_exact(&mut header).is_err() {
@@ -161,26 +162,8 @@ fn answer_task(service: u8, task: u8, args: &[Value]) -> (u32, Option<Vec<Vec<Va
 
 #[cfg(test)]
 mod tests {
+    use super::super::auth::tests::OneByteReader;
     use super::*;
-
-    struct OneByteReader {
-        data: Vec<u8>,
-        pos: usize,
-    }
-
-    impl Read for OneByteReader {
-        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-            let Some(&b) = self.data.get(self.pos) else {
-                return Ok(0);
-            };
-            let Some(slot) = buf.first_mut() else {
-                return Ok(0);
-            };
-            *slot = b;
-            self.pos += 1;
-            Ok(1)
-        }
-    }
 
     fn frame(payload: &[u8]) -> Vec<u8> {
         let mut out = (payload.len() as u32).to_le_bytes().to_vec();

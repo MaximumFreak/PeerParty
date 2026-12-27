@@ -77,6 +77,15 @@ pub(super) fn make_lobby(
     lobby
 }
 
+fn sanitize_match_name(raw: &str) -> Option<&str> {
+    if raw.len() > 64 {
+        return None;
+    }
+    raw.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        .then_some(raw)
+}
+
 fn handle_match_envelope(
     lan: &Lan,
     conn_id: u64,
@@ -85,29 +94,22 @@ fn handle_match_envelope(
     env: &Json,
 ) -> Option<Option<String>> {
     if !env.get("match_create").is_null() {
-        let name = env.get("match_create").get_str("name").unwrap_or_default();
+        let raw_name = env.get("match_create").get_str("name").unwrap_or_default();
+        let name = if raw_name.is_empty() {
+            ""
+        } else if let Some(valid) = sanitize_match_name(raw_name) {
+            valid
+        } else {
+            return Some(Some(error_reply(cid, 3, "invalid match name")));
+        };
         let match_id = if name.is_empty() {
             format!("{}.peerparty", uuid())
         } else {
             format!("{name}.peerparty")
         };
-        let lobby = make_lobby(
-            match_id.clone(),
-            MATCH_NS,
-            lan.me(),
-            64,
-            Permission::Public,
-            name,
-        );
-        let created = match lan.create_lobby(lobby) {
-            Ok(l) => l,
-            Err(_) => {
-                if let Some(existing) = lan.lobby(&match_id) {
-                    existing
-                } else {
-                    return Some(Some(error_reply(cid, 0, "failed to create match")));
-                }
-            }
+        let lobby = make_lobby(match_id, MATCH_NS, lan.me(), 64, Permission::Public, name);
+        let Ok(created) = lan.create_lobby(lobby) else {
+            return Some(Some(error_reply(cid, 0, "failed to create match")));
         };
         {
             let mut sockets =
@@ -782,4 +784,18 @@ pub(crate) fn handle_envelope(conn_id: u64, session_id: &str, text: &str) -> Opt
 
     crate::log_gap!("nakama", "rt unknown envelope");
     Some(error_reply(cid, 3, "unsupported realtime command"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_match_name;
+
+    #[test]
+    fn sanitize_match_name_rejects_unsafe_or_overlong_names() {
+        assert_eq!(sanitize_match_name("room-1_a"), Some("room-1_a"));
+        assert_eq!(sanitize_match_name("../evil"), None);
+        assert_eq!(sanitize_match_name("a/b"), None);
+        assert_eq!(sanitize_match_name("has space"), None);
+        assert_eq!(sanitize_match_name(&"a".repeat(65)), None);
+    }
 }

@@ -414,10 +414,13 @@ pub fn port() -> u16 {
 }
 
 fn evict_idle_matches(st: &mut RollbackState) {
+    let before = st.matches.len();
     st.matches
         .retain(|_, m| m.last_activity.elapsed() < MATCH_IDLE_TTL);
-    st.addr_to_match
-        .retain(|_, mid| st.matches.contains_key(mid));
+    if st.matches.len() != before {
+        st.addr_to_match
+            .retain(|_, mid| st.matches.contains_key(mid));
+    }
 }
 
 /// Registers an expected match before clients connect.
@@ -797,5 +800,61 @@ mod tests {
         short_ack.push(1);
         short_ack.extend_from_slice(&5u32.to_le_bytes());
         assert!(parse_client_packet(&short_ack).is_none());
+    }
+
+    #[test]
+    fn evict_idle_matches_preserves_live_and_cleans_expired() {
+        let mut st = RollbackState::default();
+        let now = Instant::now();
+        let live_addr = SocketAddr::from(([127, 0, 0, 1], 40001));
+        let stale_addr = SocketAddr::from(([127, 0, 0, 1], 40002));
+
+        st.matches.insert(
+            "live".to_string(),
+            RollbackMatch {
+                expected_players: 2,
+                started: false,
+                server_seq: 0,
+                last_activity: now,
+                players: Vec::new(),
+            },
+        );
+        st.addr_to_match.insert(live_addr, "live".to_string());
+
+        // No-eviction path: live match and addr_to_match entry are preserved.
+        evict_idle_matches(&mut st);
+        assert_eq!(st.matches.len(), 1);
+        assert!(st.matches.contains_key("live"));
+        assert_eq!(st.addr_to_match.len(), 1);
+        assert_eq!(
+            st.addr_to_match.get(&live_addr).map(String::as_str),
+            Some("live")
+        );
+
+        // Add an expired match when the clock permits subtracting past MATCH_IDLE_TTL.
+        if let Some(expired_at) = now.checked_sub(MATCH_IDLE_TTL + Duration::from_secs(1)) {
+            st.matches.insert(
+                "stale".to_string(),
+                RollbackMatch {
+                    expected_players: 2,
+                    started: false,
+                    server_seq: 0,
+                    last_activity: expired_at,
+                    players: Vec::new(),
+                },
+            );
+            st.addr_to_match.insert(stale_addr, "stale".to_string());
+
+            evict_idle_matches(&mut st);
+            assert_eq!(st.matches.len(), 1);
+            assert!(st.matches.contains_key("live"));
+            assert!(!st.matches.contains_key("stale"));
+            assert_eq!(st.addr_to_match.len(), 1);
+            assert_eq!(
+                st.addr_to_match.get(&live_addr).map(String::as_str),
+                Some("live")
+            );
+            assert!(!st.addr_to_match.contains_key(&stale_addr));
+        }
     }
 }

@@ -55,7 +55,9 @@ use dxgi_redirect::{
 use dxgi_tables::{
     DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, MAX_COLOR_SPACES, MAX_STATES,
 };
-use dxgi_tables::{DxgiHooks, DxgiState, SwapStateTable, is_device_removed_hr};
+use dxgi_tables::{
+    DxgiHooks, DxgiState, SwapStateTable, is_device_removed_hr, register_swap_destruction_notifier,
+};
 
 type Present = unsafe extern "system" fn(usize, u32, u32) -> i32;
 type Present1 = unsafe extern "system" fn(usize, u32, u32, usize) -> i32;
@@ -63,18 +65,6 @@ type Resize = unsafe extern "system" fn(usize, u32, u32, u32, u32, u32) -> i32;
 type Resize1 =
     unsafe extern "system" fn(usize, u32, u32, u32, u32, u32, *const u32, *const usize) -> i32;
 type SetColorSpace = unsafe extern "system" fn(usize, u32) -> i32;
-type DestructionCallback = unsafe extern "system" fn(*mut std::ffi::c_void);
-
-com::com_interfaces! {
-    /// `ID3DDestructionNotifier` (`{a06eb39a-50da-425b-8c31-4eecd6c270f3}`).
-    struct ID3DDestructionNotifier = peerparty_base::com::Guid(
-        0xa06e_b39a,
-        0x50da,
-        0x425b,
-        [0x8c, 0x31, 0x4e, 0xec, 0xd6, 0xc2, 0x70, 0xf3],
-    );
-}
-
 use super::E_FAIL;
 
 static HOOKS: DxgiHooks = DxgiHooks::new();
@@ -107,11 +97,15 @@ fn drain_pending_evicts() {
     if pending.is_empty() {
         return;
     }
-    let (removed, dead_devs) = {
+    let (removed, evicted_swaps, dead_devs) = {
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
         let mut removed = Vec::with_capacity(pending.len());
+        let mut evicted_swaps = Vec::with_capacity(pending.len());
         let mut dead_devs = Vec::new();
-        for &swap in &pending {
+        for &(swap, epoch) in &pending {
+            if epoch != 0 && st.peek_mut(swap).is_some_and(|s| s.epoch != epoch) {
+                continue;
+            }
             if let Some(s) = st.remove(swap) {
                 if let Kind::D3d12(dev) = s.kind
                     && !st.any(|other| other.kind == Kind::D3d12(dev))
@@ -119,10 +113,13 @@ fn drain_pending_evicts() {
                 {
                     dead_devs.push(dev);
                 }
+                evicted_swaps.push(swap);
                 removed.push(s);
+            } else {
+                evicted_swaps.push(swap);
             }
         }
-        (removed, dead_devs)
+        (removed, evicted_swaps, dead_devs)
     };
     if !removed.is_empty() {
         let count = removed.len();
@@ -131,7 +128,7 @@ fn drain_pending_evicts() {
         drop(removed);
         log!("video: DXGI swap chain destroyed: released {count} swap chain state(s)");
     }
-    for swap in pending {
+    for swap in evicted_swaps {
         STATE.forget_color_space(swap);
         d3d12::forget_swap(swap);
     }
@@ -173,21 +170,29 @@ fn evict_swap_state(swap: usize) -> (bool, Option<usize>) {
 /// Non-blocking eviction invoked from `ID3DDestructionNotifier` when a swap chain's COM
 /// refcount hits zero. Uses `try_lock()` and drops `State` outside the lock so it can
 /// never deadlock if invoked re-entrantly on a thread already holding `STATE`.
-fn evict_swap_nonblocking(swap: usize) {
+/// When `epoch != 0`, skips eviction if a newer swap chain already occupies `swap`.
+fn evict_swap_nonblocking(swap: usize, epoch: u64) {
     if swap == 0 {
         return;
     }
-    let (removed, dead_dev) = if let Some(mut st) = STATE.states.try_lock() {
-        let removed = st.remove(swap);
-        let dead_dev = removed.as_ref().and_then(|s| match s.kind {
-            Kind::D3d12(dev) if !st.any(|other| other.kind == Kind::D3d12(dev)) => Some(dev),
-            _ => None,
-        });
-        (removed, dead_dev)
+    let (removed, dead_dev, skip_side_tables) = if let Some(mut st) = STATE.states.try_lock() {
+        if epoch != 0 && st.peek_mut(swap).is_some_and(|s| s.epoch != epoch) {
+            (None, None, true)
+        } else {
+            let removed = st.remove(swap);
+            let dead_dev = removed.as_ref().and_then(|s| match s.kind {
+                Kind::D3d12(dev) if !st.any(|other| other.kind == Kind::D3d12(dev)) => Some(dev),
+                _ => None,
+            });
+            (removed, dead_dev, false)
+        }
     } else {
-        STATE.queue_pending_evict(swap);
-        (None, None)
+        STATE.queue_pending_evict(swap, epoch);
+        (None, None, true)
     };
+    if skip_side_tables {
+        return;
+    }
     if STATE.has_color_spaces.load(Ordering::Acquire) {
         if let Some(mut table) = STATE.color_spaces.try_lock() {
             table.forget(swap);
@@ -198,7 +203,7 @@ fn evict_swap_nonblocking(swap: usize) {
                 .has_color_spaces
                 .store(!table.is_empty(), Ordering::Release);
         } else {
-            STATE.queue_pending_evict(swap);
+            STATE.queue_pending_evict(swap, epoch);
         }
     }
     if let Some(s) = removed {
@@ -211,35 +216,6 @@ fn evict_swap_nonblocking(swap: usize) {
     if let Some(dev) = dead_dev {
         d3d12::forget_device(dev);
     }
-}
-
-crate::sys::ffi::ffi_fn! {
-    unsafe extern "system" fn swap_destroyed_callback(data: *mut std::ffi::c_void) {
-        let swap = data as usize;
-        if swap == 0 {
-            return;
-        }
-        let _ = std::panic::catch_unwind(|| evict_swap_nonblocking(swap));
-    }
-}
-
-/// Registers an `ID3DDestructionNotifier` callback on `swap_ref` so its tracked state
-/// and colour space are evicted automatically when the swap chain is destroyed, without
-/// holding a COM reference to the swap chain. Must be called outside `STATE.states`.
-fn register_swap_destruction_notifier(swap_ref: &ComPtr<IDXGISwapChain>) {
-    let Some(notifier) = swap_ref.query::<ID3DDestructionNotifier>() else {
-        return;
-    };
-    let mut callback_id = 0u32;
-    let _hr: i32 = com::com_call!(
-        notifier.as_raw(),
-        3,
-        (
-            swap_destroyed_callback as DestructionCallback => DestructionCallback,
-            swap_ref.as_raw() as *mut std::ffi::c_void => *mut std::ffi::c_void,
-            &mut callback_id => *mut u32,
-        ) -> i32
-    );
 }
 
 /// Swap chain `swap` was made or retired: evict any stale runtime state and colour space
@@ -305,6 +281,7 @@ impl HeldDevice {
 /// that's gone: the device is compared too.
 struct State {
     swap: usize,
+    epoch: u64,
     window: usize,
     kind: Kind,
     /// Made the first time the overlay is drawn.
@@ -531,7 +508,7 @@ fn state_for<'a>(
     swap_ref: &ComPtr<IDXGISwapChain>,
     window: usize,
     evicted: &mut Vec<State>,
-    register_notifier: &mut bool,
+    register_notifier: &mut Option<u64>,
 ) -> &'a mut State {
     let swap = swap_ref.as_raw();
     let existing_kind = st.peek_mut(swap).map(|s| s.kind);
@@ -564,12 +541,14 @@ fn state_for<'a>(
         }
     };
     if let Some((kind, held, is_new)) = replacement {
-        *register_notifier = true;
+        let epoch = STATE.next_swap_epoch();
+        *register_notifier = Some(epoch);
         let was_one = is_new && st.len() == 1;
         let s = st.insert(
             swap,
             State {
                 swap,
+                epoch,
                 window,
                 kind,
                 drawer: None,
@@ -589,10 +568,12 @@ fn state_for<'a>(
         let s = st.touch_or_insert(
             swap,
             || {
-                *register_notifier = true;
+                let epoch = STATE.next_swap_epoch();
+                *register_notifier = Some(epoch);
                 let (kind, held) = kind_of(swap_ref);
                 State {
                     swap,
+                    epoch,
                     window,
                     kind,
                     drawer: None,
@@ -712,7 +693,7 @@ fn on_present(swap: usize, lower: bool) {
     let space = color_space(swap, desc.format);
     let hdr10 = space == peerparty_protocol::frame_ring::COLOR_SPACE_HDR10;
     let mut need_d3d12_install = false;
-    let mut register_notifier = false;
+    let mut register_notifier = None;
     {
         let mut evicted = Vec::new();
         let mut st = lock_ordered(&STATE.states, LockLevel::Video, "video.dxgi.states");
@@ -777,8 +758,8 @@ fn on_present(swap: usize, lower: bool) {
             }
         }
     }
-    if register_notifier {
-        register_swap_destruction_notifier(&swap_ref);
+    if let Some(epoch) = register_notifier {
+        register_swap_destruction_notifier(&swap_ref, epoch);
     }
     if need_d3d12_install {
         d3d12::install();

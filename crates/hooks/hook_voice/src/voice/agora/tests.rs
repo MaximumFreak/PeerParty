@@ -307,3 +307,93 @@ fn iris_ffi_rejects_null_unreadable_and_unwritable_pointers() {
     };
     assert_eq!(pull_audio_frame_inner(&raw mut ro_pull), -2);
 }
+
+#[test]
+fn device_volume_is_separate_from_signal_volume() {
+    let mut st = AgoraState::default();
+    let doc_sig_play = Json::parse(r#"{"volume":250}"#).unwrap();
+    let doc_sig_rec = Json::parse(r#"{"volume":320}"#).unwrap();
+    let (rc, _, _) = handle_call(
+        &mut st,
+        1,
+        "RtcEngine_adjustPlaybackSignalVolume",
+        &doc_sig_play.to_string(),
+        &[],
+        &[],
+    );
+    assert_eq!(rc, 0);
+    let (rc, _, _) = handle_call(
+        &mut st,
+        1,
+        "RtcEngine_adjustRecordingSignalVolume",
+        &doc_sig_rec.to_string(),
+        &[],
+        &[],
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(st.playback_volume, 250);
+    assert_eq!(st.recording_volume, 320);
+
+    // Reading device volume must report default 255 (100%), not truncated signal volume.
+    let (rc, res, _) = handle_call(
+        &mut st,
+        1,
+        "AudioDeviceManager_getPlaybackDeviceVolume",
+        "{}",
+        &[],
+        &[],
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(Json::parse(&res).unwrap().get("volume").as_i64(), Some(255));
+
+    // Setting device volume must not overwrite >100% signal boost.
+    let (rc, _, _) = handle_call(
+        &mut st,
+        1,
+        "AudioDeviceManager_setPlaybackDeviceVolume",
+        r#"{"volume":128}"#,
+        &[],
+        &[],
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(st.playback_device_volume, 50);
+    assert_eq!(st.playback_volume, 250);
+
+    let (rc, _, _) = handle_call(
+        &mut st,
+        1,
+        "AudioDeviceManager_setRecordingDeviceVolume",
+        r#"{"volume":64}"#,
+        &[],
+        &[],
+    );
+    assert_eq!(rc, 0);
+    assert_eq!(st.recording_device_volume, 25);
+    assert_eq!(st.recording_volume, 320);
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn destroy_engine_tracks_active_handles_and_ignores_unknown() {
+    let mut st = AgoraState {
+        initialized: true,
+        ..Default::default()
+    };
+    super::iris::register_engine(&mut st, 0x1001);
+    super::iris::register_engine(&mut st, 0x1002);
+
+    // Unknown pointer must not reset state or stop pump.
+    assert!(!super::iris::destroy_engine(&mut st, 0xDEAD));
+    assert!(st.initialized);
+    assert_eq!(st.active_engines.len(), 2);
+
+    // Destroying one of two active engines must leave state initialized.
+    assert!(!super::iris::destroy_engine(&mut st, 0x1001));
+    assert!(st.initialized);
+    assert_eq!(st.active_engines.len(), 1);
+
+    // Destroying the last active engine resets state and requests pump stop.
+    assert!(super::iris::destroy_engine(&mut st, 0x1002));
+    assert!(!st.initialized);
+    assert!(st.active_engines.is_empty());
+}

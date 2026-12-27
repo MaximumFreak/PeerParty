@@ -505,3 +505,31 @@ fn resolve_players_prefers_replicated_list_for_owner_and_shadow_for_non_owner() 
     // Once shadow is cleared, non-owner observes host-replicated registered(l).
     assert_eq!(query_events::resolve_players(&l, false, None), vec![p1, p2]);
 }
+
+#[test]
+fn set_registered_matches_hex_join_for_empty_single_and_multiple_peers() {
+    let expected = |players: &[peerparty_core::PeerId]| {
+        players
+            .iter()
+            .map(peerparty_core::PeerId::hex)
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let p1 = peerparty_core::PeerId([
+        0x00, 0x01, 0x0a, 0x0f, 0x10, 0x1a, 0x7f, 0x80, 0x99, 0xa0, 0xab, 0xcd, 0xef, 0xf0, 0xfe,
+        0xff,
+    ]);
+    let p2 = peerparty_core::PeerId([0x11; 16]);
+    let p3 = peerparty_core::PeerId([0x22; 16]);
+
+    for players in [&[][..], &[p1][..], &[p1, p2, p3][..]] {
+        let mut l = Lobby::new(NS);
+        l.id = "sess-reg-hex".into();
+        set_registered(&mut l, players);
+        assert_eq!(
+            hidden(&l, KEY_REGISTERED).as_deref(),
+            Some(expected(players).as_str())
+        );
+        assert_eq!(registered(&l), players);
+    }
+}

@@ -4,6 +4,73 @@ use peerparty_protocol::session::{NORM_MIN, NORM_SCALE, NormRect, PaneSlot};
 use super::{norm_to_egui, slot_monitor};
 use crate::{Axis, Edges, SEAM_TOL, SNAP_RADIUS, SNAP_STOPS, SharedDivider};
 
+struct AxisAccess {
+    neg_edge: fn(&NormRect) -> u16,
+    pos_edge: fn(&NormRect) -> u16,
+    perp_start: fn(&NormRect) -> u16,
+    perp_end: fn(&NormRect) -> u16,
+}
+
+fn collect_axis_dividers(
+    out: &mut Vec<SharedDivider>,
+    slots: &[PaneSlot],
+    here: impl Fn(&PaneSlot) -> bool,
+    candidates: Vec<u16>,
+    axis: Axis,
+) {
+    let a = match axis {
+        Axis::Vertical => AxisAccess {
+            neg_edge: |r| r.right(),
+            pos_edge: |r| r.x,
+            perp_start: |r| r.y,
+            perp_end: |r| r.bottom(),
+        },
+        Axis::Horizontal => AxisAccess {
+            neg_edge: |r| r.bottom(),
+            pos_edge: |r| r.y,
+            perp_start: |r| r.x,
+            perp_end: |r| r.right(),
+        },
+    };
+    for pos in candidates {
+        let neg: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| here(s) && (a.neg_edge)(&s.rect).abs_diff(pos) <= SEAM_TOL)
+            .map(|(i, _)| i)
+            .collect();
+        let pos_panes: Vec<usize> = slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| here(s) && (a.pos_edge)(&s.rect).abs_diff(pos) <= SEAM_TOL)
+            .map(|(i, _)| i)
+            .collect();
+        let touches = neg.iter().any(|&i| {
+            pos_panes.iter().any(|&j| {
+                i != j
+                    && (a.perp_start)(&slots[i].rect) < (a.perp_end)(&slots[j].rect)
+                    && (a.perp_start)(&slots[j].rect) < (a.perp_end)(&slots[i].rect)
+            })
+        });
+        if touches {
+            let (mut s0, mut s1) = (NORM_SCALE, 0u16);
+            for &i in neg.iter().chain(&pos_panes) {
+                s0 = s0.min((a.perp_start)(&slots[i].rect));
+                s1 = s1.max((a.perp_end)(&slots[i].rect));
+            }
+            if s1 > s0 {
+                out.push(SharedDivider {
+                    axis,
+                    pos,
+                    span: (s0, s1),
+                    neg,
+                    pos_panes,
+                });
+            }
+        }
+    }
+}
+
 /// Finds shared interior vertical & horizontal seams between panes on `monitor`.
 pub(crate) fn find_shared_dividers_on(
     slots: &[PaneSlot],
@@ -30,80 +97,8 @@ pub(crate) fn find_shared_dividers_on(
             h_candidates.push(b);
         }
     }
-    for pos in v_candidates {
-        let neg: Vec<usize> = slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| here(s) && s.rect.right().abs_diff(pos) <= SEAM_TOL)
-            .map(|(i, _)| i)
-            .collect();
-        let pos_panes: Vec<usize> = slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| here(s) && s.rect.x.abs_diff(pos) <= SEAM_TOL)
-            .map(|(i, _)| i)
-            .collect();
-        let touches = neg.iter().any(|&a| {
-            pos_panes.iter().any(|&b| {
-                a != b
-                    && slots[a].rect.y < slots[b].rect.bottom()
-                    && slots[b].rect.y < slots[a].rect.bottom()
-            })
-        });
-        if touches {
-            let (mut y0, mut y1) = (NORM_SCALE, 0u16);
-            for &i in neg.iter().chain(&pos_panes) {
-                y0 = y0.min(slots[i].rect.y);
-                y1 = y1.max(slots[i].rect.bottom());
-            }
-            if y1 > y0 {
-                out.push(SharedDivider {
-                    axis: Axis::Vertical,
-                    pos,
-                    span: (y0, y1),
-                    neg,
-                    pos_panes,
-                });
-            }
-        }
-    }
-    for pos in h_candidates {
-        let neg: Vec<usize> = slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| here(s) && s.rect.bottom().abs_diff(pos) <= SEAM_TOL)
-            .map(|(i, _)| i)
-            .collect();
-        let pos_panes: Vec<usize> = slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| here(s) && s.rect.y.abs_diff(pos) <= SEAM_TOL)
-            .map(|(i, _)| i)
-            .collect();
-        let touches = neg.iter().any(|&a| {
-            pos_panes.iter().any(|&b| {
-                a != b
-                    && slots[a].rect.x < slots[b].rect.right()
-                    && slots[b].rect.x < slots[a].rect.right()
-            })
-        });
-        if touches {
-            let (mut x0, mut x1) = (NORM_SCALE, 0u16);
-            for &i in neg.iter().chain(&pos_panes) {
-                x0 = x0.min(slots[i].rect.x);
-                x1 = x1.max(slots[i].rect.right());
-            }
-            if x1 > x0 {
-                out.push(SharedDivider {
-                    axis: Axis::Horizontal,
-                    pos,
-                    span: (x0, x1),
-                    neg,
-                    pos_panes,
-                });
-            }
-        }
-    }
+    collect_axis_dividers(&mut out, slots, here, v_candidates, Axis::Vertical);
+    collect_axis_dividers(&mut out, slots, here, h_candidates, Axis::Horizontal);
     out
 }
 

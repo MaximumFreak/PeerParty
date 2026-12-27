@@ -401,69 +401,15 @@ impl App {
             widgets::card_with(ui, Some(ACCENT), |ui| {
                 ui.set_width(ui.available_width());
                 if let Some(join) = &mut w.join {
-                    ui.add(
-                        egui::Label::new(RichText::new(t!("together.join_prompt")).color(TEXT2))
-                            .wrap(),
-                    );
-                    let r = widgets::text_field(
+                    let finish = super::together_cards::draw_room_join_form(
                         ui,
                         &mut join.code,
-                        "PP1-XXXX-XXXX-…",
+                        &mut join.focus,
+                        &*self.backend,
                         (ui.available_width() - 24.0).max(80.0),
-                        64,
+                        WARN,
+                        false,
                     );
-                    if std::mem::take(&mut join.focus) {
-                        r.request_focus();
-                    }
-                    let valid = self.backend.parse_room_code(join.code.trim()).is_some();
-                    if !join.code.trim().is_empty() && !valid {
-                        widgets::note(ui, Icon::Warning, WARN, t!("together.join_invalid"));
-                    }
-                    let mut finish = None;
-                    if r.lost_focus() {
-                        let (enter, esc) = ui.input(|i| {
-                            (
-                                i.key_pressed(egui::Key::Enter),
-                                i.key_pressed(egui::Key::Escape),
-                            )
-                        });
-                        if enter && valid {
-                            finish = Some(Some(join.code.trim().to_string()));
-                        } else if esc {
-                            finish = Some(None);
-                        }
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .add_enabled_ui(valid, |ui| {
-                                widgets::button(
-                                    ui,
-                                    Some(Icon::Check),
-                                    t!("together.join_go"),
-                                    Kind::Primary,
-                                )
-                            })
-                            .inner
-                            .clicked()
-                        {
-                            finish = Some(Some(join.code.trim().to_string()));
-                        }
-                        if widgets::button(
-                            ui,
-                            Some(Icon::Paste),
-                            t!("together.paste"),
-                            Kind::Secondary,
-                        )
-                        .clicked()
-                        {
-                            ui.ctx()
-                                .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
-                            r.request_focus();
-                        }
-                        if widgets::button(ui, None, t!("common.cancel"), Kind::Ghost).clicked() {
-                            finish = Some(None);
-                        }
-                    });
                     if let Some(d) = finish {
                         if let Some(c) = d {
                             w.new_room = c;

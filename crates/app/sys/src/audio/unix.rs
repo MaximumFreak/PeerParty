@@ -681,24 +681,7 @@ fn worker_loop(state: Arc<(Mutex<SharedState>, Condvar)>) {
             if do_sinks {
                 last_sink_poll = Instant::now();
                 let snap = audio_map::resolve_live_snapshot();
-                let sig = format!(
-                    "{}|{}|{}",
-                    snap.default_sink.as_deref().unwrap_or(""),
-                    snap.sinks
-                        .iter()
-                        .map(|s| format!("{}:{}", s.name, s.active_port_available))
-                        .collect::<Vec<_>>()
-                        .join(","),
-                    snap.routes
-                        .iter()
-                        .map(|r| format!(
-                            "{}={}",
-                            r.connector,
-                            r.sink_name.as_deref().unwrap_or("")
-                        ))
-                        .collect::<Vec<_>>()
-                        .join(",")
-                );
+                let sig = format_poll_signature(&snap);
                 let mut g = lock.lock();
                 if g.stop {
                     return;
@@ -714,6 +697,43 @@ fn worker_loop(state: Arc<(Mutex<SharedState>, Condvar)>) {
             sync_streams_once(lock);
         }
     }
+}
+
+fn format_poll_signature(snap: &LiveAudioSnapshot) -> String {
+    let default_sink = snap.default_sink.as_deref().unwrap_or("");
+    let cap = default_sink.len()
+        + 2
+        + snap.sinks.iter().map(|s| s.name.len() + 7).sum::<usize>()
+        + snap
+            .routes
+            .iter()
+            .map(|r| r.connector.len() + r.sink_name.as_deref().unwrap_or("").len() + 2)
+            .sum::<usize>();
+    let mut sig = String::with_capacity(cap);
+    sig.push_str(default_sink);
+    sig.push('|');
+    for (i, s) in snap.sinks.iter().enumerate() {
+        if i > 0 {
+            sig.push(',');
+        }
+        sig.push_str(&s.name);
+        sig.push(':');
+        sig.push_str(if s.active_port_available {
+            "true"
+        } else {
+            "false"
+        });
+    }
+    sig.push('|');
+    for (i, r) in snap.routes.iter().enumerate() {
+        if i > 0 {
+            sig.push(',');
+        }
+        sig.push_str(&r.connector);
+        sig.push('=');
+        sig.push_str(r.sink_name.as_deref().unwrap_or(""));
+    }
+    sig
 }
 
 /// Collects `root_pid`, every descendant in `/proc/<pid>/task/*/children`, and every

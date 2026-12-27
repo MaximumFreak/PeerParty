@@ -455,7 +455,8 @@ mod tests {
     #[test]
     fn a_push_wakes_a_waiting_poll() {
         let p = player();
-        let since = format!("{}-0", now_ms());
+        let since_ms = now_ms();
+        let since = format!("{since_ms}-0");
         let (p2, since2) = (p.clone(), since.clone());
         let t = Instant::now();
         let waiter = std::thread::spawn(move || {
@@ -465,7 +466,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         std::thread::sleep(Duration::from_millis(100));
-        one(&p, PLAYER_ADDED, "s", "woken", None);
+        one(&p, PLAYER_ADDED, "s", "woken", Some(since_ms + 1));
         let j = waiter.join().unwrap();
         assert!(
             t.elapsed() < Duration::from_secs(3),
@@ -480,14 +481,15 @@ mod tests {
     fn a_deadline_not_above_zero_waits_the_default() {
         // The end comes from the clamped deadline: -5 waits (30 s), it isn't answered at once.
         let p = player();
-        let since = format!("{}-0", now_ms());
+        let since_ms = now_ms();
+        let since = format!("{since_ms}-0");
         let (p2, since2) = (p.clone(), since.clone());
         let t = Instant::now();
         let waiter = std::thread::spawn(move || {
             poll(&p2, &[("exclude_before", &since2), ("deadline", "-5")])
         });
         std::thread::sleep(Duration::from_millis(300));
-        one(&p, SESSION_UPDATED, "s", "late", None);
+        one(&p, SESSION_UPDATED, "s", "late", Some(since_ms + 1));
         let j = waiter.join().unwrap();
         assert!(
             t.elapsed() >= Duration::from_millis(250),
@@ -520,7 +522,8 @@ mod tests {
     #[test]
     fn only_four_polls_wait_per_player() {
         let p = player();
-        let since = format!("{}-0", now_ms());
+        let since_ms = now_ms();
+        let since = format!("{since_ms}-0");
         let waiters: Vec<_> = (0..MAX_WAITING)
             .map(|_| {
                 let (p, since) = (p.clone(), since.clone());
@@ -548,8 +551,8 @@ mod tests {
         while waiting(&other) == 0 {
             std::thread::sleep(Duration::from_millis(5));
         }
-        one(&p, SESSION_UPDATED, "s", "all", None);
-        one(&other, SESSION_UPDATED, "s", "theirs", None);
+        one(&p, SESSION_UPDATED, "s", "all", Some(since_ms + 1));
+        one(&other, SESSION_UPDATED, "s", "theirs", Some(since_ms + 1));
         for w in waiters {
             assert_eq!(etags(&w.join().unwrap()), ["all"]);
         }
@@ -606,7 +609,8 @@ mod tests {
     #[test]
     fn waking_waiter_after_queue_eviction_and_recreation_does_not_underflow() {
         let p = player();
-        let since = format!("{}-0", now_ms());
+        let since_ms = now_ms();
+        let since = format!("{since_ms}-0");
         let (p2, since2) = (p.clone(), since.clone());
         let waiter = std::thread::spawn(move || {
             poll(&p2, &[("exclude_before", &since2), ("deadline", "5")])
@@ -619,7 +623,7 @@ mod tests {
             let mut all = crate::sys::lock(&QUEUES.0);
             all.insert(p.to_ascii_lowercase(), Queue::default());
         }
-        one(&p, SESSION_UPDATED, "s", "after-evict", None);
+        one(&p, SESSION_UPDATED, "s", "after-evict", Some(since_ms + 1));
         let j = waiter.join().unwrap();
         assert_eq!(etags(&j), ["after-evict"]);
         assert_eq!(waiting(&p), 0);

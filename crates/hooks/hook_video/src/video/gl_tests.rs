@@ -192,7 +192,8 @@ fn should_evict_gone_runs_on_miss_or_interval() {
 
 #[test]
 fn ctx_table_lookup_lru_eviction_and_dead_window_sweep() {
-    let mut table = CtxTable::new();
+    let mut table = CtxTable::new(MAX_CTX);
+    let mut evicted = Vec::new();
     assert!(table.is_empty());
 
     // CtxKey prefers hwnd when non-zero, else dc.
@@ -201,12 +202,14 @@ fn ctx_table_lookup_lru_eviction_and_dead_window_sweep() {
 
     // Fill up to MAX_CTX entries.
     for i in 1..=MAX_CTX {
-        assert_eq!(table.insert(CtxKey::Hwnd(i), i * 10), None);
+        table.insert(CtxKey::Hwnd(i), i * 10, &mut evicted);
+        assert!(evicted.is_empty());
     }
     // Touch entry 1 so entry 2 becomes the least recently used.
     assert_eq!(table.get_mut(CtxKey::Hwnd(1)).copied(), Some(10));
     // Inserting a new entry evicts entry 2 (oldest untouched), not entry 1.
-    assert_eq!(table.insert(CtxKey::Hwnd(99), 990), Some(20));
+    table.insert(CtxKey::Hwnd(99), 990, &mut evicted);
+    assert_eq!(evicted, vec![20]);
     assert!(table.contains(CtxKey::Hwnd(1)));
     assert!(!table.contains(CtxKey::Hwnd(2)));
     assert!(table.contains(CtxKey::Hwnd(99)));
@@ -319,11 +322,20 @@ fn detach_capture_for_context_clears_matching_game_ctx_and_skips_private_ctx() {
         last_real_swap_size: Some((1280, 720)),
         skipped_since_real: 5,
     };
-    let mut table = CtxTable::new();
-    table.insert(CtxKey::Hwnd(0x100), mk(0x10, 0x100, 0, 0xAAA));
-    table.insert(CtxKey::Hwnd(0x200), mk(0x20, 0x200, 0x999, 0xAAA));
-    table.insert(CtxKey::Hwnd(0x300), mk(0x30, 0x300, 0xBBB, 0xBBB));
-    table.insert(CtxKey::Hwnd(0x400), mk(0x40, 0x400, 0, 0xCCC));
+    let mut table = CtxTable::new(MAX_CTX);
+    let mut evicted = Vec::new();
+    table.insert(CtxKey::Hwnd(0x100), mk(0x10, 0x100, 0, 0xAAA), &mut evicted);
+    table.insert(
+        CtxKey::Hwnd(0x200),
+        mk(0x20, 0x200, 0x999, 0xAAA),
+        &mut evicted,
+    );
+    table.insert(
+        CtxKey::Hwnd(0x300),
+        mk(0x30, 0x300, 0xBBB, 0xBBB),
+        &mut evicted,
+    );
+    table.insert(CtxKey::Hwnd(0x400), mk(0x40, 0x400, 0, 0xCCC), &mut evicted);
 
     // Zero handle is a no-op.
     assert!(detach_capture_for_context(&mut table, 0).is_empty());

@@ -181,19 +181,22 @@ ffi_fn! {
             };
             match lan.create_lobby(lan_lobby) {
                 Ok(created) => {
+                    let id_changed = created.id != local.lan_id;
                     local.lan_id = created.id.clone();
                     local.id = discord_lobby_id(&created.id);
-                    // Re-sync attrs if lan assigned a different id
-                    let created_id = created.id.clone();
-                    let _ = lan.update(
-                        &created_id,
-                        Some(&Lobby {
-                            attrs: local.build_lan_attrs(),
-                            ..created
-                        }),
-                        &[],
-                        &[],
-                    );
+                    // Re-sync attrs only if lan assigned a different id
+                    if id_changed {
+                        let created_id = created.id.clone();
+                        let _ = lan.update(
+                            &created_id,
+                            Some(&Lobby {
+                                attrs: local.build_lan_attrs(),
+                                ..created
+                            }),
+                            &[],
+                            &[],
+                        );
+                    }
                 }
                 Err(e) => {
                     log!("discord: create_lobby LAN error: {e:?}");

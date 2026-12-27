@@ -86,3 +86,171 @@ fn from_lan_lobby_preserves_remote_lobby_and_members() {
     let peer_tag = gamer_tag_of(peer).to_string();
     assert!(rec.players.iter().any(|p| p.player_id == peer_tag));
 }
+
+fn make_peer(seed: u16) -> peerparty_core::PeerId {
+    let mut id = [0u8; 16];
+    id[..2].copy_from_slice(&seed.to_le_bytes());
+    peerparty_core::PeerId(id)
+}
+
+#[test]
+fn from_lan_lobby_dedups_small_list_preserving_order() {
+    let dup_peer = make_peer(1);
+    let new_a = make_peer(2);
+    let new_b = make_peer(3);
+    let dup_tag = gamer_tag_of(dup_peer).to_string();
+    let new_a_tag = gamer_tag_of(new_a).to_string();
+    let new_b_tag = gamer_tag_of(new_b).to_string();
+
+    let players_json = Json::Arr(vec![
+        Json::obj(vec![
+            ("playerId", Json::str("1000000001")),
+            ("tags", Json::Arr(Vec::new())),
+            ("joined", Json::str("2026-01-01T00:00:00Z")),
+        ]),
+        Json::obj(vec![
+            ("playerId", Json::str(&dup_tag)),
+            (
+                "tags",
+                Json::Arr(vec![Json::obj(vec![
+                    ("name", Json::str("role")),
+                    ("value", Json::str("host")),
+                ])]),
+            ),
+            ("joined", Json::str("2026-01-01T00:00:01Z")),
+        ]),
+    ])
+    .to_string();
+
+    let mut lob = Lobby::new(LOBBY_NS);
+    lob.id = "small-dedup".to_string();
+    lob.max_members = 8;
+    lob.attrs = vec![
+        pub_attr("beam_lobby_id", "small-dedup"),
+        pub_attr("beam_created", "2026-01-01T00:00:10Z"),
+        pub_attr("beam_players", &players_json),
+    ];
+    for p in [dup_peer, new_a, new_a, new_b, dup_peer] {
+        lob.members.push(peerparty_core::Member {
+            id: p,
+            attrs: Vec::new(),
+        });
+    }
+
+    let Some(rec) = LobbyRec::from_lan_lobby(&lob) else {
+        panic!("parsed lobby");
+    };
+    let ids: Vec<&str> = rec.players.iter().map(|p| p.player_id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "1000000001",
+            dup_tag.as_str(),
+            new_a_tag.as_str(),
+            new_b_tag.as_str(),
+        ]
+    );
+    assert_eq!(
+        rec.players[1].tags.get("role").map(String::as_str),
+        Some("host")
+    );
+    assert_eq!(rec.players[1].joined, "2026-01-01T00:00:01Z");
+    assert_eq!(rec.players[2].joined, "2026-01-01T00:00:10Z");
+}
+
+#[test]
+fn from_lan_lobby_dedups_large_list_preserving_order() {
+    let mut expected: Vec<String> = Vec::new();
+    let mut players_arr: Vec<Json> = Vec::new();
+    let mut dup_from_players = Vec::new();
+
+    for i in 0u16..12 {
+        let p = make_peer(100 + i);
+        let tag = gamer_tag_of(p).to_string();
+        if i % 3 == 0 {
+            dup_from_players.push(p);
+        }
+        players_arr.push(Json::obj(vec![
+            ("playerId", Json::str(&tag)),
+            ("tags", Json::Arr(Vec::new())),
+            ("joined", Json::str("2026-01-01T00:00:00Z")),
+        ]));
+        expected.push(tag);
+    }
+
+    let mut lob = Lobby::new(LOBBY_NS);
+    lob.id = "large-dedup".to_string();
+    lob.max_members = 100;
+    lob.attrs = vec![
+        pub_attr("beam_lobby_id", "large-dedup"),
+        pub_attr("beam_created", "2026-01-01T00:01:00Z"),
+        pub_attr("beam_players", &Json::Arr(players_arr).to_string()),
+    ];
+
+    for p in dup_from_players {
+        lob.members.push(peerparty_core::Member {
+            id: p,
+            attrs: Vec::new(),
+        });
+    }
+    let mut seen_new = std::collections::HashSet::new();
+    for i in 0u16..40 {
+        let p = make_peer(200 + i);
+        let tag = gamer_tag_of(p).to_string();
+        lob.members.push(peerparty_core::Member {
+            id: p,
+            attrs: Vec::new(),
+        });
+        if i % 2 == 0 {
+            lob.members.push(peerparty_core::Member {
+                id: p,
+                attrs: Vec::new(),
+            });
+        }
+        if seen_new.insert(tag.clone()) {
+            expected.push(tag);
+        }
+    }
+
+    let Some(rec) = LobbyRec::from_lan_lobby(&lob) else {
+        panic!("parsed lobby");
+    };
+    let actual: Vec<String> = rec.players.iter().map(|p| p.player_id.clone()).collect();
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn from_lan_lobby_handles_512_members_with_duplicates() {
+    let mut lob = Lobby::new(LOBBY_NS);
+    lob.id = "scale-512".to_string();
+    lob.max_members = 100;
+    lob.attrs = vec![
+        pub_attr("beam_lobby_id", "scale-512"),
+        pub_attr("beam_created", "2026-01-01T00:02:00Z"),
+    ];
+    let mut expected = Vec::with_capacity(512);
+    let mut seen = std::collections::HashSet::new();
+    for i in 0u16..512 {
+        let p = make_peer(1000 + i);
+        let tag = gamer_tag_of(p).to_string();
+        lob.members.push(peerparty_core::Member {
+            id: p,
+            attrs: Vec::new(),
+        });
+        if i > 0 && i % 4 == 0 {
+            lob.members.push(peerparty_core::Member {
+                id: make_peer(1000 + i - 1),
+                attrs: Vec::new(),
+            });
+        }
+        if seen.insert(tag.clone()) {
+            expected.push(tag);
+        }
+    }
+
+    let Some(rec) = LobbyRec::from_lan_lobby(&lob) else {
+        panic!("parsed lobby");
+    };
+    let actual: Vec<String> = rec.players.iter().map(|p| p.player_id.clone()).collect();
+    assert_eq!(actual, expected);
+}

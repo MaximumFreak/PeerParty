@@ -48,7 +48,7 @@ pub use types::{
     CODE_PREFIX, Claim, InviteCarrier, JOIN_NOWHERE, JOIN_REQUEST, JOIN_TOGETHER, JoinRequests,
 };
 
-use delivery::{beep, carriers, deliver, deliver_to, here, my_connect, name_of, real_connect};
+use delivery::{beep, carriers, deliver_to, here, my_connect, name_of, real_connect};
 use learned::learn;
 #[cfg(test)]
 use types::pick_connect;
@@ -123,13 +123,13 @@ pub fn connect_of(front: Front) -> String {
 /// The lobby we're in rides along. Returns how many peers it reached.
 pub fn send(to: Option<PeerId>, connect: &str) -> usize {
     learn(connect);
-    deliver(to, connect, here())
+    deliver_to(to, connect, here()).len()
 }
 
 /// Invites to a Steam lobby (the game's "invite to lobby"), with our `connect` presence
 /// for games that join through that instead.
 pub fn send_lobby(to: Option<PeerId>, lobby: Lobby) -> usize {
-    deliver(to, &real_connect().unwrap_or_default(), Some(lobby))
+    deliver_to(to, &real_connect().unwrap_or_default(), Some(lobby)).len()
 }
 
 /// Invites everyone on this network to wherever we are: our presence `connect` and/or

@@ -644,7 +644,7 @@ pub fn on_forwarded_mouse_move(hwnd: isize, lparam: isize) -> isize {
         // SAFETY: `live_client_pos` confirmed `h` is non-null; `pt` is writable.
         unsafe { ClientToScreen(h, &mut pt) };
         super::remember_cursor(pt.x, pt.y);
-        return ((gx as u16 as u32) | ((gy as u16 as u32) << 16)) as isize;
+        return pack_mouse_lparam(gx, gy);
     }
     lparam
 }

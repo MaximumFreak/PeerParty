@@ -1,13 +1,14 @@
 //! Shared host-pattern matching, bounded `config.json` loading, and SDK directory
 //! marker detection used by BaaS stand-ins.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use peerparty_core::Lobby;
 use peerparty_core::sync::traced::Mutex;
+use peerparty_core::{Attr, Lobby, Value};
 use peerparty_protocol::detect::{DetectedSdk, classify_sdk_filename};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
@@ -196,6 +197,93 @@ pub fn dir_tree_has_sdk(root: &Path, sdk: DetectedSdk) -> bool {
     false
 }
 
+/// Truncates `s` to at most `max_bytes` UTF-8 bytes on a valid char boundary.
+pub fn clamp_str(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+/// Trims leading/trailing whitespace and keeps at most `max_chars` Unicode scalar values.
+pub fn clamp_trimmed_chars(raw: &str, max_chars: usize) -> String {
+    raw.trim().chars().take(max_chars).collect()
+}
+
+/// Builds a public string lobby attribute.
+pub fn pub_attr(key: &str, value: &str) -> Attr {
+    Attr {
+        key: key.to_string(),
+        value: Value::Str(value.to_string()),
+        public: true,
+    }
+}
+
+/// Returns the string representation of a lobby attribute regardless of scalar variant.
+pub fn attr_string(lobby: &Lobby, key: &str) -> Option<String> {
+    lobby
+        .attrs
+        .iter()
+        .find(|a| a.key == key)
+        .map(|a| match &a.value {
+            Value::Str(s) => s.clone(),
+            Value::Int(n) => n.to_string(),
+            Value::Double(d) => d.to_string(),
+            Value::Bool(b) => b.to_string(),
+        })
+}
+
+/// Returns the borrowed string value of a lobby attribute if it is `Value::Str`.
+pub fn attr_str<'a>(lobby: &'a Lobby, key: &str) -> Option<&'a str> {
+    lobby.attrs.iter().find_map(|a| {
+        if a.key == key
+            && let Value::Str(ref s) = a.value
+        {
+            Some(s.as_str())
+        } else {
+            None
+        }
+    })
+}
+
+/// Inserts `(key, value)` into `map` while tracking key order in `order` and evicting
+/// oldest entries once `map.len() >= max`.
+///
+/// When `refresh_on_update` is `true`, updating an existing key moves it to the back of
+/// `order` (LRU/MRU order); when `false`, its existing queue position is preserved (FIFO).
+pub fn bounded_fifo_insert<K: Eq + Hash + Clone, V>(
+    map: &mut HashMap<K, V>,
+    order: &mut VecDeque<K>,
+    key: K,
+    value: V,
+    max: usize,
+    refresh_on_update: bool,
+) {
+    if max == 0 {
+        return;
+    }
+    if map.contains_key(&key) {
+        if refresh_on_update {
+            order.retain(|k| k != &key);
+            order.push_back(key.clone());
+        }
+    } else {
+        while map.len() >= max {
+            if let Some(old) = order.pop_front() {
+                map.remove(&old);
+            } else {
+                break;
+            }
+        }
+        order.push_back(key.clone());
+    }
+    map.insert(key, value);
+}
+
 /// Checks whether the current executable's folder tree contains modules for `sdk`.
 pub fn exe_dir_has_sdk(sdk: DetectedSdk) -> bool {
     std::env::current_exe()
@@ -237,6 +325,7 @@ pub const DEFAULT_EARLY_SEARCH_TTL: Duration = Duration::from_secs(5);
 pub struct SearchWaiter {
     hub: &'static SearchHub,
     search_id: u64,
+    waiter_gen: Option<u64>,
     rx: Receiver<Vec<Lobby>>,
 }
 
@@ -249,13 +338,17 @@ impl SearchWaiter {
 
 impl Drop for SearchWaiter {
     fn drop(&mut self) {
-        self.hub.remove_waiter(self.search_id);
+        if let Some(tok) = self.waiter_gen {
+            self.hub.remove_waiter_if_gen(self.search_id, tok);
+        }
     }
 }
 
 struct SearchHubInner {
-    waiters: HashMap<u64, Sender<Vec<Lobby>>>,
+    waiters: HashMap<u64, (u64, Sender<Vec<Lobby>>)>,
+    waiter_order: VecDeque<(u64, u64)>,
     early: HashMap<u64, (Instant, Vec<Lobby>)>,
+    next_gen: u64,
 }
 
 /// Bounded registry of one-shot `Event::SearchDone` waiters and TTL-pruned early results.
@@ -294,65 +387,96 @@ impl SearchHub {
                 name,
                 SearchHubInner {
                     waiters: HashMap::new(),
+                    waiter_order: VecDeque::new(),
                     early: HashMap::new(),
+                    next_gen: 1,
                 },
             ),
         }
     }
 
+    fn take_early_or_register(
+        &self,
+        search_id: u64,
+        tx: mpsc::Sender<Vec<Lobby>>,
+    ) -> Result<Vec<Lobby>, u64> {
+        let mut st = lock_ordered(&self.inner, LockLevel::SdkState, self.name);
+        let now = Instant::now();
+        st.early
+            .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < self.early_ttl);
+        if let Some((_, results)) = st.early.remove(&search_id) {
+            return Ok(results);
+        }
+        if !st.waiters.contains_key(&search_id) {
+            while st.waiters.len() >= self.max_pending {
+                let Some((old_id, old_gen)) = st.waiter_order.pop_front() else {
+                    break;
+                };
+                if st.waiters.get(&old_id).is_some_and(|(g, _)| *g == old_gen) {
+                    st.waiters.remove(&old_id);
+                }
+            }
+        }
+        let tok = st.next_gen;
+        st.next_gen = st.next_gen.wrapping_add(1);
+        st.waiters.insert(search_id, (tok, tx));
+        st.waiter_order.push_back((search_id, tok));
+        if st.waiter_order.len() > self.max_pending.saturating_mul(2) {
+            let SearchHubInner {
+                waiters,
+                waiter_order,
+                ..
+            } = &mut *st;
+            waiter_order.retain(|(id, g)| waiters.get(id).is_some_and(|(wg, _)| wg == g));
+        }
+        Err(tok)
+    }
+
     /// Registers a bounded one-shot waiter for `Event::SearchDone` on `search_id`.
     ///
-    /// Expired early results are pruned first using `saturating_duration_since`. If a
-    /// matching early result is already buffered, it is delivered immediately.
+    /// If a matching non-expired early result is already buffered, it is delivered
+    /// immediately; expired entries are checked on lookup with `saturating_duration_since`
+    /// and lazily pruned once the early cache reaches capacity.
     pub fn register(&'static self, search_id: u64) -> SearchWaiter {
         let (tx, rx) = mpsc::channel();
-        let early = {
-            let mut st = lock_ordered(&self.inner, LockLevel::SdkState, self.name);
-            let now = Instant::now();
-            st.early
-                .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < self.early_ttl);
-            if let Some((_, results)) = st.early.remove(&search_id) {
-                Some(results)
-            } else {
-                if st.waiters.len() >= self.max_pending
-                    && let Some(first) = st.waiters.keys().next().copied()
-                {
-                    st.waiters.remove(&first);
-                }
-                st.waiters.insert(search_id, tx.clone());
+        let waiter_gen = match self.take_early_or_register(search_id, tx.clone()) {
+            Ok(results) => {
+                let _ = tx.send(results);
                 None
             }
+            Err(tok) => Some(tok),
         };
-        if let Some(results) = early {
-            let _ = tx.send(results);
-        }
         SearchWaiter {
             hub: self,
             search_id,
+            waiter_gen,
             rx,
         }
     }
 
     /// Completes `search_id` by waking its waiter, or buffering it in the TTL-pruned early cache.
     ///
-    /// When the early cache is at capacity after pruning, the oldest entry by timestamp is evicted.
+    /// Expired entries are pruned lazily once the early cache reaches capacity; if it is
+    /// still at capacity after pruning, the oldest entry by timestamp is evicted.
     pub fn complete(&self, search_id: u64, results: Vec<Lobby>) {
         let waiter = {
             let mut st = lock_ordered(&self.inner, LockLevel::SdkState, self.name);
-            if let Some(tx) = st.waiters.remove(&search_id) {
+            if let Some((_, tx)) = st.waiters.remove(&search_id) {
                 tx
             } else {
                 let now = Instant::now();
-                st.early
-                    .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < self.early_ttl);
-                if st.early.len() >= self.max_early
-                    && let Some(oldest) = st
-                        .early
-                        .iter()
-                        .min_by_key(|(_, (ts, _))| *ts)
-                        .map(|(k, _)| *k)
-                {
-                    st.early.remove(&oldest);
+                if st.early.len() >= self.max_early {
+                    st.early
+                        .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < self.early_ttl);
+                    if st.early.len() >= self.max_early
+                        && let Some(oldest) = st
+                            .early
+                            .iter()
+                            .min_by_key(|(_, (ts, _))| *ts)
+                            .map(|(k, _)| *k)
+                    {
+                        st.early.remove(&oldest);
+                    }
                 }
                 st.early.insert(search_id, (now, results));
                 return;
@@ -365,31 +489,24 @@ impl SearchHub {
     /// and cleans up the waiter on return (works on non-`'static` hubs).
     pub fn wait_timeout(&self, search_id: u64, timeout: Duration) -> Option<Vec<Lobby>> {
         let (tx, rx) = mpsc::channel();
-        let early = {
-            let mut st = lock_ordered(&self.inner, LockLevel::SdkState, self.name);
-            let now = Instant::now();
-            st.early
-                .retain(|_, (ts, _)| now.saturating_duration_since(*ts) < self.early_ttl);
-            if let Some((_, results)) = st.early.remove(&search_id) {
-                Some(results)
-            } else {
-                if st.waiters.len() >= self.max_pending
-                    && let Some(first) = st.waiters.keys().next().copied()
-                {
-                    st.waiters.remove(&first);
-                }
-                st.waiters.insert(search_id, tx);
-                None
-            }
+        let tok = match self.take_early_or_register(search_id, tx) {
+            Ok(results) => return Some(results),
+            Err(tok) => tok,
         };
-        if let Some(results) = early {
-            return Some(results);
-        }
         let res = rx.recv_timeout(timeout).ok();
         if res.is_none() {
-            self.remove_waiter(search_id);
+            self.remove_waiter_if_gen(search_id, tok);
         }
         res
+    }
+
+    fn remove_waiter_if_gen(&self, search_id: u64, tok: u64) -> bool {
+        let mut st = lock_ordered(&self.inner, LockLevel::SdkState, self.name);
+        if st.waiters.get(&search_id).is_some_and(|(g, _)| *g == tok) {
+            st.waiters.remove(&search_id).is_some()
+        } else {
+            false
+        }
     }
 
     /// Removes any pending waiter for `search_id` and returns whether one was present.
@@ -543,6 +660,72 @@ mod tests {
                 .register(99)
                 .recv_timeout(Duration::from_millis(10))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn search_hub_lazy_ttl_prunes_at_cap_and_checks_ttl_on_lookup() {
+        let ttl = Duration::from_secs(10);
+        let age = Duration::from_secs(11);
+        let backdate = |hub: &SearchHub, id: u64| {
+            let mut st = lock_ordered(&hub.inner, LockLevel::SdkState, hub.name);
+            let Some((ts, _)) = st.early.get_mut(&id) else {
+                panic!("expected early entry {id}");
+            };
+            let Some(past) = ts.checked_sub(age) else {
+                panic!("monotonic clock too close to epoch to backdate by {age:?}");
+            };
+            *ts = past;
+        };
+
+        let hub = SearchHub::with_limits("test.search_hub.lazy_ttl", 4, 2, ttl);
+        let mut expired = Lobby::new("ns");
+        expired.id = "expired".into();
+        hub.complete(10, vec![expired]);
+        backdate(&hub, 10);
+
+        let mut fresh1 = Lobby::new("ns");
+        fresh1.id = "fresh1".into();
+        let mut fresh2 = Lobby::new("ns");
+        fresh2.id = "fresh2".into();
+        hub.complete(11, vec![fresh1]);
+        hub.complete(12, vec![fresh2]);
+
+        let got_expired = hub.wait_timeout(10, Duration::from_millis(10));
+        assert!(got_expired.is_none());
+        let got1 = hub.wait_timeout(11, Duration::from_millis(10));
+        assert_eq!(
+            got1.as_ref().and_then(|v| v.first()).map(|l| l.id.as_str()),
+            Some("fresh1")
+        );
+        let got2 = hub.wait_timeout(12, Duration::from_millis(10));
+        assert_eq!(
+            got2.as_ref().and_then(|v| v.first()).map(|l| l.id.as_str()),
+            Some("fresh2")
+        );
+
+        // Direct lookup rejects an expired entry even before the cache reaches capacity.
+        let mut stale = Lobby::new("ns");
+        stale.id = "stale".into();
+        hub.complete(20, vec![stale]);
+        backdate(&hub, 20);
+        assert!(hub.wait_timeout(20, Duration::from_millis(10)).is_none());
+    }
+
+    #[test]
+    fn search_hub_prunes_stale_waiter_order_entries() {
+        let hub =
+            SearchHub::with_limits("test.search_hub.order_bound", 4, 4, Duration::from_secs(5));
+        for id in 1..=32u64 {
+            let (tx, _rx) = mpsc::channel();
+            let _ = hub.take_early_or_register(id, tx);
+            hub.complete(id, Vec::new());
+        }
+        let st = lock_ordered(&hub.inner, LockLevel::SdkState, hub.name);
+        assert!(
+            st.waiter_order.len() <= 8,
+            "waiter_order leaked: {}",
+            st.waiter_order.len()
         );
     }
 }

@@ -407,8 +407,11 @@ pub(in crate::video::vulkan) fn command_ring(
         let sr = unsafe { (fx.create_semaphore)(dev, &sem_info, 0, &mut sem) };
         let ok = ok && made(sr, &mut sem);
         if !ok {
-            // SAFETY: `fence` is either 0 (ignored by Vulkan) or a newly created idle fence.
-            unsafe { (fx.destroy_fence)(dev, fence, 0) };
+            // SAFETY: `fence` and `sem` are each either 0 (ignored by Vulkan) or newly created idle objects.
+            unsafe {
+                (fx.destroy_semaphore)(dev, sem, 0);
+                (fx.destroy_fence)(dev, fence, 0);
+            }
             destroy_ring(fx, dev, pool, ring);
             log!("video: Vulkan command buffers couldn't be made on queue family {family}");
             return None;

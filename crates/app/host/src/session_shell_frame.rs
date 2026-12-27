@@ -47,9 +47,11 @@ pub(super) fn close_layout_studio(host: &mut SessionHost) {
     }
     host.overlay.latch_open_keys();
     host.update_capture();
-    host.cur().send(&HostMsg::Note {
-        text: "session: Layout Studio closed".into(),
-    });
+    if let Some(cur) = host.cur() {
+        cur.send(&HostMsg::Note {
+            text: "session: Layout Studio closed".into(),
+        });
+    }
 }
 
 /// Matches `slots` against built-in layout presets (accounting for single-pane Companion
@@ -412,7 +414,7 @@ fn project_players_view(host: &SessionHost, total_players: usize) -> shell_ui::S
             });
         }
     }
-    let game = host.cur().state.clone();
+    let game = host.cur().map(|c| c.state.clone()).unwrap_or_default();
     let copies: Vec<ui::GameState> = host.instances.iter().map(|i| i.state.clone()).collect();
     let focus_copy = (*host.focus).min(copies.len().saturating_sub(1));
     let gone_count = host.instances.iter().filter(|i| i.is_gone()).count();

@@ -2,12 +2,12 @@
 //! (`/api/matchmaking/*`, `/api/players/{id}/matchmaking/tickets`) backed by
 //! PeerParty's LAN lobby & messaging core.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Attr, Lobby, Permission, Query, Value};
+use peerparty_core::{Attr, Lobby, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::uuid;
@@ -138,14 +138,37 @@ impl LobbyRec {
                 }
             }
         }
-        for m in &l.members {
-            let pid = gamer_tag_of(m.id).to_string();
-            if !players.iter().any(|p| p.player_id == pid) {
-                players.push(LobbyPlayerRec {
-                    player_id: pid,
-                    tags: BTreeMap::new(),
-                    joined: created.clone(),
-                });
+        if !l.members.is_empty() {
+            const LINEAR_DEDUP_THRESHOLD: usize = 16;
+            if players.len() + l.members.len() <= LINEAR_DEDUP_THRESHOLD {
+                for m in &l.members {
+                    let mut buf = [0u8; 20];
+                    let pid = format_i64_tag(gamer_tag_of(m.id), &mut buf);
+                    if !players.iter().any(|p| p.player_id == pid) {
+                        players.push(LobbyPlayerRec {
+                            player_id: pid.to_string(),
+                            tags: BTreeMap::new(),
+                            joined: created.clone(),
+                        });
+                    }
+                }
+            } else {
+                let seen: HashSet<&str> = players.iter().map(|p| p.player_id.as_str()).collect();
+                let mut extra_tags: HashSet<i64> = HashSet::new();
+                let mut to_add: Vec<LobbyPlayerRec> = Vec::new();
+                for m in &l.members {
+                    let tag = gamer_tag_of(m.id);
+                    let mut buf = [0u8; 20];
+                    let pid = format_i64_tag(tag, &mut buf);
+                    if !seen.contains(pid) && extra_tags.insert(tag) {
+                        to_add.push(LobbyPlayerRec {
+                            player_id: pid.to_string(),
+                            tags: BTreeMap::new(),
+                            joined: created.clone(),
+                        });
+                    }
+                }
+                players.extend(to_add);
             }
         }
         let mut data = BTreeMap::new();
@@ -267,30 +290,31 @@ struct LobbyState {
     matches: HashMap<String, MatchRec>,
 }
 
+fn format_i64_tag(n: i64, buf: &mut [u8; 20]) -> &str {
+    if n == 0 {
+        return "0";
+    }
+    let neg = n < 0;
+    let mut val = n.unsigned_abs();
+    let mut i = buf.len();
+    while val > 0 && i > 0 {
+        i -= 1;
+        buf[i] = b'0' + (val % 10) as u8;
+        val /= 10;
+    }
+    if neg && i > 0 {
+        i -= 1;
+        buf[i] = b'-';
+    }
+    std::str::from_utf8(&buf[i..]).unwrap_or("")
+}
+
 fn state() -> &'static Mutex<LobbyState> {
     static STATE: OnceLock<Mutex<LobbyState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new("beamable.lobbies", LobbyState::default()))
 }
 
-pub(super) fn pub_attr(key: &str, value: &str) -> Attr {
-    Attr {
-        key: key.to_string(),
-        value: Value::Str(value.to_string()),
-        public: true,
-    }
-}
-
-pub(super) fn attr_str(l: &Lobby, key: &str) -> Option<String> {
-    l.attrs
-        .iter()
-        .find(|a| a.key == key)
-        .map(|a| match &a.value {
-            Value::Str(s) => s.clone(),
-            Value::Int(n) => n.to_string(),
-            Value::Double(d) => d.to_string(),
-            Value::Bool(b) => b.to_string(),
-        })
-}
+pub(super) use crate::util::baas::{attr_string as attr_str, pub_attr};
 
 fn lobby_to_lan_attrs(rec: &LobbyRec) -> Vec<Attr> {
     let players_json =

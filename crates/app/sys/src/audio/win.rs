@@ -6,18 +6,6 @@ use windows_sys::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 
-macro_rules! vcall {
-    ($obj:expr, $slot:expr, fn($($t:ty),*) -> $r:ty $(, $arg:expr)* $(,)?) => {{
-        let obj = $obj as usize;
-        // SAFETY: `obj` is a live COM interface pointer returned by WASAPI with a valid vtable.
-        let vt = unsafe { *(obj as *const *const usize) };
-        // SAFETY: `$slot` is within the interface's vtable and matches the declared signature.
-        let f: unsafe extern "system" fn(usize $(, $t)*) -> $r = unsafe { std::mem::transmute(*vt.add($slot)) };
-        // SAFETY: Caller passes valid arguments matching the live COM method contract.
-        unsafe { f(obj $(, $arg)*) }
-    }};
-}
-
 use peerparty_rt::os::windows::{Guid, com_release as release};
 
 const CLSID_MM_DEVICE_ENUMERATOR: Guid = Guid(

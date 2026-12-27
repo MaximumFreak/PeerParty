@@ -73,6 +73,7 @@ from hygiene import (  # noqa: E402, F401
     check_catalog_sync,
     check_ci_image_tags,
     check_cross_crate_reaches,
+    check_doc_links,
     check_doc_paths,
     check_empty_src_dirs,
     check_env_vars_doc,
@@ -342,6 +343,12 @@ def check_repo(
                 "Fix or remove broken path reference in Markdown documentation",
             )
             record(
+                "doc-links",
+                "Broken relative links or heading anchors in Markdown docs",
+                check_doc_links(root, members),
+                "Fix or remove broken relative link or #heading anchor in Markdown documentation",
+            )
+            record(
                 "env-vars-doc",
                 "Missing or stale PEERPARTY_* constants in docs/env-vars.md",
                 check_env_vars_doc(root),
@@ -408,10 +415,21 @@ def check_repo(
                 "Register socket with peerparty_base::own::tcp() / own::udp() and hold guard for its lifetime",
             )
             app_src_dirs = sorted(f"{m}/src" for m in members if m.startswith("crates/app/"))
+            core_extra_src_dirs = [
+                f"{m}/src"
+                for m in (
+                    "crates/core/base",
+                    "crates/core/protocol",
+                    "crates/core/vk_proto",
+                )
+            ]
             record(
                 "ip-redaction",
                 "Unredacted peer address/IP in log!/note()/eprintln!/tracing::* (use redact::*)",
-                check_ip_redaction(root, [f"{core_member}/src", *hook_src_dirs, *app_src_dirs]),
+                check_ip_redaction(
+                    root,
+                    [f"{core_member}/src", *core_extra_src_dirs, *hook_src_dirs, *app_src_dirs],
+                ),
                 "Redact peer address/IP with peerparty_base::redact::* before logging",
             )
             record(

@@ -500,30 +500,18 @@ fn is_active_process_key(nt_path: &str) -> bool {
         .ends_with(ACTIVE_PROCESS_SUFFIX)
 }
 
-fn key_is_active_process(key: isize) -> bool {
-    let Some(query) = nt_query_key() else {
-        return false;
-    };
-    const KEY_NAME_INFORMATION: u32 = 3;
-    let mut buf = [0u8; 512];
-    let mut ret_len = 0u32;
-    // SAFETY: `query` is `NtQueryKey`; `buf` and `ret_len` are valid writable stack storage.
-    let st = unsafe {
-        query(
-            key,
-            KEY_NAME_INFORMATION,
-            buf.as_mut_ptr(),
-            buf.len() as u32,
-            &mut ret_len,
-        )
-    };
-    if st != 0 || ret_len < 4 {
-        return false;
+const KEY_NAME_INFORMATION: u32 = 3;
+const STATUS_BUFFER_OVERFLOW: i32 = 0x8000_0005_u32 as i32;
+const STATUS_BUFFER_TOO_SMALL: i32 = 0xC000_0023_u32 as i32;
+
+fn parse_key_name_info(buf: &[u8]) -> Option<String> {
+    if buf.len() < 4 {
+        return None;
     }
     let name_bytes = u32::from_le_bytes([buf[0], buf[1], buf[2], buf[3]]) as usize;
     let end = 4usize.saturating_add(name_bytes).min(buf.len());
     if end <= 4 {
-        return false;
+        return None;
     }
     let units: Vec<u16> = buf[4..end]
         .as_chunks::<2>()
@@ -531,8 +519,40 @@ fn key_is_active_process(key: isize) -> bool {
         .iter()
         .map(|&c| u16::from_le_bytes(c))
         .collect();
-    let path = String::from_utf16_lossy(&units);
-    is_active_process_key(&path)
+    Some(String::from_utf16_lossy(&units))
+}
+
+fn query_key_name_with(mut query: impl FnMut(*mut u8, u32, &mut u32) -> i32) -> Option<String> {
+    let mut stack = [0u8; 512];
+    let mut ret_len = 0u32;
+    let st = query(stack.as_mut_ptr(), stack.len() as u32, &mut ret_len);
+    if st == 0 {
+        return (ret_len >= 4)
+            .then(|| parse_key_name_info(&stack))
+            .flatten();
+    }
+    if !matches!(st, STATUS_BUFFER_OVERFLOW | STATUS_BUFFER_TOO_SMALL) || ret_len < 4 {
+        return None;
+    }
+    let needed = (ret_len as usize).min(64 * 1024);
+    let mut heap = vec![0u8; needed];
+    let mut heap_ret = 0u32;
+    let st2 = query(heap.as_mut_ptr(), heap.len() as u32, &mut heap_ret);
+    if st2 != 0 || heap_ret < 4 {
+        return None;
+    }
+    parse_key_name_info(&heap)
+}
+
+fn key_is_active_process(key: isize) -> bool {
+    let Some(query) = nt_query_key() else {
+        return false;
+    };
+    query_key_name_with(|ptr, cap, ret_len| {
+        // SAFETY: `query` is `NtQueryKey`; `ptr` is valid for `cap` bytes and `ret_len` is writable.
+        unsafe { query(key, KEY_NAME_INFORMATION, ptr, cap, ret_len) }
+    })
+    .is_some_and(|path| is_active_process_key(&path))
 }
 
 #[derive(Clone, Copy)]
@@ -593,35 +613,49 @@ unsafe fn write_reg_bytes(
     ERROR_SUCCESS as i32
 }
 
+struct BusyGuard;
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        BUSY.with(|b| b.set(false));
+    }
+}
+
+fn active_process_override(
+    key: isize,
+    name: Option<String>,
+) -> Option<(&'static ActiveOverride, Field)> {
+    if BUSY.with(|b| b.get()) {
+        return None;
+    }
+    let ov = HOOKS.override_cfg.get()?.as_ref()?;
+    let field = field_of(&name?)?;
+    BUSY.with(|b| b.set(true));
+    let _guard = BusyGuard;
+    key_is_active_process(key).then_some((ov, field))
+}
+
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_query_w(key: isize, name: *const u16, reserved: *const u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
         if !name.is_null()
-            && !BUSY.with(|b| b.get())
-            && let Some(Some(ov)) = HOOKS.override_cfg.get()
-            && let Some(s) = read::wstr(name as usize)
-            && let Some(field) = field_of(&s)
+            && let Some((ov, field)) = active_process_override(key, read::wstr(name as usize))
         {
-            BUSY.with(|b| b.set(true));
-            let matched = key_is_active_process(key);
-            BUSY.with(|b| b.set(false));
-            if matched {
-                return match field {
+            return match field {
+                // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExW` invocation.
+                Field::Pid => unsafe { write_reg_bytes(REG_DWORD, &ov.pid.to_le_bytes(), kind, data, len) },
+                Field::Dll32 => {
+                    // SAFETY: `ov.dll32_w` is a live `Vec<u16>`, so viewing its backing store as `len * 2` bytes is valid.
+                    let bytes = unsafe { std::slice::from_raw_parts(ov.dll32_w.as_ptr().cast::<u8>(), ov.dll32_w.len() * 2) };
                     // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExW` invocation.
-                    Field::Pid => unsafe { write_reg_bytes(REG_DWORD, &ov.pid.to_le_bytes(), kind, data, len) },
-                    Field::Dll32 => {
-                        // SAFETY: `ov.dll32_w` is a live `Vec<u16>`, so viewing its backing store as `len * 2` bytes is valid.
-                        let bytes = unsafe { std::slice::from_raw_parts(ov.dll32_w.as_ptr().cast::<u8>(), ov.dll32_w.len() * 2) };
-                        // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExW` invocation.
-                        unsafe { write_reg_bytes(REG_SZ, bytes, kind, data, len) }
-                    }
-                    Field::Dll64 => {
-                        // SAFETY: `ov.dll64_w` is a live `Vec<u16>`, so viewing its backing store as `len * 2` bytes is valid.
-                        let bytes = unsafe { std::slice::from_raw_parts(ov.dll64_w.as_ptr().cast::<u8>(), ov.dll64_w.len() * 2) };
-                        // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExW` invocation.
-                        unsafe { write_reg_bytes(REG_SZ, bytes, kind, data, len) }
-                    }
-                };
-            }
+                    unsafe { write_reg_bytes(REG_SZ, bytes, kind, data, len) }
+                }
+                Field::Dll64 => {
+                    // SAFETY: `ov.dll64_w` is a live `Vec<u16>`, so viewing its backing store as `len * 2` bytes is valid.
+                    let bytes = unsafe { std::slice::from_raw_parts(ov.dll64_w.as_ptr().cast::<u8>(), ov.dll64_w.len() * 2) };
+                    // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExW` invocation.
+                    unsafe { write_reg_bytes(REG_SZ, bytes, kind, data, len) }
+                }
+            };
         }
         HOOKS
             .query_w
@@ -633,24 +667,16 @@ crate::sys::ffi::ffi_fn! {
 crate::sys::ffi::ffi_fn! {
     unsafe extern "system" fn detour_query_a(key: isize, name: *const u8, reserved: *const u32, kind: *mut u32, data: *mut u8, len: *mut u32) -> i32 {
         if !name.is_null()
-            && !BUSY.with(|b| b.get())
-            && let Some(Some(ov)) = HOOKS.override_cfg.get()
-            && let Some(s) = read::cstr(name as usize)
-            && let Some(field) = field_of(&s)
+            && let Some((ov, field)) = active_process_override(key, read::cstr(name as usize))
         {
-            BUSY.with(|b| b.set(true));
-            let matched = key_is_active_process(key);
-            BUSY.with(|b| b.set(false));
-            if matched {
-                return match field {
-                    // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExA` invocation.
-                    Field::Pid => unsafe { write_reg_bytes(REG_DWORD, &ov.pid.to_le_bytes(), kind, data, len) },
-                    // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExA` invocation.
-                    Field::Dll32 => unsafe { write_reg_bytes(REG_SZ, &ov.dll32_a, kind, data, len) },
-                    // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExA` invocation.
-                    Field::Dll64 => unsafe { write_reg_bytes(REG_SZ, &ov.dll64_a, kind, data, len) },
-                };
-            }
+            return match field {
+                // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExA` invocation.
+                Field::Pid => unsafe { write_reg_bytes(REG_DWORD, &ov.pid.to_le_bytes(), kind, data, len) },
+                // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExA` invocation.
+                Field::Dll32 => unsafe { write_reg_bytes(REG_SZ, &ov.dll32_a, kind, data, len) },
+                // SAFETY: Out-pointers come directly from the caller's `RegQueryValueExA` invocation.
+                Field::Dll64 => unsafe { write_reg_bytes(REG_SZ, &ov.dll64_a, kind, data, len) },
+            };
         }
         HOOKS
             .query_a
@@ -758,5 +784,31 @@ mod tests {
         );
         assert_eq!(u32::from_le_bytes(out), 8200);
         assert_eq!(len, 4);
+    }
+
+    #[test]
+    fn query_key_name_retries_with_heap_buffer_on_overflow() {
+        let prefix = "A".repeat(300);
+        let full = format!(r"\REGISTRY\USER\{prefix}\Software\Valve\Steam\ActiveProcess");
+        let utf16: Vec<u8> = full.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let total = 4 + utf16.len();
+        let mut calls = 0usize;
+        let got = query_key_name_with(|ptr, cap, ret_len| {
+            calls += 1;
+            *ret_len = total as u32;
+            if (cap as usize) < total {
+                return STATUS_BUFFER_TOO_SMALL;
+            }
+            let len_bytes = (utf16.len() as u32).to_le_bytes();
+            // SAFETY: `ptr` is writable for `cap >= total` bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(len_bytes.as_ptr(), ptr, 4);
+                std::ptr::copy_nonoverlapping(utf16.as_ptr(), ptr.add(4), utf16.len());
+            }
+            0
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(got.as_deref(), Some(full.as_str()));
+        assert!(got.as_deref().is_some_and(is_active_process_key));
     }
 }

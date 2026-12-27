@@ -55,14 +55,33 @@ impl State {
             },
             Vec::new(),
         );
+        self.push_join_completed(h, &id, kind, me, ctx, S_OK);
+        if let Some((view, d)) = snapshot {
+            if d.updated() {
+                self.push_updated(h, &id, &d);
+            }
+            self.set_view(h, view);
+        }
+        log!("pfmp-lan joined lobby {id} as {entity}");
+    }
+
+    fn push_join_completed(
+        &mut self,
+        h: usize,
+        id: &str,
+        kind: JoinKind,
+        member: EntityKey,
+        ctx: usize,
+        result: i32,
+    ) {
         if kind == JoinKind::Connect {
-            let id_c = Box::new(cstring(&id));
+            let id_c = Box::new(cstring(id));
             let id_ptr = id_c.as_ptr() as usize;
             self.lobby_changes.push(
                 ConnectCompleted {
                     ty: CONNECT_TO_LOBBY_COMPLETED,
-                    result: S_OK,
-                    new_member: me,
+                    result,
+                    new_member: member,
                     lobby_id: id_ptr,
                     ctx,
                     lobby: h,
@@ -77,21 +96,14 @@ impl State {
                     } else {
                         JOIN_COMPLETED
                     },
-                    result: S_OK,
-                    member: me,
+                    result,
+                    member,
                     ctx,
                     lobby: h,
                 },
                 Vec::new(),
             );
         }
-        if let Some((view, d)) = snapshot {
-            if d.updated() {
-                self.push_updated(h, &id, &d);
-            }
-            self.set_view(h, view);
-        }
-        log!("pfmp-lan joined lobby {id} as {entity}");
     }
 
     pub(super) fn join_failed(&mut self, h: usize, kind: JoinKind, ctx: usize, result: i32) {
@@ -102,36 +114,7 @@ impl State {
         let me = key(&l.entity, &l.ty);
         let id = l.id.clone();
         log!("pfmp-lan could not join lobby {id}: {result:#x}");
-        if kind == JoinKind::Connect {
-            let id_c = Box::new(cstring(&id));
-            let id_ptr = id_c.as_ptr() as usize;
-            self.lobby_changes.push(
-                ConnectCompleted {
-                    ty: CONNECT_TO_LOBBY_COMPLETED,
-                    result,
-                    new_member: me,
-                    lobby_id: id_ptr,
-                    ctx,
-                    lobby: h,
-                },
-                vec![id_c],
-            );
-        } else {
-            self.lobby_changes.push(
-                JoinCompleted {
-                    ty: if kind == JoinKind::Arranged {
-                        JOIN_ARRANGED_COMPLETED
-                    } else {
-                        JOIN_COMPLETED
-                    },
-                    result,
-                    member: me,
-                    ctx,
-                    lobby: h,
-                },
-                Vec::new(),
-            );
-        }
+        self.push_join_completed(h, &id, kind, me, ctx, result);
         self.lobby_changes.forget.push(h);
     }
 

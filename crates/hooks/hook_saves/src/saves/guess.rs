@@ -119,12 +119,13 @@ pub(super) fn pick_newest(
         .map(|(p, _)| p.clone())
 }
 
-/// For `root`, a SteamID of its own's save with no earlier SteamID listed: the save under
-/// an earlier PeerParty SteamID beside it, if one can be told (module docs). Every
-/// candidate is logged, and why the one taken was.
-pub(super) fn guess_earlier(root: &Path) -> Option<PathBuf> {
-    let (own, never) = lock_sdk(&STATE.guess, "saves.guess").clone()?;
-    let candidates = earlier_candidates(root, own, &never);
+fn choose_and_log(
+    root: &Path,
+    candidates: &[(PathBuf, Option<std::time::SystemTime>)],
+    candidate_label: &str,
+    adopted_label: &str,
+    none_label: &str,
+) -> Option<PathBuf> {
     if candidates.is_empty() {
         return None;
     }
@@ -135,14 +136,10 @@ pub(super) fn guess_earlier(root: &Path) -> Option<PathBuf> {
         ),
         None => "no files".to_string(),
     };
-    for (p, t) in &candidates {
-        log!(
-            "saves: earlier SteamID of this PC's? candidate {} ({})",
-            p.display(),
-            ago(t)
-        );
+    for (p, t) in candidates {
+        log!("saves: {candidate_label} {} ({})", p.display(), ago(t));
     }
-    let chosen = pick_newest(&candidates);
+    let chosen = pick_newest(candidates);
     match &chosen {
         Some(p) => {
             let with_files = candidates.iter().filter(|c| c.1.is_some()).count();
@@ -152,17 +149,32 @@ pub(super) fn guess_earlier(root: &Path) -> Option<PathBuf> {
                 format!("the newest files of {with_files}")
             };
             log!(
-                "saves: {} taken as this PC's earlier SteamID's save for {}: {why}",
+                "saves: {} {adopted_label} {}: {why}",
                 p.display(),
                 root.display()
             );
         }
-        None => log!(
-            "saves: no candidate for {} holds files; steam_api's save is next",
-            root.display()
-        ),
+        None => log!("saves: {none_label}"),
     }
     chosen
+}
+
+/// For `root`, a SteamID of its own's save with no earlier SteamID listed: the save under
+/// an earlier PeerParty SteamID beside it, if one can be told (module docs). Every
+/// candidate is logged, and why the one taken was.
+pub(super) fn guess_earlier(root: &Path) -> Option<PathBuf> {
+    let (own, never) = lock_sdk(&STATE.guess, "saves.guess").clone()?;
+    let candidates = earlier_candidates(root, own, &never);
+    choose_and_log(
+        root,
+        &candidates,
+        "earlier SteamID of this PC's? candidate",
+        "taken as this PC's earlier SteamID's save for",
+        &format!(
+            "no candidate for {} holds files; steam_api's save is next",
+            root.display()
+        ),
+    )
 }
 
 /// Sibling entries beside `root` (a GFWL save path carrying `own` as hex XUID) whose
@@ -227,42 +239,11 @@ pub(super) fn gfwl_candidates(
 pub(super) fn guess_gfwl(root: &Path, want_dir: Option<bool>) -> Option<PathBuf> {
     let (own, never) = lock_sdk(&STATE.guess_gfwl, "saves.guess_gfwl").clone()?;
     let candidates = gfwl_candidates(root, own, &never, want_dir);
-    if candidates.is_empty() {
-        return None;
-    }
-    let ago = |t: &Option<std::time::SystemTime>| match t {
-        Some(t) => format!(
-            "newest file {} s old",
-            t.elapsed().map_or(0, |d| d.as_secs())
-        ),
-        None => "no files".to_string(),
-    };
-    for (p, t) in &candidates {
-        log!(
-            "saves: existing GFWL XUID save? candidate {} ({})",
-            p.display(),
-            ago(t)
-        );
-    }
-    let chosen = pick_newest(&candidates);
-    match &chosen {
-        Some(p) => {
-            let with_files = candidates.iter().filter(|c| c.1.is_some()).count();
-            let why = if with_files == 1 {
-                "the only one with files".to_string()
-            } else {
-                format!("the newest files of {with_files}")
-            };
-            log!(
-                "saves: {} adopted as existing GFWL save for {}: {why}",
-                p.display(),
-                root.display()
-            );
-        }
-        None => log!(
-            "saves: no GFWL candidate for {} holds files",
-            root.display()
-        ),
-    }
-    chosen
+    choose_and_log(
+        root,
+        &candidates,
+        "existing GFWL XUID save? candidate",
+        "adopted as existing GFWL save for",
+        &format!("no GFWL candidate for {} holds files", root.display()),
+    )
 }

@@ -86,38 +86,32 @@ impl Identity {
         Self::claim_as(dir, true, None, None)
     }
 
-    /// Reads (or creates) slot `slot`'s stable `PeerId` without claiming its lock file.
-    /// Used at hook start so virtual LAN addresses match the identity `Lan::global` claims
-    /// later (and still work identically when the LAN engine is off).
-    pub fn slot_peer_id(dir: &Path, slot: u32) -> PeerId {
+    fn slot_peer_id_as(dir: &Path, slot: u32, prefix: &str, domain: &[u8]) -> PeerId {
         if slot < SLOTS && fs::create_dir_all(dir).is_ok() {
-            let key = IdentityKey::load_or_create(&dir.join(format!("slot-{slot}.ed25519")));
+            let key = IdentityKey::load_or_create(&dir.join(format!("{prefix}-{slot}.ed25519")));
             return PeerId::of_key(&key.public());
         }
         let host = crate::sys::user_name().unwrap_or_default();
         let h = Sha256::new()
-            .chain_update(b"peerparty fallback slot id")
+            .chain_update(domain)
             .chain_update(slot.to_le_bytes())
             .chain_update(host.as_bytes())
             .finalize();
         PeerId(std::array::from_fn(|i| h[i]))
     }
 
+    /// Reads (or creates) slot `slot`'s stable `PeerId` without claiming its lock file.
+    /// Used at hook start so virtual LAN addresses match the identity `Lan::global` claims
+    /// later (and still work identically when the LAN engine is off).
+    pub fn slot_peer_id(dir: &Path, slot: u32) -> PeerId {
+        Self::slot_peer_id_as(dir, slot, "slot", b"peerparty fallback slot id")
+    }
+
     /// Reads (or creates) server slot `slot`'s stable `PeerId` without claiming its lock
     /// file. Mirrors `slot_peer_id` for dedicated and companion servers so virtual LAN
     /// addresses match the identity `claim_server` / `claim_server_for` claims later.
     pub fn server_peer_id(dir: &Path, slot: u32) -> PeerId {
-        if slot < SLOTS && fs::create_dir_all(dir).is_ok() {
-            let key = IdentityKey::load_or_create(&dir.join(format!("server-{slot}.ed25519")));
-            return PeerId::of_key(&key.public());
-        }
-        let host = crate::sys::user_name().unwrap_or_default();
-        let h = Sha256::new()
-            .chain_update(b"peerparty fallback server id")
-            .chain_update(slot.to_le_bytes())
-            .chain_update(host.as_bytes())
-            .finalize();
-        PeerId(std::array::from_fn(|i| h[i]))
+        Self::slot_peer_id_as(dir, slot, "server", b"peerparty fallback server id")
     }
 
     /// As `claim_server`, held per game.
@@ -385,10 +379,7 @@ fn held_by_starter(owner: &Path) -> bool {
 
 /// A short, file-name-safe tag for a game's key (its slot locks are per game).
 pub fn game_tag(game: &str) -> String {
-    Sha256::digest(game.as_bytes())[..6]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    crate::hex(&Sha256::digest(game.as_bytes())[..6])
 }
 
 /// This process's program, as `QueryFullProcessImageNameW` gives it.

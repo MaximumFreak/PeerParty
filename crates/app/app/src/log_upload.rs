@@ -141,6 +141,33 @@ pub fn start_in_background(wake: impl Fn() + Send + Sync + 'static) {
     }
 }
 
+enum SavedUpload {
+    Done(String),
+    NeedAuth,
+}
+
+fn try_upload_with_saved(saved: &str, bundle: &LogBundle) -> Result<SavedUpload, LogUploadError> {
+    match upload_gist(saved, bundle) {
+        Ok(url) => Ok(SavedUpload::Done(url)),
+        Err(e) if is_auth_error(&e.0) => {
+            crate::launch::shell_note(&format!(
+                "log-upload: saved GitHub token rejected ({e}); clearing saved token"
+            ));
+            let _ = fs::remove_file(token_path());
+            Ok(SavedUpload::NeedAuth)
+        }
+        Err(e) if is_forbidden_error(&e.0) => {
+            crate::launch::shell_note(&format!(
+                "log-upload: GitHub returned 403 ({e}); keeping saved token"
+            ));
+            Err(LogUploadError(
+                "GitHub returned HTTP 403 (rate limit or permission error). Your sign-in was kept — wait a moment and try again, or sign out and reconnect if it persists.".into(),
+            ))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Synchronous CLI flow (`peerparty --upload-logs`), rendering QR codes in the terminal.
 pub fn run_cli() -> Result<u32, LogUploadError> {
     let log_dir = crate::platform::logs_dir();
@@ -153,25 +180,14 @@ pub fn run_cli() -> Result<u32, LogUploadError> {
 
     let gist_url = if let Some(saved) = load_saved_token() {
         eprintln!("Uploading secret Gist using saved GitHub sign-in...");
-        match upload_gist(&saved, &bundle) {
-            Ok(url) => Some(url),
-            Err(e) if is_auth_error(&e.0) => {
-                crate::launch::shell_note(&format!(
-                    "log-upload: saved GitHub token rejected ({e}); clearing saved token"
-                ));
-                let _ = fs::remove_file(token_path());
+        match try_upload_with_saved(&saved, &bundle)? {
+            SavedUpload::Done(url) => Some(url),
+            SavedUpload::NeedAuth => {
                 eprintln!(
                     "Saved GitHub sign-in expired or was revoked; starting a fresh sign-in..."
                 );
                 None
             }
-            Err(e) if is_forbidden_error(&e.0) => {
-                crate::launch::shell_note(&format!(
-                    "log-upload: GitHub returned 403 ({e}); keeping saved token"
-                ));
-                return Err(LogUploadError("GitHub returned HTTP 403 (rate limit or permission error). Your sign-in was kept — wait a moment and try again, or sign out and reconnect if it persists.".into()));
-            }
-            Err(e) => return Err(e),
         }
     } else {
         None
@@ -222,8 +238,8 @@ fn run_flow(
         if !set_status(generation, Status::Uploading { file_count }, wake) {
             return Ok(());
         }
-        match upload_gist(&saved, &bundle) {
-            Ok(gist_url) => {
+        match try_upload_with_saved(&saved, &bundle)? {
+            SavedUpload::Done(gist_url) => {
                 let issue_url = build_issue_url(&gist_url);
                 set_status(
                     generation,
@@ -236,22 +252,11 @@ fn run_flow(
                 );
                 return Ok(());
             }
-            Err(e) if is_auth_error(&e.0) => {
-                crate::launch::shell_note(&format!(
-                    "log-upload: saved GitHub token rejected ({e}); clearing saved token"
-                ));
-                let _ = fs::remove_file(token_path());
+            SavedUpload::NeedAuth => {
                 if !set_status(generation, Status::RequestingCode, wake) {
                     return Ok(());
                 }
             }
-            Err(e) if is_forbidden_error(&e.0) => {
-                crate::launch::shell_note(&format!(
-                    "log-upload: GitHub returned 403 ({e}); keeping saved token"
-                ));
-                return Err(LogUploadError("GitHub returned HTTP 403 (rate limit or permission error). Your sign-in was kept — wait a moment and try again, or sign out and reconnect if it persists.".into()));
-            }
-            Err(e) => return Err(e),
         }
     }
 

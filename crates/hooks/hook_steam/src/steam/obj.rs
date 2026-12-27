@@ -444,23 +444,24 @@ pub(super) fn wrap_as_if(real: usize, version: &str, server: bool, active: bool)
     ) else {
         return real;
     };
-    let proxy = Box::leak(Box::new(Proxy {
-        vtable,
-        real,
-        version,
-        server,
-    })) as *const Proxy as usize;
-    {
-        // Another thread may have wrapped the same object meanwhile: the game must get
-        // one stand-in per object, so the first one in stays (this one goes unused).
+    let proxy = {
+        // Another thread may have wrapped the same object meanwhile: check under the
+        // lock before leaking so the losing thread never leaks a Proxy.
         let mut proxies = crate::steam::lock_sdk(&STATE.proxies, "steam.obj.proxies");
         if let Some(p) = proxies.get(&(real, server)) {
             return *p;
         }
+        let proxy = Box::leak(Box::new(Proxy {
+            vtable,
+            real,
+            version,
+            server,
+        })) as *const Proxy as usize;
         proxies.insert((real, server), proxy);
         STATE.reals.write().insert(proxy, real);
         STATE.wrapped_any.store(true, Ordering::Relaxed);
-    }
+        proxy
+    };
     if !server {
         crate::steam::lock_sdk(&STATE.seen, "steam.obj.seen")
             .entry(family(version))

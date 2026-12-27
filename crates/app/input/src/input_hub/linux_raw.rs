@@ -303,6 +303,31 @@ impl EvdevPacket {
     }
 }
 
+/// Opens a non-blocking, close-on-exec `inotify` descriptor watching `/dev/input`
+/// for device creation, permission updates, and renames. Returns `-1` on failure.
+#[cfg(target_os = "linux")]
+pub(crate) fn open_dev_input_inotify() -> libc::c_int {
+    // SAFETY: `inotify_init1` takes only flag bits and returns a new fd or -1.
+    let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    if fd < 0 {
+        return -1;
+    }
+    // SAFETY: `fd` is an open inotify descriptor and the path literal is null-terminated.
+    let wd = unsafe {
+        libc::inotify_add_watch(
+            fd,
+            c"/dev/input".as_ptr(),
+            libc::IN_CREATE | libc::IN_ATTRIB | libc::IN_MOVED_TO,
+        )
+    };
+    if wd < 0 {
+        // SAFETY: `fd` was opened by `inotify_init1` above and is unused.
+        unsafe { libc::close(fd) };
+        return -1;
+    }
+    fd
+}
+
 #[cfg(unix)]
 #[path = "linux_raw_runtime.rs"]
 mod runtime;

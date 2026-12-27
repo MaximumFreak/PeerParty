@@ -122,12 +122,6 @@ class Sig(tuple):
     def __len__(self):
         return len(self[0])
 
-    def __eq__(self, other):
-        return tuple.__eq__(self, other)
-
-    def __hash__(self):
-        return tuple.__hash__(self)
-
 
 def methods(body):
     # Strip nested braces (inline helpers) so only declarations remain.

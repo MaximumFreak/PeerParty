@@ -1,17 +1,17 @@
-//! Zero-dependency, SIMD-friendly 64Ãƒâ€”64 dirty-tile Baseline JPEG encoder with VR-style
+//! Zero-dependency, SIMD-friendly 64×64 dirty-tile Baseline JPEG encoder with VR-style
 //! rolling intra-refresh (`MSG_VIDEO_TILES`).
 //!
 //! Why this exists alongside hardware H.264/HEVC:
 //! - Works 100% universally on every OS, GPU, VM, WARP/Lavapipe CI runner, Smart TV, and
 //!   plain-HTTP browser without requiring external codecs or `VideoDecoder`.
-//! - Computes a fast 64-bit hash per 64Ãƒâ€”64 tile against the previous frame so static HUD,
+//! - Computes a fast 64-bit hash per 64×64 tile against the previous frame so static HUD,
 //!   sky, and menu regions transmit **0 bytes**.
 //! - Uses a rolling intra-refresh wave (1 tile row per few frames) to keep bandwidth smooth
 //!   while guaranteeing visual self-healing without full-frame keyframe spikes.
 
-use crate::protocol::MSG_VIDEO_TILES;
+use super::jpeg_bits::BitWriter;
 
-/// Tile edge length in pixels (aligned to 16Ãƒâ€”16 4:2:0 JPEG MCUs).
+/// Tile edge length in pixels (aligned to 16×16 4:2:0 JPEG MCUs).
 pub const TILE_SIZE: usize = 64;
 
 /// Maximum dirty tiles per frame packet before coalescing into a full-frame refresh.
@@ -30,6 +30,8 @@ pub struct DirtyTileEncoder {
     quality: u8,
     qt_y: [i32; 64],
     qt_c: [i32; 64],
+    qt_y_recip: [u64; 64],
+    qt_c_recip: [u64; 64],
     qt_y_u8: [u8; 64],
     qt_c_u8: [u8; 64],
     tile_buf: Vec<u8>,
@@ -55,6 +57,8 @@ impl DirtyTileEncoder {
             quality: 0,
             qt_y: [16; 64],
             qt_c: [16; 64],
+            qt_y_recip: [quant_recip(16); 64],
+            qt_c_recip: [quant_recip(16); 64],
             qt_y_u8: [16; 64],
             qt_c_u8: [16; 64],
             tile_buf: Vec::with_capacity(8192),
@@ -80,6 +84,8 @@ impl DirtyTileEncoder {
             let cv = ((i32::from(BASE_CHROMA_QT[i]) * scale + 50) / 100).clamp(1, 255);
             self.qt_y[i] = yv;
             self.qt_c[i] = cv;
+            self.qt_y_recip[i] = quant_recip(yv);
+            self.qt_c_recip[i] = quant_recip(cv);
             self.qt_y_u8[i] = yv as u8;
             self.qt_c_u8[i] = cv as u8;
         }
@@ -201,11 +207,6 @@ impl DirtyTileEncoder {
         Some((out, is_full_frame, dirty_tiles.len()))
     }
 
-    /// Wire message type emitted by this encoder.
-    pub fn msg_type(&self) -> u8 {
-        MSG_VIDEO_TILES
-    }
-
     /// Encodes a rectangular tile `(x0, y0, tw, th)` into a self-contained Baseline 4:2:0 JPEG.
     fn encode_tile_jpeg(&mut self, tile: TileRegion<'_>) {
         self.tile_buf.clear();
@@ -237,6 +238,7 @@ impl DirtyTileEncoder {
                     encode_block(
                         yb,
                         &self.qt_y,
+                        &self.qt_y_recip,
                         &mut prev_dc[0],
                         &DC_LUMA_CODES,
                         &AC_LUMA_CODES,
@@ -247,6 +249,7 @@ impl DirtyTileEncoder {
                 encode_block(
                     &cb_block,
                     &self.qt_c,
+                    &self.qt_c_recip,
                     &mut prev_dc[1],
                     &DC_CHROMA_CODES,
                     &AC_CHROMA_CODES,
@@ -256,6 +259,7 @@ impl DirtyTileEncoder {
                 encode_block(
                     &cr_block,
                     &self.qt_c,
+                    &self.qt_c_recip,
                     &mut prev_dc[2],
                     &DC_CHROMA_CODES,
                     &AC_CHROMA_CODES,
@@ -434,7 +438,7 @@ fn sample_mcu_420_clamped(
     }
 }
 
-/// Fast separable 8Ãƒâ€”8 integer Forward DCT (scaled AAN/Loeffler style, exact JPEG normalization).
+/// Fast separable 8x8 integer Forward DCT (scaled AAN/Loeffler style, exact JPEG normalization).
 fn fdct_8x8(block: &mut [i32; 64]) {
     let mut tmp = [0.0f32; 64];
     // Horizontal 1D DCT
@@ -518,9 +522,23 @@ fn fdct_8x8(block: &mut [i32; 64]) {
     }
 }
 
+#[inline]
+const fn quant_recip(q: i32) -> u64 {
+    let qu = q as u64;
+    ((1u64 << 32) + qu - 1) / qu
+}
+
+#[inline]
+fn quant_coeff(v: i32, q: i32, recip: u64) -> i32 {
+    let half = (q >> 1) as u64;
+    let mag = ((v.unsigned_abs() as u64 + half) * recip) >> 32;
+    if v >= 0 { mag as i32 } else { -(mag as i32) }
+}
+
 fn encode_block(
     dct: &[i32; 64],
     qt: &[i32; 64],
+    qt_recip: &[u64; 64],
     prev_dc: &mut i32,
     dc_table: &[(u16, u8); 12],
     ac_table: &[(u16, u8); 256],
@@ -528,13 +546,7 @@ fn encode_block(
 ) {
     let mut zz = [0i32; 64];
     for i in 0..64 {
-        let v = dct[ZIGZAG[i]];
-        let q = qt[i];
-        zz[i] = if v >= 0 {
-            (v + q / 2) / q
-        } else {
-            (v - q / 2) / q
-        };
+        zz[i] = quant_coeff(dct[ZIGZAG[i]], qt[i], qt_recip[i]);
     }
     let dc = zz[0];
     let diff = dc - *prev_dc;
@@ -589,46 +601,6 @@ fn encode_vli(val: i32) -> (u8, u16) {
         ((1u32 << cat) - 1 - abs) as u16
     };
     (cat, bits)
-}
-
-struct BitWriter<'a> {
-    out: &'a mut Vec<u8>,
-    acc: u32,
-    bits: u8,
-}
-
-impl<'a> BitWriter<'a> {
-    fn new(out: &'a mut Vec<u8>) -> Self {
-        Self {
-            out,
-            acc: 0,
-            bits: 0,
-        }
-    }
-
-    #[inline]
-    fn put_bits(&mut self, val: u32, count: u8) {
-        if count == 0 {
-            return;
-        }
-        self.acc = (self.acc << count) | (val & ((1u32 << count) - 1));
-        self.bits += count;
-        while self.bits >= 8 {
-            self.bits -= 8;
-            let byte = ((self.acc >> self.bits) & 0xFF) as u8;
-            self.out.push(byte);
-            if byte == 0xFF {
-                self.out.push(0x00);
-            }
-        }
-    }
-
-    fn finish(mut self) {
-        if self.bits > 0 {
-            let pad = 8 - self.bits;
-            self.put_bits((1u32 << pad) - 1, pad);
-        }
-    }
 }
 
 fn write_dqt(out: &mut Vec<u8>, id: u8, qt: &[u8; 64]) {
@@ -993,5 +965,24 @@ mod tests {
                 assert_eq!((yf, cbf, crf), (yr, cbr, crr));
             }
         }
+    }
+
+    #[test]
+    fn quant_coeff_recip_matches_exact_division() {
+        let mut mismatches = 0usize;
+        for q in 1..=255i32 {
+            let recip = quant_recip(q);
+            for v in (-4096..=4096i32).chain([-32768, -32767, -16384, 16384, 32766, 32767]) {
+                let ref_q = if v >= 0 {
+                    (v + q / 2) / q
+                } else {
+                    (v - q / 2) / q
+                };
+                if quant_coeff(v, q, recip) != ref_q {
+                    mismatches += 1;
+                }
+            }
+        }
+        assert_eq!(mismatches, 0);
     }
 }

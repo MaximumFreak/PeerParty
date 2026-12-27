@@ -449,13 +449,14 @@ pub(in super::super) fn check_open(host: &mut SessionHost) {
             let shell_mon = if on_companion {
                 (!host.shell.ui.is_visible()).then_some(0)
             } else {
-                full_shell_monitor_on_trigger(
+                should_open_full_shell_on_trigger(
                     host.shell.ui.is_visible(),
                     target_mon,
                     panes_on_mon,
                     from_global_kbm,
                     is_couch_session(),
                 )
+                .then_some(target_mon)
             };
             if let Some(shell_mon) = shell_mon {
                 host.open_shell_on(
@@ -522,7 +523,9 @@ pub(in super::super) fn gamebar_changed(host: &mut SessionHost, open: bool) {
         "{text} (shell_visible={})",
         host.shell.ui.is_visible()
     ));
-    host.cur().send(&HostMsg::Note { text: text.into() });
+    if let Some(cur) = host.cur() {
+        cur.send(&HostMsg::Note { text: text.into() });
+    }
     if open
         && host.shell.ui.is_visible()
         && host

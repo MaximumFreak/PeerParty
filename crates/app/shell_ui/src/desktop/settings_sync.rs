@@ -151,6 +151,8 @@ pub(crate) struct SettingsSync {
     /// Set when an in-process session ended while a pre-session save was still in flight,
     /// so `reload_prefs()` re-reads disk instead of adopting the stale pre-session baseline.
     resync_after_save: bool,
+    /// When `reload_prefs()` last polled disk mtime for this instance (500 ms throttle).
+    pub(crate) checked_at: Option<std::time::Instant>,
 }
 
 impl SettingsSync {
@@ -162,7 +164,18 @@ impl SettingsSync {
             saver,
             reset_undo: None,
             resync_after_save: false,
+            checked_at: None,
         }
+    }
+
+    pub(crate) fn should_check_disk(&mut self, now: std::time::Instant) -> bool {
+        if self.checked_at.is_some_and(|t| {
+            now.saturating_duration_since(t) < std::time::Duration::from_millis(500)
+        }) {
+            return false;
+        }
+        self.checked_at = Some(now);
+        true
     }
 
     pub(crate) fn apply_poll_done(
@@ -326,6 +339,7 @@ mod tests {
             saver,
             reset_undo: None,
             resync_after_save: false,
+            checked_at: None,
         };
         assert_eq!(
             sync.apply_poll_done(&mut settings, polled),
@@ -372,6 +386,7 @@ mod tests {
             saver,
             reset_undo: None,
             resync_after_save: false,
+            checked_at: None,
         };
 
         let mtime = Some(std::time::SystemTime::UNIX_EPOCH);
@@ -421,6 +436,7 @@ mod tests {
             saver,
             reset_undo: None,
             resync_after_save: false,
+            checked_at: None,
         };
 
         // Pre-session save is still in flight when the session ends.
@@ -479,6 +495,7 @@ mod tests {
             saver,
             reset_undo: None,
             resync_after_save: false,
+            checked_at: None,
         };
 
         let mtime = Some(std::time::SystemTime::UNIX_EPOCH);
@@ -488,5 +505,34 @@ mod tests {
         assert!(!settings.prefs.overlay);
         assert!(!sync.base.prefs.overlay);
         assert_eq!(sync.seen, mtime);
+    }
+
+    #[test]
+    fn disk_check_throttle_is_per_instance() {
+        let make_sync = || {
+            let (_done_tx, done_rx) = std::sync::mpsc::channel();
+            SettingsSync {
+                base: Settings::default(),
+                seen: None,
+                saver: SettingsSaver {
+                    tx: None,
+                    done: done_rx,
+                    sent_seq: 0,
+                    done_seq: 0,
+                    thread: None,
+                },
+                reset_undo: None,
+                resync_after_save: false,
+                checked_at: None,
+            }
+        };
+        let t0 = std::time::Instant::now();
+        let mut a = make_sync();
+        let mut b = make_sync();
+        assert!(a.should_check_disk(t0));
+        assert!(!a.should_check_disk(t0 + std::time::Duration::from_millis(100)));
+        // Independent instance `b` is not throttled by `a`'s check on the same thread.
+        assert!(b.should_check_disk(t0 + std::time::Duration::from_millis(100)));
+        assert!(a.should_check_disk(t0 + std::time::Duration::from_millis(500)));
     }
 }

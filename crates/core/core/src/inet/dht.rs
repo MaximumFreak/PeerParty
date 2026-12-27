@@ -8,7 +8,7 @@
 //! us our public address as a bonus. `implied_port` makes the nodes record the address
 //! our packets come from, which is the NAT mapping the other side punches to.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
@@ -128,7 +128,7 @@ type Announce = (SocketAddr, [u8; 20], u16, Vec<u8>, u64);
 pub struct Dht {
     id: [u8; 20],
     seeds: Vec<SocketAddr>,
-    nodes: Vec<([u8; 20], SocketAddr)>,
+    nodes: VecDeque<([u8; 20], SocketAddr)>,
     next_txn: u16,
     next_lookup: u64,
     pending: HashMap<[u8; 2], Pending>,
@@ -171,7 +171,7 @@ impl Dht {
         Dht {
             id: super::crypto::random_array(),
             seeds,
-            nodes: cached,
+            nodes: VecDeque::from(cached),
             next_txn: u16::from_le_bytes(super::crypto::random_array()),
             next_lookup: 1,
             pending: HashMap::new(),
@@ -193,7 +193,7 @@ impl Dht {
 
     /// Nodes that answered us, closest-first to nothing in particular: for the cache.
     pub fn good_nodes(&self) -> Vec<([u8; 20], SocketAddr)> {
-        self.nodes.clone()
+        self.nodes.iter().copied().collect()
     }
 
     /// Number of nodes that answered us, without cloning the table.
@@ -432,9 +432,9 @@ impl Dht {
         if let Some(n) = node {
             self.nodes.retain(|(_, a)| *a != from);
             if self.nodes.len() >= MAX_NODES {
-                self.nodes.remove(0);
+                self.nodes.pop_front();
             }
-            self.nodes.push((n, from));
+            self.nodes.push_back((n, from));
         }
         if let Some(nodes) = r.get("nodes").and_then(B::bytes) {
             for c in nodes.as_chunks::<26>().0 {

@@ -115,9 +115,11 @@ pub fn handle(req: &Request) -> (u16, String) {
     }
 
     // Store / IAP / Receipt / Subscription endpoints: strictly refused (LEGAL.md).
-    if path.starts_with("/v2/iap")
-        || path.starts_with("/v2/purchase")
-        || path.starts_with("/v2/subscription")
+    let (norm_path, has_nul) = crate::util::http::normalize_refusal_path(path);
+    if has_nul
+        || norm_path.starts_with("/v2/iap")
+        || norm_path.starts_with("/v2/purchase")
+        || norm_path.starts_with("/v2/subscription")
     {
         return auth::refuse_iap(path);
     }
@@ -324,6 +326,14 @@ mod tests {
             "/v2/iap/purchase/facebook_instant",
             "/v2/iap/subscription/apple",
             "/v2/purchase/list",
+            "/v2/%69ap/purchase/apple",
+            "/v2/IAP/purchase/apple",
+            "/v2//iap/purchase/apple",
+            "/v2/x/../iap/purchase/apple",
+            "/v2/%2569ap/purchase/apple",
+            "/v2\\iap/purchase/apple",
+            "/v2/%00iap/purchase/apple",
+            "/v2/subscription/list",
         ] {
             assert_eq!(handle(&req("POST", p, "{}")).0, 403, "{p}");
         }

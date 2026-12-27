@@ -591,13 +591,12 @@ pub fn on_event(lan: &Lan, ev: &Event) {
             unsafe { call(cb, &info) };
         }
         Event::JoinDone { lobby, result } => {
-            let (token, count, inserted_names, code) = {
+            let (token, count, code) = {
                 let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
                 let Some(waiting) = h.joins.remove(lobby) else {
                     return;
                 };
                 let count = waiting.len();
-                let mut inserted_names = std::collections::HashSet::new();
                 let code = match result {
                     JoinResult::Ok => {
                         for w in &waiting {
@@ -608,7 +607,6 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                                     presence: w.presence,
                                 },
                             );
-                            inserted_names.insert(w.name.clone());
                         }
                         SUCCESS
                     }
@@ -619,7 +617,7 @@ pub fn on_event(lan: &Lan, ev: &Event) {
                 let token = h.next_delivery;
                 h.next_delivery = h.next_delivery.wrapping_add(1);
                 h.delivering.insert(token, (lobby.clone(), waiting));
-                (token, count, inserted_names, code)
+                (token, count, code)
             };
             trace("EOS_Sessions_JoinSession(done)", || {
                 format!("{lobby} {result:?} ({count} call(s))")
@@ -628,22 +626,9 @@ pub fn on_event(lan: &Lan, ev: &Event) {
             later_after(super::super::lobby::JOIN_LATENCY, move || {
                 let waiting = {
                     let mut h = super::super::lock_sdk(&H, "eos.sessions.h");
-                    let Some((lobby_id, waiting)) = h.delivering.remove(&token) else {
+                    let Some((_lobby_id, waiting)) = h.delivering.remove(&token) else {
                         return;
                     };
-                    if code == SUCCESS {
-                        for w in &waiting {
-                            if !inserted_names.contains(&w.name) {
-                                h.sessions.insert(
-                                    w.name.clone(),
-                                    Session {
-                                        id: lobby_id.clone(),
-                                        presence: w.presence,
-                                    },
-                                );
-                            }
-                        }
-                    }
                     waiting
                 };
                 for w in waiting {

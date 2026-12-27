@@ -10,7 +10,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use peerparty_core::sync::traced::Mutex;
-use peerparty_core::{Attr, Lobby, PeerId, Permission, Query, Value};
+use peerparty_core::{Attr, Lobby, PeerId, Permission, Query};
 
 use crate::sys::lock_order::{LockLevel, lock_ordered};
 use crate::util::encoding::{random_text, uuid};
@@ -42,7 +42,7 @@ pub const CANONICAL_REGIONS: &[(&str, &str)] = &[
 
 /// Current Unix epoch timestamp in seconds.
 pub fn unix_secs() -> u64 {
-    crate::util::time::unix_now().max(0) as u64
+    crate::util::time::unix_u64()
 }
 
 /// Deterministic positive client ID derived from a PeerParty `PeerId`.
@@ -238,25 +238,7 @@ fn state() -> &'static Mutex<RoomState> {
     STATE.get_or_init(|| Mutex::new("normcore.room", RoomState::default()))
 }
 
-fn pub_attr(key: &str, value: &str) -> Attr {
-    Attr {
-        key: key.to_string(),
-        value: Value::Str(value.to_string()),
-        public: true,
-    }
-}
-
-fn attr_str(l: &Lobby, key: &str) -> Option<String> {
-    l.attrs
-        .iter()
-        .find(|a| a.key == key)
-        .map(|a| match &a.value {
-            Value::Str(s) => s.clone(),
-            Value::Int(n) => n.to_string(),
-            Value::Double(d) => d.to_string(),
-            Value::Bool(b) => b.to_string(),
-        })
-}
+use crate::util::baas::{attr_string as attr_str, pub_attr};
 
 fn room_attrs(rec: &RoomRec) -> Vec<Attr> {
     let members_json = Json::Arr(

@@ -27,7 +27,6 @@ compile_error!("peerparty builds for Windows and for Linux (and other Unix syste
 mod backend;
 mod cli;
 mod hooks;
-mod icon_art;
 mod launch;
 mod log_upload;
 mod platform;

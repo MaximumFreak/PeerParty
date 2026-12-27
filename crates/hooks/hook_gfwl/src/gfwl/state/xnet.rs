@@ -57,6 +57,12 @@ pub fn pbuffer_free(ptr: *mut u8) -> u32 {
     ERROR_SUCCESS
 }
 
+fn pbuffer_range(buf_len: usize, offset: u32, size: u32) -> Option<std::ops::Range<usize>> {
+    let start = (offset as usize).checked_add(4)?;
+    let end = start.checked_add(size as usize)?;
+    (end <= buf_len).then_some(start..end)
+}
+
 /// Copies `size` bytes from protected buffer `ptr` at `offset` into `dst`.
 ///
 /// # Safety
@@ -66,17 +72,14 @@ pub unsafe fn pbuffer_get_bytes(ptr: *mut u8, offset: u32, dst: *mut u8, size: u
     let Some(buf) = map.get(&(ptr as usize)) else {
         return E_INVALIDARG;
     };
-    let Some(start) = (offset as usize).checked_add(4) else {
+    let Some(range) = pbuffer_range(buf.len(), offset, size) else {
         return E_INVALIDARG;
     };
-    let Some(end) = start.checked_add(size as usize) else {
-        return E_INVALIDARG;
-    };
-    if end > buf.len() || dst.is_null() {
+    if dst.is_null() {
         return E_INVALIDARG;
     }
-    // SAFETY: `start..end` is bounds-checked within `buf`, and caller guarantees `dst` has `size` writable bytes.
-    unsafe { std::ptr::copy_nonoverlapping(buf[start..end].as_ptr(), dst, size as usize) };
+    // SAFETY: `range` is bounds-checked within `buf`, and caller guarantees `dst` has `size` writable bytes.
+    unsafe { std::ptr::copy_nonoverlapping(buf[range].as_ptr(), dst, size as usize) };
     ERROR_SUCCESS
 }
 
@@ -89,17 +92,14 @@ pub unsafe fn pbuffer_set_bytes(ptr: *mut u8, offset: u32, src: *const u8, size:
     let Some(buf) = map.get_mut(&(ptr as usize)) else {
         return E_INVALIDARG;
     };
-    let Some(start) = (offset as usize).checked_add(4) else {
+    let Some(range) = pbuffer_range(buf.len(), offset, size) else {
         return E_INVALIDARG;
     };
-    let Some(end) = start.checked_add(size as usize) else {
-        return E_INVALIDARG;
-    };
-    if end > buf.len() || src.is_null() {
+    if src.is_null() {
         return E_INVALIDARG;
     }
-    // SAFETY: `start..end` is bounds-checked within `buf`, and caller guarantees `src` has `size` readable bytes.
-    unsafe { std::ptr::copy_nonoverlapping(src, buf[start..end].as_mut_ptr(), size as usize) };
+    // SAFETY: `range` is bounds-checked within `buf`, and caller guarantees `src` has `size` readable bytes.
+    unsafe { std::ptr::copy_nonoverlapping(src, buf[range].as_mut_ptr(), size as usize) };
     ERROR_SUCCESS
 }
 

@@ -269,9 +269,10 @@ Anyone with the code is trusted like a LAN player, so share it only with friends
 codes, public sessions and LAN play work at the same time. Details:
 [docs/internet-dht.md](docs/internet-dht.md).
 
-Both connect PCs directly. PeerParty asks the router to forward its port (UPnP, NAT-PMP
-or PCP) and uses IPv6 when both PCs have it. There is no relay: if both homes are behind
-strict ("symmetric") NATs, one player forwards a UDP port. `peerparty --net-test` checks
+Both connect PCs directly by default. PeerParty asks the router to forward its port
+(UPnP, NAT-PMP or PCP) and uses IPv6 when both PCs have it. When both homes are behind
+strict ("symmetric") NATs, one player can forward a UDP port or both can use the opt-in
+zero-knowledge UDP relay (`--relay` / `--relay-server`). `peerparty --net-test` checks
 your connection.
 
 To play on your local network only for a while, switch **Internet play** off on the
@@ -323,7 +324,7 @@ sixteen copies of the game in one window or across multiple monitors, one pane p
 
 What it does for now: Windows 10/11 (controllers, racing wheels / flight sticks, and
 multiple keyboards and mice) and Linux / SteamOS (Proton + Gamescope, `evdev` controllers
-and keyboard/mouse). [docs/usage.md](docs/usage.md#split-screen) has every option and key.
+and keyboard/mouse). [docs/usage/splitscreen.md](docs/usage/splitscreen.md) has every option and key.
 
 ## Command line and Steam launch options
 
@@ -367,10 +368,10 @@ Commands on their own:
 | `peerparty --invite` | The game in front invites every other player (bind it to a hotkey). |
 | `peerparty --saves <game.exe>` | Each player's saves for the game, and their backups. |
 | `peerparty --copy-save FROM TO <game.exe>` | Copies one player's saves to another (players 1–16); `--swap-saves A B`, `--reset-save N` and `--restore-save N BACKUP` too. What's replaced is backed up first. |
-| `peerparty --firewall game.exe` | Says whether Windows Firewall lets other players connect to the game; `--fix-firewall game.exe` (as administrator) lets them. |
+| `peerparty --firewall game.exe` | Says whether Windows Firewall lets other players connect to the game; `--fix-firewall game.exe [--public]` (as administrator) lets them. |
 | `peerparty --remove-firewall` | Removes every Windows Firewall rule PeerParty added (as administrator). |
-| `peerparty --blocked`, `--block FINGERPRINT`, `--unblock FINGERPRINT` | The public players you blocked. |
-| `peerparty --friends`, `--friend FINGERPRINT`, `--unfriend FINGERPRINT` | Friends allowed when `PEERPARTY_PUBLIC_FRIENDS_ONLY=1`. |
+| `peerparty --blocked`, `--block FINGERPRINT`, `--unblock FINGERPRINT\|all` | The public players you blocked. |
+| `peerparty --friends`, `--friend FINGERPRINT`, `--unfriend FINGERPRINT\|all` | Friends allowed when `PEERPARTY_PUBLIC_FRIENDS_ONLY=1`. |
 | `peerparty --pads` | Lists the controllers the overlay reads. |
 
 `peerparty --help` prints them all. Every option, setting and environment variable is

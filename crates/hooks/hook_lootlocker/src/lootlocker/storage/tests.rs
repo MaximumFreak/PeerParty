@@ -69,3 +69,38 @@ fn load_handles_huge_progression_step_without_overflow() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn apply_kv_batch_rejects_oversized_entry_without_partial_mutation() {
+    let mut st = StoreState::default();
+    let big = "a".repeat(MAX_VALUE_BYTES + 1);
+    let e1 = Json::obj(vec![("key", Json::str("k1")), ("value", Json::str("v1"))]);
+    let e2 = Json::obj(vec![("key", Json::str("k2")), ("value", Json::str(&big))]);
+    let err = apply_kv_batch(&mut st, &[&e1, &e2], None).expect_err("oversized entry must fail");
+    assert_eq!(err.0, 413);
+    assert!(
+        st.kv.is_empty(),
+        "st.kv must remain untouched when a later entry fails validation"
+    );
+}
+
+#[test]
+fn apply_kv_batch_rolls_back_when_serialized_store_exceeds_limit() {
+    let mut st = StoreState::default();
+    let chunk = "b".repeat(MAX_VALUE_BYTES);
+    let mut owned = Vec::new();
+    let count = (MAX_STORE_FILE_BYTES / MAX_VALUE_BYTES) + 2;
+    for i in 0..count {
+        owned.push(Json::obj(vec![
+            ("key", Json::str(format!("k{i}"))),
+            ("value", Json::str(&chunk)),
+        ]));
+    }
+    let refs: Vec<&Json> = owned.iter().collect();
+    let err = apply_kv_batch(&mut st, &refs, None).expect_err("oversized doc must fail");
+    assert_eq!(err.0, 413);
+    assert!(
+        st.kv.is_empty(),
+        "st.kv must roll back completely when serialized store exceeds MAX_STORE_FILE_BYTES"
+    );
+}

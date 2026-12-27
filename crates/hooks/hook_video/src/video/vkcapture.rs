@@ -522,8 +522,10 @@ impl VkCapture {
     fn end_thread(&mut self) {
         self.stop.store(true, Ordering::Release);
         self.tx = None;
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
+        if let Some(t) = self.thread.take()
+            && t.join().is_err()
+        {
+            log!("video: Vulkan capture worker thread panicked");
         }
     }
 

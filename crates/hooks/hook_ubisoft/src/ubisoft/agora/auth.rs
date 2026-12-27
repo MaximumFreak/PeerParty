@@ -37,6 +37,7 @@ const TEXT: u8 = 0x16;
 const SEQUENCE: u8 = 0x30;
 
 pub(super) fn serve(conn: TcpStream) {
+    let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(120)));
     let mut reader = BufReader::new(&conn);
     while let Some((kind, body)) = read(&mut reader) {
         let Some((kind, body)) = answer(kind, &body) else {
@@ -258,12 +259,12 @@ fn mask(seed: &[u8], len: usize) -> Vec<u8> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    struct OneByteReader {
-        data: Vec<u8>,
-        pos: usize,
+    pub(in crate::ubisoft::agora) struct OneByteReader {
+        pub(in crate::ubisoft::agora) data: Vec<u8>,
+        pub(in crate::ubisoft::agora) pos: usize,
     }
 
     impl Read for OneByteReader {

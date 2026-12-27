@@ -122,38 +122,13 @@ crate::sys::ffi::ffi_fn! {
             && !inbuf.is_null()
             && inlen >= 16
             && !outbuf.is_null()
-            && outlen as usize >= std::mem::size_of::<usize>()
-            // SAFETY: Checked `inbuf` is non-null and `inlen >= 16`.
-            && unsafe { std::slice::from_raw_parts(inbuf, 16) } == WSAID_CONNECTEX
-        {
-            // SAFETY: Checked `outbuf` is non-null and `outlen >= sizeof(usize)`.
-            let real = unsafe { std::ptr::read_unaligned(outbuf.cast::<usize>()) };
-            // Another provider's ConnectEx (rare: a layered provider on some sockets) is
-            // left as it is; ours can only stand in for one.
-            if real != 0
-                && real != detour_connectex as *const () as usize
-                && *HOOKS.real_connectex.get_or_init(|| real) == real
-            {
-                // SAFETY: Checked `outbuf` is non-null and `outlen >= sizeof(usize)`.
-                unsafe {
-                    std::ptr::write_unaligned(
-                        outbuf.cast::<usize>(),
-                        detour_connectex as *const () as usize,
-                    )
-                };
-            }
-        }
-        // WSARecvMsg, WSASendMsg, and GetAcceptExSockaddrs the same way.
-        if r == 0
-            && code == SIO_GET_EXTENSION_FUNCTION_POINTER
-            && !inbuf.is_null()
-            && inlen >= 16
-            && !outbuf.is_null()
             && outlen as usize >= size_of::<usize>()
         {
             // SAFETY: Checked `inbuf` is non-null and `inlen >= 16`.
             let id = unsafe { std::slice::from_raw_parts(inbuf, 16) };
-            let (slot, ours) = if id == WSAID_WSARECVMSG {
+            let (slot, ours) = if id == WSAID_CONNECTEX {
+                (&HOOKS.real_connectex, detour_connectex as *const () as usize)
+            } else if id == WSAID_WSARECVMSG {
                 (&HOOKS.real_recvmsg, detour_recvmsg as *const () as usize)
             } else if id == WSAID_WSASENDMSG {
                 (&HOOKS.real_sendmsg, detour_sendmsg as *const () as usize)
@@ -167,6 +142,8 @@ crate::sys::ffi::ffi_fn! {
             };
             // SAFETY: Checked `outbuf` is non-null and `outlen >= sizeof(usize)`.
             let real = unsafe { std::ptr::read_unaligned(outbuf.cast::<usize>()) };
+            // Another provider's extension pointer (e.g. a layered provider) is left as is;
+            // ours can only stand in for one.
             if real != 0 && real != ours && *slot.get_or_init(|| real) == real {
                 // SAFETY: Checked `outbuf` is non-null and `outlen >= sizeof(usize)`.
                 unsafe { std::ptr::write_unaligned(outbuf.cast::<usize>(), ours) };

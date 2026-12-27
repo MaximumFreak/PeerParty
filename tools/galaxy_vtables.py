@@ -19,7 +19,7 @@ import re
 import sys
 
 from _vtable_common import (
-    class_body as _class_body,
+    class_body,
     flatten_body,
     group_overloads,
     intern_names,
@@ -47,10 +47,6 @@ CLASSES = {
 # same (ICloudStorage's two GetFile) get "#<n>" in vtable order. The first five keep the
 # names PeerParty's old-shape table matches.
 NUMBERED = set(list(CLASSES)[5:])
-
-
-def class_body(text, name):
-    return _class_body(text, name, extra_qual="GALAXY_DLL_EXPORT")
 
 
 def listener_at(params):
@@ -112,7 +108,7 @@ def main(root):
             if not os.path.exists(path):
                 continue
             text = strip_comments(open(path, encoding="utf-8", errors="replace").read())
-            body = class_body(text, cls)
+            body = class_body(text, cls, extra_qual="GALAXY_DLL_EXPORT")
             if body is not None:
                 raw[v][cls] = methods(body)
             if cls == "IListenerRegistrar":

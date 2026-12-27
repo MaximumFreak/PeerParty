@@ -90,8 +90,9 @@ One-hop map tracing cross-cutting flows from launcher to network (`app -> host -
   ▼
 [core] crates/core/core/   (identity, discovery/peer board, mesh, lobbies, presence, voice)
      ├── LAN: TCP reliable (acked/resumed) + UDP unreliable + peer relay
-     └── Internet (`core/src/inet/`): DHT, UDP hole punch, encrypted tunnel, `redact.rs`,
-         typed-IP forwarder (`core/src/fwd/` <-> `hook/src/net/ipfwd/`, `own.rs` sockets)
+     └── Internet (`core/src/inet/`): DHT, UDP hole punch, encrypted tunnel,
+         typed-IP forwarder (`core/src/fwd/` <-> `hook/src/net/ipfwd/`)
+         (uses `crates/core/base/src/redact.rs` and `crates/core/base/src/own.rs`)
 ```
 
 ## Starting a game and hooking

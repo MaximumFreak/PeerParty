@@ -213,16 +213,31 @@ pub fn peer_of_user(st: &mut State, user_id: DiscordUserId) -> Option<PeerId> {
     Some(found)
 }
 
-pub fn peer_from_route(route_data: &str) -> Option<PeerId> {
+fn parse_route_peer_id(route_data: &str) -> Option<PeerId> {
     let hex = route_data.strip_prefix("peerparty:")?;
-    let lan = lan()?;
-    if lan.me().hex().eq_ignore_ascii_case(hex) {
-        return Some(lan.me());
+    if hex.len() != 32 {
+        return None;
     }
-    lan.peers()
-        .into_iter()
-        .map(|(p, _)| p)
-        .find(|p| p.hex().eq_ignore_ascii_case(hex))
+    PeerId::from_hex(hex)
+}
+
+fn resolve_route_peer<I: IntoIterator<Item = PeerId>>(
+    route_data: &str,
+    me: PeerId,
+    peers: impl FnOnce() -> I,
+) -> Option<PeerId> {
+    let target = parse_route_peer_id(route_data)?;
+    if me == target {
+        return Some(me);
+    }
+    peers().into_iter().find(|&p| p == target)
+}
+
+pub fn peer_from_route(route_data: &str) -> Option<PeerId> {
+    let lan = lan()?;
+    resolve_route_peer(route_data, lan.me(), || {
+        lan.peers().into_iter().map(|(p, _)| p)
+    })
 }
 
 // ---- Version-neutral Activity & Relationship ----
@@ -733,8 +748,8 @@ impl State {
                 });
             }
         }
-        self.relationships = rels.clone();
-        self.filtered_relationships = rels;
+        self.filtered_relationships.clone_from(&rels);
+        self.relationships = rels;
     }
 
     pub fn storage_dir(&self) -> Option<PathBuf> {
@@ -840,4 +855,81 @@ pub struct CoreObject {
     pub store: StoreManagerObj,
     pub voice: VoiceManagerObj,
     pub achievement: AchievementManagerObj,
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    #[test]
+    fn resolve_route_peer_matches_me_peers_and_rejects_bad_inputs() {
+        let me = PeerId::random();
+        let peer_a = PeerId::random();
+        let peer_b = PeerId::random();
+        let unknown = PeerId::random();
+        let peers = [peer_a, peer_b];
+
+        let me_hex = me.hex();
+        let peer_a_hex = peer_a.hex();
+        let peer_b_upper = peer_b.hex().to_ascii_uppercase();
+        let peer_a_mixed: String = peer_a_hex
+            .chars()
+            .enumerate()
+            .map(|(i, c)| {
+                if i % 2 == 0 {
+                    c.to_ascii_uppercase()
+                } else {
+                    c
+                }
+            })
+            .collect();
+
+        // Me match does not need to consult peers.
+        let mut called = false;
+        assert_eq!(
+            resolve_route_peer(&format!("peerparty:{me_hex}"), me, || {
+                called = true;
+                peers
+            }),
+            Some(me)
+        );
+        assert!(!called);
+
+        // Peer match: lowercase, mixed-case, and uppercase hex.
+        assert_eq!(
+            resolve_route_peer(&format!("peerparty:{peer_a_hex}"), me, || peers),
+            Some(peer_a)
+        );
+        assert_eq!(
+            resolve_route_peer(&format!("peerparty:{peer_a_mixed}"), me, || peers),
+            Some(peer_a)
+        );
+        assert_eq!(
+            resolve_route_peer(&format!("peerparty:{peer_b_upper}"), me, || peers),
+            Some(peer_b)
+        );
+
+        // Unknown peer, wrong prefix, wrong length, and whitespace-padded hex are rejected.
+        assert_eq!(
+            resolve_route_peer(&format!("peerparty:{}", unknown.hex()), me, || peers),
+            None
+        );
+        assert_eq!(resolve_route_peer(&peer_a_hex, me, || peers), None);
+        assert_eq!(
+            resolve_route_peer(&format!("peerparty:{}", &peer_a_hex[..31]), me, || peers),
+            None
+        );
+        assert_eq!(
+            resolve_route_peer(&format!("peerparty:{peer_a_hex}00"), me, || peers),
+            None
+        );
+        assert_eq!(
+            resolve_route_peer(&format!("peerparty: {peer_a_hex}"), me, || peers),
+            None
+        );
+        assert_eq!(
+            resolve_route_peer(&format!("peerparty:{peer_a_hex} "), me, || peers),
+            None
+        );
+    }
 }

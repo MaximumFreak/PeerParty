@@ -39,14 +39,31 @@ pub fn is_plugin_name(name: &str) -> bool {
             .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
-pub(super) fn hex_head(b: &[u8], limit: usize) -> String {
-    let hex: Vec<String> = b.iter().take(limit).map(|x| format!("{x:02x}")).collect();
-    format!(
-        "{} bytes {}{}",
-        b.len(),
-        hex.join(" "),
-        if b.len() > limit { " ..." } else { "" }
-    )
+const HEX_LOWER: &[u8; 16] = b"0123456789abcdef";
+
+pub(crate) fn push_hex_spaced(out: &mut String, b: &[u8], limit: usize) {
+    let take = b.len().min(limit);
+    for (i, &byte) in b[..take].iter().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        out.push(HEX_LOWER[(byte >> 4) as usize] as char);
+        out.push(HEX_LOWER[(byte & 0x0f) as usize] as char);
+    }
+    if b.len() > limit {
+        out.push_str(" ...");
+    }
+}
+
+pub(crate) fn hex_head(b: &[u8], limit: usize) -> String {
+    use std::fmt::Write as _;
+    let take = b.len().min(limit);
+    let hex_len = if take == 0 { 0 } else { take * 3 - 1 };
+    let dots_len = if b.len() > limit { 4 } else { 0 };
+    let mut out = String::with_capacity(hex_len + dots_len + 24);
+    let _ = write!(out, "{} bytes ", b.len());
+    push_hex_spaced(&mut out, b, limit);
+    out
 }
 
 #[derive(Default)]

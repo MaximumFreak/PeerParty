@@ -96,21 +96,23 @@ impl Keys {
         })
     }
 
-    /// Seals `plain` with associated data `ad` using the sending key and `counter`.
-    pub fn seal(&self, counter: u64, ad: &[u8], plain: &[u8]) -> Vec<u8> {
+    fn seal_detached(&self, counter: u64, ad: &[u8], msg: &mut [u8]) -> Tag {
         #[expect(
             clippy::expect_used,
             reason = "ChaCha20-Poly1305 sealing cannot fail for valid slice lengths"
         )]
         self.send
-            .encrypt(
-                &nonce(counter),
-                Payload {
-                    msg: plain,
-                    aad: ad,
-                },
-            )
+            .encrypt_in_place_detached(&nonce(counter), ad, msg)
             .expect("ChaCha20-Poly1305 sealing can't fail")
+    }
+
+    /// Seals `plain` with associated data `ad` using the sending key and `counter`.
+    pub fn seal(&self, counter: u64, ad: &[u8], plain: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(plain.len() + 16);
+        out.extend_from_slice(plain);
+        let tag = self.seal_detached(counter, ad, &mut out);
+        out.extend_from_slice(&tag);
+        out
     }
 
     /// `seal` with the packet built in one buffer: `out[ad_len..]` is sealed where it is,
@@ -118,14 +120,7 @@ impl Keys {
     /// as `seal`'s after the associated data.
     pub fn seal_in_place(&self, counter: u64, out: &mut Vec<u8>, ad_len: usize) {
         let (ad, msg) = out.split_at_mut(ad_len);
-        #[expect(
-            clippy::expect_used,
-            reason = "ChaCha20-Poly1305 sealing cannot fail for valid slice lengths"
-        )]
-        let tag = self
-            .send
-            .encrypt_in_place_detached(&nonce(counter), ad, msg)
-            .expect("ChaCha20-Poly1305 sealing can't fail");
+        let tag = self.seal_detached(counter, ad, msg);
         out.extend_from_slice(&tag);
     }
 
@@ -142,14 +137,7 @@ impl Keys {
         let end = ad_len + plain_len;
         let (head_and_plain, tag_out) = buf.split_at_mut(end);
         let (ad, msg) = head_and_plain.split_at_mut(ad_len);
-        #[expect(
-            clippy::expect_used,
-            reason = "ChaCha20-Poly1305 sealing cannot fail for valid slice lengths"
-        )]
-        let tag = self
-            .send
-            .encrypt_in_place_detached(&nonce(counter), ad, msg)
-            .expect("ChaCha20-Poly1305 sealing can't fail");
+        let tag = self.seal_detached(counter, ad, msg);
         tag_out[..16].copy_from_slice(&tag);
         end + 16
     }
