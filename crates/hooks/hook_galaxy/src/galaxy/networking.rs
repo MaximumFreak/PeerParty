@@ -236,8 +236,14 @@ pub(super) fn on_event(ev: &Event) {
         Event::SearchDone { search, results } => search_done(*search, results),
         Event::JoinDone { lobby, result } => {
             let Some(id) = lobby_of(lobby) else { return };
-            let Some(listeners) = crate::galaxy::lock_sdk(&S, "galaxy.s").joins.remove(lobby)
-            else {
+            let Some(listeners) = ({
+                let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+                let r = st.joins.remove(lobby);
+                if r.is_some() {
+                    st.joins_order.retain(|k| k != lobby);
+                }
+                r
+            }) else {
                 return;
             };
             // LOBBY_ENTER_RESULT_SUCCESS, DOES_NOT_EXIST, IS_FULL, ERROR.
@@ -413,7 +419,7 @@ pub(super) fn search_done(search: u64, results: &[Lobby]) {
         } else {
             Vec::new()
         };
-        st.queue.push_back(Box::new(move || {
+        push_cb(&mut st, move || {
             let none = 0u64;
             for l in to {
                 if found.is_some() {
@@ -426,7 +432,7 @@ pub(super) fn search_done(search: u64, results: &[Lobby]) {
             for l in data {
                 virt!(l, 1, fn(*const u64, *const u64), &id, &none);
             }
-        }));
+        });
         return;
     }
     let Some(Search {
@@ -448,12 +454,12 @@ pub(super) fn search_done(search: u64, results: &[Lobby]) {
     let n = st.results.len() as u32;
     log!("galaxy lobby list: {n} lobbies");
     let to = targets_locked(&st, LOBBY_LIST, listener);
-    st.queue.push_back(Box::new(move || {
+    push_cb(&mut st, move || {
         for l in to {
             // LOBBY_LIST_RESULT_SUCCESS
             virt!(l, 1, fn(u32, u32), n, 0);
         }
-    }));
+    });
 }
 
 /// A lobby list request's answer: the lobbies its filters pass, nearest first (the

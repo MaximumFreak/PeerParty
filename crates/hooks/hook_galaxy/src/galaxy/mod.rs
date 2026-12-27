@@ -684,6 +684,7 @@ struct State {
     results: Vec<u64>,
     known: HashMap<u64, Lobby>,
     joins: HashMap<String, Vec<usize>>,
+    joins_order: VecDeque<String>,
     data_requests: HashMap<u64, (u64, usize)>,
     owners: HashMap<u64, PeerId>,
     /// Lobby messages for the game to read: (sender's GalaxyID, body) by lobby.
@@ -752,12 +753,15 @@ fn copy_out(text: &str, buf: *mut c_char, len: u32) {
 
 const MAX_GALAXY_QUEUE: usize = 1024;
 
-fn later(f: impl FnOnce() + Send + 'static) {
-    let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+fn push_cb(st: &mut State, f: impl FnOnce() + Send + 'static) {
     if st.queue.len() >= MAX_GALAXY_QUEUE {
         st.queue.pop_front();
     }
     st.queue.push_back(Box::new(f));
+}
+
+fn later(f: impl FnOnce() + Send + 'static) {
+    push_cb(&mut crate::galaxy::lock_sdk(&S, "galaxy.s"), f);
 }
 
 /// The listener given with a call plus the global ones of its type, each once.
