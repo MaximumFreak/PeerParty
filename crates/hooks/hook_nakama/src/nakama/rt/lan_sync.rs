@@ -382,6 +382,41 @@ pub(super) fn build_matchmaker_matched(
     ])
 }
 
+const SMALL_CANDIDATE_DEDUP_LIMIT: usize = 16;
+
+pub(super) fn collect_matchmaker_candidates(
+    me: PeerId,
+    ticket_lobby_id: &str,
+    ticket_query: &str,
+    found: &[Lobby],
+) -> Vec<(PeerId, String)> {
+    let mut candidates: Vec<(PeerId, String)> = Vec::new();
+    candidates.push((me, ticket_lobby_id.to_owned()));
+    let mut seen: Option<HashSet<PeerId>> =
+        (found.len() > SMALL_CANDIDATE_DEDUP_LIMIT).then(|| {
+            let mut set = HashSet::with_capacity(found.len() + 1);
+            set.insert(me);
+            set
+        });
+    for lob in found {
+        if lob.namespace != MM_NS {
+            continue;
+        }
+        let q = lobby_attr_str(lob, "query").unwrap_or("*");
+        if ticket_query != "*" && q != "*" && ticket_query != q {
+            continue;
+        }
+        let is_new = match &mut seen {
+            Some(set) => set.insert(lob.owner),
+            None => !candidates.iter().any(|(p, _)| *p == lob.owner),
+        };
+        if is_new {
+            candidates.push((lob.owner, lob.id.clone()));
+        }
+    }
+    candidates
+}
+
 pub(super) fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
     // Resolve local username before locking `sockets` so we never nest `nakama.profile`
     // (`LockLevel::SdkState`) inside `nakama.rt.sockets` (`LockLevel::SdkState`).
@@ -397,20 +432,8 @@ pub(super) fn try_complete_matchmaking(lan: &Lan, found: &[Lobby]) {
             let mut completed = Vec::new();
             for (idx, t) in sock.tickets.iter().enumerate() {
                 // Collect all peers searching with a compatible query (including ourselves).
-                let mut candidates: Vec<(PeerId, String)> = Vec::new();
-                candidates.push((lan.me(), t.lobby_id.clone()));
-                for lob in found {
-                    if lob.namespace != MM_NS {
-                        continue;
-                    }
-                    let q = lobby_attr_str(lob, "query").unwrap_or("*");
-                    if t.query != "*" && q != "*" && t.query != q {
-                        continue;
-                    }
-                    if !candidates.iter().any(|(p, _)| *p == lob.owner) {
-                        candidates.push((lob.owner, lob.id.clone()));
-                    }
-                }
+                let mut candidates =
+                    collect_matchmaker_candidates(lan.me(), &t.lobby_id, &t.query, found);
                 if candidates.len() >= t.min_count {
                     candidates.sort_by_key(|(p, _)| p.0);
                     candidates.truncate(t.max_count.max(t.min_count));
