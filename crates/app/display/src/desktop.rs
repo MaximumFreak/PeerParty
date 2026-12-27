@@ -184,66 +184,10 @@ mod win {
         dir
     }
 
-    /// UTF-16 class names for zero-allocation foreground / dialog classification.
-    const CONSOLE_CLASS: [u16; 18] = [
-        b'C' as u16,
-        b'o' as u16,
-        b'n' as u16,
-        b's' as u16,
-        b'o' as u16,
-        b'l' as u16,
-        b'e' as u16,
-        b'W' as u16,
-        b'i' as u16,
-        b'n' as u16,
-        b'd' as u16,
-        b'o' as u16,
-        b'w' as u16,
-        b'C' as u16,
-        b'l' as u16,
-        b'a' as u16,
-        b's' as u16,
-        b's' as u16,
-    ];
-    const TERMINAL_CLASS: [u16; 29] = [
-        b'C' as u16,
-        b'A' as u16,
-        b'S' as u16,
-        b'C' as u16,
-        b'A' as u16,
-        b'D' as u16,
-        b'I' as u16,
-        b'A' as u16,
-        b'_' as u16,
-        b'H' as u16,
-        b'O' as u16,
-        b'S' as u16,
-        b'T' as u16,
-        b'I' as u16,
-        b'N' as u16,
-        b'G' as u16,
-        b'_' as u16,
-        b'W' as u16,
-        b'I' as u16,
-        b'N' as u16,
-        b'D' as u16,
-        b'O' as u16,
-        b'W' as u16,
-        b'_' as u16,
-        b'C' as u16,
-        b'L' as u16,
-        b'A' as u16,
-        b'S' as u16,
-        b'S' as u16,
-    ];
-    const DIALOG_CLASS: [u16; 6] = [
-        b'#' as u16,
-        b'3' as u16,
-        b'2' as u16,
-        b'7' as u16,
-        b'7' as u16,
-        b'0' as u16,
-    ];
+    /// Compares a UTF-16 window class buffer against an ASCII byte literal without allocation.
+    fn class_eq_ascii(class: &[u16], ascii: &[u8]) -> bool {
+        class.len() == ascii.len() && class.iter().zip(ascii).all(|(&u, &b)| u == u16::from(b))
+    }
 
     /// A console's window: the classic console host's, or Windows Terminal's (where Windows 11
     /// opens a program's console by default, a mod loader's log window among them).
@@ -251,7 +195,8 @@ mod win {
         let mut class = [0u16; 64];
         // SAFETY: `class` provides a writable UTF-16 buffer of `class.len()` elements.
         let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
-        class[..n] == CONSOLE_CLASS || class[..n] == TERMINAL_CLASS
+        class_eq_ascii(&class[..n], b"ConsoleWindowClass")
+            || class_eq_ascii(&class[..n], b"CASCADIA_HOSTING_WINDOW_CLASS")
     }
 
     /// A standard dialog box (a message box, a game's start-up prompt): Windows' dialog
@@ -264,7 +209,7 @@ mod win {
         let mut class = [0u16; 16];
         // SAFETY: `class` provides a writable UTF-16 buffer of `class.len()` elements.
         let n = unsafe { GetClassNameW(h, class.as_mut_ptr(), class.len() as i32) }.max(0) as usize;
-        class[..n] == DIALOG_CLASS
+        class_eq_ascii(&class[..n], b"#32770")
     }
 
     /// Collects visible top-level dialog boxes for every requested PID in a single

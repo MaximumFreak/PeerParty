@@ -184,7 +184,7 @@ pub fn run(after_update: bool, moved: bool) -> Result<(), UiError> {
 fn window_icon() -> egui::IconData {
     let n = 128;
     egui::IconData {
-        rgba: crate::icon_art::icon_rgba(n),
+        rgba: peerparty_rt::icon_art::icon_rgba(n),
         width: n as u32,
         height: n as u32,
     }

@@ -266,9 +266,13 @@ impl SessionHost {
             peerparty_rt::logging::shell_note(&format!(
                 "session: host tick panicked ({what}); continuing"
             ));
-            self.cur().send(&HostMsg::Note {
-                text: format!("overlay: the overlay's host failed a tick ({what}); it carries on"),
-            });
+            if let Some(cur) = self.cur() {
+                cur.send(&HostMsg::Note {
+                    text: format!(
+                        "overlay: the overlay's host failed a tick ({what}); it carries on"
+                    ),
+                });
+            }
         }
     }
 
@@ -417,9 +421,11 @@ impl SessionHost {
         self.overlay
             .refresh_hints(&self.prefs, *self.focus, self.compositor.is_some());
         self.overlay.redraw_all();
-        self.cur().send(&HostMsg::Note {
-            text: format!("overlay: settings updated ({})", reloaded.what.join(", ")),
-        });
+        if let Some(cur) = self.cur() {
+            cur.send(&HostMsg::Note {
+                text: format!("overlay: settings updated ({})", reloaded.what.join(", ")),
+            });
+        }
     }
 
     fn firewall_tick(&mut self) {
@@ -446,9 +452,11 @@ impl SessionHost {
                     };
                     self.shell.ui.show_toast(message.clone(), color);
                 }
-                self.cur().send(&HostMsg::Note {
-                    text: format!("firewall: {message}"),
-                });
+                if let Some(cur) = self.cur() {
+                    cur.send(&HostMsg::Note {
+                        text: format!("firewall: {message}"),
+                    });
+                }
             }
             session_overlay::FirewallTickEffect::Checked { row, newly_blocked } => {
                 let f = *self.focus;

@@ -27,7 +27,8 @@ pub(super) struct EscDismissFlags {
 pub struct ShellOpenArgs {
     /// Initial layout pane slots.
     pub slots: Vec<PaneSlot>,
-    /// Initial Layout Studio synchronization mode.
+    /// Initial Layout Studio synchronization mode (reserved; `ShellUi::open` currently
+    /// leaves sync owned by the host's `ShellPerfView`).
     pub sync: StudioSync,
     /// Whether zoom/glide animations are enabled.
     pub animations: bool,

@@ -737,7 +737,8 @@ pub fn paint_stage_status_pill(
     ease: f32,
 ) -> Rect {
     let pill_bg = Color32::from_rgba_unmultiplied(18, 22, 32, (238.0 * ease).round() as u8);
-    let gal = painter.layout_no_wrap(label, theme::strong(12.5), TEXT);
+    let text_col = TEXT.gamma_multiply(ease);
+    let gal = painter.layout_no_wrap(label, theme::strong(12.5), text_col);
     let pr = Rect::from_center_size(
         pos2(stage.center().x, stage.bottom() - 28.0),
         gal.size() + vec2(28.0, 16.0),
@@ -748,10 +749,10 @@ pub fn paint_stage_status_pill(
     painter.rect_stroke(
         pr,
         10.0,
-        Stroke::new(stroke_width, stroke_color),
+        Stroke::new(stroke_width, stroke_color.gamma_multiply(ease)),
         StrokeKind::Inside,
     );
-    painter.galley(pr.center() - gal.size() * 0.5, gal, TEXT);
+    painter.galley(pr.center() - gal.size() * 0.5, gal, text_col);
     pr
 }
 

@@ -455,7 +455,7 @@
         if (st.codec) activeCodecLabel = st.codec;
         if (st.encoder) encoderName = st.encoder;
         if (typeof st.input_enabled === 'boolean') input.enabled = st.input_enabled;
-        if (st.https_url) {
+        if (typeof st.https_url === 'string' && st.https_url.startsWith('https://')) {
           httpsUrl = st.https_url;
           document.getElementById('httpsBanner').style.display =
             (!window.isSecureContext && httpsUrl) ? 'flex' : 'none';
