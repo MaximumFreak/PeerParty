@@ -395,6 +395,15 @@ impl RollbackMatch {
 struct RollbackState {
     matches: HashMap<String, RollbackMatch>,
     addr_to_match: HashMap<SocketAddr, String>,
+    next_expire: Option<Instant>,
+}
+
+impl RollbackState {
+    fn note_activity(&mut self, last_activity: Instant) {
+        if let Some(exp) = last_activity.checked_add(MATCH_IDLE_TTL) {
+            self.next_expire = Some(self.next_expire.map_or(exp, |cur| cur.min(exp)));
+        }
+    }
 }
 
 fn state() -> &'static Mutex<RollbackState> {
@@ -413,10 +422,20 @@ pub fn port() -> u16 {
     ensure_started()
 }
 
-fn evict_idle_matches(st: &mut RollbackState) {
+fn evict_idle_matches_at(st: &mut RollbackState, now: Instant) {
+    if st.next_expire.is_none_or(|t| now < t) {
+        return;
+    }
     let before = st.matches.len();
-    st.matches
-        .retain(|_, m| m.last_activity.elapsed() < MATCH_IDLE_TTL);
+    let mut next_expire: Option<Instant> = None;
+    st.matches.retain(|_, m| {
+        let keep = now.duration_since(m.last_activity) < MATCH_IDLE_TTL;
+        if keep && let Some(exp) = m.last_activity.checked_add(MATCH_IDLE_TTL) {
+            next_expire = Some(next_expire.map_or(exp, |cur| cur.min(exp)));
+        }
+        keep
+    });
+    st.next_expire = next_expire;
     if st.matches.len() != before {
         st.addr_to_match
             .retain(|_, mid| st.matches.contains_key(mid));
@@ -426,19 +445,25 @@ fn evict_idle_matches(st: &mut RollbackState) {
 /// Registers an expected match before clients connect.
 pub fn register_match(match_id: &str, expected_players: u8) {
     let mut st = lock_ordered(state(), LockLevel::SdkState, "hydra.rollback");
-    evict_idle_matches(&mut st);
+    let now = Instant::now();
+    evict_idle_matches_at(&mut st, now);
     if st.matches.len() >= MAX_MATCHES && !st.matches.contains_key(match_id) {
         return;
     }
-    st.matches
-        .entry(match_id.to_string())
-        .or_insert_with(|| RollbackMatch {
+    let mut inserted = false;
+    st.matches.entry(match_id.to_string()).or_insert_with(|| {
+        inserted = true;
+        RollbackMatch {
             expected_players: expected_players.clamp(1, MAX_SLOTS as u8),
             started: false,
             server_seq: 0,
-            last_activity: Instant::now(),
+            last_activity: now,
             players: Vec::new(),
-        });
+        }
+    });
+    if inserted {
+        st.note_activity(now);
+    }
 }
 
 /// Starts the embedded local UDP rollback match server once and returns its bound port.
@@ -501,7 +526,8 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
             } else {
                 match_id
             };
-            evict_idle_matches(&mut st);
+            let now = Instant::now();
+            evict_idle_matches_at(&mut st, now);
             if let Some(old_mid) = st.addr_to_match.get(&src).cloned()
                 && old_mid != mid
             {
@@ -523,10 +549,10 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                     expected_players: 2,
                     started: false,
                     server_seq: 0,
-                    last_activity: Instant::now(),
+                    last_activity: now,
                     players: Vec::new(),
                 });
-            m.last_activity = Instant::now();
+            m.last_activity = now;
             let assigned = if let Some(existing) = m.players.iter_mut().find(|p| p.addr == src) {
                 existing.player_index
             } else if m.players.len() < MAX_SLOTS {
@@ -548,6 +574,7 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                 });
                 idx
             } else {
+                st.note_activity(now);
                 return out;
             };
             let num_players = (m.players.len() as u8)
@@ -560,14 +587,18 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
             ));
             let s2 = m.next_seq();
             out.push((src, encode_players_config(s2, num_players)));
+            st.note_activity(now);
             st.addr_to_match.insert(src, mid);
         }
         ClientPacket::ReadyToStartMatch { ready } => {
             let Some(mid) = st.addr_to_match.get(&src).cloned() else {
                 return out;
             };
+            let now = Instant::now();
+            let mut touched = false;
             if let Some(m) = st.matches.get_mut(&mid) {
-                m.last_activity = Instant::now();
+                m.last_activity = now;
+                touched = true;
                 if let Some(p) = m.players.iter_mut().find(|p| p.addr == src) {
                     p.ready = ready != 0;
                 }
@@ -586,6 +617,9 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                     }
                 }
             }
+            if touched {
+                st.note_activity(now);
+            }
         }
         ClientPacket::Input {
             start_frame,
@@ -595,8 +629,11 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
             let Some(mid) = st.addr_to_match.get(&src).cloned() else {
                 return out;
             };
+            let now = Instant::now();
+            let mut touched = false;
             if let Some(m) = st.matches.get_mut(&mid) {
-                m.last_activity = Instant::now();
+                m.last_activity = now;
+                touched = true;
                 let mut ack_frame = start_frame;
                 if let Some(p) = m.players.iter_mut().find(|p| p.addr == src) {
                     for (i, &word) in inputs.iter().take(MAX_FRAMES_PER_SLOT).enumerate() {
@@ -659,26 +696,41 @@ fn handle_packet(src: SocketAddr, pkt: ClientPacket) -> Vec<(SocketAddr, Vec<u8>
                     out.push((dst, bcast.clone()));
                 }
             }
+            if touched {
+                st.note_activity(now);
+            }
         }
         ClientPacket::QualityData { .. } => {
             let Some(mid) = st.addr_to_match.get(&src).cloned() else {
                 return out;
             };
+            let now = Instant::now();
+            let mut touched = false;
             if let Some(m) = st.matches.get_mut(&mid) {
-                m.last_activity = Instant::now();
+                m.last_activity = now;
+                touched = true;
                 let num_players = (m.players.len() as u8).clamp(1, MAX_SLOTS as u8);
                 let seq = m.next_seq();
                 out.push((src, encode_players_status(seq, num_players)));
+            }
+            if touched {
+                st.note_activity(now);
             }
         }
         ClientPacket::MatchResult { .. } => {
             let Some(mid) = st.addr_to_match.get(&src).cloned() else {
                 return out;
             };
+            let now = Instant::now();
+            let mut touched = false;
             if let Some(m) = st.matches.get_mut(&mid) {
-                m.last_activity = Instant::now();
+                m.last_activity = now;
+                touched = true;
                 let seq = m.next_seq();
                 out.push((src, encode_end_of_match_ack(seq)));
+            }
+            if touched {
+                st.note_activity(now);
             }
         }
         ClientPacket::Disconnecting { .. } => {
@@ -805,9 +857,13 @@ mod tests {
     #[test]
     fn evict_idle_matches_preserves_live_and_cleans_expired() {
         let mut st = RollbackState::default();
-        let now = Instant::now();
+        let base = Instant::now();
         let live_addr = SocketAddr::from(([127, 0, 0, 1], 40001));
         let stale_addr = SocketAddr::from(([127, 0, 0, 1], 40002));
+
+        // Empty map stays None without panicking.
+        evict_idle_matches_at(&mut st, base);
+        assert!(st.next_expire.is_none());
 
         st.matches.insert(
             "live".to_string(),
@@ -815,46 +871,73 @@ mod tests {
                 expected_players: 2,
                 started: false,
                 server_seq: 0,
-                last_activity: now,
+                last_activity: base,
                 players: Vec::new(),
             },
         );
         st.addr_to_match.insert(live_addr, "live".to_string());
+        st.note_activity(base);
+        let live_exp = base + MATCH_IDLE_TTL;
+        assert_eq!(st.next_expire, Some(live_exp));
 
-        // No-eviction path: live match and addr_to_match entry are preserved.
-        evict_idle_matches(&mut st);
+        // Unexpired fast-path: just before deadline keeps entry and cached next_expire.
+        evict_idle_matches_at(&mut st, base + MATCH_IDLE_TTL - Duration::from_millis(1));
+        assert_eq!(st.matches.len(), 1);
+        assert_eq!(st.next_expire, Some(live_exp));
+
+        // Exact boundary expiry (now == last_activity + MATCH_IDLE_TTL): evicts entry.
+        evict_idle_matches_at(&mut st, live_exp);
+        assert!(st.matches.is_empty());
+        assert!(st.addr_to_match.is_empty());
+        assert!(st.next_expire.is_none());
+
+        // Partial expiry advances next_expire to the earliest surviving match.
+        let t1 = base + Duration::from_secs(10);
+        let t2 = base + Duration::from_secs(50);
+        st.matches.insert(
+            "stale".to_string(),
+            RollbackMatch {
+                expected_players: 2,
+                started: false,
+                server_seq: 0,
+                last_activity: t1,
+                players: Vec::new(),
+            },
+        );
+        st.addr_to_match.insert(stale_addr, "stale".to_string());
+        st.note_activity(t1);
+        st.matches.insert(
+            "live".to_string(),
+            RollbackMatch {
+                expected_players: 2,
+                started: false,
+                server_seq: 0,
+                last_activity: t2,
+                players: Vec::new(),
+            },
+        );
+        st.addr_to_match.insert(live_addr, "live".to_string());
+        st.note_activity(t2);
+        assert_eq!(st.next_expire, Some(t1 + MATCH_IDLE_TTL));
+
+        evict_idle_matches_at(&mut st, t1 + MATCH_IDLE_TTL);
         assert_eq!(st.matches.len(), 1);
         assert!(st.matches.contains_key("live"));
-        assert_eq!(st.addr_to_match.len(), 1);
-        assert_eq!(
-            st.addr_to_match.get(&live_addr).map(String::as_str),
-            Some("live")
-        );
+        assert!(!st.matches.contains_key("stale"));
+        assert!(!st.addr_to_match.contains_key(&stale_addr));
+        assert_eq!(st.next_expire, Some(t2 + MATCH_IDLE_TTL));
 
-        // Add an expired match when the clock permits subtracting past MATCH_IDLE_TTL.
-        if let Some(expired_at) = now.checked_sub(MATCH_IDLE_TTL + Duration::from_secs(1)) {
-            st.matches.insert(
-                "stale".to_string(),
-                RollbackMatch {
-                    expected_players: 2,
-                    started: false,
-                    server_seq: 0,
-                    last_activity: expired_at,
-                    players: Vec::new(),
-                },
-            );
-            st.addr_to_match.insert(stale_addr, "stale".to_string());
-
-            evict_idle_matches(&mut st);
-            assert_eq!(st.matches.len(), 1);
-            assert!(st.matches.contains_key("live"));
-            assert!(!st.matches.contains_key("stale"));
-            assert_eq!(st.addr_to_match.len(), 1);
-            assert_eq!(
-                st.addr_to_match.get(&live_addr).map(String::as_str),
-                Some("live")
-            );
-            assert!(!st.addr_to_match.contains_key(&stale_addr));
+        // Refresh-before-expiry: old deadline sweeps safely and advances next_expire.
+        let refreshed = t2 + Duration::from_secs(40);
+        if let Some(m) = st.matches.get_mut("live") {
+            m.last_activity = refreshed;
         }
+        st.note_activity(refreshed);
+        assert_eq!(st.next_expire, Some(t2 + MATCH_IDLE_TTL));
+
+        evict_idle_matches_at(&mut st, t2 + MATCH_IDLE_TTL);
+        assert_eq!(st.matches.len(), 1);
+        assert!(st.matches.contains_key("live"));
+        assert_eq!(st.next_expire, Some(refreshed + MATCH_IDLE_TTL));
     }
 }
