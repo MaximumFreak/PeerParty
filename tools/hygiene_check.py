@@ -31,6 +31,7 @@ from hygiene import (  # noqa: E402, F401
     CROSS_CRATE_REACH_RE,
     DEFAULT_MAX_FILE_LINES,
     DEFAULT_MAX_FN_LINES,
+    DEFAULT_MAX_PY_FILE_LINES,
     DOC_PATH_EXT_RE,
     ENV_ALLOWLIST,
     ENV_LIT_RE,
@@ -84,6 +85,7 @@ from hygiene import (  # noqa: E402, F401
     check_locale_sync,
     check_nightly_pins,
     check_own_socket_registration,
+    check_py_file_sizes,
     check_raw_com_refcount,
     check_raw_detours,
     check_raw_env_literals,
@@ -370,6 +372,12 @@ def check_repo(
                 "Stale retired launcher path references in tools scripts",
                 check_script_paths(root),
                 "Update stale launcher/ path reference to crates/app/app/",
+            )
+            record(
+                "py-file-size",
+                f"Python tool files exceeding {DEFAULT_MAX_PY_FILE_LINES} lines",
+                check_py_file_sizes(root),
+                "Split oversized Python module under tools/ into smaller submodules",
             )
             record(
                 "stale-doc-comments",

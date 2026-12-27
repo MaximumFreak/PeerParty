@@ -19,6 +19,7 @@ if TOOLS_DIR not in sys.path:
 
 import hygiene  # noqa: E402
 import hygiene_check  # noqa: E402
+import new_sdk  # noqa: E402
 import verify  # noqa: E402
 from hygiene import _make_violation  # noqa: E402
 
@@ -273,6 +274,7 @@ class SchemaValidationTests(unittest.TestCase):
                 "hygiene-json.schema.json",
                 "ipc.schema.json",
                 "libcurl-pattern.schema.json",
+                "new-sdk-json.schema.json",
                 "rallyhere-config.schema.json",
                 "verify-json.schema.json",
             ],
@@ -574,6 +576,81 @@ class SchemaValidationTests(unittest.TestCase):
         doc_hook = _extract_markdown_section_tags(ipc_doc, "`HookMsg`")
         self.assertEqual(doc_host, rust_host)
         self.assertEqual(doc_hook, rust_hook)
+
+    def test_new_sdk_json_output_conforms_to_schema(self) -> None:
+        schema = json.loads(
+            (ROOT / "docs" / "schemas" / "new-sdk-json.schema.json").read_text(encoding="utf-8")
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            # Success without --wire
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = new_sdk.main(
+                    [
+                        "--name",
+                        "acme_schema",
+                        "--display",
+                        "Acme Schema",
+                        "--root",
+                        str(root),
+                        "--dry-run",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(validate_json_schema(payload, schema), [])
+
+            # Success with --wire
+            buf_wire = io.StringIO()
+            with contextlib.redirect_stdout(buf_wire):
+                rc_wire = new_sdk.main(
+                    [
+                        "--name",
+                        "acme_schema",
+                        "--display",
+                        "Acme Schema",
+                        "--root",
+                        str(root),
+                        "--wire",
+                        "--dry-run",
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc_wire, 0)
+            payload_wire = json.loads(buf_wire.getvalue())
+            self.assertEqual(validate_json_schema(payload_wire, schema), [])
+            self.assertIn("wired_files", payload_wire)
+
+            # Error payload on stderr
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                rc_err = new_sdk.main(
+                    [
+                        "--name",
+                        "hook_bad",
+                        "--display",
+                        "Bad",
+                        "--root",
+                        str(root),
+                        "--json",
+                    ]
+                )
+            self.assertEqual(rc_err, 2)
+            err_payload = json.loads(err_buf.getvalue())
+            self.assertEqual(validate_json_schema(err_payload, schema), [])
+
+        # Negative cases
+        self.assertTrue(validate_json_schema({"created_files": []}, schema))
+        self.assertTrue(
+            validate_json_schema(
+                {"created_files": [], "checklist": "ok", "extra": 1},
+                schema,
+            )
+        )
+        self.assertTrue(validate_json_schema({"error": "bad", "checklist": "ok"}, schema))
+        self.assertTrue(validate_json_schema({"error": 123}, schema))
 
 
 if __name__ == "__main__":

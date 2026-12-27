@@ -64,9 +64,8 @@ class NewSdkTests(unittest.TestCase):
                 "docs/env-vars.md",
                 "PEERPARTY_MODE_ACME",
                 "AGENTS.md",
-                "crates/hooks/hook_acme/AGENTS.md",
+                "Scoped subsystem guides (N crates)",
                 "docs/design.md",
-                "## Layout",
                 "docs/architecture-map.md",
                 "python3 tools/verify.py  # or `just verify`",
             ]:
@@ -258,9 +257,8 @@ class NewSdkTests(unittest.TestCase):
             "# Working on PeerParty\n\n"
             "## Layout\n\n"
             "The workspace has 3 crates grouped under `crates/`.\n\n"
-            "Scoped subsystem guides (3 crates; enforced by `agents-sync`):\n\n"
-            "- Tier 2b: `crates/hooks/hook_alpha/AGENTS.md`, `crates/hooks/hook_omega/AGENTS.md`\n"
-            "- Tier 3: `crates/app/app/AGENTS.md`\n",
+            "Scoped subsystem guides (3 crates) live beside each crate as `crates/*/*/AGENTS.md`\n"
+            "and are indexed in `docs/architecture-map.md`.\n",
             encoding="utf-8",
         )
         design_md = root / "docs" / "design.md"
@@ -368,16 +366,8 @@ class NewSdkTests(unittest.TestCase):
 
             agents_text = (root / "AGENTS.md").read_text(encoding="utf-8")
             self.assertIn("The workspace has 4 crates", agents_text)
-            self.assertIn("Scoped subsystem guides (4 crates;", agents_text)
-            self.assertIn("`crates/hooks/hook_beta/AGENTS.md`", agents_text)
-            self.assertLess(
-                agents_text.index("hook_alpha/AGENTS.md"),
-                agents_text.index("hook_beta/AGENTS.md"),
-            )
-            self.assertLess(
-                agents_text.index("hook_beta/AGENTS.md"),
-                agents_text.index("hook_omega/AGENTS.md"),
-            )
+            self.assertIn("Scoped subsystem guides (4 crates)", agents_text)
+            self.assertNotIn("`crates/hooks/hook_beta/AGENTS.md`", agents_text)
 
             # Re-running wire_workspace is a no-op.
             self.assertEqual(new_sdk.wire_workspace(root, "beta", "Beta SDK"), [])
@@ -405,7 +395,7 @@ class NewSdkTests(unittest.TestCase):
                 agents_path.read_text(encoding="utf-8")
                 .replace("The workspace has 4 crates", "The workspace has 99 crates")
                 .replace(
-                    "Scoped subsystem guides (4 crates;", "Scoped subsystem guides (99 crates;"
+                    "Scoped subsystem guides (4 crates)", "Scoped subsystem guides (99 crates)"
                 ),
                 encoding="utf-8",
             )
@@ -419,7 +409,7 @@ class NewSdkTests(unittest.TestCase):
             )
             self.assertIn("The workspace has 4 crates", agents_path.read_text(encoding="utf-8"))
             self.assertIn(
-                "Scoped subsystem guides (4 crates;", agents_path.read_text(encoding="utf-8")
+                "Scoped subsystem guides (4 crates)", agents_path.read_text(encoding="utf-8")
             )
 
             # Re-running main --wire --force when docs/design.md is already in sync
@@ -478,7 +468,7 @@ class NewSdkTests(unittest.TestCase):
                 agents_path.read_text(encoding="utf-8")
                 .replace("The workspace has 3 crates", "The workspace has 99 crates")
                 .replace(
-                    "Scoped subsystem guides (3 crates;", "Scoped subsystem guides (99 crates;"
+                    "Scoped subsystem guides (3 crates)", "Scoped subsystem guides (99 crates)"
                 ),
                 encoding="utf-8",
             )
@@ -486,7 +476,7 @@ class NewSdkTests(unittest.TestCase):
             self.assertIn("AGENTS.md", wired)
             agents_text = agents_path.read_text(encoding="utf-8")
             self.assertIn("The workspace has 4 crates", agents_text)
-            self.assertIn("Scoped subsystem guides (4 crates;", agents_text)
+            self.assertIn("Scoped subsystem guides (4 crates)", agents_text)
             self.assertNotIn("100 crates", agents_text)
 
     def test_wire_dry_run_keeps_architecture_map_in_checklist(self) -> None:
