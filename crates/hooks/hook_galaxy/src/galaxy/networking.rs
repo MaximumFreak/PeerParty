@@ -411,7 +411,14 @@ pub(super) fn search_done(search: u64, results: &[Lobby]) {
             .find(|l| lobby_of(&l.id) == Some(id))
             .cloned();
         if let Some(l) = &found {
-            st.known.insert(id, l.clone());
+            let st = &mut *st;
+            fifo_insert(
+                &mut st.known,
+                &mut st.known_order,
+                id,
+                l.clone(),
+                MAX_KNOWN_LOBBIES,
+            );
         }
         let to = targets_locked(&st, LOBBY_DATA_RETRIEVE, listener);
         let data = if found.is_some() {
@@ -448,7 +455,8 @@ pub(super) fn search_done(search: u64, results: &[Lobby]) {
     st.results = hits.iter().filter_map(|l| lobby_of(&l.id)).collect();
     for l in hits {
         if let Some(id) = lobby_of(&l.id) {
-            st.known.insert(id, l);
+            let st = &mut *st;
+            fifo_insert(&mut st.known, &mut st.known_order, id, l, MAX_KNOWN_LOBBIES);
         }
     }
     let n = st.results.len() as u32;

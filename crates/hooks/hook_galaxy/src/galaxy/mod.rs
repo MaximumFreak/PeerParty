@@ -620,18 +620,59 @@ macro_rules! virt {
     }};
 }
 
+const MAX_KNOWN_LOBBIES: usize = 256;
+const MAX_KNOWN_IDS: usize = 1024;
+const MAX_GONE_LISTENERS: usize = 4096;
+
+/// Inserts `key -> val` into `map` with bounded FIFO eviction tracked by `order`.
+pub(super) fn fifo_insert<K: Eq + std::hash::Hash + Copy, V>(
+    map: &mut HashMap<K, V>,
+    order: &mut VecDeque<K>,
+    key: K,
+    val: V,
+    max: usize,
+) {
+    if map.insert(key, val).is_none() {
+        while map.len() > max {
+            let Some(oldest) = order.pop_front() else {
+                break;
+            };
+            map.remove(&oldest);
+        }
+        order.push_back(key);
+    }
+}
+
 /// Listeners the game unregistered and hasn't registered or handed to a call since.
 /// Its own lock: listener calls check it with the state unlocked or locked.
-static GONE: std::sync::LazyLock<Mutex<HashSet<usize>>> =
-    std::sync::LazyLock::new(|| Mutex::new("galaxy.gone", HashSet::new()));
+static GONE: std::sync::LazyLock<Mutex<(HashSet<usize>, VecDeque<usize>)>> =
+    std::sync::LazyLock::new(|| Mutex::new("galaxy.gone", (HashSet::new(), VecDeque::new())));
 
 pub(crate) fn listener_gone(l: usize) -> bool {
-    crate::sys::lock(&GONE).contains(&l)
+    crate::sys::lock(&GONE).0.contains(&l)
 }
 
 fn listener_live(l: usize) {
     if l != 0 {
-        crate::sys::lock(&GONE).remove(&l);
+        let mut g = crate::sys::lock(&GONE);
+        if g.0.remove(&l) {
+            g.1.retain(|&x| x != l);
+        }
+    }
+}
+
+pub(super) fn listener_mark_gone(l: usize) {
+    if l != 0 {
+        let mut g = crate::sys::lock(&GONE);
+        if g.0.insert(l) {
+            while g.0.len() > MAX_GONE_LISTENERS {
+                let Some(oldest) = g.1.pop_front() else {
+                    break;
+                };
+                g.0.remove(&oldest);
+            }
+            g.1.push_back(l);
+        }
     }
 }
 
@@ -683,6 +724,7 @@ struct State {
     searches: HashMap<u64, Search>,
     results: Vec<u64>,
     known: HashMap<u64, Lobby>,
+    known_order: VecDeque<u64>,
     joins: HashMap<String, Vec<usize>>,
     joins_order: VecDeque<String>,
     data_requests: HashMap<u64, (u64, usize)>,
@@ -704,6 +746,7 @@ struct State {
     /// This player's user data (kept for the run; LAN players have none).
     user_data: BTreeMap<String, String>,
     ids: HashMap<u64, PeerId>,
+    ids_order: VecDeque<u64>,
 }
 
 static S: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new("galaxy.s", Default::default()));
@@ -787,7 +830,9 @@ fn galaxy_id(peer: PeerId) -> u64 {
         .and_then(|l| l.presence_value(peer, KEY_ID))
         .and_then(|v| v.parse::<u64>().ok());
     let id = id_of(peer, told);
-    crate::galaxy::lock_sdk(&S, "galaxy.s").ids.insert(id, peer);
+    let mut st = crate::galaxy::lock_sdk(&S, "galaxy.s");
+    let st = &mut *st;
+    fifo_insert(&mut st.ids, &mut st.ids_order, id, peer, MAX_KNOWN_IDS);
     id
 }
 

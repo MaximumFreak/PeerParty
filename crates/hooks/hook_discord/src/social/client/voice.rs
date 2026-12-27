@@ -84,6 +84,7 @@ ffi_fn! {
             let _removed = {
                 let mut st = lock_social(&state, "discord.social.call");
                 let removed = st.calls.remove(&channel_id);
+                st.order.calls.retain(|&id| id != channel_id);
                 if let Some(call) = &removed {
                     call.lock().status = CALL_STATUS_DISCONNECTED;
                 }
@@ -114,6 +115,7 @@ ffi_fn! {
             let _removed: Vec<_> = {
                 let mut st = lock_social(&state, "discord.social.call");
                 let removed: Vec<_> = st.calls.drain().map(|(_, c)| c).collect();
+                st.order.calls.clear();
                 for call in &removed {
                     call.lock().status = CALL_STATUS_DISCONNECTED;
                 }

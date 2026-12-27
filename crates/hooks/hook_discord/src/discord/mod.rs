@@ -612,7 +612,9 @@ fn handle_member_status(st: &mut State, lobby: String, member: PeerId, status: M
                     local.member_metadata.remove(&uid);
                 }
                 st.lobby_network_connected.remove(&lid);
+                st.order.lobby_network_connected.retain(|&id| id != lid);
                 st.lobby_channels.retain(|&(id, _), _| id != lid);
+                st.order.lobby_channels.retain(|&(id, _)| id != lid);
             } else if !is_self
                 && lan_lobby.is_none()
                 && let Some(local) = st.lobbies.get_mut(&lid)

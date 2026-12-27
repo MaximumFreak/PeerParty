@@ -38,7 +38,7 @@ vmethod! {
                 v.retain(|l| *l != listener);
             }
             if listener != 0 && !st.listeners.values().any(|v| v.contains(&listener)) {
-                crate::sys::lock(&GONE).insert(listener);
+                listener_mark_gone(listener);
             }
         }
         // A layout names one of these: the older SDKs' slot is the same call.
