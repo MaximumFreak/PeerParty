@@ -276,7 +276,13 @@ impl FrameTap {
             }
             return None;
         }
-        let needed = w * h * 4;
+        let Some(needed) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
+            if owns_pane {
+                hdr.stop_reading();
+                ring.signal_pace();
+            }
+            return None;
+        };
         if self.scratch.len() != needed {
             self.scratch.resize(needed, 0);
         }
@@ -353,8 +359,18 @@ impl FrameTap {
                 events: libc::POLLIN,
                 revents: 0,
             };
-            // SAFETY: `pfd` points to a single valid `pollfd` struct.
-            let _ = unsafe { libc::poll(&mut pfd, 1, 8) };
+            let rc = loop {
+                // SAFETY: `pfd` points to a single valid `pollfd` struct.
+                let rc = unsafe { libc::poll(&mut pfd, 1, 8) };
+                if rc < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                break rc;
+            };
+            if rc <= 0 || (pfd.revents & (libc::POLLERR | libc::POLLNVAL)) != 0 {
+                dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
+                return None;
+            }
         }
 
         let slot = usize::from(frame.slot);
@@ -404,7 +420,14 @@ impl FrameTap {
             return None;
         }
 
-        let needed = w * h * 4;
+        let Some(needed) = w.checked_mul(h).and_then(|n| n.checked_mul(4)) else {
+            // SAFETY: `mapped` was returned by `mmap` with length `map_len`.
+            unsafe { libc::munmap(mapped, map_len) };
+            #[cfg(target_os = "linux")]
+            dmabuf_sync(raw_fd, false);
+            dmabuf.send_release_for_peer(set.peer_id, frame.generation, frame.slot);
+            return None;
+        };
         if self.scratch.len() != needed {
             self.scratch.resize(needed, 0);
         }

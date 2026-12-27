@@ -330,6 +330,17 @@ impl UnixAudioRouter {
         let mut updated = false;
         {
             let mut g = self.state.0.lock();
+            let mut slot_updated = false;
+            for s in &mut g.slots {
+                if s.launch_pid == old {
+                    s.launch_pid = new;
+                    slot_updated = true;
+                }
+            }
+            if slot_updated {
+                g.dirty_streams = true;
+                updated = true;
+            }
             if g.legacy_muted_pids.remove(&old) {
                 g.legacy_muted_pids.insert(new);
                 g.legacy_unmute_pids.remove(&new);

@@ -27,6 +27,46 @@ pub fn data_dir() -> PathBuf {
     crate::os::data_dir()
 }
 
+/// Writes `bytes` to `path` via a unique sibling temp file (`create_new(true)` with PID and
+/// atomic counter suffix), `sync_all()`, and atomic rename so a crash mid-write never leaves
+/// a truncated file behind. Removes the temp file on any error.
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    if let Some(dir) = path.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        fs::create_dir_all(dir)?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(
+        ".{}.{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let tmp = path.with_file_name(name);
+    let write_res = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 /// A game's identity across scans: its exe path, case folded.
 pub fn key_of(exe: &Path) -> String {
     exe.to_string_lossy().to_lowercase()
@@ -271,14 +311,18 @@ impl Settings {
 
     /// The whole file, through a temporary file of this process's own renamed over it.
     fn write_to(&self, path: &Path) {
-        if let Some(dir) = path.parent() {
-            let _ = fs::create_dir_all(dir);
-        }
-        if let Ok(text) = serde_json::to_string_pretty(self) {
-            let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-            if fs::write(&tmp, text).is_err() || fs::rename(&tmp, path).is_err() {
-                let _ = fs::remove_file(&tmp);
+        let text = match serde_json::to_string_pretty(self) {
+            Ok(text) => text,
+            Err(e) => {
+                crate::logging::shell_note(&format!(
+                    "store: failed to serialize {}: {e}",
+                    path.display()
+                ));
+                return;
             }
+        };
+        if let Err(e) = atomic_write(path, text.as_bytes()) {
+            crate::logging::shell_note(&format!("store: failed to write {}: {e}", path.display()));
         }
     }
 

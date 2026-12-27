@@ -25,12 +25,11 @@
 //! Player 1's Steam Cloud files are Steam's: they are copied to other players, never
 //! written.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use peerparty_protocol::saves::{self as layout, Discovered, Roots, Zone};
+use peerparty_rt::store::atomic_write;
 
 mod fs_ops;
 mod ops;
@@ -40,37 +39,6 @@ mod tests;
 
 use fs_ops::{Manifest, tree_stats};
 pub use fs_ops::{PlayerLock, known_roots};
-
-/// Writes `bytes` to `path` via a unique sibling temp file + atomic rename so a crash
-/// mid-write never leaves a truncated metadata file behind.
-fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        SEQ.fetch_add(1, Ordering::Relaxed)
-    ));
-    let tmp = path.with_file_name(name);
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
-    }
-    Ok(())
-}
 
 /// Backups kept per player.
 pub const KEEP_BACKUPS: usize = 5;

@@ -57,12 +57,15 @@ impl SessionEncoder {
                     (true, HwCodec::Hevc, ActiveCodec::HevcWebCodecs, None)
                 } else if hello.webcodecs_h264 && hw_avail {
                     (true, HwCodec::H264, ActiveCodec::H264WebCodecs, None)
-                } else if hello.mse_h264 && hw_avail {
+                } else if hello.mse_h264
+                    && hw_avail
+                    && let (Ok(ew16), Ok(eh16)) = (u16::try_from(ew), u16::try_from(eh))
+                {
                     (
                         true,
                         HwCodec::H264,
                         ActiveCodec::H264Mse,
-                        Some(Fmp4Muxer::new(ew as u16, eh as u16, fps)),
+                        Some(Fmp4Muxer::new(ew16, eh16, fps)),
                     )
                 } else {
                     (false, HwCodec::H264, ActiveCodec::DeltaTiles, None)
@@ -82,17 +85,23 @@ impl SessionEncoder {
                     mf_codec = HwCodec::H264;
                     if client_webcodecs_h264 {
                         codec = ActiveCodec::H264WebCodecs;
-                    } else {
+                    } else if let (Ok(ew16), Ok(eh16)) = (u16::try_from(ew), u16::try_from(eh)) {
                         codec = ActiveCodec::H264Mse;
-                        fmp4 = Some(Fmp4Muxer::new(ew as u16, eh as u16, fps));
+                        fmp4 = Some(Fmp4Muxer::new(ew16, eh16, fps));
+                    } else {
+                        want_hw = false;
+                        codec = ActiveCodec::DeltaTiles;
+                        fmp4 = None;
                     }
-                    mf = crate::encoder::mf_win::MfHardwareEncoder::new(
-                        HwCodec::H264,
-                        ew,
-                        eh,
-                        fps,
-                        init_kbps,
-                    );
+                    if want_hw {
+                        mf = crate::encoder::mf_win::MfHardwareEncoder::new(
+                            HwCodec::H264,
+                            ew,
+                            eh,
+                            fps,
+                            init_kbps,
+                        );
+                    }
                 }
                 if mf.is_some() {
                     mf_dims = (ew, eh);
@@ -196,23 +205,40 @@ impl SessionEncoder {
                     if self.client_webcodecs_h264 {
                         self.codec = ActiveCodec::H264WebCodecs;
                         self.fmp4 = None;
-                    } else {
+                    } else if let (Ok(ew16), Ok(eh16)) = (u16::try_from(ew), u16::try_from(eh)) {
                         self.codec = ActiveCodec::H264Mse;
-                        self.fmp4 = Some(Fmp4Muxer::new(ew as u16, eh as u16, self.fps));
+                        self.fmp4 = Some(Fmp4Muxer::new(ew16, eh16, self.fps));
+                    } else {
+                        self.want_hw = false;
+                        self.codec = ActiveCodec::DeltaTiles;
+                        self.fmp4 = None;
+                        self.codec_changed = true;
+                        self.tiles.reset_history();
                     }
                     self.codec_changed = true;
-                    self.mf = crate::encoder::mf_win::MfHardwareEncoder::new(
-                        HwCodec::H264,
-                        ew,
-                        eh,
-                        self.fps,
-                        bitrate_kbps,
-                    );
+                    if self.want_hw {
+                        self.mf = crate::encoder::mf_win::MfHardwareEncoder::new(
+                            HwCodec::H264,
+                            ew,
+                            eh,
+                            self.fps,
+                            bitrate_kbps,
+                        );
+                    }
                 }
                 if self.mf.is_some() {
                     self.mf_dims = (ew, eh);
                     if let Some(mux) = self.fmp4.as_mut() {
-                        mux.reset(ew as u16, eh as u16, self.fps);
+                        if let (Ok(ew16), Ok(eh16)) = (u16::try_from(ew), u16::try_from(eh)) {
+                            mux.reset(ew16, eh16, self.fps);
+                        } else {
+                            self.mf = None;
+                            self.want_hw = false;
+                            self.codec = ActiveCodec::DeltaTiles;
+                            self.fmp4 = None;
+                            self.codec_changed = true;
+                            self.tiles.reset_history();
+                        }
                     }
                 } else {
                     self.want_hw = false;
