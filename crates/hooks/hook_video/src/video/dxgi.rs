@@ -103,7 +103,7 @@ fn drain_pending_evicts() {
         let mut evicted_swaps = Vec::with_capacity(pending.len());
         let mut dead_devs = Vec::new();
         for &(swap, epoch) in &pending {
-            if epoch != 0 && !st.peek_mut(swap).is_some_and(|s| s.epoch == epoch) {
+            if epoch != 0 && st.peek_mut(swap).is_some_and(|s| s.epoch != epoch) {
                 continue;
             }
             if let Some(s) = st.remove(swap) {
@@ -115,7 +115,7 @@ fn drain_pending_evicts() {
                 }
                 evicted_swaps.push(swap);
                 removed.push(s);
-            } else if epoch == 0 {
+            } else {
                 evicted_swaps.push(swap);
             }
         }

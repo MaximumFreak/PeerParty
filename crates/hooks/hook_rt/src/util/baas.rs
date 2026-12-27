@@ -421,6 +421,14 @@ impl SearchHub {
         st.next_gen = st.next_gen.wrapping_add(1);
         st.waiters.insert(search_id, (tok, tx));
         st.waiter_order.push_back((search_id, tok));
+        if st.waiter_order.len() > self.max_pending.saturating_mul(2) {
+            let SearchHubInner {
+                waiters,
+                waiter_order,
+                ..
+            } = &mut *st;
+            waiter_order.retain(|(id, g)| waiters.get(id).is_some_and(|(wg, _)| wg == g));
+        }
         Err(tok)
     }
 
@@ -690,5 +698,22 @@ mod tests {
         hub.complete(20, vec![stale]);
         std::thread::sleep(Duration::from_millis(80));
         assert!(hub.wait_timeout(20, Duration::from_millis(10)).is_none());
+    }
+
+    #[test]
+    fn search_hub_prunes_stale_waiter_order_entries() {
+        let hub =
+            SearchHub::with_limits("test.search_hub.order_bound", 4, 4, Duration::from_secs(5));
+        for id in 1..=32u64 {
+            let (tx, _rx) = mpsc::channel();
+            let _ = hub.take_early_or_register(id, tx);
+            hub.complete(id, Vec::new());
+        }
+        let st = lock_ordered(&hub.inner, LockLevel::SdkState, hub.name);
+        assert!(
+            st.waiter_order.len() <= 8,
+            "waiter_order leaked: {}",
+            st.waiter_order.len()
+        );
     }
 }
