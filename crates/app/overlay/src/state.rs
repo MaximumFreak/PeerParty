@@ -29,6 +29,8 @@ pub struct Overlay {
     pub game_name: String,
     /// Active corner toast notifications.
     pub toasts: Vec<Toast>,
+    /// Earliest expiry among `toasts`, used to skip `retain` on unexpired frames.
+    pub(crate) next_toast_expire: Option<Instant>,
     /// What closes the overlay besides B (the footer).
     pub hotkey_hint: String,
     /// Controller glyph style for button prompts.
@@ -78,6 +80,7 @@ impl Overlay {
             state: GameState::default(),
             game_name,
             toasts: Vec::new(),
+            next_toast_expire: None,
             hotkey_hint: "Esc".into(),
             style: Style::Xbox,
             tip: None,
@@ -174,17 +177,48 @@ impl Overlay {
         }
     }
 
+    pub(crate) fn note_toast_expire(&mut self, at: Instant) {
+        self.next_toast_expire = Some(match self.next_toast_expire {
+            Some(cur) => cur.min(at),
+            None => at,
+        });
+    }
+
+    pub(crate) fn prune_toasts_at(&mut self, now: Instant) {
+        if self.toasts.is_empty() {
+            self.next_toast_expire = None;
+            return;
+        }
+        if self.next_toast_expire.is_some_and(|t| now < t) {
+            return;
+        }
+        let mut next: Option<Instant> = None;
+        self.toasts.retain(|t| {
+            let keep = t.until > now;
+            if keep {
+                next = Some(match next {
+                    Some(cur) => cur.min(t.until),
+                    None => t.until,
+                });
+            }
+            keep
+        });
+        self.next_toast_expire = next;
+    }
+
     /// Queues a transient corner notification (keeping at most 3 visible).
     pub fn toast(&mut self, title: impl Into<String>, detail: impl Into<String>) {
         let (title, detail) = (title.into(), detail.into());
         let d = toast_duration(&title, &detail);
         let now = Instant::now();
-        self.toasts.retain(|t| t.until > now);
+        self.prune_toasts_at(now);
+        let until = now + d;
         self.toasts.push(Toast {
             title,
             detail,
-            until: now + d,
+            until,
         });
+        self.note_toast_expire(until);
         if self.toasts.len() > 3 {
             self.toasts.remove(0);
         }
@@ -192,13 +226,30 @@ impl Overlay {
 
     /// Toasts that couldn't be seen for `d` stay that much longer.
     pub fn delay_toasts(&mut self, d: Duration) {
+        if self.toasts.is_empty() {
+            self.next_toast_expire = None;
+            return;
+        }
+        let mut next: Option<Instant> = None;
         for t in &mut self.toasts {
             t.until += d;
+            next = Some(match next {
+                Some(cur) => cur.min(t.until),
+                None => t.until,
+            });
         }
+        self.next_toast_expire = next;
     }
 
     /// Returns `true` if any corner toast notification has not yet expired.
     pub fn has_toasts(&self) -> bool {
-        self.toasts.iter().any(|t| t.until > Instant::now())
+        if self.toasts.is_empty() {
+            return false;
+        }
+        let now = Instant::now();
+        if self.next_toast_expire.is_some_and(|t| now < t) {
+            return true;
+        }
+        self.toasts.iter().any(|t| t.until > now)
     }
 }
