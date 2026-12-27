@@ -680,12 +680,13 @@ crate::sys::ffi::ffi_fn! {
             } else {
                 enc.positions.keys().fold(0u64, |acc, &m| acc | m).max(1)
             };
+            let mut frame = Vec::new();
+            let mut opus_buf = [0u8; 4000];
             while enc.pcm_acc.len() >= frame_len {
-                let mut frame = Vec::with_capacity(frame_len);
-                for _ in 0..frame_len {
-                    frame.push(enc.pcm_acc.pop_front().unwrap_or(0.0));
+                if frame.is_empty() {
+                    frame.resize(frame_len, 0.0);
                 }
-                let mut opus_buf = vec![0u8; 4000];
+                read_ring_into(&mut enc.pcm_acc, &mut frame);
                 let encoded = enc
                     .opus
                     .as_mut()
