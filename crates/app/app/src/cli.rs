@@ -35,13 +35,15 @@ pub(crate) const SUPPORTED_LAYOUTS: &[&str] = &[
     "slots:...",
 ];
 
-/// Declarative metadata for every long flag handled by `parse` / `parse_split_flag`.
+/// Declarative metadata for every flag handled by `parse` / `parse_split_flag`.
 /// Each entry is `(flag, documented_in_usage)`.
 #[cfg_attr(
     not(test),
     expect(dead_code, reason = "verified against USAGE in unit tests")
 )]
 pub(crate) const KNOWN_FLAGS: &[(&str, bool)] = &[
+    ("-h", true),
+    ("--help", true),
     ("--hosted", true),
     ("--split-screen", true),
     ("--instances", true),
@@ -555,6 +557,7 @@ pub fn parse(raw: impl IntoIterator<Item = OsString>) -> Result<Command, CliErro
                 return Ok(Command::Attach(rest));
             }
             Some("--resume-handoff") => return Ok(Command::ResumeHandoff),
+            // `/?` is accepted as a Windows help alias (intentionally omitted from USAGE).
             Some("-h" | "--help" | "/?") => return Ok(Command::Help),
             _ => break,
         }

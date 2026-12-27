@@ -231,7 +231,9 @@ fn rejects_invalid_split_screen_options() {
 
 #[test]
 fn parses_utility_commands() {
+    assert!(matches!(parse(args(&["-h"])), Ok(Command::Help)));
     assert!(matches!(parse(args(&["--help"])), Ok(Command::Help)));
+    assert!(matches!(parse(args(&["/?"])), Ok(Command::Help)));
     assert!(matches!(parse(args(&["--new-room"])), Ok(Command::NewRoom)));
     assert!(
         matches!(parse(args(&["--relay-server"])), Ok(Command::RelayServer(ref b)) if b == "0.0.0.0:3479")
