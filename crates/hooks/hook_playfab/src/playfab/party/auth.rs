@@ -219,9 +219,12 @@ pub(super) fn verdicts(
     }
     let before = attrs.len();
     attrs.retain(|a| {
-        a.key
-            .strip_prefix(VERDICT_PREFIX)
-            .is_none_or(|h| l.members.iter().any(|m| m.id.hex() == h))
+        a.key.strip_prefix(VERDICT_PREFIX).is_none_or(|h| {
+            h.len() == 32
+                && h.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                && PeerId::from_hex(h).is_some_and(|pid| l.members.iter().any(|m| m.id == pid))
+        })
     });
     changed |= attrs.len() != before;
     changed.then_some(attrs)
@@ -630,5 +633,46 @@ mod tests {
             (m.creator, m.revocability, m.entities.len()),
             (peer(1), 0, 0)
         );
+    }
+
+    #[test]
+    fn verdict_retain_keeps_only_lowercase_member_verdicts_and_other_attrs() {
+        let mut l = network();
+        let member_id = PeerId([0xab; 16]);
+        let non_member_id = PeerId([0xcd; 16]);
+        l.members.push(Member {
+            id: member_id,
+            attrs: Vec::new(),
+        });
+        let keep_key = verdict_key(member_id);
+        let non_member_key = verdict_key(non_member_id);
+        let upper_key = format!("{VERDICT_PREFIX}{}", member_id.hex().to_ascii_uppercase());
+        let padded_key = format!("{VERDICT_PREFIX} {} ", member_id.hex());
+        let malformed_key = format!("{VERDICT_PREFIX}not-hex");
+        let other_key = "custom:keep".to_string();
+        for key in [
+            &keep_key,
+            &non_member_key,
+            &upper_key,
+            &padded_key,
+            &malformed_key,
+            &other_key,
+        ] {
+            l.attrs.push(Attr {
+                key: key.clone(),
+                value: Value::Str("ok\nopen".into()),
+                public: false,
+            });
+        }
+
+        judged(&mut l, |_| None);
+
+        let keys: Vec<&str> = l.attrs.iter().map(|a| a.key.as_str()).collect();
+        assert!(keys.contains(&keep_key.as_str()));
+        assert!(keys.contains(&other_key.as_str()));
+        assert!(!keys.contains(&non_member_key.as_str()));
+        assert!(!keys.contains(&upper_key.as_str()));
+        assert!(!keys.contains(&padded_key.as_str()));
+        assert!(!keys.contains(&malformed_key.as_str()));
     }
 }
