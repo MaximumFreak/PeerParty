@@ -101,18 +101,33 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
         let _ = std::fs::remove_file(&staged);
         cant(e)
     })?;
-    let back = || {
+    let back = || -> Option<String> {
         let _ = std::fs::remove_file(&exe);
-        let _ = std::fs::rename(&old, &exe);
+        if let Err(re) = std::fs::rename(&old, &exe) {
+            let rollback = format!(
+                "rollback of {} from {} failed: {re}",
+                exe.display(),
+                old.display()
+            );
+            peerparty_rt::logging::shell_note(&format!("update: {rollback}"));
+            return Some(rollback);
+        }
+        None
     };
     if let Err(e) = std::fs::rename(&staged, &exe) {
         let _ = std::fs::remove_file(&staged);
-        back();
-        return Err(cant(e));
+        let err = cant(e);
+        return Err(match back() {
+            Some(rollback) => UpdateError(format!("{err}; {rollback}")),
+            None => err,
+        });
     }
     if let Err(e) = std::process::Command::new(&exe).arg("--updated").spawn() {
-        back();
-        return Err(UpdateError(t!("update.err_start", error = e)));
+        let err = t!("update.err_start", error = e);
+        return Err(UpdateError(match back() {
+            Some(rollback) => format!("{err}; {rollback}"),
+            None => err,
+        }));
     }
     // Used up; left there, the next update's download would be saved as
     // "peerparty (1).exe".
@@ -183,6 +198,7 @@ fn swap_in(r: &Release, file: &Path) -> Result<(), UpdateError> {
     }
     if let Err(e) = std::fs::rename(&staged, &target) {
         let _ = std::fs::remove_file(&staged);
+        let _ = std::fs::remove_file(&old);
         return Err(cant(e));
     }
     if let Err(e) = std::process::Command::new(&target).arg("--updated").spawn() {

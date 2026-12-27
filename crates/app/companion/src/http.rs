@@ -3,11 +3,14 @@
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
+use std::time::{Duration, Instant};
 
 use crate::ws;
 
 /// Maximum size of an HTTP/1.1 request header block (prevents slowloris / memory DoS).
 const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
+/// Total wall-clock deadline for receiving a complete HTTP/1.1 request header block.
+pub const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Parsed HTTP/1.1 request line and lowercased headers.
 #[derive(Clone, Debug)]
@@ -53,15 +56,40 @@ impl HttpRequest {
 /// Reads and parses a single HTTP/1.1 request header block from `stream` using
 /// buffered reads, returning any unread bytes received past `\r\n\r\n`.
 pub fn read_request_buffered<R: Read>(stream: &mut R) -> io::Result<(HttpRequest, Vec<u8>)> {
-    let (raw, leftover) = read_header_bytes(stream)?;
+    read_request_buffered_with_deadline(stream, HEADER_TIMEOUT, |_, _| {})
+}
+
+/// Reads and parses a single HTTP/1.1 request header block from `stream`, enforcing a
+/// total wall-clock `timeout` and updating the remaining timeout via `set_timeout` before
+/// each `read()` so slowloris clients cannot stall a connection slot indefinitely.
+pub fn read_request_buffered_with_deadline<R: Read>(
+    stream: &mut R,
+    timeout: Duration,
+    mut set_timeout: impl FnMut(&R, Duration),
+) -> io::Result<(HttpRequest, Vec<u8>)> {
+    let (raw, leftover) = read_header_bytes(stream, timeout, &mut set_timeout)?;
     let req = parse_request_headers(&raw)?;
     Ok((req, leftover))
 }
 
-fn read_header_bytes<R: Read>(stream: &mut R) -> io::Result<(Vec<u8>, Vec<u8>)> {
+fn read_header_bytes<R: Read>(
+    stream: &mut R,
+    timeout: Duration,
+    set_timeout: &mut impl FnMut(&R, Duration),
+) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let deadline = Instant::now() + timeout;
     let mut raw = Vec::with_capacity(1024);
     let mut buf = [0u8; 2048];
     loop {
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "HTTP header read deadline exceeded",
+            ));
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        set_timeout(stream, remaining.max(Duration::from_millis(1)));
         let n = stream.read(&mut buf)?;
         if n == 0 {
             return Err(io::Error::new(
@@ -450,6 +478,46 @@ mod tests {
         if let Err(err) = empty_res {
             assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
         }
+    }
+
+    #[test]
+    fn read_request_buffered_with_deadline_times_out_slowloris_reader() {
+        struct SlowOneByteReader {
+            data: &'static [u8],
+            pos: usize,
+            delay: Duration,
+        }
+
+        impl Read for SlowOneByteReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                std::thread::sleep(self.delay);
+                if self.pos >= self.data.len() || buf.is_empty() {
+                    return Ok(0);
+                }
+                buf[0] = self.data[self.pos];
+                self.pos += 1;
+                Ok(1)
+            }
+        }
+
+        let mut reader = SlowOneByteReader {
+            data: b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n",
+            pos: 0,
+            delay: Duration::from_millis(25),
+        };
+        let mut timeouts = Vec::new();
+        let res = read_request_buffered_with_deadline(
+            &mut reader,
+            Duration::from_millis(40),
+            |_, rem| timeouts.push(rem),
+        );
+        assert!(res.is_err());
+        if let Err(err) = res {
+            assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        }
+        assert!(timeouts.len() >= 2, "expected multiple timeout updates");
+        assert!(timeouts.iter().all(|d| !d.is_zero()));
+        assert!(timeouts[1] < timeouts[0]);
     }
 
     #[test]

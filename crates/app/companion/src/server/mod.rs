@@ -443,8 +443,8 @@ fn handle_connection(stream: TcpStream, identity: Arc<SelfSignedIdentity>, ctx: 
     let peer_ip = stream.peer_addr().ok().map(|a| a.ip());
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_read_timeout(Some(http::HEADER_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(http::HEADER_TIMEOUT));
 
     let mut peek = [0u8; 1];
     if stream.peek(&mut peek).ok() != Some(1) {
@@ -465,7 +465,13 @@ fn handle_connection(stream: TcpStream, identity: Arc<SelfSignedIdentity>, ctx: 
         MaybeTlsStream::Plain(stream)
     };
 
-    let (req, leftover) = match http::read_request_buffered(&mut conn) {
+    let (req, leftover) = match http::read_request_buffered_with_deadline(
+        &mut conn,
+        http::HEADER_TIMEOUT,
+        |c, rem| {
+            let _ = c.get_ref().set_read_timeout(Some(rem));
+        },
+    ) {
         Ok(r) => r,
         Err(e) => {
             log_shared(&ctx.shared, &format!("companion: HTTP read failed: {e}"));

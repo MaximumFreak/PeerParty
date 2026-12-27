@@ -235,21 +235,32 @@ pub(super) fn run_ws_session(
     let active_codec = enc.active_codec();
     let encoder_label = enc.backend_name().to_string();
 
-    {
+    let admitted = {
         let mut g = shared.lock();
-        g.status.connected = true;
-        g.status.device_name = device_name.clone();
-        g.status.viewport = (cur_w, cur_h);
-        g.status.refresh_hz = cur_hz;
-        g.status.codec = active_codec;
-        g.status.encoder_name = encoder_label.clone();
-        g.status.client_renderer = hello.renderer.chars().take(32).collect();
-        g.push_event(CompanionEvent::Connected {
-            device: device_name,
-            width: cur_w,
-            height: cur_h,
-            refresh_hz: cur_hz,
-        });
+        if g.disconnect_gen != my_gen || stop.load(Ordering::Acquire) {
+            false
+        } else {
+            g.status.connected = true;
+            g.status.device_name = device_name.clone();
+            g.status.viewport = (cur_w, cur_h);
+            g.status.refresh_hz = cur_hz;
+            g.status.codec = active_codec;
+            g.status.encoder_name = encoder_label.clone();
+            g.status.client_renderer = hello.renderer.chars().take(32).collect();
+            g.push_event(CompanionEvent::Connected {
+                device: device_name,
+                width: cur_w,
+                height: cur_h,
+                refresh_hz: cur_hz,
+            });
+            true
+        }
+    };
+    if !admitted {
+        let _ = conn.get_ref().shutdown(Shutdown::Both);
+        input.clear_all();
+        finish_session(&shared, &source_ack_cv, my_gen);
+        return;
     }
 
     // Split connection into independent blocking reader & writer halves.
@@ -596,6 +607,9 @@ fn drain_mailbox(
     }
     for r in drained.resizes {
         let mut g = shared.lock();
+        if g.disconnect_gen != st.my_gen {
+            return false;
+        }
         if let Some(p) = QualityPreset::parse(&r.quality) {
             g.config.preset = p;
             g.status.preset = p;
