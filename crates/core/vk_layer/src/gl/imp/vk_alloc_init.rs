@@ -342,7 +342,18 @@ pub(super) unsafe fn create_glx_vk_allocator(gl_device_uuid: [u8; 16]) -> Option
     // SAFETY: `device` is valid; loading `vkDestroyDevice` immediately for cleanup safety.
     let destroy_device = unsafe { gdpa(device, c"vkDestroyDevice".as_ptr()) }
         // SAFETY: Returned pointer matches `PfnVkDestroyDevice`.
-        .map(|f| unsafe { std::mem::transmute_copy::<_, vk::PfnVkDestroyDevice>(&f) });
+        .map(|f| unsafe { std::mem::transmute_copy::<_, vk::PfnVkDestroyDevice>(&f) })
+        .or_else(|| {
+            // SAFETY: `raw.instance` is valid; fall back to `vkGetInstanceProcAddr` if
+            // `vkGetDeviceProcAddr` returned null so the created `VkDevice` is not leaked.
+            let f = unsafe { load_inst_fn::<vk::PfnVkDestroyDevice>(&raw, c"vkDestroyDevice") };
+            if f.is_none() {
+                eprintln!(
+                    "peerparty-gl: vkGetDeviceProcAddr and vkGetInstanceProcAddr returned null for vkDestroyDevice; VkDevice cannot be destroyed and will leak"
+                );
+            }
+            f
+        });
     let mut raw_dev = RawVkDevice {
         device,
         destroy_device,
