@@ -238,6 +238,23 @@ pub(super) fn user_data_of(user: Gid) -> Vec<(String, String)> {
         .collect()
 }
 
+pub(super) fn user_data_value_of(id: u64, key: &str) -> Option<String> {
+    if id != 0 && id != my_id() {
+        return None;
+    }
+    crate::galaxy::lock_sdk(&S, "galaxy.s")
+        .user_data
+        .get(key)
+        .cloned()
+}
+
+pub(super) fn user_data_count_of(id: u64) -> usize {
+    if id != 0 && id != my_id() {
+        return 0;
+    }
+    crate::galaxy::lock_sdk(&S, "galaxy.s").user_data.len()
+}
+
 /// User data changed or arrived: the call's listener and the global specific ones, and
 /// for this player's own also the global user data listeners.
 pub(super) fn user_data_updated(id: u64, listener: usize) {
@@ -271,7 +288,7 @@ vmethod! {
     fn get_user_data(_this: usize, key: *const c_char, user: Gid) -> *const c_char {
         ours();
         let k = s(key);
-        c_str(&user_data_of(user).into_iter().find(|(dk, _)| *dk == k).map(|(_, v)| v).unwrap_or_default())
+        c_str(&user_data_value_of(gid(user), &k).unwrap_or_default())
     }
 }
 
@@ -279,7 +296,7 @@ vmethod! {
     fn get_user_data_copy(_this: usize, key: *const c_char, buf: *mut c_char, len: u32, user: Gid) {
         ours();
         let k = s(key);
-        copy_out(&user_data_of(user).into_iter().find(|(dk, _)| *dk == k).map(|(_, v)| v).unwrap_or_default(), buf, len);
+        copy_out(&user_data_value_of(gid(user), &k).unwrap_or_default(), buf, len);
     }
 }
 
@@ -291,7 +308,7 @@ vmethod! {
     }
 }
 
-vmethod! { fn get_user_data_count(_this: usize, user: Gid) -> u32 { ours(); user_data_of(user).len() as u32 } }
+vmethod! { fn get_user_data_count(_this: usize, user: Gid) -> u32 { ours(); user_data_count_of(gid(user)) as u32 } }
 
 vmethod! {
     fn get_user_data_by_index(_this: usize, index: u32, key: *mut c_char, klen: u32, value: *mut c_char, vlen: u32, user: Gid) -> bool {

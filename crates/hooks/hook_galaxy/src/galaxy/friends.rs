@@ -296,7 +296,7 @@ vmethod! {
     fn get_rich_presence(_this: usize, key: *const c_char, user: Gid) -> *const c_char {
         ours();
         let k = s(key);
-        let v = presence_of(gid(user)).into_iter().find(|(pk, _)| *pk == k).map(|(_, v)| v).unwrap_or_default();
+        let v = presence_value_of(gid(user), &k).unwrap_or_default();
         c_str(&v)
     }
 }
@@ -305,12 +305,12 @@ vmethod! {
     fn get_rich_presence_copy(_this: usize, key: *const c_char, buf: *mut c_char, len: u32, user: Gid) {
         ours();
         let k = s(key);
-        let v = presence_of(gid(user)).into_iter().find(|(pk, _)| *pk == k).map(|(_, v)| v).unwrap_or_default();
+        let v = presence_value_of(gid(user), &k).unwrap_or_default();
         copy_out(&v, buf, len);
     }
 }
 
-vmethod! { fn get_rich_presence_count(_this: usize, user: Gid) -> u32 { ours(); presence_of(gid(user)).len() as u32 } }
+vmethod! { fn get_rich_presence_count(_this: usize, user: Gid) -> u32 { ours(); presence_count_of(gid(user)) as u32 } }
 
 vmethod! {
     fn get_rich_presence_by_index(_this: usize, index: u32, key: *mut c_char, klen: u32, value: *mut c_char, vlen: u32, user: Gid) {
