@@ -177,6 +177,8 @@ fn dispatch(method: &str, path: &str, host: &str, body: &Json, allow_batch: bool
     }
 
     crate::log!("hydra: unmatched route {method} {clean} (host={host})");
+    // Intentional offline stand-in fallback: return 200 {} so unimplemented
+    // Hydra telemetry/profile sub-endpoints do not abort game boot or lobbies.
     (200, Json::obj(vec![]))
 }
 

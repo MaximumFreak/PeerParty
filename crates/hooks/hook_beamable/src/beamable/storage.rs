@@ -52,12 +52,18 @@ fn saves_dir() -> PathBuf {
     config::storage_dir().join("cloudsave")
 }
 
-fn sanitize_object_key(raw: &str) -> Option<String> {
+fn trim_object_key(raw: &str) -> Option<&str> {
     let trimmed = raw.trim().trim_start_matches('/');
     if trimmed.is_empty() || trimmed.len() > 240 || trimmed.contains("..") || trimmed.contains('\\')
     {
-        return None;
+        None
+    } else {
+        Some(trimmed)
     }
+}
+
+fn sanitize_object_key(raw: &str) -> Option<String> {
+    let trimmed = trim_object_key(raw)?;
     let clean: String = trimmed
         .chars()
         .map(|c| {
@@ -72,11 +78,7 @@ fn sanitize_object_key(raw: &str) -> Option<String> {
 }
 
 fn blob_path_for(key: &str) -> Option<PathBuf> {
-    let trimmed = key.trim().trim_start_matches('/');
-    if trimmed.is_empty() || trimmed.len() > 240 || trimmed.contains("..") || trimmed.contains('\\')
-    {
-        return None;
-    }
+    let trimmed = trim_object_key(key)?;
     let slash_count = trimmed.bytes().filter(|&b| b == b'/').count();
     let mut flat = String::with_capacity(trimmed.len() + slash_count * 2 + 4);
     for c in trimmed.chars() {

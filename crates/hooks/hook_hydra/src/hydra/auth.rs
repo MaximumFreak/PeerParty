@@ -14,7 +14,7 @@ use crate::util::encoding::random_text;
 use crate::util::json::Json;
 use crate::util::time::unix_now;
 
-fn now_u64() -> u64 {
+pub(super) fn now_u64() -> u64 {
     u64::try_from(unix_now()).unwrap_or(0)
 }
 
