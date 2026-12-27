@@ -25,6 +25,10 @@ pub(super) const DEFAULT_RATE: u32 = 48_000;
 pub(super) const DEFAULT_CHANNELS: u8 = 2;
 pub(super) const MAX_TARGET_PEERS: usize = 1024;
 pub(super) const MAX_MIX_STREAMS: usize = 1024;
+pub(super) const MAX_ROOMS: usize = 64;
+pub(super) const MAX_STREAMS: usize = 1024;
+pub(super) const MAX_RESAMPLERS: usize = 128;
+pub(super) const MAX_PEERS_PER_ROOM: usize = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

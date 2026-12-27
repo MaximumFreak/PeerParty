@@ -244,11 +244,13 @@ fn handle_room_data(
                 return;
             };
             let odin_id = u64::from(hello.peer_id);
-            let already = s
-                .rooms
-                .get(&handle)
-                .is_some_and(|r| r.peers.contains_key(&peer));
-            if already {
+            let Some(room) = s.rooms.get(&handle) else {
+                return;
+            };
+            if room.peers.contains_key(&peer)
+                || room.peers.len() >= MAX_PEERS_PER_ROOM
+                || s.streams.len() >= MAX_STREAMS
+            {
                 return;
             }
             let mh = s.next_stream;
@@ -741,5 +743,16 @@ mod tests {
         assert!(resolve("odin_room_join").is_some());
         assert!(resolve("odin_token_generator_create_token_ex").is_some());
         assert!(resolve("odin_nonexistent").is_none());
+    }
+
+    #[test]
+    fn hello_for_missing_room_does_not_leak_stream() {
+        let mut s = V1State::default();
+        let peer = PeerId([9; 16]);
+        let hello = encode_hello(42, "u1", b"d", None);
+        let mut pending = Vec::new();
+        handle_room_data(&mut s, 999, peer, hello, 48_000, 2, &mut pending);
+        assert!(s.streams.is_empty());
+        assert!(pending.is_empty());
     }
 }

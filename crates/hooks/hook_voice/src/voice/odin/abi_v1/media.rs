@@ -15,9 +15,10 @@ use super::super::state::{
 use super::super::x64::{active, real};
 use super::types::{
     ERR_BUFFER_TOO_SMALL, ERR_INVALID_ARGUMENT, ERR_INVALID_HANDLE, ERR_NOT_INITIALIZED,
-    MAX_MIX_STREAMS, MediaStream, OK, OdinAudioStreamConfig, OdinAudioStreamStats,
-    OdinMediaStreamHandle, OdinMediaStreamType, OdinResamplerHandle, OdinReturnCode,
-    OdinRoomHandle, OdinTokenAudience, OdinTokenGenerator, OdinTokenOptions, ResamplerState,
+    MAX_MIX_STREAMS, MAX_RESAMPLERS, MAX_STREAMS, MediaStream, OK, OdinAudioStreamConfig,
+    OdinAudioStreamStats, OdinMediaStreamHandle, OdinMediaStreamType, OdinResamplerHandle,
+    OdinReturnCode, OdinRoomHandle, OdinTokenAudience, OdinTokenGenerator, OdinTokenOptions,
+    ResamplerState,
 };
 use super::{STATE, read_cstr};
 
@@ -31,7 +32,7 @@ crate::sys::ffi::ffi_fn! {
             return 0;
         }
         let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
-        if s.ref_count == 0 {
+        if s.ref_count == 0 || s.streams.len() >= MAX_STREAMS {
             return 0;
         }
         let handle = s.next_stream;
@@ -404,6 +405,9 @@ crate::sys::ffi::ffi_fn! {
             return 0;
         }
         let mut s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
+        if s.resamplers.len() >= MAX_RESAMPLERS {
+            return 0;
+        }
         let handle = s.next_resampler;
         s.next_resampler = s.next_resampler.wrapping_add(1).max(1);
         s.resamplers.insert(
@@ -438,7 +442,10 @@ crate::sys::ffi::ffi_fn! {
             );
             return ERR_NOT_INITIALIZED;
         }
-        if output_capacity.is_null() {
+        if output_capacity.is_null()
+            || !output_capacity.is_aligned()
+            || !crate::sys::win::writable(output_capacity as usize, size_of::<usize>())
+        {
             return ERR_INVALID_ARGUMENT;
         }
         let in_slice = if input_len == 0 {
@@ -468,16 +475,27 @@ crate::sys::ffi::ffi_fn! {
             (r.from_rate, r.to_rate, r.channels)
         };
         let resampled = convert_interleaved_f32(in_slice, cfg.0, cfg.2, cfg.1, cfg.2);
-        // SAFETY: `output_capacity` was verified non-null above.
+        let Some(out_bytes) = resampled.len().checked_mul(size_of::<f32>()) else {
+            return ERR_INVALID_ARGUMENT;
+        };
+        // SAFETY: `output_capacity` was verified non-null, aligned, and writable above.
         let cap = unsafe { *output_capacity };
         if output.is_null() || cap < resampled.len() {
-            // SAFETY: `output_capacity` was verified non-null above.
+            // SAFETY: `output_capacity` was verified non-null, aligned, and writable above.
             unsafe { output_capacity.write(resampled.len()) };
             return ERR_BUFFER_TOO_SMALL;
         }
-        // SAFETY: `output` is non-null with at least `resampled.len()` elements capacity and `output_capacity` is non-null.
+        if !output.is_aligned()
+            || (out_bytes > 0 && !crate::sys::win::writable(output as usize, out_bytes))
+        {
+            return ERR_INVALID_ARGUMENT;
+        }
+        // SAFETY: `output` is non-null, aligned, and verified writable for `out_bytes`
+        // bytes, and `output_capacity` is non-null, aligned, and writable.
         unsafe {
-            std::ptr::copy_nonoverlapping(resampled.as_ptr(), output, resampled.len());
+            if !resampled.is_empty() {
+                std::ptr::copy_nonoverlapping(resampled.as_ptr(), output, resampled.len());
+            }
             output_capacity.write(resampled.len());
         }
         resampled.len() as OdinReturnCode
