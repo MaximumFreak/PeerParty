@@ -845,3 +845,81 @@ fn gap_buffered_ordered_messages_drain_atomically_in_order() {
         );
     }
 }
+
+#[test]
+fn gap_overflow_drains_unlocked_messages_immediately() {
+    let port = crate::test_ports::claim(1);
+    let make = |name: &str| {
+        Lan::start(Options {
+            game: "test-gap-overflow".into(),
+            identity: Identity::ephemeral(name),
+            discovery_port: port,
+            extra_targets: Vec::new(),
+            log: |_| {},
+            internet: None,
+            public: None,
+            lan_discovery: true,
+            public_voice: None,
+        })
+        .expect("start")
+    };
+    let host = make("host");
+    let guest = make("guest");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while host.peer_ip(guest.me()).is_none() || guest.peer_ip(host.me()).is_none() {
+        assert!(Instant::now() < deadline, "peers never connected");
+        host.tick();
+        guest.tick();
+        let _ = host.poll();
+        let _ = guest.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let peer = guest.me();
+    let conn = {
+        let mut s = host.inner.state.lock();
+        s.insert_chan(
+            (peer, "gap:overflow".into()),
+            Chan::new(ChanState::Open, "gap:overflow"),
+        );
+        s.peers.get(&peer).expect("peer").conn.clone()
+    };
+    let base = host
+        .inner
+        .state
+        .lock()
+        .peers
+        .get(&peer)
+        .expect("peer")
+        .link
+        .recv();
+    let big = |n: u64| Msg::Numbered {
+        n,
+        msg: Box::new(Msg::ChanData {
+            socket: "gap:overflow".into(),
+            channel: 0,
+            reliable: true,
+            data: vec![n as u8; MOVE_HOLD_BYTES / 2 + 1],
+        }),
+    };
+
+    // First message past the gap stays buffered under MOVE_HOLD_BYTES.
+    host.inner.receive(&conn, big(base + 2), true, None);
+    {
+        let s = host.inner.state.lock();
+        let p = s.peers.get(&peer).expect("peer");
+        assert_eq!(p.gap.len(), 1);
+        assert_eq!(p.link.recv(), base);
+    }
+
+    // Second message pushes p.gap_bytes past MOVE_HOLD_BYTES, triggering give_up_gap()
+    // inside accept_ordered_msg; receive() must drain p.gap immediately.
+    host.inner.receive(&conn, big(base + 3), true, None);
+    {
+        let s = host.inner.state.lock();
+        let p = s.peers.get(&peer).expect("peer");
+        assert_eq!(p.link.recv(), base + 3);
+        assert!(p.gap.is_empty(), "gap entries left stranded after overflow");
+        assert_eq!(p.gap_bytes, 0, "gap_bytes not cleared after overflow");
+    }
+}

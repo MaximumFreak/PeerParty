@@ -34,6 +34,8 @@ impl Inner {
             // concurrent ordered connection thread from overtaking a buffered N+1 with
             // N+2 after `link.received(N)` advances `recv`.
             let mut s = self.state.lock();
+            let mut dispatch = true;
+            let mut drain_gap = ordered;
             if ordered {
                 if let Some(p) = s.peers.get_mut(&conn.peer) {
                     if drain.is_some_and(|cut| cut != p.drain_cut) {
@@ -54,26 +56,33 @@ impl Inner {
                             self.session_from(s, conn, mine, yours, Standing { sent, recv, first });
                             return;
                         }
+                        let recv_before = p.link.recv();
                         if !self.accept_ordered_msg(p, conn, &msg, draining, refused.is_err()) {
-                            return;
+                            dispatch = false;
+                            // `accept_ordered_msg` can advance `recv` via `give_up_gap()`
+                            // when `p.gap` or `p.link.beyond` overflows; drain what that
+                            // unlocked right away under the same lock so nothing stalls.
+                            drain_gap = p.link.recv() > recv_before;
                         }
                     }
                 } else {
                     return;
                 }
             }
-            let msg = match msg {
-                Msg::Numbered { msg, .. } => *msg,
-                m => m,
-            };
-            if let Err(why) = refused {
-                if let Some((socket, why)) = why {
-                    drops.push((conn.peer, socket, why));
+            if dispatch {
+                let msg = match msg {
+                    Msg::Numbered { msg, .. } => *msg,
+                    m => m,
+                };
+                if let Err(why) = refused {
+                    if let Some((socket, why)) = why {
+                        drops.push((conn.peer, socket, why));
+                    }
+                } else {
+                    self.dispatch_locked(&mut s, conn, msg, ordered, public, &mut drops);
                 }
-            } else {
-                self.dispatch_locked(&mut s, conn, msg, ordered, public, &mut drops);
             }
-            if ordered {
+            if drain_gap {
                 self.release_gap_locked(&mut s, conn.peer, &mut drops);
             }
         }
