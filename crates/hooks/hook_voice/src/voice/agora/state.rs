@@ -210,6 +210,16 @@ impl SpatialState {
         self.remote_attenuation.insert(uid, attenuation);
     }
 
+    pub fn set_remote_muted(&mut self, uid: u32, muted: bool) {
+        if muted {
+            if self.muted_remotes.len() < MAX_SPATIAL_REMOTES || self.muted_remotes.contains(&uid) {
+                self.muted_remotes.insert(uid);
+            }
+        } else {
+            self.muted_remotes.remove(&uid);
+        }
+    }
+
     /// Computes `(volume_gain, stereo_pan)` for a remote speaker from 3D positions.
     /// `volume_gain` is in `0.0..=1.0`, `stereo_pan` is in `-1.0..=1.0`.
     pub fn compute_gain_pan(&self, remote: [f32; 3], attenuation: f32) -> (f32, f32) {
@@ -295,6 +305,42 @@ impl ChannelState {
     }
 }
 
+/// Pending voice-layer actions collected under `STATE` and executed after unlock.
+#[derive(Clone, Debug, Default)]
+pub struct PendingVoiceOps {
+    pub joins: Vec<(String, Vec<u8>)>,
+    pub leaves: Vec<String>,
+    pub sends: Vec<(String, Vec<u8>)>,
+    pub device_choices: Vec<(bool, voice::Choice)>,
+    pub stop_pump: bool,
+}
+
+impl PendingVoiceOps {
+    /// Executes queued voice joins, leaves, data sends, device changes, and pump shutdown.
+    /// Must be called after dropping the `STATE` mutex guard.
+    #[cfg(target_arch = "x86_64")]
+    pub fn flush(self) {
+        if let Some(lan) = crate::net::lan() {
+            for (room, hello) in self.joins {
+                voice::join(lan, &room, true, true);
+                voice::send_data(lan, &room, &hello);
+            }
+            for room in self.leaves {
+                voice::leave(lan, &room);
+            }
+            for (room, pkt) in self.sends {
+                voice::send_data(lan, &room, &pkt);
+            }
+        }
+        for (output, choice) in self.device_choices {
+            voice::choose_device(output, choice);
+        }
+        if self.stop_pump {
+            stop_pump();
+        }
+    }
+}
+
 /// Pending event queued for delivery outside the state lock.
 #[derive(Clone, Debug)]
 pub struct PendingEvent {
@@ -377,23 +423,19 @@ impl AgoraState {
         out
     }
 
-    pub fn reset(&mut self) {
+    pub fn reset(&mut self) -> Vec<String> {
         let rooms: Vec<String> = self
             .channels
             .values()
             .map(|c| c.room_name.clone())
             .collect();
-        if let Some(lan) = crate::net::lan() {
-            for room in rooms {
-                voice::leave(lan, &room);
-            }
-        }
         self.channels.clear();
         self.primary_channel = None;
         self.initialized = false;
         self.spatial = SpatialState::default();
         self.pull_ring.clear();
         self.active_event_handlers.clear();
+        rooms
     }
 
     pub fn effective_local_sending(&self, ch: &ChannelState) -> bool {
@@ -494,6 +536,7 @@ pub fn ensure_pump_started() {
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 pub fn stop_pump() {
     PUMP_GEN.fetch_add(1, Ordering::AcqRel);
     PUMP_RUNNING.store(false, Ordering::Release);

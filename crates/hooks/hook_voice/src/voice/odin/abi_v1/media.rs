@@ -87,14 +87,17 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_media_stream_media_id, unsafe extern "C" fn(OdinMediaStreamHandle, *mut u16) -> OdinReturnCode, stream, out_media_id);
             return ERR_NOT_INITIALIZED;
         }
-        if out_media_id.is_null() {
+        if out_media_id.is_null()
+            || !out_media_id.is_aligned()
+            || !crate::sys::win::writable(out_media_id as usize, std::mem::size_of::<u16>())
+        {
             return ERR_INVALID_ARGUMENT;
         }
         let s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
         let Some(st) = s.streams.get(&stream) else {
             return ERR_INVALID_HANDLE;
         };
-        // SAFETY: `out_media_id` was verified non-null above and points to the caller's out-parameter.
+        // SAFETY: `out_media_id` was verified non-null, aligned, and writable for `size_of::<u16>()` bytes above.
         unsafe { out_media_id.write(st.media_id) };
         OK
     }
@@ -106,14 +109,17 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_media_stream_peer_id, unsafe extern "C" fn(OdinMediaStreamHandle, *mut u64) -> OdinReturnCode, stream, out_peer_id);
             return ERR_NOT_INITIALIZED;
         }
-        if out_peer_id.is_null() {
+        if out_peer_id.is_null()
+            || !out_peer_id.is_aligned()
+            || !crate::sys::win::writable(out_peer_id as usize, std::mem::size_of::<u64>())
+        {
             return ERR_INVALID_ARGUMENT;
         }
         let s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
         let Some(st) = s.streams.get(&stream) else {
             return ERR_INVALID_HANDLE;
         };
-        // SAFETY: `out_peer_id` was verified non-null above and points to the caller's out-parameter.
+        // SAFETY: `out_peer_id` was verified non-null, aligned, and writable for `size_of::<u64>()` bytes above.
         unsafe { out_peer_id.write(st.peer_id) };
         OK
     }
@@ -278,14 +284,17 @@ crate::sys::ffi::ffi_fn! {
             fwd!(odin_audio_stats, unsafe extern "C" fn(OdinMediaStreamHandle, *mut OdinAudioStreamStats) -> OdinReturnCode, stream, stats);
             return ERR_NOT_INITIALIZED;
         }
-        if stats.is_null() {
+        if stats.is_null()
+            || !stats.is_aligned()
+            || !crate::sys::win::writable(stats as usize, std::mem::size_of::<OdinAudioStreamStats>())
+        {
             return ERR_INVALID_ARGUMENT;
         }
         let s = crate::voice::lock_sdk(&STATE, "voice.odin.v1.state");
         let Some(st) = s.streams.get(&stream) else {
             return ERR_INVALID_HANDLE;
         };
-        // SAFETY: `stats` was verified non-null above and points to a caller-allocated `OdinAudioStreamStats`.
+        // SAFETY: `stats` was verified non-null, aligned, and writable for `size_of::<OdinAudioStreamStats>()` bytes above.
         unsafe { stats.write(st.stats) };
         OK
     }

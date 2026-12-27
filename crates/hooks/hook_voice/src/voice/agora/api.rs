@@ -4,13 +4,15 @@ use std::ffi::c_void;
 
 use peerparty_hook_rt::util::json::Json;
 
-use crate::voice::{self, Choice};
+#[cfg(target_arch = "x86_64")]
+use crate::voice;
+use crate::voice::Choice;
 use crate::{log, log_throttled};
 
 use super::state::{
     AgoraState, ChannelState, MAX_CHANNELS, MAX_DATA_STREAMS, MAX_SPATIAL_REMOTES, PendingEvent,
-    account_uid, encode_hello, encode_mute_audio, encode_stream_msg, ensure_pump_started, events,
-    peer_uid, stop_pump,
+    PendingVoiceOps, account_uid, encode_hello, encode_mute_audio, encode_stream_msg,
+    ensure_pump_started, events, peer_uid,
 };
 
 /// Strips the Terra-generated trailing `_<7-hex>` overload hash from an Iris API name
@@ -66,8 +68,27 @@ fn resolve_local_uid(st: &AgoraState, req_uid: u32, user_account: &str) -> u32 {
     1001
 }
 
+/// Handles read-only device enumeration/info APIs that do not touch `STATE`.
+/// Must be called before locking `STATE` so `voice::snapshot()` runs outside the lock.
+#[cfg(target_arch = "x86_64")]
+pub fn handle_snapshot_api(raw_event: &str) -> Option<(i32, String)> {
+    match normalize_api_name(raw_event) {
+        "AudioDeviceManager_enumeratePlaybackDevices" => Some(device_list_json(true, "Speaker")),
+        "AudioDeviceManager_enumerateRecordingDevices" => {
+            Some(device_list_json(false, "Microphone"))
+        }
+        "AudioDeviceManager_getPlaybackDefaultDevice"
+        | "AudioDeviceManager_getPlaybackDeviceInfo"
+        | "AudioDeviceManager_getPlaybackDevice" => Some(default_device_json(true, "Speaker")),
+        "AudioDeviceManager_getRecordingDefaultDevice"
+        | "AudioDeviceManager_getRecordingDeviceInfo"
+        | "AudioDeviceManager_getRecordingDevice" => Some(default_device_json(false, "Microphone")),
+        _ => None,
+    }
+}
+
 /// Handles a single `CallIrisApi` invocation while holding `STATE`.
-/// Returns `(return_code, result_json, events_to_fire_after_unlock)`.
+/// Returns `(return_code, result_json, events_to_fire_after_unlock, voice_ops_to_flush_after_unlock)`.
 pub fn handle_call(
     st: &mut AgoraState,
     engine_ptr: usize,
@@ -75,32 +96,46 @@ pub fn handle_call(
     data_str: &str,
     buffers: &[*mut c_void],
     buffer_lengths: &[u32],
-) -> (i32, String, Vec<PendingEvent>) {
+) -> (i32, String, Vec<PendingEvent>, PendingVoiceOps) {
     let api = normalize_api_name(raw_event);
     let doc = Json::parse(data_str).unwrap_or(Json::Null);
     let mut out_events = Vec::new();
+    let mut out_ops = PendingVoiceOps::default();
 
-    if let Some(res) = handle_engine_lifecycle(st, engine_ptr, api, &doc, buffers, &mut out_events)
-    {
-        return (res.0, res.1, out_events);
+    if let Some(res) = handle_engine_lifecycle(
+        st,
+        engine_ptr,
+        api,
+        &doc,
+        buffers,
+        &mut out_events,
+        &mut out_ops,
+    ) {
+        return (res.0, res.1, out_events, out_ops);
     }
-    if let Some(res) = handle_channel_join_leave(st, api, &doc, &mut out_events) {
-        return (res.0, res.1, out_events);
+    if let Some(res) = handle_channel_join_leave(st, api, &doc, &mut out_events, &mut out_ops) {
+        return (res.0, res.1, out_events, out_ops);
     }
-    if let Some(res) =
-        handle_media_and_streams(st, api, &doc, buffers, buffer_lengths, &mut out_events)
-    {
-        return (res.0, res.1, out_events);
+    if let Some(res) = handle_media_and_streams(
+        st,
+        api,
+        &doc,
+        buffers,
+        buffer_lengths,
+        &mut out_events,
+        &mut out_ops,
+    ) {
+        return (res.0, res.1, out_events, out_ops);
     }
-    if let Some(res) = handle_audio_device(st, api, &doc) {
-        return (res.0, res.1, out_events);
+    if let Some(res) = handle_audio_device(st, api, &doc, &mut out_ops) {
+        return (res.0, res.1, out_events, out_ops);
     }
     if let Some(res) = handle_spatial(st, api, &doc) {
-        return (res.0, res.1, out_events);
+        return (res.0, res.1, out_events, out_ops);
     }
 
     log_throttled!(8, |n| log!("agora: unhandled Iris API '{api}' (#{n})"));
-    (0, ok_json(), out_events)
+    (0, ok_json(), out_events, out_ops)
 }
 
 fn handle_engine_lifecycle(
@@ -110,6 +145,7 @@ fn handle_engine_lifecycle(
     doc: &Json,
     buffers: &[*mut c_void],
     out_events: &mut Vec<PendingEvent>,
+    out_ops: &mut PendingVoiceOps,
 ) -> Option<(i32, String)> {
     match api {
         "RtcEngine_getNativeHandle" => {
@@ -134,8 +170,8 @@ fn handle_engine_lifecycle(
             Some((0, ok_json()))
         }
         "RtcEngine_release" => {
-            st.reset();
-            stop_pump();
+            out_ops.leaves.extend(st.reset());
+            out_ops.stop_pump = true;
             log!("agora: engine released");
             Some((0, ok_json()))
         }
@@ -252,6 +288,7 @@ fn handle_channel_join_leave(
     api: &str,
     doc: &Json,
     out_events: &mut Vec<PendingEvent>,
+    out_ops: &mut PendingVoiceOps,
 ) -> Option<(i32, String)> {
     match api {
         "RtcEngine_joinChannel"
@@ -296,11 +333,8 @@ fn handle_channel_join_leave(
 
             let room_name = ch.room_name.clone();
             let conn_json = ch.connection_json();
-            if let Some(lan) = crate::net::lan() {
-                voice::join(lan, &room_name, true, true);
-                let hello = encode_hello(local_uid, &user_account);
-                voice::send_data(lan, &room_name, &hello);
-            }
+            let hello = encode_hello(local_uid, &user_account);
+            out_ops.joins.push((room_name, hello));
 
             if !is_ex {
                 st.primary_channel = Some(channel_id.clone());
@@ -366,9 +400,7 @@ fn handle_channel_join_leave(
                 if st.primary_channel.as_deref() == Some(cid.as_str()) {
                     st.primary_channel = None;
                 }
-                if let Some(lan) = crate::net::lan() {
-                    voice::leave(lan, &ch.room_name);
-                }
+                out_ops.leaves.push(ch.room_name.clone());
                 let dur = ch.joined_at.elapsed().as_secs() as u32;
                 let conn_json = ch.connection_json();
                 log!("agora: left channel '{}'", cid);
@@ -411,6 +443,7 @@ fn handle_media_and_streams(
     buffers: &[*mut c_void],
     buffer_lengths: &[u32],
     out_events: &mut Vec<PendingEvent>,
+    out_ops: &mut PendingVoiceOps,
 ) -> Option<(i32, String)> {
     match api {
         "RtcEngine_enableAudio" => {
@@ -436,9 +469,7 @@ fn handle_media_and_streams(
             {
                 ch.local_audio_muted = muted;
                 let pkt = encode_mute_audio(ch.local_uid, muted);
-                if let Some(lan) = crate::net::lan() {
-                    voice::send_data(lan, &ch.room_name, &pkt);
-                }
+                out_ops.sends.push((ch.room_name.clone(), pkt));
                 st.sync_room_audio(&cid);
             }
             Some((0, ok_json()))
@@ -611,9 +642,7 @@ fn handle_media_and_streams(
                 let slice = unsafe { std::slice::from_raw_parts(ptr as *const u8, len) };
                 let sent_ts = st.start_time.elapsed().as_millis() as u64;
                 let pkt = encode_stream_msg(stream_id, sent_ts, slice);
-                if let Some(lan) = crate::net::lan() {
-                    voice::send_data(lan, &ch.room_name, &pkt);
-                }
+                out_ops.sends.push((ch.room_name.clone(), pkt));
             }
             Some((0, ok_json()))
         }
@@ -621,6 +650,7 @@ fn handle_media_and_streams(
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 fn device_list_json(is_output: bool, type_name: &str) -> (i32, String) {
     let snap = voice::snapshot();
     let list = if is_output {
@@ -641,6 +671,7 @@ fn device_list_json(is_output: bool, type_name: &str) -> (i32, String) {
     (0, Json::obj(vec![("result", Json::Arr(arr))]).to_string())
 }
 
+#[cfg(target_arch = "x86_64")]
 fn default_device_json(is_output: bool, type_name: &str) -> (i32, String) {
     let (id, name) = default_device_info(is_output);
     let res = Json::obj(vec![
@@ -653,53 +684,48 @@ fn default_device_json(is_output: bool, type_name: &str) -> (i32, String) {
     (0, res)
 }
 
-fn handle_audio_device(st: &mut AgoraState, api: &str, doc: &Json) -> Option<(i32, String)> {
+fn handle_audio_device(
+    st: &mut AgoraState,
+    api: &str,
+    doc: &Json,
+    out_ops: &mut PendingVoiceOps,
+) -> Option<(i32, String)> {
     match api {
-        "AudioDeviceManager_enumeratePlaybackDevices" => Some(device_list_json(true, "Speaker")),
-        "AudioDeviceManager_enumerateRecordingDevices" => {
-            Some(device_list_json(false, "Microphone"))
-        }
-        "AudioDeviceManager_getPlaybackDefaultDevice"
-        | "AudioDeviceManager_getPlaybackDeviceInfo"
-        | "AudioDeviceManager_getPlaybackDevice" => Some(default_device_json(true, "Speaker")),
-        "AudioDeviceManager_getRecordingDefaultDevice"
-        | "AudioDeviceManager_getRecordingDeviceInfo"
-        | "AudioDeviceManager_getRecordingDevice" => Some(default_device_json(false, "Microphone")),
         "AudioDeviceManager_setPlaybackDevice" => {
             if let Some(id) = doc.get_str("deviceId") {
-                voice::choose_device(
+                out_ops.device_choices.push((
                     true,
                     if id.is_empty() {
                         Choice::System
                     } else {
                         Choice::Device(id.to_string())
                     },
-                );
+                ));
             }
             Some((0, ok_json()))
         }
         "AudioDeviceManager_setRecordingDevice" => {
             if let Some(id) = doc.get_str("deviceId") {
-                voice::choose_device(
+                out_ops.device_choices.push((
                     false,
                     if id.is_empty() {
                         Choice::System
                     } else {
                         Choice::Device(id.to_string())
                     },
-                );
+                ));
             }
             Some((0, ok_json()))
         }
         "AudioDeviceManager_followSystemPlaybackDevice" => {
             if doc.get_bool("enable").unwrap_or(true) {
-                voice::choose_device(true, Choice::System);
+                out_ops.device_choices.push((true, Choice::System));
             }
             Some((0, ok_json()))
         }
         "AudioDeviceManager_followSystemRecordingDevice" => {
             if doc.get_bool("enable").unwrap_or(true) {
-                voice::choose_device(false, Choice::System);
+                out_ops.device_choices.push((false, Choice::System));
             }
             Some((0, ok_json()))
         }
@@ -839,11 +865,7 @@ fn handle_spatial(st: &mut AgoraState, api: &str, doc: &Json) -> Option<(i32, St
         "LocalSpatialAudioEngine_muteRemoteAudioStream" => {
             let uid = doc.get_u64("uid").unwrap_or(0) as u32;
             let mute = doc.get_bool("mute").unwrap_or(false);
-            if mute {
-                st.spatial.muted_remotes.insert(uid);
-            } else {
-                st.spatial.muted_remotes.remove(&uid);
-            }
+            st.spatial.set_remote_muted(uid, mute);
             st.sync_all_rooms();
             Some((0, ok_json()))
         }
@@ -867,6 +889,7 @@ fn target_channel_id(st: &AgoraState, doc: &Json) -> Option<String> {
         .or_else(|| st.primary_channel.clone())
 }
 
+#[cfg(target_arch = "x86_64")]
 fn default_device_info(output: bool) -> (String, String) {
     let snap = voice::snapshot();
     let list = &snap.side(output).list;
@@ -896,11 +919,24 @@ mod tests {
     fn duplicate_join_and_channel_and_audio_caps_are_enforced() {
         let mut st = AgoraState::default();
         let mut evs = Vec::new();
+        let mut ops = PendingVoiceOps::default();
         let join_doc = Json::parse(r#"{"channelId":"room-1","uid":10}"#).expect("valid json");
-        let first =
-            handle_channel_join_leave(&mut st, "RtcEngine_joinChannel", &join_doc, &mut evs);
+        let first = handle_channel_join_leave(
+            &mut st,
+            "RtcEngine_joinChannel",
+            &join_doc,
+            &mut evs,
+            &mut ops,
+        );
         assert_eq!(first.map(|(code, _)| code), Some(0));
-        let dup = handle_channel_join_leave(&mut st, "RtcEngine_joinChannel", &join_doc, &mut evs);
+        assert_eq!(ops.joins.len(), 1);
+        let dup = handle_channel_join_leave(
+            &mut st,
+            "RtcEngine_joinChannel",
+            &join_doc,
+            &mut evs,
+            &mut ops,
+        );
         assert_eq!(dup.map(|(code, _)| code), Some(-17));
         assert_eq!(st.channels.len(), 1);
         assert_eq!(st.channels.get("room-1").map(|c| c.local_uid), Some(10));
@@ -908,11 +944,18 @@ mod tests {
         for i in 1..MAX_CHANNELS {
             let doc = Json::parse(&format!(r#"{{"channelId":"extra-{i}","uid":{}}}"#, i + 100))
                 .expect("valid json");
-            let res = handle_channel_join_leave(&mut st, "RtcEngine_joinChannel", &doc, &mut evs);
+            let res = handle_channel_join_leave(
+                &mut st,
+                "RtcEngine_joinChannel",
+                &doc,
+                &mut evs,
+                &mut ops,
+            );
             assert_eq!(res.map(|(code, _)| code), Some(0));
         }
         let over = Json::parse(r#"{"channelId":"overflow","uid":999}"#).expect("valid json");
-        let res = handle_channel_join_leave(&mut st, "RtcEngine_joinChannel", &over, &mut evs);
+        let res =
+            handle_channel_join_leave(&mut st, "RtcEngine_joinChannel", &over, &mut evs, &mut ops);
         assert_eq!(res.map(|(code, _)| code), Some(-17));
         assert_eq!(st.channels.len(), MAX_CHANNELS);
 
@@ -928,6 +971,7 @@ mod tests {
                 &[],
                 &[],
                 &mut evs,
+                &mut ops,
             );
             let vol_doc = Json::parse(&format!(
                 r#"{{"channelId":"room-1","uid":{uid},"volume":50}}"#
@@ -940,6 +984,7 @@ mod tests {
                 &[],
                 &[],
                 &mut evs,
+                &mut ops,
             );
         }
         let ch = st.channels.get("room-1").expect("channel exists");
