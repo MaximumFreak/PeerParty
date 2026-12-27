@@ -1,0 +1,85 @@
+# Single documented source of truth for pinned CI tool versions and SHA-256 digests.
+#
+# Hygiene note: `tools/hygiene/workspace_checks.py:check_ci_image_tags()` enforces inline
+# version and cache-key parity across `.github/workflows/*.yml`, `.github/actions/*/action.yml`,
+# and `.github/ci/Dockerfile.linux`. When updating any pin below, update every listed location
+# in the same PR so hygiene and cache keys stay synchronized.
+
+[tools.cargo-nextest]
+version = "0.9.154"
+sha256_linux_x86_64 = "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31"
+url_linux_x86_64 = "https://get.nexte.st/0.9.154/linux"
+installer = "taiki-e/install-action (nextest@0.9.154) / curl in Dockerfile.linux"
+locations = [
+  ".github/ci/Dockerfile.linux",
+  ".github/workflows/ci.yml",
+  ".github/workflows/release.yml",
+]
+
+[tools.cargo-deny]
+version = "0.22.3"
+installer = "taiki-e/install-action (cargo-deny@0.22.3)"
+locations = [
+  ".github/workflows/ci.yml",
+]
+
+[tools.cargo-machete]
+version = "0.10.1"
+installer = "taiki-e/install-action (cargo-machete@0.10.1)"
+locations = [
+  ".github/workflows/ci.yml",
+]
+
+[tools.ruff]
+version = "0.17.8"
+installer = "taiki-e/install-action (ruff@0.17.8)"
+locations = [
+  ".github/workflows/ci.yml",
+]
+
+[tools.typos]
+version = "1.53.0"
+installer = "taiki-e/install-action (typos@1.53.0)"
+locations = [
+  ".github/workflows/ci.yml",
+]
+
+[tools.actionlint]
+version = "1.7.12"
+sha256_linux_x86_64 = "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+url_linux_x86_64 = "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz"
+installer = "curl + sha256sum"
+locations = [
+  ".github/workflows/ci.yml",
+]
+
+[tools.cargo-llvm-cov]
+version = "0.9.4"
+installer = "taiki-e/install-action (cargo-llvm-cov@0.9.4)"
+locations = [
+  ".github/workflows/sanitizers.yml",
+]
+
+[tools.cargo-fuzz]
+version = "0.13.2"
+installer = "taiki-e/install-action (cargo-fuzz@0.13.2)"
+locations = [
+  ".github/workflows/fuzz.yml",
+]
+
+[tools.cargo-mutants]
+version = "27.1.0"
+installer = "taiki-e/install-action (cargo-mutants@27.1.0)"
+locations = [
+  ".github/workflows/mutants.yml",
+]
+
+[tools.appimagetool]
+version = "1.9.1"
+sha256_linux_x86_64 = "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+url_linux_x86_64 = "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage"
+installer = "curl + sha256sum"
+locations = [
+  ".github/ci/Dockerfile.linux",
+  ".github/actions/package-appimage/action.yml",
+]

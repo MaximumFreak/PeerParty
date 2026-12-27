@@ -10,10 +10,23 @@ report one privately instead of in a public issue:
 2. Choose **Report a vulnerability** (GitHub's private reporting).
 3. Say what you found, which version (the Details tab of the exe's Properties), and how to reproduce it.
 
-You'll get an answer within a few days. A fix is released as soon as it's ready, and the
-report is made public afterwards, crediting you if you like.
+## Supported versions
 
-Only the latest release is supported.
+| Version | Supported |
+| --- | --- |
+| Latest stable release | Yes |
+| Beta / Nightly pre-releases | Best effort (fixes roll into the next build) |
+| Older versions | No |
+
+## Response targets
+
+| Stage | Target |
+| --- | --- |
+| Initial acknowledgment | Within **72 hours** |
+| Triage and severity assessment | Within **7 days** |
+| Fix and coordinated disclosure | Target fix within **30 days** for high/critical issues; public advisory after a patched release is available (default **90-day** disclosure window) |
+
+You'll get credit in the advisory if you like.
 
 ## Concerns from rights holders
 

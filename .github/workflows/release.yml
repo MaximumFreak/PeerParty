@@ -301,6 +301,15 @@ jobs:
         with:
           exe: target/release/peerparty.exe
 
+      - name: Generate Windows CycloneDX SBOM
+        uses: ./.github/actions/generate-sbom
+        with:
+          out-path: dist-win/peerparty-windows-sbom.cdx.json
+          version: ${{ needs.prepare.outputs.tag || '0.0.0' }}
+          target: x86_64-pc-windows-msvc
+          profile: release
+          artifacts: peerparty.exe=${{ steps.verify.outputs.sha256 }}
+
       - name: Upload Windows release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -429,54 +438,22 @@ jobs:
             --peerparty target/release/peerparty \
             --vk-layer linux-out/libpeerparty_vk_layer.so
 
-      - name: Generate CycloneDX SBOM from Cargo.lock
-        env:
-          TAG: ${{ needs.prepare.outputs.tag }}
+      - name: Compute Linux binary SHA-256
+        id: linux_sha
+        shell: bash
         run: |
-          mkdir -p linux-out
-          python3 - << 'EOF'
-          import datetime, json, os, subprocess, uuid
+          set -euo pipefail
+          HASH="$(sha256sum linux-out/peerparty | awk '{print $1}')"
+          echo "sha256=$HASH" >> "$GITHUB_OUTPUT"
 
-          meta = json.loads(
-              subprocess.check_output(
-                  ["cargo", "metadata", "--format-version", "1", "--locked"],
-                  text=True,
-              )
-          )
-          components = []
-          for pkg in sorted(meta["packages"], key=lambda p: (p["name"], p["version"])):
-              comp = {
-                  "type": "library",
-                  "name": pkg["name"],
-                  "version": pkg["version"],
-                  "purl": f"pkg:cargo/{pkg['name']}@{pkg['version']}",
-              }
-              if pkg.get("license"):
-                  comp["licenses"] = [{"expression": pkg["license"]}]
-              if pkg.get("repository"):
-                  comp["externalReferences"] = [{"type": "vcs", "url": pkg["repository"]}]
-              components.append(comp)
-          bom = {
-              "bomFormat": "CycloneDX",
-              "specVersion": "1.5",
-              "serialNumber": f"urn:uuid:{uuid.uuid4()}",
-              "version": 1,
-              "metadata": {
-                  "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                  "component": {
-                      "type": "application",
-                      "name": "PeerParty",
-                      "version": os.environ.get("TAG", "").lstrip("v") or "0.0.0",
-                  },
-              },
-              "components": components,
-          }
-          out_path = "linux-out/peerparty-sbom.cdx.json"
-          with open(out_path, "w", encoding="utf-8") as fh:
-              json.dump(bom, fh, indent=2)
-              fh.write("\n")
-          print(f"Wrote {out_path} with {len(components)} components.")
-          EOF
+      - name: Generate Linux CycloneDX SBOM
+        uses: ./.github/actions/generate-sbom
+        with:
+          out-path: linux-out/peerparty-linux-sbom.cdx.json
+          version: ${{ needs.prepare.outputs.tag || '0.0.0' }}
+          target: x86_64-unknown-linux-gnu
+          profile: release
+          artifacts: peerparty=${{ steps.linux_sha.outputs.sha256 }}
 
       - name: Upload Linux release binary
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -569,9 +546,10 @@ jobs:
             release create "$TAG"
             release-assets/peerparty.exe
             release-assets/peerparty.exe.sha256
+            release-assets/peerparty-windows-sbom.cdx.json
             release-assets/PeerParty-Linux-SteamOS.AppImage
             release-assets/PeerParty-Linux-SteamOS.AppImage.sha256
-            linux-bin/peerparty-sbom.cdx.json
+            linux-bin/peerparty-linux-sbom.cdx.json
             THIRD-PARTY-NOTICES.md
             --target "$TARGET_SHA"
             --title "$TITLE"

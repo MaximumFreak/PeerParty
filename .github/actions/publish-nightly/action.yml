@@ -18,6 +18,17 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Generate nightly CycloneDX SBOM
+      uses: ./.github/actions/generate-sbom
+      with:
+        out-path: release-assets/peerparty-nightly-sbom.cdx.json
+        version: nightly-${{ inputs.target-sha }}
+        target: windows+linux
+        profile: testexe
+        artifacts: |
+          peerparty.exe=${{ inputs.win-sha }}
+          PeerParty-Linux-SteamOS.AppImage=${{ inputs.linux-sha }}
+
     - name: Update rolling nightly tag and pre-release
       shell: bash
       env:
@@ -67,6 +78,7 @@ runs:
             release-assets/peerparty.exe.sha256 \
             release-assets/PeerParty-Linux-SteamOS.AppImage \
             release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
+            release-assets/peerparty-nightly-sbom.cdx.json \
             THIRD-PARTY-NOTICES.md \
             --clobber
           gh release delete-asset nightly peerparty-linux-x86_64.tar.gz --yes 2>/dev/null || true
@@ -79,6 +91,7 @@ runs:
             release-assets/peerparty.exe.sha256 \
             release-assets/PeerParty-Linux-SteamOS.AppImage \
             release-assets/PeerParty-Linux-SteamOS.AppImage.sha256 \
+            release-assets/peerparty-nightly-sbom.cdx.json \
             THIRD-PARTY-NOTICES.md \
             --target "$TARGET_SHA" \
             --title "$TITLE" \

@@ -1,0 +1,155 @@
+name: Generate CycloneDX SBOM
+description: Generates a CycloneDX 1.5 JSON SBOM from Cargo.lock with full dependency edges and optional artifact SHA-256 hashes.
+
+inputs:
+  out-path:
+    description: Destination path for the generated CycloneDX JSON file
+    required: true
+  version:
+    description: Application version string for metadata.component.version
+    required: false
+    default: "0.0.0"
+  target:
+    description: Target platform label recorded in metadata.component.properties
+    required: false
+    default: ""
+  profile:
+    description: Cargo profile label recorded in metadata.component.properties
+    required: false
+    default: ""
+  artifacts:
+    description: Optional newline-separated `<name>=<sha256>` entries to attach as component hashes
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Write CycloneDX 1.5 SBOM
+      shell: bash
+      env:
+        SBOM_OUT_PATH: ${{ inputs.out-path }}
+        SBOM_VERSION: ${{ inputs.version }}
+        SBOM_TARGET: ${{ inputs.target }}
+        SBOM_PROFILE: ${{ inputs.profile }}
+        SBOM_ARTIFACTS: ${{ inputs.artifacts }}
+      run: |
+        set -euo pipefail
+        mkdir -p "$(dirname "$SBOM_OUT_PATH")"
+        PY="$(command -v python3 || command -v python)"
+        "$PY" - << 'EOF'
+        import datetime
+        import json
+        import os
+        import subprocess
+        import uuid
+
+        meta = json.loads(
+            subprocess.check_output(
+                ["cargo", "metadata", "--format-version", "1", "--locked"],
+                text=True,
+            )
+        )
+
+        components = []
+        valid_refs = set()
+        for pkg in sorted(meta["packages"], key=lambda p: (p["name"], p["version"], p["id"])):
+            bom_ref = pkg["id"]
+            valid_refs.add(bom_ref)
+            comp = {
+                "type": "library",
+                "bom-ref": bom_ref,
+                "name": pkg["name"],
+                "version": pkg["version"],
+                "purl": f"pkg:cargo/{pkg['name']}@{pkg['version']}",
+            }
+            if pkg.get("license"):
+                comp["licenses"] = [{"expression": pkg["license"]}]
+            if pkg.get("repository"):
+                comp["externalReferences"] = [{"type": "vcs", "url": pkg["repository"]}]
+            components.append(comp)
+
+        dependencies = []
+        resolve = meta.get("resolve") or {}
+        for node in sorted(resolve.get("nodes", []), key=lambda n: n["id"]):
+            ref = node["id"]
+            if ref not in valid_refs:
+                continue
+            dep_ids = set()
+            for dep in node.get("deps", []):
+                pkg_id = dep.get("pkg")
+                if pkg_id in valid_refs:
+                    dep_ids.add(pkg_id)
+            if not dep_ids:
+                for dep_id in node.get("dependencies", []):
+                    if dep_id in valid_refs:
+                        dep_ids.add(dep_id)
+            dependencies.append(
+                {
+                    "ref": ref,
+                    "dependsOn": sorted(dep_ids),
+                }
+            )
+
+        app_component = {
+            "type": "application",
+            "name": "PeerParty",
+            "version": (os.environ.get("SBOM_VERSION", "").lstrip("v").strip() or "0.0.0"),
+        }
+
+        properties = []
+        target = os.environ.get("SBOM_TARGET", "").strip()
+        if target:
+            properties.append({"name": "peerparty:target", "value": target})
+        profile = os.environ.get("SBOM_PROFILE", "").strip()
+        if profile:
+            properties.append({"name": "peerparty:profile", "value": profile})
+        if properties:
+            app_component["properties"] = properties
+
+        artifact_entries = []
+        for raw_line in os.environ.get("SBOM_ARTIFACTS", "").splitlines():
+            line = raw_line.strip()
+            if not line or "=" not in line:
+                continue
+            name, digest = line.split("=", 1)
+            name = name.strip()
+            digest = digest.strip().lower()
+            if not name or not digest:
+                continue
+            artifact_entries.append((name, digest))
+
+        if len(artifact_entries) == 1:
+            app_component["hashes"] = [{"alg": "SHA-256", "content": artifact_entries[0][1]}]
+        if artifact_entries:
+            app_component["components"] = [
+                {
+                    "type": "file",
+                    "name": name,
+                    "hashes": [{"alg": "SHA-256", "content": digest}],
+                }
+                for name, digest in artifact_entries
+            ]
+
+        bom = {
+            "bomFormat": "CycloneDX",
+            "specVersion": "1.5",
+            "serialNumber": f"urn:uuid:{uuid.uuid4()}",
+            "version": 1,
+            "metadata": {
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "component": app_component,
+            },
+            "components": components,
+            "dependencies": dependencies,
+        }
+
+        out_path = os.environ["SBOM_OUT_PATH"]
+        with open(out_path, "w", encoding="utf-8") as fh:
+            json.dump(bom, fh, indent=2)
+            fh.write("\n")
+        print(
+            f"Wrote {out_path} with {len(components)} components, "
+            f"{len(dependencies)} dependency nodes, and {len(artifact_entries)} artifact hashes."
+        )
+        EOF

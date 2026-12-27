@@ -5,6 +5,9 @@ on:
     branches: [main]
   push:
     branches: [main]
+  schedule:
+    # Weekly full release-profile (LTO) build verification.
+    - cron: "0 9 * * 0"
   workflow_dispatch:
 
 env:
@@ -23,6 +26,7 @@ permissions:
 jobs:
   changes:
     name: Change Plan
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -37,6 +41,7 @@ jobs:
       run_deny: ${{ steps.plan.outputs.run_deny }}
       run_machete: ${{ steps.plan.outputs.run_machete }}
       run_tools_tests: ${{ steps.plan.outputs.run_tools_tests }}
+      run_release_check: ${{ steps.release_check.outputs.run_release_check }}
       core_pkgs: ${{ steps.plan.outputs.core_pkgs }}
       hook_pkgs: ${{ steps.plan.outputs.hook_pkgs }}
       hook_x86_pkgs: ${{ steps.plan.outputs.hook_x86_pkgs }}
@@ -50,6 +55,30 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+
+      - name: Detect whether Cargo.toml or Cargo.lock changed for LTO release checks
+        id: release_check
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            echo "run_release_check=true" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT_NAME" = "push" ] && [ "$REF" = "refs/heads/main" ]; then
+            if ! git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
+              echo "run_release_check=true" >> "$GITHUB_OUTPUT"
+            elif git diff --name-only HEAD~1 HEAD | grep -qE '^(Cargo\.toml|Cargo\.lock)$'; then
+              echo "run_release_check=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "run_release_check=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "run_release_check=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Compute affected crates and hook cache key
         id: plan
@@ -1196,7 +1225,13 @@ jobs:
 
   linux-release-check:
     name: Release Profile Build Check (Linux)
-    if: github.event_name == 'workflow_dispatch'
+    needs: changes
+    if: >-
+      always() && (
+        github.event_name == 'workflow_dispatch' ||
+        github.event_name == 'schedule' ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.run_release_check == 'true')
+      )
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/maximumfreak/peerparty-ci-linux:1.101.0
@@ -1213,7 +1248,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-linux-release-check-v1
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
       - name: Verify release profile build (lto / codegen-units=1 / strip)
         shell: bash
@@ -1225,7 +1260,13 @@ jobs:
 
   win-release-check:
     name: Release Profile Build Check (Windows)
-    if: github.event_name == 'workflow_dispatch'
+    needs: changes
+    if: >-
+      always() && (
+        github.event_name == 'workflow_dispatch' ||
+        github.event_name == 'schedule' ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.run_release_check == 'true')
+      )
     runs-on: windows-latest
     timeout-minutes: 25
 
@@ -1240,7 +1281,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           shared-key: ci-win-release-check-v1
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.event_name == 'schedule' }}
 
       - name: Verify release profile build (lto / codegen-units=1 / strip)
         shell: pwsh
@@ -1264,7 +1305,7 @@ jobs:
       - win-app
       - win-build-hook
       - win-build-app
-    if: always()
+    if: always() && github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -1297,7 +1338,7 @@ jobs:
       - linux-core-hooks
       - linux-app
       - linux-build
-    if: always()
+    if: always() && github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
